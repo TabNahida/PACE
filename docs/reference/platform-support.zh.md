@@ -1,4 +1,4 @@
-<!-- source-hash: 2a887df39593 -->
+<!-- source-hash: dad33fff2cf5 -->
 # 平台支持
 
 [English](platform-support.md) · [参考](README.zh.md)
@@ -95,7 +95,7 @@ iOS 上 TLS 使用 Security 和 CoreFoundation 框架，DNS 使用 `libresolv`�
 - **信任根。** iOS 不允许 PACE 读取系统信任锚，因此系统信任库请 Security 框架评估证书链；Android 读取系统 CA
   目录，不信任用户安装的 CA。见 [TLS 平台信任根](tls/README.zh.md#平台信任根)。
 - **DNS 服务器。** iOS 通过 libresolv 报告当前网络的服务器。Android 不向原生代码报告服务器：请用 `LinkProperties`
-  中的服务器调用 `dns::set_system_servers`，或设置 `dns::options::servers`。见
+  中的服务器调用 `dns::set_default_servers`，或设置 `dns::resolver_options::servers`。见
   [DNS 系统配置](dns/README.zh.md#系统配置)。
 
 Android 上不提供 io_uring 和 SOCKS5 GSS-API。

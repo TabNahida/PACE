@@ -35,11 +35,11 @@ struct buffer
 };
 } // namespace
 
-gss_context::gss_context(side role, std::string_view service, bool datagram)
-    : role_(role)
+gss_context::gss_context(role as, std::string_view service, bool datagram)
+    : role_(as)
     , datagram_(datagram)
 {
-    if (role == side::client)
+    if (as == role::client)
     {
         std::string name(service);
         gss_buffer_desc input{name.size(), name.data()};
@@ -63,7 +63,7 @@ std::pair<bool, std::string> gss_context::step(std::string token)
     OM_uint32 flags{};
     OM_uint32 status{};
     constexpr OM_uint32 required = GSS_C_MUTUAL_FLAG | GSS_C_INTEG_FLAG;
-    if (role_ == side::client)
+    if (role_ == role::client)
     {
         status = gss_init_sec_context(
             &minor,
@@ -105,11 +105,11 @@ std::pair<bool, std::string> gss_context::step(std::string token)
     sequence_ = (flags & GSS_C_SEQUENCE_FLAG) != 0;
     replay_ = (flags & GSS_C_REPLAY_FLAG) != 0;
     // SSPI UDP initiators can use authenticated RFC 4121 sequences for replay protection.
-    if ((flags & required) != required || (role_ == side::client && !replay_))
+    if ((flags & required) != required || (role_ == role::client && !replay_))
     {
         throw std::system_error(make_error_code(reply::denied), "missing GSS context flags");
     }
-    if (role_ == side::server)
+    if (role_ == role::server)
     {
         check(gss_inquire_context(&minor, context_, &principal_, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr));
         buffer display;

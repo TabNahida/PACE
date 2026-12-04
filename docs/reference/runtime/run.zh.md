@@ -1,4 +1,4 @@
-<!-- source-hash: ba4fdac5386b -->
+<!-- source-hash: 9713f3a0e181 -->
 # `pace::run` 与当前 context
 
 [English](run.md) · [运行时](README.zh.md)
@@ -115,7 +115,7 @@ auto run(task<T> entry);
 ```
 
 调用线程上正在运行的 context（`io_context::current()`）。那里没有正在运行的 PACE context 时抛出 `std::logic_error`；
-它从不创建 context。其他模块中不接受 `io_context&` 的便捷重载（`tcp::connect(endpoint)`、`dns::resolve(name)` 等）
+它从不创建 context。其他模块中不接受 `io_context&` 的便捷重载（`tcp::connect(endpoint)`、`dns::async_resolve(name)` 等）
 使用它：异步调用在其 task 开始时调用它，`tcp::listen` 这类同步调用则在被调用时调用它。
 
 ### `sleep_for` 与 `yield`

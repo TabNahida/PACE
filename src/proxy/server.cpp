@@ -7,6 +7,7 @@
 #include "net/proxy_protocol.hpp"
 #include "proxy/endpoints.hpp"
 #include "proxy/fragment_queue.hpp"
+#include "proxy/stream_access.hpp"
 
 #include <array>
 #include <map>
@@ -14,11 +15,14 @@
 
 namespace pace::proxy
 {
+using namespace socks5::wire;
+
 namespace
 {
-access_decision authorize(const server_options& options, access_request& req)
+// Serving starts only when an empty authorize is safe (see detail::serve), so it allows.
+task<access_decision> authorize(const server_options& options, access_request& req)
 {
-    auto choice = options.authorize ? options.authorize(req) : access_decision{};
+    auto choice = options.authorize ? co_await options.authorize(req) : access_decision{.allow = true};
     if (!choice.allow)
     {
         throw std::system_error(make_error_code(reply::denied));
@@ -28,12 +32,12 @@ access_decision authorize(const server_options& options, access_request& req)
         req.target = std::move(*choice.target);
         req.target.host = normalize_host(std::move(req.target.host));
     }
-    return choice;
+    co_return choice;
 }
 
-bool permits_endpoint(const server_options& options, const access_request& req, const address& endpoint)
+task<bool> permits_endpoint(const server_options& options, const access_request& req, const address& endpoint)
 {
-    return permits_endpoint(options, {req.source, req.user, req.cmd, endpoint});
+    co_return co_await permits_endpoint(options, access_request{req.source, req.user, req.cmd, endpoint});
 }
 
 task<void> respond(stream& control, std::size_t maximum, reply status, const address& bound = {})
@@ -48,16 +52,17 @@ task<void> respond(stream& control, std::size_t maximum, reply status, const add
 
 task<stream> connect_target(const server_options& options, const access_request& req, const socket_options& socket)
 {
-    auto filter = [&](std::string& host)
+    auto filter = [&](std::string& host) -> task<bool>
     {
         host = normalize_host(std::move(host));
-        return permits_endpoint(options, req, {host, req.target.port});
+        co_return co_await permits_endpoint(options, req, {host, req.target.port});
     };
-    auto connect = [&](std::string host) { return dial({std::move(host), req.target.port}, {.socket = socket}); };
+    auto connect = [&](std::string host)
+    { return detail::dial({std::move(host), req.target.port}, {.socket = socket}); };
     if (numeric(req.target.host))
     {
         auto host = req.target.host;
-        if (!filter(host))
+        if (!co_await filter(host))
         {
             throw std::system_error(make_error_code(reply::denied));
         }
@@ -93,7 +98,7 @@ struct rate_limiter
         }
         if (options.before_write)
         {
-            co_await options.before_write(req.user, direction, size);
+            co_await options.before_write(req, direction, size);
         }
     }
 };
@@ -158,7 +163,7 @@ task<std::optional<stream>> bind_target(
     auto local = control.local_endpoint();
     local.port = 0;
     auto listener = tcp::listen(control.context(), local, {.socket = socket});
-    const auto maximum = options.limits.request_bytes;
+    const auto maximum = options.handshake.max_request_bytes;
     co_await with_deadline(
         request_deadline,
         respond(control, maximum, reply::success, from_endpoint(listener.local_endpoint()))
@@ -177,7 +182,7 @@ task<std::optional<stream>> bind_target(
              sources.end(),
              [&](const auto& candidate) { return normalize_host(candidate) == source.host; }
          ))
-        || (target.port && source.port != target.port) || !permits_endpoint(options, req, source))
+        || (target.port && source.port != target.port) || !co_await permits_endpoint(options, req, source))
     {
         throw std::system_error(make_error_code(reply::denied));
     }
@@ -247,10 +252,13 @@ struct udp_session
                 }
             }
             co_await writable.receive();
-            for (const auto& part :
-                 encode_udp(from_endpoint(packet.sender), packet.data, control.packet_capacity(65507)))
+            for (const auto& part : encode_udp(
+                     from_endpoint(packet.sender),
+                     packet.data,
+                     detail::stream_access::packet_capacity(control, 65507)
+                 ))
             {
-                co_await incoming.send(control.protect_packet(part), *peer);
+                co_await incoming.send(detail::stream_access::protect_packet(control, part), *peer);
             }
             (void)writable.try_send(1);
             stats.b_to_a += packet.data.size();
@@ -276,16 +284,17 @@ struct udp_session
         access_request route = req;
         route.target = std::move(data.target);
         route.target.host = normalize_host(std::move(route.target.host));
-        const auto choice = authorize(options, route);
-        auto hosts = co_await resolve_addresses(route.target.host);
-        for (auto& host : hosts)
+        const auto choice = co_await authorize(options, route);
+        auto resolved = co_await resolve_addresses(route.target.host);
+        std::vector<std::string> hosts;
+        for (auto& host : resolved)
         {
             host = normalize_host(std::move(host));
+            if (co_await permits_endpoint(options, route, {host, route.target.port}))
+            {
+                hosts.push_back(std::move(host));
+            }
         }
-        std::erase_if(
-            hosts,
-            [&](const auto& host) { return !permits_endpoint(options, route, {host, route.target.port}); }
-        );
         if (hosts.empty())
         {
             co_return;
@@ -330,7 +339,7 @@ struct udp_session
             }
             try
             {
-                auto plain = control.unprotect_packet(packet.data);
+                auto plain = detail::stream_access::unprotect_packet(control, packet.data);
                 auto fragment = decode_udp(plain);
                 if (fragment.sequence == 0)
                 {
@@ -406,7 +415,7 @@ struct udp_session
 task<void> serve_connection(
     tcp::stream socket,
     const server_options& options,
-    const authenticator& auth,
+    const detail::server_authenticator& auth,
     rate_limiter& limiter,
     const shared_port* port,
     deadline accepted
@@ -422,15 +431,15 @@ task<void> serve_connection(
             co_return;
         }
     }
-    if (detail::proxy_policy::pending(socket))
+    if (pace::detail::proxy_policy::pending(socket))
     {
         co_await socket.prepare_proxy_header();
     }
     const auto expires = deadline::after(options.handshake_timeout);
-    auto limits = options.limits;
+    auto limits = options.handshake;
     if (!port && options.handoff)
     {
-        const auto negotiation = deadline::after(limits.negotiation);
+        const auto negotiation = deadline::after(limits.negotiation_timeout);
         prefix =
             std::string(as_string_view(co_await with_deadline(earlier(expires, negotiation), socket.read_exact(1))));
         if (net::classify_edge_protocol(prefix) != net::edge_protocol::socks5)
@@ -439,7 +448,8 @@ task<void> serve_connection(
             co_await options.handoff(std::move(socket), std::vector<std::byte>(consumed.begin(), consumed.end()));
             co_return;
         }
-        limits.negotiation = std::chrono::floor<std::chrono::milliseconds>(negotiation.time() - deadline::clock::now());
+        limits.negotiation_timeout =
+            std::chrono::floor<std::chrono::milliseconds>(negotiation.time() - deadline::clock::now());
     }
     std::optional<tcp::endpoint> downstream;
     std::shared_ptr<const proxy_protocol::header> proxy_header;
@@ -449,7 +459,7 @@ task<void> serve_connection(
         proxy_header = socket.proxy_header();
     }
     stream control(std::move(socket), as_bytes(prefix));
-    access_request req{control.peer_endpoint(), {}, command::connect, {}};
+    access_request req{control.remote_endpoint(), {}, command::connect, {}};
     req.source.address = normalize_host(std::move(req.source.address));
     if (parse_ip(req.source.address).family == AF_INET)
     {
@@ -461,16 +471,23 @@ task<void> serve_connection(
     bool authenticated = false;
     try
     {
-        req.user = co_await with_deadline(expires, auth(control, side::server, limits));
+        req.user = co_await with_deadline(expires, auth.negotiate(control, limits));
         authenticated = true;
-        const auto request_deadline = earlier(expires, deadline::after(limits.request));
+        const auto request_deadline = earlier(expires, deadline::after(limits.request_timeout));
         auto request = decode_request(
-            co_await with_deadline(request_deadline, read_frame(control, phase::request, limits.request_bytes))
+            co_await with_deadline(
+                request_deadline,
+                detail::read_frame(control, phase::request, limits.max_request_bytes)
+            )
         );
         req.cmd = request.cmd;
         req.target = {normalize_host(std::move(request.target.host)), request.target.port};
+        if (std::ranges::find(options.allowed_commands, req.cmd) == options.allowed_commands.end())
+        {
+            throw std::system_error(make_error_code(reply::command_unsupported));
+        }
         const auto declared_source = req.target;
-        auto choice = authorize(options, req);
+        auto choice = co_await authorize(options, req);
         if (req.cmd == command::udp_associate)
         {
             // Authorization may deny setup, but cannot change which client endpoint was declared.
@@ -486,7 +503,12 @@ task<void> serve_connection(
             }
             co_await with_deadline(
                 request_deadline,
-                respond(control, limits.request_bytes, reply::success, from_endpoint(session.incoming.local_endpoint()))
+                respond(
+                    control,
+                    limits.max_request_bytes,
+                    reply::success,
+                    from_endpoint(session.incoming.local_endpoint())
+                )
             );
             replied = true;
             co_await session.run();
@@ -505,12 +527,12 @@ task<void> serve_connection(
                 if (const auto version = options.upstream_proxy_protocol)
                 {
                     const auto info =
-                        proxy_protocol::forward(*version, control.peer_endpoint(), *downstream, proxy_header.get());
+                        proxy_protocol::forward(*version, control.remote_endpoint(), *downstream, proxy_header.get());
                     co_await with_deadline(request_deadline, pace::write(*remote, proxy_protocol::encode(info)));
                 }
                 co_await with_deadline(
                     request_deadline,
-                    respond(control, limits.request_bytes, reply::success, from_endpoint(remote->local_endpoint()))
+                    respond(control, limits.max_request_bytes, reply::success, from_endpoint(remote->local_endpoint()))
                 );
             }
             replied = true;
@@ -538,8 +560,8 @@ task<void> serve_connection(
     if (error && authenticated && !replied && error != std::errc::operation_canceled)
     {
         co_await with_deadline(
-            deadline::after(options.limits.request),
-            respond(control, limits.request_bytes, to_reply(error))
+            deadline::after(options.handshake.request_timeout),
+            respond(control, limits.max_request_bytes, to_reply(error))
         );
     }
     if (options.report)
@@ -592,10 +614,9 @@ task<void> rate_limiter::wait(const access_request& req, std::size_t bytes)
     (void)co_await entry->second.ready.send(1);
     waiting.acquired = true;
     using duration = std::chrono::steady_clock::duration;
+    const auto rate = static_cast<double>(options.bytes_per_second.value_or(1));
     co_await this_context().sleep_for(
-        std::chrono::ceil<duration>(
-            std::chrono::duration<double>(static_cast<double>(bytes) / static_cast<double>(options.bytes_per_second))
-        )
+        std::chrono::ceil<duration>(std::chrono::duration<double>(static_cast<double>(bytes) / rate))
     );
 }
 
@@ -613,16 +634,27 @@ void spawn_proxy_session(task_group& group, Session& session, tcp::stream&& sock
 task<void> serve_shared_listener(
     tcp::listener& listener,
     server_options options,
-    authenticator auth,
-    bool requires_authentication,
+    detail::server_authenticator auth,
     std::optional<shared_port> port
 )
 {
-    if (!options.max_connections || options.udp_idle_timeout.count() <= 0)
+    const auto positive = [](std::chrono::milliseconds value) { return value.count() > 0; };
+    const auto& limits = options.handshake;
+    if (!options.max_connections || options.allowed_commands.empty() || !positive(options.udp_idle_timeout)
+        || !positive(options.handshake_timeout) || !positive(options.bind_timeout)
+        || (options.relay.idle_timeout && !positive(*options.relay.idle_timeout))
+        || (options.bytes_per_second && *options.bytes_per_second == 0) || limits.max_greeting_bytes < 3
+        || limits.max_auth_bytes < 2 || limits.max_request_bytes < 10 || !positive(limits.negotiation_timeout)
+        || !positive(limits.authentication_timeout) || !positive(limits.request_timeout)
+        || std::ranges::any_of(
+            options.allowed_commands,
+            [](command cmd) { return cmd != command::connect && cmd != command::bind && cmd != command::udp_associate; }
+        )
+        || !auth.negotiate)
     {
-        throw std::invalid_argument("invalid SOCKS5 server limits");
+        throw std::invalid_argument("invalid SOCKS5 server options");
     }
-    if (!requires_authentication && !options.authorize && !options.allow_open_relay)
+    if (!auth.requires_authentication && !options.authorize && !options.allow_open_relay)
     {
         const auto local = normalize_host(listener.local_endpoint().address);
         if (local != "::1" && !in_subnet(local, "127.0.0.0/8"))
@@ -667,7 +699,7 @@ task<void> serve_shared_listener(
                 {
                     ++active;
                     const auto accepted =
-                        port ? detail::proxy_policy::accept_deadline(socket, port->timeout) : deadline{};
+                        port ? pace::detail::proxy_policy::accept_deadline(socket, port->timeout) : deadline{};
                     spawn_proxy_session(group, session, std::move(socket), accepted);
                 }
             }
@@ -675,13 +707,8 @@ task<void> serve_shared_listener(
     );
 }
 
-task<void> serve_listener(
-    tcp::listener& listener,
-    server_options options,
-    authenticator auth,
-    bool requires_authentication
-)
+task<void> detail::serve(tcp::listener& listener, server_options options, server_authenticator auth)
 {
-    return serve_shared_listener(listener, std::move(options), std::move(auth), requires_authentication, {});
+    return serve_shared_listener(listener, std::move(options), std::move(auth), {});
 }
 } // namespace pace::proxy

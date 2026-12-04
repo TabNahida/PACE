@@ -1,4 +1,4 @@
-<!-- source-hash: 7fcfa34a1482 -->
+<!-- source-hash: 353693f87574 -->
 # 协议调优与显式控制
 
 [English](protocol-tuning.md) · [指南](README.zh.md) · [教程](../tutorial/README.zh.md) · [API 参考](../reference/README.zh.md)
@@ -32,7 +32,7 @@ TCP 允许一读一写并行，但这条规则不适用于 TLS 和 WebSocket。
 
 ## DNS 与 TLS
 
-同一上下文可以复用一个 `dns::resolver` 并发查询，也可通过 `cancel()` 一次取消所有正在进行的查询。默认缓存属于 runtime，独立上下文持有自己的缓存。通过 `dns::options` 指定服务器、总期限、重试次数和 TTL 上限。[DNS 参考](../reference/dns/README.zh.md)。
+同一上下文可以复用一个 `dns::resolver` 并发查询，也可通过 `cancel()` 一次取消所有正在进行的查询。默认缓存属于 runtime，独立上下文持有自己的缓存。通过 `dns::resolver_options` 指定服务器、总期限、重试次数和 TTL 上限。[DNS 参考](../reference/dns/README.zh.md)。
 
 多条连接复用同一个已配置的 `tls::config`，而不是每次默认 `tls::connect` 都重新载入信任根。
 配置在首次构造 stream、注册为 SNI 目标或被 ClientHello 回调选中时冻结。stream 持有共享状态，

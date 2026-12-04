@@ -19,14 +19,14 @@ struct proxy_packet_policies : quic::default_policies
 task<void> forward_quic_packets(
     proxy::udp_association& association,
     const proxy::address& target,
-    channel<std::string>& output
+    channel<std::vector<std::byte>>& output
 )
 {
     while (auto packet = co_await output.receive())
     {
         if (packet->size() <= association.max_payload_size())
         {
-            co_await association.send_to(as_bytes(*packet), target);
+            co_await association.send_to(*packet, target);
         }
     }
 }
@@ -122,7 +122,7 @@ static task<Result> with_proxy_transport(
     Work work
 )
 {
-    const auto expires = deadline::after(route.limits.request);
+    const auto expires = deadline::after(route.handshake.request_timeout);
     auto association = co_await route.associate(target);
     const auto receive_limit = proxy::udp_association_access::max_receive_payload_size(association);
     constexpr std::size_t minimum = 1200;
@@ -141,13 +141,15 @@ static task<Result> with_proxy_transport(
     }
 
     // The UDP relay carries only this QUIC connection. Preserve the origin name for TLS and remote DNS.
-    auto output = std::make_shared<channel<std::string>>(io, 64);
+    auto output = std::make_shared<channel<std::vector<std::byte>>>(io, 64);
     quic::io::injected port{
         association.local_endpoint(),
         [output](std::span<const std::byte> data, const udp::endpoint&, const udp::packet_info&) -> task<std::size_t>
         {
-            // A full queue simulates UDP loss. The QUIC sender never waits on the outer stream.
-            (void)output->try_send(std::string(reinterpret_cast<const char*>(data.data()), data.size()));
+            // This is the UDP path of the QUIC connection, so datagram semantics apply: when 64 packets are already
+            // waiting for the tunnel, drop this one as a congested link would. QUIC detects the loss and retransmits
+            // (and its congestion controller backs off), so the sender never waits on the outer stream.
+            (void)output->try_send(std::vector<std::byte>(data.begin(), data.end()));
             co_return data.size();
         }
     };

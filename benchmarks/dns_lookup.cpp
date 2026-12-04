@@ -63,8 +63,8 @@ int main(int argc, char** argv)
     }
     pace::io_context io;
     pace::udp::socket socket(io, {"127.0.0.1", 0});
-    pace::dns::options options;
-    options.servers = "127.0.0.1:" + std::to_string(socket.local_endpoint().port);
+    pace::dns::resolver_options options;
+    options.servers = {"127.0.0.1:" + std::to_string(socket.local_endpoint().port)};
     pace::dns::resolver resolver(io, options);
     unsigned queries = 0;
     io.spawn(serve(socket, static_cast<unsigned>(ttl), queries));

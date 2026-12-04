@@ -798,7 +798,7 @@ struct client::impl : std::enable_shared_from_this<client::impl>
         }
         if (options->use_environment_proxy)
         {
-            if (auto key = proxy::environment_url({url.host, url.port}, url.secure); !key.empty())
+            if (auto key = proxy::environment_url({url.host, url.port}, url.secure ? "https" : "http"); !key.empty())
             {
                 auto route = std::make_shared<proxy::chain>();
                 route->append(key);

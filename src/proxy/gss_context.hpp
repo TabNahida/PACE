@@ -15,7 +15,7 @@ namespace pace::proxy
 class gss_context
 {
 public:
-    gss_context(side role, std::string_view service, bool datagram);
+    gss_context(role as, std::string_view service, bool datagram);
     ~gss_context();
     gss_context(const gss_context&) = delete;
     gss_context& operator=(const gss_context&) = delete;
@@ -28,7 +28,7 @@ public:
     std::string user;
 
 private:
-    side role_;
+    proxy::role role_;
     bool datagram_;
     bool sequence_ = false;
     bool replay_ = false;

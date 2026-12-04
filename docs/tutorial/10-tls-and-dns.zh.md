@@ -1,4 +1,4 @@
-<!-- source-hash: 2899ceceabec -->
+<!-- source-hash: 31444a254345 -->
 # 10. TLS 与 DNS
 
 [English](10-tls-and-dns.md) · [学习路线](README.zh.md) · [上一章：有序关闭](09-graceful-shutdown.zh.md)
@@ -27,7 +27,7 @@ int main()
         pace::run(
             []() -> pace::task<void>
             {
-                const auto result = co_await pace::dns::resolve("127.0.0.1");
+                const auto result = co_await pace::dns::async_resolve("127.0.0.1");
                 for (const auto& address : result.addresses)
                 {
                     std::cout << address.text << '\n';
@@ -43,7 +43,7 @@ int main()
 }
 ```
 
-预期输出 `127.0.0.1`。数字形式的名字无需询问名字服务器即可解析。现在把它换成你的服务的主机名。结果可能同时包含 IPv4 和 IPv6 地址：选一个，再加上服务端口构造 TCP 端点。解析既不会建立连接，也不会替你逐个尝试地址。`dns::resolve` 在完成之前拥有自己的解析器，默认五秒后放弃。
+预期输出 `127.0.0.1`。数字形式的名字无需询问名字服务器即可解析。现在把它换成你的服务的主机名。结果可能同时包含 IPv4 和 IPv6 地址：选一个，再加上服务端口构造 TCP 端点。解析既不会建立连接，也不会替你逐个尝试地址。`dns::async_resolve` 在完成之前拥有自己的解析器，默认五秒后放弃。
 
 配套程序 `xmake run tutorial_dns` 解析 `127.0.0.1`，并输出每个地址及其地址族；`xmake run tutorial_dns example.com` 解析真实的名字，需要可用的外部 DNS。先在 PACE 源码目录中以 `--dns=y --examples=y` 配置。
 
@@ -101,7 +101,7 @@ xmake run tutorial_dns
 
 配套程序 [`tutorial_tls.cpp`](../../examples/tutorial_tls.cpp) 把两个配置和监听器都放在任务之外，检查协商出的 ALPN 协议，读取完整的问候语，确认其后紧跟对端的关闭通知，并等两端都完成关闭后才停止。它输出 `Hello over verified TLS!`。在你自己的副本中，把期望的对端名改成一个无关的主机，确认握手失败。不要为了掩盖这个失败而关闭校验。
 
-对于证书受公开信任、又不需要自定义 ALPN 的服务，客户端无需任何配置：`co_await pace::tls::connect(endpoint, hostname)` 使用系统信任根校验。把原始的 DNS 主机名作为要校验的名字。在没有运行上下文的地方做单次查询，可以用 `auto result = pace::run(pace::dns::resolve("127.0.0.1"));`。
+对于证书受公开信任、又不需要自定义 ALPN 的服务，客户端无需任何配置：`co_await pace::tls::connect(endpoint, hostname)` 使用系统信任根校验。把原始的 DNS 主机名作为要校验的名字。在没有运行上下文的地方做单次查询，可以用阻塞形式 `auto result = pace::dns::resolve("127.0.0.1");`。
 
 对于 HTTP，给 HTTPS 重载传入一个加载了你的 CA 的客户端配置，例如[第 2 章](02-http-client.zh.md)中的 `pace::http::get(trust, url)`；不要设置 `pace-demo` 这个 ALPN，它只是这两个对端之间的约定。HTTPS 服务器见 [HTTP 实用配方](../guides/http-recipes.zh.md)。[DNS 参考](../reference/dns/README.zh.md)和 [TLS 参考](../reference/tls/README.zh.md)描述超时、信任、SNI 和所有权；[协议调优](../guides/protocol-tuning.zh.md)介绍如何复用配置和选择 ALPN。
 
@@ -111,7 +111,7 @@ xmake run tutorial_dns
 
 ```cpp
 pace::dns::resolver resolver(pace::this_context(), {
-    .servers = "192.0.2.53",
+    .servers = {"192.0.2.53"},
     .upstream = pace::dns::dns_over_tls("resolver.example")
 });
 auto result = co_await resolver.resolve("service.example.", pace::dns::family::ipv4);

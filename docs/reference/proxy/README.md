@@ -18,20 +18,42 @@ space and reason phrase. It validates the status line and all header fields with
 and final replies.
 The tunnel returns all bytes after the final successful response head, including bytes received in the same read.
 
-`co_await chain.connect(target)` returns a move-only `proxy::stream` satisfying `pace::byte_stream`.
-`tcp::connect(host, port, {.proxy = chain})` returns the same type. The TLS overload accepts the destination,
-expected certificate name and `{.proxy = chain}`. The nested `client` field carries the usual context, deadline,
-cancellation, TLS trust and first-hop socket options. HTTP/1 client options, HTTP/2 and HTTP/3 URL limits accept
-`.proxy = &chain`. WebSocket accepts `websocket::connect(peer, authority, {.proxy = chain})`. Its client timeout,
-deadline and cancellation cover both the tunnel setup and the Upgrade.
+`co_await chain.connect(target, client_options)` returns a move-only `proxy::stream` satisfying `pace::byte_stream`.
+`client_options::transport` applies to the first hop's socket, and `client_options::context`, when set, must be the
+running context. `tcp::connect(host, port, {.proxy = chain})` returns the same type. The TLS overload accepts the
+destination, expected certificate name and `{.proxy = chain}`, and verifies the origin with `client.tls`.
+`proxy::connect_options` holds the chain as `std::reference_wrapper<const chain>`: it binds only a named chain, so
+`{.proxy = proxy::chain{urls}}` does not compile, and it has no default, so `tcp::connect(endpoint, {})` still
+selects the direct overload. The chain must outlive the operation. The nested `client` field carries the usual
+context, TLS trust and first-hop socket options; deadlines and cancellation come from the enclosing operation.
+HTTP/1 client options, HTTP/2 and HTTP/3 URL limits accept `.proxy = &chain`. WebSocket accepts
+`websocket::connect(peer, authority, {.proxy = chain})`; the enclosing deadline covers both the tunnel setup and
+the Upgrade.
+
+`proxy::stream` reports `remote_endpoint()` (the first hop: the proxy for a tunnel, the client for an accepted
+connection), `local_endpoint()`, `selected_protocol()` (the ALPN of its outermost TLS layer) and
+`supports_concurrent_io()` (true for a plain TCP tunnel). `start_tls(peer, trust)` runs a verified TLS client
+handshake inside the tunnel; a null `trust` uses system trust. `close_gracefully(timeout)` half-closes and drains
+like `tcp::stream`. The public constructor `stream(tcp::stream, pre_read)` wraps a connected or accepted socket and
+replays `pre_read` first. A moved-from stream may only be destroyed, assigned to, or asked `is_open()`, `close()`
+and `context()`.
 HTTP/3 uses a SOCKS UDP association or a CONNECT-UDP tunnel.
 
-An empty chain connects directly. Use `chain::from_environment(destination, secure)` or opt in through the
-unified client to consult the environment. HTTPS uses HTTPS_PROXY and HTTP uses HTTP_PROXY. Both fall back to ALL_PROXY. NO_PROXY accepts a
+An empty chain connects directly. Use `chain::from_environment(destination, scheme)` (`scheme` defaults to `"http"`;
+pass `"https"` for TLS origins) or opt in through the unified client to consult the environment. A scheme reads
+`<scheme>_proxy`, then `<SCHEME>_PROXY`, and both fall back to `all_proxy`/`ALL_PROXY`. Uppercase `HTTP_PROXY` is
+ignored while `REQUEST_METHOD` is set: under CGI it carries the request's `Proxy` header (httpoxy, CVE-2016-5385),
+as curl and Go also assume. An invalid scheme throws `std::invalid_argument`. NO_PROXY accepts a
 comma-separated list of domain suffixes, IP literals, optional ports, CIDR networks and the wildcard `*`.
 Numeric rules compare address bytes and match IPv4-mapped IPv6 against IPv4 rules. DNS suffix rules match on
 label boundaries, ignore ASCII case and accept a trailing root dot. Lowercase variable names take precedence.
 Keep the chain, its trust context and the reactor alive through use.
+
+`chain(urls)` and `append(url)` throw `std::invalid_argument` for a missing or unsupported scheme, a path, query
+or fragment, user information without a password, or credentials longer than 255 bytes. `append(url, policy)`
+takes any authentication policy for a SOCKS hop and throws `std::invalid_argument` for a non-SOCKS URL or one with
+user information. `chain::handshake` holds the `handshake_options` of every SOCKS hop and bounds HTTP CONNECT
+exchanges with its `request_timeout`.
 
 With HTTP/2 enabled, an HTTPS proxy hop offers `h2` and `http/1.1` by ALPN. A proxy that selects `h2` receives
 a classic HTTP/2 CONNECT when establishing a tunnel. HTTP/1 URL requests to `http://` origins use absolute-form
@@ -45,7 +67,7 @@ stream. When the listener accepts trusted PROXY metadata, `access_request::sourc
 
 ## Commands and authentication
 
-`proxy::open(proxy_address, command, target, authentication, limits)` negotiates the chosen method and returns a
+`proxy::open(proxy_address, command, target, authentication, handshake_options)` negotiates the chosen method and returns a
 `connection` containing the stream and the first bound address. CONNECT makes the stream ready for data.
 BIND first returns the listening address. Await `receive_reply(connection.transport)` for the accepted peer.
 UDP ASSOCIATE uses the declared client UDP endpoint or a wildcard. Pass the connection to `udp_association::attach`,
@@ -57,19 +79,31 @@ To declare a concrete client endpoint, bind a socket on the control connection's
 Pass its address and port to `open` and move the same socket into `udp_association::attach(connection, socket)`.
 For a chain, `send_to` accounts for the SOCKS headers and protection at every hop before fragmenting at the final
 hop. It uses at most 127 packets per send and reserves at most 1 MiB of wire bytes (packet count × MTU).
-An MTU too small for the headers or a send above either limit throws `std::length_error`.
+An MTU above 65,535 or too small for the headers throws `std::invalid_argument`; a send above either limit throws
+`std::system_error` with `std::errc::message_size`. `uses_quic_datagrams()` tells whether a CONNECT-UDP
+association sends HTTP/3 datagrams as QUIC DATAGRAM frames. A moved-from association may only be destroyed,
+assigned to or closed.
 
 `authentication{method1, method2}` gives the first matching method server priority. Both peers default to
-`no_auth`. A custom method declares a static one-byte `id` and a const
-`authenticate(stream&, side, std::size_t maximum)` returning `task<std::string>` with the authenticated identity.
-`password_method` sends RFC 1929 credentials on the client. The server awaits its `verify(const credentials&)`
-callback. The username and password travel in cleartext on the SOCKS transport.
+`no_auth`. A custom method satisfies the `authentication_method` concept: a static one-byte `id` (0–254, distinct
+within a policy) and a const `authenticate(stream&, role, std::size_t maximum)` returning `task<std::string>` with
+the authenticated identity; `role::client` or `role::server` says which end runs. A method whose subnegotiation
+depends on the command (as `gss_method` does for UDP) also offers `authenticate(stream&, role, std::size_t,
+command)` and satisfies `command_aware_method`; `negotiate` then passes the command.
+A whole policy satisfies `authentication_policy`: a const `negotiate(stream&, role, handshake_options, command)`
+returning the identity and a constant `requires_authentication`. `authentication<Methods...>` sets it to true when
+no method is `no_auth` (id 0), so a custom method with a nonzero id counts as authenticating its peer. `serve`,
+`serve_gateway`, `open` and `chain::append` check their policy with `static_assert`s that name the missing member.
+`password_method` sends RFC 1929 `login` credentials on the client. The server accepts the peers for which
+`verify(const password_request&)` answers true; the request holds the `login` and the client's `source` endpoint.
+An empty `verify` rejects everyone, and `verify` may be a plain function or a coroutine returning `task<bool>`.
+The username and password travel in cleartext on the SOCKS transport.
 Use `chain.append(url, authentication{method1, method2})` to select a policy for an individual SOCKS hop.
 
 `gss_method` uses a host-based name such as `socks@proxy.example`, default initiator credentials and the server's
 acceptor credentials. Linux and BSD use the system GSS library, macOS uses GSS.framework, and Windows uses
 Kerberos SSPI. Choose authentication only (the clear-data extension), integrity, confidentiality or selective
-protection. The client requires the configured level. Selective mode calls `encrypt` with the bytes of each outgoing
+protection with `gss_protection`. The client requires the configured level. Selective mode calls `encrypt` with the bytes of each outgoing
 record (`std::span<const std::byte>`) and encrypts by default. Protection applies to commands, replies, relayed bytes and UDP packets.
 TCP checks records in order. UDP ASSOCIATE accepts authenticated gaps and reordered packets within a replay
 window. POSIX clients request replay protection from the system GSS library. Windows clients use the SSPI
@@ -82,28 +116,44 @@ reject out-of-order tokens before verifying them.
 
 ## Server policies
 
-`serve(listener, options, authentication)` accepts and joins connections on the listener's reactor.
+`serve(listener, options, authentication)` accepts and joins connections on the listener's reactor. Invalid
+options (no allowed command, a zero connection limit, a non-positive timeout or rate, frame bounds below the
+protocol minimum) throw `std::invalid_argument` when serving starts.
 
-**With `no_auth` and no `authorize` callback, the listener must be bound to loopback.** A wildcard or non-loopback
-listener in this configuration fails at startup. To serve other interfaces, supply an authorization policy, use
-only authenticated methods, or deliberately set `allow_open_relay = true`.
+**The server serves CONNECT only by default.** BIND opens listening sockets on the server and UDP ASSOCIATE a UDP
+relay, so enable them in `allowed_commands`, for example
+`{.allowed_commands = {proxy::command::connect, proxy::command::udp_associate}}`. Other commands are answered with
+`reply::command_unsupported` before `authorize` runs.
+
+**With `no_auth` and no `authorize` callback, the listener must be bound to loopback.** The check is derived from the
+policy type's `requires_authentication`, not from a flag the caller sets. A wildcard or non-loopback listener in
+this configuration fails at startup. To serve other interfaces, supply an authorization policy, use only
+authenticated methods, or deliberately set `allow_open_relay = true`. When the server starts, an empty `authorize`
+therefore allows every request that reaches it.
 
 `authorize` receives the TCP source, authenticated user, command and requested target. Return an
-`access_decision` to deny the request, rewrite its target or select an outbound interface. After rewriting and
+`access_decision` to grant the request (`allow = true`), rewrite its target or select an outbound interface; a
+default-constructed decision denies. After rewriting and
 resolution, `authorize_endpoint` checks each numeric CONNECT or UDP destination and the accepted BIND peer.
 If omitted, PACE calls `authorize` on these endpoints and uses only its `allow` result. Both checks see
-IPv4-mapped IPv6 addresses in IPv4 form. `in_subnet` matches numeric addresses against CIDR.
+IPv4-mapped IPv6 addresses in IPv4 form. Both callbacks, like CONNECT-UDP's, are `policy_callback`s: assign a
+plain function or a coroutine returning `task<access_decision>` or `task<bool>`, so a policy can consult a database
+without blocking the reactor. `in_subnet(host, cidr)` matches numeric addresses against CIDR, answers false for a
+hostname and throws `std::invalid_argument` for a malformed block. PACE does not filter loopback, link-local or
+metadata destinations itself; do that in `authorize_endpoint`.
 
 UDP runs authorization at association setup and for each complete outbound datagram. The declared source address
 and any nonzero port constrain packet admission. A wildcard address uses the TCP peer IP. An unspecified port is
 learned only after a complete, authorized datagram is forwarded. BIND checks the accepted peer before the
 second reply and closes the temporary listener when the control connection closes.
 
-`bytes_per_second` shares a transfer budget across a user's connections and both directions. Unauthenticated
-connections share one budget. TCP relays wait with at most one pending write per direction per connection,
+`bytes_per_second` (an optional rate; empty is unlimited) shares a transfer budget across a user's connections and
+both directions. Unauthenticated connections share one budget. TCP relays wait with at most one pending write per direction per connection,
 so `max_connections` bounds the TCP backlog. The server drops new UDP datagrams when the user's queue has at
-least 64 pending writes. Cancelled waits release their place in the queue. `before_write` may suspend for
-application-specific throttling. `report` receives the request, completed transfer counters and error.
+least 64 pending writes. Cancelled waits release their place in the queue. `before_write` receives the `access_request`, the direction
+(`a_to_b` is client to target) and the size, and may suspend for application-specific throttling. `report`
+receives the request, completed transfer counters and error. An established TCP relay ends after 5 minutes without
+traffic in either direction (`relay.idle_timeout`; an empty optional disables it).
 On Linux, unthrottled TCP relays use splice by default once buffered input has been delivered and both endpoints
 are plain TCP. TLS or GSS-protected streams use copying. Set `relay.splice = false` to use copying for all streams.
 `handoff` receives non-SOCKS TCP connections with the consumed first byte as an owned
@@ -115,14 +165,15 @@ accept timeout after the first reply. Frame limits apply to reads and writes.
 |:--|:--|
 | Greeting / authentication / request frame | 257 / 65,539 / 262 bytes |
 | Negotiation / authentication / request timeout | 5 / 10 / 10 seconds |
-| Total server handshake / BIND accept / UDP idle | 30 / 60 / 120 seconds |
+| Total server handshake / BIND accept / UDP idle / TCP relay idle | 30 / 60 / 120 / 300 seconds |
 | Active server connections | 256 |
 | Reassembly payload / lifetime / fragment count | 65,535 bytes / 5 seconds / 127 |
 | Distinct UDP destinations per address family and association | 1,024 |
 
 ### Shared HTTP and SOCKS5 port
 
-Use `http::serve_gateway(listener, routes, gateway_options, socks_options, auth)` to serve SOCKS5 alongside
+Use `http::serve_gateway(listener, routes, gateway_options, socks_options, auth)`, with `auth` an
+`authentication_policy`, to serve SOCKS5 alongside
 HTTP/1.1, HTTP/2 prior knowledge and HTTPS. It parses any required PROXY header before reading the first
 application byte. SOCKS5 commands, access checks, authentication policies and trusted client metadata use
 the same server as `proxy::serve()`. The SOCKS5 connection limit covers the whole shared listener. Pass the
@@ -131,14 +182,26 @@ SOCKS5 options and authentication policy directly to `serve_gateway()`; it owns 
 
 ## Wire format and errors
 
-The protocol functions take wire bytes as `std::span<const std::byte>` and return them as
-`std::vector<std::byte>` (`encode_udp` returns one vector per fragment); credentials stay text. `frame_size` gives the next required prefix length
-without consuming input. `decode_udp` borrows its input payload as a span. `reassembler::push` returns an owned datagram
-when the sequence is complete. A gap, changed destination, expired deadline or size violation discards the queue.
-The timeout may be increased. The minimum is five seconds.
+`handshake_options` sets the frame sizes (`max_greeting_bytes`, `max_auth_bytes`, `max_request_bytes`) and phase
+timeouts (`negotiation_timeout`, `authentication_timeout`, `request_timeout`) in the table above.
+
+The SOCKS5 codec is in `proxy::socks5::wire`, for tools and custom relays; the client and server use it
+internally. Its functions take wire bytes as `std::span<const std::byte>` and return them as
+`std::vector<std::byte>` (`encode_udp` returns one vector per fragment); credentials stay text. `frame_size(phase,
+bytes)` gives the next required prefix length without consuming input. `greeting`, `select_method`,
+`encode_credentials`/`decode_credentials`, `encode_request`/`decode_request` (a `request_frame`) and
+`encode_reply`/`decode_reply` (a `reply_frame`) cover the TCP messages; an empty host encodes as `0.0.0.0`.
+`decode_udp` returns a `udp_fragment` that borrows its input payload as a span. `encode_udp(target, data, mtu)`
+throws `std::invalid_argument` for an MTU above 65,535 or below the header size and `std::system_error`
+(`message_size`) for data that needs more than 127 fragments. `reassembler(limit, timeout)` takes a limit up to
+65,535 bytes and a timeout from five seconds to 24 hours (`std::invalid_argument` otherwise); `push` returns an
+owned datagram when the sequence is complete. A gap, changed destination, expired deadline or size violation
+discards the queue. Malformed peer input throws `std::system_error` with `protocol_error` or the mapped reply code;
+invalid caller values throw `std::invalid_argument`.
 
 `make_error_code(reply)` maps the nine replies in wire order to success, I/O error, permission denied, network
 unreachable, host unreachable, connection refused, timeout, operation unsupported and address family unsupported.
+`reply` is an error code enum, so `std::error_code error = proxy::reply::denied;` compiles.
 `to_reply` maps equivalent system errors back and uses general failure for other errors. Coroutine operations
 throw on failure and work with `pace::as_result`. Keep each stream and borrowed buffer alive and unmoved through
 the operation. TCP permits one reader and one writer. A TLS tunnel serializes operations.
@@ -152,19 +215,26 @@ Set `chain::quic_trust` to a borrowed `tls::config` with ALPN `h3` to configure 
 `chain::quic_transport` holds the transport options for the outer MASQUE connection.
 For SOCKS chains, `associate(target)` and `associate()` both open a UDP ASSOCIATE chain. A CONNECT-UDP
 association preserves `send_to`, `receive_from`, and `close`, and `send_to` requires the original target.
-`max_payload_size()` reports the tunnel's limit and oversize sends throw `std::length_error`.
+`max_payload_size()` reports the tunnel's limit and oversize sends throw `std::system_error` with
+`std::errc::message_size`.
 
 When an HTTP/3 request finishes through a CONNECT-UDP tunnel, cancellation of the relay preserves the response
 even if a pending capsule write resets the tunnel stream.
 
 `connect_udp_template` expands and parses the configured path and query, including comma-separated simple
-expressions such as `{target_host,target_port}`. Decimal ports can have leading zeros.
+expressions such as `{target_host,target_port}`. Decimal ports can have leading zeros. The default pattern is
+`default_connect_udp_template` (`/.well-known/masque/udp/{target_host}/{target_port}/`); `expand(target)` builds a
+path and `parse(path)` returns the target or nothing. An invalid pattern throws `std::invalid_argument`, also when a
+chain's `connect_udp_path` is used.
 
 The server uses `connect_udp(options)` and shares its session limit across handler copies. It normalizes numeric
 literals, including IPv4-mapped IPv6, before calling `authorize`. Candidate numeric endpoints must pass
 `authorize_endpoint` or, when unset, the allow decision from `authorize`. The endpoint check uses only the allow decision. Idle expiry or a terminal UDP error ends the session and releases its HTTP stream.
 A missing or truncated Context ID is a protocol error. Unrecognized nonzero Context IDs are ignored. It returns 400 for malformed
 targets, 403 for policy rejection, 407 for failed authentication, 502 for unavailable destinations or
-DNS failures, and 503 when the session limit is reached. Authorization denies by default.
+DNS failures, and 503 when the session limit is reached. `authenticate`, `authorize` and `authorize_endpoint` may
+be plain functions or coroutines. An empty `authorize` allows only authenticated callers (an `authenticate`
+callback is set) and denies everything otherwise, matching the SOCKS rule that an unauthenticated server needs a
+policy; there is no loopback exception, because a handler does not know its listener.
 `udp_dns_transport(chain)` supplies a UDP upstream for a DNS resolver with explicitly configured servers.
 See [CONNECT-UDP](../../guides/connect-udp.md).

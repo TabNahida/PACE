@@ -782,7 +782,7 @@ bool decode_into(message& m, std::string_view packet, const question* expected, 
                 }
                 else
                 {
-                    record rr{std::move(owner), static_cast<record_type>(type), ttl, {}};
+                    record rr{std::move(owner), static_cast<record_type>(type), std::chrono::seconds(ttl), {}};
                     decode_data(data, rr);
                     if (section == 0)
                     {

@@ -1,4 +1,4 @@
-<!-- source-hash: 65d8790b9cfd -->
+<!-- source-hash: 7f266226361f -->
 # SOCKS5 与出站代理链
 
 [English](README.md) · [参考手册](../README.zh.md) · [客户端与服务端教程](../../tutorial/15-socks5.zh.md)
@@ -16,17 +16,33 @@ CONNECT 接受 HTTP/1.0 和 HTTP/1.1 的状态行。状态码后可以直接结�
 CONNECT 校验状态行与全部头字段，临时应答与最终应答的头部合计不得超过 16 KiB。最终成功应答头部之后的字节都会交给隧道，
 包括同一次读取收到的数据。
 
-`co_await chain.connect(target)` 返回只能移动、满足 `pace::byte_stream` 的 `proxy::stream`。
-`tcp::connect(host, port, {.proxy = chain})` 返回相同类型。TLS 重载接受目标、预期证书名称和 `{.proxy = chain}`。
-嵌套的 `client` 字段可设置上下文、截止时间、取消、TLS 信任和首跳套接字选项。HTTP/1 客户端选项和 HTTP/2、
-HTTP/3 的 URL limits 均接受 `.proxy = &chain`。WebSocket 可调用 `websocket::connect(peer, authority, {.proxy = chain})`。
-客户端的超时、截止时间和取消令牌同时覆盖建隧道和 Upgrade 握手。
+`co_await chain.connect(target, client_options)` 返回只能移动、满足 `pace::byte_stream` 的 `proxy::stream`。
+`client_options::transport` 作用于首跳套接字；设置 `client_options::context` 时，它必须是正在运行的上下文。
+`tcp::connect(host, port, {.proxy = chain})` 返回相同类型。TLS 重载接受目标、预期证书名称和 `{.proxy = chain}`，
+并用 `client.tls` 验证源站。`proxy::connect_options` 以 `std::reference_wrapper<const chain>` 持有链：它只能绑定具名的链，
+因此 `{.proxy = proxy::chain{urls}}` 无法编译；它没有默认值，因此 `tcp::connect(endpoint, {})` 仍选择直连重载。链必须比操作长寿。
+嵌套的 `client` 字段可设置上下文、TLS 信任和首跳套接字选项；截止时间和取消来自外层操作。HTTP/1 客户端选项和 HTTP/2、
+HTTP/3 的 URL limits 均接受 `.proxy = &chain`。WebSocket 可调用 `websocket::connect(peer, authority, {.proxy = chain})`，
+外层截止时间同时覆盖建隧道和 Upgrade 握手。
+
+`proxy::stream` 提供 `remote_endpoint()`（首跳：隧道的代理，或已接受连接的客户端）、`local_endpoint()`、
+`selected_protocol()`（最外层 TLS 的 ALPN）和 `supports_concurrent_io()`（明文 TCP 隧道为 true）。
+`start_tls(peer, trust)` 在隧道内执行经过验证的 TLS 客户端握手，`trust` 为空时使用系统信任。`close_gracefully(timeout)`
+与 `tcp::stream` 一样先半关闭再排空。公开构造函数 `stream(tcp::stream, pre_read)` 包装已连接或已接受的套接字，
+并先回放 `pre_read`。被移出的流只能析构、被赋值，或调用 `is_open()`、`close()` 和 `context()`。
 HTTP/3 通过 SOCKS UDP 关联或 CONNECT-UDP 隧道通信。
 
-空链表示直连。调用 `chain::from_environment(destination, secure)` 或启用统一客户端的环境代理选项时，
-才读取环境变量。HTTPS 目标先查 HTTPS_PROXY，HTTP 目标先查 HTTP_PROXY，然后都查 ALL_PROXY。NO_PROXY 可包含域名后缀、IP 字面量及可选端口、CIDR 网段
+空链表示直连。调用 `chain::from_environment(destination, scheme)`（`scheme` 默认为 `"http"`，TLS 源站传入 `"https"`）
+或启用统一客户端的环境代理选项时，才读取环境变量。某个协议先查 `<scheme>_proxy`，再查 `<SCHEME>_PROXY`，然后都回退到
+`all_proxy`/`ALL_PROXY`。设置了 `REQUEST_METHOD` 时忽略大写的 `HTTP_PROXY`：在 CGI 下它来自请求的 `Proxy` 头（httpoxy，
+CVE-2016-5385），curl 和 Go 也这样处理。无效的协议名抛出 `std::invalid_argument`。NO_PROXY 可包含域名后缀、IP 字面量及可选端口、CIDR 网段
 或通配符 `*`，各项用逗号分隔。数字地址按字节匹配，IPv4 映射的 IPv6 地址也可匹配 IPv4 规则。域名后缀按标签边界
 匹配，忽略 ASCII 大小写，也接受末尾的根域点号。小写环境变量优先。链、信任配置和反应器必须在使用期间保持有效。
+
+`chain(urls)` 和 `append(url)` 遇到缺少或不支持的协议、路径、查询串或片段、没有密码的用户信息，或超过 255 字节的凭据时，
+抛出 `std::invalid_argument`。`append(url, policy)` 为 SOCKS 跳点接受任意认证策略，URL 不是 SOCKS 或含用户信息时抛出
+`std::invalid_argument`。`chain::handshake` 保存每个 SOCKS 跳点的 `handshake_options`，其 `request_timeout` 也限制
+HTTP CONNECT 交换。
 
 建立隧道时，启用 HTTP/2 的客户端在 HTTPS 代理跳的 ALPN 中提供 `h2` 和 `http/1.1`。代理选中 `h2` 时
 使用普通 HTTP/2 CONNECT。通过 HTTP/1 URL 接口访问 `http://` 源站时，最后一跳 HTTP 或 HTTPS 代理接收绝对形式的
@@ -40,7 +56,7 @@ HTTP/3 通过 SOCKS UDP 关联或 CONNECT-UDP 隧道通信。
 
 ## 命令与认证
 
-`proxy::open(proxy_address, command, target, authentication, limits)` 完成方法协商，返回的 `connection` 包含流和
+`proxy::open(proxy_address, command, target, authentication, handshake_options)` 完成方法协商，返回的 `connection` 包含流和
 第一次应答的绑定地址。CONNECT 成功后即可传输数据。BIND 先返回监听地址，再等待
 `receive_reply(connection.transport)` 获取已接入的对端。UDP ASSOCIATE 使用声明的客户端 UDP 端点或通配地址。
 将控制连接传给 `udp_association::attach`，也可以直接等待 `chain.associate()`。用 `send_to(bytes, target, mtu)`
@@ -49,17 +65,26 @@ HTTP/3 通过 SOCKS UDP 关联或 CONNECT-UDP 隧道通信。
 若要声明具体的客户端端点，先在控制连接所在的反应器上绑定 UDP 套接字，再将其地址和端口传给 `open`。
 调用 `udp_association::attach(connection, socket)` 时移入同一个套接字。
 多跳链路的 `send_to` 会算入每跳 SOCKS 头和保护封装的开销，然后在最后一跳分片。每次发送最多 127 个包，
-按包数乘以 MTU 预留的线上字节数最多为 1 MiB。MTU 容不下头部或发送超限时抛出 `std::length_error`。
+按包数乘以 MTU 预留的线上字节数最多为 1 MiB。MTU 超过 65,535 或容不下头部时抛出 `std::invalid_argument`；
+发送超出任一上限时抛出带 `std::errc::message_size` 的 `std::system_error`。`uses_quic_datagrams()` 表示 CONNECT-UDP
+关联是否以 QUIC DATAGRAM 帧发送 HTTP/3 数据报。被移出的关联只能析构、被赋值或关闭。
 
-`authentication{method1, method2}` 按构造顺序确定服务端优先级。两端默认使用 `no_auth`。自定义方法声明单字节
-静态 `id`，其 const 成员 `authenticate(stream&, side, std::size_t maximum)` 返回 `task<std::string>`，其中包含
-认证身份。客户端的 `password_method` 发送 RFC 1929 凭据，服务端等待 `verify(const credentials&)` 的结果。
+`authentication{method1, method2}` 按构造顺序确定服务端优先级。两端默认使用 `no_auth`。自定义方法须满足
+`authentication_method` 概念：单字节静态 `id`（0–254，同一策略内不重复），以及返回 `task<std::string>`（认证身份）的 const 成员
+`authenticate(stream&, role, std::size_t maximum)`；`role::client` 或 `role::server` 表示在哪一端运行。子协商依赖命令的方法
+（如 `gss_method` 处理 UDP）还提供 `authenticate(stream&, role, std::size_t, command)`，满足 `command_aware_method`，
+`negotiate` 会传入命令。完整的策略满足 `authentication_policy`：返回身份的 const `negotiate(stream&, role, handshake_options, command)`
+和常量 `requires_authentication`。`authentication<Methods...>` 在没有任何方法是 `no_auth`（id 0）时将其设为 true，
+因此 id 非零的自定义方法视为会认证对端。`serve`、`serve_gateway`、`open` 和 `chain::append` 用 `static_assert` 检查策略，
+并指出缺少的成员。
+客户端的 `password_method` 发送 RFC 1929 凭据 `login`。服务端接受 `verify(const password_request&)` 返回 true 的对端；
+请求包含 `login` 和客户端的 `source` 端点。`verify` 为空时拒绝所有人，它可以是普通函数，也可以是返回 `task<bool>` 的协程。
 用户名与密码在 SOCKS 传输层上以明文传输。
 可调用 `chain.append(url, authentication{method1, method2})` 为单个 SOCKS 节点指定认证策略。
 
 `gss_method` 接受形如 `socks@proxy.example` 的服务名，使用默认的发起方凭据和服务端的接收方凭据。
 Linux、BSD 使用系统 GSS 库，macOS 使用 GSS.framework，Windows 使用 Kerberos SSPI。
-可选择仅认证（明文数据扩展）、完整性、机密性或选择性保护。客户端要求对端采用指定级别。
+可通过 `gss_protection` 选择仅认证（明文数据扩展）、完整性、机密性或选择性保护。客户端要求对端采用指定级别。
 选择性模式以每条出站记录的字节（`std::span<const std::byte>`）调用 `encrypt`，决定是否加密，默认加密。保护范围包括命令、应答、中继字节流和 UDP 包。
 TCP 按顺序验证记录。UDP ASSOCIATE 在重放窗口内接受通过认证的跳号和乱序数据报。
 POSIX 客户端向系统 GSS 库请求重放保护。Windows 客户端为 UDP 关联使用 SSPI Kerberos 的
@@ -70,24 +95,34 @@ Windows 上受保护的 UDP 需要 RFC 4121 封装令牌，例如使用 AES 加�
 
 ## 服务端策略
 
-`serve(listener, options, authentication)` 在监听器的反应器上接受连接，并等待子任务结束。
+`serve(listener, options, authentication)` 在监听器的反应器上接受连接，并等待子任务结束。无效的选项（没有允许的命令、
+连接上限为零、超时或速率不为正、帧大小低于协议最小值）在开始服务时抛出 `std::invalid_argument`。
 
-`no_auth` 与空的 `authorize` 回调同时使用时，**监听器必须绑定环回地址**。在此配置下监听通配地址或非环回地址，
-启动会失败。若需监听其他接口，请提供授权策略、只使用要求认证的方法，或显式设置 `allow_open_relay = true`。
+**服务端默认只处理 CONNECT。** BIND 会在服务端打开监听套接字，UDP ASSOCIATE 会打开 UDP 中继，需要时请在
+`allowed_commands` 中启用，例如 `{.allowed_commands = {proxy::command::connect, proxy::command::udp_associate}}`。
+其他命令在调用 `authorize` 之前即以 `reply::command_unsupported` 应答。
 
-`authorize` 接收 TCP 来源、认证用户、命令和请求中的目标。返回 `access_decision` 可拒绝请求、改写目标或选择出站接口。
-改写和解析后，`authorize_endpoint` 检查每个 CONNECT 或 UDP 数字目标，以及 BIND 接受的对端。
+`no_auth` 与空的 `authorize` 回调同时使用时，**监听器必须绑定环回地址**。该检查由策略类型的 `requires_authentication`
+推导，而非调用方设置的标志。在此配置下监听通配地址或非环回地址，启动会失败。若需监听其他接口，请提供授权策略、
+只使用要求认证的方法，或显式设置 `allow_open_relay = true`。因此服务端启动后，空的 `authorize` 允许所有到达它的请求。
+
+`authorize` 接收 TCP 来源、认证用户、命令和请求中的目标。返回 `access_decision` 可准许请求（`allow = true`）、改写目标或选择出站接口；
+默认构造的决定表示拒绝。改写和解析后，`authorize_endpoint` 检查每个 CONNECT 或 UDP 数字目标，以及 BIND 接受的对端。
 若未设置此回调，PACE 会将数字端点传给 `authorize`，只采用其 `allow` 结果。两个阶段都把 IPv4 映射的
-IPv6 地址转换成 IPv4。`in_subnet` 根据 CIDR 匹配数字地址。
+IPv6 地址转换成 IPv4。这两个回调与 CONNECT-UDP 的回调一样都是 `policy_callback`：可赋值普通函数，也可赋值返回
+`task<access_decision>` 或 `task<bool>` 的协程，策略因此可以查询数据库而不阻塞反应器。`in_subnet(host, cidr)` 根据 CIDR
+匹配数字地址，主机名返回 false，格式错误的网段抛出 `std::invalid_argument`。PACE 本身不过滤环回、链路本地或元数据地址，
+请在 `authorize_endpoint` 中处理。
 
 UDP 在建立关联时以及每个完整数据报发出前进行授权。入口数据报必须符合声明的来源地址与非零端口。
 通配地址使用 TCP 对端 IP。端口未指定时，转发首个已授权的完整数据报后才固定来源端口。
 BIND 在第二次应答前检查已接受的对端，控制连接关闭时会关闭临时监听器。
 
-`bytes_per_second` 对同一用户的所有连接、两个方向共用一个速率预算。未认证的连接共用一个预算。
+`bytes_per_second`（可选速率，为空表示不限）对同一用户的所有连接、两个方向共用一个速率预算。未认证的连接共用一个预算。
 TCP 中继会排队等待，每个连接的每个方向最多有一次待写入操作，因此 TCP 积压量受 `max_connections` 限制。
 用户队列中已有至少 64 次待写入操作时，服务端会丢弃新的 UDP 数据报。取消等待会退出队列。
-`before_write` 可挂起以执行自定义限速。
+`before_write` 接收 `access_request`、方向（`a_to_b` 为客户端到目标）和字节数，可挂起以执行自定义限速。
+已建立的 TCP 中继在两个方向都没有流量 5 分钟后结束（`relay.idle_timeout`，设为空的 optional 可关闭）。
 在 Linux 上，默认情况下，不限速的 TCP 中继在交付已缓冲的输入后，若两端都是明文 TCP 流，则使用 splice。
 TLS 或 GSS 保护的流使用复制转发。设置 `relay.splice = false` 可让所有流都使用复制转发。
 `report` 接收请求、传输完成后的字节计数和错误。`handoff` 接管非 SOCKS 的 TCP 连接及已读首字节（以 `std::vector<std::byte>` 交出所有权）。
@@ -98,26 +133,36 @@ TLS 或 GSS 保护的流使用复制转发。设置 `relay.splice = false` 可�
 |:--|:--|
 | 问候 / 认证 / 请求帧 | 257 / 65,539 / 262 字节 |
 | 协商 / 认证 / 请求超时 | 5 / 10 / 10 秒 |
-| 服务端握手总时限 / BIND 等待 / UDP 空闲 | 30 / 60 / 120 秒 |
+| 服务端握手总时限 / BIND 等待 / UDP 空闲 / TCP 中继空闲 | 30 / 60 / 120 / 300 秒 |
 | 服务端并发连接 | 256 |
 | 重组载荷 / 时限 / 分片数 | 65,535 字节 / 5 秒 / 127 |
 | 每个关联、每种地址族的 UDP 目标上限 | 1,024 |
 
 ### HTTP 和 SOCKS5 共用端口
 
-调用 `http::serve_gateway(listener, routes, gateway_options, socks_options, auth)`，可在 SOCKS5 的同一
+调用 `http::serve_gateway(listener, routes, gateway_options, socks_options, auth)`（`auth` 为 `authentication_policy`），可在 SOCKS5 的同一
 端口提供 HTTP/1.1、先验知识 HTTP/2 和 HTTPS。网关先解析必需的 PROXY 头部，再读取应用首字节。SOCKS5 的命令、
 访问检查、认证策略和可信客户端信息沿用 `proxy::serve()` 的实现。SOCKS5 连接上限适用于整个监听器。将
 SOCKS5 选项和认证策略直接交给 `serve_gateway()`，由它负责协议移交。[网关参考](../gateway/README.zh.md)
 
 ## 线格式与错误
 
-协议函数以 `std::span<const std::byte>` 接收线上字节，以 `std::vector<std::byte>` 返回（`encode_udp` 每个分片一个 vector）；凭据仍是文本。`frame_size` 返回下一步所需的前缀长度，不消耗输入。
-`decode_udp` 以 span 借用输入中的载荷，`reassembler::push` 在序列完整时返回拥有载荷的数据报。
-遇到序号不连续、目标变更、超时或超出容量时丢弃整个队列。重组超时可调大，下限为五秒。
+`handshake_options` 设置上表中的帧大小（`max_greeting_bytes`、`max_auth_bytes`、`max_request_bytes`）和各阶段超时
+（`negotiation_timeout`、`authentication_timeout`、`request_timeout`）。
+
+SOCKS5 编解码位于 `proxy::socks5::wire`，供工具和自定义中继使用，客户端和服务端内部也使用它。函数以
+`std::span<const std::byte>` 接收线上字节，以 `std::vector<std::byte>` 返回（`encode_udp` 每个分片一个 vector）；凭据仍是文本。
+`frame_size(phase, bytes)` 返回下一步所需的前缀长度，不消耗输入。`greeting`、`select_method`、
+`encode_credentials`/`decode_credentials`、`encode_request`/`decode_request`（返回 `request_frame`）和
+`encode_reply`/`decode_reply`（返回 `reply_frame`）覆盖 TCP 报文；空主机编码为 `0.0.0.0`。`decode_udp` 返回以 span
+借用输入载荷的 `udp_fragment`。`encode_udp(target, data, mtu)` 在 MTU 超过 65,535 或小于头部时抛出 `std::invalid_argument`，
+数据需要超过 127 个分片时抛出 `std::system_error`（`message_size`）。`reassembler(limit, timeout)` 接受不超过 65,535 字节的上限
+和五秒到 24 小时的超时（否则抛出 `std::invalid_argument`）；`push` 在序列完整时返回拥有载荷的数据报。
+遇到序号不连续、目标变更、超时或超出容量时丢弃整个队列。对端输入格式错误时抛出带 `protocol_error` 或对应应答码的
+`std::system_error`，调用方传入的无效值抛出 `std::invalid_argument`。
 
 `make_error_code(reply)` 按线上的顺序将九种应答映射为成功、I/O 错误、权限不足、网络不可达、主机不可达、
-连接被拒、超时、不支持的操作及不支持的地址族。`to_reply` 将等价的系统错误映射回应答码，其他错误返回一般失败。
+连接被拒、超时、不支持的操作及不支持的地址族。`reply` 是错误码枚举，因此 `std::error_code error = proxy::reply::denied;` 可以编译。`to_reply` 将等价的系统错误映射回应答码，其他错误返回一般失败。
 协程操作在失败时抛出异常，可配合 `pace::as_result`。流和借用的缓冲区在操作期间必须有效且不得移动。
 TCP 可同时进行一次读和一次写，经过 TLS 隧道时需要串行操作。
 
@@ -130,18 +175,22 @@ TCP 可同时进行一次读和一次写，经过 TLS 隧道时需要串行操�
 `chain::quic_transport` 设置外层 MASQUE 连接的传输选项。
 对于 SOCKS 链路，`associate(target)` 和 `associate()` 都建立 UDP ASSOCIATE 链路。CONNECT-UDP
 关联同样支持 `send_to`、`receive_from` 和 `close`，调用 `send_to` 时须指定原目标。
-`max_payload_size()` 返回隧道上限，发送超限时抛出 `std::length_error`。
+`max_payload_size()` 返回隧道上限，发送超限时抛出带 `std::errc::message_size` 的 `std::system_error`。
 
 通过 CONNECT-UDP 隧道发出的 HTTP/3 请求完成后，即使取消中继时尚未完成的胶囊写入导致隧道流重置，
 客户端也会返回已收到的响应。
 
 `connect_udp_template` 展开和解析配置的路径和查询串，支持 `{target_host,target_port}` 等用逗号
-分隔变量的简单表达式。十进制端口号可以有前导零。
+分隔变量的简单表达式。十进制端口号可以有前导零。默认模板为 `default_connect_udp_template`
+（`/.well-known/masque/udp/{target_host}/{target_port}/`）；`expand(target)` 生成路径，`parse(path)` 返回目标或空值。
+模板无效时抛出 `std::invalid_argument`，使用链的 `connect_udp_path` 时也是如此。
 
 服务端使用 `connect_udp(options)`，处理器副本共享会话上限。调用 `authorize` 前会规范化数字地址，
 包括 IPv4 映射的 IPv6 地址。候选数字端点必须通过 `authorize_endpoint`。未设置该回调时，
 以 `authorize` 的允许决定为准。端点检查只使用允许决定。空闲超时或 UDP 发生不可恢复的错误时，
 会话结束，并释放 HTTP 流。缺失或截断的 Context ID 属于协议错误，未知的非零 Context ID 会被忽略。目标有误时返回 400，策略拒绝时返回 403，认证失败时返回 407，
-目标不可用或 DNS 解析失败时返回 502，达到会话上限时返回 503。默认拒绝授权。
+目标不可用或 DNS 解析失败时返回 502，达到会话上限时返回 503。`authenticate`、`authorize` 和 `authorize_endpoint`
+可以是普通函数或协程。`authorize` 为空时只允许已认证的调用方（设置了 `authenticate` 回调），否则全部拒绝，这与 SOCKS
+未认证服务端须提供策略的规则一致；由于处理器不知道自己的监听器，这里没有环回例外。
 `udp_dns_transport(chain)` 可为显式配置服务器地址的 DNS 解析器提供 UDP 上游。
 见 [CONNECT-UDP](../../guides/connect-udp.zh.md)。

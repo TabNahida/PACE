@@ -156,7 +156,7 @@ std::string stream::selected_protocol() const
     return {};
 }
 
-tcp::endpoint stream::peer_endpoint() const
+tcp::endpoint stream::remote_endpoint() const
 {
     return impl_->peer;
 }
@@ -283,7 +283,7 @@ std::size_t stream::packet_capacity(std::size_t mtu) const
 {
     if (mtu > 65535)
     {
-        throw std::length_error("invalid SOCKS5 packet MTU");
+        throw std::invalid_argument("invalid SOCKS5 packet MTU");
     }
     return impl_->capacity ? impl_->capacity(mtu) : mtu;
 }
@@ -353,7 +353,7 @@ task<std::size_t> stream::read_impl(std::span<std::byte> bytes, bool interruptib
             {
                 throw std::system_error(std::make_error_code(std::errc::protocol_error));
             }
-            record.resize(frame_size(phase::gss, as_bytes(record)));
+            record.resize(socks5::wire::frame_size(socks5::wire::phase::gss, as_bytes(record)));
             co_await state.read_exact(as_writable_bytes(record).subspan(4), interruptible);
             state.pending = state.unwrap(record, false);
             state.offset = 0;
@@ -423,7 +423,7 @@ task<void> stream::start_proxy_tls(std::string peer, const tls::config* trust, b
 #endif
 }
 
-task<std::vector<std::byte>> read_frame(stream& transport, phase kind, std::size_t maximum)
+task<std::vector<std::byte>> detail::read_frame(stream& transport, socks5::wire::phase kind, std::size_t maximum)
 {
     std::vector<std::byte> wire;
     for (;;)

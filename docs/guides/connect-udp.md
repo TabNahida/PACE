@@ -36,14 +36,14 @@ certificate using system trust by default. Set `route.trust` for HTTPS or `route
 application trust. For MASQUE, supply a `tls::config` with ALPN `h3`. Keep both borrowed configurations alive
 while the route is in use. Set `route.quic_transport` to tune the outer MASQUE connection.
 
-To use your DNS resolver through the route, set `dns::options::servers` to an explicit numeric DNS endpoint
-and `dns::options::upstream = proxy::udp_dns_transport(route)`. For an HTTP/3 origin, pass `.proxy = &route`
+To use your DNS resolver through the route, set `dns::resolver_options::servers` to an explicit numeric DNS endpoint
+and `dns::resolver_options::upstream = proxy::udp_dns_transport(route)`. For an HTTP/3 origin, pass `.proxy = &route`
 in the HTTP/3 URL options. Pass the origin's TLS configuration and, if needed, set `limits::quic_transport`
 or `pool_options::http3_transport` for its QUIC settings. The outer MASQUE hop supports IPv4 and IPv6.
 
 The tunnel must carry a 1,200-byte inner UDP payload in each direction. When outer QUIC DATAGRAM capacity
 depends on path MTU discovery, PACE waits for transport events within the proxy request budget
-(`route.limits.request`, 10 seconds by default). A peer limit below the required size gives `message_size`.
+(`route.handshake.request_timeout`, 10 seconds by default). A peer limit below the required size gives `message_size`.
 Exhausting the request budget gives `timed_out`.
 
 The first larger outer probe targets a 1,252-byte UDP payload. This fits an IP MTU of 1,280 bytes on IPv4

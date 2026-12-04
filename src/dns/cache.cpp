@@ -56,7 +56,7 @@ std::optional<cache_entry> cache::implementation::get(
     );
     for (auto& rr : entry.value.records)
     {
-        rr.ttl = static_cast<std::uint32_t>(std::min(std::chrono::seconds(rr.ttl), remaining).count());
+        rr.ttl = std::min(rr.ttl, remaining);
     }
     return entry;
 }

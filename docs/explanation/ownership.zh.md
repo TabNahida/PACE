@@ -1,4 +1,4 @@
-<!-- source-hash: 5dfa502c7172 -->
+<!-- source-hash: 2f1d56f6bac9 -->
 # 所有权与生命周期
 
 [English](ownership.md) · [设计说明](README.zh.md)
@@ -84,7 +84,8 @@ io.spawn([&config]() -> pace::task<void> { co_await serve(config); }());  // 错
 
 选项结构体从不持有引用。操作只借用的大型配置以 `const T*` 字段传入（`tls::config`、`proxy::chain`、
 `quic::transport_options`）：被指向的对象必须比操作活得久，空指针选择文档规定的默认值。连接池、监听器和服务端
-比创建它们的调用活得更久，它们会复制或持有自己保留的配置。
+比创建它们的调用活得更久，它们会复制或持有自己保留的配置。`proxy::connect_options::proxy` 通过
+`std::reference_wrapper` 借用链，它只能绑定具名的链，因为代理版重载没有直连模式。
 
 ## 结果拥有自己的数据
 
@@ -104,7 +105,9 @@ io.spawn([&config]() -> pace::task<void> { co_await serve(config); }());  // 错
 - `channel` 和 `snapshot`：副本是同一个队列或同一个已发布值的句柄；
 - `cancellation_source` 和 `cancellation_token`：副本观察同一个取消状态；
 - 许多连接同时使用、通过 `std::shared_ptr` 持有的配置：密码学身份与信任库、ECH 密钥、ClientHello 模板，以及
-  TCP 流收到的 `proxy_protocol::header`。
+  TCP 流收到的 `proxy_protocol::header`；
+- `dns::cache`，其副本是 runtime 各 worker 共享的同一缓存；`proxy::policy_callback`，其副本共享同一个存储的可调用对象
+  （进行中的调用会让它保持存活）。
 
 其余一切都只有单一所有者。
 

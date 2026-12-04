@@ -1,55 +1,122 @@
 #pragma once
+#ifdef PACE_HAS_PROXY
+#include <pace/net/tcp.hpp>
+#include <pace/proxy/policy_callback.hpp>
 #include <pace/proxy/stream.hpp>
 #include <pace/runtime/operation.hpp>
 
 #include <array>
+#include <chrono>
+#include <concepts>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <span>
+#include <string>
 #include <tuple>
+#include <type_traits>
+#include <utility>
 
 namespace pace::proxy
 {
-struct handshake_limits
+/// SOCKS5 handshake bounds. The sizes bound each frame either peer may send or receive; the timeouts bound method
+/// negotiation, authentication and the command exchange. Sizes must be at least the protocol minimum and timeouts
+/// positive.
+struct handshake_options
 {
-    std::size_t greeting_bytes = 257, auth_bytes = 65539, request_bytes = 262;
-    std::chrono::milliseconds negotiation{5000}, authentication{10000}, request{10000};
+    std::size_t max_greeting_bytes = 257;
+    std::size_t max_auth_bytes = 65539;
+    std::size_t max_request_bytes = 262;
+    std::chrono::milliseconds negotiation_timeout{5000};
+    std::chrono::milliseconds authentication_timeout{10000};
+    std::chrono::milliseconds request_timeout{10000};
 };
-enum class side
+
+/// Which end of the SOCKS connection an authentication step runs on.
+enum class role
 {
     client,
     server
 };
+
+/// One SOCKS5 authentication method: a one-byte method `id` (0 to 254, distinct within a policy) and a const
+/// `authenticate(stream&, role, std::size_t maximum)` that runs the method's subnegotiation with frames of at most
+/// `maximum` bytes and returns the authenticated identity (empty for none). A method whose id is not 0 counts as
+/// authenticating its peer.
 template <class Method>
-concept authentication_method = requires(const Method& method, stream& conn, side role, std::size_t maximum) {
+concept authentication_method = requires(const Method& method, stream& conn, role as, std::size_t maximum) {
     { Method::id } -> std::convertible_to<std::uint8_t>;
-    { method.authenticate(conn, role, maximum) } -> std::same_as<task<std::string>>;
+    { method.authenticate(conn, as, maximum) } -> std::same_as<task<std::string>>;
 };
 
+/// An authentication method whose subnegotiation depends on the command that follows, such as gss_method, which
+/// protects UDP ASSOCIATE datagrams. authentication::negotiate passes the command as a fourth argument.
+template <class Method>
+concept command_aware_method =
+    authentication_method<Method>
+    && requires(const Method& method, stream& conn, role as, std::size_t maximum, command cmd) {
+           { method.authenticate(conn, as, maximum, cmd) } -> std::same_as<task<std::string>>;
+       };
+
+/// A whole authentication policy, such as authentication<Methods...>: a const
+/// `negotiate(stream&, role, handshake_options, command)` returning the identity, and a constant
+/// `requires_authentication` that is true only when the policy rejects every unauthenticated peer. The SOCKS server
+/// derives its open-relay check from it.
+template <class Policy>
+concept authentication_policy =
+    requires(const Policy& policy, stream& conn, role as, handshake_options options, command cmd) {
+        { policy.negotiate(conn, as, options, cmd) } -> std::same_as<task<std::string>>;
+        { std::bool_constant<Policy::requires_authentication>{} };
+    };
+
+/// No authentication (method 0).
 struct no_auth
 {
     static constexpr std::uint8_t id = 0;
 
-    task<std::string> authenticate(stream&, side, std::size_t) const
+    task<std::string> authenticate(stream&, role, std::size_t) const
     {
         co_return std::string{};
     }
 };
 
+/// What a server's password check sees.
+struct password_request
+{
+    credentials login;
+    /// The client: the socket peer, or the client a trusted PROXY header reports.
+    tcp::endpoint source;
+};
+
+/// RFC 1929 username and password (method 2). A client sends `login`; a server accepts the peers for which `verify`
+/// answers true, and an empty `verify` rejects everyone. `verify` may be a plain function or a coroutine.
 struct password_method
 {
     static constexpr std::uint8_t id = 2;
-    credentials login;
-    std::function<task<bool>(const credentials&)> verify;
-    task<std::string> authenticate(stream& conn, side role, std::size_t maximum) const;
+    credentials login{};
+    policy_callback<bool(const password_request&)> verify{};
+    task<std::string> authenticate(stream& conn, role as, std::size_t maximum) const;
 };
 
-using authenticator = std::function<task<std::string>(stream&, side, handshake_limits)>;
+namespace detail
+{
+task<std::uint8_t> negotiate_method(stream& conn, role as, std::span<const std::byte> ids, std::size_t maximum);
+} // namespace detail
 
-task<std::uint8_t> negotiate_method(stream& conn, side role, std::span<const std::byte> ids, std::size_t maximum);
-
-/// Server preference follows constructor order. Own the policy while negotiations are in progress.
-template <authentication_method... Methods>
+/// An authentication policy offering `Methods` in constructor order; a server prefers the first method that the
+/// client also offers. Keep the policy alive while negotiations are in progress.
+template <class... Methods>
 class authentication
 {
+    static_assert(sizeof...(Methods) > 0, "proxy::authentication needs at least one method");
+    static_assert(
+        (authentication_method<Methods> && ...),
+        "proxy::authentication: every method must satisfy proxy::authentication_method (a static std::uint8_t id and "
+        "a const authenticate(stream&, role, std::size_t) returning task<std::string>)"
+    );
+
 public:
+    /// True when no method is no_auth (id 0): every peer must authenticate.
     static constexpr bool requires_authentication = ((Methods::id != no_auth::id) && ...);
 
     explicit authentication(Methods... methods)
@@ -57,39 +124,41 @@ public:
     {
     }
 
+    /// Negotiates a method and runs it, each within its handshake timeout. `cmd` reaches command-aware methods.
     task<std::string> negotiate(
         stream& conn,
-        side role,
-        handshake_limits limits = {},
+        role as,
+        handshake_options options = {},
         command cmd = command::connect
     ) const
     {
         const std::array<std::byte, sizeof...(Methods)> ids{static_cast<std::byte>(Methods::id)...};
         auto selected = co_await with_deadline(
-            deadline::after(limits.negotiation),
-            negotiate_method(conn, role, ids, limits.greeting_bytes)
+            deadline::after(options.negotiation_timeout),
+            detail::negotiate_method(conn, as, ids, options.max_greeting_bytes)
         );
         task<std::string> work;
         auto choose = [&](const auto& method)
         {
-            if (selected == std::remove_cvref_t<decltype(method)>::id)
+            using method_type = std::remove_cvref_t<decltype(method)>;
+            if (selected == method_type::id)
             {
-                if constexpr (requires { method.authenticate(conn, role, limits.auth_bytes, cmd); })
+                if constexpr (command_aware_method<method_type>)
                 {
-                    work = method.authenticate(conn, role, limits.auth_bytes, cmd);
+                    work = method.authenticate(conn, as, options.max_auth_bytes, cmd);
                 }
                 else
                 {
-                    work = method.authenticate(conn, role, limits.auth_bytes);
+                    work = method.authenticate(conn, as, options.max_auth_bytes);
                 }
             }
         };
         std::apply([&](const auto&... method) { (choose(method), ...); }, methods_);
-        co_return co_await with_deadline(deadline::after(limits.authentication), std::move(work));
+        co_return co_await with_deadline(deadline::after(options.authentication_timeout), std::move(work));
     }
 
 private:
-    static_assert(sizeof...(Methods) > 0 && sizeof...(Methods) <= 255);
+    static_assert(sizeof...(Methods) <= 255);
     static_assert(
         []
         {
@@ -107,8 +176,31 @@ private:
         "SOCKS5 authentication methods must have distinct IDs below 255"
     );
 #ifndef PACE_HAS_SOCKS5_GSSAPI
-    static_assert(((Methods::id != 1) && ...));
+    static_assert(((Methods::id != 1) && ...), "SOCKS5 GSS-API (method 1) needs the socks5_gssapi build option");
 #endif
     std::tuple<Methods...> methods_;
 };
+
+namespace detail
+{
+// Checks a policy with one readable message per requirement instead of a failed constraint.
+template <class Policy>
+consteval bool check_authentication_policy()
+{
+    static_assert(
+        requires { std::bool_constant<Policy::requires_authentication>{}; },
+        "SOCKS5 authentication policy: needs a constant `static constexpr bool requires_authentication`, true only "
+        "when every peer must authenticate (proxy::authentication<Methods...> provides it)"
+    );
+    static_assert(
+        requires(const Policy& policy, stream& conn, role as, handshake_options options, command cmd) {
+            { policy.negotiate(conn, as, options, cmd) } -> std::same_as<task<std::string>>;
+        },
+        "SOCKS5 authentication policy: needs a const negotiate(stream&, role, handshake_options, command) returning "
+        "task<std::string>"
+    );
+    return true;
+}
+} // namespace detail
 } // namespace pace::proxy
+#endif

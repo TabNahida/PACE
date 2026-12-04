@@ -1,5 +1,6 @@
 #pragma once
 #ifdef PACE_HAS_DNS
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -49,13 +50,14 @@ struct service_binding
     std::vector<service_parameter> parameters;
 
     /// The advertised ALPN IDs, in preference order. Empty when absent.
-    std::vector<std::string> alpn() const;
-    std::optional<std::uint16_t> port() const;
+    [[nodiscard]] std::vector<std::string> alpn() const;
+    /// The advertised port. Empty when absent.
+    [[nodiscard]] std::optional<std::uint16_t> port() const;
     /// Numeric IPv4 and IPv6 addresses in wire order. Empty when absent.
-    std::vector<std::string> ipv4hint() const;
-    std::vector<std::string> ipv6hint() const;
+    [[nodiscard]] std::vector<std::string> ipv4hint() const;
+    [[nodiscard]] std::vector<std::string> ipv6hint() const;
     /// The binary ECHConfigList including its length prefix. Borrows from this record.
-    std::optional<std::span<const std::byte>> ech() const;
+    [[nodiscard]] std::optional<std::span<const std::byte>> ech() const;
 };
 
 /// Address and domain-name RDATA use presentation text. TXT retains its character-strings as binary bytes.
@@ -63,37 +65,38 @@ struct record
 {
     std::string owner;
     record_type type;
-    std::uint32_t ttl;
+    /// Time to live; on a cache hit, the remaining lifetime bounded by resolver_options::max_ttl.
+    std::chrono::seconds ttl{};
     std::variant<std::string, std::vector<std::vector<std::byte>>, mail_exchange, service_location, service_binding>
         data;
 
     /// Accessors borrow the matching RDATA or return nullptr for another record type.
-    const std::string* as_address() const noexcept
+    [[nodiscard]] const std::string* as_address() const noexcept
     {
         return type == record_type::a || type == record_type::aaaa ? std::get_if<std::string>(&data) : nullptr;
     }
 
-    const std::string* as_name() const noexcept
+    [[nodiscard]] const std::string* as_name() const noexcept
     {
         return type == record_type::cname || type == record_type::ptr ? std::get_if<std::string>(&data) : nullptr;
     }
 
-    const std::vector<std::vector<std::byte>>* as_txt() const noexcept
+    [[nodiscard]] const std::vector<std::vector<std::byte>>* as_txt() const noexcept
     {
         return type == record_type::txt ? std::get_if<std::vector<std::vector<std::byte>>>(&data) : nullptr;
     }
 
-    const mail_exchange* as_mx() const noexcept
+    [[nodiscard]] const mail_exchange* as_mx() const noexcept
     {
         return type == record_type::mx ? std::get_if<mail_exchange>(&data) : nullptr;
     }
 
-    const service_location* as_srv() const noexcept
+    [[nodiscard]] const service_location* as_srv() const noexcept
     {
         return type == record_type::srv ? std::get_if<service_location>(&data) : nullptr;
     }
 
-    const service_binding* as_service_binding() const noexcept
+    [[nodiscard]] const service_binding* as_service_binding() const noexcept
     {
         return type == record_type::https || type == record_type::svcb ? std::get_if<service_binding>(&data) : nullptr;
     }

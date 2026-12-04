@@ -111,19 +111,19 @@ tcp::endpoint server_address(std::string_view server, std::uint16_t port = 53)
     return net::socket_endpoint<tcp::endpoint>(native.data(), native.length);
 }
 
-std::vector<tcp::endpoint> server_list(std::string_view list, std::uint16_t port)
+std::vector<tcp::endpoint> server_list(const std::vector<std::string>& list, std::uint16_t port)
 {
     std::vector<tcp::endpoint> servers;
-    for (;;)
+    servers.reserve(list.size());
+    for (const auto& server : list)
     {
-        auto comma = list.find(',');
-        servers.push_back(server_address(list.substr(0, comma), port));
-        if (comma == std::string_view::npos)
+        if (server.empty())
         {
-            return servers;
+            throw std::invalid_argument("empty DNS server address");
         }
-        list.remove_prefix(comma + 1);
+        servers.push_back(server_address(server, port));
     }
+    return servers;
 }
 
 // Servers set by the application in place of the platform's.
@@ -131,6 +131,7 @@ struct application_servers
 {
     std::mutex lock;
     std::vector<tcp::endpoint> servers;
+    std::vector<std::string> text;
 };
 
 application_servers& system_servers_override()
@@ -486,13 +487,13 @@ void read_resolv_conf(std::istream& input, system_config& config)
     }
 }
 
-system_config configuration_for(const options& settings)
+system_config configuration_for(const resolver_options& settings)
 {
     initialize_sockets();
     system_config config;
     if (settings.servers.empty() && settings.upstream)
     {
-        config.attempts = settings.tries;
+        config.attempts = settings.tries.value_or(2);
         return config; // The encrypted upstream supplies its addresses asynchronously.
     }
     if (settings.servers.empty())
@@ -528,7 +529,7 @@ system_config configuration_for(const options& settings)
             throw std::system_error(
                 std::make_error_code(std::errc::not_supported),
                 "Android does not expose DNS servers to native code; pass the active network's "
-                "LinkProperties.getDnsServers() to dns::set_system_servers() or dns::options::servers"
+                "LinkProperties.getDnsServers() to dns::set_default_servers() or dns::resolver_options::servers"
             );
         }
 #endif
@@ -548,9 +549,13 @@ system_config configuration_for(const options& settings)
             }
         }
     }
-    if (!settings.use_system_attempts || !settings.servers.empty() || settings.tries != 2)
+    if (settings.tries)
     {
-        config.attempts = settings.tries;
+        config.attempts = *settings.tries;
+    }
+    else if (!settings.servers.empty())
+    {
+        config.attempts = 2;
     }
     for (const auto& server : config.servers)
     {
@@ -559,12 +564,20 @@ system_config configuration_for(const options& settings)
     return config;
 }
 
-void set_system_servers(std::string_view servers)
+void set_default_servers(std::vector<std::string> servers)
 {
-    auto parsed = servers.empty() ? std::vector<tcp::endpoint>{} : server_list(servers, 53);
+    auto parsed = server_list(servers, 53);
     auto& application = system_servers_override();
     const std::scoped_lock hold(application.lock);
     application.servers = std::move(parsed);
+    application.text = std::move(servers);
+}
+
+std::vector<std::string> default_servers()
+{
+    auto& application = system_servers_override();
+    const std::scoped_lock hold(application.lock);
+    return application.text;
 }
 
 std::optional<address> numeric_address(const std::string& text)
@@ -585,7 +598,7 @@ std::optional<address> numeric_address(const std::string& text)
     return {};
 }
 
-std::optional<result> read_hosts(std::istream& input, std::string_view name, family requested)
+std::optional<resolution> read_hosts(std::istream& input, std::string_view name, family requested)
 {
     auto without_dot = [](std::string_view value)
     {
@@ -596,7 +609,7 @@ std::optional<result> read_hosts(std::istream& input, std::string_view name, fam
         return value;
     };
     name = without_dot(name);
-    result found;
+    resolution found;
     bool first = true;
     for (std::string line; std::getline(input, line);)
     {
@@ -653,7 +666,7 @@ std::optional<result> read_hosts(std::istream& input, std::string_view name, fam
     return found;
 }
 
-std::optional<result> hosts_lookup(std::string_view name, family requested)
+std::optional<resolution> hosts_lookup(std::string_view name, family requested)
 {
 #ifdef _WIN32
     wchar_t root[MAX_PATH]{};

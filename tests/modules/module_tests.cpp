@@ -80,8 +80,32 @@ int main()
             static_assert(std::derived_from<pace::tls::ech_retry_error, std::system_error>);
 #endif
 #ifdef PACE_HAS_DNS
-            pace::dns::resolver dns(io);
-            (void)pace::dns::error_category();
+            pace::dns::resolver dns(io, {.servers = {"127.0.0.1:53"}, .tries = 2});
+            const std::error_code missing = pace::dns::errc::not_found;
+            if (missing.category() != pace::dns::error_category() || &dns.context() != &io)
+            {
+                throw std::runtime_error("DNS module");
+            }
+            const pace::dns::resolution local = co_await pace::dns::async_resolve("127.0.0.1");
+            if (local.addresses.size() != 1)
+            {
+                throw std::runtime_error("DNS lookup");
+            }
+#endif
+#ifdef PACE_HAS_PROXY
+            static_assert(pace::proxy::authentication_policy<pace::proxy::authentication<pace::proxy::no_auth>>);
+            pace::proxy::server_options socks{.allowed_commands = {pace::proxy::command::connect}};
+            socks.authorize = [](const pace::proxy::access_request&) { return pace::proxy::access_decision{}; };
+            const pace::proxy::chain route;
+            const pace::proxy::connect_options through{.proxy = route};
+            const std::error_code denied = pace::proxy::reply::denied;
+            namespace wire = pace::proxy::socks5::wire;
+            const auto frame = wire::encode_request(pace::proxy::command::connect, {"127.0.0.1", 80});
+            if (wire::decode_request(frame).target.port != 80 || !denied || !through.proxy.get().empty()
+                || pace::proxy::role::client == pace::proxy::role::server)
+            {
+                throw std::runtime_error("proxy module");
+            }
 #endif
 #ifdef PACE_HAS_QUIC
             pace::quic::transport_options transport{

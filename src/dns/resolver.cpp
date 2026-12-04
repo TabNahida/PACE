@@ -239,6 +239,11 @@ const std::error_category& error_category() noexcept
     return instance;
 }
 
+std::error_code make_error_code(errc value) noexcept
+{
+    return {static_cast<int>(value), error_category()};
+}
+
 bool missing(std::error_code ec)
 {
     return ec.category() == error_category() && (ec.value() == no_data || ec.value() == not_found);
@@ -262,7 +267,9 @@ std::optional<cache_entry> special_answer(const std::string& name, record_type t
     else if (type == record_type::a || type == record_type::aaaa)
     {
         entry.value.canonical_name = name;
-        entry.value.records.push_back({name, type, 0, std::string(type == record_type::a ? "127.0.0.1" : "::1")});
+        entry.value.records.push_back(
+            {name, type, std::chrono::seconds{0}, std::string(type == record_type::a ? "127.0.0.1" : "::1")}
+        );
     }
     else
     {
@@ -273,7 +280,7 @@ std::optional<cache_entry> special_answer(const std::string& name, record_type t
 
 } // namespace
 
-std::optional<result> local_addresses(const std::string& name, family requested, decltype(hosts_lookup)& hosts)
+std::optional<resolution> local_addresses(const std::string& name, family requested, decltype(hosts_lookup)& hosts)
 {
     wire::validate_name(name);
     if (auto ip = numeric_address(name))
@@ -282,7 +289,7 @@ std::optional<result> local_addresses(const std::string& name, family requested,
         {
             throw std::system_error(no_data, error_category());
         }
-        return result{name, {std::move(*ip)}};
+        return resolution{name, {std::move(*ip)}};
     }
     switch (wire::classify_name(name))
     {
@@ -290,7 +297,7 @@ std::optional<result> local_addresses(const std::string& name, family requested,
             throw std::system_error(not_found, error_category());
         case wire::special_domain::localhost:
         {
-            result local{name, {}};
+            resolution local{name, {}};
             if (requested != family::ipv4)
             {
                 local.addresses.push_back({family::ipv6, "::1"});
@@ -307,7 +314,7 @@ std::optional<result> local_addresses(const std::string& name, family requested,
     throw std::logic_error("invalid special domain");
 }
 
-std::optional<result> candidate_hosts(const std::string& name, std::string_view original, family requested)
+std::optional<resolution> candidate_hosts(const std::string& name, std::string_view original, family requested)
 {
     // The original hosts entry was checked before expanding the search list.
     if (original.size() > 1 && original.ends_with('.'))
@@ -321,9 +328,9 @@ std::optional<result> candidate_hosts(const std::string& name, std::string_view 
     return hosts_lookup(name, requested);
 }
 
-result address_records(answer response, family requested)
+resolution address_records(answer response, family requested)
 {
-    result resolved{std::move(response.canonical_name), {}};
+    resolution resolved{std::move(response.canonical_name), {}};
     for (auto& rr : response.records)
     {
         auto& text = std::get<std::string>(rr.data);
@@ -342,17 +349,22 @@ result address_records(answer response, family requested)
 struct resolver::implementation : std::enable_shared_from_this<implementation>
 {
     io_context& io;
-    options settings;
+    resolver_options settings;
+    std::shared_ptr<cache> store;
     std::optional<system_config> explicit_config;
     std::list<std::shared_ptr<pending>> active;
     tcp_pipeline tcp_pool;
     transport::driver encrypted;
     bool closed = false;
 
-    implementation(io_context& context, options value)
+    implementation(io_context& context, resolver_options value)
         : io(context)
         , settings(std::move(value))
     {
+        if (settings.shared_cache)
+        {
+            store = std::make_shared<cache>(*settings.shared_cache);
+        }
     }
 
     const system_config& configuration(std::optional<system_config>& system) const
@@ -465,7 +477,7 @@ struct resolver::implementation : std::enable_shared_from_this<implementation>
 
     task<wire::message> plaintext(const tcp::endpoint& server, const wire::question& q)
     {
-        if (!settings.tcp_only)
+        if (settings.plaintext != plaintext_transport::tcp)
         {
             auto msg = co_await udp_query(server, q, settings.randomize_case);
             if (!(msg.flags & 0x0200))
@@ -520,8 +532,7 @@ struct resolver::implementation : std::enable_shared_from_this<implementation>
         {
             auto msg = co_await ask(config, name, type, first);
             const auto received = std::chrono::steady_clock::now();
-            auto limit_ttl = [&](std::uint32_t ttl)
-            { out.expires = std::min(out.expires, received + std::chrono::seconds(ttl)); };
+            auto limit_ttl = [&](std::chrono::seconds ttl) { out.expires = std::min(out.expires, received + ttl); };
             if (!settings.randomize_case)
             {
                 name = msg.name;
@@ -578,7 +589,7 @@ struct resolver::implementation : std::enable_shared_from_this<implementation>
             auto negative = negative_ttl(msg, ascii::to_lower(name));
             if (!followed || msg.rcode || negative)
             {
-                limit_ttl(negative.value_or(0));
+                limit_ttl(std::chrono::seconds(negative.value_or(0)));
                 out.error = msg.rcode ? not_found : no_data;
                 if (msg.rcode == 3)
                 {
@@ -634,7 +645,6 @@ struct resolver::implementation : std::enable_shared_from_this<implementation>
             co_return std::move(local->value);
         }
         static const auto key = std::make_shared<int>(0);
-        auto& store = settings.shared_cache;
         if (!store)
         {
             store = std::static_pointer_cast<cache>(io.local_state(
@@ -655,7 +665,7 @@ struct resolver::implementation : std::enable_shared_from_this<implementation>
             type,
             settings.upstream,
             settings.randomize_case,
-            settings.tcp_only
+            settings.plaintext == plaintext_transport::tcp
         };
         auto& shared = *store->impl_;
         auto entry = cache::implementation::get(shared.entries.get(), id, settings.max_ttl);
@@ -748,7 +758,7 @@ struct resolver::implementation : std::enable_shared_from_this<implementation>
         throw std::system_error(error);
     }
 
-    task<result> addresses(std::string hostname, family requested)
+    task<resolution> addresses(std::string hostname, family requested)
     {
         if (requested != family::any && requested != family::ipv4 && requested != family::ipv6)
         {
@@ -772,7 +782,7 @@ struct resolver::implementation : std::enable_shared_from_this<implementation>
             {
                 co_return std::move(*local);
             }
-            result resolved;
+            resolution resolved;
             bool grace_elapsed = false;
             auto one = [&](record_type type) -> task<void>
             {
@@ -863,13 +873,16 @@ address_search resolver_access::connection_search(resolver& lookup, const std::s
     return search;
 }
 
-resolver::resolver(io_context& io, options configuration)
-    : impl_(std::make_shared<implementation>(io, std::move(configuration)))
+resolver::resolver(io_context& io, resolver_options options)
+    : io_(&io)
+    , impl_(std::make_shared<implementation>(io, std::move(options)))
 {
     const auto& o = impl_->settings;
-    if (o.timeout.count() <= 0 || o.timeout > std::chrono::hours(24) || o.tries == 0 || o.tries > 10
+    if (o.timeout.count() <= 0 || o.timeout > std::chrono::hours(24) || (o.tries && (*o.tries == 0 || *o.tries > 10))
         || o.tcp_idle_timeout.count() <= 0 || o.tcp_idle_timeout > std::chrono::hours(24) || o.max_ttl.count() < 0
-        || o.servers.find('\0') != std::string::npos || (o.upstream && o.servers.empty() && !o.upstream->bootstrap))
+        || (o.plaintext != plaintext_transport::udp_with_tcp_fallback && o.plaintext != plaintext_transport::tcp)
+        || std::ranges::any_of(o.servers, [](const auto& server) { return server.empty(); })
+        || (o.upstream && o.servers.empty() && !o.upstream->bootstrap))
     {
         throw std::invalid_argument("invalid DNS resolver options");
     }
@@ -884,19 +897,42 @@ resolver::resolver(io_context& io, options configuration)
     }
 }
 
-resolver::~resolver()
+resolver::resolver(resolver&& other) noexcept
+    : io_(other.io_)
+    , impl_(std::move(other.impl_))
 {
-    impl_->closed = true;
-    cancel();
 }
 
-io_context& resolver::context() const noexcept
+resolver& resolver::operator=(resolver&& other) noexcept
 {
-    return impl_->io;
+    if (this != &other)
+    {
+        if (impl_)
+        {
+            impl_->closed = true;
+            cancel();
+        }
+        io_ = other.io_;
+        impl_ = std::move(other.impl_);
+    }
+    return *this;
+}
+
+resolver::~resolver()
+{
+    if (impl_)
+    {
+        impl_->closed = true;
+        cancel();
+    }
 }
 
 void resolver::cancel() noexcept
 {
+    if (!impl_)
+    {
+        return;
+    }
     std::list<std::shared_ptr<pending>> batch;
     batch.swap(impl_->active);
     for (const auto& op : batch)
@@ -905,15 +941,23 @@ void resolver::cancel() noexcept
     }
 }
 
-task<result> resolver::resolve(std::string hostname, family requested)
+resolution resolve(std::string hostname, family requested, blocking_options wait, resolver_options options)
+{
+    return blocking_call(
+        [&] { return async_resolve(std::move(hostname), requested, std::move(options)); },
+        std::move(wait)
+    );
+}
+
+task<resolution> resolver::resolve(std::string hostname, family requested)
 {
     return resolve_impl(impl_, std::move(hostname), requested);
 }
 
-task<result> resolver::resolve_impl(std::shared_ptr<implementation> state, std::string hostname, family requested)
+task<resolution> resolver::resolve_impl(std::shared_ptr<implementation> state, std::string hostname, family requested)
 {
-    co_return co_await state->submit<result>([state, name = std::move(hostname), requested]() mutable
-                                             { return state->addresses(std::move(name), requested); });
+    co_return co_await state->submit<resolution>([state, name = std::move(hostname), requested]() mutable
+                                                 { return state->addresses(std::move(name), requested); });
 }
 
 task<answer> resolver::query(std::string name, record_type type)

@@ -326,7 +326,7 @@ task<unsigned> relay_target(
     for (auto& host : resolved)
     {
         access.target.host = normalize_host(std::move(host));
-        if (!permits_endpoint(options, access))
+        if (!co_await permits_endpoint(options, access))
         {
             continue;
         }
@@ -392,7 +392,7 @@ struct connect_udp_handler
         std::string user;
         if (options.authenticate)
         {
-            auto identity = options.authenticate(req);
+            auto identity = co_await options.authenticate(req);
             if (!identity)
             {
                 co_return 407;
@@ -406,7 +406,9 @@ struct connect_udp_handler
             std::move(*target)
         };
         access.target.host = normalize_host(std::move(access.target.host));
-        const auto decision = options.authorize ? options.authorize(access) : access_decision{.allow = false};
+        // Without a policy, only authenticated callers are allowed, as with an unauthenticated SOCKS listener.
+        const auto decision = options.authorize ? co_await options.authorize(access)
+                                                : access_decision{.allow = static_cast<bool>(options.authenticate)};
         if (!decision.allow)
         {
             co_return 403;

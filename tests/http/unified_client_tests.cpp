@@ -1727,7 +1727,7 @@ TEST_CASE("HTTPS AliasMode and hinted ServiceMode use HTTP/3 before the first re
             auto quic = pace::quic::listen(io, {"127.0.0.1", 0}, security);
             const auto port = std::to_string(tcp.local_endpoint().port);
             const auto url = "https://a.example:" + port + "/";
-            options.dns_config.servers = "127.0.0.1:" + std::to_string(dns.local_endpoint().port);
+            options.dns_config.servers = {"127.0.0.1:" + std::to_string(dns.local_endpoint().port)};
             pace::http::client client(io, std::move(options));
             unsigned queries = 0;
             co_await pace::with_task_group(
@@ -1786,7 +1786,7 @@ TEST_CASE("HTTPS ServiceMode and an AliasMode address-only target route TCP with
                 );
                 security.alpn = {"http/1.1"};
                 auto options = upgrade_options("sni-ca.pem");
-                options.dns_config.servers = "127.0.0.1:" + std::to_string(dns.local_endpoint().port);
+                options.dns_config.servers = {"127.0.0.1:" + std::to_string(dns.local_endpoint().port)};
                 pace::http::client client(io, std::move(options));
                 unsigned queries = 0;
                 const auto handler = pace::http::make_handler(
@@ -1832,7 +1832,7 @@ TEST_CASE("An ECH-only HTTPS RRset prevents the origin TCP handshake")
             const auto port = std::to_string(tcp.local_endpoint().port);
             auto options = upgrade_options("sni-ca.pem");
             options.http3_race_delay = 20ms;
-            options.dns_config.servers = "127.0.0.1:" + std::to_string(dns.local_endpoint().port);
+            options.dns_config.servers = {"127.0.0.1:" + std::to_string(dns.local_endpoint().port)};
             pace::http::client client(io, std::move(options));
             unsigned queries = 0;
             bool dialed_tcp = false;
@@ -1899,7 +1899,7 @@ TEST_CASE("A warm TCP pool probes a DNS HTTP/3 route after backoff and suppresse
             auto options = upgrade_options("sni-ca.pem");
             options.http3_race_delay = 40ms;
             options.http3_retry_delay = 150ms;
-            options.dns_config.servers = "127.0.0.1:" + std::to_string(dns.local_endpoint().port);
+            options.dns_config.servers = {"127.0.0.1:" + std::to_string(dns.local_endpoint().port)};
             pace::http::client client(io, std::move(options));
             unsigned queries = 0;
             unsigned misdirected = 0;

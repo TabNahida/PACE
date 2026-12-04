@@ -34,13 +34,13 @@ private:
 };
 
 inline std::optional<std::uint16_t> fallback_port(
-    dot_profile profile,
+    privacy_profile profile,
     const tls::config& config,
     std::uint16_t fallback,
     std::uint16_t secure
 )
 {
-    if (profile == dot_profile::strict)
+    if (profile == privacy_profile::strict)
     {
         if (config.insecure_skip_verify)
         {
@@ -48,7 +48,7 @@ inline std::optional<std::uint16_t> fallback_port(
         }
         return {};
     }
-    if (profile != dot_profile::opportunistic || fallback == 0 || fallback == secure)
+    if (profile != privacy_profile::opportunistic || fallback == 0 || fallback == secure)
     {
         throw std::invalid_argument("invalid encrypted DNS fallback configuration");
     }

@@ -126,6 +126,56 @@
   connection answers `context()`, `is_open()` and `close()`, an oversized `send_datagram` throws
   `std::system_error(message_size)` instead of `std::length_error`, and a failing qlog writer reports
   `std::system_error(io_error)`.
+- Freeze the DNS API. `dns::result` is renamed `dns::resolution` (it collided with `pace::result<T>`), `dns::options`
+  is renamed `dns::resolver_options`, and the one-shot coroutine `dns::resolve(...)` is renamed
+  `dns::async_resolve(...)`; the new blocking `dns::resolve(hostname, family, blocking_options, resolver_options)`
+  runs a lookup on a plain thread. `resolver_options::servers` is a `std::vector<std::string>` instead of a
+  comma-joined string, `tries` is a `std::optional<unsigned>` (empty: the platform's attempts with the default
+  servers, otherwise 2) that replaces `use_system_attempts`, `tcp_only` becomes
+  `plaintext = dns::plaintext_transport::tcp`, `shared_cache` is a `std::optional<dns::cache>`, and the fields are
+  grouped (`servers`, `upstream`, `plaintext`, `timeout`, `tries`, `tcp_idle_timeout`, `randomize_case`, `max_ttl`,
+  `shared_cache`). `set_system_servers(std::string_view)` becomes `set_default_servers(std::vector<std::string>)`,
+  with `default_servers()` to read it back. `dot_profile` becomes `privacy_profile`, and DNS over TLS takes
+  `dot_options{profile, plaintext_port}` like DoH and DoQ take theirs. `record::ttl` is a `std::chrono::seconds`.
+  See the [migration guide](docs/migration/0.6-to-1.0.md#dns).
+- DNS failures have names: `enum class dns::errc` (`no_data`, `format_error`, `server_failure`, `not_found`,
+  `not_implemented`, `refused`, `bad_response`) converts to `std::error_code` in `dns::error_category()`, so
+  `error.code() == dns::errc::not_found` replaces comparing with the number 4. `dns::resolver` is movable, its
+  accessors and the transport factories are `[[nodiscard]]`, and its header documents that `cancel()` must run on
+  the owning context.
+- Freeze the proxy API. The open-relay check of the SOCKS5 server is derived from the authentication policy type:
+  `serve_listener(..., bool requires_authentication)`, `proxy::authenticator` and the six-argument
+  `http::serve_gateway(..., authenticator, bool)` are removed, and `serve`, `serve_gateway`, `open` and
+  `chain::append` accept any `proxy::authentication_policy`, checked with `static_assert`s that name the missing
+  member. The new concepts `authentication_policy` and `command_aware_method` join `authentication_method`.
+  `proxy::side` is renamed `role`, `stream::peer_endpoint()` is renamed `remote_endpoint()`, `handshake_limits` is
+  renamed `handshake_options` with `max_*_bytes` sizes and `*_timeout` durations (`chain::limits` and
+  `server_options::limits` become `handshake`), and `protection` is renamed `gss_protection`. See the
+  [migration guide](docs/migration/0.6-to-1.0.md#proxy).
+- Safer SOCKS5 and CONNECT-UDP defaults. The SOCKS5 server serves CONNECT only unless
+  `server_options::allowed_commands` enables BIND or UDP ASSOCIATE. `access_decision{}` denies; set
+  `allow = true` to grant. An empty CONNECT-UDP `authorize` allows authenticated callers and denies the rest, as an
+  empty SOCKS `authorize` is only accepted for authenticated or loopback servers. Established SOCKS relays and
+  split-mode ECH relays end after 5 minutes without traffic (`relay.idle_timeout`; empty disables it).
+  `chain::from_environment` ignores uppercase `HTTP_PROXY` while `REQUEST_METHOD` is set (httpoxy) and takes the
+  URL scheme (`"http"`, `"https"`) instead of `bool secure`.
+- Proxy policy callbacks may be coroutines: `server_options::authorize` and `authorize_endpoint`, CONNECT-UDP's
+  `authorize`, `authorize_endpoint` and `authenticate`, and `password_method::verify` are
+  `proxy::policy_callback`s that accept a plain function or one returning `task<T>`. `verify` receives a
+  `password_request` with the credentials and the client endpoint, and `before_write` receives the whole
+  `access_request`. `bytes_per_second` is a `std::optional` (0 no longer disables it).
+- `proxy::connect_options::proxy` is a `std::reference_wrapper<const chain>`: `{.proxy = chain}` keeps compiling,
+  a temporary chain no longer does, and the options are assignable. `chain::connect` and `associate` take
+  `client_options` like the proxied `tcp::connect`. The SOCKS5 codec moved to the documented
+  `proxy::socks5::wire` namespace (`response` and `request` are now `reply_frame` and `request_frame`), the client
+  steps `dial`, `request_command`, `negotiate_method` and `read_frame` moved to `proxy::detail`, and the RFC 1961
+  packet helpers of `proxy::stream` are private. `in_subnet` takes `std::string_view` and answers false for a
+  hostname, `reply` converts to `std::error_code`, and `address{}` has an empty host (encoded as `0.0.0.0`).
+- Proxy errors follow the error rules: an oversized UDP send or CONNECT-UDP payload throws
+  `std::system_error(message_size)`, an invalid MTU or a caller's own frame above its handshake bound throws
+  `std::invalid_argument`, and the SOCKS5 encoders reject invalid caller values with `std::invalid_argument`, all
+  instead of `std::length_error` or `protocol_error`. A CONNECT-UDP proxy reply head above 16 KiB throws
+  `std::system_error(message_size)` instead of `std::length_error`.
 
 ## 1.0.0-beta.3 — 2026-12-04
 

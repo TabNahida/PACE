@@ -21,14 +21,17 @@ pace::task<void> lookup(pace::io_context& io)
 }
 ```
 
-### `resolve`
+### `resolve` and `async_resolve`
 
-Use `dns::resolve(hostname, family, options)` for a single lookup on the running context. An overload takes an
-explicit context as its first argument. The task owns its inputs. The default family is `family::any`, which
+Use `co_await dns::async_resolve(hostname, family, options)` for a single lookup on the running context. An overload
+takes an explicit context as its first argument. The task owns its inputs. On a plain thread, the blocking
+`dns::resolve(hostname, family, wait, options)` runs the same lookup on a fresh context within the
+`blocking_options` budget (30 seconds by default) and throws `std::logic_error` inside a running context. The
+default family is `family::any`, which
 queries IPv4 and IPv6 concurrently for the same search candidate. Once one family succeeds, the resolver
 waits up to 50 ms for the other, shortened to half the remaining lookup budget. If the grace period expires, a cacheable sibling query continues in the background.
-A successful `dns::result` has a `canonical_name` and at least one deduplicated
-numeric address. To connect, use `tcp::connect(hostname, port, client_options)`. It starts both DNS queries, gives
+A successful `dns::resolution` has a `canonical_name` and at least one deduplicated
+numeric address, each a `dns::address` whose `type` is `family::ipv4` or `family::ipv6`. To connect, use `tcp::connect(hostname, port, client_options)`. It starts both DNS queries, gives
 IPv6 up to 50 ms to answer when IPv4 arrives first, then alternates available families and staggers pending TCP
 attempts by 250 ms. The first successful socket is returned after the losing attempts unwind.
 
@@ -37,12 +40,16 @@ attempts by 250 ms. The first successful socket is returned after the losing att
 An explicit resolver accepts concurrent `resolve` and `query` calls on its owning context. Call `cancel()` to cancel
 all active calls, or cancel an individual task through its inherited token. Destruction also cancels active calls.
 A detached cache refresh can finish after its resolver is destroyed. The context must outlive the tasks. Use `context()` to get the owner.
+Like `close()` on a socket, `cancel()` and the destructor must run on the owning context (or while it is not running);
+they do not check their thread. A resolver is movable: the moved-to resolver owns the lookups, and a moved-from
+resolver may only be destroyed, assigned to, or asked `context()` and `cancel()`. Assigning to a resolver first
+cancels its own lookups.
 
 ### `query`
 
 `resolver.query(name, record_type)` returns an `answer` with its canonical name and a vector of matching IN records.
-Each record includes its owner, type, TTL in seconds and typed data. On a cache hit, the TTL is bounded by the
-remaining lifetime of the chain and the reader's cache cap.
+Each record includes its owner, type, TTL (`std::chrono::seconds`) and typed data. On a cache hit, the TTL is
+bounded by the remaining lifetime of the chain and the reader's cache cap.
 
 | Record type | Accessor | Value in `record::data` |
 |:--|:--|:--|
@@ -70,20 +77,22 @@ Names ending in the label `localhost` resolve locally to `127.0.0.1` or `::1` fo
 Names ending in the label `onion` return NXDOMAIN locally. These rules also apply to CNAME targets.
 A trailing dot makes a name absolute. Use an address's reverse DNS owner name for PTR queries.
 
-### `options`
+### `resolver_options`
+
+`dns::resolver_options` is an aggregate; set it with designated initializers in this order. Invalid values throw
+`std::invalid_argument` from the resolver constructor.
 
 | Member | Behavior |
 |:--|:--|
-| `servers` | Empty uses the [system configuration](#system-configuration). A comma-separated list of numeric endpoints, e.g. `127.0.0.1:5353,[::1]:5353`, overrides it and selects exact-name lookups |
+| `servers` | `std::vector<std::string>`, one numeric endpoint per element, e.g. `{"127.0.0.1:5353", "[::1]:5353"}`; never hostnames. An omitted port selects 53, or the encrypted upstream's port. Empty uses the [system configuration](#system-configuration). Explicit servers replace the whole system configuration: the platform's search list, `ndots` and attempt options are not read, so names are looked up exactly as given |
+| `upstream` | Optional encrypted transport (`dns_over_tls`, `dns_over_https`, `dns_over_quic`, `proxy::udp_dns_transport`). DoT and DoQ require numeric bootstrap addresses |
+| `plaintext` | `plaintext_transport::udp_with_tcp_fallback` (default) or `plaintext_transport::tcp` for plaintext DNS |
 | `timeout` | Total lookup budget including retries, 5 s by default, in (0, 24 h] |
-| `tries` | Unsigned attempts per server, 1–10. Defaults to 2 |
-| `use_system_attempts` | With system servers and `tries == 2`, inherit system attempts when true (default). Set false to explicitly use two attempts |
+| `tries` | `std::optional<unsigned>` attempts per server, 1–10. Empty: the platform's attempts with the default servers, otherwise 2 |
+| `tcp_idle_timeout` | Idle lifetime cap for persistent DNS connections, default 10 s, in (0, 24 h] |
 | `randomize_case` | Randomizes ASCII letter case in questions and requires a case-exact echo. Default false |
 | `max_ttl` | Positive and negative cache lifetime cap, default 1 h. Zero bypasses the cache |
-| `tcp_idle_timeout` | Idle lifetime cap for persistent DNS connections, default 10 s, in (0, 24 h] |
-| `tcp_only` | Use TCP directly for plaintext DNS. The default is UDP with TCP fallback |
-| `shared_cache` | Optional explicit `dns::cache` constructed with an `io_context` or `runtime` |
-| `upstream` | Optional encrypted transport. DoT and DoQ require numeric bootstrap addresses |
+| `shared_cache` | `std::optional<dns::cache>`: an explicit cache constructed with an `io_context` or `runtime`. Copies of a `cache` share it |
 
 Address lookups check the supplied name in the platform hosts file before expanding search domains.
 A root suffix (`.`) places the bare name at that position in the search list. TCP and HTTP/3 race addresses
@@ -104,15 +113,17 @@ A resolver without `servers` or `upstream` reads the system configuration when a
 Where no server is found, the resolver uses `127.0.0.1:53`. The hosts file is `/etc/hosts` (on Android, the
 `/system/etc/hosts` it links to) or `%SystemRoot%\System32\drivers\etc\hosts`.
 
-`dns::set_system_servers(servers)` replaces the platform's servers for every resolver without `servers` or
+`dns::set_default_servers(servers)` replaces the platform's servers for every resolver without `servers` or
 `upstream`, including the resolvers PACE creates internally (proxy servers, proxy host names, URL helpers). It
-takes the `options.servers` format and throws `std::invalid_argument` for an invalid list. The search list and
-options still come from the platform. Lookups that start after the call use the new servers; an empty string
-returns to the platform's servers. It is thread-safe.
+takes a list in the `resolver_options::servers` format and throws `std::invalid_argument` for an invalid entry,
+leaving the previous servers in place. The search list and options still come from the platform. Lookups that
+start after the call use the new servers; an empty list returns to the platform's servers. `dns::default_servers()`
+returns the list last set (empty when the platform's servers are used). Both are thread-safe. This is PACE's only
+process-wide setting: it applies to every runtime and context in the process.
 
 **Android** has no `/etc/resolv.conf`, and since API level 26 no native API reports the network's DNS servers.
 Pass the active network's `LinkProperties.getDnsServers()` (from `ConnectivityManager`) to
-`dns::set_system_servers`, and again when the network changes, or set `options.servers` on each resolver. Until
+`dns::set_default_servers`, and again when the network changes, or set `resolver_options::servers` on each resolver. Until
 then, a lookup that needs a server throws `std::system_error` with `std::errc::not_supported` and a message naming
 these two APIs; numeric addresses, `localhost` names and hosts-file entries still resolve. Inside a `VpnService`,
 pass the servers of the underlying network, or those your tunnel provides.
@@ -126,26 +137,27 @@ standalone reactor). Entries are scoped to the upstream configuration. Positive 
 TTL in the answer chain. Negative entries use the smaller of the enclosing SOA's TTL and MINIMUM. NXDOMAIN
 covers all record types for the missing name. NODATA covers only the requested type. Concurrent misses for
 the same question, upstream and retry settings share a request across workers, including with a zero
-TTL cap. Each subscriber keeps its own deadline. When the last subscriber cancels, the upstream query is canceled unless a dual-stack grace
+TTL cap. Each subscriber keeps its own deadline. When the last subscriber cancels, the upstream query is cancelled unless a dual-stack grace
 period has already left the fetch running to refresh the cache.
 
 ## DNS over TLS
 
 Enable `dns = true` and PACE TLS to build the encrypted transports. Enable PACE TLS directly with
 `tls = true` or through `quic = true` or `http3 = true`. Set
-`options.servers` to the upstream's numeric address or comma-separated addresses. Specify the TLS authentication name without a trailing dot, for example
+`resolver_options::servers` to the upstream's numeric addresses. Specify the TLS authentication name without a trailing dot, for example
 `resolver.example`. The default DoT port is 853. Custom DoT ports must be distinct from the
 plaintext port and port 53. See [RFC 7858](https://www.rfc-editor.org/rfc/rfc7858).
 
-- **Strict (default)**. Set `options.upstream = dns::dns_over_tls("resolver.example", tls_config)`.
+- **Strict (default)**. Set `options.upstream = dns::dns_over_tls("resolver.example", tls_config)`. The third
+  argument, `dns::dot_options`, holds `profile` (`privacy_profile::strict` by default) and `plaintext_port`.
   Every connection must authenticate the configured TLS name. The native engine uses system trust by default.
   Use `tls::config::trust` for private CA roots or the native TLS pin or verification callback for a custom trust
   policy. TLS authentication or connection failure can exhaust the lookup's retries and fails the lookup.
-- **Opportunistic (explicit opt-in)**. Pass `dns::dot_profile::opportunistic` as the third argument. With a
+- **Opportunistic (explicit opt-in)**. Pass `{.profile = dns::privacy_profile::opportunistic}` as the third argument. With a
   peer name and verification enabled, the resolver attempts authenticated TLS and retries without verification if
   certificate authentication fails. Pass an empty name for TLS without authentication or SNI. If TLS cannot be
-  established, the resolver can send plaintext DNS to the same numeric address on port 53, or on the separate port passed as the
-  fourth argument. Plaintext uses the usual UDP/TCP policy. TLS connection setup gets half the upstream attempt
+  established, the resolver can send plaintext DNS to the same numeric address on port 53, or on the separate
+  `dot_options::plaintext_port`. Plaintext uses the usual UDP/TCP policy. TLS connection setup gets half the upstream attempt
   budget so plaintext has time to complete. A DNS error or malformed response on an established TLS connection
   is handled as a DNS failure. Opportunistic lookups can expose queries and accept forged responses.
   Choose the strict profile when the network must authenticate and encrypt DNS. See
@@ -162,7 +174,7 @@ the local idle cap, and a zero timeout closes the connection after the reply. An
 
 Enable `dns` and native TLS, with `http2 = true, tls = true` for HTTP/2 and `http3 = true` for HTTP/3.
 Set `options.upstream` to `dns::dns_over_https("https://resolver.example/dns-query{?dns}", tls_config)`.
-The HTTPS host identifies the peer for certificate verification. `options.servers` can supply numeric addresses.
+The HTTPS host identifies the peer for certificate verification. `resolver_options::servers` can supply numeric addresses.
 If it is empty, DNS queries use a background system lookup to bootstrap the HTTPS host. Callers can stop
 waiting at their deadline. The transport shares successful addresses for one minute and retries failed
 bootstraps on a later query.
@@ -191,7 +203,7 @@ Positive and negative cache lifetimes are capped by HTTP `max-age`, when present
 
 Enable `dns` and `quic = true` (also enabled by HTTP/3).
 Set `options.upstream = dns::dns_over_quic("resolver.example", tls_config)` and put numeric bootstrap addresses in
-`options.servers`. An omitted port selects 853. The resolver uses ALPN `doq` and opens a bidirectional stream for
+`resolver_options::servers`. An omitted port selects 853. The resolver uses ALPN `doq` and opens a bidirectional stream for
 each query. It sends a zero message ID, EDNS padding and a two-byte length prefix, then finishes its write side.
 It reuses the connection for concurrent queries and closes it after `tcp_idle_timeout` of inactivity.
 For malformed responses it closes with `DOQ_PROTOCOL_ERROR`. After a complete response it waits up to
@@ -204,8 +216,8 @@ To permit 0-RTT, set `doq_options::allow_early_data = true` and give the TLS con
 on reconnection. Metaqueries never use 0-RTT. See
 [RFC 9250](https://www.rfc-editor.org/rfc/rfc9250).
 
-Both transports default to `dot_profile::strict`. To opt into opportunistic privacy, set `profile` to
-`dot_profile::opportunistic` in the transport's options. The resolver can retry a certificate authentication
+Both transports default to `privacy_profile::strict`. To opt into opportunistic privacy, set `profile` to
+`privacy_profile::opportunistic` in the transport's options. The resolver can retry a certificate authentication
 failure without verification. This encrypted retry omits client credentials and OCSP requests. If encrypted setup fails, the
 resolver can try plaintext DNS at the same numeric address
 on the separate `plaintext_port` (default 53). The encrypted setup uses half the attempt budget. Established
@@ -214,9 +226,11 @@ queries must stay encrypted and authenticated.
 
 ### `error_category`
 
-DNS failures throw `std::system_error` in `dns::error_category()` (named `pace.dns`). Common numeric values are
-1 for no data, 3 for SERVFAIL, 4 for NXDOMAIN, 6 for REFUSED and 10 for a malformed response. Cancellation
-and deadline expiry use `std::errc::operation_canceled` and `std::errc::timed_out`. Invalid options and names throw
+DNS failures throw `std::system_error` in `dns::error_category()` (named `pace.dns`). The codes are the values of
+`enum class dns::errc`, which converts to `std::error_code` (`error.code() == dns::errc::not_found`):
+`no_data` (1), `format_error` (2), `server_failure` (3, SERVFAIL), `not_found` (4, NXDOMAIN), `not_implemented`
+(5), `refused` (6) and `bad_response` (10, a malformed or mismatched response). `make_error_code(errc)` builds one.
+Cancellation and deadline expiry use `std::errc::operation_canceled` and `std::errc::timed_out`. Invalid options and names throw
 `std::invalid_argument`. Running on the wrong context throws `std::logic_error`.
 
 See the [DNS and TLS tutorial](../../tutorial/10-tls-and-dns.md) and [TCP reference](../net/tcp.md).

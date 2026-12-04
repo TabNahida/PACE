@@ -101,8 +101,13 @@ int main(int argc, char** argv)
     }
     try
     {
-        pace::dns::options
-            settings{.timeout = std::chrono::seconds(3), .tries = 2, .servers = argv[1], .tcp_only = mode == "tcp"};
+        pace::dns::resolver_options settings{
+            .servers = {argv[1]},
+            .plaintext = mode == "tcp" ? pace::dns::plaintext_transport::tcp
+                                       : pace::dns::plaintext_transport::udp_with_tcp_fallback,
+            .timeout = std::chrono::seconds(3),
+            .tries = 2
+        };
         if (tls)
         {
 #ifdef PACE_HAS_DNS_ENCRYPTED
@@ -116,12 +121,13 @@ int main(int argc, char** argv)
             }
             const bool opportunistic = mode.ends_with("-opportunistic");
             const std::string name = opportunistic || mode.ends_with("-bad-name") ? "wrong.pace.test" : "localhost";
-            const auto profile = opportunistic ? pace::dns::dot_profile::opportunistic : pace::dns::dot_profile::strict;
+            const auto profile =
+                opportunistic ? pace::dns::privacy_profile::opportunistic : pace::dns::privacy_profile::strict;
             pace::tls::config config;
             config.trust = std::move(trust);
             if (dot)
             {
-                settings.upstream = pace::dns::dns_over_tls(name, config, profile);
+                settings.upstream = pace::dns::dns_over_tls(name, config, {.profile = profile});
             }
             if (doh)
             {

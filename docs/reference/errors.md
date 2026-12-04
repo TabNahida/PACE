@@ -87,8 +87,12 @@ message:
 | `std::errc::no_buffer_space` | The OS could not queue a datagram |
 | any other value | Passed through from the operating system (`std::system_category()` or `std::generic_category()`) |
 
-DNS failures keep their historical numeric codes in `pace::dns::error_category()`; DNS cancellation and expiry of the whole
-lookup use the generic `operation_canceled` and `timed_out` instead. Richer per-module categories (TLS alerts, for
+DNS failures are codes of `pace::dns::error_category()`, named by `enum class pace::dns::errc` (`no_data`,
+`not_found`, `server_failure`, `refused`, `bad_response`, …), so `error.code() == pace::dns::errc::not_found` tests
+for NXDOMAIN; DNS cancellation and expiry of the whole lookup use the generic `operation_canceled` and `timed_out`
+instead. SOCKS5 replies map to the generic codes through `make_error_code(proxy::reply)` (`denied` is
+`permission_denied`, `command_unsupported` is `operation_not_supported`, …), and `proxy::reply` converts to
+`std::error_code` directly. Richer per-module categories (TLS alerts, for
 example) may be added in a 1.x release; their codes will still compare equal to the generic values above.
 
 ```cpp

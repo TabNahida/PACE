@@ -82,7 +82,7 @@ std::string basic(const credentials& login)
 
 std::string connect_authority(const address& dest)
 {
-    (void)encode_request(command::connect, dest);
+    (void)socks5::wire::encode_request(command::connect, dest);
     return (dest.host.find(':') == std::string_view::npos ? dest.host : "[" + dest.host + "]") + ":"
            + std::to_string(dest.port);
 }
@@ -136,6 +136,14 @@ constexpr bool negotiate_http2 = true;
 #else
 constexpr bool negotiate_http2 = false;
 #endif
+
+void require_running_context(const client_options& options)
+{
+    if (options.context && options.context != &this_context())
+    {
+        throw std::logic_error("proxy operation must run on its selected io_context");
+    }
+}
 
 } // namespace
 
@@ -284,10 +292,10 @@ chain::chain(const std::vector<std::string>& urls)
 
 void chain::append(std::string_view url)
 {
-    append(url, client_authenticator{});
+    append_hop(url, client_authenticator{});
 }
 
-void chain::append(std::string_view url, client_authenticator auth)
+void chain::append_hop(std::string_view url, client_authenticator auth)
 {
     auto split = url.find("://");
     if (split == std::string_view::npos)
@@ -322,7 +330,7 @@ void chain::append(std::string_view url, client_authenticator auth)
         login = credentials{decode(info.substr(0, colon)), decode(info.substr(colon + 1))};
         if (socks)
         {
-            (void)encode_credentials(*login);
+            (void)socks5::wire::encode_credentials(*login);
         }
         authority.remove_prefix(at + 1);
     }
@@ -342,29 +350,48 @@ void chain::append(std::string_view url, client_authenticator auth)
     hops_.push_back({std::move(scheme), {std::move(peer.host), peer.port}, std::move(login), std::move(auth)});
 }
 
-std::string environment_url(const address& destination, bool secure)
+std::string environment_url(const address& destination, std::string_view scheme)
 {
-    const auto env = [](const char* name, const char* fallback)
+    if (scheme.empty() || scheme.size() > 32
+        || scheme.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789+-.") != std::string_view::npos)
     {
-        const char* value = std::getenv(name);
-        return value ? value : std::getenv(fallback);
+        throw std::invalid_argument("invalid proxy environment scheme");
+    }
+    const auto env = [](const std::string& name, bool uppercase)
+    {
+        const char* value = std::getenv(name.c_str());
+        if (!value && uppercase)
+        {
+            std::string upper(name);
+            std::ranges::transform(
+                upper,
+                upper.begin(),
+                [](char c) { return c >= 'a' && c <= 'z' ? static_cast<char>(c - 'a' + 'A') : c; }
+            );
+            // CGI exposes the request's Proxy header as HTTP_PROXY (httpoxy), so ignore it inside a CGI request.
+            if (upper != "HTTP_PROXY" || !std::getenv("REQUEST_METHOD"))
+            {
+                value = std::getenv(upper.c_str());
+            }
+        }
+        return value;
     };
-    if (const auto* list = env("no_proxy", "NO_PROXY"); list && bypass(list, destination))
+    if (const auto* list = env("no_proxy", true); list && bypass(list, destination))
     {
         return {};
     }
-    const char* url = secure ? env("https_proxy", "HTTPS_PROXY") : env("http_proxy", "HTTP_PROXY");
+    const char* url = env(std::string(scheme) + "_proxy", true);
     if (!url || !*url)
     {
-        url = env("all_proxy", "ALL_PROXY");
+        url = env("all_proxy", true);
     }
     return url ? url : "";
 }
 
-chain chain::from_environment(const address& destination, bool secure)
+chain chain::from_environment(const address& destination, std::string_view scheme)
 {
     chain result;
-    if (auto url = environment_url(destination, secure); !url.empty())
+    if (auto url = environment_url(destination, scheme); !url.empty())
     {
         result.append(url);
     }
@@ -379,7 +406,7 @@ task<connection> chain::establish(
     bool forward_http
 ) const
 {
-    auto transport = co_await dial(count ? hops_.front().proxy : target, std::move(options));
+    auto transport = co_await detail::dial(count ? hops_.front().proxy : target, std::move(options));
     address bound = from_endpoint(transport.local_endpoint());
     for (std::size_t i = 0; i < count; ++i)
     {
@@ -400,7 +427,7 @@ task<connection> chain::establish(
             if (hop.scheme == "https")
             {
                 co_await with_deadline(
-                    deadline::after(limits.authentication),
+                    deadline::after(handshake.authentication_timeout),
                     transport.start_proxy_tls(hop.proxy.host, trust, negotiate_http2 && !forward, forward)
                 );
             }
@@ -412,48 +439,56 @@ task<connection> chain::establish(
             if (transport.selected_protocol() == "h2")
             {
                 auto local = transport.local_endpoint();
-                auto peer = transport.peer_endpoint();
+                auto peer = transport.remote_endpoint();
                 auto tunnel = co_await with_deadline(
-                    deadline::after(limits.request),
+                    deadline::after(handshake.request_timeout),
                     h2_connect(std::move(transport), next, hop.login)
                 );
                 transport = stream(std::move(tunnel), std::move(local), std::move(peer));
                 continue;
             }
 #endif
-            co_await with_deadline(deadline::after(limits.request), http_connect(transport, next, hop.login));
+            co_await with_deadline(
+                deadline::after(handshake.request_timeout),
+                http_connect(transport, next, hop.login)
+            );
         }
         else
         {
             if (hop.auth)
             {
-                co_await hop.auth(transport, limits, operation);
+                co_await hop.auth(transport, handshake, operation);
             }
             else if (hop.login)
             {
-                authentication auth{password_method{*hop.login, {}}};
-                co_await auth.negotiate(transport, side::client, limits);
+                const authentication auth{password_method{*hop.login, {}}};
+                co_await auth.negotiate(transport, role::client, handshake);
             }
             else
             {
-                authentication auth{no_auth{}};
-                co_await auth.negotiate(transport, side::client, limits);
+                const authentication auth{no_auth{}};
+                co_await auth.negotiate(transport, role::client, handshake);
             }
             if (hop.scheme == "socks5" && !numeric(next.host))
             {
                 auto hosts = co_await resolve_addresses(next.host);
                 next.host = std::move(hosts.front());
             }
-            bound = co_await request_command(transport, operation, std::move(next), limits);
+            bound = co_await detail::request_command(transport, operation, std::move(next), handshake);
         }
     }
     co_return connection{std::move(transport), std::move(bound)};
 }
 
-task<stream> chain::connect(address destination, tcp::connect_options options) const
+task<stream> chain::connect(address destination, client_options options) const
 {
-    auto result = co_await establish(hops_.size(), command::connect, std::move(destination), std::move(options));
-    co_return std::move(result.transport);
+    auto work = [](const chain& route, address target, tcp::connect_options transport) -> task<stream>
+    {
+        auto result = co_await route.establish(route.hops_.size(), command::connect, std::move(target), transport);
+        co_return std::move(result.transport);
+    };
+    auto transport = std::move(options.transport);
+    co_return co_await net::client_operation(options, work(*this, std::move(destination), std::move(transport)));
 }
 
 bool http_forward::available(const chain& route) noexcept
@@ -563,7 +598,7 @@ task<http::datagram_tunnel> chain::upgrade_udp(
             response.erase(0, end);
         }
     }
-    throw std::length_error("CONNECT-UDP response exceeds 16 KiB");
+    throw std::system_error(std::make_error_code(std::errc::message_size), "CONNECT-UDP response exceeds 16 KiB");
 }
 
 #ifdef PACE_HAS_HTTP3
@@ -588,11 +623,12 @@ task<quic::connection> dial_masque(
 } // namespace
 #endif
 
-task<udp_association> chain::associate(address destination) const
+task<udp_association> chain::associate(address destination, client_options options) const
 {
+    require_running_context(options);
     if (hops_.empty() || hops_.back().scheme.starts_with("socks5"))
     {
-        co_return co_await associate();
+        co_return co_await associate(std::move(options));
     }
 
     const auto& hop = hops_.back();
@@ -625,7 +661,7 @@ task<udp_association> chain::associate(address destination) const
         {
             throw std::invalid_argument("masque:// requires a direct HTTP/3 proxy hop");
         }
-        const auto expires = deadline::after(limits.request);
+        const auto expires = deadline::after(handshake.request_timeout);
         auto transport = co_await with_deadline(expires, dial_masque(hop.proxy, quic_trust, quic_transport));
         auto local = transport.local_endpoint();
         auto connection = std::make_shared<http3::connection>(std::move(transport), authority);
@@ -643,8 +679,11 @@ task<udp_association> chain::associate(address destination) const
 #endif
     }
 
-    const auto expires = deadline::after(limits.request);
-    auto prior = co_await with_deadline(expires, establish(hops_.size() - 1, command::connect, hop.proxy, {}));
+    const auto expires = deadline::after(handshake.request_timeout);
+    auto prior = co_await with_deadline(
+        expires,
+        establish(hops_.size() - 1, command::connect, hop.proxy, std::move(options.transport))
+    );
     auto& transport = prior.transport;
     co_await with_deadline(expires, transport.start_proxy_tls(hop.proxy.host, trust, negotiate_http2, false));
     const auto socket = transport.local_endpoint();
@@ -680,8 +719,9 @@ task<udp_association> chain::associate(address destination) const
     );
 }
 
-task<udp_association> chain::associate() const
+task<udp_association> chain::associate(client_options options) const
 {
+    require_running_context(options);
     if (hops_.empty())
     {
         throw std::invalid_argument("UDP ASSOCIATE requires a SOCKS5 proxy");
@@ -693,8 +733,8 @@ task<udp_association> chain::associate() const
     std::vector<connection> controls;
     for (std::size_t i = 0; i < hops_.size(); ++i)
     {
-        auto ctl = co_await establish(i + 1, command::udp_associate, {}, {});
-        if (ctl.bound.host == "0.0.0.0" || ctl.bound.host == "::")
+        auto ctl = co_await establish(i + 1, command::udp_associate, {}, options.transport);
+        if (ctl.bound.host.empty() || ctl.bound.host == "0.0.0.0" || ctl.bound.host == "::")
         {
             ctl.bound.host = hops_[i].proxy.host;
         }
@@ -708,10 +748,7 @@ namespace pace::tcp
 {
 task<proxy::stream> connect(std::string hostname, std::uint16_t port, proxy::connect_options options)
 {
-    co_return co_await net::client_operation(
-        options.client,
-        options.proxy.connect({std::move(hostname), port}, std::move(options.client.transport))
-    );
+    co_return co_await options.proxy.get().connect({std::move(hostname), port}, std::move(options.client));
 }
 
 task<proxy::stream> connect(endpoint target, proxy::connect_options options)
@@ -726,10 +763,7 @@ task<stream> connect(tcp::endpoint target, std::string peer_name, proxy::connect
 {
     auto work = [&]() -> task<stream>
     {
-        auto tunnel = co_await options.proxy.connect(
-            {std::move(target.address), target.port},
-            std::move(options.client.transport)
-        );
+        auto tunnel = co_await options.proxy.get().connect({std::move(target.address), target.port}, options.client);
         std::optional<tls::config> trust;
         const auto* config = options.client.tls;
         if (!config)

@@ -19,6 +19,7 @@ prefix:
 | `http::get`, `http::post`, `http::fetch` | `http::async_get`, `http::async_post`, `http::async_fetch` | HTTP/1 |
 | `http2::get`, `post`, `fetch`; the same in `http3` | `http2::async_get`, `async_post`, `async_fetch`; the same in `http3` | HTTP/2, HTTP/3 |
 | `tcp::exchange`, `udp::exchange` | `tcp::async_exchange`, `udp::async_exchange` | net |
+| `dns::resolve` | `dns::async_resolve` | DNS |
 
 The blocking form creates a context on the calling thread, runs the coroutine form to completion and returns an
 owned result, so a program that only needs a response does not see the reactor at all. It takes
@@ -132,6 +133,18 @@ compiling; positional initialization is not supported, because later 1.x release
 An options struct never holds a reference. Large configuration that an operation only borrows (`tls::config`,
 `proxy::chain`, `quic::transport_options`) is a `const T*` field: null selects the documented default, and the
 object must outlive the operation. Long-lived objects such as pools, listeners and servers copy or own what they keep.
+The one borrowed field without a null state is `proxy::connect_options::proxy`, the route of the proxied `connect`
+overloads: a `std::reference_wrapper<const proxy::chain>`. It is assignable, binds only a named chain (a temporary
+does not compile), and has no default, so `tcp::connect(endpoint, {})` keeps selecting the direct overload.
+
+Policy callbacks that a server consults on each request (`proxy::server_options::authorize`, CONNECT-UDP's
+`authenticate`, a password check) are `proxy::policy_callback`s: they accept a plain function or a coroutine
+returning `task<T>`, so a policy can wait for a database or a rate limiter without blocking the reactor.
+Customization points that are types (QUIC policies, SOCKS authentication policies) are checked by published concepts
+and `static_assert`s that name the missing member, never by silently falling back to a default.
+
+PACE has exactly one process-wide setting: `dns::set_default_servers`, which replaces the platform's DNS servers for
+every resolver in the process (Android exposes none to native code). Everything else is configured per object.
 
 Durations are `std::chrono` types, and their names carry no unit suffix (`timeout`, not `timeout_ms`). "No limit" or
 "disabled" is an empty `std::optional<duration>`; zero or a negative duration never means unlimited, and a duration

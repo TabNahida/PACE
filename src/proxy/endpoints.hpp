@@ -56,11 +56,20 @@ inline std::string normalize_host(std::string host)
     return host;
 }
 
+// The endpoint check of a server, or the allow result of its authorize callback. An empty authorize allows here:
+// the request itself already passed it.
 template <class Options>
-bool permits_endpoint(const Options& options, const access_request& request)
+task<bool> permits_endpoint(const Options& options, const access_request& request)
 {
-    return options.authorize_endpoint ? options.authorize_endpoint(request)
-                                      : !options.authorize || options.authorize(request).allow;
+    if (options.authorize_endpoint)
+    {
+        co_return co_await options.authorize_endpoint(request);
+    }
+    if (!options.authorize)
+    {
+        co_return true;
+    }
+    co_return (co_await options.authorize(request)).allow;
 }
 
 inline task<std::vector<std::string>> resolve_addresses(std::string host)
@@ -69,7 +78,7 @@ inline task<std::vector<std::string>> resolve_addresses(std::string host)
     {
         co_return std::vector<std::string>{std::move(host)};
     }
-    auto resolved = co_await dns::resolve(std::move(host));
+    auto resolved = co_await dns::async_resolve(std::move(host));
     std::vector<std::string> addresses;
     addresses.reserve(resolved.addresses.size());
     for (auto& item : resolved.addresses)

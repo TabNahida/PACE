@@ -11,6 +11,8 @@
 
 namespace pace::proxy
 {
+using namespace socks5::wire;
+
 namespace
 {
 constexpr std::array errors{
@@ -30,6 +32,28 @@ constexpr std::array errors{
     throw std::system_error(std::make_error_code(std::errc::protocol_error), "invalid SOCKS5 frame");
 }
 
+// Encoders reject the caller's own invalid values.
+[[noreturn]] void invalid(const char* what)
+{
+    throw std::invalid_argument(what);
+}
+
+bool valid_domain(std::string_view host)
+{
+    if (host.empty() || host.size() > 255 || host.front() == '.' || host.find("..") != std::string_view::npos)
+    {
+        return false;
+    }
+    return std::ranges::all_of(
+        host,
+        [](char ch)
+        {
+            return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-'
+                   || ch == '_' || ch == '.';
+        }
+    );
+}
+
 unsigned octet(char value)
 {
     return static_cast<unsigned char>(value);
@@ -45,17 +69,9 @@ std::size_t frame_length(phase kind, std::string_view wire);
 
 void check_domain(std::string_view host)
 {
-    if (host.empty() || host.size() > 255 || host.front() == '.' || host.find("..") != std::string_view::npos)
+    if (!valid_domain(host))
     {
         malformed();
-    }
-    for (const char ch : host)
-    {
-        const bool alphanumeric = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9');
-        if (!alphanumeric && ch != '-' && ch != '_' && ch != '.')
-        {
-            malformed();
-        }
     }
 }
 
@@ -119,9 +135,13 @@ std::string encode_address(const address& dest)
     std::array<char, 16> raw{};
     if (dest.host.find('\0') != std::string_view::npos)
     {
-        malformed();
+        invalid("invalid SOCKS5 address");
     }
-    if (::inet_pton(AF_INET, dest.host.c_str(), raw.data()) == 1)
+    if (dest.host.empty())
+    {
+        out.append({1, 0, 0, 0, 0});
+    }
+    else if (::inet_pton(AF_INET, dest.host.c_str(), raw.data()) == 1)
     {
         out.push_back(1);
         out.append(raw.data(), 4);
@@ -133,7 +153,10 @@ std::string encode_address(const address& dest)
     }
     else
     {
-        check_domain(dest.host);
+        if (!valid_domain(dest.host))
+        {
+            invalid("invalid SOCKS5 host name");
+        }
         out.push_back(3);
         out.push_back(static_cast<char>(dest.host.size()));
         out += dest.host;
@@ -152,7 +175,7 @@ void require_frame(phase kind, std::string_view wire)
 }
 } // namespace
 
-bool in_subnet(const std::string& host, std::string_view cidr)
+bool in_subnet(std::string_view host, std::string_view cidr)
 {
     const auto slash = cidr.find('/');
     if (slash == std::string_view::npos)
@@ -174,10 +197,10 @@ bool in_subnet(const std::string& host, std::string_view cidr)
         throw std::invalid_argument("invalid CIDR address");
     }
     // Retain explicit mapped IPv6 CIDRs while also matching mapped hosts against IPv4 rules.
-    auto candidate = parse_ip(host, family == AF_INET);
+    auto candidate = parse_ip(std::string(host), family == AF_INET);
     if (candidate.family == AF_UNSPEC)
     {
-        throw std::invalid_argument("invalid CIDR candidate");
+        return false;
     }
     if (family != candidate.family)
     {
@@ -299,6 +322,8 @@ std::size_t frame_length(phase kind, std::string_view wire)
 }
 } // namespace
 
+namespace socks5::wire
+{
 std::size_t frame_size(phase kind, std::span<const std::byte> wire)
 {
     return frame_length(kind, as_string_view(wire));
@@ -309,7 +334,7 @@ std::vector<std::byte> greeting(std::span<const std::byte> methods)
     const auto ids = as_string_view(methods);
     if (ids.empty() || ids.size() > 255 || ids.find(static_cast<char>(255)) != std::string_view::npos)
     {
-        malformed();
+        invalid("invalid SOCKS5 method list");
     }
     return owned(std::string{5, static_cast<char>(ids.size())}.append(ids));
 }
@@ -332,7 +357,7 @@ std::vector<std::byte> encode_credentials(const credentials& value)
 {
     if (value.username.empty() || value.password.empty() || value.username.size() > 255 || value.password.size() > 255)
     {
-        malformed();
+        invalid("SOCKS5 credentials need 1 to 255 bytes each");
     }
     return owned(
         std::string{1, static_cast<char>(value.username.size())} + value.username
@@ -358,14 +383,14 @@ std::vector<std::byte> encode_reply(reply status, const address& bound)
     return owned(std::string{5, static_cast<char>(status), 0} + encode_address(bound));
 }
 
-request decode_request(std::span<const std::byte> wire)
+request_frame decode_request(std::span<const std::byte> wire)
 {
     const auto text = as_string_view(wire);
     require_frame(phase::request, text);
     return {static_cast<command>(text[1]), read_address(text.substr(3))};
 }
 
-response decode_reply(std::span<const std::byte> wire)
+reply_frame decode_reply(std::span<const std::byte> wire)
 {
     const auto text = as_string_view(wire);
     require_frame(phase::response, text);
@@ -387,18 +412,26 @@ std::vector<std::vector<std::byte>> encode_udp(const address& target, std::span<
 {
     auto text = as_string_view(data);
     const auto header = std::string(3, '\0') + encode_address(target);
-    if (mtu < header.size() || mtu > 65535 || text.size() > 65535)
+    if (mtu < header.size() || mtu > 65535)
     {
-        throw std::length_error("invalid SOCKS5 datagram size");
+        invalid("invalid SOCKS5 packet MTU");
+    }
+    if (text.size() > 65535)
+    {
+        throw std::system_error(std::make_error_code(std::errc::message_size), "SOCKS5 datagram exceeds 65535 bytes");
     }
     if (text.size() <= mtu - header.size())
     {
         return {owned(header + std::string(text))};
     }
     const auto chunk = mtu - header.size();
-    if (!chunk || text.size() > 127 * chunk)
+    if (!chunk)
     {
-        throw std::length_error("too many SOCKS5 fragments");
+        invalid("invalid SOCKS5 packet MTU");
+    }
+    if (text.size() > 127 * chunk)
+    {
+        throw std::system_error(std::make_error_code(std::errc::message_size), "too many SOCKS5 fragments");
     }
     std::vector<std::vector<std::byte>> out;
     while (!text.empty())
@@ -464,4 +497,5 @@ std::optional<datagram> reassembler::push(const udp_fragment& fragment, clock::t
     }
     return {};
 }
+} // namespace socks5::wire
 } // namespace pace::proxy

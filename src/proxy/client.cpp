@@ -5,7 +5,9 @@
 
 namespace pace::proxy
 {
-task<stream> dial(address peer, tcp::connect_options options)
+using namespace socks5::wire;
+
+task<stream> detail::dial(address peer, tcp::connect_options options)
 {
     client_options settings{.transport = std::move(options)};
     if (numeric(peer.host))
@@ -15,11 +17,11 @@ task<stream> dial(address peer, tcp::connect_options options)
     co_return stream(co_await tcp::connect(std::move(peer.host), peer.port, std::move(settings)));
 }
 
-task<address> receive_reply(stream& control, handshake_limits limits)
+task<address> receive_reply(stream& control, handshake_options options)
 {
     auto wire = co_await with_deadline(
-        deadline::after(limits.request),
-        read_frame(control, phase::response, limits.request_bytes)
+        deadline::after(options.request_timeout),
+        detail::read_frame(control, phase::response, options.max_request_bytes)
     );
     auto result = decode_reply(wire);
     if (result.status != reply::success)
@@ -29,16 +31,16 @@ task<address> receive_reply(stream& control, handshake_limits limits)
     co_return std::move(result.bound);
 }
 
-task<address> request_command(stream& control, command cmd, address target, handshake_limits limits)
+task<address> detail::request_command(stream& control, command cmd, address target, handshake_options options)
 {
     auto wire = encode_request(cmd, target);
-    if (wire.size() > limits.request_bytes)
+    if (wire.size() > options.max_request_bytes)
     {
-        throw std::length_error("SOCKS5 request exceeds limit");
+        throw std::invalid_argument("SOCKS5 request exceeds max_request_bytes");
     }
-    auto budget = deadline::after(limits.request);
+    auto budget = deadline::after(options.request_timeout);
     co_await with_deadline(budget, pace::write(control, std::move(wire)));
-    co_return co_await with_deadline(budget, receive_reply(control, limits));
+    co_return co_await with_deadline(budget, receive_reply(control, options));
 }
 
 struct udp_association::state
@@ -163,9 +165,9 @@ task<udp_association> udp_association::attach(
         throw std::invalid_argument("UDP ASSOCIATE needs a bound socket on the control context");
     }
     auto bound = control.bound;
-    if (bound.host == "0.0.0.0" || bound.host == "::")
+    if (bound.host.empty() || bound.host == "0.0.0.0" || bound.host == "::")
     {
-        bound.host = control.transport.peer_endpoint().address;
+        bound.host = control.transport.remote_endpoint().address;
     }
     auto addresses = co_await resolve_addresses(std::move(bound.host));
     const bool ipv6 = addresses.front().find(':') != std::string::npos;
@@ -191,7 +193,10 @@ task<std::size_t> udp_association::send_to(std::span<const std::byte> bytes, add
         }
         if (bytes.size() > std::min(mtu, udp_limit(association->tunnel)))
         {
-            throw std::length_error("CONNECT-UDP payload exceeds the tunnel MTU");
+            throw std::system_error(
+                std::make_error_code(std::errc::message_size),
+                "CONNECT-UDP payload exceeds the tunnel MTU"
+            );
         }
         co_return (co_await send_udp(association->tunnel, bytes)) ? bytes.size() : 0;
     }
@@ -202,7 +207,7 @@ task<std::size_t> udp_association::send_to(std::span<const std::byte> bytes, add
     }
     if (mtu > 65535)
     {
-        throw std::length_error("invalid SOCKS5 packet MTU");
+        throw std::invalid_argument("invalid SOCKS5 packet MTU");
     }
     mtu = std::min<std::size_t>(mtu, 65507);
     auto capacity = mtu;
@@ -213,7 +218,7 @@ task<std::size_t> udp_association::send_to(std::span<const std::byte> bytes, add
         auto header = encode_udp(state_->controls[i + 1].bound, {});
         if (capacity < header.front().size())
         {
-            throw std::length_error("MTU cannot hold SOCKS5 UDP chain headers");
+            throw std::invalid_argument("MTU cannot hold SOCKS5 UDP chain headers");
         }
         capacity -= header.front().size();
         headers.push_back(std::move(header.front()));
@@ -223,7 +228,7 @@ task<std::size_t> udp_association::send_to(std::span<const std::byte> bytes, add
     constexpr std::size_t max_wire_bytes = std::size_t{1024} * 1024;
     if (packets.size() * mtu > max_wire_bytes)
     {
-        throw std::length_error("SOCKS5 UDP send exceeds wire budget");
+        throw std::system_error(std::make_error_code(std::errc::message_size), "SOCKS5 UDP send exceeds wire budget");
     }
     for (const auto& part : packets)
     {
@@ -236,7 +241,10 @@ task<std::size_t> udp_association::send_to(std::span<const std::byte> bytes, add
         }
         if (wire.size() > mtu)
         {
-            throw std::length_error("protected SOCKS5 packet exceeds MTU");
+            throw std::system_error(
+                std::make_error_code(std::errc::message_size),
+                "protected SOCKS5 packet exceeds MTU"
+            );
         }
         co_await state_->socket.send_to(wire, state_->relay);
     }

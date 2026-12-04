@@ -1710,8 +1710,7 @@ task<basic_stream<proxy::stream>> connect(
 {
     auto work = [&]() -> task<basic_stream<proxy::stream>>
     {
-        auto transport =
-            co_await options.proxy.connect({std::move(peer.address), peer.port}, std::move(options.client.transport));
+        auto transport = co_await options.proxy.get().connect({std::move(peer.address), peer.port}, options.client);
         co_return co_await upgrade(
             std::move(transport),
             std::move(authority),

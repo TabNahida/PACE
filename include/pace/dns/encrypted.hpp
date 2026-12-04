@@ -9,23 +9,28 @@
 
 namespace pace::dns
 {
-enum class dot_profile
+/// Privacy profile of an encrypted DNS transport (RFC 8310).
+enum class privacy_profile
 {
     strict,       ///< Require an encrypted and authenticated connection.
-    opportunistic ///< Prefer verified TLS, but allow unverified TLS or plaintext DNS.
+    opportunistic ///< Prefer verified encryption, but allow unverified encryption or plaintext DNS.
 };
 
-/// DNS over TLS. Supply numeric bootstrap servers in options::servers. An omitted port selects 853.
-/// Uses the strict profile, authenticating the TLS peer using server_name and configuration.
-std::shared_ptr<const transport> dns_over_tls(std::string server_name, tls::config configuration = {});
+struct dot_options
+{
+    privacy_profile profile = privacy_profile::strict;
+    /// Opportunistic only: plaintext DNS port at the same address when TLS cannot be established.
+    std::uint16_t plaintext_port = 53;
+};
 
-/// An empty server_name in the opportunistic profile selects TLS without authentication or SNI.
-/// If TLS cannot be established, opportunistic DNS uses the same server address at plaintext_port.
-std::shared_ptr<const transport> dns_over_tls(
+/// DNS over TLS. Supply numeric bootstrap servers in resolver_options::servers. An omitted port selects 853.
+/// The strict profile authenticates the TLS peer using server_name and configuration. In the opportunistic profile,
+/// an empty server_name selects TLS without authentication or SNI, and if TLS cannot be established the resolver
+/// uses the same server address at plaintext_port. Throws std::invalid_argument for invalid settings.
+[[nodiscard]] std::shared_ptr<const transport> dns_over_tls(
     std::string server_name,
-    tls::config configuration,
-    dot_profile profile,
-    std::uint16_t plaintext_port = 53
+    tls::config configuration = {},
+    dot_options options = {}
 );
 #ifdef PACE_HAS_DOH
 enum class doh_method
@@ -37,15 +42,15 @@ enum class doh_method
 struct doh_options
 {
     doh_method method = doh_method::post;
-    dot_profile profile = dot_profile::strict;
+    privacy_profile profile = privacy_profile::strict;
     std::uint16_t plaintext_port = 53;
     /// Race HTTP/3 against HTTP/2 when both are available. Reuse either protocol.
     bool prefer_http3 = true;
 };
 
 /// DNS over HTTPS, authenticated against the template's HTTPS host.
-/// Without numeric options::servers, the system resolves this host once per transport configuration.
-std::shared_ptr<const transport> dns_over_https(
+/// Without numeric resolver_options::servers, the system resolves this host once per transport configuration.
+[[nodiscard]] std::shared_ptr<const transport> dns_over_https(
     std::string uri_template,
     tls::config configuration = {},
     doh_options options = {}
@@ -55,14 +60,14 @@ std::shared_ptr<const transport> dns_over_https(
 #ifdef PACE_HAS_DOQ
 struct doq_options
 {
-    dot_profile profile = dot_profile::strict;
+    privacy_profile profile = privacy_profile::strict;
     std::uint16_t plaintext_port = 53;
     /// Permit standard replay-safe DNS queries in 0-RTT with a suitable native TLS ticket.
     bool allow_early_data = false;
 };
 
-/// DNS over QUIC. Supply numeric bootstrap servers in options::servers. An omitted port selects 853.
-std::shared_ptr<const transport> dns_over_quic(
+/// DNS over QUIC. Supply numeric bootstrap servers in resolver_options::servers. An omitted port selects 853.
+[[nodiscard]] std::shared_ptr<const transport> dns_over_quic(
     std::string server_name,
     tls::config configuration = {},
     doq_options options = {}

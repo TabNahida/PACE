@@ -1,4 +1,4 @@
-<!-- source-hash: 07fa8df26301 -->
+<!-- source-hash: 830e5348c43f -->
 # DNS（`pace/dns.hpp`）
 
 [English](README.md) · [参考手册](../README.zh.md)
@@ -20,19 +20,20 @@ pace::task<void> lookup(pace::io_context& io)
 }
 ```
 
-### `resolve`
+### `resolve` 和 `async_resolve`
 
-`dns::resolve(hostname, family, options)` 在当前上下文上做一次查询，也可用第一个参数显式指定上下文。任务持有查询参数。默认的 `family::any` 会并发查询同一搜索候选名称的 IPv4 和 IPv6。一个地址族成功后，最多再等另一个地址族 50 ms，且不超过剩余查询时间的一半。等待期结束后，尚未完成且可缓存的查询继续在后台运行。成功返回的 `dns::result` 包含规范名 `canonical_name` 和至少一个去重后的数字地址。
+`co_await dns::async_resolve(hostname, family, options)` 在当前上下文上做一次查询，也可用第一个参数显式指定上下文。任务持有查询参数。在普通线程上，阻塞形式 `dns::resolve(hostname, family, wait, options)` 在新建的上下文中、于 `blocking_options` 预算（默认 30 秒）内执行同样的查询；在运行中的上下文里调用会抛出 `std::logic_error`。默认的 `family::any` 会并发查询同一搜索候选名称的 IPv4 和 IPv6。一个地址族成功后，最多再等另一个地址族 50 ms，且不超过剩余查询时间的一半。等待期结束后，尚未完成且可缓存的查询继续在后台运行。成功返回的 `dns::resolution` 包含规范名 `canonical_name` 和至少一个去重后的数字地址，每个地址都是 `dns::address`，其 `type` 为 `family::ipv4` 或 `family::ipv6`。
 
 要建立连接，可直接调用 `tcp::connect(hostname, port, client_options)`。它并发解析两个地址族。如果 IPv4 先回答，最多等待 IPv6 50 ms；之后交替使用两个族的可用地址，前一连接仍在等待时，间隔 250 ms 启动下一次尝试。首个连接成功后取消其余尝试并返回套接字。
 
 ### `resolver`
 
 一个解析器可以在所属上下文并发执行多个 `resolve` 和 `query`。`cancel()` 或析构会取消当前所有查询。单个任务可通过继承的取消令牌取消。已脱离调用方的缓存刷新可在解析器析构后完成。`context()` 返回所属上下文，该上下文须比查询任务长寿。
+与套接字的 `close()` 一样，`cancel()` 和析构须在所属上下文上执行（或在该上下文未运行时执行），它们不检查所在线程。解析器可以移动：移入的解析器接管查询，被移出的解析器只能析构、被赋值，或调用 `context()` 和 `cancel()`。给解析器赋值会先取消它自己的查询。
 
 ### `query`
 
-`resolver.query(name, record_type)` 返回 `answer`，包含规范名和匹配的 IN 记录。每条记录都带有所有者名称、类型、以秒计的 TTL 和数据。命中缓存时，返回的 TTL 受应答链的剩余寿命和读取方的缓存上限约束。
+`resolver.query(name, record_type)` 返回 `answer`，包含规范名和匹配的 IN 记录。每条记录都带有所有者名称、类型、TTL（`std::chrono::seconds`）和数据。命中缓存时，返回的 TTL 受应答链的剩余寿命和读取方的缓存上限约束。
 
 | 类型 | 访问器 | `record::data` 的值 |
 |:--|:--|:--|
@@ -50,20 +51,21 @@ pace::task<void> lookup(pace::io_context& io)
 
 地址和指定类型的查询会跟随 CNAME 链。直接查询 CNAME 会返回别名记录。末标签为 `localhost` 的地址查询在本地返回 `127.0.0.1` 或 `::1`，末标签为 `onion` 的名称在本地返回 NXDOMAIN。这些规则也适用于 CNAME 目标。以点结尾的名称按绝对名称处理。查询 PTR 时请传入反向 DNS 名称。
 
-### `options`
+### `resolver_options`
+
+`dns::resolver_options` 是聚合体，请按以下顺序用指定初始化器设置。无效值会让解析器构造函数抛出 `std::invalid_argument`。
 
 | 成员 | 行为 |
 |:--|:--|
-| `servers` | 空值使用[系统配置](#系统配置)。显式传入逗号分隔的数字端点（如 `127.0.0.1:5353,[::1]:5353`）会覆盖系统配置并按原名查询 |
+| `servers` | `std::vector<std::string>`，每个元素一个数字端点，例如 `{"127.0.0.1:5353", "[::1]:5353"}`，不能是主机名。省略端口时使用 53，或加密上游的端口。为空时使用[系统配置](#系统配置)。显式服务器会替换整个系统配置：不读取平台的搜索列表、`ndots` 和尝试次数选项，名称按原样查询 |
+| `upstream` | 可选的加密传输（`dns_over_tls`、`dns_over_https`、`dns_over_quic`、`proxy::udp_dns_transport`）。DoT 和 DoQ 须指定数字引导地址 |
+| `plaintext` | 明文 DNS 的传输方式：`plaintext_transport::udp_with_tcp_fallback`（默认）或 `plaintext_transport::tcp` |
 | `timeout` | 包含重试的总期限，默认 5 秒，允许 (0, 24 小时] |
-| `tries` | 每服务器尝试次数，类型为 `unsigned`，范围为 1–10，默认 2 |
-| `use_system_attempts` | 使用系统服务器且 `tries == 2` 时，默认继承系统尝试次数。设为 false 可显式尝试两次 |
+| `tries` | `std::optional<unsigned>`，每服务器尝试次数，范围 1–10。为空时：使用默认服务器则沿用平台的尝试次数，否则为 2 |
+| `tcp_idle_timeout` | 持久 DNS 连接的空闲期限上限，默认 10 秒，范围为 (0, 24 小时] |
 | `randomize_case` | 随机化问题中 ASCII 字母的大小写，并要求应答原样回显；默认关闭 |
 | `max_ttl` | 正负缓存的生存时间上限，默认 1 小时；设为零可绕过缓存 |
-| `tcp_idle_timeout` | 持久 DNS 连接的空闲期限上限，默认 10 秒，范围为 (0, 24 小时] |
-| `tcp_only` | 明文 DNS 直接使用 TCP；默认使用 UDP，并在截断时回退到 TCP |
-| `shared_cache` | 可选的显式 `dns::cache`，构造时传入 `io_context` 或 `runtime` |
-| `upstream` | 可选的加密传输。DoT 和 DoQ 须指定数字地址 |
+| `shared_cache` | `std::optional<dns::cache>`：显式缓存，构造时传入 `io_context` 或 `runtime`。`cache` 的副本共享同一缓存 |
 
 地址查询在展开搜索域之前先用原名检查平台的 hosts 文件。搜索域列表中的根后缀（`.`）表示在该位置尝试原名。TCP 和 HTTP/3 只对首个解析成功的候选名称的地址发起连接竞速。
 
@@ -82,14 +84,14 @@ pace::task<void> lookup(pace::io_context& io)
 找不到服务器时，解析器使用 `127.0.0.1:53`。hosts 文件为 `/etc/hosts`（在 Android 上即其链接到的
 `/system/etc/hosts`）或 `%SystemRoot%\System32\drivers\etc\hosts`。
 
-`dns::set_system_servers(servers)` 为所有未设置 `servers` 和 `upstream` 的解析器替换平台的服务器，包括 PACE 内部
-创建的解析器（代理服务端、代理主机名、URL 辅助函数）。参数格式与 `options.servers` 相同，列表无效时抛出
-`std::invalid_argument`。搜索列表和选项仍来自平台。调用之后开始的查询使用新服务器；传入空字符串则恢复使用平台的服务器。
-该函数是线程安全的。
+`dns::set_default_servers(servers)` 为所有未设置 `servers` 和 `upstream` 的解析器替换平台的服务器，包括 PACE 内部
+创建的解析器（代理服务端、代理主机名、URL 辅助函数）。参数是与 `resolver_options::servers` 格式相同的列表，某项无效时抛出
+`std::invalid_argument`，并保留原先的服务器。搜索列表和选项仍来自平台。调用之后开始的查询使用新服务器；传入空列表则恢复使用平台的服务器。
+`dns::default_servers()` 返回最近设置的列表（使用平台服务器时为空）。两者都是线程安全的。这是 PACE 唯一的进程级设置，作用于进程中的所有 runtime 和上下文。
 
 **Android** 没有 `/etc/resolv.conf`，从 API 级别 26 起也没有可报告网络 DNS 服务器的原生 API。请把当前网络的
-`LinkProperties.getDnsServers()`（通过 `ConnectivityManager` 获取）传给 `dns::set_system_servers`，并在网络变化时再次调用，
-或者为每个解析器设置 `options.servers`。在此之前，需要服务器的查询会抛出带 `std::errc::not_supported` 的
+`LinkProperties.getDnsServers()`（通过 `ConnectivityManager` 获取）传给 `dns::set_default_servers`，并在网络变化时再次调用，
+或者为每个解析器设置 `resolver_options::servers`。在此之前，需要服务器的查询会抛出带 `std::errc::not_supported` 的
 `std::system_error`，消息中会指出这两个 API；数字地址、`localhost` 名称和 hosts 文件条目仍可解析。在 `VpnService` 中，
 请传入底层网络的服务器，或隧道自身提供的服务器。
 
@@ -99,16 +101,16 @@ pace::task<void> lookup(pace::io_context& io)
 ## DNS over TLS
 
 启用 `dns = true` 和 PACE TLS 即可构建加密传输。可通过 `tls = true`、`quic = true` 或
-`http3 = true` 启用 PACE TLS。在 `options.servers` 中填写上游的数字地址，
-多个地址用逗号分隔。TLS 认证名省略末尾的点，例如 `resolver.example`。DoT 默认端口为 853。自定义 DoT 端口须与明文端口和 53 端口分开。
+`http3 = true` 启用 PACE TLS。在 `resolver_options::servers` 中填写上游的数字地址。TLS 认证名省略末尾的点，例如 `resolver.example`。DoT 默认端口为 853。自定义 DoT 端口须与明文端口和 53 端口分开。
 见 [RFC 7858](https://www.rfc-editor.org/rfc/rfc7858)。
 
-- **严格模式（默认）**。将 `options.upstream` 设为 `dns::dns_over_tls("resolver.example", tls_config)`。
+- **严格模式（默认）**。将 `options.upstream` 设为 `dns::dns_over_tls("resolver.example", tls_config)`。第三个参数
+  `dns::dot_options` 包含 `profile`（默认 `privacy_profile::strict`）和 `plaintext_port`。
   每条连接都必须验证配置的 TLS 对端名。原生 TLS 引擎默认使用系统信任根。私有 CA 通过 `tls::config::trust`
   配置，自定义信任策略可使用原生 TLS 的证书固定值或验证回调。TLS 验证或连接失败且重试耗尽时，查询失败。
-- **机会模式（显式启用）**。将 `dns::dot_profile::opportunistic` 作为第三个参数。提供对端名且启用验证时，
+- **机会模式（显式启用）**。将 `{.profile = dns::privacy_profile::opportunistic}` 作为第三个参数。提供对端名且启用验证时，
   解析器先尝试经过验证的 TLS；证书验证失败后，可重试未经验证的 TLS。传入空名称时，直接使用未经验证且省略 SNI 的 TLS。
-  若无法建立 TLS 连接，解析器可以向同一数字地址的 53 端口发送明文 DNS，也可以通过第四个参数指定单独的明文端口。
+  若无法建立 TLS 连接，解析器可以向同一数字地址的 53 端口发送明文 DNS，也可以通过 `dot_options::plaintext_port` 指定单独的明文端口。
   明文查询采用通常的 UDP/TCP 策略。建立 TLS 连接最多使用本次上游尝试的一半时间，为明文查询留出时间。
   已建立的 TLS 连接上收到的 DNS 错误或畸形应答按 DNS 失败处理。机会模式可能暴露查询并接受伪造应答。
   需要验证上游身份并加密 DNS 时，请使用严格模式。见 [RFC 8310](https://www.rfc-editor.org/rfc/rfc8310)。
@@ -123,7 +125,7 @@ DoT 查询携带零长度的 EDNS0 Keepalive 请求，并在添加两字节的 T
 
 启用 `dns` 和自研 TLS。通过 `http2 = true, tls = true` 启用 HTTP/2，通过 `http3 = true` 启用 HTTP/3。
 将 `options.upstream` 设为 `dns::dns_over_https("https://resolver.example/dns-query{?dns}", tls_config)`。
-证书验证使用 HTTPS 主机名。可在 `options.servers` 中指定数字地址。若留空，查询通过后台系统解析获取
+证书验证使用 HTTPS 主机名。可在 `resolver_options::servers` 中指定数字地址。若留空，查询通过后台系统解析获取
 HTTPS 主机的引导地址。调用方可在截止时间到达时停止等待。同一传输配置共享成功解析的地址一分钟，
 引导失败后会在后续查询中重试。
 
@@ -145,7 +147,7 @@ HTTP/2 传输直接使用 `tls::config`，支持 ECH、TLS 版本与组选择、
 ## DNS over QUIC
 
 启用 `dns`、自研 TLS 和 `quic = true`（HTTP/3 也会启用 QUIC）。
-将 `options.upstream` 设为 `dns::dns_over_quic("resolver.example", tls_config)`，在 `options.servers` 里填入数字地址。
+将 `options.upstream` 设为 `dns::dns_over_quic("resolver.example", tls_config)`，在 `resolver_options::servers` 里填入数字地址。
 省略端口时使用 853。解析器使用 ALPN `doq`，每项查询开启一条双向流，发送 ID 为零的 DNS 报文，
 带 EDNS 填充及两字节长度前缀，随后发送 FIN。并发查询可复用同一连接，空闲达到 `tcp_idle_timeout` 后关闭。
 应答格式错误时以 `DOQ_PROTOCOL_ERROR` 关闭连接。收齐应答后最多等待 FIN 100 毫秒。
@@ -156,7 +158,7 @@ HTTP/2 传输直接使用 `tls::config`，支持 ECH、TLS 版本与组选择、
 解析器可保存通过认证的会话票据，重连时用于可安全重放的普通查询。元查询禁用 0-RTT。
 参见 [RFC 9250](https://www.rfc-editor.org/rfc/rfc9250)。
 
-两种传输都默认采用 `dot_profile::strict`。将传输选项的 `profile` 设为 `dot_profile::opportunistic`
+两种传输都默认采用 `privacy_profile::strict`。将传输选项的 `profile` 设为 `privacy_profile::opportunistic`
 可主动启用机会模式。证书认证失败后，解析器可重试不验证证书的加密连接，这次重试省略客户端凭据和 OCSP 请求。
 若无法建立加密连接，
 可向同一数字地址的独立 `plaintext_port`（默认 53）发送明文 DNS。连接建立阶段使用单次尝试的一半预算。
@@ -164,7 +166,7 @@ HTTP/2 传输直接使用 `tls::config`，支持 ECH、TLS 版本与组选择、
 
 ### `error_category`
 
-DNS 错误抛出 `std::system_error`，类别为 `dns::error_category()`，名称为 `pace.dns`。常见数值为 1（无该类型数据）、3（SERVFAIL）、4（NXDOMAIN）、6（REFUSED）、10（应答格式错误）。取消和超时分别报告 `std::errc::operation_canceled` 和 `std::errc::timed_out`。无效的配置或名称抛出 `std::invalid_argument`，在错误的上下文执行查询会抛出 `std::logic_error`。
+DNS 错误抛出 `std::system_error`，类别为 `dns::error_category()`，名称为 `pace.dns`。错误码是 `enum class dns::errc` 的值，可转换为 `std::error_code`（`error.code() == dns::errc::not_found`）：`no_data`（1）、`format_error`（2）、`server_failure`（3，SERVFAIL）、`not_found`（4，NXDOMAIN）、`not_implemented`（5）、`refused`（6）和 `bad_response`（10，应答格式错误或与查询不符）。`make_error_code(errc)` 可构造错误码。取消和超时分别报告 `std::errc::operation_canceled` 和 `std::errc::timed_out`。无效的配置或名称抛出 `std::invalid_argument`，在错误的上下文执行查询会抛出 `std::logic_error`。
 
 参见 [DNS 与 TLS 教程](../../tutorial/10-tls-and-dns.zh.md)和 [TCP 参考](../net/tcp.zh.md)。
 

@@ -1,4 +1,4 @@
-<!-- source-hash: 045f912f1a22 -->
+<!-- source-hash: c9ec24b8d2fd -->
 # 网关服务
 
 [English](README.md) · [参考](../README.zh.md)
@@ -352,8 +352,9 @@ struct cache_statistics
 可为协商出 `http/1.1` 的连接启用 TLS 早期数据。`h2` 会话恢复时，TLS 握手拒绝早期数据，HTTP/2 在连接建立后开始。
 TLS 版本策略、凭据和 OCSP 响应由选中的 SNI 虚拟主机提供。
 
-启用 `proxy = true` 时，可将 `proxy::server_options` 作为第四个参数，并按需传入认证策略，例如
-`proxy::authentication<proxy::gss_method>`。应用数据首字节为 `0x05` 时进入 SOCKS5，为 `0x16` 时进入
+启用 `proxy = true` 时，可将 `proxy::server_options` 作为第四个参数，并按需传入认证策略（任意
+`proxy::authentication_policy`，例如 `proxy::authentication<proxy::gss_method>`），策略类型决定是否执行开放中继检查。
+除非 `allowed_commands` 启用 BIND 或 UDP ASSOCIATE，SOCKS5 服务端只处理 CONNECT。应用数据首字节为 `0x05` 时进入 SOCKS5，为 `0x16` 时进入
 TLS，其余按明文 HTTP 解析。SOCKS5 的连接上限适用于整个监听器。在非回环地址监听时，需要配置认证、访问
 策略或显式允许开放中继。[SOCKS5 参考](../proxy/README.zh.md)
 
@@ -367,7 +368,7 @@ TLS，其余按明文 HTTP 解析。SOCKS5 的连接上限适用于整个监听�
 HTTP/1.1 监听器，用 `gateway_options::tls` 借用 `tls::config`。接收 ClientHelloInner 的后端设置
 `ech_backend = true`，且只接受可信前端的连接。请将公开名称指向提供相应证书和重试配置的 TLS 后端。前端
 等待后端首批握手字节受接入截止时间约束，外层名称回退也遵守该限制。收到 HelloRetryRequest 后，
-前置服务在解析第二个 ClientHello 前最多跳过 1 MiB 被拒绝的早期记录。开始转发加密流量后应用中继限制。
+前置服务在解析第二个 ClientHello 前最多跳过 1 MiB 被拒绝的早期记录。开始转发加密流量后应用中继限制；默认情况下 `ech_frontend_options::relay` 在 5 分钟无流量后结束中继。
 由后端和客户端协商 ALPN。
 [TLS 参考](../tls/README.zh.md)
 

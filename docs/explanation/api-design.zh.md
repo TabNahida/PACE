@@ -1,4 +1,4 @@
-<!-- source-hash: 6328cda40505 -->
+<!-- source-hash: 3b0041207bf3 -->
 # API 设计：简短的调用，明确的所有权
 
 [English](api-design.md) · [原理阐释](README.zh.md)
@@ -18,6 +18,7 @@ worker 池、隐藏的全局上下文或宏 DSL。本页说明简短调用背后
 | `http::get`、`http::post`、`http::fetch` | `http::async_get`、`http::async_post`、`http::async_fetch` | HTTP/1 |
 | `http2::get`、`post`、`fetch`；`http3` 中相同 | `http2::async_get`、`async_post`、`async_fetch`；`http3` 中相同 | HTTP/2、HTTP/3 |
 | `tcp::exchange`、`udp::exchange` | `tcp::async_exchange`、`udp::async_exchange` | net |
+| `dns::resolve` | `dns::async_resolve` | DNS |
 
 阻塞形式在调用线程上创建一个上下文，把协程形式运行到结束，然后返回持有数据的结果；只需要一个响应的程序
 完全不必接触反应器。它接受 `blocking_options`（`<pace/runtime/blocking.hpp>`），其中有取消令牌和默认 30 秒的
@@ -116,7 +117,16 @@ PACE 的命名方式与标准库一致：处处使用 `lower_case`，模板参�
 
 选项结构体从不持有引用。操作只借用的大型配置（`tls::config`、`proxy::chain`、`quic::transport_options`）是
 `const T*` 字段：空指针选择文档规定的默认值，对象必须比操作活得更久。连接池、listener、服务端这类长期存在的
-对象会复制或持有自己要保留的东西。
+对象会复制或持有自己要保留的东西。唯一没有空状态的借用字段是 `proxy::connect_options::proxy`，即代理版 `connect`
+重载的路由：它是 `std::reference_wrapper<const proxy::chain>`，可以赋值，只能绑定具名的链（临时对象无法编译），并且没有
+默认值，因此 `tcp::connect(endpoint, {})` 仍选择直连重载。
+
+服务端对每个请求调用的策略回调（`proxy::server_options::authorize`、CONNECT-UDP 的 `authenticate`、密码检查）是
+`proxy::policy_callback`：可接受普通函数，也可接受返回 `task<T>` 的协程，因此策略可以等待数据库或限速器而不阻塞反应器。
+以类型表示的定制点（QUIC 策略、SOCKS 认证策略）由公开的概念和指出缺失成员的 `static_assert` 检查，从不悄悄回退到默认值。
+
+PACE 只有一个进程级设置：`dns::set_default_servers`，它为进程中所有解析器替换平台的 DNS 服务器（Android 不向原生代码
+提供这些服务器）。其他一切都按对象配置。
 
 时长使用 `std::chrono` 类型，名字不带单位后缀（是 `timeout`，而不是 `timeout_ms`）。“无限制”或“禁用”用空的
 `std::optional<duration>` 表示；零或负的时长从不表示无限制，必须为正的时长会以 `std::invalid_argument` 拒绝。

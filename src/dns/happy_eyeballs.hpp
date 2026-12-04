@@ -54,9 +54,12 @@ struct address_race
     {
     }
 
-    void queue(std::string address, unsigned index)
+    // A filter may answer at once or as a coroutine (the SOCKS server's authorization policies).
+    static constexpr bool async_filter = std::same_as<std::invoke_result_t<Filter&, std::string&>, task<bool>>;
+
+    void admit(std::string address, unsigned index, bool accepted)
     {
-        if (filter(address))
+        if (accepted)
         {
             addresses[index].push_back(std::move(address));
         }
@@ -64,6 +67,21 @@ struct address_race
         {
             rejected = true;
         }
+    }
+
+    // Queues an address through a plain filter.
+    void queue(std::string address, unsigned index)
+    requires(!async_filter)
+    {
+        const bool accepted = filter(address);
+        admit(std::move(address), index, accepted);
+    }
+
+    // Queues an address through a coroutine filter.
+    task<void> queue_checked(std::string address, unsigned index)
+    {
+        const bool accepted = co_await filter(address);
+        admit(std::move(address), index, accepted);
     }
 
     task<void> resolve(unsigned index)
@@ -75,7 +93,14 @@ struct address_race
             auto result = address_records(std::move(response), index ? family::ipv4 : family::ipv6);
             for (auto& address : result.addresses)
             {
-                queue(std::move(address.text), index);
+                if constexpr (async_filter)
+                {
+                    co_await queue_checked(std::move(address.text), index);
+                }
+                else
+                {
+                    queue(std::move(address.text), index);
+                }
             }
             if (index == 1)
             {
@@ -124,13 +149,21 @@ struct address_race
         return io.call_at(when, [this] { (void)changed.try_send(1); });
     }
 
-    task<Stream> run(task_group& group, const result* local = nullptr)
+    task<Stream> run(task_group& group, const resolution* local = nullptr)
     {
         if (local)
         {
             for (const auto& address : local->addresses)
             {
-                queue(address.text, address.type == family::ipv4 ? 1 : 0);
+                const unsigned index = address.type == family::ipv4 ? 1 : 0;
+                if constexpr (async_filter)
+                {
+                    co_await queue_checked(address.text, index);
+                }
+                else
+                {
+                    queue(address.text, index);
+                }
             }
             resolved[0] = resolved[1] = true;
         }

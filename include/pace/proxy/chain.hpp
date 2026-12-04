@@ -1,55 +1,84 @@
 #pragma once
+#ifdef PACE_HAS_PROXY
+#include <pace/net/client_options.hpp>
 #include <pace/proxy/client.hpp>
 #ifdef PACE_HAS_HTTP3
 #include <pace/quic/connection.hpp>
 #endif
 
+#include <functional>
+#include <string>
+#include <string_view>
+#include <vector>
+
 namespace pace::proxy
 {
+/// An ordered route of proxies: socks5://, socks5h://, http://, https:// and masque:// URLs in connection order. An
+/// empty chain connects directly. A chain is a value: copy it freely, and keep it alive (with its borrowed TLS
+/// configurations) through every operation that uses it.
 class chain
 {
 public:
     chain() = default;
+    /// Appends each URL; see append().
     explicit chain(const std::vector<std::string>& urls);
-    /// Reads the environment only at this call. A bypassed destination produces an empty (direct) chain.
-    static chain from_environment(const address& destination, bool secure = false);
+    /// The proxy the environment selects for `destination` when reached with `scheme` ("http", "https", or another
+    /// URL scheme in lowercase): `<scheme>_proxy`, then `<SCHEME>_PROXY`, then `all_proxy`/`ALL_PROXY`, unless
+    /// `no_proxy`/`NO_PROXY` bypasses the destination (an empty, direct chain). Lowercase names win. Uppercase
+    /// HTTP_PROXY is ignored while REQUEST_METHOD is set, because a CGI request controls it through its Proxy header
+    /// (httpoxy). Reads the environment only at this call. Throws std::invalid_argument for an invalid scheme.
+    [[nodiscard]] static chain from_environment(const address& destination, std::string_view scheme = "http");
 
-    bool empty() const noexcept
+    [[nodiscard]] bool empty() const noexcept
     {
         return hops_.empty();
     }
 
+    /// Adds a hop. SOCKS URLs default to port 1080, http:// to 80, https:// and masque:// to 443; percent-encoded
+    /// userinfo supplies SOCKS credentials or HTTP Basic proxy authorization. Throws std::invalid_argument for a
+    /// missing or unsupported scheme, a path, query or fragment, or userinfo without a password.
     void append(std::string_view url);
 
-    template <authentication_method... Methods>
-    void append(std::string_view url, authentication<Methods...> policy)
+    /// Adds a SOCKS hop that negotiates with `policy` (an authentication_policy, such as authentication<...>).
+    /// Throws std::invalid_argument when the URL is not socks5:// or socks5h:// or carries userinfo.
+    template <class Policy>
+    void append(std::string_view url, Policy policy)
     {
-        append(
+        static_assert(detail::check_authentication_policy<Policy>());
+        append_hop(
             url,
-            [auth = std::move(policy)](stream& conn, handshake_limits limits, command cmd)
-            { return auth.negotiate(conn, side::client, limits, cmd); }
+            [auth = std::move(policy)](stream& conn, handshake_options options, command cmd)
+            { return auth.negotiate(conn, role::client, options, cmd); }
         );
     }
 
-    task<stream> connect(address destination, tcp::connect_options options = {}) const;
-    task<udp_association> associate() const;
-    /// Open a target-bound CONNECT-UDP session or an ordinary SOCKS UDP association.
-    task<udp_association> associate(address destination) const;
-    /// Optional CONNECT-UDP URI template path and query. Empty uses the well-known path.
+    /// Connects through every hop to `destination`. `options.transport` applies to the first hop's socket, and
+    /// `options.context`, when set, must be the running context.
+    task<stream> connect(address destination, client_options options = {}) const;
+    /// Opens a SOCKS UDP ASSOCIATE chain.
+    task<udp_association> associate(client_options options = {}) const;
+    /// Opens a target-bound CONNECT-UDP session for a final https:// or masque:// hop, or an ordinary SOCKS UDP
+    /// association.
+    task<udp_association> associate(address destination, client_options options = {}) const;
+    /// Optional CONNECT-UDP URI template path and query, validated when a CONNECT-UDP session opens. Empty uses the
+    /// well-known path.
     std::string connect_udp_path{};
 #ifdef PACE_HAS_HTTP3
-    /// TLS configuration for masque:// hops. Use ALPN {"h3"}. Null uses verified system trust.
+    /// TLS configuration for masque:// hops, borrowed like `trust`. Use ALPN {"h3"}. Null uses verified system
+    /// trust.
     const tls::config* quic_trust = nullptr;
     /// Transport settings for the outer MASQUE connection.
     quic::transport_options quic_transport;
 #endif
-    /// Borrow until every operation using the chain completes. Null uses verified system trust.
+    /// TLS configuration for https:// hops. Borrowed until every operation using the chain completes. Null uses
+    /// verified system trust.
     const tls::config* trust = nullptr;
-    handshake_limits limits{};
+    /// Bounds of each SOCKS hop's handshake, and of HTTP CONNECT exchanges (request_timeout).
+    handshake_options handshake{};
 
 private:
     friend struct http_forward;
-    using client_authenticator = std::function<task<std::string>(stream&, handshake_limits, command)>;
+    using client_authenticator = std::function<task<std::string>(stream&, handshake_options, command)>;
 
     struct hop
     {
@@ -59,7 +88,7 @@ private:
         client_authenticator auth;
     };
 
-    void append(std::string_view url, client_authenticator auth);
+    void append_hop(std::string_view url, client_authenticator auth);
     static task<http::datagram_tunnel> upgrade_udp(
         stream transport,
         const std::string& authority,
@@ -76,16 +105,19 @@ private:
     ) const;
 };
 
-/// The chain is borrowed until connect completes.
+/// Options of the proxied tcp::connect, tls::connect and websocket::connect overloads.
 struct connect_options
 {
-    const chain& proxy;
+    /// The route, borrowed: it must outlive the operation. Binds only an lvalue (`.proxy = route`), so a temporary
+    /// chain is rejected at compile time, and has no default, so `{}` still selects the direct overloads.
+    std::reference_wrapper<const chain> proxy;
     pace::client_options client{};
 };
 } // namespace pace::proxy
 
 namespace pace::tcp
 {
+/// Connects through `options.proxy`; the same as `options.proxy.get().connect({host, port}, options.client)`.
 task<proxy::stream> connect(endpoint target, proxy::connect_options options);
 task<proxy::stream> connect(std::string hostname, std::uint16_t port, proxy::connect_options options);
 } // namespace pace::tcp
@@ -94,6 +126,8 @@ task<proxy::stream> connect(std::string hostname, std::uint16_t port, proxy::con
 
 namespace pace::tls
 {
+/// TLS to `target` through `options.proxy`, verifying `peer_name` with `options.client.tls` (null: system trust).
 task<stream> connect(tcp::endpoint target, std::string peer_name, proxy::connect_options options);
 } // namespace pace::tls
+#endif
 #endif

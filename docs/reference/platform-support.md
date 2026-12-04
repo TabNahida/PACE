@@ -101,8 +101,8 @@ libraries. Two behaviors differ from the desktop platforms:
   framework to evaluate the chain; Android reads the system CA directory, without user-installed CAs. See
   [TLS platform roots](tls/README.md#platform-roots).
 - **DNS servers.** iOS reports the active network's servers through libresolv. Android does not report them to
-  native code: call `dns::set_system_servers` with the servers from `LinkProperties`, or set
-  `dns::options::servers`. See [DNS system configuration](dns/README.md#system-configuration).
+  native code: call `dns::set_default_servers` with the servers from `LinkProperties`, or set
+  `dns::resolver_options::servers`. See [DNS system configuration](dns/README.md#system-configuration).
 
 io_uring and SOCKS5 GSS-API are not available on Android.
 

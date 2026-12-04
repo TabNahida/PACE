@@ -37,7 +37,7 @@ Keep the configured I/O backend in the benchmark record. [I/O backend settings](
 
 ## DNS and TLS
 
-Reuse a `dns::resolver` on its context for concurrent lookups and cancel the outstanding queries with `cancel()`. The default cache belongs to the runtime or standalone context. Use `dns::options` to select servers, retries, the total deadline and the TTL cap. [DNS reference](../reference/dns/README.md).
+Reuse a `dns::resolver` on its context for concurrent lookups and cancel the outstanding queries with `cancel()`. The default cache belongs to the runtime or standalone context. Use `dns::resolver_options` to select servers, retries, the total deadline and the TTL cap. [DNS reference](../reference/dns/README.md).
 
 Reuse a configured `tls::config` across connections rather than loading trust
 roots for every default `tls::connect`. Configuration freezes on first stream

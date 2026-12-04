@@ -11,13 +11,24 @@
 
 #if defined(PACE_HAS_SOCKS5_GSSAPI) && !defined(_WIN32)
 #include "proxy/gss_context.hpp"
+#include "proxy/stream_access.hpp"
 #endif
 
 namespace
 {
 using namespace pace;
 using namespace pace::proxy;
+using namespace pace::proxy::socks5::wire;
 using namespace std::chrono_literals;
+using pace::proxy::detail::dial;
+using pace::proxy::detail::request_command;
+
+// BIND and UDP ASSOCIATE are served only when enabled.
+server_options all_commands(server_options options = {})
+{
+    options.allowed_commands = {command::connect, command::bind, command::udp_associate};
+    return options;
+}
 
 std::vector<std::byte> bytes_of(std::string_view text)
 {
@@ -72,9 +83,9 @@ TEST_CASE("SOCKS5 framing rejects truncated and malformed fields")
 {
     CHECK(select_method(greeting(bytes_of(std::string{0, 2})), bytes_of(std::string{2, 0})) == 2);
     CHECK(select_method(greeting(bytes_of(std::string{0})), bytes_of(std::string{2})) == 255);
-    CHECK_THROWS_AS(decode_credentials(bytes_of(std::string{1, 1, 'u', 0})), std::system_error);
-    CHECK_THROWS_AS(decode_request(bytes_of(std::string{5, 1, 0, 3, 1, 0, 0, 0})), std::system_error);
-    CHECK_THROWS_AS(decode_request(bytes_of(std::string{5, 4, 0, 1})), std::system_error);
+    CHECK_THROWS_AS((void)decode_credentials(bytes_of(std::string{1, 1, 'u', 0})), std::system_error);
+    CHECK_THROWS_AS((void)decode_request(bytes_of(std::string{5, 1, 0, 3, 1, 0, 0, 0})), std::system_error);
+    CHECK_THROWS_AS((void)decode_request(bytes_of(std::string{5, 4, 0, 1})), std::system_error);
     for (auto host : {"192.0.2.1", "2001:db8::2", "proxy.example"})
     {
         auto encoded = encode_request(command::bind, {host, 8080});
@@ -82,7 +93,7 @@ TEST_CASE("SOCKS5 framing rejects truncated and malformed fields")
         {
             auto prefix = std::span<const std::byte>(encoded).first(i);
             CHECK(frame_size(phase::request, prefix) > i);
-            CHECK_THROWS_AS(decode_request(prefix), std::system_error);
+            CHECK_THROWS_AS((void)decode_request(prefix), std::system_error);
         }
         auto result = decode_request(encoded);
         CHECK(result.target.host == host);
@@ -115,7 +126,7 @@ TEST_CASE("UDP fragment queues enforce the five second deadline, sequence, desti
     CHECK_FALSE(queue.push({peer, 1, pace::as_bytes("1")}, now));
     CHECK_FALSE(queue.push({{"::1", 53}, 130, pace::as_bytes("2")}, now));
     CHECK_THROWS_AS(
-        decode_udp(bytes_of(std::string{0, 0, static_cast<char>(128), 1, 0, 0, 0, 0, 0, 0})),
+        (void)decode_udp(bytes_of(std::string{0, 0, static_cast<char>(128), 1, 0, 0, 0, 0, 0, 0})),
         std::system_error
     );
 }
@@ -131,7 +142,7 @@ TEST_CASE("two SOCKS hops forward CONNECT and BIND checks the incoming peer")
             co_await with_task_group(
                 [&](task_group& group) -> task<void>
                 {
-                    (void)group.spawn(serve(listener));
+                    (void)group.spawn(serve(listener, all_commands()));
                     chain path({proxy_url(listener.local_endpoint()), proxy_url(listener.local_endpoint())});
                     auto client = co_await path.connect(proxy_address(origin.local_endpoint()));
                     auto server = co_await origin.accept();
@@ -184,7 +195,7 @@ TEST_CASE("UDP associations relay fragments and release their port on control EO
             co_await with_task_group(
                 [&](task_group& group) -> task<void>
                 {
-                    (void)group.spawn(serve(listener, opts));
+                    (void)group.spawn(serve(listener, all_commands(opts)));
                     auto binding = co_await open(proxy_address(listener.local_endpoint()), command::udp_associate, {});
                     auto endpoint = binding.bound;
                     auto association = co_await udp_association::attach(std::move(binding));
@@ -221,14 +232,14 @@ TEST_CASE("CIDR access rules match complete and partial bytes in both families")
     CHECK(in_subnet("2001:db8::f", "2001:db8::/124"));
     CHECK_FALSE(in_subnet("2001:db8::10", "2001:db8::/124"));
     CHECK_FALSE(in_subnet("127.0.0.1", "::/0"));
-    CHECK_THROWS_AS(in_subnet("::1", "::/129"), std::invalid_argument);
+    CHECK_THROWS_AS((void)in_subnet("::1", "::/129"), std::invalid_argument);
 }
 
 struct private_method
 {
     static constexpr std::uint8_t id = 128;
 
-    task<std::string> authenticate(stream&, side, std::size_t) const
+    task<std::string> authenticate(stream&, role, std::size_t) const
     {
         co_return "private";
     }
@@ -243,10 +254,11 @@ TEST_CASE("authenticated access can deny or rewrite a destination and charge the
             auto origin = tcp::listen(io, {"127.0.0.1", 0});
             password_method password{
                 {},
-                [&](const credentials& login) -> task<bool>
+                [&](const password_request& request) -> task<bool>
                 {
                     co_await io.yield();
-                    co_return login.username == "member" && login.password == "secret";
+                    CHECK(in_subnet(request.source.address, "127.0.0.0/8"));
+                    co_return request.login.username == "member" && request.login.password == "secret";
                 }
             };
             server_options options;
@@ -257,9 +269,9 @@ TEST_CASE("authenticated access can deny or rewrite a destination and charge the
                 return access_decision{.allow = req.user == "member", .target = proxy_address(origin.local_endpoint())};
             };
             std::size_t bytes = 0;
-            options.before_write = [&](std::string_view user, relay_direction dir, std::size_t count) -> task<void>
+            options.before_write = [&](const access_request& req, relay_direction dir, std::size_t count) -> task<void>
             {
-                CHECK(user == "member");
+                CHECK(req.user == "member");
                 CHECK(dir == relay_direction::a_to_b);
                 bytes += count;
                 co_return;
@@ -271,7 +283,7 @@ TEST_CASE("authenticated access can deny or rewrite a destination and charge the
                     (void)group.spawn(serve(listener, options, authentication{private_method{}, password}));
                     auto control = co_await dial(peer);
                     authentication methods{password_method{{"member", "secret"}, {}}, private_method{}};
-                    CHECK(co_await methods.negotiate(control, side::client) == "private");
+                    CHECK(co_await methods.negotiate(control, role::client) == "private");
                     auto denied = co_await as_result(request_command(control, command::connect, {"denied.invalid", 1}));
                     CHECK(denied.error() == std::errc::permission_denied);
                     auto bad = co_await as_result(open(
@@ -310,7 +322,7 @@ TEST_CASE("BIND and handshake deadlines release a limited listener slot")
             co_await with_task_group(
                 [&](task_group& group) -> task<void>
                 {
-                    (void)group.spawn(serve(listener, options));
+                    (void)group.spawn(serve(listener, all_commands(options)));
                     auto waiting = co_await dial(peer);
                     auto extra = co_await dial(peer);
                     std::array<std::byte, 1> byte{};
@@ -338,7 +350,7 @@ TEST_CASE("UDP source filtering and idle expiry isolate simultaneous association
             co_await with_task_group(
                 [&](task_group& group) -> task<void>
                 {
-                    (void)group.spawn(serve(listener, opts));
+                    (void)group.spawn(serve(listener, all_commands(opts)));
                     auto a = co_await open(
                         proxy_address(listener.local_endpoint()),
                         command::udp_associate,
@@ -407,7 +419,7 @@ TEST_CASE("non-loopback SOCKS listeners require authentication, authorization or
             [](io_context& io) -> task<void>
             {
                 auto listener = tcp::listen(io, {"0.0.0.0", 0});
-                co_await with_deadline(deadline::after(50ms), serve(listener));
+                co_await with_deadline(deadline::after(50ms), serve(listener, all_commands()));
             }
         ),
         std::invalid_argument
@@ -423,6 +435,66 @@ TEST_CASE("non-loopback SOCKS listeners require authentication, authorization or
                     (void)group.spawn(serve(listener, {.allow_open_relay = true}));
                     auto control = co_await raw_socks(peer);
                     CHECK(control.is_open());
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
+
+static_assert(authentication_policy<authentication<no_auth>>);
+static_assert(authentication_policy<authentication<password_method, no_auth>>);
+static_assert(!authentication_policy<no_auth>);
+static_assert(authentication<password_method>::requires_authentication);
+static_assert(!authentication<password_method, no_auth>::requires_authentication);
+static_assert(std::is_error_code_enum_v<reply>);
+
+TEST_CASE("SOCKS servers serve CONNECT only by default and decisions deny by default")
+{
+    const std::error_code denied = reply::denied;
+    CHECK(denied == std::errc::permission_denied);
+    CHECK_FALSE(access_decision{}.allow);
+    CHECK_FALSE(in_subnet("localhost", "127.0.0.0/8"));
+    CHECK(server_options{}.relay.idle_timeout == std::chrono::minutes(5));
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            auto listener = tcp::listen(io, {"127.0.0.1", 0});
+            auto origin = tcp::listen(io, {"127.0.0.1", 0});
+            const address target{"127.0.0.1", origin.local_endpoint().port};
+            server_options options;
+            unsigned decisions = 0;
+            options.authorize = [&](const access_request& req) -> task<access_decision>
+            {
+                co_await io.yield();
+                ++decisions;
+                if (req.target.port == 1)
+                {
+                    co_return access_decision{};
+                }
+                co_return access_decision{.allow = true};
+            };
+            co_await with_task_group(
+                [&](task_group& group) -> task<void>
+                {
+                    (void)group.spawn(serve(listener, options));
+                    for (auto cmd : {command::bind, command::udp_associate})
+                    {
+                        auto client = co_await raw_socks(listener.local_endpoint());
+                        co_await pace::write(client, encode_request(cmd, {}));
+                        CHECK(decode_reply(co_await client.read_exact(10)).status == reply::command_unsupported);
+                    }
+                    CHECK(decisions == 0);
+                    auto refused = co_await raw_socks(listener.local_endpoint());
+                    co_await pace::write(refused, encode_request(command::connect, {"127.0.0.1", 1}));
+                    CHECK(decode_reply(co_await refused.read_exact(10)).status == reply::denied);
+                    auto client = co_await raw_socks(listener.local_endpoint());
+                    co_await pace::write(client, encode_request(command::connect, target));
+                    CHECK(decode_reply(co_await client.read_exact(10)).status == reply::success);
+                    auto accepted = co_await origin.accept();
+                    CHECK(accepted.is_open());
+                    // Without authorize_endpoint, the resolved endpoint is checked with authorize as well.
+                    CHECK(decisions == 3);
                     group.cancel();
                 }
             );
@@ -449,7 +521,7 @@ TEST_CASE("server policy sees normalized endpoints after rewriting and resolutio
             options.authorize = [&](const access_request& req)
             {
                 CHECK((req.target.host == "127.0.0.1" || req.target.host == "rewrite.invalid"));
-                return access_decision{.target = address{"localhost", target.port}};
+                return access_decision{.allow = true, .target = address{"localhost", target.port}};
             };
             options.authorize_endpoint = [&](const access_request& req)
             {
@@ -461,8 +533,8 @@ TEST_CASE("server policy sees normalized endpoints after rewriting and resolutio
             co_await with_task_group(
                 [&](task_group& group) -> task<void>
                 {
-                    (void)group.spawn(serve(listener, options));
-                    (void)group.spawn(serve(legacy, fallback));
+                    (void)group.spawn(serve(listener, all_commands(options)));
+                    (void)group.spawn(serve(legacy, all_commands(fallback)));
                     auto legacy_client = co_await raw_socks(legacy.local_endpoint());
                     co_await pace::write(legacy_client, encode_request(command::connect, {"localhost", target.port}));
                     CHECK(decode_reply(co_await legacy_client.read_exact(10)).status == reply::denied);
@@ -506,7 +578,7 @@ TEST_CASE("orphan and denied datagrams cannot pin a provisional UDP source")
             co_await with_task_group(
                 [&](task_group& group) -> task<void>
                 {
-                    (void)group.spawn(serve(listener, options));
+                    (void)group.spawn(serve(listener, all_commands(options)));
                     auto client = co_await raw_socks(listener.local_endpoint());
                     co_await pace::write(client, encode_request(command::udp_associate, {}));
                     const auto bound = decode_reply(co_await client.read_exact(10)).bound;
@@ -552,12 +624,12 @@ TEST_CASE("an already bound UDP socket can use its declared endpoint")
             const auto local = client.local_endpoint();
             server_options options;
             options.authorize = [&](const access_request&)
-            { return access_decision{.target = address{"127.0.0.1", other.local_endpoint().port}}; };
+            { return access_decision{.allow = true, .target = address{"127.0.0.1", other.local_endpoint().port}}; };
             const address target{"127.0.0.1", echo.local_endpoint().port};
             co_await with_task_group(
                 [&](task_group& group) -> task<void>
                 {
-                    (void)group.spawn(serve(listener, options));
+                    (void)group.spawn(serve(listener, all_commands(options)));
                     auto ctl = co_await open(
                         proxy_address(listener.local_endpoint()),
                         command::udp_associate,
@@ -599,7 +671,7 @@ TEST_CASE("BIND control EOF releases the accept socket and connection slot")
             co_await with_task_group(
                 [&](task_group& group) -> task<void>
                 {
-                    (void)group.spawn(serve(listener, options));
+                    (void)group.spawn(serve(listener, all_commands(options)));
                     auto client = co_await raw_socks(listener.local_endpoint());
                     co_await pace::write(client, encode_request(command::bind, {}));
                     const auto bound = decode_reply(co_await client.read_exact(10)).bound;
@@ -641,7 +713,7 @@ TEST_CASE("cancelled UDP writes return their rate limit reservations")
             co_await with_task_group(
                 [&](task_group& group) -> task<void>
                 {
-                    (void)group.spawn(serve(listener, options));
+                    (void)group.spawn(serve(listener, all_commands(options)));
                     auto proxy = proxy_address(listener.local_endpoint());
                     auto pending = co_await open(proxy, command::udp_associate, {});
                     auto next = co_await open(proxy, command::udp_associate, {});
@@ -686,7 +758,7 @@ TEST_CASE("the per-user rate limiter queues TCP writes while dropping excess UDP
             co_await with_task_group(
                 [&](task_group& group) -> task<void>
                 {
-                    (void)group.spawn(serve(listener, options));
+                    (void)group.spawn(serve(listener, all_commands(options)));
                     const auto proxy = proxy_address(listener.local_endpoint());
                     const auto target = proxy_address(origin.local_endpoint());
                     auto udp_control = co_await open(proxy, command::udp_associate, {});
@@ -735,13 +807,13 @@ TEST_CASE("shared-port negotiation includes the first byte and its elapsed time"
         {
             auto listener = tcp::listen(io, {"127.0.0.1", 0});
             server_options options;
-            options.limits.negotiation = 240ms;
+            options.handshake.negotiation_timeout = 240ms;
             options.handshake_timeout = 2s;
             options.handoff = [](tcp::stream, std::vector<std::byte>) -> task<void> { co_return; };
             co_await with_task_group(
                 [&](task_group& group) -> task<void>
                 {
-                    (void)group.spawn(serve(listener, options));
+                    (void)group.spawn(serve(listener, all_commands(options)));
                     auto idle = co_await tcp::connect(listener.local_endpoint());
                     auto partial = co_await tcp::connect(listener.local_endpoint());
                     co_await io.sleep_for(160ms);
@@ -763,16 +835,16 @@ TEST_CASE("UDP setup and replies stay within the request budget")
         {
             auto listener = tcp::listen(io, {"127.0.0.1", 0});
             server_options options;
-            options.limits.request = 40ms;
+            options.handshake.request_timeout = 40ms;
             options.authorize = [](const access_request&)
             {
                 std::this_thread::sleep_for(65ms);
-                return access_decision{};
+                return access_decision{.allow = true};
             };
             co_await with_task_group(
                 [&](task_group& group) -> task<void>
                 {
-                    (void)group.spawn(serve(listener, options));
+                    (void)group.spawn(serve(listener, all_commands(options)));
                     auto client = co_await raw_socks(listener.local_endpoint());
                     co_await pace::write(client, encode_request(command::udp_associate, {}));
                     CHECK(decode_reply(co_await client.read_exact(10)).status == reply::ttl_expired);
@@ -804,7 +876,7 @@ TEST_CASE("nested UDP uses one fragmentation layer and rejects impossible sends"
             co_await with_task_group(
                 [&](task_group& group) -> task<void>
                 {
-                    (void)group.spawn(serve(listener, options));
+                    (void)group.spawn(serve(listener, all_commands(options)));
                     auto url = proxy_url(listener.local_endpoint());
                     auto route = chain({url, url, url});
                     auto udp = co_await route.associate();
@@ -821,9 +893,13 @@ TEST_CASE("nested UDP uses one fragmentation layer and rejects impossible sends"
                             auto data = std::string(bytes, 'x');
                             (void)co_await udp.send_to(as_bytes(data), target, mtu);
                         }
-                        catch (const std::length_error&)
+                        catch (const std::invalid_argument&)
                         {
-                            rejected = true;
+                            rejected = bytes == 1;
+                        }
+                        catch (const std::system_error& error)
+                        {
+                            rejected = bytes == 128 && error.code() == std::errc::message_size;
                         }
                         CHECK(rejected);
                     }
@@ -887,6 +963,24 @@ TEST_CASE("NO_PROXY matches numeric addresses by value and DNS suffixes by label
     CHECK(chain::from_environment({"svc.EXAMPLE.", 80}).empty());
     CHECK_FALSE(chain::from_environment({"svc.notexample", 80}).empty());
     CHECK_FALSE(chain::from_environment({"bad@.example", 80}).empty());
+}
+
+TEST_CASE("environment proxies ignore uppercase HTTP_PROXY inside a CGI request")
+{
+    const scoped_env lower("http_proxy", nullptr), all("all_proxy", nullptr), lower_all("ALL_PROXY", nullptr);
+    const scoped_env none("no_proxy", nullptr), upper_none("NO_PROXY", nullptr), cgi("REQUEST_METHOD", nullptr);
+    const scoped_env upper("HTTP_PROXY", "http://127.0.0.1:1"), secure("HTTPS_PROXY", "http://127.0.0.1:2");
+    CHECK_FALSE(chain::from_environment({"origin.example", 80}).empty());
+    CHECK_FALSE(chain::from_environment({"origin.example", 443}, "https").empty());
+    {
+        const scoped_env request("REQUEST_METHOD", "GET");
+        CHECK(chain::from_environment({"origin.example", 80}).empty());
+        CHECK_FALSE(chain::from_environment({"origin.example", 443}, "https").empty());
+        const scoped_env chosen("http_proxy", "http://127.0.0.1:3");
+        CHECK_FALSE(chain::from_environment({"origin.example", 80}).empty());
+    }
+    CHECK_THROWS_AS((void)chain::from_environment({"origin.example", 80}, "HTTP"), std::invalid_argument);
+    CHECK_THROWS_AS((void)chain::from_environment({"origin.example", 80}, ""), std::invalid_argument);
 }
 
 task<void> read_http_head(tcp::stream& peer)
@@ -1055,7 +1149,7 @@ TEST_CASE("Kerberos acceptor accepts an initiator without provider replay checks
     REQUIRE(status == GSS_S_CONTINUE_NEEDED);
     REQUIRE(initiator.token.length > 0);
 
-    gss_context acceptor(side::server, service, false);
+    gss_context acceptor(role::server, service, false);
     auto [done, response] = acceptor.step({static_cast<const char*>(initiator.token.value), initiator.token.length});
     CHECK(done);
     CHECK_FALSE(response.empty());
@@ -1073,7 +1167,7 @@ TEST_CASE("Kerberos protected UDP tolerates gaps and reordering and rejects repl
         {
             auto listener = tcp::listen(io, {"127.0.0.1", 0});
             udp::socket client(io, {"127.0.0.1", 0}), origin(io, {"127.0.0.1", 0});
-            authentication kerberos{gss_method{"socks@localhost", protection::integrity}};
+            authentication kerberos{gss_method{"socks@localhost", gss_protection::integrity}};
             co_await with_task_group(
                 [&](task_group& group) -> task<void>
                 {
@@ -1083,7 +1177,12 @@ TEST_CASE("Kerberos protected UDP tolerates gaps and reordering and rejects repl
                     const address target{"127.0.0.1", origin.local_endpoint().port};
                     const udp::endpoint relay{binding.bound.host, binding.bound.port};
                     auto record = [&](std::string_view payload)
-                    { return binding.transport.protect_packet(encode_udp(target, pace::as_bytes(payload)).front()); };
+                    {
+                        return pace::proxy::detail::stream_access::protect_packet(
+                            binding.transport,
+                            encode_udp(target, pace::as_bytes(payload)).front()
+                        );
+                    };
                     (void)record("lost");
                     auto earlier = record("reordered");
                     auto later = record("ahead of gap");
@@ -1107,9 +1206,24 @@ TEST_CASE("Kerberos protected UDP tolerates gaps and reordering and rejects repl
                     (void)co_await with_deadline(deadline::after(900ms), client.receive());
                     auto early = co_await with_deadline(deadline::after(900ms), client.receive());
                     auto late = co_await with_deadline(deadline::after(900ms), client.receive());
-                    CHECK(text_of(decode_udp(binding.transport.unprotect_packet(late.data)).data) == "late reply");
-                    CHECK(text_of(decode_udp(binding.transport.unprotect_packet(early.data)).data) == "early reply");
-                    CHECK_THROWS_AS(binding.transport.unprotect_packet(late.data), std::system_error);
+                    CHECK(
+                        text_of(decode_udp(
+                                    pace::proxy::detail::stream_access::unprotect_packet(binding.transport, late.data)
+                        )
+                                    .data)
+                        == "late reply"
+                    );
+                    CHECK(
+                        text_of(decode_udp(
+                                    pace::proxy::detail::stream_access::unprotect_packet(binding.transport, early.data)
+                        )
+                                    .data)
+                        == "early reply"
+                    );
+                    CHECK_THROWS_AS(
+                        pace::proxy::detail::stream_access::unprotect_packet(binding.transport, late.data),
+                        std::system_error
+                    );
 
                     auto tcp_origin = tcp::listen(io, {"127.0.0.1", 0});
                     auto connected = co_await open(
@@ -1119,7 +1233,10 @@ TEST_CASE("Kerberos protected UDP tolerates gaps and reordering and rejects repl
                         kerberos
                     );
                     auto accepted = co_await tcp_origin.accept();
-                    (void)connected.transport.protect_packet(pace::as_bytes("skip a protected sequence number"));
+                    (void)pace::proxy::detail::stream_access::protect_packet(
+                        connected.transport,
+                        pace::as_bytes("skip a protected sequence number")
+                    );
                     co_await pace::write(connected.transport, "must be rejected on TCP");
                     std::array<std::byte, 32> bytes{};
                     CHECK(co_await with_deadline(deadline::after(900ms), accepted.read_some(bytes)) == 0);
@@ -1130,7 +1247,7 @@ TEST_CASE("Kerberos protected UDP tolerates gaps and reordering and rejects repl
     );
 }
 
-TEST_CASE("Kerberos authentication sends no frame larger than auth_bytes")
+TEST_CASE("Kerberos authentication sends no frame larger than max_auth_bytes")
 {
     if (!std::getenv("PACE_TEST_KERBEROS"))
     {
@@ -1158,7 +1275,7 @@ TEST_CASE("Kerberos authentication sends no frame larger than auth_bytes")
                         command::connect,
                         {"127.0.0.1", 1},
                         authentication{gss_method{"socks@localhost"}},
-                        {.auth_bytes = 4}
+                        {.max_auth_bytes = 4}
                     ));
                     CHECK(result.error() == std::errc::message_size);
                     co_await std::move(server);
@@ -1181,7 +1298,7 @@ TEST_CASE("HTTP and SOCKS5 share a listener and both hostname modes reach HTTP")
             options.authorize = [&](const access_request& req)
             {
                 requested = req.target.host;
-                return access_decision{.target = address{"127.0.0.1", req.target.port}};
+                return access_decision{.allow = true, .target = address{"127.0.0.1", req.target.port}};
             };
             options.authorize_endpoint = [](const access_request&) { return true; };
             options.handoff = [](tcp::stream socket, std::vector<std::byte> prefix) -> task<void>
@@ -1198,7 +1315,7 @@ TEST_CASE("HTTP and SOCKS5 share a listener and both hostname modes reach HTTP")
             co_await with_task_group(
                 [&](task_group& group) -> task<void>
                 {
-                    (void)group.spawn(serve(listener, options));
+                    (void)group.spawn(serve(listener, all_commands(options)));
                     CHECK((co_await http::async_get(io, url)).body == "/shared");
                     chain remote({"socks5h://127.0.0.1:" + port});
                     CHECK((co_await http::async_get(io, url, {}, {.proxy = &remote})).body == "/shared");
@@ -1436,7 +1553,7 @@ TEST_CASE("HTTP/2 URL clients use the selected SOCKS5 route")
             co_await with_task_group(
                 [&](task_group& group) -> task<void>
                 {
-                    (void)group.spawn(serve(listener));
+                    (void)group.spawn(serve(listener, all_commands()));
                     (void)group.spawn(http2::serve(origin, http::make_handler([] { return http::text("h2"); })));
                     auto response = co_await http2::async_get(
                         io,
@@ -1473,7 +1590,7 @@ TEST_CASE("HTTP/3 verifies the origin over a multihop SOCKS5 UDP route")
             co_await with_task_group(
                 [&](task_group& group) -> task<void>
                 {
-                    (void)group.spawn(serve(listener));
+                    (void)group.spawn(serve(listener, all_commands()));
                     (void)group.spawn(http3::serve(origin, http::make_handler([] { return http::text("h3"); })));
                     auto response = co_await http3::async_get(
                         io,
@@ -1501,7 +1618,7 @@ TEST_CASE("WebSocket upgrades and exchanges messages through a SOCKS5 chain")
             co_await with_task_group(
                 [&](task_group& group) -> task<void>
                 {
-                    (void)group.spawn(serve(listener));
+                    (void)group.spawn(serve(listener, all_commands()));
                     (void)group.spawn(
                         [&]() -> task<void>
                         {

@@ -473,8 +473,8 @@ task<proxy::connection> bind_socks(tcp::listener& edge, proxy::command command, 
     auto socket = co_await proxy_prefixed(edge);
     proxy::stream client(std::move(socket));
     const proxy::authentication auth{proxy::no_auth{}};
-    (void)co_await auth.negotiate(client, proxy::side::client, {}, command);
-    auto bound = co_await proxy::request_command(client, command, std::move(target));
+    (void)co_await auth.negotiate(client, proxy::role::client, {}, command);
+    auto bound = co_await proxy::detail::request_command(client, command, std::move(target));
     co_return proxy::connection{std::move(client), std::move(bound)};
 }
 } // namespace
@@ -499,7 +499,10 @@ TEST_CASE("Gateway acceptance shares SOCKS5 and HTTP on one PROXY v2 listener")
             trust.alpn = {"http/1.1"};
 #endif
             std::array<bool, 4> seen{};
-            proxy::server_options socks{.upstream_proxy_protocol = proxy_protocol::version::v2};
+            proxy::server_options socks{
+                .allowed_commands = {proxy::command::connect, proxy::command::bind, proxy::command::udp_associate},
+                .upstream_proxy_protocol = proxy_protocol::version::v2
+            };
             socks.authorize = [&](const proxy::access_request& req)
             {
                 seen.at(static_cast<std::size_t>(req.cmd)) = true;
@@ -961,7 +964,9 @@ TEST_CASE("Kerberos authenticates SOCKS5 CONNECT on the shared gateway port")
         [](io_context& io) -> task<void>
         {
             tcp::listener edge(io, {"127.0.0.1", 0}), origin(io, {"127.0.0.1", 0});
-            const proxy::authentication kerberos{proxy::gss_method{"socks@localhost", proxy::protection::integrity}};
+            const proxy::authentication kerberos{
+                proxy::gss_method{"socks@localhost", proxy::gss_protection::integrity}
+            };
             bool authenticated = false;
             proxy::server_options socks;
             socks.authorize = [&](const proxy::access_request& req)

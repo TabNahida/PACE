@@ -27,8 +27,8 @@ std::string copy_buffer(const SecBuffer& data)
 }
 } // namespace
 
-gss_context::gss_context(side role, std::string_view service, bool datagram)
-    : role_(role)
+gss_context::gss_context(role as, std::string_view service, bool datagram)
+    : role_(as)
     , datagram_(datagram)
     , principal_(service)
 {
@@ -41,7 +41,7 @@ gss_context::gss_context(side role, std::string_view service, bool datagram)
     check(AcquireCredentialsHandleA(
         nullptr,
         package.data(),
-        role == side::client ? SECPKG_CRED_OUTBOUND : SECPKG_CRED_INBOUND,
+        as == role::client ? SECPKG_CRED_OUTBOUND : SECPKG_CRED_INBOUND,
         nullptr,
         nullptr,
         nullptr,
@@ -70,7 +70,7 @@ std::pair<bool, std::string> gss_context::step(std::string token)
     TimeStamp expires{};
     auto* old = initialized_ ? &context_ : nullptr;
     SECURITY_STATUS status{};
-    if (role_ == side::client)
+    if (role_ == role::client)
     {
         // Standard Kerberos confidentiality implicitly enables replay and sequence checks.
         // Confidentiality-only still protects messages and leaves ordering to PACE.
@@ -116,7 +116,7 @@ std::pair<bool, std::string> gss_context::step(std::string token)
     {
         check(status);
         const unsigned long required =
-            role_ == side::client ? ISC_RET_INTEGRITY | ISC_RET_MUTUAL_AUTH : ASC_RET_INTEGRITY | ASC_RET_MUTUAL_AUTH;
+            role_ == role::client ? ISC_RET_INTEGRITY | ISC_RET_MUTUAL_AUTH : ASC_RET_INTEGRITY | ASC_RET_MUTUAL_AUTH;
         if ((flags & required) != required)
         {
             throw std::system_error(make_error_code(reply::denied));
@@ -126,7 +126,7 @@ std::pair<bool, std::string> gss_context::step(std::string token)
         );
         sequence_ = (flags & ISC_RET_SEQUENCE_DETECT) != 0;
         replay_ = (flags & ISC_RET_REPLAY_DETECT) != 0;
-        if (role_ == side::server)
+        if (role_ == role::server)
         {
             SecPkgContext_NamesA names{};
             check(QueryContextAttributesA(&context_, SECPKG_ATTR_NAMES, &names));
@@ -169,7 +169,7 @@ std::string gss_context::wrap(std::string plain, bool encrypt)
         &message,
         static_cast<unsigned long>(send_sequence_)
     ));
-    if (datagram_ && role_ == side::client)
+    if (datagram_ && role_ == role::client)
     {
         ++send_sequence_;
     }

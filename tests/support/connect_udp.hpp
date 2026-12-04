@@ -117,9 +117,9 @@ inline task<void> exercise_udp(proxy::chain& route, bool native)
                     (void)co_await session.send_to(as_bytes(oversized), mapped);
                     throw test::failure("oversized datagram was accepted");
                 }
-                catch (const std::length_error&)
+                catch (const std::system_error& error)
                 {
-                    test::require(true, "oversized datagram failed");
+                    test::require(error.code() == std::errc::message_size, "oversized datagram failed");
                 }
                 const auto start = std::chrono::steady_clock::now();
                 co_await expect_rejection(route, target, "503");
@@ -142,11 +142,11 @@ inline task<void> exercise_udp(proxy::chain& route, bool native)
                 );
             }
 
-            dns::options settings;
-            settings.servers = "127.0.0.1:" + std::to_string(dns.local_endpoint().port);
+            dns::resolver_options settings;
+            settings.servers = {"127.0.0.1:" + std::to_string(dns.local_endpoint().port)};
             settings.upstream = proxy::udp_dns_transport(route);
             settings.randomize_case = true;
-            const auto answer = co_await dns::resolve("masque.test.", dns::family::ipv4, std::move(settings));
+            const auto answer = co_await dns::async_resolve("masque.test.", dns::family::ipv4, std::move(settings));
             test::require(answer.addresses.size() == 1 && answer.addresses.front().text == "192.0.2.21", "proxied DNS");
             group.cancel();
         }

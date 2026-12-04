@@ -18,8 +18,7 @@ struct shared_port
 task<void> serve_shared_listener(
     tcp::listener& listener,
     server_options options,
-    authenticator auth,
-    bool requires_authentication,
+    detail::server_authenticator auth,
     std::optional<shared_port> port
 );
 } // namespace pace::proxy

@@ -46,7 +46,7 @@ struct dot_driver
 {
     std::string name;
     tls::config config;
-    dot_profile profile;
+    privacy_profile profile;
 
     // Each active query borrows a whole connection, and one
     // idle connection per endpoint can be reused. Map entries remain valid for their timers and exchanges.
@@ -69,7 +69,7 @@ struct dot_driver
             }
             catch (const tls::wire::protocol_error& e)
             {
-                if (profile == dot_profile::strict || e.description != tls::wire::alert_description::bad_certificate
+                if (profile == privacy_profile::strict || e.description != tls::wire::alert_description::bad_certificate
                     || config.insecure_skip_verify)
                 {
                     throw;
@@ -122,7 +122,7 @@ struct dot_driver
         }
         if (!stream)
         {
-            if (profile == dot_profile::strict)
+            if (profile == privacy_profile::strict)
             {
                 stream.emplace(co_await connect(peer));
             }
@@ -167,24 +167,16 @@ struct dot_driver
 };
 } // namespace
 
-std::shared_ptr<const transport> dns_over_tls(std::string server_name, tls::config configuration)
+std::shared_ptr<const transport> dns_over_tls(std::string server_name, tls::config configuration, dot_options options)
 {
-    return dns_over_tls(std::move(server_name), std::move(configuration), dot_profile::strict);
-}
-
-std::shared_ptr<const transport> dns_over_tls(
-    std::string server_name,
-    tls::config configuration,
-    dot_profile profile,
-    std::uint16_t plaintext_port
-)
-{
-    if (profile != dot_profile::strict && profile != dot_profile::opportunistic)
+    const auto profile = options.profile;
+    const auto plaintext_port = options.plaintext_port;
+    if (profile != privacy_profile::strict && profile != privacy_profile::opportunistic)
     {
         throw std::invalid_argument("invalid DNS over TLS profile");
     }
     if (server_name.size() > 253 || server_name.ends_with('.') || server_name.find('\0') != std::string::npos
-        || (profile == dot_profile::strict && (server_name.empty() || configuration.insecure_skip_verify)))
+        || (profile == privacy_profile::strict && (server_name.empty() || configuration.insecure_skip_verify)))
     {
         throw std::invalid_argument("invalid TLS peer authentication for DNS over TLS");
     }
@@ -194,7 +186,7 @@ std::shared_ptr<const transport> dns_over_tls(
     {
         throw std::invalid_argument("DNS over TLS verification requires a peer name");
     }
-    if (profile == dot_profile::opportunistic && (plaintext_port == 0 || plaintext_port == 853))
+    if (profile == privacy_profile::opportunistic && (plaintext_port == 0 || plaintext_port == 853))
     {
         throw std::invalid_argument("invalid plaintext fallback port for DNS over TLS");
     }
@@ -202,7 +194,7 @@ std::shared_ptr<const transport> dns_over_tls(
     configuration.max_early_data = 0;
     return std::make_shared<transport>(transport{
         853,
-        profile == dot_profile::opportunistic ? std::optional{plaintext_port} : std::nullopt,
+        profile == privacy_profile::opportunistic ? std::optional{plaintext_port} : std::nullopt,
         [name = std::move(server_name), config = std::move(configuration), profile]
         { return dot_driver{name, config, profile, {}}; }
     });

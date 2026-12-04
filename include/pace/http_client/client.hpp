@@ -81,7 +81,7 @@ struct pool_options
 #endif
 #ifdef PACE_HAS_DNS
     /// Resolver settings for direct origin and service discovery.
-    dns::options dns_config{};
+    dns::resolver_options dns_config{};
 #endif
 };
 

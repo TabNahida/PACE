@@ -17,7 +17,10 @@ export namespace pace::dns
 {
 using ::pace::dns::address;
 using ::pace::dns::answer;
+using ::pace::dns::async_resolve;
 using ::pace::dns::cache;
+using ::pace::dns::default_servers;
+using ::pace::dns::errc;
 } // namespace pace::dns
 #endif
 
@@ -54,7 +57,8 @@ using ::pace::dns::doq_options;
 export namespace pace::dns
 {
 using ::pace::dns::dns_over_tls;
-using ::pace::dns::dot_profile;
+using ::pace::dns::dot_options;
+using ::pace::dns::privacy_profile;
 } // namespace pace::dns
 #endif
 
@@ -64,16 +68,18 @@ export namespace pace::dns
 using ::pace::dns::error_category;
 using ::pace::dns::family;
 using ::pace::dns::mail_exchange;
-using ::pace::dns::options;
+using ::pace::dns::make_error_code;
+using ::pace::dns::plaintext_transport;
 using ::pace::dns::record;
 using ::pace::dns::record_type;
+using ::pace::dns::resolution;
 using ::pace::dns::resolve;
 using ::pace::dns::resolver;
-using ::pace::dns::result;
+using ::pace::dns::resolver_options;
 using ::pace::dns::service_binding;
 using ::pace::dns::service_location;
 using ::pace::dns::service_parameter;
-using ::pace::dns::set_system_servers;
+using ::pace::dns::set_default_servers;
 using ::pace::dns::transport;
 } // namespace pace::dns
 #endif

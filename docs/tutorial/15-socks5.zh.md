@@ -1,4 +1,4 @@
-<!-- source-hash: 8d8b57df1ec5 -->
+<!-- source-hash: 16f31de75e14 -->
 # 使用和运行 SOCKS5 代理
 
 [English](15-socks5.md) · [教程](README.zh.md)
@@ -20,7 +20,8 @@ target("app")
 `allow_open_relay = true`。
 
 服务端监听环回地址，只允许 CONNECT 到本机 8080 端口上的 HTTP 服务。传入认证策略后，
-访问控制回调可以读取已认证的用户名。
+访问控制回调可以读取已认证的用户名。默认构造的 `access_decision` 表示拒绝，因此回调通过 `.allow` 明确给出每次准许。
+决定需要 I/O 时，回调也可以是返回 `pace::task<pace::proxy::access_decision>` 的协程。
 
 ```cpp
 #include <pace/proxy.hpp>
@@ -42,6 +43,9 @@ int main()
     });
 }
 ```
+
+除非启用更多命令，服务端只处理 CONNECT：BIND 和 UDP ASSOCIATE 会在服务端打开套接字，客户端需要时请把它们列入
+`options.allowed_commands`。
 
 接受主机名时，可在 `authorize` 中检查请求的名称，在 `authorize_endpoint` 中检查数字目标。
 例如，在第一个回调允许服务域名，在第二个回调允许服务所在的网段。数字地址检查在改写和 DNS 解析后执行。
@@ -72,7 +76,7 @@ int main()
 
 ## 声明 UDP 客户端端点
 
-发送 UDP ASSOCIATE 前先绑定 UDP 套接字，再将该套接字移入关联。这个示例连接同一环回地址上允许 UDP ASSOCIATE 的服务端。
+发送 UDP ASSOCIATE 前先绑定 UDP 套接字，再将该套接字移入关联。这个示例连接同一环回地址上的服务端，其 `allowed_commands` 包含 `pace::proxy::command::udp_associate`。
 
 ```cpp
 pace::udp::socket socket(pace::this_context(), {"127.0.0.1", 0});

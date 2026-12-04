@@ -923,7 +923,7 @@ TEST_CASE("pooled HTTP/1 and HTTP/2 reuse SOCKS5 and HTTP CONNECT connections")
             proxy_options.authorize = [&](const proxy::access_request&)
             {
                 ++socks_connections;
-                return proxy::access_decision{};
+                return proxy::access_decision{.allow = true};
             };
             proxy_options.authorize_endpoint = [](const auto&) { return true; };
             h::router forward_routes;
@@ -1025,12 +1025,12 @@ TEST_CASE("HTTP_PROXY and NO_PROXY select different pooled routes for one origin
             count_first.authorize = [&](const proxy::access_request&)
             {
                 ++first_connections;
-                return proxy::access_decision{};
+                return proxy::access_decision{.allow = true};
             };
             count_second.authorize = [&](const proxy::access_request&)
             {
                 ++second_connections;
-                return proxy::access_decision{};
+                return proxy::access_decision{.allow = true};
             };
             count_first.authorize_endpoint = count_second.authorize_endpoint = [](const auto&) { return true; };
             co_await with_task_group(
@@ -1089,14 +1089,14 @@ TEST_CASE("pooled HTTP/3 reuses a SOCKS UDP association")
             trust.trust =
                 pace::crypto::trust_store::system_default()->with_roots_from_pem_file((certs / "ca.pem").string());
             int associations = 0;
-            proxy::server_options options;
+            proxy::server_options options{.allowed_commands = {proxy::command::connect, proxy::command::udp_associate}};
             options.authorize = [&](const proxy::access_request& request)
             {
                 if (request.cmd == proxy::command::udp_associate && request.target.port == 0)
                 {
                     ++associations;
                 }
-                return proxy::access_decision{};
+                return proxy::access_decision{.allow = true};
             };
             co_await with_task_group(
                 [&](task_group& group) -> task<void>
@@ -1175,8 +1175,12 @@ TEST_CASE("SOCKS access and CONNECT forwarding use trusted PROXY metadata")
                     co_await pace::write(socket, encode(metadata));
                     proxy::stream client(std::move(socket));
                     proxy::authentication auth{proxy::no_auth{}};
-                    (void)co_await auth.negotiate(client, proxy::side::client, {}, proxy::command::connect);
-                    (void)co_await proxy::request_command(client, proxy::command::connect, {peer.address, peer.port});
+                    (void)co_await auth.negotiate(client, proxy::role::client, {}, proxy::command::connect);
+                    (void)co_await proxy::detail::request_command(
+                        client,
+                        proxy::command::connect,
+                        {peer.address, peer.port}
+                    );
                     require(
                         pace::as_string_view(co_await pace::read_exact(client, 6)) == "origin",
                         "SOCKS CONNECT through PROXY listener failed"

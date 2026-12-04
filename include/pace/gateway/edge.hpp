@@ -31,7 +31,8 @@ struct ech_frontend_options
 {
     tls::ech_keys keys;
     std::vector<ech_backend> backends;
-    relay_options relay{};
+    /// The established client-backend relay: idle for 5 minutes ends it; an empty idle_timeout disables that.
+    relay_options relay{.idle_timeout = std::chrono::minutes(5)};
 };
 #endif
 
@@ -59,18 +60,20 @@ struct gateway_options
 task<void> serve_gateway(tcp::listener& listener, handler handle, gateway_options options = {});
 
 #ifdef PACE_HAS_PROXY
-/// Also accepts SOCKS5 on the same port. The SOCKS5 admission limit counts all accepted connections.
-/// The authentication flag must be true only when the supplied policy excludes unauthenticated access.
+namespace detail
+{
 task<void> serve_gateway(
     tcp::listener& listener,
     handler handle,
     gateway_options options,
     proxy::server_options socks,
-    proxy::authenticator auth,
-    bool requires_authentication
+    proxy::detail::server_authenticator auth
 );
+} // namespace detail
 
-/// Shared listener with a SOCKS5 authentication policy. Uses no authentication by default.
+/// Also accepts SOCKS5 on the same port with a SOCKS5 authentication policy (a proxy::authentication_policy, no
+/// authentication by default); the policy type decides whether the open-relay check applies. The SOCKS5 admission
+/// limit counts all accepted connections.
 template <class Auth = proxy::authentication<proxy::no_auth>>
 task<void> serve_gateway(
     tcp::listener& listener,
@@ -80,22 +83,12 @@ task<void> serve_gateway(
     Auth auth = Auth(proxy::no_auth{})
 )
 {
-    constexpr bool requires_authentication = []
-    {
-        if constexpr (requires { std::bool_constant<Auth::requires_authentication>{}; })
-        {
-            return Auth::requires_authentication;
-        }
-        return false;
-    }();
-    return serve_gateway(
+    return detail::serve_gateway(
         listener,
         std::move(handle),
         std::move(options),
         std::move(socks),
-        [auth = std::move(auth)](proxy::stream& conn, proxy::side role, proxy::handshake_limits limits)
-        { return auth.negotiate(conn, role, limits); },
-        requires_authentication
+        proxy::detail::make_server_authenticator(std::move(auth))
     );
 }
 #endif

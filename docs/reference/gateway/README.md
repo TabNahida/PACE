@@ -405,7 +405,9 @@ early data on `h2` resumptions, and HTTP/2 starts on the established connection.
 The selected SNI virtual host supplies its TLS version policy, credentials and OCSP staple.
 
 With `proxy = true`, pass `proxy::server_options` as a fourth argument and optionally pass an authentication
-policy such as `proxy::authentication<proxy::gss_method>`. A first byte of `0x05` selects SOCKS5 and `0x16`
+policy (any `proxy::authentication_policy`, such as `proxy::authentication<proxy::gss_method>`); its type decides
+whether the open-relay check applies. The SOCKS5 server serves CONNECT only unless `allowed_commands` enables BIND or
+UDP ASSOCIATE. A first byte of `0x05` selects SOCKS5 and `0x16`
 selects TLS. Remaining traffic is parsed as cleartext HTTP. The SOCKS5 connection limit applies to the
 whole shared listener. Non-loopback listeners require authentication, an access policy, or explicit opt-in.
 [SOCKS5 reference](../proxy/README.md)
@@ -424,7 +426,7 @@ borrowed `tls::config`. A backend receiving ClientHelloInner uses `ech_backend =
 connections only from the trusted frontend. Route the public name to a TLS backend that serves its
 certificate and publishes retry configs. The accept deadline bounds the backend's first handshake bytes,
 including on outer-name routes. For HelloRetryRequest the frontend skips up to 1 MiB of rejected early
-records before parsing the second ClientHello. The relay limits apply when encrypted forwarding starts. The backend negotiates ALPN with the client.
+records before parsing the second ClientHello. The relay limits apply when encrypted forwarding starts; by default `ech_frontend_options::relay` ends a relay after 5 minutes without traffic. The backend negotiates ALPN with the client.
 [TLS reference](../tls/README.md)
 
 ## HTTP/3 ingress

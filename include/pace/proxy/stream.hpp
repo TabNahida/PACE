@@ -1,4 +1,5 @@
 #pragma once
+#ifdef PACE_HAS_PROXY
 #include <pace/http/body.hpp>
 #include <pace/net/tcp.hpp>
 #include <pace/proxy/protocol.hpp>
@@ -14,11 +15,21 @@ class transport_model;
 
 namespace pace::proxy
 {
-/// Connected SOCKS or CONNECT tunnel. Move only while idle.
+class udp_association;
+
+namespace detail
+{
+struct stream_access;
+} // namespace detail
+
+/// A connected SOCKS or HTTP CONNECT tunnel, or a server's side of an accepted SOCKS connection. Satisfies
+/// pace::byte_stream: one reader and one writer may be outstanding on a plain TCP tunnel; TLS and HTTP/2 tunnels
+/// serialize operations. Move only while idle. A moved-from stream may only be destroyed, assigned to, or asked
+/// is_open(), close() and context().
 class stream
 {
 public:
-    /// Replays a copy of `pre_read` before reading from `socket`.
+    /// Wraps an accepted or connected socket and replays a copy of `pre_read` before reading from it.
     explicit stream(tcp::stream socket, std::span<const std::byte> pre_read = {});
     ~stream();
     stream(stream&&) noexcept;
@@ -28,23 +39,28 @@ public:
     task<std::size_t> read_some(std::span<std::byte> bytes);
     task<void> write_all(std::span<const std::byte> bytes);
     task<void> shutdown_write();
+    /// Half-closes, then discards peer input until EOF, `timeout` or 64 KiB, and closes (see tcp::stream).
     task<void> close_gracefully(std::chrono::milliseconds timeout = std::chrono::milliseconds(100));
+    /// Abortive and idempotent; never flushes.
     void close() noexcept;
-    bool is_open() const noexcept;
-    bool supports_concurrent_io() const noexcept;
-    io_context& context() const noexcept;
-    std::string selected_protocol() const;
-    tcp::endpoint peer_endpoint() const;
-    tcp::endpoint local_endpoint() const;
-    /// TLS handshake on the current tunnel, including certificate and hostname verification.
+    [[nodiscard]] bool is_open() const noexcept;
+    /// True when a reader and a writer may be outstanding at once (a plain TCP tunnel).
+    [[nodiscard]] bool supports_concurrent_io() const noexcept;
+    [[nodiscard]] io_context& context() const noexcept;
+    /// The ALPN protocol of the outermost TLS layer, or empty.
+    [[nodiscard]] std::string selected_protocol() const;
+    /// The first hop's socket peer: the proxy for a tunnel, the client for an accepted connection (the reported
+    /// client when the listener trusts PROXY headers).
+    [[nodiscard]] tcp::endpoint remote_endpoint() const;
+    [[nodiscard]] tcp::endpoint local_endpoint() const;
+    /// TLS client handshake inside the tunnel, verifying the certificate and hostname `peer`. A null `trust` uses
+    /// verified system trust; otherwise it is borrowed until the handshake completes.
     task<void> start_tls(std::string peer, const tls::config* trust = nullptr);
-    /// RFC 1961 protection for datagrams attached to this control stream.
-    std::size_t packet_capacity(std::size_t mtu) const;
-    std::vector<std::byte> protect_packet(std::span<const std::byte> plain);
-    std::vector<std::byte> unprotect_packet(std::span<const std::byte> wire);
 
 private:
     friend class chain;
+    friend class udp_association;
+    friend struct detail::stream_access;
     friend struct pace::relay_access;
     template <byte_stream Transport>
     friend class pace::tls::detail::transport_model;
@@ -68,7 +84,16 @@ private:
         std::function<std::string(std::string_view, bool datagram)> unwrap,
         std::function<std::size_t(std::size_t)> capacity
     );
+    // RFC 1961 protection for datagrams attached to this control stream.
+    std::size_t packet_capacity(std::size_t mtu) const;
+    std::vector<std::byte> protect_packet(std::span<const std::byte> plain);
+    std::vector<std::byte> unprotect_packet(std::span<const std::byte> wire);
 };
 
-task<std::vector<std::byte>> read_frame(stream& transport, phase kind, std::size_t maximum = 65539);
+namespace detail
+{
+// Reads one complete SOCKS frame of at most `maximum` bytes.
+task<std::vector<std::byte>> read_frame(stream& transport, socks5::wire::phase kind, std::size_t maximum = 65539);
+} // namespace detail
 } // namespace pace::proxy
+#endif

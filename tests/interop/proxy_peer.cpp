@@ -7,6 +7,7 @@
 
 #ifdef PACE_HAS_SOCKS5_GSSAPI
 #include "proxy/gss_token.hpp"
+#include "proxy/stream_access.hpp"
 #endif
 
 #if defined(PACE_HAS_SOCKS5_GSSAPI) && defined(_WIN32)
@@ -20,7 +21,12 @@ namespace
 {
 using namespace pace;
 using namespace pace::proxy;
+using namespace pace::proxy::socks5::wire;
 using namespace std::chrono_literals;
+using pace::proxy::detail::dial;
+
+// The interop clients exercise BIND and UDP ASSOCIATE as well as CONNECT.
+const std::vector<command> every_command{command::connect, command::bind, command::udp_associate};
 
 #if defined(PACE_HAS_SOCKS5_GSSAPI) && defined(_WIN32)
 class fixture_logon
@@ -124,6 +130,7 @@ task<void> exercise(address proxy, Auth auth, address origin, bool bind_udp, boo
 #ifdef PACE_HAS_SOCKS5_GSSAPI
 task<void> exercise_udp_order(address proxy, const authentication<gss_method>& auth)
 {
+    using access = pace::proxy::detail::stream_access;
     std::cerr << "SOCKS5 UDP gaps, reordering and replay\n";
     auto binding = co_await open(proxy, command::udp_associate, {}, auth);
     const auto client_host = binding.transport.local_endpoint().address;
@@ -133,12 +140,12 @@ task<void> exercise_udp_order(address proxy, const authentication<gss_method>& a
     const auto wildcard = binding.bound.host == "0.0.0.0" || binding.bound.host == "::";
     const udp::endpoint relay{wildcard ? proxy.host : binding.bound.host, binding.bound.port};
     const auto text = [](std::span<const std::byte> bytes) { return pace::as_string_view(bytes); };
-    auto request = binding.transport.protect_packet(encode_udp(target, pace::as_bytes("request")).front());
+    auto request = access::protect_packet(binding.transport, encode_udp(target, pace::as_bytes("request")).front());
     const auto request_sequence = gss_token_sequence(text(request).substr(4));
     co_await socket.send(request, relay);
     auto forwarded = co_await with_deadline(deadline::after(3s), echo.receive());
     expect(text(forwarded.data) == "request");
-    auto next = binding.transport.protect_packet(encode_udp(target, pace::as_bytes("next")).front());
+    auto next = access::protect_packet(binding.transport, encode_udp(target, pace::as_bytes("next")).front());
     const auto next_sequence = gss_token_sequence(text(next).substr(4));
     expect(request_sequence && next_sequence && *next_sequence == *request_sequence + 1);
     co_await socket.send(next, relay);
@@ -154,7 +161,7 @@ task<void> exercise_udp_order(address proxy, const authentication<gss_method>& a
     {
         try
         {
-            (void)binding.transport.unprotect_packet(packet);
+            (void)access::unprotect_packet(binding.transport, packet);
         }
         catch (const std::system_error& error)
         {
@@ -164,7 +171,7 @@ task<void> exercise_udp_order(address proxy, const authentication<gss_method>& a
         expect(false);
     };
     const auto payload_of = [&](const std::vector<std::byte>& packet)
-    { return std::string(text(decode_udp(binding.transport.unprotect_packet(packet)).data)); };
+    { return std::string(text(decode_udp(access::unprotect_packet(binding.transport, packet)).data)); };
     (void)co_await reply_packet("lost");
     const auto early = co_await reply_packet("early");
     const auto late = co_await reply_packet("late");
@@ -185,10 +192,10 @@ task<void> peer(std::span<char*> args)
     if (mode == "environment")
     {
         expect(chain{}.empty());
-        expect(chain::from_environment({"svc.example", 443}, true).empty());
+        expect(chain::from_environment({"svc.example", 443}, "https").empty());
         expect(!chain::from_environment({"svc.example", 80}).empty());
         expect(chain::from_environment({"10.1.2.3", 80}).empty());
-        expect(!chain::from_environment({"outside.invalid", 443}, true).empty());
+        expect(!chain::from_environment({"outside.invalid", 443}, "https").empty());
         co_return;
     }
     if (mode == "nat-client" && args.size() == 4)
@@ -207,12 +214,16 @@ task<void> peer(std::span<char*> args)
 #ifdef PACE_HAS_SOCKS5_GSSAPI
         if (mode == "server" && args.size() == 3)
         {
-            auto level = static_cast<protection>(std::stoi(args[2]));
-            co_await serve(listener, {}, authentication{gss_method{"socks@localhost", level, {}}});
+            auto level = static_cast<gss_protection>(std::stoi(args[2]));
+            co_await serve(
+                listener,
+                {.allowed_commands = every_command},
+                authentication{gss_method{"socks@localhost", level, {}}}
+            );
             co_return;
         }
 #endif
-        co_await serve(listener, {.allow_open_relay = mode == "nat-server"});
+        co_await serve(listener, {.allowed_commands = every_command, .allow_open_relay = mode == "nat-server"});
         co_return;
     }
     if (args.size() < 6)
@@ -227,7 +238,7 @@ task<void> peer(std::span<char*> args)
 #ifdef PACE_HAS_SOCKS5_GSSAPI
     if (args.size() == 7)
     {
-        auto level = static_cast<protection>(std::stoi(args[6]));
+        auto level = static_cast<gss_protection>(std::stoi(args[6]));
         const authentication auth{gss_method{"socks@localhost", level, {}}};
         co_await with_deadline(deadline::after(20s), exercise(proxy, auth, origin, all, fragments));
         if (commands == "reorder")

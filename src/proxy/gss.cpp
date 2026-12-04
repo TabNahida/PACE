@@ -2,6 +2,8 @@
 #ifdef PACE_HAS_SOCKS5_GSSAPI
 namespace pace::proxy
 {
+using namespace socks5::wire;
+
 namespace
 {
 std::string frame(char type, const std::string& token, std::size_t maximum = 65539)
@@ -22,22 +24,22 @@ std::string payload(std::string_view wire, char type)
     return std::string(wire.substr(4));
 }
 
-task<void> establish(gss_context& ctx, stream& conn, side role, std::size_t maximum)
+task<void> establish(gss_context& ctx, stream& conn, role as, std::size_t maximum)
 {
     std::string token;
     for (;;)
     {
-        if (role == side::server)
+        if (as == role::server)
         {
-            token = payload(as_string_view(co_await read_frame(conn, phase::gss, maximum)), 1);
+            token = payload(as_string_view(co_await detail::read_frame(conn, phase::gss, maximum)), 1);
         }
         auto [done, out] = ctx.step(std::exchange(token, {}));
-        if (!out.empty() || role == side::server)
+        if (!out.empty() || as == role::server)
         {
             co_await pace::write(conn, frame(1, out, maximum));
-            if (role == side::client)
+            if (as == role::client)
             {
-                token = payload(as_string_view(co_await read_frame(conn, phase::gss, maximum)), 1);
+                token = payload(as_string_view(co_await detail::read_frame(conn, phase::gss, maximum)), 1);
                 if (done && !token.empty())
                 {
                     throw std::system_error(make_error_code(reply::denied));
@@ -90,14 +92,14 @@ void gss_context::check_sequence(const std::optional<std::uint64_t>& sequence, b
     packet_window_ |= std::uint64_t{1} << age;
 }
 
-task<std::string> gss_method::authenticate(stream& conn, side role, std::size_t maximum, command cmd) const
+task<std::string> gss_method::authenticate(stream& conn, role as, std::size_t maximum, command cmd) const
 {
     std::shared_ptr<gss_context> ctx;
     std::exception_ptr failure;
     try
     {
-        ctx = std::make_shared<gss_context>(role, service, cmd == command::udp_associate);
-        co_await establish(*ctx, conn, role, maximum);
+        ctx = std::make_shared<gss_context>(as, service, cmd == command::udp_associate);
+        co_await establish(*ctx, conn, as, maximum);
     }
     catch (...)
     {
@@ -105,7 +107,7 @@ task<std::string> gss_method::authenticate(stream& conn, side role, std::size_t 
     }
     if (failure)
     {
-        if (role == side::server && maximum >= 2)
+        if (as == role::server && maximum >= 2)
         {
             co_await pace::write(conn, std::string{1, static_cast<char>(255)});
         }
@@ -113,17 +115,17 @@ task<std::string> gss_method::authenticate(stream& conn, side role, std::size_t 
     }
     const auto choice = static_cast<char>(level);
     auto send = [&]() { return pace::write(conn, frame(2, ctx->wrap(std::string(1, choice), false), maximum)); };
-    if (role == side::client)
+    if (as == role::client)
     {
         co_await send();
     }
-    auto frame_bytes = co_await read_frame(conn, phase::gss, maximum);
+    auto frame_bytes = co_await detail::read_frame(conn, phase::gss, maximum);
     auto [encrypted, data] = ctx->unwrap(payload(as_string_view(frame_bytes), 2));
     if (encrypted || data.size() != 1 || static_cast<unsigned char>(data.front()) > 3)
     {
         throw std::system_error(make_error_code(reply::denied));
     }
-    if (role == side::server)
+    if (as == role::server)
     {
         co_await send();
     }
@@ -131,19 +133,19 @@ task<std::string> gss_method::authenticate(stream& conn, side role, std::size_t 
     {
         throw std::system_error(make_error_code(reply::denied), "unexpected GSS protection level");
     }
-    if (level != protection::authentication)
+    if (level != gss_protection::authentication)
     {
         conn.protect(
             [ctx, mode = level, select = encrypt](std::string_view plain)
             {
-                bool conf = mode == protection::confidentiality
-                            || (mode == protection::selective && (!select || select(as_bytes(plain))));
+                bool conf = mode == gss_protection::confidentiality
+                            || (mode == gss_protection::selective && (!select || select(as_bytes(plain))));
                 return frame(3, ctx->wrap(std::string(plain), conf));
             },
             [ctx, mode = level](std::string_view wire, bool datagram)
             {
                 auto [conf, plain] = ctx->unwrap(payload(wire, 3), datagram);
-                if (mode != protection::selective && conf != (mode == protection::confidentiality))
+                if (mode != gss_protection::selective && conf != (mode == gss_protection::confidentiality))
                 {
                     throw std::system_error(make_error_code(reply::denied));
                 }
@@ -155,8 +157,8 @@ task<std::string> gss_method::authenticate(stream& conn, side role, std::size_t 
                 {
                     return 0;
                 }
-                const auto limit = ctx->capacity(mtu - 4, mode != protection::integrity);
-                return mode == protection::selective ? std::min(limit, ctx->capacity(mtu - 4, false)) : limit;
+                const auto limit = ctx->capacity(mtu - 4, mode != gss_protection::integrity);
+                return mode == gss_protection::selective ? std::min(limit, ctx->capacity(mtu - 4, false)) : limit;
             }
         );
     }

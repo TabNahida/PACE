@@ -247,7 +247,7 @@ struct gateway_dispatch
 
     void spawn(task_group& group, tcp::stream&& socket) const
     {
-        const auto expires = detail::proxy_policy::accept_deadline(socket, options.accept_timeout);
+        const auto expires = pace::detail::proxy_policy::accept_deadline(socket, options.accept_timeout);
         (void)group.spawn(serve_one(std::move(socket), {}, expires));
     }
 };
@@ -284,17 +284,16 @@ task<void> serve_gateway(tcp::listener& listener, handler handle, gateway_option
 }
 
 #ifdef PACE_HAS_PROXY
-task<void> serve_gateway(
+task<void> detail::serve_gateway(
     tcp::listener& listener,
     handler handle,
     gateway_options options,
     proxy::server_options socks,
-    proxy::authenticator auth,
-    bool requires_authentication
+    proxy::detail::server_authenticator auth
 )
 {
     const gateway_dispatch dispatch(std::move(handle), std::move(options));
-    if (!auth || socks.handoff)
+    if (!auth.negotiate || socks.handoff)
     {
         throw std::invalid_argument("gateway SOCKS5 requires authentication policy and owns protocol handoff");
     }
@@ -305,13 +304,7 @@ task<void> serve_gateway(
     };
     try
     {
-        auto serve = proxy::serve_shared_listener(
-            listener,
-            std::move(socks),
-            std::move(auth),
-            requires_authentication,
-            std::move(port)
-        );
+        auto serve = proxy::serve_shared_listener(listener, std::move(socks), std::move(auth), std::move(port));
         co_await std::move(serve);
     }
     catch (const std::system_error& error)

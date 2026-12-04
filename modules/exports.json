@@ -883,7 +883,19 @@
           "requires": null
         },
         {
+          "name": "pace::dns::async_resolve",
+          "requires": null
+        },
+        {
           "name": "pace::dns::cache",
+          "requires": null
+        },
+        {
+          "name": "pace::dns::default_servers",
+          "requires": null
+        },
+        {
+          "name": "pace::dns::errc",
           "requires": null
         },
         {
@@ -911,7 +923,11 @@
           "requires": "PACE_HAS_DNS_ENCRYPTED"
         },
         {
-          "name": "pace::dns::dot_profile",
+          "name": "pace::dns::dot_options",
+          "requires": "PACE_HAS_DNS_ENCRYPTED"
+        },
+        {
+          "name": "pace::dns::privacy_profile",
           "requires": "PACE_HAS_DNS_ENCRYPTED"
         },
         {
@@ -927,7 +943,11 @@
           "requires": null
         },
         {
-          "name": "pace::dns::options",
+          "name": "pace::dns::make_error_code",
+          "requires": null
+        },
+        {
+          "name": "pace::dns::plaintext_transport",
           "requires": null
         },
         {
@@ -939,6 +959,10 @@
           "requires": null
         },
         {
+          "name": "pace::dns::resolution",
+          "requires": null
+        },
+        {
           "name": "pace::dns::resolve",
           "requires": null
         },
@@ -947,7 +971,7 @@
           "requires": null
         },
         {
-          "name": "pace::dns::result",
+          "name": "pace::dns::resolver_options",
           "requires": null
         },
         {
@@ -963,7 +987,7 @@
           "requires": null
         },
         {
-          "name": "pace::dns::set_system_servers",
+          "name": "pace::dns::set_default_servers",
           "requires": null
         },
         {
@@ -1710,7 +1734,7 @@
           "requires": null
         },
         {
-          "name": "pace::proxy::authenticator",
+          "name": "pace::proxy::authentication_policy",
           "requires": null
         },
         {
@@ -1719,6 +1743,10 @@
         },
         {
           "name": "pace::proxy::command",
+          "requires": null
+        },
+        {
+          "name": "pace::proxy::command_aware_method",
           "requires": null
         },
         {
@@ -1750,51 +1778,7 @@
           "requires": null
         },
         {
-          "name": "pace::proxy::decode_credentials",
-          "requires": null
-        },
-        {
-          "name": "pace::proxy::decode_reply",
-          "requires": null
-        },
-        {
-          "name": "pace::proxy::decode_request",
-          "requires": null
-        },
-        {
-          "name": "pace::proxy::decode_udp",
-          "requires": null
-        },
-        {
           "name": "pace::proxy::default_connect_udp_template",
-          "requires": null
-        },
-        {
-          "name": "pace::proxy::dial",
-          "requires": null
-        },
-        {
-          "name": "pace::proxy::encode_credentials",
-          "requires": null
-        },
-        {
-          "name": "pace::proxy::encode_reply",
-          "requires": null
-        },
-        {
-          "name": "pace::proxy::encode_request",
-          "requires": null
-        },
-        {
-          "name": "pace::proxy::encode_udp",
-          "requires": null
-        },
-        {
-          "name": "pace::proxy::frame_size",
-          "requires": null
-        },
-        {
-          "name": "pace::proxy::greeting",
           "requires": null
         },
         {
@@ -1806,7 +1790,11 @@
           "requires": "PACE_HAS_SOCKS5_GSSAPI"
         },
         {
-          "name": "pace::proxy::handshake_limits",
+          "name": "pace::proxy::gss_protection",
+          "requires": "PACE_HAS_SOCKS5_GSSAPI"
+        },
+        {
+          "name": "pace::proxy::handshake_options",
           "requires": null
         },
         {
@@ -1815,10 +1803,6 @@
         },
         {
           "name": "pace::proxy::make_error_code",
-          "requires": null
-        },
-        {
-          "name": "pace::proxy::negotiate_method",
           "requires": null
         },
         {
@@ -1834,19 +1818,11 @@
           "requires": null
         },
         {
-          "name": "pace::proxy::phase",
+          "name": "pace::proxy::password_request",
           "requires": null
         },
         {
-          "name": "pace::proxy::protection",
-          "requires": "PACE_HAS_SOCKS5_GSSAPI"
-        },
-        {
-          "name": "pace::proxy::read_frame",
-          "requires": null
-        },
-        {
-          "name": "pace::proxy::reassembler",
+          "name": "pace::proxy::policy_callback",
           "requires": null
         },
         {
@@ -1858,19 +1834,7 @@
           "requires": null
         },
         {
-          "name": "pace::proxy::request",
-          "requires": null
-        },
-        {
-          "name": "pace::proxy::request_command",
-          "requires": null
-        },
-        {
-          "name": "pace::proxy::response",
-          "requires": null
-        },
-        {
-          "name": "pace::proxy::select_method",
+          "name": "pace::proxy::role",
           "requires": null
         },
         {
@@ -1878,15 +1842,7 @@
           "requires": null
         },
         {
-          "name": "pace::proxy::serve_listener",
-          "requires": null
-        },
-        {
           "name": "pace::proxy::server_options",
-          "requires": null
-        },
-        {
-          "name": "pace::proxy::side",
           "requires": null
         },
         {
@@ -1902,7 +1858,67 @@
           "requires": null
         },
         {
-          "name": "pace::proxy::udp_fragment",
+          "name": "pace::proxy::socks5::wire::decode_credentials",
+          "requires": null
+        },
+        {
+          "name": "pace::proxy::socks5::wire::decode_reply",
+          "requires": null
+        },
+        {
+          "name": "pace::proxy::socks5::wire::decode_request",
+          "requires": null
+        },
+        {
+          "name": "pace::proxy::socks5::wire::decode_udp",
+          "requires": null
+        },
+        {
+          "name": "pace::proxy::socks5::wire::encode_credentials",
+          "requires": null
+        },
+        {
+          "name": "pace::proxy::socks5::wire::encode_reply",
+          "requires": null
+        },
+        {
+          "name": "pace::proxy::socks5::wire::encode_request",
+          "requires": null
+        },
+        {
+          "name": "pace::proxy::socks5::wire::encode_udp",
+          "requires": null
+        },
+        {
+          "name": "pace::proxy::socks5::wire::frame_size",
+          "requires": null
+        },
+        {
+          "name": "pace::proxy::socks5::wire::greeting",
+          "requires": null
+        },
+        {
+          "name": "pace::proxy::socks5::wire::phase",
+          "requires": null
+        },
+        {
+          "name": "pace::proxy::socks5::wire::reassembler",
+          "requires": null
+        },
+        {
+          "name": "pace::proxy::socks5::wire::reply_frame",
+          "requires": null
+        },
+        {
+          "name": "pace::proxy::socks5::wire::request_frame",
+          "requires": null
+        },
+        {
+          "name": "pace::proxy::socks5::wire::select_method",
+          "requires": null
+        },
+        {
+          "name": "pace::proxy::socks5::wire::udp_fragment",
           "requires": null
         }
       ]

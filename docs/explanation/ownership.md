@@ -91,7 +91,8 @@ reported error.
 Options structs never hold references. Large configuration that an operation only borrows is passed as a
 `const T*` field (`tls::config`, `proxy::chain`, `quic::transport_options`): the pointed-to object must outlive
 the operation, and null selects the documented default. Pools, listeners and servers, which outlive the call
-that creates them, copy or own the configuration they keep.
+that creates them, copy or own the configuration they keep. `proxy::connect_options::proxy` borrows its chain
+through `std::reference_wrapper`, which binds only a named chain, because the proxied overloads have no direct mode.
 
 ## Results own their data
 
@@ -112,7 +113,9 @@ These types share their state between copies by design, and that sharing is thei
 - `channel` and `snapshot`: copies are handles to one queue or one published value;
 - `cancellation_source` and `cancellation_token`: copies observe one cancellation state;
 - configuration that many connections use at once, held through `std::shared_ptr`: crypto identities and trust
-  stores, ECH keys, ClientHello templates, and the `proxy_protocol::header` a TCP stream received.
+  stores, ECH keys, ClientHello templates, and the `proxy_protocol::header` a TCP stream received;
+- `dns::cache`, whose copies are one cache shared by a runtime's workers, and `proxy::policy_callback`, whose
+  copies share one stored callable (kept alive by a running call).
 
 Everything else has a single owner.
 

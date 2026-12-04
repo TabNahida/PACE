@@ -231,7 +231,7 @@ void apply_http_freshness(wire::message& message, const http::header_map& header
     };
     for (auto& rr : message.records)
     {
-        rr.ttl = reduce(rr.ttl);
+        rr.ttl = std::chrono::seconds(reduce(static_cast<std::uint32_t>(rr.ttl.count())));
     }
     for (auto& soa : message.negative)
     {

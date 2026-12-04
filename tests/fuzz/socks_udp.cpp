@@ -6,6 +6,7 @@
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size)
 {
     using namespace pace::proxy;
+    using namespace pace::proxy::socks5::wire;
     std::span<const std::byte> input(reinterpret_cast<const std::byte*>(data), size);
     try
     {
@@ -13,9 +14,6 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
         (void)encode_udp(fragment.target, fragment.data);
     }
     catch (const std::system_error&)
-    {
-    }
-    catch (const std::length_error&)
     {
     }
     return 0;

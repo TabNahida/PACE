@@ -65,6 +65,8 @@ private:
                 {
                     if (auto queue = listener.lock())
                     {
+                        // Never full: each waiter owns a one-slot channel and is swapped out of waiters_ before
+                        // its only send. A closed channel means the waiter gave up, which needs no answer.
                         (void)queue->try_send(value);
                     }
                 }

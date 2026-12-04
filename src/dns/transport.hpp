@@ -28,7 +28,7 @@ struct transport
     std::uint16_t default_port;
     std::optional<std::uint16_t> fallback_port;
     std::function<driver()> create;
-    // Optional bootstrap, consulted only for an empty options::servers.
+    // Optional bootstrap, consulted only for an empty resolver_options::servers.
     std::function<task<std::vector<tcp::endpoint>>()> bootstrap{};
 };
 } // namespace pace::dns

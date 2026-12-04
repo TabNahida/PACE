@@ -20,9 +20,10 @@ using ::pace::proxy::access_request;
 using ::pace::proxy::address;
 using ::pace::proxy::authentication;
 using ::pace::proxy::authentication_method;
-using ::pace::proxy::authenticator;
+using ::pace::proxy::authentication_policy;
 using ::pace::proxy::chain;
 using ::pace::proxy::command;
+using ::pace::proxy::command_aware_method;
 using ::pace::proxy::connect_options;
 using ::pace::proxy::connect_udp;
 using ::pace::proxy::connect_udp_options;
@@ -30,18 +31,7 @@ using ::pace::proxy::connect_udp_template;
 using ::pace::proxy::connection;
 using ::pace::proxy::credentials;
 using ::pace::proxy::datagram;
-using ::pace::proxy::decode_credentials;
-using ::pace::proxy::decode_reply;
-using ::pace::proxy::decode_request;
-using ::pace::proxy::decode_udp;
 using ::pace::proxy::default_connect_udp_template;
-using ::pace::proxy::dial;
-using ::pace::proxy::encode_credentials;
-using ::pace::proxy::encode_reply;
-using ::pace::proxy::encode_request;
-using ::pace::proxy::encode_udp;
-using ::pace::proxy::frame_size;
-using ::pace::proxy::greeting;
 using ::pace::proxy::udp_dns_transport;
 } // namespace pace::proxy
 #endif
@@ -50,48 +40,50 @@ using ::pace::proxy::udp_dns_transport;
 export namespace pace::proxy
 {
 using ::pace::proxy::gss_method;
+using ::pace::proxy::gss_protection;
 } // namespace pace::proxy
 #endif
 
 #if defined(PACE_HAS_PROXY)
 export namespace pace::proxy
 {
-using ::pace::proxy::handshake_limits;
+using ::pace::proxy::handshake_options;
 using ::pace::proxy::in_subnet;
 using ::pace::proxy::make_error_code;
-using ::pace::proxy::negotiate_method;
 using ::pace::proxy::no_auth;
 using ::pace::proxy::open;
 using ::pace::proxy::password_method;
-using ::pace::proxy::phase;
-} // namespace pace::proxy
-#endif
-
-#if defined(PACE_HAS_PROXY) && defined(PACE_HAS_SOCKS5_GSSAPI)
-export namespace pace::proxy
-{
-using ::pace::proxy::protection;
+using ::pace::proxy::password_request;
+using ::pace::proxy::policy_callback;
+using ::pace::proxy::receive_reply;
+using ::pace::proxy::reply;
+using ::pace::proxy::role;
+using ::pace::proxy::serve;
+using ::pace::proxy::server_options;
+using ::pace::proxy::stream;
+using ::pace::proxy::to_reply;
+using ::pace::proxy::udp_association;
 } // namespace pace::proxy
 #endif
 
 #if defined(PACE_HAS_PROXY)
-export namespace pace::proxy
+export namespace pace::proxy::socks5::wire
 {
-using ::pace::proxy::read_frame;
-using ::pace::proxy::reassembler;
-using ::pace::proxy::receive_reply;
-using ::pace::proxy::reply;
-using ::pace::proxy::request;
-using ::pace::proxy::request_command;
-using ::pace::proxy::response;
-using ::pace::proxy::select_method;
-using ::pace::proxy::serve;
-using ::pace::proxy::serve_listener;
-using ::pace::proxy::server_options;
-using ::pace::proxy::side;
-using ::pace::proxy::stream;
-using ::pace::proxy::to_reply;
-using ::pace::proxy::udp_association;
-using ::pace::proxy::udp_fragment;
-} // namespace pace::proxy
+using ::pace::proxy::socks5::wire::decode_credentials;
+using ::pace::proxy::socks5::wire::decode_reply;
+using ::pace::proxy::socks5::wire::decode_request;
+using ::pace::proxy::socks5::wire::decode_udp;
+using ::pace::proxy::socks5::wire::encode_credentials;
+using ::pace::proxy::socks5::wire::encode_reply;
+using ::pace::proxy::socks5::wire::encode_request;
+using ::pace::proxy::socks5::wire::encode_udp;
+using ::pace::proxy::socks5::wire::frame_size;
+using ::pace::proxy::socks5::wire::greeting;
+using ::pace::proxy::socks5::wire::phase;
+using ::pace::proxy::socks5::wire::reassembler;
+using ::pace::proxy::socks5::wire::reply_frame;
+using ::pace::proxy::socks5::wire::request_frame;
+using ::pace::proxy::socks5::wire::select_method;
+using ::pace::proxy::socks5::wire::udp_fragment;
+} // namespace pace::proxy::socks5::wire
 #endif

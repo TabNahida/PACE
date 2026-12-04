@@ -291,8 +291,8 @@ pace::task<void> tests()
 #ifdef PACE_HAS_DNS
     // Cancel a blackholed DNS query without shutting down the context.
     auto blackhole = pace::udp::bind({"127.0.0.1", 0});
-    pace::dns::options options;
-    options.servers = "127.0.0.1:" + std::to_string(blackhole.local_endpoint().port);
+    pace::dns::resolver_options options;
+    options.servers = {"127.0.0.1:" + std::to_string(blackhole.local_endpoint().port)};
     pace::dns::resolver resolver(io, options);
     expired = false;
     try

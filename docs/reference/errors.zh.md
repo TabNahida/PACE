@@ -1,4 +1,4 @@
-<!-- source-hash: 9659b6eedfa3 -->
+<!-- source-hash: 9d86b22ee3ca -->
 # 错误
 
 [English](errors.md) · [参考](README.zh.md)
@@ -80,8 +80,11 @@ if (!read) {
 | `std::errc::no_buffer_space` | 操作系统无法将数据报排队 |
 | 其他任何值 | 直接来自操作系统（`std::system_category()` 或 `std::generic_category()`） |
 
-DNS 失败在 `pace::dns::error_category()` 中保留历史数值错误码；DNS 查询被取消或整个查询超时，则改用通用的
-`operation_canceled` 和 `timed_out`。更细的按模块划分的类别（例如 TLS 警报）可能在某个 1.x 版本中加入；它们的错误码
+DNS 失败是 `pace::dns::error_category()` 中的错误码，由 `enum class pace::dns::errc` 命名（`no_data`、`not_found`、
+`server_failure`、`refused`、`bad_response` 等），因此可用 `error.code() == pace::dns::errc::not_found` 判断 NXDOMAIN；
+DNS 查询被取消或整个查询超时，则改用通用的 `operation_canceled` 和 `timed_out`。SOCKS5 应答通过
+`make_error_code(proxy::reply)` 映射为通用错误码（`denied` 为 `permission_denied`，`command_unsupported` 为
+`operation_not_supported` 等），`proxy::reply` 也可直接转换为 `std::error_code`。更细的按模块划分的类别（例如 TLS 警报）可能在某个 1.x 版本中加入；它们的错误码
 仍然与上面的通用值相等。
 
 ```cpp

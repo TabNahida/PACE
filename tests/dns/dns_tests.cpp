@@ -331,18 +331,18 @@ std::pair<pace::tcp::listener, pace::udp::socket> bind_nameservers(pace::io_cont
     }
 }
 
-pace::dns::options configuration(const pace::udp::socket& socket, std::chrono::milliseconds timeout = 150ms)
+pace::dns::resolver_options configuration(const pace::udp::socket& socket, std::chrono::milliseconds timeout = 150ms)
 {
-    return {.timeout = timeout, .tries = 1, .servers = "127.0.0.1:" + std::to_string(socket.local_endpoint().port)};
+    return {.servers = {"127.0.0.1:" + std::to_string(socket.local_endpoint().port)}, .timeout = timeout, .tries = 1};
 }
 
-std::optional<pace::dns::result> printer_hosts(std::string_view name, pace::dns::family requested)
+std::optional<pace::dns::resolution> printer_hosts(std::string_view name, pace::dns::family requested)
 {
     std::istringstream input("192.0.2.3 printer\n");
     return pace::dns::read_hosts(input, name, requested);
 }
 
-bool contains(const pace::dns::result& value, pace::dns::family type, std::string_view address)
+bool contains(const pace::dns::resolution& value, pace::dns::family type, std::string_view address)
 {
     for (const auto& item : value.addresses)
     {
@@ -354,19 +354,24 @@ bool contains(const pace::dns::result& value, pace::dns::family type, std::strin
     return false;
 }
 
-pace::task<void> checks(pace::io_context& io, pace::dns::options options, unsigned& queries, unsigned& tcp_queries)
+pace::task<void> checks(
+    pace::io_context& io,
+    pace::dns::resolver_options options,
+    unsigned& queries,
+    unsigned& tcp_queries
+)
 {
-    auto owned = pace::dns::resolve(std::string("address.pace.test"), pace::dns::family::ipv4, options);
+    auto owned = pace::dns::async_resolve(std::string("address.pace.test"), pace::dns::family::ipv4, options);
     co_await io.yield();
     require(contains(co_await std::move(owned), pace::dns::family::ipv4, "192.0.2.42"), "owned DNS task lifetime");
     require(
-        contains(co_await pace::dns::resolve(io, "::1"), pace::dns::family::ipv6, "::1"),
+        contains(co_await pace::dns::async_resolve(io, "::1"), pace::dns::family::ipv6, "::1"),
         "one-shot DNS numeric lookup"
     );
     bool missing = false;
     try
     {
-        (void)co_await pace::dns::resolve("missing.pace.test", pace::dns::family::ipv4, options);
+        (void)co_await pace::dns::async_resolve("missing.pace.test", pace::dns::family::ipv4, options);
     }
     catch (const std::system_error& error)
     {
@@ -428,7 +433,7 @@ pace::task<void> checks(pace::io_context& io, pace::dns::options options, unsign
         }
         catch (const std::system_error& e)
         {
-            require(e.code() == std::error_code(4, pace::dns::error_category()), "expected NXDOMAIN");
+            require(e.code() == pace::dns::errc::not_found, "expected NXDOMAIN");
             co_return;
         }
         throw std::runtime_error("missing name unexpectedly resolved");
@@ -470,7 +475,7 @@ pace::task<void> checks(pace::io_context& io, pace::dns::options options, unsign
     io.stop();
 }
 
-pace::task<void> pending(pace::task<pace::dns::result> lookup, bool& canceled)
+pace::task<void> pending(pace::task<pace::dns::resolution> lookup, bool& canceled)
 {
     try
     {
@@ -534,7 +539,7 @@ void cancellation(unsigned mode)
     require(canceled, "DNS cancellation failed");
 }
 
-pace::task<void> expired_owner(pace::io_context& io, pace::task<pace::dns::result> work, bool& canceled)
+pace::task<void> expired_owner(pace::io_context& io, pace::task<pace::dns::resolution> work, bool& canceled)
 {
     co_await pending(std::move(work), canceled);
     io.stop();
@@ -680,6 +685,33 @@ TEST_CASE("DNS resolves A, AAAA and CNAME answers, falls back to TCP and rejects
     io.run();
 }
 
+TEST_CASE("DNS error codes, moved resolvers and the blocking lookup")
+{
+    using namespace pace::dns;
+    const std::error_code code = errc::not_found;
+    CHECK(code.category() == error_category());
+    CHECK(code.value() == 4);
+    CHECK(std::string(error_category().name()) == "pace.dns");
+    CHECK(make_error_code(errc::bad_response).value() == 10);
+
+    pace::io_context io;
+    resolver first(io);
+    resolver second(std::move(first));
+    CHECK(&first.context() == &io);
+    first.cancel();
+    first = std::move(second);
+    CHECK(&first.context() == &io);
+
+    const auto local = resolve("127.0.0.1");
+    REQUIRE(local.addresses.size() == 1);
+    CHECK(local.addresses.front().text == "127.0.0.1");
+    CHECK(resolve("localhost", family::ipv6).addresses.front().text == "::1");
+    CHECK_THROWS_AS(
+        (void)resolve("localhost", family::any, {.timeout = std::chrono::milliseconds(0)}),
+        std::invalid_argument
+    );
+}
+
 TEST_CASE("DNS lookup to a silent server reports deadline expiry")
 {
     pace::io_context io;
@@ -749,7 +781,7 @@ TEST_CASE("Concurrent identical questions share a datagram and NXDOMAIN spans re
             }
             catch (const std::system_error& e)
             {
-                require(e.code() == std::error_code(4, pace::dns::error_category()), "expected NXDOMAIN");
+                require(e.code() == pace::dns::errc::not_found, "expected NXDOMAIN");
             }
         }
         require(queries == 2, "NXDOMAIN was not shared across types");
@@ -902,10 +934,10 @@ TEST_CASE("A stalled TCP pipeline is replaced while another query is waiting")
     pace::tcp::listener listener(io, {"127.0.0.1", 0});
     resolver lookup(
         io,
-        {.timeout = 2s,
-         .tries = 1,
-         .servers = "127.0.0.1:" + std::to_string(listener.local_endpoint().port),
-         .tcp_only = true}
+        {.servers = {"127.0.0.1:" + std::to_string(listener.local_endpoint().port)},
+         .plaintext = plaintext_transport::tcp,
+         .timeout = 2s,
+         .tries = 1}
     );
     auto peer = [&]() -> pace::task<void>
     {
@@ -1207,10 +1239,7 @@ TEST_CASE("A CNAME can lead into another packet but a cycle fails")
         }
         catch (const std::system_error& e)
         {
-            require(
-                e.code() == std::error_code(10, pace::dns::error_category()),
-                std::string("CNAME cycle returned ") + e.what()
-            );
+            require(e.code() == pace::dns::errc::bad_response, std::string("CNAME cycle returned ") + e.what());
         }
         io.stop();
     };
@@ -1271,12 +1300,12 @@ TEST_CASE("The cache caps positive TTLs and scopes NODATA to its query type")
             }
             catch (const std::system_error& e)
             {
-                require(e.code() == std::error_code(1, pace::dns::error_category()), "expected NODATA");
+                require(e.code() == pace::dns::errc::no_data, "expected NODATA");
             }
             const auto answer = co_await resolver.query("expiry.test.", pace::dns::record_type::a);
             if (i == 1)
             {
-                CHECK(answer.records.at(0).ttl <= 1);
+                CHECK(answer.records.at(0).ttl <= 1s);
             }
         }
         require(queries == 2, "negative entry hid a positive type or missed the cache");
@@ -1312,11 +1341,11 @@ TEST_CASE("A cached address TTL is bounded by its alias and the reader's cap")
         resolver writer(io, options);
         (void)co_await writer.query("alias.pace.test.", record_type::a);
         const auto cached = co_await writer.query("alias.pace.test.", record_type::a);
-        CHECK(cached.records.at(0).ttl <= 10);
+        CHECK(cached.records.at(0).ttl <= 10s);
         options.max_ttl = 3s;
         resolver reader(io, options);
         const auto limited = co_await reader.query("alias.pace.test.", record_type::a);
-        CHECK(limited.records.at(0).ttl <= 3);
+        CHECK(limited.records.at(0).ttl <= 3s);
         io.stop();
     };
     io.spawn(client());
@@ -1363,7 +1392,7 @@ TEST_CASE("NXDOMAIN after a CNAME belongs to the terminal name")
             }
             catch (const std::system_error& e)
             {
-                require(e.code() == std::error_code(4, pace::dns::error_category()), "expected NXDOMAIN");
+                require(e.code() == pace::dns::errc::not_found, "expected NXDOMAIN");
             }
         }
         require(queries == 1, "missing CNAME target was not cached");
@@ -1659,7 +1688,7 @@ TEST_CASE("lazy DNS lookup is canceled when its resolver was destroyed first")
 {
     pace::io_context io;
     bool canceled = false;
-    pace::task<pace::dns::result> work;
+    pace::task<pace::dns::resolution> work;
     {
         pace::dns::resolver resolver(io);
         work = resolver.resolve("127.0.0.1");
@@ -1689,7 +1718,7 @@ TEST_CASE("DNS search configuration honors ndots, limits and absolute names")
 TEST_CASE("DNS resolver configuration ignores invalid fields and follows the last search directive")
 {
     using namespace pace::dns;
-    static_assert(std::is_same_v<decltype(options::tries), unsigned>);
+    static_assert(std::is_same_v<decltype(resolver_options::tries), std::optional<unsigned>>);
     system_config config;
     std::istringstream input(
         "; comment\r\n"
@@ -1717,13 +1746,13 @@ TEST_CASE("DNS resolver configuration ignores invalid fields and follows the las
     const auto label = std::string(63, 'x');
     const auto longest = label + '.' + label + '.' + label + '.' + std::string(61, 'y');
     CHECK(candidates(longest, config) == std::vector<std::string>{longest});
-    auto explicit_servers = configuration_for({.tries = 3, .servers = "192.0.2.53:5353,[::1]:5354"});
+    auto explicit_servers = configuration_for({.servers = {"192.0.2.53:5353", "[::1]:5354"}, .tries = 3});
     CHECK(explicit_servers.attempts == 3);
     REQUIRE(explicit_servers.servers.size() == 2);
     CHECK(explicit_servers.servers[0].port == 5353);
     CHECK(explicit_servers.servers[1].port == 5354);
     CHECK(explicit_servers.search.empty());
-    CHECK_THROWS_AS(configuration_for({.servers = "[::1]:"}), std::invalid_argument);
+    CHECK_THROWS_AS(configuration_for({.servers = {"[::1]:"}}), std::invalid_argument);
 }
 
 TEST_CASE("DNS hosts parser preserves aliases and deduplicates numeric addresses by family")
@@ -1800,7 +1829,7 @@ TEST_CASE("DNS loads native system configuration and the system hosts file")
         CHECK(server.port != 0);
     }
     CHECK(configuration_for({.tries = 10}).attempts == 10);
-    CHECK(configuration_for({.use_system_attempts = false}).attempts == 2);
+    CHECK(configuration_for({.servers = {"192.0.2.1"}}).attempts == 2);
 
     const auto local = hosts_lookup("localhost", family::any);
 #if !defined(_WIN32)
@@ -1822,7 +1851,7 @@ TEST_CASE("DNS loads native system configuration and the system hosts file")
 #endif
 }
 
-TEST_CASE("Application system servers replace the platform servers until cleared")
+TEST_CASE("Application default servers replace the platform servers until cleared")
 {
     using namespace pace::dns;
 
@@ -1830,12 +1859,13 @@ TEST_CASE("Application system servers replace the platform servers until cleared
     {
         ~restore()
         {
-            set_system_servers({});
+            set_default_servers({});
         }
     } cleanup;
 
     const auto platform = configuration_for({});
-    set_system_servers("192.0.2.53:5353,[2001:db8::53]");
+    set_default_servers({"192.0.2.53:5353", "[2001:db8::53]"});
+    CHECK(default_servers() == std::vector<std::string>{"192.0.2.53:5353", "[2001:db8::53]"});
     const auto config = configuration_for({});
     REQUIRE(config.servers.size() == 2);
     CHECK(config.servers[0].address == "192.0.2.53");
@@ -1845,21 +1875,23 @@ TEST_CASE("Application system servers replace the platform servers until cleared
     CHECK(config.search == platform.search);
     CHECK(config.server_key != platform.server_key);
     // Explicit resolver servers still take precedence.
-    const auto explicit_servers = configuration_for({.servers = "192.0.2.1"});
+    const auto explicit_servers = configuration_for({.servers = {"192.0.2.1"}});
     REQUIRE(explicit_servers.servers.size() == 1);
     CHECK(explicit_servers.servers[0].address == "192.0.2.1");
     // An invalid list is rejected and leaves the previous servers in place.
-    CHECK_THROWS_AS(set_system_servers("192.0.2.1,"), std::invalid_argument);
-    CHECK_THROWS_AS(set_system_servers("dns.example"), std::invalid_argument);
+    CHECK_THROWS_AS(set_default_servers({"192.0.2.1", ""}), std::invalid_argument);
+    CHECK_THROWS_AS(set_default_servers({"dns.example"}), std::invalid_argument);
+    CHECK(default_servers().size() == 2);
     CHECK(configuration_for({}).server_key == config.server_key);
-    set_system_servers({});
+    set_default_servers({});
+    CHECK(default_servers().empty());
     CHECK(configuration_for({}).server_key == platform.server_key);
 
     // A resolver with default options sends its queries to the application's server.
     pace::io_context io;
     pace::udp::socket server(io, {"127.0.0.1", 0});
     unsigned queries = 0;
-    set_system_servers("127.0.0.1:" + std::to_string(server.local_endpoint().port));
+    set_default_servers({"127.0.0.1:" + std::to_string(server.local_endpoint().port)});
     auto client = [&]() -> pace::task<void>
     {
         resolver lookup(io, {.timeout = 2s, .tries = 1});
@@ -2241,7 +2273,7 @@ TEST_CASE("Localhost and onion resolution never reach the configured server")
             }
             catch (const std::system_error& e)
             {
-                CHECK(e.code() == std::error_code(4, error_category()));
+                CHECK(e.code() == errc::not_found);
             }
             try
             {
@@ -2250,7 +2282,7 @@ TEST_CASE("Localhost and onion resolution never reach the configured server")
             }
             catch (const std::system_error& e)
             {
-                CHECK(e.code() == std::error_code(4, error_category()));
+                CHECK(e.code() == errc::not_found);
             }
         }
         CHECK(queries == 0);
@@ -2301,7 +2333,7 @@ TEST_CASE("A CNAME into onion is rejected before accepting an inline address or 
             }
             catch (const std::system_error& e)
             {
-                CHECK(e.code() == std::error_code(4, error_category()));
+                CHECK(e.code() == errc::not_found);
             }
         }
         CHECK(questions == std::vector<std::string>{"inline.test", "follow.test"});
@@ -2710,7 +2742,7 @@ TEST_CASE("A TCP negative and UDP positives for the same name coexist in the cac
     {
         auto options = configuration(server);
         resolver datagrams(io, options);
-        options.tcp_only = true;
+        options.plaintext = pace::dns::plaintext_transport::tcp;
         resolver stream(io, options);
         (void)co_await datagrams.query("split.test.", record_type::a);
         for (int i = 0; i < 2; ++i)
@@ -2722,7 +2754,7 @@ TEST_CASE("A TCP negative and UDP positives for the same name coexist in the cac
             }
             catch (const std::system_error& e)
             {
-                CHECK(e.code() == std::error_code(4, error_category()));
+                CHECK(e.code() == errc::not_found);
             }
             (void)co_await datagrams.query("split.test.", record_type::a);
             (void)co_await datagrams.query("split.test.", record_type::aaaa);
@@ -2796,7 +2828,7 @@ TEST_CASE("TCP-only resolver uses TCP and scopes its results separately from UDP
     {
         auto options = configuration(udp);
         pace::dns::resolver datagrams(io, options);
-        options.tcp_only = true;
+        options.plaintext = pace::dns::plaintext_transport::tcp;
         pace::dns::resolver stream(io, options);
         (void)co_await datagrams.query("address.pace.test.", pace::dns::record_type::a);
         (void)co_await stream.query("address.pace.test.", pace::dns::record_type::a);
@@ -2878,14 +2910,14 @@ pace::task<void> dot_reply(dot_stream& stream, std::optional<unsigned> keepalive
     co_await stream.write_all(pace::as_bytes(frame));
 }
 
-pace::dns::options dot_options(const pace::tcp::listener& listener)
+pace::dns::resolver_options dot_options(const pace::tcp::listener& listener)
 {
     return {
+        .servers = {"127.0.0.1:" + std::to_string(listener.local_endpoint().port)},
+        .upstream = pace::dns::dns_over_tls("localhost", dot_trust()),
         .timeout = 2s,
         .tries = 1,
-        .servers = "127.0.0.1:" + std::to_string(listener.local_endpoint().port),
-        .max_ttl = 0s,
-        .upstream = pace::dns::dns_over_tls("localhost", dot_trust())
+        .max_ttl = 0s
     };
 }
 } // namespace
@@ -2956,7 +2988,7 @@ TEST_CASE("DoT reuses a TLS connection, honors keepalive expiry and recovers fro
 
 TEST_CASE("DoT authenticates when configured and only the opportunistic profile can retry without verification")
 {
-    using pace::dns::dot_profile;
+    using pace::dns::privacy_profile;
     bool opportunistic = false, unnamed = false;
     SUBCASE("strict certificate name mismatch")
     {
@@ -3003,7 +3035,7 @@ TEST_CASE("DoT authenticates when configured and only the opportunistic profile 
         options.upstream = pace::dns::dns_over_tls(
             unnamed ? "" : "wrong.pace.test",
             dot_trust(),
-            opportunistic ? dot_profile::opportunistic : dot_profile::strict
+            {.profile = opportunistic ? privacy_profile::opportunistic : privacy_profile::strict}
         );
         pace::dns::resolver resolver(io, std::move(options));
         try
@@ -3028,7 +3060,7 @@ TEST_CASE("DoT authenticates when configured and only the opportunistic profile 
 
 TEST_CASE("Opportunistic DoT only falls back after TLS establishment fails and honors cancellation")
 {
-    using pace::dns::dot_profile;
+    using pace::dns::privacy_profile;
     enum class outcome
     {
         plaintext,
@@ -3080,8 +3112,11 @@ TEST_CASE("Opportunistic DoT only falls back after TLS establishment fails and h
     auto client = [&]() -> pace::task<void>
     {
         auto options = dot_options(listener);
-        options.upstream =
-            pace::dns::dns_over_tls("localhost", dot_trust(), dot_profile::opportunistic, udp.local_endpoint().port);
+        options.upstream = pace::dns::dns_over_tls(
+            "localhost",
+            dot_trust(),
+            {.profile = privacy_profile::opportunistic, .plaintext_port = udp.local_endpoint().port}
+        );
         pace::dns::resolver resolver(io, std::move(options));
         try
         {
@@ -3096,7 +3131,7 @@ TEST_CASE("Opportunistic DoT only falls back after TLS establishment fails and h
         {
             require(
                 (expected == outcome::canceled && e.code() == std::errc::timed_out)
-                    || (expected == outcome::malformed && e.code() == std::error_code(10, pace::dns::error_category())),
+                    || (expected == outcome::malformed && e.code() == pace::dns::errc::bad_response),
                 "unexpected DoT failure"
             );
         }
@@ -3115,17 +3150,24 @@ TEST_CASE("Opportunistic DoT only falls back after TLS establishment fails and h
 TEST_CASE("DoT rejects invalid authentication and overlapping plaintext ports")
 {
     using namespace pace::dns;
-    CHECK_THROWS_AS(dns_over_tls(""), std::invalid_argument);
-    CHECK_THROWS_AS(dns_over_tls("localhost."), std::invalid_argument);
-    CHECK_THROWS_AS(dns_over_tls(".", {}, dot_profile::opportunistic), std::invalid_argument);
-    CHECK_THROWS_AS(dns_over_tls("localhost", {.insecure_skip_verify = true}), std::invalid_argument);
-    CHECK_THROWS_AS(dns_over_tls("localhost", {}, static_cast<dot_profile>(99)), std::invalid_argument);
-    CHECK_THROWS_AS(dns_over_tls("", {}, dot_profile::opportunistic, 853), std::invalid_argument);
+    CHECK_THROWS_AS((void)dns_over_tls(""), std::invalid_argument);
+    CHECK_THROWS_AS((void)dns_over_tls("localhost."), std::invalid_argument);
+    CHECK_THROWS_AS((void)dns_over_tls(".", {}, {.profile = privacy_profile::opportunistic}), std::invalid_argument);
+    CHECK_THROWS_AS((void)dns_over_tls("localhost", {.insecure_skip_verify = true}), std::invalid_argument);
+    CHECK_THROWS_AS(
+        (void)dns_over_tls("localhost", {}, {.profile = static_cast<privacy_profile>(99)}),
+        std::invalid_argument
+    );
+    CHECK_THROWS_AS(
+        (void)dns_over_tls("", {}, {.profile = privacy_profile::opportunistic, .plaintext_port = 853}),
+        std::invalid_argument
+    );
     pace::io_context io;
-    options config{.servers = "127.0.0.1:53", .upstream = dns_over_tls("localhost")};
+    resolver_options config{.servers = {"127.0.0.1:53"}, .upstream = dns_over_tls("localhost")};
     CHECK_THROWS_AS(resolver(io, config), std::invalid_argument);
-    config.servers = "127.0.0.1:5533";
-    config.upstream = dns_over_tls("localhost", {}, dot_profile::opportunistic, 5533);
+    config.servers = {"127.0.0.1:5533"};
+    config.upstream =
+        dns_over_tls("localhost", {}, {.profile = privacy_profile::opportunistic, .plaintext_port = 5533});
     CHECK_THROWS_AS(resolver(io, config), std::invalid_argument);
 }
 #endif
@@ -3256,13 +3298,13 @@ TEST_CASE("DoH GET and POST reuse HTTP/2 and cap DNS TTLs by HTTP freshness")
                 // System bootstrap can return either loopback address first.
                 auto ipv6 = pace::tcp::listen({"::1", port});
                 const auto uri = "https://localhost:" + std::to_string(port) + "/dns-query{?dns}";
-                pace::dns::options settings;
+                pace::dns::resolver_options settings;
                 settings.upstream =
                     pace::dns::dns_over_https(uri, dot_trust(), {.method = method, .prefer_http3 = false});
                 // Exercise system bootstrap on POST and explicitly configured bootstrap on GET.
                 if (method == doh_method::get)
                 {
-                    settings.servers = "127.0.0.1";
+                    settings.servers = {"127.0.0.1"};
                 }
                 auto& io = pace::this_context();
                 pace::dns::resolver resolver(io, settings);
@@ -3326,7 +3368,7 @@ TEST_CASE("DoH GET and POST reuse HTTP/2 and cap DNS TTLs by HTTP freshness")
                         const auto first = co_await resolver.query("cached.pace.test.", record_type::a);
                         const auto second = co_await resolver.query("cached.pace.test.", record_type::a);
                         require(
-                            first.records.front().ttl == 4 && second.records.front().ttl <= 4 && cached == 1,
+                            first.records.front().ttl == 4s && second.records.front().ttl <= 4s && cached == 1,
                             "DoH ignored max-age or Age"
                         );
                         for (int i = 0; i < 2; ++i)
@@ -3339,10 +3381,7 @@ TEST_CASE("DoH GET and POST reuse HTTP/2 and cap DNS TTLs by HTTP freshness")
                             }
                             catch (const std::system_error& error)
                             {
-                                require(
-                                    error.code() == std::error_code(4, pace::dns::error_category()),
-                                    "unexpected DoH NXDOMAIN failure"
-                                );
+                                require(error.code() == pace::dns::errc::not_found, "unexpected DoH NXDOMAIN failure");
                             }
                         }
                         require(uncached == 2 && negative == 2, "DoH cached no-store or stale negative answers");
@@ -3390,14 +3429,15 @@ TEST_CASE("DoH uses authenticated HTTP/2 with UDP dropped and presents the confi
                 auto [tcp, sink] = bind_nameservers(pace::this_context());
                 const auto port = tcp.local_endpoint().port;
                 auto plaintext = pace::udp::bind({"127.0.0.1", 0});
-                pace::dns::options settings;
-                settings.servers = "127.0.0.1";
+                pace::dns::resolver_options settings;
+                settings.servers = {"127.0.0.1"};
                 settings.tries = 1;
                 settings.timeout = 400ms;
                 settings.upstream = pace::dns::dns_over_https(
                     "https://localhost:" + std::to_string(port) + "/dns-query",
                     std::move(trust),
-                    {.profile = opportunistic ? pace::dns::dot_profile::opportunistic : pace::dns::dot_profile::strict,
+                    {.profile =
+                         opportunistic ? pace::dns::privacy_profile::opportunistic : pace::dns::privacy_profile::strict,
                      .plaintext_port = plaintext.local_endpoint().port,
                      .prefer_http3 = true}
                 );
@@ -3452,8 +3492,8 @@ TEST_CASE("A cancelled DoH HTTP/3 lookup leaves no initializing pool")
             auto listener = pace::quic::listen(io, {"127.0.0.1", 0}, identity);
             pace::quic::detail::driver::limit_initial_streams(listener, 64, 0);
             const auto port = listener.local_endpoint().port;
-            pace::dns::options settings;
-            settings.servers = "127.0.0.1";
+            pace::dns::resolver_options settings;
+            settings.servers = {"127.0.0.1"};
             settings.tries = 1;
             settings.upstream = pace::dns::dns_over_https(
                 "https://localhost:" + std::to_string(port) + "/dns-query",
@@ -3520,8 +3560,8 @@ TEST_CASE("DoH over HTTP/3 retries a refused POST with its original query")
             identity.alpn = {"h3"};
             auto listener = pace::quic::listen(io, {"127.0.0.1", 0}, identity);
             const auto port = listener.local_endpoint().port;
-            pace::dns::options settings;
-            settings.servers = "127.0.0.1";
+            pace::dns::resolver_options settings;
+            settings.servers = {"127.0.0.1"};
             settings.tries = 1;
             settings.upstream = pace::dns::dns_over_https(
                 "https://localhost:" + std::to_string(port) + "/dns-query",
@@ -3615,10 +3655,10 @@ TEST_CASE("DoQ multiplexes queries, renews idle connections and distinguishes ma
             auto identity = dot_identity();
             identity.alpn = {"doq"};
             auto listener = pace::quic::listen(io, {"127.0.0.1", 0}, identity);
-            pace::dns::options settings;
+            pace::dns::resolver_options settings;
             settings.tries = 1;
             settings.tcp_idle_timeout = 60ms;
-            settings.servers = "127.0.0.1:" + std::to_string(listener.local_endpoint().port);
+            settings.servers = {"127.0.0.1:" + std::to_string(listener.local_endpoint().port)};
             settings.upstream = pace::dns::dns_over_quic("localhost", dot_trust());
             pace::dns::resolver resolver(io, settings);
             unsigned early = 0;
@@ -3689,10 +3729,10 @@ TEST_CASE("DoQ accepts a complete reply without FIN and replaces the connection"
             auto identity = dot_identity();
             identity.alpn = {"doq"};
             auto listener = pace::quic::listen(io, {"127.0.0.1", 0}, identity);
-            pace::dns::options settings;
+            pace::dns::resolver_options settings;
             settings.tries = 1;
             settings.timeout = 500ms;
-            settings.servers = "127.0.0.1:" + std::to_string(listener.local_endpoint().port);
+            settings.servers = {"127.0.0.1:" + std::to_string(listener.local_endpoint().port)};
             settings.upstream = pace::dns::dns_over_quic("localhost", dot_trust());
             pace::dns::resolver resolver(io, settings);
             unsigned early = 0;
@@ -3731,10 +3771,12 @@ TEST_CASE("DoQ retries another server after the first peer closes while stream c
             auto first = pace::quic::listen(io, {"127.0.0.1", 0}, identity);
             pace::quic::detail::driver::limit_initial_streams(first, 0, 64);
             auto second = pace::quic::listen(io, {"127.0.0.1", 0}, identity);
-            pace::dns::options settings;
+            pace::dns::resolver_options settings;
             settings.tries = 1;
-            settings.servers = "127.0.0.1:" + std::to_string(first.local_endpoint().port)
-                               + ",127.0.0.1:" + std::to_string(second.local_endpoint().port);
+            settings.servers = {
+                "127.0.0.1:" + std::to_string(first.local_endpoint().port),
+                "127.0.0.1:" + std::to_string(second.local_endpoint().port)
+            };
             settings.upstream = pace::dns::dns_over_quic("localhost", dot_trust());
             pace::dns::resolver resolver(io, settings);
             bool closed = false;
@@ -3783,10 +3825,10 @@ TEST_CASE("DoQ sends 0-RTT only for an explicitly enabled replay-safe query")
                 identity.tickets = std::make_shared<pace::tls::ticket_keys>();
                 identity.max_early_data = trust.max_early_data = 2048;
                 auto listener = pace::quic::listen(io, {"127.0.0.1", 0}, identity);
-                pace::dns::options settings;
+                pace::dns::resolver_options settings;
                 settings.tries = 1;
                 settings.tcp_idle_timeout = 120ms;
-                settings.servers = "127.0.0.1:" + std::to_string(listener.local_endpoint().port);
+                settings.servers = {"127.0.0.1:" + std::to_string(listener.local_endpoint().port)};
                 unsigned tickets = 0, early = 0;
                 trust.on_ticket = [&](auto) { ++tickets; };
                 settings.upstream = pace::dns::dns_over_quic("localhost", trust, {.allow_early_data = allow});
@@ -3856,17 +3898,17 @@ TEST_CASE("Opportunistic encrypted DNS reserves time for plaintext fallback")
                 // Keep the encrypted port open and silent, also on TCP for DoH.
                 auto tcp = pace::tcp::listen({"127.0.0.1", 0});
                 const auto fallback = udp.local_endpoint().port;
-                pace::dns::options settings;
+                pace::dns::resolver_options settings;
                 settings.tries = 1;
                 settings.timeout = 800ms;
 #ifdef PACE_HAS_DOQ
                 if (over_quic)
                 {
-                    settings.servers = "127.0.0.1:" + std::to_string(dropped.local_endpoint().port);
+                    settings.servers = {"127.0.0.1:" + std::to_string(dropped.local_endpoint().port)};
                     settings.upstream = pace::dns::dns_over_quic(
                         "localhost",
                         dot_trust(),
-                        {.profile = pace::dns::dot_profile::opportunistic, .plaintext_port = fallback}
+                        {.profile = pace::dns::privacy_profile::opportunistic, .plaintext_port = fallback}
                     );
                 }
 #endif
@@ -3874,11 +3916,11 @@ TEST_CASE("Opportunistic encrypted DNS reserves time for plaintext fallback")
                 if (!over_quic)
                 {
                     const auto uri = "https://localhost:" + std::to_string(tcp.local_endpoint().port) + "/dns-query";
-                    settings.servers = "127.0.0.1";
+                    settings.servers = {"127.0.0.1"};
                     settings.upstream = pace::dns::dns_over_https(
                         uri,
                         dot_trust(),
-                        {.profile = pace::dns::dot_profile::opportunistic,
+                        {.profile = pace::dns::privacy_profile::opportunistic,
                          .plaintext_port = fallback,
                          .prefer_http3 = false}
                     );

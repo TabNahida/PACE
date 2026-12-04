@@ -28,7 +28,7 @@ int main()
         pace::run(
             []() -> pace::task<void>
             {
-                const auto result = co_await pace::dns::resolve("127.0.0.1");
+                const auto result = co_await pace::dns::async_resolve("127.0.0.1");
                 for (const auto& address : result.addresses)
                 {
                     std::cout << address.text << '\n';
@@ -46,7 +46,7 @@ int main()
 
 Expect `127.0.0.1`. A numeric name resolves without asking a name server. Now replace it with your service's
 hostname. The result can contain IPv4 and IPv6 addresses: choose one and build your TCP endpoint from it and the
-service port. Resolving neither connects nor tries the addresses for you. `dns::resolve` owns its resolver until it
+service port. Resolving neither connects nor tries the addresses for you. `dns::async_resolve` owns its resolver until it
 completes, and gives up after five seconds by default.
 
 The companion `xmake run tutorial_dns` resolves `127.0.0.1` and prints each address with its family;
@@ -124,7 +124,7 @@ For a service with a publicly trusted certificate and no custom ALPN, the client
 `co_await pace::tls::connect(endpoint, hostname)` verifies with the platform trust roots (see
 [chapter 2](02-http-client.md) if that store is empty). Keep the original DNS
 hostname as the name to verify. For a single lookup outside a running context, use
-`auto result = pace::run(pace::dns::resolve("127.0.0.1"));`.
+the blocking `auto result = pace::dns::resolve("127.0.0.1");`.
 
 For HTTP, give the HTTPS overloads a client configuration that loads your CA, for example `pace::http::get(trust, url)`
 from [chapter 2](02-http-client.md); leave out the `pace-demo` ALPN, which only these two peers agree on. The HTTPS
@@ -142,7 +142,7 @@ your DNS operator.
 
 ```cpp
 pace::dns::resolver resolver(pace::this_context(), {
-    .servers = "192.0.2.53",
+    .servers = {"192.0.2.53"},
     .upstream = pace::dns::dns_over_tls("resolver.example")
 });
 auto result = co_await resolver.resolve("service.example.", pace::dns::family::ipv4);

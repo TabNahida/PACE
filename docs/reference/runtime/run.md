@@ -119,7 +119,7 @@ a join of background work and not a graceful connection drain.
 
 The context running on the calling thread (`io_context::current()`). Throws `std::logic_error` when no PACE
 context is running there; it never creates one. The convenience overloads of other modules that take no
-`io_context&` (`tcp::connect(endpoint)`, `dns::resolve(name)`, …) use it, either when their task starts or, for
+`io_context&` (`tcp::connect(endpoint)`, `dns::async_resolve(name)`, …) use it, either when their task starts or, for
 synchronous calls such as `tcp::listen`, when they are called.
 
 ### `sleep_for` and `yield`

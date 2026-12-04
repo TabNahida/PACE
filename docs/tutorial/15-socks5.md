@@ -19,7 +19,9 @@ To accept clients on another interface, configure authorization or require authe
 `allow_open_relay = true` only when you intend to provide an unrestricted relay.
 
 This server accepts connections on loopback and permits CONNECT only to a local HTTP service on port 8080.
-The access callback sees the authenticated username when an authentication policy is supplied.
+The access callback sees the authenticated username when an authentication policy is supplied. A
+default-constructed `access_decision` denies, so the callback states each grant with `.allow`. It may also be a
+coroutine returning `pace::task<pace::proxy::access_decision>` when the decision needs I/O.
 
 ```cpp
 #include <pace/proxy.hpp>
@@ -41,6 +43,9 @@ int main()
     });
 }
 ```
+
+The server answers only CONNECT unless you enable more commands: BIND and UDP ASSOCIATE open sockets on the
+server, so list them in `options.allowed_commands` when clients need them.
 
 When accepting hostnames, check the requested name in `authorize` and the numeric destination in
 `authorize_endpoint`. For example, you can allow a service name in the first callback and allow its subnet
@@ -75,7 +80,8 @@ see the [proxy reference](../reference/proxy/README.md).
 ## Declare a UDP client endpoint
 
 Bind the UDP socket before sending UDP ASSOCIATE, then move that socket into the association.
-This example uses the same loopback proxy address with a server that allows UDP ASSOCIATE.
+This example uses the same loopback proxy address with a server whose `allowed_commands` include
+`pace::proxy::command::udp_associate`.
 
 ```cpp
 pace::udp::socket socket(pace::this_context(), {"127.0.0.1", 0});
