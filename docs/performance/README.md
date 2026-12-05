@@ -38,6 +38,42 @@ The original macOS run skipped the QUIC transport and nginx gateway suites. The
 The [December transport study](../../benchmarks/results/quic-throughput-2026-12/README.md) rebuilds
 0.6.1 for QUIC comparisons on both hosts and reruns the Linux gateway matrix.
 
+## 1.0 against the baseline
+
+PACE 1.0.0-rc.1 was measured against 0.6.1 on 5 December 2026 on both baseline hosts, with 0.6.1 rerun in the same
+session by the same runner. The records keep every suite and trial, alternating reruns of each suite that changed,
+and `perf` profiles of the Linux regressions:
+[Linux x86_64](../../benchmarks/results/release-1.0.0-rc.1-linux-x86_64/README.md) ·
+[macOS arm64](../../benchmarks/results/release-1.0.0-rc.1-macos-arm64/README.md).
+Values are same-session medians, 0.6.1 → 1.0.0-rc.1. The records call a change only when the trial ranges separate
+and the medians differ by at least 3%.
+
+| Suite | Linux x86_64 | macOS arm64 |
+|:--|:--|:--|
+| Scheduler | `yield` 20.0 → 22.4 ns, `post` 23.1 → 26.9 ns, task spawn and completion 46.0 → 31.8 ns | `yield` 4.7 → 4.6 ns, `post` 7.2 → 5.7 ns, task spawn and completion 18.0 → 11.1 ns |
+| Cancellation | 780 → 799 ns p50 to cancel one wait; 1,010 → 1,015 ns with 65,536 other registrations | 250 → 250 ns, with or without 65,536 other registrations |
+| TCP echo | 106,724 → 107,780 req/s, p50 54.1 → 53.5 µs | 237,351 → 237,246 req/s, p50 30.8 → 30.8 µs |
+| WebSocket | 78,843 → 80,179 round trips/s with 64-byte messages | 104,715 → 105,082 round trips/s |
+| HTTP/2 and HTTP/3 | 16 requests of 10 ms with 8 handlers: 20.9 → 20.9 ms (h2), 22.6 → 21.6 ms (h3) | 24.9 → 24.9 ms (h2), 26.3 → 25.6 ms (h3) |
+| QUIC transport | Bulk 118.7 → 141.6 MiB/s; 64-byte round trip p99 114.4 → 84.8 µs | Bulk 220.6 → 235.6 MiB/s; 64-byte round trip p50 53.5 → 61.3 µs |
+| HTTP gateway against nginx 1.26.3, one worker | Static files: 25,527 req/s on epoll and 36,095 on io_uring, nginx 32,370. Uncached proxy: 17,902 and 26,287, nginx 31,205. Cached proxy: 45,544 and 62,683, nginx 26,413 | Not measured (Linux only) |
+
+TCP echo, WebSocket, HTTP/2 and HTTP/3 concurrency, worker scaling and cancellation are within noise of 0.6.1 on
+both hosts. HTTP/1 over TLS completes requests 38–69% sooner with PACE's own TLS. These are the losses:
+
+- **Gateway.** In nine alternating rounds on Linux, the epoll frontend served the cached proxy 19% slower than 0.6.1
+  with 22% more CPU per request, and static files 7% slower with 8% more CPU. The uncached proxy was at parity.
+  This regression is documented with profiles in the Linux record and is not yet fixed.
+- **Reactor turns on Linux.** `yield`, `post` and zero-length timers cost 6–12% more per operation in paired rounds;
+  each turn now also checks the socket completion queue. On macOS `post` is 21% faster and `yield` unchanged.
+- **Tasks created outside a reactor** cost 5–13% more on both hosts, the price of the frame pool that makes spawning
+  on a reactor 31–39% cheaper.
+- **QUIC on macOS.** The native engine's 64-byte round-trip p50 stays at 61.3 µs against 53.5 µs for ngtcp2, as in
+  the December transport study. Its peak RSS is 35% higher on macOS and 5–7% higher on Linux.
+
+Two probes changed with the frozen API in ways that skewed the comparison and were fixed before the reruns: the
+WebSocket probe copied every echoed payload, and the QUIC probe loaded the platform trust store.
+
 ## How numbers are made
 
 - **Same machine, same run, same method.** A comparison with another library is only published when both were
