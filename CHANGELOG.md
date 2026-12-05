@@ -8,6 +8,8 @@
 - `scripts/run_gateway_benchmarks.py --baseline` accepts a gateway from before 1.0, which reports only the
   backend it probed instead of one backend per serving worker, so a release can be measured against 0.6.1
   with the same runner, load generator and origins.
+- The WebSocket benchmark validates each echoed payload through a view again instead of copying it into a
+  string, so its round trips measure the same work as in 0.6.1.
 
 ## 1.0.0-rc.1 — 2026-12-05
 

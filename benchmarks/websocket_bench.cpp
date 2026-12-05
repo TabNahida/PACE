@@ -7,6 +7,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #ifdef PACE_WEBSOCKET_DIAGNOSTICS
@@ -55,14 +56,15 @@ extern "C" ssize_t __wrap_getrandom(void* data, size_t size, unsigned flags)
 
 namespace
 {
-// The payload of a WebSocket message as text, whether it arrived as text or binary.
-[[maybe_unused]] std::string ws_text(const pace::websocket::message& value)
+// The payload of a WebSocket message as characters, whether it arrived as text or binary. It is a view, not a copy:
+// the timed round trip validates the payload in place, as it did before binary payloads became std::byte.
+[[maybe_unused]] std::string_view ws_text(const pace::websocket::message& value)
 {
     if (const auto* text = std::get_if<std::string>(&value.payload))
     {
         return *text;
     }
-    return std::string(pace::as_string_view(std::get<std::vector<std::byte>>(value.payload)));
+    return pace::as_string_view(std::get<std::vector<std::byte>>(value.payload));
 }
 
 using clock_type = std::chrono::steady_clock;
