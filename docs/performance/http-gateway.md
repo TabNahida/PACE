@@ -7,6 +7,28 @@ the same HTTP workloads, measured on the PACE 0.5.0 release source on local Linu
 Plus, GCC 13.3.0) on 3 November 2026. nginx is compared on HTTP only; the transport-level comparison with Asio and
 libuv is [TCP echo](tcp.md).
 
+## 1.0 rerun
+
+On 5 December 2026 the gateway runner measured PACE main at `852c61d9`, after 1.0.0-rc.1 with the cache-hit and
+HTTP/1 per-request fixes, against nginx 1.26.3 on the Linux benchmark host of the
+[external comparisons](comparisons.md): 32 connections, 4 KiB bodies, five trials, no CPU pinning. With one worker,
+PACE on io_uring served cached reverse-proxy requests 2.6 times as fast as nginx and static files 13% faster; nginx
+served uncached reverse-proxy requests 12% faster than PACE on io_uring and 68% faster than PACE on epoll. With four
+workers, PACE led every scenario except the uncached reverse proxy. Thousands of requests/s:
+
+| Scenario | Workers | PACE epoll | PACE io_uring | nginx |
+|:--|--:|--:|--:|--:|
+| Static files | 1 | 26.3 [24.5–27.9] | 39.3 [38.6–40.0] | 34.7 [32.7–35.2] |
+| Static files | 4 | 76.8 [73.5–89.0] | 79.7 [73.0–84.8] | 72.6 [64.2–74.0] |
+| Static files, cached | 1 | 55.0 [51.9–63.4] | 68.4 [67.6–72.1] | 51.5 [47.7–55.7] |
+| Static files, cached | 4 | 85.8 [83.3–86.9] | 80.0 [77.6–83.0] | 74.7 [72.0–75.7] |
+| Reverse proxy | 1 | 18.1 [17.6–19.1] | 27.1 [25.5–27.8] | 30.4 [30.0–31.8] |
+| Reverse proxy | 4 | 57.3 [31.3–64.8] | 65.2 [56.3–79.0] | 85.9 [57.9–90.8] |
+| Reverse proxy, cached | 1 | 53.2 [47.6–54.7] | 69.2 [67.2–70.3] | 26.6 [24.5–28.2] |
+| Reverse proxy, cached | 4 | 87.9 [86.0–88.3] | 82.2 [81.2–82.2] | 71.5 [63.5–75.0] |
+
+[Trials and summaries](../../benchmarks/results/external-1.0-2026-12/raw/gateway.json) · [Record](../../benchmarks/results/external-1.0-2026-12/README.md)
+
 ## December 2026 gateway CPU follow-up
 
 In the initial uncached proxy screen, combining the final HTTP/1 head and buffered body brought the frontend from

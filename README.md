@@ -44,6 +44,21 @@ Linux, PACE had the highest throughput of the three in the [0.5.0 measurement](d
 lowest tail latency. Numbers describe these workloads on these machines, not general superiority.
 [Methodology and raw data →](docs/performance/README.md)
 
+<p align="center">
+  <a href="docs/performance/comparisons.md">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/comparisons-dark.svg">
+      <img src="docs/assets/readme/comparisons-light.svg" alt="PACE against nginx, H2O, OpenSSL, MsQuic, ngtcp2 and quiche on one Linux host" width="100%">
+    </picture>
+  </a>
+</p>
+
+On one Linux host, PACE served more requests per second than nginx in all 16 HTTP/1.1 and HTTP/2 cases and more
+than H2O in plaintext HTTP/1.1, and its gateway answered cached reverse-proxy requests 2.6 times as fast as nginx.
+H2O led over TLS and in HTTP/2, nginx and H2O led HTTP/3, and nginx led the uncached reverse proxy. OpenSSL completed
+X25519 handshakes 9–26% faster, and MsQuic, ngtcp2 and quiche downloaded over QUIC faster.
+[All comparisons →](docs/performance/comparisons.md)
+
 ## 30-second example
 
 <table>

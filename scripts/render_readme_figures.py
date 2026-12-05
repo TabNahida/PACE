@@ -9,11 +9,13 @@ light and a dark version for the README's <picture> elements.
     python3 scripts/render_readme_figures.py --check    # fail if the files are missing or out of date
 
 To move the README to a new measurement, run scripts/run_baseline.py, point RESULTS below at the new directory
-and regenerate. The README text that quotes these numbers must change with them; --check also verifies that the
+and regenerate. The comparison chart reads COMPARISONS, a campaign of
+benchmarks/results/external-2026-12/run.py and scripts/run_gateway_benchmarks.py on one Linux host. The README text that quotes these numbers must change with them; --check also verifies that the
 README names the version shown in the figures.
 """
 
 import argparse
+import csv
 import json
 import statistics
 import sys
@@ -23,6 +25,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 RESULTS = ROOT / "benchmarks/results/release-1.0.0-rc.1-macos-arm64"
+COMPARISONS = ROOT / "benchmarks/results/external-1.0-2026-12"
 OUTPUT = ROOT / "docs/assets/readme"
 READMES = (ROOT / "README.md", ROOT / "README.zh.md")
 
@@ -89,6 +92,45 @@ def measurements():
         "ws_rps": median_of(websocket, "64 B", "roundtrips_per_second"),
         "ws_p50": median_of(websocket, "64 B", "p50_us"),
     }
+
+
+def comparisons():
+    """Rows of the comparison chart: (workload, detail, unit, [(implementation, median), ...]), PACE first."""
+    raw = COMPARISONS / "raw"
+
+    def summary(suite):
+        values = {}
+        for row in csv.DictReader((raw / suite / "summary.csv").open()):
+            values[row["case"], row["peer"], row["metric"]] = float(row["median"])
+        return values
+
+    http, h3, tls, quic = summary("http"), summary("h3"), summary("tls"), summary("quic")
+    gateway = {(row["scenario"], row["workers"], row["backend"]): row["requests_per_second"]["median"]
+               for row in json.loads((raw / "gateway.json").read_text())["summaries"]}
+    names = {"pace": "PACE", "nginx": "nginx", "h2o": "H2O", "openssl": "OpenSSL", "msquic": "MsQuic",
+             "ngtcp2": "ngtcp2", "quiche": "quiche"}
+
+    def peers(values, case, metric, order):
+        return [(names[peer], values[case, peer, metric]) for peer in order]
+
+    web = ("pace", "nginx", "h2o")
+    rows = [
+        ("HTTP/1.1", "4 workers · 4 KiB", "req/s", peers(http, "h1-4-4096", "requests_per_s", web)),
+        ("HTTP/1.1 over TLS", "4 workers · 4 KiB", "req/s", peers(http, "h1-tls-4-4096", "requests_per_s", web)),
+        ("HTTP/2", "4 workers · 4 KiB", "req/s", peers(http, "h2-4-4096", "requests_per_s", web)),
+        ("HTTP/2 over TLS", "4 workers · 4 KiB", "req/s", peers(http, "h2-tls-4-4096", "requests_per_s", web)),
+        ("HTTP/3", "1 worker · 4 KiB", "req/s", peers(h3, "h3-1-4096", "requests_per_s", web)),
+        ("Cached reverse proxy", "1 worker · io_uring · 4 KiB", "req/s",
+         [("PACE", gateway["proxy_cached", 1, "io_uring"]), ("nginx", gateway["proxy_cached", 1, "nginx"])]),
+        ("Reverse proxy, no cache", "1 worker · io_uring · 4 KiB", "req/s",
+         [("PACE", gateway["proxy", 1, "io_uring"]), ("nginx", gateway["proxy", 1, "nginx"])]),
+        ("TLS 1.3 handshake", "X25519 · ECDSA · full", "handshakes/s",
+         peers(tls, "13-X25519-ecdsa-full", "handshakes_per_s", ("pace", "openssl"))),
+        ("QUIC download", "one connection · 64 MiB", "MiB/s",
+         peers(quic, "bulk", "mib_per_s", ("pace", "msquic", "ngtcp2", "quiche"))),
+    ]
+    manifest = json.loads((raw / "http" / "manifest.json").read_text())
+    return rows, manifest["options"]["commit"][:8]
 
 
 def provenance(data):
@@ -214,13 +256,53 @@ def tcp_chart(theme, data):
     return svg(width, height, f"TCP echo, PACE {data['version']}: {summary}", "".join(body))
 
 
+def comparison_chart(theme, data):
+    t = THEMES[theme]
+    rows, commit = data["comparisons"]
+    width, left, bar_left, bar_width, bar_height, gap = 1280, 40, 330, 720, 18, 6
+    top = 110
+    heights = [len(peers) * (bar_height + gap) + 26 for _, _, _, peers in rows]
+    height = top + sum(heights) + 56
+    body = [
+        f'<rect x="0.5" y="0.5" width="{width - 1}" height="{height - 1}" rx="14" fill="{t["card"]}" '
+        f'stroke="{t["border"]}"/>\n',
+        text(left, 50, "Against nginx, H2O, OpenSSL and QUIC stacks on one Linux host", 24, t["text"], 700),
+        text(left, 78, "Each row is scaled to its fastest implementation · servers and load generators on disjoint "
+                       "CPUs · loopback", 16, t["muted"]),
+    ]
+    y = top
+    for (label, detail, unit, peers), block in zip(rows, heights):
+        peak = max(value for _, value in peers)
+        body.append(text(left, y + 16, label, 18, t["text"], 700))
+        body.append(text(left, y + 38, detail, 14, t["muted"]))
+        for index, (name, value) in enumerate(peers):
+            bar_top = y + index * (bar_height + gap)
+            highlight = name == "PACE"
+            length = bar_width * value / peak
+            body.append(text(bar_left - 12, bar_top + 14, name, 15, t["text"], 700 if highlight else 500, "end"))
+            body.append(f'<rect x="{bar_left}" y="{bar_top}" width="{length:.1f}" height="{bar_height}" rx="4" '
+                        f'fill="{t["bar"] if highlight else t["other"]}"/>\n')
+            shown = f"{value:,.0f}" if value >= 100 else f"{value:,.1f}"
+            body.append(text(width - left, bar_top + 14, f"{shown} {unit}", 15, t["text"],
+                             700 if highlight else 500, "end", MONO))
+        y += block
+    body.append(text(left, height - 24, f"PACE main at {commit}, after 1.0.0-rc.1 · Intel Xeon E5-2683 v4 guest, "
+                                        "16 vCPUs · Debian 13 · 2026-12-05 · medians of 5–9 rotated trials", 14,
+                     t["faint"]))
+    summary = "; ".join(f"{label}: " + ", ".join(f"{name} {value:,.0f}" for name, value in peers)
+                        for label, _, _, peers in rows)
+    return svg(width, height, f"PACE against other implementations: {summary}", "".join(body))
+
+
 def figures():
     data = measurements()
+    data["comparisons"] = comparisons()
     result = {}
     for theme in THEMES:
         result[f"banner-{theme}.svg"] = banner(theme)
         result[f"numbers-{theme}.svg"] = cards(theme, data)
         result[f"tcp-echo-{theme}.svg"] = tcp_chart(theme, data)
+        result[f"comparisons-{theme}.svg"] = comparison_chart(theme, data)
     return data, result
 
 

@@ -1,0 +1,56 @@
+{"case": ["bulk"], "trial": 1, "peer": "pace", "mib_per_s": 249.37558690934026, "bytes": 67108864}
+{"case": ["bulk"], "trial": 1, "peer": "msquic", "mib_per_s": 672.0782971216147, "bytes": 67108864}
+{"case": ["bulk"], "trial": 1, "peer": "ngtcp2", "mib_per_s": 487.5113308297595, "bytes": 67108864}
+{"case": ["bulk"], "trial": 1, "peer": "quiche", "mib_per_s": 299.9203336613712, "bytes": 67108864}
+{"case": ["bulk"], "trial": 2, "peer": "msquic", "mib_per_s": 657.5702778234423, "bytes": 67108864}
+{"case": ["bulk"], "trial": 2, "peer": "ngtcp2", "mib_per_s": 480.76200778233493, "bytes": 67108864}
+{"case": ["bulk"], "trial": 2, "peer": "quiche", "mib_per_s": 357.0492114233432, "bytes": 67108864}
+{"case": ["bulk"], "trial": 2, "peer": "pace", "mib_per_s": 243.66842818634544, "bytes": 67108864}
+{"case": ["bulk"], "trial": 3, "peer": "ngtcp2", "mib_per_s": 489.2218315242318, "bytes": 67108864}
+{"case": ["bulk"], "trial": 3, "peer": "quiche", "mib_per_s": 328.4561023551329, "bytes": 67108864}
+{"case": ["bulk"], "trial": 3, "peer": "pace", "mib_per_s": 214.35078505975028, "bytes": 67108864}
+{"case": ["bulk"], "trial": 3, "peer": "msquic", "mib_per_s": 677.4996030275763, "bytes": 67108864}
+{"case": ["bulk"], "trial": 4, "peer": "quiche", "mib_per_s": 311.9577297276219, "bytes": 67108864}
+{"case": ["bulk"], "trial": 4, "peer": "pace", "mib_per_s": 219.44412061197477, "bytes": 67108864}
+{"case": ["bulk"], "trial": 4, "peer": "msquic", "mib_per_s": 684.8435560501648, "bytes": 67108864}
+{"case": ["bulk"], "trial": 4, "peer": "ngtcp2", "mib_per_s": 464.77175349668124, "bytes": 67108864}
+{"case": ["bulk"], "trial": 5, "peer": "quiche", "mib_per_s": 336.68616640713776, "bytes": 67108864}
+{"case": ["bulk"], "trial": 5, "peer": "ngtcp2", "mib_per_s": 444.59881903438696, "bytes": 67108864}
+{"case": ["bulk"], "trial": 5, "peer": "msquic", "mib_per_s": 629.0606355478234, "bytes": 67108864}
+{"case": ["bulk"], "trial": 5, "peer": "pace", "mib_per_s": 217.0160964907819, "bytes": 67108864}
+{"case": ["latency"], "trial": 1, "peer": "msquic", "requests_per_s": 8949.0, "p50_us": 105.0, "p99_us": 145.0}
+{"case": ["latency"], "trial": 1, "peer": "ngtcp2", "requests_per_s": 7970.0, "p50_us": 117.0, "p99_us": 159.0}
+{"case": ["latency"], "trial": 1, "peer": "quiche", "requests_per_s": 10022.0, "p50_us": 94.0, "p99_us": 130.0}
+{"case": ["latency"], "trial": 1, "peer": "pace", "requests_per_s": 8538.0, "p50_us": 110.0, "p99_us": 150.0}
+{"case": ["latency"], "trial": 2, "peer": "ngtcp2", "requests_per_s": 7812.0, "p50_us": 116.0, "p99_us": 158.0}
+{"case": ["latency"], "trial": 2, "peer": "quiche", "requests_per_s": 10131.0, "p50_us": 93.0, "p99_us": 127.0}
+{"case": ["latency"], "trial": 2, "peer": "pace", "requests_per_s": 8439.0, "p50_us": 111.0, "p99_us": 155.0}
+{"case": ["latency"], "trial": 2, "peer": "msquic", "requests_per_s": 8929.0, "p50_us": 106.0, "p99_us": 145.0}
+{"case": ["latency"], "trial": 3, "peer": "quiche", "requests_per_s": 10107.0, "p50_us": 93.0, "p99_us": 132.0}
+{"case": ["latency"], "trial": 3, "peer": "pace", "requests_per_s": 8462.0, "p50_us": 110.0, "p99_us": 149.0}
+{"case": ["latency"], "trial": 3, "peer": "msquic", "requests_per_s": 8942.0, "p50_us": 106.0, "p99_us": 141.0}
+{"case": ["latency"], "trial": 3, "peer": "ngtcp2", "requests_per_s": 7935.0, "p50_us": 119.0, "p99_us": 161.0}
+{"case": ["latency"], "trial": 4, "peer": "quiche", "requests_per_s": 10033.0, "p50_us": 93.0, "p99_us": 132.0}
+{"case": ["latency"], "trial": 4, "peer": "ngtcp2", "requests_per_s": 7924.0, "p50_us": 114.0, "p99_us": 161.0}
+{"case": ["latency"], "trial": 4, "peer": "msquic", "requests_per_s": 8802.0, "p50_us": 107.0, "p99_us": 148.0}
+{"case": ["latency"], "trial": 4, "peer": "pace", "requests_per_s": 8770.0, "p50_us": 107.0, "p99_us": 149.0}
+{"case": ["latency"], "trial": 5, "peer": "ngtcp2", "requests_per_s": 8317.0, "p50_us": 111.0, "p99_us": 154.0}
+{"case": ["latency"], "trial": 5, "peer": "msquic", "requests_per_s": 8465.0, "p50_us": 111.0, "p99_us": 153.0}
+{"case": ["latency"], "trial": 5, "peer": "pace", "requests_per_s": 8407.0, "p50_us": 111.0, "p99_us": 153.0}
+{"case": ["latency"], "trial": 5, "peer": "quiche", "requests_per_s": 10502.0, "p50_us": 89.0, "p99_us": 127.0}
+{"case": ["latency"], "trial": 6, "peer": "msquic", "requests_per_s": 8786.0, "p50_us": 107.0, "p99_us": 146.0}
+{"case": ["latency"], "trial": 6, "peer": "pace", "requests_per_s": 8708.0, "p50_us": 108.0, "p99_us": 150.0}
+{"case": ["latency"], "trial": 6, "peer": "quiche", "requests_per_s": 10439.0, "p50_us": 89.0, "p99_us": 130.0}
+{"case": ["latency"], "trial": 6, "peer": "ngtcp2", "requests_per_s": 7934.0, "p50_us": 116.0, "p99_us": 157.0}
+{"case": ["latency"], "trial": 7, "peer": "pace", "requests_per_s": 8262.0, "p50_us": 114.0, "p99_us": 153.0}
+{"case": ["latency"], "trial": 7, "peer": "quiche", "requests_per_s": 10413.0, "p50_us": 90.0, "p99_us": 127.0}
+{"case": ["latency"], "trial": 7, "peer": "ngtcp2", "requests_per_s": 7877.0, "p50_us": 114.0, "p99_us": 164.0}
+{"case": ["latency"], "trial": 7, "peer": "msquic", "requests_per_s": 8960.0, "p50_us": 105.0, "p99_us": 144.0}
+{"case": ["latency"], "trial": 8, "peer": "pace", "requests_per_s": 8599.0, "p50_us": 110.0, "p99_us": 147.0}
+{"case": ["latency"], "trial": 8, "peer": "msquic", "requests_per_s": 9018.0, "p50_us": 104.0, "p99_us": 145.0}
+{"case": ["latency"], "trial": 8, "peer": "ngtcp2", "requests_per_s": 8033.0, "p50_us": 113.0, "p99_us": 153.0}
+{"case": ["latency"], "trial": 8, "peer": "quiche", "requests_per_s": 10363.0, "p50_us": 90.0, "p99_us": 127.0}
+{"case": ["latency"], "trial": 9, "peer": "msquic", "requests_per_s": 8851.0, "p50_us": 106.0, "p99_us": 145.0}
+{"case": ["latency"], "trial": 9, "peer": "ngtcp2", "requests_per_s": 8148.0, "p50_us": 113.0, "p99_us": 155.0}
+{"case": ["latency"], "trial": 9, "peer": "quiche", "requests_per_s": 10093.0, "p50_us": 93.0, "p99_us": 132.0}
+{"case": ["latency"], "trial": 9, "peer": "pace", "requests_per_s": 8596.0, "p50_us": 108.0, "p99_us": 154.0}

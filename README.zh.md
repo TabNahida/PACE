@@ -1,4 +1,4 @@
-<!-- source-hash: a73b3a237b9e -->
+<!-- source-hash: cae37353ca10 -->
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/banner-dark.svg">
@@ -42,6 +42,20 @@
 以上数据在 PACE 1.0.0-rc.1-3-g5380f402（1.0.0-rc.1 加上三处基准探针修正）上测得：同一台 Apple M6 笔记本，同一次运行，各库使用相同的客户端。在这台机器上，TCP 回显
 负载中 libuv 领先；在 Linux 上的 [0.5.0 测量](docs/performance/tcp.zh.md)中，PACE 吞吐量最高，Asio 尾延迟最低。
 这些数字只描述这些负载在这些机器上的表现，不代表全面的优劣。[测量方法与原始数据 →](docs/performance/README.zh.md)
+
+<p align="center">
+  <a href="docs/performance/comparisons.zh.md">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/comparisons-dark.svg">
+      <img src="docs/assets/readme/comparisons-light.svg" alt="同一台 Linux 主机上 PACE 与 nginx、H2O、OpenSSL、MsQuic、ngtcp2 和 quiche 的对比" width="100%">
+    </picture>
+  </a>
+</p>
+
+在同一台 Linux 主机上，PACE 在全部 16 个 HTTP/1.1 和 HTTP/2 用例中每秒处理的请求都多于 nginx，明文 HTTP/1.1 也多于
+H2O；它的网关处理带缓存的反向代理请求是 nginx 的 2.6 倍。H2O 在 TLS 和 HTTP/2 上领先，nginx 和 H2O 在 HTTP/3 上领先，
+nginx 在不带缓存的反向代理上领先。OpenSSL 完成 X25519 握手快 9–26%，MsQuic、ngtcp2 和 quiche 的 QUIC 下载更快。
+[全部对比 →](docs/performance/comparisons.zh.md)
 
 ## 30 秒示例
 

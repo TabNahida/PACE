@@ -1,4 +1,4 @@
-<!-- source-hash: f81bdbd241d7 -->
+<!-- source-hash: 1483f82b3218 -->
 # 性能
 
 [English](README.md) · [文档](../README.zh.md)
@@ -11,9 +11,9 @@ PACE 公布的每一个数字，连同得出它的方法和背后的原始数据
 |:--|:--|:--|
 | [运行时与网络热路径](runtime.zh.md) | 任务、yield、post、定时器、取消和就绪通知的开销；路由；工作线程扩展 | PACE 0.6.1，macOS arm64 |
 | [TCP 回显](tcp.zh.md) | PACE、Asio 和 libuv 处理同一回显负载 | PACE 0.6.1，macOS arm64；PACE 0.5.0，Linux x86_64 |
-| [HTTP 网关](http-gateway.zh.md) | 静态文件、缓存和反向代理，与 nginx 对比 | Linux x86_64 |
+| [HTTP 网关](http-gateway.zh.md) | 静态文件、缓存和反向代理，与 nginx 对比 | 1.0.0-rc.1 之后的 PACE main，Linux x86_64 |
 | [协议](protocols.zh.md) | HTTP/1 响应完成、WebSocket 分帧、HTTP/2 与 HTTP/3 处理函数的并发、QUIC 吞吐量 | Linux x86_64 和 macOS arm64 |
-| [外部实现对比](comparisons.zh.md) | HTTP/1.1–3 对比 nginx 和 H2O，QUIC 对比 MsQuic，TLS 握手对比 OpenSSL | Linux x86_64 |
+| [外部实现对比](comparisons.zh.md) | HTTP/1.1–3 对比 nginx 和 H2O，QUIC 对比 MsQuic，TLS 握手对比 OpenSSL | 1.0.0-rc.1 之后的 PACE main，Linux x86_64 |
 | [历史](history/README.zh.md) | 早期的研究以及由此带来的优化 | |
 
 [12 月 CPU 路径测量](../../benchmarks/results/cpu-paths-2026-12/README.zh.md)在 macOS arm64 和 Linux x86_64 上将

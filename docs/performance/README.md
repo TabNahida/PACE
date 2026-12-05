@@ -10,9 +10,9 @@ Every number PACE publishes, with the method that produced it and the raw data b
 |:--|:--|:--|
 | [Runtime and networking hot paths](runtime.md) | Task, yield, post, timer, cancellation and readiness costs; routing; worker scaling | PACE 0.6.1, macOS arm64 |
 | [TCP echo](tcp.md) | PACE, Asio and libuv serving the same echo workload | PACE 0.6.1, macOS arm64; PACE 0.5.0, Linux x86_64 |
-| [HTTP gateway](http-gateway.md) | Static files, caching and reverse proxying against nginx | Linux x86_64 |
+| [HTTP gateway](http-gateway.md) | Static files, caching and reverse proxying against nginx | PACE main after 1.0.0-rc.1, Linux x86_64 |
 | [Protocols](protocols.md) | HTTP/1 response completion, WebSocket framing, HTTP/2 and HTTP/3 handler concurrency, QUIC throughput | Linux x86_64 and macOS arm64 |
-| [External comparisons](comparisons.md) | HTTP/1.1–3 against nginx and H2O, QUIC against MsQuic, TLS handshakes against OpenSSL | Linux x86_64 |
+| [External comparisons](comparisons.md) | HTTP/1.1–3 against nginx and H2O, QUIC against MsQuic, TLS handshakes against OpenSSL | PACE main after 1.0.0-rc.1, Linux x86_64 |
 | [History](history/README.md) | Earlier studies and the optimizations they led to | |
 
 The [December CPU path measurements](../../benchmarks/results/cpu-paths-2026-12/README.md) compare the task
