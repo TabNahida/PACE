@@ -1,6 +1,16 @@
 # Changelog
 
-## Unreleased
+## 1.0.0-rc.1 — 2026-12-05
+
+First release candidate, with the API that 1.0 freezes. Every module's source API was reviewed against the 1.0 rules
+in [API design](docs/explanation/api-design.md): binary data is `std::byte` everywhere, errors follow one taxonomy
+(peer input throws `std::system_error`, misuse a `std::logic_error`), options and argument order follow one
+convention, and graceful closes take one linger. The HTTP namespaces are split by version (`pace::http1`,
+`pace::http2`, `pace::http3`), the gateway services move to `pace::gateway`, and the new `pace::http::app` serves
+HTTP/1.1, HTTP/2 and HTTP/3 with virtual hosts, graceful drain and certificate reload. Independent reviews of the
+QUIC transport and the TLS state machine were fixed, every peer-facing decoder is fuzzed, and the
+[security model](docs/explanation/security.md) is documented. The [migration guide](docs/migration/0.6-to-1.0.md)
+lists every source change from 0.6.
 
 - Expose the PACE version. `<pace/version.hpp>`, included by `<pace/runtime.hpp>`, defines `PACE_VERSION_MAJOR`,
   `PACE_VERSION_MINOR`, `PACE_VERSION_PATCH`, `PACE_VERSION_PRERELEASE`, `PACE_VERSION_STRING` and the comparable
