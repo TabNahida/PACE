@@ -109,7 +109,10 @@ int main(int argc, char** argv)
     tls::config tls_server, tls_client;
     tls_server.identity =
         pace::crypto::credentials::from_pem_files("tests/certs/localhost.pem", "tests/certs/localhost-key.pem");
-    tls_client.trust = pace::crypto::trust_store::system_default()->with_roots_from_pem_file("tests/certs/ca.pem");
+    // Trust only the test CA. The platform roots would add their memory to the peak RSS this probe reports; the
+    // 0.6.1 probe did not load them.
+    tls_client.trust =
+        pace::crypto::trust_store(pace::crypto::trust_roots::none).with_roots_from_pem_file("tests/certs/ca.pem");
     quic::listener listener(io, {"127.0.0.1", 0}, tls_server);
     quic::connection connection(io, tls_client);
     io.spawn(server(listener, latency));

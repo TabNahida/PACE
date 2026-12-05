@@ -10,6 +10,8 @@
   with the same runner, load generator and origins.
 - The WebSocket benchmark validates each echoed payload through a view again instead of copying it into a
   string, so its round trips measure the same work as in 0.6.1.
+- The QUIC transport benchmark trusts only its test CA instead of the platform roots plus the test CA, so its
+  peak RSS no longer includes the system trust store, which the 0.6.1 probe did not load.
 
 ## 1.0.0-rc.1 — 2026-12-05
 
