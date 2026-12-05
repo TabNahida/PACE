@@ -204,7 +204,7 @@ syscalls, then `apply_mask` at 3–4% of cycles. The difference stays inside the
 10 µs. The trial
 ranges separated only for chunked responses with an immediate peer close, in two of the four pairings. This is the
 same few microseconds per request that the gateway profile attributes to HTTP/1 serving; it was not profiled on its
-own. The TLS cases are 53–69% faster because rc.1 replaces libssl with PACE's TLS.
+own, and the [HTTP/1 fix](#after-the-http1-fix) addresses that cost. The TLS cases are 53–69% faster because rc.1 replaces libssl with PACE's TLS.
 [Alternating runs](followup/http-close-alternating)
 
 ### QUIC transport peak RSS
@@ -267,8 +267,7 @@ and PACE userspace (+3.2 µs). The userspace increase is spread over the handler
 `routing_handler::call`, `buffered_handler::call`, `invoke_buffered`, `handler::operator()`), request moves
 (`request::request`, +0.25 µs), the response move-assignment, header parsing and authority validation, and
 cancellation registrations. Static files and the cached proxy carry the same per-request cost, so the cache-hit
-fix cannot remove it. Removing it means reworking the 1.0 handler dispatch and the HTTP/1 server's per-request
-setup, which this fix does not attempt.
+fix cannot remove it.
 [Profiles](after-fix/plain-http1-profile) · [Call counts and scheduling](after-fix/libc-calls.txt) ·
 [Plain HTTP/1 rounds](after-fix/ce8c4c62/plain-h1.jsonl)
 
@@ -276,6 +275,16 @@ The plain-handler runs also bound what this host can resolve between two builds 
 `eb69568f` builds measured 0.91–0.93 times rc.1's CPU there, and the `ce8c4c62` build 1.04 and 1.05. The two differ
 only in the gateway cache code, which the plain handler never runs, so binary layout alone moved this workload by
 up to about 10%. Changes of that size between builds are not resolved by these runs.
+
+## After the HTTP/1 fix
+
+An instruction profile split rc.1's extra HTTP/1 work into handler dispatch that moved the request through every
+layer, eight to ten clock reads per request, and field checks. The servers now lend the handler and the request to
+the call, the HTTP/1 server reads the clock once per request and keeps its write deadline armed, and field names and
+characters are checked against lengths and tables. Per request, the plain handler and static files now execute 2–6%
+fewer user instructions than 0.6.1 and the cached proxy 0–1% more, against 5–13% more for rc.1. In three passes of
+five rotated rounds, CPU per request was 0.93–1.08 of 0.6.1 in every mode, against 1.00–1.33 for rc.1.
+[Diagnosis, fix and measurements](after-http1-fix/README.md)
 
 ## Suites whose meaning changed
 

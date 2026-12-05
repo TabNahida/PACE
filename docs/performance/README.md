@@ -65,8 +65,12 @@ both hosts. HTTP/1 over TLS completes requests 38–69% sooner with PACE's own T
   0.6.1 with 22% more CPU per request, and static files 7% slower with 8% more CPU. The uncached proxy was at
   parity. After rc.1, fresh cache hits stopped going through the streaming proxy path. In pinned paired runs the
   cached proxy then used 7–11% more CPU per request than 0.6.1, against 10–15% for rc.1 in the same runs. The rest
-  is HTTP/1 serving itself: a plain handler uses about 25% more CPU per request than in 0.6.1, which the cache-hit
-  fix does not address. [After the fix](../../benchmarks/results/release-1.0.0-rc.1-linux-x86_64/README.md#after-the-gateway-cache-hit-fix)
+  was HTTP/1 serving itself, about 25% more CPU per request for a plain handler: the request moved through every
+  handler layer and the server read the clock eight to ten times per request. With both fixed, plain handlers,
+  static files and the cached proxy execute at most 1% more instructions per request than 0.6.1, and used
+  0.93–1.08 of its CPU in rotated rounds.
+  [Cache-hit fix](../../benchmarks/results/release-1.0.0-rc.1-linux-x86_64/README.md#after-the-gateway-cache-hit-fix) ·
+  [HTTP/1 fix](../../benchmarks/results/release-1.0.0-rc.1-linux-x86_64/after-http1-fix/README.md)
 - **Reactor turns on Linux.** `yield`, `post` and zero-length timers cost 6–12% more per operation in paired rounds;
   each turn now also checks the socket completion queue. On macOS `post` is 21% faster and `yield` unchanged.
 - **Tasks created outside a reactor** cost 5–13% more on both hosts, the price of the frame pool that makes spawning
