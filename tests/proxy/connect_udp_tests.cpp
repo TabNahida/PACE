@@ -534,24 +534,33 @@ TEST_CASE("HTTP/3 through CONNECT-UDP fails if DATAGRAM overhead leaves less tha
 #endif
 #ifdef PACE_HAS_HTTP3
 // Holds the client's packets and passes them to the proxy together once the client has paused for `pause`, so that
-// the proxy reads each burst in one go. Replies pass at once.
+// the proxy reads each burst in one go. Replies pass at once and do not delay the burst.
 task<void> forward_bursts(udp::socket& socket, udp::endpoint proxy, std::chrono::milliseconds pause)
 {
     std::optional<udp::endpoint> client;
     std::vector<std::vector<std::byte>> held;
+    auto flush_at = std::chrono::steady_clock::time_point::max();
     for (;;)
     {
         std::optional<udp::packet> packet;
-        try
+        // Not a conditional expression with co_await in both branches: GCC and Clang on Linux then leave the
+        // deadline's receive pending past its expiry.
+        if (held.empty())
         {
-            packet = held.empty() ? co_await socket.receive()
-                                  : co_await with_deadline(deadline::after(pause), socket.receive());
+            packet = co_await socket.receive();
         }
-        catch (const std::system_error& error)
+        else
         {
-            if (error.code() != std::errc::timed_out)
+            try
             {
-                throw;
+                packet = co_await with_deadline(deadline(flush_at), socket.receive());
+            }
+            catch (const std::system_error& error)
+            {
+                if (error.code() != std::errc::timed_out)
+                {
+                    throw;
+                }
             }
         }
         if (!packet)
@@ -573,6 +582,7 @@ task<void> forward_bursts(udp::socket& socket, udp::endpoint proxy, std::chrono:
         {
             client = packet->sender;
             held.push_back(std::move(packet->data));
+            flush_at = std::chrono::steady_clock::now() + pause;
         }
     }
 }
