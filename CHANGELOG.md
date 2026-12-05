@@ -4,8 +4,8 @@
 
 - A gateway reverse proxy with a cache answers a fresh hit on an HTTP/1 `GET` without a body through the buffered
   handler path instead of setting up a streamed exchange, and copies the hit straight into the reply. On the
-  Linux benchmark host this cut the frontend's CPU per cached response by about 10% at one worker. Misses,
-  `HEAD`, conditional and other uncacheable requests, requests with a body, HTTP/2 and HTTP/3, and cached
+  Linux benchmark host this cut the one-worker frontend's CPU per cached response by 4–10% in pinned paired runs.
+  Misses, `HEAD`, conditional and other uncacheable requests, requests with a body, HTTP/2 and HTTP/3, and cached
   responses with trailers still stream as before. A routed request is also moved once less on its way to the
   handler.
 - Build OpenSSL for Windows ARM64 with xmake-repo's `openssl3` recipe, which now uses MSVC's default stack-probe
