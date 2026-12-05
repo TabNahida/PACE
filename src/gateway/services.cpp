@@ -20,6 +20,7 @@
 #include <limits>
 #include <mutex>
 #include <sstream>
+#include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
 #include <variant>
@@ -337,20 +338,20 @@ struct response_cache::implementation
                    : nullptr;
     }
 
-    // get_copy's lookup: calls `hit(response, age)` on a hit, counting it, and returns whether it did. On a running
-    // context it remembers the snapshot so repeated hits skip the shard lock; outside one it copies get().
-    template <class Hit>
-    static bool find_copy(const std::shared_ptr<implementation>& self, std::string_view key, Hit&& hit)
+    // get_copy's lookup: `make(response, age)` on a hit, counting it, or empty. On a running context it remembers the
+    // snapshot so repeated hits skip the shard lock; outside one it copies get(). `make` builds the result in place.
+    template <class Make>
+    static auto find_copy(const std::shared_ptr<implementation>& self, std::string_view key, Make&& make)
+        -> std::optional<std::invoke_result_t<Make&, const response&, std::chrono::seconds>>
     {
         auto* io = io_context::current();
         if (!io)
         {
             if (auto found = self->get(key))
             {
-                hit(*found->response, found->age);
-                return true;
+                return make(*found->response, found->age);
             }
-            return false;
+            return std::nullopt;
         }
         auto* local = static_cast<reader*>(io->find_local_state(self.get()));
         if (!local)
@@ -361,8 +362,7 @@ struct response_cache::implementation
         if (self->memoized(local, key, now))
         {
             local->hits.fetch_add(1, std::memory_order_relaxed);
-            hit(*local->value, std::chrono::duration_cast<std::chrono::seconds>(now - local->inserted));
-            return true;
+            return make(*local->value, std::chrono::duration_cast<std::chrono::seconds>(now - local->inserted));
         }
         local->value.reset();
         auto& s = self->select(key);
@@ -372,7 +372,7 @@ struct response_cache::implementation
             if (it == s.index.end())
             {
                 ++s.stats.misses;
-                return false;
+                return std::nullopt;
             }
             auto& value = s.slots[it->second];
             // Read time after acquiring the lock: contention must not extend TTL.
@@ -380,7 +380,7 @@ struct response_cache::implementation
             {
                 s.erase(it->second);
                 ++s.stats.misses;
-                return false;
+                return std::nullopt;
             }
             local->key = key;
             local->value = value.value;
@@ -391,8 +391,10 @@ struct response_cache::implementation
             ++s.stats.hits;
             value.referenced = true;
         }
-        hit(*local->value, std::chrono::duration_cast<std::chrono::seconds>(clock_type::now() - local->inserted));
-        return true;
+        return make(
+            *local->value,
+            std::chrono::duration_cast<std::chrono::seconds>(clock_type::now() - local->inserted)
+        );
     }
 
     // Whether find_copy would hit an entry without trailers. Counts nothing and changes nothing.
@@ -449,13 +451,11 @@ std::optional<cache_hit> response_cache::implementation::get(std::string_view ke
 
 std::optional<cache_copy> response_cache::get_copy(std::string_view key) const
 {
-    std::optional<cache_copy> result;
-    implementation::find_copy(
+    return implementation::find_copy(
         impl_,
         key,
-        [&](const response& value, std::chrono::seconds age) { result.emplace(cache_copy{value, age}); }
+        [](const response& value, std::chrono::seconds age) { return cache_copy{value, age}; }
     );
-    return result;
 }
 
 void response_cache::put(std::string key, response value, std::chrono::seconds ttl)
@@ -2113,19 +2113,19 @@ struct reverse_proxy::implementation
         const std::string key = eligible ? std::string(req.header("Host")) + "\n" + req.target : std::string{};
         if (eligible)
         {
-            // The same lookup as cache.get_copy(), copying the hit straight into the reply.
-            response result;
+            // cache.get_copy() without the cache_copy wrapper: the hit is copied straight into the reply.
             std::chrono::seconds age{};
-            if (response_cache::implementation::find_copy(
+            if (auto cached = response_cache::implementation::find_copy(
                     self->cache.impl_,
                     key,
                     [&](const response& value, std::chrono::seconds resident)
                     {
-                        result = value;
                         age = resident;
+                        return value;
                     }
                 ))
             {
+                auto result = std::move(*cached);
                 const auto stored_age = result.header("Age");
                 std::uint64_t initial = 0;
                 if (!stored_age.empty())
