@@ -344,7 +344,11 @@ struct session
         }
     }
 
-    bool receive_datagrams()
+    // Reads the QUIC DATAGRAMs that have arrived. receive() calls this twice. First, before the pass's stream input:
+    // a datagram can arrive together with its stream's reset or FIN, or the connection's close, which ends the
+    // stream's tunnel in that pass, and it must reach the tunnel first. That call keeps in `deferred` each datagram
+    // whose stream cannot take it yet. Last, after the stream input, which may have opened that stream.
+    bool receive_datagrams(std::vector<std::vector<std::byte>>* deferred = nullptr)
     {
         bool progress = false;
         for (unsigned batch = 0; batch < 64; ++batch)
@@ -355,35 +359,51 @@ struct session
                 break;
             }
             progress = true;
-            if (!engine.datagrams())
+            if (!deliver_datagram(*bytes, deferred != nullptr))
             {
-                continue;
-            }
-            const auto header = wire::parse_datagram({reinterpret_cast<const char*>(bytes->data()), bytes->size()});
-            if (!header)
-            {
-                throw wire::connection_error(wire::datagram_error, "invalid HTTP/3 Datagram Quarter Stream ID");
-            }
-            const auto found = streams.find(header->stream);
-            if (found == streams.end() || found->second.incoming_complete || found->second.reset_pending)
-            {
-                continue;
-            }
-            const auto& stream = found->second;
-            if (!stream.datagram_semantics && !(stream.flow && stream.flow->datagram_protocol))
-            {
-                queue_reset(header->stream, wire::datagram_error, true);
-            }
-            else if (stream.flow && stream.flow->datagrams)
-            {
-                auto& inbox = *stream.flow->datagrams;
-                if (inbox.active && !inbox.ended && (server || stream.tunnel))
-                {
-                    inbox.deliver(as_bytes(header->payload));
-                }
+                deferred->push_back(std::move(*bytes));
             }
         }
         return progress;
+    }
+
+    // Delivers or discards one QUIC DATAGRAM. With `only_ready`, returns false instead of acting when its stream's
+    // tunnel cannot take it now.
+    bool deliver_datagram(std::span<const std::byte> bytes, bool only_ready = false)
+    {
+        if (!engine.datagrams())
+        {
+            return !only_ready;
+        }
+        const auto header = wire::parse_datagram({reinterpret_cast<const char*>(bytes.data()), bytes.size()});
+        if (!header)
+        {
+            throw wire::connection_error(wire::datagram_error, "invalid HTTP/3 Datagram Quarter Stream ID");
+        }
+        const auto found = streams.find(header->stream);
+        if (found == streams.end() || found->second.incoming_complete || found->second.reset_pending)
+        {
+            return !only_ready;
+        }
+        const auto& stream = found->second;
+        auto* inbox = stream.flow ? stream.flow->datagrams.get() : nullptr;
+        if (!stream.datagram_semantics && !(stream.flow && stream.flow->datagram_protocol))
+        {
+            if (only_ready)
+            {
+                return false;
+            }
+            queue_reset(header->stream, wire::datagram_error, true);
+        }
+        else if (inbox && inbox->active && !inbox->ended && (server || stream.tunnel))
+        {
+            inbox->deliver(as_bytes(header->payload));
+        }
+        else
+        {
+            return !only_ready;
+        }
+        return true;
     }
 
     session(const session&) = delete;
@@ -1243,7 +1263,8 @@ struct session
         // Allow room for incomplete headers and responses awaiting QUIC acknowledgement.
         constexpr std::size_t extra_request_streams = 10;
         datagram_transport = &connection;
-        bool progress = false;
+        std::vector<std::vector<std::byte>> deferred;
+        bool progress = receive_datagrams(&deferred);
         while (auto stream = quic::detail::driver::try_accept_stream(connection))
         {
             progress = true;
@@ -1382,6 +1403,10 @@ struct session
         if (peer_goaway)
         {
             stop_datagram_tunnels();
+        }
+        for (const auto& bytes : deferred)
+        {
+            deliver_datagram(bytes);
         }
         progress = receive_datagrams() || progress;
         return process_resets() || progress;

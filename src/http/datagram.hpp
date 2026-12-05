@@ -96,6 +96,8 @@ struct datagram_access
         return {std::move(stream), inbox};
     }
 
+    // A datagram already received and not yet taken by receive(), without waiting for one.
+    static std::optional<std::vector<std::byte>> try_receive(datagram_tunnel& tunnel);
     static std::size_t max_receive_payload_size(const datagram_tunnel& tunnel);
     static task<bool> wait_payload_size(const datagram_tunnel& tunnel, std::size_t minimum);
     static void prepare(request& outgoing);

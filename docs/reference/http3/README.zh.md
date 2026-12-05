@@ -1,4 +1,4 @@
-<!-- source-hash: 3979472febb2 -->
+<!-- source-hash: 3eecd7c0ca37 -->
 # HTTP/3
 
 [English](README.md) · [参考](../README.zh.md)
@@ -399,4 +399,5 @@ CONNECT 成功后由 DATA 帧承载隧道数据，后续 HEADERS 帧属于协议
 该字段必须是有效的结构化字段布尔真值。解析器忽略格式正确的参数，并分段跳过未知类型的 Capsule。Capsule 格式有误时，
 `datagram_tunnel::receive()` 抛出 `http::protocol_error`，并用 `H3_MESSAGE_ERROR` 重置受影响的流。
 收到属于在用请求的数据报，而该请求没有定义数据报语义时，用 `H3_DATAGRAM_ERROR` 重置该流。
+与所属流的重置或结束、或与连接关闭一同到达的数据报，仍会在隧道结束前送入隧道。
 GOAWAY 会关闭在用的数据报隧道，此时本端发出的重置不计入对端重置预算。见 [CONNECT-UDP](../../guides/connect-udp.zh.md)。

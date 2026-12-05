@@ -433,7 +433,11 @@
   the packet has been written to the socket, after at most a 100 ms linger. The close used to be only queued, so a
   context that stopped right after the call (a `pace::run` entry returning) never sent it and the peer waited for its
   30-second idle timeout. `quic::connection_base::close()` keeps its semantics, and its documentation now says that
-  it only queues the packet.
+  it only queues the packet. Through `masque://` the inner close travels as an HTTP Datagram that can reach the
+  proxy in the same read as the reset of its CONNECT-UDP stream. The HTTP/3 session handled that reset first and
+  discarded the datagram, and the cancelled relay dropped datagrams it had already received, so the origin still
+  waited. HTTP/3 now delivers a datagram that arrives with its stream's reset or end, or the connection's close,
+  before the stream ends, and the `connect_udp` relay sends what it has received within a 100 ms linger.
 - The HTTP/3 server ignores a client's `SETTINGS_ENABLE_CONNECT_PROTOCOL`, as the HTTP/2 server does, and still
   rejects a value above 1. It used to close the connection with H3_SETTINGS_ERROR, so picoquic clients, which send
   the setting, could not connect.

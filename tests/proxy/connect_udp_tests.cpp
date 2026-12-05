@@ -533,15 +533,71 @@ TEST_CASE("HTTP/3 through CONNECT-UDP fails if DATAGRAM overhead leaves less tha
 }
 #endif
 #ifdef PACE_HAS_HTTP3
+// Holds the client's packets and passes them to the proxy together once the client has paused for 20 ms, so that
+// the proxy reads each burst in one go. Replies pass at once.
+task<void> forward_bursts(udp::socket& socket, udp::endpoint proxy)
+{
+    std::optional<udp::endpoint> client;
+    std::vector<std::vector<std::byte>> held;
+    for (;;)
+    {
+        std::optional<udp::packet> packet;
+        try
+        {
+            packet = held.empty() ? co_await socket.receive()
+                                  : co_await with_deadline(deadline::after(20ms), socket.receive());
+        }
+        catch (const std::system_error& error)
+        {
+            if (error.code() != std::errc::timed_out)
+            {
+                throw;
+            }
+        }
+        if (!packet)
+        {
+            for (auto& bytes : held)
+            {
+                co_await socket.send(std::move(bytes), proxy);
+            }
+            held.clear();
+        }
+        else if (packet->sender.port == proxy.port)
+        {
+            if (client)
+            {
+                co_await socket.send(std::move(packet->data), *client);
+            }
+        }
+        else
+        {
+            client = packet->sender;
+            held.push_back(std::move(packet->data));
+        }
+    }
+}
+
 TEST_CASE("a one-shot HTTP/3 GET through MASQUE closes both connections before its pace::run entry returns")
 {
     // The client's context stops as soon as its entry returns. Its CONNECTION_CLOSEs, to the origin through the
     // tunnel and to the proxy, must have left by then, or each server waits for its QUIC idle timeout.
+    bool bursts = false;
+    SUBCASE("direct path")
+    {
+    }
+    SUBCASE("client packets in bursts")
+    {
+        // The datagram that carries the inner CONNECTION_CLOSE then reaches the proxy in the same read as the reset
+        // of its CONNECT-UDP stream, which cancels the relay: the proxy must still forward it to the origin.
+        bursts = true;
+    }
     quic_configs config;
     io_context io;
     quic::listener proxy_listener(io, {"127.0.0.1", 0}, config.server);
     quic::listener origin(io, {"127.0.0.1", 0}, config.server);
-    proxy::chain route({"masque://127.0.0.1:" + std::to_string(proxy_listener.local_endpoint().port)});
+    udp::socket link(io, {"127.0.0.1", 0});
+    const auto proxy_port = bursts ? link.local_endpoint().port : proxy_listener.local_endpoint().port;
+    proxy::chain route({"masque://127.0.0.1:" + std::to_string(proxy_port)});
     route.quic_trust = &config.client;
     const auto url = "https://127.0.0.1:" + std::to_string(origin.local_endpoint().port) + "/";
     proxy::connect_udp_options options;
@@ -568,13 +624,27 @@ TEST_CASE("a one-shot HTTP/3 GET through MASQUE closes both connections before i
     auto servers = [&]() -> task<void>
     {
         co_await with_task_group(
-            [&](task_group& group) -> task<void>
+            [&](task_group& path) -> task<void>
             {
-                (void)group.spawn(serve_one(proxy_listener, proxy::connect_udp(std::move(options)), proxy_done));
-                (void)group.spawn(
-                    serve_one(origin, http::make_handler([] { return http::text("tunneled QUIC"); }), origin_done)
+                if (bursts)
+                {
+                    (void)path.spawn(forward_bursts(link, proxy_listener.local_endpoint()));
+                }
+                co_await with_task_group(
+                    [&](task_group& group) -> task<void>
+                    {
+                        (void)group.spawn(
+                            serve_one(proxy_listener, proxy::connect_udp(std::move(options)), proxy_done)
+                        );
+                        (void)group.spawn(serve_one(
+                            origin,
+                            http::make_handler([] { return http::text("tunneled QUIC"); }),
+                            origin_done
+                        ));
+                        co_return;
+                    }
                 );
-                co_return;
+                path.cancel();
             }
         );
         io.stop();

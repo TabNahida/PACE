@@ -440,5 +440,6 @@ a successful CONNECT response. When the extension requires a `Capsule-Protocol` 
 be a valid Structured Field Boolean true. The parser ignores well-formed parameters and skips unknown capsule
 types incrementally. A malformed capsule fails `datagram_tunnel::receive()` with `http::protocol_error`
 and resets the affected stream with `H3_MESSAGE_ERROR`. A datagram for an active request without datagram
-semantics resets that stream with `H3_DATAGRAM_ERROR`. GOAWAY closes active datagram tunnels without
-counting the resulting local resets against the peer budget. See [CONNECT-UDP](../../guides/connect-udp.md).
+semantics resets that stream with `H3_DATAGRAM_ERROR`. A datagram that arrives together with the reset or end of
+its stream, or with the connection's close, still reaches the tunnel before it ends. GOAWAY closes active datagram
+tunnels without counting the resulting local resets against the peer budget. See [CONNECT-UDP](../../guides/connect-udp.md).

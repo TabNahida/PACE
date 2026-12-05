@@ -253,6 +253,25 @@ task<datagram_tunnel> body_writer::accept_datagrams(response head) const
     co_return datagram_access::bind(std::move(transport), datagrams_);
 }
 
+std::optional<std::vector<std::byte>> datagram_access::try_receive(datagram_tunnel& tunnel)
+{
+    if (!tunnel.state_ || tunnel.state_->receiving)
+    {
+        return std::nullopt;
+    }
+    if (tunnel.state_->inbox)
+    {
+        return tunnel.state_->inbox->incoming.try_receive();
+    }
+    if (tunnel.state_->pending.empty())
+    {
+        return std::nullopt;
+    }
+    auto value = std::move(tunnel.state_->pending.front());
+    tunnel.state_->pending.pop_front();
+    return value;
+}
+
 std::size_t datagram_access::max_receive_payload_size(const datagram_tunnel& tunnel)
 {
     if (!tunnel.state_ || !tunnel.state_->stream.is_open() || (tunnel.state_->inbox && tunnel.state_->inbox->ended))

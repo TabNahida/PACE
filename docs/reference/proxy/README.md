@@ -246,6 +246,8 @@ pattern throws `std::invalid_argument`, also when a chain's `connect_udp_path` i
 The server uses `connect_udp(options)` and shares its session limit across handler copies. It normalizes numeric
 literals, including IPv4-mapped IPv6, before calling `authorize`. Candidate numeric endpoints must pass
 `authorize_endpoint` or, when unset, the allow decision from `authorize`. The endpoint check uses only the allow decision. Idle expiry or a terminal UDP error ends the session and releases its HTTP stream.
+When the client's stream or connection ends, the datagrams already received from it are still sent to the target,
+within a 100 ms linger.
 A missing or truncated Context ID is a protocol error. Unrecognized nonzero Context IDs are ignored. It returns 400 for malformed
 targets, 403 for policy rejection, 407 for failed authentication, 502 for unavailable destinations or
 DNS failures, and 503 when the session limit is reached. `authenticate`, `authorize` and `authorize_endpoint` may

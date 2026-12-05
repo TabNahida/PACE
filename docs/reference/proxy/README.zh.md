@@ -1,4 +1,4 @@
-<!-- source-hash: 02623f6c0c7b -->
+<!-- source-hash: 21fe55bc9b3d -->
 # SOCKS5 与出站代理链
 
 [English](README.md) · [参考手册](../README.zh.md) · [客户端与服务端教程](../../tutorial/15-socks5.zh.md)
@@ -201,7 +201,7 @@ TCP 可同时进行一次读和一次写，经过 TLS 隧道时需要串行操�
 服务端使用 `connect_udp(options)`，处理器副本共享会话上限。调用 `authorize` 前会规范化数字地址，
 包括 IPv4 映射的 IPv6 地址。候选数字端点必须通过 `authorize_endpoint`。未设置该回调时，
 以 `authorize` 的允许决定为准。端点检查只使用允许决定。空闲超时或 UDP 发生不可恢复的错误时，
-会话结束，并释放 HTTP 流。缺失或截断的 Context ID 属于协议错误，未知的非零 Context ID 会被忽略。目标有误时返回 400，策略拒绝时返回 403，认证失败时返回 407，
+会话结束，并释放 HTTP 流。客户端的流或连接结束时，已从它收到的数据报仍会在 100 毫秒的逗留时间内发往目标。缺失或截断的 Context ID 属于协议错误，未知的非零 Context ID 会被忽略。目标有误时返回 400，策略拒绝时返回 403，认证失败时返回 407，
 目标不可用或 DNS 解析失败时返回 502，达到会话上限时返回 503。`authenticate`、`authorize` 和 `authorize_endpoint`
 可以是普通函数或协程。`authorize` 为空时只允许已认证的调用方（设置了 `authenticate` 回调），否则全部拒绝，这与 SOCKS
 未认证服务端须提供策略的规则一致；由于处理器不知道自己的监听器，这里没有环回例外。

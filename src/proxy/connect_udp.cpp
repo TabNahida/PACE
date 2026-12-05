@@ -218,6 +218,9 @@ struct session_slot
 
 using clock = std::chrono::steady_clock;
 
+// How long a cancelled relay may still spend forwarding the datagrams it had already received.
+constexpr auto cancel_linger = std::chrono::milliseconds(100);
+
 struct udp_relay
 {
     http::datagram_tunnel& tunnel;
@@ -225,27 +228,69 @@ struct udp_relay
     udp::endpoint target;
     clock::time_point last_activity = clock::now();
 
-    task<void> to_target()
+    task<void> forward(const std::vector<std::byte>& datagram)
     {
-        while (auto incoming = co_await tunnel.receive())
+        const auto payload = udp_payload(datagram_view(datagram));
+        if (payload && payload->size() <= udp_payload_limit)
         {
-            const auto payload = udp_payload(datagram_view(*incoming));
-            if (payload && payload->size() <= udp_payload_limit)
+            try
             {
-                try
+                co_await socket.send_to(as_bytes(*payload), target);
+                last_activity = clock::now();
+            }
+            catch (const std::system_error& error)
+            {
+                if (error.code() != std::errc::message_size)
                 {
-                    co_await socket.send_to(as_bytes(*payload), target);
-                    last_activity = clock::now();
-                }
-                catch (const std::system_error& error)
-                {
-                    if (error.code() != std::errc::message_size)
-                    {
-                        throw;
-                    }
+                    throw;
                 }
             }
         }
+    }
+
+    task<void> forward_rest(std::optional<std::vector<std::byte>> incoming)
+    {
+        if (!incoming)
+        {
+            incoming = http::datagram_access::try_receive(tunnel);
+        }
+        for (; incoming; incoming = http::datagram_access::try_receive(tunnel))
+        {
+            co_await forward(*incoming);
+        }
+    }
+
+    task<void> to_target()
+    {
+        const auto token = co_await this_task::cancellation();
+        std::optional<std::vector<std::byte>> incoming;
+        try
+        {
+            // settle() keeps a datagram that the receive took just before the relay was cancelled.
+            while ((incoming = co_await task_access::settle(tunnel.receive())))
+            {
+                co_await forward(*incoming);
+                incoming.reset();
+            }
+            co_return;
+        }
+        catch (const std::system_error&)
+        {
+            if (!token.error())
+            {
+                throw;
+            }
+        }
+        // The end of the client's stream or connection cancels the relay, and the datagrams that arrived with it
+        // may still be queued here, or be the one whose send the cancellation interrupted: forward them first.
+        try
+        {
+            co_await shield(with_deadline(deadline::after(cancel_linger), forward_rest(std::move(incoming))));
+        }
+        catch (const std::system_error&) // NOLINT(bugprone-empty-catch): the relay ends cancelled either way
+        {
+        }
+        token.throw_if_cancelled();
     }
 
     task<void> to_client()
