@@ -12,6 +12,9 @@
 #include <array>
 #include <cstdlib>
 #include <fstream>
+#include <optional>
+#include <random>
+#include <system_error>
 
 namespace
 {
@@ -46,6 +49,38 @@ std::string authority(std::uint16_t port)
 std::string origin_url(std::string_view scheme, std::uint16_t port)
 {
     return std::string(scheme) + "://" + authority(port);
+}
+
+// Calls `first(port)`, which binds one protocol and returns the port it got, then `second(port)`, which binds the other
+// protocol to that port. A TCP ephemeral port can fall in a whole range excluded for UDP on Windows, and the other
+// protocol may already hold it, so after a collision both binds start over on independent unprivileged ports.
+template <class First, class Second>
+[[maybe_unused]] void bind_same_port(First first, Second second)
+{
+    std::uint16_t port = 0;
+    for (unsigned attempt = 0;; ++attempt)
+    {
+        try
+        {
+            second(first(port));
+            return;
+        }
+        catch (const std::system_error& error)
+        {
+            bool collision = error.code() == std::errc::address_in_use;
+#ifdef _WIN32
+            collision = collision
+                        || (error.code().category() == std::system_category()
+                            && (error.code().value() == WSAEADDRINUSE || error.code().value() == WSAEACCES));
+#endif
+            if (!collision || attempt == 63)
+            {
+                throw;
+            }
+            std::random_device random;
+            port = static_cast<std::uint16_t>(std::uniform_int_distribution<unsigned>(1024, 65535)(random));
+        }
+    }
 }
 
 [[maybe_unused]] std::string ca_file()
@@ -148,8 +183,18 @@ TEST_CASE("Gateway acceptance routes two virtual hosts and crosses HTTP versions
 #ifdef PACE_HAS_HTTP3
             const h3_tls settings;
             quic::listener h3(io, {"127.0.0.1", 0}, settings.server);
-            quic::listener edge_quic(io, {"127.0.0.1", 0}, settings.server);
-            tcp::listener edge(io, {"127.0.0.1", edge_quic.local_endpoint().port});
+            std::optional<quic::listener> edge_quic_slot;
+            std::optional<tcp::listener> edge_slot;
+            bind_same_port(
+                [&](std::uint16_t port)
+                {
+                    edge_quic_slot.emplace(io, udp::endpoint{"127.0.0.1", port}, settings.server);
+                    return edge_quic_slot->local_endpoint().port;
+                },
+                [&](std::uint16_t port) { edge_slot.emplace(io, tcp::endpoint{"127.0.0.1", port}); }
+            );
+            auto& edge_quic = *edge_quic_slot;
+            auto& edge = *edge_slot;
 #else
             tcp::listener edge(io, {"127.0.0.1", 0});
 #endif
@@ -671,7 +716,24 @@ TEST_CASE("Gateway acceptance echoes WebSockets through HTTP/1, HTTP/2 and HTTP/
         [](io_context& io) -> task<void>
         {
             namespace ws = pace::websocket;
-            tcp::listener h1(io, {"127.0.0.1", 0}), h2(io, {"127.0.0.1", 0}), edge(io, {"127.0.0.1", 0});
+            tcp::listener h1(io, {"127.0.0.1", 0}), h2(io, {"127.0.0.1", 0});
+            std::optional<tcp::listener> edge_slot;
+#ifdef PACE_HAS_HTTP3
+            const h3_tls settings;
+            std::optional<quic::listener> edge_h3_slot;
+            bind_same_port(
+                [&](std::uint16_t port)
+                {
+                    edge_slot.emplace(io, tcp::endpoint{"127.0.0.1", port});
+                    return edge_slot->local_endpoint().port;
+                },
+                [&](std::uint16_t port) { edge_h3_slot.emplace(io, udp::endpoint{"127.0.0.1", port}, settings.server); }
+            );
+            auto& edge_h3 = *edge_h3_slot;
+#else
+            edge_slot.emplace(io, tcp::endpoint{"127.0.0.1", 0});
+#endif
+            auto& edge = *edge_slot;
             h::router upstream, gateway;
             auto echo = [](auto& socket) -> task<void>
             {
@@ -687,9 +749,7 @@ TEST_CASE("Gateway acceptance echoes WebSockets through HTTP/1, HTTP/2 and HTTP/
             gateway.mount("/http1", g::reverse_proxy("/http1", {origin_url("http", h1.local_endpoint().port)}));
             gateway.mount("/http2", g::reverse_proxy("/http2", {origin_url("h2c", h2.local_endpoint().port)}));
 #ifdef PACE_HAS_HTTP3
-            const h3_tls settings;
             quic::listener h3(io, {"127.0.0.1", 0}, settings.server);
-            quic::listener edge_h3(io, {"127.0.0.1", edge.local_endpoint().port}, settings.server);
             gateway.mount(
                 "/http3",
                 g::reverse_proxy("/http3", {origin_url("h3", h3.local_endpoint().port)}, trusting_ca())
