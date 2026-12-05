@@ -1,4 +1,4 @@
-<!-- source-hash: c34d9c65d947 -->
+<!-- source-hash: 6f8a4ed6e3bc -->
 # 构建选项
 
 [English](build-options.md) · [参考](README.zh.md)
@@ -132,7 +132,7 @@ xmake f -c -m release --tls=y --dns=y --quic=y --http2=y --http3=y -y
 | doctest | 2.5.3 | `--tests`（仅测试程序） |
 | Asio、libuv | 1.34.2、1.52.1 | `--benchmarks`（仅对比基准测试） |
 
-Windows ARM64 使用 `xmake/packages.lua` 中定义的 `pace-openssl3-arm64` 包，它修正了 OpenSSL 的栈探测编译选项。参见 [Windows ARM64 OpenSSL](../contributing/windows-arm64-openssl.zh.md)。
+在 Windows ARM64 上，xmake-repo 的 `openssl3` 包定义以修正后的栈探测编译选项构建 OpenSSL。参见 [Windows ARM64 OpenSSL](../contributing/windows-arm64-openssl.zh.md)。
 
 ## 目标
 

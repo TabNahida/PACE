@@ -1,4 +1,4 @@
-<!-- source-hash: 917ec35bacb2 -->
+<!-- source-hash: b79d8d50c9bd -->
 # 参与开发
 
 [English](README.md) · [文档](../README.zh.md)
@@ -9,7 +9,7 @@
 |:--|:--|
 | [编写文档](documentation.zh.md) | 目录结构、翻译、reference 模板、`///` 注释 |
 | [CI](ci.zh.md) | 每个工作流检查什么，在哪些平台上运行 |
-| [Windows arm64 OpenSSL](windows-arm64-openssl.zh.md) | 为什么这个构建使用固定版本的 OpenSSL 包，以及问题是如何诊断出来的 |
+| [Windows arm64 OpenSSL](windows-arm64-openssl.zh.md) | 为什么该平台的 OpenSSL 构建需要修正栈探测编译选项，以及问题是如何诊断出来的 |
 
 ## 构建
 

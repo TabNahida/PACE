@@ -3,8 +3,9 @@
 [简体中文](windows-arm64-openssl.zh.md) · [Contributing](README.md) · [CI coverage](ci.md)
 
 This is a functional correctness investigation, not a performance measurement.
-The verified build correction is restricted to native Windows ARM64 and
-OpenSSL 3.5.7. Other platforms continue to use the upstream xmake package.
+The build correction it led to applies only to native Windows ARM64 and is now part of xmake-repo's `openssl3`
+recipe ([xmake-io/xmake-repo#11401](https://github.com/xmake-io/xmake-repo/pull/11401)), so every platform uses the
+upstream xmake package.
 
 ## Reproduction and captured failure
 
@@ -65,17 +66,16 @@ Consequently, the success return branches back into the function at
 `tls_parse_all_extensions+0xc` entries in the diagnostic stack are therefore
 not evidence of recursive source-level calls.
 
-## Scoped build correction
+## Build correction
 
-The `pace-openssl3-arm64` package, defined and selected in `xmake/packages.lua` only when building for Windows ARM64
-with TLS or QUIC, inherits the upstream OpenSSL 3.5.7
-source URL, checksum and installer. Before calling that installer it changes
-the single `/Gs0 /GF /Gy` configuration entry to `/Gs4096 /GF /Gy`.
-The replacement rejects unexpected upstream configuration changes. A distinct
-package identity and disabled precompiled-package lookup prevent reusing the
-old `/Gs0` dependency binary. The same change for xmake-repo's `openssl3` recipe is proposed in
-[xmake-io/xmake-repo#11401](https://github.com/xmake-io/xmake-repo/pull/11401); PACE switches back to `openssl3`
-once it is merged. Until then the `pace` package in repo-xmake rejects OpenSSL on Windows ARM64.
+xmake-repo's `openssl3` recipe changes the single `/Gs0 /GF /Gy` configuration entry to `/Gs4096 /GF /Gy` when it
+builds for Windows ARM64 ([xmake-io/xmake-repo#11401](https://github.com/xmake-io/xmake-repo/pull/11401)). Until that
+change was merged, PACE defined a `pace-openssl3-arm64` package in `xmake/packages.lua` that made the same
+replacement under a distinct package identity, and the `pace` package in repo-xmake rejected OpenSSL on Windows
+ARM64. Releases after 1.0.0-rc.1 use `openssl3` directly, and the repo-xmake recipe accepts OpenSSL there for
+every 1.0 release. An OpenSSL 3.5.7 that an older recipe built for Windows ARM64
+and that is still in the local package cache keeps `/Gs0`: remove it with `xrepo remove --all openssl3` before
+rebuilding.
 
 `/Gs4096` is Microsoft's normal stack-probe threshold. Large frames still
 probe stack pages; `/GS`, `/O2`, TLS versions, certificate verification,

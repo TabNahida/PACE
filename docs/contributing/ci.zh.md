@@ -1,4 +1,4 @@
-<!-- source-hash: 30fe24de1c8a -->
+<!-- source-hash: 582422d0534a -->
 # 持续集成与架构覆盖
 
 [English](ci.md) · [参与贡献](README.zh.md)
@@ -49,8 +49,8 @@ PACE 的 CI 把原生执行、模拟执行和针对外部 SDK 的编译区分开
 | FreeBSD 14.3 虚拟机 | x86_64 | Clang，C++20 | 全部 | kqueue |
 
 “全部”指 HTTP1、WebSocket、TLS、DNS、QUIC、HTTP2 和 HTTP3。Windows 任务启用自研 QUIC 后端，并检查选用
-仅支持 POSIX 的后端时的配置错误。Windows ARM64 使用一项范围受限的 [OpenSSL 构建修正](windows-arm64-openssl.zh.md)，
-该任务还会运行独立的 OpenSSL 诊断程序，并把其符号文件保存为产物。
+仅支持 POSIX 的后端时的配置错误。Windows ARM64 任务还会运行独立的 [OpenSSL 诊断程序](windows-arm64-openssl.zh.md)，
+并把其符号文件保存为产物。
 
 `ci.yml` 另有三个 Linux 任务，覆盖矩阵没有覆盖的内容：
 

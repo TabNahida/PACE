@@ -133,8 +133,7 @@ xmake fetches these pinned versions the first time an option needs them, which c
 | doctest | 2.5.3 | `--tests` (test executables only) |
 | Asio, libuv | 1.34.2, 1.52.1 | `--benchmarks` (comparison benchmarks only) |
 
-Windows ARM64 uses `pace-openssl3-arm64`, defined in `xmake/packages.lua`, which corrects OpenSSL's stack-probe
-flags. See
+On Windows ARM64, xmake-repo's `openssl3` recipe builds OpenSSL with corrected stack-probe flags. See
 [Windows ARM64 OpenSSL](../contributing/windows-arm64-openssl.md).
 
 ## Targets

@@ -53,9 +53,8 @@ emulation.
 | FreeBSD 14.3 VM | x86_64 | Clang, C++20 | All | kqueue |
 
 “All” means HTTP1, WebSocket, TLS, DNS, QUIC, HTTP2 and HTTP3. Windows jobs select the native QUIC backend and
-check the configuration error for the POSIX-only backends. Windows ARM64 uses a scoped
-[OpenSSL build correction](windows-arm64-openssl.md), and that job also runs the independent OpenSSL diagnostic
-and keeps its symbols as an artifact.
+check the configuration error for the POSIX-only backends. The Windows ARM64 job also runs the independent
+[OpenSSL diagnostic](windows-arm64-openssl.md) and keeps its symbols as an artifact.
 
 Three more Linux jobs in `ci.yml` cover what the matrix does not:
 

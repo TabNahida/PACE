@@ -8,7 +8,7 @@ How to build, test and change PACE.
 |:--|:--|
 | [Writing documentation](documentation.md) | Layout, translation, the reference template, `///` comments |
 | [CI](ci.md) | What every workflow checks and on which platforms |
-| [Windows arm64 OpenSSL](windows-arm64-openssl.md) | Why that build uses a pinned OpenSSL package, and how it was diagnosed |
+| [Windows arm64 OpenSSL](windows-arm64-openssl.md) | Why OpenSSL builds for that target need corrected stack-probe flags, and how it was diagnosed |
 
 ## Build
 

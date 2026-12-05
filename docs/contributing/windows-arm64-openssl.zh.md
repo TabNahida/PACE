@@ -1,10 +1,11 @@
-<!-- source-hash: d48250bee337 -->
+<!-- source-hash: 1b0e556c1414 -->
 # Windows ARM64 上 OpenSSL 握手问题的诊断
 
 [English](windows-arm64-openssl.md) · [参与贡献](README.zh.md) · [CI 覆盖范围](ci.zh.md)
 
-这是一次功能正确性调查，不是性能测量。经过验证的构建修正只作用于原生 Windows ARM64 和 OpenSSL 3.5.7，
-其他平台仍使用上游的 xmake 包。
+这是一次功能正确性调查，不是性能测量。由此得到的构建修正只作用于原生 Windows ARM64，现已并入 xmake-repo 的
+`openssl3` 包定义（[xmake-io/xmake-repo#11401](https://github.com/xmake-io/xmake-repo/pull/11401)），因此所有平台都使用上游的
+xmake 包。
 
 ## 复现与捕获到的故障
 
@@ -60,13 +61,13 @@ ret
 中是整数结果 `1`。接下来的加载读取 `1 + 0x878 = 0x879`，与捕获到的异常完全一致。所以诊断栈中反复出现的
 `tls_parse_all_extensions+0xc` 并不说明源码层面存在递归调用。
 
-## 范围受限的构建修正
+## 构建修正
 
-`pace-openssl3-arm64` 包定义在 `xmake/packages.lua` 中，仅在为 Windows ARM64 启用 TLS 或 QUIC 构建时选用。它继承上游 OpenSSL 3.5.7 的源码 URL、校验和和安装脚本。在调用安装脚本之前，它把唯一的
-`/Gs0 /GF /Gy` 配置项改为 `/Gs4096 /GF /Gy`。如果上游配置发生了意料之外的变化，替换会直接报错。独立的包标识和
-禁用的预编译包查找，保证不会复用旧的 `/Gs0` 依赖二进制。同样的修改已向 xmake-repo 的 `openssl3` 包定义提交
-[xmake-io/xmake-repo#11401](https://github.com/xmake-io/xmake-repo/pull/11401)，合入后 PACE 改回使用 `openssl3`。在此之前，
-repo-xmake 中的 `pace` 包在 Windows ARM64 上不接受 OpenSSL。
+xmake-repo 的 `openssl3` 包定义在为 Windows ARM64 构建时，把唯一的 `/Gs0 /GF /Gy` 配置项改为 `/Gs4096 /GF /Gy`
+（[xmake-io/xmake-repo#11401](https://github.com/xmake-io/xmake-repo/pull/11401)）。在该修改合入之前，PACE 在
+`xmake/packages.lua` 中定义了 `pace-openssl3-arm64` 包，以独立的包标识做同样的替换；repo-xmake 中的 `pace` 包在 Windows
+ARM64 上不接受 OpenSSL。1.0.0-rc.1 之后的版本直接使用 `openssl3`，repo-xmake 的包定义对所有 1.0 版本都在该平台上接受 OpenSSL。本地包缓存中由旧包定义为 Windows ARM64 构建的
+OpenSSL 3.5.7 仍带有 `/Gs0`：重新构建之前先用 `xrepo remove --all openssl3` 删除它。
 
 `/Gs4096` 是 Microsoft 的常规栈探测阈值。大的栈帧仍会探测栈页；`/GS`、`/O2`、TLS 版本、证书验证、椭圆曲线和
 后量子算法都没有改变。相关依据见 Microsoft 的

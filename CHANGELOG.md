@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Build OpenSSL for Windows ARM64 with xmake-repo's `openssl3` recipe, which now uses MSVC's default stack-probe
+  threshold there (xmake-io/xmake-repo#11401). The `pace-openssl3-arm64` package in `xmake/packages.lua` is removed.
+  See [Windows ARM64 OpenSSL](docs/contributing/windows-arm64-openssl.md).
+
 ## 1.0.0-rc.1 — 2026-12-05
 
 First release candidate, with the API that 1.0 freezes. Every module's source API was reviewed against the 1.0 rules
