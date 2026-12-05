@@ -85,6 +85,14 @@ class GatewayWorkerBackendTests(unittest.TestCase):
             with self.subTest(line=line), self.assertRaisesRegex(ValueError, "2 serving workers"):
                 GATEWAY.validate_worker_backends(line, "io_uring", 2)
 
+    def test_accepts_the_single_backend_line_of_an_older_baseline_gateway(self):
+        self.assertEqual(GATEWAY.validate_worker_backends("epoll\n", "epoll", 4, legacy=True), ["epoll"])
+        self.assertEqual(GATEWAY.validate_worker_backends("workers epoll epoll\n", "epoll", 2, legacy=True),
+                         ["epoll", "epoll"])
+        for line in ("io_uring", "", "epoll epoll"):
+            with self.subTest(line=line), self.assertRaisesRegex(ValueError, "4 serving workers"):
+                GATEWAY.validate_worker_backends(line, "epoll", 4, legacy=True)
+
 
 class GatewayTransportEnvironmentTests(unittest.TestCase):
     def test_trial_overrides_and_records_transport_settings_per_binary(self):

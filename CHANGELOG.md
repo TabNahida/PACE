@@ -5,6 +5,9 @@
 - Build OpenSSL for Windows ARM64 with xmake-repo's `openssl3` recipe, which now uses MSVC's default stack-probe
   threshold there (xmake-io/xmake-repo#11401). The `pace-openssl3-arm64` package in `xmake/packages.lua` is removed.
   See [Windows ARM64 OpenSSL](docs/contributing/windows-arm64-openssl.md).
+- `scripts/run_gateway_benchmarks.py --baseline` accepts a gateway from before 1.0, which reports only the
+  backend it probed instead of one backend per serving worker, so a release can be measured against 0.6.1
+  with the same runner, load generator and origins.
 
 ## 1.0.0-rc.1 — 2026-12-05
 

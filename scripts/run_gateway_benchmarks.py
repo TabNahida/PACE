@@ -162,14 +162,17 @@ def source_hashes(source):
             if path.suffix in (".cpp", ".hpp", ".lua")}
 
 
-def validate_worker_backends(line, requested, workers):
+def validate_worker_backends(line, requested, workers, legacy=False):
     fields = line.split()
+    # Gateways before 1.0, run as --baseline in release comparisons, print only the backend they probed.
+    if legacy and fields == [requested]:
+        return fields
     if fields != ["workers", *([requested] * workers)]:
         raise ValueError(f"expected {workers} serving workers on {requested}; got {line.strip()!r}")
     return fields[1:]
 
 
-def wait_worker_backends(process, log_path, requested, workers):
+def wait_worker_backends(process, log_path, requested, workers, legacy=False):
     end = time.monotonic() + 10
     while time.monotonic() < end:
         if process.poll() is not None:
@@ -177,7 +180,7 @@ def wait_worker_backends(process, log_path, requested, workers):
         with log_path.open() as log:
             line = log.readline()
         if line.endswith("\n"):
-            return validate_worker_backends(line, requested, workers)
+            return validate_worker_backends(line, requested, workers, legacy)
         time.sleep(.02)
     raise TimeoutError("serving worker backend report")
 
@@ -298,7 +301,7 @@ def run_trial(args, backend, scenario, workers, profile=None):
                 capacity = 64 * 1024 * 1024 if scenario.endswith("cached") else 0
                 p = start([args.baseline if backend == "baseline" else args.pace, mode, str(listen), str(workers), resource, str(capacity), str(args.bytes)], directory,
                           transport["frontend"], affinity["frontend"] if affinity else None)
-                server_backends = wait_worker_backends(p, logs[-1], requested, workers)
+                server_backends = wait_worker_backends(p, logs[-1], requested, workers, legacy=backend == "baseline")
                 config = {"mode": mode, "workers": workers, "cache_bytes": capacity, "upstreams": 2 if origins else 0}
             wait_listening(p, listen)
             load = subprocess.Popen(taskset([args.load, str(listen), str(args.connections), str(args.iterations),
