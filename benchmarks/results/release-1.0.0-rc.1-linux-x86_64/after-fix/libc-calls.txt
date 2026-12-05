@@ -1,0 +1,14 @@
+# libc socket and epoll calls per validated request of the one-worker frontend, counted with
+# ../../gateway-cpu-2026-12/frontend_calls.c (LD_PRELOAD) during the timed window; 32 connections, 4 KiB bodies.
+# Cached proxy (nas/gwcalls.py): 0.6.1, the buffered-GET probe and rc.1.
+v0.6.1 proxy_cached {'recv': 1.0, 'send': 1.0, 'epoll_wait': 0.06}
+probe proxy_cached {'recv': 1.0, 'send': 1.0, 'epoll_wait': 0.06}
+1.0.0-rc.1 proxy_cached {'recv': 1.0, 'send': 1.0, 'epoll_wait': 0.052}
+# Plain HTTP/1 handler, the gateway binary's origin mode (nas/plain_calls.py).
+v0.6.1 {'recv': 1.0, 'send': 1.0, 'epoll_wait': 0.048}
+1.0.0-rc.1 {'recv': 1.0, 'send': 1.0, 'epoll_wait': 0.054}
+# Threads, context switches and migrations of the plain handler over 160,000 requests (nas/plain_sched.py).
+v0.6.1 67700 req/s {'threads': 1, 'voluntary': 1135, 'involuntary': 32, 'cpu-migrations': 0, 'context-switches': 1167}
+1.0.0-rc.1 59774 req/s {'threads': 1, 'voluntary': 420, 'involuntary': 28, 'cpu-migrations': 0, 'context-switches': 448}
+v0.6.1 77033 req/s {'threads': 1, 'voluntary': 1071, 'involuntary': 28, 'cpu-migrations': 0, 'context-switches': 1099}
+1.0.0-rc.1 51106 req/s {'threads': 1, 'voluntary': 1323, 'involuntary': 37, 'cpu-migrations': 0, 'context-switches': 1360}

@@ -56,7 +56,9 @@ python3 benchmarks/results/release-1.0.0-rc.1-linux-x86_64/compare.py \
 | Gateway, static files, 1 worker, epoll | 26,643 req/s, 37.5 µs CPU/req | 25,312 req/s, 39.5 µs CPU/req | **−7% paired** |
 | Gateway, uncached proxy, 1 worker, epoll | 17,703 req/s, 56.5 µs CPU/req | 17,813 req/s, 56.1 µs CPU/req | within noise |
 
-The gateway rows are the nine-rotation [confirmation run](#gateway). The TCP echo comparison still favors PACE on
+The gateway rows are the nine-rotation [confirmation run](#gateway) of rc.1. With the later cache-hit fix the
+cached proxy used 7–11% more CPU per request than 0.6.1 in pinned runs, against 10–15% for rc.1 in the same runs;
+see [After the gateway cache-hit fix](#after-the-gateway-cache-hit-fix). The TCP echo comparison still favors PACE on
 this host: Asio served 105,682 req/s and libuv 92,382 in the same rc.1 run. UDP and relay throughput are new suites
 with no 0.6.1 counterpart (rc.1: 284 MiB/s single datagrams, 419 with `sendmmsg`, 1,527 with GSO; relay 754 MiB/s
 copying and 965 MiB/s with splice).
@@ -126,7 +128,8 @@ The median of the per-rotation ratios was 0.810 for the cached proxy's throughpu
 per request (higher in 8 of 9 rotations), and 0.930 and 1.075 for static files (8 of 9). The uncached proxy was at
 parity (0.997, 1.003). Four-worker results on this unpinned 16-vCPU guest spread too widely to separate the versions.
 
-**This is a regression in the library's gateway, documented here and not fixed.** `perf record` on `releasedbg`
+**This is a regression in the library's gateway.** Its cache-hit part was reduced afterwards; see
+[After the gateway cache-hit fix](#after-the-gateway-cache-hit-fix). `perf record` on `releasedbg`
 builds of both frontends attached during the timed window, using the [December gateway profiler](../gateway-cpu-2026-12/profile.py)
 through [a wrapper](nas/gateway_profile.py) that selects the scenario. Profiling slowed both frontends and narrowed
 the cached-proxy gap to 20.2 → 21.5 µs per request in the recorded trial. Its symbol profile shows where rc.1 spends
@@ -212,6 +215,67 @@ alternating runs with that probe left rc.1 4.8–6.6% above 0.6.1 (11.5 → 12.3
 bulk). In the same runs rc.1 had a 26–29% lower p99 and 8–12% higher bulk goodput. The main run's +12% includes
 the trust store. The [macOS record](../release-1.0.0-rc.1-macos-arm64/README.md#changes-beyond-noise) shows the
 root store's cost there, which is larger. [Alternating runs](followup/quic-transport-test-ca)
+
+## After the gateway cache-hit fix
+
+The numbers above are the rc.1 record and stay as measured. `eb69568f` and `ce8c4c62` then changed the cached-proxy
+path; this section measures them on the same host, with the same runner, load generator and origins.
+
+**Why rc.1 sent cache hits through the streaming path.** When the HTTP API was reshaped for 1.0, `reverse_proxy`
+became an `http::handler` through `as_handler()`, built as a streaming route with a buffered fallback. An HTTP/1
+server asks a streaming route for its function as soon as the request head is parsed, and the proxy's route
+accepted every request. So every `GET`, including a fresh cache hit, ran `http1::serve_stream` (body cursor,
+type-erased reader and writer, response-start adapter) and `reverse_proxy::serve_stream`, which buffers the
+request body and calls `serve()` with a writer so that a miss can stream its response. 0.6.1 had only the
+buffered handler. A probe that sent every body-less HTTP/1 `GET` down the buffered path moved the cached proxy from
+0.810 to 0.946 of 0.6.1's throughput in nine alternating rounds, confirming the cost.
+[Probe trials](after-fix/screening/gateway-buffered-get-probe.json)
+
+**The fix.** `as_handler()` now returns its own handler implementation. When an HTTP/1 `GET` without a body is
+cacheable, mounted under the proxy's prefix, and a fresh entry without trailers exists, the handler declines to
+stream it. The check counts neither a hit nor a miss. The server then reads the request buffered and calls
+`serve()`, which copies the hit straight into the reply instead of through `get_copy()`'s `cache_copy` wrapper.
+Misses, `HEAD`, conditional and other uncacheable requests, requests with a body, HTTP/2 and HTTP/3, and entries
+with trailers stream as before. Responses, `Age`, statistics and revalidation are unchanged, and a new test checks
+that a hit carries the same fields as the miss that stored it. A router that dispatches a request also moves it
+once less. `get_copy()` and the proxy share one lookup, which builds its result in place; the first version of
+that lookup made `get_copy()` 4.6% slower on Linux, which `ce8c4c62` fixed.
+
+**Result: better, but not back to 0.6.1.** Pinned runs alternated each pair of frontends in nine rotations, twice.
+The frontend ran on CPU 2, the origins on 6–7 and 8–9 and the load generator on 11.
+
+| Cached proxy, one worker, pinned | Pass 1: CPU µs/req, paired CPU ratio | Pass 2 |
+|:--|--:|--:|
+| rc.1 against 0.6.1 | 20.2 vs 18.5, ×1.105 | 21.1 vs 17.9, ×1.147 |
+| Fix against 0.6.1 | 20.1 vs 17.6, ×1.068 | 19.6 vs 17.2, ×1.107 |
+| Fix against rc.1 | 19.6 vs 22.4, ×0.901 | 19.2 vs 20.8, ×0.959 |
+
+[Pinned trials](after-fix/triangle)
+
+The fix used less CPU than rc.1 in 14 of 18 rotations and closed about a quarter to a third of the gap to 0.6.1. The
+unpinned 15-rotation runs agree in direction but vary more between sessions. Against 0.6.1 they measured paired
+CPU ratios of 1.034 and 1.084 for `eb69568f` and 1.085 for `ce8c4c62`. Against rc.1 they measured 0.913 and 0.986.
+Static files stayed within this host's noise of rc.1, at 0.999 and 1.036, and 10–12% above 0.6.1.
+[`eb69568f` runs](after-fix/eb69568f) · [`ce8c4c62` runs](after-fix/ce8c4c62)
+
+**What remains is HTTP/1 serving, not the cache.** The gateway binary's plain `origin` mode answers a 4 KiB `GET`
+from an ordinary handler, without the gateway services. Under the same load generator, rc.1 used 1.25 times
+0.6.1's CPU per request in each of four sessions: 17.3–19.9 µs against 14.0–15.4 µs. The libc call counts per
+request are identical (one `recv`, one `send`, about 0.05 `epoll_wait`), as are the thread count and context
+switches. In the `perf` profile the extra time divides between the kernel (+3.0 µs per request on the same calls)
+and PACE userspace (+3.2 µs). The userspace increase is spread over the handler and router dispatch (`route_request`,
+`routing_handler::call`, `buffered_handler::call`, `invoke_buffered`, `handler::operator()`), request moves
+(`request::request`, +0.25 µs), the response move-assignment, header parsing and authority validation, and
+cancellation registrations. Static files and the cached proxy carry the same per-request cost, so the cache-hit
+fix cannot remove it. Removing it means reworking the 1.0 handler dispatch and the HTTP/1 server's per-request
+setup, which this fix does not attempt.
+[Profiles](after-fix/plain-http1-profile) · [Call counts and scheduling](after-fix/libc-calls.txt) ·
+[Plain HTTP/1 rounds](after-fix/ce8c4c62/plain-h1.jsonl)
+
+The plain-handler runs also bound what this host can resolve between two builds of the same HTTP/1 code. The
+`eb69568f` builds measured 0.91–0.93 times rc.1's CPU there, and the `ce8c4c62` build 1.04 and 1.05. The two differ
+only in the gateway cache code, which the plain handler never runs, so binary layout alone moved this workload by
+up to about 10%. Changes of that size between builds are not resolved by these runs.
 
 ## Suites whose meaning changed
 
@@ -429,8 +493,10 @@ root store's cost there, which is larger. [Alternating runs](followup/quic-trans
 - `followup/`: alternating reruns, paired component rounds, `perf stat` counters and call reports, and the gateway
   profiles. The gateway profile files are named by scenario and version; each `.csv` is the last of three `perf stat`
   trials, and `trials.jsonl` has the CPU per request of all of them.
+- `after-fix/`: the gateway runs, plain HTTP/1 rounds, profiles and call counts for the cache-hit fix, by commit;
+  `screening/` holds the probe and intermediate builds.
 - `nas/`: the scripts that ran each session on the host, and the load average each one recorded.
 - `compare.py`: generates the comparison tables.
 
-Host paths are replaced with `$SOURCE` (rc.1), `$BASELINE_SOURCE` (0.6.1), `$SOURCE_DBG` and `$BASELINE_SOURCE_DBG`
-(the symbolized builds) and `~`.
+Host paths are replaced with `$SOURCE` (rc.1), `$BASELINE_SOURCE` (0.6.1), `$FIX_SOURCE` (the cache-hit fix),
+`$SOURCE_DBG`, `$BASELINE_SOURCE_DBG` and `$FIX_SOURCE_DBG` (the symbolized builds) and `~`.

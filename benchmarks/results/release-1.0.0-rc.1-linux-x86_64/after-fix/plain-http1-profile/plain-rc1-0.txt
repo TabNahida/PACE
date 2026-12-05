@@ -1,0 +1,557 @@
+     2.92%  [kernel.kallsyms]    [k] entry_SYSRETQ_unsafe_stack
+     1.91%  pace_http_gateway    [.] pace::http::router::route_request(pace::http::request&&) const
+     1.68%  [kernel.kallsyms]    [k] clear_highpages_kasan_tagged
+     1.63%  pace_http_gateway    [.] pace::http::request::request(pace::http::request&&)
+     1.62%  [kernel.kallsyms]    [k] tcp_ack
+     1.60%  [kernel.kallsyms]    [k] rep_movs_alternative
+     1.53%  pace_http_gateway    [.] pace::http1::(anonymous namespace)::process_connection(pace::http1::(anonymous namespace)::process_connection<pace::tcp::stream, pace::http::handler>(pace::tcp::stream&, pace::http::handler const&, pace::http1::server_options const&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >, pace::deadline, pace::http::drain_signal*)::_ZN4pace5http112_GLOBAL__N_118process_connectionINS_3tcp6streamENS_4http7handlerEEENS_4taskIvEERT_RKT0_RKNS0_14server_optionsENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEENS_8deadlineEPNS5_12drain_signalE.Frame*) [clone .actor]
+     1.37%  [kernel.kallsyms]    [k] tcp_sendmsg_locked
+     1.33%  libc.so.6            [.] cfree
+     1.17%  pace_http_gateway    [.] pace::http1::(anonymous namespace)::encode_response(pace::http::response const&, bool, bool, bool, std::optional<unsigned long>, bool) [clone .isra.0]
+     1.16%  pace_http_gateway    [.] pace::http1::(anonymous namespace)::read_request_head(pace::http1::(anonymous namespace)::read_request_head<pace::tcp::stream>(pace::tcp::stream&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >&, pace::http1::limits, bool&)::_ZN4pace5http112_GLOBAL__N_117read_request_headINS_3tcp6streamEEENS_4taskISt8optionalINS1_14parsed_requestEEEERT_RNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEENS0_6limitsERb.Frame*) [clone .actor]
+     1.14%  [kernel.kallsyms]    [k] skb_defer_free_flush
+     1.11%  [kernel.kallsyms]    [k] __tcp_transmit_skb
+     1.10%  [kernel.kallsyms]    [k] syscall_return_via_sysret
+     1.09%  pace_http_gateway    [.] pace::http::detail::invoke_buffered(pace::http::detail::invoke_buffered(std::shared_ptr<pace::http::detail::handler_base const>, pace::http::response (*)(pace::http::detail::handler_base const&, pace::http::request&&), pace::http::request)::_ZN4pace4http6detail15invoke_bufferedESt10shared_ptrIKNS1_12handler_baseEEPFNS0_8responseERS4_ONS0_7requestEES8_.Frame*) [clone .actor]
+     1.08%  libc.so.6            [.] malloc
+     1.06%  pace_http_gateway    [.] pace::tcp::stream::read_impl(pace::tcp::stream::read_impl<false>(std::span<std::byte, 18446744073709551615ul>, bool)::_ZN4pace3tcp6stream9read_implILb0EEENS_4taskINSt11conditionalIXT_ENS_6resultImEEmE4typeEEESt4spanISt4byteLm18446744073709551615EEb.Frame*) [clone .actor]
+     1.04%  [kernel.kallsyms]    [k] __raw_callee_save___pv_queued_spin_unlock
+     1.02%  pace_http_gateway    [.] pace::http::detail::buffered_handler<main::{lambda()#1}>::call(pace::http::request) const
+     0.97%  [kernel.kallsyms]    [k] entry_SYSCALL_64
+     0.96%  pace_http_gateway    [.] pace::http1::(anonymous namespace)::read_head(pace::http1::(anonymous namespace)::read_head<pace::tcp::stream>(pace::tcp::stream&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >&, pace::http1::limits, bool*, bool*)::_ZN4pace5http112_GLOBAL__N_19read_headINS_3tcp6streamEEENS_4taskISt8optionalISt17basic_string_viewIcSt11char_traitsIcEEEEERT_RNSt7__cxx1112basic_stringIcS9_SaIcEEENS0_6limitsEPbSL_.Frame*) [clone .actor]
+     0.89%  pace_http_gateway    [.] pace::http::handler::operator()(pace::http::request) const
+     0.87%  pace_http_gateway    [.] pace::io_context::on_cancel(pace::cancellation_token, pace::unique_function<void (std::error_code)>)
+     0.85%  [kernel.kallsyms]    [k] _raw_spin_lock_irqsave
+     0.81%  pace_http_gateway    [.] pace::http1::header_scan::parse_fields(pace::http::header_map&, std::basic_string_view<char, std::char_traits<char> >, unsigned long)
+     0.79%  pace_http_gateway    [.] pace::http::detail::routing_handler::call(pace::http::request) const
+     0.79%  [kernel.kallsyms]    [k] __pv_queued_spin_lock_slowpath
+     0.77%  [kernel.kallsyms]    [k] skb_release_data
+     0.76%  [kernel.kallsyms]    [k] kmem_cache_alloc_node_noprof
+     0.70%  pace_http_gateway    [.] pace::http1::(anonymous namespace)::parse_framing(pace::http::header_map const&, std::basic_string_view<char, std::char_traits<char> >, bool, bool)
+     0.66%  pace_http_gateway    [.] pace::io_context::cancellation_handle::cancel()
+     0.66%  pace_http_gateway    [.] pace::io_context::arm(pace::io_context::io_awaiter&, std::__n4861::coroutine_handle<void>)
+     0.64%  [kernel.kallsyms]    [k] __netif_receive_skb_core.constprop.0
+     0.64%  [kernel.kallsyms]    [k] tcp_write_xmit
+     0.64%  pace_http_gateway    [.] pace::http::response::operator=(pace::http::response&&) [clone .isra.0]
+     0.64%  pace_http_gateway    [.] pace::tcp::stream::write_impl(pace::tcp::stream::write_impl<false>(std::span<std::byte const, 18446744073709551615ul>)::_ZN4pace3tcp6stream10write_implILb0EEENS_4taskINSt11conditionalIXT_ENS_6resultIvEEvE4typeEEESt4spanIKSt4byteLm18446744073709551615EE.Frame*) [clone .actor]
+     0.60%  [kernel.kallsyms]    [k] pvclock_clocksource_read_nowd
+     0.59%  [kernel.kallsyms]    [k] __dev_queue_xmit
+     0.59%  [kernel.kallsyms]    [k] tcp_v4_rcv
+     0.58%  [kernel.kallsyms]    [k] fdget
+     0.55%  pace_http_gateway    [.] pace::http1::(anonymous namespace)::parse_field(std::basic_string_view<char, std::char_traits<char> >)
+     0.54%  libc.so.6            [.] 0x000000000016b6c3
+     0.52%  [kernel.kallsyms]    [k] tcp_recvmsg_locked
+     0.52%  pace_http_gateway    [.] pace::http1::(anonymous namespace)::valid_token(std::basic_string_view<char, std::char_traits<char> >)
+     0.52%  [vdso]               [.] 0x000000000000092e
+     0.52%  pace_http_gateway    [.] pace::http::multiplex_fields::valid_authority(std::basic_string_view<char, std::char_traits<char> >)
+     0.51%  libc.so.6            [.] pthread_mutex_lock
+     0.51%  [kernel.kallsyms]    [k] __wake_up_common
+     0.51%  [kernel.kallsyms]    [k] __virt_addr_valid
+     0.50%  [kernel.kallsyms]    [k] tcp_rcv_established
+     0.50%  pace_http_gateway    [.] pace::cancellation_token::error() const
+     0.49%  pace_http_gateway    [.] std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >::insert(unsigned long, char const*) [clone .constprop.0]
+     0.49%  pace_http_gateway    [.] pace::http::detail::buffered_handler<main::{lambda()#1}>::invoke(pace::http::detail::handler_base const&, pace::http::request&&)
+     0.49%  [kernel.kallsyms]    [k] ip_finish_output2
+     0.49%  [kernel.kallsyms]    [k] tcp_data_queue
+     0.48%  [kernel.kallsyms]    [k] net_rx_action
+     0.46%  [kernel.kallsyms]    [k] sock_def_readable
+     0.44%  [kernel.kallsyms]    [k] __ip_queue_xmit
+     0.43%  [kernel.kallsyms]    [k] ep_item_poll.isra.0
+     0.43%  pace_http_gateway    [.] pace::io_context::run_loop()
+     0.43%  [kernel.kallsyms]    [k] mod_memcg_state
+     0.41%  pace_http_gateway    [.] pace::cancellation_registration::~cancellation_registration()
+     0.41%  pace_http_gateway    [.] pace::http1::(anonymous namespace)::write_response(pace::http1::(anonymous namespace)::write_response<pace::tcp::stream>(pace::tcp::stream&, pace::http::response&, bool&, bool, bool, pace::http1::server_options const&)::_ZN4pace5http112_GLOBAL__N_114write_responseINS_3tcp6streamEEENS_4taskIbEERT_RNS_4http8responseERbbbRKNS0_14server_optionsE.Frame*) [clone .actor]
+     0.41%  [kernel.kallsyms]    [k] __list_del_entry_valid_or_report
+     0.41%  [kernel.kallsyms]    [k] ip_rcv_finish_core
+     0.40%  [kernel.kallsyms]    [k] native_write_msr
+     0.40%  [kernel.kallsyms]    [k] select_task_rq_fair
+     0.40%  [kernel.kallsyms]    [k] __inet_lookup_established
+     0.39%  [kernel.kallsyms]    [k] ep_poll_callback
+     0.39%  [kernel.kallsyms]    [k] aa_inet_msg_perm
+     0.39%  [kernel.kallsyms]    [k] ttwu_queue_wakelist
+     0.39%  pace_http_gateway    [.] pace::http::header_map::header_map(std::initializer_list<pace::http::header_field>)
+     0.38%  pace_http_gateway    [.] std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >::_M_replace(unsigned long, unsigned long, char const*, unsigned long)
+     0.38%  pace_http_gateway    [.] std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >::append(char const*)
+     0.37%  [kernel.kallsyms]    [k] ip_output
+     0.37%  [kernel.kallsyms]    [k] try_charge_memcg
+     0.36%  [kernel.kallsyms]    [k] cubictcp_acked
+     0.36%  [kernel.kallsyms]    [k] ip_rcv_core
+     0.35%  [kernel.kallsyms]    [k] dst_release
+     0.35%  [kernel.kallsyms]    [k] __sys_recvfrom
+     0.35%  pace_http_gateway    [.] void pace::http1::(anonymous namespace)::phase_deadline::start<pace::tcp::stream>(pace::tcp::stream&, std::optional<std::chrono::duration<long, std::ratio<1l, 1000l> > >, pace::cancellation_source*) [clone .isra.0]
+     0.35%  [kernel.kallsyms]    [k] tcp_ack_update_rtt
+     0.35%  libc.so.6            [.] 0x000000000016e35d
+     0.35%  pace_http_gateway    [.] pace::detail::promise_base::operator delete(void*, unsigned long)
+     0.34%  [kernel.kallsyms]    [k] skb_attempt_defer_free
+     0.34%  [kernel.kallsyms]    [k] cubictcp_cwnd_event_tx_start
+     0.34%  pace_http_gateway    [.] pace::task<pace::http::response>::awaiter::await_resume()
+     0.34%  [kernel.kallsyms]    [k] __check_object_size
+     0.34%  [kernel.kallsyms]    [k] __smp_call_single_queue
+     0.34%  [kernel.kallsyms]    [k] handle_softirqs
+     0.34%  pace_http_gateway    [.] std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >::append(char const*, unsigned long)
+     0.34%  [kernel.kallsyms]    [k] try_to_wake_up
+     0.33%  [kernel.kallsyms]    [k] x64_sys_call
+     0.33%  [kernel.kallsyms]    [k] _raw_spin_lock
+     0.33%  [kernel.kallsyms]    [k] skb_clone
+     0.33%  [kernel.kallsyms]    [k] __rcu_read_unlock
+     0.32%  pace_http_gateway    [.] pace::http::response::response()
+     0.32%  libstdc++.so.6.0.33  [.] std::_Rb_tree_rebalance_for_erase(std::_Rb_tree_node_base*, std::_Rb_tree_node_base&)
+     0.31%  [kernel.kallsyms]    [k] __skb_datagram_iter
+     0.31%  [vdso]               [.] __vdso_clock_gettime
+     0.31%  [kernel.kallsyms]    [k] __sys_sendto
+     0.30%  [kernel.kallsyms]    [k] memset_orig
+     0.30%  [kernel.kallsyms]    [k] do_syscall_64
+     0.28%  [kernel.kallsyms]    [k] _raw_spin_lock_irq
+     0.28%  libstdc++.so.6.0.33  [.] std::_Rb_tree_insert_and_rebalance(bool, std::_Rb_tree_node_base*, std::_Rb_tree_node_base*, std::_Rb_tree_node_base&)
+     0.27%  pace_http_gateway    [.] pace::http::request::~request()
+     0.27%  [kernel.kallsyms]    [k] tcp_current_mss
+     0.27%  pace_http_gateway    [.] std::_Optional_payload_base<pace::http1::(anonymous namespace)::parsed_request>::_M_reset() [clone .part.0]
+     0.26%  [kernel.kallsyms]    [k] tcp_queue_rcv
+     0.25%  libc.so.6            [.] __send
+     0.25%  [kernel.kallsyms]    [k] kvm_clock_get_cycles
+     0.25%  [kernel.kallsyms]    [k] skb_clone_tx_timestamp
+     0.25%  [kernel.kallsyms]    [k] skb_page_frag_refill
+     0.24%  [kernel.kallsyms]    [k] sk_free
+     0.24%  [kernel.kallsyms]    [k] tcp_event_data_recv
+     0.24%  pace_http_gateway    [.] pace::tcp::stream::write_all(std::span<std::byte const, 18446744073709551615ul>)
+     0.24%  pace_http_gateway    [.] char const* std::__find_if<char const*, __gnu_cxx::__ops::_Iter_negate<pace::http1::header_scan::valid_value_scalar(std::basic_string_view<char, std::char_traits<char> >)::{lambda(unsigned char)#1}> >(char const*, char const*, __gnu_cxx::__ops::_Iter_negate<pace::http1::header_scan::valid_value_scalar(std::basic_string_view<char, std::char_traits<char> >)::{lambda(unsigned char)#1}>, std::random_access_iterator_tag) [clone .isra.0]
+     0.24%  pace_http_gateway    [.] pace::http::header_map::reserve(unsigned long)
+     0.24%  pace_http_gateway    [.] std::__cxx11::to_string(unsigned int)
+     0.24%  [kernel.kallsyms]    [k] tcp_schedule_loss_probe
+     0.23%  pace_http_gateway    [.] pace::http1::(anonymous namespace)::trailer_declaration(pace::http::header_map const&)
+     0.23%  [kernel.kallsyms]    [k] ip_queue_xmit
+     0.23%  [kernel.kallsyms]    [k] __alloc_skb
+     0.23%  libstdc++.so.6.0.33  [.] operator new(unsigned long)
+     0.23%  [kernel.kallsyms]    [k] ip_finish_output
+     0.23%  [kernel.kallsyms]    [k] tcp_wfree
+     0.22%  pace_http_gateway    [.] pace::detail::promise_base::operator new(unsigned long)
+     0.22%  [kernel.kallsyms]    [k] ip_protocol_deliver_rcu
+     0.21%  pace_http_gateway    [.] bool pace::io_context::io_awaiter::await_suspend<pace::task<unsigned long>::promise_type>(std::__n4861::coroutine_handle<pace::task<unsigned long>::promise_type>)
+     0.21%  [kernel.kallsyms]    [k] ep_send_events
+     0.21%  pace_http_gateway    [.] std::_Optional_payload_base<pace::http1::(anonymous namespace)::parsed_request>::_M_move_assign(std::_Optional_payload_base<pace::http1::(anonymous namespace)::parsed_request>&&)
+     0.21%  libstdc++.so.6.0.33  [.] std::_V2::system_category()
+     0.20%  pace_http_gateway    [.] operator new(unsigned long)@plt
+     0.20%  [kernel.kallsyms]    [k] __rcu_read_lock
+     0.20%  libc.so.6            [.] clock_gettime
+     0.20%  [kernel.kallsyms]    [k] choose_idle_cpu
+     0.20%  pace_http_gateway    [.] pace::task<std::optional<pace::http1::(anonymous namespace)::parsed_request> >::awaiter::await_resume()
+     0.19%  pace_http_gateway    [.] std::__n4861::coroutine_handle<void> pace::task<std::optional<pace::http1::(anonymous namespace)::parsed_request> >::awaiter::await_suspend<pace::task<void>::promise_type>(std::__n4861::coroutine_handle<pace::task<void>::promise_type>)
+     0.19%  [kernel.kallsyms]    [k] ktime_get_seconds
+     0.18%  [kernel.kallsyms]    [k] tcp_inbound_hash
+     0.18%  [kernel.kallsyms]    [k] __mod_timer
+     0.18%  [kernel.kallsyms]    [k] sk_forced_mem_schedule
+     0.18%  [kernel.kallsyms]    [k] bpf_lsm_socket_sock_rcv_skb
+     0.18%  [kernel.kallsyms]    [k] loopback_xmit
+     0.18%  [kernel.kallsyms]    [k] apparmor_socket_recvmsg
+     0.18%  pace_http_gateway    [.] std::__n4861::coroutine_handle<void> pace::task<unsigned long>::awaiter::await_suspend<pace::task<std::optional<std::basic_string_view<char, std::char_traits<char> > > >::promise_type>(std::__n4861::coroutine_handle<pace::task<std::optional<std::basic_string_view<char, std::char_traits<char> > > >::promise_type>)
+     0.18%  [kernel.kallsyms]    [k] validate_xmit_skb
+     0.18%  [kernel.kallsyms]    [k] x2apic_send_IPI
+     0.18%  [kernel.kallsyms]    [k] apparmor_ip_postroute
+     0.18%  pace_http_gateway    [.] std::__n4861::coroutine_handle<void> pace::task<pace::http::response>::awaiter::await_suspend<pace::task<void>::promise_type>(std::__n4861::coroutine_handle<pace::task<void>::promise_type>)
+     0.18%  pace_http_gateway    [.] pace::http::response::~response()
+     0.18%  libc.so.6            [.] 0x000000000016aae4
+     0.18%  pace_http_gateway    [.] pace::task<void>::awaiter::await_resume()
+     0.18%  pace_http_gateway    [.] pace::http::header_map::get(std::basic_string_view<char, std::char_traits<char> >) const
+     0.17%  [kernel.kallsyms]    [k] __xfrm_policy_check2.constprop.0
+     0.17%  [kernel.kallsyms]    [k] enqueue_to_backlog
+     0.17%  [kernel.kallsyms]    [k] __local_bh_enable_ip
+     0.17%  pace_http_gateway    [.] std::basic_string_view<char, std::char_traits<char> >::compare(std::basic_string_view<char, std::char_traits<char> >) const
+     0.17%  pace_http_gateway    [.] pace::cancellation_registration::cancellation_registration(pace::cancellation_token const&, pace::unique_function<void ()>)
+     0.17%  [kernel.kallsyms]    [k] _find_next_bit
+     0.17%  pace_http_gateway    [.] pace::http1::(anonymous namespace)::phase_deadline::check()
+     0.17%  [kernel.kallsyms]    [k] process_backlog
+     0.17%  [kernel.kallsyms]    [k] _find_first_bit
+     0.17%  pace_http_gateway    [.] pace::http::router::select(pace::http::request const&, std::basic_string_view<char, std::char_traits<char> >, std::span<pace::http::router::route const, 18446744073709551615ul>*) const
+     0.17%  libstdc++.so.6.0.33  [.] operator delete(void*)
+     0.16%  [kernel.kallsyms]    [k] tcp_poll
+     0.16%  [kernel.kallsyms]    [k] lock_sock_nested
+     0.16%  [kernel.kallsyms]    [k] __x64_sys_recvfrom
+     0.16%  [kernel.kallsyms]    [k] ktime_get
+     0.16%  [kernel.kallsyms]    [k] inet_sendmsg
+     0.16%  [kernel.kallsyms]    [k] cubictcp_cong_avoid
+     0.16%  libc.so.6            [.] 0x000000000008f3a8
+     0.16%  [kernel.kallsyms]    [k] tcp_data_ecn_check
+     0.16%  [kernel.kallsyms]    [k] __sk_mem_raise_allocated
+     0.16%  [kernel.kallsyms]    [k] tcp_event_new_data_sent
+     0.15%  [kernel.kallsyms]    [k] sk_filter_trim_cap
+     0.15%  [kernel.kallsyms]    [k] tcp_rearm_rto
+     0.15%  pace_http_gateway    [.] std::__n4861::coroutine_handle<void> pace::task<void>::awaiter::await_suspend<pace::task<bool>::promise_type>(std::__n4861::coroutine_handle<pace::task<bool>::promise_type>)
+     0.15%  [kernel.kallsyms]    [k] tcp_send_delayed_ack
+     0.15%  [kernel.kallsyms]    [k] do_softirq.part.0
+     0.15%  [kernel.kallsyms]    [k] tcp_sendmsg
+     0.15%  [kernel.kallsyms]    [k] tcp_replace_ts_recent
+     0.14%  libc.so.6            [.] 0x000000000016b500
+     0.14%  [kernel.kallsyms]    [k] raw_local_deliver
+     0.14%  [kernel.kallsyms]    [k] eth_type_trans
+     0.14%  [kernel.kallsyms]    [k] tcp_urg
+     0.14%  [kernel.kallsyms]    [k] __css_rstat_updated
+     0.14%  [kernel.kallsyms]    [k] tcp_update_pacing_rate
+     0.14%  libc.so.6            [.] 0x000000000008f3a7
+     0.14%  [kernel.kallsyms]    [k] ep_autoremove_wake_function
+     0.14%  [kernel.kallsyms]    [k] apparmor_socket_sock_rcv_skb
+     0.14%  [kernel.kallsyms]    [k] entry_SYSCALL_64_safe_stack
+     0.14%  libc.so.6            [.] 0x000000000016b743
+     0.14%  [kernel.kallsyms]    [k] tcp_do_parse_auth_options
+     0.13%  [kernel.kallsyms]    [k] sock_rfree
+     0.13%  [kernel.kallsyms]    [k] tcp_rcv_space_adjust
+     0.13%  [kernel.kallsyms]    [k] kmalloc_reserve
+     0.13%  libc.so.6            [.] 0x00000000000a0284
+     0.13%  [kernel.kallsyms]    [k] ipv4_mtu
+     0.13%  [kernel.kallsyms]    [k] sock_poll
+     0.13%  libstdc++.so.6.0.33  [.] std::__detail::_List_node_base::_M_hook(std::__detail::_List_node_base*)
+     0.13%  [kernel.kallsyms]    [k] __netif_receive_skb
+     0.13%  [kernel.kallsyms]    [k] _raw_spin_lock_bh
+     0.13%  [kernel.kallsyms]    [k] netif_rx_internal
+     0.13%  pace_http_gateway    [.] pace::io_context::stopped() const
+     0.11%  [kernel.kallsyms]    [k] tcp_stream_alloc_skb
+     0.11%  pace_http_gateway    [.] pace::task<bool> pace::http1::(anonymous namespace)::write_response<pace::tcp::stream>(pace::tcp::stream&, pace::http::response&, bool&, bool, bool, pace::http1::server_options const&)
+     0.11%  libstdc++.so.6.0.33  [.] std::chrono::_V2::steady_clock::now()
+     0.11%  [kernel.kallsyms]    [k] __usecs_to_jiffies
+     0.11%  pace_http_gateway    [.] std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >::erase(unsigned long, unsigned long) [clone .isra.0]
+     0.11%  [kernel.kallsyms]    [k] __list_add_valid_or_report
+     0.11%  libc.so.6            [.] 0x000000000016ad80
+     0.11%  [kernel.kallsyms]    [k] dev_hard_start_xmit
+     0.11%  [kernel.kallsyms]    [k] _copy_to_iter
+     0.10%  pace_http_gateway    [.] decltype(auto) std::__do_visit<void, std::__detail::__variant::_Variant_storage<false, std::monostate, pace::http::header_field, std::vector<pace::http::header_field, std::allocator<pace::http::header_field> > >::_M_reset()::{lambda(auto:1&&)#1}, std::variant<std::monostate, pace::http::header_field, std::vector<pace::http::header_field, std::allocator<pace::http::header_field> > >&>(std::__detail::__variant::_Variant_storage<false, std::monostate, pace::http::header_field, std::vector<pace::http::header_field, std::allocator<pace::http::header_field> > >::_M_reset()::{lambda(auto:1&&)#1}&&, std::variant<std::monostate, pace::http::header_field, std::vector<pace::http::header_field, std::allocator<pace::http::header_field> > >&) [clone .isra.0]
+     0.10%  pace_http_gateway    [.] pace::task<std::optional<pace::http1::(anonymous namespace)::parsed_request> > pace::http1::(anonymous namespace)::read_request_head<pace::tcp::stream>(pace::tcp::stream&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >&, pace::http1::limits, bool&, pace::deadline)
+     0.10%  pace_http_gateway    [.] pace::task<unsigned long>::awaiter::await_resume()
+     0.10%  pace_http_gateway    [.] std::__n4861::coroutine_handle<void> pace::task<bool>::awaiter::await_suspend<pace::task<void>::promise_type>(std::__n4861::coroutine_handle<pace::task<void>::promise_type>)
+     0.10%  [kernel.kallsyms]    [k] security_sock_rcv_skb
+     0.10%  [kernel.kallsyms]    [k] ip_rcv
+     0.10%  libc.so.6            [.] 0x000000000016b74c
+     0.10%  [kernel.kallsyms]    [k] __x64_sys_sendto
+     0.10%  [kernel.kallsyms]    [k] is_vmalloc_addr
+     0.10%  [kernel.kallsyms]    [k] fpregs_assert_state_consistent
+     0.10%  [kernel.kallsyms]    [k] kmem_cache_free
+     0.10%  libc.so.6            [.] 0x000000000016ab14
+     0.10%  [kernel.kallsyms]    [k] release_sock
+     0.10%  libc.so.6            [.] 0x000000000016b73f
+     0.10%  [kernel.kallsyms]    [k] mem_cgroup_sk_charge
+     0.10%  [kernel.kallsyms]    [k] __copy_skb_header
+     0.09%  libc.so.6            [.] 0x000000000016b50d
+     0.09%  [kernel.kallsyms]    [k] ip_skb_dst_mtu
+     0.09%  libc.so.6            [.] 0x000000000016b73a
+     0.09%  pace_http_gateway    [.] pace::task<std::optional<std::basic_string_view<char, std::char_traits<char> > > > pace::http1::(anonymous namespace)::read_head<pace::tcp::stream>(pace::tcp::stream&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >&, pace::http1::limits, bool*, bool*)
+     0.09%  [kernel.kallsyms]    [k] post_alloc_hook
+     0.09%  libc.so.6            [.] 0x00000000000a1b50
+     0.09%  libc.so.6            [.] 0x000000000016e361
+     0.09%  libc.so.6            [.] pthread_cond_destroy
+     0.09%  pace_http_gateway    [.] std::_Function_handler<void (), pace::http1::(anonymous namespace)::phase_deadline::start<pace::tcp::stream>(pace::tcp::stream&, std::optional<std::chrono::duration<long, std::ratio<1l, 1000l> > >, pace::cancellation_source*)::{lambda()#1}>::_M_manager(std::_Any_data&, std::_Any_data const&, std::_Manager_operation)
+     0.08%  libc.so.6            [.] 0x000000000016aac0
+     0.08%  libc.so.6            [.] 0x00000000000a12db
+     0.08%  [kernel.kallsyms]    [k] hook_socket_sendmsg
+     0.08%  libstdc++.so.6.0.33  [.] malloc@plt
+     0.08%  pace_http_gateway    [.] pace::socket_completion_access::enabled(pace::io_context const&, bool)
+     0.08%  pace_http_gateway    [.] pace::http1::(anonymous namespace)::write_response(pace::http1::(anonymous namespace)::write_response<pace::tcp::stream>(pace::tcp::stream&, pace::http::response&, bool&, bool, bool, pace::http1::server_options const&)::_ZN4pace5http112_GLOBAL__N_114write_responseINS_3tcp6streamEEENS_4taskIbEERT_RNS_4http8responseERbbbRKNS0_14server_optionsE.Frame*) [clone .destroy]
+     0.08%  pace_http_gateway    [.] pace::io_context::io_awaiter::resume_error()
+     0.08%  libc.so.6            [.] 0x00000000000a134a
+     0.08%  pace_http_gateway    [.] pace::cancellation_token::throw_if_cancelled() const
+     0.08%  [kernel.kallsyms]    [k] validate_xmit_xfrm
+     0.08%  libc.so.6            [.] pthread_mutex_unlock
+     0.08%  [kernel.kallsyms]    [k] tcp_update_skb_after_send
+     0.08%  [kernel.kallsyms]    [k] _copy_from_iter
+     0.08%  [kernel.kallsyms]    [k] __x86_indirect_thunk_rax
+     0.08%  libc.so.6            [.] 0x000000000016b735
+     0.08%  [kernel.kallsyms]    [k] enqueue_timer
+     0.08%  pace_http_gateway    [.] pace::(anonymous namespace)::native_poller::wait(std::span<pace::poll_event, 18446744073709551615ul>, int)
+     0.08%  [kernel.kallsyms]    [k] fput
+     0.08%  [kernel.kallsyms]    [k] tcp_newly_delivered
+     0.08%  [kernel.kallsyms]    [k] tcp_options_write
+     0.08%  [kernel.kallsyms]    [k] inet_recvmsg
+     0.08%  [kernel.kallsyms]    [k] prandom_u32_state
+     0.07%  libc.so.6            [.] 0x000000000016b07d
+     0.07%  pace_http_gateway    [.] bool std::operator==<char, std::char_traits<char>, std::allocator<char> >(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, char const*)
+     0.07%  pace_http_gateway    [.] pace::http1::(anonymous namespace)::validate_output_field(pace::http::header_field const&)
+     0.07%  pace_http_gateway    [.] std::_Sp_counted_base<(__gnu_cxx::_Lock_policy)2>::_M_release()
+     0.07%  libc.so.6            [.] 0x00000000000a03b1
+     0.07%  [kernel.kallsyms]    [k] tcp_established_options
+     0.07%  [kernel.kallsyms]    [k] tcp_rate_skb_delivered.part.0
+     0.07%  pace_http_gateway    [.] memcpy@plt
+     0.07%  libc.so.6            [.] 0x000000000016b6b9
+     0.07%  pace_http_gateway    [.] pace::tcp::stream::read_some(std::span<std::byte, 18446744073709551615ul>)
+     0.07%  libc.so.6            [.] 0x00000000000a1bae
+     0.07%  libc.so.6            [.] 0x000000000016b6b4
+     0.07%  [kernel.kallsyms]    [k] __ip_finish_output
+     0.07%  [kernel.kallsyms]    [k] tcp_in_ack_event
+     0.07%  [kernel.kallsyms]    [k] bpf_skops_write_hdr_opt.isra.0
+     0.07%  [kernel.kallsyms]    [k] get_page_from_freelist
+     0.07%  [kernel.kallsyms]    [k] __netif_rx
+     0.07%  pace_http_gateway    [.] pace::task<std::optional<std::basic_string_view<char, std::char_traits<char> > > >::awaiter::await_resume()
+     0.07%  pace_http_gateway    [.] std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >::find(char const*, unsigned long, unsigned long) const [clone .isra.0]
+     0.07%  pace_http_gateway    [.] pace::http1::(anonymous namespace)::reason(unsigned int)
+     0.07%  [kernel.kallsyms]    [k] __netif_receive_skb_one_core
+     0.07%  libc.so.6            [.] 0x00000000000a15a0
+     0.07%  [kernel.kallsyms]    [k] __zone_watermark_ok
+     0.07%  [kernel.kallsyms]    [k] __sk_mem_schedule
+     0.07%  [kernel.kallsyms]    [k] tcp_measure_rcv_mss
+     0.07%  pace_http_gateway    [.] std::__shared_count<(__gnu_cxx::_Lock_policy)2>::operator=(std::__shared_count<(__gnu_cxx::_Lock_policy)2> const&) [clone .isra.0]
+     0.07%  [kernel.kallsyms]    [k] refill_stock
+     0.07%  [kernel.kallsyms]    [k] __napi_poll
+     0.07%  pace_http_gateway    [.] pace::io_context::timer_handle::cancel()
+     0.07%  [kernel.kallsyms]    [k] kfree
+     0.06%  [kernel.kallsyms]    [k] __wake_up_sync_key
+     0.06%  libc.so.6            [.] 0x00000000000a16a0
+     0.06%  pace_http_gateway    [.] strlen@plt
+     0.06%  [kernel.kallsyms]    [k] native_send_call_func_single_ipi
+     0.06%  [kernel.kallsyms]    [k] __ip_local_out
+     0.06%  [kernel.kallsyms]    [k] tcp_rate_check_app_limited
+     0.06%  [kernel.kallsyms]    [k] backlog_lock_irq_save
+     0.06%  libc.so.6            [.] 0x000000000016b6be
+     0.06%  [kernel.kallsyms]    [k] rb_erase
+     0.06%  [kernel.kallsyms]    [k] __wake_up_sync
+     0.06%  pace_http_gateway    [.] std::vector<std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >, std::allocator<std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > > >::~vector()
+     0.06%  [kernel.kallsyms]    [k] cpus_share_cache
+     0.06%  pace_http_gateway    [.] pace::http1::(anonymous namespace)::consume_buffered_body(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >&, pace::http1::(anonymous namespace)::framing const&, pace::http1::limits, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >&) [clone .isra.0]
+     0.06%  [kernel.kallsyms]    [k] ip_send_check
+     0.06%  libc.so.6            [.] recv
+     0.06%  [kernel.kallsyms]    [k] inet_send_prepare
+     0.06%  libc.so.6            [.] 0x000000000016aae8
+     0.06%  [kernel.kallsyms]    [k] entry_SYSCALL_64_after_hwframe
+     0.06%  pace_http_gateway    [.] std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >::basic_string(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >&&)
+     0.06%  libc.so.6            [.] 0x000000000016b6da
+     0.06%  [kernel.kallsyms]    [k] asym_fits_cpu
+     0.06%  libc.so.6            [.] 0x000000000016b079
+     0.06%  [kernel.kallsyms]    [k] sock_recvmsg
+     0.06%  libc.so.6            [.] 0x000000000016b756
+     0.06%  [kernel.kallsyms]    [k] tcp_recvmsg
+     0.06%  libc.so.6            [.] 0x000000000016b75a
+     0.06%  [kernel.kallsyms]    [k] netif_skb_features
+     0.06%  [kernel.kallsyms]    [k] tcp_tso_segs
+     0.06%  [kernel.kallsyms]    [k] __tcp_select_window
+     0.06%  libstdc++.so.6.0.33  [.] free@plt
+     0.06%  pace_http_gateway    [.] pace::net::socket_state(pace::io_context const&, int, bool)
+     0.06%  [kernel.kallsyms]    [k] nf_hook_slow
+     0.06%  pace_http_gateway    [.] std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >::operator=(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >&&) [clone .isra.0]
+     0.05%  [kernel.kallsyms]    [k] tcp_try_rmem_schedule
+     0.05%  [kernel.kallsyms]    [k] __alloc_frozen_pages_noprof
+     0.05%  libstdc++.so.6.0.33  [.] std::condition_variable::condition_variable()
+     0.05%  [kernel.kallsyms]    [k] __sk_mem_reduce_allocated
+     0.05%  [kernel.kallsyms]    [k] kfree_skbmem
+     0.04%  pace_http_gateway    [.] pace::tcp::stream::read_impl(pace::tcp::stream::read_impl<false>(std::span<std::byte, 18446744073709551615ul>, bool)::_ZN4pace3tcp6stream9read_implILb0EEENS_4taskINSt11conditionalIXT_ENS_6resultImEEmE4typeEEESt4spanISt4byteLm18446744073709551615EEb.Frame*) [clone .destroy]
+     0.04%  [kernel.kallsyms]    [k] tcp_grow_window
+     0.04%  libc.so.6            [.] 0x000000000016b767
+     0.04%  libstdc++.so.6.0.33  [.] std::__detail::_List_node_base::_M_unhook()
+     0.04%  libc.so.6            [.] 0x000000000016e365
+     0.04%  [kernel.kallsyms]    [k] security_socket_recvmsg
+     0.04%  pace_http_gateway    [.] pace::http1::(anonymous namespace)::read_request_head(pace::http1::(anonymous namespace)::read_request_head<pace::tcp::stream>(pace::tcp::stream&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >&, pace::http1::limits, bool&)::_ZN4pace5http112_GLOBAL__N_117read_request_headINS_3tcp6streamEEENS_4taskISt8optionalINS1_14parsed_requestEEEERT_RNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEENS0_6limitsERb.Frame*) [clone .actor] [clone .constprop.0]
+     0.04%  [kernel.kallsyms]    [k] ___task_rq_lock
+     0.04%  [vdso]               [.] 0x000000000000096a
+     0.04%  [kernel.kallsyms]    [k] __pi_memset
+     0.04%  [kernel.kallsyms]    [k] __tcp_cleanup_rbuf
+     0.04%  [vdso]               [.] 0x0000000000000972
+     0.04%  libc.so.6            [.] 0x000000000008f34d
+     0.04%  [kernel.kallsyms]    [k] tcp_push
+     0.04%  libc.so.6            [.] 0x000000000008f353
+     0.04%  libc.so.6            [.] 0x000000000016b521
+     0.04%  [kernel.kallsyms]    [k] apparmor_socket_sendmsg
+     0.04%  [vdso]               [.] 0x0000000000000922
+     0.04%  pace_http_gateway    [.] std::_Rb_tree_iterator<std::pair<unsigned long const, pace::io_context::cancellation_records::record> > std::_Rb_tree<unsigned long, std::pair<unsigned long const, pace::io_context::cancellation_records::record>, std::_Select1st<std::pair<unsigned long const, pace::io_context::cancellation_records::record> >, std::less<unsigned long>, std::allocator<std::pair<unsigned long const, pace::io_context::cancellation_records::record> > >::_M_emplace_hint_unique<std::piecewise_construct_t const&, std::tuple<unsigned long const&>, std::tuple<> >(std::_Rb_tree_const_iterator<std::pair<unsigned long const, pace::io_context::cancellation_records::record> >, std::piecewise_construct_t const&, std::tuple<unsigned long const&>&&, std::tuple<>&&)
+     0.04%  pace_http_gateway    [.] operator delete(void*, unsigned long)@plt
+     0.04%  [vdso]               [.] 0x0000000000000952
+     0.04%  [kernel.kallsyms]    [k] prep_compound_page
+     0.04%  [kernel.kallsyms]    [k] kvm_sched_clock_read
+     0.04%  libc.so.6            [.] 0x000000000009747e
+     0.03%  [kernel.kallsyms]    [k] update_rq_clock
+     0.03%  pace_http_gateway    [.] pace::http1::(anonymous namespace)::managed_field(std::basic_string_view<char, std::char_traits<char> >)
+     0.03%  [kernel.kallsyms]    [k] mutex_lock
+     0.03%  [vdso]               [.] 0x000000000000096d
+     0.03%  [kernel.kallsyms]    [k] tcp_v4_do_rcv
+     0.03%  libc.so.6            [.] 0x000000000016b6d5
+     0.03%  pace_http_gateway    [.] pace::io_context::io_awaiter::~io_awaiter()
+     0.03%  libc.so.6            [.] 0x000000000016ab1e
+     0.03%  libc.so.6            [.] 0x000000000016ae54
+     0.03%  libc.so.6            [.] 0x000000000016b556
+     0.03%  libc.so.6            [.] 0x000000000016b586
+     0.03%  [kernel.kallsyms]    [k] ipv4_dst_check
+     0.03%  [kernel.kallsyms]    [k] mod_timer
+     0.03%  libc.so.6            [.] 0x000000000016b562
+     0.03%  [kernel.kallsyms]    [k] ip_local_deliver
+     0.03%  libc.so.6            [.] 0x000000000016b69b
+     0.03%  [kernel.kallsyms]    [k] _raw_spin_unlock_bh
+     0.03%  [kernel.kallsyms]    [k] tomoyo_socket_sendmsg_permission
+     0.03%  [kernel.kallsyms]    [k] tcp_v4_fill_cb
+     0.03%  pace_http_gateway    [.] pace::io_context::cancellation_handle::~cancellation_handle()
+     0.03%  libc.so.6            [.] 0x00000000000a1d71
+     0.03%  libc.so.6            [.] 0x00000000000a15f1
+     0.03%  libc.so.6            [.] 0x000000000016b569
+     0.03%  [kernel.kallsyms]    [k] qdisc_pkt_len_segs_init
+     0.03%  libc.so.6            [.] 0x00000000000a11fa
+     0.03%  libc.so.6            [.] 0x000000000016b6d0
+     0.03%  [kernel.kallsyms]    [k] __tcp_push_pending_frames
+     0.03%  [kernel.kallsyms]    [k] __sk_dst_check
+     0.03%  libc.so.6            [.] 0x000000000016b6b0
+     0.03%  libc.so.6            [.] 0x000000000016b751
+     0.03%  [kernel.kallsyms]    [k] import_ubuf
+     0.03%  [kernel.kallsyms]    [k] __rmqueue_pcplist
+     0.03%  libc.so.6            [.] 0x000000000016b5d7
+     0.03%  [kernel.kallsyms]    [k] __x64_sys_epoll_wait
+     0.03%  libc.so.6            [.] 0x000000000016b540
+     0.03%  libc.so.6            [.] 0x000000000016e4a6
+     0.03%  [kernel.kallsyms]    [k] ip_local_deliver_finish
+     0.03%  [kernel.kallsyms]    [k] skb_csum_hwoffload_help
+     0.03%  [kernel.kallsyms]    [k] mem_cgroup_sk_uncharge
+     0.03%  libc.so.6            [.] 0x000000000016e340
+     0.03%  libc.so.6            [.] 0x000000000016b6de
+     0.03%  pace_http_gateway    [.] std::basic_string_view<char, std::char_traits<char> >::substr(unsigned long, unsigned long) const [clone .isra.0]
+     0.03%  [kernel.kallsyms]    [k] tcp_skb_entail
+     0.03%  [kernel.kallsyms]    [k] page_counter_try_charge
+     0.03%  libstdc++.so.6.0.33  [.] operator delete(void*)@plt
+     0.03%  libc.so.6            [.] 0x00000000000a01c6
+     0.03%  [kernel.kallsyms]    [k] tcp_ack_tstamp
+     0.03%  libc.so.6            [.] 0x000000000009eb09
+     0.03%  pace_http_gateway    [.] pace::http1::(anonymous namespace)::write_response(pace::http1::(anonymous namespace)::write_response<pace::tcp::stream>(pace::tcp::stream&, pace::http::response&, bool&, bool, bool, pace::http1::server_options const&)::_ZN4pace5http112_GLOBAL__N_114write_responseINS_3tcp6streamEEENS_4taskIbEERT_RNS_4http8responseERbbbRKNS0_14server_optionsE.Frame*) [clone .actor] [clone .constprop.0]
+     0.03%  [kernel.kallsyms]    [k] __raw_callee_save___kvm_vcpu_is_preempted
+     0.03%  [kernel.kallsyms]    [k] tcp_delack_max
+     0.03%  pace_http_gateway    [.] void pace::unique_function<void ()>::move_target<pace::io_context::on_cancel(pace::cancellation_token, pace::unique_function<void (std::error_code)>)::{lambda()#1}>(pace::unique_function<void ()>::storage&, pace::unique_function<void ()>::storage&)
+     0.03%  libc.so.6            [.] 0x00000000000a1240
+     0.03%  libc.so.6            [.] 0x000000000016e4a1
+     0.03%  [kernel.kallsyms]    [k] __kfree_skb
+     0.03%  libc.so.6            [.] 0x000000000016b545
+     0.03%  pace_http_gateway    [.] pace::io_context::timer_handle::~timer_handle()
+     0.03%  pace_http_gateway    [.] pace::task<bool>::awaiter::await_resume()
+     0.02%  [kernel.kallsyms]    [k] psi_group_change
+     0.02%  [kernel.kallsyms]    [k] update_curr
+     0.02%  [kernel.kallsyms]    [k] __dequeue_task
+     0.02%  [kernel.kallsyms]    [k] sched_clock_cpu
+     0.01%  [kernel.kallsyms]    [k] perf_event_task_tick
+     0.01%  [kernel.kallsyms]    [k] free_tail_page_prepare
+     0.01%  [kernel.kallsyms]    [k] propagate_entity_load_avg
+     0.01%  libc.so.6            [.] 0x000000000016b5a7
+     0.01%  [kernel.kallsyms]    [k] _raw_spin_unlock_irqrestore
+     0.01%  libc.so.6            [.] 0x000000000016b771
+     0.01%  [kernel.kallsyms]    [k] netdev_core_pick_tx
+     0.01%  [kernel.kallsyms]    [k] tcp_wmem_schedule
+     0.01%  libc.so.6            [.] 0x00000000000a1e01
+     0.01%  libc.so.6            [.] 0x000000000009edc6
+     0.01%  libstdc++.so.6.0.33  [.] operator delete(void*, unsigned long)
+     0.01%  libc.so.6            [.] 0x000000000016b5dd
+     0.01%  pace_http_gateway    [.] pace::ascii::iequals(std::basic_string_view<char, std::char_traits<char> >, std::basic_string_view<char, std::char_traits<char> >) [clone .constprop.1]
+     0.01%  [kernel.kallsyms]    [k] lock_timer_base
+     0.01%  [kernel.kallsyms]    [k] sched_tick
+     0.01%  [kernel.kallsyms]    [k] tcp_data_ready
+     0.01%  libc.so.6            [.] 0x000000000016b682
+     0.01%  libc.so.6            [.] 0x00000000000974c4
+     0.01%  libc.so.6            [.] 0x000000000016b0b3
+     0.01%  libc.so.6            [.] 0x000000000016aad0
+     0.01%  libc.so.6            [.] 0x000000000016b705
+     0.01%  libc.so.6            [.] 0x000000000016b580
+     0.01%  libc.so.6            [.] 0x000000000009e396
+     0.01%  libc.so.6            [.] 0x00000000000a01fc
+     0.01%  pace_http_gateway    [.] operator delete(void*)@plt
+     0.01%  pace_http_gateway    [.] pace::poller::wait(std::span<pace::poll_event, 18446744073709551615ul>, int)
+     0.01%  libc.so.6            [.] 0x00000000000a15f4
+     0.01%  libc.so.6            [.] 0x00000000000a0ffd
+     0.01%  libc.so.6            [.] 0x00000000000a1dd4
+     0.01%  [kernel.kallsyms]    [k] native_apic_msr_eoi
+     0.01%  [kernel.kallsyms]    [k] skb_copy_datagram_iter
+     0.01%  libc.so.6            [.] 0x00000000000a02e0
+     0.01%  libc.so.6            [.] 0x00000000000a1001
+     0.01%  [kernel.kallsyms]    [k] __calc_smp_shares
+     0.01%  [kernel.kallsyms]    [k] tcp_small_queue_check.isra.0
+     0.01%  [vdso]               [.] 0x0000000000000910
+     0.01%  [vdso]               [.] 0x0000000000000957
+     0.01%  libc.so.6            [.] 0x00000000000a1337
+     0.01%  libc.so.6            [.] 0x00000000000a1dcd
+     0.01%  libc.so.6            [.] 0x000000000016b730
+     0.01%  libc.so.6            [.] 0x00000000000a03a4
+     0.01%  [kernel.kallsyms]    [k] ktime_get_ts64
+     0.01%  [kernel.kallsyms]    [k] psi_task_switch
+     0.01%  libc.so.6            [.] 0x00000000000a03f0
+     0.01%  [kernel.kallsyms]    [k] skb_push
+     0.01%  libc.so.6            [.] 0x00000000000a11c3
+     0.01%  libc.so.6            [.] 0x00000000000a0401
+     0.01%  libc.so.6            [.] 0x000000000016b595
+     0.01%  libc.so.6            [.] 0x000000000016b081
+     0.01%  libc.so.6            [.] 0x000000000016ae61
+     0.01%  [kernel.kallsyms]    [k] sk_page_frag_refill
+     0.01%  [kernel.kallsyms]    [k] run_posix_cpu_timers
+     0.01%  libc.so.6            [.] 0x000000000016b65c
+     0.01%  [kernel.kallsyms]    [k] ep_done_scan
+     0.01%  libc.so.6            [.] 0x000000000009e39a
+     0.01%  libc.so.6            [.] 0x000000000008f3c4
+     0.01%  libc.so.6            [.] 0x000000000016b5b6
+     0.01%  [kernel.kallsyms]    [k] __pcs_replace_full_main
+     0.01%  pace_http_gateway    [.] pace::io_context::cancellation_handle::cancellation_handle(pace::io_context::cancellation_handle&&)
+     0.01%  libc.so.6            [.] 0x000000000009e390
+     0.01%  [kernel.kallsyms]    [k] _raw_spin_unlock_irq
+     0.01%  libc.so.6            [.] epoll_wait
+     0.01%  [kernel.kallsyms]    [k] __x86_indirect_thunk_rcx
+     0.01%  libc.so.6            [.] 0x00000000000a03f6
+     0.01%  libstdc++.so.6.0.33  [.] clock_gettime@plt
+     0.01%  libc.so.6            [.] 0x00000000000a01a0
+     0.01%  pace_http_gateway    [.] void pace::unique_function<void (std::error_code)>::move_target<pace::io_context::io_awaiter::await_suspend<pace::task<unsigned long>::promise_type>(std::__n4861::coroutine_handle<pace::task<unsigned long>::promise_type>)::{lambda(std::error_code)#1}>(pace::unique_function<void (std::error_code)>::storage&, pace::unique_function<void (std::error_code)>::storage&)
+     0.01%  libc.so.6            [.] 0x000000000009eb61
+     0.01%  pace_http_gateway    [.] pace::http::detail::routing_handler::authority_status(pace::http::request const&) const
+     0.01%  pace_http_gateway    [.] pace::http1::(anonymous namespace)::read_request_head(pace::http1::(anonymous namespace)::read_request_head<pace::tcp::stream>(pace::tcp::stream&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >&, pace::http1::limits, bool&)::_ZN4pace5http112_GLOBAL__N_117read_request_headINS_3tcp6streamEEENS_4taskISt8optionalINS1_14parsed_requestEEEERT_RNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEENS0_6limitsERb.Frame*) [clone .destroy]
+     0.01%  libc.so.6            [.] 0x00000000000a02fb
+     0.01%  [kernel.kallsyms]    [k] sched_clock_noinstr
+     0.01%  pace_http_gateway    [.] std::_V2::system_category()@plt
+     0.01%  [kernel.kallsyms]    [k] scx_allow_ttwu_queue
+     0.01%  libc.so.6            [.] 0x000000000009ed95
+     0.01%  pace_http_gateway    [.] std::condition_variable::~condition_variable()@plt
+     0.01%  libc.so.6            [.] 0x000000000016b527
+     0.01%  [kernel.kallsyms]    [k] sk_reset_timer
+     0.01%  libc.so.6            [.] 0x000000000016b065
+     0.01%  libc.so.6            [.] 0x000000000016b52f
+     0.01%  pace_http_gateway    [.] pace::tcp::stream::write_impl(pace::tcp::stream::write_impl<false>(std::span<std::byte const, 18446744073709551615ul>)::_ZN4pace3tcp6stream10write_implILb0EEENS_4taskINSt11conditionalIXT_ENS_6resultIvEEvE4typeEEESt4spanIKSt4byteLm18446744073709551615EE.Frame*) [clone .destroy]
+     0.01%  pace_http_gateway    [.] pthread_mutex_lock@plt
+     0.01%  libc.so.6            [.] 0x000000000009eb30
+     0.01%  [kernel.kallsyms]    [k] restore_regs_and_return_to_kernel
+     0.01%  libc.so.6            [.] 0x00000000000a1168
+     0.01%  libc.so.6            [.] 0x000000000016ab00
+     0.01%  libc.so.6            [.] 0x000000000009eb3d
+     0.01%  [kernel.kallsyms]    [k] tcp_xmit_recovery
+     0.01%  libc.so.6            [.] 0x000000000016b5a0
+     0.01%  libc.so.6            [.] 0x000000000016e369
+     0.01%  libc.so.6            [.] 0x000000000016b51d
+     0.01%  libc.so.6            [.] 0x000000000016b688
+     0.01%  [kernel.kallsyms]    [k] __tcp_ack_snd_check
+     0.01%  libc.so.6            [.] 0x00000000000a028b
+     0.01%  libc.so.6            [.] 0x000000000016b503
+     0.01%  libc.so.6            [.] 0x00000000000a12c0
+     0.01%  [vdso]               [.] 0x0000000000000937
+     0.01%  libc.so.6            [.] 0x000000000016b060
+     0.01%  [kernel.kallsyms]    [k] ip_local_out
+     0.01%  [kernel.kallsyms]    [k] call_function_single_prep_ipi
+     0.01%  libc.so.6            [.] 0x00000000000a02f8
+     0.01%  pace_http_gateway    [.] std::__detail::_List_node_base::_M_hook(std::__detail::_List_node_base*)@plt
+     0.01%  libc.so.6            [.] 0x00000000000a1624
+     0.01%  [kernel.kallsyms]    [k] perf_adjust_freq_unthr_context
+     0.01%  [kernel.kallsyms]    [k] detach_if_pending
+     0.01%  libc.so.6            [.] 0x00000000000a1860
+     0.01%  libc.so.6            [.] 0x000000000016aace
+     0.01%  libc.so.6            [.] 0x000000000016b06e
+     0.01%  libc.so.6            [.] 0x000000000016b598
+     0.01%  libc.so.6            [.] 0x0000000000097482
+     0.01%  libc.so.6            [.] 0x000000000008f3cd
+     0.01%  libc.so.6            [.] 0x00000000000a1d3a
+     0.01%  [kernel.kallsyms]    [k] alloc_pages_noprof
+     0.01%  libc.so.6            [.] 0x000000000016b70f
+     0.01%  [kernel.kallsyms]    [k] check_stack_object
+     0.01%  libc.so.6            [.] 0x00000000000a1760
+     0.01%  libc.so.6            [.] 0x00000000000a12d8
+     0.01%  libc.so.6            [.] 0x00000000000a1642
+     0.01%  libc.so.6            [.] 0x000000000016aaf2
+     0.01%  libc.so.6            [.] 0x000000000016aaf5
+     0.01%  [kernel.kallsyms]    [k] default_wake_function
+     0.01%  pace_http_gateway    [.] pace::io_context::current()
+     0.01%  libc.so.6            [.] 0x000000000016ae66
+     0.01%  libc.so.6            [.] 0x00000000000a01ee
+     0.01%  libc.so.6            [.] 0x00000000000a1be8
+     0.01%  [kernel.kallsyms]    [k] skb_release_head_state
+     0.01%  [kernel.kallsyms]    [k] alloc_pages_mpol
+     0.01%  libc.so.6            [.] 0x000000000009eaf0
+     0.01%  [kernel.kallsyms]    [k] tcp_rcv_sne_update
+     0.01%  pace_http_gateway    [.] send@plt
+     0.01%  [kernel.kallsyms]    [k] schedule_hrtimeout_range_clock
+     0.01%  [kernel.kallsyms]    [k] hrtimer_try_to_cancel.part.0
+     0.01%  [kernel.kallsyms]    [k] rb_erase_linked
+     0.01%  [kernel.kallsyms]    [k] dequeue_task_fair
+     0.01%  [kernel.kallsyms]    [k] cpuacct_charge
+     0.01%  pace_http_gateway    [.] recv@plt
+     0.01%  [kernel.kallsyms]    [k] update_cfs_rq_load_avg
+     0.01%  [kernel.kallsyms]    [k] x86_pmu_disable
+     0.01%  [kernel.kallsyms]    [k] schedule_hrtimeout_range
+     0.00%  [kernel.kallsyms]    [k] __irqentry_text_end
+
+

@@ -1,0 +1,315 @@
+{
+  "schema": 1,
+  "measured_at": "2026-12-05T10:49:01+00:00",
+  "label": "Apple M6, 12 logical CPUs, 16 GiB, macOS 27.2, on AC power, otherwise idle",
+  "repeats": 5,
+  "quick": false,
+  "source": {
+    "revision": "ce8c4c6239bb7e98e2d85b5bcc60d87132e669b4",
+    "describe": "v1.0.0-rc.1-9-gce8c4c62",
+    "status": "?? benchmarks/results/release-1.0.0-rc.1-linux-x86_64/after-fix/\n?? benchmarks/results/release-1.0.0-rc.1-linux-x86_64/nas/final.sh\n?? benchmarks/results/release-1.0.0-rc.1-linux-x86_64/nas/fixrun.sh\n?? benchmarks/results/release-1.0.0-rc.1-linux-x86_64/nas/gwcalls.py\n?? benchmarks/results/release-1.0.0-rc.1-linux-x86_64/nas/gwprof.py\n?? benchmarks/results/release-1.0.0-rc.1-linux-x86_64/nas/plain_calls.py\n?? benchmarks/results/release-1.0.0-rc.1-linux-x86_64/nas/plain_h1.py\n?? benchmarks/results/release-1.0.0-rc.1-linux-x86_64/nas/plain_prof.py\n?? benchmarks/results/release-1.0.0-rc.1-linux-x86_64/nas/plain_sched.py"
+  },
+  "runner": {
+    "script_sha256": "575a9f70d2e558f67a9cb3d5c4a2f806ecd99fa75c68f9996f9a56f1fecbee62",
+    "revision": "ce8c4c6239bb7e98e2d85b5bcc60d87132e669b4"
+  },
+  "host": {
+    "platform": "macOS-27.2.1-arm64-arm-64bit",
+    "machine": "arm64",
+    "python": "3.9.6",
+    "logical_cpus": 12,
+    "details": [
+      "Apple M6",
+      "17179869184"
+    ],
+    "compiler": "Apple clang version 21.0.0 (clang-2100.4.1.1)"
+  },
+  "build_config": "{\n    __toolchains_macosx_arm64 = {\n        \"envs\",\n        \"xcode\",\n        \"yasm\",\n        \"nasm\",\n        \"cuda\",\n        \"rust\",\n        \"go\",\n        \"gfortran\",\n        \"fpc\"\n    },\n    __toolchains_macosx_arm64_host = {\n        \"envs\",\n        \"xcode\",\n        \"yasm\",\n        \"nasm\",\n        \"cuda\",\n        \"rust\",\n        \"go\",\n        \"gfortran\",\n        \"fpc\"\n    },\n    arch = \"arm64\",\n    benchmarks = true,\n    builddir = \"build/baseline\",\n    ccache = true,\n    certificate_compression = \"none\",\n    clean = true,\n    components = true,\n    crypto = \"openssl\",\n    cxxstandard = \"cxx20\",\n    dns = true,\n    examples = false,\n    fuzz = \"none\",\n    header_check = false,\n    host = \"macosx\",\n    http1 = true,\n    http2 = true,\n    http2_backend = \"\",\n    http3 = true,\n    http3_backend = \"\",\n    http_client = true,\n    kind = \"static\",\n    libssl_test_peers = true,\n    mode = \"release\",\n    modules = false,\n    native_tls = \"\",\n    ndk_stdcxx = true,\n    plat = \"macosx\",\n    profiling = false,\n    protocol_benchmarks = true,\n    proxy = false,\n    quic = true,\n    quic_backend = \"\",\n    sanitizers = false,\n    scaling = true,\n    socks5_gssapi = false,\n    tests = false,\n    tls = true,\n    uring = false,\n    websocket = true,\n    xcode = \"/Applications/Xcode.app\"\n}",
+  "suites": {
+    "gateway_components": {
+      "status": "ok",
+      "binary": "$SOURCE/build/baseline/macosx/arm64/release/pace_gateway_components",
+      "binary_sha256": "0daf5a060992c712d9916039f2ecbb8d53f65d033fe030fc2158973128a437c3",
+      "raw": "raw/gateway-components.jsonl",
+      "workloads": {
+        "fnv / 1 workers": [
+          "fnv",
+          "1",
+          "200000"
+        ],
+        "xxh / 1 workers": [
+          "xxh",
+          "1",
+          "200000"
+        ],
+        "shared / 1 workers": [
+          "shared",
+          "1",
+          "200000"
+        ],
+        "local / 1 workers": [
+          "local",
+          "1",
+          "200000"
+        ],
+        "shared / 2 workers": [
+          "shared",
+          "2",
+          "200000"
+        ],
+        "local / 2 workers": [
+          "local",
+          "2",
+          "200000"
+        ],
+        "shared / 4 workers": [
+          "shared",
+          "4",
+          "200000"
+        ],
+        "local / 4 workers": [
+          "local",
+          "4",
+          "200000"
+        ],
+        "shared / 8 workers": [
+          "shared",
+          "8",
+          "200000"
+        ],
+        "local / 8 workers": [
+          "local",
+          "8",
+          "200000"
+        ]
+      },
+      "seconds": 9.5
+    },
+    "http_close": {
+      "status": "ok",
+      "binary": "$SOURCE/build/baseline/macosx/arm64/release/pace_http_close_probe",
+      "binary_sha256": "37f1bd14709b0a8ef48a63dfee8685b8e7f473f1c46537ef60a21798aae32861",
+      "raw": "raw/http-close.jsonl",
+      "workloads": {
+        "tcp / length / peer close +0 ms": [
+          "--transport",
+          "tcp",
+          "--framing",
+          "length",
+          "--connection",
+          "both",
+          "--trials",
+          "20",
+          "--delays-ms",
+          "0",
+          "--certs",
+          "$SOURCE/tests/certs"
+        ],
+        "tcp / length / peer close +10 ms": [
+          "--transport",
+          "tcp",
+          "--framing",
+          "length",
+          "--connection",
+          "both",
+          "--trials",
+          "20",
+          "--delays-ms",
+          "10",
+          "--certs",
+          "$SOURCE/tests/certs"
+        ],
+        "tcp / chunked / peer close +0 ms": [
+          "--transport",
+          "tcp",
+          "--framing",
+          "chunked",
+          "--connection",
+          "both",
+          "--trials",
+          "20",
+          "--delays-ms",
+          "0",
+          "--certs",
+          "$SOURCE/tests/certs"
+        ],
+        "tcp / chunked / peer close +10 ms": [
+          "--transport",
+          "tcp",
+          "--framing",
+          "chunked",
+          "--connection",
+          "both",
+          "--trials",
+          "20",
+          "--delays-ms",
+          "10",
+          "--certs",
+          "$SOURCE/tests/certs"
+        ],
+        "tls / length / peer close +0 ms": [
+          "--transport",
+          "tls",
+          "--framing",
+          "length",
+          "--connection",
+          "both",
+          "--trials",
+          "20",
+          "--delays-ms",
+          "0",
+          "--certs",
+          "$SOURCE/tests/certs"
+        ],
+        "tls / length / peer close +10 ms": [
+          "--transport",
+          "tls",
+          "--framing",
+          "length",
+          "--connection",
+          "both",
+          "--trials",
+          "20",
+          "--delays-ms",
+          "10",
+          "--certs",
+          "$SOURCE/tests/certs"
+        ],
+        "tls / chunked / peer close +0 ms": [
+          "--transport",
+          "tls",
+          "--framing",
+          "chunked",
+          "--connection",
+          "both",
+          "--trials",
+          "20",
+          "--delays-ms",
+          "0",
+          "--certs",
+          "$SOURCE/tests/certs"
+        ],
+        "tls / chunked / peer close +10 ms": [
+          "--transport",
+          "tls",
+          "--framing",
+          "chunked",
+          "--connection",
+          "both",
+          "--trials",
+          "20",
+          "--delays-ms",
+          "10",
+          "--certs",
+          "$SOURCE/tests/certs"
+        ]
+      },
+      "seconds": 11.7
+    },
+    "protocol_multiplex": {
+      "status": "ok",
+      "binary": "$SOURCE/build/baseline/macosx/arm64/release/pace_protocol_multiplex",
+      "binary_sha256": "503a78fa75ed06a05f8251ba1c1801f6e31231a2344e98c1f8d983fbd3afe187",
+      "raw": "raw/protocol-multiplex.jsonl",
+      "workloads": {
+        "h2 / 1 handlers": [
+          "--protocol",
+          "h2",
+          "--handlers",
+          "1",
+          "--streams",
+          "16",
+          "--delay-ms",
+          "10",
+          "--body-bytes",
+          "1024",
+          "--batches",
+          "10",
+          "--certs",
+          "$SOURCE/tests/certs"
+        ],
+        "h2 / 8 handlers": [
+          "--protocol",
+          "h2",
+          "--handlers",
+          "8",
+          "--streams",
+          "16",
+          "--delay-ms",
+          "10",
+          "--body-bytes",
+          "1024",
+          "--batches",
+          "10",
+          "--certs",
+          "$SOURCE/tests/certs"
+        ],
+        "h2tls / 1 handlers": [
+          "--protocol",
+          "h2tls",
+          "--handlers",
+          "1",
+          "--streams",
+          "16",
+          "--delay-ms",
+          "10",
+          "--body-bytes",
+          "1024",
+          "--batches",
+          "10",
+          "--certs",
+          "$SOURCE/tests/certs"
+        ],
+        "h2tls / 8 handlers": [
+          "--protocol",
+          "h2tls",
+          "--handlers",
+          "8",
+          "--streams",
+          "16",
+          "--delay-ms",
+          "10",
+          "--body-bytes",
+          "1024",
+          "--batches",
+          "10",
+          "--certs",
+          "$SOURCE/tests/certs"
+        ],
+        "h3 / 1 handlers": [
+          "--protocol",
+          "h3",
+          "--handlers",
+          "1",
+          "--streams",
+          "16",
+          "--delay-ms",
+          "10",
+          "--body-bytes",
+          "1024",
+          "--batches",
+          "10",
+          "--certs",
+          "$SOURCE/tests/certs"
+        ],
+        "h3 / 8 handlers": [
+          "--protocol",
+          "h3",
+          "--handlers",
+          "8",
+          "--streams",
+          "16",
+          "--delay-ms",
+          "10",
+          "--body-bytes",
+          "1024",
+          "--batches",
+          "10",
+          "--certs",
+          "$SOURCE/tests/certs"
+        ]
+      },
+      "seconds": 34.8
+    }
+  }
+}

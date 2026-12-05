@@ -1,0 +1,4 @@
+{"variant": "v0.6.1", "trial": 0, "requests_per_second": 69779.9, "completed_requests": 160000, "validated": true, "server_cpu_seconds": 2.29}
+{"variant": "rc1", "trial": 0, "requests_per_second": 43893.6, "completed_requests": 160000, "validated": true, "server_cpu_seconds": 3.61}
+{"variant": "rc1", "trial": 1, "requests_per_second": 50512.5, "completed_requests": 160000, "validated": true, "server_cpu_seconds": 3.16}
+{"variant": "v0.6.1", "trial": 1, "requests_per_second": 66160.5, "completed_requests": 160000, "validated": true, "server_cpu_seconds": 2.4}

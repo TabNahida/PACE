@@ -1,0 +1,4 @@
+start 2026-12-05T10:48:10Z  10:48:10 up 14 days, 17:07,  2 users,  load average: 0.77, 1.45, 1.47
+gateway vs v0.6.1 exit=0 2026-12-05T10:53:11Z  10:53:11 up 14 days, 17:12,  2 users,  load average: 1.79, 1.66, 1.57
+gateway vs rc1 exit=0 2026-12-05T10:58:30Z  10:58:30 up 14 days, 17:17,  2 users,  load average: 1.73, 1.72, 1.63
+done 2026-12-05T10:59:52Z  10:59:52 up 14 days, 17:18,  2 users,  load average: 1.75, 1.71, 1.64

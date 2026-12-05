@@ -92,6 +92,25 @@ memory on this Mac, against about 1 MiB on the Linux host.
 7.03 → 6.75 million copies/s). The same rc.1 rate equals the archived 0.6.1 median (6.71 million), so the gap is
 the size of the session drift on this host. The Linux record reproduces it with paired trials and explains it.
 
+## After the gateway cache-hit fix
+
+`eb69568f` and `ce8c4c62` stop the gateway's reverse proxy from answering fresh cache hits through its streaming
+path; the [Linux record](../release-1.0.0-rc.1-linux-x86_64/README.md#after-the-gateway-cache-hit-fix) explains the
+change and measures the gateway, which runs only on Linux. On this Mac the suites that run the changed code were
+measured again with `ce8c4c62`, after the runs above. [Run](after-fix/run/README.md)
+
+| Workload | 0.6.1, same session | 1.0.0-rc.1 | After the fix |
+|:--|--:|--:|--:|
+| Reactor-local cache copy, `local / 1 workers`, 15 alternating rounds | 7.21 million/s | 6.76 million/s | 6.82 million/s |
+| HTTP/1 close, TLS, length, peer close +0 ms | 0.124 ms | 0.077 ms | 0.075 ms |
+| HTTP/2, 16 requests of 10 ms, 8 handlers | 24.9 ms | 24.9 ms | 24.9 ms |
+| HTTP/3, 16 requests of 10 ms, 8 handlers | 26.3 ms | 25.6 ms | 25.5 ms |
+
+The alternating cache-copy rounds gave median paired ratios of 1.01 for the fix against rc.1 and 0.95 against
+0.6.1. The remaining 5% is the public `response_cache::get_copy()`, which returns the entry's age beside the
+copied response as its 1.0 signature requires; the proxy now copies hits without that wrapper. Every other
+workload of the three suites is within noise of the rc.1 run. [Cache-copy rounds](after-fix/gateway-components-paired.jsonl)
+
 ## Suites whose meaning changed
 
 - **QUIC transport**: 0.6.1 measured ngtcp2 1.26.0 behind PACE's adapter; rc.1 measures PACE's native QUIC. Peers,
