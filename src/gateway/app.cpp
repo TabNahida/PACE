@@ -196,14 +196,15 @@ public:
         };
     }
 
-    task<response> call(request incoming) const override
+    task<response> call(request& incoming, bool borrowed) const override
     {
         std::size_t site = 0;
         if (const auto status = route(incoming, site))
         {
             return detail::immediate_response(rejection(status));
         }
-        auto work = table_->handlers[site](std::move(incoming));
+        // table_ is fixed for this dispatch's lifetime, so a borrowed dispatch can lend its site handlers too.
+        auto work = detail::handler_access::run(table_->handlers[site], incoming, borrowed);
         if (!alt_svc_)
         {
             return work;

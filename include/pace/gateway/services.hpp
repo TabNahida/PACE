@@ -85,8 +85,9 @@ public:
     [[nodiscard]] cache_statistics statistics() const;
 
 private:
-    // The proxy's cache-hit path reaches the lookup directly.
+    // The proxy's and the static files' cache-hit paths reach the lookup directly.
     friend class reverse_proxy;
+    friend class static_files;
     struct implementation;
     std::shared_ptr<implementation> impl_;
 };

@@ -78,8 +78,7 @@ std::string_view trim(std::string_view text) noexcept
 
 bool token_char(unsigned char c) noexcept
 {
-    return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
-           || std::string_view("!#$%&'*+-.^_`|~").find(static_cast<char>(c)) != std::string_view::npos;
+    return http::multiplex_fields::token_characters[c];
 }
 
 bool valid_token(std::string_view text) noexcept
@@ -280,7 +279,8 @@ framing parse_framing(
     {
         const auto name = std::string_view(field.name);
         const auto value = std::string_view(field.value);
-        if (iequals(name, "content-length"))
+        // The length test skips the comparisons for fields that cannot match, which most fields are.
+        if (name.size() == 14 && iequals(name, "content-length"))
         {
             if (result.length || result.representation_length || value.empty())
             {
@@ -305,7 +305,7 @@ framing parse_framing(
                 result.length = static_cast<std::size_t>(length);
             }
         }
-        else if (iequals(name, "transfer-encoding"))
+        else if (name.size() == 17 && iequals(name, "transfer-encoding"))
         {
             if (has_transfer)
             {
@@ -336,7 +336,7 @@ framing parse_framing(
             }
             result.chunked = true;
         }
-        else if (iequals(name, "host") && request_message)
+        else if (request_message && name.size() == 4 && iequals(name, "host"))
         {
             if (host || !http::multiplex_fields::valid_host_field(value))
             {
@@ -344,7 +344,7 @@ framing parse_framing(
             }
             host = true;
         }
-        else if (iequals(name, "connection"))
+        else if (name.size() == 10 && iequals(name, "connection"))
         {
             visit_tokens(
                 value,
@@ -361,11 +361,11 @@ framing parse_framing(
                 }
             );
         }
-        else if (iequals(name, "trailer"))
+        else if (name.size() == 7 && iequals(name, "trailer"))
         {
             visit_tokens(value, [&](std::string_view token) { declared_trailers.emplace_back(token); });
         }
-        else if (request_message && iequals(name, "expect"))
+        else if (request_message && name.size() == 6 && iequals(name, "expect"))
         {
             throw parse_failure{417};
         }
@@ -1192,6 +1192,19 @@ public:
     template <class Transport>
     void start(Transport& stream, std::optional<std::chrono::milliseconds> limit, cancellation_source* stop = nullptr)
     {
+        start(stream, limit, stop, limit ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{});
+    }
+
+    /// Starts a phase that began at `now`, which the caller read from steady_clock. A server reads the clock once
+    /// for the deadlines it starts together.
+    template <class Transport>
+    void start(
+        Transport& stream,
+        std::optional<std::chrono::milliseconds> limit,
+        cancellation_source* stop,
+        std::chrono::steady_clock::time_point now
+    )
+    {
         active_ = false;
         expired_ = false;
         if (!limit)
@@ -1200,21 +1213,36 @@ public:
             return;
         }
         const auto duration = *limit;
-        close_ = [&stream, stop]
+        // A connection restarts its deadlines on every request; the close action stays the same.
+        if (!close_ || target_ != &stream || stop_ != stop)
         {
-            stream.close();
-            if (stop)
+            close_ = [&stream, stop]
             {
-                stop->request_timeout();
-            }
-        };
-        const auto now = std::chrono::steady_clock::now();
+                stream.close();
+                if (stop)
+                {
+                    stop->request_timeout();
+                }
+            };
+            target_ = &stream;
+            stop_ = stop;
+        }
         const auto room = std::chrono::steady_clock::time_point::max() - now;
         end_ = duration >= std::chrono::duration_cast<std::chrono::milliseconds>(room)
                    ? std::chrono::steady_clock::time_point::max()
                    : now + duration;
         io_ = &stream.context();
-        resume();
+        if (duration.count() <= 0)
+        {
+            resume();
+            return;
+        }
+        // A positive duration has not run out at `now`.
+        active_ = true;
+        if (!armed_ || armed_at_ > end_)
+        {
+            arm(end_);
+        }
     }
 
     void pause() noexcept
@@ -1279,6 +1307,8 @@ private:
     }
 
     std::function<void()> close_;
+    const void* target_ = nullptr;
+    const cancellation_source* stop_ = nullptr;
     io_context* io_ = nullptr;
     std::chrono::steady_clock::time_point end_{}, armed_at_{};
     bool active_ = false, armed_ = false, expired_ = false;
@@ -1303,10 +1333,13 @@ task<bool> write_response(
     bool& keep_alive,
     bool head_request,
     bool http10,
-    const server_options& options
+    const server_options& options,
+    phase_deadline& deadline
 )
 {
-    phase_deadline deadline(stream, options.write_timeout);
+    // The connection's write deadline: restarting it every response keeps its timer armed instead of arming one
+    // per response.
+    deadline.start(stream, options.write_timeout);
     std::string encoded;
     try
     {
@@ -1318,9 +1351,9 @@ task<bool> write_response(
         outgoing = response{.status = 500, .body = "Internal Server Error\n"};
         encoded = encode_response(outgoing, false, head_request);
     }
-    deadline.check();
     co_await stream.write_all(pace::as_bytes(encoded));
     deadline.check();
+    deadline.pause();
     co_return true;
 }
 
@@ -1786,6 +1819,18 @@ task<bool> serve_stream(
     co_return true;
 }
 
+// Runs a server's handler on a request that the connection keeps alive, with `handle`, until the response is back.
+task<response> run_handler(const handler& handle, request& incoming)
+{
+    return http::detail::handler_access::run(handle, incoming, true);
+}
+
+template <class Handler>
+task<response> run_handler(const Handler& handle, request& incoming)
+{
+    return handle(std::move(incoming));
+}
+
 template <class Transport, class Handler>
 task<void> process_connection(
     Transport& stream,
@@ -1809,6 +1854,7 @@ task<void> process_connection(
     // Per-connection deadlines: the request (head, admission and body) and the wait for each head.
     phase_deadline deadline;
     phase_deadline head_wait;
+    phase_deadline write_wait;
     // A graceful stop closes a kept-alive connection while it waits for its next request with nothing of one
     // received. The first request of a new connection may already be on its way; the first-head deadline bounds it.
     bool idle = false;
@@ -1842,8 +1888,12 @@ task<void> process_connection(
         unsigned error_status = 0;
         try
         {
-            deadline.start(stream, options.request_timeout);
-            head_wait.start(stream, options.header_timeout);
+            // One clock read starts both deadlines.
+            const auto now = options.request_timeout || options.header_timeout
+                                 ? std::chrono::steady_clock::now()
+                                 : std::chrono::steady_clock::time_point{};
+            deadline.start(stream, options.request_timeout, nullptr, now);
+            head_wait.start(stream, options.header_timeout, nullptr, now);
             bool early = false;
             if constexpr (requires { stream.read_application; })
             {
@@ -2021,8 +2071,9 @@ task<void> process_connection(
                         message.body,
                         message.trailers
                     );
+                    // A body already in the buffer took no time to read.
+                    deadline.check();
                 }
-                deadline.check();
             }
         }
         catch (const parse_failure& error)
@@ -2041,7 +2092,8 @@ task<void> process_connection(
             keep_alive = incoming->message.keep_alive && count + 1 < bounds.max_requests_per_connection;
             try
             {
-                outgoing = co_await handle(std::move(incoming->message));
+                // This connection keeps `handle` and the request alive until the response is back.
+                outgoing = co_await run_handler(handle, incoming->message);
                 keep_alive = keep_alive && !outgoing.close && !(drain && drain->requested());
             }
             catch (const std::system_error& error)
@@ -2062,7 +2114,7 @@ task<void> process_connection(
                 keep_alive = false;
             }
         }
-        if (!co_await write_response(stream, outgoing, keep_alive, head_request, http10, options))
+        if (!co_await write_response(stream, outgoing, keep_alive, head_request, http10, options, write_wait))
         {
             co_return;
         }

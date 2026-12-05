@@ -33,8 +33,10 @@ public:
     handler_base& operator=(const handler_base&) = delete;
     virtual ~handler_base() = default;
 
-    /// Runs the handler on a complete request.
-    virtual task<response> call(request incoming) const = 0;
+    /// Runs the handler on a complete request, leaving `incoming` moved from or referred to by the task. Without
+    /// `borrowed`, the task owns what it needs before this returns. With `borrowed`, the caller keeps this
+    /// implementation and `incoming` alive until the returned task completes, so the task may refer to both.
+    virtual task<response> call(request& incoming, bool borrowed) const = 0;
 
     /// The streaming function to run after the head of `incoming`, or null to buffer the request.
     [[nodiscard]] virtual const streaming_function* stream_for(const request&) const
@@ -76,6 +78,9 @@ struct handler_access
     }
 
     static const handler_base* get(const handler& handle) noexcept;
+    /// Runs `handle` on `incoming`. With `borrowed`, the caller keeps `handle` and `incoming` alive until the task
+    /// completes.
+    static task<response> run(const handler& handle, request& incoming, bool borrowed);
     /// A handler around `implementation` (http::app's site dispatch).
     static handler make(std::shared_ptr<const handler_base> implementation) noexcept;
 };
@@ -105,6 +110,27 @@ inline task<response> invoke_buffered(
 )
 {
     co_return co_await call(*owner, std::move(incoming));
+}
+
+/// invoke_buffered for a caller that keeps `self` and `incoming` alive until the task completes: a server running
+/// its own handler. The frame refers to both instead of owning them.
+inline task<response> invoke_borrowed(
+    const handler_base& self,
+    response (*call)(const handler_base&, request&&),
+    request& incoming
+)
+{
+    co_return call(self, std::move(incoming));
+}
+
+/// invoke_borrowed for a callable returning `task<response>`.
+inline task<response> invoke_borrowed(
+    const handler_base& self,
+    task<response> (*call)(const handler_base&, request&&),
+    request& incoming
+)
+{
+    co_return co_await call(self, std::move(incoming));
 }
 
 /// A task that returns `outgoing`.
@@ -314,8 +340,12 @@ public:
     {
     }
 
-    task<response> call(request incoming) const override
+    task<response> call(request& incoming, bool borrowed) const override
     {
+        if (borrowed)
+        {
+            return invoke_borrowed(*this, &buffered_handler::invoke, incoming);
+        }
         // The task keeps this implementation, and so the callable, alive.
         return invoke_buffered(shared_from_this(), &buffered_handler::invoke, std::move(incoming));
     }
@@ -339,7 +369,7 @@ public:
     {
     }
 
-    task<response> call(request incoming) const override
+    task<response> call(request& incoming, bool) const override
     {
         return route_(std::move(incoming));
     }
@@ -385,7 +415,7 @@ public:
     /// Runs the handler on a complete request. Exceptions are stored in the task.
     task<response> operator()(request incoming) const
     {
-        return impl_ ? impl_->call(std::move(incoming)) : detail::empty_handler(std::move(incoming));
+        return impl_ ? impl_->call(incoming, false) : detail::empty_handler(std::move(incoming));
     }
 
     /// Whether the handler holds a callable.
@@ -461,7 +491,7 @@ class router
     std::shared_ptr<std::vector<virtual_host>> hosts_;
     [[nodiscard]] const virtual_host* find_host(std::string_view name, std::uint16_t port) const noexcept;
     unsigned select_host(const request& incoming, const router*& selected) const;
-    task<response> route_virtual_host(request&& incoming) const;
+    task<response> route_virtual_host(request& incoming, bool borrowed) const;
     friend class detail::routing_handler;
 
     // Group paths in sorted order, retaining registration order within a path
@@ -695,18 +725,19 @@ public:
     {
         if (hosts_) [[unlikely]]
         {
-            return route_virtual_host(std::move(incoming));
+            return route_virtual_host(incoming, false);
         }
-        return route_request(std::move(incoming));
+        return route_request(incoming, false);
     }
 
 private:
-    task<response> route_request(request&& incoming) const
+    // `borrowed`: the caller keeps this router alive until the task completes, as routing_handler's callers do.
+    task<response> route_request(request& incoming, bool borrowed) const
     {
         std::span<const route> methods;
         if (const auto* selected = select(incoming, incoming.target, &methods))
         {
-            return (*selected)(std::move(incoming));
+            return detail::handler_access::run(*selected, incoming, borrowed);
         }
         if (methods.empty())
         {
@@ -745,10 +776,10 @@ public:
     {
     }
 
-    task<response> call(request incoming) const override
+    task<response> call(request& incoming, bool borrowed) const override
     {
-        // route_request takes the request by reference: one move fewer than router::operator() on every request.
-        return routes_.hosts_ ? routes_(std::move(incoming)) : routes_.route_request(std::move(incoming));
+        return routes_.hosts_ ? routes_.route_virtual_host(incoming, borrowed)
+                              : routes_.route_request(incoming, borrowed);
     }
 
     [[nodiscard]] const streaming_function* stream_for(const request& incoming) const override
@@ -773,6 +804,11 @@ private:
 inline const handler_base* handler_access::get(const handler& handle) noexcept
 {
     return handle.impl_.get();
+}
+
+inline task<response> handler_access::run(const handler& handle, request& incoming, bool borrowed)
+{
+    return handle.impl_ ? handle.impl_->call(incoming, borrowed) : empty_handler(std::move(incoming));
 }
 
 inline handler handler_access::make(std::shared_ptr<const handler_base> implementation) noexcept

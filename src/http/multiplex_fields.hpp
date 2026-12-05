@@ -4,6 +4,7 @@
 #include "net/socket_address.hpp"
 
 #include <algorithm>
+#include <array>
 #include <string_view>
 
 namespace pace::http::multiplex_fields
@@ -23,18 +24,30 @@ inline bool hexadecimal(unsigned char c)
     return digit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
 }
 
+// A table of the letters, the digits and `punctuation`: one load per character on every request's fields.
+constexpr std::array<bool, 256> character_table(std::string_view punctuation)
+{
+    std::array<bool, 256> table{};
+    for (unsigned c = 0; c < table.size(); ++c)
+    {
+        table[c] = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
+    }
+    for (const char c : punctuation)
+    {
+        table[static_cast<unsigned char>(c)] = true;
+    }
+    return table;
+}
+
+// tchar (RFC 9110 section 5.6.2).
+inline constexpr auto token_characters = character_table("!#$%&'*+-.^_`|~");
+// unreserved and sub-delims (RFC 3986 section 2).
+inline constexpr auto uri_characters = character_table("-._~!$&'()*+,;=");
+
 inline bool valid_token(std::string_view value)
 {
     return !value.empty()
-           && std::all_of(
-               value.begin(),
-               value.end(),
-               [](unsigned char c)
-               {
-                   return alpha(c) || digit(c)
-                          || std::string_view("!#$%&'*+-.^_`|~").find(static_cast<char>(c)) != std::string_view::npos;
-               }
-           );
+           && std::all_of(value.begin(), value.end(), [](unsigned char c) { return token_characters[c]; });
 }
 
 inline bool valid_uri_chars(std::string_view value, std::string_view extra, bool percent = true)
@@ -46,11 +59,7 @@ inline bool valid_uri_chars(std::string_view value, std::string_view extra, bool
         {
             i += 2;
         }
-        else if (
-            !alpha(c) && !digit(c)
-            && std::string_view("-._~!$&'()*+,;=").find(static_cast<char>(c)) == std::string_view::npos
-            && extra.find(static_cast<char>(c)) == std::string_view::npos
-        )
+        else if (!uri_characters[c] && extra.find(static_cast<char>(c)) == std::string_view::npos)
         {
             return false;
         }

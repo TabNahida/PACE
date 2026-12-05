@@ -1024,9 +1024,14 @@ struct static_files::implementation
             self->options.cache.max_bytes && req.header("Cache-Control").empty() && req.header("Pragma").empty();
         if (use_cache)
         {
-            if (auto cached = self->cache.get_copy(key))
+            // The same lookup as cache.get_copy() without its wrapper: a file has no Age.
+            if (auto cached = response_cache::implementation::find_copy(
+                    self->cache.impl_,
+                    key,
+                    [](const response& value, std::chrono::seconds) { return value; }
+                ))
             {
-                co_return condition_file(std::move(cached->response), req);
+                co_return condition_file(std::move(*cached), req);
             }
         }
         auto result = self->load(std::move(parts));
@@ -2521,7 +2526,7 @@ struct reverse_proxy::implementation
         {
         }
 
-        task<response> call(request incoming) const override
+        task<response> call(request& incoming, bool) const override
         {
             return serve(state_, std::move(incoming));
         }

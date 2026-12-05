@@ -357,7 +357,8 @@ struct http_dispatch : std::enable_shared_from_this<http_dispatch>
             }
             else
             {
-                finished.response = co_await self->handle(std::move(request));
+                // `self` keeps the handler alive until the response is back.
+                finished.response = co_await detail::handler_access::run(self->handle, request, true);
             }
         }
         catch (const capsule_error&)

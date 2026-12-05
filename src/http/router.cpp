@@ -122,13 +122,13 @@ unsigned router::select_host(const request& incoming, const router*& selected) c
     }
 }
 
-task<response> router::route_virtual_host(request&& incoming) const
+task<response> router::route_virtual_host(request& incoming, bool borrowed) const
 {
     const router* selected = nullptr;
     if (const auto status = select_host(incoming, selected))
     {
         return detail::immediate_response({.status = status, .body = {}});
     }
-    return selected->route_request(std::move(incoming));
+    return selected->route_request(incoming, borrowed);
 }
 } // namespace pace::http

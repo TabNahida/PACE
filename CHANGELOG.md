@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- The HTTP servers run a handler with less work per request. HTTP/1, HTTP/2 and HTTP/3 lend the handler and the
+  request to the call, so a buffered handler refers to both instead of moving the request through every router and
+  adapter layer and taking a reference to itself; calling a `handler` or `router` directly still gives the task its
+  own request and callable. The HTTP/1 server reads the clock once to start a request's deadlines, keeps one write
+  deadline per connection instead of arming a timer for every response, and checks field names and token, URI and
+  Host characters against lengths and tables. Static file cache hits skip `get_copy()`'s wrapper. On the Linux
+  benchmark host, rc.1's one-worker HTTP/1 frontend executed 5–13% more user instructions per request than 0.6.1
+  and used 1.00–1.33 times its CPU; a plain handler and static files now execute 2–6% fewer instructions than
+  0.6.1, the cached proxy 0–1% more, and CPU per request is 0.93–1.08 of 0.6.1.
 - A gateway reverse proxy with a cache answers a fresh hit on an HTTP/1 `GET` without a body through the buffered
   handler path instead of setting up a streamed exchange, and copies the hit straight into the reply. On the
   Linux benchmark host this cut the one-worker frontend's CPU per cached response by 4–10% in pinned paired runs.

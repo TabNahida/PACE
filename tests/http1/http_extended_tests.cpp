@@ -2183,6 +2183,43 @@ TEST_CASE("HTTP router retains a plain coroutine handler after destruction")
     );
 }
 
+TEST_CASE("HTTP handler around a router retains its routes after destruction")
+{
+    pace::run(
+        []() -> pace::task<void>
+        {
+            for (const bool hosts : {false, true})
+            {
+                pace::task<response> buffered;
+                {
+                    pace::http::router routes;
+                    routes.get(
+                        "/",
+                        [](request incoming) -> pace::task<response>
+                        {
+                            co_await pace::yield();
+                            co_return response{.body = incoming.target};
+                        }
+                    );
+                    pace::http::router outer;
+                    if (hosts)
+                    {
+                        outer.host("example.com", routes);
+                    }
+                    const pace::http::handler handle = hosts ? std::move(outer) : std::move(routes);
+                    request incoming;
+                    incoming.method = "GET";
+                    incoming.target = "/";
+                    incoming.headers.push_back({"Host", "example.com"});
+                    buffered = handle(std::move(incoming));
+                }
+                const auto result = co_await std::move(buffered);
+                require(result.body == "/", "a handler's router did not survive the handler");
+            }
+        }
+    );
+}
+
 TEST_CASE("HTTP streaming adapters retain a request passed by reference")
 {
     pace::run(
