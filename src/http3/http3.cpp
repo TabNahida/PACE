@@ -367,6 +367,27 @@ struct session
         return progress;
     }
 
+    // When the connection has ended, the datagrams that arrived before its close but were not read yet, for the
+    // tunnels that can still take them: run_server's wait for events can fail before receive() reads them.
+    void receive_last_datagrams() noexcept
+    {
+        if (!datagram_transport)
+        {
+            return;
+        }
+        try
+        {
+            std::vector<std::vector<std::byte>> unready;
+            while (receive_datagrams(&unready))
+            {
+                unready.clear();
+            }
+        }
+        catch (const std::exception&) // NOLINT(bugprone-empty-catch): the connection has already failed
+        {
+        }
+    }
+
     // Delivers or discards one QUIC DATAGRAM. With `only_ready`, returns false instead of acting when its stream's
     // tunnel cannot take it now.
     bool deliver_datagram(std::span<const std::byte> bytes, bool only_ready = false)
@@ -2029,6 +2050,7 @@ task<bool> run_server(
         transport.close(wire::internal_error);
         failure = std::current_exception();
     }
+    state.receive_last_datagrams();
     dispatch->close();
     co_await dispatch->drain();
     // The server may also be the last work on its context: let a CONNECTION_CLOSE queued above leave first.
@@ -2206,6 +2228,12 @@ static task<void> drive_pool_impl(
             {
                 co_await pace::quic::detail::driver::wait_events(transport);
             }
+        }
+        if (pool.closing && pool.drain_requested)
+        {
+            // close_gracefully() stopped waiting for the drain and closes at once: it still completes only when the
+            // CONNECTION_CLOSE has left.
+            co_await pace::quic::detail::driver::close_flushed(transport, wire::no_error);
         }
     }
     catch (const wire::connection_error& error)
@@ -2619,10 +2647,51 @@ struct connection::impl : http::pool_connection
         }
         self->drain_requested = true;
         self->notify();
-        (void)co_await self->finished.receive();
+        std::exception_ptr interrupted;
+        try
+        {
+            (void)co_await self->finished.receive();
+        }
+        catch (const std::system_error&)
+        {
+            interrupted = std::current_exception();
+        }
+        if (interrupted)
+        {
+            // The caller stopped waiting, by cancellation or a deadline, which a peer with a long round trip can
+            // outlast. Close at once instead: the CONNECTION_CLOSE must still leave before the call completes.
+            co_await shield(close_now(self));
+            std::rethrow_exception(interrupted);
+        }
         if (self->failure)
         {
             std::rethrow_exception(self->failure);
+        }
+    }
+
+    static task<void> wait_finished(std::shared_ptr<impl> self)
+    {
+        (void)co_await self->finished.receive();
+    }
+
+    // Ends the drain at once without cancelling the driver, which then sends the CONNECTION_CLOSE and finishes.
+    // Waits for that at most one more linger.
+    static task<void> close_now(std::shared_ptr<impl> self)
+    {
+        if (self->driver_finished)
+        {
+            co_return;
+        }
+        self->retired = true;
+        self->idle_timer.cancel();
+        self->closing = true;
+        self->notify();
+        try
+        {
+            co_await with_deadline(deadline::after(self->close_linger), wait_finished(self));
+        }
+        catch (const std::system_error&) // NOLINT(bugprone-empty-catch): the caller's own interruption propagates
+        {
         }
     }
 

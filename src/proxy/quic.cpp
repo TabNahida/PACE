@@ -87,7 +87,8 @@ task<void> forward_quic_packets(
     token.throw_if_cancelled();
 }
 
-// Close an HTTP/3 proxy connection gracefully, so that its CONNECTION_CLOSE leaves before the call completes.
+// Close an HTTP/3 proxy connection gracefully, so that its CONNECTION_CLOSE leaves before the call completes. A
+// drain that outlasts the linger, as one to a distant proxy does, closes at once and still sends the close.
 task<void> close_association(proxy::udp_association& association)
 {
     if (const auto session = proxy::udp_association_access::http3_session(association))
@@ -96,7 +97,7 @@ task<void> close_association(proxy::udp_association& association)
         {
             co_await shield(with_deadline(deadline::after(close_linger), session->close_gracefully()));
         }
-        catch (const std::exception&) // NOLINT(bugprone-empty-catch): the association closes abortively instead
+        catch (const std::exception&) // NOLINT(bugprone-empty-catch): the CONNECTION_CLOSE has been sent or lost
         {
         }
     }

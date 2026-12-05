@@ -1,4 +1,4 @@
-<!-- source-hash: 3eecd7c0ca37 -->
+<!-- source-hash: c17294801d8d -->
 # HTTP/3
 
 [English](README.md) · [参考](../README.zh.md)
@@ -360,7 +360,8 @@ context 中调用时会抛出 `std::logic_error`。
 
 服务端达到请求数上限时发送 GOAWAY，处理完已接受的流并确保响应 FIN 送达。客户端收到 GOAWAY 后停止打开新流，
 并取消服务端拒绝的流。`connection::close_gracefully()` 等待本地请求完成，再发送客户端 GOAWAY 并关闭连接；
-CONNECTION_CLOSE 写入套接字后才完成。
+CONNECTION_CLOSE 写入套接字后才完成。如果它先被取消，例如期限短于到对端的往返时间，它会立即关闭连接，
+并在取消向上传播前最多再等待 100 毫秒，让该数据包写入套接字。
 `http::client` 可在另一条连接上重试一次被对端重置拒绝的缓冲请求。GOAWAY 拒绝已提交的流时会报告
 `http::request_refused`，显式连接和一次性调用也会报告这项错误。对于批量请求，该结果只描述其中一个流，
 能否重试应逐个请求判断。共用路由器按 authority 和 QUIC SNI 选择虚拟主机，两者指向不同主机时返回 421。

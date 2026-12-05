@@ -437,7 +437,11 @@
   proxy in the same read as the reset of its CONNECT-UDP stream. The HTTP/3 session handled that reset first and
   discarded the datagram, and the cancelled relay dropped datagrams it had already received, so the origin still
   waited. HTTP/3 now delivers a datagram that arrives with its stream's reset or end, or the connection's close,
-  before the stream ends, and the `connect_udp` relay sends what it has received within a 100 ms linger.
+  before the stream ends, and the `connect_udp` relay sends what it has received within a 100 ms linger. A proxy
+  farther than the linger could not drain in time either: the call gave up on `close_gracefully()` and never sent
+  the outer close, so the proxy waited too. `close_gracefully()` now closes at once when it is cancelled, by a
+  deadline for instance, and still waits up to 100 ms more for the CONNECTION_CLOSE to be written. An HTTP/3 server
+  also delivers datagrams that arrived in the same read as the peer's CONNECTION_CLOSE before it ends the handlers.
 - The HTTP/3 server ignores a client's `SETTINGS_ENABLE_CONNECT_PROTOCOL`, as the HTTP/2 server does, and still
   rejects a value above 1. It used to close the connection with H3_SETTINGS_ERROR, so picoquic clients, which send
   the setting, could not connect.

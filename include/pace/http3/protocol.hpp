@@ -114,7 +114,8 @@ public:
     task<http::datagram_tunnel> open_datagrams(http::request outgoing);
 
     /// Declines new requests, finishes the active streams, sends GOAWAY and closes; completes once the
-    /// CONNECTION_CLOSE has been written to the socket.
+    /// CONNECTION_CLOSE has been written to the socket. Cancelled first, for example by a deadline, it closes at
+    /// once and still waits up to 100 ms for that packet before the cancellation propagates.
     task<void> close_gracefully();
     void close() noexcept;
     [[nodiscard]] bool is_open() const noexcept;

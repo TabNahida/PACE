@@ -533,9 +533,9 @@ TEST_CASE("HTTP/3 through CONNECT-UDP fails if DATAGRAM overhead leaves less tha
 }
 #endif
 #ifdef PACE_HAS_HTTP3
-// Holds the client's packets and passes them to the proxy together once the client has paused for 20 ms, so that
+// Holds the client's packets and passes them to the proxy together once the client has paused for `pause`, so that
 // the proxy reads each burst in one go. Replies pass at once.
-task<void> forward_bursts(udp::socket& socket, udp::endpoint proxy)
+task<void> forward_bursts(udp::socket& socket, udp::endpoint proxy, std::chrono::milliseconds pause)
 {
     std::optional<udp::endpoint> client;
     std::vector<std::vector<std::byte>> held;
@@ -545,7 +545,7 @@ task<void> forward_bursts(udp::socket& socket, udp::endpoint proxy)
         try
         {
             packet = held.empty() ? co_await socket.receive()
-                                  : co_await with_deadline(deadline::after(20ms), socket.receive());
+                                  : co_await with_deadline(deadline::after(pause), socket.receive());
         }
         catch (const std::system_error& error)
         {
@@ -581,7 +581,7 @@ TEST_CASE("a one-shot HTTP/3 GET through MASQUE closes both connections before i
 {
     // The client's context stops as soon as its entry returns. Its CONNECTION_CLOSEs, to the origin through the
     // tunnel and to the proxy, must have left by then, or each server waits for its QUIC idle timeout.
-    bool bursts = false;
+    std::optional<std::chrono::milliseconds> bursts;
     SUBCASE("direct path")
     {
     }
@@ -589,7 +589,13 @@ TEST_CASE("a one-shot HTTP/3 GET through MASQUE closes both connections before i
     {
         // The datagram that carries the inner CONNECTION_CLOSE then reaches the proxy in the same read as the reset
         // of its CONNECT-UDP stream, which cancels the relay: the proxy must still forward it to the origin.
-        bursts = true;
+        bursts = 20ms;
+    }
+    SUBCASE("a proxy round trip longer than the close linger")
+    {
+        // The proxy connection cannot drain within the client's 100 ms linger: the client closes it at once instead,
+        // and that CONNECTION_CLOSE must still leave before the call completes.
+        bursts = 250ms;
     }
     quic_configs config;
     io_context io;
@@ -628,7 +634,7 @@ TEST_CASE("a one-shot HTTP/3 GET through MASQUE closes both connections before i
             {
                 if (bursts)
                 {
-                    (void)path.spawn(forward_bursts(link, proxy_listener.local_endpoint()));
+                    (void)path.spawn(forward_bursts(link, proxy_listener.local_endpoint(), *bursts));
                 }
                 co_await with_task_group(
                     [&](task_group& group) -> task<void>

@@ -395,7 +395,9 @@ lower-priority streams a turn every 64 KiB. Updates for retired streams are igno
 Reaching the server's request limit sends GOAWAY and drains accepted streams, including delivery of their
 response FINs. The client stops opening streams after GOAWAY and cancels the streams the server refused.
 `connection::close_gracefully()` drains the client's requests, sends a client GOAWAY and closes the connection; it
-completes once the CONNECTION_CLOSE has been written to the socket.
+completes once the CONNECTION_CLOSE has been written to the socket. When it is cancelled first, for example by a
+deadline shorter than the peer's round trip, it closes at once and still waits up to 100 ms for that packet to be
+written before the cancellation propagates.
 `http::client` can retry a buffered request rejected by a peer reset once on another connection.
 GOAWAY refusals on submitted streams, explicit connections and one-shot calls report
 `http::request_refused`. For batches, this result describes a single stream. Replay each request
