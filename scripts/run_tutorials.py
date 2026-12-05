@@ -6,7 +6,7 @@ The pages under docs/tutorial/ show these files verbatim (scripts/check_snippets
 
 Each check starts the chapter's server, waits until it listens, runs the chapter's client or sends the requests the
 chapter shows, and checks the replies. The programs use the fixed loopback ports of the chapters (1080, 8080, 8081,
-9000, 9090 to 9094), so the check fails at once if one of them is already in use. Servers that run until stopped are
+9000, 9090 to 9094), so the check fails if one of them stays in use for 15 seconds. Servers that run until stopped are
 terminated afterwards; the one-connection servers must exit by themselves with status 0. The whole run takes a few
 seconds; every wait is bounded.
 
@@ -64,9 +64,14 @@ class Runner:
 
     @contextlib.contextmanager
     def server(self, name, ports, cwd=ROOT, udp=False):
+        # A server that has exited can hold its port a little longer: on io_uring the kernel releases the listening
+        # socket only when it tears the ring down, after the process is gone.
+        deadline = time.monotonic() + WAIT
         for port in ports:
-            if udp_bound(port) if udp else tcp_open(port):
-                raise Failure(f"port {port} is already in use; {name} needs it")
+            while udp_bound(port) if udp else tcp_open(port):
+                if time.monotonic() > deadline:
+                    raise Failure(f"port {port} is already in use; {name} needs it")
+                time.sleep(0.05)
         log = tempfile.TemporaryFile()
         process = subprocess.Popen([str(self.binary(name))], cwd=cwd, stdout=log, stderr=subprocess.STDOUT)
         try:
