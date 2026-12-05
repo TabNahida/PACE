@@ -324,6 +324,94 @@ struct response_cache::implementation
     {
         return *shards[string_hash{}(key) % shards.size()];
     }
+
+    // response_cache::get.
+    std::optional<cache_hit> get(std::string_view key);
+
+    // The memoized snapshot of this context's last hit, when it is still the unexpired, unmodified entry for `key`.
+    [[nodiscard]] const reader* memoized(const reader* local, std::string_view key, clock_type::time_point now) const
+    {
+        return local && local->value && local->key == key && now < local->expiry && local->generation != UINT64_MAX
+                       && local->source->generation.load(std::memory_order_acquire) == local->generation
+                   ? local
+                   : nullptr;
+    }
+
+    // get_copy's lookup: calls `hit(response, age)` on a hit, counting it, and returns whether it did. On a running
+    // context it remembers the snapshot so repeated hits skip the shard lock; outside one it copies get().
+    template <class Hit>
+    static bool find_copy(const std::shared_ptr<implementation>& self, std::string_view key, Hit&& hit)
+    {
+        auto* io = io_context::current();
+        if (!io)
+        {
+            if (auto found = self->get(key))
+            {
+                hit(*found->response, found->age);
+                return true;
+            }
+            return false;
+        }
+        auto* local = static_cast<reader*>(io->find_local_state(self.get()));
+        if (!local)
+        {
+            local = static_cast<reader*>(io->local_state(self, [&] { return std::make_shared<reader>(self); }).get());
+        }
+        const auto now = clock_type::now();
+        if (self->memoized(local, key, now))
+        {
+            local->hits.fetch_add(1, std::memory_order_relaxed);
+            hit(*local->value, std::chrono::duration_cast<std::chrono::seconds>(now - local->inserted));
+            return true;
+        }
+        local->value.reset();
+        auto& s = self->select(key);
+        {
+            std::scoped_lock lock(s.mutex);
+            const auto it = s.index.find(key);
+            if (it == s.index.end())
+            {
+                ++s.stats.misses;
+                return false;
+            }
+            auto& value = s.slots[it->second];
+            // Read time after acquiring the lock: contention must not extend TTL.
+            if (clock_type::now() >= value.expiry)
+            {
+                s.erase(it->second);
+                ++s.stats.misses;
+                return false;
+            }
+            local->key = key;
+            local->value = value.value;
+            local->source = &s;
+            local->generation = s.generation.load(std::memory_order_relaxed);
+            local->expiry = value.expiry;
+            local->inserted = value.inserted;
+            ++s.stats.hits;
+            value.referenced = true;
+        }
+        hit(*local->value, std::chrono::duration_cast<std::chrono::seconds>(clock_type::now() - local->inserted));
+        return true;
+    }
+
+    // Whether find_copy would hit an entry without trailers. Counts nothing and changes nothing.
+    [[nodiscard]] bool fresh_without_trailers(std::string_view key) const
+    {
+        const auto now = clock_type::now();
+        if (auto* io = io_context::current())
+        {
+            if (const auto* local = memoized(static_cast<const reader*>(io->find_local_state(this)), key, now))
+            {
+                return local->value->trailers.empty();
+            }
+        }
+        auto& s = select(key);
+        std::scoped_lock lock(s.mutex);
+        const auto it = s.index.find(key);
+        return it != s.index.end() && clock_type::now() < s.slots[it->second].expiry
+               && s.slots[it->second].value->trailers.empty();
+    }
 };
 
 response_cache::response_cache(cache_options options)
@@ -335,7 +423,12 @@ response_cache::~response_cache() = default;
 
 std::optional<cache_hit> response_cache::get(std::string_view key) const
 {
-    auto& s = impl_->select(key);
+    return impl_->get(key);
+}
+
+std::optional<cache_hit> response_cache::implementation::get(std::string_view key)
+{
+    auto& s = select(key);
     std::scoped_lock lock(s.mutex);
     const auto it = s.index.find(key);
     if (it != s.index.end())
@@ -356,60 +449,13 @@ std::optional<cache_hit> response_cache::get(std::string_view key) const
 
 std::optional<cache_copy> response_cache::get_copy(std::string_view key) const
 {
-    auto* io = io_context::current();
-    if (!io)
-    {
-        if (auto hit = get(key))
-        {
-            return cache_copy{*hit->response, hit->age};
-        }
-        return {};
-    }
-    auto* local = static_cast<implementation::reader*>(io->find_local_state(impl_.get()));
-    if (!local)
-    {
-        local = static_cast<implementation::reader*>(
-            io->local_state(impl_, [&] { return std::make_shared<implementation::reader>(impl_); }).get()
-        );
-    }
-    const auto now = clock_type::now();
-    if (local->value && local->key == key && now < local->expiry && local->generation != UINT64_MAX
-        && local->source->generation.load(std::memory_order_acquire) == local->generation)
-    {
-        local->hits.fetch_add(1, std::memory_order_relaxed);
-        return cache_copy{*local->value, std::chrono::duration_cast<std::chrono::seconds>(now - local->inserted)};
-    }
-    local->value.reset();
-    auto& s = impl_->select(key);
-    {
-        std::scoped_lock lock(s.mutex);
-        const auto it = s.index.find(key);
-        if (it == s.index.end())
-        {
-            ++s.stats.misses;
-            return {};
-        }
-        auto& value = s.slots[it->second];
-        // Read time after acquiring the lock: contention must not extend TTL.
-        if (clock_type::now() >= value.expiry)
-        {
-            s.erase(it->second);
-            ++s.stats.misses;
-            return {};
-        }
-        local->key = key;
-        local->value = value.value;
-        local->source = &s;
-        local->generation = s.generation.load(std::memory_order_relaxed);
-        local->expiry = value.expiry;
-        local->inserted = value.inserted;
-        ++s.stats.hits;
-        value.referenced = true;
-    }
-    return cache_copy{
-        *local->value,
-        std::chrono::duration_cast<std::chrono::seconds>(clock_type::now() - local->inserted)
-    };
+    std::optional<cache_copy> result;
+    implementation::find_copy(
+        impl_,
+        key,
+        [&](const response& value, std::chrono::seconds age) { result.emplace(cache_copy{value, age}); }
+    );
+    return result;
 }
 
 void response_cache::put(std::string key, response value, std::chrono::seconds ttl)
@@ -2067,10 +2113,19 @@ struct reverse_proxy::implementation
         const std::string key = eligible ? std::string(req.header("Host")) + "\n" + req.target : std::string{};
         if (eligible)
         {
-            if (auto cached = self->cache.get_copy(key))
+            // The same lookup as cache.get_copy(), copying the hit straight into the reply.
+            response result;
+            std::chrono::seconds age{};
+            if (response_cache::implementation::find_copy(
+                    self->cache.impl_,
+                    key,
+                    [&](const response& value, std::chrono::seconds resident)
+                    {
+                        result = value;
+                        age = resident;
+                    }
+                ))
             {
-                auto result = std::move(cached->response);
-                auto age = cached->age;
                 const auto stored_age = result.header("Age");
                 std::uint64_t initial = 0;
                 if (!stored_age.empty())
@@ -2438,6 +2493,49 @@ struct reverse_proxy::implementation
         co_return result;
     }
 
+    // Whether `req` is a body-less HTTP/1 GET that serve() answers from a fresh cache entry without trailers. Checked
+    // on the request head; counts no hit. Such a hit gains nothing from streaming, so the server reads it buffered and
+    // skips the setup of a streamed exchange. If the entry expires in between, serve() forwards the request buffered.
+    [[nodiscard]] bool buffered_hit(const request& req) const
+    {
+        if (!options.cache.max_bytes || req.method != "GET" || !req.version.starts_with("HTTP/1.") || req.chunked
+            || !req.header("Content-Length").empty() || !req.header("Upgrade").empty()
+            || req.target.find('#') != std::string::npos
+            || !matches(std::string_view(req.target).substr(0, req.target.find('?')), prefix) || !cache_request(req))
+        {
+            return false;
+        }
+        return cache.impl_->fresh_without_trailers(std::string(req.header("Host")) + "\n" + req.target);
+    }
+
+    // The handler behind as_handler(): serve_stream() for a request head, except for a buffered_hit(), and serve()
+    // for a complete request.
+    class handler_implementation final : public http::detail::handler_base
+    {
+    public:
+        explicit handler_implementation(std::shared_ptr<implementation> state)
+            : handler_base(true)
+            , state_(std::move(state))
+            , stream_([state = state_](request req, body_reader& reader, body_writer& writer)
+                      { return serve_stream(state, std::move(req), reader, writer); })
+        {
+        }
+
+        task<response> call(request incoming) const override
+        {
+            return serve(state_, std::move(incoming));
+        }
+
+        [[nodiscard]] const http::detail::streaming_function* stream_for(const request& incoming) const override
+        {
+            return state_->buffered_hit(incoming) ? nullptr : &stream_;
+        }
+
+    private:
+        std::shared_ptr<implementation> state_;
+        http::detail::streaming_function stream_;
+    };
+
     static task<void> serve_stream(
         std::shared_ptr<implementation> self,
         request req,
@@ -2499,11 +2597,7 @@ task<response> reverse_proxy::operator()(request incoming) const
 
 handler reverse_proxy::as_handler() const
 {
-    return http::detail::streaming_route{
-        [state = impl_](request req, body_reader& reader, body_writer& writer)
-        { return implementation::serve_stream(state, std::move(req), reader, writer); },
-        [state = impl_](request req) { return implementation::serve(state, std::move(req)); }
-    };
+    return http::detail::handler_access::make(std::make_shared<const implementation::handler_implementation>(impl_));
 }
 
 void reverse_proxy::clear_cache() const

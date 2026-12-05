@@ -783,6 +783,102 @@ TEST_CASE("reverse proxy strips connection-nominated Content-Type from the respo
     );
 }
 
+TEST_CASE("reverse proxy answers a fresh cache hit buffered, with the same response, and counts one hit")
+{
+    pace::run(
+        []() -> pace::task<void>
+        {
+            auto origin = pace::tcp::listen({"127.0.0.1", 0});
+            auto gateway = pace::tcp::listen({"127.0.0.1", 0});
+            unsigned calls = 0;
+            const auto handle_origin = [&](h::request req) -> h::response
+            {
+                ++calls;
+                auto reply = h::text("body of " + req.target);
+                reply.headers = {{"Cache-Control", "public, max-age=30"}, {"X-Origin", "1"}};
+                if (req.target == "/trailers")
+                {
+                    reply.trailers = {{"X-Checksum", "1"}};
+                    reply.chunked = true;
+                }
+                return reply;
+            };
+            g::reverse_proxy_options options;
+            options.cache = {.max_bytes = 65536, .ttl = 30s, .shards = 1};
+            g::reverse_proxy proxy("/", {url(origin)}, options);
+            const auto route = proxy.as_handler();
+            const auto without_age = [](h::response reply)
+            {
+                reply.headers.erase_if([](const h::header_field& field) { return field.name == "Age"; });
+                return reply;
+            };
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(h1::serve(origin, handle_origin));
+                    (void)group.spawn(h1::serve(gateway, proxy));
+                    require(h::detail::select_stream(route, request("/hit")), "a miss streams");
+                    h1::connection client(co_await pace::tcp::connect(gateway.local_endpoint()));
+                    auto missed = co_await client.request(request("/hit"));
+                    require(!h::detail::select_stream(route, request("/hit")), "a fresh hit is read buffered");
+                    auto hit = co_await client.request(request("/hit"));
+                    require(calls == 1 && hit.status == 200 && hit.body == "body of /hit", "cache hit");
+                    require(!hit.header("Age").empty() && hit.header("X-Origin") == "1", "hit keeps Age and fields");
+                    const auto first = without_age(std::move(missed));
+                    const auto second = without_age(std::move(hit));
+                    require(
+                        first.headers.size() == second.headers.size()
+                            && std::equal(
+                                first.headers.begin(),
+                                first.headers.end(),
+                                second.headers.begin(),
+                                [](const auto& a, const auto& b) { return a.name == b.name && a.value == b.value; }
+                            )
+                            && first.content_type == second.content_type,
+                        "the buffered hit and the streamed miss carry the same fields"
+                    );
+                    const auto statistics = proxy.cache_statistics();
+                    require(statistics.hits == 1 && statistics.misses == 1, "the head check counts no hit or miss");
+
+                    // Requests that a hit cannot answer, or that carry a body, still stream.
+                    auto head = request("/hit", "HEAD");
+                    auto with_body = request("/hit");
+                    with_body.headers.push_back({"Content-Length", "0"});
+                    auto conditional = request("/hit");
+                    conditional.headers.push_back({"If-None-Match", "\"x\""});
+                    auto multiplexed = request("/hit");
+                    multiplexed.version = "HTTP/2";
+                    for (const auto* streamed : {&head, &with_body, &conditional, &multiplexed})
+                    {
+                        require(h::detail::select_stream(route, *streamed), "only body-less HTTP/1 GET hits buffer");
+                    }
+
+                    // An entry with trailers keeps the streamed path.
+                    auto first_trailers = co_await client.request(request("/trailers"));
+                    require(
+                        first_trailers.status == 200 && first_trailers.trailers.get("X-Checksum") == "1",
+                        "miss with trailers: " + std::to_string(first_trailers.status)
+                    );
+                    require(h::detail::select_stream(route, request("/trailers")), "a hit with trailers streams");
+                    auto trailers = co_await client.request(request("/trailers"));
+                    require(
+                        trailers.body == "body of /trailers" && trailers.trailers.get("X-Checksum") == "1",
+                        "hit with trailers"
+                    );
+
+                    // HTTP/1.0 hits are answered buffered with a length.
+                    auto old = request("/hit");
+                    old.version = "HTTP/1.0";
+                    require(!h::detail::select_stream(route, old), "an HTTP/1.0 hit is read buffered");
+                    client.close();
+                    origin.close();
+                    gateway.close();
+                }
+            );
+        }
+    );
+}
+
 TEST_CASE("reverse proxy defaults bound tunnels and idle streams, and reject non-positive limits")
 {
     using namespace std::chrono_literals;

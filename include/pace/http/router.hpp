@@ -747,7 +747,8 @@ public:
 
     task<response> call(request incoming) const override
     {
-        return routes_(std::move(incoming));
+        // route_request takes the request by reference: one move fewer than router::operator() on every request.
+        return routes_.hosts_ ? routes_(std::move(incoming)) : routes_.route_request(std::move(incoming));
     }
 
     [[nodiscard]] const streaming_function* stream_for(const request& incoming) const override
