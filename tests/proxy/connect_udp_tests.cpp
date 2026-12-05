@@ -134,6 +134,9 @@ TEST_CASE("CONNECT-UDP expands and parses level-1 templates")
     const proxy::connect_udp_template reversed("/relay/{target_port,target_host}");
     CHECK(reversed.parse("/relay/000053,localhost") == proxy::address{"localhost", 53});
     CHECK_THROWS_AS(proxy::connect_udp_template("/relay/{+target_host}/{target_port}/"), std::invalid_argument);
+    CHECK_THROWS_AS(proxy::connect_udp_template("/relay?h={target_host}{target_port}"), std::invalid_argument);
+    CHECK_THROWS_AS(proxy::connect_udp_template("/relay/{target_host}-{target_port}/"), std::invalid_argument);
+    CHECK_THROWS_AS(proxy::connect_udp_template("/relay/{target_host}%2F{target_port}/"), std::invalid_argument);
 }
 
 #if defined(PACE_HAS_HTTP2) || defined(PACE_HAS_HTTP3)

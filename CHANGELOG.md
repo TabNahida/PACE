@@ -437,6 +437,9 @@
 - The HTTP/3 server ignores a client's `SETTINGS_ENABLE_CONNECT_PROTOCOL`, as the HTTP/2 server does, and still
   rejects a value above 1. It used to close the connection with H3_SETTINGS_ERROR, so picoquic clients, which send
   the setting, could not connect.
+- `proxy::connect_udp_template` rejects a pattern with no separator between its variables that an expanded host or
+  port never contains, such as `{target_host}{target_port}`: such a path splits in more than one place, so a parsed
+  target could expand to a path that no longer parses. Found by fuzzing.
 - On Windows, where environment names ignore case, `proxy::chain::from_environment` also ignores `http_proxy` while
   `REQUEST_METHOD` is set: there it reads the CGI-controlled `HTTP_PROXY` (httpoxy, CVE-2016-5385).
 

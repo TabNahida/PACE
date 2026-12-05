@@ -472,6 +472,12 @@ connect_udp_template::connect_udp_template(std::string_view pattern)
             throw std::invalid_argument("CONNECT-UDP template needs one simple expansion per variable");
         }
     }
+    // Only a character that an expanded host or port never contains splits every path in one place. Without one,
+    // "{target_host}{target_port}" parses "h=4A3%344" as 4A34:4 but cannot parse its own expansion "h=4A344".
+    if (std::ranges::none_of(delimiter_, [](char c) { return !unreserved(c) && c != '%'; }))
+    {
+        throw std::invalid_argument("CONNECT-UDP template needs a separator such as '/' between the variables");
+    }
 }
 
 std::string connect_udp_template::expand(const address& target) const

@@ -1,4 +1,4 @@
-<!-- source-hash: 3f43406059fb -->
+<!-- source-hash: 02623f6c0c7b -->
 # SOCKS5 与出站代理链
 
 [English](README.md) · [参考手册](../README.zh.md) · [客户端与服务端教程](../../tutorial/15-socks5.zh.md)
@@ -196,7 +196,7 @@ TCP 可同时进行一次读和一次写，经过 TLS 隧道时需要串行操�
 `connect_udp_template` 展开和解析配置的路径和查询串，支持 `{target_host,target_port}` 等用逗号
 分隔变量的简单表达式。十进制端口号可以有前导零。默认模板为 `default_connect_udp_template`
 （`/.well-known/masque/udp/{target_host}/{target_port}/`）；`expand(target)` 生成路径，`parse(path)` 返回目标或空值。
-模板无效时抛出 `std::invalid_argument`，使用链的 `connect_udp_path` 时也是如此。
+两个变量之间必须有展开后的主机名和端口都不会包含的字符，例如 `/`、`,` 或 `&`，使每个路径只有一种拆分方式。模板无效时抛出 `std::invalid_argument`，使用链的 `connect_udp_path` 时也是如此。
 
 服务端使用 `connect_udp(options)`，处理器副本共享会话上限。调用 `authorize` 前会规范化数字地址，
 包括 IPv4 映射的 IPv6 地址。候选数字端点必须通过 `authorize_endpoint`。未设置该回调时，

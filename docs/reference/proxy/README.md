@@ -239,8 +239,9 @@ even if a pending capsule write resets the tunnel stream.
 `connect_udp_template` expands and parses the configured path and query, including comma-separated simple
 expressions such as `{target_host,target_port}`. Decimal ports can have leading zeros. The default pattern is
 `default_connect_udp_template` (`/.well-known/masque/udp/{target_host}/{target_port}/`); `expand(target)` builds a
-path and `parse(path)` returns the target or nothing. An invalid pattern throws `std::invalid_argument`, also when a
-chain's `connect_udp_path` is used.
+path and `parse(path)` returns the target or nothing. Between the two variables the pattern needs a character that an
+expanded host or port never contains, such as `/`, `,` or `&`, so that every path splits in one place. An invalid
+pattern throws `std::invalid_argument`, also when a chain's `connect_udp_path` is used.
 
 The server uses `connect_udp(options)` and shares its session limit across handler copies. It normalizes numeric
 literals, including IPv4-mapped IPv6, before calling `authorize`. Candidate numeric endpoints must pass
