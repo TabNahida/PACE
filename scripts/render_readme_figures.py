@@ -22,7 +22,7 @@ from html import escape
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-RESULTS = ROOT / "benchmarks/results/baseline-0.6.1-macos-arm64"
+RESULTS = ROOT / "benchmarks/results/release-1.0.0-rc.1-macos-arm64"
 OUTPUT = ROOT / "docs/assets/readme"
 READMES = (ROOT / "README.md", ROOT / "README.zh.md")
 

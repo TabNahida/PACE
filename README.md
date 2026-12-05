@@ -24,7 +24,7 @@ WebSocket, on one thread, a fixed worker pool, or threads your application owns.
   <a href="docs/performance/README.md">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/numbers-dark.svg">
-      <img src="docs/assets/readme/numbers-light.svg" alt="PACE 0.6.1 headline measurements: coroutine switch, TCP echo and WebSocket round trips" width="100%">
+      <img src="docs/assets/readme/numbers-light.svg" alt="PACE 1.0.0-rc.1 headline measurements: coroutine switch, TCP echo and WebSocket round trips" width="100%">
     </picture>
   </a>
 </p>
@@ -33,15 +33,16 @@ WebSocket, on one thread, a fixed worker pool, or threads your application owns.
   <a href="docs/performance/README.md">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/tcp-echo-dark.svg">
-      <img src="docs/assets/readme/tcp-echo-light.svg" alt="TCP echo throughput and latency of PACE, Asio and libuv on PACE 0.6.1" width="100%">
+      <img src="docs/assets/readme/tcp-echo-light.svg" alt="TCP echo throughput and latency of PACE, Asio and libuv on PACE 1.0.0-rc.1" width="100%">
     </picture>
   </a>
 </p>
 
-Measured on PACE 0.6.1 on one Apple M6 laptop, every library with the same clients in the same run. On this
-machine libuv leads the TCP echo workload; on Linux, PACE had the highest throughput of the three in the
-[0.5.0 measurement](docs/performance/tcp.md), and Asio the lowest tail latency. Numbers describe these workloads on these machines, not general
-superiority. [Methodology and raw data →](docs/performance/README.md)
+Measured on PACE 1.0.0-rc.1-3-g5380f402 (1.0.0-rc.1 with three fixes to the benchmark probes) on one Apple M6
+laptop, every library with the same clients in the same run. On this machine libuv leads the TCP echo workload; on
+Linux, PACE had the highest throughput of the three in the [0.5.0 measurement](docs/performance/tcp.md), and Asio the
+lowest tail latency. Numbers describe these workloads on these machines, not general superiority.
+[Methodology and raw data →](docs/performance/README.md)
 
 ## 30-second example
 

@@ -1,4 +1,4 @@
-<!-- source-hash: b7f2f7209bb8 -->
+<!-- source-hash: a73b3a237b9e -->
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/banner-dark.svg">
@@ -25,7 +25,7 @@
   <a href="docs/performance/README.zh.md">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/numbers-dark.svg">
-      <img src="docs/assets/readme/numbers-light.svg" alt="PACE 0.6.1 核心测量：协程切换、TCP 回显与 WebSocket 往返" width="100%">
+      <img src="docs/assets/readme/numbers-light.svg" alt="PACE 1.0.0-rc.1 核心测量：协程切换、TCP 回显与 WebSocket 往返" width="100%">
     </picture>
   </a>
 </p>
@@ -34,12 +34,12 @@
   <a href="docs/performance/README.zh.md">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/tcp-echo-dark.svg">
-      <img src="docs/assets/readme/tcp-echo-light.svg" alt="PACE 0.6.1 上 PACE、Asio 与 libuv 的 TCP 回显吞吐量与延迟" width="100%">
+      <img src="docs/assets/readme/tcp-echo-light.svg" alt="PACE 1.0.0-rc.1 上 PACE、Asio 与 libuv 的 TCP 回显吞吐量与延迟" width="100%">
     </picture>
   </a>
 </p>
 
-以上数据在 PACE 0.6.1 上测得：同一台 Apple M6 笔记本，同一次运行，各库使用相同的客户端。在这台机器上，TCP 回显
+以上数据在 PACE 1.0.0-rc.1-3-g5380f402（1.0.0-rc.1 加上三处基准探针修正）上测得：同一台 Apple M6 笔记本，同一次运行，各库使用相同的客户端。在这台机器上，TCP 回显
 负载中 libuv 领先；在 Linux 上的 [0.5.0 测量](docs/performance/tcp.zh.md)中，PACE 吞吐量最高，Asio 尾延迟最低。
 这些数字只描述这些负载在这些机器上的表现，不代表全面的优劣。[测量方法与原始数据 →](docs/performance/README.zh.md)
 
