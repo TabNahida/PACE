@@ -1,0 +1,32 @@
+# 1.0.0-rc.1 at 919f2bb3 (probe trusting system_default() plus the test CA) and v0.6.1, peak memory per run
+## 1.0.0-rc.1 latency (CSV line from the probe, then /usr/bin/time -l)
+61.333,119.291,16624
+            17088512  maximum resident set size
+                1216  page reclaims
+             7750208  peak memory footprint
+## v0.6.1 latency (CSV line from the probe, then /usr/bin/time -l)
+52.041,73.25,7728
+             7929856  maximum resident set size
+                 632  page reclaims
+             2998680  peak memory footprint
+## 1.0.0-rc.1 bulk (CSV line from the probe, then /usr/bin/time -l)
+235.861,17232
+            17711104  maximum resident set size
+                1254  page reclaims
+             8340008  peak memory footprint
+## v0.6.1 bulk (CSV line from the probe, then /usr/bin/time -l)
+224.715,8608
+             8830976  maximum resident set size
+                 687  page reclaims
+             3899800  peak memory footprint
+
+## Peak live heap, latency workload, with malloc_peak.c (cc -O2 -dynamiclib -o malloc_peak.dylib malloc_peak.c; DYLD_INSERT_LIBRARIES=...)
+## 1.0.0-rc.1 at 919f2bb3, probe trusting system_default() plus the test CA (recorded before e9c029cf):
+61.458,130.541,16896
+mtrace peak_live=2782832 allocations=166081 large: 98304 344064 131072 65536 65536 65536
+## 1.0.0-rc.1 at e9c029cf, probe trusting only the test CA:
+64.958,137.375,10592
+mtrace peak_live=1009920 allocations=50313 large: 65536 65536
+## v0.6.1 with the macOS probe patch:
+49.375,74.667,7936
+mtrace peak_live=1019584 allocations=35055 large:

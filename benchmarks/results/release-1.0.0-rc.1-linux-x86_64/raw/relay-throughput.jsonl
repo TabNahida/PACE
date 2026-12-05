@@ -1,0 +1,10 @@
+{"workload": "relay-copy", "trial": 0, "arguments": ["relay-copy", "1024"], "record": {"backend": "epoll", "workload": "relay-copy", "iterations": 1024, "mib_per_s": 753.775, "validated": true}}
+{"workload": "relay-splice", "trial": 0, "arguments": ["relay-splice", "1024"], "record": {"backend": "epoll", "workload": "relay-splice", "iterations": 1024, "mib_per_s": 966.878, "validated": true}}
+{"workload": "relay-splice", "trial": 1, "arguments": ["relay-splice", "1024"], "record": {"backend": "epoll", "workload": "relay-splice", "iterations": 1024, "mib_per_s": 965.348, "validated": true}}
+{"workload": "relay-copy", "trial": 1, "arguments": ["relay-copy", "1024"], "record": {"backend": "epoll", "workload": "relay-copy", "iterations": 1024, "mib_per_s": 765.962, "validated": true}}
+{"workload": "relay-copy", "trial": 2, "arguments": ["relay-copy", "1024"], "record": {"backend": "epoll", "workload": "relay-copy", "iterations": 1024, "mib_per_s": 739.987, "validated": true}}
+{"workload": "relay-splice", "trial": 2, "arguments": ["relay-splice", "1024"], "record": {"backend": "epoll", "workload": "relay-splice", "iterations": 1024, "mib_per_s": 906.296, "validated": true}}
+{"workload": "relay-splice", "trial": 3, "arguments": ["relay-splice", "1024"], "record": {"backend": "epoll", "workload": "relay-splice", "iterations": 1024, "mib_per_s": 919.95, "validated": true}}
+{"workload": "relay-copy", "trial": 3, "arguments": ["relay-copy", "1024"], "record": {"backend": "epoll", "workload": "relay-copy", "iterations": 1024, "mib_per_s": 755.147, "validated": true}}
+{"workload": "relay-copy", "trial": 4, "arguments": ["relay-copy", "1024"], "record": {"backend": "epoll", "workload": "relay-copy", "iterations": 1024, "mib_per_s": 711.654, "validated": true}}
+{"workload": "relay-splice", "trial": 4, "arguments": ["relay-splice", "1024"], "record": {"backend": "epoll", "workload": "relay-splice", "iterations": 1024, "mib_per_s": 973.305, "validated": true}}

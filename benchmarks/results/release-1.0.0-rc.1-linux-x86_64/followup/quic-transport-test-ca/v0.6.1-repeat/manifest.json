@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "measured_at": "2026-12-05T09:44:19+00:00",
+  "label": "Debian 13 KVM guest, 16 vCPU Xeon E5-2683 v4, 31 GiB, idle",
+  "repeats": 5,
+  "quick": false,
+  "source": {
+    "revision": "3ea97405948ed3e52a9c7a80cb3dc2eb6c3f027d",
+    "describe": "v0.6.1",
+    "status": ""
+  },
+  "runner": {
+    "script_sha256": "575a9f70d2e558f67a9cb3d5c4a2f806ecd99fa75c68f9996f9a56f1fecbee62",
+    "revision": null
+  },
+  "host": {
+    "platform": "Linux-7.3.4+deb13-amd64-x86_64-with-glibc2.41",
+    "machine": "x86_64",
+    "python": "3.13.5",
+    "logical_cpus": 16,
+    "details": [
+      "model name\t: Intel(R) Xeon(R) CPU E5-2683 v4 @ 2.10GHz",
+      "MemTotal:       32864284 kB"
+    ],
+    "compiler": "c++ (Debian 14.2.0-19) 14.2.0"
+  },
+  "build_config": "{\n    arch = \"x86_64\",\n    benchmarks = true,\n    buildir = \"build/baseline\",\n    ccache = true,\n    clean = true,\n    components = true,\n    cxxstandard = \"cxx20\",\n    dns = true,\n    examples = false,\n    host = \"linux\",\n    http1 = true,\n    http2 = true,\n    http3 = true,\n    kind = \"static\",\n    mode = \"release\",\n    modules = false,\n    ndk_stdcxx = true,\n    plat = \"linux\",\n    profiling = false,\n    protocol_benchmarks = true,\n    quic = true,\n    quic_backend = \"ngtcp2\",\n    sanitizers = false,\n    scaling = true,\n    tests = false,\n    tls = true,\n    __toolchains_linux_x86_64 = {\n        \"envs\",\n        \"gcc\",\n        \"yasm\",\n        \"nasm\",\n        \"fasm\",\n        \"cuda\",\n        \"go\",\n        \"rust\",\n        \"swift\",\n        \"gfortran\",\n        \"fpc\"\n    },\n    __toolchains_linux_x86_64_host = {\n        \"envs\",\n        \"gcc\",\n        \"yasm\",\n        \"nasm\",\n        \"fasm\",\n        \"cuda\",\n        \"go\",\n        \"rust\",\n        \"swift\",\n        \"gfortran\",\n        \"fpc\"\n    },\n    uring = true,\n    websocket = true\n}",
+  "suites": {
+    "quic_transport": {
+      "status": "ok",
+      "binary": "$SOURCE/build/baseline/linux/x86_64/release/pace_quic_transport",
+      "binary_sha256": "5bdf4c51ea5aee55a8425526c321552e52a207649aa47fee0de55b594a350997",
+      "raw": "raw/quic-transport.jsonl",
+      "workloads": {
+        "bulk 32 MiB / 16 KiB writes": [
+          "bulk"
+        ],
+        "latency 64 B request": [
+          "latency"
+        ]
+      },
+      "environment": {
+        "PACE_IO_BACKEND": "epoll",
+        "PACE_QUIC_UDP": "offload",
+        "PACE_URING_MODE": "completion"
+      },
+      "seconds": 1.9
+    }
+  }
+}

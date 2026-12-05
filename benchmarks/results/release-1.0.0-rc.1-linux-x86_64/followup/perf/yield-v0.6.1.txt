@@ -1,0 +1,7 @@
+    47.48%  pace_components  pace_components       [.] pace::io_context::run()
+    22.29%  pace_components  pace_components       [.] (anonymous namespace)::yield_driver((anonymous namespace)::yield_driver<false>(pace::io_context&, (anonymous namespace)::measurement&, unsigned long)::_ZN12_GLOBAL__N_112yield_driverILb0EEEN4pace4taskIvEERNS1_10io_contextERNS_11measurementEm.Frame*) [clone .actor]
+    16.35%  pace_components  pace_components       [.] pace::io_context::schedule(std::__n4861::coroutine_handle<void>)
+     7.24%  pace_components  pace_components       [.] pace::io_context::yield_awaiter::await_resume()
+     2.13%  pace_components  libc.so.6             [.] malloc
+
+

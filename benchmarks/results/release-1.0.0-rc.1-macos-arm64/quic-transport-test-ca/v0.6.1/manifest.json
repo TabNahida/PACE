@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "measured_at": "2026-12-05T09:36:07+00:00",
+  "label": "Apple M6, 12 logical CPUs, 16 GiB, macOS 27.2, on AC power, otherwise idle",
+  "repeats": 5,
+  "quick": false,
+  "source": {
+    "revision": "3ea97405948ed3e52a9c7a80cb3dc2eb6c3f027d",
+    "describe": "v0.6.1-dirty",
+    "status": "M benchmarks/quic_transport.cpp\n M xmake/benchmarks.lua"
+  },
+  "runner": {
+    "script_sha256": "575a9f70d2e558f67a9cb3d5c4a2f806ecd99fa75c68f9996f9a56f1fecbee62",
+    "revision": "e9c029cfa2fe1e56b06667db516ef53490c7ef3c"
+  },
+  "host": {
+    "platform": "macOS-27.2.1-arm64-arm-64bit",
+    "machine": "arm64",
+    "python": "3.9.6",
+    "logical_cpus": 12,
+    "details": [
+      "Apple M6",
+      "17179869184"
+    ],
+    "compiler": "Apple clang version 21.0.0 (clang-2100.4.1.1)"
+  },
+  "build_config": "{\n    __toolchains_macosx_arm64 = {\n        \"envs\",\n        \"xcode\",\n        \"yasm\",\n        \"nasm\",\n        \"cuda\",\n        \"rust\",\n        \"go\",\n        \"gfortran\",\n        \"fpc\"\n    },\n    __toolchains_macosx_arm64_host = {\n        \"envs\",\n        \"xcode\",\n        \"yasm\",\n        \"nasm\",\n        \"cuda\",\n        \"rust\",\n        \"go\",\n        \"gfortran\",\n        \"fpc\"\n    },\n    arch = \"arm64\",\n    benchmarks = true,\n    builddir = \"build/baseline\",\n    ccache = true,\n    clean = true,\n    components = true,\n    cxxstandard = \"cxx20\",\n    dns = true,\n    examples = false,\n    host = \"macosx\",\n    http1 = true,\n    http2 = true,\n    http3 = true,\n    kind = \"static\",\n    mode = \"release\",\n    modules = false,\n    ndk_stdcxx = true,\n    plat = \"macosx\",\n    profiling = false,\n    protocol_benchmarks = true,\n    quic = true,\n    quic_backend = \"ngtcp2\",\n    sanitizers = false,\n    scaling = true,\n    tests = false,\n    tls = true,\n    uring = false,\n    websocket = true,\n    xcode = \"/Applications/Xcode.app\"\n}",
+  "suites": {
+    "quic_transport": {
+      "status": "ok",
+      "binary": "$SOURCE/build/baseline/macosx/arm64/release/pace_quic_transport",
+      "binary_sha256": "c997baa4ae2388a26aa1ca77be7748b39e8881485762aef7bccd9c42ff45d67a",
+      "raw": "raw/quic-transport.jsonl",
+      "workloads": {
+        "bulk 32 MiB / 16 KiB writes": [
+          "bulk"
+        ],
+        "latency 64 B request": [
+          "latency"
+        ]
+      },
+      "environment": {
+        "PACE_IO_BACKEND": "kqueue",
+        "PACE_QUIC_UDP": "offload",
+        "PACE_URING_MODE": "completion"
+      },
+      "seconds": 1.1
+    }
+  }
+}

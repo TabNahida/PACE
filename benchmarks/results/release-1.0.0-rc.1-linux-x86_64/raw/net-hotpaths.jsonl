@@ -1,0 +1,15 @@
+{"workload": "poll-dense", "trial": 0, "arguments": ["poll-dense", "400"], "record": {"backend": "epoll", "workload": "poll-dense", "iterations": 400, "ns_per_operation": 131.93}}
+{"workload": "poll-sparse", "trial": 0, "arguments": ["poll-sparse", "2500"], "record": {"backend": "epoll", "workload": "poll-sparse", "iterations": 2500, "ns_per_operation": 763}}
+{"workload": "udp", "trial": 0, "arguments": ["udp", "800"], "record": {"backend": "epoll", "workload": "udp", "iterations": 800, "ns_per_operation": 62896.9}}
+{"workload": "udp", "trial": 1, "arguments": ["udp", "800"], "record": {"backend": "epoll", "workload": "udp", "iterations": 800, "ns_per_operation": 62296.4}}
+{"workload": "poll-sparse", "trial": 1, "arguments": ["poll-sparse", "2500"], "record": {"backend": "epoll", "workload": "poll-sparse", "iterations": 2500, "ns_per_operation": 762}}
+{"workload": "poll-dense", "trial": 1, "arguments": ["poll-dense", "400"], "record": {"backend": "epoll", "workload": "poll-dense", "iterations": 400, "ns_per_operation": 132.969}}
+{"workload": "poll-dense", "trial": 2, "arguments": ["poll-dense", "400"], "record": {"backend": "epoll", "workload": "poll-dense", "iterations": 400, "ns_per_operation": 131.164}}
+{"workload": "poll-sparse", "trial": 2, "arguments": ["poll-sparse", "2500"], "record": {"backend": "epoll", "workload": "poll-sparse", "iterations": 2500, "ns_per_operation": 760}}
+{"workload": "udp", "trial": 2, "arguments": ["udp", "800"], "record": {"backend": "epoll", "workload": "udp", "iterations": 800, "ns_per_operation": 62093.6}}
+{"workload": "udp", "trial": 3, "arguments": ["udp", "800"], "record": {"backend": "epoll", "workload": "udp", "iterations": 800, "ns_per_operation": 60845.6}}
+{"workload": "poll-sparse", "trial": 3, "arguments": ["poll-sparse", "2500"], "record": {"backend": "epoll", "workload": "poll-sparse", "iterations": 2500, "ns_per_operation": 773}}
+{"workload": "poll-dense", "trial": 3, "arguments": ["poll-dense", "400"], "record": {"backend": "epoll", "workload": "poll-dense", "iterations": 400, "ns_per_operation": 135.023}}
+{"workload": "poll-dense", "trial": 4, "arguments": ["poll-dense", "400"], "record": {"backend": "epoll", "workload": "poll-dense", "iterations": 400, "ns_per_operation": 132.648}}
+{"workload": "poll-sparse", "trial": 4, "arguments": ["poll-sparse", "2500"], "record": {"backend": "epoll", "workload": "poll-sparse", "iterations": 2500, "ns_per_operation": 756}}
+{"workload": "udp", "trial": 4, "arguments": ["udp", "800"], "record": {"backend": "epoll", "workload": "udp", "iterations": 800, "ns_per_operation": 62367.3}}

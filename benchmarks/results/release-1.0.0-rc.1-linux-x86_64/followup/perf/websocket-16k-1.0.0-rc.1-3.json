@@ -1,0 +1,1 @@
+{"bytes":16384,"fragment_bytes":0,"iterations":30000,"warmup":1000,"seconds":1.035099,"roundtrips_per_second":28982.747753,"p50_us":32.835000,"p95_us":38.647000,"p99_us":52.153000,"instrumented":false,"validated":true}

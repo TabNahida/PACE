@@ -1,0 +1,15 @@
+{"workload": "udp-single", "trial": 0, "arguments": ["udp-single", "16000"], "record": {"backend": "epoll", "workload": "udp-single", "iterations": 16000, "mib_per_s": 279.852, "validated": true}}
+{"workload": "udp-mmsg", "trial": 0, "arguments": ["udp-mmsg", "16000"], "record": {"backend": "epoll", "workload": "udp-mmsg", "iterations": 16000, "mib_per_s": 420.412, "validated": true}}
+{"workload": "udp-offload", "trial": 0, "arguments": ["udp-offload", "16000"], "record": {"backend": "epoll", "workload": "udp-offload", "iterations": 16000, "mib_per_s": 1549.14, "validated": true}}
+{"workload": "udp-offload", "trial": 1, "arguments": ["udp-offload", "16000"], "record": {"backend": "epoll", "workload": "udp-offload", "iterations": 16000, "mib_per_s": 1554.51, "validated": true}}
+{"workload": "udp-mmsg", "trial": 1, "arguments": ["udp-mmsg", "16000"], "record": {"backend": "epoll", "workload": "udp-mmsg", "iterations": 16000, "mib_per_s": 405.612, "validated": true}}
+{"workload": "udp-single", "trial": 1, "arguments": ["udp-single", "16000"], "record": {"backend": "epoll", "workload": "udp-single", "iterations": 16000, "mib_per_s": 273.71, "validated": true}}
+{"workload": "udp-single", "trial": 2, "arguments": ["udp-single", "16000"], "record": {"backend": "epoll", "workload": "udp-single", "iterations": 16000, "mib_per_s": 287.384, "validated": true}}
+{"workload": "udp-mmsg", "trial": 2, "arguments": ["udp-mmsg", "16000"], "record": {"backend": "epoll", "workload": "udp-mmsg", "iterations": 16000, "mib_per_s": 422.718, "validated": true}}
+{"workload": "udp-offload", "trial": 2, "arguments": ["udp-offload", "16000"], "record": {"backend": "epoll", "workload": "udp-offload", "iterations": 16000, "mib_per_s": 1527.33, "validated": true}}
+{"workload": "udp-offload", "trial": 3, "arguments": ["udp-offload", "16000"], "record": {"backend": "epoll", "workload": "udp-offload", "iterations": 16000, "mib_per_s": 1523.64, "validated": true}}
+{"workload": "udp-mmsg", "trial": 3, "arguments": ["udp-mmsg", "16000"], "record": {"backend": "epoll", "workload": "udp-mmsg", "iterations": 16000, "mib_per_s": 418.922, "validated": true}}
+{"workload": "udp-single", "trial": 3, "arguments": ["udp-single", "16000"], "record": {"backend": "epoll", "workload": "udp-single", "iterations": 16000, "mib_per_s": 283.571, "validated": true}}
+{"workload": "udp-single", "trial": 4, "arguments": ["udp-single", "16000"], "record": {"backend": "epoll", "workload": "udp-single", "iterations": 16000, "mib_per_s": 285.131, "validated": true}}
+{"workload": "udp-mmsg", "trial": 4, "arguments": ["udp-mmsg", "16000"], "record": {"backend": "epoll", "workload": "udp-mmsg", "iterations": 16000, "mib_per_s": 414.778, "validated": true}}
+{"workload": "udp-offload", "trial": 4, "arguments": ["udp-offload", "16000"], "record": {"backend": "epoll", "workload": "udp-offload", "iterations": 16000, "mib_per_s": 1402.66, "validated": true}}

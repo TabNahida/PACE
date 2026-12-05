@@ -1,0 +1,15 @@
+    10.61%  [kernel.kallsyms]     [k] rep_movs_alternative
+     9.69%  libc.so.6             [.] 0x000000000016b7a5
+     7.14%  [kernel.kallsyms]     [k] entry_SYSRETQ_unsafe_stack
+     3.68%  [kernel.kallsyms]     [k] clear_highpages_kasan_tagged
+     3.08%  [kernel.kallsyms]     [k] entry_SYSCALL_64
+     3.05%  pace_websocket_bench  [.] pace::websocket::(anonymous namespace)::apply_mask(std::span<char, 18446744073709551615ul>, char const*)
+     2.41%  [kernel.kallsyms]     [k] syscall_return_via_sysret
+     2.36%  libc.so.6             [.] 0x000000000016c053
+     1.32%  [kernel.kallsyms]     [k] tcp_ack
+     1.24%  pace_websocket_bench  [.] pace::websocket::basic_stream<pace::tcp::stream>::implementation::receive_message(pace::websocket::basic_stream<pace::tcp::stream>::implementation::receive_message()::_ZN4pace9websocket12basic_streamINS_3tcp6streamEE14implementation15receive_messageEv.Frame*) [clone .actor]
+     1.22%  [kernel.kallsyms]     [k] fdget
+     1.22%  [kernel.kallsyms]     [k] tcp_sendmsg_locked
+     1.04%  pace_websocket_bench  [.] pace::tcp::stream::read_some(pace::tcp::stream::read_some(std::span<char, 18446744073709551615ul>)::_ZN4pace3tcp6stream9read_someESt4spanIcLm18446744073709551615EE.Frame*) [clone .actor]
+
+

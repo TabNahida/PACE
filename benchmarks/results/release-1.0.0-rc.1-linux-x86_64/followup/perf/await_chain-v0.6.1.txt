@@ -1,0 +1,9 @@
+    37.94%  pace_components  pace_components       [.] (anonymous namespace)::await_chain((anonymous namespace)::await_chain(unsigned long, unsigned long, unsigned long&)::_ZN12_GLOBAL__N_111await_chainEmmRm.Frame*) [clone .actor]
+    18.21%  pace_components  libc.so.6             [.] cfree
+    12.46%  pace_components  pace_components       [.] (anonymous namespace)::await_chain(unsigned long, unsigned long, unsigned long&)
+    11.26%  pace_components  pace_components       [.] (anonymous namespace)::await_driver((anonymous namespace)::await_driver((anonymous namespace)::measurement&, unsigned long, unsigned long)::_ZN12_GLOBAL__N_112await_driverERNS_11measurementEmm.Frame*) [clone .actor]
+    10.76%  pace_components  libc.so.6             [.] malloc
+     2.37%  pace_components  libstdc++.so.6.0.33   [.] operator new(unsigned long)
+     2.12%  pace_components  pace_components       [.] (anonymous namespace)::await_chain((anonymous namespace)::await_chain(unsigned long, unsigned long, unsigned long&)::_ZN12_GLOBAL__N_111await_chainEmmRm.Frame*) [clone .destroy]
+
+

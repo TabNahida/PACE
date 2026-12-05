@@ -1,0 +1,59 @@
+{
+  "schema": 1,
+  "measured_at": "2026-12-05T09:14:34+00:00",
+  "label": "Apple M6, 12 logical CPUs, 16 GiB, macOS 27.2, on AC power, otherwise idle",
+  "repeats": 5,
+  "quick": false,
+  "source": {
+    "revision": "3ea97405948ed3e52a9c7a80cb3dc2eb6c3f027d",
+    "describe": "v0.6.1-dirty",
+    "status": "M benchmarks/quic_transport.cpp\n M xmake/benchmarks.lua"
+  },
+  "runner": {
+    "script_sha256": "575a9f70d2e558f67a9cb3d5c4a2f806ecd99fa75c68f9996f9a56f1fecbee62",
+    "revision": "919f2bb3b1671a7be0e7587bae57922d422b678d"
+  },
+  "host": {
+    "platform": "macOS-27.2.1-arm64-arm-64bit",
+    "machine": "arm64",
+    "python": "3.9.6",
+    "logical_cpus": 12,
+    "details": [
+      "Apple M6",
+      "17179869184"
+    ],
+    "compiler": "Apple clang version 21.0.0 (clang-2100.4.1.1)"
+  },
+  "build_config": "{\n    __toolchains_macosx_arm64 = {\n        \"envs\",\n        \"xcode\",\n        \"yasm\",\n        \"nasm\",\n        \"cuda\",\n        \"rust\",\n        \"go\",\n        \"gfortran\",\n        \"fpc\"\n    },\n    __toolchains_macosx_arm64_host = {\n        \"envs\",\n        \"xcode\",\n        \"yasm\",\n        \"nasm\",\n        \"cuda\",\n        \"rust\",\n        \"go\",\n        \"gfortran\",\n        \"fpc\"\n    },\n    arch = \"arm64\",\n    benchmarks = true,\n    builddir = \"build/baseline\",\n    ccache = true,\n    clean = true,\n    components = true,\n    cxxstandard = \"cxx20\",\n    dns = true,\n    examples = false,\n    host = \"macosx\",\n    http1 = true,\n    http2 = true,\n    http3 = true,\n    kind = \"static\",\n    mode = \"release\",\n    modules = false,\n    ndk_stdcxx = true,\n    plat = \"macosx\",\n    profiling = false,\n    protocol_benchmarks = true,\n    quic = true,\n    quic_backend = \"ngtcp2\",\n    sanitizers = false,\n    scaling = true,\n    tests = false,\n    tls = true,\n    uring = false,\n    websocket = true,\n    xcode = \"/Applications/Xcode.app\"\n}",
+  "suites": {
+    "websocket": {
+      "status": "ok",
+      "binary": "$SOURCE/build/baseline/macosx/arm64/release/pace_websocket_bench",
+      "binary_sha256": "50e6989a01a1da942d274aff03392f4e0adda39c6a876406f3c7d9e3227d7a2f",
+      "raw": "raw/websocket.jsonl",
+      "workloads": {
+        "64 B": [
+          "--bytes",
+          "64",
+          "--iterations",
+          "30000"
+        ],
+        "16 KiB": [
+          "--bytes",
+          "16384",
+          "--iterations",
+          "30000"
+        ],
+        "16 KiB / 1 KiB fragments": [
+          "--bytes",
+          "16384",
+          "--fragment-bytes",
+          "1024",
+          "--iterations",
+          "30000"
+        ]
+      },
+      "seconds": 11.1
+    }
+  }
+}

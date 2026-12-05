@@ -1,0 +1,9 @@
+    46.32%  pace_components  pace_components       [.] pace::io_context::run()
+    22.02%  pace_components  pace_components       [.] std::function<void ()>& std::deque<std::function<void ()>, std::allocator<std::function<void ()> > >::emplace_back<std::function<void ()> >(std::function<void ()>&&) [clone .isra.0]
+     9.76%  pace_components  pace_components       [.] pace::io_context::post(std::function<void ()>)
+     9.45%  pace_components  pace_components       [.] std::_Function_handler<void (), (anonymous namespace)::post_chain::next()::{lambda()#1}>::_M_invoke(std::_Any_data const&)
+     4.13%  pace_components  libc.so.6             [.] cfree
+     2.31%  pace_components  pace_components       [.] std::_Function_handler<void (), (anonymous namespace)::post_chain::next()::{lambda()#1}>::_M_manager(std::_Any_data&, std::_Any_data const&, std::_Manager_operation)
+     2.27%  pace_components  libc.so.6             [.] malloc
+
+
