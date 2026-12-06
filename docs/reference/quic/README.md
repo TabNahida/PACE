@@ -1197,7 +1197,10 @@ per-peer errors around `accept()` and the work on each connection so one peer ca
   An ACK that covers pruned history can still settle verified sends. ECN validation requires known history
   for every range in the ACK.
 - Policy hooks (congestion controller, path policy, scheduler, tracer, transform, connection ID issuer) and qlog
-  writers run synchronously on the owning context. A `token_cache` may be shared across contexts.
+  writers run synchronously on the owning context. If the congestion controller throws a standard exception
+  while the UDP writer rechecks the window for a queued packet, that connection fails and its stream waiters
+  wake with the connection error. The writer continues serving other connections on the socket.
+  A `token_cache` may be shared across contexts.
 
 ## Lifetime and ownership
 

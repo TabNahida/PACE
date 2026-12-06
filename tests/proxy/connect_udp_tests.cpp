@@ -310,10 +310,9 @@ TEST_CASE("CONNECT-UDP over HTTP/1.1 relays UDP, DNS and QUIC with capsule frami
             pace::tls::load_verify_file(trust, (certs / "ca.pem").string());
             proxy::chain route({"https://u:p@127.0.0.1:" + std::to_string(listener.local_endpoint().port)});
             route.trust = &trust;
-            http::router router;
             auto options = loopback_policy();
             options.uri = proxy::connect_udp_template{};
-            router.mount("/.well-known/masque/udp", proxy::connect_udp(std::move(options)));
+            auto router = loopback_routes("/.well-known/masque/udp", std::move(options));
 #ifdef PACE_HAS_HTTP3
             quic_configs config;
             quic::listener origin(io, {"127.0.0.1", 0}, config.server);
@@ -354,8 +353,7 @@ TEST_CASE("CONNECT-UDP over HTTP/2 relays UDP, DNS and QUIC with capsule framing
             proxy::chain route({"https://u:p@127.0.0.1:" + std::to_string(listener.local_endpoint().port)});
             route.connect_udp_path = "/udp/{target_port}/{target_host}/";
             route.trust = &trust;
-            http::router router;
-            router.mount("/udp", proxy::connect_udp(loopback_policy()));
+            auto router = loopback_routes();
 #ifdef PACE_HAS_HTTP3
             quic_configs config;
             quic::listener origin(io, {"127.0.0.1", 0}, config.server);
@@ -464,9 +462,7 @@ TEST_CASE("CONNECT-UDP over HTTP/3 relays UDP, DNS and QUIC")
             proxy::chain route({"masque://u:p@127.0.0.1:" + std::to_string(listener.local_endpoint().port)});
             route.connect_udp_path = "/udp/{target_port}/{target_host}/";
             route.quic_trust = &config.client;
-            auto options = loopback_policy();
-            http::router router;
-            router.mount("/udp", proxy::connect_udp(std::move(options)));
+            auto router = loopback_routes();
             co_await with_task_group(
                 [&](task_group& group) -> task<void>
                 {

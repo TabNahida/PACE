@@ -240,8 +240,17 @@ bool outgoing_live(
         if (quic.congestion_limited)
         {
             const auto& controller = c->controller_for(id);
-            if (c->recovery_for(id).in_flight() > controller.window(controller.controller))
+            try
             {
+                if (c->recovery_for(id).in_flight() > controller.window(controller.controller))
+                {
+                    return false;
+                }
+            }
+            catch (...)
+            {
+                // The writer may serve several connections. Charge a policy failure to this packet's owner.
+                c->fail(std::current_exception());
                 return false;
             }
         }
@@ -323,8 +332,17 @@ std::size_t send_batch(engine& owner, const socket_binding& socket, udp::batch_m
     std::size_t count = 0;
     for (const auto& packet : packets)
     {
-        if (count == batch.size() || packet.slice.header_key || !outgoing_live(owner, packet, socket))
+        if (count == batch.size() || packet.slice.header_key)
         {
+            break;
+        }
+        if (!outgoing_live(owner, packet, socket))
+        {
+            // Reporting a policy failure can close the engine from its trace callback and clear the queue.
+            if (!owner.open || !owner.holds(socket))
+            {
+                return 0;
+            }
             break;
         }
         const bool marked = packet.ect0 && socket.can_mark(socket.state.get());
@@ -445,6 +463,10 @@ task<void> send_packets(std::shared_ptr<engine> owner, socket_binding socket)
         if (mode != udp::batch_mode::single)
         {
             const auto count = send_batch(*owner, socket, mode);
+            if (!owner->open)
+            {
+                break;
+            }
             if (count)
             {
                 complete_sent(*owner, output, count);

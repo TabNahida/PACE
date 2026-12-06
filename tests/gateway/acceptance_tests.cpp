@@ -1097,8 +1097,7 @@ TEST_CASE("Gateway acceptance carries DNS and inner QUIC through CONNECT-UDP")
 #endif
             tls::config trust{.trust = std::make_shared<pace::crypto::trust_store>(pace::crypto::trust_roots::none)};
             pace::tls::load_verify_file(trust, ca_file());
-            h::router routes;
-            routes.mount("/udp", proxy::connect_udp(fixture::loopback_policy()));
+            auto routes = fixture::loopback_routes();
             proxy::chain capsule({"https://u:p@" + authority(tcp_edge.local_endpoint().port)});
             proxy::chain datagram({"masque://u:p@" + authority(quic_edge.local_endpoint().port)});
             capsule.connect_udp_path = datagram.connect_udp_path = "/udp/{target_port}/{target_host}/";
@@ -1111,7 +1110,8 @@ TEST_CASE("Gateway acceptance carries DNS and inner QUIC through CONNECT-UDP")
                     start(group, [&] { return http3::serve(quic_edge, routes); });
                     co_await fixture::exercise_udp(capsule, false);
                     co_await fixture::exercise_udp(datagram, true);
-                    co_await fixture::exercise_inner_quic(group, origin, settings.client, datagram);
+                    // An idle gap at the origin can exceed the separate 200 ms expiry test.
+                    co_await fixture::exercise_inner_quic(group, origin, settings.client, datagram, 500ms);
                     group.cancel();
                 }
             );

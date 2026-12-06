@@ -98,14 +98,48 @@ void datagram(std::string_view text)
     (void)pace::proxy::has_connect_udp_upgrade(headers);
 }
 
-void set_variable(const char* name, const std::string& value)
+// glibc retains distinct setenv strings for the lifetime of the process. With putenv the harness owns
+// the storage and can free it as soon as this input has been parsed.
+class environment_variable
 {
-#if defined(_WIN32)
-    (void)_putenv_s(name, value.c_str());
-#else
-    (void)setenv(name, value.c_str(), 1);
+public:
+    environment_variable(const char* name, const std::string& value)
+        : name_(name)
+#if !defined(_WIN32)
+        , entry_(std::string(name) + "=" + value)
 #endif
-}
+    {
+#if defined(_WIN32)
+        if (_putenv_s(name_, value.c_str()) != 0)
+#else
+        if (putenv(entry_.data()) != 0)
+#endif
+        {
+            std::abort();
+        }
+    }
+
+    environment_variable(const environment_variable&) = delete;
+    environment_variable& operator=(const environment_variable&) = delete;
+
+    ~environment_variable()
+    {
+#if defined(_WIN32)
+        (void)_putenv_s(name_, "");
+#else
+        if (unsetenv(name_) != 0)
+        {
+            std::abort();
+        }
+#endif
+    }
+
+private:
+    const char* name_;
+#if !defined(_WIN32)
+    std::string entry_;
+#endif
+};
 
 void environment(std::string_view text)
 {
@@ -114,8 +148,8 @@ void environment(std::string_view text)
     {
         return;
     }
-    set_variable("no_proxy", parts[0]);
-    set_variable("http_proxy", parts[1]);
+    const environment_variable bypass("no_proxy", parts[0]);
+    const environment_variable proxy("http_proxy", parts[1]);
     try
     {
         (void)pace::proxy::chain::from_environment({.host = parts[2], .port = 80}, "http");

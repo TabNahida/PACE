@@ -1,4 +1,4 @@
-<!-- source-hash: 8483c793d2f0 -->
+<!-- source-hash: 05d7366b8207 -->
 # QUIC
 
 [English](README.md) · [参考](../README.zh.md)
@@ -1069,7 +1069,8 @@ task<connection> connect(tls::config settings, udp::endpoint peer, std::string e
   缩小而无法提交的探测包交回调度器。QUIC 只保留有限数量的近期本地包号缺口，并使用已知的包号范围判断是否达到丢包包数阈值。
   ACK 涉及已裁剪的历史时，仍可结算能核实的发送记录。ECN 验证要求该 ACK 的所有区间都有可核实的包号历史。
 - 策略钩子（拥塞控制器、路径策略、调度器、跟踪器、包变换、连接 ID 签发器）和 qlog 写入函数都在所属 context 上同步执行。
-  `token_cache` 可以跨 context 共享。
+  UDP 写入前会为排队的数据包复查拥塞窗口。此时若拥塞控制器抛出标准异常，对应连接会失败，等待流操作的协程被唤醒后会收到连接错误。
+  同一套接字仍可为其他连接发送数据。`token_cache` 可以跨 context 共享。
 
 ## 生命周期与所有权
 

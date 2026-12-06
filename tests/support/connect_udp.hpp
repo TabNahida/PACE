@@ -44,7 +44,6 @@ inline task<void> answer_dns(udp::socket& socket)
 inline proxy::connect_udp_options loopback_policy(bool missing_source_allowed = false)
 {
     proxy::connect_udp_options options;
-    options.idle_timeout = 200ms;
     options.max_sessions = 1;
     options.uri = proxy::connect_udp_template("/udp/{target_port}/{target_host}/");
     options.authenticate = [](const http::request& req) -> std::optional<std::string>
@@ -67,6 +66,21 @@ inline proxy::connect_udp_options loopback_policy(bool missing_source_allowed = 
         };
     };
     return options;
+}
+
+inline constexpr std::string_view idle_path = "/idle/{target_port}/{target_host}/";
+
+inline http::router loopback_routes(std::string prefix = "/udp", proxy::connect_udp_options options = loopback_policy())
+{
+    http::router routes;
+    routes.mount(std::move(prefix), proxy::connect_udp(std::move(options)));
+    // Keep the short idle deadline local to the expiry check. In particular, the
+    // outer QUIC path can spend a PTO discovering an MTU large enough for the first inner packet.
+    auto idle = loopback_policy();
+    idle.uri = proxy::connect_udp_template(idle_path);
+    idle.idle_timeout = 200ms;
+    routes.mount("/idle", proxy::connect_udp(std::move(idle)));
+    return routes;
 }
 
 inline task<void> expect_rejection(proxy::chain& route, const proxy::address& target, std::string_view status)
@@ -121,8 +135,17 @@ inline task<void> exercise_udp(proxy::chain& route, bool native)
                 {
                     test::require(error.code() == std::errc::message_size, "oversized datagram failed");
                 }
-                const auto start = std::chrono::steady_clock::now();
                 co_await expect_rejection(route, target, "503");
+            }
+
+            auto limited = route;
+            limited.connect_udp_path = idle_path;
+            {
+                auto session = co_await limited.associate(target);
+                const auto start = std::chrono::steady_clock::now();
+                co_await session.send_to(as_bytes("active"), target);
+                const auto reply = co_await session.receive_from();
+                test::require(as_string_view(reply.data) == "active", "idle test echo failed");
                 bool ended = false;
                 try
                 {
@@ -140,6 +163,8 @@ inline task<void> exercise_udp(proxy::chain& route, bool native)
                     ended && std::chrono::steady_clock::now() - start >= 100ms,
                     "idle session did not expire"
                 );
+                // Keep the expired association alive while claiming its slot again.
+                (void)co_await limited.associate(target);
             }
 
             dns::resolver_options settings;
@@ -176,11 +201,21 @@ inline task<void> exercise_inner_quic(
     task_group& group,
     quic::listener& origin,
     const tls::config& trust,
-    proxy::chain& route
+    proxy::chain& route,
+    std::chrono::milliseconds response_delay = 0ms
 )
 {
-    (void)group.spawn([&]
-                      { return http3::serve(origin, http::make_handler([] { return http::text("tunneled QUIC"); })); });
+    auto handler = http::make_handler(
+        [response_delay]() -> task<http::response>
+        {
+            if (response_delay > 0ms)
+            {
+                co_await this_context().sleep_for(response_delay);
+            }
+            co_return http::text("tunneled QUIC");
+        }
+    );
+    (void)group.spawn([&origin, handler = std::move(handler)] { return http3::serve(origin, handler); });
     const auto url = "https://127.0.0.1:" + std::to_string(origin.local_endpoint().port) + "/";
     const auto response = co_await with_deadline(
         deadline::after(5s),

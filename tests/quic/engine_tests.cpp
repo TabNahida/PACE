@@ -1559,7 +1559,6 @@ TEST_CASE("QUIC sends due feedback when application data is paced or one output 
     CHECK(space.ack_at == never);
 }
 
-#if defined(__linux__)
 struct failing_window : fixed_rate
 {
     bool armed = false;
@@ -1578,6 +1577,43 @@ struct failing_window_policies : quic::default_policies
 {
     using congestion_control = failing_window;
 };
+
+TEST_CASE("a queued QUIC packet reports a congestion policy failure at submission")
+{
+    using namespace quic::detail;
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            paced_test_connection test(io);
+            auto& c = *test.state;
+            test.pending(kind::application, 100);
+            c.flush<false>();
+            auto& output = *test.owner->port.output;
+            REQUIRE(output.packets.size() == 1);
+            // The engine also has an unrelated datagram waiting on this writer.
+            REQUIRE(test.enqueue_raw(17));
+            c.path.window = [](void*) -> std::uint64_t { throw std::runtime_error("injected window failure"); };
+            while (output.writing)
+            {
+                co_await io.yield();
+            }
+            CHECK(test.owner->open);
+            CHECK_FALSE(c.open);
+            REQUIRE(c.failure);
+            try
+            {
+                c.check();
+                FAIL("failed connection remained usable");
+            }
+            catch (const std::system_error& error)
+            {
+                CHECK(error.code() == std::errc::protocol_error);
+            }
+            CHECK(test.writer->sent == std::vector<std::size_t>{17});
+            CHECK(output.finished == output.queued);
+        }
+    );
+}
 
 TEST_CASE("a QUIC flush failure during drain reaches other stream waiters")
 {
@@ -1628,6 +1664,7 @@ TEST_CASE("a QUIC flush failure during drain reaches other stream waiters")
     );
 }
 
+#if defined(__linux__)
 TEST_CASE("native QUIC keeps a shared socket's scheduled packets together")
 {
     using namespace quic::detail;

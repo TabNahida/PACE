@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- QUIC reports a congestion-window exception during UDP submission to the affected connection’s stream waiters
+  and keeps the socket writer available to other connections.
+
 - QUIC keeps streams open when the primary link fails while the peer is still validating a backup path.
 - The performance documentation and README figures now report the December 2026 campaign.
 - The reactor reuses inline FIFO storage for up to 64 ready continuations per context.
