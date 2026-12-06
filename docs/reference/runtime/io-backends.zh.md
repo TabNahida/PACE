@@ -1,4 +1,4 @@
-<!-- source-hash: ab29090ebba5 -->
+<!-- source-hash: a4d39ac39c59 -->
 # I/O 后端
 
 [English](io-backends.md) · [运行时](README.zh.md)
@@ -134,6 +134,9 @@ PACE 套接字在关闭时取消正在执行的操作。完成式 I/O 在收到�
 
 `fork()` 后请在子进程中创建新的上下文。在继承的 io_uring 上下文上调用 `run()` 会抛出
 `std::errc::operation_not_permitted`。
+
+每个环用一个私有内存页记录归属，Linux 在 fork 时将子进程中的该页清零。提交、唤醒和清理时通过读取标记检查归属。
+如果内核或进程策略不允许设置该页，则改用 `getpid()` 检查进程号。
 
 ## 限制与默认值
 

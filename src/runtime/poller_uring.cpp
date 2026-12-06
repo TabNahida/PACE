@@ -17,6 +17,7 @@
 #include <liburing.h>
 #include <poll.h>
 #include <sys/eventfd.h>
+#include <sys/mman.h>
 #include <sys/utsname.h>
 #include <unistd.h>
 
@@ -49,10 +50,55 @@ void checked(int result, const char* op)
     }
 }
 
+// A private byte is zeroed by the kernel in every fork child, including before child
+// atfork handlers run. A fresh ring gets its own byte, even inside that child.
+class ring_owner
+{
+    const pid_t process_ = ::getpid();
+    unsigned char* marker_ = nullptr;
+
+public:
+    ring_owner() noexcept
+    {
+#ifdef MADV_WIPEONFORK
+        auto* page = ::mmap(nullptr, 1, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (page != MAP_FAILED)
+        {
+            if (::madvise(page, 1, MADV_WIPEONFORK) == 0)
+            {
+                marker_ = static_cast<unsigned char*>(page);
+                *marker_ = 1;
+            }
+            else
+            {
+                ::munmap(page, 1);
+            }
+        }
+#endif
+    }
+
+    ring_owner(const ring_owner&) = delete;
+    ring_owner& operator=(const ring_owner&) = delete;
+
+    ~ring_owner()
+    {
+        if (marker_)
+        {
+            ::munmap(marker_, 1);
+        }
+    }
+
+    [[nodiscard]] bool current() const noexcept
+    {
+        // The kernel changes this byte without a C++ store.
+        return marker_ ? *static_cast<const volatile unsigned char*>(marker_) != 0 : ::getpid() == process_;
+    }
+};
+
 class uring_poller final : public poller_backend
 {
     io_uring ring_{};
-    const pid_t process_ = ::getpid();
+    ring_owner owner_;
     int notification_ = -1;
     int failure_ = 0;
     bool wake_needs_arm_ = true;
@@ -508,7 +554,7 @@ public:
                 ::close(accepted);
             }
         }
-        if (::getpid() != process_)
+        if (!owner_.current())
         {
             for (auto& [fd, buffers] : receives_)
             {
@@ -532,7 +578,7 @@ public:
 
     void check_process() const override
     {
-        if (::getpid() != process_)
+        if (!owner_.current())
         {
             throw std::system_error(
                 std::make_error_code(std::errc::operation_not_permitted),
@@ -704,7 +750,7 @@ public:
 
     void cancel(socket_io& operation) noexcept override
     {
-        if (::getpid() != process_ || failure_)
+        if (!owner_.current() || failure_)
         {
             return;
         }
@@ -731,7 +777,7 @@ public:
 
     void remove(native_socket_type fd) noexcept override
     {
-        if (::getpid() != process_ || failure_)
+        if (!owner_.current() || failure_)
         {
             return;
         }
@@ -761,7 +807,7 @@ public:
 
     void forget(native_socket_type fd) noexcept override
     {
-        if (::getpid() != process_ || failure_)
+        if (!owner_.current() || failure_)
         {
             return;
         }
@@ -804,7 +850,7 @@ public:
 
     void wake() noexcept override
     {
-        if (::getpid() != process_)
+        if (!owner_.current())
         {
             return;
         }

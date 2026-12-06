@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- TCP on macOS uses descriptor I/O for reads and for writes on sockets whose signal protection PACE controls.
+  Borrowed and adopted stream descriptors retain per-send `SIGPIPE` suppression.
+- Linux io_uring checks ring ownership through a kernel-cleared fork marker, saving a `getpid()` syscall on each
+  socket submission and wait. Systems that cannot create the marker keep the process-ID check.
+
 - On macOS and FreeBSD the reactor reuses kqueue filters when a coroutine waits again on the same socket
   direction. This removes a registration syscall from repeated short TCP reads.
 - On Linux, io_uring tracks ordinary socket operations in a per-ring table, saving a heap allocation when the

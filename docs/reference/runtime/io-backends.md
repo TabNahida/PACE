@@ -145,6 +145,10 @@ requests and their storage because their terminal completions can no longer be o
 Create a fresh context in the child after `fork()`. An inherited io_uring context rejects `run()` with
 `std::errc::operation_not_permitted`.
 
+Each ring uses a private memory page that Linux clears in the child at fork. Ownership checks on submissions,
+wakeups and teardown read this marker. If the kernel or process policy prevents setting up the page, the ring
+checks the process ID with `getpid()`.
+
 ## Limits and defaults
 
 | Item | Value |

@@ -244,6 +244,10 @@ completes, or use [`pace::write`](README.md#write), which owns a string. Text is
 each MiB so other connections make progress. On POSIX, sends never raise `SIGPIPE`; a closed peer is reported as
 `std::system_error`.
 
+On macOS, TCP uses `read` and `write` on PACE-owned sockets configured with `SO_NOSIGPIPE`. After
+`native_handle()` or a `pre_connect` hook exposes a stream descriptor, and for adopted sockets, writes use per-call
+signal suppression so changing the native socket option cannot raise `SIGPIPE`.
+
 #### `shutdown_write`
 
 ```cpp

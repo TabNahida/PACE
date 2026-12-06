@@ -1,5 +1,6 @@
 #if defined(__APPLE__)
 #define __APPLE_USE_RFC_3542
+#include <csignal>
 #endif
 #include <pace/net/tcp.hpp>
 #include <pace/pace.hpp>
@@ -1868,6 +1869,76 @@ TEST_CASE("a second read or accept is rejected while the first is pending")
 {
     run_test(second_operation_rejected);
 }
+
+#ifdef __APPLE__
+TEST_CASE("TCP reports broken pipes on private and borrowed Darwin descriptors")
+{
+    static volatile std::sig_atomic_t signalled = 0;
+    struct sigaction action{};
+    action.sa_handler = [](int) { signalled = 1; };
+    sigemptyset(&action.sa_mask);
+    struct sigaction previous{};
+    signalled = 0;
+    REQUIRE(::sigaction(SIGPIPE, &action, &previous) == 0);
+
+    struct restore_handler
+    {
+        struct sigaction& previous;
+
+        ~restore_handler()
+        {
+            ::sigaction(SIGPIPE, &previous, nullptr);
+        }
+    } restore{previous};
+
+    run_test(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            pace::tcp::listener listener(io, {"127.0.0.1", 0});
+            enum class access
+            {
+                private_socket,
+                borrowed,
+                adopted,
+                connect_hook
+            };
+            const auto clear_suppression = [](pace::native_socket_type fd)
+            {
+                const int off = 0;
+                require(::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &off, sizeof(off)) == 0, "clear SO_NOSIGPIPE");
+            };
+            for (auto mode : {access::private_socket, access::borrowed, access::adopted, access::connect_hook})
+            {
+                pace::tcp::stream client(io);
+                pace::tcp::connect_options options;
+                if (mode == access::adopted)
+                {
+                    const auto fd = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+                    require(fd != pace::invalid_socket, "create socket for adoption");
+                    client = pace::tcp::stream::adopt(io, fd);
+                    clear_suppression(fd);
+                }
+                if (mode == access::connect_hook)
+                {
+                    options.pre_connect = clear_suppression;
+                }
+                co_await client.connect(listener.local_endpoint(), std::move(options));
+                auto server = co_await listener.accept();
+                if (mode == access::borrowed)
+                {
+                    clear_suppression(client.native_handle());
+                }
+                pace::tcp::stream moved(std::move(client));
+                client = std::move(moved);
+                co_await client.shutdown_write();
+                auto result = co_await client.write_all(pace::as_result, pace::as_bytes("x"));
+                CHECK(result.error() == std::errc::broken_pipe);
+                CHECK(signalled == 0);
+            }
+        }
+    );
+}
+#endif
 
 TEST_CASE("TCP shutdown_write sends FIN and keeps reading")
 {

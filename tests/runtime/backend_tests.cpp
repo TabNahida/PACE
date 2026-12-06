@@ -23,6 +23,7 @@
 #include <sys/socket.h>
 #if defined(__linux__) && defined(PACE_HAS_IO_URING)
 #include <liburing.h>
+#include <sys/mman.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -33,7 +34,38 @@ namespace
 thread_local bool fail_allocations = false;
 thread_local bool lose_completion = false;
 thread_local bool reject_multishot = false;
+thread_local bool reject_fork_marker = false;
+thread_local bool has_fork_marker = false;
+thread_local unsigned pid_queries = 0;
 } // namespace
+
+extern "C" pid_t __real_getpid();
+
+extern "C" pid_t __wrap_getpid()
+{
+    ++pid_queries;
+    return __real_getpid();
+}
+
+extern "C" int __real_madvise(void*, std::size_t, int);
+
+extern "C" int __wrap_madvise(void* address, std::size_t size, int advice)
+{
+#ifdef MADV_WIPEONFORK
+    if (advice == MADV_WIPEONFORK)
+    {
+        if (reject_fork_marker)
+        {
+            errno = EINVAL;
+            return -1;
+        }
+        const auto result = __real_madvise(address, size, advice);
+        has_fork_marker = result == 0;
+        return result;
+    }
+#endif
+    return __real_madvise(address, size, advice);
+}
 
 extern "C" int __real_io_uring_submit(io_uring*);
 
@@ -607,6 +639,33 @@ TEST_CASE(
             CHECK(std::ranges::equal(echoed, as_bytes(std::string_view(payload).substr(0, echoed.size()))));
         }
     );
+}
+
+TEST_CASE("io_uring checks ownership in memory with a PID fallback")
+{
+    bool available = false;
+#ifdef MADV_WIPEONFORK
+    void* page = ::mmap(nullptr, 1, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    REQUIRE(page != MAP_FAILED);
+    available = ::madvise(page, 1, MADV_WIPEONFORK) == 0;
+    REQUIRE(::munmap(page, 1) == 0);
+#endif
+    for (const bool reject : {false, true})
+    {
+        reject_fork_marker = reject;
+        has_fork_marker = false;
+        pace::poller poller(false, pace::io_backend::io_uring);
+        reject_fork_marker = false;
+        if (poller.backend() != pace::io_backend::io_uring)
+        {
+            return;
+        }
+        CHECK(has_fork_marker == (available && !reject));
+        pid_queries = 0;
+        poller.check_process();
+        poller.check_process();
+        CHECK(pid_queries == (has_fork_marker ? 0U : 2U));
+    }
 }
 
 TEST_CASE("a child cannot drive its parent's io_uring context")

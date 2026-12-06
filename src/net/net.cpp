@@ -334,6 +334,9 @@ stream::~stream()
 stream::stream(stream&& other) noexcept
     : read_may_be_ready_(other.read_may_be_ready_)
     , prefetch_reads_(other.prefetch_reads_)
+#ifdef __APPLE__
+    , handle_exposed_(other.handle_exposed_.load(std::memory_order_relaxed))
+#endif
     , context_(other.context_)
     , fd_(std::exchange(other.fd_, invalid_socket))
     , adopted_(other.adopted_)
@@ -354,6 +357,9 @@ stream& stream::operator=(stream&& other) noexcept
         close();
         read_may_be_ready_ = other.read_may_be_ready_;
         prefetch_reads_ = other.prefetch_reads_;
+#ifdef __APPLE__
+        handle_exposed_.store(other.handle_exposed_.load(std::memory_order_relaxed), std::memory_order_relaxed);
+#endif
         context_ = other.context_;
         fd_ = std::exchange(other.fd_, invalid_socket);
         adopted_ = other.adopted_;
@@ -430,7 +436,7 @@ task<result_access::value<with_result, void>> stream::connect_impl(
     }
     if (options.pre_connect)
     {
-        options.pre_connect(fd_);
+        options.pre_connect(native_handle());
         if (auto error = net::socket_state(*context_, fd_))
         {
             co_return result_access::fail<with_result, void>(error, "TCP connect");
@@ -665,7 +671,14 @@ task<result_access::value<with_result, std::size_t>> stream::read_impl(std::span
 
         const auto count = profiling::measure(
             profiling::stage::recv,
-            [&] { return ::recv(fd_, reinterpret_cast<char*>(buffer.data()), static_cast<int>(capacity), 0); }
+            [&]
+            {
+#ifdef __APPLE__
+                return ::read(fd_, buffer.data(), capacity);
+#else
+                return ::recv(fd_, reinterpret_cast<char*>(buffer.data()), static_cast<int>(capacity), 0);
+#endif
+            }
         );
         if (count >= 0)
         {
@@ -756,7 +769,16 @@ task<result_access::value<with_result, void>> stream::write_impl(std::span<const
         {
             const auto count = profiling::measure(
                 profiling::stage::send,
-                [&] { return ::send(fd_, reinterpret_cast<const char*>(bytes.data()), static_cast<int>(size), flags); }
+                [&]
+                {
+#ifdef __APPLE__
+                    if (!adopted_ && !handle_exposed_.load(std::memory_order_relaxed))
+                    {
+                        return ::write(fd_, bytes.data(), size);
+                    }
+#endif
+                    return ::send(fd_, reinterpret_cast<const char*>(bytes.data()), static_cast<int>(size), flags);
+                }
             );
             if (count < 0)
             {
