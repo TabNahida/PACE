@@ -212,6 +212,7 @@ class uring_poller final : public poller_backend
             unlink_cancel(operation);
             operation.cancel_submitted = true;
         }
+        // Arm on the serving thread. A wake before its first wait stays in the eventfd.
         if (wake_needs_arm_ && !draining_)
         {
             if (auto* sqe = io_uring_get_sqe(&ring_))
@@ -506,13 +507,29 @@ public:
         // A submission batch is not a connection limit. Flush full batches in
         // entry(); keep per-worker locked memory small even with many reactors.
         io_uring_params params{};
-        checked(io_uring_queue_init_params(uring_operations::batch_size, &ring_, &params), "io_uring_queue_init");
+        // Each reactor regularly enters the kernel. Let it run completion work at those boundaries
+        // and let liburing's nonblocking peek flush pending work when the CQ is empty.
+        params.flags = IORING_SETUP_COOP_TASKRUN | IORING_SETUP_TASKRUN_FLAG;
+        auto result = io_uring_queue_init_params(uring_operations::batch_size, &ring_, &params);
+        if (result < 0)
+        {
+            params = {};
+            result = io_uring_queue_init_params(uring_operations::batch_size, &ring_, &params);
+        }
+        checked(result, "io_uring_queue_init");
         try
         {
             if (!(params.features & IORING_FEAT_NODROP))
             {
                 throw std::system_error(std::make_error_code(std::errc::not_supported), "io_uring requires NODROP");
             }
+            // Confirm that this process can enter the ring before selecting the backend. The creating
+            // thread may differ from the serving thread, so leave the first poll request to wait().
+            do
+            {
+                result = io_uring_get_events(&ring_);
+            } while (result == -EINTR);
+            check_ring(result, "io_uring initial enter");
             notification_ = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
             if (notification_ < 0)
             {
@@ -531,8 +548,6 @@ public:
                 send_zc_ =
                     setting("PACE_TCP_ZEROCOPY", "uring") && kernel_at_least(6, 0) && supports(IORING_OP_SEND_ZC);
             }
-            prepare_requests();
-            submit_entries();
         }
         catch (...)
         {

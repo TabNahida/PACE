@@ -1,4 +1,4 @@
-<!-- source-hash: f3a0300694eb -->
+<!-- source-hash: 4261b9c552d6 -->
 # I/O 后端
 
 [English](io-backends.md) · [运行时](README.zh.md)
@@ -116,6 +116,12 @@ PACE 不会替你修改系统限制。
 （Linux 上为 eventfd，kqueue 用户事件，Windows 上为 `PostQueuedCompletionStatus`），供其他线程上的 `spawn`、`post`
 和 `stop` 使用。没有辅助线程轮询 socket。[`io_context`](io-context.zh.md#线程与并发) 每个 context 一个线程的规则
 适用于所有后端。
+
+在 Linux 上，工作线程第一次等待时才向 io_uring 提交 eventfd 的就绪订阅。在此之前发来的通知会保留在 eventfd 中。
+PACE 请求使用协作式完成处理，让忙碌的工作线程在进出内核时收取完成通知。如果内核拒绝这些标志，PACE 会以常规参数重新创建环。
+
+使用 epoll 的持久订阅时，单次等待最多收取已注册描述符数量一半的事件，批次容量至少为一。这样，刚得到处理的连接再次被选中前，
+其他已就绪的连接也有机会得到处理。工作线程空闲时仍可无限期阻塞。
 
 ## 生命周期与所有权
 

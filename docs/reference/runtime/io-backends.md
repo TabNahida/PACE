@@ -123,6 +123,14 @@ wakeup channel (eventfd on Linux, a kqueue user event, `PostQueuedCompletionStat
 and `stop` use from other threads. No helper thread polls sockets. The one-thread-per-context rules of
 [`io_context`](io-context.md#threads-and-concurrency) apply to every backend.
 
+On Linux, the serving thread arms the io_uring wakeup channel on its first wait. Earlier notifications stay
+in the eventfd. PACE requests cooperative completion processing so a busy worker can collect completions at
+kernel transitions. If the kernel rejects those setup flags, PACE retries with the ordinary ring settings.
+
+With persistent epoll interests, each wait collects up to half the registered descriptors, with a minimum batch
+capacity of one. Other ready peers can take their turn before a recently served connection is selected again.
+The worker can still sleep indefinitely when it has no work.
+
 ## Lifetime and ownership
 
 A context registers a socket on its first wait and keeps that registration until the socket is cancelled or

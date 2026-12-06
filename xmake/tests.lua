@@ -130,7 +130,8 @@ if has_config("tests") then
             add_deps("pace")
             if name == "network" and not has_config("http1") then add_defines("PACE_CORE_ONLY_TESTS") end
             if name == "backend" and is_plat("linux") and has_config("uring") then
-                add_ldflags("-Wl,--wrap=io_uring_submit", "-Wl,--wrap=getpid", "-Wl,--wrap=madvise", {force = true})
+                add_ldflags("-Wl,--wrap=io_uring_submit", "-Wl,--wrap=io_uring_queue_init_params",
+                            "-Wl,--wrap=io_uring_get_events", "-Wl,--wrap=getpid", "-Wl,--wrap=madvise", {force = true})
             end
             set_rundir(pace_root)
             add_tests("default")

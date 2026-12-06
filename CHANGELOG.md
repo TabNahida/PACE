@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Persistent epoll waits rotate ready sockets through smaller batches to share service more evenly across active peers.
+- Linux io_uring workers use cooperative completion processing when supported and arm their own wakeup subscriptions.
+
 - TCP on macOS uses descriptor I/O for reads and for writes on sockets whose signal protection PACE controls.
   Borrowed and adopted stream descriptors retain per-send `SIGPIPE` suppression.
 - Linux io_uring checks ring ownership through a kernel-cleared fork marker, saving a `getpid()` syscall on each

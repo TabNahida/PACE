@@ -78,6 +78,7 @@ struct native_poller::implementation
 {
     int queue = -1;
     int notification = -1;
+    std::size_t subscriptions = 0;
 
     implementation()
     {
@@ -150,11 +151,15 @@ void native_poller::update(native_socket_type fd, bool readable, bool writable, 
     {
         fail("epoll_ctl add");
     }
+    ++impl_->subscriptions;
 }
 
 void native_poller::remove(native_socket_type fd) noexcept
 {
-    ::epoll_ctl(impl_->queue, EPOLL_CTL_DEL, fd, nullptr);
+    if (::epoll_ctl(impl_->queue, EPOLL_CTL_DEL, fd, nullptr) == 0)
+    {
+        --impl_->subscriptions;
+    }
 }
 
 std::size_t native_poller::wait(std::span<poll_event> output, int timeout_ms)
@@ -166,8 +171,14 @@ std::size_t native_poller::wait(std::span<poll_event> output, int timeout_ms)
     // epoll_wait initializes every returned entry; only [0, count) is read.
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init): epoll_wait fills the entries it returns
     std::array<epoll_event, max_batch> events;
-    const int count =
-        ::epoll_wait(impl_->queue, events.data(), static_cast<int>(std::min(output.size(), events.size())), timeout_ms);
+    auto capacity = std::min(output.size(), events.size());
+    if (persistent_)
+    {
+        // Level-triggered descriptors still ready at delivery go back on the kernel ready list.
+        // Returning part of the list rotates pending peers ahead of the sockets this turn services.
+        capacity = std::min(capacity, std::max<std::size_t>(1, impl_->subscriptions / 2));
+    }
+    const int count = ::epoll_wait(impl_->queue, events.data(), static_cast<int>(capacity), timeout_ms);
     if (count < 0)
     {
         if (errno == EINTR)

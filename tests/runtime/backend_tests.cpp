@@ -37,6 +37,10 @@ thread_local bool reject_multishot = false;
 thread_local bool reject_fork_marker = false;
 thread_local bool has_fork_marker = false;
 thread_local unsigned pid_queries = 0;
+thread_local unsigned wake_arms = 0;
+thread_local bool reject_cooperative_ring = false;
+thread_local bool tried_cooperative_ring = false;
+thread_local bool deny_ring_enter = false;
 } // namespace
 
 extern "C" pid_t __real_getpid();
@@ -67,10 +71,40 @@ extern "C" int __wrap_madvise(void* address, std::size_t size, int advice)
     return __real_madvise(address, size, advice);
 }
 
+extern "C" int __real_io_uring_queue_init_params(unsigned, io_uring*, io_uring_params*);
+
+extern "C" int __wrap_io_uring_queue_init_params(unsigned entries, io_uring* ring, io_uring_params* params)
+{
+    if (params->flags & IORING_SETUP_COOP_TASKRUN)
+    {
+        tried_cooperative_ring = true;
+        if (reject_cooperative_ring)
+        {
+            return -EINVAL;
+        }
+    }
+    return __real_io_uring_queue_init_params(entries, ring, params);
+}
+
+extern "C" int __real_io_uring_get_events(io_uring*);
+
+extern "C" int __wrap_io_uring_get_events(io_uring* ring)
+{
+    return deny_ring_enter ? -EPERM : __real_io_uring_get_events(ring);
+}
+
 extern "C" int __real_io_uring_submit(io_uring*);
 
 extern "C" int __wrap_io_uring_submit(io_uring* ring)
 {
+    for (unsigned i = ring->sq.sqe_head; i != ring->sq.sqe_tail; ++i)
+    {
+        const auto& entry = ring->sq.sqes[i & ring->sq.ring_mask];
+        if (entry.opcode == IORING_OP_POLL_ADD && entry.user_data == UINT64_MAX)
+        {
+            ++wake_arms;
+        }
+    }
     if (std::exchange(lose_completion, false))
     {
         // Simulate NODROP's overflow allocation failing without exhausting host memory.
@@ -163,6 +197,42 @@ TEST_CASE("backend selection reports the backend actually in use")
     }
 }
 
+#if defined(__linux__)
+TEST_CASE("persistent epoll shares a burst between dispatch turns")
+{
+    pace::io_context io;
+    pace::poller poller(true, pace::io_backend::epoll);
+    pace::udp::socket sender(io, {"127.0.0.1", 0});
+    std::vector<pace::udp::socket> sockets;
+    for (unsigned i = 0; i < 8; ++i)
+    {
+        sockets.emplace_back(io, pace::udp::endpoint{"127.0.0.1", 0});
+        poller.update(sockets.back().native_handle(), true, false, i);
+        notify(sender.native_handle(), sockets.back());
+    }
+
+    std::array<pace::poll_event, 16> events{};
+    std::set<std::uint64_t> delivered;
+    while (delivered.size() < sockets.size())
+    {
+        const auto count = poller.wait(events, 100);
+        REQUIRE(count > 0);
+        CHECK(count < sockets.size());
+        for (const auto& event : std::span(events).first(count))
+        {
+            REQUIRE(event.token < sockets.size());
+            REQUIRE(delivered.insert(event.token).second);
+            drain(sockets[event.token].native_handle());
+        }
+    }
+    for (auto& socket : sockets)
+    {
+        poller.forget(socket.native_handle());
+    }
+    CHECK(poller.wait(events, 0) == 0);
+}
+#endif
+
 TEST_CASE("poller survives queue pressure, cancellation and descriptor reuse")
 {
     pace::io_context io;
@@ -228,6 +298,53 @@ TEST_CASE("poller survives queue pressure, cancellation and descriptor reuse")
 }
 
 #if defined(__linux__) && defined(PACE_HAS_IO_URING)
+TEST_CASE("io_uring arms an early wake on the serving thread with either ring setup")
+{
+    using namespace pace;
+    bool ring_available = false;
+    for (const bool reject : {false, true})
+    {
+        reject_cooperative_ring = reject;
+        tried_cooperative_ring = false;
+        wake_arms = 0;
+        poller backend(false, io_backend::io_uring);
+        reject_cooperative_ring = false;
+        CHECK(tried_cooperative_ring);
+        if (reject && ring_available)
+        {
+            REQUIRE(backend.backend() == io_backend::io_uring);
+        }
+        if (backend.backend() != io_backend::io_uring)
+        {
+            continue;
+        }
+        ring_available = true;
+        CHECK(wake_arms == 0);
+        backend.wake();
+        unsigned worker_arms = 0;
+        std::thread worker(
+            [&]
+            {
+                std::array<poll_event, 1> events{};
+                backend.wait(events, 1000);
+                backend.wait(events, 0);
+                worker_arms = wake_arms;
+            }
+        );
+        worker.join();
+        // The second arm proves the worker consumed the wake that preceded the first wait.
+        CHECK(worker_arms == 2);
+    }
+}
+
+TEST_CASE("io_uring setup falls back when the process cannot enter the ring")
+{
+    deny_ring_enter = true;
+    pace::poller backend(false, pace::io_backend::io_uring);
+    deny_ring_enter = false;
+    CHECK(backend.backend() == pace::io_backend::epoll);
+}
+
 TEST_CASE("closing TCP before a queued send resumes reports cancellation")
 {
     using namespace pace;

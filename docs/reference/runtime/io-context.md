@@ -370,7 +370,7 @@ others.
 | Runs per context | 1 |
 | Pending waits per descriptor | 1 read-direction + 1 write-direction |
 | Work per loop turn | up to 256 each of posted callbacks, ready coroutines, due timers, due callback timers, cancellation callbacks and newly submitted tasks/callbacks |
-| Readiness events per poll | 256 |
+| Readiness events per poll | Up to 256. Persistent epoll waits also limit each batch to half the registered descriptors, rounded down with a minimum of one. |
 | Local work after a small readiness batch | up to two turns before polling again when at most eight callbacks and coroutines are ready. An explicit `yield()` gives I/O a turn. |
 | Poll timeout resolution | milliseconds, rounded up |
 
