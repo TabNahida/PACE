@@ -1,3 +1,4 @@
+#include "quic/driver.hpp"
 #include "quic/transport/state.hpp"
 
 #include <cstring>
@@ -388,22 +389,28 @@ void stream_buffer::acknowledge(std::uint64_t offset, std::size_t length)
 
 namespace
 {
-buffer stream_payload(std::uint64_t id, std::uint64_t offset, bytes data, bool fin)
+buffer stream_payload(std::uint64_t id, std::uint64_t offset, bytes data, bool fin, bytes tail = {})
 {
     buffer payload;
-    payload.reserve(stream_frame_budget + data.size());
+    payload.reserve(stream_frame_budget + data.size() + tail.size());
     wire::varint(payload, fin ? 15U : 14U);
     wire::varint(payload, id);
     wire::varint(payload, offset);
-    wire::vector(payload, data);
+    wire::varint(payload, data.size() + tail.size());
+    wire::append(payload, data);
+    if (!tail.empty())
+    {
+        wire::append(payload, tail);
+    }
     return payload;
 }
 } // namespace
 
-void connection_state::send_stream(stream_buffer& s, bytes data, bool fin, kind level)
+void connection_state::send_stream(stream_buffer& s, bytes data, bool fin, kind level, bytes tail)
 {
     auto& pending = space(level).pending;
-    if (fin && data.empty() && !pending.empty())
+    const auto size = data.size() + tail.size();
+    if (fin && !size && !pending.empty())
     {
         // Only a never-sent frame can gain FIN. An ACK for an earlier copy
         // must never acknowledge a FIN the peer has not received.
@@ -416,10 +423,10 @@ void connection_state::send_stream(stream_buffer& s, bytes data, bool fin, kind 
             return;
         }
     }
-    enqueue(level, stream_payload(s.id, s.total, data, fin), streams.at(s.id), data.size(), fin, s.total);
-    s.total += data.size();
-    total_sent += data.size();
-    buffered_send += data.size();
+    enqueue(level, stream_payload(s.id, s.total, data, fin, tail), streams.at(s.id), size, fin, s.total);
+    s.total += size;
+    total_sent += size;
+    buffered_send += size;
     s.finish |= fin;
 }
 
@@ -526,7 +533,7 @@ std::optional<std::size_t> read(stream_state& state, std::span<std::byte> out, b
     return n;
 }
 
-std::size_t write(stream_state& state, std::span<const std::byte> in)
+std::size_t write(stream_state& state, bytes first, bytes second = {}, bool fin = false)
 {
     state.check();
     auto& c = *state.owner;
@@ -539,19 +546,21 @@ std::size_t write(stream_state& state, std::span<const std::byte> in)
     {
         throw std::logic_error("invalid QUIC stream write");
     }
-    auto n = std::min<std::uint64_t>(
-        {in.size(),
-         s.send_limit - s.total,
+    const auto room = std::min<std::uint64_t>(
+        {s.send_limit - s.total,
          c.remote.max_data - c.total_sent,
          connection_window - c.buffered_send,
          stream_window - (s.total - s.acknowledged),
          c.largest_send_mtu() - short_header_budget - stream_frame_budget}
     );
-    if (n)
+    const auto head = first.first(std::min<std::size_t>(first.size(), room));
+    const auto tail = second.first(std::min<std::size_t>(second.size(), room - head.size()));
+    const bool finished = fin && head.size() == first.size() && tail.size() == second.size();
+    if (!head.empty() || !tail.empty() || finished)
     {
-        c.send_stream(s, {reinterpret_cast<const std::byte*>(in.data()), static_cast<std::size_t>(n)}, false);
+        c.send_stream(s, head, finished, kind::application, tail);
     }
-    else if (!in.empty())
+    else if (!first.empty() || !second.empty())
     {
         if (s.total == s.send_limit && s.blocked_at != s.send_limit)
         {
@@ -564,10 +573,15 @@ std::size_t write(stream_state& state, std::span<const std::byte> in)
             c.blocked_at = c.remote.max_data;
         }
     }
-    return static_cast<std::size_t>(n);
+    return head.size() + tail.size();
 }
 } // namespace
 
+std::size_t driver::try_write(stream& s, bytes first, bytes second, bool fin)
+{
+    guard operation(s.state_->writing);
+    return write(*s.state_, first, second, fin);
+}
 } // namespace pace::quic::detail
 
 namespace pace::quic

@@ -31,6 +31,8 @@
   and repeated managed response fields can reuse their encoding. With eight streams per connection on the Linux
   comparison host, one-worker plaintext throughput rose from 164k to 240k requests/s for 64-byte bodies and
   from 130k to 174k requests/s for 4 KiB bodies.
+- HTTP/3 queues frame headers and body bytes together in QUIC and attaches FIN to the final accepted slice.
+  A server connection can reuse the encoded header section for buffered responses with identical generated fields.
 
 - The HTTP servers run a handler with less work per request. HTTP/1, HTTP/2 and HTTP/3 lend the handler and the
   request to the call, so a buffered handler refers to both instead of moving the request through every router and

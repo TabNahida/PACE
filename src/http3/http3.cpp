@@ -217,6 +217,7 @@ struct session
     std::array<char, 24> settings_prefix{};
     std::size_t settings_prefix_size = 0, settings_end = 0;
     bool settings_sent = false;
+    bool output_blocked = false;
 
     session(bool is_server, limits value, bool enable_datagrams)
         : bounds(validate_limits(value))
@@ -1207,7 +1208,7 @@ struct session
         engine.submit_informational(id, headers);
     }
 
-    void submit_response(int64_t id, http::response result, bool streaming = false)
+    void submit_response(int64_t id, http::response& result, bool streaming = false)
     {
         auto& state = streams.at(id);
         if (result.status < 200 || result.status > 599 || !validation::valid_field_value(result.content_type))
@@ -1232,25 +1233,35 @@ struct session
                 throw wire::stream_error{wire::frame_unexpected};
             }
         }
-        fields headers{{":status", std::to_string(result.status)}};
+        wire::response_head head{result.status, {}, {}};
         const auto length = streaming ? state.flow->declared : std::optional(result.body.size());
         if (!tunnel && (state.request.method == "HEAD" || result.status == 304) && result.status != 204
             && result.status != 205 && result.representation_length)
         {
-            headers.push_back({"content-length", std::to_string(*result.representation_length)});
+            head.length = result.representation_length;
         }
         else if (!tunnel && result.status != 204 && result.status != 304 && (length || result.status == 205))
         {
-            headers.push_back({"content-length", std::to_string(result.status == 205 ? 0 : length.value_or(0))});
+            head.length = result.status == 205 ? 0 : length.value_or(0);
         }
-        if (!result.content_type.empty() && result.status != 204)
+        if (result.status != 204)
         {
-            headers.push_back({"content-type", result.content_type});
+            head.content_type = std::move(result.content_type);
         }
-        add_headers(headers, result.headers, bounds, false, true);
         if (!no_body)
         {
             state.outgoing = std::move(result.body);
+        }
+        if (!streaming && result.headers.empty() && result.trailers.empty())
+        {
+            engine.submit_generated(id, head, !state.outgoing.empty());
+            state.replied = true;
+            return;
+        }
+        auto headers = head.fields();
+        add_headers(headers, result.headers, bounds, false, true);
+        if (!no_body)
+        {
             add_headers(state.trailers, result.trailers, bounds, true);
         }
         check_combined_headers(headers, state.trailers, bounds);
@@ -1266,7 +1277,7 @@ struct session
     {
         try
         {
-            submit_response(id, std::move(result), streaming);
+            submit_response(id, result, streaming);
         }
         catch (const wire::stream_error& error)
         {
@@ -1285,7 +1296,8 @@ struct session
         constexpr std::size_t extra_request_streams = 10;
         datagram_transport = &connection;
         std::vector<std::vector<std::byte>> deferred;
-        bool progress = receive_datagrams(&deferred);
+        const bool had_datagrams = receive_datagrams(&deferred);
+        bool progress = had_datagrams;
         while (auto stream = quic::detail::driver::try_accept_stream(connection))
         {
             progress = true;
@@ -1429,19 +1441,25 @@ struct session
         {
             deliver_datagram(bytes);
         }
-        progress = receive_datagrams() || progress;
+        if (had_datagrams)
+        {
+            receive_datagrams();
+        }
         return process_resets() || progress;
     }
 
     bool flush()
     {
         bool progress = false;
-        for (auto& [id, transport] : transports)
+        if (std::exchange(output_blocked, false))
         {
-            if (transport.blocked && !transport.write_fin && !transport.stopped)
+            for (auto& [id, transport] : transports)
             {
-                engine.block(id, false);
-                transport.blocked = false;
+                if (transport.blocked && !transport.write_fin && !transport.stopped)
+                {
+                    engine.block(id, false);
+                    transport.blocked = false;
+                }
             }
         }
         for (unsigned batch = 0; batch < 256; ++batch)
@@ -1452,40 +1470,32 @@ struct session
                 break;
             }
             auto& transport = transports.at(output.id);
-            bool all = true;
-            std::size_t written = 0;
-            for (const auto chunk : std::span(output.chunks).first(output.count))
+            const auto& [framing, body] = output.chunks;
+            const auto written = quic::detail::driver::try_write(
+                transport.stream,
+                pace::as_bytes(framing),
+                pace::as_bytes(body),
+                output.fin
+            );
+            const bool all = written == framing.size() + body.size();
+            if (output.id == control_id && written)
             {
-                if (chunk.empty())
-                {
-                    continue;
-                }
-                const auto size = quic::detail::driver::try_write(transport.stream, pace::as_bytes(chunk));
-                if (output.id == control_id && size)
-                {
-                    note_settings_output(chunk.substr(0, size), transport.written + written);
-                }
-                written += size;
-                if (size < chunk.size())
-                {
-                    all = false;
-                    break;
-                }
+                note_settings_output(framing.substr(0, written), transport.written);
             }
             transport.written += written;
             engine.advance(output.id, written);
             progress = progress || written != 0;
             if (all && output.fin)
             {
-                transport.stream.finish_write();
                 transport.write_fin = true;
                 engine.block(output.id, true);
                 progress = true;
             }
-            else if (!all)
+            else if (!written)
             {
                 engine.block(output.id, true);
                 transport.blocked = true;
+                output_blocked = true;
             }
         }
         return process_resets() || progress;
@@ -1535,19 +1545,21 @@ struct session
                 ++it;
                 continue;
             }
-            const auto pending = transport.stopped ? 0 : quic::detail::driver::pending_write_bytes(transport.stream);
-            const bool done =
-                transport.read_fin && (transport.write_fin || transport.stopped) && !engine.blocked_input(id);
-            if (done)
+            if (!transport.read_fin || (!transport.write_fin && !transport.stopped) || engine.blocked_input(id))
             {
-                if (auto found = streams.find(id); found != streams.end() && std::exchange(found->second.slot, false))
-                {
-                    --request_slots;
-                }
+                ++it;
+                continue;
             }
-            if (done && !pending && (transport.stopped || quic::detail::driver::send_complete(transport.stream)))
+            auto found = streams.find(id);
+            if (found != streams.end() && std::exchange(found->second.slot, false))
             {
-                if (auto found = streams.find(id); found != streams.end())
+                --request_slots;
+            }
+            if (transport.stopped
+                || (quic::detail::driver::send_complete(transport.stream)
+                    && !quic::detail::driver::pending_write_bytes(transport.stream)))
+            {
+                if (found != streams.end())
                 {
                     buffered -= found->second.buffered;
                     if (found->second.flow)
@@ -1771,7 +1783,14 @@ task<bool> run_server(
     dispatch->connect_tunnels = !handoff;
     dispatch->unsupported_extended_connect = 501;
     std::exception_ptr failure;
-    dispatch->wake = [&] { pace::quic::detail::driver::wake(transport); };
+    bool waiting_for_transport = false;
+    dispatch->wake = [&]
+    {
+        if (waiting_for_transport)
+        {
+            pace::quic::detail::driver::wake(transport);
+        }
+    };
     pace::http::close_http_dispatch close{*dispatch};
     // One timer, armed for the earliest request or idle deadline, wakes the loop to enforce them.
     std::optional<std::chrono::steady_clock::time_point> idle_since;
@@ -2019,7 +2038,9 @@ task<bool> run_server(
             }
             else
             {
+                waiting_for_transport = true;
                 co_await pace::quic::detail::driver::wait_events(transport);
+                waiting_for_transport = false;
             }
         }
     }

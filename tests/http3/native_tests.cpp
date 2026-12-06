@@ -297,6 +297,31 @@ TEST_CASE("HTTP/3 buffers and resumes a QPACK-blocked section, then cancels the 
     CHECK(drain(conn, 11) == hex("48"));
 }
 
+TEST_CASE("HTTP/3 owns a blocked HEADERS payload after the receive buffer is reused")
+{
+    events calls;
+    engine conn(true, {.max_dynamic_table_bytes = 220}, &calls, calls.handlers());
+    std::string bytes = frame(1, hex("0280 10")) + frame(0, "data");
+    SUBCASE("headers and DATA in one read")
+    {
+        (void)conn.read(0, bytes, true);
+    }
+    SUBCASE("prefix and fields in separate reads")
+    {
+        (void)conn.read(0, std::string_view(bytes).substr(0, 3), false);
+        (void)conn.read(0, std::string_view(bytes).substr(3), true);
+    }
+    REQUIRE(conn.blocked_input(0));
+    bytes.assign(bytes.size(), 'x');
+    (void)conn.read(6, hex("02 3fbd01 c003 616263"), false);
+    REQUIRE_FALSE(conn.blocked_input(0));
+    REQUIRE(calls.fields.size() == 1);
+    CHECK(calls.fields[0].name == ":authority");
+    CHECK(calls.fields[0].value == "abc");
+    CHECK(calls.data == 4);
+    CHECK(calls.ends == std::vector<stream_id>{0});
+}
+
 TEST_CASE("HTTP/3 graceful GOAWAY goes on the control stream with a nonincreasing identifier")
 {
     events calls;
@@ -313,6 +338,93 @@ TEST_CASE("HTTP/3 graceful GOAWAY goes on the control stream with a nonincreasin
         CHECK(error_for(receiver, 3, std::string_view(&byte, 1)) == no_error);
     }
     CHECK(calls.goaway_ids == std::vector<stream_id>{100, 4});
+}
+
+TEST_CASE("HTTP/3 lends a short body to the transport across partial framing and body writes")
+{
+    events calls;
+    auto cb = calls.handlers();
+    static constexpr std::string_view body = "a short body";
+    cb.body = [](void*, stream_id) { return body_chunk{body, nullptr, true}; };
+    engine conn(true, {}, &calls, cb);
+    conn.bind({3, 7, 11});
+    (void)drain(conn, 3);
+    conn.submit(0, {{":status", "200"}}, true);
+    auto out = conn.write();
+    REQUIRE(out.id == 0);
+    REQUIRE(out.fin);
+    REQUIRE(out.chunks[1].data() == body.data());
+    const auto framing = std::string(out.chunks[0]);
+    REQUIRE(framing.size() > 1);
+    conn.advance(0, 1);
+    out = conn.write();
+    CHECK(out.chunks[0] == std::string_view(framing).substr(1));
+    CHECK(out.chunks[1] == body);
+    conn.advance(0, out.chunks[0].size() + 2);
+    out = conn.write();
+    CHECK(out.chunks[0].empty());
+    CHECK(out.chunks[1] == body.substr(2));
+    CHECK(out.fin);
+}
+
+TEST_CASE("HTTP/3 repeated generated heads respect changed fields and late peer field limits")
+{
+    events calls;
+    engine conn(true, {}, &calls, calls.handlers());
+    conn.bind({3, 7, 11});
+    (void)drain(conn, 3);
+    stream_id id = 0;
+    auto submit = [&](response_head head)
+    {
+        conn.submit_generated(id, head, false);
+        const auto out = conn.write();
+        REQUIRE(out.id == id);
+        REQUIRE(out.fin);
+        qpack decoder(0);
+        auto bytes = out.chunks[0];
+        frame_header header;
+        REQUIRE(read_frame_header(bytes, header));
+        REQUIRE(header.type == 1);
+        REQUIRE(header.length == bytes.size());
+        const auto decoded = decode(decoder, std::string(bytes));
+        const auto fields = head.fields();
+        REQUIRE(decoded.size() == fields.size());
+        for (std::size_t i = 0; i < fields.size(); ++i)
+        {
+            CHECK(decoded[i].name == fields[i].name);
+            CHECK(decoded[i].value == fields[i].value);
+        }
+        conn.close(id, no_error);
+        id += 4;
+    };
+    submit({200, 64, "application/octet-stream"});
+    submit({200, 64, "application/octet-stream"});
+    submit({200, 65, "application/octet-stream"});
+    submit({201, 65, "text/plain"});
+    submit({204, {}, {}});
+    (void)conn.read(2, hex("00 04 02 06 29"), false); // 41 bytes, one below :status 204.
+    conn.submit_generated(id, {204, {}, {}}, false);
+    REQUIRE(calls.resets.size() == 1);
+    CHECK(calls.resets.front().first == id);
+    CHECK(calls.resets.front().second == request_cancelled);
+}
+
+TEST_CASE("HTTP/3 generated response heads enforce local byte and field limits")
+{
+    events calls;
+    pace::http3::limits bounds;
+    bounds.max_header_bytes = 42; // name, value and QPACK overhead for :status 200.
+    bounds.max_header_fields = 1;
+    engine conn(true, bounds, &calls, calls.handlers());
+    conn.submit_generated(0, {200, {}, {}}, false);
+    REQUIRE(conn.write().id == 0);
+    conn.close(0, no_error);
+    CHECK_THROWS_AS(conn.submit_generated(4, {200, 0, {}}, false), std::invalid_argument);
+    CHECK_THROWS_AS(conn.submit_generated(8, {200, {}, std::string(100, 'a')}, false), std::invalid_argument);
+
+    bounds.max_header_bytes = 1024;
+    engine one_field(true, bounds, &calls, calls.handlers());
+    CHECK_THROWS_AS(one_field.submit_generated(0, {200, 0, {}}, false), std::invalid_argument);
 }
 
 TEST_CASE("HTTP/3 priority updates reserve a turn for waiting lower-priority streams")

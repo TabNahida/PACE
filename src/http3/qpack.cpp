@@ -657,7 +657,7 @@ std::string qpack::encode(
             }
         }
         const auto name = static_index(field.name, {});
-        if (use_dynamic && !no_index && field.value.size() >= 32)
+        if (use_dynamic && !no_index && field.value.size() >= min_dynamic_value_size)
         {
             if (!encoder_.capacity)
             {

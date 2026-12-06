@@ -66,10 +66,20 @@ struct callbacks
 
 struct output
 {
-    std::array<std::string_view, 16> chunks{};
+    std::array<std::string_view, 2> chunks{};
     stream_id id = -1;
     bool fin = false;
-    std::size_t count = 0;
+};
+
+// The protocol-managed fields of a final response, after applying its method and status semantics.
+struct response_head
+{
+    unsigned status = 0;
+    std::optional<std::uint64_t> length;
+    std::string content_type;
+
+    bool operator==(const response_head&) const = default;
+    http::header_map fields() const;
 };
 
 class engine
@@ -83,6 +93,7 @@ public:
     void bind(const std::array<stream_id, 3>& ids);
     void submit_informational(stream_id, const http::header_map&);
     void submit(stream_id, const http::header_map&, bool has_body);
+    void submit_generated(stream_id, const response_head&, bool has_body);
     void submit_goaway(stream_id first_refused);
     void submit_priority(stream_id, std::string_view priority);
     bool settings_received() const noexcept;

@@ -77,6 +77,14 @@ struct driver
         return s.try_write(bytes);
     }
 
+    // Queue consecutive slices of one stream in a single STREAM frame. Attach FIN only on a complete write.
+    static std::size_t try_write(
+        stream&,
+        std::span<const std::byte> first,
+        std::span<const std::byte> second,
+        bool fin
+    );
+
     static auto server_name(const connection_base& c)
     {
         return c.server_name();

@@ -2600,6 +2600,57 @@ TEST_CASE("native QUIC bounds queued storage for one-byte STREAM fragments")
     CHECK(assembled == payload);
 }
 
+TEST_CASE("gathered QUIC writes preserve both slices and finish only after the last byte")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            settings config;
+            quic::listener listener(io, {"127.0.0.1", 0}, config.server, config.server_transport);
+            auto client = co_await quic::connect(config.client, listener.local_endpoint(), "localhost");
+            auto peer = co_await listener.accept();
+            for (const auto head_size : {8, 4096})
+            {
+                auto output = co_await client.open_stream();
+                const std::string head(head_size, 'h'), body(4096, 'b');
+                auto first = pace::as_bytes(head);
+                auto second = pace::as_bytes(body);
+                const auto initial = quic::detail::driver::try_write(output, first, second, true);
+                REQUIRE(initial > 0);
+                REQUIRE(initial < head.size() + body.size());
+                if (head_size == 8)
+                {
+                    CHECK(initial > head.size());
+                }
+                else
+                {
+                    CHECK(initial < head.size());
+                }
+                auto used = initial;
+                while (used < head.size() + body.size())
+                {
+                    first = pace::as_bytes(head).subspan(std::min(used, head.size()));
+                    second = pace::as_bytes(body).subspan(used - std::min(used, head.size()));
+                    const auto queued = quic::detail::driver::try_write(output, first, second, true);
+                    REQUIRE(queued > 0);
+                    used += queued;
+                }
+                CHECK_THROWS_AS(quic::detail::driver::try_write(output, pace::as_bytes("x")), std::logic_error);
+                auto input = co_await peer.accept_stream();
+                const auto received = co_await pace::read_exact(input, used);
+                CHECK(pace::as_string_view(received) == head + body);
+                std::array<std::byte, 1> eof{};
+                CHECK(co_await input.read_some(eof) == 0);
+            }
+            auto empty = co_await client.open_stream();
+            CHECK(quic::detail::driver::try_write(empty, {}, {}, true) == 0);
+            auto input = co_await peer.accept_stream();
+            std::array<std::byte, 1> eof{};
+            CHECK(co_await input.read_some(eof) == 0);
+        }
+    );
+}
+
 TEST_CASE("native QUIC reset returns connection credit while finished stream handles stay alive")
 {
     using namespace quic::detail;

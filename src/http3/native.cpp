@@ -57,7 +57,7 @@ struct output_stream
 {
     std::string framing;
     std::string_view body;
-    std::size_t offset = 0, body_frame_remaining = 0, inline_body = 0;
+    std::size_t offset = 0, body_frame_remaining = 0;
     const http::header_map* trailers = nullptr;
     std::size_t last_service = 0;
     bool needs_body = false, fin = false, deferred = false, blocked = false, head_pending = false, notify = false;
@@ -73,6 +73,9 @@ struct engine::state
     void* user;
     callbacks cb;
     qpack compression;
+    response_head last_head;
+    std::string last_head_frame;
+    std::size_t last_head_size = 0;
 
     std::map<stream_id, input_stream> incoming;
     std::map<stream_id, output_stream> outgoing;
@@ -473,7 +476,7 @@ struct engine::state
         stream.blocked_prefix = prefix;
         stream.fin_while_blocked = fin;
         stream.after_blocked.assign(remaining);
-        stream.payload.erase(0, stream.payload.size() - block.size());
+        stream.payload.assign(block);
         return remaining.size();
     }
 
@@ -501,13 +504,15 @@ struct engine::state
                                                   || frame.type == cancel_push || frame.type == max_push_id
                                                   || frame.type == priority_request || frame.type == priority_push
                                             : frame.type == headers_frame;
+            auto payload = part;
             if (!on_control && frame.type == data_frame && length)
             {
                 withheld += length - cb.data(user, id, part);
             }
-            else if (collect)
+            else if (collect && (frame.length != length || !stream.payload.empty()))
             {
                 stream.payload.append(part);
+                payload = stream.payload;
             }
             bytes.remove_prefix(length);
             frame.length -= length;
@@ -522,11 +527,11 @@ struct engine::state
             {
                 if (on_control)
                 {
-                    control(type, stream.payload);
+                    control(type, payload);
                 }
                 else
                 {
-                    auto block = std::string_view(stream.payload);
+                    auto block = payload;
                     const auto prefix = compression.read_prefix(block);
                     if (prefix.required > compression.insert_count())
                     {
@@ -618,13 +623,18 @@ struct engine::state
         }
     }
 
-    std::string headers(stream_id id, const http::header_map& fields)
+    static std::size_t field_size(const http::header_map& fields)
     {
         std::size_t size = 0;
         for (const auto& field : fields)
         {
             size += field.name.size() + field.value.size() + 32;
         }
+        return size;
+    }
+
+    std::string headers(stream_id id, const http::header_map& fields, std::size_t size)
+    {
         if (size > peer_field_limit)
         {
             throw stream_error{request_cancelled};
@@ -638,6 +648,21 @@ struct engine::state
         std::string result;
         append_frame(result, headers_frame, block);
         return result;
+    }
+
+    std::string headers(stream_id id, const http::header_map& fields)
+    {
+        return headers(id, fields, field_size(fields));
+    }
+
+    void queue_head(stream_id id, std::string_view frame, bool has_body)
+    {
+        auto& output = outgoing[id];
+        output.framing.append(frame);
+        output.head_pending = true;
+        output.needs_body = has_body;
+        output.fin = !has_body;
+        sendable.insert(id);
     }
 
     http::priority_parameters priority_of(stream_id id) const
@@ -739,14 +764,67 @@ void engine::submit_informational(stream_id id, const http::header_map& fields)
 
 void engine::submit(stream_id id, const http::header_map& fields, bool has_body)
 {
-    auto& output = state_->outgoing[id];
     try
     {
-        output.framing.append(state_->headers(id, fields));
-        output.head_pending = true;
-        output.needs_body = has_body;
-        output.fin = !has_body;
-        state_->sendable.insert(id);
+        state_->queue_head(id, state_->headers(id, fields), has_body);
+    }
+    catch (const stream_error& error)
+    {
+        state_->cb.reset(state_->user, id, error.code);
+    }
+}
+
+http::header_map response_head::fields() const
+{
+    http::header_map result{{":status", std::to_string(status)}};
+    if (length)
+    {
+        result.push_back({"content-length", std::to_string(*length)});
+    }
+    if (!content_type.empty())
+    {
+        result.push_back({"content-type", content_type});
+    }
+    return result;
+}
+
+void engine::submit_generated(stream_id id, const response_head& head, bool has_body)
+{
+    if (head == state_->last_head && !state_->last_head_frame.empty())
+    {
+        // SETTINGS can arrive after the first response.
+        if (state_->last_head_size > state_->peer_field_limit)
+        {
+            state_->cb.reset(state_->user, id, request_cancelled);
+            return;
+        }
+        state_->queue_head(id, state_->last_head_frame, has_body);
+        return;
+    }
+    if (head.content_type.size() > state_->bounds.max_header_bytes)
+    {
+        throw std::invalid_argument("HTTP/3 outbound header limit");
+    }
+    const auto fields = head.fields();
+    const auto size = state::field_size(fields);
+    if (size > state_->bounds.max_header_bytes || fields.size() > state_->bounds.max_header_fields)
+    {
+        throw std::invalid_argument("HTTP/3 outbound header limit");
+    }
+    try
+    {
+        auto frame = state_->headers(id, fields, size);
+        state_->queue_head(id, frame, has_body);
+        // QPACK only considers long values for dynamic insertion. Keep one short generated head per connection.
+        if (std::ranges::all_of(
+                fields,
+                [](const auto& field) { return field.value.size() < qpack::min_dynamic_value_size; }
+            ))
+        {
+            state_->last_head = head;
+            state_->last_head_size = size;
+            state_->last_head_frame = std::move(frame);
+        }
     }
     catch (const stream_error& error)
     {
@@ -877,7 +955,7 @@ output engine::write()
         auto* bytes = state_->control_buffer(id);
         if (bytes && !bytes->empty() && !state_->outgoing[id].blocked)
         {
-            return {{*bytes}, id, false, 1};
+            return {{*bytes}, id, false};
         }
     }
     while (true)
@@ -899,7 +977,7 @@ output engine::write()
             {
                 state_->prepare_body(id, item);
             }
-            const bool head = std::exchange(item.head_pending, false);
+            item.head_pending = false;
             if (item.deferred && item.framing.empty())
             {
                 state_->sendable.erase(id);
@@ -910,13 +988,6 @@ output engine::write()
                 item.body_frame_remaining = std::min(item.body.size(), data_chunk_size);
                 write_varint(item.framing, data_frame);
                 write_varint(item.framing, item.body_frame_remaining);
-                if (head && item.body.size() <= 128)
-                {
-                    item.framing.append(item.body);
-                    item.inline_body = item.body.size();
-                    item.body = {};
-                    item.body_frame_remaining = 0;
-                }
             }
             if (item.framing.empty() && item.body.empty() && item.trailers)
             {
@@ -926,8 +997,7 @@ output engine::write()
             return {
                 {std::string_view(item.framing).substr(item.offset), item.body.substr(0, count)},
                 id,
-                item.fin && count == item.body.size(),
-                count ? std::size_t{2} : std::size_t{1}
+                item.fin && count == item.body.size()
             };
         }
         catch (const stream_error& error)
@@ -952,27 +1022,23 @@ void engine::advance(stream_id id, std::size_t count)
     }
     auto& item = state_->outgoing.at(id);
     const auto framing = std::min(count, item.framing.size() - item.offset);
-    const auto metadata_end = item.framing.size() - item.inline_body;
-    const auto metadata = std::min(framing, metadata_end - std::min(metadata_end, item.offset));
     item.offset += framing;
     if (item.offset == item.framing.size())
     {
         item.framing.clear();
         item.offset = 0;
-        item.inline_body = 0;
     }
     const auto body = count - framing;
     item.body.remove_prefix(body);
     item.body_frame_remaining -= body;
-    const auto used = count - metadata;
-    if (used)
+    if (body)
     {
         item.last_service = ++state_->clock;
         if (state_->sent_body_bytes - state_->fair_at >= fair_interval)
         {
             state_->fair_at = state_->sent_body_bytes;
         }
-        state_->sent_body_bytes += used;
+        state_->sent_body_bytes += body;
         if (const auto found = state_->incoming.find(id); found != state_->incoming.end())
         {
             const auto priority = found->second.priority;
@@ -980,7 +1046,7 @@ void engine::advance(stream_id id, std::size_t count)
         }
         if (item.notify)
         {
-            state_->cb.consumed_output(state_->user, id, used);
+            state_->cb.consumed_output(state_->user, id, body);
         }
     }
 }

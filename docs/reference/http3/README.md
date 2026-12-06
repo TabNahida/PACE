@@ -244,7 +244,11 @@ and ALPN `{"h3"}`. A failed handshake or connection ends only itself; an engine 
 on the call that expires also cancels and joins the connections, then throws `std::errc::timed_out`.
 
 The receive driver parses only the prefix filled by QUIC. It checks individual streams for QPACK
-blocking only while at least one field section is blocked.
+blocking only while at least one field section is blocked. It decodes a complete HEADERS frame directly from the
+receive buffer and retains bytes when a frame is fragmented or QPACK needs a later insertion.
+For buffered responses with only generated fields, the server can reuse one encoded head per connection when
+the status, Content-Length and short Content-Type match. QUIC accepts framing and body bytes together, up to
+the available stream credit and packet space, and attaches FIN when it accepts the last byte.
 [HTTP/3 server measurements](../../performance/protocols.md#http3-server-throughput)
 
 ### Application streams after one request
