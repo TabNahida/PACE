@@ -1,8 +1,10 @@
 #include "http3/native.hpp"
 
+#include "http/multiplex_fields.hpp"
 #include "http/priority.hpp"
 #include "http3/frame.hpp"
 #include "http3/qpack.hpp"
+#include "http3/stream_nodes.hpp"
 
 #include <algorithm>
 #include <map>
@@ -53,9 +55,45 @@ struct input_stream
     http::priority_parameters priority;
 };
 
+// A short HEADERS frame and the following DATA prefix fit in the stream record. A longer
+// field section or a sequence of informational responses spills into one owned string.
+struct output_framing
+{
+    std::string overflow;
+    std::array<char, 64> local{};
+    std::size_t used = 0;
+
+    std::string_view bytes() const noexcept
+    {
+        return used ? std::string_view(local.data(), used) : std::string_view(overflow);
+    }
+
+    void append(std::string_view part)
+    {
+        if (overflow.empty() && part.size() <= local.size() - used)
+        {
+            std::ranges::copy(part, local.begin() + static_cast<std::ptrdiff_t>(used));
+            used += part.size();
+            return;
+        }
+        if (used)
+        {
+            overflow.assign(local.data(), used);
+            used = 0;
+        }
+        overflow.append(part);
+    }
+
+    void clear() noexcept
+    {
+        used = 0;
+        overflow.clear();
+    }
+};
+
 struct output_stream
 {
-    std::string framing;
+    output_framing framing;
     std::string_view body;
     std::size_t offset = 0, body_frame_remaining = 0;
     const http::header_map* trailers = nullptr;
@@ -63,7 +101,52 @@ struct output_stream
     bool needs_body = false, fin = false, deferred = false, blocked = false, head_pending = false, notify = false;
 };
 
+// Both halves have the same lifetime. The scheduler may hold a pointer until close removes the stream.
+struct wire_stream
+{
+    input_stream input;
+    output_stream output;
+    bool has_input = false, has_output = false;
+
+    input_stream& receive()
+    {
+        has_input = true;
+        return input;
+    }
+
+    output_stream& send()
+    {
+        has_output = true;
+        return output;
+    }
+};
+
 } // namespace
+
+void decoded_request::add(std::string_view name, std::string_view value, bool never_index)
+{
+    ++count;
+    bytes += name.size() + value.size() + 32;
+    if (!name.starts_with(':'))
+    {
+        fields.push_back({std::string(name), std::string(value), never_index});
+        return;
+    }
+    const auto index = pseudo_index(name);
+    if (!fields.empty() || index >= pseudo.size() || (seen & (1U << index))
+        || !http::multiplex_fields::valid_field_value(value))
+    {
+        // Finish decompressing and acknowledging the section before reporting an HTTP message error.
+        invalid = true;
+        return;
+    }
+    seen |= 1U << index;
+    pseudo[index] = value;
+    if (name == ":authority")
+    {
+        never_index_host = never_index;
+    }
+}
 
 struct engine::state
 {
@@ -77,9 +160,9 @@ struct engine::state
     std::string last_head_frame;
     std::size_t last_head_size = 0;
 
-    std::map<stream_id, input_stream> incoming;
-    std::map<stream_id, output_stream> outgoing;
-    std::set<stream_id> sendable;
+    stream_nodes wire_nodes, scheduler_nodes;
+    stream_map<stream_id, wire_stream> streams{stream_map<stream_id, wire_stream>::allocator_type{wire_nodes}};
+    stream_map<stream_id, wire_stream*> sendable{stream_map<stream_id, wire_stream*>::allocator_type{scheduler_nodes}};
     std::map<stream_id, http::priority_parameters> priorities;
     std::array<stream_id, 3> local{-1, -1, -1}, peer{-1, -1, -1};
     std::string control_output, encoder_output, decoder_output;
@@ -197,10 +280,10 @@ struct engine::state
             throw connection_error(id_error, "HTTP/3 invalid priority element");
         }
         const auto id = static_cast<stream_id>(target);
-        if (auto found = incoming.find(id); found != incoming.end())
+        if (auto found = streams.find(id); found != streams.end() && found->second.has_input)
         {
-            found->second.priority = http::parse_priority(payload);
-            found->second.priority_update = true;
+            found->second.input.priority = http::parse_priority(payload);
+            found->second.input.priority_update = true;
         }
         else if (id >= next_request)
         {
@@ -332,6 +415,35 @@ struct engine::state
     {
         try
         {
+            if (server && !stream.got_head && cb.request)
+            {
+                decoded_request head;
+                compression.decode(
+                    block,
+                    prefix,
+                    bounds.max_header_bytes,
+                    bounds.max_header_fields,
+                    &head,
+                    [](void* context, std::string_view name, std::string_view value, bool never_index)
+                    { static_cast<decoded_request*>(context)->add(name, value, never_index); }
+                );
+                compression.acknowledge(static_cast<std::uint64_t>(id), prefix.required, decoder_output);
+                check_control_output();
+                if (!stream.priority_update)
+                {
+                    for (const auto& field : head.fields)
+                    {
+                        if (field.name == "priority")
+                        {
+                            stream.priority = http::parse_priority(field.value);
+                            prioritized = true;
+                        }
+                    }
+                }
+                cb.request(user, id, head);
+                stream.got_head = true;
+                return;
+            }
             auto fields = compression.decode(block, prefix, bounds.max_header_bytes, bounds.max_header_fields);
             compression.acknowledge(static_cast<std::uint64_t>(id), prefix.required, decoder_output);
             check_control_output();
@@ -378,8 +490,9 @@ struct engine::state
         {
             return;
         }
-        for (auto& [id, stream] : incoming)
+        for (auto& [id, record] : streams)
         {
+            auto& stream = record.input;
             if (!stream.blocked_prefix || stream.blocked_prefix->required > compression.insert_count())
             {
                 continue;
@@ -566,7 +679,8 @@ struct engine::state
 
     std::size_t read(stream_id id, std::string_view bytes, bool fin)
     {
-        auto& stream = incoming[id];
+        auto& record = streams[id];
+        auto& stream = record.receive();
         const auto size = bytes.size();
         if (stream.rejected)
         {
@@ -603,7 +717,7 @@ struct engine::state
             }
             return consumed + read_frames(id, stream, bytes, fin);
         }
-        if (!server && !outgoing.contains(id))
+        if (!server && !record.has_output)
         {
             throw connection_error(stream_creation_error, "HTTP/3 unexpected bidirectional stream");
         }
@@ -657,50 +771,44 @@ struct engine::state
 
     void queue_head(stream_id id, std::string_view frame, bool has_body)
     {
-        auto& output = outgoing[id];
+        auto& stream = streams[id];
+        auto& output = stream.send();
         output.framing.append(frame);
         output.head_pending = true;
         output.needs_body = has_body;
         output.fin = !has_body;
-        sendable.insert(id);
-    }
-
-    http::priority_parameters priority_of(stream_id id) const
-    {
-        const auto found = incoming.find(id);
-        return found != incoming.end() ? found->second.priority : http::priority_parameters{};
+        sendable.try_emplace(id, &stream);
     }
 
     auto choose()
     {
         if (sendable.empty())
         {
-            return outgoing.end();
+            return sendable.end();
         }
         const bool fair = sent_body_bytes - fair_at >= fair_interval;
-        auto best = outgoing.find(*sendable.begin());
+        auto best = sendable.begin();
         if (!fair && !prioritized)
         {
             return best;
         }
-        for (const auto id : sendable)
+        for (auto next = std::next(best); next != sendable.end(); ++next)
         {
-            auto next = outgoing.find(id);
             if (fair)
             {
-                if (next->second.last_service < best->second.last_service)
+                if (next->second->output.last_service < best->second->output.last_service)
                 {
                     best = next;
                 }
                 continue;
             }
-            const auto current = priority_of(best->first);
-            const auto candidate = priority_of(id);
+            const auto current = best->second->input.priority;
+            const auto candidate = next->second->input.priority;
             if (candidate.urgency < current.urgency
                 || (candidate.urgency == current.urgency && current.incremental
                     && (!candidate.incremental
                         || (best->first <= last_incremental[current.urgency]
-                            && id > last_incremental[current.urgency]))))
+                            && next->first > last_incremental[current.urgency]))))
             {
                 best = next;
             }
@@ -753,8 +861,9 @@ void engine::submit_informational(stream_id id, const http::header_map& fields)
 {
     try
     {
-        state_->outgoing[id].framing.append(state_->headers(id, fields));
-        state_->sendable.insert(id);
+        auto& stream = state_->streams[id];
+        stream.send().framing.append(state_->headers(id, fields));
+        state_->sendable.try_emplace(id, &stream);
     }
     catch (const stream_error& error)
     {
@@ -876,13 +985,13 @@ bool engine::blocked_input(stream_id id) const
     {
         return false;
     }
-    const auto found = state_->incoming.find(id);
-    return found != state_->incoming.end() && found->second.blocked_prefix.has_value();
+    const auto found = state_->streams.find(id);
+    return found != state_->streams.end() && found->second.input.blocked_prefix.has_value();
 }
 
 void engine::stop_output(stream_id id)
 {
-    auto& output = state_->outgoing.at(id);
+    auto& output = state_->streams.at(id).send();
     output = {};
     output.blocked = true;
     state_->sendable.erase(id);
@@ -899,7 +1008,7 @@ void engine::open_request(stream_id id)
     state_->next_request = std::max(state_->next_request, id + 4);
     if (auto priority = state_->priorities.extract(id))
     {
-        auto& stream = state_->incoming[id];
+        auto& stream = state_->streams[id].receive();
         stream.priority = priority.mapped();
         stream.priority_update = true;
     }
@@ -907,7 +1016,7 @@ void engine::open_request(stream_id id)
 
 void engine::establish_tunnel(stream_id id)
 {
-    state_->incoming[id].tunnel = true;
+    state_->streams[id].receive().tunnel = true;
 }
 
 void engine::peer_reset(stream_id id)
@@ -921,13 +1030,12 @@ void engine::peer_reset(stream_id id)
 
 void engine::close(stream_id id, std::uint64_t code)
 {
-    if (auto removed = state_->incoming.extract(id); removed && removed.mapped().blocked_prefix)
+    state_->sendable.erase(id);
+    if (auto removed = state_->streams.extract(id); removed && removed.mapped().input.blocked_prefix)
     {
         --state_->blocked_count;
-        state_->blocked_bytes -= removed.mapped().payload.size() + removed.mapped().after_blocked.size();
+        state_->blocked_bytes -= removed.mapped().input.payload.size() + removed.mapped().input.after_blocked.size();
     }
-    state_->outgoing.erase(id);
-    state_->sendable.erase(id);
     state_->priorities.erase(id);
     if (code != no_error && (id & 2) == 0)
     {
@@ -953,7 +1061,7 @@ output engine::write()
     for (const auto id : state_->local)
     {
         auto* bytes = state_->control_buffer(id);
-        if (bytes && !bytes->empty() && !state_->outgoing[id].blocked)
+        if (bytes && !bytes->empty() && !state_->streams[id].send().blocked)
         {
             return {{*bytes}, id, false};
         }
@@ -961,24 +1069,26 @@ output engine::write()
     while (true)
     {
         auto it = state_->choose();
-        if (it == state_->outgoing.end())
+        if (it == state_->sendable.end())
         {
             return {};
         }
-        auto& [id, item] = *it;
+        const auto id = it->first;
+        auto& item = it->second->output;
         try
         {
-            if (item.framing.empty() && item.body.empty() && item.trailers)
+            if (item.framing.bytes().empty() && item.body.empty() && item.trailers)
             {
-                item.framing = state_->headers(id, *std::exchange(item.trailers, nullptr));
+                item.framing.overflow = state_->headers(id, *std::exchange(item.trailers, nullptr));
                 item.fin = true;
             }
-            if ((item.head_pending || item.framing.empty()) && item.body.empty() && item.needs_body && !item.deferred)
+            if ((item.head_pending || item.framing.bytes().empty()) && item.body.empty() && item.needs_body
+                && !item.deferred)
             {
                 state_->prepare_body(id, item);
             }
             item.head_pending = false;
-            if (item.deferred && item.framing.empty())
+            if (item.deferred && item.framing.bytes().empty())
             {
                 state_->sendable.erase(id);
                 continue;
@@ -986,16 +1096,18 @@ output engine::write()
             if (!item.body.empty() && !item.body_frame_remaining)
             {
                 item.body_frame_remaining = std::min(item.body.size(), data_chunk_size);
-                write_varint(item.framing, data_frame);
-                write_varint(item.framing, item.body_frame_remaining);
+                std::string prefix;
+                write_varint(prefix, data_frame);
+                write_varint(prefix, item.body_frame_remaining);
+                item.framing.append(prefix);
             }
-            if (item.framing.empty() && item.body.empty() && item.trailers)
+            if (item.framing.bytes().empty() && item.body.empty() && item.trailers)
             {
                 continue;
             }
             const auto count = item.body_frame_remaining;
             return {
-                {std::string_view(item.framing).substr(item.offset), item.body.substr(0, count)},
+                {item.framing.bytes().substr(item.offset), item.body.substr(0, count)},
                 id,
                 item.fin && count == item.body.size()
             };
@@ -1020,10 +1132,11 @@ void engine::advance(stream_id id, std::size_t count)
         bytes->erase(0, count);
         return;
     }
-    auto& item = state_->outgoing.at(id);
-    const auto framing = std::min(count, item.framing.size() - item.offset);
+    auto& stream = state_->streams.at(id);
+    auto& item = stream.output;
+    const auto framing = std::min(count, item.framing.bytes().size() - item.offset);
     item.offset += framing;
-    if (item.offset == item.framing.size())
+    if (item.offset == item.framing.bytes().size())
     {
         item.framing.clear();
         item.offset = 0;
@@ -1039,9 +1152,9 @@ void engine::advance(stream_id id, std::size_t count)
             state_->fair_at = state_->sent_body_bytes;
         }
         state_->sent_body_bytes += body;
-        if (const auto found = state_->incoming.find(id); found != state_->incoming.end())
+        if (stream.has_input)
         {
-            const auto priority = found->second.priority;
+            const auto priority = stream.input.priority;
             state_->last_incremental[priority.urgency] = id;
         }
         if (item.notify)
@@ -1053,27 +1166,29 @@ void engine::advance(stream_id id, std::size_t count)
 
 void engine::resume(stream_id id)
 {
-    if (auto found = state_->outgoing.find(id); found != state_->outgoing.end())
+    if (auto found = state_->streams.find(id); found != state_->streams.end() && found->second.has_output)
     {
-        found->second.deferred = false;
-        if (!found->second.blocked)
+        auto& stream = found->second;
+        stream.output.deferred = false;
+        if (!stream.output.blocked)
         {
-            state_->sendable.insert(id);
+            state_->sendable.try_emplace(id, &stream);
         }
     }
 }
 
 void engine::block(stream_id id, bool blocked)
 {
-    auto& item = state_->outgoing[id];
+    auto& stream = state_->streams[id];
+    auto& item = stream.send();
     item.blocked = blocked;
     if (blocked)
     {
         state_->sendable.erase(id);
     }
-    else if ((id & 2) == 0 && (!item.deferred || !item.framing.empty()))
+    else if ((id & 2) == 0 && (!item.deferred || !item.framing.bytes().empty()))
     {
-        state_->sendable.insert(id);
+        state_->sendable.try_emplace(id, &stream);
     }
 }
 

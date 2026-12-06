@@ -190,7 +190,14 @@ bool read_integer(std::string_view& input, unsigned prefix, index_type& value, e
     return result == parse_result::complete;
 }
 
-bool read_string(std::string_view& input, unsigned prefix, std::string& output, std::size_t limit, error_code code)
+bool read_string(
+    std::string_view& input,
+    unsigned prefix,
+    std::string& scratch,
+    std::string_view& output,
+    std::size_t limit,
+    error_code code
+)
 {
     if (input.empty())
     {
@@ -216,19 +223,34 @@ bool read_string(std::string_view& input, unsigned prefix, std::string& output, 
     input.remove_prefix(bytes.size());
     if (!coded)
     {
-        output.assign(bytes);
+        output = bytes;
         return true;
     }
     std::size_t decoded = 0;
-    switch (http::compression::decode_huffman(bytes, &output, decoded, limit))
+    switch (http::compression::decode_huffman(bytes, &scratch, decoded, limit))
     {
         case http::compression::string_error::none:
+            output = scratch;
             return true;
         case http::compression::string_error::header_limit:
             throw qpack::error(code == error_code::decompression ? error_code::field_limit : code);
         default:
             throw qpack::error(code);
     }
+}
+
+bool read_string(std::string_view& input, unsigned prefix, std::string& output, std::size_t limit, error_code code)
+{
+    std::string_view view;
+    if (!read_string(input, prefix, output, view, limit, code))
+    {
+        return false;
+    }
+    if (view.data() != output.data())
+    {
+        output.assign(view);
+    }
+    return true;
 }
 
 std::size_t field_size(const http::header_field& field)
@@ -508,30 +530,57 @@ http::header_map qpack::decode(
     std::size_t field_count
 ) const
 {
+    http::header_map fields;
+    decode(
+        input,
+        reference,
+        bytes,
+        field_count,
+        &fields,
+        [](void* context, std::string_view name, std::string_view value, bool never_index)
+        { static_cast<http::header_map*>(context)->push_back({std::string(name), std::string(value), never_index}); }
+    );
+    return fields;
+}
+
+void qpack::decode(
+    std::string_view input,
+    prefix reference,
+    std::size_t bytes,
+    std::size_t field_count,
+    void* user,
+    field_visitor visit
+) const
+{
     constexpr auto code = error_code::decompression;
     if (reference.required > decoder_.count)
     {
         throw error(code);
     }
-    http::header_map fields;
+    std::string name_storage;
+    std::string value_storage;
     std::uint64_t largest_reference = 0;
     while (!input.empty())
     {
-        if (bytes < 32 || fields.size() == field_count)
+        if (bytes < 32 || !field_count)
         {
             throw error(error_code::field_limit);
         }
+        --field_count;
         bytes -= 32;
         const auto flags = static_cast<unsigned char>(input.front());
         const bool indexed = (flags & 0x80) != 0;
         const bool name_reference = (flags & 0xc0) == 0x40;
         const bool literal = (flags & 0xe0) == 0x20;
         const bool post_indexed = (flags & 0xf0) == 0x10;
-        http::header_field field;
+        std::string_view name;
+        std::string_view value;
+        bool never_index = false;
         if (literal)
         {
-            field.never_index = (flags & 0x10) != 0;
-            if (!read_string(input, 3, field.name, bytes, code))
+            never_index = (flags & 0x10) != 0;
+            name_storage.clear();
+            if (!read_string(input, 3, name_storage, name, bytes, code))
             {
                 throw error(code);
             }
@@ -544,9 +593,7 @@ http::header_map qpack::decode(
             {
                 throw error(code);
             }
-            field.never_index = name_reference ? (flags & 0x20) != 0 : !indexed && !post_indexed && (flags & 8) != 0;
-            std::string_view name;
-            std::string_view value;
+            never_index = name_reference ? (flags & 0x20) != 0 : !indexed && !post_indexed && (flags & 8) != 0;
             if ((indexed && (flags & 0x40)) || (name_reference && (flags & 0x10)))
             {
                 if (index >= static_table.size())
@@ -590,26 +637,24 @@ http::header_map qpack::decode(
             {
                 throw error(error_code::field_limit);
             }
-            field.name = name;
-            field.value = value;
         }
-        bytes -= field.name.size();
-        if (!indexed && !post_indexed && !read_string(input, 7, field.value, bytes, code))
+        bytes -= name.size();
+        value_storage.clear();
+        if (!indexed && !post_indexed && !read_string(input, 7, value_storage, value, bytes, code))
         {
             throw error(code);
         }
-        if (field.value.size() > bytes)
+        if (value.size() > bytes)
         {
             throw error(error_code::field_limit);
         }
-        bytes -= field.value.size();
-        fields.push_back(std::move(field));
+        bytes -= value.size();
+        visit(user, name, value, never_index);
     }
     if (largest_reference != reference.required)
     {
         throw error(code);
     }
-    return fields;
 }
 
 std::optional<std::uint64_t> qpack::find(const http::header_field& field, std::uint64_t allowed) const

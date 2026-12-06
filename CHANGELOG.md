@@ -31,6 +31,9 @@
   and repeated managed response fields can reuse their encoding. With eight streams per connection on the Linux
   comparison host, one-worker plaintext throughput rose from 164k to 240k requests/s for 64-byte bodies and
   from 130k to 174k requests/s for 4 KiB bodies.
+- HTTP/3 servers allocate less per request by decoding pseudo-fields separately, reusing stream table nodes,
+  and keeping short response frames inline. Complete QUIC receive chunks carry their FIN indication into HTTP/3.
+
 - HTTP/3 queues frame headers and body bytes together in QUIC and attaches FIN to the final accepted slice.
   A server connection can reuse the encoded header section for buffered responses with identical generated fields.
 

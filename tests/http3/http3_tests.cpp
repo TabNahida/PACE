@@ -6,6 +6,7 @@
 #include <pace/websocket/http3.hpp>
 #include "http3/frame.hpp"
 #include "http3/native.hpp"
+#include "http3/qpack.hpp"
 #include "quic/driver.hpp"
 #include "support/pace_test.hpp"
 
@@ -2665,4 +2666,58 @@ TEST_CASE("HTTP/3 servers close idle connections and reset requests that do not 
     test.io.spawn(run());
     test.io.run();
     require(idle_returned && reset, "HTTP/3 server timeouts");
+}
+
+TEST_CASE("HTTP/3 handlers own decoded request fields and preserve forwarding metadata")
+{
+    fixture test(certificates());
+    const auto target = "/" + std::string(80, 'a');
+    bool complete = false;
+    auto handle = [&](pace::http::request request) -> pace::task<pace::http::response>
+    {
+        co_await test.io.yield();
+        CHECK(request.method == "GET");
+        CHECK(request.target == target);
+        REQUIRE(request.connection);
+        CHECK(request.connection->authority_default_port == 80);
+        REQUIRE(request.headers.size() == 3);
+        CHECK(request.headers[0].name == "x-long");
+        CHECK(request.headers[0].value == target);
+        CHECK(request.headers[1].name == "cookie");
+        CHECK(request.headers[1].value == "a=1; b=2");
+        CHECK(request.headers[1].never_index);
+        CHECK(request.headers[2].name == "host");
+        CHECK(request.headers[2].value == "Example.test");
+        CHECK(request.headers[2].never_index);
+        co_return pace::http::text("owned");
+    };
+    auto exercise = [&]() -> pace::task<void>
+    {
+        auto client = co_await pace::quic::connect(test.client, test.listener->local_endpoint(), "localhost");
+        auto controls = co_await raw_controls(client);
+        auto stream = co_await client.open_stream();
+        pace::http3::qpack codec(0);
+        const pace::http::header_map fields{
+            {":path", target},
+            {":method", "GET"},
+            {":authority", "Example.test", true},
+            {":scheme", "http"},
+            {"x-long", target},
+            {"host", "example.test"},
+            {"cookie", "a=1"},
+            {"cookie", "b=2", true}
+        };
+        std::string instructions, request;
+        pace::http3::wire::append_frame(request, 1, codec.encode(stream.id(), fields, instructions, 4096));
+        co_await stream.write_all(pace::as_bytes(request));
+        stream.finish_write();
+        const auto response = co_await read_all(stream);
+        CHECK(response.ends_with("owned"));
+        complete = true;
+        test.io.stop();
+    };
+    test.io.spawn(pace::http3::serve(*test.listener, handle));
+    test.io.spawn(exercise());
+    test.io.run();
+    CHECK(complete);
 }

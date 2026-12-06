@@ -4,7 +4,6 @@
 #include "http/stream_exchange.hpp"
 
 #include <cstdint>
-#include <deque>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -61,6 +60,7 @@ struct http_dispatch : std::enable_shared_from_this<http_dispatch>
     io_context& io;
     http::handler handle;
     std::size_t active = 0;
+    // The protocol owner drains each batch before suspending. Retain the slots for the next batch.
     std::vector<result> completed;
     std::exception_ptr failure;
     std::function<void()> wake;
@@ -279,18 +279,18 @@ struct http_dispatch : std::enable_shared_from_this<http_dispatch>
         }
     }
 
-    std::size_t add_child(std::int64_t id, cancellation_source child)
+    std::size_t add_child(std::int64_t id, const cancellation_source& child)
     {
         if (free_slot == no_slot)
         {
-            children.push_back({id, no_slot, std::move(child)});
+            children.push_back({id, no_slot, child});
             return children.size() - 1;
         }
         const auto slot = free_slot;
         auto& entry = children[slot];
         free_slot = entry.next_free;
         entry.id = id;
-        entry.cancellation.emplace(std::move(child));
+        entry.cancellation.emplace(child);
         return slot;
     }
 
@@ -307,13 +307,12 @@ struct http_dispatch : std::enable_shared_from_this<http_dispatch>
         {
             cancel_child(child, reason);
         }
-        const auto token = child.token();
         const auto slot = add_child(id, child);
         ++active;
         try
         {
             auto handler = invoke(shared_from_this(), id, std::move(request), std::move(stream), buffered_body, slot);
-            auto bound = task_access::bind(std::move(handler), token);
+            auto bound = task_access::bind(std::move(handler), child.token());
             if (start_inline)
             {
                 scheduler_access::start_inline(io, std::move(bound));

@@ -2651,6 +2651,40 @@ TEST_CASE("gathered QUIC writes preserve both slices and finish only after the l
     );
 }
 
+TEST_CASE("QUIC protocol reads borrow scratch for partial input and take the last chunk with FIN")
+{
+    using quic::detail::driver;
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            settings config;
+            quic::listener listener(io, {"127.0.0.1", 0}, config.server, config.server_transport);
+            auto client = co_await quic::connect(config.client, listener.local_endpoint(), "localhost");
+            auto peer = co_await listener.accept();
+            auto output = co_await client.open_stream();
+            REQUIRE(driver::try_write(output, pace::as_bytes("abcdef"), {}, true) == 6);
+            auto stream = co_await peer.accept_stream();
+            std::array<std::byte, 8> scratch{};
+            driver::stream_input first, last, eof;
+            REQUIRE(driver::try_read_chunk(stream, std::span(scratch).first(2), first));
+            CHECK_FALSE(first.fin);
+            CHECK(first.storage.empty());
+            CHECK(first.bytes.data() == scratch.data());
+            CHECK(pace::as_string_view(first.bytes) == "ab");
+            driver::credit(stream, first.bytes.size());
+            REQUIRE(driver::try_read_chunk(stream, scratch, last));
+            CHECK(last.fin);
+            REQUIRE(last.storage.size() == 6);
+            CHECK(last.bytes.data() == last.storage.data() + 2);
+            driver::credit(stream, last.bytes.size());
+            REQUIRE(driver::try_read_chunk(stream, scratch, eof));
+            CHECK(eof.fin);
+            CHECK(eof.bytes.empty());
+            CHECK(pace::as_string_view(last.bytes) == "cdef");
+        }
+    );
+}
+
 TEST_CASE("native QUIC reset returns connection credit while finished stream handles stay alive")
 {
     using namespace quic::detail;

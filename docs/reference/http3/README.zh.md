@@ -1,4 +1,4 @@
-<!-- source-hash: 152f54c8fbb7 -->
+<!-- source-hash: e94e38c3dcf8 -->
 # HTTP/3
 
 [English](README.md) · [参考](../README.zh.md)
@@ -228,6 +228,8 @@ task<void> serve(transport_listener& listener, http::handler handle, server_opti
 
 接收驱动仅解析 QUIC 实际写入的字节。仅当至少有一个字段段被 QPACK 阻塞时，才逐流检查阻塞状态。完整的 HEADERS 帧直接从接收缓冲区解码；
 遇到分片或需要等待 QPACK 动态表插入时，驱动会保留相应字节。
+服务端解码 QPACK 时将普通请求字段写入传给处理函数的头字段表，伪字段单独解码。接收缓冲区释放后，
+请求仍持有这些字段。服务端复用有限数量的流表节点，仅在流的两个方向都结束后检查最终确认。
 对于只含协议自动生成字段的缓冲响应，每条服务端连接可复用一个已编码的响应头，条件是状态码、Content-Length
 和较短的 Content-Type 均相同。QUIC 按可用的流额度和包空间一起接收帧头与正文，并在接收最后一个字节时附上 FIN。
 [HTTP/3 服务端测量](../../performance/protocols.zh.md#http3-服务端吞吐量)

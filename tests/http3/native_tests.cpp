@@ -518,3 +518,111 @@ TEST_CASE("QPACK checks a large indexed field against the decoded section budget
     }
     CHECK(decoder.decode(block, prefix, 8192, 100)[0].value == fields[0].value);
 }
+
+TEST_CASE("QPACK field visitors borrow literal bytes and reuse Huffman scratch without joining fields")
+{
+    qpack codec(0);
+    // A never-indexed literal name and value, then two Huffman-encoded values (RFC 7541 Appendix C).
+    const auto data = hex("31 78 03 726177 50 8c f1e3c2e5f23a6ba0ab90f4ff 50 8c f1e3c2e5f23a6ba0ab90f4ff");
+
+    struct capture
+    {
+        const std::string& wire;
+        unsigned count = 0;
+    } result{data};
+
+    codec.decode(
+        data,
+        {0, 0},
+        256,
+        3,
+        &result,
+        [](void* user, std::string_view name, std::string_view value, bool never_index)
+        {
+            auto& call = *static_cast<capture*>(user);
+            if (call.count++ == 0)
+            {
+                CHECK(never_index);
+                CHECK(name.data() == call.wire.data() + 1);
+                CHECK(value.data() == call.wire.data() + 3);
+                CHECK(value == "raw");
+            }
+            else
+            {
+                CHECK_FALSE(never_index);
+                CHECK(name == ":authority");
+                CHECK(value == "www.example.com");
+            }
+        }
+    );
+    CHECK(result.count == 3);
+}
+
+TEST_CASE("HTTP/3 delivers decoded request fields only after validating the complete QPACK section")
+{
+    struct receiver : events
+    {
+        std::optional<decoded_request> request;
+    } calls;
+
+    auto handlers = calls.handlers();
+    handlers.request = [](void* context, stream_id, decoded_request& head)
+    {
+        if (head.invalid)
+        {
+            throw stream_error{message_error};
+        }
+        static_cast<receiver*>(context)->request = std::move(head);
+    };
+    engine conn(true, {}, &calls, handlers);
+    conn.bind({3, 7, 11});
+    const auto head = hex("0000 d1 d7 c1 70 09") + "localhost" + hex("c4");
+    auto input = frame(1, head);
+    CHECK(conn.read(0, input, true) == input.size());
+    input.assign(input.size(), 'x');
+    REQUIRE(calls.request.has_value());
+    CHECK(calls.request->count == 5);
+    CHECK(calls.request->seen == 15);
+    CHECK(calls.request->pseudo[2] == "localhost");
+    CHECK(calls.request->never_index_host);
+    REQUIRE(calls.request->fields.size() == 1);
+    CHECK(calls.request->fields.front().name == "content-length");
+    // A pseudo-field after a regular field is a message error. A broken QPACK index later
+    // in that same section must still close the connection with QPACK_DECOMPRESSION_FAILED.
+    CHECK(error_for(conn, 4, frame(1, head + hex("d1"))) == no_error);
+    REQUIRE(calls.resets.size() == 1);
+    CHECK(calls.resets.front().second == message_error);
+    CHECK(error_for(conn, 8, frame(1, head + hex("d1 ff"))) == 0x200);
+}
+
+TEST_CASE("HTTP/3 queued informational and final framing survives a partial write across inline storage")
+{
+    events calls;
+    engine conn(true, {}, &calls, calls.handlers());
+    pace::http::header_map interim{{":status", "103"}, {"x-hint", std::string(44, 'a')}};
+    conn.submit_informational(0, interim);
+    const auto first = std::string(conn.write().chunks.front());
+    REQUIRE(first.size() > 2);
+    conn.advance(0, 2);
+    conn.submit_informational(0, interim);
+    conn.submit(0, {{":status", "200"}}, false);
+    const auto pending = conn.write();
+    REQUIRE(pending.fin);
+    std::string wire = first.substr(0, 2) + std::string(pending.chunks.front());
+    auto bytes = std::string_view(wire);
+    qpack decoder(0);
+    for (const auto status : {"103", "103", "200"})
+    {
+        frame_header frame;
+        REQUIRE(read_frame_header(bytes, frame));
+        REQUIRE(frame.type == 1);
+        REQUIRE(frame.length <= bytes.size());
+        const auto fields = decode(decoder, std::string(bytes.substr(0, frame.length)));
+        CHECK(fields.get(":status") == status);
+        bytes.remove_prefix(frame.length);
+    }
+    CHECK(bytes.empty());
+    conn.close(0, no_error);
+    conn.submit_generated(4, {204, {}, {}}, false);
+    CHECK(conn.write().id == 4);
+}

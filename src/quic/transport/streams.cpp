@@ -496,7 +496,12 @@ void stream_state::check() const
 
 namespace
 {
-std::optional<std::size_t> read(stream_state& state, std::span<std::byte> out, bool defer_credit = false)
+std::optional<std::size_t> read(
+    stream_state& state,
+    std::span<std::byte> out,
+    bool defer_credit = false,
+    driver::stream_input* chunk = nullptr
+)
 {
     state.check();
     auto& s = *state.data;
@@ -510,22 +515,44 @@ std::optional<std::size_t> read(stream_state& state, std::span<std::byte> out, b
     }
     if (out.empty())
     {
-        return 0;
+        return chunk ? std::nullopt : std::optional<std::size_t>(0);
     }
     if (s.ready.empty())
     {
-        return s.final_size && s.delivered == *s.final_size ? std::optional<std::size_t>(0) : std::nullopt;
+        const bool fin = s.final_size && s.delivered == *s.final_size;
+        if (chunk)
+        {
+            chunk->bytes = {};
+            chunk->fin = fin;
+        }
+        return fin ? std::optional<std::size_t>(0) : std::nullopt;
     }
-    const auto& first = s.ready;
-    const auto n = std::min(out.size(), first.size() - s.position);
-    std::memcpy(out.data(), first.data() + s.position, n);
+    const auto remaining = s.ready.size() - s.position;
+    const auto n = std::min(out.size(), remaining);
+    if (chunk && n == remaining)
+    {
+        chunk->storage = std::move(s.ready);
+        chunk->bytes = bytes(chunk->storage).subspan(s.position, n);
+    }
+    else
+    {
+        std::memcpy(out.data(), s.ready.data() + s.position, n);
+        if (chunk)
+        {
+            chunk->bytes = out.first(n);
+        }
+    }
     s.position += n;
-    if (s.position == first.size())
+    if (n == remaining)
     {
         s.position = 0;
         s.pop_ready();
     }
     s.delivered += n;
+    if (chunk)
+    {
+        chunk->fin = s.final_size && s.delivered == *s.final_size;
+    }
     if (!defer_credit)
     {
         state.owner->consumed(s, n);
@@ -576,6 +603,12 @@ std::size_t write(stream_state& state, bytes first, bytes second = {}, bool fin 
     return head.size() + tail.size();
 }
 } // namespace
+
+bool driver::try_read_chunk(stream& s, std::span<std::byte> scratch, stream_input& chunk)
+{
+    guard operation(s.state_->reading);
+    return read(*s.state_, scratch, true, &chunk).has_value();
+}
 
 std::size_t driver::try_write(stream& s, bytes first, bytes second, bool fin)
 {

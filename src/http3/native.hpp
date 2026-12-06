@@ -2,6 +2,7 @@
 
 #include <pace/http3/protocol.hpp>
 
+#include <algorithm>
 #include <array>
 #include <memory>
 
@@ -52,6 +53,27 @@ struct body_chunk
     bool notify_consumed = false;
 };
 
+inline constexpr std::array<std::string_view, 6>
+    pseudo_names{":method", ":scheme", ":authority", ":path", ":protocol", ":status"};
+
+inline std::size_t pseudo_index(std::string_view name)
+{
+    return static_cast<std::size_t>(std::ranges::find(pseudo_names, name) - pseudo_names.begin());
+}
+
+// An initial request owns only regular fields in its header map. Keep pseudo-field presence separate
+// from the value because even an empty or misplaced pseudo-field must be checked.
+struct decoded_request
+{
+    std::array<std::string, pseudo_names.size() - 1> pseudo;
+    http::header_map fields;
+    std::size_t bytes = 0, count = 0;
+    unsigned seen = 0;
+    bool invalid = false, never_index_host = false;
+
+    void add(std::string_view name, std::string_view value, bool never_index);
+};
+
 struct callbacks
 {
     void (*headers)(void*, stream_id, http::header_map&&, bool);
@@ -62,6 +84,7 @@ struct callbacks
     void (*goaway)(void*, stream_id);
     void (*credit)(void*, stream_id, std::size_t);
     body_chunk (*body)(void*, stream_id);
+    void (*request)(void*, stream_id, decoded_request&) = nullptr;
 };
 
 struct output

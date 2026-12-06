@@ -245,7 +245,10 @@ on the call that expires also cancels and joins the connections, then throws `st
 
 The receive driver parses only the prefix filled by QUIC. It checks individual streams for QPACK
 blocking only while at least one field section is blocked. It decodes a complete HEADERS frame directly from the
-receive buffer and retains bytes when a frame is fragmented or QPACK needs a later insertion.
+receive buffer and retains bytes when a frame is fragmented or QPACK needs a later insertion. On the server,
+QPACK places regular request fields in the header map passed to the handler and decodes pseudo-fields separately.
+The request owns its fields after the receive buffer is released. The server reuses a bounded number of stream
+table nodes and checks for final acknowledgements only after both directions have ended.
 For buffered responses with only generated fields, the server can reuse one encoded head per connection when
 the status, Content-Length and short Content-Type match. QUIC accepts framing and body bytes together, up to
 the available stream credit and packet space, and attaches FIN when it accepts the last byte.
