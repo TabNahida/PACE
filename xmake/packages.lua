@@ -1,8 +1,9 @@
 local quic = has_config("quic") or has_config("http3")
 local tls_enabled = has_config("tls") or quic
 -- Third-party packages, pinned. The runtime and net modules need none of them.
--- xmake's Darwin OpenSSL recipe supplies CFLAGS, replacing Configure's default -O3.
-local openssl_configs = is_plat("macosx") and {cflags = "-O3"} or {}
+-- Outside MSVC, xmake's OpenSSL recipe passes its own CFLAGS to Configure and make, replacing OpenSSL's default -O3:
+-- without this, OpenSSL's C code (X25519, the EVP layer, providers) runs unoptimized.
+local openssl_configs = not is_plat("windows") and {cflags = "-O3"} or {}
 -- Certificate compression codecs, a comma-separated list checked by the option (xmake/options.lua).
 local codec_versions = {zlib = "zlib v1.3.2", brotli = "brotli v1.2.1", zstd = "zstd v1.5.7"}
 local compression = get_config("certificate_compression")
