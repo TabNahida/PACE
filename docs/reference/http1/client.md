@@ -21,6 +21,9 @@ false to keep them on HTTP/1. The persistent connections always use HTTP/1. Ever
 `pace::http1`; `http::get` and the other unprefixed URL calls of `pace::http` are the
 [unified client's](../http/clients.md), which take no limits.
 
+A persistent connection reuses a receive window of up to 8 KiB to parse response heads. On POSIX TCP it can
+send a fixed-length request head and its body together without copying the body into the encoded head.
+
 ## Synopsis
 
 ```cpp

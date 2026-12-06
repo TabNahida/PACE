@@ -7,6 +7,7 @@
 #include <pace/runtime/this_context.hpp>
 #include "net/adopt_socket.hpp"
 #include "net/client_operation.hpp"
+#include "net/gather_write.hpp"
 #include "net/proxy_protocol.hpp"
 #include "net/socket_address.hpp"
 #include "net/socket_ops.hpp"
@@ -29,6 +30,7 @@
 #include <netinet/tcp_fsm.h>
 #endif
 #include <sys/socket.h>
+#include <sys/uio.h>
 #include <unistd.h>
 #endif
 
@@ -711,8 +713,18 @@ task<result<void>> stream::write_all(as_result_t, std::span<const std::byte> byt
     return write_impl<true>(bytes);
 }
 
-template <bool with_result>
-task<result_access::value<with_result, void>> stream::write_impl(std::span<const std::byte> bytes)
+#ifndef _WIN32
+task<void> gather_write::send(stream& socket, std::span<const std::byte> first, std::span<const std::byte> second)
+{
+    return socket.write_impl<false, true>(first, second);
+}
+#endif
+
+template <bool with_result, bool gathered>
+task<result_access::value<with_result, void>> stream::write_impl(
+    std::span<const std::byte> bytes,
+    std::span<const std::byte> tail
+)
 {
     constexpr std::size_t write_quantum = std::size_t{1024} * 1024;
     auto budget = write_quantum;
@@ -734,6 +746,13 @@ task<result_access::value<with_result, void>> stream::write_impl(std::span<const
             co_return result_access::fail<with_result, void>(error, "TCP write_all");
         }
 
+        if constexpr (gathered)
+        {
+            if (bytes.empty())
+            {
+                bytes = std::exchange(tail, {});
+            }
+        }
         if (bytes.empty())
         {
             co_return result_access::success<with_result>();
@@ -744,14 +763,32 @@ task<result_access::value<with_result, void>> stream::write_impl(std::span<const
         constexpr int flags = 0;
 #endif
         const auto size = static_cast<unsigned>(std::min(bytes.size(), budget));
+        auto opcode = socket_opcode::send;
+        void* data = const_cast<std::byte*>(bytes.data());
+#ifndef _WIN32
+        std::array<iovec, gathered ? 2 : 0> vectors{};
+        msghdr message{};
+        if constexpr (gathered)
+        {
+            if (!tail.empty() && size < budget)
+            {
+                vectors[0] = {data, size};
+                vectors[1] = {const_cast<std::byte*>(tail.data()), std::min(budget - size, tail.size())};
+                message.msg_iov = vectors.data();
+                message.msg_iovlen = vectors.size();
+                opcode = socket_opcode::send_message;
+                data = &message;
+            }
+        }
+#endif
         socket_io_result completion{.error = {}, .supported = false};
         if (socket_completion_access::enabled(*context_, adopted_))
         {
             completion = co_await socket_io{
                 .context = *context_,
                 .fd = fd_,
-                .opcode = socket_opcode::send,
-                .data = const_cast<std::byte*>(bytes.data()),
+                .opcode = opcode,
+                .data = data,
                 .size = size,
                 .flags = flags,
                 .allow_zero_copy = !adopted_
@@ -771,6 +808,15 @@ task<result_access::value<with_result, void>> stream::write_impl(std::span<const
                 profiling::stage::send,
                 [&]
                 {
+#ifndef _WIN32
+                    if constexpr (gathered)
+                    {
+                        if (opcode == socket_opcode::send_message)
+                        {
+                            return ::sendmsg(fd_, &message, flags);
+                        }
+                    }
+#endif
 #ifdef __APPLE__
                     if (!adopted_ && !handle_exposed_.load(std::memory_order_relaxed))
                     {
@@ -793,11 +839,26 @@ task<result_access::value<with_result, void>> stream::write_impl(std::span<const
         if (!completion.error && count > 0)
         {
             const auto sent = static_cast<std::size_t>(count);
-            if (sent == bytes.size())
+            if constexpr (gathered)
+            {
+                if (sent >= bytes.size())
+                {
+                    tail = tail.subspan(sent - bytes.size());
+                    bytes = {};
+                }
+                else
+                {
+                    bytes = bytes.subspan(sent);
+                }
+            }
+            else
+            {
+                bytes = bytes.subspan(sent);
+            }
+            if (bytes.empty() && (!gathered || tail.empty()))
             {
                 co_return result_access::success<with_result>();
             }
-            bytes = bytes.subspan(sent);
             budget -= sent;
             if (budget == 0)
             {

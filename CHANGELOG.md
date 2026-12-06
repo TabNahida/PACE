@@ -13,6 +13,10 @@
   operation's slot is free. Concurrent operations that map to the same slot retain their distinct identities.
 - Socket completion backends reuse descriptor registrations across operations, reducing heap allocations on
   repeated reads and writes.
+- HTTP/1 connections reuse receive storage for message heads. POSIX TCP gathers fixed-length heads and bodies
+  into one write. Uncached gateways carry validated fields through bodyless HTTP/1 forwarding and can reuse
+  completed body allocations for static and proxied replies.
+- The reactor reuses inline FIFO storage for up to 64 ready continuations per context.
 - The epoll reactor keeps drained sockets subscribed across waits on other sockets, reducing registration calls
   in the reverse proxy.
 - The HTTP/1 client copies a complete fixed-length body directly out of the receive buffer and reuses that

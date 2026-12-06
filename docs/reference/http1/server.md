@@ -15,8 +15,10 @@ stream whose handshake has completed. `server_options` sets admission, per-reque
 
 Buffered handlers run after the whole request arrives. A [streaming route](../http/router.md) runs as soon as the head is available. The message rules and the framing errors are on the [HTTP/1 page](README.md).
 
-The server keeps encoded response headers and any body bytes sent with them in a buffer owned by the write.
-Once the write completes, the worker can keep one allocation of up to 16 KiB for the next response.
+Each connection uses a receive window of up to 8 KiB for request heads. On POSIX TCP, a buffered fixed-length
+response can submit its encoded head and its owned body in one gathered write. The write retains both buffers
+through partial sends. After completion a worker can reuse one encoding allocation and one body allocation,
+each up to 16 KiB.
 
 A streaming route can call `body_writer::finish(trailers)` after the last write to emit trailer fields
 on a chunked HTTP/1.1 response. Start the response without a fixed length to use chunked framing.

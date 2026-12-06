@@ -3,9 +3,14 @@
 #include <pace/runtime/operation.hpp>
 #include "gateway/content_hash.hpp"
 #include "gateway/upstream.hpp"
+#include "http/hop_fields.hpp"
+#include "http/proxy_route.hpp"
+#include "http/response_body_buffer.hpp"
 #include "http/stream_exchange.hpp"
 #include "http/url.hpp"
 #include "http1/client_access.hpp"
+#include "http1/forwarded_head.hpp"
+#include "http1/socket_deadline.hpp"
 #include "http1/upgrade.hpp"
 #include "runtime/random_bytes.hpp"
 #include "websocket/upgrade.hpp"
@@ -176,8 +181,8 @@ std::string http_date(std::time_t value)
 
 std::string mime(std::string_view name)
 {
-    auto ext =
-        lower(name.substr(name.find_last_of('.') == std::string_view::npos ? name.size() : name.find_last_of('.')));
+    const auto dot = name.find_last_of('.');
+    const auto ext = name.substr(dot == std::string_view::npos ? name.size() : dot);
     for (const auto& [suffix, type] : std::array<std::pair<std::string_view, std::string_view>, 15>{
              {{".html", "text/html; charset=utf-8"},
               {".htm", "text/html; charset=utf-8"},
@@ -196,7 +201,7 @@ std::string mime(std::string_view name)
               {".pdf", "application/pdf"}}
          })
     {
-        if (ext == suffix)
+        if (iequals(ext, suffix))
         {
             return std::string(type);
         }
@@ -560,9 +565,21 @@ cache_statistics response_cache::statistics() const
 
 namespace
 {
-std::vector<std::string> path_parts(std::string_view input, bool dotfiles)
+// Decode into the owned target. NUL separators let openat borrow each validated
+// component directly; the string supplies the final terminator.
+void decode_file_path(std::string& target, std::string_view input, bool dotfiles)
 {
-    std::string decoded;
+    std::size_t written = 0;
+    std::size_t start = 0;
+    auto check_segment = [&]
+    {
+        const auto part = std::string_view(target).substr(start, written - start);
+        if (part == "." || part == ".." || (!dotfiles && part.front() == '.') || part.back() == '.'
+            || part.back() == ' ')
+        {
+            throw std::invalid_argument("unsafe path segment");
+        }
+    };
     const auto hex = [](char c) -> int
     {
         if (c >= '0' && c <= '9')
@@ -595,30 +612,37 @@ std::vector<std::string> path_parts(std::string_view input, bool dotfiles)
         {
             throw std::invalid_argument("bad path character");
         }
-        decoded += static_cast<char>(c);
-    }
-    std::vector<std::string> parts;
-    std::string_view remaining(decoded);
-    while (!remaining.empty())
-    {
-        const auto slash = remaining.find('/');
-        const auto part = remaining.substr(0, slash);
-        if (!part.empty())
+        if (c == '/')
         {
-            if (part == "." || part == ".." || (!dotfiles && part.front() == '.') || part.back() == '.'
-                || part.back() == ' ')
+            if (written != start)
             {
-                throw std::invalid_argument("unsafe path segment");
+                check_segment();
+                target[written++] = '\0';
+                start = written;
             }
-            parts.emplace_back(part);
         }
-        if (slash == std::string_view::npos)
+        else
         {
-            break;
+            target[written++] = static_cast<char>(c);
         }
-        remaining.remove_prefix(slash + 1);
     }
-    return parts;
+    if (written != start)
+    {
+        check_segment();
+    }
+    else if (written)
+    {
+        --written;
+    }
+    target.resize(written);
+}
+
+std::string_view next_file_segment(std::string_view& parts)
+{
+    const auto end = parts.find('\0');
+    const auto part = parts.substr(0, end);
+    parts.remove_prefix(end == std::string_view::npos ? parts.size() : end + 1);
+    return part;
 }
 #ifdef _WIN32
 struct file_handle
@@ -829,8 +853,10 @@ struct static_files::implementation
 #endif
     }
 
-    response load(std::vector<std::string> parts)
+    response load(const std::string& path)
     {
+        std::string_view parts = path;
+        std::string_view filename = options.index;
         file_handle file;
         std::uint64_t size = 0;
         std::time_t modified = 0;
@@ -839,9 +865,10 @@ struct static_files::implementation
         const auto utf8 = [](std::string_view text)
         { return std::filesystem::path(std::u8string(text.begin(), text.end())); };
         auto name = root;
-        for (const auto& part : parts)
+        while (!parts.empty())
         {
-            name /= utf8(part);
+            filename = next_file_segment(parts);
+            name /= utf8(filename);
             const auto attrs = GetFileAttributesW(name.c_str());
             if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_REPARSE_POINT))
             {
@@ -855,7 +882,7 @@ struct static_files::implementation
                 return text("Not Found\n", 404);
             }
             name /= utf8(options.index);
-            parts.push_back(options.index);
+            filename = options.index;
         }
         file.value = CreateFileW(
             name.c_str(),
@@ -890,12 +917,14 @@ struct static_files::implementation
 #else
         // Borrow the retained root until the first component is opened.
         // No dup/close pair is needed for ordinary file paths.
-        for (std::size_t i = 0; i < parts.size(); ++i)
+        while (!parts.empty())
         {
+            filename = next_file_segment(parts);
             const auto fd = ::openat(
-                i == 0 ? root_handle.value : file.value,
-                parts[i].c_str(),
-                O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC | (i + 1 < parts.size() ? O_DIRECTORY : 0)
+                file.value < 0 ? root_handle.value : file.value,
+                // Every decoded segment ends in NUL, including the last segment of path.
+                filename.data(), // NOLINT(bugprone-suspicious-stringview-data-usage)
+                O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC | (parts.empty() ? 0 : O_DIRECTORY)
             );
             if (fd < 0)
             {
@@ -932,7 +961,7 @@ struct static_files::implementation
                 ::close(file.value);
             }
             file.value = fd;
-            parts.push_back(options.index);
+            filename = options.index;
             if (::fstat(file.value, &st) < 0)
             {
                 return text("Not Found\n", 404);
@@ -949,7 +978,8 @@ struct static_files::implementation
         {
             return text("File exceeds configured limit\n", 413);
         }
-        response result{.body = {}, .content_type = mime(parts.empty() ? options.index : parts.back())};
+        response result{.body = {}, .content_type = mime(filename)};
+        http::response_body_buffer::acquire(result.body, static_cast<std::size_t>(size));
         result.body.resize(static_cast<std::size_t>(size));
         std::size_t offset = 0;
         while (offset < result.body.size())
@@ -984,11 +1014,15 @@ struct static_files::implementation
             offset += static_cast<std::size_t>(n);
         }
         const auto hash = content_hash(result.body);
-        std::array<char, 32> buffer{};
-        auto [end, error] = std::to_chars(buffer.data(), buffer.data() + buffer.size(), hash, 16);
-        (void)error;
+        // Quotes, 16 hexadecimal digits, a dash and 20 decimal digits.
+        std::array<char, 39> buffer{};
+        buffer.front() = '"';
+        auto* end = std::to_chars(buffer.data() + 1, buffer.data() + buffer.size(), hash, 16).ptr;
+        *end++ = '-';
+        end = std::to_chars(end, buffer.data() + buffer.size(), size).ptr;
+        *end++ = '"';
         result.headers.reserve(options.cache_control.empty() ? 4 : 5);
-        result.headers.push_back({"ETag", "\"" + std::string(buffer.data(), end) + "-" + std::to_string(size) + "\""});
+        result.headers.push_back({"ETag", std::string(buffer.data(), end)});
         result.headers.push_back({"Last-Modified", http_date(modified)});
         result.headers.push_back({"Accept-Ranges", "bytes"});
         result.headers.push_back({"X-Content-Type-Options", "nosniff"});
@@ -1010,11 +1044,13 @@ struct static_files::implementation
         {
             co_return text("Not Found\n", 404);
         }
-        std::vector<std::string> parts;
         try
         {
-            parts =
-                path_parts(path.substr(self->prefix == "/" ? 1 : self->prefix.size()), self->options.allow_dotfiles);
+            decode_file_path(
+                req.target,
+                path.substr(self->prefix == "/" ? 1 : self->prefix.size()),
+                self->options.allow_dotfiles
+            );
         }
         catch (const std::invalid_argument&)
         {
@@ -1025,10 +1061,11 @@ struct static_files::implementation
             self->options.cache.max_bytes && req.header("Cache-Control").empty() && req.header("Pragma").empty();
         if (use_cache)
         {
-            for (const auto& part : parts)
+            if (!req.target.empty())
             {
-                key += '/';
-                key += part;
+                key.reserve(req.target.size() + 1);
+                key.append("/").append(req.target);
+                std::replace(key.begin(), key.end(), '\0', '/');
             }
             // The same lookup as cache.get_copy() without its wrapper: a file has no Age.
             if (auto cached = response_cache::implementation::find_copy(
@@ -1041,7 +1078,7 @@ struct static_files::implementation
                 co_return std::move(*cached);
             }
         }
-        auto result = self->load(std::move(parts));
+        auto result = self->load(req.target);
         if (use_cache && result.status == 200)
         {
             self->cache.put(std::move(key), result, self->options.cache.ttl);
@@ -1073,41 +1110,48 @@ cache_statistics static_files::cache_statistics() const
 
 namespace
 {
-void strip_headers(header_map& headers, bool outgoing_request, std::string* content_type = nullptr)
+void strip_headers(
+    header_map& headers,
+    bool outgoing_request,
+    std::string* content_type = nullptr,
+    const http::proxy_request_fields* parsed = nullptr
+)
 {
     std::vector<std::string> named;
-    for (const auto& f : headers)
+    if (!parsed)
     {
-        if (iequals(f.name, "Connection"))
+        for (const auto& f : headers)
         {
-            visit_tokens(
-                f.value,
-                [&](std::string_view token)
-                {
-                    if (content_type && iequals(token, "content-type"))
+            if (iequals(f.name, "Connection"))
+            {
+                visit_tokens(
+                    f.value,
+                    [&](std::string_view token)
                     {
-                        content_type->clear();
+                        if (content_type && iequals(token, "content-type"))
+                        {
+                            content_type->clear();
+                        }
+                        else if (!iequals(token, "keep-alive"))
+                        {
+                            named.emplace_back(token);
+                        }
                     }
-                    else if (!iequals(token, "keep-alive"))
-                    {
-                        named.emplace_back(token);
-                    }
-                }
-            );
+                );
+            }
         }
     }
+    const std::span<const std::string> nominated = parsed ? parsed->nominated : std::span<const std::string>(named);
     headers.erase_if(
         [&](const header_field& f)
         {
             const std::string_view name = f.name;
-            if (iequals(name, "connection") || iequals(name, "keep-alive") || iequals(name, "proxy-connection")
-                || iequals(name, "proxy-authenticate") || iequals(name, "proxy-authorization") || iequals(name, "te")
-                || iequals(name, "trailer") || iequals(name, "transfer-encoding") || iequals(name, "upgrade")
-                || iequals(name, "content-length") || name.starts_with(':'))
+            if (http::hop_field(name))
             {
                 return true;
             }
-            if (std::any_of(named.begin(), named.end(), [&](const auto& token) { return iequals(token, name); }))
+            if ((parsed && parsed->close_named && iequals(name, "close"))
+                || std::ranges::any_of(nominated, [&](const auto& token) { return iequals(token, name); }))
             {
                 return true;
             }
@@ -1336,15 +1380,20 @@ struct reverse_proxy::implementation
             return plain && plain->is_open();
         }
 
-        task<response> send(const request& req, const response_head_handler& informational)
+        task<void> send(
+            const request& req,
+            response& result,
+            const response_head_handler& informational,
+            http1::forwarded_head* forwarded
+        )
         {
 #ifdef PACE_HAS_TLS
             if (secure)
             {
-                return http1::client_access::send(*secure, req, informational);
+                return http1::client_access::send(*secure, req, result, informational, forwarded);
             }
 #endif
-            return http1::client_access::send(*plain, req, informational);
+            return http1::client_access::send(*plain, req, result, informational, forwarded);
         }
     };
 
@@ -1539,11 +1588,14 @@ struct reverse_proxy::implementation
         co_return transport;
     }
 
-    task<response> exchange(
+    task<void> exchange(
+        response& result,
         worker_state& worker,
         std::size_t index,
         const request& req,
-        const response_head_handler& informational
+        const response_head_handler& informational,
+        const http::proxy_request_fields* parsed,
+        deadline expires
     )
     {
         auto& state = worker.upstreams[index];
@@ -1561,15 +1613,31 @@ struct reverse_proxy::implementation
         }
         if (!transport)
         {
-            transport = co_await dial_http1(worker, index, req);
+            auto dialing = dial_http1(worker, index, req);
+            if (parsed)
+            {
+                dialing = with_deadline(expires, std::move(dialing));
+            }
+            transport = co_await std::move(dialing);
         }
-        auto result = co_await transport->send(req, informational);
+        auto sending = transport->send(req, result, informational, parsed ? &parsed->head : nullptr);
+        if (parsed && transport->plain)
+        {
+            co_await parsed->io.run(transport->plain->transport(), std::move(sending), expires);
+        }
+        else
+        {
+            if (parsed)
+            {
+                sending = with_deadline(expires, std::move(sending));
+            }
+            co_await std::move(sending);
+        }
         if (!options.upstream_proxy_protocol && transport->open() && state.idle.size() < options.max_idle_connections)
         {
             transport->used = clock_type::now();
             state.idle.push_back(std::move(transport));
         }
-        co_return result;
     }
 
     static response validate_upgrade(response result, const upgrade_request& change)
@@ -2140,9 +2208,151 @@ struct reverse_proxy::implementation
         );
     }
 
+    static worker_state& local_worker(const std::shared_ptr<implementation>& self)
+    {
+        auto& io = this_context();
+        auto* worker = static_cast<worker_state*>(io.find_local_state(self.get()));
+        if (!worker)
+        {
+            worker = static_cast<worker_state*>(
+                io.local_state(self, [&] { return std::make_shared<worker_state>(self->upstreams.size()); }).get()
+            );
+        }
+        return *worker;
+    }
+
+    void rewrite_target(request& req, const upstream_destination& destination) const
+    {
+        if (options.strip_prefix && prefix != "/")
+        {
+            req.target.erase(0, prefix.size());
+        }
+        if (req.target.empty() || req.target.front() == '?')
+        {
+            req.target.insert(req.target.begin(), '/');
+        }
+        if (!destination.target.empty())
+        {
+            req.target.insert(0, destination.target);
+        }
+    }
+
+    static void prepare_request_fields(request& req, const http::proxy_request_fields* parsed = nullptr)
+    {
+        const bool early =
+            req.early_data
+            || std::any_of(
+                req.headers.begin(),
+                req.headers.end(),
+                [](const header_field& field) { return iequals(field.name, "Early-Data") && field.value == "1"; }
+            );
+        strip_headers(req.headers, true, nullptr, parsed);
+        sanitize_trailers(req.trailers);
+        if (early)
+        {
+            req.headers.erase_if([](const header_field& f) { return iequals(f.name, "Early-Data"); });
+            req.headers.push_back({"Early-Data", "1"});
+        }
+    }
+
+    static void set_http1_framing(request& req, const upstream_destination& destination)
+    {
+        req.headers.push_back({"Host", destination.authority});
+        req.version = "HTTP/1.1";
+        req.chunked = !req.trailers.empty();
+        req.keep_alive = true;
+    }
+
+    static void finish_response(response& result)
+    {
+        result.close = false;
+        sanitize_trailers(result.trailers);
+        result.chunked = !result.trailers.empty();
+        result.version = "HTTP/1.1";
+    }
+
+    // Only bodyless HTTP/1 requests on routes whose upstreams all use HTTP/1 reach this entry.
+    // Avoid retaining the multiplexing, tunnel and cache exchange state across a pooled read.
+    static task<void> forward_http1(
+        const std::shared_ptr<implementation>& self,
+        request& req,
+        response& result,
+        const http::proxy_request_fields& parsed
+    )
+    {
+        const auto path = std::string_view(req.target).substr(0, req.target.find('?'));
+        if (!matches(path, self->prefix))
+        {
+            result = text("Not Found\n", 404);
+            co_return;
+        }
+        if (req.target.find('#') != std::string::npos)
+        {
+            result = text("Invalid target\n", 400);
+            co_return;
+        }
+        const auto parent = co_await this_task::cancellation();
+        parent.throw_if_cancelled();
+        auto& worker = local_worker(self);
+        const auto expires = deadline::after(self->options.timeout);
+        const auto chosen = self->select(worker, false, false, false, {});
+        if (chosen == self->upstreams.size())
+        {
+            result = text("No available upstream\n", 503);
+            co_return;
+        }
+        auto& state = worker.upstreams[chosen];
+        reservation active(state, false);
+        worker.cursor = (chosen + 1) % worker.upstreams.size();
+        const auto& destination = self->upstreams[chosen];
+        self->rewrite_target(req, destination);
+        prepare_request_fields(req, &parsed);
+        set_http1_framing(req, destination);
+        const operation_options info_budget{.cancellation = parent, .deadline = expires};
+
+        struct interim_state
+        {
+            const http::proxy_request_fields* parsed;
+            const operation_options& budget;
+
+            task<void> send(const response& head) const
+            {
+                auto metadata = head;
+                strip_response_headers(metadata);
+                co_await with_options(budget, parsed->inform(metadata));
+            }
+        } interim{&parsed, info_budget};
+
+        const response_head_handler informational = [&interim](const response& head) { return interim.send(head); };
+        try
+        {
+            co_await self->exchange(result, worker, chosen, req, informational, &parsed, expires);
+            finish_response(result);
+            parsed.head.accepted = true;
+            co_return;
+        }
+        catch (const protocol_error&)
+        {
+            self->fail(state);
+            result = text("Invalid upstream response\n", 502);
+            co_return;
+        }
+        catch (const std::system_error& error)
+        {
+            parent.throw_if_cancelled();
+            if (error.code() == std::errc::operation_canceled)
+            {
+                throw;
+            }
+            self->fail(state);
+            result = transport_failure(error);
+            co_return;
+        }
+    }
+
     static task<response> serve(
-        std::shared_ptr<implementation> self,
-        request req,
+        const std::shared_ptr<implementation>& self,
+        request& req,
         body_reader* reader = nullptr,
         body_writer* writer = nullptr,
         bool* committed = nullptr
@@ -2196,14 +2406,7 @@ struct reverse_proxy::implementation
                 co_return result;
             }
         }
-        auto& io = this_context();
-        auto* worker = static_cast<worker_state*>(io.find_local_state(self.get()));
-        if (!worker)
-        {
-            worker = static_cast<worker_state*>(
-                io.local_state(self, [&] { return std::make_shared<worker_state>(self->upstreams.size()); }).get()
-            );
-        }
+        auto* worker = &local_worker(self);
         const auto expires = deadline::after(self->options.timeout);
         std::size_t chosen = self->upstreams.size();
         std::optional<reservation> active;
@@ -2299,26 +2502,8 @@ struct reverse_proxy::implementation
             }
             req.trailers = reader->trailers();
         }
-        if (self->options.strip_prefix && self->prefix != "/")
-        {
-            req.target.erase(0, self->prefix.size());
-        }
-        if (req.target.empty() || req.target.front() == '?')
-        {
-            req.target.insert(req.target.begin(), '/');
-        }
-        if (!destination.target.empty())
-        {
-            req.target.insert(0, destination.target);
-        }
+        self->rewrite_target(req, destination);
         const bool head = req.method == "HEAD";
-        const bool early =
-            req.early_data
-            || std::any_of(
-                req.headers.begin(),
-                req.headers.end(),
-                [](const header_field& field) { return iequals(field.name, "Early-Data") && field.value == "1"; }
-            );
         std::optional<upgrade_request> change;
         if (upgrade)
         {
@@ -2329,15 +2514,9 @@ struct reverse_proxy::implementation
                 std::string{}
             );
         }
-        strip_headers(req.headers, true);
-        sanitize_trailers(req.trailers);
-        if (early)
-        {
-            req.headers.erase_if([](const header_field& f) { return iequals(f.name, "Early-Data"); });
-            req.headers.push_back({"Early-Data", "1"});
-        }
+        prepare_request_fields(req);
         const auto informational = informational_handler(writer);
-        response result;
+        response result{.body = {}, .content_type = {}};
         try
         {
             if (change)
@@ -2465,11 +2644,11 @@ struct reverse_proxy::implementation
 #endif
             else
             {
-                req.headers.push_back({"Host", destination.authority});
-                req.version = "HTTP/1.1";
-                req.chunked = !req.trailers.empty();
-                req.keep_alive = true;
-                result = co_await with_deadline(expires, self->exchange(*worker, chosen, req, informational));
+                set_http1_framing(req, destination);
+                co_await with_deadline(
+                    expires,
+                    self->exchange(result, *worker, chosen, req, informational, nullptr, expires)
+                );
             }
         }
         catch (const request_refused&)
@@ -2514,10 +2693,7 @@ struct reverse_proxy::implementation
         }
         const auto ttl = eligible ? cache_ttl(result, self->options.cache.ttl) : std::chrono::seconds{};
         strip_response_headers(result);
-        result.close = false;
-        sanitize_trailers(result.trailers);
-        result.chunked = !result.trailers.empty();
-        result.version = "HTTP/1.1";
+        finish_response(result);
         if (eligible && ttl.count() > 0)
         {
             const auto age = origin_age(result);
@@ -2526,6 +2702,11 @@ struct reverse_proxy::implementation
             self->cache.put(key, result, ttl);
         }
         co_return result;
+    }
+
+    static task<response> serve_owned(std::shared_ptr<implementation> self, request req)
+    {
+        co_return co_await serve(self, req);
     }
 
     // Whether `req` is a body-less HTTP/1 GET that serve() answers from a fresh cache entry without trailers. Checked
@@ -2551,14 +2732,31 @@ struct reverse_proxy::implementation
         explicit handler_implementation(std::shared_ptr<implementation> state)
             : handler_base(true)
             , state_(std::move(state))
-            , stream_([state = state_](request req, body_reader& reader, body_writer& writer)
-                      { return serve_stream(state, std::move(req), reader, writer); })
         {
+            http::detail::streaming_function stream =
+                [state = state_](request req, body_reader& reader, body_writer& writer)
+            { return serve_stream(state, std::move(req), reader, writer); };
+            if (!state_->options.cache.max_bytes
+                && std::ranges::all_of(
+                    state_->upstreams,
+                    [](const auto& entry) { return entry.protocol == upstream_protocol::http1; }
+                ))
+            {
+                stream_ = http::proxy_route{
+                    std::move(stream),
+                    [state = state_](request& req, response& result, const http::proxy_request_fields& fields)
+                    { return forward_http1(state, req, result, fields); }
+                };
+            }
+            else
+            {
+                stream_ = std::move(stream);
+            }
         }
 
-        task<response> call(request& incoming, bool) const override
+        task<response> call(request& incoming, bool borrowed) const override
         {
-            return serve(state_, std::move(incoming));
+            return borrowed ? serve(state_, incoming) : serve_owned(state_, std::move(incoming));
         }
 
         [[nodiscard]] const http::detail::streaming_function* stream_for(const request& incoming) const override
@@ -2595,8 +2793,7 @@ struct reverse_proxy::implementation
         }
         const bool http10 = req.version == "HTTP/1.0";
         bool committed = false;
-        auto reply =
-            co_await serve(std::move(self), std::move(req), buffer_request ? nullptr : &reader, &writer, &committed);
+        auto reply = co_await serve(self, req, buffer_request ? nullptr : &reader, &writer, &committed);
         if (!committed)
         {
             if (const auto* send = stream_exchange::buffered_sender(writer); send && reply.trailers.empty())
@@ -2627,7 +2824,7 @@ reverse_proxy::reverse_proxy(std::string prefix, std::vector<std::string> upstre
 
 task<response> reverse_proxy::operator()(request incoming) const
 {
-    return implementation::serve(impl_, std::move(incoming));
+    return implementation::serve_owned(impl_, std::move(incoming));
 }
 
 handler reverse_proxy::as_handler() const

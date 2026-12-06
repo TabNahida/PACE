@@ -1,4 +1,4 @@
-<!-- source-hash: f2cd252c7aca -->
+<!-- source-hash: 9d92e0e21ab4 -->
 # 网关服务
 
 [English](README.md) · [参考](../README.zh.md)
@@ -72,6 +72,8 @@ public:
 禁用缓存时，每次请求都会打开文件、读取当前元数据，并对实际提供的字节计算哈希。同一线程连续遇到相同的时间戳时，会复用已格式化的 `Last-Modified` 日期。
 
 **本地缓存。** `options.cache.max_bytes` 非零时，200 响应按解码后的路径（忽略查询串）连同验证器一起缓存，直到 TTL 结束或被淘汰。命中时不再检查文件，因此被修改或删除的文件在此之前仍可能从缓存提供；部署后请调用 `clear_cache()`。带 `Cache-Control` 或 `Pragma` 的请求绕过缓存。
+
+未启用缓存时，响应一直持有计算 ETag 所用的文件字节，直到发送完成。并发修改会影响后续请求。即使当前客户端读取较慢，它收到的仍是本次计算 ETag 时的内容。
 
 ### `static_files_options`
 
@@ -169,6 +171,8 @@ HTTP/2 或 HTTP/3 上游支持请求与响应正文的并发流式传输。当�
 - 响应是 200，其 `Cache-Control` 含 `public` 或 `s-maxage`，不含 `private`、`no-cache`、`no-store` 或无法识别的指令，并且没有 `Set-Cookie`、`Vary`、`Content-Range` 或 `Pragma`。
 
 键由下游的 `Host` 加上带查询串的完整目标组成。生存时间取配置的 TTL 与上游新鲜度中较小者，并按其 `Date` 和 `Age` 扣减；缓存命中时带有更新后的 `Age`。这是有意保持精简的 HTTP 缓存子集，并非完整的 RFC 9111 缓存。
+
+在 POSIX 上，未启用缓存且上游均为 HTTP/1 时，代理可在下游明文 HTTP/1.1 无正文请求的头部通过校验后直接转发，沿用两端解析出的 Connection 指定字段，并在最终响应头之前转发临时响应。分块请求、升级请求以及配置了下游流式正文上限或写超时的路由仍走流式处理器。
 
 ### `reverse_proxy_options`, `load_balance`
 

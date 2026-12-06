@@ -220,11 +220,11 @@ task<void> drive_http1(
         job->outgoing.headers.push_back({"Host", job->authority});
         job->submitted = true;
         bool response_started = false;
-        response reply;
+        response reply{.body = {}, .content_type = {}};
         std::exception_ptr failure;
         try
         {
-            reply = co_await http1::client_access::send(connection, job->outgoing, response_started);
+            co_await http1::client_access::send(connection, job->outgoing, reply, response_started);
         }
         catch (const protocol_error&)
         {

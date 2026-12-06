@@ -74,7 +74,7 @@ if mode == "libfuzzer" or mode == "replay" then
             set_default(true)
             add_files(path.join(pace_root, "tests/fuzz", name .. ".cpp"))
             add_includedirs(path.join(pace_root, "tests"))
-            if name == "http_connect" or name == "socks_gss" or name == "http_capsule" or name == "proxy_protocol" then
+            if name == "http_connect" or name == "socks_gss" or name == "http_capsule" or name == "proxy_protocol" or name == "http1_client" then
                 add_includedirs(path.join(pace_root, "src"))
             end
             if name == "tls_certificate_compression" then

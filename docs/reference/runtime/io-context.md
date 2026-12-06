@@ -262,6 +262,8 @@ immediately. Zero and negative durations are already due but still suspend for o
 cannot keep the context from seeing `stop()`. Durations too large for the clock saturate at its maximum. Timers
 fire no earlier than their deadline and can fire late because of poll resolution, other ready work or blocking code.
 
+The ready queue holds its first 64 continuations in reusable storage. Larger queues preserve FIFO order in overflow storage.
+
 `yield()` moves the coroutine to the back of the ready queue: other ready coroutines, posted callbacks and I/O get a
 turn first.
 

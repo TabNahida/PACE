@@ -197,8 +197,12 @@ private:
     task<std::size_t> read_interruptible(std::span<std::byte> buffer);
     template <bool with_result>
     task<result_access::value<with_result, std::size_t>> read_impl(std::span<std::byte> buffer, bool completion = true);
-    template <bool with_result>
-    task<result_access::value<with_result, void>> write_impl(std::span<const std::byte> bytes);
+    friend struct gather_write;
+    template <bool with_result, bool gathered = false>
+    task<result_access::value<with_result, void>> write_impl(
+        std::span<const std::byte> bytes,
+        std::span<const std::byte> tail = {}
+    );
     // The TCP peer from getpeername, ignoring any PROXY header.
     [[nodiscard]] endpoint socket_peer() const;
     friend class listener;

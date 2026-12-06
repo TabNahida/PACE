@@ -30,6 +30,8 @@ class stream;
 
 namespace pace::http1
 {
+struct forwarded_head;
+
 /// Bounds on what an HTTP/1 server or client receives. Zero allows none of a resource, not "unlimited".
 struct limits
 {
@@ -235,15 +237,18 @@ public:
 
 private:
     friend struct client_access;
-    task<http::response> send_impl(
+    task<void> send_impl(
         const http::request& outgoing,
+        http::response& incoming,
         bool* response_started,
-        const http::response_head_handler& informational = {}
+        const http::response_head_handler& informational = {},
+        forwarded_head* forwarded = nullptr
     );
     Transport stream_;
     limits bounds_;
     client_options options_;
     std::string pending_;
+    std::string read_window_;
     bool busy_ = false;
     bool reusable_ = true;
 };

@@ -5,6 +5,7 @@
 #include "runtime/profiling.hpp"
 #include "runtime/random_bytes.hpp"
 #include "runtime/reactor_signal.hpp"
+#include "runtime/ready_queue.hpp"
 #include "support/pace_test.hpp"
 
 #include <algorithm>
@@ -1904,6 +1905,43 @@ void entry_runner_contract()
 } // namespace
 
 #ifndef _WIN32
+TEST_CASE("ready continuations retain FIFO order across ring wrap and overflow")
+{
+    pace::ready_queue ready;
+    const auto parked = []() -> pace::task<void> { co_return; };
+    std::vector<pace::task<void>::awaiter> owners;
+    for (std::size_t i = 0; i < 197; ++i)
+    {
+        owners.emplace_back(parked().release());
+    }
+    for (const auto width : {17U, 64U, 65U, 150U})
+    {
+        for (std::size_t i = 0; i < width; ++i)
+        {
+            ready.push_back(owners[i].handle);
+        }
+        for (std::size_t i = 0; i < 3 * owners.size(); ++i)
+        {
+            require(ready.front() == owners[i % owners.size()].handle, "FIFO order under a rotating load");
+            ready.pop_front();
+            ready.push_back(owners[(i + width) % owners.size()].handle);
+        }
+        require(ready.size() == width, "constant queue depth");
+        ready.clear();
+        require(ready.empty(), "cleared both ring and overflow");
+    }
+    for (const auto& owner : owners)
+    {
+        ready.push_back(owner.handle);
+    }
+    for (const auto& owner : owners)
+    {
+        require(ready.front() == owner.handle, "overflow drain order");
+        ready.pop_front();
+    }
+    require(ready.empty(), "fully drained queue");
+}
+
 TEST_CASE("System entropy retries interruptions and fills the remainder when getrandom is unavailable")
 {
     for (const auto unavailable : {ENOSYS, EPERM})

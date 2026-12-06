@@ -3,6 +3,7 @@
 #include <pace/runtime/operation.hpp>
 #include <pace/runtime/task_group.hpp>
 #include "gateway/content_hash.hpp"
+#include "http/response_body_buffer.hpp"
 #include "http/stream_exchange.hpp"
 #include "http1/buffered_response.hpp"
 #include "support/pace_test.hpp"
@@ -812,6 +813,192 @@ TEST_CASE("reverse proxy strips connection-nominated Content-Type from the respo
     );
 }
 
+TEST_CASE("uncached HTTP/1 forwarding applies late Connection nominations in both directions")
+{
+    pace::run(
+        []() -> pace::task<void>
+        {
+            auto origin = pace::tcp::listen({"127.0.0.1", 0});
+            auto gateway = pace::tcp::listen({"127.0.0.1", 0});
+            g::reverse_proxy proxy("/", {url(origin)});
+            const auto serve_origin = [&]() -> pace::task<void>
+            {
+                auto socket = co_await origin.accept();
+                for (const auto fields : {0, 12})
+                {
+                    std::array<char, 4096> block{};
+                    std::string input;
+                    while (input.find("\r\n\r\n") == std::string::npos)
+                    {
+                        const auto n = co_await socket.read_some(pace::as_writable_bytes(block));
+                        require(n > 0 && input.size() < block.size(), "upstream received the complete head");
+                        input.append(block.data(), n);
+                    }
+                    require(
+                        input.find("private-request") == std::string::npos
+                            && input.find("X-End: keep") != std::string::npos,
+                        "request forwarding kept only end-to-end fields"
+                    );
+                    std::string head =
+                        "HTTP/1.1 200 OK\r\nContent-Length: 3\r\nContent-Type: text/plain\r\nX-Private: secret\r\n";
+                    for (int i = 0; i < fields; ++i)
+                    {
+                        head.append("X-Keep: yes\r\n");
+                    }
+                    head.append("Connection: X-Private, CONTENT-type\r\n\r");
+                    co_await pace::write(socket, head);
+                    co_await socket.context().yield();
+                    co_await pace::write(socket, std::string("\nA\0B", 4));
+                }
+            };
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(serve_origin());
+                    (void)group.spawn(h1::serve(gateway, proxy));
+                    auto client = co_await pace::tcp::connect(gateway.local_endpoint());
+                    for (const auto fields : {0, 12})
+                    {
+                        co_await pace::write(
+                            client,
+                            "GET / HTTP/1.1\r\nHost: local\r\nX-Secret: private-request\r\n"
+                            "X-End: keep\r\nConnection: keep-alive, X-Secret\r\n\r\n"
+                        );
+                        std::string wire;
+                        std::array<char, 4096> block{};
+                        std::size_t end;
+                        do
+                        {
+                            const auto n = co_await client.read_some(pace::as_writable_bytes(block));
+                            require(n > 0 && wire.size() < block.size(), "complete downstream reply");
+                            wire.append(block.data(), n);
+                            end = wire.find("\r\n\r\n");
+                        } while (end == std::string::npos || wire.size() < end + 7);
+                        require(
+                            wire.starts_with("HTTP/1.1 200") && wire.find("X-Private") == wire.npos
+                                && wire.find("Content-Type") == wire.npos,
+                            "discarded late-nominated fields"
+                        );
+                        require((wire.find("X-Keep: yes") != wire.npos) == (fields != 0), "end-to-end fields survived");
+                        require(std::string_view(wire).substr(end + 4) == std::string_view("A\0B", 3), "binary body");
+                    }
+                    client.close();
+                    gateway.close();
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("cancelling an HTTP/1 proxy exchange closes the active upstream socket")
+{
+    pace::run(
+        []() -> pace::task<void>
+        {
+            auto origin = pace::tcp::listen({"127.0.0.1", 0});
+            auto gateway = pace::tcp::listen({"127.0.0.1", 0});
+            g::reverse_proxy proxy("/", {url(origin)});
+            auto client = co_await pace::tcp::connect(gateway.local_endpoint());
+            auto downstream = co_await gateway.accept();
+            pace::cancellation_source stop;
+            bool cancelled = false;
+            const auto serving = [&]() -> pace::task<void>
+            {
+                try
+                {
+                    co_await pace::with_cancellation(stop.token(), h1::serve_connection(std::move(downstream), proxy));
+                }
+                catch (const std::system_error& error)
+                {
+                    if (error.code() != std::errc::operation_canceled)
+                    {
+                        throw;
+                    }
+                    cancelled = true;
+                }
+            };
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(serving());
+                    co_await pace::write(client, "GET / HTTP/1.1\r\nHost: local\r\n\r\n");
+                    auto upstream = co_await origin.accept();
+                    std::array<char, 512> block{};
+                    std::string wire;
+                    while (wire.find("\r\n\r\n") == wire.npos)
+                    {
+                        const auto n = co_await upstream.read_some(pace::as_writable_bytes(block));
+                        require(n && wire.size() < block.size(), "forwarded request arrived");
+                        wire.append(block.data(), n);
+                    }
+                    stop.request_cancellation();
+                    const auto until = pace::deadline::after(2s);
+                    require(
+                        co_await pace::with_deadline(until, upstream.read_some(pace::as_writable_bytes(block))) == 0,
+                        "cancelled upstream reached EOF"
+                    );
+                    require(
+                        co_await pace::with_deadline(until, client.read_some(pace::as_writable_bytes(block))) == 0,
+                        "downstream closed without a replacement response"
+                    );
+                }
+            );
+            require(cancelled, "connection preserved the caller's cancellation reason");
+        }
+    );
+}
+
+TEST_CASE("an uncached proxy times out an incomplete pooled reply without forwarding its fields")
+{
+    pace::run(
+        []() -> pace::task<void>
+        {
+            auto origin = pace::tcp::listen({"127.0.0.1", 0});
+            auto gateway = pace::tcp::listen({"127.0.0.1", 0});
+            g::reverse_proxy proxy("/", {url(origin)}, {.timeout = 150ms, .fail_timeout = 0ms});
+            const auto serve_origin = [&]() -> pace::task<void>
+            {
+                auto socket = co_await origin.accept();
+                std::array<char, 512> block{};
+                for (bool partial : {false, true})
+                {
+                    std::string wire;
+                    while (wire.find("\r\n\r\n") == wire.npos)
+                    {
+                        const auto n = co_await socket.read_some(pace::as_writable_bytes(block));
+                        require(n && wire.size() < block.size(), "pooled request arrived");
+                        wire.append(block.data(), n);
+                    }
+                    co_await pace::write(socket, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nX-Origin: yes\r\n\r\na");
+                    if (!partial)
+                    {
+                        co_await pace::write(socket, "b");
+                    }
+                }
+                require(co_await socket.read_some(pace::as_writable_bytes(block)) == 0, "deadline closed the upstream");
+            };
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(serve_origin());
+                    (void)group.spawn(h1::serve(gateway, proxy));
+                    h1::connection client(co_await pace::tcp::connect(gateway.local_endpoint()));
+                    const auto good = co_await client.request(request("/"));
+                    require(good.body == "ab" && good.header("X-Origin") == "yes", "initial complete reply");
+                    co_await pace::sleep_for(175ms);
+                    const auto timeout = co_await client.request(request("/"));
+                    require(
+                        timeout.status == 504 && timeout.header("X-Origin").empty(),
+                        "no fields from the partial reply"
+                    );
+                    client.close();
+                    gateway.close();
+                }
+            );
+        }
+    );
+}
+
 TEST_CASE("reverse proxy answers a fresh cache hit buffered, with the same response, and counts one hit")
 {
     pace::run(
@@ -948,6 +1135,102 @@ TEST_CASE("static files, mounts and service lifetime")
         pace::run(std::move(retained)).body == "updated",
         "local task ownership survives service/context destruction"
     );
+}
+
+TEST_CASE("a static file edit during a backpressured response preserves the content ETag")
+{
+    directory dir;
+    const std::string original(2 * 1024 * 1024, 'a');
+    const std::string replacement(original.size(), 'b');
+    dir.write("large.bin", original);
+    pace::run(
+        [&]() -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            g::static_files files("/", dir.path);
+            const auto before = co_await files(request("/large.bin"));
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    pace::tcp::stream client(listener.context(), pace::address_family::ipv4);
+                    const int receive_size = 32768;
+                    require(
+                        ::setsockopt(
+                            client.native_handle(),
+                            SOL_SOCKET,
+                            SO_RCVBUF,
+                            reinterpret_cast<const char*>(&receive_size),
+                            sizeof(receive_size)
+                        ) == 0,
+                        "bound the client receive window before the handshake"
+                    );
+                    co_await client.connect(listener.local_endpoint());
+                    auto server = co_await listener.accept();
+                    const int small = 4096;
+                    require(
+                        ::setsockopt(
+                            server.native_handle(),
+                            SOL_SOCKET,
+                            SO_SNDBUF,
+                            reinterpret_cast<const char*>(&small),
+                            sizeof(small)
+                        ) == 0,
+                        "bound the socket send queue"
+                    );
+                    (void)group.spawn(h1::serve_connection(std::move(server), files));
+                    co_await pace::write(client, "GET /large.bin HTTP/1.1\r\nHost: local\r\nConnection: close\r\n\r\n");
+                    std::array<char, 8192> block{};
+                    std::string wire;
+                    while (wire.find("\r\n\r\n") == std::string::npos)
+                    {
+                        const auto n = co_await client.read_some(pace::as_writable_bytes(block));
+                        require(n > 0, "static head arrived");
+                        wire.append(block.data(), n);
+                    }
+                    dir.write("large.bin", replacement);
+                    for (auto n = co_await client.read_some(pace::as_writable_bytes(block)); n;
+                         n = co_await client.read_some(pace::as_writable_bytes(block)))
+                    {
+                        wire.append(block.data(), n);
+                    }
+                    const auto end = wire.find("\r\n\r\n");
+                    require(
+                        wire.substr(0, end).find("ETag: " + std::string(before.header("ETag"))) != std::string::npos,
+                        "head identifies the original bytes"
+                    );
+                    require(
+                        std::string_view(wire).substr(end + 4) == original,
+                        "complete original body across partial writes"
+                    );
+                    const auto after = co_await files(request("/large.bin"));
+                    require(
+                        after.body == replacement && after.header("ETag") != before.header("ETag"),
+                        "next request sees the edit"
+                    );
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("HTTP response body storage reuses a bounded allocation only after release")
+{
+    std::string previous;
+    h::response_body_buffer::acquire(previous, 64);
+    std::string completed(4096, 'a');
+    auto* storage = completed.data();
+    h::response_body_buffer::release(completed);
+    std::string first;
+    h::response_body_buffer::acquire(first, 4096);
+    require(first.empty() && first.data() == storage, "a producer borrows the empty allocation");
+    first.assign(4096, 'b');
+    std::string second;
+    h::response_body_buffer::acquire(second, 4096);
+    second.assign(4096, 'c');
+    require(first.data() != second.data() && first.front() == 'b', "in-flight bodies do not alias");
+    std::string large(h::response_body_buffer::maximum + 1, 'x');
+    h::response_body_buffer::release(large);
+    require(!large.empty(), "oversized allocation stays with the caller");
 }
 
 TEST_CASE("reverse proxy pooling, caching, balancing and deadlines")

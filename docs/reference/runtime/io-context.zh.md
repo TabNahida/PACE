@@ -1,4 +1,4 @@
-<!-- source-hash: 12cfec663e1f -->
+<!-- source-hash: b2b97744ac6b -->
 # `pace::io_context`
 
 [English](io-context.md) · [运行时](README.zh.md)
@@ -254,6 +254,8 @@ yield_awaiter yield() noexcept;
 `sleep_for` 在**调用**时而不是 await 时计算 `steady_clock` 截止时间，因此要立即 await。零和负时长已经到期，
 但仍会挂起一轮，所以连续的零时长 sleep 不会让 context 看不到 `stop()`。超出时钟范围的时长饱和到其最大值。
 定时器不会早于截止时间触发，但可能因为轮询精度、其他就绪工作或阻塞代码而延迟。
+
+就绪队列用可复用的存储容纳前 64 个待恢复的协程。数量超过 64 时，后续协程进入溢出队列，仍按先进先出顺序恢复。
 
 `yield()` 把协程移到就绪队列末尾：其他就绪协程、投递回调和 I/O 先获得执行机会。
 

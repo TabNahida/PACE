@@ -1,4 +1,4 @@
-<!-- source-hash: 0ca721aec939 -->
+<!-- source-hash: 0c1c21551fd5 -->
 # HTTP/1 客户端
 
 [English](client.md) · [HTTP/1](README.zh.md)
@@ -12,6 +12,8 @@
 | `<pace/http1.hpp>` | `http1`（默认开启）；`secure_connection`、`https://` 和 `tls::config` 重载需要 `tls = true`；URL 中的主机名需要 `dns = true`；`client_options::proxy` 需要 `proxy = true` |
 
 响应在[限制](README.zh.md#limits)范围内完整缓冲；4xx 或 5xx 状态是正常响应。任何调用都不跟随重定向、不重试、不保存 Cookie、不解压；只有一次性调用和 URL 调用会在设置了 `client_options::proxy` 时走代理。URL 调用遵循 [HTTP/1、HTTP/2 和 HTTP/3 共同的规则](../http/clients.zh.md)。构建包含 HTTP/2 时，直连的 `https://` URL 调用会在 ALPN 中同时提供 `h2` 和 `http/1.1`，服务器选择 `h2` 时改用 HTTP/2 应答；将 `client_options::allow_http2` 设为 false 可让它们保持 HTTP/1。持久连接始终使用 HTTP/1。本页所有名字都在 `pace::http1` 中；`pace::http` 里不带版本前缀的 `http::get` 等 URL 调用属于[统一客户端](../http/clients.zh.md)，不接受限制参数。
+
+持久连接复用一个最多 8 KiB 的缓冲区来解析响应头。在 POSIX TCP 上，客户端可以一起提交定长请求的头部和正文，省去将正文复制到编码缓冲区的开销。
 
 ## 概要
 

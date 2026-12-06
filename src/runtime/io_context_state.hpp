@@ -4,6 +4,7 @@
 #include <pace/runtime/io_context.hpp>
 #include "runtime/poller.hpp"
 #include "runtime/profiling.hpp"
+#include "runtime/ready_queue.hpp"
 #include "runtime/socket_io.hpp"
 
 #include <algorithm>
@@ -294,7 +295,7 @@ struct io_context::implementation
     }
 
     std::deque<unique_function<void()>> posts;
-    std::deque<std::coroutine_handle<>> ready;
+    ready_queue ready;
     std::vector<task<void>::handle_type> roots;
 
     void adopt_root(io_context& io, task<void>& work)

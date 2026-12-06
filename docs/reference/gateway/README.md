@@ -98,6 +98,9 @@ is ignored), with their validators, until the TTL ends or they are evicted. File
 so a changed or deleted file can be served from the cache until then; call `clear_cache()` after deploying. A
 request with `Cache-Control` or `Pragma` bypasses the cache.
 
+An uncached response owns the file bytes used for its ETag until the send completes. A concurrent edit can
+affect the next request. A client reading a backpressured response continues to receive the original bytes.
+
 ### `static_files_options`
 
 ```cpp
@@ -211,6 +214,12 @@ when this option is set. Configure HTTP/3 upstreams without this option.
 The key is the downstream `Host` plus the full target with query. The lifetime is the smaller of the configured
 TTL and the upstream's freshness, reduced by its `Date` and `Age`; cache hits carry an updated `Age`. This is a
 deliberately small subset of HTTP caching, not a full RFC 9111 cache.
+
+On POSIX, a plaintext HTTP/1.1 connection to an uncached route with HTTP/1 upstreams can forward a bodyless
+request directly after head validation.
+It uses the parsed Connection nominations for both hops and forwards informational responses before the final head.
+Requests with chunked input or an upgrade, and routes with a downstream streamed-body limit or write timeout, use the
+streaming handler.
 
 ### `reverse_proxy_options`, `load_balance`
 
