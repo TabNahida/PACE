@@ -619,10 +619,6 @@ void io_context::run_loop()
         }
         try
         {
-            if (p.persistent_interests)
-            {
-                p.reconcile_descriptors();
-            }
             const auto count = profiling::measure(
                 timeout == 0 ? profiling::stage::poll_nonblocking : profiling::stage::poll_blocking,
                 [&] { return p.poller.wait(events, timeout); }
@@ -637,6 +633,15 @@ void io_context::run_loop()
                     continue;
                 }
                 auto& state = *found;
+                // A drained read subscription can stay installed while the handler waits elsewhere.
+                // Level-triggering reports unread data or a hangup again. Drop unwanted interests on
+                // that first unsolicited event so an idle descriptor cannot keep waking the loop.
+                if (p.persistent_interests
+                    && (((event.readable || event.error) && !state.reader)
+                        || ((event.writable || event.error) && !state.writer)))
+                {
+                    p.update(state, event.token);
+                }
                 if (event.readable || event.error)
                 {
                     p.finish(state, state.reader);
@@ -645,15 +650,7 @@ void io_context::run_loop()
                 {
                     p.finish(state, state.writer);
                 }
-                if (p.persistent_interests)
-                {
-                    if (!state.dirty)
-                    {
-                        p.dirty_descriptors.push_back(event.token);
-                        state.dirty = true;
-                    }
-                }
-                else if (state.reader || state.writer)
+                if (!p.persistent_interests && (state.reader || state.writer))
                 {
                     p.update(state, event.token);
                 }

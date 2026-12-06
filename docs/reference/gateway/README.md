@@ -90,7 +90,8 @@ only a directory whose whole content may be served.
 **Reads.** Files are read synchronously on the event loop and returned as a buffered body, up to
 `max_file_bytes` (larger files get 413). There is no `sendfile`, asynchronous disk I/O or streaming. Even a cache
 hit copies the body into the response. Keep served files small; a large or cold file set belongs on a dedicated
-file server.
+file server. With the cache disabled, each request opens the file, reads its current metadata and hashes the bytes
+it serves. Each thread reuses the formatted `Last-Modified` date when successive timestamps match.
 
 **Local cache.** When `options.cache.max_bytes` is non-zero, 200 responses are cached by decoded path (the query
 is ignored), with their validators, until the TTL ends or they are evicted. Files are not checked again on a hit,

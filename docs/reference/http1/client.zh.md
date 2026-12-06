@@ -1,4 +1,4 @@
-<!-- source-hash: 3039880a8944 -->
+<!-- source-hash: 0ca721aec939 -->
 # HTTP/1 客户端
 
 [English](client.md) · [HTTP/1](README.zh.md)
@@ -87,6 +87,7 @@ using secure_connection = basic_connection<tls::stream>;  // with PACE_HAS_TLS
 `tls::stream` 时，协商结果必须是 `http/1.1` 或为空。基于 TCP 和 `tls::stream` 的持久连接在上传请求正文的
 同时读取响应。如果最终响应先收齐，就停止上传、返回该响应并停用连接。每条连接同时处理一次交换。
 
+当响应头和完整的 Content-Length 正文在一次读取中到达时，客户端直接从收到的字节中复制正文。
 以 Content-Length 或分块编码界定的响应在请求已发完、双方都允许保持连接且解析器未读到多余字节时可以复用。
 读到响应之后的多余字节会关闭连接，并设置 `response::close`。没有分帧的响应会一直读到服务器关闭连接。
 常规的响应后关闭行为由 `client_options` 控制。交换失败时立即关闭连接。

@@ -99,8 +99,9 @@ An HTTP/1.1 request must carry its own `Host`. With an ALPN-capable `tls::stream
 request body. If the final response completes first, they stop uploading, return the response and retire the
 connection. Each connection handles one exchange at a time.
 
-A Content-Length or chunked response allows reuse when the full request was sent, both sides allow persistence
-and the parser has no surplus bytes after the response. Surplus received bytes close the connection and set
+When a complete Content-Length body arrives with the head, the client copies the body directly from those
+received bytes into the response. A Content-Length or chunked response allows reuse when the full request was
+sent, both sides allow persistence and the parser has no surplus bytes after the response. Surplus received bytes close the connection and set
 `response::close`. A response with no framing is read until the server closes. `client_options` controls ordinary
 close after a complete response. A failed exchange closes the connection immediately.
 

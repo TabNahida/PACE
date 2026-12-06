@@ -15,6 +15,9 @@ stream whose handshake has completed. `server_options` sets admission, per-reque
 
 Buffered handlers run after the whole request arrives. A [streaming route](../http/router.md) runs as soon as the head is available. The message rules and the framing errors are on the [HTTP/1 page](README.md).
 
+The server keeps encoded response headers and any body bytes sent with them in a buffer owned by the write.
+Once the write completes, the worker can keep one allocation of up to 16 KiB for the next response.
+
 A streaming route can call `body_writer::finish(trailers)` after the last write to emit trailer fields
 on a chunked HTTP/1.1 response. Start the response without a fixed length to use chunked framing.
 Middleware can also call `body_writer::finish()` once after a fixed-length reply has been sent, including a

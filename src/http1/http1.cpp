@@ -895,7 +895,8 @@ std::string encode_chunks(std::string_view body, const header_map& trailers)
     return result;
 }
 
-std::string encode_response(
+void encode_response(
+    std::string& output,
     const response& result,
     bool keep_alive,
     bool head_request,
@@ -924,7 +925,7 @@ std::string encode_response(
     }
     const bool chunked = (result.chunked || open_length) && !no_body && !http10;
     const auto declared = trailer_declaration(result.trailers);
-    std::string output;
+    output.clear();
     std::size_t capacity = 192 + result.content_type.size();
     for (const auto& field : result.headers)
     {
@@ -946,21 +947,19 @@ std::string encode_response(
     }
     else if (result.status == 304 && result.representation_length)
     {
-        output += "Content-Length: " + std::to_string(*result.representation_length) + "\r\n";
+        output.append("Content-Length: ").append(std::to_string(*result.representation_length)).append("\r\n");
     }
     else if (!omit_length && (!open_length || result.status == 205))
     {
-        output += "Content-Length: "
-                  + std::to_string(
-                      result.status == 205                           ? 0
-                      : head_request && result.representation_length ? *result.representation_length
-                                                                     : streamed_length.value_or(result.body.size())
-                  )
-                  + "\r\n";
+        const auto length = result.status == 205 ? 0
+                            : head_request && result.representation_length
+                                ? *result.representation_length
+                                : streamed_length.value_or(result.body.size());
+        output.append("Content-Length: ").append(std::to_string(length)).append("\r\n");
     }
     if (!result.content_type.empty() && result.status != 204)
     {
-        output += "Content-Type: " + result.content_type + "\r\n";
+        output.append("Content-Type: ").append(result.content_type).append("\r\n");
     }
     output += keep_alive ? "Connection: keep-alive\r\n" : "Connection: close\r\n";
     for (const auto& field : result.headers)
@@ -986,10 +985,9 @@ std::string encode_response(
             output += result.body;
         }
     }
-    return output;
 }
 
-std::string encode_request(const request& outgoing, bool upgrade = false)
+void encode_request(const request& outgoing, std::string& result, bool upgrade = false)
 {
     const auto version = outgoing.version.empty() ? std::string_view("HTTP/1.1") : std::string_view(outgoing.version);
     if (!valid_token(outgoing.method) || outgoing.method == "CONNECT" || outgoing.target.empty()
@@ -1007,7 +1005,6 @@ std::string encode_request(const request& outgoing, bool upgrade = false)
         throw std::invalid_argument("trailers/chunks require HTTP/1.1 chunked framing");
     }
     bool host = false;
-    std::string result;
     std::size_t capacity = 128 + outgoing.method.size() + outgoing.target.size() + outgoing.body.size();
     for (const auto& field : outgoing.headers)
     {
@@ -1060,7 +1057,32 @@ std::string encode_request(const request& outgoing, bool upgrade = false)
     {
         result += outgoing.body;
     }
-    return result;
+}
+
+template <class Transport>
+task<void> read_close_delimited_body(Transport& stream, std::string& pending, std::size_t maximum, std::string& body)
+{
+    if (pending.size() > maximum)
+    {
+        throw parse_failure{413};
+    }
+    body = std::move(pending);
+    pending.clear();
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init): scratch buffer; zeroing costs a memset per read
+    std::array<char, 8192> buffer; // Only bytes returned by read_some are consumed.
+    for (;;)
+    {
+        const auto count = co_await stream.read_some(pace::as_writable_bytes(buffer));
+        if (!count)
+        {
+            break;
+        }
+        if (count > maximum - body.size())
+        {
+            throw parse_failure{413};
+        }
+        body.append(buffer.data(), count);
+    }
 }
 
 template <class Transport>
@@ -1096,7 +1118,7 @@ task<response> read_response(
             throw parse_failure{400};
         }
         parse_fields(result.headers, head->substr(end + 2), bounds.max_header_fields);
-        pending.erase(0, head->size() + 2);
+        const auto head_size = head->size() + 2;
         const bool representation_only =
             result.status == 304 || (method == "HEAD" && result.status >= 200 && result.status != 204);
         const auto frame = parse_framing(result.headers, result.version, false, representation_only);
@@ -1110,6 +1132,7 @@ task<response> read_response(
         result.close = !frame.keep_alive;
         if (result.status < 200)
         {
+            pending.erase(0, head_size);
             if (result.status == 101 && upgrade && !frame.length && !frame.chunked && result.version == "HTTP/1.1")
             {
                 co_return result;
@@ -1131,40 +1154,32 @@ task<response> read_response(
         }
         if (method == "HEAD" || result.status == 204 || result.status == 304)
         {
+            pending.erase(0, head_size);
             result.representation_length = frame.representation_length;
             co_return result;
         }
-        if (frame.chunked || frame.length)
+        if (frame.length && *frame.length <= pending.size() - head_size)
         {
-            if (!consume_buffered_body(pending, frame, bounds, result.body))
-            {
-                co_await read_body(stream, pending, frame, bounds, result.body, result.trailers);
-            }
-        }
-        else
-        {
-            // An unframed response is delimited by EOF and can never be reused.
-            result.close = true;
-            if (pending.size() > bounds.max_body_bytes)
+            // Both arrived in one read. Copy directly from behind the head, then consume them
+            // together so the body is never slid through pending. Preserve any surplus.
+            if (*frame.length > bounds.max_body_bytes)
             {
                 throw parse_failure{413};
             }
-            result.body = std::move(pending);
-            pending.clear();
-            // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init): scratch buffer; zeroing costs a memset per read
-            std::array<char, 8192> buffer; // Only bytes returned by read_some are consumed.
-            for (;;)
+            result.body.assign(pending, head_size, *frame.length);
+            pending.erase(0, head_size + *frame.length);
+        }
+        else
+        {
+            pending.erase(0, head_size);
+            if (frame.chunked || frame.length)
             {
-                const auto count = co_await stream.read_some(pace::as_writable_bytes(buffer));
-                if (!count)
-                {
-                    break;
-                }
-                if (count > bounds.max_body_bytes - result.body.size())
-                {
-                    throw parse_failure{413};
-                }
-                result.body.append(buffer.data(), count);
+                co_await read_body(stream, pending, frame, bounds, result.body, result.trailers);
+            }
+            else
+            {
+                result.close = true;
+                co_await read_close_delimited_body(stream, pending, bounds.max_body_bytes, result.body);
             }
         }
         if (result.status == 205 && !result.body.empty())
@@ -1340,18 +1355,18 @@ task<bool> write_response(
     // The connection's write deadline: restarting it every response keeps its timer armed instead of arming one
     // per response.
     deadline.start(stream, options.write_timeout);
-    std::string encoded;
+    response_buffer encoded;
     try
     {
-        encoded = encode_response(outgoing, keep_alive, head_request, http10, std::nullopt);
+        encode_response(encoded.bytes, outgoing, keep_alive, head_request, http10, std::nullopt);
     }
     catch (const std::invalid_argument&)
     {
         keep_alive = false;
         outgoing = response{.status = 500, .body = "Internal Server Error\n"};
-        encoded = encode_response(outgoing, false, head_request);
+        encode_response(encoded.bytes, outgoing, false, head_request);
     }
-    co_await stream.write_all(pace::as_bytes(encoded));
+    co_await stream.write_all(pace::as_bytes(encoded.bytes));
     deadline.check();
     deadline.pause();
     co_return true;
@@ -1667,7 +1682,8 @@ task<bool> serve_stream(
         chunked = !bytes && !http10;
         auto body = buffered ? take_large_response_body(metadata.body) : std::string{};
         const auto encoded_length = buffered && body.empty() ? std::nullopt : bytes;
-        auto encoded = encode_response(metadata, keep_alive, head, http10, encoded_length, !bytes);
+        response_buffer encoded;
+        encode_response(encoded.bytes, metadata, keep_alive, head, http10, encoded_length, !bytes);
         fixed_length = bytes.has_value();
         remaining = bytes ? bytes : bounds.max_streamed_body_bytes;
         suppress = head || metadata.status == 204 || metadata.status == 205 || metadata.status == 304;
@@ -1675,7 +1691,7 @@ task<bool> serve_stream(
         committed = true;
         try
         {
-            co_await stream.write_all(pace::as_bytes(encoded));
+            co_await stream.write_all(pace::as_bytes(encoded.bytes));
             if (!body.empty() && !suppress)
             {
                 co_await stream.write_all(pace::as_bytes(body));
@@ -2139,7 +2155,9 @@ task<response> exchange_upgrade(
 {
     try
     {
-        co_await pace::write(stream, encode_request(outgoing, true));
+        std::string encoded;
+        encode_request(outgoing, encoded, true);
+        co_await stream.write_all(pace::as_bytes(encoded));
         co_return co_await read_response(stream, pending, bounds, outgoing.method, true, nullptr, informational);
     }
     catch (const parse_failure&)
@@ -2332,7 +2350,16 @@ task<response> basic_connection<Transport>::send_impl(
         throw std::logic_error("HTTP client connection is closed");
     }
     // Validation precedes any bytes or busy state; callers may repair local input.
-    const auto encoded = encode_request(outgoing);
+    bool uploaded = outgoing.body.empty() && !outgoing.chunked;
+    const auto receive_capacity = pending_.capacity();
+    std::string encoded;
+    if (uploaded)
+    {
+        // A reusable connection has no unread response bytes. Lend its buffer to the
+        // synchronous encoder, keeping partially encoded invalid input out of pending_.
+        encoded.swap(pending_);
+    }
+    encode_request(outgoing, encoded);
     busy_ = true;
 
     struct reset
@@ -2356,10 +2383,15 @@ task<response> basic_connection<Transport>::send_impl(
     try
     {
         check_http_protocol(stream_);
-        bool uploaded = outgoing.body.empty() && !outgoing.chunked;
         if (uploaded)
         {
             co_await stream_.write_all(pace::as_bytes(encoded));
+            if (encoded.capacity() <= receive_capacity)
+            {
+                // Return the receive buffer without retaining extra space for a large request head.
+                encoded.clear();
+                pending_.swap(encoded);
+            }
         }
         auto incoming = co_await (
             uploaded
@@ -2472,7 +2504,8 @@ task<response> fetch_early(
     configuration.alpn = {"http/1.1"};
     default_host(outgoing, peer_name, endpoint.port, 443);
     outgoing.keep_alive = false;
-    const auto encoded = encode_request(outgoing);
+    std::string encoded;
+    encode_request(outgoing, encoded);
     const bool eligible =
         early_method(outgoing.method) && configuration.resume && configuration.resume->alpn() == "http/1.1";
     bool ech_retried = false;

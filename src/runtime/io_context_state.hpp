@@ -375,7 +375,6 @@ struct io_context::implementation
         io_awaiter* writer = nullptr;
         native_socket_type fd = invalid_socket;
         unsigned interests = 0;
-        bool dirty = false;
         std::uint64_t token = 0;
     };
 
@@ -385,7 +384,6 @@ struct io_context::implementation
     std::vector<std::uint32_t> free_descriptors;
     std::size_t descriptor_count = 0;
     std::unordered_map<native_socket_type, std::uint64_t> tokens;
-    std::vector<std::uint64_t> dirty_descriptors;
 
     // Cancellation can remove any sleeper, including thousands at once. Keep
     // its slot in the coroutine frame to avoid a scan and heap rebuild.
@@ -578,24 +576,6 @@ struct io_context::implementation
         }
         poller.update(state.fd, state.reader != nullptr, state.writer != nullptr, token);
         state.interests = interests;
-    }
-
-    void reconcile_descriptors()
-    {
-        // Resumed I/O usually rearms the same direction before the next poll.
-        // Keep that subscription unchanged; remove only truly idle interests.
-        for (const auto token : dirty_descriptors)
-        {
-            auto* found = find_descriptor(token);
-            if (!found)
-            {
-                continue;
-            }
-            auto& state = *found;
-            update(state, token);
-            state.dirty = false;
-        }
-        dirty_descriptors.clear();
     }
 
     // remote_access state.

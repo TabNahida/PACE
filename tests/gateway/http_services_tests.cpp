@@ -109,6 +109,27 @@ TEST_CASE("HTTP/1 keeps large buffered bodies in their original storage")
     );
 }
 
+TEST_CASE("HTTP/1 response buffers retain one small allocation after the write")
+{
+    h1::response_buffer first;
+    first.bytes.assign(4096, 'a');
+    const char* held = first.bytes.data();
+    const char* returned;
+    {
+        h1::response_buffer second;
+        second.bytes.assign(4096, 'b');
+        returned = second.bytes.data();
+        require(held != returned && first.bytes.front() == 'a', "concurrent writes own separate storage");
+    }
+    {
+        h1::response_buffer next;
+        require(next.bytes.empty() && next.bytes.data() == returned, "next write reuses the completed buffer");
+        next.bytes.resize(h1::max_coalesced_response_body + 1);
+    }
+    h1::response_buffer small;
+    require(small.bytes.capacity() <= h1::max_coalesced_response_body, "large writes leave no oversized spare");
+}
+
 TEST_CASE("HTTP/1 closes when a handler catches a buffered response write timeout")
 {
     pace::run(
@@ -431,6 +452,11 @@ pace::task<void> static_test(directory& dir)
     fs::last_write_time(dir.path / "hello.txt", timestamp);
     auto after_edit = co_await uncached(request("/hello.txt"));
     require(before_edit.header("ETag") != after_edit.header("ETag"), "content validator sees same-size edits");
+    require(before_edit.header("Last-Modified") == after_edit.header("Last-Modified"), "same mtime, same date");
+    fs::last_write_time(dir.path / "hello.txt", timestamp - 48h);
+    auto retimed = co_await uncached(request("/hello.txt"));
+    require(retimed.header("Last-Modified") != after_edit.header("Last-Modified"), "mtime selects the date");
+    require(retimed.header("ETag") == after_edit.header("ETag"), "mtime alone does not change the content tag");
     dir.write("hello.txt", "updated");
     g::static_files_options tiny;
     tiny.max_file_bytes = 2;
@@ -554,6 +580,9 @@ pace::task<void> proxy_test(
     post.body = "body";
     require((co_await proxy(post)).body == "a /echo body", "proxy method/body");
     require(first.connections == 1 && second.connections == 1, "worker-local connection reuse");
+    g::reverse_proxy nested("/mount", {url(a) + "/base/"});
+    require((co_await nested(request("/mount?q=1"))).body == "a /base/?q=1 ", "query at the exact mount");
+    require((co_await nested(request("/mount//path"))).body == "a /base//path ", "preserve repeated slashes");
     auto headers = request("/api/headers");
     headers.headers.push_back({"Connection", "keep-alive, X-Remove"});
     headers.headers.push_back({"X-Remove", "secret"});

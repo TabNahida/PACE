@@ -136,7 +136,9 @@ released. When you own a raw socket:
 PACE sockets cancel their operations on close. For completion I/O, a coroutine resumes after the terminal
 kernel completion, and close keeps the native socket alive until all of its completions have drained.
 Keep the socket object and borrowed buffers alive until the coroutine returns. Readiness registrations carry
-generation keys so late events can be discarded after a descriptor is reused.
+generation keys so late events can be discarded after a descriptor is reused. On epoll, draining a socket can
+leave its readiness subscription installed while the handler waits on another socket. If readiness arrives with
+no waiter for that direction, the reactor removes that interest to avoid repeated wakeups.
 
 Stopping the context drains outstanding socket operations, including when `run()` exits with an error.
 If io_uring reports lost completion entries, `run()` reports a fatal ring error. The context retains outstanding

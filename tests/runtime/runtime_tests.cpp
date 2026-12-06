@@ -30,6 +30,10 @@
 #include <unistd.h>
 #endif
 #if defined(__linux__)
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+
 #include <sys/eventfd.h>
 #endif
 
@@ -1572,6 +1576,25 @@ void persistent_poller_contract()
     require(poller.wait(events, 0) == 0, "idle persistent descriptor must be removed");
 }
 
+// epoll exposes its registrations in fdinfo. Check the actual kernel subscription between
+// waits: a functional read alone would also pass with a DEL/ADD on every round trip.
+bool epoll_watches(int fd)
+{
+    for (const auto& entry : std::filesystem::directory_iterator("/proc/self/fdinfo"))
+    {
+        std::ifstream info(entry.path());
+        for (std::string line; std::getline(info, line);)
+        {
+            int target = -1;
+            if (std::sscanf(line.c_str(), "tfd: %d", &target) == 1 && target == fd)
+            {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 pace::task<void> batched_descriptor_reader(
     pace::io_context& io,
     int fd,
@@ -2170,6 +2193,30 @@ TEST_CASE("a single readiness flag resumes and clears a union once")
 TEST_CASE("persistent poller subscriptions survive without rearm")
 {
     persistent_poller_contract();
+}
+
+TEST_CASE("epoll retains drained reads and removes unclaimed readiness")
+{
+    pace::io_context io(pace::io_backend::epoll);
+    owned_eventfd descriptor(io);
+    auto check = [&]() -> pace::task<void>
+    {
+        std::uint64_t value = 1;
+        require(::write(descriptor.fd, &value, sizeof(value)) == sizeof(value), "prime eventfd");
+        co_await io.wait_readable(descriptor.fd);
+        require(::read(descriptor.fd, &value, sizeof(value)) == sizeof(value), "drain eventfd");
+        co_await io.sleep_for(5ms);
+        CHECK(epoll_watches(descriptor.fd));
+
+        require(::write(descriptor.fd, &value, sizeof(value)) == sizeof(value), "signal idle eventfd");
+        co_await io.sleep_for(5ms);
+        CHECK_FALSE(epoll_watches(descriptor.fd));
+        co_await io.wait_readable(descriptor.fd);
+        CHECK(::read(descriptor.fd, &value, sizeof(value)) == sizeof(value));
+        io.stop();
+    };
+    io.spawn(check());
+    io.run();
 }
 
 TEST_CASE("persistent reactor batches complete every descriptor once")

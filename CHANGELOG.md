@@ -13,6 +13,11 @@
   operation's slot is free. Concurrent operations that map to the same slot retain their distinct identities.
 - Socket completion backends reuse descriptor registrations across operations, reducing heap allocations on
   repeated reads and writes.
+- The epoll reactor keeps drained sockets subscribed across waits on other sockets, reducing registration calls
+  in the reverse proxy.
+- The HTTP/1 client copies a complete fixed-length body directly out of the receive buffer and reuses that
+  buffer to encode bodyless requests. The server can reuse one small response buffer per worker.
+- Uncached static files skip cache-key construction and reuse the formatted modification date when timestamps match.
 - The HTTP servers run a handler with less work per request. HTTP/1, HTTP/2 and HTTP/3 lend the handler and the
   request to the call, so a buffered handler refers to both instead of moving the request through every router and
   adapter layer and taking a reference to itself; calling a `handler` or `router` directly still gives the task its

@@ -101,10 +101,12 @@ Optional [stage profiling](../../benchmarks/profiling.md) (`profiling = true`) a
 | Linux optional `uring = true` | io_uring socket completions and one-shot polls | Nonblocking `eventfd` |
 
 The internal poller emits a token with readable, writable and error flags. With epoll and kqueue, a coroutine
-that waits again for the same direction keeps its kernel subscription. The reactor removes idle directions
-before polling again, so unread data on an idle socket cannot keep the loop awake. Kqueue merges read and
-write events for a single descriptor. The standalone poller defaults to one-shot delivery. WSAPoll disarms
-the descriptor on delivery and the reactor rearms any remaining waiter. Wakeups are internal.
+that waits again for the same direction keeps its kernel subscription. With epoll this also holds when the
+coroutine waited on other sockets in between, so a proxy that drains one socket, waits on another and returns needs
+no `epoll_ctl` call. The reactor removes idle directions before polling again, so unread data on an idle socket
+cannot keep the loop awake. Kqueue merges read and write events for a single descriptor. The standalone poller
+defaults to one-shot delivery. WSAPoll disarms the descriptor on delivery and the reactor rearms any remaining
+waiter. Wakeups are internal.
 
 Socket registrations have tokens independent of the native socket handle, allowing the reactor to discard stale deliveries after cancellation and handle reuse. `UINT64_MAX` is reserved for the internal wakeup token. Windows handles retain their native pointer width.
 

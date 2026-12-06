@@ -384,6 +384,24 @@ pace::task<void> response_framing(pace::io_context& io)
     );
     result = co_await exchange_raw_response(io, "HTTP/1.0 200 OK\r\n\r\nclose-delimited");
     require(result.close && result.body == "close-delimited", "EOF-delimited response failed");
+    // Deliver both heads, the full binary body and surplus in one transport write.
+    auto listener = std::make_shared<pace::tcp::listener>(io, pace::tcp::endpoint{"127.0.0.1", 0});
+    const std::string binary("a\0b", 3);
+    io.spawn(raw_server(
+        listener,
+        "HTTP/1.1 103 Hints\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\n" + binary + "extra"
+    ));
+    pace::http1::connection client(co_await pace::tcp::connect(listener->local_endpoint()));
+    unsigned hints = 0;
+    auto fixed = co_await client.request(
+        message(),
+        [&](const response& head) -> pace::task<void>
+        {
+            hints += head.status == 103;
+            co_return;
+        }
+    );
+    require(hints == 1 && fixed.body == binary && fixed.close && !client.is_open(), "fixed response and surplus");
     pace::http1::limits bounds;
     bounds.max_body_bytes = 4;
     result = co_await exchange_raw_response(io, "HTTP/1.1 200 OK\r\nContent-Length: 99999\r\n\r\n", bounds, "HEAD");
@@ -451,6 +469,10 @@ pace::task<void> client_state(pace::io_context& io)
     pace::tcp::stream stream(io);
     co_await stream.connect(listener->local_endpoint());
     pace::http1::connection client(std::move(stream));
+    // First give the connection a receive buffer large enough to lend to the next request head.
+    const std::string target = "/" + std::string(1024, 'x');
+    auto warm = co_await client.request(message("GET", target));
+    require(warm.body == target, "warm persistent connection");
     auto invalid = message();
     invalid.headers.push_back({"Content-Length", "0"});
     bool rejected = false;
@@ -462,7 +484,11 @@ pace::task<void> client_state(pace::io_context& io)
     {
         rejected = true;
     }
-    require(rejected && client.is_open(), "invalid local request should not poison unused connection");
+    require(rejected && client.is_open(), "invalid local request should not poison a reusable connection");
+    auto upload = message("POST");
+    upload.body = "next request";
+    auto echoed = co_await client.request(std::move(upload));
+    require(echoed.body == "next request", "failed encoding left bytes in the receive buffer");
     rejected = false;
     io.spawn(duplicate_send(client, rejected));
     const auto result = co_await client.request(message());

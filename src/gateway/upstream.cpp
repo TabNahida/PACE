@@ -61,6 +61,11 @@ upstream_destination parse_upstream(std::string_view url, const reverse_proxy_op
         throw std::invalid_argument("hostname upstream requires the DNS module");
     }
 #endif
+    // The forwarded suffix supplies the separating slash on every exchange.
+    if (target.target.ends_with('/'))
+    {
+        target.target.pop_back();
+    }
     return {std::move(target), protocol};
 }
 

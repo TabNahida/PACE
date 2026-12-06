@@ -28,7 +28,6 @@ void io_context::implementation::cancel_all(bool running_on_owner)
     free_descriptors.clear();
     descriptor_count = 0;
     tokens.clear();
-    dirty_descriptors.clear();
 #ifdef _WIN32
     while (!handle_waits.empty())
     {
