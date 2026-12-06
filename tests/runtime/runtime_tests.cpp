@@ -31,6 +31,9 @@
 #include <sys/socket.h>
 #include <unistd.h>
 #endif
+#if defined(__APPLE__) || defined(__FreeBSD__)
+#include <sys/event.h>
+#endif
 #if defined(__linux__)
 #include <cstdio>
 #include <filesystem>
@@ -1997,6 +2000,70 @@ TEST_CASE("profiling scopes preserve error codes and unwind on exceptions")
 }
 
 #if defined(__APPLE__) || defined(__FreeBSD__)
+TEST_CASE("kqueue restores a read subscription after the write filter is rejected")
+{
+    // A nested kqueue accepts EVFILT_READ but rejects EVFILT_WRITE.
+    pace::io_context io(pace::io_backend::kqueue);
+    datagram_pair pair;
+    const auto fd = ::kqueue();
+    REQUIRE(fd >= 0);
+    struct kevent watch{};
+    EV_SET(&watch, pair.sockets[0], EVFILT_READ, EV_ADD, 0, 0, nullptr);
+    REQUIRE(::kevent(fd, &watch, 1, nullptr, 0, nullptr) == 0);
+    auto reject_write = [&]() -> pace::task<void>
+    {
+        try
+        {
+            co_await io.wait_writable(fd);
+            FAIL("nested kqueue accepted a write filter");
+        }
+        catch (const std::system_error& error)
+        {
+            CHECK(error.code().category() == std::generic_category());
+        }
+    };
+    bool completed = false;
+    auto read = [&]() -> pace::task<void>
+    {
+        co_await io.wait_readable(fd);
+        completed = true;
+        io.stop();
+    };
+    auto retry = [&]() -> pace::task<void>
+    {
+        pair.send();
+        co_await io.wait_readable(fd);
+        co_await reject_write();
+        co_await read();
+    };
+    auto add_writer = [&]() -> pace::task<void>
+    {
+        co_await reject_write();
+        pair.send();
+    };
+    SUBCASE("retry the last successful direction")
+    {
+        io.spawn(retry());
+    }
+    SUBCASE("preserve the opposite waiter")
+    {
+        io.spawn(read());
+        io.spawn(add_writer());
+    }
+    auto timeout = io.call_after(
+        2s,
+        [&]
+        {
+            io.cancel(fd);
+            io.stop();
+        }
+    );
+    io.run();
+    io.release_socket(fd);
+    ::close(fd);
+    CHECK(completed);
+}
+
 TEST_CASE("kqueue retains and replaces level-triggered filters")
 {
     datagram_pair pair;

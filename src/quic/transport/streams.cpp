@@ -890,8 +890,15 @@ task<void> stream::drain()
         && state->data->total != state->data->acknowledged && io_context::current() == &c.owner->io)
     {
         c.queued = false;
-        c.flush_scheduled();
-        c.events.notify();
+        try
+        {
+            c.flush_scheduled();
+            c.events.notify();
+        }
+        catch (...)
+        {
+            c.fail(std::current_exception());
+        }
     }
 #endif
     for (;;)

@@ -229,6 +229,25 @@ bool io_context::arm(io_awaiter& operation, std::coroutine_handle<> handle)
         {
             state.writer = nullptr;
         }
+        if ((state.reader || state.writer) && p.poller.backend() == io_backend::kqueue)
+        {
+            // kqueue removes both filters on failure. Restore the opposite direction if it already had a waiter.
+            try
+            {
+                p.update(state, token);
+            }
+            catch (const std::system_error& error)
+            {
+                p.finish(state, state.reader, error.code());
+                p.finish(state, state.writer, error.code());
+            }
+            catch (const std::bad_alloc&)
+            {
+                const auto error = std::make_error_code(std::errc::not_enough_memory);
+                p.finish(state, state.reader, error);
+                p.finish(state, state.writer, error);
+            }
+        }
         if (inserted)
         {
             p.tokens.erase(operation.fd);

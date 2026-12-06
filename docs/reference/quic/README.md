@@ -82,12 +82,14 @@ admission and advances the PTO backoff only when a probe enters the send queue. 
 
 CUBIC and NewReno use the measured smoothed RTT, down to one microsecond, to calculate the pacing rate.
 On a native socket, backlogged 1-RTT sends with the identity transform and tracing disabled can encrypt
-directly into a bounded pool of worker-owned buffers. Each packet has its own nonce and authentication tag.
+directly into a bounded pool of worker-owned buffers. A socket can occupy two 64 KiB blocks out of four per worker. Each packet has its own nonce and authentication tag.
 The worker also reuses send queue storage and scrubs settled STREAM buffers before caching them for another send.
 The sender can compute AES header masks for several packets together and submit adjacent segments with Linux UDP GSO.
 A due ACK can share a packet with eligible reliable frames. If pacing or the congestion window holds back the
-data, the ACK can still travel on its own. On Linux an idle native writer can submit the assembled flight
-in the same reactor turn. A partially accepted batch keeps its remaining packets in the socket queue.
+data, the ACK can still travel on its own. On Linux, when the endpoint has one connection, an idle native writer
+can submit its flight in the same reactor turn. Connections sharing an endpoint queue their flights so the socket
+writer can send packets from several connections in one syscall. A partially accepted batch stays queued from the
+first unsent packet.
 The receiver can transfer ownership of a compact, in-order STREAM payload to an empty stream buffer.
 Stream offsets and flow-control credit count only the application bytes.
 When feedback postpones a recovery deadline, the connection can keep an already armed timer and check the
@@ -1174,7 +1176,8 @@ per-peer errors around `accept()` and the work on each connection so one peer ca
   `sendmmsg` and `recvmmsg` and attempt UDP segmentation and coalescing. One call can submit up to 64 datagrams across at most eight segmentation groups.
   Each group shares a peer, source and ECN marking. Its datagrams fit the current path MTU and have the same
   length except for an optional shorter final datagram. If the MTU falls while packets are queued, loss recovery
-  repacketizes oversized data packets. PMTU probes travel individually.
+  repacketizes oversized data packets. PMTU probes travel individually. A probe can follow queued data when its pacing deadline arrives and its
+  congestion window admits the probe. A flush error during stream drain fails the connection and wakes its waiters.
   Use `PACE_QUIC_UDP=mmsg` for only batching or `PACE_QUIC_UDP=single` for per-datagram I/O.
   Library callbacks never resume application code directly: continuations are queued on the context.
 - Route changes invalidate unsubmitted data for the previous route and requeue its reliable frames. Queue

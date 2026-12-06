@@ -531,6 +531,11 @@ struct session::implementation
                 early_write.reset();
             }
         }
+        if (pending.empty() && connected())
+        {
+            buffer().swap(partial_handshake);
+            return;
+        }
         partial_handshake.erase(
             partial_handshake.begin(),
             partial_handshake.end() - static_cast<std::ptrdiff_t>(pending.size())
@@ -801,12 +806,17 @@ struct session::implementation
             }
             const auto size = record_size(partial_record);
             auto part = input.first(std::min(input.size(), size - partial_record.size()));
+            if (partial_record.size() + part.size() > partial_record.capacity() && partial_record.capacity() > size / 2)
+            {
+                // Cap geometric growth at this validated record's length as its fragments arrive.
+                partial_record.reserve(size);
+            }
             append(partial_record, part);
             input = input.subspan(part.size());
             if (partial_record.size() == size)
             {
                 process(partial_record, result);
-                partial_record.clear();
+                buffer().swap(partial_record);
                 if (single)
                 {
                     break;

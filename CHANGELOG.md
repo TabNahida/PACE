@@ -2,76 +2,32 @@
 
 ## Unreleased
 
-- Native QUIC can carry a due ACK with eligible stream data and batch header protection for packets containing
-  multiple reliable frames. On Linux an idle native writer can submit a ready batch in the same reactor turn.
-  Backlogged connections can start MTU discovery after their initial window is acknowledged. An empty receive
-  buffer can take ownership of a compact in-order STREAM payload.
-- HTTP/3 servers start buffered handlers in the dispatch turn and can queue an immediately available response
-  before yielding to the reactor.
-
-- Native QUIC can encrypt directly into shared UDP send buffers and batch AES header protection. CUBIC and
-  NewReno now use sub-millisecond RTT measurements when calculating the pacing rate. QUIC reuses armed
-  timers when recovery deadlines move later and recycles send queue storage on the worker.
-- HTTP/3 avoids probing idle QUIC streams for data while checking them for resets, stop requests and FIN.
-
+- The reactor reuses inline FIFO storage for up to 64 ready continuations per context.
+- Socket completion backends reuse descriptor registrations across operations, reducing heap allocations on
+  repeated reads and writes.
+- On macOS and FreeBSD the reactor reuses kqueue filters when a coroutine waits again on the same socket
+  direction. This removes a registration syscall from repeated short TCP reads.
+- On macOS and FreeBSD, call `io_context::release_socket(fd)` immediately before closing a raw descriptor
+  you have awaited. Reusing its number with a cached kqueue registration can leave a later wait parked indefinitely.
+  The reactor restores read readiness after kqueue rejects a write filter on the same descriptor.
+- The epoll reactor keeps drained sockets subscribed across waits on other sockets, reducing registration calls
+  in the reverse proxy.
 - Persistent epoll waits rotate ready sockets through smaller batches to share service more evenly across active peers.
 - Linux io_uring workers use cooperative completion processing when supported and arm their own wakeup subscriptions.
-
-- Native QUIC on Linux probes larger UDP payloads on jumbo paths. QUIC also reduces allocation during ACK
-  encoding and in-order STREAM delivery, reuses completed packet buffers, and processes consecutive PADDING
-  frames together.
+- Linux io_uring checks ring ownership through a kernel-cleared fork marker, saving a `getpid()` syscall on each
+  socket submission and wait. Systems that cannot create the marker keep the process-ID check.
+- On Linux, io_uring tracks ordinary socket operations in a per-ring table, saving a heap allocation when the
+  operation's slot is free. Concurrent operations that map to the same slot retain their distinct identities.
+- TCP on macOS uses descriptor I/O for reads and for writes on sockets whose signal protection PACE controls.
+  Borrowed and adopted stream descriptors retain per-send `SIGPIPE` suppression.
 - TLS streams reuse record buffers and batch up to 64 KiB of TLS 1.3 plaintext per TCP write.
   HTTP/1.1 and HTTP/2 can parse authenticated input in the TLS receive buffer, and HTTP/2
   hands a bounded batch of frames to the TLS writer. Buffered HTTP/1.1 responses and HTTP/2 server batches over TLS
   give other ready connections a turn before writing.
-
-- TCP on macOS uses descriptor I/O for reads and for writes on sockets whose signal protection PACE controls.
-  Borrowed and adopted stream descriptors retain per-send `SIGPIPE` suppression.
-- Linux io_uring checks ring ownership through a kernel-cleared fork marker, saving a `getpid()` syscall on each
-  socket submission and wait. Systems that cannot create the marker keep the process-ID check.
-
-- On macOS and FreeBSD the reactor reuses kqueue filters when a coroutine waits again on the same socket
-  direction. This removes a registration syscall from repeated short TCP reads.
-- On Linux, io_uring tracks ordinary socket operations in a per-ring table, saving a heap allocation when the
-  operation's slot is free. Concurrent operations that map to the same slot retain their distinct identities.
-- Socket completion backends reuse descriptor registrations across operations, reducing heap allocations on
-  repeated reads and writes.
-- HTTP/1 connections reuse receive storage for message heads. POSIX TCP gathers fixed-length heads and bodies
-  into one write. Uncached gateways carry validated fields through bodyless HTTP/1 forwarding and can reuse
-  completed body allocations for static and proxied replies.
-- The reactor reuses inline FIFO storage for up to 64 ready continuations per context.
-- The epoll reactor keeps drained sockets subscribed across waits on other sockets, reducing registration calls
-  in the reverse proxy.
-- The HTTP/1 client copies a complete fixed-length body directly out of the receive buffer and reuses that
-  buffer to encode bodyless requests. The server can reuse one small response buffer per worker.
-- Uncached static files skip cache-key construction and reuse the formatted modification date when timestamps match.
-- HTTP/2 shares one record between framing and request handling. On plaintext TCP, buffered responses can send
-  DATA and its frame header together without copying the body. Repeated initial request headers can reuse
-  validation on the same connection.
-
-- HTTP/2 starts buffered handlers on the connection’s reactor and writes each DATA payload directly from the
-  response body into its output batch. Small header blocks can borrow HPACK table entries during validation,
-  and repeated managed response fields can reuse their encoding. With eight streams per connection on the Linux
-  comparison host, one-worker plaintext throughput rose from 164k to 240k requests/s for 64-byte bodies and
-  from 130k to 174k requests/s for 4 KiB bodies.
-- HTTP/3 servers allocate less per request by decoding pseudo-fields separately, reusing stream table nodes,
-  and keeping short response frames inline. Complete QUIC receive chunks carry their FIN indication into HTTP/3.
-
-- HTTP/3 queues frame headers and body bytes together in QUIC and attaches FIN to the final accepted slice.
-  A server connection can reuse the encoded header section for buffered responses with identical generated fields.
-- Native Linux QUIC can send larger paced batches on paths with confirmed delivery, gather reliable frames
-  directly into a protected datagram, and resume a short request after socket readiness with fewer reactor polls.
-
-- Multiplexed protocols can queue a multi-packet QUIC stream write in one pass when flow control and local
-  buffering permit it. Small queued frames can share the first packet of a larger write.
-- Linux QUIC batches several UDP segmentation groups in one send and includes a shorter final datagram in each
-  group when the route and ECN marking match.
-- QUIC batches stream-count credit updates while the peer has spare slots, reducing control-only traffic on
-  connections that open many short streams.
+- A TLS stream waiting for input retains at most one record of transport scratch space after a bulk transfer.
 - TLS 1.3 servers pack encrypted handshake messages into fewer records and compute the retry fingerprint only
   for a HelloRetryRequest. TLS ticket keys reuse their AES-GCM contexts across connections. The OpenSSL backend
   supplies the TLS 1.2 PRF parameters in one provider call.
-
 - The HTTP servers run a handler with less work per request. HTTP/1, HTTP/2 and HTTP/3 lend the handler and the
   request to the call, so a buffered handler refers to both instead of moving the request through every router and
   adapter layer and taking a reference to itself; calling a `handler` or `router` directly still gives the task its
@@ -81,12 +37,55 @@
   benchmark host, rc.1's one-worker HTTP/1 frontend executed 5–13% more user instructions per request than 0.6.1
   and used 1.00–1.33 times its CPU; a plain handler and static files now execute 2–6% fewer instructions than
   0.6.1, the cached proxy 0–1% more, and CPU per request is 0.93–1.08 of 0.6.1.
+- HTTP/1 connections reuse receive storage for message heads. POSIX TCP gathers fixed-length heads and bodies
+  into one write. Uncached gateways carry validated fields through bodyless HTTP/1 forwarding and can reuse
+  completed body allocations for static and proxied replies.
+- The HTTP/1 client copies a complete fixed-length body directly out of the receive buffer and reuses that
+  buffer to encode bodyless requests. The server can reuse one small response buffer per worker.
+- HTTP/2 shares one record between framing and request handling. On plaintext TCP, buffered responses can send
+  DATA and its frame header together without copying the body. Repeated initial request headers can reuse
+  validation on the same connection.
+- HTTP/2 starts buffered handlers on the connection’s reactor and writes each DATA payload directly from the
+  response body into its output batch. Small header blocks can borrow HPACK table entries during validation,
+  and repeated managed response fields can reuse their encoding. With eight streams per connection on the Linux
+  comparison host, one-worker plaintext throughput rose from 164k to 240k requests/s for 64-byte bodies and
+  from 130k to 174k requests/s for 4 KiB bodies.
+- HTTP/3 servers allocate less per request by decoding pseudo-fields separately, reusing stream table nodes,
+  and keeping short response frames inline. Complete QUIC receive chunks carry their FIN indication into HTTP/3.
+- HTTP/3 avoids probing idle QUIC streams for data while checking them for resets, stop requests and FIN.
+- HTTP/3 queues frame headers and body bytes together in QUIC and attaches FIN to the final accepted slice.
+  A server connection can reuse the encoded header section for buffered responses with identical generated fields.
+- HTTP/3 servers start buffered handlers in the dispatch turn and can queue an immediately available response
+  before yielding to the reactor.
+- Uncached static files skip cache-key construction and reuse the formatted modification date when timestamps match.
 - A gateway reverse proxy with a cache answers a fresh hit on an HTTP/1 `GET` without a body through the buffered
   handler path instead of setting up a streamed exchange, and copies the hit straight into the reply. On the
   Linux benchmark host this cut the one-worker frontend's CPU per cached response by 4–10% in pinned paired runs.
   Misses, `HEAD`, conditional and other uncacheable requests, requests with a body, HTTP/2 and HTTP/3, and cached
   responses with trailers still stream as before. A routed request is also moved once less on its way to the
   handler.
+- Native QUIC on Linux probes larger UDP payloads on jumbo paths. QUIC also reduces allocation during ACK
+  encoding and in-order STREAM delivery, reuses completed packet buffers, and processes consecutive PADDING
+  frames together.
+- Native Linux QUIC can send larger paced batches on paths with confirmed delivery, gather reliable frames
+  directly into a protected datagram, and resume a short request after socket readiness with fewer reactor polls.
+- Native QUIC can encrypt directly into shared UDP send buffers and batch AES header protection. CUBIC and
+  NewReno now use sub-millisecond RTT measurements when calculating the pacing rate. QUIC reuses armed
+  timers when recovery deadlines move later and recycles send queue storage on the worker.
+- Linux QUIC batches several UDP segmentation groups in one send and includes a shorter final datagram in each
+  group when the route and ECN marking match.
+- QUIC batches stream-count credit updates while the peer has spare slots, reducing control-only traffic on
+  connections that open many short streams.
+- Multiplexed protocols can queue a multi-packet QUIC stream write in one pass when flow control and local
+  buffering permit it. Small queued frames can share the first packet of a larger write.
+- Native QUIC can carry a due ACK with eligible stream data and batch header protection for packets containing
+  multiple reliable frames. On Linux an idle native writer can submit a ready batch in the same reactor turn.
+  Backlogged connections can start MTU discovery after their initial window is acknowledged. An empty receive
+  buffer can take ownership of a compact in-order STREAM payload.
+- QUIC can queue a large MTU probe behind data when its pacing deadline and congestion window allow it.
+  A stalled UDP socket leaves send storage available to other sockets on its worker. Linux can batch packets
+  from several connections sharing a socket. Stream waiters receive connection failures from a flush during
+  `drain()` in single-datagram mode.
 - Build OpenSSL for Windows ARM64 with xmake-repo's `openssl3` recipe, which now uses MSVC's default stack-probe
   threshold there (xmake-io/xmake-repo#11401). The `pace-openssl3-arm64` package in `xmake/packages.lua` is removed.
   See [Windows ARM64 OpenSSL](docs/contributing/windows-arm64-openssl.md).

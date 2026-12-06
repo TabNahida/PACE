@@ -194,9 +194,15 @@ private:
         std::span<const std::byte> first_write = {}
     );
     friend struct exchange_access;
+    struct read_storage;
     task<std::size_t> read_interruptible(std::span<std::byte> buffer);
-    template <bool with_result>
-    task<result_access::value<with_result, std::size_t>> read_impl(std::span<std::byte> buffer, bool completion = true);
+    task<std::size_t> read_interruptible(read_storage& storage);
+    template <bool with_result, bool deferred = false>
+    task<result_access::value<with_result, std::size_t>> read_impl(
+        std::span<std::byte> buffer,
+        bool completion = true,
+        read_storage* storage = nullptr
+    );
     friend struct gather_write;
     template <bool with_result, bool gathered = false>
     task<result_access::value<with_result, void>> write_impl(

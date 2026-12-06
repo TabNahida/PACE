@@ -3,6 +3,7 @@
 #include <pace/tls/stream.hpp>
 #include "net/client_operation.hpp"
 #include "net/proxy_protocol.hpp"
+#include "net/read_storage.hpp"
 #include "tls/protocol_driver.hpp"
 #include "tls/record.hpp"
 #include "tls/wire.hpp"
@@ -13,6 +14,42 @@
 
 namespace pace::tls
 {
+namespace
+{
+// The current operation owns its storage across suspension. Completed operations share one bounded
+// spare per worker, including application reads that assembled more than one record.
+std::vector<std::byte>& spare_record_buffer()
+{
+    thread_local std::vector<std::byte> spare;
+    return spare;
+}
+
+void recycle_record_buffer(std::vector<std::byte>& storage)
+{
+    auto& spare = spare_record_buffer();
+    if (storage.capacity() <= std::size_t{256} * 1024 && storage.capacity() > spare.capacity())
+    {
+        storage.clear();
+        spare.swap(storage);
+    }
+    std::vector<std::byte>().swap(storage);
+}
+
+struct write_buffer
+{
+    std::vector<std::byte> bytes = std::exchange(spare_record_buffer(), {});
+
+    write_buffer() = default;
+    write_buffer(const write_buffer&) = delete;
+    write_buffer& operator=(const write_buffer&) = delete;
+
+    ~write_buffer()
+    {
+        recycle_record_buffer(bytes);
+    }
+};
+} // namespace
+
 struct stream::implementation
 {
     std::optional<tcp::stream> socket;
@@ -27,7 +64,7 @@ struct stream::implementation
     static constexpr std::size_t wire_record = 5 + 16640;
     std::unique_ptr<std::byte[]> input_buffer;
     std::size_t input_capacity = 0;
-    std::vector<std::byte> sealed;
+    bool full_input = false;
     // Authenticated bytes in input_buffer (one whole record) or pending (assembled session output).
     std::span<const std::byte> readable;
     std::size_t prefix_offset = 0;
@@ -147,18 +184,7 @@ struct stream::implementation
 
     task<std::size_t> read_some(std::span<std::byte> input, bool* waiting_for_input = nullptr)
     {
-        if (socket)
-        {
-            // Established TLS may cancel a parked read and continue using the stream.
-            // A readiness wait leaves the next TLS record queued when it is cancelled.
-            if (waiting_for_input)
-            {
-                *waiting_for_input = true;
-                return socket->read_interruptible(input);
-            }
-            return socket->read_some(input);
-        }
-        return transport->read_some(input, waiting_for_input);
+        return socket ? socket->read_some(input) : transport->read_some(input, waiting_for_input);
     }
 
     task<void> write_all(std::span<const std::byte> output)
@@ -220,7 +246,7 @@ struct stream::implementation
 
     void clear_prefix() noexcept
     {
-        prefix.clear();
+        std::vector<std::byte>().swap(prefix);
         prefix_offset = 0;
     }
 
@@ -238,17 +264,32 @@ struct stream::implementation
         std::span<const std::byte> input = unread_prefix();
         session::record_input direct{};
         const bool buffered = !input.empty();
+        recycle_record_buffer(pending);
+        thread_local std::unique_ptr<std::byte[]> small_spare;
+        thread_local std::unique_ptr<std::byte[]> bulk_spare;
+        if (input_buffer)
+        {
+            (input_capacity == wire_record ? small_spare : bulk_spare) = std::move(input_buffer);
+        }
+        const bool bulk = socket && full_input && read_limit > wire_record;
+        input_capacity = bulk ? 4 * wire_record : wire_record;
+        tcp::stream::read_storage scratch{input_capacity, bulk ? bulk_spare : small_spare, input_buffer};
         if (!buffered)
         {
-            // Only grow for a bulk TCP read. Four maximum records fit in one receive, including their headers.
-            const auto capacity = socket && read_limit > wire_record ? 4 * wire_record : wire_record;
-            if (input_capacity < capacity)
+            std::span<std::byte> data;
+            std::size_t count = 0;
+            if (socket && waiting_for_input)
             {
-                input_buffer = std::make_unique_for_overwrite<std::byte[]>(capacity);
-                input_capacity = capacity;
+                // Cancellation while parked leaves the ciphertext on the socket and the connection usable.
+                *waiting_for_input = true;
+                count = co_await socket->read_interruptible(scratch);
+                data = {scratch.data.get(), scratch.size};
             }
-            const auto data = std::span(input_buffer.get(), capacity);
-            const auto count = co_await read_some(data, waiting_for_input);
+            else
+            {
+                data = scratch.acquire();
+                count = co_await read_some(data, waiting_for_input);
+            }
             if (waiting_for_input)
             {
                 *waiting_for_input = false;
@@ -257,6 +298,7 @@ struct stream::implementation
             {
                 wire::reject("TLS EOF before close_notify");
             }
+            full_input = count >= wire_record;
             direct.wire = data.first(count);
             input = direct.wire;
         }
@@ -268,7 +310,7 @@ struct stream::implementation
             result = session.receive_input(
                 input,
                 single_record,
-                std::move(pending),
+                std::exchange(spare_record_buffer(), {}),
                 waiting_for_input && !single_record && !buffered ? &direct : nullptr
             );
         }
@@ -292,6 +334,21 @@ struct stream::implementation
         {
             const auto rest = input.subspan(result.consumed);
             prefix.assign(rest.begin(), rest.end());
+        }
+        if (direct.application.empty())
+        {
+            scratch.release();
+        }
+        else if (bulk)
+        {
+            // Keep the borrowed view valid in one record of storage and return the bulk block before any suspension.
+            auto saved =
+                small_spare ? std::move(small_spare) : std::make_unique_for_overwrite<std::byte[]>(wire_record);
+            std::memcpy(saved.get(), direct.application.data(), direct.application.size());
+            direct.application = {saved.get(), direct.application.size()};
+            scratch.release();
+            input_capacity = wire_record;
+            input_buffer = std::move(saved);
         }
         if (error)
         {
@@ -331,6 +388,10 @@ struct stream::implementation
         early.insert(early.end(), result.early_data.begin(), result.early_data.end());
         pending = std::move(result.application);
         readable = direct.application.empty() ? std::span<const std::byte>(pending) : direct.application;
+        if (pending.empty())
+        {
+            recycle_record_buffer(pending);
+        }
         co_return result.application_record;
     }
 
@@ -851,6 +912,10 @@ task<std::size_t> stream::read_impl(std::span<std::byte> buffer, bool relayed)
     {
         std::memcpy(buffer.data(), plain.data(), plain.size());
     }
+    if (state().readable.empty())
+    {
+        recycle_record_buffer(state().pending);
+    }
     co_return plain.size();
 }
 
@@ -955,6 +1020,7 @@ task<void> stream::write_impl(std::span<const std::byte> data, bool relayed, std
     try
     {
         const auto limit = current.protocol().stream_write_limit(current.socket.has_value());
+        write_buffer sealed;
         while (remaining != 0)
         {
             if (current.fatal_output)
@@ -962,9 +1028,8 @@ task<void> stream::write_impl(std::span<const std::byte> data, bool relayed, std
                 wire::reject("TLS session failed during write");
             }
             const auto count = std::min(remaining, limit);
-            current.protocol().write_into(data, parts, count, current.sealed);
-            co_await current.send(current.sealed);
-            current.sealed.clear();
+            current.protocol().write_into(data, parts, count, sealed.bytes);
+            co_await current.send(sealed.bytes);
             remaining -= count;
         }
     }
@@ -1143,6 +1208,12 @@ task<void> detail::driver::write_parts(stream& transport, std::string_view head,
 {
     const std::array parts{body};
     co_await transport.write_impl(std::as_bytes(std::span(head)), false, parts);
+}
+
+std::size_t detail::driver::record_buffer_bytes(const stream& transport)
+{
+    const auto& state = transport.state();
+    return (state.input_buffer ? state.input_capacity : 0) + state.pending.capacity() + state.prefix.capacity();
 }
 
 tcp::stream* detail::driver::tcp_transport(stream& stream) noexcept

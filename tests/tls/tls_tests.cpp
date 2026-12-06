@@ -5,6 +5,7 @@
 #include "runtime/reactor_signal.hpp"
 #include "support/relay_exchange.hpp"
 #include "support/tls_duplex.hpp"
+#include "tls/protocol_driver.hpp"
 
 #include <algorithm>
 #include <array>
@@ -2098,6 +2099,65 @@ TEST_CASE("TLS streams read and write concurrently through close_notify")
                 }
             );
             co_await pace::test::tls_duplex_echo(client, server);
+        }
+    );
+}
+
+TEST_CASE("a parked TLS stream retains at most one wire record after bulk reads and writes")
+{
+    const transport_contexts contexts(certs());
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            auto exchange = [&](pace::tls::stream& client, pace::tls::stream& server) -> pace::task<void>
+            {
+                co_await pace::with_task_group(
+                    [&](pace::task_group& group) -> pace::task<void>
+                    {
+                        (void)group.spawn(client.handshake("localhost"));
+                        co_await server.handshake();
+                        const std::vector<std::byte> body(64 * 1024, std::byte{0xab});
+                        for (auto* sender : {&client, &server})
+                        {
+                            auto& receiver = sender == &client ? server : client;
+                            (void)group.spawn(sender->write_all(body));
+                            const auto received = co_await pace::read_exact(receiver, body.size());
+                            CHECK(std::ranges::equal(received, body));
+                        }
+                        std::vector<std::byte> input(body.size());
+                        auto parked = group.spawn(server.read_some(input));
+                        co_await io.yield();
+                        try
+                        {
+                            (void)co_await server.read_some({});
+                            FAIL("the bulk read was not parked");
+                        }
+                        catch (const std::logic_error&)
+                        {
+                        }
+                        CHECK(pace::tls::detail::driver::record_buffer_bytes(server) <= 16645);
+                        co_await client.write_all(std::span(body).first(1));
+                        CHECK(co_await std::move(parked) == 1);
+                        CHECK(input.front() == body.front());
+                        co_await group.join();
+                    }
+                );
+            };
+            SUBCASE("native TCP")
+            {
+                pace::tcp::listener listener(io, {"127.0.0.1", 0});
+                auto socket = co_await pace::tcp::connect(listener.local_endpoint());
+                pace::tls::stream client(std::move(socket), contexts.client, pace::tls::role::client);
+                pace::tls::stream server(co_await listener.accept(), contexts.server);
+                co_await exchange(client, server);
+            }
+            SUBCASE("custom transport")
+            {
+                auto pipe = std::make_shared<pipe_state>(io);
+                pace::tls::stream client(pipe_stream<>(pipe, 1), contexts.client, pace::tls::role::client);
+                pace::tls::stream server(pipe_stream<>(pipe, 0), contexts.server);
+                co_await exchange(client, server);
+            }
         }
     );
 }

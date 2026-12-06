@@ -833,7 +833,8 @@ void connection_state::flush_scheduled()
     // nonblocking batch here, after every packet has entered recovery. A busy socket keeps its writer.
     const auto& primary = primary_port();
     const auto mode = udp::batch_access::mode();
-    if (primary.native_udp && !primary.output->writing && mode != udp::batch_mode::single)
+    if (owner->connection_count == 1 && primary.native_udp && !primary.output->writing
+        && mode != udp::batch_mode::single)
     {
         const auto socket = primary; // A policy callback can replace the active path during flush.
         auto& output = *socket.output;
@@ -867,29 +868,45 @@ void connection_state::flush_scheduled()
     flush<false>();
 }
 
-send_slice send_slice::acquire(std::size_t size)
+send_slice socket_output::acquire_slice(std::size_t size)
 {
-    // Shared by the native sockets on this worker. A suspended or partially completed write
-    // keeps its own slice alive. Once both blocks fill, use the ordinary packet buffer path.
-    static thread_local std::array<std::shared_ptr<send_slab>, 2> blocks;
+    // Each socket can fill two blocks. Keep at most four per worker, so two stalled packets
+    // on different sockets leave room for another socket's full two-block flight.
+    static thread_local std::array<std::shared_ptr<send_slab>, 4> blocks;
+    std::shared_ptr<send_slab>* spare = nullptr;
+    std::size_t owned = 0;
     for (auto& block : blocks)
     {
-        if (!block)
+        if (!block || block.use_count() == 1)
         {
-            block = std::make_shared_for_overwrite<send_slab>();
+            if (!spare)
+            {
+                spare = &block;
+            }
         }
-        if (block.use_count() == 1)
+        else if (block->writer == this)
         {
-            block->used = 0;
-        }
-        if (size <= block->data.size() - block->used)
-        {
-            auto region = std::span(block->data).subspan(block->used, size);
-            block->used += size;
-            return {block, region};
+            ++owned;
+            if (size <= block->data.size() - block->used)
+            {
+                auto region = std::span(block->data).subspan(block->used, size);
+                block->used += size;
+                return {block, region};
+            }
         }
     }
-    return {};
+    if (!spare || owned == 2 || size > sizeof(send_slab::data))
+    {
+        return {};
+    }
+    if (!*spare)
+    {
+        *spare = std::make_shared_for_overwrite<send_slab>();
+    }
+    auto& block = **spare;
+    block.writer = this;
+    block.used = size;
+    return {*spare, std::span(block.data).first(size)};
 }
 
 bool engine::send(

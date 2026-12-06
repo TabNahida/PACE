@@ -139,7 +139,8 @@ released. When you own a raw socket:
 - `io_context::cancel(fd)` interrupts its waits and leaves it open; it can be awaited again.
 - `io_context::release_socket(fd)` must be called immediately before you close it. It cancels the waits and drops
   the backend's registration, so a later socket that reuses the descriptor number cannot be confused with the old
-  one.
+  one. On macOS and FreeBSD, kqueue keeps filters after a wait completes. Without this call, the reactor can
+  reuse a stale registration and wait indefinitely on the new descriptor.
 
 PACE sockets cancel their operations on close. For completion I/O, a coroutine resumes after the terminal
 kernel completion, and close keeps the native socket alive until all of its completions have drained.

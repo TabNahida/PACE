@@ -9,6 +9,7 @@
 #include "net/client_operation.hpp"
 #include "net/gather_write.hpp"
 #include "net/proxy_protocol.hpp"
+#include "net/read_storage.hpp"
 #include "net/socket_address.hpp"
 #include "net/socket_ops.hpp"
 #include "net/socket_result.hpp"
@@ -572,6 +573,11 @@ task<std::size_t> stream::read_interruptible(std::span<std::byte> buffer)
     return read_impl<false>(buffer, false);
 }
 
+task<std::size_t> stream::read_interruptible(read_storage& storage)
+{
+    return read_impl<false, true>({}, false, &storage);
+}
+
 task<result<std::size_t>> stream::read_some(as_result_t, std::span<std::byte> buffer)
 {
     return read_impl<true>(buffer);
@@ -595,8 +601,12 @@ task<void> stream::prepare_proxy_header()
     }
 }
 
-template <bool with_result>
-task<result_access::value<with_result, std::size_t>> stream::read_impl(std::span<std::byte> buffer, bool use_completion)
+template <bool with_result, bool deferred>
+task<result_access::value<with_result, std::size_t>> stream::read_impl(
+    std::span<std::byte> buffer,
+    bool use_completion,
+    read_storage* storage
+)
 {
     if (auto error = net::socket_state(*context_, fd_))
     {
@@ -613,7 +623,8 @@ task<result_access::value<with_result, std::size_t>> stream::read_impl(std::span
             );
         }
     }
-    if (pending_proxy_policy_ && !buffer.empty())
+    const auto length = deferred ? storage->size : buffer.size();
+    if (pending_proxy_policy_ && length != 0)
     {
         try
         {
@@ -629,12 +640,12 @@ task<result_access::value<with_result, std::size_t>> stream::read_impl(std::span
         }
     }
     net::pending_operation guard(reading_, "another TCP read is pending");
-    if (buffer.empty())
+    if (length == 0)
     {
         co_return 0;
     }
-    const auto capacity = static_cast<unsigned>(std::min<std::size_t>(buffer.size(), INT_MAX));
-    if (use_completion && socket_completion_access::enabled(*context_, adopted_))
+    const auto capacity = static_cast<unsigned>(std::min<std::size_t>(length, INT_MAX));
+    if (!deferred && use_completion && socket_completion_access::enabled(*context_, adopted_))
     {
         const auto completion = co_await socket_io{
             .context = *context_,
@@ -671,6 +682,10 @@ task<result_access::value<with_result, std::size_t>> stream::read_impl(std::span
             co_return result_access::fail<with_result, std::size_t>(error, "TCP read_some");
         }
 
+        if constexpr (deferred)
+        {
+            buffer = storage->acquire();
+        }
         const auto count = profiling::measure(
             profiling::stage::recv,
             [&]
@@ -684,7 +699,7 @@ task<result_access::value<with_result, std::size_t>> stream::read_impl(std::span
         );
         if (count >= 0)
         {
-            read_may_be_ready_ = std::cmp_equal(count, std::min<std::size_t>(buffer.size(), INT_MAX));
+            read_may_be_ready_ = std::cmp_equal(count, capacity);
             co_return static_cast<std::size_t>(count);
         }
         const auto error = last_socket_error();
@@ -695,6 +710,11 @@ task<result_access::value<with_result, std::size_t>> stream::read_impl(std::span
         if (!would_block(error))
         {
             co_return result_access::fail<with_result, std::size_t>(socket_error_code(error), "recv");
+        }
+        if constexpr (deferred)
+        {
+            buffer = {};
+            storage->release();
         }
         if (auto reason = co_await net::socket_wait{context_->wait_readable(fd_)})
         {

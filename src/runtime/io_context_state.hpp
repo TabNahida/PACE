@@ -4,8 +4,8 @@
 #include <pace/runtime/io_context.hpp>
 #include "runtime/poller.hpp"
 #include "runtime/profiling.hpp"
-#include "runtime/ready_queue.hpp"
 #include "runtime/reactor_allocator.hpp"
+#include "runtime/ready_queue.hpp"
 #include "runtime/socket_io.hpp"
 
 #include <algorithm>
@@ -584,7 +584,20 @@ struct io_context::implementation
                 return;
             }
         }
-        poller.update(state.fd, state.reader != nullptr, state.writer != nullptr, token);
+        try
+        {
+            poller.update(state.fd, state.reader != nullptr, state.writer != nullptr, token);
+        }
+        catch (...)
+        {
+            // A failed kqueue update drops every filter of the descriptor. Forget the recorded interests so the
+            // next wait registers again instead of trusting a subscription that no longer exists.
+            if (poller.backend() == io_backend::kqueue)
+            {
+                state.interests = 0;
+            }
+            throw;
+        }
         state.interests = interests;
     }
 

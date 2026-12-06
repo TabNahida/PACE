@@ -140,7 +140,7 @@ per-context services such as connection pools, not per-request data. The runtime
 | Member | Behaviour |
 |:--|:--|
 | `cancel(fd)` | Unregisters the descriptor's pending waits and resumes them with `operation_canceled`. Does nothing for an unknown descriptor. It does not close the descriptor or stop the context, and the descriptor can be awaited again. |
-| `release_socket(fd)` | `cancel(fd)` and then drops the backend's registration for it. Call it immediately before closing a raw socket yourself, so a recycled descriptor number never matches an old registration. |
+| `release_socket(fd)` | `cancel(fd)` and then drops the backend's registration for it. Call it immediately before closing a raw descriptor you awaited. On macOS and FreeBSD, a stale kqueue registration can otherwise leave a wait on the reused number parked indefinitely. |
 
 Both are `noexcept`, because they are meant for close and destructor paths, and must run on the context's thread, or
 while no thread is running it (before `run()` or after it returns). From another thread, `post` a callback that

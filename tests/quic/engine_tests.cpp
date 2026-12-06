@@ -759,7 +759,7 @@ TEST_CASE("native QUIC seals a batch from retained plaintext and preserves each 
                 integer(header, 4, number);
                 expected.push_back(seal.seal(header, body, number));
                 auto& slice = output.packets.emplace_back().slice;
-                slice = send_slice::acquire(expected.back().size());
+                slice = output.acquire_slice(expected.back().size());
                 REQUIRE(slice.slab);
                 slice.number_offset = 1 + cid.size();
                 slice.header_key = seal.seal_short_payload(slice.bytes, cid, flags, number, body);
@@ -783,17 +783,38 @@ TEST_CASE("native QUIC seals a batch from retained plaintext and preserves each 
 TEST_CASE("native QUIC bounds per-worker send storage across suspended writes")
 {
     using namespace quic::detail;
-    auto first = send_slice::acquire(65536);
-    auto second = send_slice::acquire(65536);
+    socket_output output;
+    auto first = output.acquire_slice(65536);
+    auto second = output.acquire_slice(65536);
     REQUIRE(first.slab);
     REQUIRE(second.slab);
-    CHECK_FALSE(send_slice::acquire(1).slab);
+    CHECK_FALSE(output.acquire_slice(1).slab);
     first.bytes.front() = std::byte{0xfd};
     const auto* released = second.slab.get();
     second = {};
-    auto next = send_slice::acquire(1400);
+    auto next = output.acquire_slice(1400);
     CHECK(next.slab.get() == released);
     CHECK(first.bytes.front() == std::byte{0xfd});
+}
+
+TEST_CASE("stalled native QUIC sockets leave send storage for an active writer")
+{
+    using namespace quic::detail;
+    socket_output left, right, active;
+    auto pin_left = left.acquire_slice(32);
+    auto pin_right = right.acquire_slice(32);
+    REQUIRE(pin_left.slab);
+    REQUIRE(pin_right.slab);
+    CHECK(pin_left.slab != pin_right.slab);
+    for (int flight = 0; flight < 4; ++flight)
+    {
+        auto first = active.acquire_slice(65536);
+        auto second = active.acquire_slice(65536);
+        REQUIRE(first.slab);
+        REQUIRE(second.slab);
+        socket_output overflow;
+        CHECK_FALSE(overflow.acquire_slice(1).slab);
+    }
 }
 
 TEST_CASE("QUIC window controllers pace at the measured submillisecond RTT")
@@ -1529,6 +1550,99 @@ TEST_CASE("QUIC sends due feedback when application data is paced or one output 
 }
 
 #if defined(__linux__)
+struct failing_window : fixed_rate
+{
+    bool armed = false;
+
+    std::uint64_t congestion_window() const
+    {
+        if (armed)
+        {
+            throw std::runtime_error("injected window failure");
+        }
+        return window;
+    }
+};
+
+struct failing_window_policies : quic::default_policies
+{
+    using congestion_control = failing_window;
+};
+
+TEST_CASE("a QUIC flush failure during drain reaches other stream waiters")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            settings config;
+            quic::listener listener(io, {"127.0.0.1", 0}, config.server, config.server_transport);
+            quic::basic_connection<failing_window_policies> client(io, config.client, config.client_transport);
+            co_await client.connect(listener.local_endpoint(), "localhost");
+            auto peer = co_await listener.accept();
+            auto writer = co_await client.open_stream();
+            auto other = co_await client.open_stream();
+            auto check_reader = [&]() -> pace::task<void>
+            {
+                std::array<std::byte, 1> bytes{};
+                try
+                {
+                    (void)co_await other.read_some(bytes);
+                    FAIL("read survived the flush failure");
+                }
+                catch (const std::system_error& error)
+                {
+                    CHECK(error.code() == std::errc::protocol_error);
+                }
+            };
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(check_reader());
+                    co_await io.yield();
+                    REQUIRE(quic::detail::driver::try_write(writer, pace::as_bytes("x")) == 1);
+                    client.congestion().armed = true;
+                    try
+                    {
+                        co_await writer.drain();
+                        FAIL("drain survived the flush failure");
+                    }
+                    catch (const std::system_error& error)
+                    {
+                        CHECK(error.code() == std::errc::protocol_error);
+                    }
+                    CHECK_FALSE(client.is_open());
+                    co_await group.join();
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("native QUIC keeps a shared socket's scheduled packets together")
+{
+    using namespace quic::detail;
+    if (pace::udp::batch_access::mode() == pace::udp::batch_mode::single)
+    {
+        return;
+    }
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            auto socket = pace::udp::bind(io, {"127.0.0.1", 0});
+            paced_test_connection first(io);
+            first.owner->port.native_udp = &socket;
+            auto second = std::make_shared<connection_state>(first.owner);
+            first.pending(kind::application, 12);
+            first.state->flush_scheduled();
+            const auto& output = *first.owner->port.output;
+            REQUIRE(output.packets.size() == 1);
+            CHECK(output.writing);
+            CHECK(output.finished == 0);
+            co_return;
+        }
+    );
+}
+
 TEST_CASE("a native QUIC flush completes a ready datagram before returning to the reactor")
 {
     using namespace quic::detail;
@@ -2369,6 +2483,31 @@ TEST_CASE("QUIC reuses completed packet storage within a fixed per-socket budget
     buffer jumbo(16384);
     output.recycle(jumbo);
     CHECK(output.cached == maximum - 1);
+}
+
+TEST_CASE("a jumbo QUIC MTU probe can follow queued data within its congestion window")
+{
+    using namespace quic::detail;
+    pace::io_context io;
+    paced_test_connection test(io);
+    auto& c = *test.state;
+    c.confirmed = true;
+    c.start_mtu(0, false, true);
+    c.pmtu.target = 20000;
+    test.pending(kind::application, 1000);
+    c.pmtu.due = never;
+    c.flush<false>();
+    REQUIRE(c.queued_bytes > 0);
+    c.next_send = {};
+    c.pmtu.due = clock::now();
+    test.controller().window = c.flight + c.pmtu.target - 1;
+    c.probe_mtu<false>(0, clock::now());
+    REQUIRE_FALSE(c.pmtu.packet_number);
+    ++test.controller().window;
+    c.probe_mtu<false>(0, clock::now());
+    REQUIRE(c.pmtu.packet_number);
+    CHECK_FALSE(c.batch_blocked);
+    CHECK(c.primary_port().output->packets.back().payload().size() == c.pmtu.target);
 }
 
 TEST_CASE("QUIC confirms each jumbo probe before increasing the packet size")

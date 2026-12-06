@@ -1,4 +1,4 @@
-<!-- source-hash: 4261b9c552d6 -->
+<!-- source-hash: 2a05e2e05a47 -->
 # I/O 后端
 
 [English](io-backends.md) · [运行时](README.zh.md)
@@ -129,7 +129,8 @@ context 在 socket 第一次等待时注册它，并保留该注册直到 socket
 
 - `io_context::cancel(fd)` 中断其等待并保持它打开；之后可以再次等待它。
 - 关闭它之前必须立即调用 `io_context::release_socket(fd)`。它取消等待并丢弃后端的注册，
-  这样复用同一描述符编号的新 socket 不会与旧 socket 混淆。
+  这样复用同一描述符编号的新 socket 不会与旧 socket 混淆。在 macOS 和 FreeBSD 上，kqueue 会在等待完成后保留过滤器。
+  如果省略这一步，反应器可能沿用旧注册，导致对新描述符的等待一直无法完成。
 
 PACE 套接字在关闭时取消正在执行的操作。完成式 I/O 在收到内核的最终完成通知后才恢复协程，关闭时也会等该套接字的
 所有完成通知处理完毕后再释放底层句柄。请在协程返回前保持套接字对象和借用的缓冲区有效。就绪注册具有带代数的键，

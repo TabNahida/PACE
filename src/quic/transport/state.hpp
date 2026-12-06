@@ -483,6 +483,7 @@ struct send_slab
 {
     std::array<std::byte, 65536> data{};
     std::size_t used{};
+    const socket_output* writer{}; // Identity only while queued slices keep the block alive.
 };
 
 struct send_slice
@@ -491,7 +492,6 @@ struct send_slice
     std::span<std::byte> bytes{};
     std::shared_ptr<crypto::header_protection> header_key{};
     std::size_t number_offset{};
-    static send_slice acquire(std::size_t size);
 };
 
 struct outgoing_packet
@@ -564,6 +564,8 @@ struct socket_output
             sent_buffers[cached++] = std::move(data);
         }
     }
+
+    send_slice acquire_slice(std::size_t size);
 
     // Finish the same-key prefix before exposing any packet bytes to a UDP writer.
     void protect_front();

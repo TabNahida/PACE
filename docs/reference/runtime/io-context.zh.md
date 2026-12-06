@@ -1,4 +1,4 @@
-<!-- source-hash: 50bc12ea1808 -->
+<!-- source-hash: dec0856de358 -->
 # `pace::io_context`
 
 [English](io-context.md) · [运行时](README.zh.md)
@@ -139,7 +139,7 @@ context 既不能复制，也不能移动。
 | 成员 | 行为 |
 |:--|:--|
 | `cancel(fd)` | 注销该描述符上挂起的等待，并以 `operation_canceled` 恢复它们。未知描述符不做任何事。它不关闭描述符，也不停止 context，之后仍可再次等待该描述符。 |
-| `release_socket(fd)` | 先 `cancel(fd)`，再丢弃后端对它的注册。自行关闭原始 socket 前立即调用它，这样复用同一编号的新描述符永远不会匹配旧注册。 |
+| `release_socket(fd)` | 先 `cancel(fd)`，再丢弃后端对它的注册。自行关闭等待过的原始描述符前立即调用它。在 macOS 和 FreeBSD 上，如果沿用旧的 kqueue 注册，对复用编号的新描述符的等待可能一直无法完成。 |
 
 两者都是 `noexcept`，因为它们用于关闭和析构路径；它们必须在 context 的线程上运行，或在没有线程运行它时
 （`run()` 之前或返回之后）调用。在其他线程上，用 `post` 投递一个调用它们的回调。PACE 自己的 socket 类型会自动完成

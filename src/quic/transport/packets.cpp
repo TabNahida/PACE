@@ -241,9 +241,8 @@ bool connection_state::send_packet(
                            ? pacing_batch(binding.rate(binding.controller), r.delivered, send_mtu(path_id))
                            : pacing_burst;
     // One eligible jumbo datagram may exceed the earned batch budget. Charge its full pacing interval.
-    const auto available = !r.queued_bytes
-                               ? std::max(burst, purpose == packet_probe::mtu ? r.pmtu.target : send_mtu(path_id))
-                               : burst - std::min(burst, r.queued_bytes);
+    const auto available =
+        !r.queued_bytes ? std::max(burst, send_mtu(path_id)) : burst - std::min(burst, r.queued_bytes);
     auto payload_limit = std::numeric_limits<std::uint64_t>::max();
     if (content && purpose != packet_probe::pto)
     {
@@ -276,7 +275,8 @@ bool connection_state::send_packet(
     {
         return false;
     }
-    if (paced && size > available)
+    // PMTU discovery checks its window and deadline before building a probe and charges its full pacing interval.
+    if (paced && purpose != packet_probe::mtu && size > available)
     {
         r.batch_blocked = true;
         return false;
@@ -318,7 +318,7 @@ bool connection_state::send_packet(
     if (!tracing && pacing_time != never && level == kind::application && socket.native_udp && !socket.encode && !probe
         && !closing && size <= ethernet_payload)
     {
-        slice = send_slice::acquire(size);
+        slice = socket.output->acquire_slice(size);
     }
     if (slice.slab)
     {
