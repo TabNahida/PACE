@@ -1,0 +1,44 @@
+starting benchmark...
+spawning thread #0: 8 total client(s). Timing-based test with 0s of warm-up time and 2s of main duration for measurements.
+spawning thread #1: 8 total client(s). Timing-based test with 0s of warm-up time and 2s of main duration for measurements.
+spawning thread #2: 8 total client(s). Timing-based test with 0s of warm-up time and 2s of main duration for measurements.
+spawning thread #3: 8 total client(s). Timing-based test with 0s of warm-up time and 2s of main duration for measurements.
+Warm-up started for thread #0.
+progress: 12% of clients started
+progress: 25% of clients started
+progress: 37% of clients started
+progress: 50% of clients started
+progress: 62% of clients started
+progress: 75% of clients started
+progress: 87% of clients started
+progress: 100% of clients started
+Warm-up phase is over for thread #0.
+Main benchmark duration is started for thread #0.
+Application protocol: h2c
+Warm-up started for thread #2.
+Warm-up phase is over for thread #2.
+Main benchmark duration is started for thread #2.
+Warm-up started for thread #1.
+Warm-up phase is over for thread #1.
+Main benchmark duration is started for thread #1.
+Warm-up started for thread #3.
+Warm-up phase is over for thread #3.
+Main benchmark duration is started for thread #3.
+Main benchmark duration is over for thread #0. Stopping all clients.
+Stopped all clients for thread #0
+Main benchmark duration is over for thread #1. Stopping all clients.
+Stopped all clients for thread #1
+Main benchmark duration is over for thread #2. Stopping all clients.
+Stopped all clients for thread #2
+Main benchmark duration is over for thread #3. Stopping all clients.
+Stopped all clients for thread #3
+
+finished in 2.00s, 44316.50 req/s, 8.33MB/s
+requests: 88633 total, 88889 started, 88633 done, 88633 succeeded, 0 failed, 0 errored, 0 timeout
+status codes: 88635 2xx, 0 3xx, 0 4xx, 0 5xx
+traffic: 16.65MB (17462517) total, 9.72MB (10193025) headers (space savings 39.47%), 5.41MB (5672512) data
+                     min         max         mean         sd        +/- sd
+time for request:       44us     80.74ms      5.75ms      1.96ms    95.61%
+time for connect:       14us        95us        49us        22us    65.63%
+time to 1st byte:      258us     80.69ms     24.35ms     25.62ms    81.25%
+req/s           :    1331.54     1423.42     1384.48       28.77    59.38%

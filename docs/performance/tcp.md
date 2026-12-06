@@ -6,12 +6,43 @@ The transport-level comparison: the same echo workload served by PACE, standalon
 blocking clients in the same run. TCP is the shared ground of the three libraries; this is not a score for HTTP,
 TLS, DNS or QUIC.
 
-## PACE 0.6.1 · macOS arm64
+## December 2026 · Linux epoll and macOS
+
+On 6 December, PACE `8dcf70cc`, standalone Asio 1.34.2 and libuv 1.52.1 ran the same echo workload on
+each host. One server thread served eight persistent loopback connections. Each blocking client sent one 64-byte
+request at a time, with 500 warm-up and 5,000 measured requests per connection. Cells give the median and observed
+min–max across five trials per library.
+
+### Linux x86-64 · epoll
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../assets/readme/tcp-echo-dark.svg">
-  <img src="../assets/readme/tcp-echo-light.svg" alt="TCP echo throughput and latency of PACE, Asio and libuv on PACE 0.6.1" width="100%">
+  <img src="../assets/readme/tcp-echo-light.svg" alt="Linux epoll TCP echo throughput and p50 and p99 latency at PACE 8dcf70cc" width="100%">
 </picture>
+
+On the Debian 13 KVM guest (16 vCPUs, Xeon E5-2683 v4), PACE had the highest median request rate and the
+lowest p99. libuv had the lowest p50. The build lacked `--uring=y`, so this echo run covered epoll only.
+[Linux campaign](../../benchmarks/results/external-perf-2026-12/README.md) · [Echo trials](../../benchmarks/results/external-perf-2026-12/raw/tcp-echo-epoll/tcp-echo/raw.jsonl)
+
+| Library | Requests/s | p50 (µs) | p99 (µs) |
+|:--|--:|--:|--:|
+| PACE | 106,157 [103,778–111,228] | 72.58 [70.92–74.94] | 88.54 [84.56–101.94] |
+| Asio | 101,156 [95,769–104,799] | 77.29 [75.34–78.36] | 93.11 [89.92–110.88] |
+| libuv | 91,806 [73,634–95,168] | 70.06 [68.34–89.36] | 146.44 [139.47–189.21] |
+
+### macOS arm64
+
+On the Apple M6, libuv's median was 1.1% above PACE's, with overlapping throughput ranges. PACE served
+9.0% more requests/s than in the rc.1 record on the same Mac (237,246 req/s).
+[macOS record](../../benchmarks/results/perf-2026-12-macos-arm64/README.md) · [Echo trials](../../benchmarks/results/perf-2026-12-macos-arm64/tcp-echo/raw.jsonl)
+
+| Library | Requests/s | p50 (µs) | p99 (µs) |
+|:--|--:|--:|--:|
+| PACE | 258,567 [257,456–260,176] | 28.21 [28.12–28.29] | 72.96 [70.00–73.54] |
+| Asio | 199,545 [198,824–200,244] | 37.96 [37.62–38.33] | 78.42 [77.50–80.62] |
+| libuv | 261,433 [259,359–262,317] | 28.17 [27.92–28.38] | 71.46 [71.08–73.12] |
+
+## PACE 0.6.1 · macOS arm64
 
 One server thread, 8 persistent loopback connections, 64-byte messages, one request in flight per connection;
 5,000 measured and 500 warm-up requests per connection in each of 5 trials per library. TCP_NODELAY for all.
@@ -51,8 +82,7 @@ p95 and p99, and PACE the highest peak memory. [Every trial, environment and com
 
 - Table values are medians across trials. Latency columns are the median of each trial's percentile, not
   percentiles pooled over all requests. Min–max is the observed spread across trials, not a confidence interval.
-- The two machines, connection counts and versions differ, so the two sections are not comparable with each other;
-  only rows within one section are.
+- Compare libraries within the same run. Host, build and connection count are given for each measurement.
 - A loopback echo with one request in flight measures per-request overhead in the library and the kernel. It does
   not predict throughput over a real network, with pipelining, or under overload.
 

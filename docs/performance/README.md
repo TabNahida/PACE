@@ -9,11 +9,16 @@ Every number PACE publishes, with the method that produced it and the raw data b
 | Report | What it measures | Latest |
 |:--|:--|:--|
 | [Runtime and networking hot paths](runtime.md) | Task, yield, post, timer, cancellation and readiness costs; routing; worker scaling | PACE 0.6.1, macOS arm64 |
-| [TCP echo](tcp.md) | PACE, Asio and libuv serving the same echo workload | PACE 0.6.1, macOS arm64; PACE 0.5.0, Linux x86_64 |
-| [HTTP gateway](http-gateway.md) | Static files, caching and reverse proxying against nginx | PACE main after 1.0.0-rc.1, Linux x86_64 |
+| [TCP echo](tcp.md) | PACE, Asio and libuv serving the same echo workload | `8dcf70cc`, Linux x86_64 and macOS arm64 |
+| [HTTP gateway](http-gateway.md) | Static files, caching and reverse proxying against nginx | `72dee849`, Linux x86_64 |
 | [Protocols](protocols.md) | HTTP/1 response completion, WebSocket framing, HTTP/2 and HTTP/3 handler concurrency, QUIC throughput | Linux x86_64 and macOS arm64 |
-| [External comparisons](comparisons.md) | HTTP/1.1–3 against nginx and H2O, QUIC against MsQuic, TLS handshakes against OpenSSL | PACE main after 1.0.0-rc.1, Linux x86_64 |
+| [External comparisons](comparisons.md) | HTTP/1.1–3, QUIC transport, TLS handshakes and the HTTP gateway against peer implementations | `72dee849`, Linux x86_64 |
 | [History](history/README.md) | Earlier studies and the optimizations they led to | |
+
+The 6 December campaign compared PACE with the 1.0 rerun on Linux and rc.1 on macOS. On Linux, four workers
+served 419.5 thousand 4 KiB HTTP/2 TLS requests/s, up from 245.4 thousand. On the Mac, TCP echo throughput
+rose 9.0%, and PACE and libuv had overlapping trial ranges.
+[Linux campaign](../../benchmarks/results/external-perf-2026-12/README.md) · [macOS baseline](../../benchmarks/results/perf-2026-12-macos-arm64/README.md)
 
 The [December CPU path measurements](../../benchmarks/results/cpu-paths-2026-12/README.md) compare the task
 allocator, HTTP parsers and TLS and QUIC protection with their immediate parent on macOS arm64 and Linux x86_64.
@@ -92,8 +97,9 @@ WebSocket probe copied every echoed payload, and the QUIC probe loaded the platf
 - **No numbers from CI.** Shared CI runners check correctness and portability; their timings are too noisy to rank
   anything.
 - **Losses are reported.** Where another library is faster, the report says so.
-- **The README figures are generated.** `scripts/render_readme_figures.py` draws them from one result directory and
-  prints that run's version, date and host on every figure; CI fails if the figures and their data disagree.
+- **The README figures are generated.** `scripts/render_readme_figures.py` reads the macOS baseline for the headline cards
+  and the Linux campaign for the TCP echo and protocol comparisons. Each chart gives its build, host and date.
+  CI checks the figures against those records.
 
 ## Run the measurements
 

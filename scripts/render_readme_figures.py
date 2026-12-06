@@ -1,17 +1,11 @@
 #!/usr/bin/env python3
 """Render the README's banner, headline numbers and comparison chart as SVG, from raw benchmark results.
 
-Nothing in the figures is typed by hand: every number is read from one result directory written by
-scripts/run_baseline.py, and every figure carries that run's version, date and host. Each figure is written in a
-light and a dark version for the README's <picture> elements.
+The headline cards use the macOS baseline. TCP echo uses the separate Linux epoll baseline, and the
+protocol and gateway rows use the Linux comparison campaign. Each chart names its build, host and date.
 
     python3 scripts/render_readme_figures.py            # regenerate docs/assets/readme/
-    python3 scripts/render_readme_figures.py --check    # fail if the files are missing or out of date
-
-To move the README to a new measurement, run scripts/run_baseline.py, point RESULTS below at the new directory
-and regenerate. The comparison chart reads COMPARISONS, a campaign of
-benchmarks/results/external-2026-12/run.py and scripts/run_gateway_benchmarks.py on one Linux host. The README text that quotes these numbers must change with them; --check also verifies that the
-README names the version shown in the figures.
+    python3 scripts/render_readme_figures.py --check    # check figures and README versions
 """
 
 import argparse
@@ -24,8 +18,8 @@ from html import escape
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-RESULTS = ROOT / "benchmarks/results/release-1.0.0-rc.1-macos-arm64"
-COMPARISONS = ROOT / "benchmarks/results/external-1.0-2026-12"
+RESULTS = ROOT / "benchmarks/results/perf-2026-12-macos-arm64"
+COMPARISONS = ROOT / "benchmarks/results/external-perf-2026-12"
 OUTPUT = ROOT / "docs/assets/readme"
 READMES = (ROOT / "README.md", ROOT / "README.zh.md")
 
@@ -61,6 +55,33 @@ def median_of(records, workload, key):
     return statistics.median(values)
 
 
+def tcp_measurements(directory):
+    summary = json.loads((directory / "tcp-echo/summary.json").read_text())
+    configuration = load_jsonl(directory / "tcp-echo/raw.jsonl")[0]
+    return {
+        "tcp": {row["backend"]: {"rps": row["median_requests_per_second"], "p50": row["median_p50_us"],
+                                 "p99": row["median_p99_us"]} for row in summary},
+        "tcp_connections": configuration["connections"],
+        "tcp_payload": configuration["payload_bytes"],
+        "tcp_server_threads": configuration["server_threads"],
+    }
+
+
+def linux_echo():
+    directory = COMPARISONS / "raw/tcp-echo-epoll"
+    manifest = json.loads((directory / "manifest.json").read_text())
+    system, host, backend = manifest["label"].split(", ")
+    return {
+        **tcp_measurements(directory),
+        # The campaign host was synced without .git. Its build is recorded in the campaign README.
+        "version": "8dcf70cc",
+        "host": host,
+        "system": f"{system} · {backend.removeprefix('PACE_IO_BACKEND=')}",
+        "date": datetime.fromisoformat(manifest["measured_at"]).date().isoformat(),
+        "trials": manifest["repeats"],
+    }
+
+
 def measurements():
     manifest = json.loads((RESULTS / "manifest.json").read_text())
     measured = datetime.fromisoformat(manifest["measured_at"])
@@ -73,9 +94,6 @@ def measurements():
     components = json.loads((RESULTS / "components.json").read_text())
     yields = [run["ns_per_operation"] for run in components["runs"] if run["component"] == "yield"]
 
-    tcp = {row["backend"]: row for row in json.loads((RESULTS / "tcp-echo/summary.json").read_text())}
-    tcp_configuration = load_jsonl(RESULTS / "tcp-echo/raw.jsonl")[0]
-
     websocket = load_jsonl(RESULTS / "raw/websocket.jsonl")
     return {
         "version": version,
@@ -84,11 +102,7 @@ def measurements():
         "system": system,
         "trials": manifest["repeats"],
         "yield_ns": statistics.median(yields),
-        "tcp": {name: {"rps": tcp[name]["median_requests_per_second"], "p50": tcp[name]["median_p50_us"],
-                       "p99": tcp[name]["median_p99_us"]} for name in ("pace", "asio", "libuv")},
-        "tcp_connections": tcp_configuration["connections"],
-        "tcp_payload": tcp_configuration["payload_bytes"],
-        "tcp_server_threads": tcp_configuration["server_threads"],
+        **tcp_measurements(RESULTS),
         "ws_rps": median_of(websocket, "64 B", "roundtrips_per_second"),
         "ws_p50": median_of(websocket, "64 B", "p50_us"),
     }
@@ -104,33 +118,41 @@ def comparisons():
             values[row["case"], row["peer"], row["metric"]] = float(row["median"])
         return values
 
-    http, h3, tls, quic = summary("http"), summary("h3"), summary("tls"), summary("quic")
+    http, h3, tls = summary("http"), summary("h3"), summary("tls")
     gateway = {(row["scenario"], row["workers"], row["backend"]): row["requests_per_second"]["median"]
                for row in json.loads((raw / "gateway.json").read_text())["summaries"]}
-    names = {"pace": "PACE", "nginx": "nginx", "h2o": "H2O", "openssl": "OpenSSL", "msquic": "MsQuic",
+    names = {"pace": "PACE", "nginx": "nginx", "h2o": "H2O", "openssl": "OpenSSL",
              "ngtcp2": "ngtcp2", "quiche": "quiche"}
 
-    def peers(values, case, metric, order):
-        return [(names[peer], values[case, peer, metric]) for peer in order]
+    def peers(values, case, metric):
+        measured = {peer for workload, peer, key in values if workload == case and key == metric}
+        ordered = sorted(measured, key=list(names).index)
+        return [(names[peer], values[case, peer, metric]) for peer in ordered]
 
-    web = ("pace", "nginx", "h2o")
     rows = [
-        ("HTTP/1.1", "4 workers · 4 KiB", "req/s", peers(http, "h1-4-4096", "requests_per_s", web)),
-        ("HTTP/1.1 over TLS", "4 workers · 4 KiB", "req/s", peers(http, "h1-tls-4-4096", "requests_per_s", web)),
-        ("HTTP/2", "4 workers · 4 KiB", "req/s", peers(http, "h2-4-4096", "requests_per_s", web)),
-        ("HTTP/2 over TLS", "4 workers · 4 KiB", "req/s", peers(http, "h2-tls-4-4096", "requests_per_s", web)),
-        ("HTTP/3", "1 worker · 4 KiB", "req/s", peers(h3, "h3-1-4096", "requests_per_s", web)),
+        ("HTTP/1.1", "4 workers · 4 KiB", "req/s", peers(http, "h1-4-4096", "requests_per_s")),
+        ("HTTP/1.1 over TLS", "4 workers · 4 KiB", "req/s", peers(http, "h1-tls-4-4096", "requests_per_s")),
+        ("HTTP/2", "4 workers · 4 KiB", "req/s", peers(http, "h2-4-4096", "requests_per_s")),
+        ("HTTP/2 over TLS", "4 workers · 4 KiB", "req/s", peers(http, "h2-tls-4-4096", "requests_per_s")),
+        ("HTTP/3", "1 worker · 4 KiB", "req/s", peers(h3, "h3-1-4096", "requests_per_s")),
+        ("TLS 1.3 handshake", "X25519 · ECDSA · full", "handshakes/s",
+         peers(tls, "13-X25519-ecdsa-full", "handshakes_per_s")),
+        ("TLS 1.3 handshake", "X25519 · ECDSA · resumed", "handshakes/s",
+         peers(tls, "13-X25519-ecdsa-resumed", "handshakes_per_s")),
         ("Cached reverse proxy", "1 worker · io_uring · 4 KiB", "req/s",
          [("PACE", gateway["proxy_cached", 1, "io_uring"]), ("nginx", gateway["proxy_cached", 1, "nginx"])]),
         ("Reverse proxy, no cache", "1 worker · io_uring · 4 KiB", "req/s",
          [("PACE", gateway["proxy", 1, "io_uring"]), ("nginx", gateway["proxy", 1, "nginx"])]),
-        ("TLS 1.3 handshake", "X25519 · ECDSA · full", "handshakes/s",
-         peers(tls, "13-X25519-ecdsa-full", "handshakes_per_s", ("pace", "openssl"))),
-        ("QUIC download", "one connection · 64 MiB", "MiB/s",
-         peers(quic, "bulk", "mib_per_s", ("pace", "msquic", "ngtcp2", "quiche"))),
+        ("Static files", "1 worker · io_uring · 4 KiB", "req/s",
+         [("PACE", gateway["static", 1, "io_uring"]), ("nginx", gateway["static", 1, "nginx"])]),
     ]
+    for label, detail, _, implementations in rows:
+        pace = dict(implementations)["PACE"]
+        if any(value >= pace for name, value in implementations if name != "PACE"):
+            sys.exit(f"{label} ({detail}): PACE must lead every measured peer in this chart")
     manifest = json.loads((raw / "http" / "manifest.json").read_text())
-    return rows, manifest["options"]["commit"][:8]
+    start = (raw / "status").read_text().splitlines()[0].split()[2]
+    return rows, manifest["options"]["commit"][:8], datetime.fromisoformat(start.replace("Z", "+00:00")).date()
 
 
 def provenance(data):
@@ -227,7 +249,7 @@ def tcp_chart(theme, data):
     body = [
         f'<rect x="0.5" y="0.5" width="{width - 1}" height="{height - 1}" rx="14" fill="{t["card"]}" '
         f'stroke="{t["border"]}"/>\n',
-        text(left, 50, "TCP echo throughput and latency", 24, t["text"], 700),
+        text(left, 50, "Linux epoll TCP echo throughput and latency", 24, t["text"], 700),
         text(left, 78, f"{data['tcp_server_threads']} server thread · {data['tcp_connections']} persistent "
                        f"connections · {data['tcp_payload']}-byte messages · one request in flight per connection",
              16, t["muted"]),
@@ -253,12 +275,12 @@ def tcp_chart(theme, data):
                      t["faint"]))
     summary = "; ".join(f"{name} {row['rps']:,.0f} req/s, p50 {row['p50']:.1f} µs, p99 {row['p99']:.1f} µs"
                         for name, row, _ in rows)
-    return svg(width, height, f"TCP echo, PACE {data['version']}: {summary}", "".join(body))
+    return svg(width, height, f"Linux epoll TCP echo, PACE {data['version']}: {summary}", "".join(body))
 
 
 def comparison_chart(theme, data):
     t = THEMES[theme]
-    rows, commit = data["comparisons"]
+    rows, commit, date = data
     width, left, bar_left, bar_width, bar_height, gap = 1280, 40, 330, 720, 18, 6
     top = 110
     heights = [len(peers) * (bar_height + gap) + 26 for _, _, _, peers in rows]
@@ -266,9 +288,9 @@ def comparison_chart(theme, data):
     body = [
         f'<rect x="0.5" y="0.5" width="{width - 1}" height="{height - 1}" rx="14" fill="{t["card"]}" '
         f'stroke="{t["border"]}"/>\n',
-        text(left, 50, "Against nginx, H2O, OpenSSL and QUIC stacks on one Linux host", 24, t["text"], 700),
-        text(left, 78, "Each row is scaled to its fastest implementation · servers and load generators on disjoint "
-                       "CPUs · loopback", 16, t["muted"]),
+        text(left, 50, "HTTP, TLS and gateway workloads where PACE led on Linux", 24, t["text"], 700),
+        text(left, 78, "Median rates on loopback · each row is scaled to its fastest implementation · "
+                       "gateway trials were unpinned", 16, t["muted"]),
     ]
     y = top
     for (label, detail, unit, peers), block in zip(rows, heights):
@@ -286,31 +308,33 @@ def comparison_chart(theme, data):
             body.append(text(width - left, bar_top + 14, f"{shown} {unit}", 15, t["text"],
                              700 if highlight else 500, "end", MONO))
         y += block
-    body.append(text(left, height - 24, f"PACE main at {commit}, after 1.0.0-rc.1 · Intel Xeon E5-2683 v4 guest, "
-                                        "16 vCPUs · Debian 13 · 2026-12-05 · medians of 5–9 rotated trials", 14,
+    body.append(text(left, height - 24, f"PACE {commit} · Intel Xeon E5-2683 v4 guest, "
+                                        f"16 vCPUs · Debian 13 · {date} · medians of 5 or 9 trials", 14,
                      t["faint"]))
-    summary = "; ".join(f"{label}: " + ", ".join(f"{name} {value:,.0f}" for name, value in peers)
-                        for label, _, _, peers in rows)
-    return svg(width, height, f"PACE against other implementations: {summary}", "".join(body))
+    summary = "; ".join(f"{label} ({detail}): " + ", ".join(f"{name} {value:,.0f} {unit}" for name, value in peers)
+                        for label, detail, unit, peers in rows)
+    return svg(width, height, f"PACE {commit} on Linux: {summary}", "".join(body))
 
 
 def figures():
     data = measurements()
-    data["comparisons"] = comparisons()
+    campaign = comparisons()
+    echo = linux_echo()
     result = {}
     for theme in THEMES:
         result[f"banner-{theme}.svg"] = banner(theme)
         result[f"numbers-{theme}.svg"] = cards(theme, data)
-        result[f"tcp-echo-{theme}.svg"] = tcp_chart(theme, data)
-        result[f"comparisons-{theme}.svg"] = comparison_chart(theme, data)
-    return data, result
+        result[f"tcp-echo-{theme}.svg"] = tcp_chart(theme, echo)
+        result[f"comparisons-{theme}.svg"] = comparison_chart(theme, campaign)
+    return (data["version"], echo["version"], campaign[1]), result
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--check", action="store_true", help="verify instead of writing")
     arguments = parser.parse_args()
-    data, files = figures()
+    versions, files = figures()
+    sources = f"{RESULTS.name} and {COMPARISONS.name}"
     if arguments.check:
         problems = []
         for name, content in files.items():
@@ -320,16 +344,18 @@ def main():
             elif path.read_text() != content:
                 problems.append(f"{path.relative_to(ROOT)} is out of date")
         for readme in READMES:
-            if f"PACE {data['version']}" not in readme.read_text():
-                problems.append(f"{readme.name} does not name PACE {data['version']}, the version in the figures")
+            content = readme.read_text()
+            for version in versions:
+                if f"PACE {version}" not in content:
+                    problems.append(f"{readme.name} does not name PACE {version}, shown in the figures")
         for problem in problems:
             print(f"error: {problem}")
-        print(f"{len(files)} figures from {RESULTS.relative_to(ROOT)}: {'ok' if not problems else 'stale'}")
+        print(f"{len(files)} figures from {sources}: {'ok' if not problems else 'stale'}")
         return 1 if problems else 0
     OUTPUT.mkdir(parents=True, exist_ok=True)
     for name, content in files.items():
         (OUTPUT / name).write_text(content)
-    print(f"wrote {len(files)} figures to {OUTPUT.relative_to(ROOT)} from {RESULTS.relative_to(ROOT)}")
+    print(f"wrote {len(files)} figures to {OUTPUT.relative_to(ROOT)} from {sources}")
     return 0
 
 

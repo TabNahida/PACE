@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The performance documentation and README figures now report the December 2026 campaign.
 - The reactor reuses inline FIFO storage for up to 64 ready continuations per context.
 - Socket completion backends reuse descriptor registrations across operations, reducing heap allocations on
   repeated reads and writes.

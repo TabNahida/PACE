@@ -1,4 +1,4 @@
-<!-- source-hash: 1483f82b3218 -->
+<!-- source-hash: 7e8bcd973cb7 -->
 # 性能
 
 [English](README.md) · [文档](../README.zh.md)
@@ -10,11 +10,15 @@ PACE 公布的每一个数字，连同得出它的方法和背后的原始数据
 | 报告 | 测量内容 | 最新一次 |
 |:--|:--|:--|
 | [运行时与网络热路径](runtime.zh.md) | 任务、yield、post、定时器、取消和就绪通知的开销；路由；工作线程扩展 | PACE 0.6.1，macOS arm64 |
-| [TCP 回显](tcp.zh.md) | PACE、Asio 和 libuv 处理同一回显负载 | PACE 0.6.1，macOS arm64；PACE 0.5.0，Linux x86_64 |
-| [HTTP 网关](http-gateway.zh.md) | 静态文件、缓存和反向代理，与 nginx 对比 | 1.0.0-rc.1 之后的 PACE main，Linux x86_64 |
+| [TCP 回显](tcp.zh.md) | PACE、Asio 和 libuv 处理同一回显负载 | `8dcf70cc`，Linux x86_64 和 macOS arm64 |
+| [HTTP 网关](http-gateway.zh.md) | 静态文件、缓存和反向代理，与 nginx 对比 | `72dee849`，Linux x86_64 |
 | [协议](protocols.zh.md) | HTTP/1 响应完成、WebSocket 分帧、HTTP/2 与 HTTP/3 处理函数的并发、QUIC 吞吐量 | Linux x86_64 和 macOS arm64 |
-| [外部实现对比](comparisons.zh.md) | HTTP/1.1–3 对比 nginx 和 H2O，QUIC 对比 MsQuic，TLS 握手对比 OpenSSL | 1.0.0-rc.1 之后的 PACE main，Linux x86_64 |
+| [外部实现对比](comparisons.zh.md) | HTTP/1.1–3、QUIC 传输、TLS 握手和 HTTP 网关与其他实现的对比 | `72dee849`，Linux x86_64 |
 | [历史](history/README.zh.md) | 早期的研究以及由此带来的优化 | |
+
+12 月 6 日的测量在 Linux 上与 1.0 复测对比，在 macOS 上与 rc.1 对比。在 Linux 上，四工作线程通过 HTTP/2 TLS
+发送 4 KiB 正文的速率从 245.4 升至 419.5 千请求/秒。在 Mac 上，PACE 的 TCP 回显吞吐量提高了 9.0%，与 libuv 的
+各轮范围重叠。[Linux 测量记录](../../benchmarks/results/external-perf-2026-12/README.md) · [macOS 基线](../../benchmarks/results/perf-2026-12-macos-arm64/README.md)
 
 [12 月 CPU 路径测量](../../benchmarks/results/cpu-paths-2026-12/README.zh.md)在 macOS arm64 和 Linux x86_64 上将
 任务分配、HTTP 解析及 TLS、QUIC 保护与直接父版本对比。报告包含原始试次、两种密码学提供方的构建结果和 CPU 调度原型。
@@ -87,8 +91,8 @@ PACE 公布的每一个数字，连同得出它的方法和背后的原始数据
   再取这些值的中位数。
 - **不用 CI 的数字。** 共享的 CI 运行器用来检查正确性和可移植性；它们的计时噪声太大，不能用于任何排名。
 - **落后也照实报告。** 其他库更快的地方，报告会如实写明。
-- **README 中的图是生成的。** `scripts/render_readme_figures.py` 从一个结果目录绘制这些图，并在每张图上标出那次
-  运行的版本、日期和主机；图与数据不一致时 CI 会失败。
+- **README 中的图是生成的。** `scripts/render_readme_figures.py` 从 macOS 基线读取核心数字，从 Linux 测量记录读取 TCP 回显及协议对比数据。
+  每张图均标出对应的版本、主机和日期，CI 检查图与数据是否一致。
 
 ## 运行测量
 

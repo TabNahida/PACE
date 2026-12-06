@@ -1,4 +1,4 @@
-<!-- source-hash: cae37353ca10 -->
+<!-- source-hash: 1ba12d6f8af9 -->
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/banner-dark.svg">
@@ -25,37 +25,39 @@
   <a href="docs/performance/README.zh.md">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/numbers-dark.svg">
-      <img src="docs/assets/readme/numbers-light.svg" alt="PACE 1.0.0-rc.1 核心测量：协程切换、TCP 回显与 WebSocket 往返" width="100%">
+      <img src="docs/assets/readme/numbers-light.svg" alt="Apple M6 上的 PACE 1.0.0-rc.1-36-g8dcf70cc：协程切换 4.5 ns，TCP 回显 25.9 万请求/秒，WebSocket 每秒往返 10.2 万次" width="100%">
     </picture>
   </a>
 </p>
+
+在 Apple M6 上，PACE 1.0.0-rc.1-36-g8dcf70cc 让出并恢复协程耗时 4.5 ns。单服务线程每秒处理 258,567 次 TCP 回显，
+WebSocket 探针每秒完成 101,504 次 64 字节消息往返。[macOS 基线](benchmarks/results/perf-2026-12-macos-arm64/README.md)
 
 <p align="center">
-  <a href="docs/performance/README.zh.md">
+  <a href="docs/performance/tcp.zh.md">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/tcp-echo-dark.svg">
-      <img src="docs/assets/readme/tcp-echo-light.svg" alt="PACE 1.0.0-rc.1 上 PACE、Asio 与 libuv 的 TCP 回显吞吐量与延迟" width="100%">
+      <img src="docs/assets/readme/tcp-echo-light.svg" alt="Linux epoll 上 PACE 8dcf70cc、Asio 和 libuv 的 TCP 回显吞吐量中位数及 p50、p99 延迟" width="100%">
     </picture>
   </a>
 </p>
 
-以上数据在 PACE 1.0.0-rc.1-3-g5380f402（1.0.0-rc.1 加上三处基准探针修正）上测得：同一台 Apple M6 笔记本，同一次运行，各库使用相同的客户端。在这台机器上，TCP 回显
-负载中 libuv 领先；在 Linux 上的 [0.5.0 测量](docs/performance/tcp.zh.md)中，PACE 吞吐量最高，Asio 尾延迟最低。
-这些数字只描述这些负载在这些机器上的表现，不代表全面的优劣。[测量方法与原始数据 →](docs/performance/README.zh.md)
+在 Debian 13 Xeon 虚拟机上，PACE 8dcf70cc 使用 epoll 每秒处理 106,157 次 TCP 回显。相同的八个客户端收发 64 字节消息，
+Asio 和 libuv 分别达到每秒 101,156 次和 91,806 次。图中列出五轮吞吐量及 p50、p99 延迟的中位数。
+[TCP 回显测量](docs/performance/tcp.zh.md)
 
 <p align="center">
   <a href="docs/performance/comparisons.zh.md">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/comparisons-dark.svg">
-      <img src="docs/assets/readme/comparisons-light.svg" alt="同一台 Linux 主机上 PACE 与 nginx、H2O、OpenSSL、MsQuic、ngtcp2 和 quiche 的对比" width="100%">
+      <img src="docs/assets/readme/comparisons-light.svg" alt="PACE 72dee849 在 Linux 上吞吐量中位数领先的用例：HTTP/1.1 至 HTTP/3、完整及恢复 TLS 握手、带缓存和不带缓存的反向代理、静态文件" width="100%">
     </picture>
   </a>
 </p>
 
-在同一台 Linux 主机上，PACE 在全部 16 个 HTTP/1.1 和 HTTP/2 用例中每秒处理的请求都多于 nginx，明文 HTTP/1.1 也多于
-H2O；它的网关处理带缓存的反向代理请求是 nginx 的 2.6 倍。H2O 在 TLS 和 HTTP/2 上领先，nginx 和 H2O 在 HTTP/3 上领先，
-nginx 在不带缓存的反向代理上领先。OpenSSL 完成 X25519 握手快 9–26%，MsQuic、ngtcp2 和 quiche 的 QUIC 下载更快。
-[全部对比 →](docs/performance/comparisons.zh.md)
+图中列出 PACE 72dee849 在 Linux 上吞吐量中位数最高的用例，包括 4 KiB 的 HTTP 响应、TLS 1.3 X25519 ECDSA
+完整及恢复握手，以及使用 io_uring 的单工作线程网关请求。
+[完整对比](docs/performance/comparisons.zh.md)列出了所有用例，包括其他实现领先或持平的情况。
 
 ## 30 秒示例
 

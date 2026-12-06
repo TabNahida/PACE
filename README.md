@@ -24,40 +24,40 @@ WebSocket, on one thread, a fixed worker pool, or threads your application owns.
   <a href="docs/performance/README.md">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/numbers-dark.svg">
-      <img src="docs/assets/readme/numbers-light.svg" alt="PACE 1.0.0-rc.1 headline measurements: coroutine switch, TCP echo and WebSocket round trips" width="100%">
+      <img src="docs/assets/readme/numbers-light.svg" alt="Apple M6, PACE 1.0.0-rc.1-36-g8dcf70cc. Coroutine switch 4.5 ns, TCP echo 259k requests/s, WebSocket 102k round trips/s" width="100%">
     </picture>
   </a>
 </p>
+
+On the Apple M6, PACE 1.0.0-rc.1-36-g8dcf70cc took 4.5 ns to yield and resume a coroutine. One server thread
+handled 258,567 TCP echoes/s, and the WebSocket probe completed 101,504 round trips/s with 64-byte messages.
+[macOS baseline](benchmarks/results/perf-2026-12-macos-arm64/README.md)
 
 <p align="center">
-  <a href="docs/performance/README.md">
+  <a href="docs/performance/tcp.md">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/tcp-echo-dark.svg">
-      <img src="docs/assets/readme/tcp-echo-light.svg" alt="TCP echo throughput and latency of PACE, Asio and libuv on PACE 1.0.0-rc.1" width="100%">
+      <img src="docs/assets/readme/tcp-echo-light.svg" alt="Linux epoll TCP echo at PACE 8dcf70cc. Median requests/s and p50 and p99 latency for PACE, Asio and libuv" width="100%">
     </picture>
   </a>
 </p>
 
-Measured on PACE 1.0.0-rc.1-3-g5380f402 (1.0.0-rc.1 with three fixes to the benchmark probes) on one Apple M6
-laptop, every library with the same clients in the same run. On this machine libuv leads the TCP echo workload; on
-Linux, PACE had the highest throughput of the three in the [0.5.0 measurement](docs/performance/tcp.md), and Asio the
-lowest tail latency. Numbers describe these workloads on these machines, not general superiority.
-[Methodology and raw data →](docs/performance/README.md)
+On the Debian 13 Xeon guest, PACE 8dcf70cc served 106,157 TCP echoes/s on epoll. Asio served 101,156 and libuv
+91,806 using the same eight clients and 64-byte messages. The chart shows median throughput and p50 and p99 latency
+over five trials. [TCP echo measurements](docs/performance/tcp.md)
 
 <p align="center">
   <a href="docs/performance/comparisons.md">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/comparisons-dark.svg">
-      <img src="docs/assets/readme/comparisons-light.svg" alt="PACE against nginx, H2O, OpenSSL, MsQuic, ngtcp2 and quiche on one Linux host" width="100%">
+      <img src="docs/assets/readme/comparisons-light.svg" alt="Linux workloads led by PACE 72dee849. HTTP/1.1 through HTTP/3, full and resumed TLS handshakes, cached and uncached proxy, and static files" width="100%">
     </picture>
   </a>
 </p>
 
-On one Linux host, PACE served more requests per second than nginx in all 16 HTTP/1.1 and HTTP/2 cases and more
-than H2O in plaintext HTTP/1.1, and its gateway answered cached reverse-proxy requests 2.6 times as fast as nginx.
-H2O led over TLS and in HTTP/2, nginx and H2O led HTTP/3, and nginx led the uncached reverse proxy. OpenSSL completed
-X25519 handshakes 9–26% faster, and MsQuic, ngtcp2 and quiche downloaded over QUIC faster.
-[All comparisons →](docs/performance/comparisons.md)
+The chart shows Linux workloads where PACE 72dee849 had the highest median rate. It includes 4 KiB HTTP
+responses, full and resumed TLS 1.3 X25519 ECDSA handshakes, and single-worker io_uring gateway requests.
+The [full comparison](docs/performance/comparisons.md) covers every case, including those where a peer leads or ties.
 
 ## 30-second example
 

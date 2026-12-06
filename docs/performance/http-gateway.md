@@ -2,10 +2,31 @@
 
 [简体中文](http-gateway.zh.md) · [Performance](README.md)
 
-PACE's [gateway](../reference/gateway/README.md) (static files, reverse proxy, caching, balancing) against nginx on
-the same HTTP workloads, measured on the PACE 0.5.0 release source on local Linux (WSL2, Intel Core Ultra 7 270K
-Plus, GCC 13.3.0) on 3 November 2026. nginx is compared on HTTP only; the transport-level comparison with Asio and
-libuv is [TCP echo](tcp.md).
+PACE's [gateway](../reference/gateway/README.md) and nginx serve the same static files and reverse-proxy
+workloads. The tables below cover one and four frontend workers with and without caching.
+
+## December 2026 performance campaign
+
+PACE `72dee849` ran against nginx 1.26.3 on 6 December on the Debian 13 Xeon guest. The load generator
+used 32 connections and 4 KiB bodies, with 200 warm-up and 5,000 measured requests per connection. Each
+configuration ran five times without CPU pinning. Values are medians and observed min–max in thousands of
+requests/s. The last column gives PACE's epoll and io_uring medians from the 1.0 rerun.
+
+| Scenario | Workers | PACE epoll | PACE io_uring | nginx | PACE 852c61d9 (epoll / io_uring) |
+|:--|--:|--:|--:|--:|--:|
+| Static files | 1 | 33.5 [32.6–34.2] | 58.6 [55.9–59.5] | 32.9 [30.2–34.0] | 26.3 / 39.3 |
+| Static files | 4 | 87.7 [81.4–89.6] | 88.7 [87.7–90.3] | 72.2 [70.1–74.5] | 76.8 / 79.7 |
+| Static files, cached | 1 | 70.0 [64.2–73.5] | 94.3 [89.2–96.6] | 50.4 [47.5–56.0] | 55.0 / 68.4 |
+| Static files, cached | 4 | 86.6 [83.4–87.1] | 84.6 [83.9–87.6] | 72.6 [71.7–74.3] | 85.8 / 80.0 |
+| Reverse proxy | 1 | 37.1 [36.1–38.4] | 47.9 [46.6–49.1] | 30.7 [29.5–32.7] | 18.1 / 27.1 |
+| Reverse proxy | 4 | 92.8 [80.4–95.7] | 93.4 [91.4–96.4] | 92.6 [69.3–94.0] | 57.3 / 65.2 |
+| Reverse proxy, cached | 1 | 69.2 [62.5–73.3] | 92.2 [88.7–95.1] | 25.7 [24.5–27.2] | 53.2 / 69.2 |
+| Reverse proxy, cached | 4 | 88.0 [86.4–88.3] | 86.9 [86.1–88.7] | 69.4 [66.9–72.3] | 87.9 / 82.2 |
+
+One io_uring worker served 3.58 times as many cached proxy requests/s as nginx and 1.56 times as many
+uncached. Both PACE backends had higher median rates than nginx in all eight cases. With four workers on the
+uncached proxy, all three medians fell within 1% and the trial ranges overlapped.
+[All gateway trials](../../benchmarks/results/external-perf-2026-12/raw/gateway.json) · [Campaign record](../../benchmarks/results/external-perf-2026-12/README.md)
 
 ## 1.0 rerun
 
@@ -83,8 +104,9 @@ over 32 persistent connections with 4 KiB bodies. All proxy variants used the sa
 
 [December method, ranges, and every trial](../../benchmarks/results/quic-throughput-2026-12/README.md#http-gateway).
 
-## Results
+## PACE 0.5.0 results · November 2026
 
+This matrix used the PACE 0.5.0 release source on 3 November on WSL2 (Intel Core Ultra 7 270K Plus, GCC 13.3.0).
 
 ![HTTP gateway throughput, complete matrix](assets/gateway-0.5.0.svg)
 
@@ -158,7 +180,7 @@ After the complete matrix, the same frozen binaries were compared in seven alter
 
 The single-worker drop from the original matrix does not recur in this longer window; multicore throughput remains close and variable. This does not establish a universal improvement or eliminate the observed tail-latency regressions. Both sessions remain public. [All confirmation trials](../../benchmarks/results/linux-release-0.5.0/proxy-cache-confirmation.json).
 
-## Why reverse proxy still trails nginx
+## Why the 0.5.0 reverse proxy trailed nginx
 
 With 1 frontend worker(s), uncached PACE epoll proxy throughput changes from **98,546 to 103,028 requests/s (+4.5%)**. nginx reaches 139,601; PACE is 26.2% below it in this case.
 

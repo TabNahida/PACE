@@ -2,13 +2,13 @@
 
 [简体中文](comparisons.zh.md) · [Performance](README.md)
 
-PACE, nginx, H2O, ngtcp2, MsQuic, quiche and OpenSSL ran on the same Linux x86-64 host. The tables give the rerun
-of 5 December 2026 with PACE main at `852c61d9`, after 1.0.0-rc.1 and the HTTP/1 per-request fix, built and driven
-exactly as in the earlier campaign of December 2026. The last column of each table repeats PACE's median from that
-earlier campaign, which measured PACE at `239493d` for TCP HTTP and TLS and at `7952b3b` for QUIC and HTTP/3; the
-peers' versions did not change. All tests used IPv4 loopback with disjoint server and load-generator CPU sets.
-Figures show medians with observed minimum–maximum ranges from five or nine rotated trials.
-[1.0 rerun](../../benchmarks/results/external-1.0-2026-12/README.md) · [Earlier campaign, with build flags, pinned commands and replay scripts](../../benchmarks/results/external-2026-12/README.md)
+On 6 December 2026, we measured PACE `72dee849` with the peer binaries from the 1.0 rerun on the same Debian 13
+guest (Intel Xeon E5-2683 v4, 16 vCPUs). Each table gives medians with observed minimum–maximum ranges.
+The last column gives PACE's median from the 1.0 rerun at `852c61d9` on 5 December. The protocol suites used IPv4
+loopback and disjoint server and load-generator CPU sets, rotating peers for five or nine trials per case. The
+gateway used the same load generator for each frontend and ran unpinned.
+
+[Campaign record and raw trials](../../benchmarks/results/external-perf-2026-12/README.md) · [1.0 rerun](../../benchmarks/results/external-1.0-2026-12/README.md) · [Peer builds and replay commands](../../benchmarks/results/external-2026-12/README.md)
 
 ## HTTP/1.1 and HTTP/2
 
@@ -16,39 +16,31 @@ The TCP workloads serve either 64 bytes or 4 KiB on persistent connections. HTTP
 HTTP/2 uses h2load with eight streams per connection. Both use one and four server workers
 and run across plaintext and TLS 1.3.
 
-PACE served more requests per second than nginx in all sixteen cases and more than H2O in all four plaintext
-HTTP/1.1 cases. With four workers and 64-byte plaintext HTTP/1.1 replies, PACE served 278.9 thousand
-requests/s, followed by H2O at 246.0 thousand and nginx at 219.5 thousand. Server CPU per request was 14.1, 16.1
-and 18.1 µs, respectively. H2O led every TLS and HTTP/2 case. With one worker and 4 KiB HTTP/2 over TLS, it served
-131.9 thousand requests/s; PACE delivered 57.8 thousand and used 17.3 µs of server CPU per request, compared with
-H2O's 7.6 µs. In the earlier campaign's profile, one AES-GCM routine accounted for 8.4% of PACE HTTP/2 TLS self
-samples. [HTTP/2 profile](../../benchmarks/results/external-2026-12/raw/profiles/h2/h2-tls-1-4096/1-pace.perf-report)
+PACE had the highest median request rate in 15 of the 16 cases, including all four 4 KiB cases with four
+workers. With one worker and 4 KiB over HTTP/2 TLS, H2O led PACE by about 0.2% (127,572 versus 127,316 req/s).
+Their trial ranges overlap. Rates below are in thousands of requests/s. The CSV also gives p50, p95, p99 and server
+CPU time per request.
 
-Against the earlier campaign, PACE's HTTP/2 rates moved by −4% to +1%. Its HTTP/1.1 medians were 4–13% lower,
-with trial ranges that overlap the earlier ones in every case; nginx moved by −7% to +9% on the same cases.
-
-Rates are in thousands of requests/s. The CSV summaries include p50, p95, p99 and server CPU per request, each with its range.
-
-| Protocol | Workers | Body (bytes) | Trials | PACE | nginx | H2O | PACE, earlier run |
+| Protocol | Workers | Body (bytes) | Trials | PACE | nginx | H2O | PACE 852c61d9 |
 |:--|--:|--:|--:|--:|--:|--:|--:|
-| HTTP/1.1 | 1 | 64 | 5 | 77.1 [62.0–81.3] | 50.6 [48.5–52.3] | 55.9 [54.0–58.1] | 81.5 |
-| HTTP/1.1 | 1 | 4,096 | 9 | 60.6 [54.5–65.1] | 47.1 [41.8–48.4] | 55.5 [53.9–56.8] | 63.4 |
-| HTTP/1.1 | 4 | 64 | 5 | 278.9 [268.5–306.5] | 219.5 [197.6–224.6] | 246.0 [231.9–255.3] | 319.3 |
-| HTTP/1.1 | 4 | 4,096 | 9 | 257.5 [235.9–273.7] | 212.4 [191.4–220.0] | 241.5 [229.1–243.8] | 269.3 |
-| HTTP/1.1 TLS | 1 | 64 | 5 | 42.6 [41.4–45.1] | 32.0 [30.8–32.3] | 60.3 [54.1–61.1] | 45.3 |
-| HTTP/1.1 TLS | 1 | 4,096 | 5 | 32.9 [31.2–35.7] | 28.7 [26.5–29.7] | 49.4 [47.4–51.3] | 36.1 |
-| HTTP/1.1 TLS | 4 | 64 | 9 | 193.5 [176.9–220.9] | 139.2 [123.9–155.8] | 204.2 [188.9–215.5] | 209.8 |
-| HTTP/1.1 TLS | 4 | 4,096 | 9 | 154.2 [141.3–163.8] | 124.7 [114.4–130.1] | 183.1 [145.2–188.0] | 162.4 |
-| HTTP/2 | 1 | 64 | 5 | 168.1 [165.4–175.6] | 43.8 [43.6–45.1] | 269.6 [256.0–277.3] | 166.5 |
-| HTTP/2 | 1 | 4,096 | 5 | 127.8 [123.7–135.6] | 39.3 [37.5–42.6] | 194.9 [184.0–198.9] | 131.6 |
-| HTTP/2 | 4 | 64 | 5 | 650.2 [642.1–652.3] | 196.0 [186.3–201.6] | 701.3 [658.0–724.5] | 661.4 |
-| HTTP/2 | 4 | 4,096 | 5 | 512.0 [484.1–516.5] | 187.2 [171.8–194.2] | 608.5 [562.5–612.1] | 520.5 |
-| HTTP/2 TLS | 1 | 64 | 5 | 126.9 [123.4–128.3] | 43.9 [41.4–49.0] | 232.1 [223.7–235.2] | 132.4 |
-| HTTP/2 TLS | 1 | 4,096 | 5 | 57.8 [55.4–59.0] | 37.9 [35.8–41.2] | 131.9 [124.8–133.1] | 58.6 |
-| HTTP/2 TLS | 4 | 64 | 5 | 521.9 [502.6–531.1] | 195.7 [174.5–225.1] | 567.4 [540.8–582.5] | 544.1 |
-| HTTP/2 TLS | 4 | 4,096 | 5 | 245.4 [197.5–251.2] | 169.9 [135.4–170.4] | 391.4 [387.6–394.8] | 249.8 |
+| HTTP/1.1 | 1 | 64 | 5 | 89.4 [70.5–94.7] | 48.0 [46.2–49.0] | 54.5 [50.8–56.0] | 77.1 |
+| HTTP/1.1 | 1 | 4,096 | 5 | 64.2 [61.0–76.2] | 44.8 [43.2–46.5] | 52.2 [47.6–54.5] | 60.6 |
+| HTTP/1.1 | 4 | 64 | 5 | 376.8 [352.3–383.2] | 207.1 [206.5–214.3] | 239.1 [217.5–244.0] | 278.9 |
+| HTTP/1.1 | 4 | 4,096 | 9 | 319.5 [228.3–334.3] | 201.6 [174.1–208.9] | 231.4 [215.3–240.4] | 257.5 |
+| HTTP/1.1 TLS | 1 | 64 | 5 | 69.7 [64.9–72.4] | 29.1 [27.2–35.1] | 61.2 [57.2–64.8] | 42.6 |
+| HTTP/1.1 TLS | 1 | 4,096 | 5 | 53.1 [50.6–57.1] | 25.8 [24.5–27.7] | 46.7 [44.5–49.3] | 32.9 |
+| HTTP/1.1 TLS | 4 | 64 | 5 | 263.7 [241.6–274.6] | 132.4 [129.2–150.5] | 208.2 [200.6–209.8] | 193.5 |
+| HTTP/1.1 TLS | 4 | 4,096 | 5 | 220.5 [214.1–231.6] | 119.0 [105.6–123.7] | 181.1 [180.5–188.4] | 154.2 |
+| HTTP/2 | 1 | 64 | 5 | 291.2 [279.8–294.1] | 43.3 [41.3–44.3] | 264.2 [260.3–265.9] | 168.1 |
+| HTTP/2 | 1 | 4,096 | 5 | 194.5 [193.5–200.5] | 38.4 [35.5–41.6] | 184.3 [177.6–192.9] | 127.8 |
+| HTTP/2 | 4 | 64 | 9 | 739.6 [664.8–762.1] | 198.4 [176.7–199.9] | 688.3 [649.2–718.3] | 650.2 |
+| HTTP/2 | 4 | 4,096 | 5 | 641.5 [618.6–648.0] | 190.2 [179.6–194.5] | 605.2 [578.5–618.0] | 512.0 |
+| HTTP/2 TLS | 1 | 64 | 5 | 254.1 [231.8–256.2] | 44.8 [40.6–46.8] | 211.5 [205.2–224.6] | 126.9 |
+| HTTP/2 TLS | 1 | 4,096 | 9 | 127.3 [123.9–130.3] | 35.0 [31.0–38.5] | 127.6 [116.5–130.5] | 57.8 |
+| HTTP/2 TLS | 4 | 64 | 5 | 613.0 [581.9–626.0] | 202.0 [193.5–209.1] | 542.6 [521.8–576.4] | 521.9 |
+| HTTP/2 TLS | 4 | 4,096 | 5 | 419.5 [409.7–431.7] | 155.2 [142.7–175.5] | 395.3 [377.6–406.3] | 245.4 |
 
-[HTTP/1.1 and HTTP/2 request rates, latency and CPU ranges](../../benchmarks/results/external-1.0-2026-12/raw/http/summary.csv)
+[Raw summary](../../benchmarks/results/external-perf-2026-12/raw/http/summary.csv)
 
 ## HTTP/3
 
@@ -57,31 +49,16 @@ because the installed h2load lacks HTTP/3 support. The client uses eight connect
 eight request loops on each connection. The ngtcp2 and quiche sample servers serve the same
 static files as nginx and H2O. The quiche sample reads the file into a buffer for each request.
 
-For 4 KiB replies, PACE used 43.8 µs of server CPU per request and the other servers used
-14.7–55.9 µs. In the earlier campaign's PACE profile, a kernel spin unlock routine accounted
-for 9.6% of self samples. AES-GCM and QUIC packet construction also appeared among the leading symbols.
+With 64-byte bodies, H2O led PACE by about 1% (135.5 versus 134.0 thousand requests/s), with overlapping ranges. H2O completed eight of nine trials because the curl readiness probe timed out in trial 6
+(exit 28). Every other trial completed. With 4 KiB bodies, PACE rose from 22.7 to 86.4 thousand requests/s
+and led all four peers. Rates below are in thousands of requests/s.
 
-Rates are in thousands of requests/s. Every server completed all timed trials.
+| Body (bytes) | Trials | PACE | nginx | H2O | ngtcp2 | quiche | PACE 852c61d9 |
+|:--|--:|--:|--:|--:|--:|--:|--:|
+| 64 | 9 (H2O 8) | 134.0 [123.6–137.4] | 76.6 [69.2–82.1] | 135.5 [133.9–138.0] | 59.3 [53.5–60.9] | 24.5 [21.6–26.6] | 68.7 |
+| 4,096 | 9 | 86.4 [77.6–91.4] | 56.1 [51.7–58.3] | 57.8 [54.8–59.2] | 39.1 [36.3–40.8] | 16.9 [16.1–19.1] | 22.7 |
 
-| Body (bytes) | Trials | PACE | nginx | H2O | ngtcp2 | quiche | PACE, earlier run |
-|--:|--:|--:|--:|--:|--:|--:|--:|
-| 64 | 5 | 68.7 [68.1–69.6] | 76.8 [76.4–78.6] | 138.7 [120.2–141.6] | 55.9 [51.7–56.6] | 28.3 [25.3–28.7] | 70.1 |
-| 4,096 | 5 | 22.7 [19.5–22.9] | 59.9 [58.6–61.3] | 67.4 [65.2–68.3] | 41.1 [39.2–42.1] | 17.9 [16.8–18.5] | 22.4 |
-
-[HTTP/3 summary](../../benchmarks/results/external-1.0-2026-12/raw/h3/summary.csv) · [Earlier HTTP/3 profile](../../benchmarks/results/external-2026-12/raw/profiles-rerun/h3/h3-1-4096/1-pace.perf-report)
-
-### HTTP/3 follow-up against v0.6.1
-
-On the same host and 4 KiB workload, the native parent served 22.53 thousand requests/s,
-v0.6.1 with nghttp3 and ngtcp2 served 22.41 thousand, and nginx served 59.35 thousand.
-The native parent and v0.6.1 were within 0.4% on the median paired trial. With the same
-client advertising a 1,472-byte UDP payload ceiling, nginx reached 53.50 thousand requests/s
-and used GSO for 96% of its sent datagrams, compared with 13.5% for native PACE at the
-same maximum size. The combined receive changes reached 23.13 thousand requests/s,
-up 3.4% over the parent and 4.8% over v0.6.1 on the median paired trial. nginx reached
-60.45 thousand in that final campaign. Sending UDP through the kernel remains the
-largest cost in the native profile.
-[Release comparison, UDP counts and CPU profiles](../../benchmarks/results/http3-server-2026-12/README.md)
+[Raw summary](../../benchmarks/results/external-perf-2026-12/raw/h3/summary.csv)
 
 ## QUIC transport
 
@@ -92,64 +69,68 @@ transport servers adapt their sample apps to SecNetPerf framing. The comparison 
 quiche 0.28.0, which builds with the host's Rust 1.85.1. quiche 0.29.0 raised the minimum to 1.88.
 [quiche 0.28.0 manifest](https://github.com/cloudflare/quiche/blob/0.28.0/quiche/Cargo.toml) · [quiche 0.29.0 release notes](https://github.com/cloudflare/quiche/releases/tag/0.29.0)
 
-Median p50 latencies for short exchanges ranged from 93 to 114 µs across the four servers.
-In the earlier campaign's PACE bulk profile, an AES-GCM routine accounted for 6.7% of self
-samples and the QUIC packet construction routine accounted for 4.4%. Kernel UDP enqueue was
-also among the leading symbols.
-[QUIC bulk profile](../../benchmarks/results/external-2026-12/raw/profiles-rerun/quic/bulk/1-pace.perf-report)
+MsQuic led the download at 670.2 MiB/s, followed by PACE at 541.0 MiB/s. quiche led request/reply
+at 10,476 req/s and had the lowest p50 (89 µs). PACE served 10,315 req/s and had the lowest median p99
+(128 µs versus 130 µs for quiche). Their request-rate and latency ranges overlap.
 
-| Workload | Trials | PACE | ngtcp2 | MsQuic | quiche | PACE, earlier run |
+| Workload | Trials | PACE | ngtcp2 | MsQuic | quiche | PACE 852c61d9 |
 |:--|--:|--:|--:|--:|--:|--:|
-| 64 MiB download (MiB/s) | 5 | 219.4 [214.4–249.4] | 480.8 [444.6–489.2] | 672.1 [629.1–684.8] | 328.5 [299.9–357.0] | 231.8 |
-| 64-byte request/reply (req/s) | 9 | 8,538 [8,262–8,770] | 7,935 [7,812–8,317] | 8,929 [8,465–9,018] | 10,131 [10,022–10,502] | 8,788 |
-| 64-byte request/reply p50 (µs) | 9 | 110 [107–114] | 114 [111–119] | 106 [104–111] | 93 [89–94] | 106 |
-| 64-byte request/reply p99 (µs) | 9 | 150 [147–155] | 158 [153–164] | 145 [141–153] | 130 [127–132] | 153 |
+| 64 MiB download (MiB/s) | 5 | 541.0 [517.6–544.1] | 482.3 [473.0–492.7] | 670.2 [654.1–675.9] | 331.6 [305.5–339.6] | 219.4 |
+| 64-byte request/reply (req/s) | 9 | 10,315 [9,926–10,492] | 8,212 [7,885–8,291] | 8,811 [8,636–9,240] | 10,476 [10,118–10,828] | 8,538 |
+| 64-byte request/reply p50 (µs) | 9 | 92 [89–95] | 115 [112–117] | 106 [103–110] | 89 [87–94] | 110 |
+| 64-byte request/reply p99 (µs) | 9 | 128 [125–137] | 161 [154–166] | 148 [142–154] | 130 [123–133] | 150 |
 
-[QUIC summary](../../benchmarks/results/external-1.0-2026-12/raw/quic/summary.csv)
+[Raw summary](../../benchmarks/results/external-perf-2026-12/raw/quic/summary.csv)
 
 ## TLS handshakes
 
 The same libssl client drives full and resumed TLS 1.3 handshakes and full TLS 1.2
 handshakes, with P-256 ECDSA and RSA-2048 certificates and X25519 and P-256 key exchange.
 
-In the earlier campaign, four field-arithmetic routines accounted for about 35% of PACE self samples in the
-TLS 1.3 X25519 ECDSA resumed case.
-[Resumed TLS profile](../../benchmarks/results/external-2026-12/raw/profiles/tls/13-X25519-ecdsa-resumed/1-pace.perf-report)
+PACE completed more handshakes/s than OpenSSL in all twelve cases. In TLS 1.3 with X25519 and ECDSA,
+PACE completed 1,081 full and 1,513 resumed handshakes/s, compared with OpenSSL's 932 and 1,317.
 
-Handshakes per second. PACE was within 5% of OpenSSL with P-256 and trailed it by 8%–20% with X25519.
+| Version | Group | Certificate | Handshake | Trials | PACE | OpenSSL | PACE 852c61d9 |
+|:--|--:|--:|--:|--:|--:|--:|--:|
+| 1.3 | X25519 | ECDSA | Full | 5 | 1,081 [1,052–1,082] | 932 [923–940] | 807 |
+| 1.3 | X25519 | ECDSA | Resumed | 5 | 1,513 [1,491–1,523] | 1,317 [1,286–1,328] | 1,069 |
+| 1.3 | X25519 | RSA | Full | 5 | 620 [610–624] | 582 [569–586] | 527 |
+| 1.3 | X25519 | RSA | Resumed | 5 | 1,510 [1,490–1,523] | 1,348 [1,337–1,355] | 1,057 |
+| 1.3 | P-256 | ECDSA | Full | 5 | 975 [962–978] | 856 [852–868] | 861 |
+| 1.3 | P-256 | ECDSA | Resumed | 5 | 1,321 [1,307–1,334] | 1,190 [1,153–1,199] | 1,135 |
+| 1.3 | P-256 | RSA | Full | 5 | 590 [586–593] | 552 [541–570] | 532 |
+| 1.3 | P-256 | RSA | Resumed | 5 | 1,335 [1,316–1,351] | 1,210 [1,175–1,218] | 1,156 |
+| 1.2 | X25519 | ECDSA | Full | 5 | 1,073 [1,053–1,091] | 982 [952–999] | 829 |
+| 1.2 | X25519 | RSA | Full | 5 | 626 [620–639] | 585 [573–603] | 524 |
+| 1.2 | P-256 | ECDSA | Full | 5 | 993 [982–1,011] | 909 [884–917] | 893 |
+| 1.2 | P-256 | RSA | Full | 9 | 587 [577–589] | 557 [549–562] | 528 |
 
-| Version | Group | Certificate | Handshake | Trials | PACE | OpenSSL | PACE, earlier run |
-|:--|:--|:--|:--|--:|--:|--:|--:|
-| 1.3 | X25519 | ECDSA | Full | 5 | 807 [804–816] | 932 [924–935] | 808 |
-| 1.3 | X25519 | ECDSA | Resumed | 5 | 1,069 [1,065–1,071] | 1,314 [1,292–1,327] | 1,081 |
-| 1.3 | X25519 | RSA | Full | 5 | 527 [515–528] | 575 [571–577] | 525 |
-| 1.3 | X25519 | RSA | Resumed | 5 | 1,057 [1,055–1,059] | 1,327 [1,280–1,345] | 1,074 |
-| 1.3 | P-256 | ECDSA | Full | 9 | 861 [857–873] | 860 [853–870] | 870 |
-| 1.3 | P-256 | ECDSA | Resumed | 9 | 1,135 [1,119–1,167] | 1,190 [1,138–1,208] | 1,163 |
-| 1.3 | P-256 | RSA | Full | 9 | 532 [527–542] | 548 [536–553] | 538 |
-| 1.3 | P-256 | RSA | Resumed | 9 | 1,156 [1,130–1,171] | 1,205 [1,189–1,214] | 1,161 |
-| 1.2 | X25519 | ECDSA | Full | 5 | 829 [819–830] | 969 [955–976] | 824 |
-| 1.2 | X25519 | RSA | Full | 5 | 524 [522–525] | 588 [576–590] | 519 |
-| 1.2 | P-256 | ECDSA | Full | 9 | 893 [874–903] | 896 [888–909] | 891 |
-| 1.2 | P-256 | RSA | Full | 5 | 528 [528–530] | 556 [552–558] | 533 |
-
-[TLS summary](../../benchmarks/results/external-1.0-2026-12/raw/tls/summary.csv)
+[Raw summary](../../benchmarks/results/external-perf-2026-12/raw/tls/summary.csv)
 
 ## HTTP gateway
 
-The gateway runner drives PACE's gateway on its epoll and io_uring backends and nginx with the same load
-generator; it is described in [HTTP gateway](http-gateway.md). Rates are in thousands of requests/s, five trials
-each.
+The same load generator drives PACE on epoll and io_uring and nginx. Each case ran five times. Rates are in
+thousands of requests/s. [Gateway method](http-gateway.md)
 
-| Scenario | Workers | PACE epoll | PACE io_uring | nginx |
-|:--|--:|--:|--:|--:|
-| Static files | 1 | 26.3 [24.5–27.9] | 39.3 [38.6–40.0] | 34.7 [32.7–35.2] |
-| Static files | 4 | 76.8 [73.5–89.0] | 79.7 [73.0–84.8] | 72.6 [64.2–74.0] |
-| Static files, cached | 1 | 55.0 [51.9–63.4] | 68.4 [67.6–72.1] | 51.5 [47.7–55.7] |
-| Static files, cached | 4 | 85.8 [83.3–86.9] | 80.0 [77.6–83.0] | 74.7 [72.0–75.7] |
-| Reverse proxy | 1 | 18.1 [17.6–19.1] | 27.1 [25.5–27.8] | 30.4 [30.0–31.8] |
-| Reverse proxy | 4 | 57.3 [31.3–64.8] | 65.2 [56.3–79.0] | 85.9 [57.9–90.8] |
-| Reverse proxy, cached | 1 | 53.2 [47.6–54.7] | 69.2 [67.2–70.3] | 26.6 [24.5–28.2] |
-| Reverse proxy, cached | 4 | 87.9 [86.0–88.3] | 82.2 [81.2–82.2] | 71.5 [63.5–75.0] |
+One io_uring worker served 92.2 thousand cached proxy requests/s and 47.9 thousand uncached, compared with
+25.7 and 30.7 thousand for nginx. With four workers the uncached proxy medians were within 1% on both PACE
+backends and nginx, with overlapping ranges.
 
-[Gateway trials and summaries](../../benchmarks/results/external-1.0-2026-12/raw/gateway.json)
+| Scenario | Workers | PACE epoll | PACE io_uring | nginx | PACE 852c61d9 (epoll / io_uring) |
+|:--|--:|--:|--:|--:|--:|
+| Static files | 1 | 33.5 [32.6–34.2] | 58.6 [55.9–59.5] | 32.9 [30.2–34.0] | 26.3 / 39.3 |
+| Static files | 4 | 87.7 [81.4–89.6] | 88.7 [87.7–90.3] | 72.2 [70.1–74.5] | 76.8 / 79.7 |
+| Static files, cached | 1 | 70.0 [64.2–73.5] | 94.3 [89.2–96.6] | 50.4 [47.5–56.0] | 55.0 / 68.4 |
+| Static files, cached | 4 | 86.6 [83.4–87.1] | 84.6 [83.9–87.6] | 72.6 [71.7–74.3] | 85.8 / 80.0 |
+| Reverse proxy | 1 | 37.1 [36.1–38.4] | 47.9 [46.6–49.1] | 30.7 [29.5–32.7] | 18.1 / 27.1 |
+| Reverse proxy | 4 | 92.8 [80.4–95.7] | 93.4 [91.4–96.4] | 92.6 [69.3–94.0] | 57.3 / 65.2 |
+| Reverse proxy, cached | 1 | 69.2 [62.5–73.3] | 92.2 [88.7–95.1] | 25.7 [24.5–27.2] | 53.2 / 69.2 |
+| Reverse proxy, cached | 4 | 88.0 [86.4–88.3] | 86.9 [86.1–88.7] | 69.4 [66.9–72.3] | 87.9 / 82.2 |
+
+[Raw summary](../../benchmarks/results/external-perf-2026-12/raw/gateway.json)
+
+## TCP echo
+
+The separate Linux epoll run at `8dcf70cc` measured PACE at 106,157 req/s, Asio at 101,156 and libuv at
+91,806. PACE had the lowest p99 and libuv the lowest p50. The TCP report gives all five trials' ranges and the
+corresponding macOS comparison. [TCP echo](tcp.md)
