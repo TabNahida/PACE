@@ -61,7 +61,7 @@ struct http_dispatch : std::enable_shared_from_this<http_dispatch>
     io_context& io;
     http::handler handle;
     std::size_t active = 0;
-    std::deque<result> completed;
+    std::vector<result> completed;
     std::exception_ptr failure;
     std::function<void()> wake;
     bool open = true;
@@ -296,9 +296,10 @@ struct http_dispatch : std::enable_shared_from_this<http_dispatch>
 
     void start(
         std::int64_t id,
-        http::request request,
+        http::request&& request,
         std::shared_ptr<stream_exchange> stream,
-        std::size_t buffered_body
+        std::size_t buffered_body,
+        bool start_inline = false
     )
     {
         auto child = stream ? stream->cancellation : cancellation_source(parent.expires());
@@ -312,7 +313,15 @@ struct http_dispatch : std::enable_shared_from_this<http_dispatch>
         try
         {
             auto handler = invoke(shared_from_this(), id, std::move(request), std::move(stream), buffered_body, slot);
-            io.spawn(task_access::bind(std::move(handler), token));
+            auto bound = task_access::bind(std::move(handler), token);
+            if (start_inline)
+            {
+                scheduler_access::start_inline(io, std::move(bound));
+            }
+            else
+            {
+                io.spawn(std::move(bound));
+            }
         }
         catch (...)
         {
@@ -336,7 +345,7 @@ struct http_dispatch : std::enable_shared_from_this<http_dispatch>
             self->child_finished(slot);
             co_return;
         }
-        result finished{id, {}, {}, buffered_body};
+        result finished{id, {.content_type = {}}, {}, buffered_body};
         try
         {
             const auto token = co_await this_task::cancellation();

@@ -249,6 +249,19 @@ void io_context::spawn(task<void> work)
     }
 }
 
+void scheduler_access::start_inline(io_context& io, task<void> work)
+{
+    if (io_context::current() != &io)
+    {
+        throw std::logic_error("inline dispatch requires the running context");
+    }
+    if (io.stopped())
+    {
+        throw std::system_error(cancelled());
+    }
+    io.impl_->adopt_root(io, work, true);
+}
+
 void io_context::post(unique_function<void()> work)
 {
     if (!work)

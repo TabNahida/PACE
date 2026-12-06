@@ -114,6 +114,7 @@ struct session
     void* context;
     frame_callback begin_headers, received_frame;
     header_callback received_header;
+    indexed_callback received_indexed;
     data_callback received_data;
     close_callback closed;
     hpack encoder;
@@ -160,7 +161,8 @@ struct session
         header_callback header,
         data_callback chunk,
         frame_callback received,
-        close_callback close
+        close_callback close,
+        indexed_callback indexed
     )
         : server(is_server)
         , bounds(value)
@@ -168,6 +170,7 @@ struct session
         , begin_headers(begin)
         , received_frame(received)
         , received_header(header)
+        , received_indexed(indexed)
         , received_data(chunk)
         , closed(close)
         , preface_bytes(is_server ? 0 : client_preface.size())
@@ -307,10 +310,8 @@ struct session
         return true;
     }
 
-    void send_headers(std::int32_t id, const http::header_map& fields, std::uint8_t flags)
+    void send_header_block(std::int32_t id, std::string_view block, std::uint8_t flags)
     {
-        const auto encoded = encoder.encode(fields);
-        std::string_view block = encoded;
         bool initial = true;
         do
         {
@@ -326,7 +327,12 @@ struct session
         } while (!block.empty());
     }
 
-    bool validate_fields(const http::header_map& fields, stream& state, bool end_stream)
+    void send_headers(std::int32_t id, const http::header_map& fields, std::uint8_t flags)
+    {
+        send_header_block(id, encoder.encode(fields), flags);
+    }
+
+    bool validate_fields(const auto& fields, stream& state, bool end_stream)
     {
         bool regular = false;
         std::string_view method;
@@ -459,10 +465,55 @@ struct session
         return !end_stream || !length || *length == 0;
     }
 
-    void finish_headers(const field_section& pending)
+    void deliver_headers(const field_section& pending, auto& fields, std::size_t list_size, auto deliver)
     {
+        const auto id = pending.first.hd.stream_id;
+        auto& state = streams.at(id);
+        const bool ended = has_flag(pending.first.hd, flag_end_stream);
+        if (!validate_fields(fields, state, ended))
+        {
+            reset(id, protocol_error);
+            return;
+        }
+        if (pending.first.headers.cat == hcat_request)
+        {
+            last_processed_stream = id;
+        }
+        if (!notify(begin_headers(this, &pending.first, context)))
+        {
+            return;
+        }
+        if (!notify(deliver(this, &pending.first, fields, list_size, context)))
+        {
+            return;
+        }
+        if (notify(received_frame(this, &pending.first, context)) && ended)
+        {
+            state.remote_closed = true;
+            maybe_retire(id, state);
+        }
+    }
+
+    void finish_headers(const field_section& pending, std::string_view block)
+    {
+        if (received_indexed && !pending.discard && pending.stream_error == no_error)
+        {
+            hpack_field_block views;
+            if (decoder.decode_views(
+                    block,
+                    bounds.max_header_bytes,
+                    bounds.max_decoded_header_bytes,
+                    bounds.max_header_fields,
+                    views
+                ))
+            {
+                auto fields = std::span(views.entries).first(views.count);
+                deliver_headers(pending, fields, views.list_size, received_indexed);
+                return;
+            }
+        }
         auto decoded = decoder.decode(
-            pending.block,
+            block,
             bounds.max_header_bytes,
             bounds.max_decoded_header_bytes,
             bounds.max_header_fields,
@@ -487,30 +538,7 @@ struct session
         {
             return;
         }
-        auto& state = streams.at(id);
-        const bool ended = has_flag(pending.first.hd, flag_end_stream);
-        if (!validate_fields(decoded.fields, state, ended))
-        {
-            reset(id, protocol_error);
-            return;
-        }
-        if (pending.first.headers.cat == hcat_request)
-        {
-            last_processed_stream = id;
-        }
-        if (!notify(begin_headers(this, &pending.first, context)))
-        {
-            return;
-        }
-        if (!notify(received_header(this, &pending.first, decoded.fields, decoded.list_size, context)))
-        {
-            return;
-        }
-        if (notify(received_frame(this, &pending.first, context)) && ended)
-        {
-            state.remote_closed = true;
-            maybe_retire(id, state);
-        }
+        deliver_headers(pending, decoded.fields, decoded.list_size, received_header);
     }
 
     void append_headers(field_section& pending, const frame_header& head, std::string_view payload)
@@ -521,10 +549,16 @@ struct session
             fail(enhance_your_calm);
             return;
         }
+        if (pending.count == 1 && has_flag(head, flag_end_headers))
+        {
+            finish_headers(pending, payload);
+            section.reset();
+            return;
+        }
         pending.block.append(payload);
         if (has_flag(head, flag_end_headers))
         {
-            finish_headers(pending);
+            finish_headers(pending, pending.block);
             section.reset();
         }
     }
@@ -1065,7 +1099,7 @@ struct session
 
     bool writable(const stream& state) const
     {
-        return state.body.read_callback && !state.deferred
+        return (state.body.read_callback || !state.body.buffered.empty()) && !state.deferred
                && (state.data_finished || (send_window > 0 && state.send_window > 0));
     }
 
@@ -1117,28 +1151,42 @@ struct session
             last_fair_service = data_bytes;
         }
         std::uint32_t flags = 0;
-        const auto count =
-            item.body.read_callback(this, id, body_buffer.data(), capacity, &flags, &item.body.source, context);
-        if (count == err_deferred)
+        std::string_view payload;
+        if (!item.body.buffered.empty())
         {
-            item.deferred = true;
-            return;
+            payload = item.body.buffered.substr(0, capacity);
+            item.body.buffered.remove_prefix(payload.size());
+            if (item.body.buffered.empty())
+            {
+                flags = data_flag_eof;
+                if (!item.trailers.empty())
+                {
+                    flags |= data_flag_no_end_stream;
+                }
+            }
         }
-        if (count < 0 || std::cmp_greater(count, capacity))
+        else
         {
-            fail(internal_error);
-            return;
+            const auto count =
+                item.body.read_callback(this, id, body_buffer.data(), capacity, &flags, &item.body.source, context);
+            if (count == err_deferred)
+            {
+                item.deferred = true;
+                return;
+            }
+            if (count < 0 || std::cmp_greater(count, capacity))
+            {
+                fail(internal_error);
+                return;
+            }
+            payload = {reinterpret_cast<const char*>(body_buffer.data()), static_cast<std::size_t>(count)};
         }
+        const auto count = static_cast<std::int64_t>(payload.size());
         const bool eof = (flags & data_flag_eof) != 0;
         const bool end = eof && (flags & data_flag_no_end_stream) == 0;
         if (count != 0 || end)
         {
-            send_frame(
-                data,
-                end ? flag_end_stream : flag_none,
-                id,
-                {reinterpret_cast<const char*>(body_buffer.data()), static_cast<std::size_t>(count)}
-            );
+            send_frame(data, end ? flag_end_stream : flag_none, id, payload);
         }
         send_window -= count;
         item.send_window -= count;
@@ -1201,10 +1249,11 @@ session* create(
     header_callback header,
     data_callback chunk,
     frame_callback received,
-    close_callback closed
+    close_callback closed,
+    indexed_callback indexed
 )
 {
-    return new session(server, bounds, context, begin, header, chunk, received, closed);
+    return new session(server, bounds, context, begin, header, chunk, received, closed, indexed);
 }
 
 void del(session* state)
@@ -1451,10 +1500,24 @@ int submit_informational(session* state, std::int32_t id, const http::header_map
     return 0;
 }
 
-int submit_response(session* state, std::int32_t id, const http::header_map& fields, const data_provider* provider)
+int submit_response(
+    session* state,
+    std::int32_t id,
+    const http::header_map& fields,
+    const data_provider* provider,
+    hpack_encoding* cached
+)
 {
     auto& item = state->streams.at(id);
-    state->send_headers(id, fields, provider ? flag_none : flag_end_stream);
+    const auto flags = provider ? flag_none : flag_end_stream;
+    if (cached)
+    {
+        state->send_header_block(id, state->encoder.encode(fields, *cached), flags);
+    }
+    else
+    {
+        state->send_headers(id, fields, flags);
+    }
     if (provider)
     {
         item.body = *provider;

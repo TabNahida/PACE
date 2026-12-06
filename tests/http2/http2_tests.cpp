@@ -3464,3 +3464,98 @@ TEST_CASE("HTTP/2 servers close idle connections and reset requests that do not 
         }
     );
 }
+
+TEST_CASE("HTTP/2 buffered exchanges restart the connection idle interval")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            pace::tcp::listener listener(io, {"127.0.0.1", 0});
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(10s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    auto server = group.spawn(
+                        [&]() -> pace::task<void>
+                        {
+                            co_await pace::http2::serve_connection(
+                                co_await listener.accept(),
+                                [] { return pace::http::text("ok"); },
+                                {.idle_timeout = 250ms}
+                            );
+                        }
+                    );
+                    pace::http2::connection client(co_await pace::tcp::connect(listener.local_endpoint()), "localhost");
+                    for (int i = 0; i < 8; ++i)
+                    {
+                        auto reply = co_await client.request({.method = "GET", .target = "/"});
+                        REQUIRE(reply.body == "ok");
+                        co_await io.sleep_for(50ms);
+                    }
+                    client.close();
+                    co_await std::move(server);
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("HTTP/2 repeated response heads follow the handler's media type, length and status")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            pace::tcp::listener listener(io, {"127.0.0.1", 0});
+            auto handler = [](const pace::http::request& request)
+            {
+                if (request.target == "/empty")
+                {
+                    return pace::http::response{.status = 204};
+                }
+                return pace::http::response{
+                    .body = request.target,
+                    .content_type = std::string(request.header("accept"))
+                };
+            };
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    auto server = group.spawn(
+                        [&]() -> pace::task<void>
+                        { co_await pace::http2::serve_connection(co_await listener.accept(), handler); }
+                    );
+                    pace::http2::connection client(co_await pace::tcp::connect(listener.local_endpoint()), "localhost");
+                    for (const auto& [path, type] : std::vector<std::pair<std::string, std::string>>{
+                             {"/a", "text/plain"},
+                             {"/a", "text/plain"},
+                             {"/a", "text/plain"},
+                             {"/a", "text/html"},
+                             {"/longer", "text/html"},
+                             {"/longer", ""},
+                             {"/empty", "text/html"},
+                             {"/a", "text/plain"}
+                         })
+                    {
+                        pace::http::request request{.method = "GET", .target = path, .headers = {{"accept", type}}};
+                        const auto response = co_await client.request(std::move(request));
+                        if (path == "/empty")
+                        {
+                            CHECK(response.status == 204);
+                            CHECK(response.body.empty());
+                            CHECK(response.content_type.empty());
+                        }
+                        else
+                        {
+                            CHECK(response.status == 200);
+                            CHECK(response.body == path);
+                            CHECK(response.content_type == type);
+                            CHECK(response.header("content-length") == std::to_string(path.size()));
+                        }
+                    }
+                    client.close();
+                    co_await std::move(server);
+                }
+            );
+        }
+    );
+}

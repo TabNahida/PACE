@@ -365,6 +365,9 @@ private:
 /// Implementation support for task groups: queues a suspended coroutine on `io`. Call on the thread running `io`.
 struct scheduler_access
 {
+    /// Starts a root immediately on its owning context. A suspended root stays owned until completion.
+    static void start_inline(io_context& io, task<void> work);
+
     static void schedule(io_context& io, std::coroutine_handle<> handle)
     {
         io.schedule(handle);

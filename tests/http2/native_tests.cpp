@@ -152,6 +152,85 @@ TEST_CASE("HPACK Appendix C requests preserve the dynamic table with and without
     }
 }
 
+TEST_CASE("HPACK borrows indexed fields within the exact section and decoder limits")
+{
+    hpack decoder;
+    hpack_field_block fields;
+    const auto block = hex("82be");
+    REQUIRE_FALSE(decoder.decode_views(block, 100, 100, 2, fields));
+    REQUIRE(decoder.decode(hex("4001780179"), 100, 100, 1).error == hpack_error::none);
+    // :method GET and x: y account for 12 decoded bytes and two 32-byte field overheads.
+    REQUIRE(decoder.decode_views(block, 76, 12, 2, fields));
+    CHECK(fields.list_size == 76);
+    CHECK(fields.count == 2);
+    CHECK(fields.entries[0].value == "GET");
+    CHECK(fields.entries[1].name == "x");
+    CHECK(fields.entries[1].value == "y");
+    CHECK_FALSE(decoder.decode_views(block, 75, 12, 2, fields));
+    CHECK_FALSE(decoder.decode_views(block, 76, 11, 2, fields));
+    CHECK_FALSE(decoder.decode_views(block, 76, 12, 1, fields));
+    CHECK_FALSE(decoder.decode_views(hex("ff"), 76, 12, 2, fields));
+    const auto literal = hex("048462539d5f");
+    REQUIRE(decoder.decode_views(literal, 100, 100, 1, fields));
+    CHECK(fields.entries[0].name == ":path");
+    CHECK(fields.entries[0].value == decoder.decode(literal, 100, 100, 1).fields[0].value);
+    CHECK_FALSE(decoder.decode_views(hex("0481ff"), 100, 100, 1, fields));
+    CHECK_FALSE(decoder.decode_views(hex("140178"), 100, 100, 1, fields));
+    decoder.decoder_limit(0);
+    CHECK_FALSE(decoder.decode_views(block, 76, 12, 2, fields));
+    REQUIRE(decoder.decode(hex("20"), 100, 100, 1).error == hpack_error::none);
+    CHECK_FALSE(decoder.decode_views(block, 76, 12, 2, fields));
+}
+
+TEST_CASE("prepared HPACK fields track insertions and required table size updates")
+{
+    hpack encoder;
+    hpack decoder;
+    hpack_encoding cached;
+    const pace::http::header_map fields{{":status", "200"}, {"x", "one"}};
+    const auto round_trip = [&]
+    {
+        const auto block = encoder.encode(fields, cached);
+        auto decoded = decoder.decode(block, 1024, 1024, 2);
+        REQUIRE(decoded.error == hpack_error::none);
+        REQUIRE(decoded.fields.size() == 2);
+        CHECK(decoded.fields[1].value == "one");
+    };
+    round_trip();
+    CHECK_FALSE(cached.revision);
+    round_trip();
+    CHECK(cached.revision);
+    round_trip();
+    REQUIRE(decoder.decode(encoder.encode({{"x", "two"}}), 1024, 1024, 2).error == hpack_error::none);
+    round_trip();
+    encoder.encoder_limit(0);
+    decoder.decoder_limit(0);
+    round_trip();
+    CHECK_FALSE(cached.revision);
+    round_trip();
+}
+
+TEST_CASE("HTTP/2 drains a buffered response across window updates before its trailers")
+{
+    server h2;
+    h2.receive(frame(wire::settings, 0, 0, hex("000400000003")));
+    h2.receive(frame(wire::headers, 5, 1, get_block));
+    wire::data_provider body;
+    body.buffered = "abcdef";
+    wire::submit_trailer(h2.state.get(), 1, {{"x", "end"}});
+    wire::submit_response(h2.state.get(), 1, {{":status", "200"}}, &body);
+    CHECK(h2.send().ends_with(frame(wire::data, 0, 1, "abc")));
+    CHECK(h2.send().empty());
+    h2.receive(frame(wire::window_update, 0, 1, hex("00000003")));
+    const auto output = h2.send();
+    const auto data = frame(wire::data, 0, 1, "def");
+    REQUIRE(output.starts_with(data));
+    const auto trailers = wire::read_frame_header(std::string_view(output).substr(data.size()));
+    REQUIRE(trailers);
+    CHECK(trailers->type == wire::headers);
+    CHECK(trailers->flags == (wire::flag_end_headers | wire::flag_end_stream));
+}
+
 TEST_CASE("HPACK Appendix C responses evict dynamic entries with and without Huffman")
 {
     const std::array plain{

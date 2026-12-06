@@ -371,6 +371,11 @@ errors never reach its caller; `serve_connection()` and `async_exchange()` propa
 
 ## Flow control
 
+The server starts each buffered handler on the connection’s reactor. A handler that completes immediately can
+contribute to the current output batch. A suspended handler keeps its cancellation token and concurrency slot.
+The server copies DATA directly from the buffered response body as flow-control credit becomes available. Repeated
+responses with the same managed fields can reuse their HPACK encoding while the encoder table stays valid.
+
 [Streaming routes](../http/router.md) apply the stream's flow control to request reads and response writes.
 A handler failure before starting the response produces a 500. After the response starts, the server sends
 `RST_STREAM(INTERNAL_ERROR)`. A TCP half-close still lets completed requests send within existing credit.

@@ -222,12 +222,13 @@ void hpack::encoder_limit(std::size_t limit)
 {
     if (capacity_ != limit)
     {
+        ++revision_;
         minimum_update_ = std::min(minimum_update_.value_or(limit), limit);
         resize(limit);
     }
 }
 
-std::size_t hpack::field_hash::operator()(const field_key& key) const noexcept
+std::size_t hpack::field_hash::operator()(const indexed_field& key) const noexcept
 {
     const std::hash<std::string_view> hash;
     return hash(key.name) * 31 + hash(key.value);
@@ -261,13 +262,14 @@ void hpack::insert(const http::header_field& field, bool encoding)
     entries_.push_front(field);
     if (encoding)
     {
+        ++revision_;
         const auto& inserted = entries_.front();
-        encoded_entries_.emplace(field_key{inserted.name, inserted.value}, ++inserted_);
+        encoded_entries_.emplace(indexed_field{inserted.name, inserted.value}, ++inserted_);
     }
     size_ += bytes;
 }
 
-std::optional<hpack::field_key> hpack::lookup(std::size_t index) const
+std::optional<indexed_field> hpack::lookup(std::size_t index) const
 {
     if (index == 0)
     {
@@ -276,14 +278,69 @@ std::optional<hpack::field_key> hpack::lookup(std::size_t index) const
     if (index < static_table.size())
     {
         const auto [name, value] = static_table[index];
-        return field_key{name, value};
+        return indexed_field{name, value};
     }
     index -= static_table.size();
     if (index < entries_.size())
     {
-        return field_key{entries_[index].name, entries_[index].value};
+        return indexed_field{entries_[index].name, entries_[index].value};
     }
     return {};
+}
+
+bool hpack::decode_views(
+    std::string_view input,
+    std::size_t list_limit,
+    std::size_t decoded_limit,
+    std::size_t field_limit,
+    hpack_field_block& block
+) const
+{
+    if (require_update_ || input.size() > 256)
+    {
+        return false;
+    }
+    block.count = 0;
+    block.list_size = 0;
+    bool used_literal = false;
+    while (!input.empty())
+    {
+        const auto first = static_cast<unsigned char>(input.front());
+        const bool indexed = (first & 128) != 0;
+        if ((!indexed && (used_literal || (first & 0xf0) != 0)) || list_limit < 32
+            || block.count == std::min(field_limit, block.entries.size()))
+        {
+            return false;
+        }
+        const auto index = read_integer(input, indexed ? 7 : 4);
+        auto field = index ? lookup(*index) : std::nullopt;
+        const auto limit = std::min(list_limit - 32, decoded_limit);
+        if (!field || field->name.size() > limit)
+        {
+            return false;
+        }
+        if (!indexed)
+        {
+            block.literal.clear();
+            std::size_t size = 0;
+            if (read_string(input, &block.literal, size, limit - field->name.size()) != hpack_error::none)
+            {
+                return false;
+            }
+            field->value = block.literal;
+            used_literal = true;
+        }
+        if (field->value.size() > limit - field->name.size())
+        {
+            return false;
+        }
+        const auto bytes = field->name.size() + field->value.size();
+        block.entries[block.count++] = *field;
+        block.list_size += bytes + 32;
+        list_limit -= bytes + 32;
+        decoded_limit -= bytes;
+    }
+    return true;
 }
 
 hpack_result hpack::decode(
@@ -405,6 +462,7 @@ std::string hpack::encode(const http::header_map& fields)
         {
             write_integer(result, capacity_, 5, 32);
         }
+        ++revision_;
         minimum_update_.reset();
     }
     for (const auto& field : fields)
@@ -449,5 +507,24 @@ std::string hpack::encode(const http::header_map& fields)
         }
     }
     return result;
+}
+
+std::string_view hpack::encode(const http::header_map& fields, hpack_encoding& cached)
+{
+    if (cached.revision != revision_)
+    {
+        const auto before = revision_;
+        cached.bytes = encode(fields);
+        // Replaying an insertion or a size update would change the peer's table.
+        if (before == revision_)
+        {
+            cached.revision = revision_;
+        }
+        else
+        {
+            cached.revision.reset();
+        }
+    }
+    return cached.bytes;
 }
 } // namespace pace::http2

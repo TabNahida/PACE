@@ -2431,3 +2431,26 @@ TEST_CASE("task frames preserve extended alignment for a suspended local and a s
     CHECK(result.await_resume().value == 42);
 }
 #endif
+
+TEST_CASE("inline roots start on their owning reactor and survive suspension")
+{
+    pace::io_context io;
+    std::vector<int> order;
+    const auto child = [&]() -> pace::task<void>
+    {
+        order.push_back(1);
+        co_await io.yield();
+        order.push_back(3);
+        io.stop();
+    };
+    CHECK_THROWS_AS(pace::scheduler_access::start_inline(io, child()), std::logic_error);
+    io.post(
+        [&]
+        {
+            pace::scheduler_access::start_inline(io, child());
+            order.push_back(2);
+        }
+    );
+    io.run();
+    CHECK(order == std::vector<int>{1, 2, 3});
+}

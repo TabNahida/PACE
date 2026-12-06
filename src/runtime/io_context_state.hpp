@@ -298,7 +298,7 @@ struct io_context::implementation
     ready_queue ready;
     std::vector<task<void>::handle_type> roots;
 
-    void adopt_root(io_context& io, task<void>& work)
+    void adopt_root(io_context& io, task<void>& work, bool start_inline = false)
     {
         const auto handle = work.release();
         if (!handle)
@@ -310,7 +310,10 @@ struct io_context::implementation
         try
         {
             roots.push_back(handle);
-            ready.push_back(handle);
+            if (!start_inline)
+            {
+                ready.push_back(handle);
+            }
         }
         catch (...)
         {
@@ -323,6 +326,10 @@ struct io_context::implementation
         }
         promise.on_completion = io_context::completed;
         promise.completion_context = &io;
+        if (start_inline)
+        {
+            handle.resume();
+        }
     }
 
     std::coroutine_handle<> completed_head{};

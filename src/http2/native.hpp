@@ -2,6 +2,7 @@
 
 #include <pace/http2/protocol.hpp>
 #include "http2/frame.hpp"
+#include "http2/hpack.hpp"
 
 namespace pace::http2
 {
@@ -98,10 +99,13 @@ struct data_provider
         data_source*,
         void*
     ) = nullptr;
+    // Owned by the application stream until the native stream closes.
+    std::string_view buffered{};
 };
 
 using frame_callback = int (*)(session*, const frame*, void*);
 using header_callback = int (*)(session*, const frame*, http::header_map&, std::size_t, void*);
+using indexed_callback = int (*)(session*, const frame*, std::span<indexed_field>&, std::size_t, void*);
 using data_callback = int (*)(session*, std::uint8_t, std::int32_t, const std::uint8_t*, std::size_t, void*);
 using close_callback = int (*)(session*, std::int32_t, std::uint32_t, void*);
 
@@ -113,7 +117,8 @@ session* create(
     header_callback header,
     data_callback chunk,
     frame_callback received,
-    close_callback closed
+    close_callback closed,
+    indexed_callback indexed = nullptr
 );
 void del(session* state);
 const char* strerror(int code);
@@ -139,7 +144,13 @@ void mark_data_finished(session* state, std::int32_t id);
 int submit_settings(session* state, std::uint8_t flags, const setting* entries, std::size_t count);
 int submit_request(session* state, http::header_map fields, const data_provider* provider);
 int submit_informational(session* state, std::int32_t id, const http::header_map& fields);
-int submit_response(session* state, std::int32_t id, const http::header_map& fields, const data_provider* provider);
+int submit_response(
+    session* state,
+    std::int32_t id,
+    const http::header_map& fields,
+    const data_provider* provider,
+    hpack_encoding* cached = nullptr
+);
 int submit_trailer(session* state, std::int32_t id, http::header_map fields);
 int submit_rst_stream(session* state, std::uint8_t flags, std::int32_t id, std::uint32_t error);
 } // namespace pace::http2::wire

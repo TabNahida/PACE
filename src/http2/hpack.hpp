@@ -2,8 +2,11 @@
 
 #include <pace/http/header_map.hpp>
 
+#include <array>
+#include <cstdint>
 #include <deque>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -24,6 +27,30 @@ struct hpack_result
     std::size_t list_size = 0;
 };
 
+struct indexed_field
+{
+    std::string_view name;
+    std::string_view value;
+    static constexpr bool never_index = false;
+    bool operator==(const indexed_field&) const = default;
+};
+
+// Views remain valid until the decoder table or the literal storage changes.
+struct hpack_field_block
+{
+    std::array<indexed_field, 16> entries;
+    std::string literal;
+    std::size_t count = 0;
+    std::size_t list_size = 0;
+};
+
+// Tied to one encoder and an unchanged field list. Discard when either is replaced.
+struct hpack_encoding
+{
+    std::string bytes;
+    std::optional<std::uint64_t> revision;
+};
+
 class hpack
 {
 public:
@@ -34,6 +61,15 @@ public:
     void require_table_update();
     void decoder_limit(std::size_t limit);
     void encoder_limit(std::size_t limit);
+    // Compact, read-only blocks can borrow indexed fields and names. The single literal slot also
+    // handles an unindexed, changing field such as :path without constructing an owned header map.
+    bool decode_views(
+        std::string_view input,
+        std::size_t list_limit,
+        std::size_t decoded_limit,
+        std::size_t field_limit,
+        hpack_field_block& block
+    ) const;
     hpack_result decode(
         std::string_view input,
         std::size_t list_limit,
@@ -42,28 +78,23 @@ public:
         bool keep_fields = true
     );
     std::string encode(const http::header_map& fields);
+    std::string_view encode(const http::header_map& fields, hpack_encoding& cached);
 
 private:
-    struct field_key
-    {
-        std::string_view name;
-        std::string_view value;
-        bool operator==(const field_key&) const = default;
-    };
-
-    std::optional<field_key> lookup(std::size_t index) const;
+    std::optional<indexed_field> lookup(std::size_t index) const;
     void resize(std::size_t capacity);
 
     struct field_hash
     {
-        std::size_t operator()(const field_key& key) const noexcept;
+        std::size_t operator()(const indexed_field& key) const noexcept;
     };
 
     void evict();
     void insert(const http::header_field& field, bool encoding = false);
     std::deque<http::header_field> entries_;
-    std::unordered_map<field_key, std::size_t, field_hash> encoded_entries_;
+    std::unordered_map<indexed_field, std::size_t, field_hash> encoded_entries_;
     std::size_t inserted_ = 0;
+    std::uint64_t revision_ = 0;
     std::size_t size_ = 0;
     std::size_t capacity_ = 4096;
     std::size_t limit_ = 4096;

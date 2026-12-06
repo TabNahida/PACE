@@ -1805,10 +1805,8 @@ task<bool> run_server(
             {
                 std::rethrow_exception(dispatch->failure);
             }
-            while (!dispatch->completed.empty())
+            for (auto& result : dispatch->completed)
             {
-                auto result = std::move(dispatch->completed.front());
-                dispatch->completed.pop_front();
                 state.buffered -= result.buffered_body;
                 auto found = state.streams.find(result.id);
                 if (found == state.streams.end())
@@ -1860,6 +1858,7 @@ task<bool> run_server(
                 }
                 progress = true;
             }
+            dispatch->completed.clear();
             if (std::exchange(dispatch->stream_activity, false))
             {
                 for (auto& [id, stream] : state.streams)

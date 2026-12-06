@@ -59,10 +59,20 @@ inline void write_frame(
     std::string_view payload
 )
 {
-    append_uint(bytes, static_cast<std::uint32_t>(payload.size()), 3);
-    bytes.push_back(static_cast<char>(type));
-    bytes.push_back(static_cast<char>(flags));
-    append_uint(bytes, static_cast<std::uint32_t>(id), 4);
+    const auto length = payload.size();
+    const auto stream = static_cast<std::uint32_t>(id);
+    const char header[] = {
+        static_cast<char>(length >> 16),
+        static_cast<char>(length >> 8),
+        static_cast<char>(length),
+        static_cast<char>(type),
+        static_cast<char>(flags),
+        static_cast<char>(stream >> 24),
+        static_cast<char>(stream >> 16),
+        static_cast<char>(stream >> 8),
+        static_cast<char>(stream)
+    };
+    bytes.append(header, sizeof(header));
     bytes.append(payload);
 }
 } // namespace pace::http2::wire

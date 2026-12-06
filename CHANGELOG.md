@@ -22,6 +22,12 @@
 - The HTTP/1 client copies a complete fixed-length body directly out of the receive buffer and reuses that
   buffer to encode bodyless requests. The server can reuse one small response buffer per worker.
 - Uncached static files skip cache-key construction and reuse the formatted modification date when timestamps match.
+- HTTP/2 starts buffered handlers on the connection’s reactor and writes each DATA payload directly from the
+  response body into its output batch. Small header blocks can borrow HPACK table entries during validation,
+  and repeated managed response fields can reuse their encoding. With eight streams per connection on the Linux
+  comparison host, one-worker plaintext throughput rose from 164k to 240k requests/s for 64-byte bodies and
+  from 130k to 174k requests/s for 4 KiB bodies.
+
 - The HTTP servers run a handler with less work per request. HTTP/1, HTTP/2 and HTTP/3 lend the handler and the
   request to the call, so a buffered handler refers to both instead of moving the request through every router and
   adapter layer and taking a reference to itself; calling a `handler` or `router` directly still gives the task its
