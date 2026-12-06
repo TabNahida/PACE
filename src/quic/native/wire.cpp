@@ -118,13 +118,13 @@ header inspect(bytes datagram, std::size_t short_cid_size)
     return h;
 }
 
-buffer prefix(kind type, std::uint32_t version, bytes destination, bytes source, std::size_t tail_capacity)
+buffer prefix(kind type, std::uint32_t version, bytes destination, bytes source, std::size_t tail_capacity, buffer out)
 {
     if (destination.size() > 255 || source.size() > 255)
     {
         throw std::invalid_argument("invalid CID length");
     }
-    buffer out;
+    out.clear();
     if (type == kind::application)
     {
         out.reserve(1 + destination.size() + tail_capacity);

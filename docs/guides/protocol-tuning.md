@@ -33,7 +33,9 @@ use port zero and `local_endpoint()` in tests. Tune the backlog explicitly throu
 
 For native QUIC on Linux, compare the default UDP batching and offload against
 `PACE_QUIC_UDP=mmsg` and `PACE_QUIC_UDP=single` using the same peers and path MTU.
-Keep the configured I/O backend in the benchmark record. [I/O backend settings](../reference/runtime/io-backends.md).
+Record the I/O backend and the confirmed UDP payload size from `connection.statistics().path_mtu`.
+A loopback response can fit in one datagram even when the same response needs several on Ethernet.
+The qlog event `quic:mtu_updated` shows when the connection confirmed a larger probe. [I/O backend settings](../reference/runtime/io-backends.md).
 
 ## DNS and TLS
 

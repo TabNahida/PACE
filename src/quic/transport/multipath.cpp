@@ -102,12 +102,12 @@ path_view connection_state::route_for(std::uint32_t id) const
 
 std::size_t connection_state::largest_send_mtu() const
 {
-    auto mtu = zero_abandoned || responding_to_migration() ? base_mtu : pmtu.current;
+    auto mtu = zero_abandoned ? base_mtu : send_mtu(0);
     for (const auto& [id, p] : paths)
     {
         if (usable(id))
         {
-            mtu = std::max(mtu, p.recovery.pmtu.current);
+            mtu = std::max(mtu, send_mtu(id));
         }
     }
     return mtu;
@@ -125,7 +125,7 @@ sched::path_candidate connection_state::select_path(std::size_t budget, stamp no
         }
         auto& r = recovery_for(id);
         const auto& cc = controller_for(id);
-        const auto packet_bytes = std::min(budget, send_mtu(id));
+        const auto packet_bytes = indivisible ? budget : std::min(budget, packetization_mtu(id));
         auto ready = r.next_send <= now ? stamp{} : r.next_send;
         if (budget && (r.output_blocked || r.batch_blocked || r.in_flight() + packet_bytes > cc.window(cc.controller)))
         {

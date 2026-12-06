@@ -1,5 +1,7 @@
 #include "quic/native/wire.hpp"
 
+#include <algorithm>
+
 namespace pace::quic::wire
 {
 namespace
@@ -86,6 +88,11 @@ frame read_frame(reader& r, kind level)
     switch (f.type)
     {
         case 0:
+        {
+            const auto end = std::ranges::find_if(r.rest, [](auto b) { return b != std::byte{0}; });
+            r.rest = r.rest.subspan(static_cast<std::size_t>(end - r.rest.begin()));
+            break;
+        }
         case 1:
         case max_path_id:
         case paths_blocked:

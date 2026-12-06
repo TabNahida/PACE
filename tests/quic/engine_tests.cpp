@@ -1951,6 +1951,101 @@ TEST_CASE("QUIC rechecks congestion after waiting to submit a UDP datagram")
     );
 }
 
+TEST_CASE("jumbo QUIC datagrams count against the socket writer's existing byte budget")
+{
+    using namespace quic::detail;
+    pace::io_context io;
+    paced_test_connection test(io);
+    auto& output = *test.owner->port.output;
+    output.writing = true;
+    constexpr std::size_t size = 32 * ethernet_payload;
+    for (std::size_t i = 0; i < socket_output::limit / 32; ++i)
+    {
+        REQUIRE(test.owner->send(test.state->peer, buffer(size)));
+    }
+    CHECK(output.packets.size() == socket_output::limit / 32);
+    CHECK_FALSE(test.owner->send(test.state->peer, buffer(1)));
+    test.owner->close();
+    CHECK(output.jumbo_slots == 0);
+}
+
+TEST_CASE("QUIC reuses completed packet storage within a fixed per-socket budget")
+{
+    using namespace quic::detail;
+    socket_output output;
+    buffer sent(1472, std::byte{0xf3});
+    const auto* address = sent.data();
+    output.recycle(sent);
+    CHECK(output.cached == 1);
+    CHECK(output.take_buffer(2049).empty());
+    auto packet = quic::wire::prefix(kind::application, quic::wire::v1, {}, {}, 1000, output.take_buffer(1001));
+    CHECK(packet.data() == address);
+    CHECK(packet == buffer{std::byte{0x40}});
+    CHECK(output.cached == 0);
+    const auto maximum = output.sent_buffers.size();
+    for (std::size_t i = 0; i < maximum + 1; ++i)
+    {
+        buffer small(64);
+        output.recycle(small);
+    }
+    CHECK(output.cached == maximum);
+    auto first = output.take_buffer(64);
+    REQUIRE_FALSE(first.empty());
+    buffer jumbo(16384);
+    output.recycle(jumbo);
+    CHECK(output.cached == maximum - 1);
+}
+
+TEST_CASE("QUIC confirms each jumbo probe before increasing the packet size")
+{
+    using namespace quic::detail;
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            paced_test_connection test(io);
+            auto& c = *test.state;
+            c.queued = c.confirmed = true;
+            c.remote.max_udp = 1300;
+            c.start_mtu(0, false, true);
+            CHECK(c.pmtu.ceiling == 1300);
+            c.remote.max_udp = 65527;
+            c.start_mtu(0, false, true);
+            REQUIRE(c.pmtu.ceiling == 1472);
+            c.pmtu.ceiling = c.pmtu.upper = 20000; // Model a larger interface and a smaller peer limit.
+            for (auto target : {1252U, 1472U, 2944U, 5888U, 11776U, 20000U})
+            {
+                REQUIRE(c.pmtu.target == target);
+                c.next_send = {};
+                c.probe_mtu<false>(0, clock::now());
+                REQUIRE(c.pmtu.packet_number);
+                while (c.primary_port().output->writing)
+                {
+                    co_await io.yield();
+                }
+                REQUIRE(test.writer->sent.back() == target);
+                CHECK(c.in_flight() == target);
+                const auto number = *c.pmtu.packet_number;
+                quic::wire::frame ack{};
+                ack.ranges.push_back({number + 1, number + 1});
+                c.ack_mtu(0, ack, clock::now());
+                CHECK(c.pmtu.current < target);
+                ack.ranges.front() = {number, number};
+                c.ack_mtu(0, ack, clock::now());
+                CHECK(c.pmtu.current == target);
+            }
+            CHECK(c.pmtu.state == mtu_discovery::phase::complete);
+            test.controller().window = 8192;
+            CHECK(c.packetization_mtu(0) == 8192);
+            CHECK(c.send_mtu(0) == 20000);
+            for (unsigned i = 0; i < mtu_discovery::max_probes; ++i)
+            {
+                c.lost_large_packet(0, 8192);
+            }
+            CHECK(c.pmtu.current == base_mtu);
+        }
+    );
+}
+
 TEST_CASE("QUIC PMTU attempts start at submission and use definitive size evidence")
 {
     using namespace quic::detail;
@@ -5307,6 +5402,32 @@ TEST_CASE("native server rejects CRYPTO data left at Initial after the ClientHel
             }
         }
     );
+}
+
+TEST_CASE("QUIC contiguous STREAM delivery respects the shared fragment limit and duplicate offsets")
+{
+    using namespace quic::detail;
+    pace::io_context io;
+    paced_test_connection test(io, role::server);
+    auto& c = *test.state;
+    c.local.max_uni = 4;
+    auto stream = c.stream_for(2);
+    stream->fragments.limit = 1;
+    auto& shared = *stream->fragments.shared;
+    shared = 1;
+    quic::wire::frame frame{};
+    frame.type = 0x0a;
+    frame.id = 2;
+    frame.data = pace::as_bytes("ab");
+    CHECK_THROWS_AS(c.stream_frame(frame, false), quic::wire::error);
+    CHECK(stream->fragments.next == 0);
+    shared = 0;
+    c.stream_frame(frame, false);
+    frame.data = pace::as_bytes("abcd");
+    c.stream_frame(frame, false);
+    CHECK(pace::as_string_view(stream->ready) == "abcd");
+    CHECK(stream->fragments.next == 4);
+    CHECK(shared == 0);
 }
 
 TEST_CASE("native stream ID gaps a peer leaves stay within its stream limit")

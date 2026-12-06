@@ -106,6 +106,7 @@ task<void> receive_packets(std::weak_ptr<engine> weak, socket_binding port)
             {
                 batch[i].storage = std::span(batch_storage).subspan(i * storage.size(), storage.size());
             }
+            udp::receive_batch receiver(batch);
             const bool readiness = port.native_udp->context().backend() == io_backend::epoll;
             bool drained = false;
             std::size_t received_since_yield = 0;
@@ -115,7 +116,7 @@ task<void> receive_packets(std::weak_ptr<engine> weak, socket_binding port)
                 {
                     co_await udp::batch_access::wait_readable(*port.native_udp);
                 }
-                auto count = udp::batch_access::try_receive(*port.native_udp, batch);
+                auto count = udp::batch_access::try_receive(*port.native_udp, receiver);
                 drained = count < batch.size();
                 if (!count)
                 {
@@ -313,7 +314,7 @@ bool message_too_large(const std::error_code& error)
 std::size_t send_batch(engine& owner, const socket_binding& socket, udp::batch_mode mode)
 {
     const auto& packets = socket.output->packets;
-    if (!socket.native_udp || packets.size() < 2)
+    if (!socket.native_udp)
     {
         return 0;
     }
@@ -349,7 +350,7 @@ std::size_t send_batch(engine& owner, const socket_binding& socket, udp::batch_m
                 return sent;
             }
         }
-        if (count > 1)
+        if (count != 0)
         {
             return udp::batch_access::try_send(*socket.native_udp, ready, false);
         }
@@ -385,6 +386,8 @@ task<void> send_packets(std::shared_ptr<engine> owner, socket_binding socket)
                     auto metadata = packet.quic;
                     auto connection = std::move(packet.connection);
                     const auto id = packet.path_id;
+                    output.jumbo_slots -= packet.extra_slots;
+                    output.recycle(packet.data);
                     output.packets.pop_front();
                     ++output.finished;
                     if (metadata)
@@ -409,6 +412,7 @@ task<void> send_packets(std::shared_ptr<engine> owner, socket_binding socket)
         }
 #endif
         auto packet = std::move(output.packets.front());
+        output.jumbo_slots -= packet.extra_slots;
         output.packets.pop_front();
         output.available();
         try
@@ -419,6 +423,7 @@ task<void> send_packets(std::shared_ptr<engine> owner, socket_binding socket)
                 packet,
                 sent == udp::send_access::check::rejected ? output_result::invalidated : output_result::sent
             );
+            output.recycle(packet.data);
             ++output.finished;
             owner->sent.notify();
         }
@@ -460,6 +465,7 @@ task<void> send_packets(std::shared_ptr<engine> owner, socket_binding socket)
         }
     }
     output.packets.clear();
+    output.jumbo_slots = 0;
     output.finished = output.queued;
     output.available();
     output.writing = false;
@@ -634,6 +640,7 @@ void engine::close()
     const auto clear_output = [](const socket_binding& binding)
     {
         binding.output->packets.clear();
+        binding.output->jumbo_slots = 0;
         binding.output->waiters.clear();
     };
     const auto close_binding = [&](const socket_binding& binding)
@@ -692,7 +699,8 @@ bool engine::send(
 {
     const auto& socket = via ? *via : port;
     auto& output = *socket.output;
-    if (!open || io.stopped() || output.packets.size() >= socket_output::limit)
+    const auto size = data.size();
+    if (!open || io.stopped() || !output.has_room(size))
     {
         return false;
     }
@@ -704,6 +712,11 @@ bool engine::send(
         }
         return false;
     }
+    if (!open || !output.has_room(size))
+    {
+        return false;
+    }
+    const auto extra = socket_output::extra_slots(size);
     output.packets.push_back(
         {std::move(to),
          source && !source->local_address.empty() ? std::optional(*source) : std::nullopt,
@@ -713,8 +726,10 @@ bool engine::send(
          path_mtu_limited,
          std::move(connection),
          path_id,
-         quic}
+         quic,
+         extra}
     );
+    output.jumbo_slots += extra;
     ++output.queued;
     if (!std::exchange(output.writing, true))
     {
@@ -1226,6 +1241,7 @@ connection_state::connection_state(std::shared_ptr<engine> socket)
     : owner(std::move(socket))
     , path(owner->policies.path())
     , events(owner->io)
+    , incoming_stream(owner->io)
 {
 }
 
@@ -1316,6 +1332,7 @@ void connection_state::stop()
     release_extra_sockets();
     finish_log("local", "aborted");
     timer.cancel();
+    incoming_stream.notify();
     events.notify();
 }
 

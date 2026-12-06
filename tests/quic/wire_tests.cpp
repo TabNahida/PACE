@@ -126,6 +126,24 @@ TEST_CASE("DATAGRAM lengths include framing and respect encryption levels")
     CHECK_THROWS_AS(read_frame(r, kind::application), error);
 }
 
+TEST_CASE("QUIC consumes a run of canonical PADDING without consuming the following frame")
+{
+    buffer payload(16384);
+    payload.push_back(std::byte{1});
+    payload.resize(payload.size() + 3);
+    reader input{payload};
+    REQUIRE(read_frame(input, kind::application).type == 0);
+    REQUIRE(input.rest.size() == 4);
+    CHECK(read_frame(input, kind::application).type == 1);
+    CHECK(read_frame(input, kind::application).type == 0);
+    CHECK(input.rest.empty());
+
+    const auto invalid = pace::test::bytes_of(0, 0, 0x40, 0);
+    input = {invalid};
+    CHECK(read_frame(input, kind::application).type == 0);
+    CHECK_THROWS_AS(read_frame(input, kind::application), error);
+}
+
 TEST_CASE("native QUIC decodes core frame types with exact field boundaries")
 {
     const std::vector<std::vector<std::uint8_t>> frames{

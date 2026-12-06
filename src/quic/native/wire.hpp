@@ -75,7 +75,14 @@ struct header
 };
 
 header inspect(bytes datagram, std::size_t short_cid_size);
-buffer prefix(kind type, std::uint32_t version, bytes destination, bytes source, std::size_t tail_capacity = 0);
+buffer prefix(
+    kind type,
+    std::uint32_t version,
+    bytes destination,
+    bytes source,
+    std::size_t tail_capacity = 0,
+    buffer out = {}
+);
 std::uint64_t recover_number(std::uint64_t expected, std::uint32_t truncated, unsigned width);
 
 struct plaintext

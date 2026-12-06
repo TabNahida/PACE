@@ -266,8 +266,10 @@ DATAGRAM limit. Set `transport_options::max_datagram_frame_size` on the receiver
 or listening to change that receive frame limit.
 
 Each new path starts at 1200 bytes. The first larger probe targets a 1252-byte UDP payload to allow for
-CONNECT-UDP overhead. PACE caps its search at 1472 bytes on IPv4 and 1452 on IPv6, subject to the peer's UDP
-payload limit. Three missed probes narrow the search. A result below the
+CONNECT-UDP overhead. On Linux, a native UDP socket uses the egress interface MTU and the peer's UDP payload
+limit as upper bounds. After confirming an Ethernet-sized packet, each larger probe carries at most twice
+the last confirmed payload. If the interface MTU is unavailable, the search assumes a 1500-byte link
+(1472 bytes of UDP payload on IPv4 and 1452 on IPv6). Three missed probes narrow the search. A result below the
 ceiling is revisited after ten minutes. Repeated loss of large data packets returns the sender to
 1200 bytes and restarts discovery. Reliable stream data is split to fit, and queued unreliable
 DATAGRAM frames that exceed the new limit are dropped. Probe loss alone leaves the congestion

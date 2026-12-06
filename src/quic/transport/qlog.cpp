@@ -644,11 +644,6 @@ void qlog_trace::packet(
             {
                 const auto before = reader.rest.size();
                 auto f = wire::read_frame(reader, level);
-                if (f.type == 0)
-                {
-                    auto end = std::ranges::find_if(reader.rest, [](auto b) { return b != std::byte{0}; });
-                    reader.rest = reader.rest.subspan(static_cast<std::size_t>(end - reader.rest.begin()));
-                }
                 if (frames.size() > 1)
                 {
                     frames += ',';

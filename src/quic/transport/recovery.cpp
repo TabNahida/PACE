@@ -45,8 +45,6 @@ bool loss_history::resolve(std::uint64_t order, outcome result, micros duration)
     return persistent;
 }
 
-namespace
-{
 bool insert_number(std::map<std::uint64_t, std::uint64_t>& ranges, std::uint64_t n)
 {
     // Most numbers extend or follow the newest range: update it in place.
@@ -96,7 +94,6 @@ bool insert_number(std::map<std::uint64_t, std::uint64_t>& ranges, std::uint64_t
     }
     return true;
 }
-} // namespace
 
 void packet_space::skip(std::uint64_t number)
 {
@@ -161,8 +158,14 @@ buffer packet_space::ack_frame(stamp now, std::optional<std::uint32_t> path_id, 
     }
     const auto delay = std::chrono::duration_cast<micros>(now - largest_time).count();
     const bool report = received_ecn != ecn_counts{};
-    buffer result =
-        path_id ? control({report ? wire::path_ack_ecn : wire::path_ack, *path_id}) : control({report ? 3U : 2U});
+    buffer result;
+    // Most ACKs cover one contiguous range. Leave room for the counters without growing on each field.
+    result.reserve(32 + 2 * received.size());
+    wire::varint(result, path_id ? (report ? wire::path_ack_ecn : wire::path_ack) : (report ? 3U : 2U));
+    if (path_id)
+    {
+        wire::varint(result, *path_id);
+    }
     wire::varint(result, it->second);
     wire::varint(result, static_cast<std::uint64_t>(delay) / 8);
     // At most 64 ranges are retained, so the additional range count takes one byte.
@@ -1159,7 +1162,11 @@ void connection_state::flush()
                     application_send_at = choice.ready_at;
                     break;
                 }
-                if (!fit_application_frame(s, content, send_mtu(choice.id)))
+                if (!fit_application_frame(
+                        s,
+                        content,
+                        content->unreliable ? send_mtu(choice.id) : packetization_mtu(choice.id)
+                    ))
                 {
                     continue;
                 }
@@ -1191,12 +1198,13 @@ void connection_state::flush()
                 {
                     break;
                 }
-                if (tx_level == kind::application && !fit_application_frame(s, content, send_mtu(0)))
+                if (tx_level == kind::application
+                    && !fit_application_frame(s, content, content->unreliable ? send_mtu(0) : packetization_mtu(0)))
                 {
                     continue;
                 }
                 auto [sending, count] = tx_level == kind::application && !content->unreliable
-                                            ? bundle(s, send_mtu(0) - short_header_budget)
+                                            ? bundle(s, packetization_mtu(0) - short_header_budget)
                                             : std::pair<item, std::size_t>{content, 1};
                 if (count > 1 && in_flight() + pending_packet_size(tx_level, sending) > path.window(path.controller))
                 {

@@ -295,7 +295,16 @@ void connection_state::stream_frame(const wire::frame& f, bool early)
         consumed(*s, s->highest - s->window.consumed);
         return;
     }
-    s->fragments.insert(f.offset, f.data);
+    auto& fragments = s->fragments;
+    if (f.offset == fragments.next && fragments.parts.empty() && !f.data.empty()
+        && (fragments.shared ? *fragments.shared : 0) < fragments.limit)
+    {
+        // The fragment can be delivered immediately, without allocating an interval in the reassembly map.
+        s->push_ready(buffer(f.data.begin(), f.data.end()));
+        fragments.next = end;
+        return;
+    }
+    fragments.insert(f.offset, f.data);
     for (auto part = s->fragments.pop(); !part.empty(); part = s->fragments.pop())
     {
         s->push_ready(std::move(part));
@@ -330,25 +339,7 @@ void connection_state::consumed(stream_buffer& s, std::uint64_t n)
         }
     }
     // Coalesce closed IDs by initiator and direction, so late retransmissions cannot reopen streams.
-    auto& ranges = closed_streams[s.id % 4];
-    auto first = s.id / 4;
-    auto last = first;
-    auto it = ranges.lower_bound(first);
-    if (it != ranges.end() && it->first == first + 1)
-    {
-        last = it->second;
-        it = ranges.erase(it);
-    }
-    if (it != ranges.begin())
-    {
-        auto prev = std::prev(it);
-        if (prev->second + 1 == first)
-        {
-            first = prev->first;
-            ranges.erase(prev);
-        }
-    }
-    ranges.emplace_hint(it, first, last);
+    insert_number(closed_streams[s.id % 4], s.id / 4);
     streams.erase(s.id);
 }
 
@@ -640,7 +631,11 @@ std::size_t write(stream_state& state, bytes first, bytes second = {}, bool fin 
             rest_head = rest_head.subspan(part_head.size());
             rest_tail = rest_tail.subspan(part_tail.size());
             c.send_stream(
-                s, part_head, finished && rest_head.empty() && rest_tail.empty(), kind::application, part_tail
+                s,
+                part_head,
+                finished && rest_head.empty() && rest_tail.empty(),
+                kind::application,
+                part_tail
             );
             available = packet;
         } while (!rest_head.empty() || !rest_tail.empty());

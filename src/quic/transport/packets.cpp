@@ -50,7 +50,7 @@ std::size_t connection_state::pending_packet_size(kind level, const item& conten
     const auto size =
         layout(level, cid_size, source.size(), token.size(), content->frame_size(), level == kind::initial).size();
     // STREAM data is split to the path MTU before admission.
-    return level == kind::application ? std::min(size, send_mtu(0)) : size;
+    return level == kind::application ? std::min(size, content->unreliable ? send_mtu(0) : packetization_mtu(0)) : size;
 }
 
 std::size_t connection_state::initial_payload_limit() const
@@ -195,16 +195,6 @@ bool connection_state::send_packet(
     }
     const auto& socket = probe ? probe->socket : primary_port();
     auto& r = recovery_for(path_id);
-    if (!closing && socket.output->packets.size() >= socket_output::limit)
-    {
-        if (purpose != packet_probe::validation && r.output_blocked != socket.output)
-        {
-            clear_output_waiter(path_id);
-            socket.output->waiters.emplace(std::pair{this, path_id}, weak_from_this());
-            r.output_blocked = socket.output;
-        }
-        return false;
-    }
     const auto destination_id = probe ? probe_cid : bytes(destination);
     const auto packet_size = [&](std::size_t body)
     {
@@ -250,7 +240,10 @@ bool connection_state::send_packet(
     const auto burst = socket.native_udp && pacing_time != never
                            ? pacing_batch(binding.rate(binding.controller), r.delivered, send_mtu(path_id))
                            : pacing_burst;
-    const auto available = burst - std::min(burst, r.queued_bytes);
+    // One eligible jumbo datagram may exceed the earned batch budget. Charge its full pacing interval.
+    const auto available = !r.queued_bytes
+                               ? std::max(burst, purpose == packet_probe::mtu ? r.pmtu.target : send_mtu(path_id))
+                               : burst - std::min(burst, r.queued_bytes);
     auto payload_limit = std::numeric_limits<std::uint64_t>::max();
     if (content && purpose != packet_probe::pto)
     {
@@ -265,6 +258,16 @@ bool connection_state::send_packet(
     }
     const bool includes_ack = !piggybacked_ack.empty();
     const auto size = plan.size();
+    if (!closing && !socket.output->has_room(size))
+    {
+        if (purpose != packet_probe::validation && r.output_blocked != socket.output)
+        {
+            clear_output_waiter(path_id);
+            socket.output->waiters.emplace(std::pair{this, path_id}, weak_from_this());
+            r.output_blocked = socket.output;
+        }
+        return false;
+    }
     if (level == kind::initial && size > base_mtu)
     {
         throw wire::error(0x10, "QUIC Initial exceeds the UDP payload limit");
@@ -297,7 +300,8 @@ bool connection_state::send_packet(
         level == kind::early ? chosen : version,
         destination_id,
         source,
-        plan.token + plan.length + plan.protected_size
+        plan.token + plan.length + plan.protected_size,
+        socket.output->take_buffer(size)
     );
     packet.front() |=
         std::byte{3}; // Four packet-number octets leave room for a header-protection sample even for PING.
@@ -925,6 +929,10 @@ void connection_state::receive(const wire::header& h, bytes packet, path_view ro
         discard(kind::handshake);
     }
     schedule();
+    if (!incoming.empty())
+    {
+        incoming_stream.notify();
+    }
     events.notify();
 }
 

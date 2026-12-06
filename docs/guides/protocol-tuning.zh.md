@@ -1,4 +1,4 @@
-<!-- source-hash: 3704cde424a1 -->
+<!-- source-hash: 8d373fc64c14 -->
 # 协议调优与显式控制
 
 [English](protocol-tuning.md) · [指南](README.zh.md) · [教程](../tutorial/README.zh.md) · [API 参考](../reference/README.zh.md)
@@ -27,7 +27,9 @@ TCP 允许一读一写并行，但这条规则不适用于 TLS 和 WebSocket。
 [TCP](../reference/net/tcp.zh.md) · [UDP](../reference/net/udp.zh.md) · [取消](../tutorial/09-graceful-shutdown.zh.md)。
 
 测试 Linux 上的原生 QUIC 时，用相同的对端和路径 MTU，对照默认的 UDP 批处理及卸载、
-`PACE_QUIC_UDP=mmsg` 和 `PACE_QUIC_UDP=single`。在基准记录中注明所选的 I/O 后端。
+`PACE_QUIC_UDP=mmsg` 和 `PACE_QUIC_UDP=single`。记录 I/O 后端和 `connection.statistics().path_mtu` 给出的已确认 UDP 载荷大小。
+同一个响应在回环路径上可能只需一个数据报，在以太网上却要分成多个。
+可用 qlog 的 `quic:mtu_updated` 事件查看连接何时确认了更大的探测包。
 参见 [I/O 后端设置](../reference/runtime/io-backends.zh.md)。
 
 ## DNS 与 TLS

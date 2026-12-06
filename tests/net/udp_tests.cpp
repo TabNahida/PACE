@@ -3,6 +3,9 @@
 #include "net/socket_address.hpp"
 #if defined(__linux__)
 #include "net/udp_batch.hpp"
+
+#include <net/if.h>
+#include <sys/ioctl.h>
 #endif
 #include "support/pace_test.hpp"
 
@@ -674,6 +677,28 @@ TEST_CASE("UDP result overloads distinguish empty and truncated datagrams from e
 }
 
 #if defined(__linux__)
+TEST_CASE("Linux UDP looks up the egress MTU for a bound and a wildcard source")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            using namespace pace;
+            auto receiver = udp::bind(io, {"127.0.0.1", 0});
+            auto sender = udp::bind(io, {"0.0.0.0", 0});
+            const auto target = receiver.local_endpoint();
+            ifreq loopback{};
+            REQUIRE(::if_indextoname(::if_nametoindex("lo"), loopback.ifr_name));
+            REQUIRE(::ioctl(receiver.native_handle(), SIOCGIFMTU, &loopback) == 0);
+            CHECK(
+                udp::batch_access::interface_mtu(receiver, target, nullptr) == static_cast<unsigned>(loopback.ifr_mtu)
+            );
+            const udp::packet_info info{.local_address = "127.0.0.1", .interface_index = ::if_nametoindex("lo")};
+            CHECK(udp::batch_access::interface_mtu(sender, target, &info) == static_cast<unsigned>(loopback.ifr_mtu));
+            co_return;
+        }
+    );
+}
+
 TEST_CASE("UDP batches preserve ECN, destination and datagram boundaries")
 {
     pace::run(
@@ -691,7 +716,8 @@ TEST_CASE("UDP batches preserve ECN, destination and datagram boundaries")
             require(udp::batch_access::try_send(sender, batch, false) == batch.size(), "sendmmsg prefix");
             std::array<std::array<std::byte, 32>, 2> buffers{};
             std::array slots{udp::batch_input{buffers[0]}, udp::batch_input{buffers[1]}};
-            require(udp::batch_access::try_receive(receiver, slots) == slots.size(), "recvmmsg count");
+            udp::receive_batch input(slots);
+            require(udp::batch_access::try_receive(receiver, input) == slots.size(), "recvmmsg count");
             for (std::size_t i = 0; i < slots.size(); ++i)
             {
                 const auto& slot = slots[i];
@@ -704,6 +730,11 @@ TEST_CASE("UDP batches preserve ECN, destination and datagram boundaries")
                 require(slot.info.local_address == target.address, "batch local address");
                 require(slot.info.ecn == (i == 0 ? 2 : 0), "batch ECN");
             }
+            const auto single = std::span(batch).first(1);
+            REQUIRE(udp::batch_access::try_send(sender, single, false) == 1);
+            REQUIRE(udp::batch_access::try_receive(receiver, input) == 1);
+            CHECK(slots.front().info.ecn == 2);
+            CHECK(slots.front().received.sender.port == sender.local_endpoint().port);
             co_return;
         }
     );

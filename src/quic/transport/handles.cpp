@@ -567,7 +567,7 @@ task<stream> connection_base::accept_stream()
         {
             co_return stream(std::move(s));
         }
-        co_await state->events.wait();
+        co_await state->incoming_stream.wait();
     }
 }
 

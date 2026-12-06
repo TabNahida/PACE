@@ -963,33 +963,42 @@ task<void> batch_access::wait_readable(socket& port)
     co_await port.context_->wait_readable(port.fd_);
 }
 
-std::size_t batch_access::try_receive(socket& port, std::span<batch_input> slots)
+receive_batch::receive_batch(std::span<batch_input> inputs)
+    : slots(inputs.first(std::min(inputs.size(), native_batch_size)))
 {
-    check(*port.context_, port.fd_, true);
-    net::pending_operation guard(port.receiving_, "another UDP operation is pending in this direction");
-    std::array<net::socket_address, native_batch_size> peers;
-    std::array<message_buffer, native_batch_size> messages;
-    std::array<mmsghdr, native_batch_size> headers{};
-    slots = slots.first(std::min(slots.size(), headers.size()));
     for (std::size_t i = 0; i < slots.size(); ++i)
     {
         messages[i].prepare(peers[i], slots[i].storage.data(), slots[i].storage.size(), true);
         headers[i].msg_hdr = messages[i].header;
     }
+}
+
+std::size_t batch_access::try_receive(socket& port, receive_batch& batch)
+{
+    check(*port.context_, port.fd_, true);
+    net::pending_operation guard(port.receiving_, "another UDP operation is pending in this direction");
     // The policy falls back to receive_from, which also waits when the queue is empty.
-    const auto count = ::recvmmsg(port.fd_, headers.data(), static_cast<unsigned>(slots.size()), MSG_DONTWAIT, nullptr);
-    for (int i = 0; i < count; ++i)
+    const auto count =
+        ::recvmmsg(port.fd_, batch.headers.data(), static_cast<unsigned>(batch.slots.size()), MSG_DONTWAIT, nullptr);
+    // Restore every kernel-written length before decoding any result, including when a control message is truncated.
+    const auto received = count > 0 ? static_cast<std::size_t>(count) : 0;
+    for (std::size_t i = 0; i < received; ++i)
     {
-        const auto index = static_cast<std::size_t>(i);
-        auto& slot = slots[index];
-        auto& peer = peers[index];
-        auto& message = messages[index];
-        message.header = headers[index].msg_hdr;
-        message.decode(peer, slot.received.truncated, &slot.info);
-        slot.received.size = headers[index].msg_len;
+        auto& header = batch.headers[i].msg_hdr;
+        auto& message = batch.messages[i];
+        message.header = header;
+        header.msg_namelen = sizeof(sockaddr_storage);
+        header.msg_controllen = message.control.bytes.size();
+    }
+    for (std::size_t i = 0; i < received; ++i)
+    {
+        auto& slot = batch.slots[i];
+        auto& peer = batch.peers[i];
+        batch.messages[i].decode(peer, slot.received.truncated, &slot.info);
+        slot.received.size = batch.headers[i].msg_len;
         slot.received.sender = net::socket_endpoint<endpoint>(peer.data(), peer.length);
     }
-    return count > 0 ? static_cast<std::size_t>(count) : 0;
+    return received;
 }
 
 // UDP_SEGMENT permits a short last datagram. Each message in sendmmsg can have its own segment size and route.
@@ -1023,10 +1032,53 @@ std::size_t batch_access::segment_count(std::span<const batch_output> packets)
     return count;
 }
 
+namespace
+{
+void prepare_output(
+    message_buffer& message,
+    net::socket_address& target,
+    const batch_output& packet,
+    std::size_t group,
+    bool dual_stack
+)
+{
+    const auto bytes = packet.bytes;
+    const auto* peer = packet.peer;
+    target = net::parse_socket_address(peer->address, peer->port, peer->family, peer->scope_id);
+    if (dual_stack && target.family() == address_family::ipv4)
+    {
+        target = net::map_ipv4_address(target);
+    }
+    packet_info info;
+    if (packet.source)
+    {
+        info.local_address = packet.source->local_address;
+    }
+    if (packet.ect0)
+    {
+        info.ecn = 2;
+    }
+    if (group > 1)
+    {
+        info.segment_size = static_cast<std::uint16_t>(bytes.size());
+    }
+    encode_control(message.control, info, target.family());
+    message.prepare(target, const_cast<std::byte*>(bytes.data()), bytes.size(), false);
+}
+} // namespace
+
 std::size_t batch_access::try_send(socket& port, std::span<const batch_output> packets, bool gso)
 {
     check(*port.context_, port.fd_, true);
     net::pending_operation guard(port.sending_, "another UDP operation is pending in this direction");
+    const bool dual_stack = port.family_ == address_family::ipv6 && !port.ipv6_only_;
+    if (packets.size() == 1)
+    {
+        net::socket_address target;
+        message_buffer message;
+        prepare_output(message, target, packets.front(), 1, dual_stack);
+        return ::sendmsg(port.fd_, &message.header, MSG_DONTWAIT) >= 0 ? 1 : 0;
+    }
     std::array<net::socket_address, native_batch_size> peers;
     std::array<message_buffer, native_batch_size> messages;
     std::array<mmsghdr, native_batch_size> headers{};
@@ -1038,31 +1090,9 @@ std::size_t batch_access::try_send(socket& port, std::span<const batch_output> p
     for (std::size_t i = 0; i < packets.size() && count < headers.size();)
     {
         const auto& packet = packets[i];
-        const auto& peer = packet.peer;
-        const auto bytes = packet.bytes;
         const auto group = gso ? segment_count(packets.subspan(i)) : 1;
-        auto& target = peers[count];
-        target = net::parse_socket_address(peer->address, peer->port, peer->family, peer->scope_id);
-        if (port.family_ == address_family::ipv6 && !port.ipv6_only_ && target.family() == address_family::ipv4)
-        {
-            target = net::map_ipv4_address(target);
-        }
         auto& message = messages[count];
-        packet_info info;
-        if (packet.source)
-        {
-            info.local_address = packet.source->local_address;
-        }
-        if (packet.ect0)
-        {
-            info.ecn = 2;
-        }
-        if (group > 1)
-        {
-            info.segment_size = static_cast<std::uint16_t>(bytes.size());
-        }
-        encode_control(message.control, info, target.family());
-        message.prepare(target, const_cast<std::byte*>(bytes.data()), bytes.size(), false);
+        prepare_output(message, peers[count], packet, group, dual_stack);
         auto& header = headers[count].msg_hdr;
         header = message.header;
         if (group > 1)

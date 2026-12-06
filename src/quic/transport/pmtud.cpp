@@ -1,3 +1,4 @@
+#include "net/udp_batch.hpp"
 #include "quic/transport/state.hpp"
 
 namespace pace::quic::detail
@@ -22,9 +23,22 @@ void connection_state::start_mtu(std::uint32_t id, bool same_path, bool base_val
     const auto route = route_for(id);
     const auto old = mtu.current;
     mtu = {};
-    // An Ethernet-sized IP packet, allowing for the different IPv4/IPv6 headers.
+    unsigned link_mtu = 1500;
+#if defined(__linux__)
+    if (route.socket.can_probe_mtu && route.socket.native_udp)
+    {
+        if (const auto size = udp::batch_access::interface_mtu(*route.socket.native_udp, route.peer, route.source))
+        {
+            link_mtu = size;
+        }
+    }
+#endif
     const auto overhead = route.peer.family == address_family::ipv6 ? 48U : 28U;
-    mtu.ceiling = std::min<std::uint64_t>(1500U - overhead, remote.max_udp);
+    // No IP jumbograms. Ordinary IPv6 payloads may carry up to 65527 UDP payload bytes.
+    const auto maximum = overhead == 48 ? 65527U : 65507U;
+    const auto payload = std::clamp(link_mtu - std::min(link_mtu, overhead), static_cast<unsigned>(base_mtu), maximum);
+    mtu.ceiling = std::min<std::uint64_t>(payload, remote.max_udp);
+    mtu.ethernet = 1500U - overhead;
     // Probe enough UDP payload for a 1200-byte QUIC packet inside a CONNECT-UDP DATAGRAM.
     // 1252 needs a 1280-byte IPv4 path or a 1300-byte IPv6 path.
     mtu.first_probe = std::min(mtu.ceiling, std::size_t{1252});
@@ -77,7 +91,10 @@ static void next_mtu(mtu_discovery& mtu, stamp now)
     }
     else
     {
-        mtu.target = mtu.upper == mtu.ceiling ? mtu.upper : mtu.current + (mtu.upper - mtu.current + 1) / 2;
+        // Confirm the Ethernet plateau before growing, and keep each probe within twice the last confirmed size.
+        const auto step = mtu.current < mtu.ethernet ? mtu.ethernet : 2 * mtu.current;
+        mtu.target =
+            mtu.upper == mtu.ceiling ? std::min(mtu.upper, step) : mtu.current + (mtu.upper - mtu.current + 1) / 2;
     }
     mtu.state = phase::search;
     mtu.due = now;

@@ -42,6 +42,7 @@ constexpr std::uint32_t max_additional_paths = 8;
 constexpr std::size_t base_mtu = 1200, segment = 960, stream_window = std::size_t{256} * 1024,
                       connection_window = std::size_t{4} * 1024 * 1024;
 
+constexpr std::size_t ethernet_payload = 1472; // Largest UDP payload in a 1500-byte IPv4 packet.
 constexpr std::size_t pacing_burst = 10 * base_mtu;
 constexpr std::uint64_t nanos_per_second = 1'000'000'000;
 
@@ -56,7 +57,7 @@ inline std::chrono::nanoseconds pacing_interval(std::size_t size, std::uint64_t 
 inline std::size_t pacing_batch(std::uint64_t rate, std::uint64_t delivered, std::size_t mtu)
 {
     return static_cast<std::size_t>(
-        std::clamp<std::uint64_t>(std::min(rate / 1000, delivered), pacing_burst, 64 * mtu)
+        std::clamp<std::uint64_t>(std::min(rate / 1000, delivered), pacing_burst, 64 * std::min(mtu, ethernet_payload))
     );
 }
 
@@ -85,7 +86,7 @@ struct mtu_discovery
         complete
     };
     phase state = phase::idle;
-    std::size_t current = base_mtu, target = base_mtu, upper{}, ceiling{}, first_probe{};
+    std::size_t current = base_mtu, target = base_mtu, upper{}, ceiling{}, first_probe{}, ethernet{ethernet_payload};
     static constexpr unsigned max_probes = 3;
     std::optional<std::uint64_t> packet_number;
     std::size_t smallest_loss{};
@@ -281,6 +282,8 @@ struct loss_history
 };
 
 using ecn_counts = std::array<std::uint64_t, 3>; // ACK_ECN order: ECT(0), ECT(1), CE.
+
+bool insert_number(std::map<std::uint64_t, std::uint64_t>& ranges, std::uint64_t n);
 
 struct packet_space
 {
@@ -483,6 +486,7 @@ struct outgoing_packet
     std::weak_ptr<connection_state> connection;
     std::uint32_t path_id;
     std::optional<queued_packet> quic;
+    std::size_t extra_slots{};
 };
 
 struct cid_less
@@ -499,10 +503,44 @@ struct socket_output
 {
     static constexpr std::size_t limit = 4096;
     std::deque<outgoing_packet> packets;
+    std::size_t jumbo_slots{};
+
+    static std::size_t extra_slots(std::size_t size)
+    {
+        return size > ethernet_payload ? (size - 1) / ethernet_payload : 0;
+    }
+
+    bool has_room(std::size_t size) const
+    {
+        return packets.size() + jumbo_slots + extra_slots(size) < limit;
+    }
+
     std::map<std::pair<const connection_state*, std::uint32_t>, std::weak_ptr<connection_state>> waiters;
     // Packets ever queued, and ever finished (sent, failed or discarded); both count in queue order.
     std::uint64_t queued{}, finished{};
     bool writing{};
+
+    // Completed writes own no references into these buffers. Bound storage independently of the path MTU.
+    static constexpr std::size_t cached_capacity = 2048;
+    std::array<buffer, 64> sent_buffers{};
+    std::size_t cached{};
+
+    buffer take_buffer(std::size_t size)
+    {
+        if (!cached || size > cached_capacity)
+        {
+            return {};
+        }
+        return std::move(sent_buffers[--cached]);
+    }
+
+    void recycle(buffer& data)
+    {
+        if (cached < sent_buffers.size() && data.capacity() && data.capacity() <= cached_capacity)
+        {
+            sent_buffers[cached++] = std::move(data);
+        }
+    }
 
     void available();
 };
@@ -723,6 +761,7 @@ struct connection_state
     void retire_peer_cid(std::uint32_t path_id, std::uint64_t sequence, bool from_peer);
     std::unique_ptr<qlog_trace> log;
     pace::detail::reactor_signal events;
+    pace::detail::reactor_signal incoming_stream;
     udp::endpoint peer;
     // Path zero's local address on a wildcard-bound server port (see path_view::source).
     udp::packet_info local_source;
@@ -748,6 +787,17 @@ struct connection_state
     std::size_t send_mtu(std::uint32_t id) const
     {
         return !id && responding_to_migration() ? base_mtu : recovery_for(id).pmtu.current;
+    }
+
+    std::size_t packetization_mtu(std::uint32_t id) const
+    {
+        const auto mtu = send_mtu(id);
+        if (mtu <= ethernet_payload)
+        {
+            return mtu;
+        }
+        const auto& cc = controller_for(id);
+        return std::min<std::uint64_t>(mtu, std::max<std::uint64_t>(base_mtu, cc.window(cc.controller)));
     }
 
     std::size_t largest_send_mtu() const;
