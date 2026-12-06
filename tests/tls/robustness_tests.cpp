@@ -742,6 +742,56 @@ TEST_CASE("a server requires psk_key_exchange_modes with a PSK and the first hel
     );
 }
 
+TEST_CASE("a TLS 1.3 server packs its encrypted handshake flight within the peer's record limit")
+{
+    for (std::uint16_t limit : {16385, 64})
+    {
+        auto cc = client_config();
+        cc.version = protocol_version::tls13;
+        cc.record_size_limit = limit;
+        auto client = session::client(cc, "localhost");
+        auto server = session::server(server_config());
+        const auto flight = server.receive(client.start()).outbound;
+        wire::reader records(flight);
+        std::size_t encrypted = 0;
+        while (!records.empty())
+        {
+            const auto type = records.integer(1);
+            records.take(2);
+            const auto payload = records.vector(2);
+            if (type == 23)
+            {
+                CHECK(payload.size() <= limit + 16u);
+                ++encrypted;
+            }
+        }
+        CHECK((limit == 64 ? encrypted > 1 : encrypted == 1));
+        (void)server.receive(client.receive(flight).outbound);
+        CHECK(client.connected());
+        CHECK(server.connected());
+    }
+}
+
+TEST_CASE("ticket decryption recovers after a bad tag on either retained generation")
+{
+    using access = pace::tls::detail::ticket_keys_access;
+    ticket_keys keys;
+    const auto contents = pace::test::bytes_of(1, 2, 3);
+    const auto first = access::seal(keys, contents);
+    keys.rotate();
+    const auto second = access::seal(keys, contents);
+    for (const auto& ticket : {first, second})
+    {
+        auto corrupted = ticket;
+        corrupted.back() ^= std::byte{1};
+        CHECK_FALSE(access::open(keys, corrupted));
+        CHECK(access::open(keys, ticket) == contents);
+    }
+    keys.rotate();
+    CHECK_FALSE(access::open(keys, first));
+    CHECK(access::open(keys, second) == contents);
+}
+
 TEST_CASE("the 0-RTT single-use set remembers a ticket only while its ClientHello can be replayed")
 {
     using std::chrono::milliseconds;

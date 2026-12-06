@@ -81,7 +81,8 @@ auto connection = co_await pace::tls::connect(endpoint, "api.example.com", {.tls
   `version` can restrict TCP to one version. QUIC uses TLS 1.3. A client that allows TLS 1.2 also offers
   `rsa_pkcs1_sha256` and `rsa_pkcs1_sha384` in signature_algorithms, as RFC 8446 permits for TLS 1.2 servers; a TLS
   1.2 ServerKeyExchange signed with a scheme the ClientHello did not offer fails with `illegal_parameter`, and TLS 1.3
-  CertificateVerify never accepts PKCS #1. `record_size_limit` bounds incoming protected plaintext. The `certificate_compression` package config lists the TLS 1.3 certificate compression codecs to
+  CertificateVerify never accepts PKCS #1. `record_size_limit` bounds incoming protected plaintext. A TLS 1.3 server packs consecutive
+  encrypted handshake messages into one record when they fit the peer’s limit. The `certificate_compression` package config lists the TLS 1.3 certificate compression codecs to
   build, separated by commas, for example `"brotli,zlib"` or `"zlib,brotli,zstd"`. Clients offer all of them and
   decode any of them; servers compress with the first listed codec that the client offers.
 - **Diagnostics.** `key_log` receives NSS-format lines without a trailing newline. These contain connection
@@ -547,7 +548,8 @@ then return empty values. The accessors help pick the ticket for a connection:
 | `max_early_data()` | The largest early data the server accepts with this ticket; 0 when it accepts none |
 
 A server seals and opens tickets with a `ticket_keys` ring, set through `config::tickets`. It is not copyable and is
-safe to use from several threads. `ticket_keys(ttl)` sets the ticket lifetime, one hour by default; it must be
+safe to use from several threads. Each generation reuses its AES-GCM contexts for sealing and opening tickets.
+`ticket_keys(ttl)` sets the ticket lifetime, one hour by default; it must be
 positive and at most seven days, otherwise the constructor throws `std::invalid_argument`. `rotate()` starts a new
 key, and tickets sealed with the previous key still open until the next rotation. `lifetime()` returns the `ttl`
 given at construction. The ring also remembers which tickets were used for early data, so a ticket is accepted for

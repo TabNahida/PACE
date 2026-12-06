@@ -292,6 +292,38 @@ struct session::implementation
         }
     }
 
+    void emit_flight(buffer& outbound, std::span<handshake_message> flight)
+    {
+        while (!flight.empty())
+        {
+            auto& first = flight.front();
+            auto type = first.data.front();
+            flight = flight.subspan(1);
+            if (!client_side && first.level == encryption_level::handshake)
+            {
+                // The server's encrypted messages through Finished share one epoch. Pack whole
+                // messages that fit together. emit() fragments a large certificate independently.
+                const auto limit = send_limit();
+                while (type != std::byte{20} && !flight.empty() && flight.front().level == first.level
+                       && first.data.size() + flight.front().data.size() <= limit)
+                {
+                    type = flight.front().data.front();
+                    append(first.data, flight.front().data);
+                    flight = flight.subspan(1);
+                }
+            }
+            emit(outbound, first);
+            if (!client_side && first.level == encryption_level::handshake && type == std::byte{20})
+            {
+                write.install(tls13(), encryption_level::application);
+            }
+            if (!client_side && first.level == encryption_level::initial && type == std::byte{2})
+            {
+                compatibility_ccs(outbound);
+            }
+        }
+    }
+
     buffer update(bool request)
     {
         auto result = write.protection().seal(content_type::handshake, buffer_of(24, 0, 0, 1, request));
@@ -488,18 +520,7 @@ struct session::implementation
             {
                 compatibility_ccs(outbound);
             }
-            for (const auto& next : flight)
-            {
-                emit(outbound, next);
-                if (!client_side && next.level == encryption_level::handshake && next.data.front() == std::byte{20})
-                {
-                    write.install(*engine, encryption_level::application);
-                }
-                if (!client_side && next.level == encryption_level::initial && next.data.front() == std::byte{2})
-                {
-                    compatibility_ccs(outbound);
-                }
-            }
+            emit_flight(outbound, flight);
             if (connected())
             {
                 read.install(*engine, encryption_level::application);

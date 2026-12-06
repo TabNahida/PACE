@@ -166,6 +166,26 @@ std::uint16_t suite_id(cipher c)
     throw std::invalid_argument("invalid TLS 1.3 cipher");
 }
 
+// Only a HelloRetryRequest needs a fingerprint of the fields that must survive the retry.
+buffer retry_identity(bytes message, reader extension_fields)
+{
+    // Skip the handshake header, whose length can change on retry.
+    auto stable = copy(message.subspan(4, message.size() - 4 - extension_fields.remaining()));
+    extensions(
+        extension_fields,
+        [&](std::uint16_t type, bytes value)
+        {
+            if (type != 51 && type != 21 && type != 41 && type != 42 && type != 44)
+            {
+                // RFC 9849 section 7.1.1: the second outer hello encrypts a fresh ECH payload.
+                // Only ECHClientHelloType must stay. The inner extension carries just that byte.
+                extension(stable, type, type == 0xfe0d ? value.first(std::min<std::size_t>(value.size(), 1)) : value);
+            }
+        }
+    );
+    return digest(hash::sha256, stable);
+}
+
 // A ClientHello before framing. A padding entry (type 21) is a placeholder sized by render().
 struct hello_plan
 {
@@ -432,6 +452,10 @@ struct handshake13::implementation
         }
         groups = tls13_groups(configuration);
         suites = tls13_ciphers(configuration);
+        if (!client_side)
+        {
+            return;
+        }
         offered_suites.clear();
         for (auto c : suites)
         {
@@ -1608,14 +1632,7 @@ struct handshake13::implementation
         std::vector<std::uint16_t> sigs;
         std::vector<std::string> names;
         bool tls13 = false;
-        buffer stable;
-        append(stable, client_random);
-        vector(stable, 1, session_id);
-        integer(stable, 2, offered.size() * 2);
-        for (auto c : offered)
-        {
-            integer(stable, 2, c);
-        }
+        const auto extension_fields = hello;
         std::string sni;
         bool status_requested = false;
         std::optional<std::uint16_t> compress_certificate;
@@ -1632,17 +1649,6 @@ struct handshake13::implementation
                     reject("pre_shared_key must be last");
                 }
                 psk_seen = type == 41;
-                if (type != 51 && type != 21 && type != 41 && type != 42 && type != 44)
-                {
-                    // RFC 9849 section 7.1.1: a server that did not accept ECH does not decrypt the second
-                    // ClientHelloOuter's payload, which the client encrypts afresh (section 6.1.5). Only the
-                    // ECHClientHelloType must stay; an accepted inner ClientHello carries just that byte.
-                    extension(
-                        stable,
-                        type,
-                        type == 0xfe0d ? value.first(std::min<std::size_t>(value.size(), 1)) : value
-                    );
-                }
                 reader ext(value);
                 switch (type)
                 {
@@ -1801,7 +1807,7 @@ struct handshake13::implementation
         }
         auto g = std::ranges::find_if(groups, [&](named_group group) { return keys.contains(group); });
         if (retried
-            && (!equal(first_hello_identity, digest(hash::sha256, stable)) || suite != previous_suite
+            && (!equal(first_hello_identity, retry_identity(message, extension_fields)) || suite != previous_suite
                 || keys.size() != 1 || !keys.contains(*retry_group) || !retained_psks(offer)))
         {
             reject("inconsistent second ClientHello", wire::alert_description::illegal_parameter);
@@ -1823,7 +1829,7 @@ struct handshake13::implementation
             rejected_early_before_retry = early_offered;
             early_offered = false;
             retry_group = *requested;
-            first_hello_identity = digest(hash::sha256, stable);
+            first_hello_identity = retry_identity(message, extension_fields);
             first_psks.clear();
             for (const auto& entry : offer.entries)
             {

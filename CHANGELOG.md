@@ -45,6 +45,9 @@
   group when the route and ECN marking match.
 - QUIC batches stream-count credit updates while the peer has spare slots, reducing control-only traffic on
   connections that open many short streams.
+- TLS 1.3 servers pack encrypted handshake messages into fewer records and compute the retry fingerprint only
+  for a HelloRetryRequest. TLS ticket keys reuse their AES-GCM contexts across connections. The OpenSSL backend
+  supplies the TLS 1.2 PRF parameters in one provider call.
 
 - The HTTP servers run a handler with less work per request. HTTP/1, HTTP/2 and HTTP/3 lend the handler and the
   request to the call, so a buffered handler refers to both instead of moving the request through every router and

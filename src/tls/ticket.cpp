@@ -18,25 +18,29 @@ using crypto::detail::bytes;
 
 struct generation
 {
-    std::array<std::byte, 32> key{};
+    aead encrypt, decrypt;
     std::array<std::byte, 4> prefix{};
     std::uint64_t counter{};
     std::chrono::steady_clock::time_point created = std::chrono::steady_clock::now();
 
     generation()
+        : generation(new_key())
     {
-        random_bytes(key);
-        random_bytes(prefix);
     }
 
-    generation(const generation&) = delete;
-    generation& operator=(const generation&) = delete;
-    generation(generation&&) = delete;
-    generation& operator=(generation&&) = delete;
-
-    ~generation()
+private:
+    static secret_buffer new_key()
     {
-        erase(key);
+        secret_buffer key(32);
+        random_bytes(key);
+        return key;
+    }
+
+    explicit generation(const secret_buffer& key)
+        : encrypt(cipher::aes_256_gcm, direction::encrypt, key)
+        , decrypt(cipher::aes_256_gcm, direction::decrypt, key)
+    {
+        random_bytes(prefix);
     }
 };
 
@@ -156,8 +160,7 @@ buffer ticket_keys::seal(bytes contents)
         n >>= 8;
     }
     std::ranges::copy(contents, ticket.begin() + 12);
-    aead cipher(cipher::aes_256_gcm, direction::encrypt, g.key);
-    cipher.seal(std::span(ticket).first<12>(), {}, std::span(ticket).subspan(12));
+    g.encrypt.seal(std::span(ticket).first<12>(), {}, std::span(ticket).subspan(12));
     return ticket;
 }
 
@@ -168,13 +171,12 @@ std::optional<buffer> ticket_keys::open(bytes ticket) const
         return {};
     }
     std::scoped_lock lock(impl_->mutex);
-    for (const auto* gen : {impl_->current.get(), impl_->previous.get()})
+    for (auto* gen : {impl_->current.get(), impl_->previous.get()})
     {
         if (gen && std::ranges::equal(gen->prefix, ticket.first(4)))
         {
             buffer plain(ticket.begin() + 12, ticket.end());
-            aead cipher(cipher::aes_256_gcm, direction::decrypt, gen->key);
-            if (cipher.open(ticket.first<12>(), {}, plain))
+            if (gen->decrypt.open(ticket.first<12>(), {}, plain))
             {
                 plain.resize(plain.size() - 16);
                 return plain;

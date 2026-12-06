@@ -1,4 +1,4 @@
-<!-- source-hash: 592d9730d89e -->
+<!-- source-hash: fb543a26ba2b -->
 # 密码学
 
 [English](README.md) · [参考](../README.zh.md)
@@ -76,7 +76,7 @@ HKDF 的 salt 或 info 可以为空，输出最多 255 个摘要块。对两个�
 OpenSSL 的 SHA-2 扩展操作由其 HKDF 提供方执行。
 
 `tls12_prf` 接受 SHA-2 系列的 `hash`（其他哈希抛出 `std::invalid_argument`）和文本 `label`，以 `secret_buffer`
-返回 `size` 字节（`size` 为 0 时为空）。
+返回 `size` 字节（`size` 为 0 时为空）。OpenSSL 后端在一次派生调用中将标签和种子直接传给提供方的 TLS1-PRF 实现。
 
 带密钥 BLAKE2s 的两个验证函数分别要求标签恰好为 16 或 32 字节。
 验证 HMAC 时，用协议规定的长度作为预期标签长度。

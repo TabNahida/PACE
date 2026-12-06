@@ -83,7 +83,8 @@ HKDF permits an empty salt or info and up to 255 digest blocks of output. On bot
 values throw `std::length_error`. OpenSSL performs SHA-2 expansion through its HKDF provider.
 
 `tls12_prf` takes a SHA-2 `hash` (`std::invalid_argument` for another) and a text `label`, and returns `size`
-bytes (none when `size` is 0) as a `secret_buffer`.
+bytes (none when `size` is 0) as a `secret_buffer`. The OpenSSL backend passes the label and seed directly
+to the provider's TLS1-PRF implementation in a single derivation call.
 
 The keyed BLAKE2s verifiers require exactly 16 or 32 bytes respectively. For HMAC verification,
 supply the protocol's expected tag size independently of the received tag. Verification checks an

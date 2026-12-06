@@ -15,6 +15,8 @@
 #ifdef OPENSSL_IS_AWSLC
 #include <openssl/chacha.h>
 #else
+#include <openssl/core_names.h>
+#include <openssl/params.h>
 #endif
 
 namespace pace::crypto
@@ -45,21 +47,6 @@ const EVP_CIPHER* primitive(cipher algorithm)
     throw std::invalid_argument("unknown cipher");
 }
 
-#ifndef OPENSSL_IS_AWSLC
-using kdf_ptr = std::unique_ptr<EVP_PKEY_CTX, decltype(&EVP_PKEY_CTX_free)>;
-
-kdf_ptr new_kdf(int id)
-{
-    kdf_ptr ctx(EVP_PKEY_CTX_new_id(id, nullptr), EVP_PKEY_CTX_free);
-    if (!ctx)
-    {
-        throw std::runtime_error("cryptographic provider KDF unavailable");
-    }
-    check(EVP_PKEY_derive_init(ctx.get()));
-    return ctx;
-}
-#endif
-
 } // namespace
 
 std::size_t key_size(cipher algorithm)
@@ -89,16 +76,36 @@ secret_buffer tls12_prf(hash algorithm, bytes secret, std::string_view label, by
         0
     ));
 #else
-    auto ctx = new_kdf(EVP_PKEY_TLS1_PRF);
-    check(EVP_PKEY_CTX_set_tls1_prf_md(ctx.get(), openssl::sha_md(algorithm)));
-    check(EVP_PKEY_CTX_set1_tls1_prf_secret(ctx.get(), data(secret), length(secret.size())));
-    check(EVP_PKEY_CTX_add1_tls1_prf_seed(
-        ctx.get(),
-        reinterpret_cast<const unsigned char*>(label.data()),
-        length(label.size())
-    ));
-    check(EVP_PKEY_CTX_add1_tls1_prf_seed(ctx.get(), data(seed), length(seed.size())));
-    check(EVP_PKEY_derive(ctx.get(), raw(result.data()), &size));
+    // Supply both seed fragments together so the provider appends the label and seed in wire order.
+    const std::unique_ptr<EVP_KDF, decltype(&EVP_KDF_free)> prf(
+        EVP_KDF_fetch(nullptr, OSSL_KDF_NAME_TLS1_PRF, nullptr),
+        EVP_KDF_free
+    );
+    const std::unique_ptr<EVP_KDF_CTX, decltype(&EVP_KDF_CTX_free)> ctx(
+        prf ? EVP_KDF_CTX_new(prf.get()) : nullptr,
+        EVP_KDF_CTX_free
+    );
+    check(ctx != nullptr);
+    const OSSL_PARAM params[] = {
+        OSSL_PARAM_construct_utf8_string(
+            OSSL_KDF_PARAM_DIGEST,
+            const_cast<char*>(EVP_MD_get0_name(openssl::sha_md(algorithm))),
+            0
+        ),
+        OSSL_PARAM_construct_octet_string(
+            OSSL_KDF_PARAM_SECRET,
+            const_cast<unsigned char*>(data(secret)),
+            length(secret.size())
+        ),
+        OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_SEED, const_cast<char*>(label.data()), length(label.size())),
+        OSSL_PARAM_construct_octet_string(
+            OSSL_KDF_PARAM_SEED,
+            const_cast<unsigned char*>(data(seed)),
+            length(seed.size())
+        ),
+        OSSL_PARAM_construct_end()
+    };
+    check(EVP_KDF_derive(ctx.get(), raw(result.data()), size, params));
 #endif
     return result;
 }

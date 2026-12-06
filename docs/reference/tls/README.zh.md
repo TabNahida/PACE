@@ -1,4 +1,4 @@
-<!-- source-hash: 2746743142c4 -->
+<!-- source-hash: 745a1a600eb1 -->
 # TLS（`pace/tls.hpp`）
 
 [English](README.md) · [参考](../README.zh.md)
@@ -72,7 +72,8 @@ auto connection = co_await pace::tls::connect(endpoint, "api.example.com", {.tls
   `version` 可限制 TCP 的 TLS 版本，QUIC 使用 TLS 1.3。允许 TLS 1.2 的客户端还会在 signature_algorithms 中提供
   `rsa_pkcs1_sha256` 和 `rsa_pkcs1_sha384`，RFC 8446 允许为 TLS 1.2 服务端这样做；TLS 1.2 ServerKeyExchange 使用
   ClientHello 未提供的签名方案时以 `illegal_parameter` 失败，TLS 1.3 CertificateVerify 始终不接受 PKCS #1。
-  `record_size_limit` 限制入站记录保护后的明文长度。
+  `record_size_limit` 限制入站记录保护后的明文长度。TLS 1.3 服务端会把连续的加密握手消息合并到一条记录中，
+  前提是总长度不超过对端的限制。
   `certificate_compression` 包配置以逗号分隔列出要构建的 TLS 1.3 证书压缩编解码器，例如 `"brotli,zlib"` 或
   `"zlib,brotli,zstd"`。客户端提供其中全部编解码器并能解压任意一种；服务端使用列表中客户端也提供的第一个编解码器
   压缩证书。
@@ -484,6 +485,7 @@ OPTIONS 使用 0-RTT，直连请求收到 425 后会用 1-RTT 重试一次。HTT
 | `max_early_data()` | 服务端对这张票据接受的最大早期数据量；不接受时为 0 |
 
 服务端用通过 `config::tickets` 设置的 `ticket_keys` 密钥环加密和解密票据。它不可复制，可在多个线程中使用。
+每代密钥分别复用 AES-GCM 加密和解密上下文来处理票据。
 `ticket_keys(ttl)` 设置票据有效期，默认一小时；`ttl` 必须为正且不超过七天，否则构造函数抛出
 `std::invalid_argument`。`rotate()` 启用新密钥，用上一个密钥加密的票据在下次轮换之前仍可解密。`lifetime()` 返回构造时
 给出的 `ttl`。密钥环还会记录哪些票据已用于早期数据，因此在同一个密钥环中，每张票据至多被接受一次 0-RTT。
