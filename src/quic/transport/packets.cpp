@@ -48,7 +48,7 @@ std::size_t connection_state::pending_packet_size(kind level, const item& conten
                               ? peer_ids.at(candidate->cid).id.size()
                               : destination.size();
     const auto size =
-        layout(level, cid_size, source.size(), token.size(), content->data.size(), level == kind::initial).size();
+        layout(level, cid_size, source.size(), token.size(), content->frame_size(), level == kind::initial).size();
     // STREAM data is split to the path MTU before admission.
     return level == kind::application ? std::min(size, send_mtu(0)) : size;
 }
@@ -218,13 +218,15 @@ bool connection_state::send_packet(
         );
     };
 
+    const auto gather = content && payload.empty() && !content->parts.empty();
+    const auto payload_size = gather ? content->frame_size() : payload.size();
     buffer piggybacked_ack;
     if (content && (level == kind::initial || level == kind::handshake) && !s.received.empty())
     {
         // Repeat the current ACK with handshake data. Losing an ACK-only datagram
         // must not deprive a peer that received our TLS flight of an RTT sample.
         auto ack = s.ack_frame(clock::now());
-        const auto with_ack = packet_size(payload.size() + ack.size()).size();
+        const auto with_ack = packet_size(payload_size + ack.size()).size();
         if (with_ack <= base_mtu && (!server() || address_valid || sent_bytes + with_ack <= 3 * received_bytes))
         {
             piggybacked_ack = std::move(ack);
@@ -238,25 +240,28 @@ bool connection_state::send_packet(
         // Carry a pending 1-RTT ACK on outgoing data rather than in a datagram of its own. A DATAGRAM
         // frame without a length runs to the end of the packet, so it never carries one.
         auto ack = s.ack_frame(clock::now(), multipath() ? std::optional<std::uint32_t>(0) : std::nullopt);
-        if (packet_size(payload.size() + ack.size()).size() <= send_mtu(0))
+        if (packet_size(payload_size + ack.size()).size() <= send_mtu(0))
         {
             piggybacked_ack = std::move(ack);
         }
     }
     const bool paced = level == kind::application && (content || purpose == packet_probe::mtu);
+    const auto& binding = controller_for(path_id);
+    const auto burst = socket.native_udp && pacing_time != never
+                           ? pacing_batch(binding.rate(binding.controller), r.delivered, send_mtu(path_id))
+                           : pacing_burst;
+    const auto available = burst - std::min(burst, r.queued_bytes);
     auto payload_limit = std::numeric_limits<std::uint64_t>::max();
     if (content && purpose != packet_probe::pto)
     {
-        const auto& binding = controller_for(path_id);
         const auto window = binding.window(binding.controller);
         payload_limit = window - std::min(window, r.in_flight());
     }
-    auto plan = packet_size(payload.size() + piggybacked_ack.size());
-    if (!piggybacked_ack.empty()
-        && (plan.size() > payload_limit || (paced && plan.size() > pacing_burst - r.queued_bytes)))
+    auto plan = packet_size(payload_size + piggybacked_ack.size());
+    if (!piggybacked_ack.empty() && (plan.size() > payload_limit || (paced && plan.size() > available)))
     {
         piggybacked_ack.clear();
-        plan = packet_size(payload.size());
+        plan = packet_size(payload_size);
     }
     const bool includes_ack = !piggybacked_ack.empty();
     const auto size = plan.size();
@@ -268,7 +273,7 @@ bool connection_state::send_packet(
     {
         return false;
     }
-    if (paced && size > pacing_burst - r.queued_bytes)
+    if (paced && size > available)
     {
         r.batch_blocked = true;
         return false;
@@ -322,7 +327,17 @@ bool connection_state::send_packet(
     const auto pn = s.next++;
     wire::integer(packet, 4, pn);
     const auto header_size = packet.size();
-    wire::append(packet, payload);
+    if (gather)
+    {
+        for (const auto& part : content->parts)
+        {
+            wire::append(packet, part->data);
+        }
+    }
+    else
+    {
+        wire::append(packet, payload);
+    }
     wire::append(packet, piggybacked_ack);
     packet.resize(size); // Append Initial padding and the tag slot.
     buffer traced_body;
@@ -469,7 +484,6 @@ bool connection_state::send_packet(
     }
     if (content)
     {
-        const auto& binding = controller_for(path_id);
         const auto now = clock::now();
         if (idle_restart)
         {
@@ -481,7 +495,8 @@ bool connection_state::send_packet(
         {
             part->latest_packet = pn;
         }
-        auto inserted = s.sent.emplace(
+        auto inserted = s.sent.emplace_hint(
+            s.sent.end(),
             pn,
             sent_packet{
                 std::move(content),
@@ -514,10 +529,10 @@ bool connection_state::send_packet(
         }
         const auto rate = std::max<std::uint64_t>(1, binding.rate(binding.controller));
         const auto interval = pacing_interval(size, rate);
-        inserted.first->second.pacing_charge = interval;
+        inserted->second.pacing_charge = interval;
         if (pacing_time != never)
         {
-            r.next_send = pace_packet(r.next_send, pacing_time, size, rate);
+            r.next_send = pace_packet(r.next_send, pacing_time, size, rate, burst);
         }
         else
         {

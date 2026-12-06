@@ -1,4 +1,4 @@
-<!-- source-hash: a1223cf3e1ac -->
+<!-- source-hash: 0ffba374ae60 -->
 # QUIC
 
 [English](README.md) · [参考](../README.zh.md)
@@ -59,9 +59,10 @@ void authenticated(pace::quic::basic_connection<policies>& connection)
 
 默认策略为 CUBIC、恒等包变换、PACE UDP 套接字、随机 12 字节 CID、地址验证与最小 RTT 多路径调度，不使用包跟踪器。
 自定义拥塞控制器满足 `cc::controller`。回调的 [`cc::sample`](#拥塞控制) 包含字节数、发送与反馈时间、RTT、以字节每秒计的交付速率、ECN 计数和应用受限标志。
-`congestion_window()` 返回字节数，`pacing_rate()` 返回字节每秒。主路径有多个 1-RTT 帧排队时，
-节奏控制可积累最多 12,000 字节的发送额度。每条路径最多有 12,000 字节已保护的 1-RTT 数据等待 UDP 发送，
-其中包括正在进行的写入。普通数据包连同搭载的 ACK 必须满足当前拥塞窗口。使用 PACE UDP 套接字或
+`congestion_window()` 返回字节数，`pacing_rate()` 返回字节每秒。初始突发上限为 12,000 字节。
+使用 Linux 原生 UDP 套接字且主路径有多个 1-RTT 帧排队时，上限可提高到当前发送速率下一毫秒的数据量，
+并受该路径已确认交付的字节数和 64 个路径 MTU 的限制。每个包都消耗已积累的额度，
+等待 UDP 发送的已保护数据（包括正在写入的数据）计入突发上限。普通数据包连同搭载的 ACK 必须满足当前拥塞窗口。使用 PACE UDP 套接字或
 `io::injected::share` 时，PACE 在提交写入前复查窗口，等待套接字可写后也会复查。如果拥塞窗口或 MTU 在排队期间缩小，传输层释放该包占用的在途额度，并将可靠帧重新
 排队。仅含 ACK 的包和 PTO 恢复选中的探测包可以超出窗口。探测包暂时无法入队时，恢复逻辑保留已选中的探测内容，
 并在探测包入队后才增加 PTO 退避次数。可选用 `cc::new_reno`。
@@ -1035,7 +1036,7 @@ task<connection> connect(tls::config settings, udp::endpoint peer, std::string e
 - 一次流写入可将数据拆成多个帧入队，写入量受流与连接的流量控制额度以及本地缓冲区剩余空间限制。较大的写入可利用队尾已有帧留下的包内空间。
 - 不同的流相互独立地并发推进。一个监听器的所有连接以及一个连接的所有流共享同一个 UDP 套接字。
 - QUIC 使用 PACE UDP 和可取消的 `io_context` 定时器。在 Linux 上，原生 UDP 端口使用
-  `sendmmsg` 和 `recvmmsg` 批量收发，并尝试启用 UDP 分段和合并。一次发送可以包含多个分段组。每组内的对端、源地址和 ECN 标记
+  `sendmmsg` 和 `recvmmsg` 批量收发，并尝试启用 UDP 分段和合并。一次系统调用最多提交 64 个数据报，分为至多 8 组。每组内的对端、源地址和 ECN 标记
   相同，各数据报均不超过当前路径 MTU。除最后一个数据报可以较短外，其余数据报等长。如果排队期间路径 MTU 降低，超长数据包由丢包恢复重新组包。
   PMTU 探测包单独发送。可以设置 `PACE_QUIC_UDP=mmsg` 仅使用批处理，
   或设置 `PACE_QUIC_UDP=single` 逐条收发。

@@ -74,18 +74,23 @@ task<void> receive_packets(std::weak_ptr<engine> weak, socket_binding port)
                            const udp::endpoint& peer,
                            const udp::packet_info& info)
         {
-            auto bytes = std::span(reinterpret_cast<const std::byte*>(payload.data()), payload.size());
-            buffer data(bytes.begin(), bytes.end());
-            if (port.decode(port.state.get(), data))
+            buffer transformed;
+            if (port.decode)
             {
-                owner.receive<tracing>(
-                    port,
-                    peer,
-                    data,
-                    info.ecn.value_or(0),
-                    wildcard && !info.local_address.empty() ? &info : nullptr
-                );
+                transformed.assign(payload.begin(), payload.end());
+                if (!port.decode(port.state.get(), transformed))
+                {
+                    return;
+                }
+                payload = transformed;
             }
+            owner.receive<tracing>(
+                port,
+                peer,
+                payload,
+                info.ecn.value_or(0),
+                wildcard && !info.local_address.empty() ? &info : nullptr
+            );
         };
 #if defined(__linux__)
         const bool ring_receives = port.native_udp && udp::batch_access::enable_ring_receives(*port.native_udp);
@@ -101,10 +106,17 @@ task<void> receive_packets(std::weak_ptr<engine> weak, socket_binding port)
             {
                 batch[i].storage = std::span(batch_storage).subspan(i * storage.size(), storage.size());
             }
+            const bool readiness = port.native_udp->context().backend() == io_backend::epoll;
+            bool drained = false;
             std::size_t received_since_yield = 0;
             for (;;)
             {
+                if (readiness && drained)
+                {
+                    co_await udp::batch_access::wait_readable(*port.native_udp);
+                }
                 auto count = udp::batch_access::try_receive(*port.native_udp, batch);
+                drained = count < batch.size();
                 if (!count)
                 {
                     batch[0].info = {};
@@ -305,7 +317,7 @@ std::size_t send_batch(engine& owner, const socket_binding& socket, udp::batch_m
     {
         return 0;
     }
-    std::array<udp::batch_output, udp::native_batch_size> batch{};
+    std::array<udp::batch_output, udp::max_gso_segments> batch;
     std::size_t count = 0;
     for (const auto& packet : packets)
     {
@@ -534,7 +546,7 @@ void engine::inject(std::span<const std::byte> payload, udp::endpoint peer, cons
     }
     const auto* input = reinterpret_cast<const std::byte*>(payload.data());
     buffer data(input, input + payload.size());
-    if (!port.decode(port.state.get(), data))
+    if (port.decode && !port.decode(port.state.get(), data))
     {
         return;
     }
@@ -906,7 +918,7 @@ void engine::receive(
         first_dcid = h.destination;
         auto packet = datagram.first(h.size);
         datagram = datagram.subspan(h.size);
-        buffer id(h.destination.begin(), h.destination.end());
+        const auto id = h.destination;
         std::shared_ptr<connection_state> c;
         if (auto it = routes.find(id); it != routes.end())
         {
@@ -970,7 +982,7 @@ void engine::receive(
             {
                 return;
             }
-            buffer odcid = id;
+            buffer odcid(id.begin(), id.end());
             buffer retry;
             bool validated = false;
             bool from_new_token = false;
@@ -1001,7 +1013,7 @@ void engine::receive(
                                     return;
                                 }
                                 odcid.assign(original.begin(), original.end());
-                                retry = id;
+                                retry.assign(id.begin(), id.end());
                             }
                             validated = true;
                             from_new_token = !is_retry;
@@ -1086,7 +1098,7 @@ void engine::receive(
                 // Its routes hold weak references and expire with it.
                 return;
             }
-            routes[id] = c;
+            routes[buffer(id.begin(), id.end())] = c;
             handshakes.push_back(c);
         }
         if (!c || !c->open)

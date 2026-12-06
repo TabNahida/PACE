@@ -36,6 +36,9 @@
 
 - HTTP/3 queues frame headers and body bytes together in QUIC and attaches FIN to the final accepted slice.
   A server connection can reuse the encoded header section for buffered responses with identical generated fields.
+- Native Linux QUIC can send larger paced batches on paths with confirmed delivery, gather reliable frames
+  directly into a protected datagram, and resume a short request after socket readiness with fewer reactor polls.
+
 - Multiplexed protocols can queue a multi-packet QUIC stream write in one pass when flow control and local
   buffering permit it. Small queued frames can share the first packet of a larger write.
 - Linux QUIC batches several UDP segmentation groups in one send and includes a shorter final datagram in each

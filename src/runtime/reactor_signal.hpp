@@ -117,7 +117,7 @@ public:
             // have pending waiters and cancellation must still unwind them.
             if (io_context::current() == &signal.io_)
             {
-                signal.io_.yield().await_suspend(continuation);
+                scheduler_access::schedule(signal.io_, continuation);
             }
             else
             {

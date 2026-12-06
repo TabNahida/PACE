@@ -876,6 +876,52 @@ TEST_CASE("paced QUIC caps the bytes built during a flush and behind a stalled w
     );
 }
 
+TEST_CASE("native UDP batches one tick of earned QUIC pacing credit within the window")
+{
+    using namespace quic::detail;
+    pace::io_context io;
+    pace::udp::socket socket(io, {"127.0.0.1", 0});
+    paced_test_connection test(io);
+    auto& c = *test.state;
+    test.owner->port.native_udp = &socket;
+    auto& controller = test.controller();
+    constexpr std::size_t size = 1429;
+    controller.rate = 20 * size * 1000;
+    controller.window = 50 * size;
+    c.delivered = 100 * size;
+    auto expected = 20U;
+    SUBCASE("rate-limited burst")
+    {
+    }
+    SUBCASE("unmeasured path")
+    {
+        c.delivered = 0;
+        expected = pacing_burst / size;
+    }
+    SUBCASE("congestion-limited burst")
+    {
+        controller.window = 13 * size;
+        expected = 13;
+    }
+    SUBCASE("one native batch even after prolonged idle")
+    {
+        controller.rate *= 100;
+        controller.window = 100 * size;
+        expected = 64 * c.pmtu.current / size;
+    }
+    for (unsigned i = 0; i < 100; ++i)
+    {
+        test.pending(kind::application, 1400);
+    }
+    c.flush<false>();
+    CHECK(c.queued_bytes == expected * size);
+    CHECK(c.flight == c.queued_bytes);
+    controller.rate = 1000;
+    c.next_send = {};
+    c.flush<false>();
+    CHECK(c.queued_bytes == expected * size);
+}
+
 TEST_CASE("a full QUIC output queue retains the frame without charging flight or pacing")
 {
     using namespace quic::detail;
@@ -1539,6 +1585,31 @@ TEST_CASE("failed PTO admissions do not retire a multipath QUIC route")
     s.last_sent = clock::now() - 20s;
     c.timeout<false>();
     CHECK_FALSE(c.usable(1));
+}
+
+TEST_CASE("QUIC gathers reliable frames into the protected datagram and retains their individual payloads")
+{
+    using namespace quic::detail;
+    pace::io_context io;
+    paced_test_connection test(io);
+    auto& c = *test.state;
+    auto first = test.pending(kind::application, 20);
+    auto second = test.pending(kind::application, 30);
+    c.flush<false>();
+    auto& packets = c.space(kind::application);
+    REQUIRE(packets.sent.size() == 1);
+    const auto& bundled = packets.sent.begin()->second.content;
+    CHECK(bundled->data.empty());
+    REQUIRE(bundled->parts.size() == 2);
+    const auto& datagram = test.owner->port.output->packets.front().data;
+    const auto header = quic::wire::inspect(datagram, c.destination.size());
+    auto key = quic::wire::protection::initial(c.version, c.destination, false, pace::crypto::direction::decrypt);
+    const auto plain = key.open(datagram, header.number_offset, 0);
+    REQUIRE(plain);
+    auto expected = first->data;
+    quic::wire::append(expected, second->data);
+    CHECK(plain->payload == expected);
+    CHECK(bundled->frame_size() == expected.size());
 }
 
 TEST_CASE("QUIC PTO rebuilds a bundle after STOP_SENDING abandons one stream")

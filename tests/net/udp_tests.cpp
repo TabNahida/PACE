@@ -709,6 +709,35 @@ TEST_CASE("UDP batches preserve ECN, destination and datagram boundaries")
     );
 }
 
+TEST_CASE("Linux UDP submits a full GSO segment vector in one batch")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            using namespace pace;
+            auto receiver = udp::bind(io, {"127.0.0.1", 0});
+            auto sender = udp::bind(io, {"127.0.0.1", 0});
+            const auto target = receiver.local_endpoint();
+            std::array<std::byte, 65> payload{};
+            std::array<udp::batch_output, 65> packets{};
+            for (std::size_t i = 0; i < packets.size(); ++i)
+            {
+                payload[i] = static_cast<std::byte>(i);
+                packets[i] = {std::span(payload).subspan(i, 1), &target, nullptr, false, true};
+            }
+            CHECK(udp::batch_access::segment_count(packets) == 64);
+            REQUIRE(udp::batch_access::try_send(sender, packets, true) == 64);
+            for (const auto expected : std::span(payload).first(64))
+            {
+                std::array<std::byte, 1> received{};
+                const auto packet = co_await receiver.receive_from(received);
+                REQUIRE(packet.size == 1);
+                CHECK(received.front() == expected);
+            }
+        }
+    );
+}
+
 TEST_CASE("Linux UDP offload sends multiple segment sizes and short tails in queue order")
 {
     pace::run(

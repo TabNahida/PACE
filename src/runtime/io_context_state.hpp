@@ -256,6 +256,7 @@ struct io_context::implementation
     std::atomic<bool> stopping{false};
     std::atomic<bool> running{false};
     bool has_run = false;
+    bool poll_after_yield = false;
     bool cancellation_started = false;
     std::shared_ptr<cancellation_records> cancellations;
     std::mutex inbox_mutex;

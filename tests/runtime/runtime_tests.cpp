@@ -2029,6 +2029,43 @@ TEST_CASE("kqueue retains and replaces level-triggered filters")
 }
 #endif
 
+TEST_CASE("a short local continuation chain after socket readiness avoids empty polls")
+{
+    pace::io_context io;
+    datagram_pair input;
+    auto service = [&]() -> pace::task<void>
+    {
+        co_await io.wait_readable(input.sockets[0]);
+        const auto index = static_cast<std::size_t>(pace::profiling::stage::poll_nonblocking);
+        const auto before = pace::profiling::snapshot()[index].calls;
+        io.post(
+            [&, before, index]
+            {
+                io.post(
+                    [&, before, index]
+                    {
+                        CHECK(pace::profiling::snapshot()[index].calls == before);
+                        io.stop();
+                    }
+                );
+            }
+        );
+        // Leave a real interest armed while the callbacks run.
+        try
+        {
+            co_await io.wait_readable(input.sockets[1]);
+            FAIL("the idle socket became readable");
+        }
+        catch (const std::system_error& error)
+        {
+            CHECK(error.code() == std::errc::operation_canceled);
+        }
+    };
+    io.spawn(service());
+    input.send();
+    io.run();
+}
+
 TEST_CASE("poller respects its output span and one-shot delivery")
 {
     poller_output_contract();

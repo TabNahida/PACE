@@ -51,12 +51,19 @@ inline std::chrono::nanoseconds pacing_interval(std::size_t size, std::uint64_t 
     return std::chrono::nanoseconds(scaled / rate + (scaled % rate != 0));
 }
 
-// The queued byte limit also bounds credit when the controller changes its rate.
-inline stamp pace_packet(stamp next, stamp now, std::size_t size, std::uint64_t rate)
+// A batch-capable writer can spend up to one timer tick of earned credit (RFC 9002, Section 7.7).
+// Keep at most one native batch behind a stalled writer. The congestion window is checked separately.
+inline std::size_t pacing_batch(std::uint64_t rate, std::uint64_t delivered, std::size_t mtu)
+{
+    return static_cast<std::size_t>(
+        std::clamp<std::uint64_t>(std::min(rate / 1000, delivered), pacing_burst, 64 * mtu)
+    );
+}
+
+inline stamp pace_packet(stamp next, stamp now, std::size_t size, std::uint64_t rate, std::size_t burst = pacing_burst)
 {
     rate = std::max<std::uint64_t>(1, rate);
-    const auto credit =
-        std::chrono::nanoseconds((pacing_burst - std::min(size, pacing_burst)) * nanos_per_second / rate);
+    const auto credit = std::chrono::nanoseconds((burst - std::min(size, burst)) * nanos_per_second / rate);
     return std::max(next, now - credit) + pacing_interval(size, rate);
 }
 
@@ -210,8 +217,21 @@ struct transmission
     bool fin{}, done{}, queued = true, unreliable{};
     std::optional<std::uint64_t> latest_packet{};
     // A bundle carries several queued frames in one packet. Its parts are acknowledged and
-    // retransmitted individually; the bundle itself only holds the concatenated frames.
+    // retransmitted individually. Only a rebuilt PTO probe materializes the concatenation.
     std::vector<std::shared_ptr<transmission>> parts{};
+
+    std::size_t frame_size() const
+    {
+        auto size = data.size();
+        if (!size)
+        {
+            for (const auto& part : parts)
+            {
+                size += part->data.size();
+            }
+        }
+        return size;
+    }
 
     bool carries_stream_data() const
     {
@@ -465,6 +485,16 @@ struct outgoing_packet
     std::optional<queued_packet> quic;
 };
 
+struct cid_less
+{
+    using is_transparent = void;
+
+    bool operator()(bytes left, bytes right) const
+    {
+        return std::lexicographical_compare(left.begin(), left.end(), right.begin(), right.end());
+    }
+};
+
 struct socket_output
 {
     static constexpr std::size_t limit = 4096;
@@ -489,8 +519,8 @@ struct engine : std::enable_shared_from_this<engine>
     pace::detail::reactor_signal events;
     // Notified as the socket writers finish packets.
     pace::detail::reactor_signal sent;
-    std::map<buffer, std::weak_ptr<connection_state>> routes;
-    std::map<buffer, std::shared_ptr<terminal_route>> terminal;
+    std::map<buffer, std::weak_ptr<connection_state>, cid_less> routes;
+    std::map<buffer, std::shared_ptr<terminal_route>, cid_less> terminal;
     std::map<buffer, std::weak_ptr<connection_state>> reset_routes;
     // A server runs every handshake inside the engine (`handshakes`, in arrival order) and queues a connection for
     // accept() (`pending`) only once its handshake completes, so a peer that never finishes holds no place in the
@@ -574,7 +604,7 @@ struct connection_state
     std::uint64_t used_peer_id{}, active_route_id{}, next_route_id{};
     bool migrating{}, hopping{};
     std::map<std::uint32_t, multipath_route> paths;
-    std::map<buffer, std::uint32_t> path_cids;
+    std::map<buffer, std::uint32_t, cid_less> path_cids;
     std::uint32_t peer_path_limit{}, local_path_limit{};
     std::optional<std::uint32_t> reported_path_limit;
 

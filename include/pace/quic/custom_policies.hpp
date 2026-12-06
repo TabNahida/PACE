@@ -425,6 +425,12 @@ struct engine_access
                     socket->can_probe_mtu,
                     [](void* p) { return static_cast<port*>(p)->mark; }
                 };
+                if constexpr (
+                    std::is_same_v<transform_type, transform::identity> && std::is_same_v<tracer_type, trace::none>
+                )
+                {
+                    binding.decode = nullptr;
+                }
 #if defined(__linux__)
                 if constexpr (std::is_same_v<packet_io, udp::socket>)
                 {

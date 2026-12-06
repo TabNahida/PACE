@@ -371,6 +371,7 @@ others.
 | Pending waits per descriptor | 1 read-direction + 1 write-direction |
 | Work per loop turn | up to 256 each of posted callbacks, ready coroutines, due timers, due callback timers, cancellation callbacks and newly submitted tasks/callbacks |
 | Readiness events per poll | 256 |
+| Local work after a small readiness batch | up to two turns before polling again when at most eight callbacks and coroutines are ready. An explicit `yield()` gives I/O a turn. |
 | Poll timeout resolution | milliseconds, rounded up |
 
 ## See also

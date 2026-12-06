@@ -302,10 +302,11 @@ void io_context::completed(void* context, std::coroutine_handle<> handle) noexce
     p.completed_head = handle;
 }
 
-void io_context::schedule(std::coroutine_handle<> handle)
+void io_context::schedule(std::coroutine_handle<> handle, bool yielded)
 {
     check_affinity(this);
     impl_->ready.push_back(handle);
+    impl_->poll_after_yield |= yielded;
 }
 
 void io_context::yield_awaiter::await_resume()
@@ -451,6 +452,7 @@ void io_context::run_loop()
     std::deque<task<void>> new_tasks;
     std::deque<unique_function<void()>> new_posts;
     bool inbox_buffered = false;
+    unsigned local_turns = 0;
     for (;;)
     {
         profiling::scope inbox_timing(profiling::stage::inbox);
@@ -624,6 +626,17 @@ void io_context::run_loop()
             timeout = static_cast<int>(std::min<decltype(ms)>(ms, INT_MAX));
         }
         timer_timing.close();
+        // A sparse readiness notification often leads to a short chain of local work (a protocol
+        // reader, an application task, then a writer). Timers and inbox work still run each turn.
+        // Poll on explicit yield, after two turns, or as soon as another batch builds up.
+        if (local_turns && timeout == 0 && !p.poll_after_yield && !p.socket_ready_head
+            && p.ready.size() + p.posts.size() <= 8 && (!p.ready.empty() || !p.posts.empty()))
+        {
+            --local_turns;
+            continue;
+        }
+        local_turns = 0;
+        p.poll_after_yield = false;
         // Task-only loops have no descriptor readiness to collect. Inbox and
         // timers are still checked on every bounded dispatch turn above.
         if (timeout == 0 && !p.descriptor_count && p.socket_operations.empty())
@@ -636,6 +649,10 @@ void io_context::run_loop()
                 timeout == 0 ? profiling::stage::poll_nonblocking : profiling::stage::poll_blocking,
                 [&] { return p.poller.wait(events, timeout); }
             );
+            if (count && count <= 8)
+            {
+                local_turns = 2;
+            }
             profiling::scope event_timing(profiling::stage::event_dispatch);
             for (std::size_t i = 0; i < count; ++i)
             {

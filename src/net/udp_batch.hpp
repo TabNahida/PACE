@@ -6,6 +6,7 @@
 namespace pace::udp
 {
 inline constexpr std::size_t native_batch_size = 8;
+inline constexpr std::size_t max_gso_segments = 64;
 
 enum class batch_mode
 {
@@ -35,6 +36,7 @@ struct batch_access
     static batch_mode mode();
     static bool enable_ring_receives(socket& port);
     static bool enable_gro(socket& port);
+    static task<void> wait_readable(socket& port);
     static std::size_t try_receive(socket& port, std::span<batch_input> slots);
     static std::size_t segment_count(std::span<const batch_output> packets);
     static std::size_t try_send(socket& port, std::span<const batch_output> packets, bool gso);

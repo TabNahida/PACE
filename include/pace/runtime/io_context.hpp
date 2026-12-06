@@ -328,7 +328,7 @@ public:
             {
                 token = handle.promise().cancellation;
             }
-            context.schedule(handle);
+            context.schedule(handle, true);
         }
 
         void await_resume();
@@ -358,7 +358,7 @@ private:
     void cancel_wait(handle_awaiter&, std::error_code);
     bool arm(handle_awaiter&, std::coroutine_handle<>);
 #endif
-    void schedule(std::coroutine_handle<>);
+    void schedule(std::coroutine_handle<>, bool yielded = false);
     static void completed(void*, std::coroutine_handle<>) noexcept;
 };
 

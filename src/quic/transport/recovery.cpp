@@ -1007,11 +1007,6 @@ std::pair<item, std::size_t> connection_state::bundle(const packet_space& s, std
         return {first, 1};
     }
     auto combined = std::make_shared<transmission>();
-    combined->data.reserve(size);
-    for (const auto& part : parts)
-    {
-        wire::append(combined->data, part->data);
-    }
     combined->parts = std::move(parts);
     return {std::move(combined), count};
 }

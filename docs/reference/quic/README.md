@@ -68,9 +68,11 @@ The defaults are CUBIC, an identity packet transform, a PACE UDP socket, random 
 endpoint validation, minimum-RTT multipath scheduling, and no packet tracer. A custom congestion controller
 satisfies `cc::controller`. Its callbacks receive a [`cc::sample`](#congestion-control) with byte counts,
 transmission and feedback times, RTTs, delivery rate in bytes per second, ECN counters and the application-limited
-flag. `congestion_window()` returns bytes and `pacing_rate()` returns bytes per second. When multiple 1-RTT frames
-are queued on the primary path, the pacer can accumulate up to 12,000 bytes of send credit. Each path
-can have up to 12,000 bytes of protected 1-RTT data awaiting UDP, including an active write. A normal
+flag. `congestion_window()` returns bytes and `pacing_rate()` returns bytes per second. The pacer starts with a 12,000-byte burst limit.
+For backlogged primary-path 1-RTT data on a native Linux UDP socket, the limit can grow to one millisecond
+at the controller's pacing rate, bounded by the bytes already delivered on the path and by 64 path-sized
+datagrams. Each packet spends earned credit. Protected data awaiting UDP, including an active write, counts
+against the burst limit. A normal
 data packet must fit the current congestion window with any bundled ACK. With PACE UDP sockets and
 `io::injected::share`, PACE checks again before submitting the write, including after a wait for writability. If the window or MTU shrinks while a packet
 is queued, the transport releases its in-flight credit and requeues its reliable frames. ACK-only packets and
@@ -1152,7 +1154,7 @@ per-peer errors around `accept()` and the work on each connection so one peer ca
 - Distinct streams progress independently and concurrently. All connections of a listener, and all streams of
   a connection, share one UDP socket.
 - QUIC uses PACE UDP and cancellable `io_context` timers. On Linux, native UDP ports batch packets with
-  `sendmmsg` and `recvmmsg` and attempt UDP segmentation and coalescing. One send can contain several segmentation groups.
+  `sendmmsg` and `recvmmsg` and attempt UDP segmentation and coalescing. One call can submit up to 64 datagrams across at most eight segmentation groups.
   Each group shares a peer, source and ECN marking. Its datagrams fit the current path MTU and have the same
   length except for an optional shorter final datagram. If the MTU falls while packets are queued, loss recovery
   repacketizes oversized data packets. PMTU probes travel individually.

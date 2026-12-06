@@ -956,6 +956,13 @@ bool batch_access::enable_gro(socket& port)
     }
 }
 
+task<void> batch_access::wait_readable(socket& port)
+{
+    check(*port.context_, port.fd_, true);
+    net::pending_operation guard(port.receiving_, "another UDP operation is pending in this direction");
+    co_await port.context_->wait_readable(port.fd_);
+}
+
 std::size_t batch_access::try_receive(socket& port, std::span<batch_input> slots)
 {
     check(*port.context_, port.fd_, true);
@@ -997,7 +1004,7 @@ std::size_t batch_access::segment_count(std::span<const batch_output> packets)
     const auto source = [](const batch_output& p) -> std::string_view
     { return p.source ? std::string_view(p.source->local_address) : std::string_view{}; };
     std::size_t count = 1;
-    for (const auto& next : packets.subspan(1))
+    for (const auto& next : packets.first(std::min(packets.size(), max_gso_segments)).subspan(1))
     {
         const auto length = next.bytes.size();
         if (!next.segmentable || !length || length > size || count * size + length > 65507 || first.ect0 != next.ect0
@@ -1023,11 +1030,12 @@ std::size_t batch_access::try_send(socket& port, std::span<const batch_output> p
     std::array<net::socket_address, native_batch_size> peers;
     std::array<message_buffer, native_batch_size> messages;
     std::array<mmsghdr, native_batch_size> headers{};
-    std::array<iovec, native_batch_size> segments{};
-    packets = packets.first(std::min(packets.size(), headers.size()));
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init): each submitted segment is assigned below
+    std::array<iovec, max_gso_segments> segments;
+    packets = packets.first(std::min(packets.size(), segments.size()));
     std::array<std::size_t, native_batch_size> ends{};
     std::size_t count = 0;
-    for (std::size_t i = 0; i < packets.size();)
+    for (std::size_t i = 0; i < packets.size() && count < headers.size();)
     {
         const auto& packet = packets[i];
         const auto& peer = packet.peer;
