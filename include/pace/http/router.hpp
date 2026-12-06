@@ -38,6 +38,10 @@ public:
     /// implementation and `incoming` alive until the returned task completes, so the task may refer to both.
     virtual task<response> call(request& incoming, bool borrowed) const = 0;
 
+    // Used inside a running server handler task that has already checked cancellation. It can start the
+    // application task directly because dispatch owns both the implementation and the request across suspension.
+    task<response> (*start_async)(const handler_base&, request&&) = nullptr;
+
     /// The streaming function to run after the head of `incoming`, or null to buffer the request.
     [[nodiscard]] virtual const streaming_function* stream_for(const request&) const
     {
@@ -338,6 +342,10 @@ public:
     explicit buffered_handler(Function function)
         : function_(std::move(function))
     {
+        if constexpr (std::is_same_v<decltype(invoke(*this, std::declval<request&&>())), task<response>>)
+        {
+            start_async = &buffered_handler::invoke;
+        }
     }
 
     task<response> call(request& incoming, bool borrowed) const override

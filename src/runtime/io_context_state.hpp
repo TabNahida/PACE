@@ -5,6 +5,7 @@
 #include "runtime/poller.hpp"
 #include "runtime/profiling.hpp"
 #include "runtime/ready_queue.hpp"
+#include "runtime/reactor_allocator.hpp"
 #include "runtime/socket_io.hpp"
 
 #include <algorithm>
@@ -75,7 +76,7 @@ struct io_context::cancellation_records
     record* first = nullptr;
     record* last = nullptr;
     std::atomic<bool> pending{false};
-    std::map<std::uint64_t, record> entries;
+    std::map<std::uint64_t, record, std::less<>, reactor_allocator<std::pair<const std::uint64_t, record>>> entries;
     std::uint64_t next_id = 0;
 
     explicit cancellation_records(pace::poller& wake_poller)

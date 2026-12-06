@@ -44,7 +44,7 @@ int ignore_data(wire::session*, std::uint8_t, std::int32_t, const std::uint8_t*,
     return 0;
 }
 
-int ignore_close(wire::session*, std::int32_t, std::uint32_t, void*)
+int ignore_close(wire::session*, std::int32_t, wire::stream&, std::uint32_t, void*)
 {
     return 0;
 }
@@ -55,9 +55,23 @@ struct server
 {
     std::unique_ptr<wire::session, decltype(&wire::del)> state;
 
-    explicit server(limits bounds = {}, wire::frame_callback received = ignore_frame)
+    explicit server(
+        limits bounds = {},
+        wire::frame_callback received = ignore_frame,
+        wire::indexed_callback indexed = nullptr
+    )
         : state(
-              wire::create(true, bounds, nullptr, ignore_frame, ignore_header, ignore_data, received, ignore_close),
+              wire::create(
+                  true,
+                  bounds,
+                  nullptr,
+                  ignore_frame,
+                  ignore_header,
+                  ignore_data,
+                  received,
+                  ignore_close,
+                  indexed
+              ),
               wire::del
           )
     {
@@ -633,4 +647,127 @@ TEST_CASE("the shared Huffman decoder preserves partial output and rejects EOS a
     CHECK(size == 0);
     CHECK(decode_huffman("\xff\xff\xff\xff", nullptr, size, 0) == string_error::invalid_encoding);
     CHECK(size == 0);
+}
+
+TEST_CASE("gathered HTTP/2 DATA survives stream retirement and short writes within every slice")
+{
+    server h2;
+    std::string expected;
+    wire::output_batch batch;
+    for (const auto id : {1, 3, 5})
+    {
+        h2.receive(frame(wire::headers, 5, id, get_block));
+        auto& stream = wire::open_streams(h2.state.get()).at(id);
+        stream.outgoing.assign(4096, static_cast<char>(id));
+        wire::data_provider provider{.buffered = stream.outgoing};
+        wire::submit_response(h2.state.get(), id, {{":status", "200"}}, &provider);
+        expected += frame(wire::headers, wire::flag_end_headers, id, hex("88"));
+    }
+    for (const auto id : {1, 3, 5})
+    {
+        expected += frame(wire::data, wire::flag_end_stream, id, std::string(4096, static_cast<char>(id)));
+    }
+    wire::take_output(h2.state.get(), batch);
+    REQUIRE(wire::open_streams(h2.state.get()).empty());
+    REQUIRE(batch.bodies.size() == 3);
+    REQUIRE(batch.size() == expected.size());
+    for (std::size_t offset = 0; offset < batch.size(); ++offset)
+    {
+        std::array<std::string_view, 2> parts;
+        auto position = offset;
+        const auto count = batch.buffers(offset, parts);
+        REQUIRE(count > 0);
+        for (const auto part : std::span(parts).first(count))
+        {
+            REQUIRE(part == std::string_view(expected).substr(position, part.size()));
+            position += part.size();
+        }
+    }
+}
+
+TEST_CASE("gathered DATA counts toward the HTTP/2 output limit before another frame is admitted")
+{
+    limits bounds;
+    bounds.max_queued_output_bytes = 5500;
+    server h2(bounds);
+    for (const auto id : {1, 3})
+    {
+        h2.receive(frame(wire::headers, 5, id, get_block));
+        auto& stream = wire::open_streams(h2.state.get()).at(id);
+        stream.outgoing.assign(4096, 'x');
+        wire::data_provider provider{.buffered = stream.outgoing};
+        wire::submit_response(h2.state.get(), id, {{":status", "200"}}, &provider);
+    }
+    wire::output_batch batch;
+    wire::take_output(h2.state.get(), batch);
+    CHECK(batch.bodies.empty());
+    CHECK(batch.payload_bytes == 0);
+    CHECK(wire::output_blocked(h2.state.get()));
+    REQUIRE(wire::read_frame_header(batch.bytes));
+    CHECK(wire::read_frame_header(batch.bytes)->type == wire::goaway);
+}
+
+TEST_CASE("repeated request fields respect stream flags, priority overrides and HPACK table changes")
+{
+    const auto indexed =
+        +[](wire::session*, const wire::frame*, std::span<indexed_field>&, std::size_t, void*) { return 0; };
+    server h2({}, ignore_frame, indexed);
+    const auto send = [&](int id, int flags, std::string_view block)
+    { h2.receive(frame(wire::headers, static_cast<std::uint8_t>(flags), id, block)); };
+    // Insert content-length: 1 at dynamic index 62, then use it on successive open requests.
+    send(1, 4, std::string(get_block) + hex("5c0131"));
+    const auto replay = std::string(get_block) + hex("be");
+    send(3, 4, replay);
+    h2.receive(frame(wire::priority_update, 0, 0, hex("00000005") + "u=1"));
+    send(5, 4, replay);
+    auto& streams = wire::open_streams(h2.state.get());
+    REQUIRE(streams.at(5).content_length == 1);
+    CHECK(streams.at(5).priority.urgency == 1);
+    send(7, 5, replay);
+    CHECK_FALSE(streams.contains(7));
+    // An insertion changes the meaning of the same compressed octets.
+    send(9, 4, std::string(get_block) + hex("5c0132"));
+    send(11, 4, replay);
+    CHECK(streams.at(11).content_length == 2);
+    CHECK(wire::connection_error(h2.state.get()) == wire::no_error);
+}
+
+TEST_CASE("a TCP batch keeps its granted DATA prefix after a reset releases the unsent suffix")
+{
+    server h2;
+    h2.receive(frame(wire::settings, 0, 0, hex("000400000080")));
+    (void)h2.send();
+    h2.receive(frame(wire::headers, 5, 1, get_block));
+    auto& stream = wire::open_streams(h2.state.get()).at(1);
+    stream.outgoing = std::string(128, 'a') + std::string(512, 'b');
+    wire::data_provider provider{.buffered = stream.outgoing};
+    wire::submit_response(h2.state.get(), 1, {{":status", "200"}}, &provider);
+    wire::output_batch first;
+    wire::take_output(h2.state.get(), first);
+    REQUIRE(first.bodies.size() == 1);
+    CHECK(first.bodies.front().bytes() == std::string(128, 'a'));
+    h2.receive(frame(wire::window_update, 0, 1, hex("00000040")));
+    wire::output_batch second;
+    wire::take_output(h2.state.get(), second);
+    REQUIRE(second.bodies.size() == 1);
+    CHECK(second.bodies.front().owner == first.bodies.front().owner);
+    h2.receive(frame(wire::rst_stream, 0, 1, hex("00000008")));
+    REQUIRE(wire::open_streams(h2.state.get()).empty());
+    CHECK(first.bodies.front().bytes() == std::string(128, 'a'));
+    CHECK(second.bodies.front().bytes() == std::string(64, 'b'));
+}
+
+TEST_CASE("acknowledging a smaller HPACK table invalidates a previously validated request block")
+{
+    const auto indexed =
+        +[](wire::session*, const wire::frame*, std::span<indexed_field>&, std::size_t, void*) { return 0; };
+    limits bounds;
+    bounds.max_dynamic_table_bytes = 0;
+    server h2(bounds, ignore_frame, indexed);
+    h2.receive(frame(wire::headers, 5, 1, get_block));
+    h2.receive(frame(wire::headers, 5, 3, get_block));
+    REQUIRE(wire::connection_error(h2.state.get()) == wire::no_error);
+    h2.receive(frame(wire::settings, wire::flag_ack, 0));
+    h2.receive(frame(wire::headers, 5, 5, get_block));
+    h2.check_goaway(wire::compression_error);
 }

@@ -373,8 +373,12 @@ errors never reach its caller; `serve_connection()` and `async_exchange()` propa
 
 The server starts each buffered handler on the connection’s reactor. A handler that completes immediately can
 contribute to the current output batch. A suspended handler keeps its cancellation token and concurrency slot.
-The server copies DATA directly from the buffered response body as flow-control credit becomes available. Repeated
-responses with the same managed fields can reuse their HPACK encoding while the encoder table stays valid.
+On plaintext TCP, a frame header and its flow-controlled slice of a buffered body can travel in one vectored
+write. The batch retains ownership through partial writes or a stream reset. Each batch can retain up to
+64 KiB of body storage, also bounded by `max_queued_output_bytes`. Larger allocations supply their granted
+bytes through the contiguous frame buffer. The server can reuse validated fields for an
+identical initial request block while the HPACK decoder state and END_STREAM flag match. Repeated responses
+with the same managed fields can reuse their encoding while the encoder table stays valid.
 
 [Streaming routes](../http/router.md) apply the stream's flow control to request reads and response writes.
 A handler failure before starting the response produces a 500. After the response starts, the server sends

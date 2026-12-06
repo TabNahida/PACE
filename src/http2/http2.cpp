@@ -25,6 +25,7 @@
 #include <utility>
 #if !defined(_WIN32)
 #include <sys/socket.h>
+#include <sys/uio.h>
 #endif
 
 namespace pace::http2
@@ -100,21 +101,48 @@ public:
         }
     }
 
-    std::size_t write(std::string_view bytes)
+    std::size_t write(const wire::output_batch& batch, std::size_t offset)
     {
         check();
+        // POSIX guarantees at least 16 iovecs per sendmsg.
+        std::array<std::string_view, 16> parts;
+        auto count_parts = batch.buffers(offset, parts);
+#ifdef _WIN32
+        std::array<WSABUF, 16> buffers; // NOLINT(cppcoreguidelines-pro-type-member-init): filled below.
+#else
+        std::array<iovec, 16> buffers; // NOLINT(cppcoreguidelines-pro-type-member-init): filled below.
+#endif
+        for (std::size_t i = 0; i < count_parts; ++i)
+        {
+            auto* bytes = const_cast<char*>(parts[i].data()); // Socket send APIs borrow read-only storage.
+#ifdef _WIN32
+            const auto size = std::min<std::size_t>(parts[i].size(), INT_MAX);
+            buffers[i] = {static_cast<ULONG>(size), bytes};
+            if (size < parts[i].size())
+            {
+                count_parts = i + 1;
+            }
+#else
+            buffers[i] = {bytes, parts[i].size()};
+#endif
+        }
         for (;;)
         {
+#ifdef _WIN32
+            DWORD sent = 0;
+            const auto status =
+                ::WSASend(native_handle(), buffers.data(), static_cast<DWORD>(count_parts), &sent, 0, nullptr, nullptr);
+            const auto count = status == 0 ? static_cast<std::int64_t>(sent) : -1;
+#else
+            msghdr message{};
+            message.msg_iov = buffers.data();
+            message.msg_iovlen = static_cast<decltype(message.msg_iovlen)>(count_parts);
             int flags = 0;
 #if defined(MSG_NOSIGNAL)
             flags = MSG_NOSIGNAL;
 #endif
-            const auto count = ::send(
-                native_handle(),
-                bytes.data(),
-                static_cast<int>(std::min<std::size_t>(bytes.size(), INT_MAX)),
-                flags
-            );
+            const auto count = ::sendmsg(native_handle(), &message, flags);
+#endif
             if (count >= 0)
             {
                 blocked_write_ = false;
@@ -473,24 +501,6 @@ void check_combined_headers(const fields& headers, const fields& trailers, const
     }
 }
 
-struct stream_state
-{
-    std::shared_ptr<http::stream_exchange> flow;
-    std::shared_ptr<http::pool_request> job;
-    http::request request;
-    http::response response{.content_type = {}};
-    std::string outgoing;
-    fields trailers;
-    std::size_t offset = 0, header_bytes = 0, header_fields = 0, decoded_bytes = 0, result_index = 0;
-    std::size_t buffered = 0, trailer_bytes = 0, trailer_fields = 0, informational = 0;
-    std::size_t sent_header_bytes = 0, sent_header_fields = 0;
-    std::uint16_t authority_default_port = 0;
-    std::string_view::size_type authority_index = std::string_view::npos;
-    std::chrono::steady_clock::time_point opened = std::chrono::steady_clock::now();
-    bool wire_closed = false;
-    bool incoming_complete = false, trailer_block = false, final_status = false, replied = false, resetting = false;
-};
-
 struct request_fields
 {
     fields headers, trailers;
@@ -525,7 +535,15 @@ struct session
     io_context::timer_handle first_head_timer;
     // Server timeouts (server_options).
     std::optional<std::chrono::milliseconds> idle_timeout, request_timeout;
-    std::map<int32_t, stream_state> streams;
+    // Only exchanges still delivering input or finishing a handler after wire retirement live here.
+    std::map<int32_t, stream_state> lingering;
+    std::size_t application_streams = 0;
+
+    wire::stream_table& streams() const
+    {
+        return wire::open_streams(native);
+    }
+
     std::deque<int32_t> ready;
     response_head cached_head;
     std::vector<http::response> responses;
@@ -632,10 +650,11 @@ struct session
             pointer,
             [&](session& self)
             {
+                auto& state = *frame->application;
                 if (self.server && frame->headers.cat == wire::hcat_request)
                 {
-                    auto& state = self.streams[frame->hd.stream_id];
-                    std::size_t open = self.streams.size();
+                    state.opened = std::chrono::steady_clock::now();
+                    const auto open = ++self.application_streams;
                     if (self.accepted >= self.bounds.max_requests_per_connection
                         || open > self.bounds.max_concurrent_streams)
                     {
@@ -644,15 +663,7 @@ struct session
                     }
                     ++self.accepted;
                     state.request.version = "HTTP/2";
-                    state.request.method.clear();
-                    state.request.target.clear();
                 }
-                auto found = self.streams.find(frame->hd.stream_id);
-                if (found == self.streams.end())
-                {
-                    throw http::protocol_error("unexpected HTTP/2 stream");
-                }
-                auto& state = found->second;
                 state.decoded_bytes = 0;
                 state.trailer_block = frame->headers.cat == wire::hcat_headers && (self.server || state.final_status);
                 if (!self.server && !state.trailer_block)
@@ -745,7 +756,7 @@ struct session
             [&](session& self)
             {
                 const auto id = frame->hd.stream_id;
-                auto& state = self.streams.at(id);
+                auto& state = *frame->application;
                 if (state.resetting)
                 {
                     return;
@@ -776,14 +787,14 @@ struct session
             pointer,
             [&](session& self)
             {
-                auto& state = self.streams.at(id);
+                auto& state = self.streams().at(id);
                 auto& body = self.server ? state.request.body : state.response.body;
                 const bool too_large =
                     state.flow ? !state.flow->accepts(size) : size > self.bounds.max_body_bytes - body.size();
                 const bool buffer_full =
                     self.server && !state.flow && size > self.bounds.max_buffered_body_bytes - self.buffered;
                 if (state.resetting || too_large || buffer_full
-                    || (!self.server && state.request.method != "CONNECT" && state.response.status == 205 && size != 0))
+                    || (!self.server && !state.connect_request && state.response.status == 205 && size != 0))
                 {
                     check(wire::consume_connection(self.native, size));
                     if (!state.resetting)
@@ -838,8 +849,8 @@ struct session
                 }
                 if (frame->hd.type == wire::rst_stream)
                 {
-                    const auto found = self.streams.find(frame->hd.stream_id);
-                    if (found != self.streams.end() && found->second.flow && !found->second.resetting
+                    const auto found = self.streams().find(frame->hd.stream_id);
+                    if (found != self.streams().end() && found->second.flow && !found->second.resetting
                         && found->second.flow->tunneled)
                     {
                         found->second.flow->failure = std::make_exception_ptr(
@@ -852,7 +863,7 @@ struct session
                 {
                     return;
                 }
-                auto& state = self.streams.at(frame->hd.stream_id);
+                auto& state = *frame->application;
                 if (state.resetting)
                 {
                     return;
@@ -927,7 +938,7 @@ struct session
                     {
                         state.flow->end_input();
                     }
-                    else if (self.server && state.request.method != "CONNECT")
+                    else if (self.server && !frame->application->connect_request)
                     {
                         self.ready.push_back(frame->hd.stream_id);
                     }
@@ -936,18 +947,16 @@ struct session
         );
     }
 
-    static int closed(wire::session*, int32_t id, uint32_t error, void* pointer)
+    static int closed(wire::session*, int32_t id, wire::stream& state, uint32_t error, void* pointer)
     {
         return callback(
             pointer,
             [&](session& self)
             {
-                auto found = self.streams.find(id);
-                if (found == self.streams.end())
+                if (self.server && state.opened == std::chrono::steady_clock::time_point{})
                 {
-                    return;
+                    return; // The initial field section never reached the application.
                 }
-                auto& state = found->second;
                 const auto tunnel_failure = state.flow ? state.flow->failure : std::exception_ptr{};
                 if (!self.server)
                 {
@@ -1009,12 +1018,13 @@ struct session
                     {
                         // Wire completion and delivery to the coroutine are distinct events.
                         state.wire_closed = true;
+                        self.lingering.emplace(id, std::move(static_cast<stream_state&>(state)));
                         return;
                     }
                     self.discard_input(state);
                 }
                 std::erase(self.ready, id);
-                self.streams.erase(found);
+                --self.application_streams;
             }
         );
     }
@@ -1040,7 +1050,7 @@ struct session
 
     void stop_datagram_tunnels()
     {
-        for (auto& [id, stream] : streams)
+        for (auto& [id, stream] : streams())
         {
             if (stream.flow && stream.flow->datagram_protocol && !stream.resetting && !stream.wire_closed)
             {
@@ -1256,7 +1266,8 @@ struct session
         // Reserve the predicted client stream id so the provider's state has
         // a stable address before the first mem_send call.
         const auto predicted = static_cast<int32_t>(wire::get_next_stream_id(native));
-        auto& state = streams[predicted];
+        auto& state = streams()[predicted];
+        ++application_streams;
         state.job = job;
         if (streaming)
         {
@@ -1273,7 +1284,7 @@ struct session
             state.sent_header_bytes += field.name.size() + field.value.size() + 32;
         }
         wire::data_provider provider{};
-        provider.source.ptr = &state;
+        provider.source.ptr = static_cast<stream_state*>(&state);
         provider.read_callback = provide;
         const bool has_provider = streaming || !state.outgoing.empty() || !state.trailers.empty();
         const auto id = wire::submit_request(native, std::move(fields.headers), has_provider ? &provider : nullptr);
@@ -1300,20 +1311,18 @@ struct session
         check(wire::submit_informational(native, id, headers));
     }
 
-    void respond(int32_t id, http::response& result, bool streaming = false)
+    void respond(int32_t id, wire::stream& state, http::response& result, bool streaming = false)
     {
-        auto& state = streams.at(id);
-        if (result.status < 200 || result.status > 599 || !valid_value(result.content_type))
+        if (result.status < 200 || result.status > 599 || (result.status == 204 && !valid_value(result.content_type)))
         {
             throw std::invalid_argument("invalid HTTP/2 response");
         }
-        const bool tunnel = state.request.method == "CONNECT" && result.status < 300;
+        const bool tunnel = state.connect_request && result.status < 300;
         const bool no_body =
-            !tunnel
-            && (state.request.method == "HEAD" || result.status == 204 || result.status == 205 || result.status == 304);
+            !tunnel && (state.head_request || result.status == 204 || result.status == 205 || result.status == 304);
         std::optional<std::uint64_t> length = streaming ? state.flow->declared : std::optional(result.body.size());
-        if ((state.request.method == "HEAD" || result.status == 304) && result.representation_length
-            && result.status != 204 && result.status != 205)
+        if ((state.head_request || result.status == 304) && result.representation_length && result.status != 204
+            && result.status != 205)
         {
             length = result.representation_length;
         }
@@ -1353,9 +1362,15 @@ struct session
         if (!no_body)
         {
             state.outgoing = std::move(result.body);
-            add_headers(state.trailers, result.trailers, bounds, field_kind::trailer);
+            if (!result.trailers.empty())
+            {
+                add_headers(state.trailers, result.trailers, bounds, field_kind::trailer);
+            }
         }
-        check_combined_headers(headers, state.trailers, bounds);
+        if (!state.trailers.empty())
+        {
+            check_combined_headers(headers, state.trailers, bounds);
+        }
         if (streaming)
         {
             for (const auto& field : headers)
@@ -1365,7 +1380,7 @@ struct session
             state.sent_header_fields = headers.size();
         }
         wire::data_provider provider{};
-        provider.source.ptr = &state;
+        provider.source.ptr = static_cast<stream_state*>(&state);
         provider.read_callback = provide;
         const bool has_provider = !no_body && (streaming || !state.outgoing.empty() || !state.trailers.empty());
         if (!streaming && !state.outgoing.empty())
@@ -1398,18 +1413,19 @@ struct session
         {
             const auto id = static_cast<int32_t>(result.id);
             buffered -= result.buffered_body;
-            auto found = streams.find(id);
-            if (found == streams.end() || found->second.resetting)
+            if (const auto closed = lingering.find(id); closed != lingering.end())
+            {
+                discard_input(closed->second);
+                lingering.erase(closed);
+                --application_streams;
+                continue;
+            }
+            auto found = streams().find(id);
+            if (found == streams().end() || found->second.resetting)
             {
                 continue;
             }
             auto& stream = found->second;
-            if (stream.wire_closed)
-            {
-                discard_input(stream);
-                streams.erase(found);
-                continue;
-            }
             if (result.malformed_capsule)
             {
                 reset(id, stream, wire::protocol_error);
@@ -1436,18 +1452,10 @@ struct session
                 {
                     stream.flow->discard_response();
                 }
-                respond(id, result.response);
+                respond(id, stream, result.response);
             }
         }
         dispatch->completed.clear();
-    }
-
-    // Copy engine-owned frame data before the next mem_send call. Batching
-    // reduces syscall/TLS-record overhead. The 64 KiB batching threshold may
-    // be exceeded by the final frame; protocol/message limits bound that frame.
-    void output(std::string& bytes)
-    {
-        wire::take_output(native, bytes);
     }
 
     void receive(std::span<const char> input)
@@ -1476,7 +1484,7 @@ struct pump
     session& state;
     Driver& driver;
     std::array<char, 64 * 1024> input{};
-    std::string output;
+    std::conditional_t<std::same_as<Driver, tcp_driver>, wire::output_batch, std::string> output;
     std::size_t offset = 0;
     bool eof = false;
     bool timeout = false;
@@ -1539,12 +1547,22 @@ struct pump
         bool progress = false;
         if (offset == output.size())
         {
-            state.output(output);
+            wire::take_output(state.native, output);
             offset = 0;
         }
         if (offset < output.size() && driver.write_allowed())
         {
-            const auto count = driver.write(std::string_view(output).substr(offset));
+            const auto count = [&]
+            {
+                if constexpr (std::same_as<Driver, tcp_driver>)
+                {
+                    return driver.write(output, offset);
+                }
+                else
+                {
+                    return driver.write(std::string_view(output).substr(offset));
+                }
+            }();
             offset += count;
             progress = progress || count != 0;
         }
@@ -1670,7 +1688,8 @@ task<void> finish_transport(
 #endif
             ;
         // Once exchanges are complete, a reset during transport close cannot undo the peer's graceful GOAWAY.
-        if (!reset || !state.streams.empty() || (state.server && (!state.goaway || state.peer_error != wire::no_error)))
+        if (!reset || state.application_streams != 0
+            || (state.server && (!state.goaway || state.peer_error != wire::no_error)))
         {
             throw;
         }
@@ -1775,22 +1794,23 @@ task<void> pooled_impl(
             {
                 break;
             }
-            for (auto it = state.streams.begin(); it != state.streams.end();)
+            for (auto it = state.lingering.begin(); it != state.lingering.end();)
             {
-                auto& [id, stream] = *it++;
-                if (stream.wire_closed)
+                auto& [id, stream] = *it;
+                if (stream.job->abandoned || stream.flow->input.empty())
                 {
-                    if (stream.job->abandoned || stream.flow->input.empty())
-                    {
-                        state.discard_input(stream);
-                        state.streams.erase(id);
-                    }
-                    else
-                    {
-                        state.return_credit(id, stream);
-                    }
-                    continue;
+                    state.discard_input(stream);
+                    it = state.lingering.erase(it);
+                    --state.application_streams;
                 }
+                else
+                {
+                    state.return_credit(id, stream);
+                    ++it;
+                }
+            }
+            for (auto& [id, stream] : state.streams())
+            {
                 if (!stream.resetting && stream.job->abandoned)
                 {
                     state.reset(id, stream, wire::cancel);
@@ -1818,14 +1838,14 @@ task<void> pooled_impl(
                 state.stop_datagram_tunnels();
             }
             // Retiring the last wire-closed stream can make GOAWAY ready without any more socket activity.
-            if (pool.drain_requested && pool.jobs.empty() && state.streams.empty() && !terminating)
+            if (pool.drain_requested && pool.jobs.empty() && state.application_streams == 0 && !terminating)
             {
                 check(wire::terminate_session(state.native, wire::no_error));
                 terminating = true;
             }
             for (const auto& job : pool.jobs)
             {
-                if (state.streams.size() >= bounds.max_concurrent_streams)
+                if (state.application_streams >= bounds.max_concurrent_streams)
                 {
                     break;
                 }
@@ -1996,7 +2016,11 @@ task<void> drive_server(
         state.finish_handlers();
         if (std::exchange(dispatch.stream_activity, false))
         {
-            for (auto& [id, stream] : state.streams)
+            for (auto& [id, stream] : state.lingering)
+            {
+                state.return_credit(id, stream);
+            }
+            for (auto& [id, stream] : state.streams())
             {
                 if (!stream.flow || stream.resetting)
                 {
@@ -2004,10 +2028,7 @@ task<void> drive_server(
                 }
                 auto& flow = *stream.flow;
                 state.return_credit(id, stream);
-                if (stream.wire_closed)
-                {
-                    continue;
-                }
+
                 while (!flow.informational.empty())
                 {
                     state.inform(id, flow.informational.front());
@@ -2015,7 +2036,7 @@ task<void> drive_server(
                 }
                 if (flow.head)
                 {
-                    state.respond(id, *flow.head, true);
+                    state.respond(id, stream, *flow.head, true);
                     flow.head.reset();
                 }
                 if (std::exchange(flow.resume, false))
@@ -2048,7 +2069,7 @@ task<void> drive_server(
             }
             progress = true;
         }
-        const bool idle = state.idle_timeout && !state.goaway && state.streams.empty() && !dispatch.active;
+        const bool idle = state.idle_timeout && !state.goaway && state.application_streams == 0 && !dispatch.active;
         // Rescan only when the timer fired, the connection became busy or idle, or a stream opened while nothing
         // was armed: a later stream's deadline never precedes an armed one.
         const bool opened = std::exchange(scanned, state.accepted) != state.accepted;
@@ -2062,9 +2083,9 @@ task<void> drive_server(
             auto next = std::chrono::steady_clock::time_point::max();
             if (state.request_timeout)
             {
-                for (auto& [id, stream] : state.streams)
+                for (auto& [id, stream] : state.streams())
                 {
-                    if (stream.incoming_complete || stream.resetting || stream.request.method == "CONNECT")
+                    if (!stream.received_head || stream.incoming_complete || stream.resetting || stream.connect_request)
                     {
                         continue;
                     }
@@ -2134,17 +2155,14 @@ task<void> drive_server(
             const auto id = state.ready.front();
             state.ready.pop_front();
             progress = true;
-            auto found = state.streams.find(id);
-            if (found == state.streams.end() || found->second.resetting)
+            auto found = state.streams().find(id);
+            if (found == state.streams().end() || found->second.resetting)
             {
                 continue;
             }
-            auto request = std::move(found->second.request);
-            found->second.request.method = request.method;
-            found->second.request.connect_protocol = request.connect_protocol;
             dispatch.start(
                 id,
-                std::move(request),
+                std::move(found->second.request),
                 found->second.flow,
                 std::exchange(found->second.buffered, 0),
                 !found->second.flow
@@ -2164,20 +2182,22 @@ task<void> drive_server(
         {
             // TCP FIN closes only the peer's send direction. Preserve
             // complete requests and replies that fit existing credit.
-            for (const auto& [id, stream] : state.streams)
+            for (const auto& [id, stream] : state.streams())
             {
                 (void)id;
-                if (!stream.incoming_complete)
+                if (stream.received_head && !stream.incoming_complete)
                 {
                     throw http::protocol_error("HTTP/2 truncated request");
                 }
             }
-            if (state.streams.empty() && pending.drained())
+            if (state.application_streams == 0 && pending.drained())
             {
                 break;
             }
         }
-        else if ((state.goaway || !wire::want_read(state.native)) && state.streams.empty() && pending.drained())
+        else if (
+            (state.goaway || !wire::want_read(state.native)) && state.application_streams == 0 && pending.drained()
+        )
         {
             break;
         }
@@ -2206,7 +2226,7 @@ task<void> drive_server(
         else if (dispatch.active)
         {
             bool reset = false;
-            for (auto& [id, stream] : state.streams)
+            for (auto& [id, stream] : state.streams())
             {
                 if (!stream.resetting && stream.flow && !stream.flow->output.empty()
                     && (wire::get_remote_window_size(state.native) <= 0

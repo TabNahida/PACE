@@ -1,12 +1,38 @@
 #pragma once
 
 #include <pace/http2/protocol.hpp>
+#include "http/priority.hpp"
 #include "http2/frame.hpp"
 #include "http2/hpack.hpp"
+#include "runtime/reactor_allocator.hpp"
+
+#include <map>
+
+namespace pace::http
+{
+struct stream_exchange;
+struct pool_request;
+} // namespace pace::http
 
 namespace pace::http2
 {
-struct limits;
+struct stream_state
+{
+    std::shared_ptr<http::stream_exchange> flow;
+    std::shared_ptr<http::pool_request> job;
+    http::request request;
+    http::response response{.content_type = {}};
+    std::string outgoing;
+    http::header_map trailers;
+    std::size_t offset = 0, header_bytes = 0, header_fields = 0, decoded_bytes = 0, result_index = 0;
+    std::size_t buffered = 0, trailer_bytes = 0, trailer_fields = 0, informational = 0;
+    std::size_t sent_header_bytes = 0, sent_header_fields = 0;
+    std::uint16_t authority_default_port = 0;
+    std::string_view::size_type authority_index = std::string_view::npos;
+    std::chrono::steady_clock::time_point opened{};
+    bool wire_closed = false;
+    bool incoming_complete = false, trailer_block = false, final_status = false, replied = false, resetting = false;
+};
 } // namespace pace::http2
 
 namespace pace::http2::wire
@@ -61,9 +87,12 @@ inline constexpr int err_deferred = -2;
 
 struct session;
 
+struct stream;
+
 struct frame
 {
     frame_header hd{};
+    stream* application = nullptr;
 
     struct
     {
@@ -103,11 +132,62 @@ struct data_provider
     std::string_view buffered{};
 };
 
+inline constexpr std::int32_t initial_window = 65535;
+inline constexpr std::uint32_t default_frame_size = 16384;
+
+struct receive_credit
+{
+    std::int64_t available = initial_window;
+    std::size_t consumed = 0;
+
+    bool debit(std::size_t count)
+    {
+        available -= static_cast<std::int64_t>(count);
+        return count == 0 || available >= 0;
+    }
+
+    std::uint32_t credit(std::size_t count)
+    {
+        consumed += count;
+        if (consumed >= default_frame_size || (available <= 0 && consumed != 0))
+        {
+            available += static_cast<std::int64_t>(consumed);
+            return static_cast<std::uint32_t>(std::exchange(consumed, 0));
+        }
+        return 0;
+    }
+};
+
+struct stream : stream_state
+{
+    std::int64_t send_window = initial_window;
+    receive_credit receive_window;
+    data_provider body;
+    std::shared_ptr<const std::string> split_body;
+    http::header_map pending_head;
+    http::header_map pending_trailers;
+    std::optional<std::uint64_t> content_length;
+    std::uint64_t received_bytes = 0, last_service = 0;
+    http::priority_parameters priority;
+    bool priority_overridden = false;
+    bool local_closed = false;
+    bool remote_closed = false;
+    bool received_head = false;
+    bool deferred = false;
+    bool data_finished = false;
+    bool head_request = false;
+    bool connect_request = false;
+    bool no_response_body = false;
+};
+
+using stream_table =
+    std::map<std::int32_t, stream, std::less<>, reactor_allocator<std::pair<const std::int32_t, stream>>>;
+
 using frame_callback = int (*)(session*, const frame*, void*);
 using header_callback = int (*)(session*, const frame*, http::header_map&, std::size_t, void*);
 using indexed_callback = int (*)(session*, const frame*, std::span<indexed_field>&, std::size_t, void*);
 using data_callback = int (*)(session*, std::uint8_t, std::int32_t, const std::uint8_t*, std::size_t, void*);
-using close_callback = int (*)(session*, std::int32_t, std::uint32_t, void*);
+using close_callback = int (*)(session*, std::int32_t, stream&, std::uint32_t, void*);
 
 session* create(
     bool server,
@@ -120,6 +200,7 @@ session* create(
     close_callback closed,
     indexed_callback indexed = nullptr
 );
+stream_table& open_streams(session* state);
 void del(session* state);
 const char* strerror(int code);
 std::uint32_t get_next_stream_id(const session* state);
@@ -132,7 +213,39 @@ std::uint32_t connection_error(const session* state);
 bool want_read(const session* state);
 bool want_write(session* state);
 std::ptrdiff_t mem_recv(session* state, const std::uint8_t* input, std::size_t size);
+
+// A body follows the prefix ending at header_end in bytes. Offsets survive reallocations and partial writes.
+struct output_batch
+{
+    struct body
+    {
+        std::size_t header_end;
+        std::size_t wire_end;
+        std::string payload;
+        std::shared_ptr<const std::string> owner{};
+        std::size_t begin = 0, length = 0;
+
+        std::string_view bytes() const
+        {
+            return owner ? std::string_view(*owner).substr(begin, length) : std::string_view(payload);
+        }
+    };
+
+    std::string bytes;
+    std::vector<body> bodies;
+    std::size_t payload_bytes = 0;
+    std::size_t retained_capacity = 0;
+
+    std::size_t size() const noexcept
+    {
+        return bytes.size() + payload_bytes;
+    }
+
+    std::size_t buffers(std::size_t offset, std::span<std::string_view> parts) const;
+};
+
 void take_output(session* state, std::string& output);
+void take_output(session* state, output_batch& output);
 void check_timeout(session* state, std::chrono::steady_clock::time_point now);
 int terminate_session(session* state, std::uint32_t error);
 bool output_blocked(const session* state);

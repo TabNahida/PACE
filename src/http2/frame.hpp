@@ -51,15 +51,14 @@ inline std::optional<frame_header> read_frame_header(std::string_view bytes)
     };
 }
 
-inline void write_frame(
+inline void write_frame_header(
     std::string& bytes,
     std::uint8_t type,
     std::uint8_t flags,
     std::int32_t id,
-    std::string_view payload
+    std::size_t length
 )
 {
-    const auto length = payload.size();
     const auto stream = static_cast<std::uint32_t>(id);
     const char header[] = {
         static_cast<char>(length >> 16),
@@ -73,6 +72,17 @@ inline void write_frame(
         static_cast<char>(stream)
     };
     bytes.append(header, sizeof(header));
+}
+
+inline void write_frame(
+    std::string& bytes,
+    std::uint8_t type,
+    std::uint8_t flags,
+    std::int32_t id,
+    std::string_view payload
+)
+{
+    write_frame_header(bytes, type, flags, id, payload.size());
     bytes.append(payload);
 }
 } // namespace pace::http2::wire

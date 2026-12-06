@@ -364,6 +364,12 @@ struct http_dispatch : std::enable_shared_from_this<http_dispatch>
             {
                 co_await stream->invoke(std::move(request));
             }
+            else if (const auto* impl = detail::handler_access::get(self->handle); impl && impl->start_async)
+            {
+                finished.response = co_await impl->start_async(*impl, std::move(request));
+                // A task explicitly bound by its factory may have a different token.
+                token.throw_if_cancelled();
+            }
             else
             {
                 // `self` keeps the handler alive until the response is back.

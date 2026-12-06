@@ -22,6 +22,10 @@
 - The HTTP/1 client copies a complete fixed-length body directly out of the receive buffer and reuses that
   buffer to encode bodyless requests. The server can reuse one small response buffer per worker.
 - Uncached static files skip cache-key construction and reuse the formatted modification date when timestamps match.
+- HTTP/2 shares one record between framing and request handling. On plaintext TCP, buffered responses can send
+  DATA and its frame header together without copying the body. Repeated initial request headers can reuse
+  validation on the same connection.
+
 - HTTP/2 starts buffered handlers on the connection’s reactor and writes each DATA payload directly from the
   response body into its output batch. Small header blocks can borrow HPACK table entries during validation,
   and repeated managed response fields can reuse their encoding. With eight streams per connection on the Linux

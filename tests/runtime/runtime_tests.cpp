@@ -4,6 +4,7 @@
 #include "runtime/poller.hpp"
 #include "runtime/profiling.hpp"
 #include "runtime/random_bytes.hpp"
+#include "runtime/reactor_allocator.hpp"
 #include "runtime/reactor_signal.hpp"
 #include "runtime/ready_queue.hpp"
 #include "support/pace_test.hpp"
@@ -2379,6 +2380,47 @@ TEST_CASE("a context can reuse a task frame allocated before run at a larger siz
         }
     );
     io.run();
+}
+
+TEST_CASE("reactor allocations respect alignment and weak owners that outlive the reactor")
+{
+    struct alignas(128) aligned_node
+    {
+        int value = 42;
+    };
+
+    std::weak_ptr<int> observer;
+    std::shared_ptr<aligned_node> escaped;
+    pace::io_context io;
+    io.post(
+        [&]
+        {
+            auto first = std::allocate_shared<int>(pace::reactor_allocator<int>{}, 1);
+            observer = first;
+            first.reset();
+            auto next = std::allocate_shared<int>(pace::reactor_allocator<int>{}, 2);
+            CHECK(observer.expired());
+            CHECK(*next == 2);
+            escaped = std::allocate_shared<aligned_node>(pace::reactor_allocator<aligned_node>{});
+            CHECK(reinterpret_cast<std::uintptr_t>(escaped.get()) % alignof(aligned_node) == 0);
+            pace::reactor_allocator<int> numbers;
+            auto* array = numbers.allocate(16);
+            std::fill_n(array, 16, 42);
+            CHECK(array[15] == 42);
+            numbers.deallocate(array, 16);
+            io.stop();
+        }
+    );
+    io.run();
+    CHECK(escaped->value == 42);
+    std::thread release(
+        [&]
+        {
+            observer.reset();
+            escaped.reset();
+        }
+    );
+    release.join();
 }
 
 #if defined(PACE_TEST_ALIGNED_COROUTINES)

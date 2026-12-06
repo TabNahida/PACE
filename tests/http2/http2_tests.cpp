@@ -3559,3 +3559,50 @@ TEST_CASE("HTTP/2 repeated response heads follow the handler's media type, lengt
         }
     );
 }
+
+TEST_CASE("HTTP/2 starts a buffered task factory with a live request and contains factory exceptions")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            pace::tcp::listener listener(io, {"127.0.0.1", 0});
+            const auto delayed = [&](const pace::http::request& request) -> pace::task<pace::http::response>
+            {
+                co_await io.yield();
+                co_return pace::http::text(request.target);
+            };
+            const auto factory = [&](const pace::http::request& request)
+            {
+                if (request.target == "/throw")
+                {
+                    throw std::runtime_error("handler factory failed");
+                }
+                return delayed(request);
+            };
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    auto server = group.spawn(
+                        [&]() -> pace::task<void>
+                        { co_await pace::http2::serve_connection(co_await listener.accept(), factory); }
+                    );
+                    std::vector<pace::http::request> requests{
+                        {.method = "GET", .target = "/first"},
+                        {.method = "GET", .target = "/throw"},
+                        {.method = "GET", .target = "/last"}
+                    };
+                    auto replies = co_await pace::http2::async_exchange(
+                        co_await pace::tcp::connect(listener.local_endpoint()),
+                        "localhost",
+                        std::move(requests)
+                    );
+                    REQUIRE(replies.size() == 3);
+                    CHECK(replies[0].body == "/first");
+                    CHECK(replies[1].status == 500);
+                    CHECK(replies[2].body == "/last");
+                    co_await std::move(server);
+                }
+            );
+        }
+    );
+}

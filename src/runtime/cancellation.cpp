@@ -1,4 +1,5 @@
 #include <pace/runtime/cancellation.hpp>
+#include "runtime/reactor_allocator.hpp"
 
 #include <atomic>
 #include <condition_variable>
@@ -12,7 +13,8 @@ namespace pace
 struct cancellation_registration::implementation
 {
     std::weak_ptr<detail::cancellation_state> owner;
-    using list = std::list<std::shared_ptr<implementation>>;
+    using entry = std::shared_ptr<implementation>;
+    using list = std::list<entry, reactor_allocator<entry>>;
     list::iterator position;
     bool registered = false; // Protected by owner->mutex.
     unique_function<void()> callback;
@@ -59,7 +61,7 @@ struct detail::cancellation_state
     std::atomic<int> reason{0};
     pace::deadline expires;
     std::mutex mutex;
-    std::list<std::shared_ptr<cancellation_registration::implementation>> callbacks;
+    cancellation_registration::implementation::list callbacks;
     std::vector<std::unique_ptr<cancellation_registration>> parents;
 
     explicit cancellation_state(pace::deadline when)
@@ -74,7 +76,7 @@ struct detail::cancellation_state
         {
             return false;
         }
-        std::list<std::shared_ptr<cancellation_registration::implementation>> pending;
+        cancellation_registration::implementation::list pending;
         {
             std::scoped_lock lock(mutex);
             for (auto& callback : callbacks)
@@ -97,7 +99,7 @@ cancellation_registration::cancellation_registration(const cancellation_token& t
     {
         return;
     }
-    impl_ = std::make_shared<implementation>();
+    impl_ = std::allocate_shared<implementation>(reactor_allocator<implementation>{});
     impl_->owner = token.state_;
     impl_->callback = std::move(callback);
     {
@@ -157,7 +159,7 @@ cancellation_source::cancellation_source()
 }
 
 cancellation_source::cancellation_source(pace::deadline expires)
-    : state_(std::make_shared<detail::cancellation_state>(expires))
+    : state_(std::allocate_shared<detail::cancellation_state>(reactor_allocator<detail::cancellation_state>{}, expires))
 {
 }
 

@@ -16,9 +16,7 @@ namespace pace::http2::wire
 namespace
 {
 using clock = std::chrono::steady_clock;
-constexpr std::int32_t initial_window = 65535;
 constexpr std::int64_t max_window = stream_id_mask;
-constexpr std::uint32_t default_frame_size = 16384;
 constexpr std::uint32_t max_frame_size = 0xff'ffff;
 
 struct rate
@@ -44,50 +42,6 @@ struct rate
 
 using http::parse_priority;
 using http::priority_parameters;
-
-struct receive_credit
-{
-    std::int64_t available = initial_window;
-    std::size_t consumed = 0;
-
-    bool debit(std::size_t count)
-    {
-        available -= static_cast<std::int64_t>(count);
-        return count == 0 || available >= 0;
-    }
-
-    std::uint32_t credit(std::size_t count)
-    {
-        consumed += count;
-        if (consumed >= default_frame_size || (available <= 0 && consumed != 0))
-        {
-            available += static_cast<std::int64_t>(consumed);
-            return static_cast<std::uint32_t>(std::exchange(consumed, 0));
-        }
-        return 0;
-    }
-};
-
-struct stream
-{
-    std::int64_t send_window = initial_window;
-    receive_credit receive_window;
-    data_provider body;
-    http::header_map pending_head;
-    http::header_map trailers;
-    std::optional<std::uint64_t> content_length;
-    std::uint64_t received_bytes = 0, last_service = 0;
-    priority_parameters priority;
-    bool priority_overridden = false;
-    bool local_closed = false;
-    bool remote_closed = false;
-    bool received_head = false;
-    bool deferred = false;
-    bool data_finished = false;
-    bool head_request = false;
-    bool connect_request = false;
-    bool no_response_body = false;
-};
 
 struct field_section
 {
@@ -119,7 +73,7 @@ struct session
     close_callback closed;
     hpack encoder;
     hpack decoder;
-    std::map<std::int32_t, stream> streams;
+    stream_table streams;
     std::map<std::int32_t, priority_parameters> idle_priorities;
     std::set<std::int32_t> resets_sent;
     std::deque<std::int32_t> reset_order;
@@ -150,7 +104,20 @@ struct session
     clock::time_point now = clock::now();
     std::optional<clock::time_point> settings_sent;
     std::optional<field_section> section;
+
+    // Only an initial request decoded without mutating HPACK can be replayed. Any full decode or
+    // change of decoder limits invalidates these borrowed table entries before they can be used again.
+    struct previous_head
+    {
+        hpack_field_block fields;
+        std::string block;
+        std::optional<std::uint64_t> content_length;
+        priority_parameters priority;
+        bool end_stream = false, head_request = false, connect_request = false;
+    } previous;
+
     std::string queued, input;
+    std::size_t gathered_bytes = 0;
     std::array<std::uint8_t, default_frame_size> body_buffer{};
 
     session(
@@ -212,6 +179,7 @@ struct session
             error = code;
             failed = true;
             queued.clear();
+            gathered_bytes = 0;
             send_goaway(code);
         }
     }
@@ -232,7 +200,7 @@ struct session
                              && (type == rst_stream || type == window_update
                                  || ((type == ping || type == settings) && (flags & flag_ack) != 0));
         if ((control && queued_control_frames >= bounds.max_queued_control_frames)
-            || frame_header_size + bytes.size() > bounds.max_queued_output_bytes - queued.size())
+            || frame_header_size + bytes.size() > bounds.max_queued_output_bytes - queued.size() - gathered_bytes)
         {
             output_overflow = true;
             fail(enhance_your_calm);
@@ -266,8 +234,8 @@ struct session
             {
                 --active_local;
             }
+            notify(closed(this, id, it->second, code, context));
             streams.erase(it);
-            notify(closed(this, id, code, context));
         }
     }
 
@@ -465,20 +433,15 @@ struct session
         return !end_stream || !length || *length == 0;
     }
 
-    void deliver_headers(const field_section& pending, auto& fields, std::size_t list_size, auto deliver)
+    void deliver_validated(field_section& pending, stream& state, auto& fields, std::size_t list_size, auto deliver)
     {
         const auto id = pending.first.hd.stream_id;
-        auto& state = streams.at(id);
         const bool ended = has_flag(pending.first.hd, flag_end_stream);
-        if (!validate_fields(fields, state, ended))
-        {
-            reset(id, protocol_error);
-            return;
-        }
         if (pending.first.headers.cat == hcat_request)
         {
             last_processed_stream = id;
         }
+        pending.first.application = &state;
         if (!notify(begin_headers(this, &pending.first, context)))
         {
             return;
@@ -494,11 +457,29 @@ struct session
         }
     }
 
-    void finish_headers(const field_section& pending, std::string_view block)
+    void finish_headers(field_section& pending, std::string_view block)
     {
         if (received_indexed && !pending.discard && pending.stream_error == no_error)
         {
-            hpack_field_block views;
+            auto& state = streams.at(pending.first.hd.stream_id);
+            const bool ended = has_flag(pending.first.hd, flag_end_stream);
+            const bool request = pending.first.headers.cat == hcat_request;
+            auto& views = previous.fields;
+            if (request && !previous.block.empty() && ended == previous.end_stream && previous.block == block)
+            {
+                state.received_head = true;
+                state.head_request = previous.head_request;
+                state.connect_request = previous.connect_request;
+                state.content_length = previous.content_length;
+                if (!state.priority_overridden)
+                {
+                    state.priority = previous.priority;
+                }
+                auto fields = std::span(views.entries).first(views.count);
+                deliver_validated(pending, state, fields, views.list_size, received_indexed);
+                return;
+            }
+            previous.block.clear();
             if (decoder.decode_views(
                     block,
                     bounds.max_header_bytes,
@@ -508,10 +489,25 @@ struct session
                 ))
             {
                 auto fields = std::span(views.entries).first(views.count);
-                deliver_headers(pending, fields, views.list_size, received_indexed);
+                if (!validate_fields(fields, state, ended))
+                {
+                    reset(pending.first.hd.stream_id, protocol_error);
+                    return;
+                }
+                if (request && !state.priority_overridden)
+                {
+                    previous.block.assign(block);
+                    previous.end_stream = ended;
+                    previous.head_request = state.head_request;
+                    previous.connect_request = state.connect_request;
+                    previous.content_length = state.content_length;
+                    previous.priority = state.priority;
+                }
+                deliver_validated(pending, state, fields, views.list_size, received_indexed);
                 return;
             }
         }
+        previous.block.clear();
         auto decoded = decoder.decode(
             block,
             bounds.max_header_bytes,
@@ -538,7 +534,13 @@ struct session
         {
             return;
         }
-        deliver_headers(pending, decoded.fields, decoded.list_size, received_header);
+        auto& state = streams.at(id);
+        if (!validate_fields(decoded.fields, state, has_flag(pending.first.hd, flag_end_stream)))
+        {
+            reset(id, protocol_error);
+            return;
+        }
+        deliver_validated(pending, state, decoded.fields, decoded.list_size, received_header);
     }
 
     void append_headers(field_section& pending, const frame_header& head, std::string_view payload)
@@ -722,7 +724,7 @@ struct session
         {
             return;
         }
-        const frame incoming{.hd = head};
+        const frame incoming{.hd = head, .application = &state};
         if (notify(received_frame(this, &incoming, context)) && ended)
         {
             state.remote_closed = true;
@@ -744,6 +746,7 @@ struct session
                 return;
             }
             settings_sent.reset();
+            previous.block.clear();
             decoder.decoder_limit(bounds.max_dynamic_table_bytes);
             const auto delta = static_cast<std::int64_t>(advertised_receive_window) - initial_receive_window;
             for (auto& [id, item] : streams)
@@ -1140,7 +1143,55 @@ struct session
         return waiting == streams.end() ? chosen : waiting;
     }
 
-    void produce_data(std::int32_t id, stream& item)
+    static constexpr std::size_t batch_size = std::size_t{64} * 1024;
+
+    bool gather_data(output_batch& batch, stream& item, std::uint8_t flags, std::int32_t id, std::string_view payload)
+    {
+        const auto& owner = item.split_body ? *item.split_body : item.outgoing;
+        if (owner.empty() || payload.empty())
+        {
+            return false;
+        }
+        // Only stream-owned bytes can outlive the DATA provider. The remaining view is always a suffix.
+        const auto remaining = item.body.buffered.size();
+        if (remaining > owner.size() || payload.size() > owner.size() - remaining)
+        {
+            return false;
+        }
+        const auto begin = owner.size() - remaining - payload.size();
+        const auto available = bounds.max_queued_output_bytes - queued.size() - gathered_bytes;
+        const auto retention_limit = std::min(batch_size, bounds.max_queued_output_bytes);
+        if (owner.data() + begin != payload.data() || frame_header_size + payload.size() > available
+            || owner.capacity() > retention_limit - batch.retained_capacity)
+        {
+            return false;
+        }
+        batch.retained_capacity += owner.capacity();
+        write_frame_header(queued, data, flags, id, payload.size());
+        gathered_bytes += payload.size();
+        auto& part = batch.bodies.emplace_back();
+        part.header_end = queued.size();
+        part.wire_end = queued.size() + gathered_bytes;
+        if (!item.split_body && payload.size() == owner.size())
+        {
+            part.payload = std::move(item.outgoing);
+        }
+        else
+        {
+            if (!item.split_body)
+            {
+                item.split_body =
+                    std::allocate_shared<std::string>(reactor_allocator<std::string>{}, std::move(item.outgoing));
+                item.body.buffered = std::string_view(*item.split_body).substr(begin + payload.size());
+            }
+            part.owner = item.split_body;
+            part.begin = begin;
+            part.length = payload.size();
+        }
+        return true;
+    }
+
+    void produce_data(std::int32_t id, stream& item, output_batch* batch)
     {
         const auto capacity = static_cast<std::size_t>(std::max<std::int64_t>(
             0,
@@ -1151,15 +1202,16 @@ struct session
             last_fair_service = data_bytes;
         }
         std::uint32_t flags = 0;
+        const bool buffered = !item.body.buffered.empty();
         std::string_view payload;
-        if (!item.body.buffered.empty())
+        if (buffered)
         {
             payload = item.body.buffered.substr(0, capacity);
             item.body.buffered.remove_prefix(payload.size());
             if (item.body.buffered.empty())
             {
                 flags = data_flag_eof;
-                if (!item.trailers.empty())
+                if (!item.pending_trailers.empty())
                 {
                     flags |= data_flag_no_end_stream;
                 }
@@ -1186,7 +1238,11 @@ struct session
         const bool end = eof && (flags & data_flag_no_end_stream) == 0;
         if (count != 0 || end)
         {
-            send_frame(data, end ? flag_end_stream : flag_none, id, payload);
+            const auto flags_out = end ? flag_end_stream : flag_none;
+            if (!batch || !buffered || !gather_data(*batch, item, flags_out, id, payload))
+            {
+                send_frame(data, flags_out, id, payload);
+            }
         }
         send_window -= count;
         item.send_window -= count;
@@ -1196,9 +1252,10 @@ struct session
         if (eof)
         {
             item.body = {};
+            item.split_body.reset();
             if (!end)
             {
-                send_headers(id, item.trailers, flag_end_stream);
+                send_headers(id, item.pending_trailers, flag_end_stream);
             }
             item.local_closed = true;
             maybe_retire(id, item);
@@ -1209,10 +1266,9 @@ struct session
         }
     }
 
-    void produce()
+    void produce(output_batch* batch)
     {
-        constexpr std::size_t batch_size = std::size_t{64} * 1024;
-        while (!failed && !peer_goaway && queued.size() < batch_size && !local_requests.empty()
+        while (!failed && !peer_goaway && queued.size() + gathered_bytes < batch_size && !local_requests.empty()
                && active_local < peer_concurrency)
         {
             const auto id = local_requests.front();
@@ -1229,14 +1285,14 @@ struct session
             item.pending_head.clear();
             item.local_closed = item.body.read_callback == nullptr;
         }
-        while (!failed && queued.size() < batch_size)
+        while (!failed && queued.size() + gathered_bytes < batch_size)
         {
             const auto it = choose_data();
             if (it == streams.end())
             {
                 break;
             }
-            produce_data(it->first, it->second);
+            produce_data(it->first, it->second, batch);
         }
     }
 };
@@ -1254,6 +1310,11 @@ session* create(
 )
 {
     return new session(server, bounds, context, begin, header, chunk, received, closed, indexed);
+}
+
+stream_table& open_streams(session* state)
+{
+    return state->streams;
 }
 
 void del(session* state)
@@ -1356,7 +1417,7 @@ std::ptrdiff_t mem_recv(session* state, const std::uint8_t* input, std::size_t s
     return static_cast<std::ptrdiff_t>(size);
 }
 
-void take_output(session* state, std::string& output)
+static void take_output(session* state, std::string& output, output_batch* batch)
 {
     for (const auto& [id, code] : std::exchange(state->local_resets, {}))
     {
@@ -1377,10 +1438,77 @@ void take_output(session* state, std::string& output)
     {
         state->retire(id, no_error);
     }
-    state->produce();
+    state->produce(batch);
+    if (batch)
+    {
+        batch->payload_bytes = std::exchange(state->gathered_bytes, 0);
+        if (state->failed)
+        {
+            batch->bodies.clear();
+        }
+    }
     output.clear();
     state->queued.swap(output);
     state->queued_control_frames = 0;
+}
+
+void take_output(session* state, std::string& output)
+{
+    take_output(state, output, nullptr);
+}
+
+void take_output(session* state, output_batch& output)
+{
+    output.bodies.clear();
+    output.retained_capacity = 0;
+    take_output(state, output.bytes, &output);
+}
+
+std::size_t output_batch::buffers(std::size_t offset, std::span<std::string_view> parts) const
+{
+    std::size_t count = 0;
+    const auto append = [&](std::string_view part)
+    {
+        if (offset >= part.size())
+        {
+            offset -= part.size();
+        }
+        else if (count < parts.size())
+        {
+            parts[count++] = part.substr(std::exchange(offset, 0));
+        }
+    };
+    const std::string_view headers(bytes);
+    std::size_t pos = 0;
+    auto it = bodies.begin();
+    if (offset && !bodies.empty())
+    {
+        it = std::upper_bound(
+            bodies.begin(),
+            bodies.end(),
+            offset,
+            [](std::size_t n, const body& piece) { return n < piece.wire_end; }
+        );
+        if (it != bodies.begin())
+        {
+            const auto& last = *std::prev(it);
+            pos = last.header_end;
+            offset -= last.wire_end;
+        }
+    }
+    for (; it != bodies.end(); ++it)
+    {
+        const auto& body = *it;
+        append(headers.substr(pos, body.header_end - pos));
+        append(body.bytes());
+        pos = body.header_end;
+        if (count == parts.size())
+        {
+            break;
+        }
+    }
+    append(headers.substr(pos));
+    return count;
 }
 
 void check_timeout(session* state, std::chrono::steady_clock::time_point now)
@@ -1537,7 +1665,7 @@ int submit_response(
 
 int submit_trailer(session* state, std::int32_t id, http::header_map fields)
 {
-    state->streams.at(id).trailers = std::move(fields);
+    state->streams.at(id).pending_trailers = std::move(fields);
     return 0;
 }
 
