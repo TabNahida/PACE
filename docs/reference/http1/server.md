@@ -165,7 +165,10 @@ declared length, empty for a chunked request or one without a body length. `conn
 metadata of the request (peer and local addresses, TLS server name, PROXY header). `header(name)` returns the
 first field whose name matches ignoring ASCII case, or an empty view. Every view, the span and `connection` are
 valid only during the `admit` call; copy what you need to keep. No body bytes have been consumed yet, but the last
-socket read (at most 8 KiB) may already hold some body or pipelined bytes.
+chunk read by the parser (at most 8 KiB) may already hold some body or pipelined bytes. When a TLS chunk contains
+a complete request head, the parser reads it from authenticated plaintext and preserves any bytes after the head.
+The server yields its turn before writing a buffered HTTPS response so other ready connections can read.
+For a buffered response with a separate body, TLS copies the head and body directly into the same sequence of records.
 
 For an absolute-form HTTP request target, admission and handlers receive the URI path and query as the target
 and the URI authority as `Host`. The server uses the URI scheme to choose the default authority port.

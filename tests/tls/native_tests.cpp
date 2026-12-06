@@ -3,10 +3,14 @@
 #include <pace/tls/session.hpp>
 #include <pace/tls/stream.hpp>
 #include "crypto/hex.hpp"
+#ifdef PACE_ENABLE_PROFILING
+#include "runtime/profiling.hpp"
+#endif
 #include "support/pace_test.hpp"
 #include "support/tls_duplex.hpp"
 #include "tls/authentication.hpp"
 #include "tls/ech_client.hpp"
+#include "tls/protocol_driver.hpp"
 #include "tls/record.hpp"
 #include "tls/ticket_state.hpp"
 
@@ -17,6 +21,9 @@
 #include <map>
 
 #ifndef _WIN32
+#ifdef PACE_ENABLE_PROFILING
+#include <sys/ioctl.h>
+#endif
 #include <sys/socket.h>
 #endif
 
@@ -1891,6 +1898,57 @@ TEST_CASE("TLS drains a large rejected early flight while sending a large certif
     );
 }
 
+#ifdef PACE_ENABLE_PROFILING
+TEST_CASE("TLS over TCP submits adjacent application records in one socket write")
+{
+    for (const std::uint16_t limit : {0, 64})
+    {
+        pace::run(
+            [limit](pace::io_context& io) -> pace::task<void>
+            {
+                // The send counter instruments readiness-based sockets.
+                if (io.backend() == pace::io_backend::io_uring || io.backend() == pace::io_backend::iocp)
+                {
+                    co_return;
+                }
+                auto cc = client_config(), sc = server_config();
+                cc.version = sc.version = protocol_version::tls13;
+                cc.record_size_limit = sc.record_size_limit = limit;
+                pace::tcp::listener listener(io, {"127.0.0.1", 0});
+                auto socket = co_await pace::tcp::connect(listener.local_endpoint());
+                const int capacity = 128 * 1024;
+                REQUIRE(
+                    ::setsockopt(
+                        socket.native_handle(),
+                        SOL_SOCKET,
+                        SO_SNDBUF,
+                        reinterpret_cast<const char*>(&capacity),
+                        sizeof(capacity)
+                    )
+                    == 0
+                );
+                native_tcp client(std::move(socket), cc, role::client);
+                native_tcp server(co_await listener.accept(), sc);
+                co_await pace::with_task_group(
+                    [&](pace::task_group& group) -> pace::task<void>
+                    {
+                        (void)group.spawn(client.handshake("localhost"));
+                        co_await server.handshake();
+                        co_await group.join();
+                    }
+                );
+                const buffer payload(limit ? 1024 : 16385, std::byte{42});
+                const auto index = static_cast<std::size_t>(pace::profiling::stage::send);
+                const auto before = pace::profiling::snapshot()[index].calls;
+                co_await client.write_all(payload);
+                CHECK(pace::profiling::snapshot()[index].calls == before + 1);
+                CHECK(co_await pace::read_exact(server, payload.size()) == payload);
+            }
+        );
+    }
+}
+#endif
+
 #if defined(PACE_TLS12_AES_GCM_RECORD_LIMIT) && PACE_TLS12_AES_GCM_RECORD_LIMIT == 4
 TEST_CASE("TLS 1.2 sends close_notify and reports exhaustion before reusing an AES-GCM key")
 {
@@ -2308,6 +2366,24 @@ pace::task<bool> throws_logic_error(Function operation)
 }
 } // namespace
 
+TEST_CASE("coalesced TLS 1.3 records keep application bytes across a key change and close")
+{
+    auto client = session::client(client_config(), "localhost");
+    auto server = session::server(server_config());
+    connect_sessions(client, server);
+    const buffer first(16384 + 1, std::byte{0});
+    const buffer second(4 * 16384 + 7, std::byte{42});
+    const auto records =
+        joined({client.write(first), client.key_update(true), client.write(second), client.close_notify()});
+    auto expected = first;
+    wire::append(expected, second);
+    const auto received = server.receive(records);
+    CHECK(server.peer_closed());
+    CHECK(received.application_record);
+    CHECK(received.application == expected);
+    CHECK(received.consumed == records.size());
+}
+
 TEST_CASE("session receive_record processes one record per call and detach returns buffered ciphertext")
 {
     auto client = session::client(client_config(), "localhost");
@@ -2412,6 +2488,150 @@ TEST_CASE("TLS streams detach at a record boundary and continue with raw bytes o
             }
         );
     }
+}
+
+#if defined(PACE_ENABLE_PROFILING) && !defined(_WIN32)
+TEST_CASE("a bulk TLS read receives four queued records in one TCP call")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            if (io.backend() == pace::io_backend::io_uring)
+            {
+                co_return;
+            }
+            pace::tcp::listener listener(io, {"127.0.0.1", 0});
+            auto socket = co_await pace::tcp::connect(listener.local_endpoint());
+            auto accepted = co_await listener.accept();
+            const int capacity = 256 * 1024;
+            REQUIRE(::setsockopt(socket.native_handle(), SOL_SOCKET, SO_SNDBUF, &capacity, sizeof(capacity)) == 0);
+            const auto fd = accepted.native_handle();
+            REQUIRE(::setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &capacity, sizeof(capacity)) == 0);
+            native_tcp client(std::move(socket), client_config(), role::client);
+            native_tcp server(std::move(accepted), server_config());
+            co_await handshake_pair(client, server);
+            const buffer payload(64 * 1024, std::byte{42});
+            co_await client.write_all(payload);
+            // Measure only once the four complete TLS 1.3 records are available, independently of TCP segmentation.
+            const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            int queued = 0;
+            while (std::cmp_less(queued, payload.size() + 4 * (5 + 1 + 16)))
+            {
+                REQUIRE(::ioctl(fd, FIONREAD, &queued) == 0);
+                REQUIRE(std::chrono::steady_clock::now() < end);
+                co_await io.yield();
+            }
+            const auto index = static_cast<std::size_t>(pace::profiling::stage::recv);
+            const auto before = pace::profiling::snapshot()[index].calls;
+            CHECK(co_await pace::read_exact(server, payload.size()) == payload);
+            CHECK(pace::profiling::snapshot()[index].calls == before + 1);
+        }
+    );
+}
+#endif
+
+TEST_CASE("TLS seals a gathered response across segment, record and TCP batch boundaries")
+{
+    for (auto version : {protocol_version::tls12, protocol_version::tls13})
+    {
+        pace::run(
+            [version](pace::io_context& io) -> pace::task<void>
+            {
+                auto cc = client_config(), sc = server_config();
+                cc.version = sc.version = version;
+                cc.record_size_limit = sc.record_size_limit = 1024;
+                pace::tcp::listener listener(io, {"127.0.0.1", 0});
+                native_tcp client(co_await pace::tcp::connect(listener.local_endpoint()), cc, role::client);
+                native_tcp server(co_await listener.accept(), sc);
+                co_await handshake_pair(client, server);
+                const std::string head(37, 'h');
+                std::string body(71 * 1024, 'x');
+                for (std::size_t i = 0; i < body.size(); ++i)
+                {
+                    body[i] = static_cast<char>(i % 251);
+                }
+                co_await pace::with_task_group(
+                    [&](pace::task_group& group) -> pace::task<void>
+                    {
+                        (void)group.spawn(pace::tls::detail::driver::write_parts(server, head, body));
+                        const auto expected = head + body;
+                        std::size_t offset = 0;
+                        while (offset < expected.size())
+                        {
+                            auto record = co_await client.read_record();
+                            REQUIRE(record);
+                            REQUIRE_FALSE(record->empty());
+                            CHECK(record->size() <= 1024);
+                            // Both segments start in the same record.
+                            if (offset == 0)
+                            {
+                                CHECK(record->size() > head.size());
+                            }
+                            CHECK(
+                                pace::as_string_view(*record)
+                                == std::string_view(expected).substr(offset, record->size())
+                            );
+                            offset += record->size();
+                        }
+                    }
+                );
+            }
+        );
+    }
+}
+
+TEST_CASE("TLS protocol readers borrow authenticated bytes and preserve the unread suffix")
+{
+    struct observed_tcp : plain_tcp
+    {
+        std::span<std::byte>* wire;
+
+        // Hand the server exactly one complete TLS 1.3 application record for the pointer check.
+        pace::task<std::size_t> read_some(std::span<std::byte> data)
+        {
+            if (!wire->empty())
+            {
+                *wire = data.first(wire->size());
+                co_await pace::read_exact(socket, *wire);
+                co_return wire->size();
+            }
+            co_return co_await socket.read_some(data);
+        }
+    };
+
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            pace::tcp::listener listener(io, {"127.0.0.1", 0});
+            auto socket = co_await pace::tcp::connect(listener.local_endpoint());
+            std::span<std::byte> wire;
+            native_tcp client(std::move(socket), client_config(), role::client);
+            native_tcp server(observed_tcp{{co_await listener.accept()}, &wire}, server_config());
+            co_await handshake_pair(client, server);
+            constexpr std::string_view message = "abcdef";
+            std::array<std::byte, 5 + message.size() + 1 + 16> envelope{};
+            wire = envelope;
+            co_await client.write_all(pace::as_bytes(message));
+            auto part = co_await pace::tls::detail::driver::read_view(server, 2);
+            CHECK(part.data() == wire.data() + 5);
+            CHECK(pace::as_string_view(part) == "ab");
+            CHECK(co_await throws_logic_error([&] { return server.read_record(); }));
+            CHECK(co_await throws_logic_error([&] { return server.detach(); }));
+            std::array<std::byte, 2> copy{};
+            CHECK(co_await server.read_some(copy) == 2);
+            CHECK(pace::as_string_view(copy) == "cd");
+            part = co_await pace::tls::detail::driver::read_view(server, 8192);
+            CHECK(part.data() == wire.data() + 9);
+            CHECK(pace::as_string_view(part) == "ef");
+            wire = {};
+            co_await pace::write(client, "next");
+            const auto record = co_await server.read_record();
+            REQUIRE(record);
+            CHECK(pace::as_string_view(*record) == "next");
+            co_await client.shutdown_write();
+            CHECK((co_await pace::tls::detail::driver::read_view(server, 8192)).empty());
+        }
+    );
 }
 
 TEST_CASE("TLS detach requires an idle established stream and read_record reports close_notify")

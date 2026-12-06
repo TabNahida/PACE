@@ -75,7 +75,26 @@ public:
 private:
     friend class stream;
     [[nodiscard]] bool early_data_offered() const noexcept;
-    session_output receive_input(std::span<const std::byte> ciphertext, bool single_record);
+
+    struct record_input
+    {
+        std::span<std::byte> wire;
+        std::span<const std::byte> application{};
+    };
+
+    session_output receive_input(
+        std::span<const std::byte> ciphertext,
+        bool single_record,
+        std::vector<std::byte>&& storage = {},
+        record_input* direct = nullptr
+    );
+    [[nodiscard]] std::size_t stream_write_limit(bool tcp) const noexcept;
+    void write_into(
+        std::span<const std::byte>& head,
+        std::span<const std::string_view>& tail,
+        std::size_t length,
+        std::vector<std::byte>& result
+    );
     struct implementation;
     explicit session(std::unique_ptr<implementation> state);
     std::unique_ptr<implementation> impl_;

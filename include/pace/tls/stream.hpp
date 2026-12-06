@@ -396,7 +396,9 @@ private:
         relay_view(const relay_view&) = delete;
         relay_view& operator=(const relay_view&) = delete;
         task<std::size_t> read_some(std::span<std::byte> bytes);
+        task<std::span<const std::byte>> read_view(std::size_t limit);
         task<void> write_all(std::span<const std::byte> bytes);
+        task<void> write_parts(std::span<const std::string_view> parts);
         task<void> shutdown_write();
         void close() noexcept;
         [[nodiscard]] io_context& context() const noexcept;
@@ -421,7 +423,8 @@ private:
         std::span<const std::byte> early_data
     );
     task<std::size_t> read_impl(std::span<std::byte> buffer, bool relayed);
-    task<void> write_impl(std::span<const std::byte> data, bool relayed);
+    task<std::span<const std::byte>> read_view(std::size_t limit, bool relayed);
+    task<void> write_impl(std::span<const std::byte> data, bool relayed, std::span<const std::string_view> parts = {});
     task<void> shutdown_write_impl(bool relayed);
     [[nodiscard]] implementation& state() const;
     [[nodiscard]] bool handoff_requested() const noexcept;

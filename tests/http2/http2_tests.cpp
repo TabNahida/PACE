@@ -1447,6 +1447,50 @@ TEST_CASE("HTTP/2 batch exchange over TLS")
     secure_roundtrip(tls_configs(certificates()));
 }
 
+TEST_CASE("HTTP/2 TLS preserves gathered bodies across partial batches and flow-control waits")
+{
+    auto configs = tls_configs(certificates());
+    configs.client_config.record_size_limit = 1024;
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            pace::tcp::listener listener(io, {"127.0.0.1", 0});
+            auto respond = [](pace::http::request incoming) -> pace::task<pace::http::response>
+            { co_return pace::http::response{.body = std::move(incoming.body)}; };
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(10s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(
+                        [&]() -> pace::task<void>
+                        {
+                            pace::tls::stream peer(co_await listener.accept(), configs.server_config);
+                            co_await peer.handshake();
+                            co_await pace::http2::serve_connection(std::move(peer), respond);
+                        }
+                    );
+                    pace::tls::stream peer(io, configs.client_config);
+                    co_await peer.connect(listener.local_endpoint(), "localhost");
+                    std::vector<pace::http::request> batch;
+                    std::vector<std::string> expected;
+                    for (unsigned i = 0; i < 80; ++i)
+                    {
+                        // Many short bodies fill the segment array. A split body also spans TLS batches.
+                        expected.emplace_back(i == 79 ? 70 * 1024 : 64 + i, static_cast<char>(i));
+                        batch.push_back({.method = "POST", .target = "/", .body = expected.back()});
+                    }
+                    auto replies = co_await pace::http2::async_exchange(std::move(peer), "localhost", std::move(batch));
+                    REQUIRE(replies.size() == expected.size());
+                    for (std::size_t i = 0; i < replies.size(); ++i)
+                    {
+                        CHECK(replies[i].body == expected[i]);
+                    }
+                }
+            );
+        }
+    );
+}
+
 TEST_CASE("HTTP/2 over TLS bounds concurrent duplex handlers under backpressure")
 {
     secure_concurrency(tls_configs(certificates()));
@@ -2352,6 +2396,79 @@ TEST_CASE("HTTP/2 counts peer-induced and received resets in the same budget")
         }
     );
 }
+
+#ifdef PACE_HAS_TLS
+TEST_CASE("HTTP/2 cancels a queued TLS response before writing its batch")
+{
+    auto configs = tls_configs(certificates());
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            pace::tcp::listener listener(io, {"127.0.0.1", 0});
+            pace::cancellation_source stop;
+            auto cancel = [&]() -> pace::task<void>
+            {
+                stop.request_cancellation();
+                co_return;
+            };
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(5s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    auto server = group.spawn(
+                        [&]() -> pace::task<bool>
+                        {
+                            pace::tls::stream peer(co_await listener.accept(), configs.server_config);
+                            co_await peer.handshake();
+                            auto work = pace::http2::serve_connection(
+                                std::move(peer),
+                                [&](pace::http::request) -> pace::task<pace::http::response>
+                                {
+                                    io.spawn(cancel());
+                                    co_return pace::http::response{.body = "cancelled response"};
+                                }
+                            );
+                            try
+                            {
+                                co_await pace::task_access::bind(std::move(work), stop.token());
+                            }
+                            catch (const std::system_error& error)
+                            {
+                                co_return error.code() == std::errc::operation_canceled;
+                            }
+                            co_return false;
+                        }
+                    );
+                    pace::tls::stream client(io, configs.client_config);
+                    co_await client.connect(listener.local_endpoint(), "localhost");
+                    const auto setup = std::string(preface) + frame(4, 0, 0);
+                    co_await client.write_all(pace::as_bytes(setup));
+                    require((co_await next_frame(client)).type == 4, "expected server SETTINGS");
+                    auto request = basic_request;
+                    request[1] = static_cast<char>(0x87); // Indexed :scheme = https.
+                    const auto input = frame(4, 1, 0) + frame(1, 5, 1, request);
+                    co_await client.write_all(pace::as_bytes(input));
+                    require(co_await std::move(server), "expected server cancellation");
+                    std::string wire;
+                    std::array<char, 512> bytes{};
+                    try
+                    {
+                        while (const auto n = co_await client.read_some(pace::as_writable_bytes(bytes)))
+                        {
+                            wire.append(bytes.data(), n);
+                        }
+                    }
+                    catch (const std::system_error&)
+                    {
+                        // The cancelled server can tear down TLS without close_notify.
+                    }
+                    require(wire.find("cancelled response") == wire.npos, "cancelled DATA reached the peer");
+                }
+            );
+        }
+    );
+}
+#endif
 
 TEST_CASE("HTTP/2 GOAWAY prevents unsent streams from opening and close cancels accepted work")
 {

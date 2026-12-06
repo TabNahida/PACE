@@ -1,4 +1,4 @@
-<!-- source-hash: 98f08769f522 -->
+<!-- source-hash: 028deb18788f -->
 # HTTP/2
 
 [English](README.md) · [参考](../README.zh.md)
@@ -77,6 +77,8 @@ authority 包含主机和可选端口。所有操作都在传输层所属的 `io
 等待现有流结束、缓冲的响应 DATA 被读完后发送 GOAWAY。参数 `linger`（默认 100 ms）限制发出本地关闭后等待传输层对端的时间，
 与 `tcp::stream::close_gracefully` 相同；零表示仅发出本地关闭，负数抛出 `std::invalid_argument`。`close()` 会取消未完成的请求并关闭连接，收到对端 GOAWAY 后仍可调用。
 GOAWAY 使尚未发送 HEADERS 的请求失败，已接受的流可以完成。
+HTTP/2 在 TCP 和 TLS 上传输时都会一起提交帧头和正文片段。TLS 每批最多加密 64 KiB 明文，每条记录遵守协商的大小限制。服务器在加密一批数据前让出执行机会，使其他已就绪的连接能先读取请求。
+读取时，帧解析器直接借用 TLS 已认证的明文，处理完当前数据后再请求下一批。
 空闲的 HTTP/2 连接池在关闭传输前等待当前 TLS 写入结束。
 收到对端的正常 GOAWAY 且所有流都已结束后，
 传输层关闭期间的 TCP 复位视为关闭完成。

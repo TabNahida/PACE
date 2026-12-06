@@ -35,6 +35,9 @@ namespace
 class tcp_driver
 {
 public:
+    using read_buffer = std::array<char, std::size_t{64} * 1024>;
+    wire::output_batch output;
+
     explicit tcp_driver(tcp::stream& stream)
         : stream_(stream)
     {
@@ -75,7 +78,7 @@ public:
         return true;
     }
 
-    std::optional<std::size_t> read(std::span<char> bytes)
+    std::optional<std::span<const char>> read(std::span<char> bytes)
     {
         check();
         for (;;)
@@ -88,7 +91,7 @@ public:
             );
             if (count >= 0)
             {
-                return static_cast<std::size_t>(count);
+                return bytes.first(static_cast<std::size_t>(count));
             }
             if (would_block())
             {
@@ -101,12 +104,12 @@ public:
         }
     }
 
-    std::size_t write(const wire::output_batch& batch, std::size_t offset)
+    std::size_t write(std::size_t offset)
     {
         check();
         // POSIX guarantees at least 16 iovecs per sendmsg.
         std::array<std::string_view, 16> parts;
-        auto count_parts = batch.buffers(offset, parts);
+        auto count_parts = output.buffers(offset, parts);
 #ifdef _WIN32
         std::array<WSABUF, 16> buffers; // NOLINT(cppcoreguidelines-pro-type-member-init): filled below.
 #else
@@ -217,10 +220,17 @@ tcp_driver driver_for(tcp::stream& stream)
     return tcp_driver(stream);
 }
 
+template <class Transport, bool server = false>
 class tunnel_driver
 {
 public:
-    explicit tunnel_driver(http::tunnel& stream)
+    using read_buffer = std::array<char, 0>;
+
+    static constexpr bool gathered =
+        requires(Transport& stream, std::span<const std::string_view> parts) { stream.write_parts(parts); };
+    std::conditional_t<gathered, wire::output_batch, std::string> output;
+
+    explicit tunnel_driver(Transport& stream)
         : stream_(stream)
         , ready_(stream.context(), 1)
     {
@@ -241,7 +251,7 @@ public:
 
     task<void> finish_write()
     {
-        while (writing_)
+        while (writer_.active)
         {
             progress();
             co_await wait();
@@ -256,17 +266,17 @@ public:
 
     bool write_allowed() const noexcept
     {
-        return !writing_;
+        return !writer_.active;
     }
 
     bool write_wait() const noexcept
     {
-        return writing_;
+        return writer_.active;
     }
 
     bool drained() const noexcept
     {
-        return !writing_;
+        return !writer_.active;
     }
 
     bool progress()
@@ -278,79 +288,163 @@ public:
         return false;
     }
 
-    std::optional<std::size_t> read(std::span<char> bytes)
+    std::optional<std::span<const char>> read(std::span<char>)
     {
-        if (count_)
+        if (!plain_ && !reader_.active)
         {
-            const auto size = *count_;
-            count_.reset();
-            std::copy_n(input_.data(), size, bytes.data());
-            return size;
+            submit(reader_, read_input());
         }
-        if (!reading_)
-        {
-            reading_ = true;
-            (void)group->spawn(read_input());
-        }
-        return {};
+        return std::exchange(plain_, std::nullopt);
     }
 
-    std::size_t write(std::string_view bytes)
+    std::size_t write(std::size_t offset)
     {
-        // One bounded copy owns bytes while the HTTP/2 pump prepares its next write.
-        const auto size = std::min(bytes.size(), input_.size());
-        writing_ = true;
-        (void)group->spawn(write_output(std::string(bytes.substr(0, size))));
-        return size;
+        // The driver owns the batch through the task group's join, even when the pump unwinds.
+        // The pump can continue reading while a transport write is suspended.
+        if constexpr (gathered)
+        {
+            const auto count = output.buffers(offset, parts_);
+            std::size_t size = 0;
+            std::size_t used = 0;
+            constexpr std::size_t limit = std::size_t{64} * 1024;
+            while (used < count && size < limit)
+            {
+                auto& part = parts_[used++];
+                part = part.substr(0, limit - size);
+                size += part.size();
+            }
+            submit(writer_, stream_.write_parts(std::span(parts_).first(used)));
+            return size;
+        }
+        else
+        {
+            const auto part = std::string_view(output).substr(offset, std::size_t{16} * 1024);
+            submit(writer_, stream_.write_all(as_bytes(part)));
+            return part.size();
+        }
     }
 
 private:
-    http::tunnel& stream_;
+    Transport& stream_;
+    std::array<std::string_view, gathered ? 64 : 0> parts_;
     channel<bool> ready_;
-    std::array<char, std::size_t{16} * 1024> input_{};
-    std::optional<std::size_t> count_;
+    static constexpr std::size_t read_limit = std::size_t{16} * 1024;
+    static constexpr bool borrows_input = requires(Transport& stream) { stream.read_view(read_limit); };
+    std::array<char, borrows_input ? 0 : read_limit> input_{};
+    std::optional<std::span<const char>> plain_;
     std::exception_ptr failure_;
-    bool reading_ = false;
-    bool writing_ = false;
+
+    // One group child per direction. Between operations it is parked here and the pump
+    // can resume it inline. Only a transport suspension needs a later wakeup.
+    struct worker
+    {
+        task<void> next;
+        std::coroutine_handle<> parked{};
+        bool active = false;
+        bool inline_call = false;
+
+        bool await_ready() const noexcept
+        {
+            return false;
+        }
+
+        void await_suspend(std::coroutine_handle<> continuation) noexcept
+        {
+            parked = continuation;
+        }
+
+        void await_resume() const noexcept
+        {
+        }
+    };
+
+    worker reader_, writer_;
+
+    void submit(worker& slot, task<void> work)
+    {
+        group->token().throw_if_cancelled();
+        slot.active = true;
+        slot.next = std::move(work);
+        if (auto handle = std::exchange(slot.parked, {}))
+        {
+            slot.inline_call = true;
+            handle.resume();
+            slot.inline_call = false;
+        }
+        else
+        {
+            (void)group->spawn(run(slot));
+        }
+    }
+
+    task<void> run(worker& slot)
+    {
+        try
+        {
+            const auto token = co_await this_task::cancellation();
+            auto cancellation = stream_.context().on_cancel(
+                token,
+                [&](std::error_code)
+                {
+                    if (auto handle = std::exchange(slot.parked, {}))
+                    {
+                        scheduler_access::schedule(stream_.context(), handle);
+                    }
+                }
+            );
+            while (slot.active && !token.cancelled())
+            {
+                if constexpr (server && gathered)
+                {
+                    if (&slot == &writer_)
+                    {
+                        // Read the other ready connections before sealing their queued TLS batches.
+                        co_await stream_.context().yield();
+                    }
+                }
+                co_await std::move(slot.next);
+                slot.active = false;
+                if (!slot.inline_call)
+                {
+                    notify();
+                }
+                if (token.cancelled() || stream_.context().stopped())
+                {
+                    break;
+                }
+                co_await slot;
+            }
+        }
+        catch (...)
+        {
+            failure_ = std::current_exception();
+        }
+        slot.active = false;
+        notify();
+    }
 
     task<void> read_input()
     {
-        try
+        if constexpr (borrows_input)
         {
-            count_ = co_await stream_.read_some(as_writable_bytes(input_));
+            plain_ = as_string_view(co_await stream_.read_view(std::size_t{64} * 1024));
         }
-        catch (...)
+        else
         {
-            failure_ = std::current_exception();
+            const auto count = co_await stream_.read_some(as_writable_bytes(input_));
+            plain_ = std::span(input_).first(count);
         }
-        reading_ = false;
-        notify();
-    }
-
-    task<void> write_output(std::string bytes)
-    {
-        try
-        {
-            co_await stream_.write_all(as_bytes(bytes));
-        }
-        catch (...)
-        {
-            failure_ = std::current_exception();
-        }
-        writing_ = false;
-        notify();
     }
 };
 
-template <class Stream, class Run>
+template <bool server = false, class Stream, class Run>
 task<void> drive_transport(Stream& transport, Run run)
 {
 #ifdef PACE_HAS_TLS
     if constexpr (std::same_as<Stream, tls::stream>)
     {
         auto duplex = relay_access::endpoint(transport);
-        auto tunnel = http::tunnel::borrow(duplex);
-        tunnel_driver driver(tunnel);
+        tunnel_driver<decltype(duplex), server> driver(duplex);
         co_await with_task_group(
             [&](task_group& group) -> task<void>
             {
@@ -1483,8 +1577,8 @@ struct pump
 {
     session& state;
     Driver& driver;
-    std::array<char, 64 * 1024> input{};
-    std::conditional_t<std::same_as<Driver, tcp_driver>, wire::output_batch, std::string> output;
+    Driver::read_buffer input{};
+    decltype(Driver::output)& output;
     std::size_t offset = 0;
     bool eof = false;
     bool timeout = false;
@@ -1493,6 +1587,7 @@ struct pump
     pump(session& value, Driver& transport, io_context& io)
         : state(value)
         , driver(transport)
+        , output(transport.output)
         , settings_timer(io.call_after(
               value.bounds.settings_ack_timeout,
               [this, &io]
@@ -1525,14 +1620,14 @@ struct pump
                 {
                     break;
                 }
-                if (!*count)
+                if (count->empty())
                 {
                     eof = true;
                     break;
                 }
-                state.receive(std::span<const char>(input.data(), *count));
+                state.receive(*count);
                 progress = true;
-                if (*count < input.size() || state.protocol_failure() != wire::no_error
+                if (count->size() < input.size() || state.protocol_failure() != wire::no_error
                     || !wire::want_read(state.native))
                 {
                     break;
@@ -1545,26 +1640,16 @@ struct pump
     bool write_output()
     {
         bool progress = false;
-        if (offset == output.size())
+        if (offset == output.size() && driver.write_allowed())
         {
             wire::take_output(state.native, output);
             offset = 0;
         }
         if (offset < output.size() && driver.write_allowed())
         {
-            const auto count = [&]
-            {
-                if constexpr (std::same_as<Driver, tcp_driver>)
-                {
-                    return driver.write(output, offset);
-                }
-                else
-                {
-                    return driver.write(std::string_view(output).substr(offset));
-                }
-            }();
+            const auto count = driver.write(offset);
             offset += count;
-            progress = progress || count != 0;
+            progress = count != 0;
         }
         progress = driver.progress() || progress;
         if (state.blocked_output() && (offset != output.size() || !driver.drained()))
@@ -1915,7 +2000,7 @@ task<void> pooled(http::pool_connection& pool, Stream transport, limits bounds, 
         [&](auto& driver) -> task<void>
         {
             co_await pooled_impl(pool, state, driver, bounds, scheme);
-            if constexpr (std::same_as<std::remove_cvref_t<decltype(driver)>, tunnel_driver>)
+            if constexpr (requires { driver.finish_write(); })
             {
                 // Closing an idle pool can race a control-frame write. Let it finish before
                 // the driver cancels its I/O group, so TLS can still send close_notify.
@@ -2300,7 +2385,7 @@ task<void> serve_impl(
         {
             state.receive(pre_read);
         }
-        co_await drive_transport(
+        co_await drive_transport<true>(
             transport,
             [&](auto& driver) { return drive_server(state, *dispatch, driver, bounds, drain); }
         );

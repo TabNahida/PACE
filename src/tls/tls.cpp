@@ -23,7 +23,14 @@ struct stream::implementation
     std::optional<channel<bool>> output_ready;
     // `prefix` holds ciphertext read from the transport but not yet given to the session, from `prefix_offset`.
     std::vector<std::byte> prefix, pending, early;
-    std::size_t offset = 0, prefix_offset = 0;
+    // Only one receive and one application write can be active. Control records have their own storage.
+    static constexpr std::size_t wire_record = 5 + 16640;
+    std::unique_ptr<std::byte[]> input_buffer;
+    std::size_t input_capacity = 0;
+    std::vector<std::byte> sealed;
+    // Authenticated bytes in input_buffer (one whole record) or pending (assembled session output).
+    std::span<const std::byte> readable;
+    std::size_t prefix_offset = 0;
     bool in_handshake = false, reading = false, writing = false, relayed = false;
     bool handed_off = false, local_closed = false, output_busy = false, fatal_output = false, key_limit = false;
 
@@ -161,13 +168,12 @@ struct stream::implementation
 
     // Seal and enqueue on the owning reactor. The gate preserves record order when
     // a read generates handshake records or an alert while a write is suspended.
-    task<void> send(std::vector<std::byte>&& data)
+    task<void> send(std::span<const std::byte> data)
     {
         if (data.empty())
         {
             co_return;
         }
-        auto record = std::move(data);
         if (output_busy)
         {
             // Allocate a gate only on contention. Once it exists, its token reserves the
@@ -184,7 +190,7 @@ struct stream::implementation
         output_busy = true;
         try
         {
-            co_await write_all(std::as_bytes(std::span(record)));
+            co_await write_all(data);
         }
         catch (...)
         {
@@ -225,14 +231,23 @@ struct stream::implementation
         bool* waiting_for_input = nullptr,
         channel<std::vector<std::byte>>* output = nullptr,
         std::vector<std::byte>* deferred_flight = nullptr,
-        bool single_record = false
+        bool single_record = false,
+        std::size_t read_limit = 0
     )
     {
-        std::array<std::byte, 5 + 16640> data; // NOLINT(cppcoreguidelines-pro-type-member-init): filled by read_some
         std::span<const std::byte> input = unread_prefix();
+        session::record_input direct{};
         const bool buffered = !input.empty();
         if (!buffered)
         {
+            // Only grow for a bulk TCP read. Four maximum records fit in one receive, including their headers.
+            const auto capacity = socket && read_limit > wire_record ? 4 * wire_record : wire_record;
+            if (input_capacity < capacity)
+            {
+                input_buffer = std::make_unique_for_overwrite<std::byte[]>(capacity);
+                input_capacity = capacity;
+            }
+            const auto data = std::span(input_buffer.get(), capacity);
             const auto count = co_await read_some(data, waiting_for_input);
             if (waiting_for_input)
             {
@@ -242,14 +257,20 @@ struct stream::implementation
             {
                 wire::reject("TLS EOF before close_notify");
             }
-            input = std::span<const std::byte>(data).first(count);
+            direct.wire = data.first(count);
+            input = direct.wire;
         }
         auto& session = protocol();
         session_output result;
         std::exception_ptr error;
         try
         {
-            result = single_record ? session.receive_record(input) : session.receive(input);
+            result = session.receive_input(
+                input,
+                single_record,
+                std::move(pending),
+                waiting_for_input && !single_record && !buffered ? &direct : nullptr
+            );
         }
         catch (...)
         {
@@ -284,7 +305,7 @@ struct stream::implementation
                 }
                 else
                 {
-                    co_await send(std::move(alert));
+                    co_await send(alert);
                 }
             }
             catch (...) // NOLINT(bugprone-empty-catch): preserve the original TLS failure
@@ -303,12 +324,13 @@ struct stream::implementation
                 throw std::system_error(std::make_error_code(std::errc::operation_canceled));
             }
         }
-        else
+        else if (!result.outbound.empty())
         {
-            co_await send(std::move(result.outbound));
+            co_await send(result.outbound);
         }
         early.insert(early.end(), result.early_data.begin(), result.early_data.end());
         pending = std::move(result.application);
+        readable = direct.application.empty() ? std::span<const std::byte>(pending) : direct.application;
         co_return result.application_record;
     }
 
@@ -344,7 +366,7 @@ struct stream::implementation
     {
         while (auto flight = co_await output.receive())
         {
-            co_await send(std::move(*flight));
+            co_await send(*flight);
         }
     }
 
@@ -355,7 +377,7 @@ struct stream::implementation
 
     void spawn_alert_writer(task_group& group, std::vector<std::byte>& alert)
     {
-        (void)group.spawn(send(std::move(alert)));
+        (void)group.spawn(send(alert));
     }
 
     task<void> exchange_flights(std::vector<std::byte>&& first)
@@ -410,7 +432,7 @@ struct stream::implementation
                 co_await start_early_exchange(hello, early_data);
                 co_return session.early_data_accepted();
             }
-            co_await send(std::move(hello));
+            co_await send(hello);
         }
         while (!session.connected())
         {
@@ -623,7 +645,7 @@ task<std::vector<std::byte>> stream::detach_records()
     auto& current = state();
     implementation::operation op(current, current.in_handshake);
     current.check(true);
-    if (!current.pending.empty())
+    if (!current.readable.empty())
     {
         throw std::logic_error("TLS detach would discard decrypted application data");
     }
@@ -791,7 +813,7 @@ task<bool> stream::perform_handshake(
                 if (rejected)
                 {
                     auto record = crypto::detail::buffer_of(21, 3, 3, 0, 2, 2, alert);
-                    co_await current.send(std::move(record));
+                    co_await current.send(record);
                     wire::reject("TLS ClientHello rejected", alert);
                 }
             }
@@ -824,32 +846,33 @@ task<std::size_t> stream::read_some(std::span<std::byte> buffer)
 
 task<std::size_t> stream::read_impl(std::span<std::byte> buffer, bool relayed)
 {
+    const auto plain = co_await read_view(buffer.size(), relayed);
+    if (!plain.empty())
+    {
+        std::memcpy(buffer.data(), plain.data(), plain.size());
+    }
+    co_return plain.size();
+}
+
+task<std::span<const std::byte>> stream::read_view(std::size_t limit, bool relayed)
+{
     auto& current = state();
     implementation::operation op(current, current.reading, relayed);
     current.check(true);
-    if (buffer.empty())
+    if (!limit)
     {
-        co_return 0;
+        co_return std::span<const std::byte>{};
     }
     bool waiting_for_input = false;
     try
     {
-        while (current.pending.empty() && !current.protocol().peer_closed())
+        while (current.readable.empty() && !current.protocol().peer_closed())
         {
-            (void)co_await current.receive(&waiting_for_input);
+            (void)co_await current.receive(&waiting_for_input, nullptr, nullptr, false, limit);
         }
-        const auto count = std::min(buffer.size(), current.pending.size() - current.offset);
-        if (count)
-        {
-            std::memcpy(buffer.data(), current.pending.data() + current.offset, count);
-            current.offset += count;
-            if (current.offset == current.pending.size())
-            {
-                current.pending.clear();
-                current.offset = 0;
-            }
-        }
-        co_return count;
+        const auto plain = current.readable.first(std::min(limit, current.readable.size()));
+        current.readable = current.readable.subspan(plain.size());
+        co_return plain;
     }
     catch (const std::system_error& error)
     {
@@ -872,7 +895,7 @@ task<std::optional<std::vector<std::byte>>> stream::read_record()
     auto& current = state();
     implementation::operation op(current, current.reading);
     current.check(true);
-    if (!current.pending.empty())
+    if (!current.readable.empty())
     {
         throw std::logic_error("TLS record read with unread read_some plaintext");
     }
@@ -883,6 +906,7 @@ task<std::optional<std::vector<std::byte>>> stream::read_record()
         {
             if (co_await current.receive(&waiting_for_input, nullptr, nullptr, true))
             {
+                current.readable = {};
                 co_return std::exchange(current.pending, {});
             }
         }
@@ -909,7 +933,7 @@ task<void> stream::write_all(std::span<const std::byte> data)
     return write_impl(data, false);
 }
 
-task<void> stream::write_impl(std::span<const std::byte> data, bool relayed)
+task<void> stream::write_impl(std::span<const std::byte> data, bool relayed, std::span<const std::string_view> parts)
 {
     auto& current = state();
     implementation::operation op(current, current.writing, relayed);
@@ -918,22 +942,30 @@ task<void> stream::write_impl(std::span<const std::byte> data, bool relayed)
     {
         throw record_key_exhausted();
     }
-    if (current.local_closed && !data.empty())
+    std::size_t remaining = data.size();
+    for (const auto part : parts)
+    {
+        remaining += part.size();
+    }
+    if (current.local_closed && remaining != 0)
     {
         wire::reject("TLS write after close_notify");
     }
     std::exception_ptr key_error;
     try
     {
-        while (!data.empty())
+        const auto limit = current.protocol().stream_write_limit(current.socket.has_value());
+        while (remaining != 0)
         {
             if (current.fatal_output)
             {
                 wire::reject("TLS session failed during write");
             }
-            const auto part = data.first(std::min<std::size_t>(data.size(), 16384));
-            co_await current.send(current.protocol().write(part));
-            data = data.subspan(part.size());
+            const auto count = std::min(remaining, limit);
+            current.protocol().write_into(data, parts, count, current.sealed);
+            co_await current.send(current.sealed);
+            current.sealed.clear();
+            remaining -= count;
         }
     }
     catch (const record_key_exhausted&)
@@ -951,7 +983,8 @@ task<void> stream::write_impl(std::span<const std::byte> data, bool relayed)
     }
     if (key_error)
     {
-        co_await current.send(current.protocol().take_pending_alert());
+        const auto alert = current.protocol().take_pending_alert();
+        co_await current.send(alert);
         std::rethrow_exception(key_error);
     }
 }
@@ -969,7 +1002,8 @@ task<void> stream::shutdown_write_impl(bool relayed)
     try
     {
         current.local_closed = true;
-        co_await current.send(current.protocol().close_notify());
+        const auto alert = current.protocol().close_notify();
+        co_await current.send(alert);
     }
     catch (...)
     {
@@ -1019,7 +1053,7 @@ task<void> stream::close_gracefully(std::chrono::milliseconds linger)
         }
         else
         {
-            co_await current.send(std::move(alert));
+            co_await current.send(alert);
             if (linger > std::chrono::milliseconds::zero())
             {
                 co_await current.drain_close_notify();
@@ -1070,9 +1104,19 @@ task<std::size_t> stream::relay_view::read_some(std::span<std::byte> bytes)
     return owner_.read_impl(bytes, true);
 }
 
+task<std::span<const std::byte>> stream::relay_view::read_view(std::size_t limit)
+{
+    return owner_.read_view(limit, true);
+}
+
 task<void> stream::relay_view::write_all(std::span<const std::byte> bytes)
 {
     return owner_.write_impl(bytes, true);
+}
+
+task<void> stream::relay_view::write_parts(std::span<const std::string_view> parts)
+{
+    return owner_.write_impl({}, true, parts);
 }
 
 task<void> stream::relay_view::shutdown_write()
@@ -1090,7 +1134,18 @@ void stream::relay_view::close() noexcept
     owner_.close();
 }
 
-const tcp::stream* detail::driver::tcp_transport(const stream& stream) noexcept
+task<std::span<const std::byte>> detail::driver::read_view(stream& transport, std::size_t limit)
+{
+    return transport.read_view(limit, false);
+}
+
+task<void> detail::driver::write_parts(stream& transport, std::string_view head, std::string_view body)
+{
+    const std::array parts{body};
+    co_await transport.write_impl(std::as_bytes(std::span(head)), false, parts);
+}
+
+tcp::stream* detail::driver::tcp_transport(stream& stream) noexcept
 {
     return stream.impl_ && stream.impl_->socket ? &*stream.impl_->socket : nullptr;
 }

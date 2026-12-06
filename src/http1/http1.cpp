@@ -14,6 +14,7 @@
 #include "http/serve_group.hpp"
 #include "http/url.hpp"
 #include "http1/buffered_response.hpp"
+#include "http1/client_access.hpp"
 #include "http1/forwarded_head.hpp"
 #include "http1/header_scan.hpp"
 #include "http1/socket_deadline.hpp"
@@ -560,12 +561,21 @@ task<std::optional<received_head>> read_head(
         }
         search = pending.size() > 3 ? pending.size() - 3 : 0;
         const auto wanted = std::min<std::size_t>(8192, bounds.max_header_bytes - pending.size());
-        if (window.size() < wanted)
+        std::string_view chunk;
+        if constexpr (requires { stream.read_view(wanted); })
         {
-            window.resize(wanted);
+            chunk = as_string_view(co_await stream.read_view(wanted));
         }
-        const auto count = co_await stream.read_some(pace::as_writable_bytes(std::span(window.data(), wanted)));
-        if (!count)
+        else
+        {
+            if (window.size() < wanted)
+            {
+                window.resize(wanted);
+            }
+            const auto count = co_await stream.read_some(pace::as_writable_bytes(std::span(window.data(), wanted)));
+            chunk = std::string_view(window).substr(0, count);
+        }
+        if (chunk.empty())
         {
             if (pending.empty())
             {
@@ -576,12 +586,12 @@ task<std::optional<received_head>> read_head(
         in_pending = !pending.empty();
         if (in_pending)
         {
-            pending.append(window.data(), count);
+            pending.append(chunk);
             input = pending;
         }
         else
         {
-            input = std::string_view(window).substr(0, count);
+            input = chunk;
         }
     }
 }
@@ -1047,10 +1057,23 @@ constexpr bool gather_body =
 #endif
 
 template <class Transport>
+constexpr bool gather_response = gather_body<Transport>
+#ifdef PACE_HAS_TLS
+                                 || std::is_base_of_v<tls::stream, Transport>
+#endif
+    ;
+
+template <class Transport>
 task<void> write_parts(Transport& stream, std::string_view head, [[maybe_unused]] std::string_view body)
 {
+#ifdef PACE_HAS_TLS
+    if constexpr (std::is_base_of_v<tls::stream, Transport>)
+    {
+        return tls::detail::driver::write_parts(stream, head, body);
+    }
+#endif
 #ifndef _WIN32
-    if constexpr (gather_body<Transport>)
+    if constexpr (std::is_same_v<Transport, tcp::stream>)
     {
         if (!body.empty())
         {
@@ -1577,7 +1600,7 @@ task<bool> write_response(
             http10,
             {},
             false,
-            gather_body<Transport>
+            gather_response<Transport>
         );
     }
     catch (const std::invalid_argument&)
@@ -1588,6 +1611,14 @@ task<bool> write_response(
         encode_response(encoded.bytes, outgoing, false, head_request);
     }
     const auto head = forwarded ? forwarded->finish(encoded.bytes) : std::string_view(encoded.bytes);
+#ifdef PACE_HAS_TLS
+    if constexpr (std::is_base_of_v<tls::stream, Transport>)
+    {
+        // Let the other ready connections consume input before sealing and sending this response.
+        co_await stream.context().yield();
+        deadline.check();
+    }
+#endif
     co_await write_parts(stream, head, body);
     http::response_body_buffer::release(outgoing.body);
     deadline.check();
@@ -1612,12 +1643,18 @@ struct http1_tls_stream : tls::stream
 
     bool read_application = false;
 
-    // Hides the base read deliberately: the first call marks the end of the early-data prefix.
+    task<std::span<const std::byte>> read_view(std::size_t limit)
+    {
+        read_application = true;
+        return tls::detail::driver::read_view(*this, limit);
+    }
+
+    // A body read can also mark the end of the early-data prefix.
     // NOLINTNEXTLINE(bugprone-derived-method-shadowing-base-method)
     task<std::size_t> read_some(std::span<std::byte> destination)
     {
         read_application = true;
-        co_return co_await stream::read_some(destination);
+        return stream::read_some(destination);
     }
 };
 #endif
@@ -1931,7 +1968,7 @@ task<bool> serve_stream(
         keep_alive =
             keep_alive && !metadata.close && !rejects_input && (bytes || !http10) && !(drain && drain->requested());
         chunked = !bytes && !http10;
-        auto body = buffered && !gather_body<Transport> ? take_large_response_body(metadata.body) : std::string{};
+        auto body = buffered && !gather_response<Transport> ? take_large_response_body(metadata.body) : std::string{};
         const auto encoded_length = buffered && body.empty() ? std::nullopt : bytes;
         response_buffer encoded;
         auto tail = encode_response(
@@ -1942,7 +1979,7 @@ task<bool> serve_stream(
             http10,
             encoded_length,
             !bytes,
-            gather_body<Transport>
+            gather_response<Transport>
         );
         fixed_length = bytes.has_value();
         remaining = bytes ? bytes : bounds.max_streamed_body_bytes;
@@ -2174,8 +2211,19 @@ task<void> process_connection(
     std::string window;
     header_map spare_request_fields;
     std::string forwarded_fields;
-    std::optional<socket_deadline> socket_wait;
+    tcp::stream* socket = nullptr;
     if constexpr (std::is_same_v<Transport, tcp::stream>)
+    {
+        socket = &stream;
+    }
+#ifdef PACE_HAS_TLS
+    else if constexpr (std::is_base_of_v<tls::stream, Transport>)
+    {
+        socket = tls::detail::driver::tcp_transport(stream);
+    }
+#endif
+    std::optional<socket_deadline> socket_wait;
+    if (socket)
     {
         socket_wait.emplace(stream.context(), co_await this_task::cancellation());
     }
@@ -2244,9 +2292,9 @@ task<void> process_connection(
                 idle = count != 0;
                 auto reading =
                     read_request_head(stream, incoming, pending, window, bounds, head_request, head_deadline);
-                if constexpr (std::is_same_v<Transport, tcp::stream>)
+                if (socket_wait)
                 {
-                    complete = co_await socket_wait->run(stream, std::move(reading));
+                    complete = co_await socket_wait->run(*socket, std::move(reading));
                 }
                 else
                 {
@@ -2701,7 +2749,7 @@ template <class Transport>
 task<response> basic_connection<Transport>::request(http::request outgoing)
 {
     response result{.body = {}, .content_type = {}};
-    co_await send_impl(outgoing, result, nullptr);
+    co_await client_access::send_impl(*this, outgoing, result, nullptr);
     co_return result;
 }
 
@@ -2709,12 +2757,13 @@ template <class Transport>
 task<response> basic_connection<Transport>::request(http::request outgoing, response_head_handler informational)
 {
     response result{.body = {}, .content_type = {}};
-    co_await send_impl(outgoing, result, nullptr, informational);
+    co_await client_access::send_impl(*this, outgoing, result, nullptr, informational);
     co_return result;
 }
 
 template <class Transport>
-task<void> basic_connection<Transport>::send_impl(
+task<void> client_access::send_impl(
+    basic_connection<Transport>& client,
     const http::request& outgoing,
     response& incoming,
     bool* response_started,
@@ -2722,15 +2771,15 @@ task<void> basic_connection<Transport>::send_impl(
     forwarded_head* forwarded
 )
 {
-    if (io_context::current() != &stream_.context())
+    if (io_context::current() != &client.stream_.context())
     {
         throw std::logic_error("HTTP client exchange must execute on its owning io_context");
     }
-    if (busy_)
+    if (client.busy_)
     {
         throw std::logic_error("HTTP client permits one exchange at a time");
     }
-    if (!is_open())
+    if (!client.is_open())
     {
         throw std::logic_error("HTTP client connection is closed");
     }
@@ -2739,9 +2788,9 @@ task<void> basic_connection<Transport>::send_impl(
     std::string encoded;
     // A reusable connection has no unread response bytes. Lend its storage to the encoder
     // without exposing a partially encoded invalid request to the next exchange.
-    encoded.swap(pending_);
+    encoded.swap(client.pending_);
     const auto body = encode_request(outgoing, encoded, false, gather_body<Transport>, forwarded != nullptr);
-    busy_ = true;
+    client.busy_ = true;
 
     struct reset
     {
@@ -2759,42 +2808,42 @@ task<void> basic_connection<Transport>::send_impl(
         {
             value = false;
         }
-    } guard{busy_};
+    } guard{client.busy_};
 
     try
     {
-        check_http_protocol(stream_);
+        check_http_protocol(client.stream_);
         if (uploaded)
         {
-            co_await stream_.write_all(pace::as_bytes(encoded));
+            co_await client.stream_.write_all(pace::as_bytes(encoded));
             if (encoded.capacity() <= max_coalesced_response_body)
             {
                 // Return the receive buffer without retaining extra space for a large request head.
                 encoded.clear();
-                pending_.swap(encoded);
+                client.pending_.swap(encoded);
             }
         }
         co_await (
             uploaded ? read_response(
-                           stream_,
+                           client.stream_,
                            incoming,
-                           pending_,
-                           bounds_,
+                           client.pending_,
+                           client.bounds_,
                            outgoing.method,
                            false,
                            response_started,
                            informational,
-                           &read_window_,
+                           &client.read_window_,
                            forwarded
                        )
                      : exchange_upload(
-                           stream_,
+                           client.stream_,
                            incoming,
                            encoded,
                            body,
-                           pending_,
-                           read_window_,
-                           bounds_,
+                           client.pending_,
+                           client.read_window_,
+                           client.bounds_,
                            outgoing.method,
                            uploaded,
                            response_started,
@@ -2802,13 +2851,13 @@ task<void> basic_connection<Transport>::send_impl(
                        )
         );
         // A duplex upload holds its encoded head until the sender and reader have both finished.
-        if (pending_.empty() && encoded.capacity() > pending_.capacity()
+        if (client.pending_.empty() && encoded.capacity() > client.pending_.capacity()
             && encoded.capacity() <= max_coalesced_response_body)
         {
             encoded.clear();
-            encoded.swap(pending_);
+            encoded.swap(client.pending_);
         }
-        const bool surplus = !pending_.empty();
+        const bool surplus = !client.pending_.empty();
         if (!surplus && uploaded && !incoming.close && outgoing.keep_alive)
         {
             co_return;
@@ -2817,13 +2866,13 @@ task<void> basic_connection<Transport>::send_impl(
         if (surplus || (!uploaded && !std::is_same_v<Transport, tcp::stream>))
         {
             // Surplus bytes belong to no request. A cancelled TLS write may also have left a partial record.
-            close();
+            client.close();
             co_return;
         }
-        reusable_ = false;
-        if (uploaded && options_.close_policy == client_close_policy::graceful)
+        client.reusable_ = false;
+        if (uploaded && client.options_.close_policy == client_close_policy::graceful)
         {
-            co_await stream_.close_gracefully(options_.close_linger);
+            co_await client.stream_.close_gracefully(client.options_.close_linger);
         }
         else
         {
@@ -2832,12 +2881,12 @@ task<void> basic_connection<Transport>::send_impl(
             // complete HTTP message already collected.
             try
             {
-                co_await stream_.close_gracefully(std::chrono::milliseconds::zero());
+                co_await client.stream_.close_gracefully(std::chrono::milliseconds::zero());
             }
             catch (const std::system_error& error)
             {
-                stream_.close();
-                if (error.code() == std::errc::operation_canceled || stream_.context().stopped())
+                client.stream_.close();
+                if (error.code() == std::errc::operation_canceled || client.stream_.context().stopped())
                 {
                     throw;
                 }
@@ -2847,7 +2896,7 @@ task<void> basic_connection<Transport>::send_impl(
     }
     catch (const parse_failure& error)
     {
-        close();
+        client.close();
         throw protocol_error(
             error.status == 413 || error.status == 431 ? std::errc::message_size : std::errc::protocol_error,
             "invalid or oversized HTTP response (" + std::to_string(error.status) + ")"
@@ -2855,7 +2904,7 @@ task<void> basic_connection<Transport>::send_impl(
     }
     catch (...)
     {
-        close();
+        client.close();
         throw;
     }
 }
@@ -2884,8 +2933,24 @@ task<response> request_upgrade(
 #endif
 
 template class basic_connection<tcp::stream>;
+template task<void> client_access::send_impl(
+    basic_connection<tcp::stream>&,
+    const http::request&,
+    response&,
+    bool*,
+    const response_head_handler&,
+    forwarded_head*
+);
 #ifdef PACE_HAS_PROXY
 template class basic_connection<proxy::stream>;
+template task<void> client_access::send_impl(
+    basic_connection<proxy::stream>&,
+    const http::request&,
+    response&,
+    bool*,
+    const response_head_handler&,
+    forwarded_head*
+);
 #endif
 
 #ifdef PACE_HAS_TLS
@@ -3145,6 +3210,14 @@ task<response> async_get(
 
 #ifdef PACE_HAS_TLS
 template class basic_connection<tls::stream>;
+template task<void> client_access::send_impl(
+    basic_connection<tls::stream>&,
+    const http::request&,
+    response&,
+    bool*,
+    const response_head_handler&,
+    forwarded_head*
+);
 
 namespace
 {

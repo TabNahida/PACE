@@ -311,6 +311,46 @@ TEST_CASE("a server that rejected ECH accepts a re-encrypted ECH payload in the 
     }
 }
 
+TEST_CASE("TLS record batches append in reserved storage and authenticate each record separately")
+{
+    const buffer secret(32, std::byte{7});
+    auto writer = record_protection::tls13(cipher::aes_128_gcm, direction::encrypt, secret);
+    auto reader = record_protection::tls13(cipher::aes_128_gcm, direction::decrypt, secret);
+    buffer wire_bytes, plaintext;
+    wire_bytes.reserve(128);
+    plaintext.reserve(128);
+    const auto* storage = wire_bytes.data();
+    writer.append_sealed(wire_bytes, content_type::application, wire::text("one"), 4);
+    const auto split = wire_bytes.size();
+    writer.append_sealed(wire_bytes, content_type::application, {}, 7);
+    CHECK(wire_bytes.data() == storage);
+    REQUIRE(reader.append_opened(bytes(wire_bytes).first(split), plaintext) == content_type::application);
+    REQUIRE(reader.append_opened(bytes(wire_bytes).subspan(split), plaintext) == content_type::application);
+    CHECK(wire::chars(plaintext) == "one");
+    auto damaged = writer.seal(content_type::application, wire::text("two"));
+    damaged.back() ^= std::byte{1};
+    CHECK_THROWS_AS(reader.append_opened(damaged, plaintext), wire::protocol_error);
+    CHECK(wire::chars(plaintext) == "one");
+}
+
+TEST_CASE("TLS authenticates and trims padded records in their input storage")
+{
+    const buffer secret(32, std::byte{7});
+    auto writer = record_protection::tls13(cipher::aes_128_gcm, direction::encrypt, secret);
+    auto reader = record_protection::tls13(cipher::aes_128_gcm, direction::decrypt, secret);
+    auto record = writer.seal(content_type::handshake, wire::text("message"), 17);
+    const auto opened = reader.open_in_place(record);
+    CHECK(opened.type == content_type::handshake);
+    CHECK(opened.payload.data() == record.data() + 5);
+    CHECK(wire::chars(opened.payload) == "message");
+    record = writer.seal(content_type::application, {}, 4);
+    CHECK(reader.open_in_place(record).payload.empty());
+    record = writer.seal(content_type::application, wire::text("next"));
+    record.back() ^= std::byte{1};
+    CHECK_THROWS_AS(reader.open_in_place(record), wire::protocol_error);
+    CHECK_THROWS_AS(reader.open_in_place(record), std::logic_error);
+}
+
 TEST_CASE("a record epoch tests whether a record authenticates without consuming its sequence number")
 {
     const buffer secret(32, std::byte{7});

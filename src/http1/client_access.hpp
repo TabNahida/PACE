@@ -4,8 +4,20 @@
 
 namespace pace::http1
 {
+struct forwarded_head;
+
 struct client_access
 {
+    template <class Transport>
+    static task<void> send_impl(
+        basic_connection<Transport>& client,
+        const http::request& outgoing,
+        http::response& incoming,
+        bool* response_started,
+        const http::response_head_handler& informational = {},
+        forwarded_head* forwarded = nullptr
+    );
+
     template <class Transport>
     static task<void> send(
         basic_connection<Transport>& client,
@@ -14,7 +26,7 @@ struct client_access
         bool& response_started
     )
     {
-        return client.send_impl(outgoing, incoming, &response_started);
+        return send_impl(client, outgoing, incoming, &response_started);
     }
 
     template <class Transport>
@@ -26,7 +38,7 @@ struct client_access
         forwarded_head* forwarded = nullptr
     )
     {
-        return client.send_impl(outgoing, incoming, nullptr, informational, forwarded);
+        return send_impl(client, outgoing, incoming, nullptr, informational, forwarded);
     }
 };
 } // namespace pace::http1

@@ -1,4 +1,4 @@
-<!-- source-hash: 745a1a600eb1 -->
+<!-- source-hash: 1b8a9ce0590e -->
 # TLS（`pace/tls.hpp`）
 
 [English](README.md) · [参考](../README.zh.md)
@@ -369,7 +369,10 @@ client.finalize_client_hello = [server_public](pace::tls::client_hello_builder& 
 后关闭，逗留时间到期也会关闭并返回；为零时发送 `close_notify`
 而不等待，为负数时抛出 `std::invalid_argument`。
 `close()` 取消挂起的操作并立即关闭。所有挂起的操作结束前，请保持流存活且不要移动它。
-`write_all` 完成时，本次调用的全部密文都已交给传输层，流不保留出站缓冲。
+`write_all` 完成时，本次调用的全部密文都已交给传输层。在 TCP 上传输大量 TLS 1.3 数据时，流会将记录分批写入，
+每批大小有上限。每条记录均遵守协商的大小限制，并有独立的认证标签。流在多次调用之间复用记录缓冲区。在 TCP 上请求读取大量数据时，一次读操作最多可容纳四条最大长度的记录。
+一次读操作恰好收到一条完整的 TLS 1.3 记录时，流可以直接在接收缓冲区中解密。HTTP/1.1 服务端可以就地解析
+完整的请求头，HTTP/2 也可以直接处理已认证的数据。
 
 ### 自定义传输层
 

@@ -192,45 +192,105 @@ std::vector<std::byte> record_protection::seal(
     std::size_t padding
 )
 {
+    std::vector<std::byte> result;
+    append_sealed(result, type, plaintext, padding);
+    return result;
+}
+
+void record_source::advance(std::size_t count)
+{
+    head = head.subspan(count);
+    while (head.empty() && !tail.empty())
+    {
+        head = std::as_bytes(std::span(tail.front()));
+        tail = tail.subspan(1);
+    }
+}
+
+void record_source::copy_to(std::span<std::byte> destination)
+{
+    while (!destination.empty())
+    {
+        const auto count = std::min(head.size(), destination.size());
+        std::ranges::copy(head.first(count), destination.begin());
+        advance(count);
+        destination = destination.subspan(count);
+    }
+}
+
+void record_protection::append_sealed(
+    std::vector<std::byte>& output,
+    content_type type,
+    std::span<const std::byte> plaintext,
+    std::size_t padding
+)
+{
+    record_source source{plaintext};
+    append_sealed(output, type, source, plaintext.size(), padding);
+}
+
+void record_protection::append_sealed(
+    std::vector<std::byte>& output,
+    content_type type,
+    record_source& source,
+    std::size_t length,
+    std::size_t padding
+)
+{
     check_epoch(crypto::direction::encrypt);
     if (version_ == record_version::tls12 && type == content_type::application && !can_write_before_close(1))
     {
         throw record_key_exhausted();
     }
-    if (!valid_type(type, version_) || plaintext.size() > max_plaintext || padding > max_plaintext - plaintext.size()
-        || (padding && version_ == record_version::tls12) || (plaintext.empty() && type != content_type::application))
+    if (!valid_type(type, version_) || length > max_plaintext || padding > max_plaintext - length
+        || (padding && version_ == record_version::tls12) || (length == 0 && type != content_type::application))
     {
         throw std::invalid_argument("invalid TLS plaintext");
     }
     const bool tls13 = version_ == record_version::tls13;
     const auto counter = sequence_bytes(sequence_);
     const std::size_t offset = 5 + (explicit_nonce_ ? 8 : 0);
-    const auto size = offset + plaintext.size() + (tls13 ? padding + 1 : 0) + 16;
-    std::vector<std::byte> result(size);
-    auto outer = header(tls13 ? content_type::application : type, size - 5);
-    std::ranges::copy(outer, result.begin());
+    const auto size = offset + length + (tls13 ? padding + 1 : 0) + 16;
+    const auto start = output.size();
+    if (output.empty())
+    {
+        output.reserve(size);
+    }
+    const auto outer = header(tls13 ? content_type::application : type, size - 5);
+    output.insert(output.end(), outer.begin(), outer.end());
     if (explicit_nonce_)
     {
-        std::ranges::copy(counter, result.begin() + 5);
+        output.insert(output.end(), counter.begin(), counter.end());
     }
-    std::ranges::copy(plaintext, result.begin() + static_cast<std::ptrdiff_t>(offset));
+    auto remaining = length;
+    while (remaining)
+    {
+        const auto part = source.head.first(std::min(remaining, source.head.size()));
+        output.insert(output.end(), part.begin(), part.end());
+        source.advance(part.size());
+        remaining -= part.size();
+    }
     if (tls13)
     {
-        result[offset + plaintext.size()] = static_cast<std::byte>(type);
+        output.push_back(static_cast<std::byte>(type));
     }
-    auto aad = tls12_aad(sequence_, type, plaintext.size());
+    output.resize(start + size);
+    auto result = std::span(output).subspan(start);
     failed_ = true;
-    aead_.seal(
-        nonce(iv_, counter),
-        tls13 ? std::span<const std::byte>(outer) : std::span<const std::byte>(aad),
-        std::span(result).subspan(offset)
-    );
+    if (tls13)
+    {
+        aead_.seal(nonce(iv_, counter), outer, result.subspan(offset));
+    }
+    else
+    {
+        aead_.seal(nonce(iv_, counter), tls12_aad(sequence_, type, length), result.subspan(offset));
+    }
     ++sequence_;
     failed_ = false;
-    return result;
 }
 
-std::optional<std::vector<std::byte>> record_protection::unseal(std::span<const std::byte> record)
+template <class Packet>
+std::optional<std::span<const std::byte>> record_protection::unseal(std::span<const std::byte> record, Packet writable)
 {
     const bool tls13 = version_ == record_version::tls13;
     const std::size_t offset = 5 + (explicit_nonce_ ? 8 : 0);
@@ -251,24 +311,69 @@ std::optional<std::vector<std::byte>> record_protection::unseal(std::span<const 
     {
         std::ranges::copy(record.subspan<5, 8>(), counter.begin());
     }
-    auto aad = tls12_aad(sequence_, type, record.size() - offset - 16);
-    auto encrypted = record.subspan(offset);
-    std::vector<std::byte> payload(encrypted.begin(), encrypted.end());
-    if (!aead_.open(nonce(iv_, counter), tls13 ? record.first(5) : std::span<const std::byte>(aad), payload))
+    const auto packet = writable(offset);
+    const bool valid = tls13 ? aead_.open(nonce(iv_, counter), record.first(5), packet)
+                             : aead_.open(nonce(iv_, counter), tls12_aad(sequence_, type, packet.size() - 16), packet);
+    if (valid)
     {
-        return std::nullopt;
+        return packet.first(packet.size() - 16);
     }
-    payload.resize(payload.size() - 16);
-    return payload;
+    return std::nullopt;
 }
 
 bool record_protection::authenticates(std::span<const std::byte> record)
 {
     check_epoch(crypto::direction::decrypt);
-    return unseal(record).has_value();
+    std::vector<std::byte> payload;
+    return unseal(
+               record,
+               [&](std::size_t offset)
+               {
+                   const auto encrypted = record.subspan(offset);
+                   payload.assign(encrypted.begin(), encrypted.end());
+                   return std::span(payload);
+               }
+    ).has_value();
 }
 
 plaintext_record record_protection::open(std::span<const std::byte> record)
+{
+    std::vector<std::byte> payload;
+    auto type = append_opened(record, payload);
+    return {type, std::move(payload)};
+}
+
+content_type record_protection::append_opened(std::span<const std::byte> record, std::vector<std::byte>& payload)
+{
+    const auto start = payload.size();
+    try
+    {
+        const auto opened = open_record(
+            record,
+            [&](std::size_t offset)
+            {
+                const auto encrypted = record.subspan(offset);
+                payload.insert(payload.end(), encrypted.begin(), encrypted.end());
+                return std::span(payload).subspan(start);
+            }
+        );
+        payload.resize(start + opened.payload.size());
+        return opened.type;
+    }
+    catch (...)
+    {
+        payload.resize(start);
+        throw;
+    }
+}
+
+record_view record_protection::open_in_place(std::span<std::byte> record)
+{
+    return open_record(record, [record](std::size_t offset) { return record.subspan(offset); });
+}
+
+template <class Packet>
+record_view record_protection::open_record(std::span<const std::byte> record, Packet writable)
 {
     check_epoch(crypto::direction::decrypt);
     failed_ = true;
@@ -278,25 +383,25 @@ plaintext_record record_protection::open(std::span<const std::byte> record)
     {
         unexpected_record();
     }
-    auto opened = unseal(record);
+    auto opened = unseal(record, writable);
     if (!opened)
     {
         bad_record();
     }
+    auto payload = *opened;
     auto type = static_cast<content_type>(record[0]);
-    auto& payload = *opened;
     if (tls13)
     {
         while (!payload.empty() && payload.back() == std::byte{0})
         {
-            payload.pop_back();
+            payload = payload.first(payload.size() - 1);
         }
         if (payload.empty())
         {
             unexpected_record(); // RFC 8446 section 5.4: no non-zero octet.
         }
         type = static_cast<content_type>(payload.back());
-        payload.pop_back();
+        payload = payload.first(payload.size() - 1);
         if (!valid_type(type, version_))
         {
             unexpected_record();
@@ -308,6 +413,6 @@ plaintext_record record_protection::open(std::span<const std::byte> record)
     }
     ++sequence_;
     failed_ = false;
-    return {type, std::move(payload)};
+    return {type, payload};
 }
 } // namespace pace::tls

@@ -548,7 +548,7 @@ struct session::implementation
 
     bool client_side = false;
 
-    void process(bytes record, session_output& result)
+    void process(bytes record, session_output& result, record_input* direct = nullptr)
     {
         auto type = static_cast<content_type>(record[0]);
         auto payload = record.subspan(5);
@@ -598,10 +598,27 @@ struct session::implementation
             }
         }
         const bool encrypted = protected_input();
-        if (encrypted)
+        const auto application_start = result.application.size();
+        const bool append_to_application = encrypted && !early && !tls12;
+        if (append_to_application)
         {
-            auto inner = early && early_read ? early_read->open(record)
-                                             : (tls12 ? tls12->decode(record) : read.protection().open(record));
+            // Open consecutive records directly in the caller's plaintext buffer. Control records
+            // use its tail as scratch until they have been processed below.
+            if (direct)
+            {
+                const auto opened = read.protection().open_in_place(direct->wire);
+                type = opened.type;
+                payload = opened.payload;
+            }
+            else
+            {
+                type = read.protection().append_opened(record, result.application);
+                payload = bytes(result.application).subspan(application_start);
+            }
+        }
+        else if (encrypted)
+        {
+            auto inner = early_read ? early_read->open(record) : tls12->decode(record);
             decoded = std::move(inner.payload);
             type = inner.type;
             payload = decoded;
@@ -684,6 +701,14 @@ struct session::implementation
                         reject("TLS application data before Finished", wire::alert_description::unexpected_message);
                     }
                     result.application_record = true;
+                    if (append_to_application)
+                    {
+                        if (direct)
+                        {
+                            direct->application = payload;
+                        }
+                        break;
+                    }
                     if (result.application.empty())
                     {
                         result.application = std::move(decoded);
@@ -696,6 +721,10 @@ struct session::implementation
                 break;
             default:
                 reject("unexpected TLS record", wire::alert_description::unexpected_message);
+        }
+        if (append_to_application && type != content_type::application)
+        {
+            result.application.resize(application_start);
         }
     }
 
@@ -736,7 +765,7 @@ struct session::implementation
     }
 
     // With `single`, stop after the first complete record so that the rest of the input stays unprocessed.
-    void receive(bytes input, session_output& result, bool single)
+    void receive(bytes input, session_output& result, bool single, record_input* direct)
     {
         const auto total = input.size();
         while (!input.empty() && !peer_close)
@@ -746,7 +775,9 @@ struct session::implementation
                 const auto size = record_size(input.first(5));
                 if (size <= input.size())
                 {
-                    process(input.first(size), result);
+                    // A solitary complete record can stay in the stream's socket buffer. Reassembly and
+                    // coalesced records use contiguous owned output for the whole read.
+                    process(input.first(size), result, size == total ? direct : nullptr);
                     input = input.subspan(size);
                     if (single)
                     {
@@ -856,13 +887,14 @@ session_output session::receive_record(bytes ciphertext)
     return receive_input(ciphertext, true);
 }
 
-session_output session::receive_input(bytes ciphertext, bool single_record)
+session_output session::receive_input(bytes ciphertext, bool single_record, buffer&& storage, record_input* direct)
 {
     impl_->usable();
-    session_output result;
+    storage.clear();
+    session_output result{.application = std::move(storage)};
     try
     {
-        impl_->receive(ciphertext, result, single_record);
+        impl_->receive(ciphertext, result, single_record, direct);
         return result;
     }
     catch (const protocol_error& error)
@@ -887,8 +919,26 @@ buffer session::take_pending_alert() noexcept
     return impl_ ? std::exchange(impl_->pending_alert, {}) : buffer{};
 }
 
+std::size_t session::stream_write_limit(bool tcp) const noexcept
+{
+    constexpr std::size_t fragment = 16384;
+    // Keep the existing 16 KiB handoff for small negotiated records, TLS 1.2's
+    // close_notify reservation and custom transports. TCP can gather four full-size records.
+    return tcp && !impl_->tls12 ? std::max(fragment, 4 * impl_->send_limit()) : fragment;
+}
+
 buffer session::write(bytes plaintext)
 {
+    buffer result;
+    std::span<const std::string_view> tail;
+    write_into(plaintext, tail, plaintext.size(), result);
+    return result;
+}
+
+void session::write_into(bytes& head, std::span<const std::string_view>& tail, std::size_t length, buffer& result)
+{
+    record_source source{head, tail};
+    source.advance(0);
     if (impl_->key_limit)
     {
         throw record_key_exhausted();
@@ -897,45 +947,64 @@ buffer session::write(bytes plaintext)
     {
         throw std::logic_error("TLS session not writable");
     }
-    if (impl_->tls12 && !plaintext.empty()
-        && !impl_->tls12->can_write_before_close(1 + (plaintext.size() - 1) / impl_->send_limit()))
+    if (impl_->tls12 && length != 0 && !impl_->tls12->can_write_before_close(1 + (length - 1) / impl_->send_limit()))
     {
         impl_->pending_alert = close_notify();
         impl_->key_limit = true;
         throw record_key_exhausted();
     }
-    buffer result;
+    result.clear();
     try
     {
-        if (!plaintext.empty() && std::exchange(impl_->update_requested, false))
+        if (length != 0 && std::exchange(impl_->update_requested, false))
         {
             result = impl_->update(false);
         }
-        while (!plaintext.empty())
+        while (length != 0)
         {
             if (!impl_->tls12 && impl_->write.protection().needs_rekey())
             {
                 append(result, impl_->update(false)); // Rekey long before the AES-GCM record limit.
             }
-            auto part = plaintext.first(std::min<std::size_t>(impl_->send_limit(), plaintext.size()));
-            auto record = impl_->protect(content_type::application, part);
-            if (result.empty())
+            const auto count = std::min<std::size_t>(impl_->send_limit(), length);
+            if (impl_->tls12)
             {
-                result = std::move(record);
+                buffer assembled;
+                auto part = source.head.first(std::min(count, source.head.size()));
+                if (part.size() == count)
+                {
+                    source.advance(count);
+                }
+                else
+                {
+                    assembled.resize(count);
+                    source.copy_to(assembled);
+                    part = assembled;
+                }
+                auto record = impl_->tls12->encode(content_type::application, part);
+                if (result.empty())
+                {
+                    result = std::move(record);
+                }
+                else
+                {
+                    append(result, record);
+                }
             }
             else
             {
-                append(result, record);
+                impl_->write.protection().append_sealed(result, content_type::application, source, count, 0);
             }
-            plaintext = plaintext.subspan(part.size());
+            length -= count;
         }
+        head = source.head;
+        tail = source.tail;
     }
     catch (...)
     {
         impl_->failed = true;
         throw;
     }
-    return result;
 }
 
 buffer session::write_early_response(bytes plaintext)

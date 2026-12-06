@@ -1,6 +1,9 @@
 #include <pace/tls/session.hpp>
 #include "tls/record.hpp"
 
+#include <algorithm>
+#include <cstdlib>
+#include <optional>
 #include <system_error>
 
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size)
@@ -34,13 +37,41 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
         record.insert(record.end(), input.begin(), input.end());
         record.resize(record.size() + 16);
         aead.seal(std::span(iv).first<12>(), std::span(record).first(5), std::span(record).subspan(5));
+        // Previously authenticated data, including a trailing zero, precedes the next inner record.
+        const std::array prefix{std::byte{23}, std::byte{0}};
+        std::vector<std::byte> plaintext(prefix.begin(), prefix.end());
+        std::optional<tls::content_type> type;
         try
         {
             auto read = tls::record_protection::tls13(algorithm, crypto::direction::decrypt, secret);
-            (void)read.open(record);
+            type = read.append_opened(record, plaintext);
         }
         catch (const std::system_error&)
         {
+            if (plaintext.size() != prefix.size())
+            {
+                std::abort();
+            }
+        }
+        try
+        {
+            auto read = tls::record_protection::tls13(algorithm, crypto::direction::decrypt, secret);
+            const auto opened = read.open_in_place(record);
+            if (opened.type != type || !std::ranges::equal(opened.payload, std::span(plaintext).subspan(prefix.size())))
+            {
+                std::abort();
+            }
+        }
+        catch (const std::system_error&)
+        {
+            if (type)
+            {
+                std::abort();
+            }
+        }
+        if (plaintext.size() < prefix.size() || !std::equal(prefix.begin(), prefix.end(), plaintext.begin()))
+        {
+            std::abort();
         }
     }
     return 0;

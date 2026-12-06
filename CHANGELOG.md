@@ -13,6 +13,11 @@
 - Native QUIC on Linux probes larger UDP payloads on jumbo paths. QUIC also reduces allocation during ACK
   encoding and in-order STREAM delivery, reuses completed packet buffers, and processes consecutive PADDING
   frames together.
+- TLS streams reuse record buffers and batch up to 64 KiB of TLS 1.3 plaintext per TCP write.
+  HTTP/1.1 and HTTP/2 can parse authenticated input in the TLS receive buffer, and HTTP/2
+  hands a bounded batch of frames to the TLS writer. Buffered HTTP/1.1 responses and HTTP/2 server batches over TLS
+  give other ready connections a turn before writing.
+
 - TCP on macOS uses descriptor I/O for reads and for writes on sockets whose signal protection PACE controls.
   Borrowed and adopted stream descriptors retain per-send `SIGPIPE` suppression.
 - Linux io_uring checks ring ownership through a kernel-cleared fork marker, saving a `getpid()` syscall on each

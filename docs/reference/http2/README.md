@@ -79,6 +79,10 @@ throws `std::logic_error`. `close_gracefully()` declines new work, waits
 for outstanding streams and for their buffered response DATA to be consumed, and sends GOAWAY. Its
 `linger` (100 ms by default) bounds the wait for the transport peer after sending the local close, as in
 `tcp::stream::close_gracefully`; zero sends only the local close, and a negative value throws `std::invalid_argument`.
+HTTP/2 gathers frame headers and body slices for both TCP and TLS. The TLS writer seals up to 64 KiB of gathered
+plaintext per batch and applies the negotiated size limit to each record. The server yields before sealing a batch
+so other ready connections can read.
+On reads, the frame parser borrows authenticated plaintext from TLS and consumes it before requesting more input.
 An idle HTTP/2 pool waits for its current TLS write before closing the transport.
 `close()` cancels outstanding calls and closes the connection, including after a peer GOAWAY. GOAWAY
 fails requests whose HEADERS have yet to be sent and allows accepted streams to finish.

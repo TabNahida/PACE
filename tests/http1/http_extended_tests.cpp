@@ -2142,6 +2142,118 @@ TEST_CASE("HTTPS verified HTTP/1.1 with chunked trailers")
     run_test(https_exchange);
 }
 
+TEST_CASE("HTTPS preserves fragmented and pipelined heads when reusing the response buffer")
+{
+    run_test(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            auto fixture = close_fixture<pace::tls::stream>(io);
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(
+                        [&]() -> pace::task<void>
+                        {
+                            auto secure =
+                                co_await pace::tls::accept(co_await fixture.listener->accept(), *fixture.configuration);
+                            co_await pace::http1::serve_connection(
+                                std::move(secure),
+                                [](request value)
+                                {
+                                    response result{.body = value.target};
+                                    if (value.target == "/invalid")
+                                    {
+                                        result.headers.push_back({"X-Partial", "discard"});
+                                        result.headers.push_back({"Content-Length", "123"});
+                                    }
+                                    return result;
+                                }
+                            );
+                        }
+                    );
+                    auto client = co_await admitted_connect<pace::tls::stream>(io, fixture);
+                    co_await client.write_all(pace::as_bytes("GET /first HTTP/1.1\r\nHost: localhost\r\n\r\n"));
+                    co_await client.write_all(pace::as_bytes("GET /two HTTP/1.1\r\nHo"));
+                    co_await client.write_all(
+                        pace::as_bytes("st: localhost\r\n\r\nGET /invalid HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                    );
+                    std::string replies;
+                    std::array<char, 1024> buffer{};
+                    while (const auto n = co_await client.read_some(pace::as_writable_bytes(buffer)))
+                    {
+                        replies.append(buffer.data(), n);
+                    }
+                    require(replies.find("\r\n\r\n/firstHTTP/1.1 200") != replies.npos, "first response boundary");
+                    require(replies.find("\r\n\r\n/twoHTTP/1.1 500") != replies.npos, "pipelined response boundary");
+                    require(replies.ends_with("\r\n\r\nInternal Server Error\n"), "replacement response body");
+                    require(replies.find("X-Partial") == replies.npos, "invalid response prefix reached the transport");
+                    co_await client.shutdown_write();
+                    co_await group.join();
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("HTTPS observes cancellation queued by the handler before writing a buffered response")
+{
+    run_test(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            auto fixture = close_fixture<pace::tls::stream>(io);
+            pace::cancellation_source stop;
+            auto cancel = [&]() -> pace::task<void>
+            {
+                stop.request_cancellation();
+                co_return;
+            };
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    auto server = group.spawn(
+                        [&]() -> pace::task<bool>
+                        {
+                            auto secure =
+                                co_await pace::tls::accept(co_await fixture.listener->accept(), *fixture.configuration);
+                            auto work = pace::http1::serve_connection(
+                                std::move(secure),
+                                [&](request)
+                                {
+                                    io.spawn(cancel());
+                                    return response{.body = "cancelled response"};
+                                }
+                            );
+                            try
+                            {
+                                co_await pace::task_access::bind(std::move(work), stop.token());
+                            }
+                            catch (const std::system_error& error)
+                            {
+                                co_return error.code() == std::errc::operation_canceled;
+                            }
+                            co_return false;
+                        }
+                    );
+                    auto client = co_await admitted_connect<pace::tls::stream>(io, fixture);
+                    co_await client.write_all(pace::as_bytes("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"));
+                    require(co_await std::move(server), "connection did not report cancellation");
+                    std::array<std::byte, 128> received{};
+                    std::size_t count = 0;
+                    try
+                    {
+                        count = co_await client.read_some(received);
+                    }
+                    catch (const std::system_error&)
+                    {
+                        // A cancelled connection can end before close_notify.
+                    }
+                    require(count == 0, "cancelled response reached the peer");
+                }
+            );
+        }
+    );
+}
+
 TEST_CASE("TLS validated admission, early rejection and per-route body limits")
 {
     run_test(admission_scenarios<pace::tls::stream>);

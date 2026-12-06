@@ -39,6 +39,23 @@ enum class content_type : std::uint8_t
     application = 23
 };
 
+// The current contiguous prefix and the remaining gathered buffers. HTTP transports
+// lend the segments until the write completes, including across a partial socket send.
+struct record_source
+{
+    std::span<const std::byte> head;
+    std::span<const std::string_view> tail{};
+
+    void advance(std::size_t count);
+    void copy_to(std::span<std::byte> destination);
+};
+
+struct record_view
+{
+    content_type type;
+    std::span<const std::byte> payload;
+};
+
 struct plaintext_record
 {
     content_type type;
@@ -73,7 +90,22 @@ public:
     record_protection(record_protection&&) noexcept = default;
 
     std::vector<std::byte> seal(content_type type, std::span<const std::byte> plaintext, std::size_t padding = 0);
+    void append_sealed(
+        std::vector<std::byte>& output,
+        content_type type,
+        std::span<const std::byte> plaintext,
+        std::size_t padding = 0
+    );
+    void append_sealed(
+        std::vector<std::byte>& output,
+        content_type type,
+        record_source& source,
+        std::size_t length,
+        std::size_t padding
+    );
     plaintext_record open(std::span<const std::byte> record);
+    record_view open_in_place(std::span<std::byte> record);
+    content_type append_opened(std::span<const std::byte> record, std::vector<std::byte>& payload);
     /// Whether `record` authenticates at the current sequence number. Changes nothing, so a server can trial-decrypt
     /// rejected early data with one epoch (RFC 8446 section 4.2.10).
     [[nodiscard]] bool authenticates(std::span<const std::byte> record);
@@ -90,8 +122,11 @@ private:
         std::span<const std::byte> iv
     );
     void check_epoch(crypto::direction direction) const;
-    // The AEAD plaintext of `record` at the current sequence number, or empty; changes no state.
-    std::optional<std::vector<std::byte>> unseal(std::span<const std::byte> record);
+    // Acquire writable payload storage only after validating the record envelope.
+    template <class Packet>
+    std::optional<std::span<const std::byte>> unseal(std::span<const std::byte> record, Packet writable);
+    template <class Packet>
+    record_view open_record(std::span<const std::byte> record, Packet writable);
     friend struct record_test_access;
     record_version version_;
     crypto::direction direction_;

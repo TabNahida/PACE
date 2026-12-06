@@ -413,8 +413,11 @@ cancellation retain their own error codes. `close_gracefully(linger)` exchanges 
 When the linger expires it closes and returns; a zero linger sends `close_notify` without
 waiting, and a negative one throws `std::invalid_argument`. `close()` cancels pending I/O and closes
 immediately. Keep the stream alive and unmoved until pending operations finish.
-`write_all` completes once all ciphertext for the call has been handed to the transport. The stream keeps no
-outbound buffer.
+`write_all` completes once all ciphertext for the call has been handed to the transport. Over TCP, a large TLS 1.3
+write groups records into bounded batches. Each record respects the negotiated size limit and has its own
+authentication tag. The stream reuses its record buffers across calls. A large TCP read can fetch up to four maximum-size
+records at once. When a read supplies one complete TLS 1.3 record, the stream can decrypt it in the receive buffer.
+The HTTP/1.1 server can parse a complete request head there, and HTTP/2 can consume authenticated input directly.
 
 ### Custom transports
 
