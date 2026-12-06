@@ -3,6 +3,7 @@
 
 #include <array>
 #include <cstring>
+#include <utility>
 
 #include <arpa/inet.h>
 #include <linux/rtnetlink.h>
@@ -50,7 +51,7 @@ unsigned route_interface(const route_request& request)
         sent < 0 ? -1
                  : ::recvfrom(fd, reply.data(), reply.size(), MSG_TRUNC, reinterpret_cast<sockaddr*>(&kernel), &length);
     ::close(fd);
-    if (count < static_cast<ssize_t>(NLMSG_LENGTH(sizeof(rtmsg))) || count > static_cast<ssize_t>(reply.size())
+    if (std::cmp_less(count, NLMSG_LENGTH(sizeof(rtmsg))) || std::cmp_greater(count, reply.size())
         || kernel.nl_pid != 0)
     {
         return 0;
@@ -58,7 +59,7 @@ unsigned route_interface(const route_request& request)
     nlmsghdr header{};
     std::memcpy(&header, reply.data(), sizeof(header));
     auto pos = static_cast<std::size_t>(NLMSG_LENGTH(sizeof(rtmsg)));
-    if (header.nlmsg_type != RTM_NEWROUTE || header.nlmsg_len > count)
+    if (header.nlmsg_type != RTM_NEWROUTE || std::cmp_greater(header.nlmsg_len, count))
     {
         return 0;
     }

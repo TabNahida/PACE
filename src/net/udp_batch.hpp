@@ -28,6 +28,9 @@ struct batch_input
 struct receive_batch
 {
     explicit receive_batch(std::span<batch_input> inputs);
+    ~receive_batch() = default;
+    receive_batch(receive_batch&&) = delete;
+    receive_batch& operator=(receive_batch&&) = delete;
     receive_batch(const receive_batch&) = delete;
     receive_batch& operator=(const receive_batch&) = delete;
 
@@ -40,9 +43,9 @@ struct receive_batch
 struct batch_output
 {
     std::span<const std::byte> bytes;
-    const endpoint* peer;
-    const packet_info* source;
-    bool ect0;
+    const endpoint* peer{};
+    const packet_info* source{};
+    bool ect0{};
     bool segmentable{};
     const void* storage{}; // Groups adjacent slices only when they share one allocation.
 };

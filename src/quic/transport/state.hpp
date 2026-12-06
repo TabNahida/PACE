@@ -680,6 +680,7 @@ struct connection_state
     std::uint32_t selected_path{};
     stamp application_send_at = never;
     bool has_validated_extra() const;
+    bool validating_extra() const;
     bool usable(std::uint32_t) const;
     bool has_alternative(std::uint32_t) const;
 

@@ -494,7 +494,7 @@ task<void> send_packets(std::shared_ptr<engine> owner, socket_binding socket)
             const auto path_id = packet.path_id;
             const auto candidate_path = packet.candidate_path;
             if (auto c = packet.connection.lock();
-                c && c->multipath() && (c->has_validated_extra() || c->zero_abandoned))
+                c && c->multipath() && (c->has_validated_extra() || c->zero_abandoned || c->validating_extra()))
             {
                 if (c->open && c->usable(path_id) && (path_id || !candidate_path)
                     && c->route_for(path_id).socket.state == socket.state)
@@ -649,7 +649,7 @@ void engine::socket_failed(const socket_binding& socket)
         bool survivor = c->usable(0) && port.state != socket.state;
         for (const auto& [id, p] : c->paths)
         {
-            survivor |= c->usable(id) && p.validation.socket.state != socket.state;
+            survivor |= (c->usable(id) || p.validation.deadline != never) && p.validation.socket.state != socket.state;
         }
         if (!survivor)
         {

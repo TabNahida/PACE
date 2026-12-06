@@ -76,14 +76,14 @@ struct decoded_request
 
 struct callbacks
 {
-    void (*headers)(void*, stream_id, http::header_map&&, bool);
-    std::size_t (*data)(void*, stream_id, std::string_view);
-    void (*end)(void*, stream_id);
-    void (*consumed_output)(void*, stream_id, std::size_t);
-    void (*reset)(void*, stream_id, std::uint64_t);
-    void (*goaway)(void*, stream_id);
-    void (*credit)(void*, stream_id, std::size_t);
-    body_chunk (*body)(void*, stream_id);
+    void (*headers)(void*, stream_id, http::header_map&&, bool) = nullptr;
+    std::size_t (*data)(void*, stream_id, std::string_view) = nullptr;
+    void (*end)(void*, stream_id) = nullptr;
+    void (*consumed_output)(void*, stream_id, std::size_t) = nullptr;
+    void (*reset)(void*, stream_id, std::uint64_t) = nullptr;
+    void (*goaway)(void*, stream_id) = nullptr;
+    void (*credit)(void*, stream_id, std::size_t) = nullptr;
+    body_chunk (*body)(void*, stream_id) = nullptr;
     void (*request)(void*, stream_id, decoded_request&) = nullptr;
 };
 

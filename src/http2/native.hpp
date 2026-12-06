@@ -219,8 +219,8 @@ struct output_batch
 {
     struct body
     {
-        std::size_t header_end;
-        std::size_t wire_end;
+        std::size_t header_end = 0;
+        std::size_t wire_end = 0;
         std::string payload;
         std::shared_ptr<const std::string> owner{};
         std::size_t begin = 0, length = 0;

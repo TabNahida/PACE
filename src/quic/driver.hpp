@@ -84,7 +84,7 @@ struct driver
     struct input_status
     {
         std::optional<std::uint64_t> reset, stop;
-        bool readable;
+        bool readable{};
     };
 
     static input_status inspect_input(const stream&);

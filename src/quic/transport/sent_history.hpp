@@ -31,15 +31,17 @@ class sent_history
     template <class Self>
     static auto locate(Self& self, std::uint64_t number) -> decltype(self.ordered_.begin())
     {
+        // A const history returns const_iterator; convert the stored position so both branches share that type.
+        using result = decltype(self.ordered_.begin());
         if (!self.ring_.empty())
         {
             const auto& pos = self.ring_[number & (self.ring_.size() - 1)];
-            return pos && (*pos)->first == number ? *pos : self.ordered_.end();
+            return pos && (*pos)->first == number ? result{*pos} : self.ordered_.end();
         }
         if (self.sparse_)
         {
             const auto it = self.sparse_->find(number);
-            return it != self.sparse_->end() ? it->second : self.ordered_.end();
+            return it != self.sparse_->end() ? result{it->second} : self.ordered_.end();
         }
         // A single outstanding send needs no index allocation.
         return !self.ordered_.empty() && self.ordered_.front().first == number ? self.ordered_.begin()
@@ -137,11 +139,13 @@ public:
         {
             return sparse_->lower_bound(number)->second;
         }
-        while (!ring_[number & (ring_.size() - 1)])
+        for (;; ++number)
         {
-            ++number;
+            if (const auto& pos = ring_[number & (ring_.size() - 1)])
+            {
+                return *pos;
+            }
         }
-        return *ring_[number & (ring_.size() - 1)];
     }
 
     iterator upper_bound(std::uint64_t number) const

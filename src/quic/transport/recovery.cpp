@@ -707,7 +707,7 @@ void connection_state::detect_loss(packet_space& s, stamp now, std::uint32_t id)
             ++it;
             continue;
         }
-        auto& p = it->second;
+        const auto& p = it->second;
         // With older gaps pruned, count only the suffix whose send history is known.
         const auto start = std::max(it->first + 1, s.skipped_floor);
         auto distance = start <= *s.largest_ack ? *s.largest_ack - start + 1 : 0;
@@ -872,7 +872,7 @@ void connection_state::ack(kind level, const wire::frame& f, bool on_active_path
     {
         for (auto it = s.sent.lower_bound(r.first); it != s.sent.end() && it->first <= r.last;)
         {
-            auto& p = it->second;
+            const auto& p = it->second;
             transport.flight -= p.size;
             transport.backoff = 0;
             transport.pending_pto.reset();
@@ -1049,7 +1049,8 @@ void connection_state::flush()
 {
     auto now = clock::now();
     application_send_at = never;
-    if ((output_blocked && !has_validated_extra()) || (send_retry_at != never && send_retry_at > now))
+    if (((output_blocked || zero_abandoned) && !has_validated_extra())
+        || (send_retry_at != never && send_retry_at > now))
     {
         refresh();
         return;
@@ -1341,7 +1342,7 @@ void connection_state::refresh()
             );
         }
     }
-    const bool output_available = !output_blocked || has_validated_extra();
+    const bool output_available = (!output_blocked && !zero_abandoned) || has_validated_extra();
     const bool can_send = output_available && send_retry_at == never;
     if (can_send)
     {
@@ -1463,6 +1464,10 @@ void connection_state::timeout()
         if (p.validation.deadline <= now)
         {
             abandon_extra(id);
+            if (!open)
+            {
+                return;
+            }
         }
         else if (p.validation.validated)
         {

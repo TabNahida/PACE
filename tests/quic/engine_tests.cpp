@@ -72,6 +72,8 @@ struct network_log
     static inline unsigned marked_sends{};
     static inline std::uint16_t failed_port{};
     static inline bool socket_error{};
+    static inline std::uint16_t delay_validation_to{};
+    static inline unsigned padded_on_extra{};
 
     static void clear(bool loss)
     {
@@ -83,7 +85,8 @@ struct network_log
         client_bytes = server_bytes = 0;
         traffic = ecn_mode::normal;
         marked_sends = 0;
-        failed_port = 0;
+        failed_port = delay_validation_to = 0;
+        padded_on_extra = 0;
         socket_error = false;
     }
 };
@@ -139,6 +142,13 @@ public:
             {
                 throw std::system_error(std::make_error_code(std::errc::network_unreachable));
             }
+            co_return data.size();
+        }
+        // The first padded datagram on the new client socket is its challenge. Lose the
+        // response to the server's challenge so the two directions validate at different times.
+        if (network_log::delay_validation_to == to.port && !client_ && data.size() == 1200
+            && ++network_log::padded_on_extra == 2)
+        {
             co_return data.size();
         }
         if (client_ && data.size() == 1472 && std::exchange(network_log::drop_mtu_probe, false))
@@ -2560,6 +2570,33 @@ TEST_CASE("QUIC confirms each jumbo probe before increasing the packet size")
     );
 }
 
+TEST_CASE("missing base MTU acknowledgments preserve the path until a definitive size error")
+{
+    using namespace quic::detail;
+    pace::io_context io;
+    paced_test_connection test(io);
+    auto& c = *test.state;
+    c.confirmed = true;
+    c.start_mtu();
+    const auto now = c.pmtu.due;
+    c.pmtu.packet_number = 0;
+    c.pmtu.attempts = mtu_discovery::max_probes;
+    c.probe_mtu<false>(0, now);
+    REQUIRE(c.open);
+    CHECK_FALSE(c.pmtu.packet_number);
+    CHECK(c.pmtu.current == base_mtu);
+    CHECK(c.pmtu.target == base_mtu);
+    CHECK(c.pmtu.attempts == 0);
+    CHECK(c.pmtu.due > now);
+    CHECK(c.pmtu.due != never);
+    c.probe_mtu<false>(0, c.pmtu.due);
+    REQUIRE(c.pmtu.packet_number);
+    c.reject_mtu(0, clock::now(), true);
+    CHECK_FALSE(c.open);
+    REQUIRE(c.failure);
+    CHECK_THROWS_AS(std::rethrow_exception(c.failure), wire::error);
+}
+
 TEST_CASE("QUIC PMTU attempts start at submission and use definitive size evidence")
 {
     using namespace quic::detail;
@@ -4186,6 +4223,78 @@ TEST_CASE("native primary backup delivers in-flight streams after the primary go
             auto closed = co_await pace::as_result(peer.receive_datagram());
             REQUIRE_FALSE(closed);
             CHECK(closed.error() == std::errc::connection_aborted);
+        }
+    );
+    network_log::clear(false);
+}
+
+TEST_CASE("losing the last QUIC path keeps the existing backup validation deadline")
+{
+    using namespace quic::detail;
+    pace::io_context io;
+    paced_test_connection test(io, role::server);
+    auto& c = *test.state;
+    auto& backup = test.add_path(test.owner->port);
+    backup.validation.validated = false;
+    backup.validation.deadline = clock::now() + 1s;
+    c.retire_data_path(0, "peer_abandoned");
+    REQUIRE(c.open);
+    REQUIRE_FALSE(c.usable(0));
+    REQUIRE_FALSE(c.usable(1));
+    test.pending(kind::application, 50);
+    c.flush<false>();
+    CHECK(test.owner->port.output->packets.empty());
+    CHECK(c.expiry == backup.validation.deadline);
+    backup.validation.deadline = clock::now();
+    c.timeout<false>();
+    CHECK_FALSE(c.open);
+}
+
+TEST_CASE("a QUIC stream survives primary link loss while the server validates the backup")
+{
+    std::string payload = "after";
+    SUBCASE("short write")
+    {
+    }
+    SUBCASE("a full flight before the server retries its challenge")
+    {
+        payload.assign(64000, 'x');
+    }
+    settings config;
+    config.client_transport.initial_max_path_id = 1;
+    config.server_transport.initial_max_path_id = 1;
+    network_log::clear(false);
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            quic::basic_listener<standby_policies> server(io, {"127.0.0.1", 0}, config.server, config.server_transport);
+            quic::basic_connection<standby_policies> client(io, config.client, config.client_transport);
+            co_await client.connect(server.local_endpoint(), "localhost");
+            auto peer = co_await server.accept();
+            auto stream = co_await client.open_stream();
+            co_await stream.write_all(pace::as_bytes("first"));
+            auto incoming = co_await peer.accept_stream();
+            REQUIRE(pace::as_string_view(co_await pace::read_exact(incoming, 5)) == "first");
+            network_log::delay_validation_to = server.local_endpoint().port;
+            REQUIRE(co_await client.add_path({"127.0.0.1", 0}, server.local_endpoint()) == 1);
+            REQUIRE(peer.validated_paths() == std::vector<std::uint32_t>{0});
+            network_log::failed_port = client.local_endpoint().port;
+            network_log::socket_error = true;
+            co_await stream.write_all(pace::as_bytes(payload));
+            REQUIRE(pace::as_string_view(co_await pace::read_exact(incoming, payload.size())) == payload);
+            while (std::ranges::binary_search(peer.validated_paths(), 0U))
+            {
+                co_await quic::detail::driver::wait_events(peer);
+            }
+            if (payload.size() == 5)
+            {
+                CHECK(peer.validated_paths().empty());
+            }
+            co_await incoming.write_all(pace::as_bytes("reply"));
+            REQUIRE(pace::as_string_view(co_await pace::read_exact(stream, 5)) == "reply");
+            CHECK(peer.validated_paths() == std::vector<std::uint32_t>{1});
+            CHECK(client.validated_paths() == std::vector<std::uint32_t>{1});
+            co_await incoming.drain();
         }
     );
     network_log::clear(false);

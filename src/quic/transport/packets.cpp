@@ -677,7 +677,7 @@ void connection_state::receive(const wire::header& h, bytes packet, path_view ro
             s.awaiting_send.clear();
             for (auto it = s.sent.rbegin(); it != s.sent.rend(); ++it)
             {
-                auto& p = it->second;
+                const auto& p = it->second;
                 flight -= p.size;
                 if (!p.content->queued)
                 {

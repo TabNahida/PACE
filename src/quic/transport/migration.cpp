@@ -204,6 +204,16 @@ bool connection_state::probe_path(path_validation& p, std::uint32_t id, bytes re
     auto challenge = buffer_of(0x1a);
     wire::append(challenge, probe.token);
     wire::append(challenge, response);
+    if (id && !p.probes.empty() && !application_space(id).received.empty()
+        && (p.initiated || p.reachable || 3 * p.received - p.sent >= base_mtu))
+    {
+        // The old ACK route may be gone. Return credit on this path so a peer with
+        // a full congestion window can send the PATH_RESPONSE to our retry.
+        wire::append(
+            challenge,
+            application_space(id).ack_frame(probe.sent, id, base_mtu - short_header_budget - challenge.size())
+        );
+    }
     const auto size = send_probe({p.socket, p.peer, 0, id}, challenge);
     if (size)
     {

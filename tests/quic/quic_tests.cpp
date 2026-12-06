@@ -707,13 +707,16 @@ pace::task<void> interop_server(Listener& listener)
     auto stream = co_await connection.accept_stream();
     auto message = co_await read_to_end(stream);
     require(message == payload(0), "cross-backend request mismatch");
-    // The client's entire request can arrive before its ACK of HANDSHAKE_DONE.
+    // The client's key update can advance our sending keys while we receive the request.
+    // Give it an ack-eliciting packet in that phase before waiting to initiate our own update.
+    const auto response = pace::as_bytes(message);
+    co_await stream.write_all(response.first(1));
     while (!connection.can_update_keys())
     {
         co_await pace::quic::detail::driver::wait_events(connection);
     }
     connection.update_keys();
-    co_await stream.write_all(pace::as_bytes(message));
+    co_await stream.write_all(response.subspan(1));
     stream.finish_write();
     // FIN can travel in a separate packet. Keep the server alive until the client has
     // observed the end of the response, even if its payload was acknowledged first.

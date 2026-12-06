@@ -234,7 +234,10 @@ Call `connection.set_path_backup(id, true)` to request backup treatment **at the
 
 With a validated alternative, three consecutive probe timeouts without acknowledgment, a local socket
 failure, or a peer PATH_ABANDON can move traffic off the failed path. Outstanding reliable frames can
-be retransmitted on the survivor. A DATAGRAM already sent is never retransmitted. Path IDs in
+be retransmitted on the survivor. If the last validated path fails while a backup is being validated,
+queued stream data waits for the matching challenge response. During that wait, `validated_paths()` is empty
+and the original validation deadline still applies.
+A DATAGRAM already sent is never retransmitted. Path IDs in
 `validated_paths()` reflect the change. Packet and byte counters cover the connection, while RTT and
 congestion statistics and `path_mtu` refer to the selected sending path. Each validated path runs its
 own MTU discovery and ECN validation. The sender splits STREAM frames to fit the selected path,
@@ -286,7 +289,8 @@ Each probe requires pacing and congestion credit, and only its acknowledgment ra
 targets a 1252-byte UDP payload to allow for CONNECT-UDP overhead. On Linux, a native UDP socket uses the egress interface MTU and the peer's UDP payload
 limit as upper bounds. After confirming an Ethernet-sized packet, each larger probe carries at most twice
 the last confirmed payload. If the interface MTU is unavailable, the search assumes a 1500-byte link
-(1472 bytes of UDP payload on IPv4 and 1452 on IPv6). Three missed probes narrow the search. A result below the
+(1472 bytes of UDP payload on IPv4 and 1452 on IPv6). Three missed probes above 1200 bytes narrow the search. At 1200 bytes, missing ACKs delay the next probe
+while path recovery handles reachability. A local size error at 1200 bytes rules out that path. A result below the
 ceiling is revisited after ten minutes. Repeated loss of large data packets returns the sender to
 1200 bytes and restarts discovery. Reliable stream data is split to fit, and queued unreliable
 DATAGRAM frames that exceed the new limit are dropped. Probe loss alone leaves the congestion

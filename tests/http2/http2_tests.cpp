@@ -1030,29 +1030,19 @@ pace::task<void> tls_driver_server(
     pace::tcp::listener& listener,
     const pace::tls::config& config,
     completion& done,
-    pace::channel<bool>& staged,
+    pace::channel<std::size_t>& staged,
     bool withhold_close
 )
 {
     auto tcp = co_await listener.accept();
-    const int receive_buffer = 64 * 1024;
-    require(
-        ::setsockopt(
-            tcp.native_handle(),
-            SOL_SOCKET,
-            SO_RCVBUF,
-            reinterpret_cast<const char*>(&receive_buffer),
-            sizeof(receive_buffer)
-        ) == 0,
-        "TLS driver receive buffer smaller than the test payload"
-    );
     pace::tls::stream stream(std::move(tcp), config);
     co_await stream.handshake();
     // Hold reads until the sender fills the socket and stages a TLS record.
-    (void)co_await staged.receive();
+    const auto expected = co_await staged.receive();
+    require(expected.has_value(), "TLS driver payload size");
     std::array<char, 16384> buffer{};
     std::size_t received = 0;
-    while (received < 1024 * 1024)
+    while (received < *expected)
     {
         const auto count = co_await stream.read_some(pace::as_writable_bytes(buffer));
         require(count != 0, "TLS driver truncated retry");
@@ -1062,6 +1052,7 @@ pace::task<void> tls_driver_server(
         );
         received += count;
     }
+    require(received == *expected, "TLS driver received extra bytes");
     co_await stream.write_all(pace::as_bytes("ok"));
     if (withhold_close)
     {
@@ -1084,7 +1075,7 @@ pace::task<void> tls_driver_client(
     pace::tcp::endpoint endpoint,
     const pace::tls::config& config,
     completion& done,
-    pace::channel<bool>& staged,
+    pace::channel<std::size_t>& staged,
     bool withhold_close
 )
 {
@@ -1113,20 +1104,32 @@ pace::task<void> tls_driver_client(
         }
         require(guarded, "TLS relay did not reserve the stream");
         const std::string payload(1024 * 1024, 'x');
-        bool finished = false;
+        std::size_t offered = 0;
+        bool draining = false, finished = false;
         co_await pace::with_task_group(
             [&](pace::task_group& group) -> pace::task<void>
             {
                 (void)group.spawn(
                     [&]() -> pace::task<void>
                     {
-                        co_await relay.write_all(pace::as_bytes(payload));
+                        // Loopback can absorb several writes before its negotiated window fills.
+                        for (unsigned i = 0; i < 64 && !draining; ++i)
+                        {
+                            offered += payload.size();
+                            co_await relay.write_all(pace::as_bytes(payload));
+                        }
                         finished = true;
                     }
                 );
-                co_await io.sleep_for(2ms);
+                std::size_t previous;
+                do
+                {
+                    previous = offered;
+                    co_await io.sleep_for(2ms);
+                } while (!finished && (!offered || previous != offered));
                 require(!finished, "TLS write did not block under backpressure");
-                require(staged.try_send(true) == pace::send_status::sent, "release TLS peer to read");
+                draining = true;
+                require(staged.try_send(offered) == pace::send_status::sent, "release TLS peer to read");
                 require(pace::as_string_view(co_await pace::read_exact(relay, 2)) == "ok", "TLS backpressure response");
                 co_await group.join();
             }
@@ -1341,8 +1344,20 @@ void tls_driver_backpressure(const tls_configs& configs)
         CAPTURE(withhold_close);
         pace::io_context driver_io;
         pace::tcp::listener driver_listener(driver_io, {"127.0.0.1", 0});
+        // Set the receive window before the handshake so the accepted socket inherits it.
+        const int receive_buffer = 64 * 1024;
+        require(
+            ::setsockopt(
+                driver_listener.native_handle(),
+                SOL_SOCKET,
+                SO_RCVBUF,
+                reinterpret_cast<const char*>(&receive_buffer),
+                sizeof(receive_buffer)
+            ) == 0,
+            "TLS driver receive buffer smaller than the test payload"
+        );
         completion driver_done{driver_io};
-        pace::channel<bool> staged(driver_io, 1);
+        pace::channel<std::size_t> staged(driver_io, 1);
         auto deadline = driver_io.call_after(5s, [&] { driver_io.stop(); });
         driver_io.spawn(tls_driver_server(driver_listener, server_config, driver_done, staged, withhold_close));
         driver_io.spawn(tls_driver_client(

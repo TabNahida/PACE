@@ -149,7 +149,7 @@ void connection_state::reject_mtu(std::uint32_t id, stamp now, bool too_large)
             log_mtu(id, mtu.current);
         }
     }
-    else if (has_alternative(id))
+    else if (has_alternative(id) || validating_extra())
     {
         retire_data_path(id, "mtu_failure");
     }
@@ -202,12 +202,12 @@ void connection_state::probe_mtu(std::uint32_t id, stamp now)
         {
             if (mtu.state == phase::base)
             {
-                if (has_alternative(id))
-                {
-                    retire_data_path(id, "mtu_failure");
-                    return;
-                }
-                throw wire::error(0x10, "QUIC path cannot support a 1200-byte datagram");
+                // A missing ACK can mean the route or its return path is down. Keep sending at
+                // the base size and let path recovery decide reachability. A local size error
+                // is handled separately in reject_mtu.
+                mtu.attempts = 0;
+                mtu.due = now + std::chrono::minutes(1);
+                return;
             }
             mtu.upper = mtu.target - 1;
             next_mtu(mtu, now);

@@ -73,6 +73,11 @@ bool connection_state::has_validated_extra() const
     return std::ranges::any_of(paths, [](const auto& entry) { return entry.second.validation.validated; });
 }
 
+bool connection_state::validating_extra() const
+{
+    return std::ranges::any_of(paths, [](const auto& entry) { return entry.second.validation.deadline != never; });
+}
+
 bool connection_state::has_alternative(std::uint32_t id) const
 {
     return (id && usable(0))
@@ -176,7 +181,10 @@ void connection_state::retire_data_path(std::uint32_t id, std::string_view reaso
     {
         return;
     }
-    if (!has_alternative(id))
+    // The peer can retire its primary after validating the backup in just one direction.
+    // Keep the existing validation deadline and hold data until our own challenge returns.
+    const bool alternative = has_alternative(id);
+    if (!alternative && !validating_extra())
     {
         close(0x10, false);
         return;
@@ -203,7 +211,7 @@ void connection_state::retire_data_path(std::uint32_t id, std::string_view reaso
         }
         enqueue(kind::application, control({wire::path_abandon, 0, 0}));
     }
-    if (selected_path == id)
+    if (selected_path == id && alternative)
     {
         switch_path(select_path(0, clock::now()).id, reason);
     }
@@ -493,7 +501,12 @@ void connection_state::extra_challenge(path_view route, const wire::frame& f)
     {
         log->metrics(*this, route.path_id);
     }
-    start_mtu(route.path_id);
+    if (!usable(selected_path))
+    {
+        switch_path(select_path(0, clock::now()).id, "scheduler");
+    }
+    // The matching response proves delivery of our padded challenge on this path.
+    start_mtu(route.path_id, false, true);
     start_ecn(route.path_id);
     events.notify();
 }
@@ -524,6 +537,11 @@ void connection_state::abandon_extra(std::uint32_t id)
     }
     if (open)
     {
+        if (zero_abandoned && !has_validated_extra() && !validating_extra())
+        {
+            close(0x10, false);
+            return;
+        }
         enqueue(kind::application, control({wire::path_abandon, id, 0}));
     }
     events.notify();

@@ -562,7 +562,7 @@ task<std::optional<received_head>> read_head(
         search = pending.size() > 3 ? pending.size() - 3 : 0;
         const auto wanted = std::min<std::size_t>(8192, bounds.max_header_bytes - pending.size());
         std::string_view chunk;
-        if constexpr (requires { stream.read_view(wanted); })
+        if constexpr (requires(Transport& input) { input.read_view(std::size_t{}); })
         {
             chunk = as_string_view(co_await stream.read_view(wanted));
         }
