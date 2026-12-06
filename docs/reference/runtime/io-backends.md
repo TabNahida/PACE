@@ -11,13 +11,18 @@
 | `<pace/runtime/io_backend.hpp>` (also `<pace/runtime.hpp>`) | always included; io_uring needs `uring = true` on Linux |
 
 - **Linux io_uring** submits TCP reads, writes and accepts, and UDP receives and sends to the ring. PACE probes
-  operation support at runtime and uses readiness for unsupported operations. On supporting kernels, an accept
-  submission can deliver several accepted sockets before it is cancelled. Set `PACE_URING_ACCEPT=single`
-  to use single-shot accepts for comparison.
+  operation support at runtime and uses readiness for unsupported operations. Each ring has 256 slots for
+  matching completions to pending operations. When a slot is occupied, the new operation uses a map keyed by
+  its full ID. On supporting kernels, an accept submission can deliver several accepted sockets before it is
+  cancelled. Set `PACE_URING_ACCEPT=single` to use single-shot accepts for comparison.
 - **Windows IOCP** submits overlapped TCP reads, writes, accepts and connects, and UDP receives and sends. It
   establishes the socket's completion notification mode before submitting and handles synchronous success
   inline. Readiness waits, adopted sockets, and handles that cannot use this mode use socket notifications.
 - **epoll, kqueue and WSAPoll** report readiness. PACE retries the nonblocking socket operation after the wait.
+
+Socket completion backends keep a bounded cache of registration nodes. Repeated operations can reuse a node
+after its previous operation completes. The context tracks all pending operations on a socket through close
+and cancellation.
 
 Raw `wait_*` operations report readiness on every backend. Use `PACE_URING_MODE=readiness` or
 `PACE_IOCP_MODE=readiness` to compare the same backend with socket completions disabled. On Linux,
@@ -146,7 +151,7 @@ Create a fresh context in the child after `fork()`. An inherited io_uring contex
 |:--|:--|
 | Default | `io_backend::automatic` |
 | Linux default | epoll, with persistent level-triggered interests |
-| macOS / FreeBSD default | kqueue, one-shot filters |
+| macOS / FreeBSD default | kqueue, with persistent level-triggered read and write filters |
 | Windows default | IOCP (64-bit, build 20348+), else WSAPoll |
 | io_uring submission ring | 256 entries per context; a batch size for submissions, not a connection limit |
 | io_uring kernel requirement | `IORING_FEAT_NODROP` |

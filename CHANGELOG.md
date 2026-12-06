@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- On macOS and FreeBSD the reactor reuses kqueue filters when a coroutine waits again on the same socket
+  direction. This removes a registration syscall from repeated short TCP reads.
+- On Linux, io_uring tracks ordinary socket operations in a per-ring table, saving a heap allocation when the
+  operation's slot is free. Concurrent operations that map to the same slot retain their distinct identities.
+- Socket completion backends reuse descriptor registrations across operations, reducing heap allocations on
+  repeated reads and writes.
 - The HTTP servers run a handler with less work per request. HTTP/1, HTTP/2 and HTTP/3 lend the handler and the
   request to the call, so a buffered handler refers to both instead of moving the request through every router and
   adapter layer and taking a reference to itself; calling a `handler` or `router` directly still gives the task its

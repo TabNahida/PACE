@@ -85,7 +85,6 @@ poller::poller(bool persistent, io_backend selected)
     const auto native = io_backend::epoll;
 #else
     const auto native = io_backend::kqueue;
-    persistent = false;
 #endif
     if (selected != io_backend::automatic && selected != native)
     {

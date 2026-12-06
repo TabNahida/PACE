@@ -1,4 +1,4 @@
-<!-- source-hash: 689291e6967a -->
+<!-- source-hash: ab29090ebba5 -->
 # I/O 后端
 
 [English](io-backends.md) · [运行时](README.zh.md)
@@ -12,11 +12,15 @@
 | `<pace/runtime/io_backend.hpp>`（也可用 `<pace/runtime.hpp>`） | 始终包含；Linux 上的 io_uring 需要 `uring = true` |
 
 - **Linux io_uring** 向环提交 TCP 读取、写入与接受连接，以及 UDP 收发。PACE 在运行时探测操作支持情况，
-  不支持的操作走就绪路径。在支持的内核上，一次接受连接的提交可以在取消前交付多个连接。
+  不支持的操作走就绪路径。每个环有 256 个槽，用于将完成通知与待完成的操作匹配。若对应槽已被占用，新操作按完整 ID 存入映射表。
+  在支持的内核上，一次接受连接的提交可以在取消前交付多个连接。
   设置 `PACE_URING_ACCEPT=single` 可对比单次接受连接的性能。
 - **Windows IOCP** 提交重叠的 TCP 读取、写入、接受连接与发起连接，以及 UDP 收发。提交前会设置套接字的完成通知模式，
   同步成功的操作当场完成。就绪等待、接管的套接字和无法使用该模式的句柄使用套接字通知。
 - **epoll、kqueue 和 WSAPoll** 报告就绪状态。等待结束后，PACE 重试非阻塞套接字操作。
+
+采用套接字完成通知的后端会缓存一定数量的登记节点，供后续操作在前一次操作完成后复用。关闭或取消操作时，
+上下文仍会跟踪该套接字上的所有待完成操作。
 
 各后端的底层 `wait_*` 操作均报告就绪状态。设置 `PACE_URING_MODE=readiness` 或
 `PACE_IOCP_MODE=readiness` 可以与同一后端的就绪式收发对比。在 Linux 上使用 io_uring 时，
@@ -137,7 +141,7 @@ PACE 套接字在关闭时取消正在执行的操作。完成式 I/O 在收到�
 |:--|:--|
 | 默认值 | `io_backend::automatic` |
 | Linux 默认 | epoll，使用持久的水平触发兴趣 |
-| macOS / FreeBSD 默认 | kqueue，一次性过滤器 |
+| macOS / FreeBSD 默认 | kqueue，使用持久的水平触发读写过滤器 |
 | Windows 默认 | IOCP（64 位，build 20348+），否则 WSAPoll |
 | io_uring 提交环 | 每个 context 256 项；这是提交的批大小，不是连接数上限 |
 | io_uring 内核要求 | `IORING_FEAT_NODROP` |

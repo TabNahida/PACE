@@ -4,6 +4,7 @@
 #include <pace/runtime/task_group.hpp>
 #include "runtime/poller.hpp"
 #include "runtime/socket_io.hpp"
+#include "runtime/uring_operations.hpp"
 #include "support/pace_test.hpp"
 
 #include <algorithm>
@@ -314,7 +315,87 @@ TEST_CASE(
 }
 #endif
 
+TEST_CASE("io_uring operation identities survive collisions and slot reuse")
+{
+    using namespace pace;
+    io_context io;
+    uring_operations pending;
+    socket_io first{.context = io, .fd = invalid_socket, .opcode = socket_opcode::receive, .native_id = 17};
+    socket_io second{
+        .context = io,
+        .fd = invalid_socket,
+        .opcode = socket_opcode::receive,
+        .native_id = first.native_id + uring_operations::batch_size
+    };
+    socket_io third{
+        .context = io,
+        .fd = invalid_socket,
+        .opcode = socket_opcode::receive,
+        .native_id = second.native_id + uring_operations::batch_size
+    };
+
+    pending.insert(first);
+    pending.insert(second);
+    CHECK(pending.find(first.native_id) == &first);
+    pending.erase(first);
+    pending.insert(third);
+    CHECK(pending.find(first.native_id) == nullptr);
+    CHECK(pending.find(second.native_id) == &second);
+    CHECK(pending.find(third.native_id) == &third);
+    pending.erase(second);
+    CHECK(pending.find(second.native_id) == nullptr);
+    CHECK(pending.find(third.native_id) == &third);
+    pending.erase(third);
+    CHECK(pending.find(third.native_id) == nullptr);
+}
+
 #if defined(__linux__) && defined(PACE_HAS_IO_URING)
+TEST_CASE("io_uring reuses a completed socket operation registration")
+{
+    using namespace pace;
+    io_context io(io_backend::io_uring);
+    if (io.backend() != io_backend::io_uring)
+    {
+        return;
+    }
+    udp::socket receiver(io, {"127.0.0.1", 0});
+    udp::socket sender(io, {"127.0.0.1", 0});
+    auto read = [&]() -> task<void>
+    {
+        if (socket_completion_access::enabled(io, false))
+        {
+            notify(sender.native_handle(), receiver);
+            std::byte byte{};
+            const auto result = co_await socket_io{
+                .context = io,
+                .fd = receiver.native_handle(),
+                .opcode = socket_opcode::receive,
+                .data = &byte,
+                .size = 1
+            };
+            require(result.supported && !result.error && result.value == 1, "expected a native receive");
+            // The ring declines connect synchronously, so the caller regains the registration immediately.
+            socket_io next{.context = io, .fd = sender.native_handle(), .opcode = socket_opcode::connect};
+            bool suspended = false;
+            fail_allocations = true;
+            try
+            {
+                suspended = next.submit(std::noop_coroutine());
+            }
+            catch (...)
+            {
+                fail_allocations = false;
+                throw;
+            }
+            fail_allocations = false;
+            require(!suspended && !next.result.supported, "expected readiness fallback");
+        }
+        io.stop();
+    };
+    io.spawn(read());
+    io.run();
+}
+
 TEST_CASE("io_uring drains pending receives when inbox promotion runs out of memory")
 {
     using namespace pace;

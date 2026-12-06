@@ -37,7 +37,7 @@ bool socket_io::submit(std::coroutine_handle<> waiting)
     }
 
     auto& state = *context.impl_;
-    const auto slot = state.socket_operations.emplace(fd, this);
+    const auto slot = state.register_operation(*this);
     result.supported = false;
     bool submitted;
     try
@@ -46,12 +46,12 @@ bool socket_io::submit(std::coroutine_handle<> waiting)
     }
     catch (...)
     {
-        state.socket_operations.erase(slot);
+        state.retire_operation(slot);
         throw;
     }
     if (!submitted)
     {
-        state.socket_operations.erase(slot);
+        state.retire_operation(slot);
         return false;
     }
     continuation = waiting;
@@ -73,7 +73,7 @@ void socket_io::complete(socket_io_result outcome) noexcept
     auto& state = *context.impl_;
     const auto [first, last] = state.socket_operations.equal_range(fd);
     auto slot = std::find_if(first, last, [this](const auto& entry) { return entry.second == this; });
-    state.socket_operations.erase(slot);
+    state.retire_operation(slot);
     pending = false;
     registration.cancel();
 

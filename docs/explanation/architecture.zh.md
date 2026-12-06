@@ -1,4 +1,4 @@
-<!-- source-hash: c1a7668c181c -->
+<!-- source-hash: ec7aa3d8a672 -->
 # 架构与执行契约
 
 [English](architecture.md) · [原理阐释](README.zh.md)
@@ -98,16 +98,14 @@ flowchart LR
 | 目标平台 | I/O 通知 | 跨线程唤醒 |
 |---|---|---|
 | Linux | `epoll`，持久的水平触发兴趣 | 非阻塞 `eventfd` |
-| macOS / FreeBSD，64 位 | `kqueue`，`EV_ONESHOT` 读/写过滤器 | `EVFILT_USER` |
+| macOS / FreeBSD，64 位 | `kqueue`，持久的水平触发读写过滤器 | `EVFILT_USER` |
 | Windows 64 位，build 20348+ | 重叠式 IOCP 与套接字状态通知 | `PostQueuedCompletionStatus` |
 | Windows 兼容路径 / x86 | `WSAPoll` 就绪数组 | 非阻塞 UDP 回环 socket |
 | Linux 可选 `uring = true` | io_uring 套接字完成通知与一次性 poll | 非阻塞 `eventfd` |
 
-内部轮询器产生带有可读、可写和错误标志的令牌。在 Linux 上，反应器在相继的协程等待之间保留匹配的兴趣，
-并在下一次轮询前调和有变化的订阅。恢复后的读者可以不调用 `epoll_ctl` 就重新等待；真正空闲的方向会在轮询前移除，
-避免在过时的就绪状态上空转。单独使用轮询器时仍保持一次性的默认行为。在 kqueue 和 Windows 上，事件投递会解除
-描述符的监听，由反应器为剩余的等待者重新注册。对 kqueue，分开的读、写事件会被合并，未投递的另一方向会被解除。
-唤醒是内部机制。
+内部轮询器产生带有可读、可写和错误标志的令牌。使用 epoll 或 kqueue 时，协程再次等待同一方向的就绪事件可以沿用原有的内核订阅。
+反应器在下次轮询前移除无人等待的方向，因此空闲套接字上的未读数据不会导致反应器空转。kqueue 会合并同一描述符的读写事件。
+单独使用轮询器时默认为一次性投递。WSAPoll 在投递后解除描述符的监听，反应器为剩余的等待者重新注册。唤醒是内部机制。
 
 socket 注册使用与原生 socket 句柄无关的令牌，反应器因此能在取消和句柄复用之后丢弃过时的投递。`UINT64_MAX`
 保留给内部唤醒令牌。Windows 句柄保持其原生的指针宽度。

@@ -27,12 +27,12 @@ struct poll_event
 class poller
 {
 public:
-#if defined(__linux__)
+#if defined(__linux__) || defined(__APPLE__) || defined(__FreeBSD__)
     static constexpr bool supports_persistent = true;
 #else
     static constexpr bool supports_persistent = false;
 #endif
-    // Persistent level-triggered subscriptions are an internal Linux reactor
+    // Persistent level-triggered subscriptions are an internal reactor
     // mode. The default retains the one-shot contract for standalone callers.
     explicit poller(bool persistent = false, io_backend selected = io_backend::automatic);
     bool persistent() const noexcept;

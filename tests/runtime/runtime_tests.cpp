@@ -1934,6 +1934,39 @@ TEST_CASE("profiling scopes preserve error codes and unwind on exceptions")
     profiling_contract();
 }
 
+#if defined(__APPLE__) || defined(__FreeBSD__)
+TEST_CASE("kqueue retains and replaces level-triggered filters")
+{
+    datagram_pair pair;
+    pace::poller poller(true, pace::io_backend::kqueue);
+    REQUIRE(poller.persistent());
+    const auto fd = pair.sockets[0];
+    std::array<pace::poll_event, 2> events{};
+    poller.update(fd, true, true, 41);
+    REQUIRE(poller.wait(events, 0) == 1);
+    CHECK_FALSE(events[0].readable);
+    CHECK(events[0].writable);
+    pair.send();
+    for (int i = 0; i < 2; ++i)
+    {
+        REQUIRE(poller.wait(events, 0) == 1);
+        CHECK(events[0].token == 41);
+        CHECK(events[0].readable);
+        CHECK(events[0].writable);
+    }
+    poller.update(fd, true, false, 42);
+    for (int i = 0; i < 2; ++i)
+    {
+        REQUIRE(poller.wait(events, 0) == 1);
+        CHECK(events[0].token == 42);
+        CHECK(events[0].readable);
+        CHECK_FALSE(events[0].writable);
+    }
+    poller.remove(fd);
+    CHECK(poller.wait(events, 0) == 0);
+}
+#endif
+
 TEST_CASE("poller respects its output span and one-shot delivery")
 {
     poller_output_contract();

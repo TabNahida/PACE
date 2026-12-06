@@ -244,6 +244,11 @@ struct io_context::implementation
         , persistent_interests(poller.persistent())
         , completion_io(poller.completion_io())
     {
+        if (completion_io)
+        {
+            // Reserve once so completion and shutdown can recycle a batch without allocating.
+            spare_operations.reserve(dispatch_limit);
+        }
     }
 
     std::atomic<bool> stopping{false};
@@ -335,7 +340,34 @@ struct io_context::implementation
 
     std::unordered_map<const void*, service> services;
 
-    std::unordered_multimap<native_socket_type, socket_io*> socket_operations;
+    using operation_map = std::unordered_multimap<native_socket_type, socket_io*>;
+    operation_map socket_operations;
+    std::vector<operation_map::node_type> spare_operations;
+
+    operation_map::iterator register_operation(socket_io& operation)
+    {
+        if (spare_operations.empty())
+        {
+            return socket_operations.emplace(operation.fd, &operation);
+        }
+        auto node = std::move(spare_operations.back());
+        spare_operations.pop_back();
+        node.key() = operation.fd;
+        node.mapped() = &operation;
+        return socket_operations.insert(std::move(node));
+    }
+
+    void retire_operation(operation_map::iterator entry) noexcept
+    {
+        if (spare_operations.size() < spare_operations.capacity())
+        {
+            spare_operations.push_back(socket_operations.extract(entry));
+        }
+        else
+        {
+            socket_operations.erase(entry);
+        }
+    }
 
     struct fd_state
     {

@@ -95,19 +95,16 @@ Optional [stage profiling](../../benchmarks/profiling.md) (`profiling = true`) a
 | Target | I/O notification | Cross-thread wakeup |
 |---|---|---|
 | Linux | `epoll`, persistent level-triggered interests | Nonblocking `eventfd` |
-| macOS / FreeBSD, 64-bit | `kqueue`, `EV_ONESHOT` read/write filters | `EVFILT_USER` |
+| macOS / FreeBSD, 64-bit | `kqueue`, persistent level-triggered read/write filters | `EVFILT_USER` |
 | Windows 64-bit, build 20348+ | Overlapped IOCP and socket state notifications | `PostQueuedCompletionStatus` |
 | Windows compatibility / x86 | `WSAPoll` readiness array | Nonblocking UDP loopback sockets |
 | Linux optional `uring = true` | io_uring socket completions and one-shot polls | Nonblocking `eventfd` |
 
-The internal poller emits a token with readable, writable, and error flags. On
-Linux the reactor retains matching interests across successive coroutine waits,
-then reconciles dirty subscriptions before its next poll. A resumed reader can
-rearm without an `epoll_ctl` call; an actually idle direction is removed before
-polling to avoid spinning on stale readiness. Standalone poller users retain the
-one-shot default. On kqueue and Windows event delivery disarms the descriptor
-and the reactor rearms remaining waiters. For kqueue, separate read/write events
-are merged and any undelivered counterpart is disarmed. Wakeups are internal.
+The internal poller emits a token with readable, writable and error flags. With epoll and kqueue, a coroutine
+that waits again for the same direction keeps its kernel subscription. The reactor removes idle directions
+before polling again, so unread data on an idle socket cannot keep the loop awake. Kqueue merges read and
+write events for a single descriptor. The standalone poller defaults to one-shot delivery. WSAPoll disarms
+the descriptor on delivery and the reactor rearms any remaining waiter. Wakeups are internal.
 
 Socket registrations have tokens independent of the native socket handle, allowing the reactor to discard stale deliveries after cancellation and handle reuse. `UINT64_MAX` is reserved for the internal wakeup token. Windows handles retain their native pointer width.
 

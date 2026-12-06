@@ -78,7 +78,6 @@ struct native_poller::implementation
 {
     int queue = -1;
     int notification = -1;
-    bool persistent = false;
 
     implementation()
     {
@@ -129,7 +128,7 @@ void native_poller::update(native_socket_type fd, bool readable, bool writable, 
         return;
     }
     epoll_event event{};
-    event.events = impl_->persistent ? 0U : EPOLLONESHOT;
+    event.events = persistent_ ? 0U : EPOLLONESHOT;
     if (readable)
     {
         event.events |= EPOLLIN | EPOLLRDHUP;
@@ -282,13 +281,14 @@ void native_poller::update(native_socket_type fd, bool readable, bool writable, 
     int count = 0;
     // NOLINTNEXTLINE(performance-no-int-to-ptr): kevent's udata is a pointer; the token round-trips through it
     auto* data = reinterpret_cast<void*>(static_cast<std::uintptr_t>(token));
+    const auto flags = persistent_ ? EV_ADD | EV_ENABLE : EV_ADD | EV_ENABLE | EV_ONESHOT;
     if (readable)
     {
         EV_SET(
             &changes[static_cast<std::size_t>(count)],
             static_cast<std::uintptr_t>(fd),
             EVFILT_READ,
-            EV_ADD | EV_ENABLE | EV_ONESHOT,
+            flags,
             0,
             0,
             data
@@ -305,7 +305,7 @@ void native_poller::update(native_socket_type fd, bool readable, bool writable, 
             &changes[static_cast<std::size_t>(count)],
             static_cast<std::uintptr_t>(fd),
             EVFILT_WRITE,
-            EV_ADD | EV_ENABLE | EV_ONESHOT,
+            flags,
             0,
             0,
             data
@@ -414,7 +414,10 @@ std::size_t native_poller::wait(std::span<poll_event> output, int timeout_ms)
         if (interest.filters == filter)
         {
             // A single filter has no counterpart to merge or delete.
-            interest.filters = 0;
+            if (!persistent_)
+            {
+                interest.filters = 0;
+            }
             output[size++] = {token, readable, writable, error};
             continue;
         }
@@ -429,11 +432,16 @@ std::size_t native_poller::wait(std::span<poll_event> output, int timeout_ms)
         result.writable |= writable;
         result.error |= error;
     }
-    // EV_ONESHOT removed delivered filters already. Disarm only their counterpart.
+    // In one-shot mode the kernel removed the delivered filters. Disarm any undelivered counterpart.
     for (std::size_t i = 0; i < bidirectional; ++i)
     {
         const auto [fd, interest] = delivered[i];
         const auto& result = output[interest->event_index];
+        interest->event_index = max_batch;
+        if (persistent_)
+        {
+            continue;
+        }
         if (!result.readable)
         {
             impl_->erase(fd, EVFILT_READ);
@@ -443,7 +451,6 @@ std::size_t native_poller::wait(std::span<poll_event> output, int timeout_ms)
             impl_->erase(fd, EVFILT_WRITE);
         }
         interest->filters = 0;
-        interest->event_index = max_batch;
     }
     return size;
 }
@@ -671,9 +678,7 @@ native_poller::native_poller(bool persistent)
     : impl_(std::make_unique<implementation>())
     , persistent_(persistent)
 {
-#if defined(__linux__)
-    impl_->persistent = persistent;
-#else
+#if defined(_WIN32)
     if (persistent)
     {
         throw std::invalid_argument("persistent polling is unavailable on this platform");

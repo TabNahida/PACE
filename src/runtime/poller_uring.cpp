@@ -3,6 +3,7 @@
 #include <system_error>
 #if defined(__linux__) && defined(PACE_HAS_IO_URING)
 #include "runtime/socket_io.hpp"
+#include "runtime/uring_operations.hpp"
 #include "runtime/uring_receive.hpp"
 
 #include <bitset>
@@ -64,7 +65,7 @@ class uring_poller final : public poller_backend
     std::bitset<64> groups_;
     std::unordered_map<int, std::unique_ptr<uring_receive>> receives_;
     std::unordered_map<int, std::deque<int>> accepted_;
-    std::unordered_map<std::uint64_t, socket_io*> operations_;
+    uring_operations operations_;
     socket_io* cancellation_head_ = nullptr;
 
     struct subscription
@@ -279,7 +280,7 @@ class uring_poller final : public poller_backend
 
         unlink_cancel(operation);
         buffers.active = false;
-        operations_.erase(operation.native_id);
+        operations_.erase(operation);
         socket_io_result outcome;
         if (operation.closing)
         {
@@ -308,12 +309,12 @@ class uring_poller final : public poller_backend
 
     void complete_operation(std::uint64_t id, int value, unsigned flags)
     {
-        const auto found = operations_.find(id);
-        if (found == operations_.end())
+        auto* found = operations_.find(id);
+        if (!found)
         {
             return;
         }
-        auto& operation = *found->second;
+        auto& operation = *found;
         if (operation.multishot_receive)
         {
             complete_receive(operation, value, flags);
@@ -344,7 +345,7 @@ class uring_poller final : public poller_backend
             }
         }
         unlink_cancel(operation);
-        operations_.erase(found);
+        operations_.erase(operation);
         if (operation.zero_copy && (value == -EOPNOTSUPP || value == -ENOSYS || value == -EINVAL))
         {
             send_zc_ = false;
@@ -459,7 +460,7 @@ public:
         // A submission batch is not a connection limit. Flush full batches in
         // entry(); keep per-worker locked memory small even with many reactors.
         io_uring_params params{};
-        checked(io_uring_queue_init_params(256, &ring_, &params), "io_uring_queue_init");
+        checked(io_uring_queue_init_params(uring_operations::batch_size, &ring_, &params), "io_uring_queue_init");
         try
         {
             if (!(params.features & IORING_FEAT_NODROP))
@@ -646,7 +647,8 @@ public:
             throw std::overflow_error("io_uring operation identity exhausted");
         }
         const auto id = operation_id | ++next_;
-        const auto slot = operations_.emplace(id, &operation).first;
+        operation.native_id = id;
+        operations_.insert(operation);
         io_uring_sqe* sqe;
         try
         {
@@ -654,10 +656,9 @@ public:
         }
         catch (...)
         {
-            operations_.erase(slot);
+            operations_.erase(operation);
             throw;
         }
-        operation.native_id = id;
         if (buffers)
         {
             operation.multishot_receive = true;
