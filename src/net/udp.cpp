@@ -985,6 +985,37 @@ std::size_t batch_access::try_receive(socket& port, std::span<batch_input> slots
     return count > 0 ? static_cast<std::size_t>(count) : 0;
 }
 
+// UDP_SEGMENT permits a short last datagram. Each message in sendmmsg can have its own segment size and route.
+std::size_t batch_access::segment_count(std::span<const batch_output> packets)
+{
+    const auto& first = packets.front();
+    const auto size = first.bytes.size();
+    if (!first.segmentable || !size || size > 65507)
+    {
+        return 1;
+    }
+    const auto source = [](const batch_output& p) -> std::string_view
+    { return p.source ? std::string_view(p.source->local_address) : std::string_view{}; };
+    std::size_t count = 1;
+    for (const auto& next : packets.subspan(1))
+    {
+        const auto length = next.bytes.size();
+        if (!next.segmentable || !length || length > size || count * size + length > 65507 || first.ect0 != next.ect0
+            || first.peer->port != next.peer->port || first.peer->family != next.peer->family
+            || first.peer->scope_id != next.peer->scope_id || first.peer->address != next.peer->address
+            || source(first) != source(next))
+        {
+            break;
+        }
+        ++count;
+        if (length < size)
+        {
+            break;
+        }
+    }
+    return count;
+}
+
 std::size_t batch_access::try_send(socket& port, std::span<const batch_output> packets, bool gso)
 {
     check(*port.context_, port.fd_, true);
@@ -994,47 +1025,56 @@ std::size_t batch_access::try_send(socket& port, std::span<const batch_output> p
     std::array<mmsghdr, native_batch_size> headers{};
     std::array<iovec, native_batch_size> segments{};
     packets = packets.first(std::min(packets.size(), headers.size()));
-    for (std::size_t i = 0; i < packets.size(); ++i)
+    std::array<std::size_t, native_batch_size> ends{};
+    std::size_t count = 0;
+    for (std::size_t i = 0; i < packets.size();)
     {
-        const auto& [bytes, peer, source, ect0] = packets[i];
-        if (gso && i)
-        {
-            segments[i] = {const_cast<std::byte*>(bytes.data()), bytes.size()};
-            continue;
-        }
-        auto& target = peers[i];
+        const auto& packet = packets[i];
+        const auto& peer = packet.peer;
+        const auto bytes = packet.bytes;
+        const auto group = gso ? segment_count(packets.subspan(i)) : 1;
+        auto& target = peers[count];
         target = net::parse_socket_address(peer->address, peer->port, peer->family, peer->scope_id);
         if (port.family_ == address_family::ipv6 && !port.ipv6_only_ && target.family() == address_family::ipv4)
         {
             target = net::map_ipv4_address(target);
         }
-        auto& message = messages[i];
+        auto& message = messages[count];
         packet_info info;
-        if (source)
+        if (packet.source)
         {
-            info.local_address = source->local_address;
+            info.local_address = packet.source->local_address;
         }
-        if (ect0)
+        if (packet.ect0)
         {
             info.ecn = 2;
         }
-        if (gso)
+        if (group > 1)
         {
             info.segment_size = static_cast<std::uint16_t>(bytes.size());
         }
         encode_control(message.control, info, target.family());
         message.prepare(target, const_cast<std::byte*>(bytes.data()), bytes.size(), false);
-        headers[i].msg_hdr = message.header;
+        auto& header = headers[count].msg_hdr;
+        header = message.header;
+        if (group > 1)
+        {
+            header.msg_iov = &segments[i];
+            header.msg_iovlen = group;
+            for (std::size_t j = i; j < i + group; ++j)
+            {
+                segments[j] = {const_cast<std::byte*>(packets[j].bytes.data()), packets[j].bytes.size()};
+            }
+        }
+        i += group;
+        ends[count++] = i;
     }
-    if (gso)
+    if (count == 1)
     {
-        segments[0] = messages[0].vector;
-        headers[0].msg_hdr.msg_iov = segments.data();
-        headers[0].msg_hdr.msg_iovlen = packets.size();
-        return ::sendmsg(port.fd_, &headers[0].msg_hdr, MSG_DONTWAIT) >= 0 ? packets.size() : 0;
+        return ::sendmsg(port.fd_, &headers[0].msg_hdr, MSG_DONTWAIT) >= 0 ? ends[0] : 0;
     }
-    const auto count = ::sendmmsg(port.fd_, headers.data(), static_cast<unsigned>(packets.size()), MSG_DONTWAIT);
-    return count > 0 ? static_cast<std::size_t>(count) : 0;
+    const auto sent = ::sendmmsg(port.fd_, headers.data(), static_cast<unsigned>(count), MSG_DONTWAIT);
+    return sent > 0 ? ends[static_cast<std::size_t>(sent) - 1] : 0;
 }
 #endif
 

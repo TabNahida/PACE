@@ -27,6 +27,7 @@ struct batch_output
     const endpoint* peer;
     const packet_info* source;
     bool ect0;
+    bool segmentable{};
 };
 
 struct batch_access
@@ -35,6 +36,7 @@ struct batch_access
     static bool enable_ring_receives(socket& port);
     static bool enable_gro(socket& port);
     static std::size_t try_receive(socket& port, std::span<batch_input> slots);
+    static std::size_t segment_count(std::span<const batch_output> packets);
     static std::size_t try_send(socket& port, std::span<const batch_output> packets, bool gso);
 };
 } // namespace pace::udp

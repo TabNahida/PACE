@@ -1,4 +1,4 @@
-<!-- source-hash: 42d6d01bbecd -->
+<!-- source-hash: a1223cf3e1ac -->
 # QUIC
 
 [English](README.md) · [参考](../README.zh.md)
@@ -612,6 +612,8 @@ public:
 - `negotiated_version()` 返回使用中的版本；握手前返回 `std::nullopt`。
 - `open_stream(type)` 打开一个流，在达到对端的流数量上限时等待。打开流本身不发送任何数据：对端在收到它的
   第一批数据或 FIN 时才看到这个流。
+  PACE 分别回收双向流和单向流的名额。当对端可新开的流数降至初始额度的一半或更少，或通过
+  `STREAMS_BLOCKED` 报告已用尽当前额度时，PACE 用一帧 `MAX_STREAMS` 通告已回收的名额。
 - `accept_stream()` 等待对端打开的下一个流。流在其第一批数据或 FIN 到达时才可见；不同流的到达顺序不构成
   顺序保证。
 - `max_datagram_size()`、`send_datagram(data)` 和 `receive_datagram()` 收发不可靠的 DATAGRAM 消息，上限和错误见
@@ -1030,10 +1032,11 @@ task<connection> connect(tls::config settings, udp::endpoint peer, std::string e
   `std::logic_error`。句柄的构造和析构也应在该线程上进行，或在 context 未运行时进行。
 - 每个流同时最多有一个读和一个写。每个连接同时最多有一个 `connect()`、一个打开和一个接受操作。每个监听器同时
   最多一个 `accept()`。同类的第二个操作会抛出 `std::logic_error`。
+- 一次流写入可将数据拆成多个帧入队，写入量受流与连接的流量控制额度以及本地缓冲区剩余空间限制。较大的写入可利用队尾已有帧留下的包内空间。
 - 不同的流相互独立地并发推进。一个监听器的所有连接以及一个连接的所有流共享同一个 UDP 套接字。
 - QUIC 使用 PACE UDP 和可取消的 `io_context` 定时器。在 Linux 上，原生 UDP 端口使用
-  `sendmmsg` 和 `recvmmsg` 批量收发，并尝试启用 UDP 分段和合并。分段只用于等长、对端、源地址与 ECN 标记
-  相同且不超过当前路径 MTU 的数据包。如果排队期间路径 MTU 降低，超长数据包由丢包恢复重新组包。
+  `sendmmsg` 和 `recvmmsg` 批量收发，并尝试启用 UDP 分段和合并。一次发送可以包含多个分段组。每组内的对端、源地址和 ECN 标记
+  相同，各数据报均不超过当前路径 MTU。除最后一个数据报可以较短外，其余数据报等长。如果排队期间路径 MTU 降低，超长数据包由丢包恢复重新组包。
   PMTU 探测包单独发送。可以设置 `PACE_QUIC_UDP=mmsg` 仅使用批处理，
   或设置 `PACE_QUIC_UDP=single` 逐条收发。
   库回调通过 context 队列调度应用代码的后续执行。

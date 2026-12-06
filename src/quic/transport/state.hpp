@@ -766,6 +766,9 @@ struct connection_state
     static constexpr std::size_t max_stream_fragments = 8192;
     std::deque<std::shared_ptr<stream_buffer>> incoming;
     std::array<std::uint64_t, 2> opened{};
+    // Highest stream count used by the peer and closed slots awaiting a MAX_STREAMS update, by direction.
+    std::array<std::uint64_t, 2> peer_opened{}, released_slots{};
+    void advertise_stream_credit(bool uni, bool blocked = false);
     std::array<std::map<std::uint64_t, std::uint64_t>, 4> closed_streams;
     std::uint64_t buffered_send{};
     static constexpr std::size_t datagram_queue_limit = 128;

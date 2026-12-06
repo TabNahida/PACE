@@ -708,4 +708,56 @@ TEST_CASE("UDP batches preserve ECN, destination and datagram boundaries")
         }
     );
 }
+
+TEST_CASE("Linux UDP offload sends multiple segment sizes and short tails in queue order")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            using namespace pace;
+            auto receiver = udp::bind(io, {"127.0.0.1", 0}, {.packet_info = true});
+            auto sender = udp::bind(io, {"127.0.0.1", 0});
+            const auto target = receiver.local_endpoint();
+            std::array batch{
+                udp::batch_output{as_bytes("abcd"), &target, nullptr, true, true},
+                udp::batch_output{as_bytes("efgh"), &target, nullptr, true, true},
+                udp::batch_output{as_bytes("i"), &target, nullptr, true, true},
+                udp::batch_output{as_bytes("jk"), &target, nullptr, false, true},
+                udp::batch_output{as_bytes("lm"), &target, nullptr, false, true},
+                udp::batch_output{as_bytes("n"), &target, nullptr, false, false}
+            };
+            CHECK(udp::batch_access::segment_count(batch) == 3);
+            CHECK(udp::batch_access::segment_count(std::span(batch).subspan(3)) == 2);
+            batch[1].ect0 = false;
+            CHECK(udp::batch_access::segment_count(batch) == 1);
+            batch[1].ect0 = true;
+            auto other = target;
+            other.port ^= 1;
+            batch[1].peer = &other;
+            CHECK(udp::batch_access::segment_count(batch) == 1);
+            batch[1].peer = &target;
+            REQUIRE(udp::batch_access::try_send(sender, batch, true) == batch.size());
+            for (const auto& expected : batch)
+            {
+                std::array<std::byte, 8> bytes{};
+                udp::packet_info info;
+                const auto packet = co_await receiver.receive_from(bytes, info);
+                CHECK_FALSE(packet.truncated);
+                CHECK(std::ranges::equal(std::span(bytes).first(packet.size), expected.bytes));
+                CHECK(info.ecn == (expected.ect0 ? 2 : 0));
+            }
+            // Linux reports the successful message prefix if the next destination rejects the write.
+            auto invalid = target;
+            invalid.port = 0;
+            batch[3].peer = &invalid;
+            CHECK(udp::batch_access::try_send(sender, batch, true) == 3);
+            for (const auto& expected : std::span(batch).first(3))
+            {
+                std::array<std::byte, 8> bytes{};
+                const auto packet = co_await receiver.receive_from(bytes);
+                CHECK(std::ranges::equal(std::span(bytes).first(packet.size), expected.bytes));
+            }
+        }
+    );
+}
 #endif

@@ -1221,6 +1221,10 @@ void connection_state::handle(kind level, const wire::frame& f)
             {
                 throw wire::error(7, "excessive STREAMS_BLOCKED");
             }
+            if (f.value == (f.type == 0x17 ? local.max_uni : local.max_bidi))
+            {
+                advertise_stream_credit(f.type == 0x17, true);
+            }
             break;
         case 0x18:
         {

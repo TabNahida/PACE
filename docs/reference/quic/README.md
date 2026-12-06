@@ -688,6 +688,9 @@ so code that does not depend on the policies can take a `connection_base&`. It i
 - `negotiated_version()` returns the version in use, or `std::nullopt` before the handshake.
 - `open_stream(type)` opens a stream, waiting while the peer's stream limit is reached. Opening a stream sends
   nothing: the peer sees it when its first data or FIN arrives.
+  PACE recycles bidirectional and unidirectional stream slots separately. It advertises freed slots together
+  with a single `MAX_STREAMS` frame when the peer has half its initial allowance or less left to open, or
+  when `STREAMS_BLOCKED` reports the current limit.
 - `accept_stream()` waits for the next stream the peer opened. A stream becomes visible when its first data or FIN
   arrives; arrival order across streams is not an ordering guarantee.
 - `max_datagram_size()`, `send_datagram(data)` and `receive_datagram()` carry unreliable DATAGRAM messages; see
@@ -1144,12 +1147,15 @@ per-peer errors around `accept()` and the work on each connection so one peer ca
 - Per stream, one read and one write may be outstanding at a time. Per connection, one `connect()`, one open and
   one accept may be outstanding. Per listener, one `accept()`. A second operation of the same kind throws
   `std::logic_error`.
+- A stream write queues as many packet-sized frames as stream credit, connection credit and local buffer space allow.
+  A large write can use the space left by frames at the end of the send queue.
 - Distinct streams progress independently and concurrently. All connections of a listener, and all streams of
   a connection, share one UDP socket.
 - QUIC uses PACE UDP and cancellable `io_context` timers. On Linux, native UDP ports batch packets with
-  `sendmmsg` and `recvmmsg` and attempt UDP segmentation and coalescing. Segmentation groups equal-size packets
-  with the same peer, source and ECN marking, within the current path MTU. If that MTU falls while packets are queued, oversized data packets are left to loss
-  recovery for repacketization. PMTU probes travel individually.
+  `sendmmsg` and `recvmmsg` and attempt UDP segmentation and coalescing. One send can contain several segmentation groups.
+  Each group shares a peer, source and ECN marking. Its datagrams fit the current path MTU and have the same
+  length except for an optional shorter final datagram. If the MTU falls while packets are queued, loss recovery
+  repacketizes oversized data packets. PMTU probes travel individually.
   Use `PACE_QUIC_UDP=mmsg` for only batching or `PACE_QUIC_UDP=single` for per-datagram I/O.
   Library callbacks never resume application code directly: continuations are queued on the context.
 - Route changes invalidate unsubmitted data for the previous route and requeue its reliable frames. Queue

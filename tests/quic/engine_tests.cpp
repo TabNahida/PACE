@@ -2616,16 +2616,9 @@ TEST_CASE("gathered QUIC writes preserve both slices and finish only after the l
                 auto first = pace::as_bytes(head);
                 auto second = pace::as_bytes(body);
                 const auto initial = quic::detail::driver::try_write(output, first, second, true);
-                REQUIRE(initial > 0);
-                REQUIRE(initial < head.size() + body.size());
-                if (head_size == 8)
-                {
-                    CHECK(initial > head.size());
-                }
-                else
-                {
-                    CHECK(initial < head.size());
-                }
+                // A write takes as much of both slices as stream and connection credit allow, across packets.
+                REQUIRE(initial > head.size());
+                REQUIRE(initial <= head.size() + body.size());
                 auto used = initial;
                 while (used < head.size() + body.size())
                 {
@@ -2681,6 +2674,59 @@ TEST_CASE("QUIC protocol reads borrow scratch for partial input and take the las
             CHECK(eof.fin);
             CHECK(eof.bytes.empty());
             CHECK(pace::as_string_view(last.bytes) == "cdef");
+        }
+    );
+}
+
+TEST_CASE("a QUIC driver write queues multiple packets up to the stream credit")
+{
+    using namespace quic::detail;
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            bool packed_prefix = false;
+            settings config;
+            config.client_transport.qlog = quic::trace::qlog(
+                [&](std::string_view) -> quic::trace::qlog::writer
+                {
+                    return [&](std::string_view record)
+                    {
+                        packed_prefix |= record.find("packet_sent") != record.npos
+                                         && record.find(R"("offset":0,)") != record.npos
+                                         && record.find(R"("offset":16,)") != record.npos
+                                         && record.find(R"("offset":32,)") != record.npos;
+                    };
+                }
+            );
+            quic::listener listener(io, {"127.0.0.1", 0}, config.server, config.server_transport);
+            auto client = co_await quic::connect(
+                io,
+                config.client,
+                listener.local_endpoint(),
+                "localhost",
+                config.client_transport
+            );
+            auto peer = co_await listener.accept();
+            auto output = co_await client.open_stream();
+            std::vector<std::byte> payload(stream_window + 1);
+            for (std::size_t i = 0; i < payload.size(); ++i)
+            {
+                payload[i] = static_cast<std::byte>(i % 251);
+            }
+            REQUIRE(driver::try_write(output, std::span(payload).first(16)) == 16);
+            REQUIRE(driver::try_write(output, std::span(payload).subspan(16, 16)) == 16);
+            REQUIRE(driver::try_write(output, std::span(payload).subspan(32)) == stream_window - 32);
+            CHECK(driver::try_write(output, std::span(payload).last(1)) == 0);
+            output.finish_write();
+            auto input = co_await peer.accept_stream();
+            CHECK(
+                std::ranges::equal(
+                    co_await pace::read_exact(input, stream_window),
+                    std::span(payload).first(stream_window)
+                )
+            );
+            CHECK(co_await input.read_some(payload) == 0);
+            CHECK(packed_prefix);
         }
     );
 }
@@ -4632,6 +4678,60 @@ std::uint64_t error_code(const std::exception_ptr& failure)
     catch (...)
     {
         return ~std::uint64_t{};
+    }
+}
+
+TEST_CASE("QUIC replenishes stream slots in batches before the peer runs out")
+{
+    using namespace quic::detail;
+    pace::io_context io;
+    paced_test_connection test(io, role::server);
+    auto& c = *test.state;
+    c.local.max_bidi = test.owner->config->initial_bidi_streams = 8;
+    c.local.max_uni = test.owner->config->initial_uni_streams = 1;
+    const auto retire = [&](std::uint64_t id)
+    {
+        auto stream = c.stream_for(id);
+        stream->final_size = 0;
+        stream->finish = stream->fin_acked = true;
+        c.release(*stream);
+    };
+
+    retire(0);
+    retire(4);
+    CHECK(c.local.max_bidi == 8);
+    auto& pending = c.space(kind::application).pending;
+    REQUIRE(pending.empty());
+
+    SUBCASE("a high stream ID consumes intervening slots")
+    {
+        CHECK_THROWS_AS(c.stream_for(32), quic::wire::error);
+        c.stream_for(24);
+        CHECK(c.local.max_bidi == 10);
+        REQUIRE(pending.size() == 1);
+        CHECK(pending.back()->data == control({0x12, 10}));
+        c.stream_for(8);
+        CHECK(pending.size() == 1);
+    }
+    SUBCASE("a matching blocked report releases every retired slot once")
+    {
+        short_header_peer peer(test);
+        peer.deliver(control({0x16, 7}));
+        CHECK(c.local.max_bidi == 8);
+        peer.deliver(control({0x16, 8}));
+        CHECK(c.local.max_bidi == 10);
+        REQUIRE(pending.size() == 1);
+        CHECK(pending.back()->data == control({0x12, 10}));
+        peer.deliver(control({0x16, 8}));
+        CHECK(pending.size() == 1);
+    }
+    SUBCASE("one unidirectional slot recycles immediately")
+    {
+        retire(2);
+        CHECK(c.local.max_uni == 2);
+        CHECK(c.local.max_bidi == 8);
+        REQUIRE(pending.size() == 1);
+        CHECK(pending.back()->data == control({0x13, 2}));
     }
 }
 

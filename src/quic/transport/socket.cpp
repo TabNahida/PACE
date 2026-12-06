@@ -301,17 +301,12 @@ bool message_too_large(const std::error_code& error)
 std::size_t send_batch(engine& owner, const socket_binding& socket, udp::batch_mode mode)
 {
     const auto& packets = socket.output->packets;
-    const auto& first = packets.front();
     if (!socket.native_udp || packets.size() < 2)
     {
         return 0;
     }
     std::array<udp::batch_output, udp::native_batch_size> batch{};
-    const auto source_address = [](const outgoing_packet& packet) -> std::string_view
-    { return packet.source ? std::string_view(packet.source->local_address) : std::string_view{}; };
-    const auto first_source = source_address(first);
     std::size_t count = 0;
-    std::size_t segments = 0;
     for (const auto& packet : packets)
     {
         if (count == batch.size() || !outgoing_live(owner, packet, socket))
@@ -319,15 +314,13 @@ std::size_t send_batch(engine& owner, const socket_binding& socket, udp::batch_m
             break;
         }
         const bool marked = packet.ect0 && socket.can_mark(socket.state.get());
-        if (mode == udp::batch_mode::offload && segments == count && packet.path_mtu_limited && !first.data.empty()
-            && packet.data.size() == first.data.size() && (count + 1) * first.data.size() <= 65507
-            && same_endpoint(first.peer, packet.peer) && first_source == source_address(packet)
-            && first.ect0 == packet.ect0)
-        {
-            ++segments;
-        }
-        batch[count++] =
-            {std::as_bytes(std::span(packet.data)), &packet.peer, packet.source ? &*packet.source : nullptr, marked};
+        batch[count++] = {
+            std::as_bytes(std::span(packet.data)),
+            &packet.peer,
+            packet.source ? &*packet.source : nullptr,
+            marked,
+            packet.path_mtu_limited
+        };
         if (const auto c = packet.quic && packet.quic->level == kind::handshake ? packet.connection.lock() : nullptr;
             c && !c->server() && c->key(kind::initial).tx)
         {
@@ -336,17 +329,17 @@ std::size_t send_batch(engine& owner, const socket_binding& socket, udp::batch_m
     }
     try
     {
-        if (segments > 1)
+        auto ready = std::span(batch).first(count);
+        if (count > 1 && mode == udp::batch_mode::offload)
         {
-            if (const auto sent =
-                    udp::batch_access::try_send(*socket.native_udp, std::span(batch).first(segments), true))
+            if (const auto sent = udp::batch_access::try_send(*socket.native_udp, ready, true))
             {
                 return sent;
             }
         }
         if (count > 1)
         {
-            return udp::batch_access::try_send(*socket.native_udp, std::span(batch).first(count), false);
+            return udp::batch_access::try_send(*socket.native_udp, ready, false);
         }
     }
     catch (const std::system_error&)

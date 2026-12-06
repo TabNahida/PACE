@@ -36,6 +36,12 @@
 
 - HTTP/3 queues frame headers and body bytes together in QUIC and attaches FIN to the final accepted slice.
   A server connection can reuse the encoded header section for buffered responses with identical generated fields.
+- Multiplexed protocols can queue a multi-packet QUIC stream write in one pass when flow control and local
+  buffering permit it. Small queued frames can share the first packet of a larger write.
+- Linux QUIC batches several UDP segmentation groups in one send and includes a shorter final datagram in each
+  group when the route and ECN marking match.
+- QUIC batches stream-count credit updates while the peer has spare slots, reducing control-only traffic on
+  connections that open many short streams.
 
 - The HTTP servers run a handler with less work per request. HTTP/1, HTTP/2 and HTTP/3 lend the handler and the
   request to the call, so a buffered handler refers to both instead of moving the request through every router and

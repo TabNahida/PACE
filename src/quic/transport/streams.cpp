@@ -4,6 +4,7 @@
 #include <cstring>
 #include <iterator>
 #include <limits>
+#include <ranges>
 
 namespace pace::quic::detail
 {
@@ -170,6 +171,20 @@ buffer control(std::initializer_list<std::uint64_t> fields)
     return result;
 }
 
+void connection_state::advertise_stream_credit(bool uni, bool blocked)
+{
+    auto& limit = uni ? local.max_uni : local.max_bidi;
+    auto& released = released_slots[uni];
+    const auto initial = uni ? owner->config->initial_uni_streams : owner->config->initial_bidi_streams;
+    if (released && (blocked || limit - peer_opened[uni] <= initial / 2))
+    {
+        const auto next = limit + released;
+        enqueue(kind::application, control({uni ? 0x13U : 0x12U, next}));
+        limit = next;
+        released = 0;
+    }
+}
+
 std::shared_ptr<stream_buffer> connection_state::stream_for(std::uint64_t id, bool sending)
 {
     if (auto it = streams.find(id); it != streams.end())
@@ -186,6 +201,12 @@ std::shared_ptr<stream_buffer> connection_state::stream_for(std::uint64_t id, bo
     if (!ours && ordinal >= (uni ? local.max_uni : local.max_bidi))
     {
         throw wire::error(4, "QUIC stream limit exceeded");
+    }
+    if (!ours && ordinal + 1 > peer_opened[uni])
+    {
+        // Opening a higher numbered stream also opens the intervening streams of the same type.
+        peer_opened[uni] = ordinal + 1;
+        advertise_stream_credit(uni);
     }
     auto stream = std::make_shared<stream_buffer>();
     stream->id = id;
@@ -301,10 +322,11 @@ void connection_state::consumed(stream_buffer& s, std::uint64_t n)
     }
     if (!ours)
     {
-        auto& limit = uni ? local.max_uni : local.max_bidi;
-        if (limit < (std::uint64_t{1} << 60))
+        const auto limit = uni ? local.max_uni : local.max_bidi;
+        if (limit + released_slots[uni] < (std::uint64_t{1} << 60))
         {
-            enqueue(kind::application, control({uni ? 0x13U : 0x12U, ++limit}));
+            ++released_slots[uni];
+            advertise_stream_credit(uni);
         }
     }
     // Coalesce closed IDs by initiator and direction, so late retransmissions cannot reopen streams.
@@ -577,15 +599,51 @@ std::size_t write(stream_state& state, bytes first, bytes second = {}, bool fin 
         {s.send_limit - s.total,
          c.remote.max_data - c.total_sent,
          connection_window - c.buffered_send,
-         stream_window - (s.total - s.acknowledged),
-         c.largest_send_mtu() - short_header_budget - stream_frame_budget}
+         stream_window - (s.total - s.acknowledged)}
     );
     const auto head = first.first(std::min<std::size_t>(first.size(), room));
     const auto tail = second.first(std::min<std::size_t>(second.size(), room - head.size()));
     const bool finished = fin && head.size() == first.size() && tail.size() == second.size();
     if (!head.empty() || !tail.empty() || finished)
     {
-        c.send_stream(s, head, finished, kind::application, tail);
+        const auto packet = c.largest_send_mtu() - short_header_budget;
+        auto available = packet;
+        const auto& pending = c.space(kind::application).pending;
+        // Fit the start of a large write alongside the trailing reliable frames already in the queue.
+        if (head.size() + tail.size() > packet)
+        {
+            for (const auto& item : std::views::reverse(pending))
+            {
+                const auto& frame = *item;
+                if (frame.done || frame.unreliable || frame.data.empty() || frame.data.size() > available)
+                {
+                    break;
+                }
+                available -= frame.data.size();
+                if (available <= stream_frame_budget)
+                {
+                    available = packet;
+                    break;
+                }
+            }
+        }
+        auto rest_head = head;
+        auto rest_tail = tail;
+        do
+        {
+            // Reserve the encoded STREAM fields. Full frames then have equal wire lengths across offset widths.
+            const auto header =
+                1 + wire::varint_width(s.id) + wire::varint_width(s.total) + wire::varint_width(available);
+            const auto budget = available - header;
+            const auto part_head = rest_head.first(std::min(rest_head.size(), budget));
+            const auto part_tail = rest_tail.first(std::min(rest_tail.size(), budget - part_head.size()));
+            rest_head = rest_head.subspan(part_head.size());
+            rest_tail = rest_tail.subspan(part_tail.size());
+            c.send_stream(
+                s, part_head, finished && rest_head.empty() && rest_tail.empty(), kind::application, part_tail
+            );
+            available = packet;
+        } while (!rest_head.empty() || !rest_tail.empty());
     }
     else if (!first.empty() || !second.empty())
     {
