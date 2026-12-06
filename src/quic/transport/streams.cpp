@@ -208,7 +208,7 @@ std::shared_ptr<stream_buffer> connection_state::stream_for(std::uint64_t id, bo
         peer_opened[uni] = ordinal + 1;
         advertise_stream_credit(uni);
     }
-    auto stream = std::make_shared<stream_buffer>();
+    auto stream = std::allocate_shared<stream_buffer>(send_allocator<stream_buffer>{});
     stream->id = id;
     stream->fragments.shared = stream_fragments;
     stream->fragments.limit = max_stream_fragments;
@@ -243,7 +243,7 @@ std::shared_ptr<stream_buffer> connection_state::new_stream(stream_type type)
     return stream_for(id, true);
 }
 
-void connection_state::stream_frame(const wire::frame& f, bool early)
+void connection_state::stream_frame(const wire::frame& f, bool early, buffer* single_frame)
 {
     const bool ours = (f.id & 1) == server();
     if ((f.id & 2) && ours)
@@ -300,7 +300,19 @@ void connection_state::stream_frame(const wire::frame& f, bool early)
         && (fragments.shared ? *fragments.shared : 0) < fragments.limit)
     {
         // The fragment can be delivered immediately, without allocating an interval in the reassembly map.
-        s->push_ready(buffer(f.data.begin(), f.data.end()));
+        // A final STREAM frame owns the packet's last bytes. Retain its allocation when header overhead
+        // is small and there is no older unread chunk. Only the stream bytes count as delivered.
+        constexpr std::size_t max_overhead = 64;
+        if (single_frame && s->ready.empty() && f.data.size() >= max_overhead
+            && single_frame->capacity() - f.data.size() <= max_overhead)
+        {
+            s->position = single_frame->size() - f.data.size();
+            s->ready = std::move(*single_frame);
+        }
+        else
+        {
+            s->push_ready(buffer(f.data.begin(), f.data.end()));
+        }
         fragments.next = end;
         return;
     }
@@ -867,9 +879,33 @@ task<void> stream::wait_events()
 // Out of line: GCC 16 cannot read inline coroutine bodies back from the pace.quic module.
 task<void> stream::drain()
 {
-    while (pending_write_bytes())
+    auto state = state_;
+    state->check();
+    auto& c = *state->owner;
+#if defined(__linux__)
+    // Draining an isolated write provides a natural end to its batch. Submit it before sleeping
+    // for the peer's ACK. Larger queues and shared listener sockets can still combine writers.
+    if (c.queued && !state->data->send_reset && !c.log && c.owner->connection_count == 1 && c.primary_port().native_udp
+        && !c.primary_port().output->writing && c.space(kind::application).pending.size() == 1
+        && state->data->total != state->data->acknowledged && io_context::current() == &c.owner->io)
     {
-        co_await wait_events();
+        c.queued = false;
+        c.flush_scheduled();
+        c.events.notify();
+    }
+#endif
+    for (;;)
+    {
+        state->check();
+        if (state->data->send_reset)
+        {
+            throw std::system_error(std::make_error_code(std::errc::operation_canceled));
+        }
+        if (state->data->total == state->data->acknowledged)
+        {
+            co_return;
+        }
+        co_await c.events.wait();
     }
 }
 

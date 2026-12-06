@@ -117,7 +117,7 @@ task<void> receive_packets(std::weak_ptr<engine> weak, socket_binding port)
                 {
                     co_await udp::batch_access::wait_readable(*port.native_udp);
                 }
-                auto count = udp::batch_access::try_receive(*port.native_udp, receiver);
+                auto count = udp::batch_access::try_receive(*port.native_udp, receiver, wildcard);
                 drained = count < batch.size();
                 if (!count)
                 {
@@ -364,7 +364,69 @@ std::size_t send_batch(engine& owner, const socket_binding& socket, udp::batch_m
     }
     return 0;
 }
+
+void complete_sent(engine& owner, socket_output& output, std::size_t count)
+{
+    for (std::size_t i = 0; i < count && owner.open;)
+    {
+        if (const auto completed = output.complete_application_prefix(count - i))
+        {
+            i += completed;
+            continue;
+        }
+        ++i;
+        // Completing a Handshake write can emit a trace event that closes the engine.
+        auto& packet = output.packets.front();
+        auto metadata = packet.quic;
+        auto connection = std::move(packet.connection);
+        const auto id = packet.path_id;
+        output.jumbo_slots -= packet.extra_slots;
+        output.recycle(packet.data);
+        output.packets.pop_front();
+        ++output.finished;
+        if (metadata)
+        {
+            if (auto c = connection.lock())
+            {
+                c->output_submitted(*metadata, id);
+                c->output_finished(*metadata, id, output_result::sent);
+            }
+        }
+    }
+    output.available();
+    owner.sent.notify();
+}
+
 #endif
+
+bool protect_ready(engine& owner, socket_output& output)
+{
+    if (!output.packets.front().slice.header_key)
+    {
+        return true;
+    }
+    try
+    {
+        output.protect_front();
+        return true;
+    }
+    catch (...)
+    {
+        // No bytes from this group reached UDP. Charge a provider failure to the packet's connection.
+        auto packet = std::move(output.packets.front());
+        output.jumbo_slots -= packet.extra_slots;
+        output.packets.pop_front();
+        ++output.finished;
+        if (auto c = packet.connection.lock())
+        {
+            c->fail(std::current_exception());
+        }
+        finish_output(packet, output_result::failed);
+        output.available();
+        owner.sent.notify();
+        return false;
+    }
+}
 
 task<void> send_packets(std::shared_ptr<engine> owner, socket_binding socket)
 {
@@ -375,28 +437,9 @@ task<void> send_packets(std::shared_ptr<engine> owner, socket_binding socket)
 #endif
     while (owner->open && !output.packets.empty())
     {
-        if (output.packets.front().slice.header_key)
+        if (!protect_ready(*owner, output))
         {
-            try
-            {
-                output.protect_front();
-            }
-            catch (...)
-            {
-                // No bytes from this group have reached UDP. A provider failure is fatal to the connection.
-                auto packet = std::move(output.packets.front());
-                output.jumbo_slots -= packet.extra_slots;
-                output.packets.pop_front();
-                ++output.finished;
-                if (auto c = packet.connection.lock())
-                {
-                    c->fail(std::current_exception());
-                }
-                finish_output(packet, output_result::failed);
-                output.available();
-                owner->sent.notify();
-                continue;
-            }
+            continue;
         }
 #if defined(__linux__)
         if (mode != udp::batch_mode::single)
@@ -404,34 +447,7 @@ task<void> send_packets(std::shared_ptr<engine> owner, socket_binding socket)
             const auto count = send_batch(*owner, socket, mode);
             if (count)
             {
-                for (std::size_t i = 0; i < count && owner->open;)
-                {
-                    if (const auto completed = output.complete_application_prefix(count - i))
-                    {
-                        i += completed;
-                        continue;
-                    }
-                    ++i;
-                    // Completing a Handshake write can emit a trace event that closes the engine.
-                    auto& packet = output.packets.front();
-                    auto metadata = packet.quic;
-                    auto connection = std::move(packet.connection);
-                    const auto id = packet.path_id;
-                    output.jumbo_slots -= packet.extra_slots;
-                    output.recycle(packet.data);
-                    output.packets.pop_front();
-                    ++output.finished;
-                    if (metadata)
-                    {
-                        if (auto c = connection.lock())
-                        {
-                            c->output_submitted(*metadata, id);
-                            c->output_finished(*metadata, id, output_result::sent);
-                        }
-                    }
-                }
-                output.available();
-                owner->sent.notify();
+                complete_sent(*owner, output, count);
                 sent_since_yield += count;
                 if (sent_since_yield >= 64)
                 {
@@ -803,6 +819,52 @@ void socket_output::protect_front()
         }
         slice.header_key.reset();
     }
+}
+
+void connection_state::flush_scheduled()
+{
+    if (log)
+    {
+        flush<true>();
+        return;
+    }
+#if defined(__linux__)
+    // Assemble the flight first. When this worker owns an idle native writer it can submit one
+    // nonblocking batch here, after every packet has entered recovery. A busy socket keeps its writer.
+    const auto& primary = primary_port();
+    const auto mode = udp::batch_access::mode();
+    if (primary.native_udp && !primary.output->writing && mode != udp::batch_mode::single)
+    {
+        const auto socket = primary; // A policy callback can replace the active path during flush.
+        auto& output = *socket.output;
+        output.writing = true;
+        try
+        {
+            flush<false>();
+            if (owner->open && !output.packets.empty() && protect_ready(*owner, output))
+            {
+                if (const auto count = send_batch(*owner, socket, mode))
+                {
+                    complete_sent(*owner, output, count);
+                }
+            }
+        }
+        catch (...)
+        {
+            fail(std::current_exception());
+        }
+        if (owner->open && !owner->io.stopped() && !output.packets.empty())
+        {
+            owner->io.spawn(send_packets(owner, socket));
+        }
+        else
+        {
+            output.writing = false;
+        }
+        return;
+    }
+#endif
+    flush<false>();
 }
 
 send_slice send_slice::acquire(std::size_t size)
@@ -1392,10 +1454,12 @@ connection_state::connection_state(std::shared_ptr<engine> socket)
     , events(owner->io)
     , incoming_stream(owner->io)
 {
+    ++owner->connection_count;
 }
 
 connection_state::~connection_state()
 {
+    --owner->connection_count;
     clear_output_waiter();
     finish_log("local", "aborted");
     timer.cancel();

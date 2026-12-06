@@ -740,6 +740,59 @@ TEST_CASE("UDP batches preserve ECN, destination and datagram boundaries")
     );
 }
 
+TEST_CASE("UDP batches can omit destination text while retaining ECN and interface metadata")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            using namespace pace;
+            auto receiver = udp::bind(io, {"127.0.0.1", 0}, {.packet_info = true});
+            auto sender = udp::bind(io, {"127.0.0.1", 0});
+            auto other = udp::bind(io, {"127.0.0.1", 0});
+            const auto target = receiver.local_endpoint();
+            const std::array packet{udp::batch_output{as_bytes("one"), &target, nullptr, true}};
+            std::array<std::byte, 3> data{};
+            std::array slots{udp::batch_input{data}};
+            udp::receive_batch input(slots);
+            for (const auto want_address : {true, false, true})
+            {
+                auto& from = want_address ? sender : other;
+                REQUIRE(udp::batch_access::try_send(from, packet, false) == 1);
+                REQUIRE(udp::batch_access::try_receive(receiver, input, want_address) == 1);
+                CHECK(slots.front().info.local_address == (want_address ? target.address : ""));
+                CHECK(slots.front().info.interface_index == ::if_nametoindex("lo"));
+                CHECK(slots.front().info.ecn == 2);
+                CHECK(slots.front().received.sender.port == from.local_endpoint().port);
+            }
+            co_return;
+        }
+    );
+}
+
+TEST_CASE("single native UDP sends follow endpoint changes on the same worker")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            using namespace pace;
+            auto sender = udp::bind(io, {"127.0.0.1", 0});
+            auto first = udp::bind(io, {"127.0.0.1", 0});
+            auto second = udp::bind(io, {"127.0.0.1", 0});
+            auto target = first.local_endpoint();
+            const std::array packet{udp::batch_output{as_bytes("one"), &target, nullptr, false}};
+            for (auto* receiver : {&first, &second, &first})
+            {
+                target = receiver->local_endpoint();
+                REQUIRE(udp::batch_access::try_send(sender, packet, false) == 1);
+                const auto message = co_await receiver->receive(3);
+                CHECK(std::ranges::equal(message.data, as_bytes("one")));
+            }
+            target.scope_id = 1;
+            CHECK_THROWS_AS(udp::batch_access::try_send(sender, packet, false), std::invalid_argument);
+        }
+    );
+}
+
 TEST_CASE("Linux UDP submits a full GSO segment vector in one batch")
 {
     pace::run(

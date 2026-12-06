@@ -356,6 +356,8 @@ connections; `serve_connection()` and `async_exchange()` propagate their errors.
   `min(max_concurrent_handlers, max_concurrent_streams)`. Handler results enter a bounded queue and wake the
   driver explicitly. A handler waiting for asynchronous I/O does not block protocol progress or other streams;
   synchronous work in a handler blocks the context. Shared handler state must tolerate coroutine interleaving.
+- The server starts buffered handlers in the dispatch turn. If the handler completes immediately, its response
+  can enter the QUIC send queue in that turn. A suspended handler retains its concurrency slot until it exits.
 - Responses may complete out of order; batch results keep request order.
 
 ## Lifetime and ownership

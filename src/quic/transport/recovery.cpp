@@ -1005,19 +1005,11 @@ void connection_state::schedule()
     owner->io.post(
         [weak = weak_from_this()]
         {
-            if (auto self = weak.lock(); self && self->open && self->owner->open)
+            if (auto self = weak.lock(); self && self->open && self->owner->open && std::exchange(self->queued, false))
             {
-                self->queued = false;
                 try
                 {
-                    if (self->log)
-                    {
-                        self->flush<true>();
-                    }
-                    else
-                    {
-                        self->flush<false>();
-                    }
+                    self->flush_scheduled();
                     self->events.notify();
                 }
                 catch (...)
@@ -1083,7 +1075,15 @@ void connection_state::flush()
             // Give streams from the initial flight time to complete before spending congestion
             // credit on MTU probes. Resumed connections may have a full window of early data.
             pmtu.due = now + (early_sent ? 3 : 1) * pto(true);
+            pmtu.waiting_initial_flight = !early_sent;
         }
+    }
+    // A confirmed, backlogged transfer that has delivered its first window no longer
+    // needs the startup delay. The probe still needs its own pacing and congestion credit.
+    if (pmtu.waiting_initial_flight && delivered >= 10 * base_mtu && buffered_send >= 10 * base_mtu)
+    {
+        pmtu.due = std::min(pmtu.due, now);
+        pmtu.waiting_initial_flight = false;
     }
     probe_mtu<tracing>(0, now);
     for (const auto& [id, p] : paths)
@@ -1133,7 +1133,9 @@ void connection_state::flush()
                 s.eliciting = 0;
             }
         };
-        if (level == kind::application)
+        // Preserve application ACK priority when the socket has only one slot left.
+        const auto& output = *primary_port().output;
+        if (level == kind::application && output.packets.size() + output.jumbo_slots + 1 >= socket_output::limit)
         {
             send_due_ack();
         }
@@ -1144,6 +1146,7 @@ void connection_state::flush()
             if (deadline > now && deadline > next_send)
             {
                 application_send_at = deadline;
+                send_due_ack();
                 continue;
             }
         }
@@ -1240,6 +1243,12 @@ void connection_state::flush()
                 sending->queued = false;
             }
             s.pending.pop_front();
+            // The first eligible packet had its chance to carry the ACK. Emit any remaining due
+            // feedback before further data can exhaust socket or anti-amplification credit.
+            if (level == kind::application && s.ack_at <= now)
+            {
+                send_due_ack();
+            }
             content->queued = false;
             if (content->unreliable)
             {
@@ -1247,12 +1256,8 @@ void connection_state::flush()
                 buffer{}.swap(content->data); // ACK and loss accounting only need packet metadata.
             }
         }
-        // If congestion, pacing, or the packet size prevented piggybacking,
-        // acknowledge Initial and Handshake packets without waiting for another send.
-        if (level != kind::application)
-        {
-            send_due_ack();
-        }
+        // Send any due ACK that did not fit alongside data, even when the congestion window or pacer is blocked.
+        send_due_ack();
     }
     if constexpr (tracing)
     {

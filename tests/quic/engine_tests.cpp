@@ -1,6 +1,7 @@
 #include <pace/quic/custom_policies.hpp>
 #include <pace/runtime.hpp>
 #include "crypto/hex.hpp"
+#include "net/udp_batch.hpp"
 #if defined(PACE_HAS_HTTP3) && defined(PACE_HAS_HTTP_CLIENT)
 #include <pace/http/router.hpp>
 #include <pace/http_client/client.hpp>
@@ -1465,6 +1466,121 @@ TEST_CASE("QUIC only accepts ACKs for packet numbers handed to the writer")
             CHECK_FALSE(second->done);
         }
     );
+}
+
+TEST_CASE("QUIC seals a due ACK and bundled reliable frames in one native send slice")
+{
+    using namespace quic::detail;
+    pace::io_context io;
+    auto native = pace::udp::bind(io, {"127.0.0.1", 0});
+    paced_test_connection test(io);
+    test.owner->port.native_udp = &native;
+    auto& c = *test.state;
+    auto& space = c.space(kind::application);
+    const auto now = clock::now();
+    REQUIRE(space.remember(7, now));
+    space.ack_at = now;
+    test.pending(kind::application, 1);
+    test.pending(kind::application, 1);
+    c.flush<false>();
+
+    auto& output = *test.owner->port.output;
+    REQUIRE(output.packets.size() == 1);
+    REQUIRE(output.packets.front().slice.header_key);
+    CHECK(space.ack_at == never);
+    output.protect_front();
+    auto receiver = quic::wire::protection::initial(c.version, c.destination, false, pace::crypto::direction::decrypt);
+    const auto decoded = receiver.open(output.packets.front().payload(), 1 + c.destination.size(), 0);
+    REQUIRE(decoded);
+    quic::wire::reader frames{decoded->payload};
+    CHECK(quic::wire::read_frame(frames, kind::application).type == 1);
+    CHECK(quic::wire::read_frame(frames, kind::application).type == 1);
+    const auto ack = quic::wire::read_frame(frames, kind::application);
+    REQUIRE(ack.ranges.size() == 1);
+    CHECK(ack.ranges.front().first == 7);
+    CHECK(ack.ranges.front().last == 7);
+    CHECK(frames.rest.empty());
+}
+
+TEST_CASE("QUIC sends due feedback when application data is paced or one output slot remains")
+{
+    using namespace quic::detail;
+    pace::io_context io;
+    paced_test_connection test(io);
+    auto& c = *test.state;
+    auto& space = c.space(kind::application);
+    const auto now = clock::now();
+    REQUIRE(space.remember(4, now));
+    space.ack_at = now;
+    SUBCASE("data is paced")
+    {
+        c.next_send = now + 1s;
+    }
+    SUBCASE("one output slot remains")
+    {
+        test.owner->port.output->jumbo_slots = socket_output::limit - 1;
+    }
+    test.pending(kind::application, 1);
+    c.flush<false>();
+    REQUIRE(test.owner->port.output->packets.size() == 1);
+    CHECK_FALSE(test.owner->port.output->packets.front().quic->paced);
+    CHECK(space.pending.size() == 1);
+    CHECK(space.ack_at == never);
+}
+
+#if defined(__linux__)
+TEST_CASE("a native QUIC flush completes a ready datagram before returning to the reactor")
+{
+    using namespace quic::detail;
+    if (pace::udp::batch_access::mode() == pace::udp::batch_mode::single)
+    {
+        return;
+    }
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            auto sender = pace::udp::bind(io, {"127.0.0.1", 0});
+            auto receiver = pace::udp::bind(io, {"127.0.0.1", 0});
+            paced_test_connection test(io);
+            auto& c = *test.state;
+            c.peer = receiver.local_endpoint();
+            test.owner->port.native_udp = &sender;
+            test.pending(kind::application, 12);
+            c.flush_scheduled();
+            const auto& output = *test.owner->port.output;
+            REQUIRE(output.finished == 1);
+            CHECK_FALSE(output.writing);
+            CHECK(output.packets.empty());
+            CHECK(c.space(kind::application).awaiting_send.empty());
+            CHECK(c.space(kind::application).sent.contains(0));
+            CHECK(c.queued_bytes == 0);
+            const auto datagram = co_await receiver.receive(128);
+            CHECK(datagram.sender.port == sender.local_endpoint().port);
+        }
+    );
+}
+#endif
+
+TEST_CASE("an acknowledged initial window lets a backlogged QUIC path start MTU discovery")
+{
+    using namespace quic::detail;
+    pace::io_context io;
+    paced_test_connection test(io);
+    auto& c = *test.state;
+    c.confirmed = true;
+    c.flush<false>();
+    REQUIRE_FALSE(c.pmtu.packet_number);
+    REQUIRE(c.pmtu.due > clock::now());
+    c.delivered = 10 * base_mtu;
+    c.buffered_send = 10 * base_mtu;
+    c.flight = test.controller().window;
+    c.flush<false>();
+    CHECK_FALSE(c.pmtu.packet_number);
+    c.flight = 0;
+    c.flush<false>();
+    REQUIRE(c.pmtu.packet_number);
+    CHECK(c.pmtu.current == base_mtu);
+    CHECK(test.owner->port.output->packets.back().quic->purpose == packet_probe::mtu);
 }
 
 TEST_CASE("QUIC checks the protected size of a packet carrying a piggybacked ACK")
@@ -2973,6 +3089,50 @@ TEST_CASE("native QUIC receive queue holds one chunk inline and preserves fragme
     CHECK_FALSE(stream.later);
     CHECK(stream.fragments.parts.empty());
     CHECK(stream.position == 0);
+}
+
+TEST_CASE("QUIC keeps a compact trailing STREAM payload and copies nonterminal or oversized storage")
+{
+    using namespace quic::detail;
+    pace::io_context io;
+    paced_test_connection test(io);
+    auto& c = *test.state;
+    c.local.max_bidi = 4;
+    const buffer data(80, std::byte{0x5c});
+    for (unsigned i = 0; i < 4; ++i)
+    {
+        const auto id = 1U + 4 * i;
+        quic::wire::plaintext packet{{}, i};
+        packet.payload.reserve(i == 1 ? 4096 : 100);
+        if (i == 3)
+        {
+            quic::wire::varint(packet.payload, 1);
+        }
+        quic::wire::varint(packet.payload, 0x0b);
+        quic::wire::varint(packet.payload, id);
+        quic::wire::varint(packet.payload, data.size());
+        quic::wire::append(packet.payload, data);
+        if (i == 2)
+        {
+            quic::wire::varint(packet.payload, 1);
+        }
+        const auto allocation = packet.payload.data();
+        const auto size = packet.payload.size();
+        c.frames<false>(kind::application, std::move(packet), size, {c.primary_port(), c.peer});
+        const auto& stream = *c.streams.at(id);
+        CHECK(stream.final_size == data.size());
+        CHECK(stream.fragments.next == data.size());
+        CHECK(std::ranges::equal(quic::wire::bytes(stream.ready).subspan(stream.position), data));
+        if (i == 0 || i == 3)
+        {
+            CHECK(stream.ready.data() == allocation);
+        }
+        else
+        {
+            CHECK(stream.position == 0);
+            CHECK(stream.ready.capacity() <= data.size() + 64);
+        }
+    }
 }
 
 TEST_CASE("native QUIC bounds queued storage for one-byte STREAM fragments")
@@ -5104,6 +5264,30 @@ std::uint64_t error_code(const std::exception_ptr& failure)
     {
         return ~std::uint64_t{};
     }
+}
+
+TEST_CASE("idle established QUIC arms a delayed ACK and schedules immediate feedback on its second packet")
+{
+    using namespace quic::detail;
+    pace::io_context io;
+    paced_test_connection test(io);
+    auto& c = *test.state;
+    short_header_peer peer(test);
+    c.confirmed = true;
+    c.key(kind::initial).tx.reset();
+    c.key(kind::handshake).tx.reset();
+    c.pmtu.state = mtu_discovery::phase::complete;
+    c.pmtu.due = never;
+    c.local.ack_delay = 25;
+    peer.deliver(control({1}));
+    REQUIRE(c.open);
+    CHECK_FALSE(c.queued);
+    CHECK(c.expiry == c.space(kind::application).ack_at);
+    CHECK(c.armed_expiry == c.expiry);
+    peer.deliver(control({1}));
+    REQUIRE(c.open);
+    CHECK(c.queued);
+    CHECK(c.space(kind::application).ack_at <= clock::now());
 }
 
 TEST_CASE("QUIC replenishes stream slots in batches before the peer runs out")

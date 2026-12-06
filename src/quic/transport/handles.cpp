@@ -32,7 +32,7 @@ std::shared_ptr<stream_state> handle(const std::shared_ptr<connection_state>& st
     {
         return {};
     }
-    auto result = std::make_shared<stream_state>();
+    auto result = std::allocate_shared<stream_state>(send_allocator<stream_state>{});
     result->owner = state;
     result->data = std::move(s);
     return result;

@@ -1,4 +1,4 @@
-<!-- source-hash: 101bb2888663 -->
+<!-- source-hash: 339f14174a7e -->
 # HTTP/3
 
 [English](README.md) · [参考](../README.zh.md)
@@ -325,6 +325,8 @@ context 中调用时会抛出 `std::logic_error`。
 - 在一条连接内，已完整接收的请求并发运行各自的 handler，最多 `min(max_concurrent_handlers, max_concurrent_streams)`
   个。handler 的结果进入有界队列并显式唤醒驱动协程。等待异步 I/O 的 handler 不会阻塞协议推进或其他流；handler 中
   的同步工作会阻塞 context。共享的 handler 状态必须能容忍协程交错执行。
+- 服务端在本轮调度中启动缓冲模式的处理器。如果处理器立即完成，响应可以在同一轮进入 QUIC 发送队列。
+  处理器挂起后会继续占用并发名额，直到它退出。
 - 响应可能乱序完成；批量结果保持请求顺序。
 
 ## 生命周期与所有权

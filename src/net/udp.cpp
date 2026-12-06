@@ -973,7 +973,30 @@ receive_batch::receive_batch(std::span<batch_input> inputs)
     }
 }
 
-std::size_t batch_access::try_receive(socket& port, receive_batch& batch)
+namespace
+{
+// recvmmsg often returns consecutive packets from one peer. Keep the canonical text of one kernel
+// address per worker. The key includes the address family, port and IPv6 scope.
+const endpoint& batch_sender(const net::socket_address& peer)
+{
+    struct sender
+    {
+        net::socket_address address;
+        endpoint value;
+    };
+
+    static thread_local std::optional<sender> last;
+    if (!last || last->address.length != peer.length
+        || std::memcmp(last->address.data(), peer.data(), peer.length) != 0)
+    {
+        auto value = net::socket_endpoint<endpoint>(peer.data(), peer.length);
+        last.emplace(sender{peer, std::move(value)});
+    }
+    return last->value;
+}
+} // namespace
+
+std::size_t batch_access::try_receive(socket& port, receive_batch& batch, bool local_address)
 {
     check(*port.context_, port.fd_, true);
     net::pending_operation guard(port.receiving_, "another UDP operation is pending in this direction");
@@ -994,9 +1017,9 @@ std::size_t batch_access::try_receive(socket& port, receive_batch& batch)
     {
         auto& slot = batch.slots[i];
         auto& peer = batch.peers[i];
-        batch.messages[i].decode(peer, slot.received.truncated, &slot.info);
+        batch.messages[i].decode(peer, slot.received.truncated, &slot.info, local_address);
         slot.received.size = batch.headers[i].msg_len;
-        slot.received.sender = net::socket_endpoint<endpoint>(peer.data(), peer.length);
+        slot.received.sender = batch_sender(peer);
     }
     return received;
 }
@@ -1034,6 +1057,31 @@ std::size_t batch_access::segment_count(std::span<const batch_output> packets)
 
 namespace
 {
+// Reuse the parsed address for a run of datagrams to one endpoint. Keep the IPv4 mapping
+// decision in the key because a worker can send on IPv4 and dual-stack sockets in one turn.
+const net::socket_address& batch_destination(const endpoint& peer, bool dual_stack)
+{
+    struct destination
+    {
+        endpoint peer;
+        net::socket_address native;
+        bool dual_stack;
+    };
+
+    static thread_local std::optional<destination> last;
+    if (!last || last->dual_stack != dual_stack || last->peer.port != peer.port || last->peer.family != peer.family
+        || last->peer.scope_id != peer.scope_id || last->peer.address != peer.address)
+    {
+        auto native = net::parse_socket_address(peer.address, peer.port, peer.family, peer.scope_id);
+        if (dual_stack && native.family() == address_family::ipv4)
+        {
+            native = net::map_ipv4_address(native);
+        }
+        last.emplace(destination{peer, native, dual_stack});
+    }
+    return last->native;
+}
+
 void prepare_output(
     message_buffer& message,
     net::socket_address& target,
@@ -1043,12 +1091,7 @@ void prepare_output(
 )
 {
     const auto bytes = packet.bytes;
-    const auto* peer = packet.peer;
-    target = net::parse_socket_address(peer->address, peer->port, peer->family, peer->scope_id);
-    if (dual_stack && target.family() == address_family::ipv4)
-    {
-        target = net::map_ipv4_address(target);
-    }
+    target = batch_destination(*packet.peer, dual_stack);
     packet_info info;
     if (packet.source)
     {
@@ -1074,6 +1117,21 @@ std::size_t batch_access::try_send(socket& port, std::span<const batch_output> p
     const bool dual_stack = port.family_ == address_family::ipv6 && !port.ipv6_only_;
     if (packets.size() == 1)
     {
+        const auto& packet = packets.front();
+        if (!packet.ect0 && !packet.source)
+        {
+            const auto& target = batch_destination(*packet.peer, dual_stack);
+            return ::sendto(
+                       port.fd_,
+                       packet.bytes.data(),
+                       packet.bytes.size(),
+                       MSG_DONTWAIT,
+                       target.data(),
+                       target.length
+                   ) >= 0
+                       ? 1
+                       : 0;
+        }
         net::socket_address target;
         message_buffer message;
         prepare_output(message, target, packets.front(), 1, dual_stack);

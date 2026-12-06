@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Native QUIC can carry a due ACK with eligible stream data and batch header protection for packets containing
+  multiple reliable frames. On Linux an idle native writer can submit a ready batch in the same reactor turn.
+  Backlogged connections can start MTU discovery after their initial window is acknowledged. An empty receive
+  buffer can take ownership of a compact in-order STREAM payload.
+- HTTP/3 servers start buffered handlers in the dispatch turn and can queue an immediately available response
+  before yielding to the reactor.
+
 - Native QUIC can encrypt directly into shared UDP send buffers and batch AES header protection. CUBIC and
   NewReno now use sub-millisecond RTT measurements when calculating the pacing rate. QUIC reuses armed
   timers when recovery deadlines move later and recycles send queue storage on the worker.

@@ -199,7 +199,7 @@ inline std::string numeric_address(int family, const void* address)
     return text;
 }
 
-inline packet_info decode_control(native_message& message)
+inline packet_info decode_control(native_message& message, bool local_address = true)
 {
     packet_info result;
     for (auto* h = PACE_CMSG_FIRST(&message); h; h = PACE_CMSG_NEXT(&message, h))
@@ -235,14 +235,20 @@ inline packet_info decode_control(native_message& message)
             if (h->cmsg_type == IP_PKTINFO)
             {
                 const auto info = control_value<ipv4_packet_info>(h);
-                result.local_address = numeric_address(AF_INET, &info.ipi_addr);
+                if (local_address)
+                {
+                    result.local_address = numeric_address(AF_INET, &info.ipi_addr);
+                }
                 result.interface_index = info.ipi_ifindex;
             }
 #else
             if (h->cmsg_type == IP_RECVDSTADDR)
             {
                 const auto address = control_value<in_addr>(h);
-                result.local_address = numeric_address(AF_INET, &address);
+                if (local_address)
+                {
+                    result.local_address = numeric_address(AF_INET, &address);
+                }
             }
 #endif
 #if defined(_WIN32) && defined(IP_ECN)
@@ -262,7 +268,10 @@ inline packet_info decode_control(native_message& message)
             if (h->cmsg_type == IPV6_PKTINFO)
             {
                 const auto info = control_value<ipv6_packet_info>(h);
-                result.local_address = numeric_address(AF_INET6, &info.ipi6_addr);
+                if (local_address)
+                {
+                    result.local_address = numeric_address(AF_INET6, &info.ipi6_addr);
+                }
                 result.interface_index = info.ipi6_ifindex;
             }
 #if defined(_WIN32) && defined(IPV6_ECN)
@@ -413,7 +422,7 @@ struct message_buffer
 #endif
     }
 
-    void decode(net::socket_address& sender, bool& truncated, packet_info* info)
+    void decode(net::socket_address& sender, bool& truncated, packet_info* info, bool local_address = true)
     {
 #if defined(_WIN32)
         const auto flags = header.dwFlags;
@@ -429,7 +438,7 @@ struct message_buffer
             {
                 throw std::system_error(std::make_error_code(std::errc::message_size), "truncated UDP control message");
             }
-            *info = decode_control(header);
+            *info = decode_control(header, local_address);
         }
     }
 };

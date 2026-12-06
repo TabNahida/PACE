@@ -182,6 +182,7 @@ void connection_state::probe_mtu(std::uint32_t id, stamp now)
     }
     auto& r = recovery_for(id);
     auto& mtu = r.pmtu;
+    mtu.waiting_initial_flight = false;
     if (mtu.packet_number)
     {
         if constexpr (tracing)

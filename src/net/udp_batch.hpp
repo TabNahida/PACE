@@ -54,7 +54,7 @@ struct batch_access
     static bool enable_ring_receives(socket& port);
     static bool enable_gro(socket& port);
     static task<void> wait_readable(socket& port);
-    static std::size_t try_receive(socket& port, receive_batch& batch);
+    static std::size_t try_receive(socket& port, receive_batch& batch, bool local_address = true);
     static std::size_t segment_count(std::span<const batch_output> packets);
     static std::size_t try_send(socket& port, std::span<const batch_output> packets, bool gso);
 };

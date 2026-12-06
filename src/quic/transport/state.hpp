@@ -87,6 +87,7 @@ struct mtu_discovery
         complete
     };
     phase state = phase::idle;
+    bool waiting_initial_flight{};
     std::size_t current = base_mtu, target = base_mtu, upper{}, ceiling{}, first_probe{}, ethernet{ethernet_payload};
     static constexpr unsigned max_probes = 3;
     std::optional<std::uint64_t> packet_number;
@@ -596,6 +597,7 @@ struct engine : std::enable_shared_from_this<engine>
     //   client returns with a token and continues, a spoofed source never does.
     static constexpr std::size_t backlog_limit = 256, handshake_limit = 256, unvalidated_limit = 64;
     std::deque<std::shared_ptr<connection_state>> pending, handshakes;
+    std::size_t connection_count{};
     tls::ticket_keys tokens{std::chrono::seconds(30)};
     std::array<std::byte, 32> reset_key{};
     std::size_t cid_length{};
@@ -946,6 +948,7 @@ struct connection_state
     void close(std::uint64_t code, bool application);
     void fail(const std::exception_ptr&);
     void schedule();
+    void flush_scheduled();
     template <bool tracing>
     void flush();
     stamp batch_deadline(const packet_space& packets) const;
@@ -962,9 +965,9 @@ struct connection_state
     template <bool tracing>
     void receive(const wire::header&, bytes, path_view);
     template <bool tracing>
-    void frames(kind, const wire::plaintext&, std::size_t packet_size, path_view);
+    void frames(kind, wire::plaintext, std::size_t packet_size, path_view);
     template <bool tracing>
-    void handle(kind, const wire::frame&);
+    void handle(kind, const wire::frame&, buffer* single_frame = nullptr);
     template <bool tracing>
     bool send_packet(
         kind,
@@ -996,7 +999,7 @@ struct connection_state
     void rotate();
     std::shared_ptr<stream_buffer> stream_for(std::uint64_t, bool sending = false);
     std::shared_ptr<stream_buffer> new_stream(stream_type);
-    void stream_frame(const wire::frame&, bool early);
+    void stream_frame(const wire::frame&, bool early, buffer* single_frame = nullptr);
     void consumed(stream_buffer&, std::uint64_t);
     void release(stream_buffer&);
     bool stream_closed(std::uint64_t id) const;

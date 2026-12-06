@@ -1809,6 +1809,55 @@ io_context::timer_handle flag_at(
     );
 }
 
+// Keep handler argument temporaries out of the server coroutine's exception frame on MSVC x86.
+bool start_ready_handlers(session& state, http::http_dispatch& dispatch)
+{
+    bool dispatched = false;
+    // Count slots once so immediately completed handlers cannot monopolize the reactor.
+    const auto slots =
+        std::min(state.bounds.max_concurrent_handlers, state.bounds.max_concurrent_streams) - dispatch.active;
+    for (std::size_t i = 0; i < slots && !state.ready.empty() && !dispatch.failure; ++i)
+    {
+        const auto id = state.ready.front();
+        state.ready.pop_front();
+        auto found = state.streams.find(id);
+        if (found == state.streams.end())
+        {
+            continue;
+        }
+        dispatched = true;
+        auto& request = found->second.request;
+#ifdef PACE_HAS_TLS
+        // RFC 8470: 0-RTT can be replayed, so only safe methods may act on it. Handlers and
+        // gateways see early requests through request.early_data, as on HTTP/1.
+        if (auto transport = state.transports.find(id); transport != state.transports.end())
+        {
+            request.early_data = transport->second.stream.received_early_data();
+        }
+#endif
+        const bool safe = request.method == "GET" || request.method == "HEAD" || request.method == "OPTIONS";
+        if (!safe && (request.early_data || request.header("Early-Data") == "1"))
+        {
+            if (found->second.flow)
+            {
+                found->second.flow->finish();
+            }
+            request = {};
+            http::response rejected{.status = 425, .body = "Too Early\n"};
+            state.respond(id, rejected);
+            continue;
+        }
+        dispatch.start(
+            id,
+            std::move(request),
+            found->second.flow,
+            std::exchange(found->second.buffered, 0),
+            !found->second.flow
+        );
+    }
+    return dispatched;
+}
+
 task<bool> run_server(
     session& state,
     transport_connection& transport,
@@ -1818,7 +1867,6 @@ task<bool> run_server(
 )
 {
     require_h3(transport);
-    const auto& bounds = state.bounds;
     bool dispatched = false;
     bool accepted = false;
     bool lingering = false;
@@ -1875,6 +1923,11 @@ task<bool> run_server(
             // Once the handoff request is dispatched, leave subsequent incoming
             // streams in QUIC's accept queue, even while the response is awaiting ACK.
             bool progress = (!handoff || !dispatched) && state.receive(transport);
+            if (start_ready_handlers(state, *dispatch))
+            {
+                dispatched = true;
+                progress = true;
+            }
             if (dispatch->failure)
             {
                 std::rethrow_exception(dispatch->failure);
@@ -1959,41 +2012,6 @@ task<bool> run_server(
                     }
                 }
                 progress = true;
-            }
-            while (!state.ready.empty()
-                   && dispatch->active < std::min(bounds.max_concurrent_handlers, bounds.max_concurrent_streams))
-            {
-                const auto id = state.ready.front();
-                state.ready.pop_front();
-                auto found = state.streams.find(id);
-                if (found == state.streams.end())
-                {
-                    continue;
-                }
-                dispatched = true;
-                auto& request = found->second.request;
-                progress = true;
-#ifdef PACE_HAS_TLS
-                // RFC 8470: 0-RTT can be replayed, so only safe methods may act on it. Handlers and
-                // gateways see early requests through request.early_data, as on HTTP/1.
-                if (auto transport = state.transports.find(id); transport != state.transports.end())
-                {
-                    request.early_data = transport->second.stream.received_early_data();
-                }
-#endif
-                const bool safe = request.method == "GET" || request.method == "HEAD" || request.method == "OPTIONS";
-                if (!safe && (request.early_data || request.header("Early-Data") == "1"))
-                {
-                    if (found->second.flow)
-                    {
-                        found->second.flow->finish();
-                    }
-                    request = {};
-                    http::response rejected{.status = 425, .body = "Too Early\n"};
-                    state.respond(id, rejected);
-                    continue;
-                }
-                dispatch->start(id, std::move(request), found->second.flow, std::exchange(found->second.buffered, 0));
             }
             const bool idle = state.idle_timeout && !state.draining && state.streams.empty() && !dispatch->active;
             // Rescan only when the timer fired, the connection became busy or idle, or a stream opened while

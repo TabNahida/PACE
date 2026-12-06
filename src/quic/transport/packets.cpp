@@ -316,14 +316,38 @@ bool connection_state::send_packet(
     buffer traced_body;
     send_slice slice;
     if (!tracing && pacing_time != never && level == kind::application && socket.native_udp && !socket.encode && !probe
-        && !closing && !gather && piggybacked_ack.empty() && size <= ethernet_payload)
+        && !closing && size <= ethernet_payload)
     {
         slice = send_slice::acquire(size);
     }
     if (slice.slab)
     {
         slice.number_offset = 1 + destination_id.size();
-        slice.header_key = tx->seal_short_payload(slice.bytes, destination_id, flags, pn, payload);
+        if (gather || includes_ack)
+        {
+            // Pack the entire plaintext into its final slab slice. Control frames and their accompanying
+            // ACK then join the same header-protection and UDP batch as neighboring STREAM packets.
+            auto body = slice.bytes.subspan(slice.number_offset + 4, plan.body);
+            auto out = body.begin();
+            if (gather)
+            {
+                for (const auto& part : content->parts)
+                {
+                    out = std::ranges::copy(part->data, out).out;
+                }
+            }
+            else
+            {
+                out = std::ranges::copy(payload, out).out;
+            }
+            out = std::ranges::copy(piggybacked_ack, out).out;
+            std::fill(out, body.end(), std::byte{});
+            slice.header_key = tx->seal_short_payload(slice.bytes, destination_id, flags, pn, body);
+        }
+        else
+        {
+            slice.header_key = tx->seal_short_payload(slice.bytes, destination_id, flags, pn, payload);
+        }
     }
     else
     {
@@ -936,12 +960,25 @@ void connection_state::receive(const wire::header& h, bytes packet, path_view ro
         }
     }
     packet_destination.assign(h.destination.begin(), h.destination.end());
-    frames<tracing>(h.type, *plain, packet.size(), route);
+    frames<tracing>(h.type, std::move(*plain), packet.size(), route);
     if (confirmed && server() && h.type == kind::handshake)
     {
         discard(kind::handshake);
     }
-    schedule();
+    // With only a delayed ACK on an established path there is no flight to assemble.
+    // Arm the same recovery deadlines now. A write from the awakened stream queues its own flush.
+    const auto& app = space(kind::application);
+    if (!tracing && !queued && open && confirmed && !closing && !candidate && paths.empty() && !zero_abandoned
+        && !key(kind::initial).tx && !key(kind::handshake).tx && !pending_pto
+        && pmtu.state == mtu_discovery::phase::complete && pmtu.due == never && !output_blocked
+        && send_retry_at == never && app.pending.empty() && app.ack_at > clock::now())
+    {
+        refresh();
+    }
+    else
+    {
+        schedule();
+    }
     if (!incoming.empty())
     {
         incoming_stream.notify();
@@ -950,7 +987,7 @@ void connection_state::receive(const wire::header& h, bytes packet, path_view ro
 }
 
 template <bool tracing>
-void connection_state::frames(kind level, const wire::plaintext& plain, std::size_t packet_size, path_view route)
+void connection_state::frames(kind level, wire::plaintext plain, std::size_t packet_size, path_view route)
 {
     if (plain.payload.empty())
     {
@@ -1105,7 +1142,7 @@ void connection_state::frames(kind level, const wire::plaintext& plain, std::siz
             }
             else
             {
-                handle<tracing>(level, frame);
+                handle<tracing>(level, frame, reader.rest.empty() ? &plain.payload : nullptr);
             }
         }
     }
@@ -1154,7 +1191,7 @@ void connection_state::frames(kind level, const wire::plaintext& plain, std::siz
 }
 
 template <bool tracing>
-void connection_state::handle(kind level, const wire::frame& f)
+void connection_state::handle(kind level, const wire::frame& f, buffer* single_frame)
 {
     if (zero_abandoned && (f.type == 0x18 || f.type == 0x19))
     {
@@ -1167,7 +1204,7 @@ void connection_state::handle(kind level, const wire::frame& f)
     }
     if (f.type >= 8 && f.type <= 15)
     {
-        stream_frame(f, level == kind::early);
+        stream_frame(f, level == kind::early, single_frame);
         return;
     }
     switch (f.type)

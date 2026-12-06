@@ -944,6 +944,59 @@ TEST_CASE("HTTP/3 batch exchange and single GET over IPv6")
     roundtrip(certificates(), "::1");
 }
 
+TEST_CASE("HTTP/3 starts buffered handlers in the dispatch turn and yields between bounded batches")
+{
+    struct observed_handler final : pace::http::detail::handler_base
+    {
+        pace::io_context& io;
+        mutable unsigned heads{}, started{}, completed_posts{};
+        mutable bool after_first_head{};
+
+        explicit observed_handler(pace::io_context& context)
+            : io(context)
+        {
+        }
+
+        const pace::http::detail::streaming_function* stream_for(const pace::http::request&) const override
+        {
+            if (++heads == 1)
+            {
+                io.post([this] { after_first_head = true; });
+            }
+            return nullptr;
+        }
+
+        pace::task<pace::http::response> call(pace::http::request&, bool) const override
+        {
+            // HEADERS and FIN arrive together. The first handler can start before the reactor
+            // processes the post from selecting its route. A limit of one still bounds each batch.
+            if (!started)
+            {
+                CHECK_FALSE(after_first_head);
+            }
+            CHECK(started == completed_posts);
+            ++started;
+            io.post([this] { ++completed_posts; });
+            co_return pace::http::text("ok");
+        }
+    };
+
+    fixture test(certificates());
+    bool complete = false;
+    const auto observer = std::make_shared<observed_handler>(test.io);
+    const auto handler = pace::http::detail::handler_access::make(observer);
+    pace::http3::limits bounds;
+    bounds.max_concurrent_handlers = 1;
+    bounds.max_concurrent_streams = 130;
+    test.io.spawn(pace::http3::serve(*test.listener, handler, {.bounds = bounds}));
+    test.io.spawn(stream_credit_client(test, complete));
+    test.io.run();
+    CHECK(complete);
+    CHECK(observer->heads == 130);
+    CHECK(observer->started == 130);
+    CHECK(observer->completed_posts == observer->started);
+}
+
 TEST_CASE("HTTP/3 stream credit admits 130 concurrent requests")
 {
     stream_credit(certificates());

@@ -85,6 +85,11 @@ On a native socket, backlogged 1-RTT sends with the identity transform and traci
 directly into a bounded pool of worker-owned buffers. Each packet has its own nonce and authentication tag.
 The worker also reuses send queue storage and scrubs settled STREAM buffers before caching them for another send.
 The sender can compute AES header masks for several packets together and submit adjacent segments with Linux UDP GSO.
+A due ACK can share a packet with eligible reliable frames. If pacing or the congestion window holds back the
+data, the ACK can still travel on its own. On Linux an idle native writer can submit the assembled flight
+in the same reactor turn. A partially accepted batch keeps its remaining packets in the socket queue.
+The receiver can transfer ownership of a compact, in-order STREAM payload to an empty stream buffer.
+Stream offsets and flow-control credit count only the application bytes.
 When feedback postpones a recovery deadline, the connection can keep an already armed timer and check the
 new deadline when it fires. An earlier deadline takes effect immediately.
 
@@ -273,8 +278,10 @@ UDP headers. `connection.max_datagram_size()` uses the largest eligible path MTU
 DATAGRAM limit. Set `transport_options::max_datagram_frame_size` on the receiver before connecting
 or listening to change that receive frame limit.
 
-Each new path starts at 1200 bytes. The first larger probe targets a 1252-byte UDP payload to allow for
-CONNECT-UDP overhead. On Linux, a native UDP socket uses the egress interface MTU and the peer's UDP payload
+Each new path starts at 1200 bytes. After handshake confirmation, a backlogged connection can start probing
+once it has delivered its initial window. Resumed connections that sent early data keep their startup delay.
+Each probe requires pacing and congestion credit, and only its acknowledgment raises the limit. The first larger probe
+targets a 1252-byte UDP payload to allow for CONNECT-UDP overhead. On Linux, a native UDP socket uses the egress interface MTU and the peer's UDP payload
 limit as upper bounds. After confirming an Ethernet-sized packet, each larger probe carries at most twice
 the last confirmed payload. If the interface MTU is unavailable, the search assumes a 1500-byte link
 (1472 bytes of UDP payload on IPv4 and 1452 on IPv6). Three missed probes narrow the search. A result below the
