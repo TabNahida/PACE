@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Native QUIC can encrypt directly into shared UDP send buffers and batch AES header protection. CUBIC and
+  NewReno now use sub-millisecond RTT measurements when calculating the pacing rate. QUIC reuses armed
+  timers when recovery deadlines move later and recycles send queue storage on the worker.
+- HTTP/3 avoids probing idle QUIC streams for data while checking them for resets, stop requests and FIN.
+
 - Persistent epoll waits rotate ready sockets through smaller batches to share service more evenly across active peers.
 - Linux io_uring workers use cooperative completion processing when supported and arm their own wakeup subscriptions.
 

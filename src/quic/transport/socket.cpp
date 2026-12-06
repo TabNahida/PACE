@@ -3,6 +3,7 @@
 #if defined(_WIN32)
 #include <winsock2.h>
 #endif
+#include "crypto/packet_cipher.hpp"
 #include "quic/transport/state.hpp"
 #include "tls/ticket_state.hpp"
 #include "tls/wire.hpp"
@@ -218,7 +219,7 @@ bool outgoing_live(
     {
         const auto id = packet.path_id;
         const bool active = id ? !c->paths.at(id).abandoned : !c->zero_abandoned;
-        if (!active || (packet.path_mtu_limited && packet.data.size() > c->send_mtu(id)))
+        if (!active || (packet.path_mtu_limited && packet.payload().size() > c->send_mtu(id)))
         {
             return false;
         }
@@ -274,7 +275,7 @@ struct output_submission
     {
         return socket.send(
             socket.state.get(),
-            std::as_bytes(std::span(packet.data)),
+            packet.payload(),
             std::move(packet.peer),
             packet.ect0,
             packet.source ? &*packet.source : nullptr,
@@ -322,17 +323,18 @@ std::size_t send_batch(engine& owner, const socket_binding& socket, udp::batch_m
     std::size_t count = 0;
     for (const auto& packet : packets)
     {
-        if (count == batch.size() || !outgoing_live(owner, packet, socket))
+        if (count == batch.size() || packet.slice.header_key || !outgoing_live(owner, packet, socket))
         {
             break;
         }
         const bool marked = packet.ect0 && socket.can_mark(socket.state.get());
         batch[count++] = {
-            std::as_bytes(std::span(packet.data)),
+            packet.payload(),
             &packet.peer,
             packet.source ? &*packet.source : nullptr,
             marked,
-            packet.path_mtu_limited
+            packet.path_mtu_limited,
+            packet.slice.slab.get()
         };
         if (const auto c = packet.quic && packet.quic->level == kind::handshake ? packet.connection.lock() : nullptr;
             c && !c->server() && c->key(kind::initial).tx)
@@ -373,14 +375,43 @@ task<void> send_packets(std::shared_ptr<engine> owner, socket_binding socket)
 #endif
     while (owner->open && !output.packets.empty())
     {
+        if (output.packets.front().slice.header_key)
+        {
+            try
+            {
+                output.protect_front();
+            }
+            catch (...)
+            {
+                // No bytes from this group have reached UDP. A provider failure is fatal to the connection.
+                auto packet = std::move(output.packets.front());
+                output.jumbo_slots -= packet.extra_slots;
+                output.packets.pop_front();
+                ++output.finished;
+                if (auto c = packet.connection.lock())
+                {
+                    c->fail(std::current_exception());
+                }
+                finish_output(packet, output_result::failed);
+                output.available();
+                owner->sent.notify();
+                continue;
+            }
+        }
 #if defined(__linux__)
         if (mode != udp::batch_mode::single)
         {
             const auto count = send_batch(*owner, socket, mode);
             if (count)
             {
-                for (std::size_t i = 0; i < count && owner->open; ++i)
+                for (std::size_t i = 0; i < count && owner->open;)
                 {
+                    if (const auto completed = output.complete_application_prefix(count - i))
+                    {
+                        i += completed;
+                        continue;
+                    }
+                    ++i;
                     // Completing a Handshake write can emit a trace event that closes the engine.
                     auto& packet = output.packets.front();
                     auto metadata = packet.quic;
@@ -683,6 +714,122 @@ void engine::close()
     handshakes.clear();
 }
 
+std::size_t socket_output::complete_application_prefix(std::size_t count)
+{
+    // sendmmsg returns an accepted prefix. Remove its matching awaiting-send entries in one
+    // operation. Probes, displaced sends and encryption-level transitions retain individual callbacks.
+    const auto& first = packets.front();
+    if (count < 2 || !first.quic || first.quic->level != kind::application)
+    {
+        return 0;
+    }
+    auto c = first.connection.lock();
+    if (!c || !c->open || c->send_generation != first.quic->generation)
+    {
+        return 0;
+    }
+    const auto id = first.path_id;
+    auto& space = c->application_space(id);
+    const auto available = std::min(count, space.awaiting_send.size());
+    std::size_t n = 0;
+    std::size_t bytes_sent = 0;
+    for (; n < available; ++n)
+    {
+        const auto& packet = packets[n];
+        const auto& q = packet.quic;
+        if (!q || q->level != kind::application || !q->paced || q->purpose != packet_probe::none
+            || q->generation != c->send_generation || packet.path_id != id || q->number != space.awaiting_send[n]
+            || c.owner_before(packet.connection) || packet.connection.owner_before(c))
+        {
+            break;
+        }
+        bytes_sent += q->size;
+    }
+    if (n < 2)
+    {
+        return 0;
+    }
+    auto& recovery = c->recovery_for(id);
+    bool wake = std::exchange(recovery.batch_blocked, false);
+    if (!space.sent.empty() && space.largest_ack && space.awaiting_send.front() <= *space.largest_ack)
+    {
+        space.loss_at = std::min(space.loss_at, clock::now());
+        wake = true;
+    }
+    space.awaiting_send.erase(
+        space.awaiting_send.begin(),
+        space.awaiting_send.begin() + static_cast<std::ptrdiff_t>(n)
+    );
+    recovery.queued_bytes -= bytes_sent;
+    for (std::size_t i = 0; i < n; ++i)
+    {
+        auto& packet = packets.front();
+        jumbo_slots -= packet.extra_slots;
+        recycle(packet.data);
+        packets.pop_front();
+    }
+    finished += n;
+    if (wake)
+    {
+        c->schedule();
+    }
+    return n;
+}
+
+void socket_output::protect_front()
+{
+    constexpr std::size_t max_headers = 64;
+    std::array<std::array<std::byte, 16>, max_headers> samples{};
+    const auto& key = packets.front().slice.header_key;
+    std::size_t count = 0;
+    for (const auto& packet : packets)
+    {
+        const auto& slice = packet.slice;
+        if (slice.header_key != key || count == samples.size())
+        {
+            break;
+        }
+        std::ranges::copy(slice.bytes.subspan(slice.number_offset + 4).first<16>(), samples[count++].begin());
+    }
+    crypto::packet_cipher::masks(*key, std::span(samples).first(count));
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        auto& slice = packets[i].slice;
+        const auto& mask = samples[i];
+        slice.bytes[0] ^= mask[0] & std::byte{31};
+        for (std::size_t j = 0; j < 4; ++j)
+        {
+            slice.bytes[slice.number_offset + j] ^= mask[1 + j];
+        }
+        slice.header_key.reset();
+    }
+}
+
+send_slice send_slice::acquire(std::size_t size)
+{
+    // Shared by the native sockets on this worker. A suspended or partially completed write
+    // keeps its own slice alive. Once both blocks fill, use the ordinary packet buffer path.
+    static thread_local std::array<std::shared_ptr<send_slab>, 2> blocks;
+    for (auto& block : blocks)
+    {
+        if (!block)
+        {
+            block = std::make_shared_for_overwrite<send_slab>();
+        }
+        if (block.use_count() == 1)
+        {
+            block->used = 0;
+        }
+        if (size <= block->data.size() - block->used)
+        {
+            auto region = std::span(block->data).subspan(block->used, size);
+            block->used += size;
+            return {block, region};
+        }
+    }
+    return {};
+}
+
 bool engine::send(
     udp::endpoint to,
     buffer data,
@@ -694,17 +841,18 @@ bool engine::send(
     const udp::packet_info* source,
     bool path_mtu_limited,
     const std::optional<queued_packet>& quic,
-    bool* filtered
+    bool* filtered,
+    send_slice slice
 )
 {
     const auto& socket = via ? *via : port;
     auto& output = *socket.output;
-    const auto size = data.size();
+    const auto size = slice.slab ? slice.bytes.size() : data.size();
     if (!open || io.stopped() || !output.has_room(size))
     {
         return false;
     }
-    if (!socket.encode(socket.state.get(), data))
+    if (socket.encode && !socket.encode(socket.state.get(), data))
     {
         if (filtered)
         {
@@ -727,7 +875,8 @@ bool engine::send(
          std::move(connection),
          path_id,
          quic,
-         extra}
+         extra,
+         std::move(slice)}
     );
     output.jumbo_slots += extra;
     ++output.queued;

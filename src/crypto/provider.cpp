@@ -1,6 +1,7 @@
 #include <pace/crypto/primitives.hpp>
 #include "crypto/bytes.hpp"
 #include "crypto/openssl.hpp"
+#include "crypto/packet_cipher.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -122,7 +123,11 @@ void erase(std::span<std::byte> data) noexcept
 {
     if (!data.empty())
     {
+#if defined(__GLIBC__) && defined(__USE_MISC) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 25))
+        ::explicit_bzero(data.data(), data.size());
+#else
         OPENSSL_cleanse(data.data(), data.size());
+#endif
     }
 }
 
@@ -225,7 +230,7 @@ struct aead::implementation
         ));
     }
 
-    bool crypt(std::span<const std::byte, 12> nonce, bytes aad, std::span<std::byte> packet)
+    bool crypt(std::span<const std::byte, 12> nonce, bytes aad, std::span<std::byte> packet, const std::byte* input)
     {
         if (packet.size() < 16)
         {
@@ -245,7 +250,7 @@ struct aead::implementation
         {
             check(EVP_CipherUpdate(ctx.get(), nullptr, &written, raw(aad.data()), aad_size));
         }
-        check(EVP_CipherUpdate(ctx.get(), raw(packet.data()), &written, raw(packet.data()), size));
+        check(EVP_CipherUpdate(ctx.get(), raw(packet.data()), &written, raw(input), size));
         if (written != size)
         {
             throw std::runtime_error("unexpected AEAD payload length");
@@ -282,7 +287,23 @@ void aead::seal(std::span<const std::byte, 12> nonce, bytes aad, std::span<std::
     {
         throw std::logic_error("cannot seal with a decryption context");
     }
-    impl_->crypt(nonce, aad, packet);
+    impl_->crypt(nonce, aad, packet, packet.data());
+}
+
+void packet_cipher::seal(
+    aead& key,
+    std::span<const std::byte, 12> nonce,
+    bytes aad,
+    bytes plaintext,
+    std::span<std::byte> output
+)
+{
+    if (!key.impl_ || key.impl_->mode != direction::encrypt || output.size() < aead::tag_size
+        || plaintext.size() != output.size() - aead::tag_size)
+    {
+        throw std::logic_error("invalid QUIC packet seal");
+    }
+    key.impl_->crypt(nonce, aad, output, plaintext.data());
 }
 
 bool aead::open(std::span<const std::byte, 12> nonce, bytes aad, std::span<std::byte> packet)
@@ -297,7 +318,7 @@ bool aead::open(std::span<const std::byte, 12> nonce, bytes aad, std::span<std::
     }
     try
     {
-        if (impl_->crypt(nonce, aad, packet))
+        if (impl_->crypt(nonce, aad, packet, packet.data()))
         {
             return true;
         }
@@ -394,6 +415,24 @@ std::array<std::byte, 5> header_protection::mask(std::span<const std::byte, 16> 
     std::array<std::byte, 5> result{};
     std::copy_n(block.begin(), result.size(), result.begin());
     return result;
+}
+
+void packet_cipher::masks(header_protection& key, std::span<std::array<std::byte, 16>> samples)
+{
+    if (key.impl_->algorithm == cipher::chacha20_poly1305)
+    {
+        for (auto& sample : samples)
+        {
+            const auto mask = key.mask(sample);
+            std::ranges::copy(mask, sample.begin());
+        }
+        return;
+    }
+    auto blocks = std::as_writable_bytes(samples);
+    const int size = length(blocks.size());
+    int written{};
+    check(EVP_EncryptUpdate(key.impl_->ctx.get(), raw(blocks.data()), &written, raw(blocks.data()), size));
+    check(written == size);
 }
 
 std::array<std::byte, 5> header_mask(cipher algorithm, bytes key, std::span<const std::byte, 16> sample)

@@ -80,6 +80,14 @@ the probes selected by PTO recovery can exceed the window. Recovery keeps a bloc
 admission and advances the PTO backoff only when a probe enters the send queue. NewReno is available as
 `cc::new_reno`.
 
+CUBIC and NewReno use the measured smoothed RTT, down to one microsecond, to calculate the pacing rate.
+On a native socket, backlogged 1-RTT sends with the identity transform and tracing disabled can encrypt
+directly into a bounded pool of worker-owned buffers. Each packet has its own nonce and authentication tag.
+The worker also reuses send queue storage and scrubs settled STREAM buffers before caching them for another send.
+The sender can compute AES header masks for several packets together and submit adjacent segments with Linux UDP GSO.
+When feedback postpones a recovery deadline, the connection can keep an already armed timer and check the
+new deadline when it fires. An earlier deadline takes effect immediately.
+
 An ACK that names a packet still awaiting UDP submission or definitively rejected locally is a connection
 protocol error. A submitted write can be acknowledged while its local completion is pending.
 

@@ -81,6 +81,14 @@ struct driver
         bool fin = false;
     };
 
+    struct input_status
+    {
+        std::optional<std::uint64_t> reset, stop;
+        bool readable;
+    };
+
+    static input_status inspect_input(const stream&);
+
     static bool try_read_chunk(stream&, std::span<std::byte> scratch, stream_input&);
 
     static void credit(stream& s, std::size_t bytes)

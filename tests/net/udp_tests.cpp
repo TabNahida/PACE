@@ -769,6 +769,34 @@ TEST_CASE("Linux UDP submits a full GSO segment vector in one batch")
     );
 }
 
+TEST_CASE("Linux GSO preserves nonadjacent slices of the same allocation")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            using namespace pace;
+            auto receiver = udp::bind(io, {"127.0.0.1", 0});
+            auto sender = udp::bind(io, {"127.0.0.1", 0});
+            const auto target = receiver.local_endpoint();
+            const auto data = as_bytes("abCDefXXghz");
+            std::array batch{
+                udp::batch_output{data.first(2), &target, nullptr, false, true, data.data()},
+                udp::batch_output{data.subspan(2, 2), &target, nullptr, false, true, data.data()},
+                udp::batch_output{data.subspan(4, 2), &target, nullptr, false, true, data.data()},
+                udp::batch_output{data.subspan(8, 2), &target, nullptr, false, true, data.data()},
+                udp::batch_output{data.last(1), &target, nullptr, false, true, data.data()}
+            };
+            REQUIRE(udp::batch_access::try_send(sender, batch, true) == batch.size());
+            for (const auto& expected : batch)
+            {
+                std::array<std::byte, 8> bytes{};
+                const auto packet = co_await receiver.receive_from(bytes);
+                CHECK(std::ranges::equal(std::span(bytes).first(packet.size), expected.bytes));
+            }
+        }
+    );
+}
+
 TEST_CASE("Linux UDP offload sends multiple segment sizes and short tails in queue order")
 {
     pace::run(

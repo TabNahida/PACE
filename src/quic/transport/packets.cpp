@@ -295,19 +295,10 @@ bool connection_state::send_packet(
     {
         return false;
     }
-    auto packet = wire::prefix(
-        level,
-        level == kind::early ? chosen : version,
-        destination_id,
-        source,
-        plan.token + plan.length + plan.protected_size,
-        socket.output->take_buffer(size)
-    );
-    packet.front() |=
-        std::byte{3}; // Four packet-number octets leave room for a header-protection sample even for PING.
+    std::byte flags{};
     if (level == kind::application && sent_phase)
     {
-        packet.front() |= std::byte{4};
+        flags |= std::byte{4};
     }
     if (remote.grease && (level == kind::application || level == kind::handshake))
     {
@@ -318,42 +309,66 @@ bool connection_state::send_packet(
             fixed_bit_remaining = static_cast<unsigned>(fixed_bit_random.size()) * 8;
         }
         const auto bit = --fixed_bit_remaining;
-        packet.front() ^= static_cast<std::byte>(((fixed_bit_random[bit / 8] >> (bit % 8)) & 1) << 6);
-    }
-    if (level == kind::initial)
-    {
-        wire::vector(packet, token);
-    }
-    if (plan.length)
-    {
-        wire::varint(packet, plan.protected_size);
+        flags ^= static_cast<std::byte>(((fixed_bit_random[bit / 8] >> (bit % 8)) & 1) << 6);
     }
     const auto pn = s.next++;
-    wire::integer(packet, 4, pn);
-    const auto header_size = packet.size();
-    if (gather)
+    buffer packet;
+    buffer traced_body;
+    send_slice slice;
+    if (!tracing && pacing_time != never && level == kind::application && socket.native_udp && !socket.encode && !probe
+        && !closing && !gather && piggybacked_ack.empty() && size <= ethernet_payload)
     {
-        for (const auto& part : content->parts)
-        {
-            wire::append(packet, part->data);
-        }
+        slice = send_slice::acquire(size);
+    }
+    if (slice.slab)
+    {
+        slice.number_offset = 1 + destination_id.size();
+        slice.header_key = tx->seal_short_payload(slice.bytes, destination_id, flags, pn, payload);
     }
     else
     {
-        wire::append(packet, payload);
-    }
-    wire::append(packet, piggybacked_ack);
-    packet.resize(size); // Append Initial padding and the tag slot.
-    buffer traced_body;
-    if constexpr (tracing)
-    {
-        if (log)
+        packet = wire::prefix(
+            level,
+            level == kind::early ? chosen : version,
+            destination_id,
+            source,
+            plan.token + plan.length + plan.protected_size,
+            socket.output->take_buffer(size)
+        );
+        packet.front() = (packet.front() | std::byte{3}) ^ flags;
+        if (level == kind::initial)
         {
-            const auto body = bytes(packet).subspan(header_size, plan.body);
-            traced_body.assign(body.begin(), body.end());
+            wire::vector(packet, token);
         }
+        if (plan.length)
+        {
+            wire::varint(packet, plan.protected_size);
+        }
+        wire::integer(packet, 4, pn);
+        const auto header_size = packet.size();
+        if (gather)
+        {
+            for (const auto& part : content->parts)
+            {
+                wire::append(packet, part->data);
+            }
+        }
+        else
+        {
+            wire::append(packet, payload);
+        }
+        wire::append(packet, piggybacked_ack);
+        packet.resize(size); // Append Initial padding and the tag slot.
+        if constexpr (tracing)
+        {
+            if (log)
+            {
+                const auto body = bytes(packet).subspan(header_size, plan.body);
+                traced_body.assign(body.begin(), body.end());
+            }
+        }
+        tx->seal(packet, header_size, pn, path_id);
     }
-    tx->seal(packet, header_size, pn, path_id);
     if (level == kind::application)
     {
         ++tx_generation_count;
@@ -403,7 +418,8 @@ bool connection_state::send_packet(
         source,
         level == kind::application && purpose != packet_probe::mtu && !on_candidate && socket.can_probe_mtu,
         closing ? std::nullopt : std::optional(metadata),
-        &filtered
+        &filtered,
+        std::move(slice)
     );
     if (accepted && !closing)
     {
@@ -499,25 +515,22 @@ bool connection_state::send_packet(
         {
             part->latest_packet = pn;
         }
-        auto inserted = s.sent.emplace_hint(
-            s.sent.end(),
-            pn,
-            sent_packet{
-                std::move(content),
-                now,
-                size,
-                r.delivered,
-                r.flight ? r.last_delivery : now,
-                r.flight ? r.last_delivery_sent : now,
-                space(level).pending.size() <= 1,
-                sent_phase,
-                tracing ? level : kind::initial,
-                on_candidate || r.minimum == micros::max() ? 0 : r.history.sent(now),
-                route_id,
-                marked,
-                filtered
-            }
-        );
+        auto& inserted = s.sent[pn];
+        inserted = sent_packet{
+            std::move(content),
+            now,
+            size,
+            r.delivered,
+            r.flight ? r.last_delivery : now,
+            r.flight ? r.last_delivery_sent : now,
+            space(level).pending.size() <= 1,
+            sent_phase,
+            tracing ? level : kind::initial,
+            on_candidate || r.minimum == micros::max() ? 0 : r.history.sent(now),
+            route_id,
+            marked,
+            filtered
+        };
         r.flight += size;
         s.last_sent = now;
         if (!on_candidate)
@@ -533,7 +546,7 @@ bool connection_state::send_packet(
         }
         const auto rate = std::max<std::uint64_t>(1, binding.rate(binding.controller));
         const auto interval = pacing_interval(size, rate);
-        inserted->second.pacing_charge = interval;
+        inserted.pacing_charge = interval;
         if (pacing_time != never)
         {
             r.next_send = pace_packet(r.next_send, pacing_time, size, rate, burst);

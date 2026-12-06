@@ -402,10 +402,29 @@ void stream_buffer::acknowledge(std::uint64_t offset, std::size_t length)
 
 namespace
 {
+struct stream_buffers
+{
+    static constexpr std::size_t largest = 2048;
+    std::array<buffer, 128> unused{};
+    std::size_t count{};
+};
+
+stream_buffers& frame_buffers()
+{
+    static thread_local stream_buffers buffers;
+    return buffers;
+}
+
 buffer stream_payload(std::uint64_t id, std::uint64_t offset, bytes data, bool fin, bytes tail = {})
 {
     buffer payload;
-    payload.reserve(stream_frame_budget + data.size() + tail.size());
+    const auto capacity = stream_frame_budget + data.size() + tail.size();
+    auto& buffers = frame_buffers();
+    if (capacity <= stream_buffers::largest && buffers.count)
+    {
+        payload = std::move(buffers.unused[--buffers.count]);
+    }
+    payload.reserve(capacity);
     wire::varint(payload, fin ? 15U : 14U);
     wire::varint(payload, id);
     wire::varint(payload, offset);
@@ -418,6 +437,39 @@ buffer stream_payload(std::uint64_t id, std::uint64_t offset, bytes data, bool f
     return payload;
 }
 } // namespace
+
+void connection_state::settle(const item& content)
+{
+    if (!content || std::exchange(content->done, true))
+    {
+        return;
+    }
+    for (const auto& part : content->parts)
+    {
+        settle(part);
+    }
+    buffered_send -= content->bytes;
+    if (auto stream = content->stream.lock())
+    {
+        stream->acknowledge(content->offset, content->bytes);
+        stream->fin_acked |= content->fin;
+        if (stream->released)
+        {
+            consumed(*stream, 0);
+        }
+    }
+    if (content->bytes && content.use_count() == 1 && content->data.capacity() <= stream_buffers::largest)
+    {
+        auto& buffers = frame_buffers();
+        if (buffers.count < buffers.unused.size())
+        {
+            // The last retained transmission is settled. Scrub plaintext before reuse on another connection.
+            crypto::erase(content->data);
+            content->data.clear();
+            buffers.unused[buffers.count++] = std::move(content->data);
+        }
+    }
+}
 
 void connection_state::send_stream(stream_buffer& s, bytes data, bool fin, kind level, bytes tail)
 {
@@ -656,6 +708,20 @@ std::size_t write(stream_state& state, bytes first, bytes second = {}, bool fin 
     return head.size() + tail.size();
 }
 } // namespace
+
+driver::input_status driver::inspect_input(const stream& handle)
+{
+    const auto& state = *handle.state_;
+    const auto& s = *state.data;
+    // A protocol driver still visits every stream for resets and flow/QPACK progress. It can
+    // skip a read probe when the stream has no buffered input, final offset or error to deliver.
+    return {
+        s.peer_reset,
+        s.peer_stop,
+        !s.ready.empty() || s.final_size.has_value() || s.reset || s.read_stopped || s.receive_reset
+            || !state.owner->open || !state.owner->owner->open || state.owner->owner->io.stopped()
+    };
+}
 
 bool driver::try_read_chunk(stream& s, std::span<std::byte> scratch, stream_input& chunk)
 {

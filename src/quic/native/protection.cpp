@@ -1,4 +1,5 @@
 #include "crypto/cleanse.hpp"
+#include "crypto/packet_cipher.hpp"
 #include "quic/native/wire.hpp"
 #include "tls/record.hpp"
 
@@ -95,7 +96,7 @@ crypto::header_protection make_hp(std::uint32_t version, cipher suite, bytes sec
 
 protection::protection(std::uint32_t version, cipher suite, direction mode, bytes secret, bytes hp_secret)
     : aead_(make_aead(version, suite, mode, secret))
-    , hp_(make_hp(version, suite, hp_secret))
+    , hp_(std::make_shared<crypto::header_protection>(make_hp(version, suite, hp_secret)))
     , iv_(derive(version, suite, secret, "iv", 12))
 {
 }
@@ -147,12 +148,36 @@ void protection::seal(std::span<std::byte> packet, std::size_t header_size, std:
     }
     const auto offset = header_size - width;
     aead_.seal(nonce(number, path_id), packet.first(header_size), packet.subspan(header_size));
-    const auto mask = hp_.mask(packet.subspan(offset + 4).first<16>());
+    const auto mask = hp_->mask(packet.subspan(offset + 4).first<16>());
     packet[0] ^= mask[0] & std::byte{(as_uint(packet[0]) & 128U) != 0 ? std::uint8_t{15} : std::uint8_t{31}};
     for (unsigned i = 0; i < width; ++i)
     {
         packet[offset + i] ^= mask[i + 1];
     }
+}
+
+std::shared_ptr<crypto::header_protection> protection::seal_short_payload(
+    std::span<std::byte> packet,
+    bytes destination,
+    std::byte flags,
+    std::uint64_t number,
+    bytes payload
+)
+{
+    const auto offset = 1 + destination.size();
+    const auto header = offset + 4;
+    if (destination.size() > 20 || number > maximum || packet.size() != header + payload.size() + 16)
+    {
+        throw std::logic_error("invalid short QUIC packet");
+    }
+    packet.front() = std::byte{0x43} ^ flags;
+    std::ranges::copy(destination, packet.begin() + 1);
+    for (unsigned i = 0; i < 4; ++i)
+    {
+        packet[offset + i] = static_cast<std::byte>(number >> (24 - 8 * i));
+    }
+    crypto::packet_cipher::seal(aead_, nonce(number, 0), packet.first(header), payload, packet.subspan(header));
+    return hp_;
 }
 
 std::optional<plaintext> protection::open(
@@ -166,7 +191,7 @@ std::optional<plaintext> protection::open(
     {
         return {};
     }
-    const auto mask = hp_.mask(packet.subspan(offset + 4).first<16>());
+    const auto mask = hp_->mask(packet.subspan(offset + 4).first<16>());
     const auto flags = static_cast<std::uint8_t>(
         as_uint(packet[0]) ^ (as_uint(mask[0]) & ((as_uint(packet[0]) & 128U) != 0 ? 15U : 31U))
     );

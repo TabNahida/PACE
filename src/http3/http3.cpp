@@ -1404,12 +1404,13 @@ struct session
         {
             const auto current = it++;
             auto& [id, transport] = *current;
-            auto reset_code = quic::detail::driver::peer_reset(transport.stream);
+            const auto input_state = quic::detail::driver::inspect_input(transport.stream);
+            auto reset_code = input_state.reset;
             if (transport.stopped_input && reset_code == wire::no_error)
             {
                 reset_code.reset();
             }
-            const auto stop_code = quic::detail::driver::peer_stop(transport.stream);
+            const auto stop_code = input_state.stop;
             if (reset_code || (stop_code && !transport.stopped))
             {
                 engine.peer_reset(id);
@@ -1448,7 +1449,7 @@ struct session
                 progress = true;
                 continue;
             }
-            if (!transport.readable || transport.read_fin || engine.blocked_input(id))
+            if (!transport.readable || transport.read_fin || !input_state.readable || engine.blocked_input(id))
             {
                 continue;
             }

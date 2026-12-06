@@ -44,6 +44,7 @@ struct batch_output
     const packet_info* source;
     bool ect0;
     bool segmentable{};
+    const void* storage{}; // Groups adjacent slices only when they share one allocation.
 };
 
 struct batch_access

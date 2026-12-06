@@ -1,0 +1,233 @@
+#pragma once
+
+#include "quic/transport/send_allocator.hpp"
+
+#include <bit>
+#include <cstdint>
+#include <list>
+#include <map>
+#include <memory>
+#include <optional>
+#include <stdexcept>
+#include <vector>
+
+namespace pace::quic::detail
+{
+// The ring indexes the normal sliding packet-number window. The ordered list walks live
+// records only and keeps references stable across sends made by a controller or trace hook.
+template <class Packet>
+class sent_history
+{
+    using entry = std::pair<const std::uint64_t, Packet>;
+    using records = std::list<entry, send_allocator<entry>>;
+    using position = records::iterator;
+    using iterator = records::const_iterator;
+    static constexpr std::size_t max_slots = 1024;
+    records ordered_;
+    std::vector<std::optional<position>> ring_;
+    using sparse_index = std::map<std::uint64_t, position>;
+    std::unique_ptr<sparse_index> sparse_;
+
+    template <class Self>
+    static auto locate(Self& self, std::uint64_t number) -> decltype(self.ordered_.begin())
+    {
+        if (!self.ring_.empty())
+        {
+            const auto& pos = self.ring_[number & (self.ring_.size() - 1)];
+            return pos && (*pos)->first == number ? *pos : self.ordered_.end();
+        }
+        if (self.sparse_)
+        {
+            const auto it = self.sparse_->find(number);
+            return it != self.sparse_->end() ? it->second : self.ordered_.end();
+        }
+        // A single outstanding send needs no index allocation.
+        return !self.ordered_.empty() && self.ordered_.front().first == number ? self.ordered_.begin()
+                                                                               : self.ordered_.end();
+    }
+
+    void index(position pos)
+    {
+        if (ordered_.size() == 1)
+        {
+            return;
+        }
+        if (sparse_)
+        {
+            sparse_->emplace_hint(sparse_->end(), pos->first, pos);
+            return;
+        }
+        const auto distance = ordered_.back().first - ordered_.front().first;
+        if (distance >= max_slots)
+        {
+            // Do not size the ring to a gap in packet numbers. Preserve the complete sparse flight.
+            auto replacement = std::make_unique<sparse_index>();
+            for (auto it = ordered_.begin(); it != ordered_.end(); ++it)
+            {
+                replacement->emplace_hint(replacement->end(), it->first, it);
+            }
+            sparse_.swap(replacement);
+            decltype(ring_){}.swap(ring_);
+        }
+        else if (distance >= ring_.size())
+        {
+            const auto capacity = std::bit_ceil(static_cast<std::size_t>(distance + 1));
+            decltype(ring_) replacement(capacity);
+            for (auto it = ordered_.begin(); it != ordered_.end(); ++it)
+            {
+                replacement[it->first & (capacity - 1)] = it;
+            }
+            ring_.swap(replacement);
+        }
+        else
+        {
+            ring_[pos->first & (ring_.size() - 1)] = pos;
+        }
+    }
+
+public:
+    sent_history() = default;
+    ~sent_history() = default;
+    sent_history(const sent_history&) = delete;
+    sent_history& operator=(const sent_history&) = delete;
+    sent_history(sent_history&&) = default;
+    sent_history& operator=(sent_history&&) = default;
+
+    auto begin() const
+    {
+        return ordered_.begin();
+    }
+
+    auto end() const
+    {
+        return ordered_.end();
+    }
+
+    auto rbegin() const
+    {
+        return ordered_.rbegin();
+    }
+
+    auto rend() const
+    {
+        return ordered_.rend();
+    }
+
+    bool empty() const
+    {
+        return ordered_.empty();
+    }
+
+    auto size() const
+    {
+        return ordered_.size();
+    }
+
+    iterator lower_bound(std::uint64_t number) const
+    {
+        if (empty() || number <= ordered_.front().first)
+        {
+            return begin();
+        }
+        if (number > ordered_.back().first)
+        {
+            return end();
+        }
+        if (sparse_)
+        {
+            return sparse_->lower_bound(number)->second;
+        }
+        while (!ring_[number & (ring_.size() - 1)])
+        {
+            ++number;
+        }
+        return *ring_[number & (ring_.size() - 1)];
+    }
+
+    iterator upper_bound(std::uint64_t number) const
+    {
+        // QUIC packet numbers use at most 62 bits.
+        return lower_bound(number + 1);
+    }
+
+    iterator find(std::uint64_t number) const
+    {
+        return locate(*this, number);
+    }
+
+    bool contains(std::uint64_t number) const
+    {
+        return find(number) != end();
+    }
+
+    Packet& operator[](std::uint64_t number)
+    {
+        auto next = end();
+        if (!empty() && number <= ordered_.back().first)
+        {
+            if (const auto pos = locate(*this, number); pos != end())
+            {
+                return pos->second;
+            }
+            next = lower_bound(number);
+        }
+        auto added = ordered_.emplace(next, number, Packet{});
+        try
+        {
+            index(added);
+        }
+        catch (...)
+        {
+            ordered_.erase(added);
+            throw;
+        }
+        return added->second;
+    }
+
+    Packet& at(std::uint64_t number)
+    {
+        if (const auto pos = locate(*this, number); pos != end())
+        {
+            return pos->second;
+        }
+        throw std::out_of_range("unknown QUIC sent packet");
+    }
+
+    void emplace(std::uint64_t number, const Packet& packet)
+    {
+        if (!contains(number))
+        {
+            (*this)[number] = packet;
+        }
+    }
+
+    iterator erase(iterator pos)
+    {
+        if (sparse_)
+        {
+            sparse_->erase(pos->first);
+            if (sparse_->empty())
+            {
+                sparse_.reset();
+            }
+        }
+        else if (!ring_.empty())
+        {
+            ring_[pos->first & (ring_.size() - 1)].reset();
+        }
+        auto next = ordered_.erase(pos);
+        if (empty())
+        {
+            decltype(ring_){}.swap(ring_);
+        }
+        return next;
+    }
+
+    void clear()
+    {
+        sparse_.reset();
+        decltype(ring_){}.swap(ring_);
+        ordered_.clear();
+    }
+};
+} // namespace pace::quic::detail

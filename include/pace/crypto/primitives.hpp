@@ -305,6 +305,7 @@ public:
     );
 
 private:
+    friend struct packet_cipher;
     struct implementation;
     std::unique_ptr<implementation> impl_;
 };
@@ -403,6 +404,7 @@ public:
     [[nodiscard]] std::array<std::byte, 5> mask(std::span<const std::byte, 16> sample);
 
 private:
+    friend struct packet_cipher;
     struct implementation;
     std::unique_ptr<implementation> impl_;
 };

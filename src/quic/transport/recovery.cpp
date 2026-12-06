@@ -214,7 +214,10 @@ item connection_state::enqueue(
     std::uint64_t offset
 )
 {
-    auto content = std::make_shared<transmission>(transmission{std::move(data), std::move(stream), count, offset, fin});
+    auto content = std::allocate_shared<transmission>(
+        send_allocator<transmission>{},
+        transmission{std::move(data), std::move(stream), count, offset, fin}
+    );
     space(level).pending.push_back(content);
     schedule();
     return content;
@@ -957,28 +960,6 @@ void connection_state::abandon_output(const stream_buffer& stream)
     }
 }
 
-void connection_state::settle(const item& content)
-{
-    if (!content || std::exchange(content->done, true))
-    {
-        return;
-    }
-    for (const auto& part : content->parts)
-    {
-        settle(part);
-    }
-    buffered_send -= content->bytes;
-    if (auto stream = content->stream.lock())
-    {
-        stream->acknowledge(content->offset, content->bytes);
-        stream->fin_acked |= content->fin;
-        if (stream->released)
-        {
-            consumed(*stream, 0);
-        }
-    }
-}
-
 std::pair<item, std::size_t> connection_state::bundle(const packet_space& s, std::size_t room) const
 {
     // Coalesce the reliable frames at the front of the queue that fit one packet. Every frame
@@ -1009,7 +990,7 @@ std::pair<item, std::size_t> connection_state::bundle(const packet_space& s, std
     {
         return {first, 1};
     }
-    auto combined = std::make_shared<transmission>();
+    auto combined = std::allocate_shared<transmission>(send_allocator<transmission>{});
     combined->parts = std::move(parts);
     return {std::move(combined), count};
 }
@@ -1046,6 +1027,29 @@ void connection_state::schedule()
             }
         }
     );
+}
+
+stamp connection_state::batch_deadline(const packet_space& packets) const
+{
+    // On an established backlogged path, wake for several earned datagrams together. Bound the
+    // wait by both the observed RTT and the controller's remaining send window. Short writes
+    // and probes use their ordinary deadlines.
+    if (packets.pending.size() < 8 || !confirmed || !primary_port().native_udp || has_validated_extra()
+        || responding_to_migration() || !delivered || packets.pending.front()->data.size() < base_mtu / 2)
+    {
+        return next_send;
+    }
+    const auto mtu = send_mtu(0);
+    const auto window = path.window(path.controller);
+    const auto rate = path.rate(path.controller);
+    const auto delay = std::clamp<std::int64_t>(srtt.count() / 4, 0, 100);
+    const auto quantum = std::min<std::uint64_t>(
+        {pacing_batch(rate, delivered, mtu),
+         (rate / 1'000'000) * static_cast<std::uint64_t>(delay),
+         window - std::min(window, in_flight()),
+         std::min<std::size_t>(packets.pending.size(), 64) * mtu}
+    );
+    return quantum > mtu ? next_send + pacing_interval(quantum - mtu, rate) : next_send;
 }
 
 template <bool tracing>
@@ -1134,6 +1138,15 @@ void connection_state::flush()
             send_due_ack();
         }
         const auto pacing_time = tx_level == kind::application && s.pending.size() > 1 ? now : never;
+        if (pacing_time != never)
+        {
+            const auto deadline = batch_deadline(s);
+            if (deadline > now && deadline > next_send)
+            {
+                application_send_at = deadline;
+                continue;
+            }
+        }
         while (!s.pending.empty())
         {
             auto content = s.pending.front();
@@ -1375,7 +1388,10 @@ void connection_state::refresh()
                         || (candidate->sent + size <= 10 * base_mtu
                             && (candidate->reachable || candidate->sent + size <= 3 * candidate->received))))
                 {
-                    when = std::min(when, std::max(now, next_send));
+                    const auto paced = level == kind::application && application_send_at != never
+                                           ? std::max(next_send, application_send_at)
+                                           : next_send;
+                    when = std::min(when, std::max(now, paced));
                 }
             }
         }
@@ -1383,24 +1399,33 @@ void connection_state::refresh()
     if (when == never)
     {
         timer.cancel();
-        expiry = never;
+        expiry = armed_expiry = never;
         return;
     }
-    if (when == expiry)
+    expiry = when;
+    // Postponing a deadline can reuse an earlier alarm. The callback checks the latest
+    // deadline before running recovery. Earlier deadlines still replace the existing alarm.
+    if (armed_expiry <= when)
     {
         return;
     }
     timer.cancel();
-    expiry = when;
+    armed_expiry = when;
     timer = owner->io.call_at(
         when,
         [weak = weak_from_this()]
         {
             if (auto c = weak.lock(); c && c->open)
             {
-                c->expiry = never;
+                const auto alarm = std::exchange(c->armed_expiry, never);
                 try
                 {
+                    if (c->expiry > alarm && c->expiry > clock::now())
+                    {
+                        c->refresh();
+                        return;
+                    }
+                    c->expiry = never;
                     if (c->log)
                     {
                         c->timeout<true>();

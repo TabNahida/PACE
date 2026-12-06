@@ -3,6 +3,7 @@
 #include "quic/native/wire.hpp"
 #include "quic/transport/packet_counts.hpp"
 #include "quic/transport/qlog.hpp"
+#include "quic/transport/sent_history.hpp"
 #include "runtime/reactor_signal.hpp"
 
 #include <algorithm>
@@ -288,7 +289,7 @@ bool insert_number(std::map<std::uint64_t, std::uint64_t>& ranges, std::uint64_t
 struct packet_space
 {
     std::map<std::uint64_t, std::uint64_t> received;
-    std::map<std::uint64_t, sent_packet> sent;
+    sent_history<sent_packet> sent;
     std::deque<item> pending;
     // Enqueue-time recovery accounts for these numbers before the writer can submit them.
     std::vector<std::uint64_t> awaiting_send;
@@ -477,6 +478,21 @@ enum class output_result
     interrupted
 };
 
+struct send_slab
+{
+    std::array<std::byte, 65536> data{};
+    std::size_t used{};
+};
+
+struct send_slice
+{
+    std::shared_ptr<send_slab> slab{};
+    std::span<std::byte> bytes{};
+    std::shared_ptr<crypto::header_protection> header_key{};
+    std::size_t number_offset{};
+    static send_slice acquire(std::size_t size);
+};
+
 struct outgoing_packet
 {
     udp::endpoint peer;
@@ -487,6 +503,12 @@ struct outgoing_packet
     std::uint32_t path_id;
     std::optional<queued_packet> quic;
     std::size_t extra_slots{};
+    send_slice slice{};
+
+    bytes payload() const
+    {
+        return slice.slab ? bytes(slice.bytes) : bytes(data);
+    }
 };
 
 struct cid_less
@@ -502,7 +524,7 @@ struct cid_less
 struct socket_output
 {
     static constexpr std::size_t limit = 4096;
-    std::deque<outgoing_packet> packets;
+    std::deque<outgoing_packet, send_allocator<outgoing_packet>> packets;
     std::size_t jumbo_slots{};
 
     static std::size_t extra_slots(std::size_t size)
@@ -542,6 +564,9 @@ struct socket_output
         }
     }
 
+    // Finish the same-key prefix before exposing any packet bytes to a UDP writer.
+    void protect_front();
+    std::size_t complete_application_prefix(std::size_t count);
     void available();
 };
 
@@ -601,7 +626,8 @@ struct engine : std::enable_shared_from_this<engine>
         const udp::packet_info* source = nullptr,
         bool path_mtu_limited = false,
         const std::optional<queued_packet>& quic = {},
-        bool* filtered = nullptr
+        bool* filtered = nullptr,
+        send_slice slice = {}
     );
     template <bool tracing>
     void receive(
@@ -864,7 +890,7 @@ struct connection_state
     std::uint64_t total_sent{};
     std::uint64_t total_received{};
     receive_window window{connection_window, connection_window};
-    stamp idle_since = clock::now(), expiry = never;
+    stamp idle_since = clock::now(), expiry = never, armed_expiry = never;
     // Retry invalidates writes but only version negotiation restarts packet numbering.
     std::uint64_t send_generation{}, send_space_generation{};
     stamp send_retry_at = never;
@@ -922,6 +948,7 @@ struct connection_state
     void schedule();
     template <bool tracing>
     void flush();
+    stamp batch_deadline(const packet_space& packets) const;
     void refresh();
     template <bool tracing>
     void timeout();

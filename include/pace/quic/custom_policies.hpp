@@ -429,6 +429,7 @@ struct engine_access
                     std::is_same_v<transform_type, transform::identity> && std::is_same_v<tracer_type, trace::none>
                 )
                 {
+                    binding.encode = nullptr;
                     binding.decode = nullptr;
                 }
 #if defined(__linux__)

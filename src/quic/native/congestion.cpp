@@ -29,9 +29,8 @@ void detail::window_controller::collapse_window()
 
 std::uint64_t detail::window_controller::pacing_rate() const
 {
-    return static_cast<std::uint64_t>(
-        window_ * 1.25e6 / static_cast<double>(std::max<std::int64_t>(1000, rtt_.count()))
-    );
+    const auto rate = window_ * 1.25e6 / static_cast<double>(std::max<std::int64_t>(1, rtt_.count()));
+    return rate >= static_cast<double>(UINT64_MAX) ? UINT64_MAX : static_cast<std::uint64_t>(rate);
 }
 
 void cubic::on_loss(const sample& e)

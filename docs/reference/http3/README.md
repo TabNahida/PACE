@@ -243,7 +243,8 @@ cancel and join every accepted connection and return normally. The listener's se
 and ALPN `{"h3"}`. A failed handshake or connection ends only itself; an engine failure propagates. A deadline
 on the call that expires also cancels and joins the connections, then throws `std::errc::timed_out`.
 
-The receive driver parses only the prefix filled by QUIC. It checks individual streams for QPACK
+The receive driver checks for stream resets and stop requests even when a stream has no new bytes.
+It probes for a read when QUIC has buffered input, has received FIN, or reports an error. It parses only the bytes QUIC returns. It checks individual streams for QPACK
 blocking only while at least one field section is blocked. It decodes a complete HEADERS frame directly from the
 receive buffer and retains bytes when a frame is fragmented or QPACK needs a later insertion. On the server,
 QPACK places regular request fields in the header map passed to the handler and decodes pseudo-fields separately.

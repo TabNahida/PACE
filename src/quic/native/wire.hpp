@@ -101,11 +101,18 @@ public:
     buffer seal(buffer header, bytes payload, std::uint64_t number, std::uint32_t path_id = 0);
     // Packet already contains the header, plaintext and the 16-byte tag slot.
     void seal(std::span<std::byte> packet, std::size_t header_size, std::uint64_t number, std::uint32_t path_id);
+    std::shared_ptr<crypto::header_protection> seal_short_payload(
+        std::span<std::byte> packet,
+        bytes destination,
+        std::byte flags,
+        std::uint64_t number,
+        bytes payload
+    );
     std::optional<plaintext> open(bytes packet, std::size_t offset, std::uint64_t expected, std::uint32_t path_id = 0);
 
 private:
     crypto::aead aead_;
-    crypto::header_protection hp_;
+    std::shared_ptr<crypto::header_protection> hp_;
     crypto::secret_buffer iv_;
     std::array<std::byte, 12> nonce(std::uint64_t number, std::uint32_t path_id) const;
 };

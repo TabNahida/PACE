@@ -1,4 +1,4 @@
-<!-- source-hash: 55bdadadf895 -->
+<!-- source-hash: f8eea9ab0da6 -->
 # QUIC
 
 [English](README.md) · [参考](../README.zh.md)
@@ -66,6 +66,12 @@ void authenticated(pace::quic::basic_connection<policies>& connection)
 `io::injected::share` 时，PACE 在提交写入前复查窗口，等待套接字可写后也会复查。如果拥塞窗口或 MTU 在排队期间缩小，传输层释放该包占用的在途额度，并将可靠帧重新
 排队。仅含 ACK 的包和 PTO 恢复选中的探测包可以超出窗口。探测包暂时无法入队时，恢复逻辑保留已选中的探测内容，
 并在探测包入队后才增加 PTO 退避次数。可选用 `cc::new_reno`。
+
+CUBIC 和 NewReno 按实测的平滑 RTT 计算发送速率，计算时 RTT 的下限为 1 微秒。
+使用原生套接字、恒等包变换且关闭跟踪时，排队的 1-RTT 包可直接加密到工作线程的有界缓冲池中。
+每个包使用各自的 nonce 和认证标签。工作线程也会复用发送队列的存储空间，并在回收已确认的 STREAM 缓冲区时清零其内容。
+发送方可以批量计算 AES 包头保护掩码，并通过 Linux UDP GSO 一起提交相邻的分段。
+如果反馈使恢复期限推迟，连接可以保留原定时器，在其触发时检查新期限。期限提前时会立即重新设定定时器。
 
 如果 ACK 确认的包仍在等待提交给 UDP，或已明确被本地拒绝，连接将以协议错误关闭。
 已经提交的包即使尚未收到本地写入完成通知，也可以被对端确认。

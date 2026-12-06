@@ -692,6 +692,122 @@ TEST_CASE("native congestion controllers consume RTT, delivery and congestion fe
     CHECK(bbr.congestion_window() >= 12000);
 }
 
+TEST_CASE("QUIC recovery ring preserves holes across wrap, growth and a sparse flight")
+{
+    using namespace quic::detail;
+    sent_history<sent_packet> sent;
+    auto base = quic::wire::maximum - 5000;
+    for (std::uint64_t n = base; n < base + 32; ++n)
+    {
+        sent[n].size = n - base;
+    }
+    sent.erase(sent.find(base + 25));
+    for (unsigned i = 0; i < 24; ++i)
+    {
+        REQUIRE(sent.begin()->second.size == i);
+        sent.erase(sent.begin());
+        sent[base + 32 + i].size = 32 + i;
+    }
+    CHECK_FALSE(sent.contains(base + 25));
+    CHECK(sent.lower_bound(base + 25)->second.size == 26);
+    CHECK(sent.rbegin()->first == base + 55);
+    sent.erase(sent.find(base + 55));
+    CHECK(sent.rbegin()->first == base + 54);
+    auto retained = sent.find(base + 54);
+    const auto* address = &retained->second;
+    sent[base + 90].size = 90;
+    sent[quic::wire::maximum].size = 5000;
+    CHECK(&sent.at(base + 54) == address);
+    REQUIRE((++retained)->second.size == 90);
+    REQUIRE(sent.upper_bound(base + 54)->second.size == 90);
+    CHECK(sent.size() == 32);
+    for (auto it = sent.begin(); it != sent.end();)
+    {
+        REQUIRE(it->second.size == it->first - base);
+        it = sent.erase(it);
+    }
+    CHECK(sent.empty());
+    sent[7].size = 23;
+    CHECK(sent.at(7).size == 23);
+}
+
+TEST_CASE("native QUIC seals a batch from retained plaintext and preserves each header key")
+{
+    using namespace quic::detail;
+    using namespace quic::wire;
+    using pace::crypto::cipher;
+    using pace::crypto::direction;
+    for (auto suite : {cipher::aes_128_gcm, cipher::aes_256_gcm, cipher::chacha20_poly1305})
+    {
+        const buffer cid(12, std::byte{0x28});
+        const buffer secret(suite == cipher::aes_256_gcm ? 48 : 32, std::byte{0x34});
+        const buffer next_secret(secret.size(), std::byte{0x72});
+        const buffer body(1427, std::byte{0x67});
+        socket_output output;
+        std::vector<buffer> expected;
+        for (unsigned generation = 0; generation < 2; ++generation)
+        {
+            const auto& key = generation ? next_secret : secret;
+            protection seal(v1, suite, direction::encrypt, key, key);
+            for (unsigned i = 0; i < 9; ++i)
+            {
+                const auto number = 0x123456789ULL + i + generation * 9;
+                const auto flags = static_cast<std::byte>((generation * 4) | ((i % 2) << 6));
+                auto header = prefix(kind::application, v1, cid, {});
+                header.front() = (header.front() | std::byte{3}) ^ flags;
+                integer(header, 4, number);
+                expected.push_back(seal.seal(header, body, number));
+                auto& slice = output.packets.emplace_back().slice;
+                slice = send_slice::acquire(expected.back().size());
+                REQUIRE(slice.slab);
+                slice.number_offset = 1 + cid.size();
+                slice.header_key = seal.seal_short_payload(slice.bytes, cid, flags, number, body);
+            }
+        }
+        // The protecting epoch was destroyed before the UDP writer ran.
+        for (unsigned generation = 0; generation < 2; ++generation)
+        {
+            output.protect_front();
+            for (unsigned i = 0; i < 9; ++i)
+            {
+                const auto& packet = output.packets.front();
+                CHECK_FALSE(packet.slice.header_key);
+                CHECK(std::ranges::equal(packet.payload(), expected[generation * 9 + i]));
+                output.packets.pop_front();
+            }
+        }
+    }
+}
+
+TEST_CASE("native QUIC bounds per-worker send storage across suspended writes")
+{
+    using namespace quic::detail;
+    auto first = send_slice::acquire(65536);
+    auto second = send_slice::acquire(65536);
+    REQUIRE(first.slab);
+    REQUIRE(second.slab);
+    CHECK_FALSE(send_slice::acquire(1).slab);
+    first.bytes.front() = std::byte{0xfd};
+    const auto* released = second.slab.get();
+    second = {};
+    auto next = send_slice::acquire(1400);
+    CHECK(next.slab.get() == released);
+    CHECK(first.bytes.front() == std::byte{0xfd});
+}
+
+TEST_CASE("QUIC window controllers pace at the measured submillisecond RTT")
+{
+    const auto check = [](auto controller)
+    {
+        quic::cc::sample sample{};
+        sample.rtt = 250us;
+        controller.on_ack(sample);
+        CHECK(controller.pacing_rate() == controller.congestion_window() * 5000);
+    };
+    check(quic::cc::new_reno{});
+    check(quic::cc::cubic{});
+}
+
 TEST_CASE("native pacing bounds idle credit and charges each packet")
 {
     using namespace quic::detail;
@@ -872,6 +988,123 @@ TEST_CASE("paced QUIC caps the bytes built during a flush and behind a stalled w
                 co_await io.yield();
             }
             CHECK(test.writer->sent.size() == 18);
+        }
+    );
+}
+
+TEST_CASE("native QUIC completes only the accepted submitted prefix for one connection")
+{
+    using namespace quic::detail;
+    pace::io_context io;
+    paced_test_connection test(io);
+    auto& c = *test.state;
+    auto& space = c.application_space(0);
+    auto& output = *test.owner->port.output;
+    for (unsigned i = 0; i < 6; ++i)
+    {
+        test.pending(kind::application, 1400);
+    }
+    c.flush<false>();
+    REQUIRE(output.packets.size() == 6);
+    const auto bytes = c.queued_bytes;
+    const auto size = output.packets.front().quic->size;
+    space.largest_ack = 2;
+    c.batch_blocked = true;
+    REQUIRE(output.complete_application_prefix(3) == 3);
+    CHECK(output.finished == 3);
+    CHECK(space.awaiting_send == std::vector<std::uint64_t>{3, 4, 5});
+    CHECK(c.queued_bytes == bytes - 3 * size);
+    CHECK_FALSE(c.batch_blocked);
+    CHECK(space.loss_at != never);
+    output.packets[1].quic->purpose = packet_probe::pto;
+    CHECK(output.complete_application_prefix(3) == 0);
+    CHECK(output.packets.size() == 3);
+    CHECK(space.awaiting_send.size() == 3);
+}
+
+TEST_CASE("native QUIC bounds the wait for a backlogged pacing quantum")
+{
+    using namespace quic::detail;
+    pace::io_context io;
+    pace::udp::socket socket(io, {"127.0.0.1", 0});
+    paced_test_connection test(io);
+    auto& c = *test.state;
+    test.owner->port.native_udp = &socket;
+    c.confirmed = true;
+    c.srtt = 200us;
+    c.delivered = c.pmtu.current * 100;
+    test.controller().window = c.delivered;
+    test.controller().rate = 500'000'000;
+    c.next_send = clock::now();
+    auto& space = c.application_space(0);
+    test.pending(kind::application, 1400);
+    CHECK(c.batch_deadline(space) == c.next_send);
+    for (unsigned i = 0; i < 31; ++i)
+    {
+        test.pending(kind::application, 1400);
+    }
+    CHECK(c.batch_deadline(space) > c.next_send);
+    CHECK(c.batch_deadline(space) <= c.next_send + 50us);
+    c.flight = test.controller().window - c.pmtu.current;
+    CHECK(c.batch_deadline(space) == c.next_send);
+}
+
+TEST_CASE("QUIC reuses only settled STREAM storage with a single owner")
+{
+    using namespace quic::detail;
+    pace::io_context io;
+    paced_test_connection test(io);
+    auto& c = *test.state;
+    c.remote.max_bidi = 1;
+    auto stream = c.new_stream(quic::stream_type::bidirectional);
+    REQUIRE(stream);
+    const buffer body(1000, std::byte{0xae});
+    auto& pending = c.space(kind::application).pending;
+    c.send_stream(*stream, body, false);
+    auto first = std::move(pending.back());
+    pending.pop_back();
+    auto retained = first;
+    c.settle(first);
+    CHECK_FALSE(retained->data.empty());
+    c.send_stream(*stream, body, false);
+    auto second = std::move(pending.back());
+    pending.pop_back();
+    const auto* storage = second->data.data();
+    c.settle(second);
+    REQUIRE(second->data.empty());
+    c.send_stream(*stream, body, true);
+    REQUIRE(pending.back()->data.data() == storage);
+    quic::wire::reader reader{pending.back()->data};
+    const auto frame = quic::wire::read_frame(reader, kind::application);
+    CHECK(frame.fin);
+    CHECK(frame.offset == 2000);
+    CHECK(std::ranges::equal(frame.data, body));
+}
+
+TEST_CASE("HTTP/3 transport readiness follows buffered input and a separate FIN")
+{
+    using quic::detail::driver;
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            settings config;
+            quic::listener listener(io, {"127.0.0.1", 0}, config.server, config.server_transport);
+            auto client = co_await quic::connect(config.client, listener.local_endpoint(), "localhost");
+            auto peer = co_await listener.accept();
+            auto output = co_await client.open_stream();
+            CHECK_FALSE(driver::inspect_input(output).readable);
+            REQUIRE(driver::try_write(output, pace::as_bytes("x")) == 1);
+            auto input = co_await peer.accept_stream();
+            REQUIRE(driver::inspect_input(input).readable);
+            std::array<std::byte, 8> scratch{};
+            REQUIRE(co_await input.read_some(scratch) == 1);
+            CHECK_FALSE(driver::inspect_input(input).readable);
+            output.finish_write();
+            while (!driver::inspect_input(input).readable)
+            {
+                co_await driver::wait_events(input);
+            }
+            CHECK(co_await input.read_some(scratch) == 0);
         }
     );
 }
@@ -1859,6 +2092,32 @@ TEST_CASE("QUIC version negotiation drops PTO data from the replaced handshake a
     const auto& s = c.space(kind::initial);
     REQUIRE_FALSE(s.sent.empty());
     CHECK(s.sent.begin()->second.content != old_hello);
+}
+
+TEST_CASE("QUIC postpones a deadline without running early recovery")
+{
+    using namespace quic::detail;
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            paced_test_connection test(io);
+            auto& c = *test.state;
+            const auto start = clock::now();
+            c.send_retry_at = start + 2ms;
+            c.refresh();
+            REQUIRE(c.armed_expiry == c.send_retry_at);
+            c.send_retry_at = start + 1s;
+            c.refresh();
+            REQUIRE(c.expiry == c.send_retry_at);
+            CHECK(c.armed_expiry == start + 2ms);
+            co_await io.sleep_for(5ms);
+            CHECK(c.armed_expiry == c.send_retry_at);
+            CHECK(c.send_retry_at == start + 1s);
+            c.send_retry_at = start + 100ms;
+            c.refresh();
+            CHECK(c.armed_expiry == c.send_retry_at);
+        }
+    );
 }
 
 TEST_CASE("QUIC refresh arms a retry that became due after flush deferred output")

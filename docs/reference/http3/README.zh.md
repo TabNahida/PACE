@@ -1,4 +1,4 @@
-<!-- source-hash: e94e38c3dcf8 -->
+<!-- source-hash: 101bb2888663 -->
 # HTTP/3
 
 [English](README.md) · [参考](../README.zh.md)
@@ -226,7 +226,7 @@ task<void> serve(transport_listener& listener, http::handler handle, server_opti
 返回。监听器的服务端 context 需要证书和 ALPN `{"h3"}`。失败的握手或连接只结束它自己；引擎失败会传播。调用自身的
 期限到期时，同样取消并等待所有连接结束，然后抛出 `std::errc::timed_out`。
 
-接收驱动仅解析 QUIC 实际写入的字节。仅当至少有一个字段段被 QPACK 阻塞时，才逐流检查阻塞状态。完整的 HEADERS 帧直接从接收缓冲区解码；
+即使流没有收到新数据，接收驱动也会检查重置和停止发送请求。QUIC 有缓冲数据、收到 FIN 或报告错误时，驱动才尝试读取该流，并且仅解析 QUIC 实际返回的字节。仅当至少有一个字段段被 QPACK 阻塞时，才逐流检查阻塞状态。完整的 HEADERS 帧直接从接收缓冲区解码；
 遇到分片或需要等待 QPACK 动态表插入时，驱动会保留相应字节。
 服务端解码 QPACK 时将普通请求字段写入传给处理函数的头字段表，伪字段单独解码。接收缓冲区释放后，
 请求仍持有这些字段。服务端复用有限数量的流表节点，仅在流的两个方向都结束后检查最终确认。

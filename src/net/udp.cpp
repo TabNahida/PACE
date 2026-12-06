@@ -1098,10 +1098,22 @@ std::size_t batch_access::try_send(socket& port, std::span<const batch_output> p
         if (group > 1)
         {
             header.msg_iov = &segments[i];
-            header.msg_iovlen = group;
+            header.msg_iovlen = 0;
             for (std::size_t j = i; j < i + group; ++j)
             {
-                segments[j] = {const_cast<std::byte*>(packets[j].bytes.data()), packets[j].bytes.size()};
+                const auto& part = packets[j];
+                if (j > i && part.storage && packets[j - 1].storage == part.storage
+                    && packets[j - 1].bytes.data() + packets[j - 1].bytes.size() == part.bytes.data())
+                {
+                    header.msg_iov[header.msg_iovlen - 1].iov_len += part.bytes.size();
+                }
+                else
+                {
+                    header.msg_iov[header.msg_iovlen++] = {
+                        const_cast<std::byte*>(part.bytes.data()),
+                        part.bytes.size()
+                    };
+                }
             }
         }
         i += group;
