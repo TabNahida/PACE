@@ -18,8 +18,7 @@
   socket submission and wait. Systems that cannot create the marker keep the process-ID check.
 - On Linux, io_uring tracks ordinary socket operations in a per-ring table, saving a heap allocation when the
   operation's slot is free. Concurrent operations that map to the same slot retain their distinct identities.
-- TCP on macOS uses descriptor I/O for reads and for writes on sockets whose signal protection PACE controls.
-  Borrowed and adopted stream descriptors retain per-send `SIGPIPE` suppression.
+- TCP on macOS reads with `read` instead of `recv`.
 - TLS streams reuse record buffers and batch up to 64 KiB of TLS 1.3 plaintext per TCP write.
   HTTP/1.1 and HTTP/2 can parse authenticated input in the TLS receive buffer, and HTTP/2
   hands a bounded batch of frames to the TLS writer. Buffered HTTP/1.1 responses and HTTP/2 server batches over TLS

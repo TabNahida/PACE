@@ -1,4 +1,4 @@
-<!-- source-hash: f2349423f714 -->
+<!-- source-hash: ed69e69d4ef9 -->
 # TCP（`pace::tcp`）
 
 [English](tcp.md) · [网络](README.zh.md)
@@ -233,8 +233,8 @@ task<result<void>> write_all(as_result_t, std::span<const std::byte> bytes);
 `write_all(pace::as_bytes(text))`。空 span 不发送，直接完成。大块写入每发送 1 MiB 就让出一次反应器，使其他连接得以
 推进。在 POSIX 上发送从不触发 `SIGPIPE`；对端已关闭时报告为 `std::system_error`。
 
-在 macOS 上，PACE 为自己创建的 TCP 套接字设置 `SO_NOSIGPIPE`，通过 `read` 和 `write` 收发数据。流的描述符经
-`native_handle()` 或 `pre_connect` 回调借出后，以及在接管的套接字上，发送时会逐次抑制信号，即使调用方更改了套接字选项也不会触发 `SIGPIPE`。
+在 macOS 上，TCP 用 `read` 代替 `recv` 读取数据。写入使用带逐次信号抑制的 `send`，因此即使 `pre_connect` 回调
+或 `native_handle()` 的调用方清除了 `SO_NOSIGPIPE`，也不会触发 `SIGPIPE`。
 
 #### `shutdown_write`
 

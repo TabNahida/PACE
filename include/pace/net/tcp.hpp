@@ -12,7 +12,6 @@
 #include <pace/runtime/this_context.hpp>
 #include <pace/runtime/unique_function.hpp>
 
-#include <atomic>
 #include <chrono>
 #include <concepts>
 #include <cstddef>
@@ -145,10 +144,6 @@ public:
     /// The borrowed native socket; do not close it or change its blocking mode.
     [[nodiscard]] native_socket_type native_handle() const noexcept
     {
-#ifdef __APPLE__
-        // Native callers can change SO_NOSIGPIPE. Keep per-send suppression once the descriptor escapes.
-        handle_exposed_.store(true, std::memory_order_relaxed);
-#endif
         return fd_;
     }
 
@@ -220,9 +215,6 @@ private:
     // the next attempt instead of issuing a predictable failing recv syscall.
     bool read_may_be_ready_ = true;
     bool prefetch_reads_ = false;
-#ifdef __APPLE__
-    mutable std::atomic<bool> handle_exposed_{false};
-#endif
     stream(io_context& context, native_socket_type fd, address_family family) noexcept;
     io_context* context_;
     native_socket_type fd_ = invalid_socket;
