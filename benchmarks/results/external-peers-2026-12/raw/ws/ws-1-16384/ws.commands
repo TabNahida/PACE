@@ -1,0 +1,3 @@
+taskset -c 4 node benchmarks/results/external-2026-12/node/server.js 38443
+taskset -c 8 build/external/echo-client ws 38443 1 16384 0 1
+taskset -c 8 build/external/echo-client ws 38443 1 16384 500 5000

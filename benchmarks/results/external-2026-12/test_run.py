@@ -1,5 +1,11 @@
+import base64
+import hashlib
 import importlib.util
+import os
 from pathlib import Path
+import shutil
+import socket
+import subprocess
 import tempfile
 import unittest
 
@@ -125,11 +131,94 @@ class ExternalBenchmarks(unittest.TestCase):
             run.save_summary(output, samples)
             self.assertIn("h1-1-64,pace,3,p99_us,34,12,56", (output / "summary.csv").read_text())
 
+    def test_echo_requires_all_validated_messages(self):
+        output = '{"requests":40000,"seconds":0.5,"p50_us":52,"p99_us":87,"validated":true}'
+        self.assertEqual(run.parse_echo(output, 40000), {
+            "requests": 40000, "requests_per_s": 80000, "p50_us": 52, "p99_us": 87,
+        })
+        for invalid in (output.replace("40000", "39999"), output.replace("true", "false"),
+                        output.replace("0.5", "NaN"), output.replace("0.5", "true"),
+                        output.replace("87", "50"), "[]"):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                run.parse_echo(invalid, 40000)
+
+    def test_echo_cases_share_one_connection_and_size_matrix(self):
+        self.assertEqual(run.cases_for("tcp"), [("tcp", 8, 64)])
+        self.assertEqual(run.cases_for("ws"), [("ws", 1, 64), ("ws", 8, 64), ("ws", 1, 16384)])
+
+    def test_http_language_peers_receive_matching_workers_and_tls_fixtures(self):
+        cert, key = Path("cert"), Path("key")
+        for impl, binary in (("go", run.GO), ("hyper", run.RUST)):
+            for mode, tls in (("h1", []), ("h1-tls", [cert, key]), ("h2", []), ("h2-tls", [cert, key])):
+                self.assertEqual(run.http_config(impl, mode, 4, 1234, Path("."), cert, key),
+                                 ([binary, mode, 1234, 4, *tls], None))
+
     def test_requested_case_matrices(self):
         self.assertEqual(len(run.cases_for("http")), 16)
         self.assertEqual(len(run.cases_for("tls")), 12)
         self.assertEqual(len(run.cases_for("quic")), 2)
         self.assertEqual(len(run.cases_for("h3")), 2)
+
+
+class EchoClient(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        compiler = os.environ.get("CXX", "c++")
+        if not shutil.which(compiler):
+            raise unittest.SkipTest("wire tests require a C++20 compiler")
+        directory = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(directory.cleanup)
+        cls.binary = Path(directory.name) / "echo-client"
+        subprocess.run([compiler, "-std=c++20", "-pthread", str(run.HERE / "echo_client.cpp"),
+                        "-o", str(cls.binary)], check=True)
+
+    def test_fragmented_binary_echo_and_corrupt_replies(self):
+        for fault in (None, "accept", "bytes", "length", "close"):
+            with self.subTest(fault=fault), socket.socket() as listener:
+                listener.bind(("127.0.0.1", 0))
+                listener.listen()
+                listener.settimeout(5)
+                port = str(listener.getsockname()[1])
+                client = subprocess.Popen([self.binary, "ws", port, "1", "64", "0", "1"],
+                                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                try:
+                    connection, _ = listener.accept()
+                    with connection, connection.makefile("rb") as stream:
+                        connection.settimeout(5)
+                        self.assertEqual(stream.readline(), b"GET / HTTP/1.1\r\n")
+                        headers = {}
+                        for line in iter(stream.readline, b"\r\n"):
+                            key, value = line.split(b":", 1)
+                            headers[key.lower()] = value.strip()
+                        nonce = headers[b"sec-websocket-key"]
+                        self.assertEqual(len(base64.b64decode(nonce, validate=True)), 16)
+                        digest = hashlib.sha1(nonce + b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest()
+                        accept = b"invalid" if fault == "accept" else base64.b64encode(digest)
+                        connection.sendall(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: WebSocket\r\n"
+                                           b"Connection: upgrade\r\nSec-WebSocket-Accept: " + accept + b"\r\n\r\n")
+                        if fault != "accept":
+                            self.assertEqual(stream.read(2), bytes((0x82, 0xc0)))
+                            mask, encoded = stream.read(4), stream.read(64)
+                            payload = bytearray(val ^ mask[i % 4] for i, val in enumerate(encoded))
+                            if fault == "bytes":
+                                payload[-1] ^= 255
+                            elif fault == "length":
+                                payload.pop()
+                            connection.sendall(bytes((2, 30)) + payload[:30]
+                                               + bytes((0x80, len(payload) - 30)) + payload[30:])
+                            if fault in (None, "close"):
+                                self.assertEqual(stream.read(2), bytes((0x88, 0x82)))
+                                mask, status = stream.read(4), stream.read(2)
+                                self.assertEqual(bytes(x ^ mask[i] for i, x in enumerate(status)), bytes((3, 232)))
+                                if fault is None:
+                                    connection.sendall(bytes((0x88, 2, 3, 232)))
+                    stdout, stderr = client.communicate(timeout=5)
+                    self.assertEqual(client.returncode == 0, fault is None, stderr)
+                    if fault is None:
+                        self.assertEqual(run.parse_echo(stdout, 1)["requests"], 1)
+                finally:
+                    client.kill()
+                    client.communicate()
 
 
 if __name__ == "__main__":

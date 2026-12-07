@@ -1,0 +1,9 @@
+{
+  "name": "pace-websocket-comparison",
+  "version": "0.1.0",
+  "private": true,
+  "dependencies": {
+    "bufferutil": "4.2.0",
+    "ws": "8.23.1"
+  }
+}

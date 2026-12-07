@@ -1,0 +1,4 @@
+Started!
+
+Result: 10263 RPS, Latency,us 0th: 77, 50th: 91, 90th: 109, 99th: 135, 99.9th: 154, 99.99th: 325, 99.999th: 378, 99.9999th: 378, Max: 378
+App Main returning status 0

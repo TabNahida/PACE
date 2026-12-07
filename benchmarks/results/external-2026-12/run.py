@@ -31,6 +31,9 @@ NGTCP2_H3 = NGTCP2 / "osslserver"
 NGTCP2_PERF = NGTCP2 / "osslperfserver"
 QUICHE_BIN = Path("peers/quiche/target/release")
 QUICHE_SERVER = QUICHE_BIN / "quiche-server"
+RUST = Path("build/rust/release/comparison-server")
+GO = Path("build/external/go-peer")
+ECHO_CLIENT = Path("build/external/echo-client")
 CIPHER = "TLS_AES_128_GCM_SHA256"
 CLOCK_TICKS = os.sysconf("SC_CLK_TCK")
 PERCENTILES = (50, 95, 99)
@@ -159,6 +162,8 @@ def http_config(impl, mode, workers, port, scratch, cert, key):
     cert_args = [cert, key] if mode.endswith("-tls") or mode == "h3" else []
     if impl == "pace":
         return [PEER, mode, port, workers, *cert_args], None
+    if impl in ("hyper", "go"):
+        return [RUST if impl == "hyper" else GO, mode, port, workers, *cert_args], None
     if impl == "ngtcp2":
         return ngtcp2_server(NGTCP2_H3, port, cert, key, "--htdocs", root), None
     if impl == "quiche":
@@ -345,6 +350,8 @@ def run_tls(args, impl, case, scratch, raw, certs):
     cipher12 = f"ECDHE-{'ECDSA' if cert_type == 'ecdsa' else 'RSA'}-AES128-GCM-SHA256"
     if impl == "pace":
         command = [PEER, "tls", args.port, 1, cert, key, version, group, mode]
+    elif impl == "rustls":
+        command = [RUST, "tls", args.port, 1, cert, key, version, group, mode]
     else:
         server_groups = "X25519:P-256" if (version, group, cert_type) == ("12", "X25519", "ecdsa") else group
         command = [
@@ -380,6 +387,8 @@ def quiche_server(port, cert, key, protocol, *options):
 
 
 def quic_config(impl, port, cpu, cert, key):
+    if impl == "quinn":
+        return [RUST, "quic", port, 1, cert, key]
     if impl == "pace":
         return [PEER, "quic", port, 1, cert, key]
     if impl == "ngtcp2":
@@ -434,6 +443,43 @@ def parse_quic(output, case):
         raise ValueError("missing QUIC latency statistics")
     rps, p50, p99 = map(float, match.groups())
     return {"requests_per_s": rps, "p50_us": p50, "p99_us": p99}
+
+
+def parse_echo(output, expected):
+    row = json.loads(output)
+    if not isinstance(row, dict):
+        raise ValueError("invalid echo record")
+    if row.get("validated") is not True or type(row.get("requests")) is not int or row["requests"] != expected:
+        raise ValueError("incomplete or invalid echo")
+    seconds, p50, p99 = (row.get(key) for key in ("seconds", "p50_us", "p99_us"))
+    if not all(type(x) in (float, int) and math.isfinite(x) and x > 0 for x in (seconds, p50, p99)) or p50 > p99:
+        raise ValueError("invalid echo timing")
+    return {"requests": expected, "requests_per_s": expected / seconds, "p50_us": p50, "p99_us": p99}
+
+
+def run_echo(args, impl, case, scratch, raw, certs):
+    mode, connections, size = case
+    if impl in ("go", "gorilla", "tokio", "tungstenite"):
+        command = [GO if impl in ("go", "gorilla") else RUST, mode, args.port, 1]
+    elif mode == "tcp":
+        command = [PEER.with_name("pace_bench"), "--backend", impl, "--serve-port", args.port]
+    elif impl == "pace":
+        command = [PEER, "ws", args.port, 1]
+    elif impl == "ws":
+        command = ["node", HERE / "node/server.js", args.port]
+    else:
+        command = [Path("build/external") / impl, args.port]
+    command = pinned(args.single_cpu, *command)
+    client = pinned(args.client_cpus if connections > 1 else args.latency_cpu,
+                    ECHO_CLIENT, mode, args.port, connections, size)
+    probe, load = [*client, "0", "1"], [*client, "500", "5000"]
+    record_commands(raw, scratch, command, probe, load)
+    with server(command, raw.with_suffix(".server"), args.port) as child:
+        parse_echo(save_command_output(probe, raw.with_name(impl + "-probe")), connections)
+        result = parse_echo(save_command_output(load, raw), connections * 5000)
+        if child.poll() is not None:
+            raise RuntimeError("echo server exited")
+    return result
 
 
 def record_commands(raw, scratch, *commands):
@@ -502,6 +548,10 @@ def close_results(rows, metric):
 
 
 def cases_for(suite):
+    if suite == "tcp":
+        return [("tcp", 8, 64)]
+    if suite == "ws":
+        return [("ws", 1, 64), ("ws", 8, 64), ("ws", 1, 16384)]
     if suite == "http":
         return list(itertools.product(("h1", "h1-tls", "h2", "h2-tls"), (1, 4), (64, 4096)))
     if suite == "h3":
@@ -542,7 +592,7 @@ def save_summary(output, rows):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("suite", choices=("http", "h3", "tls", "quic"))
+    parser.add_argument("suite", choices=("http", "h3", "tls", "quic", "tcp", "ws"))
     parser.add_argument("output", type=Path)
     parser.add_argument("--commit", required=True)
     parser.add_argument("--seconds", type=int, default=2)
@@ -553,6 +603,7 @@ def main():
     parser.add_argument("--client-cpus", default="8-15")
     parser.add_argument("--latency-cpu", default="8")
     parser.add_argument("--case", help="run one case, e.g. h2-tls-4-4096, or 13-P-256-ecdsa-resumed")
+    parser.add_argument("--http-mode", choices=("h1", "h1-tls", "h2", "h2-tls"), help="measure one block under the host lock")
     parser.add_argument("--smoke", action="store_true")
     parser.add_argument(
         "--profile", choices=("pace", "h2o", "nginx", "msquic", "ngtcp2", "quiche", "openssl"),
@@ -568,26 +619,35 @@ def main():
     if not args.seconds > 0 or not args.handshakes > 0:
         parser.error("seconds and handshakes must be positive")
     cases = cases_for(args.suite)
+    if args.http_mode and args.suite != "http":
+        parser.error("--http-mode requires the HTTP suite")
     if args.case:
         cases = [case for case in cases if "-".join(map(str, case)) == args.case]
         if not cases:
             parser.error("unknown case")
 
     if args.suite == "http":
-        execute, peers, metric = run_http, ("pace", "nginx", "h2o"), "requests_per_s"
+        execute, peers, metric = run_http, ("pace", "nginx", "h2o", "hyper", "go"), "requests_per_s"
     elif args.suite == "h3":
         execute, peers, metric = run_http, ("pace", "nginx", "h2o", "ngtcp2", "quiche"), "requests_per_s"
     elif args.suite == "tls":
-        execute, peers, metric = run_tls, ("pace", "openssl"), "handshakes_per_s"
+        execute, peers, metric = run_tls, ("pace", "openssl", "rustls"), "handshakes_per_s"
+    elif args.suite == "tcp":
+        execute, peers, metric = run_echo, ("pace", "asio", "libuv", "tokio", "go"), "requests_per_s"
+    elif args.suite == "ws":
+        execute, peers, metric = run_echo, ("pace", "uws", "beast", "tungstenite", "gorilla", "ws"), "requests_per_s"
     else:
-        execute, peers, metric = run_quic, ("pace", "msquic", "ngtcp2", "quiche"), "requests_per_s"
+        execute, peers, metric = run_quic, ("pace", "msquic", "ngtcp2", "quiche", "quinn"), "requests_per_s"
     if args.profile:
         if args.profile not in peers or not args.case:
             parser.error("profiling requires one case and a peer in its suite")
         peers = (args.profile,)
         args.smoke = True
     args.output = args.output.resolve()
-    args.output.mkdir(parents=True)
+    args.output.mkdir(parents=True, exist_ok=bool(args.http_mode))
+    manifest_name = f"manifest-{args.http_mode}.json" if args.http_mode else "manifest.json"
+    if (args.output / manifest_name).exists():
+        parser.error("output already contains this measurement")
     manifest = {"options": {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()},
                 "cpu_ticks_per_second": CLOCK_TICKS, "loadavg": Path("/proc/loadavg").read_text().strip()}
     manifest["options"]["output"] = args.output.name
@@ -598,17 +658,22 @@ def main():
             result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, timeout=10)
             manifest[command[0]] = (result.stdout + result.stderr).strip()
     manifest["sha256"] = {}
-    for binary in (PEER, TLS_CLIENT, H2O, MSQUIC, NGTCP2_H3, NGTCP2_PERF, QUICHE_SERVER):
+    for binary in (PEER, TLS_CLIENT, H2O, MSQUIC, NGTCP2_H3, NGTCP2_PERF, QUICHE_SERVER, RUST, GO, ECHO_CLIENT,
+                   PEER.with_name("pace_bench"), Path("build/external/uws"), Path("build/external/beast")):
         if (ROOT / binary).is_file():
             with (ROOT / binary).open("rb") as executable:
                 manifest["sha256"][str(binary)] = hashlib.file_digest(executable, "sha256").hexdigest()
-    rows = []
+    ledger_path = args.output / "trials.jsonl"
+    rows = [json.loads(line) for line in ledger_path.read_text().splitlines()] if args.http_mode and ledger_path.exists() else []
+    first_row = len(rows)
     with tempfile.TemporaryDirectory(prefix="run-", dir=args.output.parent) as tmp:
         scratch = Path(tmp)
         certs = make_fixtures(scratch, manifest)
-        (args.output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
-        with (args.output / "trials.jsonl").open("w") as ledger:
+        (args.output / manifest_name).write_text(json.dumps(manifest, indent=2) + "\n")
+        with ledger_path.open("a") as ledger:
             for index, case in enumerate(cases):
+                if args.http_mode and case[0] != args.http_mode:
+                    continue
                 label = "-".join(map(str, case))
                 current = []
                 case_dir = args.output / label
@@ -632,7 +697,7 @@ def main():
                         current.append(row)
                 rows.extend(current)
                 save_summary(args.output, rows)
-    return int(any("error" in row for row in rows))
+    return int(any("error" in row for row in rows[first_row:]))
 
 
 if __name__ == "__main__":

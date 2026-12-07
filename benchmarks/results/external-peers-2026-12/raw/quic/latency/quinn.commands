@@ -1,0 +1,2 @@
+taskset -c 4 build/rust/release/comparison-server quic 38443 1 $RUN/cert-ecdsa.pem $RUN/key-ecdsa.pem
+taskset -c 8 peers/msquic/build/bin/Release/secnetperf -target:127.0.0.1 -port:38443 -cpu:8 -cc:cubic -ecn:0 -cipher:1 -threads:1 -conns:1 -streams:1 -rconn:0 -up:64 -down:64 -rstream:1 -run:2s -platency:1

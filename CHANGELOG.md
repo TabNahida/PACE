@@ -6,7 +6,9 @@
   and keeps the socket writer available to other connections.
 
 - QUIC keeps streams open when the primary link fails while the peer is still validating a backup path.
-- The performance documentation and README figures now report the December 2026 campaign.
+- The December 2026 Linux performance report and README figures add TCP and WebSocket echo comparisons and
+  measurements against uWebSockets, Boost.Beast, Tokio, tokio-tungstenite, hyper, rustls, quinn, Go net/http,
+  gorilla/websocket and Node.js ws.
 - The reactor reuses inline FIFO storage for up to 64 ready continuations per context.
 - Socket completion backends reuse descriptor registrations across operations, reducing heap allocations on
   repeated reads and writes.

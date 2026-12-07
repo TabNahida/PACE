@@ -1,4 +1,4 @@
-<!-- source-hash: 2bc5a69e5cb8 -->
+<!-- source-hash: 575c6a54bf89 -->
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/banner-dark.svg">
@@ -37,15 +37,12 @@ WebSocket 探针每秒完成 101,504 次 64 字节消息往返。[macOS 基线](
   <a href="docs/performance/comparisons.zh.md">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/comparisons-dark.svg">
-      <img src="docs/assets/readme/comparisons-light.svg" alt="PACE 72dee849 在 Linux 上吞吐量中位数领先的用例，按组以竖向柱状图展示：与 Asio、libuv 对比的 TCP 回显，HTTP/1.1 至 HTTP/3，完整及恢复 TLS 握手，带缓存和不带缓存的反向代理，静态文件" width="100%">
+      <img src="docs/assets/readme/comparisons-light.svg" alt="PACE bb662d2a 在 Linux 上吞吐量中位数领先的用例，包括TCP 回显、HTTP/1.1、网关、HTTP/2、HTTP/3；每组均展示最快的外部实现" width="100%">
     </picture>
   </a>
 </p>
 
-图中列出 PACE 72dee849 在 Linux 上吞吐量中位数最高的用例，每组按其中最快的实现缩放。使用 epoll 时，PACE 8dcf70cc
-每秒处理 106,157 次 TCP 回显，Asio 和 libuv 分别为 101,156 次和 91,806 次；8dcf70cc 与 72dee849 的差别只在 macOS 的
-TCP 写入。其余各组是 4 KiB 的 HTTP 响应、TLS 1.3 X25519 ECDSA 完整及恢复握手，以及使用 io_uring 的单工作线程网关请求。
-[TCP 回显延迟](docs/performance/tcp.zh.md)和[完整对比](docs/performance/comparisons.zh.md)列出了所有用例，包括其他实现领先或持平的情况。
+图中列出 PACE bb662d2a 在 Debian 13、Xeon E5-2683 v4 虚拟机上吞吐量中位数最高的部分用例。每组独立缩放，均包含同一工作负载下最快的外部实现。[完整对比](docs/performance/comparisons.zh.md)列出所有用例、实现和各轮范围。
 
 ## 30 秒示例
 

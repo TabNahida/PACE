@@ -1,35 +1,32 @@
-<!-- source-hash: e5112fe9ef6c -->
-# TCP 回显：PACE、Asio 与 libuv
+<!-- source-hash: e882dd1d0a47 -->
+# TCP 回显
 
 [English](tcp.md) · [性能](README.zh.md)
 
-传输层面的对比：同一个回显负载分别由 PACE、独立版 Asio 和 libuv 提供服务，在同一次运行中使用相同的阻塞式客户端。
-TCP 是三个库共同的基础；这不是 HTTP、TLS、DNS 或 QUIC 的评分。
-
 ## 2026 年 12 月 · Linux epoll 与 macOS
-
-12 月 6 日，PACE `8dcf70cc`、独立版 Asio 1.34.2 和 libuv 1.52.1 在两台主机上分别运行相同的回显负载。
-一个服务线程处理八条持久回环连接。每个阻塞式客户端一次发送一个 64 字节请求，每条连接预热 500 次，再测量 5,000 次。
-表中为每种实现五轮的中位数及实测最小值和最大值。
 
 ### Linux x86-64 · epoll
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../assets/readme/tcp-echo-dark.svg">
-  <img src="../assets/readme/tcp-echo-light.svg" alt="PACE 8dcf70cc 在 Linux epoll 上与 Asio、libuv 的 TCP 回显吞吐量和 p50、p99 延迟" width="100%">
+  <img src="../assets/readme/tcp-echo-light.svg" alt="PACE bb662d2a 在 Linux epoll 上与 Asio、libuv、Tokio 和 Go 的 TCP 回显吞吐量及 p50、p99 延迟" width="100%">
 </picture>
 
-在 Debian 13 KVM 虚拟机（16 个 vCPU，Xeon E5-2683 v4）上，PACE 的吞吐量中位数最高，p99 最低。libuv 的 p50 最低。
-该构建未启用 `--uring=y`，因此本次回显只测了 epoll。
-[Linux 测量记录](../../benchmarks/results/external-perf-2026-12/README.md) · [逐轮数据](../../benchmarks/results/external-perf-2026-12/raw/tcp-echo-epoll/tcp-echo/raw.jsonl)
+12 月 7 日，PACE `bb662d2a` 在 Debian 13 的 Xeon E5-2683 v4 虚拟机上与独立版 Asio 1.34.2、libuv 1.52.1、Tokio 1.54.1 和 Go 1.24.4 轮换测量。服务端绑定一个 CPU，八条持久连接传输 64 字节消息，每条连接每次只有一个在途请求。每条连接由独立的 C++ 阻塞客户端线程驱动，预热 500 次，再测量 5,000 次往返，逐字节核对含连接标识和消息序号的回显。
 
-| 实现 | 请求/秒 | p50 (µs) | p99 (µs) |
-|:--|--:|--:|--:|
-| PACE | 106,157 [103,778–111,228] | 72.58 [70.92–74.94] | 88.54 [84.56–101.94] |
-| Asio | 101,156 [95,769–104,799] | 77.29 [75.34–78.36] | 93.11 [89.92–110.88] |
-| libuv | 91,806 [73,634–95,168] | 70.06 [68.34–89.36] | 146.44 [139.47–189.21] |
+| 实现 | 轮数 | 往返/秒 | p50 (µs) | p99 (µs) |
+| :-- | --: | --: | --: | --: |
+| PACE | 9 | **109,550** [106,818–110,626] | 71.86 [71.42–74.03] | **86.10** [83.28–97.77] |
+| Asio | 9 | 103,792 [98,069–104,671] | 75.85 [75.44–80.60] | 92.78 [88.36–133.58] |
+| libuv | 9 | 92,067 [88,339–93,908] | **70.07** [61.77–70.78] | 146.80 [139.10–150.77] |
+| Tokio | 9 | 107,577 [104,705–110,582] | 72.80 [71.25–75.36] | 87.28 [83.49–99.36] |
+| Go | 9 | 86,735 [81,995–88,447] | 78.11 [77.34–78.91] | 152.21 [151.40–160.76] |
+
+表中给出中位数及 [最小值–最大值]。延迟为各轮百分位数的中位数。[Linux 逐轮记录](../../benchmarks/results/external-peers-2026-12/raw/tcp/trials.jsonl)
 
 ### macOS arm64
+
+12 月 6 日在 Apple M6 上测量了 PACE `8dcf70cc`、Asio 和 libuv，连接数、消息大小、预热及测量次数与上述 Linux 用例相同，每种实现各五轮。
 
 在 Apple M6 上，libuv 的吞吐量中位数比 PACE 高 1.1%，两者各轮的吞吐量范围重叠。
 与同一台 Mac 上的 rc.1 记录（237,246 请求/秒）相比，PACE 提高了 9.0%。

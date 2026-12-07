@@ -14,6 +14,7 @@ if has_config("protocol_benchmarks") then
             set_kind("binary")
             add_files(path.join(pace_root, "benchmarks/results/external-2026-12/pace_peer.cpp"))
             add_deps("pace_http1", "pace_http2", "pace_http3")
+            if has_config("websocket") then add_deps("pace_websocket") end
         target_end()
     end
     if has_config("dns") then

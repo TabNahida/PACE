@@ -1,0 +1,3 @@
+taskset -c 4 build/external/linux/x86_64/releasedbg/pace_external_peer ws 38443 1
+taskset -c 8 build/external/echo-client ws 38443 1 16384 0 1
+taskset -c 8 build/external/echo-client ws 38443 1 16384 500 5000

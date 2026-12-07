@@ -1,121 +1,139 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="694" viewBox="0 0 1280 694" role="img" aria-label="PACE 72dee849 on Linux: TCP echo (epoll · 64 B): PACE 106,157 req/s, Asio 101,156 req/s, libuv 91,806 req/s; HTTP/1.1 (4 workers · 4 KiB): PACE 319,478 req/s, nginx 201,558 req/s, H2O 231,385 req/s; HTTP/1.1 over TLS (4 workers · 4 KiB): PACE 220,478 req/s, nginx 118,970 req/s, H2O 181,147 req/s; HTTP/2 (4 workers · 4 KiB): PACE 641,512 req/s, nginx 190,188 req/s, H2O 605,236 req/s; HTTP/2 over TLS (4 workers · 4 KiB): PACE 419,500 req/s, nginx 155,156 req/s, H2O 395,320 req/s; HTTP/3 (1 worker · 4 KiB): PACE 86,414 req/s, nginx 56,077 req/s, H2O 57,798 req/s, ngtcp2 39,100 req/s, quiche 16,908 req/s; TLS 1.3 (full handshake): PACE 1,081 handshakes/s, OpenSSL 932 handshakes/s; TLS 1.3 (resumed handshake): PACE 1,513 handshakes/s, OpenSSL 1,317 handshakes/s; Cached reverse proxy (1 worker · io_uring · 4 KiB): PACE 92,170 req/s, nginx 25,735 req/s; Reverse proxy, no cache (1 worker · io_uring · 4 KiB): PACE 47,897 req/s, nginx 30,689 req/s; Static files (1 worker · io_uring · 4 KiB): PACE 58,620 req/s, nginx 32,925 req/s">
-<title>PACE 72dee849 on Linux: TCP echo (epoll · 64 B): PACE 106,157 req/s, Asio 101,156 req/s, libuv 91,806 req/s; HTTP/1.1 (4 workers · 4 KiB): PACE 319,478 req/s, nginx 201,558 req/s, H2O 231,385 req/s; HTTP/1.1 over TLS (4 workers · 4 KiB): PACE 220,478 req/s, nginx 118,970 req/s, H2O 181,147 req/s; HTTP/2 (4 workers · 4 KiB): PACE 641,512 req/s, nginx 190,188 req/s, H2O 605,236 req/s; HTTP/2 over TLS (4 workers · 4 KiB): PACE 419,500 req/s, nginx 155,156 req/s, H2O 395,320 req/s; HTTP/3 (1 worker · 4 KiB): PACE 86,414 req/s, nginx 56,077 req/s, H2O 57,798 req/s, ngtcp2 39,100 req/s, quiche 16,908 req/s; TLS 1.3 (full handshake): PACE 1,081 handshakes/s, OpenSSL 932 handshakes/s; TLS 1.3 (resumed handshake): PACE 1,513 handshakes/s, OpenSSL 1,317 handshakes/s; Cached reverse proxy (1 worker · io_uring · 4 KiB): PACE 92,170 req/s, nginx 25,735 req/s; Reverse proxy, no cache (1 worker · io_uring · 4 KiB): PACE 47,897 req/s, nginx 30,689 req/s; Static files (1 worker · io_uring · 4 KiB): PACE 58,620 req/s, nginx 32,925 req/s</title>
-<rect x="0.5" y="0.5" width="1279" height="693" rx="14" fill="#ffffff" stroke="#d1d9e0"/>
-<text x="40" y="50" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="24" font-weight="700" fill="#1f2328" text-anchor="start">Linux workloads where PACE led</text>
-<text x="40" y="78" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="16" font-weight="400" fill="#59636e" text-anchor="start">Median rates on loopback, requests/s or TLS handshakes/s · each group is scaled to its fastest implementation · gateway trials were unpinned</text>
-<line x1="40" y1="282.5" x2="1240" y2="282.5" stroke="#d1d9e0" stroke-width="1"/>
-<rect x="75.6" y="132.0" width="36" height="150.0" rx="4" fill="#0f766e"/>
-<text x="93.6" y="124.0" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="700" fill="#1f2328" text-anchor="middle">106k</text>
-<text x="93.6" y="302" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#1f2328" text-anchor="middle">PACE</text>
-<rect x="125.6" y="139.1" width="36" height="142.9" rx="4" fill="#b7c0ca"/>
-<text x="143.6" y="131.1" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="500" fill="#1f2328" text-anchor="middle">101k</text>
-<text x="143.6" y="302" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13" font-weight="500" fill="#59636e" text-anchor="middle">Asio</text>
-<rect x="175.6" y="152.3" width="36" height="129.7" rx="4" fill="#b7c0ca"/>
-<text x="193.6" y="144.3" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="500" fill="#1f2328" text-anchor="middle">91.8k</text>
-<text x="193.6" y="302" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13" font-weight="500" fill="#59636e" text-anchor="middle">libuv</text>
-<text x="143.6" y="332" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#1f2328" text-anchor="middle">TCP echo</text>
-<text x="143.6" y="354" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#59636e" text-anchor="middle">epoll · 64 B</text>
-<rect x="254.1" y="132.0" width="36" height="150.0" rx="4" fill="#0f766e"/>
-<text x="272.1" y="124.0" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="700" fill="#1f2328" text-anchor="middle">319k</text>
-<text x="272.1" y="302" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#1f2328" text-anchor="middle">PACE</text>
-<rect x="304.1" y="187.4" width="36" height="94.6" rx="4" fill="#b7c0ca"/>
-<text x="322.1" y="179.4" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="500" fill="#1f2328" text-anchor="middle">202k</text>
-<text x="322.1" y="302" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13" font-weight="500" fill="#59636e" text-anchor="middle">nginx</text>
-<rect x="354.1" y="173.4" width="36" height="108.6" rx="4" fill="#b7c0ca"/>
-<text x="372.1" y="165.4" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="500" fill="#1f2328" text-anchor="middle">231k</text>
-<text x="372.1" y="302" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13" font-weight="500" fill="#59636e" text-anchor="middle">H2O</text>
-<text x="322.1" y="332" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#1f2328" text-anchor="middle">HTTP/1.1</text>
-<text x="322.1" y="354" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#59636e" text-anchor="middle">4 workers · 4 KiB</text>
-<rect x="432.7" y="132.0" width="36" height="150.0" rx="4" fill="#0f766e"/>
-<text x="450.7" y="124.0" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="700" fill="#1f2328" text-anchor="middle">220k</text>
-<text x="450.7" y="302" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#1f2328" text-anchor="middle">PACE</text>
-<rect x="482.7" y="201.1" width="36" height="80.9" rx="4" fill="#b7c0ca"/>
-<text x="500.7" y="193.1" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="500" fill="#1f2328" text-anchor="middle">119k</text>
-<text x="500.7" y="302" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13" font-weight="500" fill="#59636e" text-anchor="middle">nginx</text>
-<rect x="532.7" y="158.8" width="36" height="123.2" rx="4" fill="#b7c0ca"/>
-<text x="550.7" y="150.8" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="500" fill="#1f2328" text-anchor="middle">181k</text>
-<text x="550.7" y="302" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13" font-weight="500" fill="#59636e" text-anchor="middle">H2O</text>
-<text x="500.7" y="332" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#1f2328" text-anchor="middle">HTTP/1.1 over TLS</text>
-<text x="500.7" y="354" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#59636e" text-anchor="middle">4 workers · 4 KiB</text>
-<rect x="611.3" y="132.0" width="36" height="150.0" rx="4" fill="#0f766e"/>
-<text x="629.3" y="124.0" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="700" fill="#1f2328" text-anchor="middle">642k</text>
-<text x="629.3" y="302" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#1f2328" text-anchor="middle">PACE</text>
-<rect x="661.3" y="237.5" width="36" height="44.5" rx="4" fill="#b7c0ca"/>
-<text x="679.3" y="229.5" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="500" fill="#1f2328" text-anchor="middle">190k</text>
-<text x="679.3" y="302" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13" font-weight="500" fill="#59636e" text-anchor="middle">nginx</text>
-<rect x="711.3" y="140.5" width="36" height="141.5" rx="4" fill="#b7c0ca"/>
-<text x="729.3" y="132.5" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="500" fill="#1f2328" text-anchor="middle">605k</text>
-<text x="729.3" y="302" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13" font-weight="500" fill="#59636e" text-anchor="middle">H2O</text>
-<text x="679.3" y="332" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#1f2328" text-anchor="middle">HTTP/2</text>
-<text x="679.3" y="354" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#59636e" text-anchor="middle">4 workers · 4 KiB</text>
-<rect x="789.9" y="132.0" width="36" height="150.0" rx="4" fill="#0f766e"/>
-<text x="807.9" y="124.0" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="700" fill="#1f2328" text-anchor="middle">420k</text>
-<text x="807.9" y="302" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#1f2328" text-anchor="middle">PACE</text>
-<rect x="839.9" y="226.5" width="36" height="55.5" rx="4" fill="#b7c0ca"/>
-<text x="857.9" y="218.5" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="500" fill="#1f2328" text-anchor="middle">155k</text>
-<text x="857.9" y="302" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13" font-weight="500" fill="#59636e" text-anchor="middle">nginx</text>
-<rect x="889.9" y="140.6" width="36" height="141.4" rx="4" fill="#b7c0ca"/>
-<text x="907.9" y="132.6" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="500" fill="#1f2328" text-anchor="middle">395k</text>
-<text x="907.9" y="302" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13" font-weight="500" fill="#59636e" text-anchor="middle">H2O</text>
-<text x="857.9" y="332" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#1f2328" text-anchor="middle">HTTP/2 over TLS</text>
-<text x="857.9" y="354" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#59636e" text-anchor="middle">4 workers · 4 KiB</text>
-<rect x="968.4" y="132.0" width="36" height="150.0" rx="4" fill="#0f766e"/>
-<text x="986.4" y="124.0" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="700" fill="#1f2328" text-anchor="middle">86.4k</text>
-<text x="986.4" y="302" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#1f2328" text-anchor="middle">PACE</text>
-<rect x="1018.4" y="184.7" width="36" height="97.3" rx="4" fill="#b7c0ca"/>
-<text x="1036.4" y="176.7" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="500" fill="#1f2328" text-anchor="middle">56.1k</text>
-<text x="1036.4" y="302" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13" font-weight="500" fill="#59636e" text-anchor="middle">nginx</text>
-<rect x="1068.4" y="181.7" width="36" height="100.3" rx="4" fill="#b7c0ca"/>
-<text x="1086.4" y="173.7" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="500" fill="#1f2328" text-anchor="middle">57.8k</text>
-<text x="1086.4" y="302" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13" font-weight="500" fill="#59636e" text-anchor="middle">H2O</text>
-<rect x="1118.4" y="214.1" width="36" height="67.9" rx="4" fill="#b7c0ca"/>
-<text x="1136.4" y="206.1" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="500" fill="#1f2328" text-anchor="middle">39.1k</text>
-<text x="1136.4" y="302" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13" font-weight="500" fill="#59636e" text-anchor="middle">ngtcp2</text>
-<rect x="1168.4" y="252.7" width="36" height="29.3" rx="4" fill="#b7c0ca"/>
-<text x="1186.4" y="244.7" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="500" fill="#1f2328" text-anchor="middle">16.9k</text>
-<text x="1186.4" y="302" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13" font-weight="500" fill="#59636e" text-anchor="middle">quiche</text>
-<text x="1086.4" y="332" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#1f2328" text-anchor="middle">HTTP/3</text>
-<text x="1086.4" y="354" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#59636e" text-anchor="middle">1 worker · 4 KiB</text>
-<line x1="40" y1="560.5" x2="1240" y2="560.5" stroke="#d1d9e0" stroke-width="1"/>
-<rect x="147.3" y="410.0" width="36" height="150.0" rx="4" fill="#0f766e"/>
-<text x="165.3" y="402.0" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="700" fill="#1f2328" text-anchor="middle">1,081</text>
-<text x="165.3" y="580" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#1f2328" text-anchor="middle">PACE</text>
-<rect x="211.3" y="430.7" width="36" height="129.3" rx="4" fill="#b7c0ca"/>
-<text x="229.3" y="422.7" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="500" fill="#1f2328" text-anchor="middle">932</text>
-<text x="229.3" y="580" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13" font-weight="500" fill="#59636e" text-anchor="middle">OpenSSL</text>
-<text x="197.3" y="610" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#1f2328" text-anchor="middle">TLS 1.3</text>
-<text x="197.3" y="632" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#59636e" text-anchor="middle">full handshake</text>
-<rect x="368.7" y="410.0" width="36" height="150.0" rx="4" fill="#0f766e"/>
-<text x="386.7" y="402.0" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="700" fill="#1f2328" text-anchor="middle">1,513</text>
-<text x="386.7" y="580" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#1f2328" text-anchor="middle">PACE</text>
-<rect x="432.7" y="429.5" width="36" height="130.5" rx="4" fill="#b7c0ca"/>
-<text x="450.7" y="421.5" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="500" fill="#1f2328" text-anchor="middle">1,317</text>
-<text x="450.7" y="580" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13" font-weight="500" fill="#59636e" text-anchor="middle">OpenSSL</text>
-<text x="418.7" y="610" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#1f2328" text-anchor="middle">TLS 1.3</text>
-<text x="418.7" y="632" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#59636e" text-anchor="middle">resumed handshake</text>
-<rect x="590.0" y="410.0" width="36" height="150.0" rx="4" fill="#0f766e"/>
-<text x="608.0" y="402.0" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="700" fill="#1f2328" text-anchor="middle">92.2k</text>
-<text x="608.0" y="580" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#1f2328" text-anchor="middle">PACE</text>
-<rect x="654.0" y="518.1" width="36" height="41.9" rx="4" fill="#b7c0ca"/>
-<text x="672.0" y="510.1" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="500" fill="#1f2328" text-anchor="middle">25.7k</text>
-<text x="672.0" y="580" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13" font-weight="500" fill="#59636e" text-anchor="middle">nginx</text>
-<text x="640.0" y="610" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#1f2328" text-anchor="middle">Cached reverse proxy</text>
-<text x="640.0" y="632" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#59636e" text-anchor="middle">1 worker · io_uring · 4 KiB</text>
-<rect x="811.3" y="410.0" width="36" height="150.0" rx="4" fill="#0f766e"/>
-<text x="829.3" y="402.0" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="700" fill="#1f2328" text-anchor="middle">47.9k</text>
-<text x="829.3" y="580" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#1f2328" text-anchor="middle">PACE</text>
-<rect x="875.3" y="463.9" width="36" height="96.1" rx="4" fill="#b7c0ca"/>
-<text x="893.3" y="455.9" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="500" fill="#1f2328" text-anchor="middle">30.7k</text>
-<text x="893.3" y="580" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13" font-weight="500" fill="#59636e" text-anchor="middle">nginx</text>
-<text x="861.3" y="610" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#1f2328" text-anchor="middle">Reverse proxy, no cache</text>
-<text x="861.3" y="632" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#59636e" text-anchor="middle">1 worker · io_uring · 4 KiB</text>
-<rect x="1032.7" y="410.0" width="36" height="150.0" rx="4" fill="#0f766e"/>
-<text x="1050.7" y="402.0" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="700" fill="#1f2328" text-anchor="middle">58.6k</text>
-<text x="1050.7" y="580" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#1f2328" text-anchor="middle">PACE</text>
-<rect x="1096.7" y="475.7" width="36" height="84.3" rx="4" fill="#b7c0ca"/>
-<text x="1114.7" y="467.7" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="500" fill="#1f2328" text-anchor="middle">32.9k</text>
-<text x="1114.7" y="580" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13" font-weight="500" fill="#59636e" text-anchor="middle">nginx</text>
-<text x="1082.7" y="610" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#1f2328" text-anchor="middle">Static files</text>
-<text x="1082.7" y="632" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#59636e" text-anchor="middle">1 worker · io_uring · 4 KiB</text>
-<text x="40" y="672" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="14" font-weight="400" fill="#818b98" text-anchor="start">PACE 72dee849 (TCP echo: 8dcf70cc, identical on Linux) · Intel Xeon E5-2683 v4 guest, 16 vCPUs · Debian 13 · 2026-12-06 · medians of 5 or 9 trials</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="620" viewBox="0 0 1280 620" role="img" aria-label="PACE bb662d2a on Linux: TCP echo (8 conn · 64 B): PACE 109,550 req/s, Tokio 107,577 req/s, Asio 103,792 req/s, Go 86,735 req/s; HTTP/1.1 (1W · 4 KiB): PACE 69,889 req/s, hyper 68,839 req/s, nginx 45,894 req/s; HTTP/1.1 (4W · 64 B): PACE 369,477 req/s, hyper 277,207 req/s, nginx 208,608 req/s, Go 137,701 req/s; HTTP/1.1 TLS (4W · 4 KiB): PACE 225,003 req/s, hyper 193,866 req/s, H2O 178,271 req/s; Cached files (4W · io_uring): PACE 85,342 req/s, nginx 73,422 req/s; Reverse proxy (1W · io_uring): PACE 46,284 req/s, nginx 29,692 req/s; HTTP/2 (1W · 64 B): PACE 304,152 req/s, H2O 270,088 req/s, hyper 73,816 req/s; HTTP/2 (4W · 64 B): PACE 755,380 req/s, H2O 717,452 req/s, nginx 200,698 req/s, Go 76,153 req/s; HTTP/2 TLS (4W · 4 KiB): PACE 413,076 req/s, H2O 390,956 req/s, nginx 161,426 req/s; HTTP/3 (1W · 4 KiB): PACE 78,432 req/s, H2O 55,954 req/s, nginx 50,508 req/s, ngtcp2 38,543 req/s; Static files (4W · epoll): PACE 88,626 req/s, nginx 68,344 req/s; Cached proxy (1W · io_uring): PACE 94,265 req/s, nginx 26,022 req/s">
+<title>PACE bb662d2a on Linux: TCP echo (8 conn · 64 B): PACE 109,550 req/s, Tokio 107,577 req/s, Asio 103,792 req/s, Go 86,735 req/s; HTTP/1.1 (1W · 4 KiB): PACE 69,889 req/s, hyper 68,839 req/s, nginx 45,894 req/s; HTTP/1.1 (4W · 64 B): PACE 369,477 req/s, hyper 277,207 req/s, nginx 208,608 req/s, Go 137,701 req/s; HTTP/1.1 TLS (4W · 4 KiB): PACE 225,003 req/s, hyper 193,866 req/s, H2O 178,271 req/s; Cached files (4W · io_uring): PACE 85,342 req/s, nginx 73,422 req/s; Reverse proxy (1W · io_uring): PACE 46,284 req/s, nginx 29,692 req/s; HTTP/2 (1W · 64 B): PACE 304,152 req/s, H2O 270,088 req/s, hyper 73,816 req/s; HTTP/2 (4W · 64 B): PACE 755,380 req/s, H2O 717,452 req/s, nginx 200,698 req/s, Go 76,153 req/s; HTTP/2 TLS (4W · 4 KiB): PACE 413,076 req/s, H2O 390,956 req/s, nginx 161,426 req/s; HTTP/3 (1W · 4 KiB): PACE 78,432 req/s, H2O 55,954 req/s, nginx 50,508 req/s, ngtcp2 38,543 req/s; Static files (4W · epoll): PACE 88,626 req/s, nginx 68,344 req/s; Cached proxy (1W · io_uring): PACE 94,265 req/s, nginx 26,022 req/s</title>
+<rect x="0.5" y="0.5" width="1279" height="619" rx="14" fill="#ffffff" stroke="#d1d9e0"/>
+<text x="28.00" y="42.00" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="23" font-weight="700" fill="#1f2328" text-anchor="start">Linux workloads where PACE led</text>
+<text x="28.00" y="68.00" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="15" font-weight="400" fill="#59636e" text-anchor="start">Requests/s · independent scales · W = workers · gateway bodies = 4 KiB</text>
+<rect x="36.00" y="108.00" width="30" height="124.00" rx="3" fill="#0f766e"/>
+<text x="51.00" y="101.00" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="700" fill="#1f2328" text-anchor="middle" textLength="31.72" lengthAdjust="spacingAndGlyphs">110k</text>
+<text x="51.00" y="251.00" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#1f2328" text-anchor="middle">PACE</text>
+<rect x="82.00" y="110.23" width="30" height="121.77" rx="3" fill="#b7c0ca"/>
+<text x="97.00" y="103.23" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="500" fill="#1f2328" text-anchor="middle" textLength="31.72" lengthAdjust="spacingAndGlyphs">108k</text>
+<text x="97.00" y="251.00" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="middle">Tokio</text>
+<rect x="128.00" y="114.52" width="30" height="117.48" rx="3" fill="#b7c0ca"/>
+<text x="143.00" y="107.52" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="500" fill="#1f2328" text-anchor="middle" textLength="31.72" lengthAdjust="spacingAndGlyphs">104k</text>
+<text x="143.00" y="251.00" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="middle">Asio</text>
+<rect x="174.82" y="133.82" width="30" height="98.18" rx="3" fill="#b7c0ca"/>
+<text x="189.82" y="126.82" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="500" fill="#1f2328" text-anchor="middle" textLength="39.65" lengthAdjust="spacingAndGlyphs">86.7k</text>
+<text x="189.82" y="251.00" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="middle">Go</text>
+<text x="120.83" y="276.00" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#1f2328" text-anchor="middle">TCP echo</text>
+<text x="120.83" y="296.00" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#59636e" text-anchor="middle">8 conn · 64 B</text>
+<rect x="289.00" y="108.00" width="30" height="124.00" rx="3" fill="#0f766e"/>
+<text x="304.00" y="101.00" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="700" fill="#1f2328" text-anchor="middle" textLength="39.65" lengthAdjust="spacingAndGlyphs">69.9k</text>
+<text x="304.00" y="251.00" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#1f2328" text-anchor="middle">PACE</text>
+<rect x="336.65" y="109.86" width="30" height="122.14" rx="3" fill="#b7c0ca"/>
+<text x="351.65" y="102.86" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="500" fill="#1f2328" text-anchor="middle" textLength="39.65" lengthAdjust="spacingAndGlyphs">68.8k</text>
+<text x="351.65" y="251.00" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="middle">hyper</text>
+<rect x="384.30" y="150.57" width="30" height="81.43" rx="3" fill="#b7c0ca"/>
+<text x="399.30" y="143.57" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="500" fill="#1f2328" text-anchor="middle" textLength="39.65" lengthAdjust="spacingAndGlyphs">45.9k</text>
+<text x="399.30" y="251.00" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="middle">nginx</text>
+<text x="351.65" y="276.00" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#1f2328" text-anchor="middle">HTTP/1.1</text>
+<text x="351.65" y="296.00" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#59636e" text-anchor="middle">1W · 4 KiB</text>
+<rect x="497.66" y="108.00" width="30" height="124.00" rx="3" fill="#0f766e"/>
+<text x="512.66" y="101.00" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="700" fill="#1f2328" text-anchor="middle" textLength="31.72" lengthAdjust="spacingAndGlyphs">369k</text>
+<text x="512.66" y="251.00" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#1f2328" text-anchor="middle">PACE</text>
+<rect x="543.66" y="138.97" width="30" height="93.03" rx="3" fill="#b7c0ca"/>
+<text x="558.66" y="131.97" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="500" fill="#1f2328" text-anchor="middle" textLength="31.72" lengthAdjust="spacingAndGlyphs">277k</text>
+<text x="558.66" y="251.00" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="middle">hyper</text>
+<rect x="589.66" y="161.99" width="30" height="70.01" rx="3" fill="#b7c0ca"/>
+<text x="604.66" y="154.99" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="500" fill="#1f2328" text-anchor="middle" textLength="31.72" lengthAdjust="spacingAndGlyphs">209k</text>
+<text x="604.66" y="251.00" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="middle">nginx</text>
+<rect x="635.66" y="185.79" width="30" height="46.21" rx="3" fill="#b7c0ca"/>
+<text x="650.66" y="178.79" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="500" fill="#1f2328" text-anchor="middle" textLength="31.72" lengthAdjust="spacingAndGlyphs">138k</text>
+<text x="650.66" y="251.00" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="middle">Go</text>
+<text x="581.66" y="276.00" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#1f2328" text-anchor="middle">HTTP/1.1</text>
+<text x="581.66" y="296.00" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#59636e" text-anchor="middle">4W · 64 B</text>
+<rect x="748.19" y="108.00" width="30" height="124.00" rx="3" fill="#0f766e"/>
+<text x="763.19" y="101.00" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="700" fill="#1f2328" text-anchor="middle" textLength="31.72" lengthAdjust="spacingAndGlyphs">225k</text>
+<text x="763.19" y="251.00" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#1f2328" text-anchor="middle">PACE</text>
+<rect x="794.19" y="125.16" width="30" height="106.84" rx="3" fill="#b7c0ca"/>
+<text x="809.19" y="118.16" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="500" fill="#1f2328" text-anchor="middle" textLength="31.72" lengthAdjust="spacingAndGlyphs">194k</text>
+<text x="809.19" y="251.00" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="middle">hyper</text>
+<rect x="840.19" y="133.75" width="30" height="98.25" rx="3" fill="#b7c0ca"/>
+<text x="855.19" y="126.75" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="500" fill="#1f2328" text-anchor="middle" textLength="31.72" lengthAdjust="spacingAndGlyphs">178k</text>
+<text x="855.19" y="251.00" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="middle">H2O</text>
+<text x="809.19" y="276.00" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#1f2328" text-anchor="middle">HTTP/1.1 TLS</text>
+<text x="809.19" y="296.00" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#59636e" text-anchor="middle">4W · 4 KiB</text>
+<rect x="963.79" y="108.00" width="30" height="124.00" rx="3" fill="#0f766e"/>
+<text x="978.79" y="101.00" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="700" fill="#1f2328" text-anchor="middle" textLength="39.65" lengthAdjust="spacingAndGlyphs">85.3k</text>
+<text x="978.79" y="251.00" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#1f2328" text-anchor="middle">PACE</text>
+<rect x="1011.44" y="125.32" width="30" height="106.68" rx="3" fill="#b7c0ca"/>
+<text x="1026.44" y="118.32" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="500" fill="#1f2328" text-anchor="middle" textLength="39.65" lengthAdjust="spacingAndGlyphs">73.4k</text>
+<text x="1026.44" y="251.00" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="middle">nginx</text>
+<text x="1002.62" y="276.00" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#1f2328" text-anchor="middle">Cached files</text>
+<text x="1002.62" y="296.00" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#59636e" text-anchor="middle">4W · io_uring</text>
+<rect x="1150.70" y="108.00" width="30" height="124.00" rx="3" fill="#0f766e"/>
+<text x="1165.70" y="101.00" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="700" fill="#1f2328" text-anchor="middle" textLength="39.65" lengthAdjust="spacingAndGlyphs">46.3k</text>
+<text x="1165.70" y="251.00" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#1f2328" text-anchor="middle">PACE</text>
+<rect x="1198.35" y="152.45" width="30" height="79.55" rx="3" fill="#b7c0ca"/>
+<text x="1213.35" y="145.45" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="500" fill="#1f2328" text-anchor="middle" textLength="39.65" lengthAdjust="spacingAndGlyphs">29.7k</text>
+<text x="1213.35" y="251.00" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="middle">nginx</text>
+<text x="1189.52" y="276.00" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#1f2328" text-anchor="middle">Reverse proxy</text>
+<text x="1189.52" y="296.00" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#59636e" text-anchor="middle">1W · io_uring</text>
+<rect x="36.00" y="346.00" width="30" height="124.00" rx="3" fill="#0f766e"/>
+<text x="51.00" y="339.00" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="700" fill="#1f2328" text-anchor="middle" textLength="31.72" lengthAdjust="spacingAndGlyphs">304k</text>
+<text x="51.00" y="489.00" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#1f2328" text-anchor="middle">PACE</text>
+<rect x="82.00" y="359.89" width="30" height="110.11" rx="3" fill="#b7c0ca"/>
+<text x="97.00" y="352.89" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="500" fill="#1f2328" text-anchor="middle" textLength="31.72" lengthAdjust="spacingAndGlyphs">270k</text>
+<text x="97.00" y="489.00" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="middle">H2O</text>
+<rect x="128.82" y="439.91" width="30" height="30.09" rx="3" fill="#b7c0ca"/>
+<text x="143.82" y="432.91" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="500" fill="#1f2328" text-anchor="middle" textLength="39.65" lengthAdjust="spacingAndGlyphs">73.8k</text>
+<text x="143.82" y="489.00" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="middle">hyper</text>
+<text x="97.83" y="514.00" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#1f2328" text-anchor="middle">HTTP/2</text>
+<text x="97.83" y="534.00" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#59636e" text-anchor="middle">1W · 64 B</text>
+<rect x="242.50" y="346.00" width="30" height="124.00" rx="3" fill="#0f766e"/>
+<text x="257.50" y="339.00" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="700" fill="#1f2328" text-anchor="middle" textLength="31.72" lengthAdjust="spacingAndGlyphs">755k</text>
+<text x="257.50" y="489.00" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#1f2328" text-anchor="middle">PACE</text>
+<rect x="288.50" y="352.23" width="30" height="117.77" rx="3" fill="#b7c0ca"/>
+<text x="303.50" y="345.23" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="500" fill="#1f2328" text-anchor="middle" textLength="31.72" lengthAdjust="spacingAndGlyphs">717k</text>
+<text x="303.50" y="489.00" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="middle">H2O</text>
+<rect x="334.50" y="437.05" width="30" height="32.95" rx="3" fill="#b7c0ca"/>
+<text x="349.50" y="430.05" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="500" fill="#1f2328" text-anchor="middle" textLength="31.72" lengthAdjust="spacingAndGlyphs">201k</text>
+<text x="349.50" y="489.00" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="middle">nginx</text>
+<rect x="381.32" y="457.50" width="30" height="12.50" rx="3" fill="#b7c0ca"/>
+<text x="396.32" y="450.50" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="500" fill="#1f2328" text-anchor="middle" textLength="39.65" lengthAdjust="spacingAndGlyphs">76.2k</text>
+<text x="396.32" y="489.00" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="middle">Go</text>
+<text x="327.32" y="514.00" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#1f2328" text-anchor="middle">HTTP/2</text>
+<text x="327.32" y="534.00" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#59636e" text-anchor="middle">4W · 64 B</text>
+<rect x="494.99" y="346.00" width="30" height="124.00" rx="3" fill="#0f766e"/>
+<text x="509.99" y="339.00" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="700" fill="#1f2328" text-anchor="middle" textLength="31.72" lengthAdjust="spacingAndGlyphs">413k</text>
+<text x="509.99" y="489.00" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#1f2328" text-anchor="middle">PACE</text>
+<rect x="540.99" y="352.64" width="30" height="117.36" rx="3" fill="#b7c0ca"/>
+<text x="555.99" y="345.64" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="500" fill="#1f2328" text-anchor="middle" textLength="31.72" lengthAdjust="spacingAndGlyphs">391k</text>
+<text x="555.99" y="489.00" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="middle">H2O</text>
+<rect x="586.99" y="421.54" width="30" height="48.46" rx="3" fill="#b7c0ca"/>
+<text x="601.99" y="414.54" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="500" fill="#1f2328" text-anchor="middle" textLength="31.72" lengthAdjust="spacingAndGlyphs">161k</text>
+<text x="601.99" y="489.00" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="middle">nginx</text>
+<text x="555.99" y="514.00" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#1f2328" text-anchor="middle">HTTP/2 TLS</text>
+<text x="555.99" y="534.00" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#59636e" text-anchor="middle">4W · 4 KiB</text>
+<rect x="700.66" y="346.00" width="30" height="124.00" rx="3" fill="#0f766e"/>
+<text x="715.66" y="339.00" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="700" fill="#1f2328" text-anchor="middle" textLength="39.65" lengthAdjust="spacingAndGlyphs">78.4k</text>
+<text x="715.66" y="489.00" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#1f2328" text-anchor="middle">PACE</text>
+<rect x="748.31" y="381.54" width="30" height="88.46" rx="3" fill="#b7c0ca"/>
+<text x="763.31" y="374.54" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="500" fill="#1f2328" text-anchor="middle" textLength="39.65" lengthAdjust="spacingAndGlyphs">56.0k</text>
+<text x="763.31" y="489.00" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="middle">H2O</text>
+<rect x="795.96" y="390.15" width="30" height="79.85" rx="3" fill="#b7c0ca"/>
+<text x="810.96" y="383.15" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="500" fill="#1f2328" text-anchor="middle" textLength="39.65" lengthAdjust="spacingAndGlyphs">50.5k</text>
+<text x="810.96" y="489.00" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="middle">nginx</text>
+<rect x="845.75" y="409.06" width="30" height="60.94" rx="3" fill="#b7c0ca"/>
+<text x="860.75" y="402.06" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="500" fill="#1f2328" text-anchor="middle" textLength="39.65" lengthAdjust="spacingAndGlyphs">38.5k</text>
+<text x="860.75" y="489.00" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="middle">ngtcp2</text>
+<text x="789.27" y="514.00" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#1f2328" text-anchor="middle">HTTP/3</text>
+<text x="789.27" y="534.00" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#59636e" text-anchor="middle">1W · 4 KiB</text>
+<rect x="972.63" y="346.00" width="30" height="124.00" rx="3" fill="#0f766e"/>
+<text x="987.63" y="339.00" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="700" fill="#1f2328" text-anchor="middle" textLength="39.65" lengthAdjust="spacingAndGlyphs">88.6k</text>
+<text x="987.63" y="489.00" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#1f2328" text-anchor="middle">PACE</text>
+<rect x="1020.28" y="374.38" width="30" height="95.62" rx="3" fill="#b7c0ca"/>
+<text x="1035.28" y="367.38" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="500" fill="#1f2328" text-anchor="middle" textLength="39.65" lengthAdjust="spacingAndGlyphs">68.3k</text>
+<text x="1035.28" y="489.00" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="middle">nginx</text>
+<text x="1011.45" y="514.00" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#1f2328" text-anchor="middle">Static files</text>
+<text x="1011.45" y="534.00" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#59636e" text-anchor="middle">4W · epoll</text>
+<rect x="1155.28" y="346.00" width="30" height="124.00" rx="3" fill="#0f766e"/>
+<text x="1170.28" y="339.00" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="700" fill="#1f2328" text-anchor="middle" textLength="39.65" lengthAdjust="spacingAndGlyphs">94.3k</text>
+<text x="1170.28" y="489.00" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#1f2328" text-anchor="middle">PACE</text>
+<rect x="1202.93" y="435.77" width="30" height="34.23" rx="3" fill="#b7c0ca"/>
+<text x="1217.93" y="428.77" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="500" fill="#1f2328" text-anchor="middle" textLength="39.65" lengthAdjust="spacingAndGlyphs">26.0k</text>
+<text x="1217.93" y="489.00" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="middle">nginx</text>
+<text x="1194.10" y="514.00" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#1f2328" text-anchor="middle">Cached proxy</text>
+<text x="1194.10" y="534.00" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#59636e" text-anchor="middle">1W · io_uring</text>
+<text x="28.00" y="597.00" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="14" font-weight="400" fill="#818b98" text-anchor="start">PACE bb662d2a · Xeon E5-2683 v4 · 16 vCPUs · Debian 13 · 2026-12-07 · 5–9 valid trials per bar · gateway unpinned</text>
 </svg>

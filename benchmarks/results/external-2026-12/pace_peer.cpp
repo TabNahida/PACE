@@ -3,6 +3,9 @@
 #include <pace/http3.hpp>
 #include <pace/net/stream_io.hpp>
 #include <pace/runtime.hpp>
+#ifdef PACE_HAS_WEBSOCKET
+#include <pace/websocket.hpp>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -119,6 +122,27 @@ pace::task<void> perf_server(pace::quic::listener& listener)
     }
 }
 
+#ifdef PACE_HAS_WEBSOCKET
+pace::task<void> websocket_echo(pace::tcp::stream socket)
+{
+    socket.set_no_delay();
+    pace::websocket::stream stream(std::move(socket), pace::websocket::role::server);
+    (void)co_await stream.accept();
+    while (auto message = co_await stream.receive())
+    {
+        co_await stream.send(std::move(*message));
+    }
+}
+
+pace::task<void> websocket_server(pace::tcp::listener& listener)
+{
+    for (;;)
+    {
+        listener.context().spawn(websocket_echo(co_await listener.accept()));
+    }
+}
+#endif
+
 void serve(int argc, char** argv)
 {
     const std::string_view mode(argv[1]);
@@ -182,6 +206,13 @@ void serve(int argc, char** argv)
             pace::tcp::endpoint{"127.0.0.1", port},
             pace::tcp::listen_options{.reuse_port = workers > 1}
         );
+#ifdef PACE_HAS_WEBSOCKET
+        if (mode == "ws")
+        {
+            io.spawn(websocket_server(listener));
+            continue;
+        }
+#endif
         if (mode == "tls")
         {
             io.spawn(tls_server(listener, settings));

@@ -1,0 +1,2 @@
+taskset -c 4 build/rust/release/comparison-server tls 38443 1 $RUN/cert-ecdsa.pem $RUN/key-ecdsa.pem 12 P-256 full
+taskset -c 8 build/external/tls_client 38443 $RUN/cert-ecdsa.pem 12 P-256 full ecdsa 1000

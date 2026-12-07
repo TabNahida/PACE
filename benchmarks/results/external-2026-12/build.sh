@@ -3,9 +3,9 @@
 set -eu
 
 benchmarks=benchmarks/results/external-2026-12
+. "$benchmarks/cache-env.sh"
 export XMAKE_GLOBALDIR="$PWD/xmake-state"
-export TMPDIR="$PWD/build/tmp"
-mkdir -p peers "$TMPDIR"
+mkdir -p peers
 
 clone_tag() {
     git clone --depth 1 --branch "$2" "$1" "peers/$3"
@@ -18,9 +18,29 @@ case ${1:-all} in
 all|pace)
     xmake f -P . -c -m releasedbg --cc=gcc-14 --cxx=g++-14 -o build/external \
         --tls=y --dns=y --quic=y --http2=y --http3=y --proxy=y --uring=y --tests=n --examples=n \
-        --protocol_benchmarks=y -y
+        --websocket=y --benchmarks=y --protocol_benchmarks=y -y
     xmake -P . -j 6 -y
     g++-14 -std=c++20 -O3 -g "$benchmarks/tls_client.cpp" -lssl -lcrypto -o build/external/tls_client
+    ;;
+wide)
+    test "$(go env GOVERSION)" = go1.24.4
+    test "$(node --version)" = v20.19.2
+    test "$(rustc --version | cut -d' ' -f2)" = 1.85.1
+    test "$(dpkg-query -W -f='${Version}' libboost1.83-dev)" = 1.83.0-4.2
+    clone_tag https://github.com/uNetworking/uWebSockets.git v20.81.0 uWebSockets 045bbc11ef4f3ec933c112579d3e8922302a798b
+    git -C peers/uWebSockets submodule update --init --depth 1 uSockets
+    test "$(git -C peers/uWebSockets/uSockets rev-parse HEAD)" = 86097c490263ab662d62e8e7b541390bdec7d149
+    make -C peers/uWebSockets/uSockets -j4 default
+    mkdir -p build/external
+    g++-14 -std=c++20 -O3 -DNDEBUG -DLIBUS_NO_SSL -Ipeers/uWebSockets/src -Ipeers/uWebSockets/uSockets/src \
+        "$benchmarks/uws.cpp" peers/uWebSockets/uSockets/uSockets.a -lz -o build/external/uws
+    g++-14 -std=c++20 -O3 -DNDEBUG -pthread "$benchmarks/beast.cpp" -o build/external/beast
+    g++-14 -std=c++20 -O3 -pthread "$benchmarks/echo_client.cpp" -o build/external/echo-client
+    cargo build --locked --release -j 4 --target-dir build/rust --manifest-path "$benchmarks/rust/Cargo.toml"
+    root=$PWD
+    (cd "$benchmarks/go" && go build -mod=readonly -o "$root/build/external/go-peer" .)
+    (cd "$benchmarks/node" && npm ci --ignore-scripts --no-audit --no-fund)
+    exit
     ;;
 peers) ;;
 quiche)
@@ -29,10 +49,9 @@ quiche)
     git -C peers/quiche apply "$PWD/$benchmarks/quiche-secnetperf.patch"
     cp "$benchmarks/quiche.Cargo.lock" peers/quiche/Cargo.lock
     cd peers/quiche
-    unset CARGO_HOME
     exec cargo build --locked --release -p quiche_apps --no-default-features --bin quiche-server --bin quiche-client -j 4
     ;;
-*) echo "usage: $0 [all|pace|peers|quiche]" >&2; exit 2 ;;
+*) echo "usage: $0 [all|pace|peers|quiche|wide]" >&2; exit 2 ;;
 esac
 
 if [ "${1:-all}" = pace ]; then

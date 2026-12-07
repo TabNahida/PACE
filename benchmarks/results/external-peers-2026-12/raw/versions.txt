@@ -1,0 +1,72 @@
+Linux 7.3.4+deb13-amd64 x86_64 GNU/Linux
+14.2.0
+OpenSSL 3.5.9 29 Sep 2026 (Library: OpenSSL 3.5.9 29 Sep 2026)
+go version go1.24.4 linux/amd64
+rustc 1.85.1 (4eb161250 2025-03-15) (built from a source tarball)
+cargo 1.85.1 (d73d2caf9 2024-12-31)
+v20.19.2
+9.2.0
+curl	8.14.1-2+deb13u7
+libboost1.83-dev:amd64	1.83.0-4.2
+nghttp2-client	1.64.0-1.1+deb13u2
+nginx	1.26.3-3+deb13u12
+openssl	3.5.9-1~deb13u1
+wrk	4.1.0-4+b1
+h2o 18a1f0f0d08eafc648af9373b088a364ed29e61b
+msquic 16ca4d8d785d34fb22285e7c652e477ac16475a5
+ngtcp2 6a22a4d7a111f6b52391910e40ad3681a09cfb9c
+nghttp3 dbfc24286138cb0b6490160e7ca87fe1ce6722a0
+quiche a9cb314563a5c13791bd7e5a1e32821e53114e75
+uWebSockets 045bbc11ef4f3ec933c112579d3e8922302a798b
+uWebSockets/uSockets 86097c490263ab662d62e8e7b541390bdec7d149
+rustls-0.23.48
+{
+  "git": {
+    "sha1": "caa8b108a545eebbb9e7425a501660f464389a82"
+  },
+  "path_in_vcs": "rustls"
+}
+tokio-1.54.1
+{
+  "git": {
+    "sha1": "b53b2001ed2ccfd9b87e32a0c6da1a1eebdc80b8"
+  },
+  "path_in_vcs": "tokio"
+}
+quinn-0.11.12
+{
+  "git": {
+    "sha1": "eaec0db4bcb698f76df736d89938743c88a2ad5f"
+  },
+  "path_in_vcs": "quinn"
+}
+hyper-1.13.0
+{
+  "git": {
+    "sha1": "55247767429fb29753f724b467869aa6203db532"
+  },
+  "path_in_vcs": ""
+}
+tokio-tungstenite-0.30.0
+{
+  "git": {
+    "sha1": "4994a078037a18a9347b8cf49291a5031d63d9e0"
+  },
+  "path_in_vcs": ""
+}
+aws-lc-rs-1.19.0
+{
+  "git": {
+    "sha1": "5d496f88b40f327e28315deecc1a5a1fd1e81e95"
+  },
+  "path_in_vcs": "aws-lc-rs"
+}
+8a7c8faabb5b7d6ef2651ecaede8ba7881f44503da5c9bc7940b756487202c1f  benchmarks/results/external-2026-12/rust/Cargo.lock
+58395d0784692dbe6297132fa651a04e91ebfaf12758a677b9ff32dfa3bfd42c  benchmarks/results/external-2026-12/go/go.sum
+63c6a9c0f30b92dcf70f399dfbda1a159fcf5b0573b01d27eb410e8229f59961  benchmarks/results/external-2026-12/node/package-lock.json
+pace-websocket-comparison@0.1.0 $ROOT/benchmarks/results/external-2026-12/node
+├─┬ bufferutil@4.2.0
+│ └── node-gyp-build@4.8.4
+└─┬ ws@8.23.1
+  ├── bufferutil@4.2.0 deduped
+  └── UNMET OPTIONAL DEPENDENCY utf-8-validate@>=5.0.2

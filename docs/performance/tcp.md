@@ -1,36 +1,31 @@
-# TCP echo: PACE, Asio and libuv
+# TCP echo
 
 [简体中文](tcp.zh.md) · [Performance](README.md)
 
-The transport-level comparison: the same echo workload served by PACE, standalone Asio and libuv, with identical
-blocking clients in the same run. TCP is the shared ground of the three libraries; this is not a score for HTTP,
-TLS, DNS or QUIC.
-
 ## December 2026 · Linux epoll and macOS
-
-On 6 December, PACE `8dcf70cc`, standalone Asio 1.34.2 and libuv 1.52.1 ran the same echo workload on
-each host. One server thread served eight persistent loopback connections. Each blocking client sent one 64-byte
-request at a time, with 500 warm-up and 5,000 measured requests per connection. Cells give the median and observed
-min–max across five trials per library.
 
 ### Linux x86-64 · epoll
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../assets/readme/tcp-echo-dark.svg">
-  <img src="../assets/readme/tcp-echo-light.svg" alt="Linux epoll TCP echo throughput and p50 and p99 latency at PACE 8dcf70cc" width="100%">
+  <img src="../assets/readme/tcp-echo-light.svg" alt="Linux epoll TCP echo throughput and p50 and p99 latency for PACE bb662d2a, Asio, libuv, Tokio and Go" width="100%">
 </picture>
 
-On the Debian 13 KVM guest (16 vCPUs, Xeon E5-2683 v4), PACE had the highest median request rate and the
-lowest p99. libuv had the lowest p50. The build lacked `--uring=y`, so this echo run covered epoll only.
-[Linux campaign](../../benchmarks/results/external-perf-2026-12/README.md) · [Echo trials](../../benchmarks/results/external-perf-2026-12/raw/tcp-echo-epoll/tcp-echo/raw.jsonl)
+On 7 December, PACE `bb662d2a`, standalone Asio 1.34.2, libuv 1.52.1, Tokio 1.54.1 and Go 1.24.4 ran in rotation on the Debian 13 Xeon E5-2683 v4 guest. One server CPU, eight persistent connections, 64-byte messages, one request in flight per connection. A blocking C++ client thread per connection ran 500 warm-up and 5,000 timed exchanges and compared every byte, including a connection and message sequence.
 
-| Library | Requests/s | p50 (µs) | p99 (µs) |
-|:--|--:|--:|--:|
-| PACE | 106,157 [103,778–111,228] | 72.58 [70.92–74.94] | 88.54 [84.56–101.94] |
-| Asio | 101,156 [95,769–104,799] | 77.29 [75.34–78.36] | 93.11 [89.92–110.88] |
-| libuv | 91,806 [73,634–95,168] | 70.06 [68.34–89.36] | 146.44 [139.47–189.21] |
+| Implementation | Trials | Round trips/s | p50 (µs) | p99 (µs) |
+| :-- | --: | --: | --: | --: |
+| PACE | 9 | **109,550** [106,818–110,626] | 71.86 [71.42–74.03] | **86.10** [83.28–97.77] |
+| Asio | 9 | 103,792 [98,069–104,671] | 75.85 [75.44–80.60] | 92.78 [88.36–133.58] |
+| libuv | 9 | 92,067 [88,339–93,908] | **70.07** [61.77–70.78] | 146.80 [139.10–150.77] |
+| Tokio | 9 | 107,577 [104,705–110,582] | 72.80 [71.25–75.36] | 87.28 [83.49–99.36] |
+| Go | 9 | 86,735 [81,995–88,447] | 78.11 [77.34–78.91] | 152.21 [151.40–160.76] |
+
+Cells give medians [minimum–maximum]. Latencies are medians of per-trial percentiles. [Linux trials](../../benchmarks/results/external-peers-2026-12/raw/tcp/trials.jsonl)
 
 ### macOS arm64
+
+On 6 December, PACE `8dcf70cc`, Asio and libuv ran five trials each on the Apple M6 with the same connection count, payload size, warm-up and iterations.
 
 On the Apple M6, libuv's median was 1.1% above PACE's, with overlapping throughput ranges. PACE served
 9.0% more requests/s than in the rc.1 record on the same Mac (237,246 req/s).

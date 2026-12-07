@@ -1,0 +1,2 @@
+taskset -c 4 build/rust/release/comparison-server tls 38443 1 $RUN/cert-rsa.pem $RUN/key-rsa.pem 13 P-256 resumed
+taskset -c 8 build/external/tls_client 38443 $RUN/cert-rsa.pem 13 P-256 resumed rsa 1000

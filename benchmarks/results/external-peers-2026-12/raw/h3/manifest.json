@@ -1,0 +1,6 @@
+{
+  "case_manifests": {
+    "h3-1-64": "manifest-h3-1-64.json",
+    "h3-1-4096": "manifest-h3-1-4096.json"
+  }
+}

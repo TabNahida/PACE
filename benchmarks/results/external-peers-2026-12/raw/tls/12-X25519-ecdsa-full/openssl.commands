@@ -1,0 +1,2 @@
+taskset -c 4 openssl s_server -accept 127.0.0.1:38443 -quiet -tls1_2 -cert $RUN/cert-ecdsa.pem -key $RUN/key-ecdsa.pem -groups X25519:P-256 -cipher ECDHE-ECDSA-AES128-GCM-SHA256 -ciphersuites TLS_AES_128_GCM_SHA256 -no_cache -num_tickets 0 -no_ticket
+taskset -c 8 build/external/tls_client 38443 $RUN/cert-ecdsa.pem 12 X25519 full ecdsa 1000

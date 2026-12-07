@@ -1,0 +1,162 @@
+{"case": ["ws", 1, 64], "trial": 1, "peer": "pace", "error": "Command '['taskset', '-c', '8', 'build/external/echo-client', 'ws', '38443', '1', '64', '500', '5000']' returned non-zero exit status 1."}
+{"case": ["ws", 1, 64], "trial": 1, "peer": "uws", "requests": 5000, "requests_per_s": 24152.16225468975, "p50_us": 38.18, "p99_us": 72.878}
+{"case": ["ws", 1, 64], "trial": 1, "peer": "beast", "requests": 5000, "requests_per_s": 22456.062692296877, "p50_us": 42.355, "p99_us": 74.093}
+{"case": ["ws", 1, 64], "trial": 1, "peer": "tungstenite", "requests": 5000, "requests_per_s": 20853.040412287297, "p50_us": 46.214, "p99_us": 76.9}
+{"case": ["ws", 1, 64], "trial": 1, "peer": "gorilla", "requests": 5000, "requests_per_s": 18711.146304698294, "p50_us": 51.976, "p99_us": 85.543}
+{"case": ["ws", 1, 64], "trial": 1, "peer": "ws", "requests": 5000, "requests_per_s": 11850.168601236315, "p50_us": 56.954, "p99_us": 519.941}
+{"case": ["ws", 1, 64], "trial": 2, "peer": "uws", "requests": 5000, "requests_per_s": 24851.23256944488, "p50_us": 38.196, "p99_us": 63.663}
+{"case": ["ws", 1, 64], "trial": 2, "peer": "beast", "requests": 5000, "requests_per_s": 22129.66367447796, "p50_us": 42.996, "p99_us": 74.402}
+{"case": ["ws", 1, 64], "trial": 2, "peer": "tungstenite", "requests": 5000, "requests_per_s": 21510.891551639936, "p50_us": 44.504, "p99_us": 72.284}
+{"case": ["ws", 1, 64], "trial": 2, "peer": "gorilla", "requests": 5000, "requests_per_s": 18644.743570600695, "p50_us": 52.342, "p99_us": 81.755}
+{"case": ["ws", 1, 64], "trial": 2, "peer": "ws", "requests": 5000, "requests_per_s": 11645.375798745845, "p50_us": 58.593, "p99_us": 672.353}
+{"case": ["ws", 1, 64], "trial": 2, "peer": "pace", "error": "Command '['taskset', '-c', '8', 'build/external/echo-client', 'ws', '38443', '1', '64', '500', '5000']' returned non-zero exit status 1."}
+{"case": ["ws", 1, 64], "trial": 3, "peer": "beast", "requests": 5000, "requests_per_s": 22692.1908065784, "p50_us": 41.811, "p99_us": 71.271}
+{"case": ["ws", 1, 64], "trial": 3, "peer": "tungstenite", "requests": 5000, "requests_per_s": 19027.291449193446, "p50_us": 47.613, "p99_us": 95.585}
+{"case": ["ws", 1, 64], "trial": 3, "peer": "gorilla", "requests": 5000, "requests_per_s": 19151.181340621, "p50_us": 51.062, "p99_us": 82.516}
+{"case": ["ws", 1, 64], "trial": 3, "peer": "ws", "requests": 5000, "requests_per_s": 11709.170087606091, "p50_us": 56.388, "p99_us": 613.3}
+{"case": ["ws", 1, 64], "trial": 3, "peer": "pace", "error": "Command '['taskset', '-c', '8', 'build/external/echo-client', 'ws', '38443', '1', '64', '500', '5000']' returned non-zero exit status 1."}
+{"case": ["ws", 1, 64], "trial": 3, "peer": "uws", "requests": 5000, "requests_per_s": 24982.97934600136, "p50_us": 38.262, "p99_us": 64.384}
+{"case": ["ws", 1, 64], "trial": 4, "peer": "tungstenite", "requests": 5000, "requests_per_s": 21607.633143599298, "p50_us": 44.655, "p99_us": 74.678}
+{"case": ["ws", 1, 64], "trial": 4, "peer": "gorilla", "requests": 5000, "requests_per_s": 18306.31577413492, "p50_us": 52.774, "p99_us": 86.745}
+{"case": ["ws", 1, 64], "trial": 4, "peer": "ws", "requests": 5000, "requests_per_s": 11980.247389808392, "p50_us": 55.878, "p99_us": 436.067}
+{"case": ["ws", 1, 64], "trial": 4, "peer": "pace", "error": "Command '['taskset', '-c', '8', 'build/external/echo-client', 'ws', '38443', '1', '64', '500', '5000']' returned non-zero exit status 1."}
+{"case": ["ws", 1, 64], "trial": 4, "peer": "uws", "requests": 5000, "requests_per_s": 25003.342321784865, "p50_us": 38.192, "p99_us": 65.964}
+{"case": ["ws", 1, 64], "trial": 4, "peer": "beast", "requests": 5000, "requests_per_s": 22093.05297867709, "p50_us": 43.366, "p99_us": 75.837}
+{"case": ["ws", 1, 64], "trial": 5, "peer": "gorilla", "requests": 5000, "requests_per_s": 18599.100775883435, "p50_us": 52.69, "p99_us": 83.526}
+{"case": ["ws", 1, 64], "trial": 5, "peer": "ws", "requests": 5000, "requests_per_s": 11607.220157083668, "p50_us": 58.622, "p99_us": 380.904}
+{"case": ["ws", 1, 64], "trial": 5, "peer": "pace", "error": "Command '['taskset', '-c', '8', 'build/external/echo-client', 'ws', '38443', '1', '64', '500', '5000']' returned non-zero exit status 1."}
+{"case": ["ws", 1, 64], "trial": 5, "peer": "uws", "requests": 5000, "requests_per_s": 24952.13955064929, "p50_us": 37.942, "p99_us": 62.939}
+{"case": ["ws", 1, 64], "trial": 5, "peer": "beast", "requests": 5000, "requests_per_s": 22290.542040091572, "p50_us": 42.737, "p99_us": 75.365}
+{"case": ["ws", 1, 64], "trial": 5, "peer": "tungstenite", "requests": 5000, "requests_per_s": 21085.83933438078, "p50_us": 45.525, "p99_us": 77.579}
+{"case": ["ws", 1, 64], "trial": 6, "peer": "ws", "requests": 5000, "requests_per_s": 11390.140651425198, "p50_us": 57.165, "p99_us": 695.122}
+{"case": ["ws", 1, 64], "trial": 6, "peer": "pace", "error": "Command '['taskset', '-c', '8', 'build/external/echo-client', 'ws', '38443', '1', '64', '500', '5000']' returned non-zero exit status 1."}
+{"case": ["ws", 1, 64], "trial": 6, "peer": "uws", "requests": 5000, "requests_per_s": 24564.746348408695, "p50_us": 38.33, "p99_us": 70.394}
+{"case": ["ws", 1, 64], "trial": 6, "peer": "beast", "requests": 5000, "requests_per_s": 22325.148499297266, "p50_us": 42.515, "p99_us": 74.004}
+{"case": ["ws", 1, 64], "trial": 6, "peer": "tungstenite", "requests": 5000, "requests_per_s": 21019.63782785669, "p50_us": 45.735, "p99_us": 78.301}
+{"case": ["ws", 1, 64], "trial": 6, "peer": "gorilla", "requests": 5000, "requests_per_s": 18653.534459024893, "p50_us": 52.092, "p99_us": 82.798}
+{"case": ["ws", 1, 64], "trial": 7, "peer": "ws", "requests": 5000, "requests_per_s": 11735.208262863407, "p50_us": 57.633, "p99_us": 650.595}
+{"case": ["ws", 1, 64], "trial": 7, "peer": "gorilla", "requests": 5000, "requests_per_s": 18990.406703601413, "p50_us": 52.035, "p99_us": 81.697}
+{"case": ["ws", 1, 64], "trial": 7, "peer": "tungstenite", "requests": 5000, "requests_per_s": 21311.130022797326, "p50_us": 44.908, "p99_us": 77.452}
+{"case": ["ws", 1, 64], "trial": 7, "peer": "beast", "requests": 5000, "requests_per_s": 21957.322255366555, "p50_us": 42.684, "p99_us": 76.701}
+{"case": ["ws", 1, 64], "trial": 7, "peer": "uws", "requests": 5000, "requests_per_s": 24053.13013172028, "p50_us": 38.817, "p99_us": 72.128}
+{"case": ["ws", 1, 64], "trial": 7, "peer": "pace", "error": "Command '['taskset', '-c', '8', 'build/external/echo-client', 'ws', '38443', '1', '64', '500', '5000']' returned non-zero exit status 1."}
+{"case": ["ws", 1, 64], "trial": 8, "peer": "gorilla", "requests": 5000, "requests_per_s": 18434.412603425026, "p50_us": 52.335, "p99_us": 89.287}
+{"case": ["ws", 1, 64], "trial": 8, "peer": "tungstenite", "requests": 5000, "requests_per_s": 21205.721620930923, "p50_us": 45.379, "p99_us": 75.935}
+{"case": ["ws", 1, 64], "trial": 8, "peer": "beast", "requests": 5000, "requests_per_s": 21983.142359180714, "p50_us": 42.811, "p99_us": 76.073}
+{"case": ["ws", 1, 64], "trial": 8, "peer": "uws", "requests": 5000, "requests_per_s": 23825.101795606435, "p50_us": 39.315, "p99_us": 75.609}
+{"case": ["ws", 1, 64], "trial": 8, "peer": "pace", "error": "Command '['taskset', '-c', '8', 'build/external/echo-client', 'ws', '38443', '1', '64', '500', '5000']' returned non-zero exit status 1."}
+{"case": ["ws", 1, 64], "trial": 8, "peer": "ws", "requests": 5000, "requests_per_s": 11815.798283792165, "p50_us": 56.291, "p99_us": 502.977}
+{"case": ["ws", 1, 64], "trial": 9, "peer": "tungstenite", "requests": 5000, "requests_per_s": 20544.417531987947, "p50_us": 46.479, "p99_us": 79.884}
+{"case": ["ws", 1, 64], "trial": 9, "peer": "beast", "requests": 5000, "requests_per_s": 21420.296309100875, "p50_us": 43.742, "p99_us": 77.519}
+{"case": ["ws", 1, 64], "trial": 9, "peer": "uws", "requests": 5000, "requests_per_s": 25147.905267257425, "p50_us": 37.89, "p99_us": 68.885}
+{"case": ["ws", 1, 64], "trial": 9, "peer": "pace", "error": "Command '['taskset', '-c', '8', 'build/external/echo-client', 'ws', '38443', '1', '64', '500', '5000']' returned non-zero exit status 1."}
+{"case": ["ws", 1, 64], "trial": 9, "peer": "ws", "requests": 5000, "requests_per_s": 12235.261786615538, "p50_us": 55.067, "p99_us": 506.169}
+{"case": ["ws", 1, 64], "trial": 9, "peer": "gorilla", "requests": 5000, "requests_per_s": 19465.85309782506, "p50_us": 51.183, "p99_us": 80.749}
+{"case": ["ws", 8, 64], "trial": 1, "peer": "uws", "requests": 40000, "requests_per_s": 102498.43392002198, "p50_us": 53.43, "p99_us": 123.686}
+{"case": ["ws", 8, 64], "trial": 1, "peer": "beast", "requests": 40000, "requests_per_s": 70648.68812980877, "p50_us": 110.608, "p99_us": 136.484}
+{"case": ["ws", 8, 64], "trial": 1, "peer": "tungstenite", "requests": 40000, "requests_per_s": 57025.9529616979, "p50_us": 139.014, "p99_us": 202.949}
+{"case": ["ws", 8, 64], "trial": 1, "peer": "gorilla", "requests": 40000, "requests_per_s": 70143.75909064214, "p50_us": 98.094, "p99_us": 204.185}
+{"case": ["ws", 8, 64], "trial": 1, "peer": "ws", "requests": 40000, "requests_per_s": 28791.828123680927, "p50_us": 216.671, "p99_us": 484.381}
+{"case": ["ws", 8, 64], "trial": 1, "peer": "pace", "error": "Command '['taskset', '-c', '8-15', 'build/external/echo-client', 'ws', '38443', '8', '64', '500', '5000']' returned non-zero exit status 1."}
+{"case": ["ws", 8, 64], "trial": 2, "peer": "beast", "requests": 40000, "requests_per_s": 80548.51281871184, "p50_us": 97.09, "p99_us": 133.485}
+{"case": ["ws", 8, 64], "trial": 2, "peer": "tungstenite", "requests": 40000, "requests_per_s": 58480.14697476154, "p50_us": 135.484, "p99_us": 201.993}
+{"case": ["ws", 8, 64], "trial": 2, "peer": "gorilla", "requests": 40000, "requests_per_s": 71406.41949959364, "p50_us": 102.817, "p99_us": 203.046}
+{"case": ["ws", 8, 64], "trial": 2, "peer": "ws", "requests": 40000, "requests_per_s": 29560.918122061827, "p50_us": 211.629, "p99_us": 471.234}
+{"case": ["ws", 8, 64], "trial": 2, "peer": "pace", "error": "Command '['taskset', '-c', '8-15', 'build/external/echo-client', 'ws', '38443', '8', '64', '0', '1']' returned non-zero exit status 1."}
+{"case": ["ws", 8, 64], "trial": 2, "peer": "uws", "requests": 40000, "requests_per_s": 108673.74171666667, "p50_us": 52.997, "p99_us": 124.578}
+{"case": ["ws", 8, 64], "trial": 3, "peer": "tungstenite", "requests": 40000, "requests_per_s": 57864.85973033601, "p50_us": 136.654, "p99_us": 202.134}
+{"case": ["ws", 8, 64], "trial": 3, "peer": "gorilla", "requests": 40000, "requests_per_s": 70265.93520390247, "p50_us": 104.348, "p99_us": 207.189}
+{"case": ["ws", 8, 64], "trial": 3, "peer": "ws", "requests": 40000, "requests_per_s": 30255.381423716502, "p50_us": 207.754, "p99_us": 467.179}
+{"case": ["ws", 8, 64], "trial": 3, "peer": "pace", "error": "Command '['taskset', '-c', '8-15', 'build/external/echo-client', 'ws', '38443', '8', '64', '500', '5000']' returned non-zero exit status 1."}
+{"case": ["ws", 8, 64], "trial": 3, "peer": "uws", "requests": 40000, "requests_per_s": 109020.44303378774, "p50_us": 53.189, "p99_us": 121.498}
+{"case": ["ws", 8, 64], "trial": 3, "peer": "beast", "requests": 40000, "requests_per_s": 73783.96154928877, "p50_us": 107.208, "p99_us": 129.058}
+{"case": ["ws", 8, 64], "trial": 4, "peer": "gorilla", "requests": 40000, "requests_per_s": 71849.5755561766, "p50_us": 95.917, "p99_us": 196.994}
+{"case": ["ws", 8, 64], "trial": 4, "peer": "ws", "requests": 40000, "requests_per_s": 30667.45703859195, "p50_us": 206.982, "p99_us": 454.914}
+{"case": ["ws", 8, 64], "trial": 4, "peer": "pace", "error": "Command '['taskset', '-c', '8-15', 'build/external/echo-client', 'ws', '38443', '8', '64', '500', '5000']' returned non-zero exit status 1."}
+{"case": ["ws", 8, 64], "trial": 4, "peer": "uws", "requests": 40000, "requests_per_s": 103990.1663778968, "p50_us": 51.893, "p99_us": 110.103}
+{"case": ["ws", 8, 64], "trial": 4, "peer": "beast", "requests": 40000, "requests_per_s": 76646.71378335611, "p50_us": 103.509, "p99_us": 123.939}
+{"case": ["ws", 8, 64], "trial": 4, "peer": "tungstenite", "requests": 40000, "requests_per_s": 58588.985983077255, "p50_us": 135.387, "p99_us": 192.954}
+{"case": ["ws", 8, 64], "trial": 5, "peer": "ws", "requests": 40000, "requests_per_s": 31068.406523115176, "p50_us": 203.457, "p99_us": 446.395}
+{"case": ["ws", 8, 64], "trial": 5, "peer": "pace", "error": "Command '['taskset', '-c', '8-15', 'build/external/echo-client', 'ws', '38443', '8', '64', '0', '1']' returned non-zero exit status 1."}
+{"case": ["ws", 8, 64], "trial": 5, "peer": "uws", "requests": 40000, "requests_per_s": 111335.60451286404, "p50_us": 52.304, "p99_us": 111.627}
+{"case": ["ws", 8, 64], "trial": 5, "peer": "beast", "requests": 40000, "requests_per_s": 80835.36037430265, "p50_us": 97.734, "p99_us": 116.187}
+{"case": ["ws", 8, 64], "trial": 5, "peer": "tungstenite", "requests": 40000, "requests_per_s": 59212.31783900335, "p50_us": 133.709, "p99_us": 192.634}
+{"case": ["ws", 8, 64], "trial": 5, "peer": "gorilla", "requests": 40000, "requests_per_s": 73499.03423555248, "p50_us": 93.811, "p99_us": 192.803}
+{"case": ["ws", 8, 64], "trial": 6, "peer": "ws", "requests": 40000, "requests_per_s": 30471.625884674148, "p50_us": 207.94, "p99_us": 459.166}
+{"case": ["ws", 8, 64], "trial": 6, "peer": "gorilla", "requests": 40000, "requests_per_s": 71560.33022537695, "p50_us": 101.202, "p99_us": 194.7}
+{"case": ["ws", 8, 64], "trial": 6, "peer": "tungstenite", "requests": 40000, "requests_per_s": 59152.896392439055, "p50_us": 133.998, "p99_us": 192.668}
+{"case": ["ws", 8, 64], "trial": 6, "peer": "beast", "requests": 40000, "requests_per_s": 81060.53294799697, "p50_us": 97.325, "p99_us": 111.761}
+{"case": ["ws", 8, 64], "trial": 6, "peer": "uws", "requests": 40000, "requests_per_s": 107956.19302859876, "p50_us": 53.372, "p99_us": 113.305}
+{"case": ["ws", 8, 64], "trial": 6, "peer": "pace", "error": "Command '['taskset', '-c', '8-15', 'build/external/echo-client', 'ws', '38443', '8', '64', '500', '5000']' returned non-zero exit status 1."}
+{"case": ["ws", 8, 64], "trial": 7, "peer": "gorilla", "requests": 40000, "requests_per_s": 70795.94756420975, "p50_us": 98.362, "p99_us": 193.204}
+{"case": ["ws", 8, 64], "trial": 7, "peer": "tungstenite", "requests": 40000, "requests_per_s": 59544.801724667544, "p50_us": 133.093, "p99_us": 190.923}
+{"case": ["ws", 8, 64], "trial": 7, "peer": "beast", "requests": 40000, "requests_per_s": 81373.96638457317, "p50_us": 96.987, "p99_us": 111.002}
+{"case": ["ws", 8, 64], "trial": 7, "peer": "uws", "requests": 40000, "requests_per_s": 112546.1672819153, "p50_us": 52.015, "p99_us": 111.294}
+{"case": ["ws", 8, 64], "trial": 7, "peer": "pace", "error": "Command '['taskset', '-c', '8-15', 'build/external/echo-client', 'ws', '38443', '8', '64', '0', '1']' returned non-zero exit status 1."}
+{"case": ["ws", 8, 64], "trial": 7, "peer": "ws", "requests": 40000, "requests_per_s": 27550.643006523427, "p50_us": 230.64, "p99_us": 520.842}
+{"case": ["ws", 8, 64], "trial": 8, "peer": "tungstenite", "requests": 40000, "requests_per_s": 58779.66189077359, "p50_us": 134.646, "p99_us": 198.602}
+{"case": ["ws", 8, 64], "trial": 8, "peer": "beast", "requests": 40000, "requests_per_s": 79981.69235058433, "p50_us": 98.068, "p99_us": 119.858}
+{"case": ["ws", 8, 64], "trial": 8, "peer": "uws", "requests": 40000, "requests_per_s": 104310.43877667126, "p50_us": 53.119, "p99_us": 122.112}
+{"case": ["ws", 8, 64], "trial": 8, "peer": "pace", "error": "Command '['taskset', '-c', '8-15', 'build/external/echo-client', 'ws', '38443', '8', '64', '0', '1']' returned non-zero exit status 1."}
+{"case": ["ws", 8, 64], "trial": 8, "peer": "ws", "requests": 40000, "requests_per_s": 30170.777408814898, "p50_us": 211.923, "p99_us": 468.185}
+{"case": ["ws", 8, 64], "trial": 8, "peer": "gorilla", "requests": 40000, "requests_per_s": 72233.45840755299, "p50_us": 97.66, "p99_us": 193.152}
+{"case": ["ws", 8, 64], "trial": 9, "peer": "beast", "requests": 40000, "requests_per_s": 77493.23774149825, "p50_us": 101.951, "p99_us": 116.639}
+{"case": ["ws", 8, 64], "trial": 9, "peer": "uws", "requests": 40000, "requests_per_s": 104040.37871603004, "p50_us": 54.418, "p99_us": 115.846}
+{"case": ["ws", 8, 64], "trial": 9, "peer": "pace", "error": "Command '['taskset', '-c', '8-15', 'build/external/echo-client', 'ws', '38443', '8', '64', '0', '1']' returned non-zero exit status 1."}
+{"case": ["ws", 8, 64], "trial": 9, "peer": "ws", "requests": 40000, "requests_per_s": 29752.94323738696, "p50_us": 215.659, "p99_us": 474.119}
+{"case": ["ws", 8, 64], "trial": 9, "peer": "gorilla", "requests": 40000, "requests_per_s": 71448.68653039465, "p50_us": 95.85, "p99_us": 200.712}
+{"case": ["ws", 8, 64], "trial": 9, "peer": "tungstenite", "requests": 40000, "requests_per_s": 59048.97902152603, "p50_us": 133.973, "p99_us": 192.047}
+{"case": ["ws", 1, 16384], "trial": 1, "peer": "beast", "requests": 5000, "requests_per_s": 13533.22381274232, "p50_us": 72.103, "p99_us": 104.147}
+{"case": ["ws", 1, 16384], "trial": 1, "peer": "tungstenite", "requests": 5000, "requests_per_s": 13222.32580827324, "p50_us": 73.183, "p99_us": 111.299}
+{"case": ["ws", 1, 16384], "trial": 1, "peer": "gorilla", "requests": 5000, "requests_per_s": 9976.948042055974, "p50_us": 94.716, "p99_us": 165.764}
+{"case": ["ws", 1, 16384], "trial": 1, "peer": "ws", "requests": 5000, "requests_per_s": 7594.882064164996, "p50_us": 98.764, "p99_us": 981.771}
+{"case": ["ws", 1, 16384], "trial": 1, "peer": "pace", "error": "Command '['taskset', '-c', '8', 'build/external/echo-client', 'ws', '38443', '1', '16384', '500', '5000']' returned non-zero exit status 1."}
+{"case": ["ws", 1, 16384], "trial": 1, "peer": "uws", "requests": 5000, "requests_per_s": 15771.952505957272, "p50_us": 61.577, "p99_us": 92.526}
+{"case": ["ws", 1, 16384], "trial": 2, "peer": "tungstenite", "requests": 5000, "requests_per_s": 13493.950749589638, "p50_us": 72.416, "p99_us": 104.759}
+{"case": ["ws", 1, 16384], "trial": 2, "peer": "gorilla", "requests": 5000, "requests_per_s": 10157.278675223684, "p50_us": 93.831, "p99_us": 162.701}
+{"case": ["ws", 1, 16384], "trial": 2, "peer": "ws", "requests": 5000, "requests_per_s": 7477.67361079331, "p50_us": 102.356, "p99_us": 985.593}
+{"case": ["ws", 1, 16384], "trial": 2, "peer": "pace", "error": "Command '['taskset', '-c', '8', 'build/external/echo-client', 'ws', '38443', '1', '16384', '500', '5000']' returned non-zero exit status 1."}
+{"case": ["ws", 1, 16384], "trial": 2, "peer": "uws", "requests": 5000, "requests_per_s": 14871.686833184607, "p50_us": 63.619, "p99_us": 103.772}
+{"case": ["ws", 1, 16384], "trial": 2, "peer": "beast", "requests": 5000, "requests_per_s": 13753.153175113594, "p50_us": 71.836, "p99_us": 101.305}
+{"case": ["ws", 1, 16384], "trial": 3, "peer": "gorilla", "requests": 5000, "requests_per_s": 10177.41493619911, "p50_us": 93.25, "p99_us": 170.21}
+{"case": ["ws", 1, 16384], "trial": 3, "peer": "ws", "requests": 5000, "requests_per_s": 6976.837299241612, "p50_us": 108.095, "p99_us": 1156.202}
+{"case": ["ws", 1, 16384], "trial": 3, "peer": "pace", "error": "Command '['taskset', '-c', '8', 'build/external/echo-client', 'ws', '38443', '1', '16384', '500', '5000']' returned non-zero exit status 1."}
+{"case": ["ws", 1, 16384], "trial": 3, "peer": "uws", "requests": 5000, "requests_per_s": 14840.477628306466, "p50_us": 63.95, "p99_us": 102.575}
+{"case": ["ws", 1, 16384], "trial": 3, "peer": "beast", "requests": 5000, "requests_per_s": 13461.581315964828, "p50_us": 72.403, "p99_us": 110.255}
+{"case": ["ws", 1, 16384], "trial": 3, "peer": "tungstenite", "requests": 5000, "requests_per_s": 13167.111611018938, "p50_us": 73.107, "p99_us": 111.469}
+{"case": ["ws", 1, 16384], "trial": 4, "peer": "ws", "requests": 5000, "requests_per_s": 7232.41083759522, "p50_us": 104.896, "p99_us": 1136.028}
+{"case": ["ws", 1, 16384], "trial": 4, "peer": "pace", "error": "Command '['taskset', '-c', '8', 'build/external/echo-client', 'ws', '38443', '1', '16384', '500', '5000']' returned non-zero exit status 1."}
+{"case": ["ws", 1, 16384], "trial": 4, "peer": "uws", "requests": 5000, "requests_per_s": 15001.330648031142, "p50_us": 63.445, "p99_us": 101.2}
+{"case": ["ws", 1, 16384], "trial": 4, "peer": "beast", "requests": 5000, "requests_per_s": 13831.357511003618, "p50_us": 70.956, "p99_us": 105.945}
+{"case": ["ws", 1, 16384], "trial": 4, "peer": "tungstenite", "requests": 5000, "requests_per_s": 13717.940524820804, "p50_us": 71.382, "p99_us": 103.248}
+{"case": ["ws", 1, 16384], "trial": 4, "peer": "gorilla", "requests": 5000, "requests_per_s": 10283.912010741884, "p50_us": 93.085, "p99_us": 167.47}
+{"case": ["ws", 1, 16384], "trial": 5, "peer": "ws", "requests": 5000, "requests_per_s": 7354.388455226914, "p50_us": 103.66, "p99_us": 1034.476}
+{"case": ["ws", 1, 16384], "trial": 5, "peer": "gorilla", "requests": 5000, "requests_per_s": 10242.37886967905, "p50_us": 93.13, "p99_us": 165.506}
+{"case": ["ws", 1, 16384], "trial": 5, "peer": "tungstenite", "requests": 5000, "requests_per_s": 13516.551084385585, "p50_us": 72.429, "p99_us": 105.5}
+{"case": ["ws", 1, 16384], "trial": 5, "peer": "beast", "requests": 5000, "requests_per_s": 13339.370554588066, "p50_us": 73.011, "p99_us": 108.41}
+{"case": ["ws", 1, 16384], "trial": 5, "peer": "uws", "requests": 5000, "requests_per_s": 14815.825188244542, "p50_us": 63.844, "p99_us": 100.522}
+{"case": ["ws", 1, 16384], "trial": 5, "peer": "pace", "error": "Command '['taskset', '-c', '8', 'build/external/echo-client', 'ws', '38443', '1', '16384', '500', '5000']' returned non-zero exit status 1."}
+{"case": ["ws", 1, 16384], "trial": 6, "peer": "gorilla", "requests": 5000, "requests_per_s": 9909.591035340001, "p50_us": 95.413, "p99_us": 174.492}
+{"case": ["ws", 1, 16384], "trial": 6, "peer": "tungstenite", "requests": 5000, "requests_per_s": 13258.058707474136, "p50_us": 72.029, "p99_us": 111.096}
+{"case": ["ws", 1, 16384], "trial": 6, "peer": "beast", "requests": 5000, "requests_per_s": 13056.799102511144, "p50_us": 73.597, "p99_us": 124.405}
+{"case": ["ws", 1, 16384], "trial": 6, "peer": "uws", "requests": 5000, "requests_per_s": 15344.097995511484, "p50_us": 63.084, "p99_us": 96.901}
+{"case": ["ws", 1, 16384], "trial": 6, "peer": "pace", "error": "Command '['taskset', '-c', '8', 'build/external/echo-client', 'ws', '38443', '1', '16384', '500', '5000']' returned non-zero exit status 1."}
+{"case": ["ws", 1, 16384], "trial": 6, "peer": "ws", "requests": 5000, "requests_per_s": 7693.925523619566, "p50_us": 98.025, "p99_us": 990.802}
+{"case": ["ws", 1, 16384], "trial": 7, "peer": "tungstenite", "requests": 5000, "requests_per_s": 13599.994592642151, "p50_us": 71.586, "p99_us": 106.195}
+{"case": ["ws", 1, 16384], "trial": 7, "peer": "beast", "requests": 5000, "requests_per_s": 13622.789566846022, "p50_us": 71.758, "p99_us": 105.431}
+{"case": ["ws", 1, 16384], "trial": 7, "peer": "uws", "requests": 5000, "requests_per_s": 15394.607290002978, "p50_us": 62.853, "p99_us": 99.753}
+{"case": ["ws", 1, 16384], "trial": 7, "peer": "pace", "error": "Command '['taskset', '-c', '8', 'build/external/echo-client', 'ws', '38443', '1', '16384', '500', '5000']' returned non-zero exit status 1."}
+{"case": ["ws", 1, 16384], "trial": 7, "peer": "ws", "requests": 5000, "requests_per_s": 7348.37991818452, "p50_us": 102.378, "p99_us": 1071.033}
+{"case": ["ws", 1, 16384], "trial": 7, "peer": "gorilla", "requests": 5000, "requests_per_s": 10146.007233149432, "p50_us": 93.43, "p99_us": 165.073}
+{"case": ["ws", 1, 16384], "trial": 8, "peer": "beast", "requests": 5000, "requests_per_s": 13696.671475440186, "p50_us": 71.001, "p99_us": 108.22}
+{"case": ["ws", 1, 16384], "trial": 8, "peer": "uws", "requests": 5000, "requests_per_s": 15561.39900612208, "p50_us": 62.372, "p99_us": 95.189}
+{"case": ["ws", 1, 16384], "trial": 8, "peer": "pace", "error": "Command '['taskset', '-c', '8', 'build/external/echo-client', 'ws', '38443', '1', '16384', '500', '5000']' returned non-zero exit status 1."}
+{"case": ["ws", 1, 16384], "trial": 8, "peer": "ws", "requests": 5000, "requests_per_s": 7504.613543726755, "p50_us": 100.598, "p99_us": 1003.972}
+{"case": ["ws", 1, 16384], "trial": 8, "peer": "gorilla", "requests": 5000, "requests_per_s": 10113.5327385411, "p50_us": 93.56, "p99_us": 165.064}
+{"case": ["ws", 1, 16384], "trial": 8, "peer": "tungstenite", "requests": 5000, "requests_per_s": 13044.470117005192, "p50_us": 72.907, "p99_us": 117.248}
+{"case": ["ws", 1, 16384], "trial": 9, "peer": "uws", "requests": 5000, "requests_per_s": 14914.557720364499, "p50_us": 63.446, "p99_us": 101.244}
+{"case": ["ws", 1, 16384], "trial": 9, "peer": "pace", "error": "Command '['taskset', '-c', '8', 'build/external/echo-client', 'ws', '38443', '1', '16384', '500', '5000']' returned non-zero exit status 1."}
+{"case": ["ws", 1, 16384], "trial": 9, "peer": "ws", "requests": 5000, "requests_per_s": 7488.46585676602, "p50_us": 101.224, "p99_us": 977.589}
+{"case": ["ws", 1, 16384], "trial": 9, "peer": "gorilla", "requests": 5000, "requests_per_s": 9890.247527576583, "p50_us": 95.589, "p99_us": 169.449}
+{"case": ["ws", 1, 16384], "trial": 9, "peer": "tungstenite", "requests": 5000, "requests_per_s": 12847.860677922148, "p50_us": 73.863, "p99_us": 117.778}
+{"case": ["ws", 1, 16384], "trial": 9, "peer": "beast", "requests": 5000, "requests_per_s": 13400.047237310519, "p50_us": 73.084, "p99_us": 107.562}

@@ -1,0 +1,7 @@
+{
+  "case_manifests": {
+    "ws-1-64": "manifest-ws-1-64.json",
+    "ws-8-64": "manifest-ws-8-64.json",
+    "ws-1-16384": "manifest-ws-1-16384.json"
+  }
+}

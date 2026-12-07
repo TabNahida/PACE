@@ -1,0 +1,2 @@
+ready epoll
+shutdown(send): Transport endpoint is not connected

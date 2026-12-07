@@ -1,10 +1,8 @@
 #!/usr/bin/env python3
 """Render the README's banner, headline numbers and comparison chart as SVG, from raw benchmark results.
 
-The headline cards use the macOS baseline. The comparison chart takes its TCP echo group from the separate Linux
-epoll baseline and its protocol and gateway groups from the Linux comparison campaign; the TCP echo chart with
-latency, shown in docs/performance/tcp.md, uses the same epoll baseline. Each chart names its build, host and date.
-
+The headline cards use the macOS baseline. The comparison chart and the TCP latency figure use the Linux peer
+campaign. All displayed rates are medians from the same host and workload within a group.
     python3 scripts/render_readme_figures.py            # regenerate docs/assets/readme/
     python3 scripts/render_readme_figures.py --check    # check figures and README versions
 """
@@ -20,7 +18,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 RESULTS = ROOT / "benchmarks/results/perf-2026-12-macos-arm64"
-COMPARISONS = ROOT / "benchmarks/results/external-perf-2026-12"
+COMPARISONS = ROOT / "benchmarks/results/external-peers-2026-12"
 OUTPUT = ROOT / "docs/assets/readme"
 READMES = (ROOT / "README.md", ROOT / "README.zh.md")
 
@@ -68,18 +66,29 @@ def tcp_measurements(directory):
     }
 
 
+def campaign_info():
+    raw = COMPARISONS / "raw"
+    manifest = json.loads((raw / "http/manifest-h1.json").read_text())
+    start = (raw / "status").read_text().splitlines()[0].split()[2]
+    return manifest["options"]["commit"][:8], datetime.fromisoformat(start.replace("Z", "+00:00")).date()
+
+
+def campaign_summary(suite):
+    with (COMPARISONS / "raw" / suite / "summary.csv").open() as stream:
+        return {(row["case"], row["peer"], row["metric"]): row for row in csv.DictReader(stream)}
+
+
 def linux_echo():
-    directory = COMPARISONS / "raw/tcp-echo-epoll"
-    manifest = json.loads((directory / "manifest.json").read_text())
-    system, host, backend = manifest["label"].split(", ")
+    rows = campaign_summary("tcp")
+    case = "tcp-8-64"
+    keys = {"rps": "requests_per_s", "p50": "p50_us", "p99": "p99_us"}
+    peers = ("pace", "asio", "libuv", "tokio", "go")
+    version, date = campaign_info()
     return {
-        **tcp_measurements(directory),
-        # The campaign host was synced without .git. Its build is recorded in the campaign README.
-        "version": "8dcf70cc",
-        "host": host,
-        "system": f"{system} · {backend.removeprefix('PACE_IO_BACKEND=')}",
-        "date": datetime.fromisoformat(manifest["measured_at"]).date().isoformat(),
-        "trials": manifest["repeats"],
+        "tcp": {peer: {k: float(rows[case, peer, metric]["median"]) for k, metric in keys.items()} for peer in peers},
+        "tcp_connections": 8, "tcp_payload": 64, "tcp_server_threads": 1,
+        "version": version, "date": date, "host": "Intel Xeon E5-2683 v4 guest", "system": "Debian 13 · epoll",
+        "trials": rows[case, "pace", "requests_per_s"]["trials"],
     }
 
 
@@ -110,50 +119,57 @@ def measurements():
 
 
 def comparisons():
-    """Rows of the comparison chart: (workload, detail, unit, [(implementation, median), ...]), PACE first."""
-    raw = COMPARISONS / "raw"
+    """Selected rate comparisons. Check the lead against every measured peer before shortening a group."""
+    suites = {suite: campaign_summary(suite) for suite in ("tcp", "ws", "http", "h3", "tls")}
+    preferred = {"nginx": "nginx", "h2o": "H2O", "openssl": "OpenSSL", "rustls": "rustls", "uws": "uWebSockets",
+                 "tokio": "Tokio", "hyper": "hyper", "go": "Go", "asio": "Asio", "libuv": "libuv", "beast": "Beast",
+                 "gorilla": "gorilla/ws", "tungstenite": "tokio-tungstenite", "ws": "ws", "ngtcp2": "ngtcp2",
+                 "quiche": "quiche", "quinn": "quinn", "msquic": "MsQuic"}
+    groups = []
+    trial_counts = set()
 
-    def summary(suite):
-        values = {}
-        for row in csv.DictReader((raw / suite / "summary.csv").open()):
-            values[row["case"], row["peer"], row["metric"]] = float(row["median"])
-        return values
+    def rate(suite, case, title, detail, *, also=(), count=2):
+        metric = "handshakes_per_s" if suite == "tls" else "requests_per_s"
+        values = {peer: float(row["median"]) for (key, peer, m), row in suites[suite].items()
+                  if key == case and m == metric}
+        pace = values.pop("pace")
+        fastest = max(values, key=values.get)
+        if pace <= values[fastest]:
+            return
+        others = [p for p in dict.fromkeys((fastest, *also, *preferred)) if p in values]
+        shown = sorted(others[:count], key=values.get, reverse=True)
+        bars = [("PACE", pace), *((preferred[p], values[p]) for p in shown)]
+        trial_counts.update(int(suites[suite][case, p, metric]["trials"]) for p in ["pace", *others[:count]])
+        groups.append((title, detail, "handshakes/s" if suite == "tls" else "req/s", bars))
 
-    http, h3, tls = summary("http"), summary("h3"), summary("tls")
-    gateway = {(row["scenario"], row["workers"], row["backend"]): row["requests_per_second"]["median"]
-               for row in json.loads((raw / "gateway.json").read_text())["summaries"]}
-    names = {"pace": "PACE", "nginx": "nginx", "h2o": "H2O", "openssl": "OpenSSL",
-             "ngtcp2": "ngtcp2", "quiche": "quiche"}
+    records = json.loads((COMPARISONS / "raw/gateway.json").read_text())["summaries"]
+    gateway = {(r["scenario"], r["workers"], r["backend"]): r["requests_per_second"] for r in records}
 
-    def peers(values, case, metric):
-        measured = {peer for workload, peer, key in values if workload == case and key == metric}
-        ordered = sorted(measured, key=list(names).index)
-        return [(names[peer], values[case, peer, metric]) for peer in ordered]
+    def gateway_rate(case, workers, title):
+        backend = max(("epoll", "io_uring"), key=lambda b: gateway[case, workers, b]["median"])
+        pace, nginx = gateway[case, workers, backend], gateway[case, workers, "nginx"]
+        if pace["median"] > nginx["median"]:
+            trial_counts.update((pace["samples"], nginx["samples"]))
+            groups.append((title, f"{workers}W · {backend}", "req/s", [("PACE", pace["median"]), ("nginx", nginx["median"])]))
 
-    rows = [
-        ("HTTP/1.1", "4 workers · 4 KiB", "req/s", peers(http, "h1-4-4096", "requests_per_s")),
-        ("HTTP/1.1 over TLS", "4 workers · 4 KiB", "req/s", peers(http, "h1-tls-4-4096", "requests_per_s")),
-        ("HTTP/2", "4 workers · 4 KiB", "req/s", peers(http, "h2-4-4096", "requests_per_s")),
-        ("HTTP/2 over TLS", "4 workers · 4 KiB", "req/s", peers(http, "h2-tls-4-4096", "requests_per_s")),
-        ("HTTP/3", "1 worker · 4 KiB", "req/s", peers(h3, "h3-1-4096", "requests_per_s")),
-        ("TLS 1.3 handshake", "X25519 · ECDSA · full", "handshakes/s",
-         peers(tls, "13-X25519-ecdsa-full", "handshakes_per_s")),
-        ("TLS 1.3 handshake", "X25519 · ECDSA · resumed", "handshakes/s",
-         peers(tls, "13-X25519-ecdsa-resumed", "handshakes_per_s")),
-        ("Cached reverse proxy", "1 worker · io_uring · 4 KiB", "req/s",
-         [("PACE", gateway["proxy_cached", 1, "io_uring"]), ("nginx", gateway["proxy_cached", 1, "nginx"])]),
-        ("Reverse proxy, no cache", "1 worker · io_uring · 4 KiB", "req/s",
-         [("PACE", gateway["proxy", 1, "io_uring"]), ("nginx", gateway["proxy", 1, "nginx"])]),
-        ("Static files", "1 worker · io_uring · 4 KiB", "req/s",
-         [("PACE", gateway["static", 1, "io_uring"]), ("nginx", gateway["static", 1, "nginx"])]),
-    ]
-    for label, detail, _, implementations in rows:
-        pace = dict(implementations)["PACE"]
-        if any(value >= pace for name, value in implementations if name != "PACE"):
-            sys.exit(f"{label} ({detail}): PACE must lead every measured peer in this chart")
-    manifest = json.loads((raw / "http" / "manifest.json").read_text())
-    start = (raw / "status").read_text().splitlines()[0].split()[2]
-    return rows, manifest["options"]["commit"][:8], datetime.fromisoformat(start.replace("Z", "+00:00")).date()
+    rate("tcp", "tcp-8-64", "TCP echo", "8 conn · 64 B", also=("tokio", "go", "asio"), count=3)
+    rate("ws", "ws-1-64", "WebSocket", "1 conn · 64 B")
+    rate("ws", "ws-8-64", "WebSocket", "8 conn · 64 B")
+    rate("ws", "ws-1-16384", "WebSocket", "1 conn · 16 KiB")
+    rate("tls", "13-X25519-ecdsa-full", "TLS 1.3 full", "X25519 · EC")
+    rate("tls", "13-X25519-ecdsa-resumed", "TLS 1.3 resumed", "X25519 · EC")
+    rate("http", "h1-1-4096", "HTTP/1.1", "1W · 4 KiB")
+    rate("http", "h1-4-64", "HTTP/1.1", "4W · 64 B", also=("nginx", "go"), count=3)
+    rate("http", "h1-tls-4-4096", "HTTP/1.1 TLS", "4W · 4 KiB", also=("h2o",))
+    gateway_rate("static_cached", 4, "Cached files")
+    gateway_rate("proxy", 1, "Reverse proxy")
+    rate("http", "h2-1-64", "HTTP/2", "1W · 64 B", also=("hyper",))
+    rate("http", "h2-4-64", "HTTP/2", "4W · 64 B", also=("nginx", "go"), count=3)
+    rate("http", "h2-tls-4-4096", "HTTP/2 TLS", "4W · 4 KiB")
+    rate("h3", "h3-1-4096", "HTTP/3", "1W · 4 KiB", count=3)
+    gateway_rate("static", 4, "Static files")
+    gateway_rate("proxy_cached", 1, "Cached proxy")
+    return groups, *campaign_info(), (min(trial_counts), max(trial_counts))
 
 
 def provenance(data):
@@ -242,9 +258,10 @@ def cards(theme, data):
 
 def tcp_chart(theme, data):
     t = THEMES[theme]
-    width, height = 1280, 330
+    width, height = 1280, 434
     rows = [("PACE", data["tcp"]["pace"], True), ("Asio", data["tcp"]["asio"], False),
-            ("libuv", data["tcp"]["libuv"], False)]
+            ("libuv", data["tcp"]["libuv"], False), ("Tokio", data["tcp"]["tokio"], False),
+            ("Go", data["tcp"]["go"], False)]
     peak = max(row["rps"] for _, row, _ in rows)
     left, bar_left, bar_width, top, row_height = 40, 150, 760, 96, 52
     body = [
@@ -260,7 +277,7 @@ def tcp_chart(theme, data):
     ]
     for step in range(1, 5):
         x = bar_left + bar_width * step / 4
-        body.append(f'<line x1="{x:.1f}" y1="{top - 8}" x2="{x:.1f}" y2="{top + row_height * 3 - 12}" '
+        body.append(f'<line x1="{x:.1f}" y1="{top - 8}" x2="{x:.1f}" y2="{top + row_height * len(rows) - 12}" '
                     f'stroke="{t["grid"]}" stroke-width="1"/>\n')
     for index, (name, row, highlight) in enumerate(rows):
         y = top + index * row_height
@@ -286,59 +303,76 @@ def compact(value):
     return f"{value / 1000:.1f}k" if value < 100_000 else f"{value / 1000:.0f}k"
 
 
-def comparison_chart(theme, data, echo):
-    """One chart: a group of vertical bars per workload, scaled to the workload's fastest implementation."""
+def rate_labels(bars):
+    labels = [compact(value) for _, value in bars]
+    if labels[0] not in labels[1:]:
+        return labels
+    # A rounded tie would obscure a real lead. Display extra digits in this group only.
+    for precision in range(1, 7):
+        labels = [f"{value:,.{precision}f}" for _, value in bars]
+        if labels[0] not in labels[1:]:
+            return labels
+    raise ValueError("chart values cannot be distinguished at the displayed precision")
+
+
+def comparison_chart(theme, data):
+    groups, commit, date, trials = data
+    middle = (len(groups) + 1) // 2
+    lines = (groups[:middle], groups[middle:])
     t = THEMES[theme]
-    rows, commit, date = data
-    tcp = echo["tcp"]
-    groups = [("TCP echo", "epoll · 64 B", "req/s",
-               [("PACE", tcp["pace"]["rps"]), ("Asio", tcp["asio"]["rps"]), ("libuv", tcp["libuv"]["rps"])])]
-    groups += [(label.replace("TLS 1.3 handshake", "TLS 1.3"), detail.replace("X25519 · ECDSA · ", "")
-                + (" handshake" if unit == "handshakes/s" else ""), unit, peers)
-               for label, detail, unit, peers in rows]
-    lines = [groups[:6], groups[6:]]
-    width, left, bar_width, bar_height, top = 1280, 40, 36, 150, 108
-    row_height = bar_height + 128
-    height = top + len(lines) * row_height + 30
-    body = [
-        f'<rect x="0.5" y="0.5" width="{width - 1}" height="{height - 1}" rx="14" fill="{t["card"]}" '
-        f'stroke="{t["border"]}"/>\n',
-        text(left, 50, "Linux workloads where PACE led", 24, t["text"], 700),
-        text(left, 78, "Median rates on loopback, requests/s or TLS handshakes/s · each group is scaled to its "
-                       "fastest implementation · gateway trials were unpinned", 16, t["muted"]),
-    ]
-    for line_index, line in enumerate(lines):
-        base = top + line_index * row_height + 24 + bar_height
-        bars = sum(len(peers) for *_, peers in line)
-        # Keep at least 28 px between groups; a row with fewer bars gets wider slots, up to 64 px.
-        slot = min(64, (width - 2 * left - 28 * (len(line) + 1)) // bars)
-        spacing = (width - 2 * left - bars * slot) / (len(line) + 1)
-        x = left + spacing
-        body.append(f'<line x1="{left}" y1="{base + 0.5}" x2="{width - left}" y2="{base + 0.5}" '
-                    f'stroke="{t["border"]}" stroke-width="1"/>\n')
-        for label, detail, _, peers in line:
-            peak = max(value for _, value in peers)
-            if any(compact(value) == compact(peers[0][1]) for _, value in peers[1:]):
-                sys.exit(f"{label} ({detail}): a peer's rounded label equals PACE's")
-            for index, (name, value) in enumerate(peers):
+    width, height, margin = 1280, 620, 28
+    body = [f'<rect x="0.5" y="0.5" width="{width-1}" height="{height-1}" rx="14" fill="{t["card"]}" '
+            f'stroke="{t["border"]}"/>\n']
+
+    def label(x, y, value, size, color, slot, weight=400, align="middle", mono=False):
+        # Check each label against its slot with a monospace advance, which is wider than the sans-serif text.
+        # Numbers stay monospace with a fixed advance, so the layout holds when a browser substitutes a font.
+        extent = len(value) * size * 0.61
+        if extent + 4 > slot:
+            raise ValueError(f"chart label {value!r} needs {extent + 4:.1f}px in a {slot:.1f}px slot")
+        extra = f' textLength="{extent:.2f}" lengthAdjust="spacingAndGlyphs"' if mono else ""
+        body.append(text(f"{x:.2f}", f"{y:.2f}", value, size, color, weight, align, MONO if mono else FONT, extra))
+
+    available = width - 2 * margin
+    label(margin, 42, "Linux workloads where PACE led", 23, t["text"], available, 700, "start")
+    units = "Requests/s or TLS handshakes/s" if any(unit == "handshakes/s" for _, _, unit, _ in groups) else "Requests/s"
+    label(margin, 68, f"{units} · independent scales · W = workers · gateway bodies = 4 KiB",
+          15, t["muted"], available, align="start")
+    for row, line in enumerate(lines):
+        if not 6 <= len(line) <= 7 or sum(len(bars) for _, _, _, bars in line) > 20:
+            raise ValueError("comparison chart requires 6–7 groups and at most 20 bars per row")
+        base = 232 + row * 238
+        widths = []
+        for title, detail, _, bars in line:
+            labels = rate_labels(bars)
+            slots = [max(46, len(name) * 12 * .61 + 8, len(value_label) * 13 * .61 + 8)
+                     for (name, _), value_label in zip(bars, labels)]
+            group_width = max(sum(slots), len(title) * 15 * .61 + 6, len(detail) * 13 * .61 + 6)
+            widths.append((group_width, slots, labels))
+        gap = (available - sum(w for w, _, _ in widths)) / (len(line) - 1)
+        if gap < 8:
+            raise ValueError(f"comparison groups too wide, gap {gap:.1f}px")
+        x = margin
+        for (title, detail, _, bars), (group_width, slots, labels) in zip(line, widths):
+            pos = x + (group_width - sum(slots)) / 2
+            peak = bars[0][1]
+            for (name, value), slot, value_label in zip(bars, slots, labels):
+                center = pos + slot / 2
+                length = 124 * value / peak
                 highlight = name == "PACE"
-                center = x + index * slot + slot / 2
-                length = bar_height * value / peak
-                body.append(f'<rect x="{center - bar_width / 2:.1f}" y="{base - length:.1f}" width="{bar_width}" '
-                            f'height="{length:.1f}" rx="4" fill="{t["bar"] if highlight else t["other"]}"/>\n')
-                body.append(text(f"{center:.1f}", f"{base - length - 8:.1f}", compact(value), 13, t["text"],
-                                 700 if highlight else 500, "middle", MONO))
-                body.append(text(f"{center:.1f}", base + 20, name, 13, t["text"] if highlight else t["muted"],
-                                 700 if highlight else 500, "middle"))
-            middle = x + len(peers) * slot / 2
-            body.append(text(f"{middle:.1f}", base + 50, label, 16, t["text"], 700, "middle"))
-            body.append(text(f"{middle:.1f}", base + 72, detail, 13, t["muted"], 400, "middle"))
-            x += len(peers) * slot + spacing
-    body.append(text(left, height - 22, f"PACE {commit} (TCP echo: {echo['version']}, identical on Linux) · "
-                                        f"Intel Xeon E5-2683 v4 guest, 16 vCPUs · Debian 13 · {date} · "
-                                        f"medians of 5 or 9 trials", 14, t["faint"]))
-    summary = "; ".join(f"{label} ({detail}): " + ", ".join(f"{name} {value:,.0f} {unit}" for name, value in peers)
-                        for label, detail, unit, peers in groups)
+                body.append(f'<rect x="{center-15:.2f}" y="{base-length:.2f}" width="30" height="{length:.2f}" '
+                            f'rx="3" fill="{t["bar"] if highlight else t["other"]}"/>\n')
+                label(center, base-length-7, value_label, 13, t["text"], slot, 700 if highlight else 500, mono=True)
+                label(center, base+19, name, 12, t["text"] if highlight else t["muted"], slot)
+                pos += slot
+            center = x + group_width / 2
+            label(center, base+44, title, 15, t["text"], group_width, 700)
+            label(center, base+64, detail, 13, t["muted"], group_width)
+            x += group_width + gap
+    label(margin, height-23, f"PACE {commit} · Xeon E5-2683 v4 · 16 vCPUs · Debian 13 · {date} · "
+          f"{trials[0]}–{trials[1]} valid trials per bar · gateway unpinned", 14, t["faint"], available, align="start")
+    summary = "; ".join(f"{title} ({detail}): " + ", ".join(f"{name} {v:,.0f} {unit}" for name,v in bars)
+                        for title,detail,unit,bars in groups)
     return svg(width, height, f"PACE {commit} on Linux: {summary}", "".join(body))
 
 
@@ -351,7 +385,7 @@ def figures():
         result[f"banner-{theme}.svg"] = banner(theme)
         result[f"numbers-{theme}.svg"] = cards(theme, data)
         result[f"tcp-echo-{theme}.svg"] = tcp_chart(theme, echo)
-        result[f"comparisons-{theme}.svg"] = comparison_chart(theme, campaign, echo)
+        result[f"comparisons-{theme}.svg"] = comparison_chart(theme, campaign)
     return (data["version"], echo["version"], campaign[1]), result
 
 

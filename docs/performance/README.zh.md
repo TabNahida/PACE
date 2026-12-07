@@ -1,4 +1,4 @@
-<!-- source-hash: b935049e90c3 -->
+<!-- source-hash: fe694b908c08 -->
 # 性能
 
 [English](README.md) · [文档](../README.zh.md)
@@ -10,15 +10,13 @@ PACE 公布的每一个数字，连同得出它的方法和背后的原始数据
 | 报告 | 测量内容 | 最新一次 |
 |:--|:--|:--|
 | [运行时与网络热路径](runtime.zh.md) | 任务、yield、post、定时器、取消和就绪通知的开销；路由；工作线程扩展 | PACE 0.6.1，macOS arm64 |
-| [TCP 回显](tcp.zh.md) | PACE、Asio 和 libuv 处理同一回显负载 | `8dcf70cc`，Linux x86_64 和 macOS arm64 |
-| [HTTP 网关](http-gateway.zh.md) | 静态文件、缓存和反向代理，与 nginx 对比 | `72dee849`，Linux x86_64 |
+| [TCP 回显](tcp.zh.md) | Linux 上的 PACE、Asio、libuv、Tokio 和 Go；macOS 上的三种 C/C++ 实现 | Linux `bb662d2a`，macOS `8dcf70cc` |
+| [HTTP 网关](http-gateway.zh.md) | 静态文件、缓存和反向代理，与 nginx 对比 | [`bb662d2a`，Linux x86_64](comparisons.zh.md#http-网关) |
 | [协议](protocols.zh.md) | HTTP/1 响应完成、WebSocket 分帧、HTTP/2 与 HTTP/3 处理函数的并发、QUIC 吞吐量 | Linux x86_64 和 macOS arm64 |
-| [外部实现对比](comparisons.zh.md) | HTTP/1.1–3、QUIC 传输、TLS 握手和 HTTP 网关与其他实现的对比 | `72dee849`，Linux x86_64 |
+| [外部实现对比](comparisons.zh.md) | TCP 与 WebSocket 回显、HTTP/1.1–3、QUIC 传输、TLS 握手和 HTTP 网关 | `bb662d2a`，Linux x86_64 |
 | [历史](history/README.zh.md) | 早期的研究以及由此带来的优化 | |
 
-12 月 6 日的测量在 Linux 上与 1.0 复测对比，在 macOS 上与 rc.1 对比。在 Linux 上，四工作线程通过 HTTP/2 TLS
-发送 4 KiB 正文的速率从 245.4 升至 419.5 千请求/秒。在 Mac 上，PACE 的 TCP 回显吞吐量提高了 9.0%，与 libuv 的
-各轮范围重叠。[Linux 测量记录](../../benchmarks/results/external-perf-2026-12/README.md) · [macOS 基线](../../benchmarks/results/perf-2026-12-macos-arm64/README.md)
+12 月 7 日的 Linux 测量新增了 Rust、Go 和 Node.js 实现，以及 Boost.Beast 和 uWebSockets。报告列出每种实现的中位数和各轮范围，并与 12 月 6 日同一虚拟机上的 PACE 数据对照。macOS 的 TCP 回显及协程数据仍来自 12 月 6 日的 Apple M6 测量。[Linux 测量记录](../../benchmarks/results/external-peers-2026-12/README.zh.md) · [macOS 基线](../../benchmarks/results/perf-2026-12-macos-arm64/README.md)
 
 [12 月 CPU 路径测量](../../benchmarks/results/cpu-paths-2026-12/README.zh.md)在 macOS arm64 和 Linux x86_64 上将
 任务分配、HTTP 解析及 TLS、QUIC 保护与直接父版本对比。报告包含原始试次、两种密码学提供方的构建结果和 CPU 调度原型。

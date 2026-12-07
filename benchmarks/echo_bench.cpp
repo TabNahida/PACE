@@ -236,8 +236,8 @@ private:
 class pace_server final : public server
 {
 public:
-    pace_server()
-        : listener_(context_, {"127.0.0.1", 0})
+    explicit pace_server(std::uint16_t port)
+        : listener_(context_, {"127.0.0.1", port})
     {
         context_.spawn(accept_loop());
         worker_ = std::thread(
@@ -326,8 +326,8 @@ private:
 class asio_server final : public server
 {
 public:
-    asio_server()
-        : acceptor_(context_, {asio::ip::address_v4::loopback(), 0})
+    explicit asio_server(std::uint16_t port)
+        : acceptor_(context_, {asio::ip::address_v4::loopback(), port})
     {
         asio::co_spawn(
             context_,
@@ -433,13 +433,13 @@ class uv_server final : public server
     };
 
 public:
-    uv_server()
+    explicit uv_server(std::uint16_t port)
     {
         check(uv_loop_init(&loop_));
         check(uv_tcp_init(&loop_, &listener_));
         listener_.data = this;
         sockaddr_in endpoint{};
-        check(uv_ip4_addr("127.0.0.1", 0, &endpoint));
+        check(uv_ip4_addr("127.0.0.1", port, &endpoint));
         check(uv_tcp_bind(&listener_, reinterpret_cast<const sockaddr*>(&endpoint), 0));
         check(uv_listen(reinterpret_cast<uv_stream_t*>(&listener_), 1024, on_connection));
         int size = sizeof(endpoint);
@@ -714,22 +714,22 @@ struct options
     unsigned trial = 1;
 };
 
-std::unique_ptr<server> make_server(const std::string& backend)
+std::unique_ptr<server> make_server(const std::string& backend, std::uint16_t port = 0)
 {
     if (backend == "pace")
     {
-        return std::make_unique<pace_server>();
+        return std::make_unique<pace_server>(port);
     }
 #ifdef PACE_HAS_ASIO
     if (backend == "asio")
     {
-        return std::make_unique<asio_server>();
+        return std::make_unique<asio_server>(port);
     }
 #endif
 #ifdef PACE_HAS_LIBUV
     if (backend == "libuv")
     {
-        return std::make_unique<uv_server>();
+        return std::make_unique<uv_server>(port);
     }
 #endif
     throw std::invalid_argument("backend not built: " + backend);
@@ -968,6 +968,7 @@ int main(int argc, char** argv)
     try
     {
         options config;
+        std::uint16_t serve_port = 0;
         for (int i = 1; i < argc; ++i)
         {
             const std::string_view argument = argv[i];
@@ -984,7 +985,7 @@ int main(int argc, char** argv)
             if (argument == "--help")
             {
                 std::cout << "pace_bench --backend pace|asio|libuv [--clients 8] [--requests 5000] "
-                             "[--warmup 500] [--bytes 64] [--timeout-ms 5000] [--trial 1]\n"
+                             "[--warmup 500] [--bytes 64] [--timeout-ms 5000] [--trial 1] [--serve-port PORT]\n"
                              "pace_bench --memory-probe  # diagnostic allocation probe; no network workload\n";
                 return 0;
             }
@@ -996,6 +997,15 @@ int main(int argc, char** argv)
             if (argument == "--backend")
             {
                 config.backend = value;
+            }
+            else if (argument == "--serve-port")
+            {
+                const auto port = integer(value);
+                if (!port || port > 65535)
+                {
+                    throw std::invalid_argument("invalid port");
+                }
+                serve_port = static_cast<std::uint16_t>(port);
             }
             else if (argument == "--clients")
             {
@@ -1031,6 +1041,15 @@ int main(int argc, char** argv)
             || config.bytes > 1048576 || config.timeout_ms < 100 || config.timeout_ms > 60000)
         {
             throw std::invalid_argument("out-of-range benchmark configuration");
+        }
+        if (serve_port)
+        {
+            auto service = make_server(config.backend, serve_port);
+            for (;;)
+            {
+                std::this_thread::sleep_for(std::chrono::seconds(1));
+                service->check_error();
+            }
         }
         benchmark(config);
         return 0;

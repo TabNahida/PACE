@@ -37,17 +37,12 @@ handled 258,567 TCP echoes/s, and the WebSocket probe completed 101,504 round tr
   <a href="docs/performance/comparisons.md">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/comparisons-dark.svg">
-      <img src="docs/assets/readme/comparisons-light.svg" alt="Linux workloads led by PACE 72dee849, as groups of vertical bars: TCP echo against Asio and libuv, HTTP/1.1 through HTTP/3, full and resumed TLS handshakes, cached and uncached proxy, and static files" width="100%">
+      <img src="docs/assets/readme/comparisons-light.svg" alt="Linux cases where PACE bb662d2a led in median throughput, including TCP echo, HTTP/1.1, gateway, HTTP/2 and HTTP/3. Each group includes the fastest measured peer." width="100%">
     </picture>
   </a>
 </p>
 
-The chart shows Linux workloads where PACE 72dee849 had the highest median rate. Each group is scaled to its fastest
-implementation. On epoll, PACE 8dcf70cc served 106,157 TCP echoes/s, against 101,156 for Asio and 91,806 for libuv;
-8dcf70cc differs from 72dee849 only in macOS TCP writes. The other groups are 4 KiB HTTP responses, full and resumed
-TLS 1.3 X25519 ECDSA handshakes, and single-worker io_uring gateway requests.
-[TCP echo latency](docs/performance/tcp.md) and the [full comparison](docs/performance/comparisons.md) cover every
-case, including those where a peer leads or ties.
+The chart shows selected workloads where PACE bb662d2a had the highest median throughput on the Debian 13 Xeon E5-2683 v4 guest. Each group has its own scale and includes the fastest peer measured on that workload. The [full comparison](docs/performance/comparisons.md) gives every case, implementation and trial range.
 
 ## 30-second example
 

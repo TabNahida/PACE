@@ -1,0 +1,4 @@
+Warning: failed to load the default certificates file at /usr/local/share/h2o/ca-bundle.crt. Proxying to HTTPS servers may fail.
+[INFO] raised RLIMIT_NOFILE to 65536
+h2o server (pid:146951) is ready to serve requests with 1 threads
+received SIGTERM, gracefully shutting down

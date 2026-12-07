@@ -1,0 +1,3 @@
+taskset -c 4-7 build/external/go-peer h2-tls 38443 4 $RUN/cert-ecdsa.pem $RUN/key-ecdsa.pem
+taskset -c 8-15 curl -fsS --max-time 5 --resolve localhost:38443:127.0.0.1 --http2 --cacert $RUN/cert-ecdsa.pem -w '%{http_version}' -o $RUN/body https://localhost:38443/64.bin
+taskset -c 8-15 h2load -t 4 -c 64 -m 8 -D 2s -N 4s --alpn-list=h2 --tls13-ciphers TLS_AES_128_GCM_SHA256 --groups=X25519 --log-file $RUN/requests.tsv https://127.0.0.1:38443/64.bin
