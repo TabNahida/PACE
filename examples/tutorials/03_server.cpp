@@ -1,4 +1,4 @@
-#include <pace/http1.hpp>
+#include <pace/http/app.hpp>
 #include <pace/http_client.hpp>
 
 #include <chrono>
@@ -10,7 +10,7 @@ int main()
 {
     try
     {
-        pace::http1::app app;
+        pace::http::app app;
         app.get("/health", [] { return pace::http::text("ok\n"); });
         app.post(
             "/echo",
@@ -33,8 +33,9 @@ int main()
                 co_return http::text("upstream said: " + reply.body, reply.status);
             }
         );
+        app.listen({"127.0.0.1", 8080});
         std::cout << "Listening on http://127.0.0.1:8080\n";
-        app.run(8080);
+        app.run();
     }
     catch (const std::exception& error)
     {

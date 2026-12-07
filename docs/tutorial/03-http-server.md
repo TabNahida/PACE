@@ -2,23 +2,31 @@
 
 [中文](03-http-server.zh.md) · [Learning path](README.md) · [Previous: HTTP requests](02-http-client.md)
 
-This chapter grows [chapter 1](01-install-and-first-program.md)'s server: how routing answers requests, how to
-build a response, and how a handler waits without blocking the server. Keep working in `main.cpp` of the `hello`
+This chapter grows [chapter 1](01-install-and-first-program.md)'s server into `http::app`, PACE's multi-protocol
+server: how routing answers requests, how to build a response, and how a handler waits without blocking the server. Keep working in `main.cpp` of the `hello`
 project. After each change, stop the server, then build and run it again with `xmake -y hello` and
 `xmake run hello`.
 
-## Read the server from the inside out
+## Move to the multi-protocol app
 
 <!-- snippet: tutorial-http-server-start -->
 ```cpp
-pace::http1::app app;
+pace::http::app app;
 app.get("/health", [] { return pace::http::text("ok\n"); });
 app.post("/echo", [](pace::http::request request) { return pace::http::text(std::move(request.body)); });
-app.run(8080);
+app.listen({"127.0.0.1", 8080});
+app.run();
 ```
 
-`http1::app` owns the routes. `app.run(8080)` creates an event loop on this thread, binds `127.0.0.1:8080` and serves
-connections until the process stops. To listen on every interface, pass an endpoint: `app.run({"0.0.0.0", 8080})`.
+Replace `#include <pace/http1.hpp>` with `#include <pace/http/app.hpp>` and `http1::app` with `http::app`. The
+routes stay as they are: both apps have the same `route`, `get`, `post`, `mount` and `proxy` members. Chapter 1's
+`http1::app` serves HTTP/1.1 only; `http::app` can also serve HTTP/2 and HTTP/3 and stop gracefully on a signal.
+
+`http::app` owns the routes, and it separates where it listens from how it runs. `listen` adds a cleartext listener
+on `127.0.0.1:8080`; to listen on every interface, pass `{"0.0.0.0", 8080}`. `run` binds every listener, serves
+them on this thread and stops gracefully on Ctrl-C or `SIGTERM`, finishing the requests in flight. When the
+package enables `http2`, the same listener also accepts HTTP/2 without TLS:
+`curl --http2-prior-knowledge http://127.0.0.1:8080/health` uses it.
 
 A handler may take the `http::request` or nothing at all, and returns an `http::response`. `http::text`,
 `http::html` and `http::json` make a response with the matching content type from a string you already have;
@@ -105,7 +113,7 @@ With every change of this chapter, `main.cpp` reads:
 
 <!-- program: examples/tutorials/03_server.cpp -->
 ```cpp
-#include <pace/http1.hpp>
+#include <pace/http/app.hpp>
 #include <pace/http_client.hpp>
 
 #include <chrono>
@@ -117,7 +125,7 @@ int main()
 {
     try
     {
-        pace::http1::app app;
+        pace::http::app app;
         app.get("/health", [] { return pace::http::text("ok\n"); });
         app.post(
             "/echo",
@@ -140,8 +148,9 @@ int main()
                 co_return http::text("upstream said: " + reply.body, reply.status);
             }
         );
+        app.listen({"127.0.0.1", 8080});
         std::cout << "Listening on http://127.0.0.1:8080\n";
-        app.run(8080);
+        app.run();
     }
     catch (const std::exception& error)
     {
@@ -162,17 +171,20 @@ through the signal handling that [chapter 9](09-graceful-shutdown.md) explains.
 
 ## Set deadlines for streaming routes
 
-Pass the router directly to `http1::serve(listener, routes, options)` with an `http1::server_options`. The
-defaults are finite: `header_timeout` (60 s) bounds the wait for each request head, so it also closes an idle
+`listen` takes an `http::listen_options` as its second argument. Its `http1` member is an
+`http1::server_options`, which holds the HTTP/1 limits and timeouts. The defaults are finite: `header_timeout` (60 s) bounds the wait for each request head, so it also closes an idle
 keep-alive connection, and `request_timeout` (5 min) bounds receiving a request, including the route's reads from
 `body_reader`. `write_timeout` is empty by default, so a long-lived response such as server-sent events is not cut
-off; set it to bound the full response lifetime. Set a timeout to `std::nullopt` to disable it. [HTTP/1 server options](../reference/http1/server.md#server_options)
+off; set it to bound the full response lifetime. Set a timeout to `std::nullopt` to disable it.
+[Listener options](../reference/http/app.md#listen_options), [HTTP/1 server options](../reference/http1/server.md#server_options)
 
 ## Add HTTPS
 
-Serving HTTPS needs a certificate and the `tls = true` package config. [Chapter 10](10-tls-and-dns.md) sets up TLS with local
-test certificates; [HTTP recipes](../guides/http-recipes.md) then shows the HTTPS server and also covers connection
+Serving HTTPS needs a certificate and the `tls = true` package config. Then `app.certificate(chain, key)` and
+`app.listen_tls(endpoint)` add a TLS listener that serves HTTP/1.1 and, with `http2`, HTTP/2; with `http3`, its
+options can add HTTP/3 on the same port number. [Chapter 10](10-tls-and-dns.md) sets up TLS with local test certificates; [HTTP recipes](../guides/http-recipes.md) then shows the HTTPS server and also covers connection
 reuse, deadlines, body limits, streamed responses and the client close policy, for when your application needs them.
-[HTTP/1](../reference/http1/README.md) and [routing](../reference/http/router.md) list the full contracts.
+The [multi-protocol server](../reference/http/app.md), [HTTP/1](../reference/http1/README.md) and
+[routing](../reference/http/router.md) references list the full contracts.
 
 Next: [4. Tasks and timers](04-tasks-and-timers.md)

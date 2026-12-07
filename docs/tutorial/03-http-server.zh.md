@@ -1,21 +1,24 @@
-<!-- source-hash: c88044935ab9 -->
+<!-- source-hash: 7503b347b2ed -->
 # 3. 构建 HTTP 服务器
 
 [English](03-http-server.md) · [学习路线](README.zh.md) · [上一章：HTTP 请求](02-http-client.zh.md)
 
-本章扩展[第 1 章](01-install-and-first-program.zh.md)的服务器：路由如何应答请求，如何构造响应，以及处理函数如何在不阻塞服务器的前提下等待。继续修改 `hello` 项目的 `main.cpp`。每次修改后，先停止服务器，再用 `xmake -y hello` 和 `xmake run hello` 重新构建并运行。
+本章把[第 1 章](01-install-and-first-program.zh.md)的服务器改为 PACE 的多协议服务器 `http::app`，并介绍路由如何应答请求、如何构造响应，以及处理函数如何在不阻塞服务器的前提下等待。继续修改 `hello` 项目的 `main.cpp`。每次修改后，先停止服务器，再用 `xmake -y hello` 和 `xmake run hello` 重新构建并运行。
 
-## 由内而外读懂服务器
+## 改用多协议 app
 
 <!-- snippet: tutorial-http-server-start -->
 ```cpp
-pace::http1::app app;
+pace::http::app app;
 app.get("/health", [] { return pace::http::text("ok\n"); });
 app.post("/echo", [](pace::http::request request) { return pace::http::text(std::move(request.body)); });
-app.run(8080);
+app.listen({"127.0.0.1", 8080});
+app.run();
 ```
 
-`http1::app` 拥有路由。`app.run(8080)` 在当前线程上创建事件循环，绑定 `127.0.0.1:8080`，并持续处理连接直到进程停止。要监听所有网络接口，传入一个端点：`app.run({"0.0.0.0", 8080})`。
+把 `#include <pace/http1.hpp>` 换成 `#include <pace/http/app.hpp>`，把 `http1::app` 换成 `http::app`。路由保持不变：两种 app 有相同的 `route`、`get`、`post`、`mount` 和 `proxy` 成员。第 1 章的 `http1::app` 只支持 HTTP/1.1；`http::app` 还能提供 HTTP/2 和 HTTP/3，并在收到信号时平滑停止。
+
+`http::app` 拥有路由，并把在哪里监听和如何运行分开。`listen` 在 `127.0.0.1:8080` 上添加一个明文监听器；要监听所有网络接口，传入 `{"0.0.0.0", 8080}`。`run` 绑定所有监听器，在当前线程上提供服务，按 Ctrl-C 或收到 `SIGTERM` 时处理完进行中的请求再平滑停止。包启用 `http2` 时，同一个监听器还接受不加密的 HTTP/2：`curl --http2-prior-knowledge http://127.0.0.1:8080/health` 就会使用它。
 
 处理函数可以接受 `http::request`，也可以不带参数，返回一个 `http::response`。`http::text`、`http::html` 和 `http::json` 用你已有的字符串生成带相应内容类型的响应；`json` 不会替你做任何序列化。
 
@@ -86,7 +89,7 @@ app.get(
 
 <!-- program: examples/tutorials/03_server.cpp -->
 ```cpp
-#include <pace/http1.hpp>
+#include <pace/http/app.hpp>
 #include <pace/http_client.hpp>
 
 #include <chrono>
@@ -98,7 +101,7 @@ int main()
 {
     try
     {
-        pace::http1::app app;
+        pace::http::app app;
         app.get("/health", [] { return pace::http::text("ok\n"); });
         app.post(
             "/echo",
@@ -121,8 +124,9 @@ int main()
                 co_return http::text("upstream said: " + reply.body, reply.status);
             }
         );
+        app.listen({"127.0.0.1", 8080});
         std::cout << "Listening on http://127.0.0.1:8080\n";
-        app.run(8080);
+        app.run();
     }
     catch (const std::exception& error)
     {
@@ -140,15 +144,15 @@ int main()
 
 ## 给流式路由设置截止时间
 
-调用 `http1::serve(listener, routes, options)`，直接传入路由器和 `http1::server_options` 类型的选项。
+`listen` 的第二个参数是 `http::listen_options`，其中的 `http1` 成员是 `http1::server_options`，保存 HTTP/1 的限制和期限。
 默认期限都是有限的：`header_timeout`（60 秒）限制等待每个请求头的时间，因此也会关闭空闲的 keep-alive 连接；
 `request_timeout`（5 分钟）限制接收一个请求的时间，包括路由通过 `body_reader` 读取正文。`write_timeout`
 默认为空，因此服务器发送事件等长时间响应不会被截断；需要限制整个响应的时长时再设置它。把某个期限设为
 `std::nullopt` 即可禁用。
-[HTTP/1 服务器选项](../reference/http1/server.zh.md#server_options)
+[监听器选项](../reference/http/app.zh.md#listen_options)、[HTTP/1 服务器选项](../reference/http1/server.zh.md#server_options)
 
 ## 添加 HTTPS
 
-提供 HTTPS 需要证书和 `tls = true` 包 config。[第 10 章](10-tls-and-dns.zh.md)用本地测试证书配置 TLS；之后 [HTTP 实用配方](../guides/http-recipes.zh.md)给出 HTTPS 服务器，并涵盖连接复用、截止时间、body 限制、流式响应和客户端关闭策略，供应用需要时查阅。完整约定见 [HTTP/1](../reference/http1/README.zh.md) 和[路由](../reference/http/router.zh.md)。
+提供 HTTPS 需要证书和 `tls = true` 包 config。之后用 `app.certificate(chain, key)` 和 `app.listen_tls(endpoint)` 添加 TLS 监听器，它提供 HTTP/1.1，启用 `http2` 时还提供 HTTP/2；启用 `http3` 后，其选项还可以在同一端口号上加上 HTTP/3。[第 10 章](10-tls-and-dns.zh.md)用本地测试证书配置 TLS；之后 [HTTP 实用配方](../guides/http-recipes.zh.md)给出 HTTPS 服务器，并涵盖连接复用、截止时间、body 限制、流式响应和客户端关闭策略，供应用需要时查阅。完整约定见[多协议服务器](../reference/http/app.zh.md)、[HTTP/1](../reference/http1/README.zh.md) 和[路由](../reference/http/router.zh.md)参考。
 
 下一章：[4. 任务与定时器](04-tasks-and-timers.zh.md)

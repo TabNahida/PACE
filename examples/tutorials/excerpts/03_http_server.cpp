@@ -1,6 +1,6 @@
 // The excerpts of tutorial chapter 3 (docs/tutorial/03-http-server.md), compiled by scripts/check_snippets.py.
 // examples/tutorials/03_server.cpp is the complete program they add up to.
-#include <pace/http1.hpp>
+#include <pace/http/app.hpp>
 #include <pace/http_client.hpp>
 
 #include <chrono>
@@ -8,16 +8,17 @@
 void read_the_server()
 {
     // [doc:tutorial-http-server-start]
-    pace::http1::app app;
+    pace::http::app app;
     app.get("/health", [] { return pace::http::text("ok\n"); });
     app.post("/echo", [](pace::http::request request) { return pace::http::text(std::move(request.body)); });
-    app.run(8080);
+    app.listen({"127.0.0.1", 8080});
+    app.run();
     // [doc:end]
 }
 
 namespace http = pace::http;
 
-void add_routes(pace::http1::app& app)
+void add_routes(pace::http::app& app)
 {
     // [doc:tutorial-http-server-echo]
     app.post(

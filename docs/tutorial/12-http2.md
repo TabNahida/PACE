@@ -40,7 +40,7 @@ int main()
 }
 ```
 
-The router and the response helpers are the ones `http1::app` uses for HTTP/1 in [chapter 3](03-http-server.md).
+The router and the response helpers are the ones `http::app` uses in [chapter 3](03-http-server.md).
 `serve_connection` takes one accepted connection and serves HTTP/2 on it until the peer disconnects. This exercise
 exits after that connection; `http2::serve(listener, routes)` accepts connections in a loop.
 
