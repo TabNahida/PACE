@@ -4,7 +4,7 @@
 
 ## Overview
 
-Enable the `dns` config (`dns = true`) for the native asynchronous stub resolver. It consults numeric addresses
+Enable the `dns` config (`dns = true`) for PACE's asynchronous stub resolver. It consults numeric addresses
 and the hosts file for address lookups, then asks the configured recursive servers. Network I/O, retries and
 deadlines run on the reactor. Reading system configuration and the hosts file is synchronous.
 
@@ -157,8 +157,8 @@ plaintext port and port 53. See [RFC 7858](https://www.rfc-editor.org/rfc/rfc785
 
 - **Strict (default)**. Set `options.upstream = dns::dns_over_tls("resolver.example", tls_config)`. The third
   argument, `dns::dot_options`, holds `profile` (`privacy_profile::strict` by default) and `plaintext_port`.
-  Every connection must authenticate the configured TLS name. The native engine uses system trust by default.
-  Use `tls::config::trust` for private CA roots or the native TLS pin or verification callback for a custom trust
+  Every connection must authenticate the configured TLS name. PACE TLS uses system trust by default.
+  Use `tls::config::trust` for private CA roots or the TLS pin or verification callback for a custom trust
   policy. TLS authentication or connection failure can exhaust the lookup's retries and fails the lookup.
 - **Opportunistic (explicit opt-in)**. Pass `{.profile = dns::privacy_profile::opportunistic}` as the third argument. With a
   peer name and verification enabled, the resolver attempts authenticated TLS and retries without verification if
@@ -179,7 +179,7 @@ the local idle cap, and a zero timeout closes the connection after the reply. An
 
 ## DNS over HTTPS
 
-Enable `dns` and native TLS, with `http2 = true, tls = true` for HTTP/2 and `http3 = true` for HTTP/3.
+Enable `dns` and `tls`, with `http2 = true, tls = true` for HTTP/2 and `http3 = true` for HTTP/3.
 Set `options.upstream` to `dns::dns_over_https("https://resolver.example/dns-query{?dns}", tls_config)`.
 The HTTPS host identifies the peer for certificate verification. `resolver_options::servers` can supply numeric addresses.
 If it is empty, DNS queries use a background system lookup to bootstrap the HTTPS host. Callers can stop

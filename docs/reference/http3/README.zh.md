@@ -1,4 +1,4 @@
-<!-- source-hash: 339f14174a7e -->
+<!-- source-hash: d4e53c2c515e -->
 # HTTP/3
 
 [English](README.md) · [参考](../README.zh.md)
@@ -292,7 +292,7 @@ context 中调用时会抛出 `std::logic_error`。
 
 使用 [`http::client`](../http/clients.zh.md#http3-发现与回退) 可通过 Alt-Svc 或 HTTPS 记录发现 HTTP/3。
 连接池选择最先就绪的连接，因此 QUIC 需要获得足够的流额度，才能开启控制流和 QPACK 流。
-原生 QUIC TLS 后端支持相同配置时继承 TCP 的信任策略，否则连接池使用 TCP，除非调用方设置了
+QUIC 的 TLS 能应用相同配置时继承 TCP 的信任策略，否则连接池使用 TCP，除非调用方设置了
 `http3_tls`。所有可用 DNS 绑定都提供 ECH 时，需要支持 ECH 的路径。
 连接池以原始 HTTPS 主机验证替代服务，在 QUIC 失败或收到 HTTP 421 后可通过 TCP 重试符合条件的请求。
 通过 `pool_options::http3_transport` 设置连接池访问源站时的 QUIC 传输选项。
@@ -360,7 +360,7 @@ context 中调用时会抛出 `std::logic_error`。
 | `max_control_bytes` | 64 KiB | 256 字节–16 MiB |
 | URL 客户端信任 | 系统信任库，ALPN `h3` | |
 
-原生引擎收发 QPACK 动态表指令。达到本地阻塞字节预算时，引擎仅用 `H3_EXCESSIVE_LOAD` 重置受影响的流。
+PACE 收发 QPACK 动态表指令。达到本地阻塞字节预算时，引擎仅用 `H3_EXCESSIVE_LOAD` 重置受影响的流。
 超过通告的阻塞流数上限属于连接错误。
 
 两种引擎都按 Priority 字段和 PRIORITY_UPDATE（RFC 9218）调度响应，每发送 64 KiB 就给等待中的低优先级流一次机会。已结束流的优先级更新会被忽略。
@@ -375,7 +375,7 @@ CONNECTION_CLOSE 写入套接字后才完成。如果它先被取消，例如期
 
 [流式路由](../http/router.zh.md)的请求读取和响应写出都受流量控制约束。客户端收到对端的
 `STOP_SENDING(H3_NO_ERROR)` 时停止上传，并继续读取响应直到 FIN。其他情况下，一次性客户端即使先收到
-响应，也会等待上传完成。QUIC 后端支持时，流式服务端处理器提前拒绝请求会通知客户端停止上传。
+响应，也会等待上传完成。流式服务端处理器提前拒绝请求时会通知客户端停止上传。
 
 请求流重置会取消其处理器，已缓冲的正文仍计入预算，直到处理器退出。处理器在发送响应头前失败时会在该流上返回
 500，发送响应头后失败时会以 `H3_INTERNAL_ERROR` 重置该流。取消使用 `H3_REQUEST_CANCELLED`。

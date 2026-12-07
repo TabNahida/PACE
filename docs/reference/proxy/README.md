@@ -87,7 +87,7 @@ BIND first returns the listening address. Await `receive_reply(connection.transp
 UDP ASSOCIATE uses the declared client UDP endpoint or a wildcard. Pass the connection to `udp_association::attach`,
 or await `chain.associate()`. Use `send_to(bytes, target, mtu)` and `receive_from()` for complete datagrams.
 The association owns its control connections and its local socket. Closing either end of a control connection
-ends the association. The native QUIC injected packet policy can send via `send_to` and feed received datagrams
+ends the association. QUIC's injected packet policy can send via `send_to` and feed received datagrams
 to `inject`. `local_endpoint()` supplies the bound UDP port.
 To declare a concrete client endpoint, bind a socket on the control connection's context before calling `open`.
 Pass its address and port to `open` and move the same socket into `udp_association::attach(connection, socket)`.

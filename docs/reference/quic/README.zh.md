@@ -1,4 +1,4 @@
-<!-- source-hash: 05d7366b8207 -->
+<!-- source-hash: 463a089ec7bb -->
 # QUIC
 
 [English](README.md) · [参考](../README.zh.md)
@@ -15,7 +15,7 @@
 PACE 在 UDP 套接字上实现 QUIC v1 和 v2，接受数字 IPv4 和 IPv6 端点。启用 QUIC 会自动构建 PACE TLS 1.3，
 并使用选定的密码学提供方。构建定义 `PACE_HAS_QUIC`，C++ 命名模块是 `pace.quic`。[DNS 解析](../dns/README.zh.md)
 
-## 原生传输
+## 传输
 
 接收端直接扩展连续的 ACK 区间。乱序包仍可合并相邻区间，重复包号在 ECN 反馈中只计一次。
 每条流直接持有首个可读片段的缓冲区，第二个片段需要等待时才分配接收队列。
@@ -85,7 +85,7 @@ CUBIC 和 NewReno 按实测的平滑 RTT 计算发送速率，计算时 RTT 的�
 套接字时，在端口适配器后传入。每个新绑定的套接字复制这份配置。多个端口需要共用可变状态时，
 由策略保存共享状态。`encode` 和 `decode` 均可改变 UDP 载荷长度，返回 false 会丢弃该包。
 
-原生连接分别协商两个方向的 RFC 9221 DATAGRAM。在连接或监听前，用
+连接分别协商两个方向的 RFC 9221 DATAGRAM。在连接或监听前，用
 `transport_options::max_datagram_frame_size` 设置可接收的帧大小（含帧头，默认 65,527 字节，0 表示关闭接收）。
 连接建立后，`max_datagram_size()` 返回可发送的最大载荷，对端未提供 DATAGRAM 时为 0。`send_datagram(bytes)` 将一条消息入队，
 `co_await receive_datagram()` 返回一条拥有独立缓冲区的消息。发送遵循拥塞控制和速率限制，丢失后不重传。
@@ -110,7 +110,7 @@ CUBIC 和 NewReno 按实测的平滑 RTT 计算发送速率，计算时 RTT 的�
 
 ### 连接迁移与 NAT rebinding
 
-原生客户端可以在流保持打开时更换本地 UDP 端点。传入本地 IP 地址，端口填零可让系统分配可用端口。
+客户端可以在流保持打开时更换本地 UDP 端点。传入本地 IP 地址，端口填零可让系统分配可用端口。
 
 ```cpp
 co_await connection.rebind({"127.0.0.1", 0});
@@ -133,7 +133,7 @@ auto bound = connection.local_endpoint();
 再调用 `migrate(connection.local_endpoint(), address)` 迁移。其他连接仍使用原端口。
 
 当服务端观察到客户端 UDP 地址变化时，会自动验证新路径，包括 NAT 更换外部端口的情况。
-服务端可在监听前在传输选项中设置 `active_migration = false`。此时原生客户端调用 `rebind`、`hop_ports`，
+服务端可在监听前在传输选项中设置 `active_migration = false`。此时客户端调用 `rebind`、`hop_ports`，
 或用 `migrate` 迁移到非首选地址时，会得到 `operation_not_supported`；使用原 CID 的 NAT 端口变化仍可完成验证。
 路径策略的 `accept` 返回 false 时，`migrate` 和 `add_path` 报告 `permission_denied`。IP 地址改变时会重置 RTT 和
 拥塞控制估计值，仅端口改变时保留这些估计值。
@@ -226,7 +226,7 @@ using listener_type = pace::quic::basic_listener<standby>;
 
 ### 路径 MTU 探测
 
-握手确认后，原生传输层在每条已验证路径上发送加密的 PING，用 PADDING 填充到指定的 UDP 载荷大小。
+握手确认后，传输层在每条已验证路径上发送加密的 PING，用 PADDING 填充到指定的 UDP 载荷大小。
 只有在该路径的包号空间内覆盖探测包号的 ACK 才能确认这个大小。`connection.statistics().path_mtu` 返回当前路径的
 UDP 载荷上限，单位为字节，不含 IP 和 UDP 头。`connection.max_datagram_size()` 以可用路径中最大的 MTU 为基础，扣除 QUIC
 封装开销，并受对端 DATAGRAM 帧上限约束。在连接或监听前设置接收端的
@@ -250,7 +250,7 @@ qlog 的 `quic:mtu_updated` 通过元组标识路径，并记录新估计值、�
 
 ### 显式拥塞通知（ECN）
 
-原生后端会在每条活动的 IPv4 或 IPv6 路径上，用 ECT(0) 标记需要对端确认的普通 1-RTT 包。
+PACE 会在每条活动的 IPv4 或 IPv6 路径上，用 ECT(0) 标记需要对端确认的普通 1-RTT 包。
 试探最多标记十个包，最长持续三个探测超时周期（PTO）。握手确认前的试探时限也计入对端的最大 ACK 延迟。
 纯 ACK、路径验证包、MTU 探测包和 PTO 探测包保持未标记。接收端按包号空间分别累计 ECT(0)、ECT(1) 和 CE，并通过 ACK_ECN 回报。
 同一 UDP 数据报中合并的多个 QUIC 包分别计数，重复包只计一次。
@@ -358,7 +358,7 @@ pace::quic::listener listen_traced(
 拥塞控制器的状态变化和 TLS 密钥代际。包记录保留长度和帧元数据，省略载荷字节、流量密钥和令牌内容。
 多路径连接中，路径相关事件按[上文](#数据调度与故障切换)所述携带路径 ID。
 
-原生格式使用 [qlog 主 schema 第 15 版](https://www.ietf.org/archive/id/draft-ietf-quic-qlog-main-schema-15.html)
+qlog 输出遵循 [qlog 主 schema 第 15 版](https://www.ietf.org/archive/id/draft-ietf-quic-qlog-main-schema-15.html)
 和 [QUIC 事件第 14 版](https://www.ietf.org/archive/id/draft-ietf-quic-qlog-quic-events-14.html)。
 对于使用 0.3 导入器的 qvis 版本，在仓库根目录执行以下命令，然后用 qvis 打开 `view.sqlog`。
 
@@ -625,7 +625,7 @@ public:
   主题备用名称。空名称、含 NUL 的名称和端口 0 会被拒绝。`transport_options::handshake_timeout` 和外层边界限制握手时长。
   `connect()` 失败后连接即被关闭。
 - `connect_early(peer, expected_name, request)` 和 `connect_early_batch(peer, expected_name, requests, end)` 像
-  `connect()` 一样建立连接，并在 0-RTT 中发送可安全重放的请求，见[原生传输](#原生传输)。
+  `connect()` 一样建立连接，并在 0-RTT 中发送可安全重放的请求，见[传输](#传输)。
 - `resumed()`、`ech_accepted()` 和 `early_data_accepted()` 分别报告握手是否恢复了会话、是否使用了 ECH、早期数据是否被接受。
 - `negotiated_version()` 返回使用中的版本；握手前返回 `std::nullopt`。
 - `open_stream(type)` 打开一个流，在达到对端的流数量上限时等待。打开流本身不发送任何数据：对端在收到它的
@@ -635,7 +635,7 @@ public:
 - `accept_stream()` 等待对端打开的下一个流。流在其第一批数据或 FIN 到达时才可见；不同流的到达顺序不构成
   顺序保证。
 - `max_datagram_size()`、`send_datagram(data)` 和 `receive_datagram()` 收发不可靠的 DATAGRAM 消息，上限和错误见
-  [原生传输](#原生传输)。
+  [传输](#传输)。
 - `statistics()` 返回 `transport_statistics` 快照；`statistics(path_id)` 返回一条路径的 `path_statistics`，
   路径未知、正在验证或已放弃时返回 `std::nullopt`。
 - `can_update_keys()`、`update_keys()` 和 `rotate_connection_id()` 用于发起密钥更新，以及切换到对端签发的新连接 ID。

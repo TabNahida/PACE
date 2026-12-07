@@ -4,7 +4,8 @@
 
 ## Overview
 
-`http1::app` collects routes, static directories and reverse proxies, then serves them over HTTP/1: on the calling
+`http1::app` is the small HTTP/1-only application, not a reduced form of `http::app`. It collects routes, static
+directories and reverse proxies, then serves them over HTTP/1: on the calling
 thread with `run`, on several worker threads with `run_workers`, or as a task on a context you already run with
 `serve`.
 

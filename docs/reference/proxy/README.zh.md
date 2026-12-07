@@ -1,4 +1,4 @@
-<!-- source-hash: 21fe55bc9b3d -->
+<!-- source-hash: b0313b44c73d -->
 # SOCKS5 与出站代理链
 
 [English](README.md) · [参考手册](../README.zh.md) · [客户端与服务端教程](../../tutorial/15-socks5.zh.md)
@@ -74,7 +74,7 @@ HTTP CONNECT 交换。
 `receive_reply(connection.transport)` 获取已接入的对端。UDP ASSOCIATE 使用声明的客户端 UDP 端点或通配地址。
 将控制连接传给 `udp_association::attach`，也可以直接等待 `chain.associate()`。用 `send_to(bytes, target, mtu)`
 与 `receive_from()` 收发完整数据报。关联拥有控制连接和本地套接字，任一控制连接关闭时，关联随之结束。
-原生 QUIC 的注入式收发策略可以通过 `send_to` 发送，并把收到的数据报交给 `inject`。`local_endpoint()` 返回绑定的端口。
+QUIC 的注入式收发策略可以通过 `send_to` 发送，并把收到的数据报交给 `inject`。`local_endpoint()` 返回绑定的端口。
 若要声明具体的客户端端点，先在控制连接所在的反应器上绑定 UDP 套接字，再将其地址和端口传给 `open`。
 调用 `udp_association::attach(connection, socket)` 时移入同一个套接字。
 多跳链路的 `send_to` 会算入每跳 SOCKS 头和保护封装的开销，然后在最后一跳分片。每次发送最多 127 个包，

@@ -22,7 +22,7 @@ need `dns = true`. The library `pace_http1` also contains the [gateway services]
 | This page | How HTTP/1 writes and reads messages, `limits`, framing rules and errors shared by server and client |
 | [Server](server.md) | `serve`, `serve_connection`, `server_options`, admission, streaming responses, timeouts |
 | [Client](client.md) | `connection`, `secure_connection`, `client_options`, one-shot calls, URL calls, HTTPS overloads |
-| [Application](app.md) | `http1::app`: routes, mounts, proxies and running a server in a few lines |
+| [Application](app.md) | `http1::app`: an HTTP/1-only server with routes, mounts and proxies in a few lines; [`http::app`](../http/app.md) adds HTTP/2, HTTP/3, TLS listeners and sites |
 
 The clients and buffered handlers exchange complete messages. Streamed bodies, informational responses sent by
 the server, `CONNECT` tunnels and `Upgrade` are available only to [streaming handlers](server.md#streaming-a-response)

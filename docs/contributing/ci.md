@@ -24,7 +24,7 @@ and on pull requests, and can be started by hand.
 | Documentation | `docs.yml` | Translations, structure, links, reference coverage and README figures checked; site built with `mkdocs build --strict` and published to GitHub Pages from `main` once Pages is enabled |
 | Fuzz | `fuzz.yml` | libFuzzer on protocol parsers; seed corpus replay on Linux, macOS and Windows |
 | Interop | `interop.yml` | curl, `openssl s_client` and h2spec against PACE servers |
-| Native QUIC interop | `quic-interop.yml` | Manual run of 22 upstream cases with PACE in both roles against five pinned endpoints. Each job archives its runner JSON and case logs. |
+| QUIC interop matrix | `quic-interop.yml` | Manual run of 22 upstream cases with PACE in both roles against five pinned endpoints. Each job archives its runner JSON and case logs. |
 | Benchmark baseline | `baseline.yml` | Manual: every benchmark suite for one revision, raw results as artifacts |
 | Network and runtime performance | `network-performance.yml`, `runtime-performance.yml` | Manual or on measurement branches: paired comparisons on hosted runners |
 
@@ -47,13 +47,13 @@ emulation.
 | Ubuntu 24.04 | i386, 32-bit process on x86_64 Linux | GCC multilib, C++20 | All | epoll |
 | macOS 15 Intel | x86_64 | Apple Clang, C++20 | All | kqueue |
 | macOS 15 | arm64 | Apple Clang, C++20 | All | kqueue |
-| Windows 2025 | x64 | MSVC, C++20 | All with native QUIC | IOCP |
-| Windows 2025 | x86 | MSVC, C++20 | All with native QUIC | WSAPoll |
-| Windows 11 ARM | arm64 | MSVC, C++20 | All with native QUIC | IOCP |
+| Windows 2025 | x64 | MSVC, C++20 | All | IOCP |
+| Windows 2025 | x86 | MSVC, C++20 | All | WSAPoll |
+| Windows 11 ARM | arm64 | MSVC, C++20 | All | IOCP |
 | FreeBSD 14.3 VM | x86_64 | Clang, C++20 | All | kqueue |
 
-“All” means HTTP1, WebSocket, TLS, DNS, QUIC, HTTP2 and HTTP3. Windows jobs select the native QUIC backend and
-check the configuration error for the POSIX-only backends. The Windows ARM64 job also runs the independent
+“All” means HTTP1, WebSocket, TLS, DNS, QUIC, HTTP2 and HTTP3. Windows jobs also check that the removed
+`--quic_backend`, `--http2_backend` and `--http3_backend` options fail with their replacement. The Windows ARM64 job also runs the independent
 [OpenSSL diagnostic](windows-arm64-openssl.md) and keeps its symbols as an artifact.
 
 Three more Linux jobs in `ci.yml` cover what the matrix does not:

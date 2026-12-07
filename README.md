@@ -34,30 +34,20 @@ handled 258,567 TCP echoes/s, and the WebSocket probe completed 101,504 round tr
 [macOS baseline](benchmarks/results/perf-2026-12-macos-arm64/README.md)
 
 <p align="center">
-  <a href="docs/performance/tcp.md">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/tcp-echo-dark.svg">
-      <img src="docs/assets/readme/tcp-echo-light.svg" alt="Linux epoll TCP echo at PACE 8dcf70cc. Median requests/s and p50 and p99 latency for PACE, Asio and libuv" width="100%">
-    </picture>
-  </a>
-</p>
-
-On the Debian 13 Xeon guest, PACE 8dcf70cc served 106,157 TCP echoes/s on epoll. Asio served 101,156 and libuv
-91,806 using the same eight clients and 64-byte messages. The chart shows median throughput and p50 and p99 latency
-over five trials. [TCP echo measurements](docs/performance/tcp.md)
-
-<p align="center">
   <a href="docs/performance/comparisons.md">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/comparisons-dark.svg">
-      <img src="docs/assets/readme/comparisons-light.svg" alt="Linux workloads led by PACE 72dee849. HTTP/1.1 through HTTP/3, full and resumed TLS handshakes, cached and uncached proxy, and static files" width="100%">
+      <img src="docs/assets/readme/comparisons-light.svg" alt="Linux workloads led by PACE 72dee849, as groups of vertical bars: TCP echo against Asio and libuv, HTTP/1.1 through HTTP/3, full and resumed TLS handshakes, cached and uncached proxy, and static files" width="100%">
     </picture>
   </a>
 </p>
 
-The chart shows Linux workloads where PACE 72dee849 had the highest median rate. It includes 4 KiB HTTP
-responses, full and resumed TLS 1.3 X25519 ECDSA handshakes, and single-worker io_uring gateway requests.
-The [full comparison](docs/performance/comparisons.md) covers every case, including those where a peer leads or ties.
+The chart shows Linux workloads where PACE 72dee849 had the highest median rate. Each group is scaled to its fastest
+implementation. On epoll, PACE 8dcf70cc served 106,157 TCP echoes/s, against 101,156 for Asio and 91,806 for libuv;
+8dcf70cc differs from 72dee849 only in macOS TCP writes. The other groups are 4 KiB HTTP responses, full and resumed
+TLS 1.3 X25519 ECDSA handshakes, and single-worker io_uring gateway requests.
+[TCP echo latency](docs/performance/tcp.md) and the [full comparison](docs/performance/comparisons.md) cover every
+case, including those where a peer leads or ties.
 
 ## 30-second example
 
@@ -84,13 +74,14 @@ int main()
 
 <!-- program: examples/tutorials/00_readme_server.cpp -->
 ```cpp
-#include <pace/http1.hpp>
+#include <pace/http/app.hpp>
 
 int main()
 {
-    pace::http1::app app;
+    pace::http::app app;
     app.get("/hello", [] { return pace::http::text("Hello from PACE\n"); });
-    app.run(8080);
+    app.listen({"127.0.0.1", 8080});
+    app.run();
 }
 ```
 
@@ -99,8 +90,10 @@ int main()
 </table>
 
 The client call blocks its thread with a 30-second default deadline and returns an owned response; inside a
-coroutine, `co_await pace::http::async_get(url)` does the same without blocking. The server runs its event loop on
-the calling thread until stopped. Both need only the package's default modules.
+coroutine, `co_await pace::http::async_get(url)` does the same without blocking. The server is `http::app`, PACE's
+multi-protocol server: this listener speaks HTTP/1.1, and also HTTP/2 without TLS (h2c) when the package enables
+`http2`. `listen_tls` adds TLS listeners with HTTP/2 and, with `http3`, HTTP/3 on the same port number. `run` serves
+on the calling thread and stops gracefully on Ctrl+C. Both programs need only the package's default modules.
 [Write them step by step →](docs/tutorial/02-http-client.md)
 
 ## Modules
@@ -120,11 +113,11 @@ way Boost's libraries are; `<pace/pace.hpp>` brings in every enabled module.
 | [HTTP/2](docs/reference/http2/README.md) | `<pace/http2.hpp>` | net, http | `http2 = true` | PACE |
 | [HTTP/3](docs/reference/http3/README.md) | `<pace/http3.hpp>` | quic, http | `http3 = true` | PACE |
 | [WebSocket](docs/reference/websocket/README.md) | `<pace/websocket.hpp>` | net | `websocket`, default on | PACE |
-| [Gateway](docs/reference/gateway/README.md) | `<pace/gateway.hpp>` | http1 | with HTTP/1.1 | PACE: static files, reverse proxy, cache, balancing |
+| [Gateway](docs/reference/gateway/README.md) | `<pace/gateway.hpp>` | http1 | with HTTP/1.1 | PACE: multi-protocol server `http::app`, static files, reverse proxy, cache, balancing |
 
 **On the way to 1.0:** TLS 1.2/1.3, QUIC, HTTP/2, HTTP/3 and DNS are implemented in PACE. TLS uses OpenSSL or AWS-LC for
 cryptographic primitives and X.509. TCP and QUIC share `tls::config`. The API of each module is documented as it is today and
-updated as each rewrite lands. For QUIC and HTTP/3 on Windows, select the native QUIC backend. See
+updated as each rewrite lands. QUIC and HTTP/3 use PACE's own QUIC implementation on every platform. See
 [platform support](docs/reference/platform-support.md).
 
 ## Install

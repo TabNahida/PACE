@@ -75,7 +75,7 @@ jobs:
         run: python3 scripts/check_no_libssl.py build
       - name: Test protocols and tutorials
         run: xmake test -P . -v
-      - name: Exercise native QUIC failover over two Linux interfaces
+      - name: Exercise QUIC failover over two Linux interfaces
         if: matrix.compiler == 'clang-21'
         run: sudo python3 tests/quic/multipath_netns.py build/linux/x86_64/release/pace_quic_tests
       - name: Check out the P6 qlog CDDL (main schema 15 and QUIC events 14)

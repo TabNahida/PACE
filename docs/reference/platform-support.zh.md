@@ -1,11 +1,11 @@
-<!-- source-hash: dad33fff2cf5 -->
+<!-- source-hash: 86176f365b5a -->
 # 平台支持
 
 [English](platform-support.md) · [参考](README.zh.md)
 
 ## 概述
 
-PACE 运行在 Linux、macOS、FreeBSD 和 Windows 上，并可为 Android 和 iOS 构建。Windows 上的 QUIC 和 HTTP/3 使用自研 QUIC 引擎。本页列出支持的平台与编译器、CI 在各平台上检查什么、各平台使用的 I/O 后端，以及公共 API 中与平台相关的类型
+PACE 运行在 Linux、macOS、FreeBSD 和 Windows 上，并可为 Android 和 iOS 构建。QUIC 和 HTTP/3 在所有平台上都使用 PACE 自研的 QUIC 实现。本页列出支持的平台与编译器、CI 在各平台上检查什么、各平台使用的 I/O 后端，以及公共 API 中与平台相关的类型
 和行为。
 
 | 平台 | CI 中运行的架构 | 模块 | I/O 后端 |
@@ -13,7 +13,7 @@ PACE 运行在 Linux、macOS、FreeBSD 和 Windows 上，并可为 Android 和 i
 | Linux | x86_64、aarch64、i386（32 位进程） | 全部 | epoll（默认）、io_uring（`uring = true`） |
 | macOS | x86_64、arm64 | 全部 | kqueue |
 | FreeBSD | x86_64 | 全部 | kqueue |
-| Windows（MSVC） | x64、x86、arm64 | 全部（自研 QUIC） | IOCP 套接字通知、WSAPoll |
+| Windows（MSVC） | x64、x86、arm64 | 全部 | IOCP 套接字通知、WSAPoll |
 | Windows（MinGW） | x86_64 | 已测试核心、HTTP/1 和 WebSocket | IOCP 套接字通知、WSAPoll |
 | Android（API 30） | 无；编译 armeabi-v7a、arm64-v8a 和 x86_64，以包形式链接 arm64-v8a | 除 SOCKS5 GSS-API 外全部 | epoll |
 | iOS 15 | 无；编译 arm64 真机与模拟器，以包形式链接真机版本 | 全部 | kqueue |
@@ -40,8 +40,8 @@ GCC 12 能编译 PACE，但异常穿过协程挂起点时会让程序终止；Ap
 |:--|:--|
 | Linux x86_64、aarch64、i386；C++20 与 C++23 | Ubuntu 24.04 的 GCC（GCC 13） |
 | Linux x86_64 | Ubuntu 24.04 的 Clang（Clang 18） |
-| QUIC 后端，三个后端加全部模块 | GCC 15、GCC 16.2、Clang 21 |
-| C++ 命名模块 | Clang 18（模块任务），GCC 16 与 Clang 21（QUIC 后端任务） |
+| 协议与新版编译器，全部模块 | GCC 15、GCC 16.2、Clang 21 |
+| C++ 命名模块 | Clang 18（模块任务），GCC 16 与 Clang 21（协议任务） |
 | macOS 15，x86_64 与 arm64 | 运行器默认 Xcode 的 Apple Clang |
 | FreeBSD 14.3 | 系统自带的 Clang |
 | Windows Server 2025 与 Windows 11 ARM | 运行器上 Visual Studio 2022 的 MSVC |
@@ -58,7 +58,7 @@ C++ 命名模块（`modules = true`）还需要 Clang 或 GCC 16；见[构建选
 - **原生执行，全部模块**：Linux x86_64（GCC 与 Clang，C++20 与 C++23，另有一个 io_uring 任务）、Linux aarch64、
   Linux i386、macOS x86_64 与 arm64、FreeBSD x86_64。每个任务都构建并运行所有测试和教程，并与独立的 Python
   WebSocket 对端互通。
-- **原生执行，全部模块（自研 QUIC）**：使用 MSVC 的 Windows x64（IOCP）、x86（WSAPoll）和 arm64（IOCP）。
+- **原生执行，全部模块**：使用 MSVC 的 Windows x64（IOCP）、x86（WSAPoll）和 arm64（IOCP）。
 - **原生执行，核心、HTTP/1 与 WebSocket**：使用 MinGW 的 Windows x86_64。
 - **模拟执行，核心、HTTP/1 与 WebSocket**：在 QEMU 用户模式下运行的 Linux armv7、riscv64、ppc64le 和 s390x。它们
   运行在宿主内核上，不能说明原生硬件上的表现或性能。

@@ -1,4 +1,4 @@
-name: Native QUIC interop controls
+name: QUIC interop controls
 on:
   workflow_dispatch:
 permissions:

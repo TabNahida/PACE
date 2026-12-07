@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Render the README's banner, headline numbers and comparison chart as SVG, from raw benchmark results.
 
-The headline cards use the macOS baseline. TCP echo uses the separate Linux epoll baseline, and the
-protocol and gateway rows use the Linux comparison campaign. Each chart names its build, host and date.
+The headline cards use the macOS baseline. The comparison chart takes its TCP echo group from the separate Linux
+epoll baseline and its protocol and gateway groups from the Linux comparison campaign; the TCP echo chart with
+latency, shown in docs/performance/tcp.md, uses the same epoll baseline. Each chart names its build, host and date.
 
     python3 scripts/render_readme_figures.py            # regenerate docs/assets/readme/
     python3 scripts/render_readme_figures.py --check    # check figures and README versions
@@ -278,41 +279,66 @@ def tcp_chart(theme, data):
     return svg(width, height, f"Linux epoll TCP echo, PACE {data['version']}: {summary}", "".join(body))
 
 
-def comparison_chart(theme, data):
+def compact(value):
+    """A bar label with three significant digits: 1,081, 91.8k, 320k."""
+    if value < 10_000:
+        return f"{value:,.0f}"
+    return f"{value / 1000:.1f}k" if value < 100_000 else f"{value / 1000:.0f}k"
+
+
+def comparison_chart(theme, data, echo):
+    """One chart: a group of vertical bars per workload, scaled to the workload's fastest implementation."""
     t = THEMES[theme]
     rows, commit, date = data
-    width, left, bar_left, bar_width, bar_height, gap = 1280, 40, 330, 720, 18, 6
-    top = 110
-    heights = [len(peers) * (bar_height + gap) + 26 for _, _, _, peers in rows]
-    height = top + sum(heights) + 56
+    tcp = echo["tcp"]
+    groups = [("TCP echo", "epoll · 64 B", "req/s",
+               [("PACE", tcp["pace"]["rps"]), ("Asio", tcp["asio"]["rps"]), ("libuv", tcp["libuv"]["rps"])])]
+    groups += [(label.replace("TLS 1.3 handshake", "TLS 1.3"), detail.replace("X25519 · ECDSA · ", "")
+                + (" handshake" if unit == "handshakes/s" else ""), unit, peers)
+               for label, detail, unit, peers in rows]
+    lines = [groups[:6], groups[6:]]
+    width, left, bar_width, bar_height, top = 1280, 40, 36, 150, 108
+    row_height = bar_height + 128
+    height = top + len(lines) * row_height + 30
     body = [
         f'<rect x="0.5" y="0.5" width="{width - 1}" height="{height - 1}" rx="14" fill="{t["card"]}" '
         f'stroke="{t["border"]}"/>\n',
-        text(left, 50, "HTTP, TLS and gateway workloads where PACE led on Linux", 24, t["text"], 700),
-        text(left, 78, "Median rates on loopback · each row is scaled to its fastest implementation · "
-                       "gateway trials were unpinned", 16, t["muted"]),
+        text(left, 50, "Linux workloads where PACE led", 24, t["text"], 700),
+        text(left, 78, "Median rates on loopback, requests/s or TLS handshakes/s · each group is scaled to its "
+                       "fastest implementation · gateway trials were unpinned", 16, t["muted"]),
     ]
-    y = top
-    for (label, detail, unit, peers), block in zip(rows, heights):
-        peak = max(value for _, value in peers)
-        body.append(text(left, y + 16, label, 18, t["text"], 700))
-        body.append(text(left, y + 38, detail, 14, t["muted"]))
-        for index, (name, value) in enumerate(peers):
-            bar_top = y + index * (bar_height + gap)
-            highlight = name == "PACE"
-            length = bar_width * value / peak
-            body.append(text(bar_left - 12, bar_top + 14, name, 15, t["text"], 700 if highlight else 500, "end"))
-            body.append(f'<rect x="{bar_left}" y="{bar_top}" width="{length:.1f}" height="{bar_height}" rx="4" '
-                        f'fill="{t["bar"] if highlight else t["other"]}"/>\n')
-            shown = f"{value:,.0f}" if value >= 100 else f"{value:,.1f}"
-            body.append(text(width - left, bar_top + 14, f"{shown} {unit}", 15, t["text"],
-                             700 if highlight else 500, "end", MONO))
-        y += block
-    body.append(text(left, height - 24, f"PACE {commit} · Intel Xeon E5-2683 v4 guest, "
-                                        f"16 vCPUs · Debian 13 · {date} · medians of 5 or 9 trials", 14,
-                     t["faint"]))
+    for line_index, line in enumerate(lines):
+        base = top + line_index * row_height + 24 + bar_height
+        bars = sum(len(peers) for *_, peers in line)
+        # Keep at least 28 px between groups; a row with fewer bars gets wider slots, up to 64 px.
+        slot = min(64, (width - 2 * left - 28 * (len(line) + 1)) // bars)
+        spacing = (width - 2 * left - bars * slot) / (len(line) + 1)
+        x = left + spacing
+        body.append(f'<line x1="{left}" y1="{base + 0.5}" x2="{width - left}" y2="{base + 0.5}" '
+                    f'stroke="{t["border"]}" stroke-width="1"/>\n')
+        for label, detail, _, peers in line:
+            peak = max(value for _, value in peers)
+            if any(compact(value) == compact(peers[0][1]) for _, value in peers[1:]):
+                sys.exit(f"{label} ({detail}): a peer's rounded label equals PACE's")
+            for index, (name, value) in enumerate(peers):
+                highlight = name == "PACE"
+                center = x + index * slot + slot / 2
+                length = bar_height * value / peak
+                body.append(f'<rect x="{center - bar_width / 2:.1f}" y="{base - length:.1f}" width="{bar_width}" '
+                            f'height="{length:.1f}" rx="4" fill="{t["bar"] if highlight else t["other"]}"/>\n')
+                body.append(text(f"{center:.1f}", f"{base - length - 8:.1f}", compact(value), 13, t["text"],
+                                 700 if highlight else 500, "middle", MONO))
+                body.append(text(f"{center:.1f}", base + 20, name, 13, t["text"] if highlight else t["muted"],
+                                 700 if highlight else 500, "middle"))
+            middle = x + len(peers) * slot / 2
+            body.append(text(f"{middle:.1f}", base + 50, label, 16, t["text"], 700, "middle"))
+            body.append(text(f"{middle:.1f}", base + 72, detail, 13, t["muted"], 400, "middle"))
+            x += len(peers) * slot + spacing
+    body.append(text(left, height - 22, f"PACE {commit} (TCP echo: {echo['version']}, identical on Linux) · "
+                                        f"Intel Xeon E5-2683 v4 guest, 16 vCPUs · Debian 13 · {date} · "
+                                        f"medians of 5 or 9 trials", 14, t["faint"]))
     summary = "; ".join(f"{label} ({detail}): " + ", ".join(f"{name} {value:,.0f} {unit}" for name, value in peers)
-                        for label, detail, unit, peers in rows)
+                        for label, detail, unit, peers in groups)
     return svg(width, height, f"PACE {commit} on Linux: {summary}", "".join(body))
 
 
@@ -325,7 +351,7 @@ def figures():
         result[f"banner-{theme}.svg"] = banner(theme)
         result[f"numbers-{theme}.svg"] = cards(theme, data)
         result[f"tcp-echo-{theme}.svg"] = tcp_chart(theme, echo)
-        result[f"comparisons-{theme}.svg"] = comparison_chart(theme, campaign)
+        result[f"comparisons-{theme}.svg"] = comparison_chart(theme, campaign, echo)
     return (data["version"], echo["version"], campaign[1]), result
 
 

@@ -1,4 +1,4 @@
-<!-- source-hash: 1ba12d6f8af9 -->
+<!-- source-hash: 2bc5a69e5cb8 -->
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/banner-dark.svg">
@@ -34,30 +34,18 @@
 WebSocket 探针每秒完成 101,504 次 64 字节消息往返。[macOS 基线](benchmarks/results/perf-2026-12-macos-arm64/README.md)
 
 <p align="center">
-  <a href="docs/performance/tcp.zh.md">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/tcp-echo-dark.svg">
-      <img src="docs/assets/readme/tcp-echo-light.svg" alt="Linux epoll 上 PACE 8dcf70cc、Asio 和 libuv 的 TCP 回显吞吐量中位数及 p50、p99 延迟" width="100%">
-    </picture>
-  </a>
-</p>
-
-在 Debian 13 Xeon 虚拟机上，PACE 8dcf70cc 使用 epoll 每秒处理 106,157 次 TCP 回显。相同的八个客户端收发 64 字节消息，
-Asio 和 libuv 分别达到每秒 101,156 次和 91,806 次。图中列出五轮吞吐量及 p50、p99 延迟的中位数。
-[TCP 回显测量](docs/performance/tcp.zh.md)
-
-<p align="center">
   <a href="docs/performance/comparisons.zh.md">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/comparisons-dark.svg">
-      <img src="docs/assets/readme/comparisons-light.svg" alt="PACE 72dee849 在 Linux 上吞吐量中位数领先的用例：HTTP/1.1 至 HTTP/3、完整及恢复 TLS 握手、带缓存和不带缓存的反向代理、静态文件" width="100%">
+      <img src="docs/assets/readme/comparisons-light.svg" alt="PACE 72dee849 在 Linux 上吞吐量中位数领先的用例，按组以竖向柱状图展示：与 Asio、libuv 对比的 TCP 回显，HTTP/1.1 至 HTTP/3，完整及恢复 TLS 握手，带缓存和不带缓存的反向代理，静态文件" width="100%">
     </picture>
   </a>
 </p>
 
-图中列出 PACE 72dee849 在 Linux 上吞吐量中位数最高的用例，包括 4 KiB 的 HTTP 响应、TLS 1.3 X25519 ECDSA
-完整及恢复握手，以及使用 io_uring 的单工作线程网关请求。
-[完整对比](docs/performance/comparisons.zh.md)列出了所有用例，包括其他实现领先或持平的情况。
+图中列出 PACE 72dee849 在 Linux 上吞吐量中位数最高的用例，每组按其中最快的实现缩放。使用 epoll 时，PACE 8dcf70cc
+每秒处理 106,157 次 TCP 回显，Asio 和 libuv 分别为 101,156 次和 91,806 次；8dcf70cc 与 72dee849 的差别只在 macOS 的
+TCP 写入。其余各组是 4 KiB 的 HTTP 响应、TLS 1.3 X25519 ECDSA 完整及恢复握手，以及使用 io_uring 的单工作线程网关请求。
+[TCP 回显延迟](docs/performance/tcp.zh.md)和[完整对比](docs/performance/comparisons.zh.md)列出了所有用例，包括其他实现领先或持平的情况。
 
 ## 30 秒示例
 
@@ -84,13 +72,14 @@ int main()
 
 <!-- program: examples/tutorials/00_readme_server.cpp -->
 ```cpp
-#include <pace/http1.hpp>
+#include <pace/http/app.hpp>
 
 int main()
 {
-    pace::http1::app app;
+    pace::http::app app;
     app.get("/hello", [] { return pace::http::text("Hello from PACE\n"); });
-    app.run(8080);
+    app.listen({"127.0.0.1", 8080});
+    app.run();
 }
 ```
 
@@ -99,8 +88,10 @@ int main()
 </table>
 
 客户端调用会阻塞当前线程，默认截止时间 30 秒，返回的响应自己持有全部数据；在协程里用
-`co_await pace::http::async_get(url)` 可以得到同样的结果而不阻塞线程。服务端在调用线程上运行事件循环，直到被停止。
-两者都只用到包的默认模块。[一步步写出这两个程序 →](docs/tutorial/02-http-client.zh.md)
+`co_await pace::http::async_get(url)` 可以得到同样的结果而不阻塞线程。服务端是 PACE 的多协议服务器 `http::app`：
+这个监听器使用 HTTP/1.1，包启用 `http2` 时还支持不加密的 HTTP/2（h2c）。`listen_tls` 可以添加支持 HTTP/2 的 TLS
+监听器，启用 `http3` 后还会在同一端口号上提供 HTTP/3。`run` 在调用线程上提供服务，按 Ctrl+C 时平滑停止。
+两个程序都只用到包的默认模块。[一步步写出这两个程序 →](docs/tutorial/02-http-client.zh.md)
 
 ## 模块
 
@@ -119,10 +110,10 @@ int main()
 | [HTTP/2](docs/reference/http2/README.zh.md) | `<pace/http2.hpp>` | net、http | `http2 = true` | PACE 自研 |
 | [HTTP/3](docs/reference/http3/README.zh.md) | `<pace/http3.hpp>` | quic、http | `http3 = true` | PACE 自研 |
 | [WebSocket](docs/reference/websocket/README.zh.md) | `<pace/websocket.hpp>` | net | `websocket`，默认开启 | PACE |
-| [网关](docs/reference/gateway/README.zh.md) | `<pace/gateway.hpp>` | http1 | 随 HTTP/1.1 | PACE：静态文件、反向代理、缓存、负载均衡 |
+| [网关](docs/reference/gateway/README.zh.md) | `<pace/gateway.hpp>` | http1 | 随 HTTP/1.1 | PACE：多协议服务器 `http::app`、静态文件、反向代理、缓存、负载均衡 |
 
 **迈向 1.0：** TLS 1.2/1.3、QUIC、HTTP/2、HTTP/3 和 DNS 已由 PACE 实现。TLS 使用 OpenSSL 或 AWS-LC 提供的密码学原语和 X.509。
-TCP 和 QUIC 共用 `tls::config`。各模块的 API 按当前状态记录，每完成一项重写就同步更新。Windows 上的 QUIC 与 HTTP/3 请选用自研 QUIC 后端，详见
+TCP 和 QUIC 共用 `tls::config`。各模块的 API 按当前状态记录，每完成一项重写就同步更新。QUIC 与 HTTP/3 在所有平台上都使用 PACE 自研的 QUIC 实现，详见
 [平台支持](docs/reference/platform-support.zh.md)。
 
 ## 安装

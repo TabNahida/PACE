@@ -1,11 +1,11 @@
-<!-- source-hash: 58c631a36d0b -->
+<!-- source-hash: 6629191e8114 -->
 # HTTP/1 应用
 
 [English](app.md) · [HTTP/1](README.zh.md)
 
 ## 概述
 
-`http1::app` 汇集路由、静态目录和反向代理，然后通过 HTTP/1 提供服务：用 `run` 在调用线程上运行，用 `run_workers` 在多个工作线程上运行，或用 `serve` 作为 task 运行在你已有的 context 上。
+`http1::app` 是只支持 HTTP/1 的小型应用，并不是 `http::app` 的精简版。它汇集路由、静态目录和反向代理，然后通过 HTTP/1 提供服务：用 `run` 在调用线程上运行，用 `run_workers` 在多个工作线程上运行，或用 `serve` 作为 task 运行在你已有的 context 上。
 
 | 头文件 | 包 config |
 |:--|:--|

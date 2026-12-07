@@ -4,7 +4,7 @@
 
 ## Overview
 
-PACE runs on Linux, macOS, FreeBSD and Windows, and builds for Android and iOS. On Windows, QUIC and HTTP/3 use the native QUIC engine. This page lists the supported platforms and compilers, what CI checks on each, the
+PACE runs on Linux, macOS, FreeBSD and Windows, and builds for Android and iOS. QUIC and HTTP/3 use PACE's own QUIC implementation on every platform. This page lists the supported platforms and compilers, what CI checks on each, the
 I/O backend each one uses, and the platform-specific types and behavior of the public API.
 
 | Platform | Architectures run in CI | Modules | I/O backends |
@@ -12,7 +12,7 @@ I/O backend each one uses, and the platform-specific types and behavior of the p
 | Linux | x86_64, aarch64, i386 (32-bit process) | All | epoll (default), io_uring (`uring = true`) |
 | macOS | x86_64, arm64 | All | kqueue |
 | FreeBSD | x86_64 | All | kqueue |
-| Windows (MSVC) | x64, x86, arm64 | All (native QUIC) | IOCP socket notifications, WSAPoll |
+| Windows (MSVC) | x64, x86, arm64 | All | IOCP socket notifications, WSAPoll |
 | Windows (MinGW) | x86_64 | Core, HTTP/1 and WebSocket tested | IOCP socket notifications, WSAPoll |
 | Android (API 30) | None; armeabi-v7a, arm64-v8a and x86_64 compiled, arm64-v8a package linked | All except SOCKS5 GSS-API | epoll |
 | iOS 15 | None; arm64 device and simulator compiled, device package linked | All | kqueue |
@@ -40,8 +40,8 @@ The other workflows build and test with the compilers of their runners:
 |:--|:--|
 | Linux x86_64, aarch64, i386; C++20 and C++23 | GCC of Ubuntu 24.04 (GCC 13) |
 | Linux x86_64 | Clang of Ubuntu 24.04 (Clang 18) |
-| QUIC backends, three backends with every module | GCC 15, GCC 16.2, Clang 21 |
-| C++ named modules | Clang 18 (module jobs), GCC 16 and Clang 21 (QUIC backend jobs) |
+| Protocols and modern compilers, every module | GCC 15, GCC 16.2, Clang 21 |
+| C++ named modules | Clang 18 (module jobs), GCC 16 and Clang 21 (protocol jobs) |
 | macOS 15, x86_64 and arm64 | Apple Clang of the runner's default Xcode |
 | FreeBSD 14.3 | the system Clang |
 | Windows Server 2025 and Windows 11 ARM | MSVC of the runner's Visual Studio 2022 |
@@ -58,8 +58,7 @@ The [CI coverage guide](../contributing/ci.md) lists every job; in short:
 - **Native execution, every module**: Linux x86_64 (GCC and Clang, C++20 and C++23, plus an io_uring job),
   Linux aarch64, Linux i386, macOS x86_64 and arm64, FreeBSD x86_64. Each builds, runs every test and tutorial, and
   runs independent Python WebSocket peers.
-- **Native execution, every module with native QUIC**: Windows x64 (IOCP), x86 (WSAPoll) and arm64 (IOCP)
-  with MSVC.
+- **Native execution, every module**: Windows x64 (IOCP), x86 (WSAPoll) and arm64 (IOCP) with MSVC.
 - **Native execution, core, HTTP/1 and WebSocket**: Windows x86_64 with MinGW.
 - **Emulated execution, core, HTTP/1 and WebSocket**: Linux armv7, riscv64, ppc64le and s390x under QEMU user mode.
   These run on the host kernel and say nothing about native hardware or performance.

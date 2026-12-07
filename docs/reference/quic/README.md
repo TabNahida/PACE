@@ -16,7 +16,7 @@ PACE implements QUIC v1 and v2 over its UDP sockets and accepts numeric IPv4 and
 Enabling QUIC builds PACE TLS 1.3 automatically with the selected crypto provider. It defines `PACE_HAS_QUIC`.
 The C++ named module is `pace.quic`. [DNS resolution](../dns/README.md)
 
-## Native transport
+## Transport
 
 The receiver extends consecutive ACK ranges in place. Reordered packets still merge adjacent ranges,
 and duplicate packet numbers are counted once for ECN feedback. Each stream holds the buffer for its
@@ -104,7 +104,7 @@ Each newly bound socket copies the configured value. Store shared state in the p
 ports should share a counter or other mutable data. The `encode` and `decode` hooks may resize
 the UDP payload or return false to discard it.
 
-Native connections negotiate RFC 9221 DATAGRAM in each direction. Before connecting or listening,
+Connections negotiate RFC 9221 DATAGRAM in each direction. Before connecting or listening,
 `transport_options::max_datagram_frame_size` sets the receive limit including framing (default 65,527 bytes,
 zero disables reception). After connecting, `max_datagram_size()` returns the send payload budget, or zero when the
 peer did not offer DATAGRAM. `send_datagram(bytes)` queues one message and `co_await receive_datagram()` returns one
@@ -133,7 +133,7 @@ reports `operation_not_supported`, and `set_preferred_address` throws `std::logi
 
 ### Connection migration and NAT rebinding
 
-A native client can change its UDP binding while streams on the connection stay open. Supply a
+A client can change its UDP binding while streams on the connection stay open. Supply a
 numeric local address and use port zero to let the OS choose an available port.
 
 ```cpp
@@ -159,8 +159,8 @@ injected port, throws `std::logic_error`. A client
 reads the authenticated addresses with `preferred_addresses()`, in local-family preference order, and moves with
 `migrate(connection.local_endpoint(), address)`. Other connections stay on the original port.
 
-Native servers automatically validate changes to a client's observed UDP address, including NAT port
-changes. A server can set `active_migration = false` in its transport options before listening. Native clients then
+Servers automatically validate changes to a client's observed UDP address, including NAT port
+changes. A server can set `active_migration = false` in its transport options before listening. Clients then
 report `operation_not_supported` for `rebind`, `hop_ports` and for `migrate` to an address that is not a preferred
 address, while a NAT port change using the existing CID can still be validated. A path policy whose `accept` returns
 false makes `migrate` and `add_path` report `permission_denied`. An IP address change resets RTT and congestion
@@ -276,7 +276,7 @@ alongside the IETF QUIC event schema. [PACE multipath CDDL](multipath.cddl) · [
 
 ### Path MTU discovery
 
-After handshake confirmation, the native transport probes each validated path with an encrypted PING
+After handshake confirmation, the transport probes each validated path with an encrypted PING
 padded to an exact UDP payload size. Only an ACK covering that packet number in the probed path’s number space confirms the size.
 `connection.statistics().path_mtu` reports the current UDP payload limit in bytes, excluding IP and
 UDP headers. `connection.max_datagram_size()` uses the largest eligible path MTU and accounts for QUIC framing and the peer's
@@ -303,7 +303,7 @@ and `done` when the search settles. Multipath traces include `data.path_id` even
 
 ### Explicit Congestion Notification (ECN)
 
-The native backend tests each active IPv4 or IPv6 path by marking ordinary ack-eliciting 1-RTT packets
+PACE tests each active IPv4 or IPv6 path by marking ordinary ack-eliciting 1-RTT packets
 with ECT(0). The trial marks up to ten packets and runs for at most three probe timeouts (PTOs).
 The trial budget includes the peer's maximum ACK delay, including before handshake confirmation.
 ACK-only traffic, path-validation packets, MTU probes and PTO probes stay unmarked. On receive, each
@@ -429,7 +429,7 @@ Packet records carry lengths and frame metadata. Payload bytes, traffic secrets 
 are omitted. On a multipath connection, path events carry the path ID as described
 [above](#data-scheduling-and-failover).
 
-The native format follows [qlog main schema 15](https://www.ietf.org/archive/id/draft-ietf-quic-qlog-main-schema-15.html)
+The qlog output follows [qlog main schema 15](https://www.ietf.org/archive/id/draft-ietf-quic-qlog-main-schema-15.html)
 and [QUIC events 14](https://www.ietf.org/archive/id/draft-ietf-quic-qlog-quic-events-14.html).
 For qvis releases using its 0.3 importer, run the following command from the repository root and
 open `view.sqlog` in qvis.
@@ -707,7 +707,7 @@ so code that does not depend on the policies can take a `connection_base&`. It i
   empty name, a name containing NUL and port 0 are rejected. `transport_options::handshake_timeout` and the
   enclosing boundary bound the handshake. A connection whose `connect()` failed is closed.
 - `connect_early(peer, expected_name, request)` and `connect_early_batch(peer, expected_name, requests, end)` connect
-  like `connect()` and send replay-safe requests in 0-RTT; see [Native transport](#native-transport).
+  like `connect()` and send replay-safe requests in 0-RTT; see [Transport](#transport).
 - `resumed()`, `ech_accepted()` and `early_data_accepted()` report whether the handshake resumed a session, used ECH
   and had its early data accepted.
 - `negotiated_version()` returns the version in use, or `std::nullopt` before the handshake.
@@ -719,7 +719,7 @@ so code that does not depend on the policies can take a `connection_base&`. It i
 - `accept_stream()` waits for the next stream the peer opened. A stream becomes visible when its first data or FIN
   arrives; arrival order across streams is not an ordering guarantee.
 - `max_datagram_size()`, `send_datagram(data)` and `receive_datagram()` carry unreliable DATAGRAM messages; see
-  [Native transport](#native-transport) for limits and errors.
+  [Transport](#transport) for limits and errors.
 - `statistics()` returns a `transport_statistics` snapshot; `statistics(path_id)` returns one path's
   `path_statistics`, or `std::nullopt` for an unknown, validating or abandoned path.
 - `can_update_keys()`, `update_keys()` and `rotate_connection_id()` start a key update and switch to a fresh

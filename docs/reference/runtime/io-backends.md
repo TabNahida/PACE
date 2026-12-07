@@ -30,7 +30,7 @@ with io_uring, `PACE_TCP_ZEROCOPY=uring` enables experimental `IORING_OP_SEND_ZC
 64 KiB on PACE-created TCP sockets. It uses a release notification tied to each write. Ordinary sends are
 used when this setting or the opcode is unavailable. The earlier `msg` setting also uses ordinary sends. Cancelling a zero-copy write disconnects the TCP
 stream to release queued bytes. Set `PACE_URING_MODE=multishot`
-to try provided-buffer multishot reads in native QUIC and TCP relay copy loops. The ring keeps each receive batch
+to try provided-buffer multishot reads in QUIC and TCP relay copy loops. The ring keeps each receive batch
 bounded and falls back to single completions if buffer rings are unavailable.
 
 ## Synopsis

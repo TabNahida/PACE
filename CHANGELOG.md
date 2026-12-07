@@ -896,7 +896,7 @@ routes by virtual host, relays Upgrade and CONNECT tunnels and accepts PROXY pro
 
 Fifth pre-release: the native QUIC transport (P6). The opt-in engine (`--quic_backend=native`) runs QUIC v1/v2
 on the PACE TLS 1.3 engine and PACE UDP sockets, with migration, multipath, DPLPMTUD, ECN and qlog. The ngtcp2 and
-OpenSSL backends are unchanged. See the [QUIC reference](docs/reference/quic/README.md#native-transport).
+OpenSSL backends are unchanged. See the [QUIC reference](docs/reference/quic/README.md#transport).
 
 - Add the opt-in native QUIC v1/v2 backend. It runs the PACE TLS 1.3 handshake over PACE UDP sockets,
   supports Retry, replay-protected early streams and RFC 9221 DATAGRAM, and exposes per-connection
@@ -913,7 +913,7 @@ OpenSSL backends are unchanged. See the [QUIC reference](docs/reference/quic/REA
   path IDs, validation results and path-specific control frames. STREAM and DATAGRAM sends support minimum-RTT and
   primary/backup scheduling with independent per-path recovery. A surviving path carries outstanding
   reliable frames after a failure. qlog records scheduling and failover decisions.
-  [QUIC reference](docs/reference/quic/README.md#native-transport)
+  [QUIC reference](docs/reference/quic/README.md#transport)
 - Native listeners on a wildcard address reply from the local address each datagram reached, including Retry,
   version negotiation, stateless resets and extra paths. A send failure on the shared port no longer closes the
   listener, and Windows sockets ignore the ICMP port-unreachable reports of departed peers.

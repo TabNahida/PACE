@@ -1,4 +1,4 @@
-<!-- source-hash: 2a05e2e05a47 -->
+<!-- source-hash: f7e6b5781442 -->
 # I/O 后端
 
 [English](io-backends.md) · [运行时](README.zh.md)
@@ -27,7 +27,7 @@
 `PACE_TCP_ZEROCOPY=uring` 为 PACE 创建的 TCP 套接字启用实验性的 `IORING_OP_SEND_ZC`，仅用于至少
 64 KiB 的写入。每次写入都有独立的缓冲区释放通知。未启用此设置或内核不支持该操作时，使用普通发送。此前的 `msg` 设置也使用普通发送。
 取消零拷贝写入会断开 TCP 连接，以释放排队的数据。
-设置 `PACE_URING_MODE=multishot` 可在原生 QUIC 和 TCP 复制转发中试用由缓冲环提供缓冲区的多次接收。
+设置 `PACE_URING_MODE=multishot` 可在 QUIC 和 TCP 复制转发中试用由缓冲环提供缓冲区的多次接收。
 每批接收的大小有限，缓冲环不可用时回退到单次完成。
 
 ## 概要

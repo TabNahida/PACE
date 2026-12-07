@@ -31,7 +31,7 @@ use port zero and `local_endpoint()` in tests. Tune the backlog explicitly throu
 `tcp::listen_options`, not by adding a new loop for each connection.
 [TCP](../reference/net/tcp.md) · [UDP](../reference/net/udp.md) · [Cancellation](../tutorial/09-graceful-shutdown.md).
 
-For native QUIC on Linux, compare the default UDP batching and offload against
+For QUIC on Linux, compare the default UDP batching and offload against
 `PACE_QUIC_UDP=mmsg` and `PACE_QUIC_UDP=single` using the same peers and path MTU.
 Record the I/O backend and the confirmed UDP payload size from `connection.statistics().path_mtu`.
 A loopback response can fit in one datagram even when the same response needs several on Ethernet.

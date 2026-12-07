@@ -321,7 +321,7 @@ called inside a PACE context.
 
 Use [`http::client`](../http/clients.md#http3-discovery-and-fallback) to discover HTTP/3 through Alt-Svc or
 HTTPS records. The pool races ready connections, so QUIC needs enough stream credit to open the control
-and QPACK streams. The native QUIC TLS backend inherits the TCP trust policy when it can apply the same
+and QPACK streams. QUIC's TLS inherits the TCP trust policy when it can apply the same
 settings. The pool uses TCP when it cannot carry the policy unless the caller supplies `http3_tls`. DNS-only ECH bindings require an ECH-capable route. The pool authenticates alternatives
 using the original HTTPS host and can retry eligible requests on TCP after a QUIC failure or HTTP 421.
 Set `pool_options::http3_transport` for the pool's origin QUIC settings.
@@ -395,7 +395,7 @@ connections; `serve_connection()` and `async_exchange()` propagate their errors.
 | `max_control_bytes` | 64 KiB | 256 bytes–16 MiB |
 | URL client trust | System store, ALPN `h3` | |
 
-The native engine sends and receives dynamic QPACK instructions. It resets only the affected stream with
+PACE sends and receives dynamic QPACK instructions. It resets only the affected stream with
 `H3_EXCESSIVE_LOAD` when its local blocked-byte budget is full. Exceeding the advertised blocked-stream count
 is a connection error.
 
@@ -417,7 +417,7 @@ The shared router uses authority and QUIC SNI for virtual hosts and returns 421 
 [Streaming routes](../http/router.md) apply stream flow control to request reads and response writes. A peer
 `STOP_SENDING(H3_NO_ERROR)` ends the upload while the client reads the response through FIN. Otherwise a
 one-shot client waits for its upload to finish even if the response arrives first. An early rejection by a
-streaming server handler requests that the client stop sending when the QUIC backend supports it.
+streaming server handler requests that the client stop sending.
 
 A request reset cancels its handler and keeps any buffered body charged until the handler exits. A handler failure
 before sending its head returns 500 on that stream. After the head, a failure resets the stream with

@@ -80,7 +80,7 @@ both hosts. HTTP/1 over TLS completes requests 38–69% sooner with PACE's own T
   each turn now also checks the socket completion queue. On macOS `post` is 21% faster and `yield` unchanged.
 - **Tasks created outside a reactor** cost 5–13% more on both hosts, the price of the frame pool that makes spawning
   on a reactor 31–39% cheaper.
-- **QUIC on macOS.** The native engine's 64-byte round-trip p50 stays at 61.3 µs against 53.5 µs for ngtcp2, as in
+- **QUIC on macOS.** PACE's 64-byte round-trip p50 stays at 61.3 µs against 53.5 µs for ngtcp2, as in
   the December transport study. Its peak RSS is 35% higher on macOS and 5–7% higher on Linux.
 
 Two probes changed with the frozen API in ways that skewed the comparison and were fixed before the reruns: the

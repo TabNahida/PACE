@@ -1,4 +1,4 @@
-<!-- source-hash: e13dda2cfa24 -->
+<!-- source-hash: b74f64797c2b -->
 # DNS（`pace/dns.hpp`）
 
 [English](README.md) · [参考手册](../README.zh.md)
@@ -113,8 +113,8 @@ pace::task<void> lookup(pace::io_context& io)
 
 - **严格模式（默认）**。将 `options.upstream` 设为 `dns::dns_over_tls("resolver.example", tls_config)`。第三个参数
   `dns::dot_options` 包含 `profile`（默认 `privacy_profile::strict`）和 `plaintext_port`。
-  每条连接都必须验证配置的 TLS 对端名。原生 TLS 引擎默认使用系统信任根。私有 CA 通过 `tls::config::trust`
-  配置，自定义信任策略可使用原生 TLS 的证书固定值或验证回调。TLS 验证或连接失败且重试耗尽时，查询失败。
+  每条连接都必须验证配置的 TLS 对端名。PACE TLS 默认使用系统信任根。私有 CA 通过 `tls::config::trust`
+  配置，自定义信任策略可使用 TLS 的证书固定值或验证回调。TLS 验证或连接失败且重试耗尽时，查询失败。
 - **机会模式（显式启用）**。将 `{.profile = dns::privacy_profile::opportunistic}` 作为第三个参数。提供对端名且启用验证时，
   解析器先尝试经过验证的 TLS；证书验证失败后，可重试未经验证的 TLS。传入空名称时，直接使用未经验证且省略 SNI 的 TLS。
   若无法建立 TLS 连接，解析器可以向同一数字地址的 53 端口发送明文 DNS，也可以通过 `dot_options::plaintext_port` 指定单独的明文端口。
@@ -130,7 +130,7 @@ DoT 查询携带零长度的 EDNS0 Keepalive 请求，并在添加两字节的 T
 
 ## DNS over HTTPS
 
-启用 `dns` 和自研 TLS。通过 `http2 = true, tls = true` 启用 HTTP/2，通过 `http3 = true` 启用 HTTP/3。
+启用 `dns` 和 `tls`。通过 `http2 = true, tls = true` 启用 HTTP/2，通过 `http3 = true` 启用 HTTP/3。
 将 `options.upstream` 设为 `dns::dns_over_https("https://resolver.example/dns-query{?dns}", tls_config)`。
 证书验证使用 HTTPS 主机名。可在 `resolver_options::servers` 中指定数字地址。若留空，查询通过后台系统解析获取
 HTTPS 主机的引导地址。调用方可在截止时间到达时停止等待。同一传输配置共享成功解析的地址一分钟，
