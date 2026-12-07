@@ -8,6 +8,7 @@
 #include <pace/websocket/stream.hpp>
 #include "http/multiplex_fields.hpp"
 #include "net/client_operation.hpp"
+#include "net/gather_write.hpp"
 #include "net/socket_ops.hpp"
 #include "runtime/random_bytes.hpp"
 #include "runtime/reactor_signal.hpp"
@@ -26,12 +27,47 @@ namespace pace::websocket
 {
 namespace
 {
-// A reassembled message as the framing layer handles it; basic_stream::receive converts a binary one to bytes.
-struct frame_message
+// The read-ahead buffer starts at initial_input bytes and grows in input_step units, up to largest_input, to hold
+// one whole data frame with its header.
+constexpr std::size_t initial_input = 8192;
+constexpr std::size_t input_step = 4096;
+constexpr std::size_t largest_input = std::size_t{68} * 1024;
+constexpr std::size_t largest_frame_header = 14;
+// This many consecutive data frames that fit the initial buffer return a grown buffer to that size.
+constexpr unsigned small_frames_to_shrink = 16;
+#ifndef _WIN32
+// From this payload size an unmasked TCP frame is sent as header and payload in one gathered write, without
+// copying the payload next to its header first.
+constexpr std::size_t gather_payload = 1024;
+#endif
+
+std::string_view payload_view(const message& value) noexcept
 {
-    message_type type = message_type::text;
-    std::string data;
-};
+    return std::visit(
+        [](const auto& data) { return std::string_view(reinterpret_cast<const char*>(data.data()), data.size()); },
+        value.payload
+    );
+}
+
+// Appends one frame payload of `total` bytes to `data` and returns where it starts. The first `ready` bytes
+// are copied from `bytes`; the caller reads the rest.
+template <class Container>
+char* append_payload(Container& data, const char* bytes, std::size_t ready, std::size_t total)
+{
+    const auto start = data.size();
+    const auto* first = reinterpret_cast<decltype(std::as_const(data).data())>(bytes);
+    // An exact reserve for every fragment would copy the message once per frame; grow geometrically instead.
+    if (start + total > data.capacity())
+    {
+        data.reserve(std::max(start + total, 2 * data.capacity()));
+    }
+    data.insert(data.end(), first, first + ready);
+    if (ready < total)
+    {
+        data.resize(start + total);
+    }
+    return reinterpret_cast<char*>(data.data()) + start;
+}
 
 void apply_mask(std::span<char> bytes, const char* key)
 {
@@ -152,6 +188,17 @@ bool valid_utf8(std::string_view value)
 {
     for (std::size_t i = 0; i < value.size();)
     {
+        // Eight ASCII bytes at a time need no decoding.
+        if (value.size() - i >= sizeof(std::uint64_t))
+        {
+            std::uint64_t word;
+            std::memcpy(&word, value.data() + i, sizeof(word));
+            if ((word & 0x8080808080808080ULL) == 0)
+            {
+                i += sizeof(word);
+                continue;
+            }
+        }
         const auto first = static_cast<unsigned char>(value[i++]);
         if (first < 0x80)
         {
@@ -399,15 +446,16 @@ struct basic_stream<Transport>::implementation
     role mode;
     limits bounds;
     std::string pending, protocol, close_reason, output;
-    // Read ahead once for small frame fields, instead of a recv per field.
-    // Large payloads bypass this bounded buffer after consuming any read-ahead.
-    // Only [input_begin, input_end) is read, so input is deliberately left uninitialized.
-    std::array<char, 8192> input;
-    std::size_t input_begin = 0, input_end = 0, pending_begin = 0;
+    // Read-ahead, allocated by the first read: a frame that fits is parsed from one read, header and payload.
+    // A data frame that does not fit raises input_wanted, so the frames after it arrive in one read each; a
+    // run of small data frames lowers it again. Payloads beyond the buffer are read into the message directly.
+    std::unique_ptr<char[]> input;
+    std::size_t input_capacity = 0, input_wanted = initial_input, input_begin = 0, input_end = 0;
+    unsigned small_frames = 0;
+    std::array<char, largest_frame_header> frame_header{};
     std::optional<std::uint16_t> close_code;
     bool busy = false, upgraded = false, close_sent = false, close_received = false;
 
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init): the read-ahead buffer needs no clearing
     implementation(Transport socket, role value, limits maximum)
         : transport(std::move(socket))
         , mode(value)
@@ -485,49 +533,55 @@ struct basic_stream<Transport>::implementation
         }
     };
 
-    template <class Input>
-    task<void> exact(Input& source, std::span<char> bytes)
+    std::size_t buffered() const noexcept
     {
-        if (pending_begin < pending.size())
+        return input_end - input_begin;
+    }
+
+    // The free tail of the read-ahead buffer, with the buffered bytes moved to its front. Callers read only
+    // while a frame header is incomplete or the buffer is empty, so at most a partial header moves.
+    std::span<std::byte> read_space()
+    {
+        const auto count = buffered();
+        if (input_capacity < input_wanted || (input_capacity > input_wanted && count <= largest_frame_header))
         {
-            const auto count = std::min(pending.size() - pending_begin, bytes.size());
-            std::copy_n(pending.data() + pending_begin, count, bytes.data());
-            pending_begin += count;
-            bytes = bytes.subspan(count);
-            if (pending_begin == pending.size())
+            auto resized = std::make_unique_for_overwrite<char[]>(input_wanted);
+            if (count != 0)
             {
-                pending.clear();
-                pending_begin = 0;
+                std::copy_n(input.get() + input_begin, count, resized.get());
             }
+            input = std::move(resized);
+            input_capacity = input_wanted;
         }
-        while (!bytes.empty())
+        else if (count != 0 && input_begin != 0)
         {
-            if (input_begin < input_end)
-            {
-                const auto count = std::min(input_end - input_begin, bytes.size());
-                std::copy_n(input.data() + input_begin, count, bytes.data());
-                input_begin += count;
-                bytes = bytes.subspan(count);
-            }
-            else if (bytes.size() >= input.size())
-            {
-                const auto count = co_await source.read_some(as_writable_bytes(bytes));
-                if (!count)
-                {
-                    invalid("WebSocket EOF without a complete closing frame");
-                }
-                bytes = bytes.subspan(count);
-            }
-            else
-            {
-                input_begin = 0;
-                input_end = co_await source.read_some(as_writable_bytes(std::span<char>(input)));
-                if (!input_end)
-                {
-                    invalid("WebSocket EOF without a complete closing frame");
-                }
-            }
+            std::memmove(input.get(), input.get() + input_begin, count);
         }
+        input_begin = 0;
+        input_end = count;
+        return as_writable_bytes(std::span<char>(input.get() + count, input_capacity - count));
+    }
+
+    void received(std::size_t count)
+    {
+        if (!count)
+        {
+            invalid("WebSocket EOF without a complete closing frame");
+        }
+        input_end += count;
+    }
+
+    // Frame bytes that arrived with the HTTP head become the first read-ahead bytes.
+    void buffer_pending()
+    {
+        if (!pending.empty())
+        {
+            input_wanted = std::max(input_wanted, pending.size());
+            const auto space = read_space();
+            std::copy_n(pending.data(), pending.size(), reinterpret_cast<char*>(space.data()));
+            input_end += pending.size();
+        }
+        std::string().swap(pending);
     }
 
     task<head> read_head()
@@ -571,193 +625,79 @@ struct basic_stream<Transport>::implementation
         return transport.close_gracefully();
     }
 
+    // Encodes one frame and returns the transport's write. Not a coroutine: the frame's bytes live in this
+    // object (one frame is written at a time) or, for a gathered payload, with the caller until the write ends.
     template <class Output>
     task<void> write_frame(Output& sink, unsigned opcode, std::string_view data, bool final)
     {
-        output.clear();
-        output.reserve(data.size() + 14);
-        output += static_cast<char>((final ? 0x80 : 0) | opcode);
+        auto& header = frame_header;
+        std::size_t header_size = 2;
         const auto mask = mode == role::client ? 0x80 : 0;
+        header[0] = static_cast<char>((final ? 0x80 : 0) | opcode);
         if (data.size() < 126)
         {
-            output += static_cast<char>(mask | data.size());
+            header[1] = static_cast<char>(mask | data.size());
         }
         else if (data.size() <= 65535)
         {
-            output += static_cast<char>(mask | 126);
-            output += static_cast<char>(data.size() >> 8);
-            output += static_cast<char>(data.size());
+            header[1] = static_cast<char>(mask | 126);
+            header[2] = static_cast<char>(data.size() >> 8);
+            header[3] = static_cast<char>(data.size());
+            header_size = 4;
         }
         else
         {
-            output += static_cast<char>(mask | 127);
+            header[1] = static_cast<char>(mask | 127);
             for (int shift = 56; shift >= 0; shift -= 8)
             {
-                output += static_cast<char>(static_cast<std::uint64_t>(data.size()) >> shift);
+                header[header_size++] = static_cast<char>(static_cast<std::uint64_t>(data.size()) >> shift);
             }
         }
+#ifndef _WIN32
+        if constexpr (std::is_same_v<Output, tcp::stream>)
+        {
+            if (!mask && data.size() >= gather_payload)
+            {
+                return tcp::gather_write::send(
+                    sink,
+                    as_bytes(std::string_view(header.data(), header_size)),
+                    as_bytes(data)
+                );
+            }
+        }
+#endif
         std::array<unsigned char, 4> key{};
         if (mask)
         {
             pace::random_bytes(key);
-            output.append(reinterpret_cast<const char*>(key.data()), key.size());
+            std::copy_n(key.data(), key.size(), header.data() + header_size);
+            header_size += key.size();
         }
-        const auto start = output.size();
+        output.clear();
+        output.reserve(header_size + data.size());
+        output.append(header.data(), header_size);
         output.append(data);
         if (mask)
         {
-            apply_mask(std::span<char>(output.data() + start, data.size()), reinterpret_cast<const char*>(key.data()));
+            apply_mask(
+                std::span<char>(output.data() + header_size, data.size()),
+                reinterpret_cast<const char*>(key.data())
+            );
         }
-        co_await sink.write_all(as_bytes(output));
+        return sink.write_all(as_bytes(output));
     }
 
+    // The whole receive path in one coroutine frame. `exclusive` makes it the stream's one active operation.
+    // With `report`, a protocol violation is answered with its close frame (best effort) and every failure
+    // closes the transport; without it, failures propagate untouched.
     template <class Wire>
-    task<std::optional<frame_message>> receive_message(Wire& wire)
+    task<std::optional<message>> receive(Wire& wire, bool exclusive = false, bool report = true)
     {
-        frame_message result;
-        bool fragmented = false;
-        std::size_t fragments = 0;
-        std::size_t controls = 0;
-        for (;;)
+        std::optional<operation> active;
+        if (exclusive)
         {
-            check();
-            std::array<char, 2> prefix{};
-            co_await exact(wire.transport, prefix);
-            const auto first = static_cast<unsigned char>(prefix[0]);
-            const auto second = static_cast<unsigned char>(prefix[1]);
-            const unsigned opcode = first & 15;
-            const bool final = (first & 0x80) != 0;
-            const bool masked = (second & 0x80) != 0;
-            const bool control = (opcode & 8) != 0;
-            if (control && ++controls > bounds.max_control_frames)
-            {
-                invalid("WebSocket control frame limit exceeded", 1008);
-            }
-            if ((first & 0x70)
-                || (opcode != 0 && opcode != 1 && opcode != 2 && opcode != 8 && opcode != 9 && opcode != 10))
-            {
-                invalid("WebSocket reserved bits/opcode without negotiated extension");
-            }
-            if (masked != (mode == role::server))
-            {
-                invalid("incorrect WebSocket masking direction");
-            }
-            std::uint64_t length = second & 127;
-            if (control && (!final || length > 125))
-            {
-                invalid("invalid fragmented/oversized WebSocket control frame");
-            }
-            if (length == 126 || length == 127)
-            {
-                const auto extended = length == 126 ? 2U : 8U;
-                std::array<char, 8> bytes{};
-                co_await exact(wire.transport, std::span<char>(bytes).first(extended));
-                if (extended == 8 && (static_cast<unsigned char>(bytes[0]) & 0x80))
-                {
-                    invalid("invalid WebSocket 64-bit length");
-                }
-                length = 0;
-                for (unsigned i = 0; i < extended; ++i)
-                {
-                    length = (length << 8) | static_cast<unsigned char>(bytes[i]);
-                }
-                if ((extended == 2 && length < 126) || (extended == 8 && length <= 65535))
-                {
-                    invalid("nonminimal WebSocket length encoding");
-                }
-            }
-            if (!control)
-            {
-                if (length > bounds.max_frame_bytes || length > bounds.max_message_bytes - result.data.size())
-                {
-                    invalid("WebSocket frame/message limit exceeded", 1009);
-                }
-                if (++fragments > bounds.max_fragments)
-                {
-                    invalid("WebSocket fragment limit exceeded", 1009);
-                }
-                if (opcode == 0 && !fragmented)
-                {
-                    invalid("unexpected WebSocket continuation");
-                }
-                if (opcode != 0 && fragmented)
-                {
-                    invalid("new message inside fragmented WebSocket message");
-                }
-                if (opcode != 0)
-                {
-                    result.type = opcode == 1 ? message_type::text : message_type::binary;
-                }
-            }
-            std::array<char, 4> key{};
-            if (masked)
-            {
-                co_await exact(wire.transport, key);
-            }
-            std::string control_data;
-            auto& data = control ? control_data : result.data;
-            const auto start = data.size();
-            data.resize(start + static_cast<std::size_t>(length));
-            co_await exact(wire.transport, std::span<char>(data.data() + start, static_cast<std::size_t>(length)));
-            if (masked)
-            {
-                apply_mask(std::span<char>(data.data() + start, static_cast<std::size_t>(length)), key.data());
-            }
-            if (opcode == 8)
-            {
-                if (data.size() == 1)
-                {
-                    invalid("invalid WebSocket close payload");
-                }
-                if (!data.empty())
-                {
-                    const auto code = static_cast<std::uint16_t>(
-                        static_cast<unsigned char>(data[0]) * 256 + static_cast<unsigned char>(data[1])
-                    );
-                    if (!valid_close_code(code))
-                    {
-                        invalid("invalid WebSocket peer close code");
-                    }
-                    if (!valid_utf8(std::string_view(data).substr(2)))
-                    {
-                        invalid("invalid UTF-8 close reason", 1007);
-                    }
-                    close_code = code;
-                    close_reason = data.substr(2);
-                }
-                close_received = true;
-                if (!close_sent)
-                {
-                    co_await wire.frame(8, data);
-                    close_sent = true;
-                }
-                co_await wire.finish_close();
-                co_return std::nullopt;
-            }
-            if (opcode == 9)
-            {
-                co_await wire.frame(10, data);
-                continue;
-            }
-            if (opcode == 10)
-            {
-                continue;
-            }
-            if (final)
-            {
-                if (result.type == message_type::text && !valid_utf8(result.data))
-                {
-                    invalid("invalid WebSocket text UTF-8", 1007);
-                }
-                co_return result;
-            }
-            fragmented = true;
+            active.emplace(*this);
         }
-    }
-
-    template <class Wire>
-    task<std::optional<frame_message>> receive(Wire& wire)
-    {
         if (close_received)
         {
             co_return std::nullopt;
@@ -766,16 +706,228 @@ struct basic_stream<Transport>::implementation
         std::uint16_t code = 0;
         try
         {
-            co_return co_await receive_message(wire);
+            message result;
+            bool fragmented = false;
+            std::size_t fragments = 0;
+            std::size_t controls = 0;
+            std::size_t total = 0;
+            for (;;)
+            {
+                check();
+                while (buffered() < 2)
+                {
+                    received(co_await wire.transport.read_some(read_space()));
+                }
+                const auto first = static_cast<unsigned char>(input[input_begin]);
+                const auto second = static_cast<unsigned char>(input[input_begin + 1]);
+                const unsigned opcode = first & 15;
+                const bool final = (first & 0x80) != 0;
+                const bool masked = (second & 0x80) != 0;
+                const bool control = (opcode & 8) != 0;
+                if (control && ++controls > bounds.max_control_frames)
+                {
+                    invalid("WebSocket control frame limit exceeded", 1008);
+                }
+                if ((first & 0x70)
+                    || (opcode != 0 && opcode != 1 && opcode != 2 && opcode != 8 && opcode != 9 && opcode != 10))
+                {
+                    invalid("WebSocket reserved bits/opcode without negotiated extension");
+                }
+                if (masked != (mode == role::server))
+                {
+                    invalid("incorrect WebSocket masking direction");
+                }
+                std::uint64_t length = second & 127;
+                if (control && (!final || length > 125))
+                {
+                    invalid("invalid fragmented/oversized WebSocket control frame");
+                }
+                std::size_t header = 2;
+                if (length == 126 || length == 127)
+                {
+                    const auto extended = length == 126 ? 2U : 8U;
+                    header += extended;
+                    while (buffered() < header)
+                    {
+                        received(co_await wire.transport.read_some(read_space()));
+                    }
+                    const auto* bytes = input.get() + input_begin + 2;
+                    if (extended == 8 && (static_cast<unsigned char>(bytes[0]) & 0x80))
+                    {
+                        invalid("invalid WebSocket 64-bit length");
+                    }
+                    length = 0;
+                    for (unsigned i = 0; i < extended; ++i)
+                    {
+                        length = (length << 8) | static_cast<unsigned char>(bytes[i]);
+                    }
+                    if ((extended == 2 && length < 126) || (extended == 8 && length <= 65535))
+                    {
+                        invalid("nonminimal WebSocket length encoding");
+                    }
+                }
+                if (!control)
+                {
+                    if (length > bounds.max_frame_bytes || length > bounds.max_message_bytes - total)
+                    {
+                        invalid("WebSocket frame/message limit exceeded", 1009);
+                    }
+                    if (++fragments > bounds.max_fragments)
+                    {
+                        invalid("WebSocket fragment limit exceeded", 1009);
+                    }
+                    if (opcode == 0 && !fragmented)
+                    {
+                        invalid("unexpected WebSocket continuation");
+                    }
+                    if (opcode != 0 && fragmented)
+                    {
+                        invalid("new message inside fragmented WebSocket message");
+                    }
+                    if (opcode == 2)
+                    {
+                        result.payload.template emplace<std::vector<std::byte>>();
+                    }
+                }
+                std::array<char, 4> key{};
+                if (masked)
+                {
+                    while (buffered() < header + key.size())
+                    {
+                        received(co_await wire.transport.read_some(read_space()));
+                    }
+                    std::copy_n(input.get() + input_begin + header, key.size(), key.data());
+                    header += key.size();
+                }
+                input_begin += header;
+                const auto size = static_cast<std::size_t>(length);
+                if (!control)
+                {
+                    // Small frames no longer need a grown buffer; anything larger keeps it.
+                    if (size + largest_frame_header > initial_input)
+                    {
+                        small_frames = 0;
+                    }
+                    else if (input_wanted > initial_input && ++small_frames >= small_frames_to_shrink)
+                    {
+                        input_wanted = initial_input;
+                        small_frames = 0;
+                    }
+                }
+                const auto ready = std::min(size, buffered());
+                std::string control_data;
+                auto* const payload =
+                    control
+                        ? append_payload(control_data, input.get() + input_begin, ready, size)
+                        : std::visit(
+                              [&](auto& data) { return append_payload(data, input.get() + input_begin, ready, size); },
+                              result.payload
+                          );
+                input_begin += ready;
+                if (ready < size)
+                {
+                    // Size the read-ahead for a whole frame like this one, when the bound allows it.
+                    const auto wanted = (size + largest_frame_header + input_step - 1) / input_step * input_step;
+                    if (!control && wanted <= largest_input)
+                    {
+                        input_wanted = std::max(input_wanted, wanted);
+                    }
+                    for (auto offset = ready; offset < size;)
+                    {
+                        if (size - offset >= std::max(input_capacity, input_wanted))
+                        {
+                            const auto count = co_await wire.transport.read_some(
+                                as_writable_bytes(std::span<char>(payload + offset, size - offset))
+                            );
+                            if (!count)
+                            {
+                                invalid("WebSocket EOF without a complete closing frame");
+                            }
+                            offset += count;
+                            continue;
+                        }
+                        // A read through the buffer also takes what follows this frame, and a short one shows
+                        // the transport that its input is drained.
+                        received(co_await wire.transport.read_some(read_space()));
+                        const auto count = std::min(size - offset, buffered());
+                        std::copy_n(input.get() + input_begin, count, payload + offset);
+                        input_begin += count;
+                        offset += count;
+                    }
+                }
+                if (masked)
+                {
+                    apply_mask(std::span<char>(payload, size), key.data());
+                }
+                total += control ? 0 : size;
+                const std::string_view data(control_data);
+                if (opcode == 8)
+                {
+                    if (data.size() == 1)
+                    {
+                        invalid("invalid WebSocket close payload");
+                    }
+                    if (!data.empty())
+                    {
+                        const auto code = static_cast<std::uint16_t>(
+                            static_cast<unsigned char>(data[0]) * 256 + static_cast<unsigned char>(data[1])
+                        );
+                        if (!valid_close_code(code))
+                        {
+                            invalid("invalid WebSocket peer close code");
+                        }
+                        if (!valid_utf8(data.substr(2)))
+                        {
+                            invalid("invalid UTF-8 close reason", 1007);
+                        }
+                        close_code = code;
+                        close_reason = data.substr(2);
+                    }
+                    close_received = true;
+                    if (!close_sent)
+                    {
+                        co_await wire.frame(8, data);
+                        close_sent = true;
+                    }
+                    co_await wire.finish_close();
+                    co_return std::nullopt;
+                }
+                if (opcode == 9)
+                {
+                    co_await wire.frame(10, data);
+                    continue;
+                }
+                if (opcode == 10)
+                {
+                    continue;
+                }
+                if (final)
+                {
+                    const auto* text = std::get_if<std::string>(&result.payload);
+                    if (text && !valid_utf8(*text))
+                    {
+                        invalid("invalid WebSocket text UTF-8", 1007);
+                    }
+                    co_return result;
+                }
+                fragmented = true;
+            }
         }
         catch (const protocol_error& error)
         {
+            if (!report)
+            {
+                throw;
+            }
             failure = std::current_exception();
             code = error.close_code();
         }
         catch (...)
         {
-            transport.close();
+            if (report)
+            {
+                transport.close();
+            }
             throw;
         }
         if (code && upgraded && !close_sent)
@@ -916,6 +1068,7 @@ requires(!std::is_same_v<T, tunnel_transport>)
             invalid("server selected an unoffered WebSocket subprotocol");
         }
         p.protocol = selected;
+        p.buffer_pending();
         p.upgraded = true;
     }
     catch (...)
@@ -1042,6 +1195,7 @@ requires(!std::is_same_v<T, tunnel_transport>)
         }
         response += "\r\n";
         co_await p.transport.write_all(as_bytes(response));
+        p.buffer_pending();
         p.upgraded = true;
         co_return request;
     }
@@ -1059,19 +1213,7 @@ task<std::optional<message>> basic_stream<T>::receive()
     {
         throw std::logic_error("moved-from WebSocket stream");
     }
-    auto& p = *impl_;
-    typename implementation::operation operation(p);
-    auto received = co_await p.receive(p);
-    if (!received)
-    {
-        co_return std::nullopt;
-    }
-    if (received->type == message_type::text)
-    {
-        co_return message{std::move(received->data)};
-    }
-    const auto bytes = as_bytes(std::string_view(received->data));
-    co_return message{std::vector<std::byte>(bytes.begin(), bytes.end())};
+    return impl_->receive(*impl_, true);
 }
 
 template <class T>
@@ -1099,7 +1241,8 @@ task<void> basic_stream<T>::send(message value, std::size_t fragment_bytes)
         }
         const auto chunk =
             fragment_bytes ? std::min(fragment_bytes, p.bounds.max_frame_bytes) : p.bounds.max_frame_bytes;
-        if (!data.empty() && (data.size() - 1) / chunk + 1 > p.bounds.max_fragments)
+        // One frame always fits max_fragments (nonzero), so only a fragmented message needs the division.
+        if (data.size() > chunk && (data.size() - 1) / chunk + 1 > p.bounds.max_fragments)
         {
             throw std::invalid_argument("outgoing WebSocket fragment limit exceeded");
         }
@@ -1213,7 +1356,7 @@ task<bool> basic_stream<T>::close_gracefully(std::uint16_t code, std::string rea
         }
         while (!p.close_received)
         {
-            (void)co_await p.receive_message(p);
+            (void)co_await p.receive(p, false, false);
         }
     }
     catch (...)
@@ -1239,7 +1382,7 @@ struct message_stream<T>::state
     pace::detail::reactor_signal writable;
     bool reading = false, writing = false, frame_busy = false;
     bool read_fin = false, write_fin = false;
-    std::string pending;
+    message pending;
     std::size_t offset = 0;
 
     explicit state(basic_stream<T>&& stream)
@@ -1364,20 +1507,20 @@ task<std::size_t> message_stream<T>::read_some(std::span<std::byte> bytes)
     s.ws.check();
     try
     {
-        while (s.offset == s.pending.size())
+        while (s.offset == payload_view(s.pending).size())
         {
             auto value = co_await s.ws.receive(s);
-            if (!value || (value->type == message_type::text && value->data.empty()))
+            if (!value || (value->type() == message_type::text && payload_view(*value).empty()))
             {
                 s.read_fin = true;
                 co_await s.finish_if_duplex_eof();
                 co_return 0;
             }
-            s.pending = std::move(value->data);
+            s.pending = std::move(*value);
             s.offset = 0;
         }
-        const auto part = as_bytes(std::string_view(s.pending).substr(s.offset))
-                              .first(std::min(bytes.size(), s.pending.size() - s.offset));
+        const auto rest = payload_view(s.pending).substr(s.offset);
+        const auto part = as_bytes(rest).first(std::min(bytes.size(), rest.size()));
         std::copy(part.begin(), part.end(), bytes.begin());
         s.offset += part.size();
         co_return part.size();

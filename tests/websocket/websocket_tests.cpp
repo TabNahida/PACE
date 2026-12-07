@@ -314,7 +314,18 @@ void control_interleaving()
     require(done.count == 2, "control interleaving incomplete");
 }
 
-constexpr std::array<std::size_t, 9> boundary_sizes{0, 1, 125, 126, 8190, 8192, 8193, 65535, 65536};
+// Sizes around the initial read-ahead, the sizes it grows to, and its upper bound (68 KiB with the header).
+// 69618 is the largest payload whose frame (14-byte header) still fits the bound.
+constexpr std::array<std::size_t, 16>
+    boundary_sizes{0, 1, 125, 126, 8190, 8192, 8193, 65535, 65536, 69617, 69618, 69619, 100000, 3, 20000, 20472};
+
+// Large frames grow the read-ahead; each run of small frames between them returns it to its initial size.
+constexpr std::size_t resize_cycle_frames = 80;
+
+std::size_t resize_cycle_size(std::size_t index)
+{
+    return index % 20 == 19 ? 30000 + index : 10 + index;
+}
 
 std::string boundary_payload(std::size_t size)
 {
@@ -322,6 +333,16 @@ std::string boundary_payload(std::size_t size)
     for (std::size_t i = 0; i < size; ++i)
     {
         result[i] = static_cast<char>((i * 31 + size) % 251);
+    }
+    return result;
+}
+
+std::string text_payload(std::size_t size)
+{
+    std::string result(size, '\0');
+    for (std::size_t i = 0; i < size; ++i)
+    {
+        result[i] = static_cast<char>(' ' + (i * 31 + size) % 95);
     }
     return result;
 }
@@ -336,6 +357,23 @@ pace::task<void> buffered_server(pace::tcp::listener& listener, completion& done
         require(
             value && value->type() == ws::message_type::binary && ws_text(*value) == boundary_payload(size),
             "read-ahead lost bytes across frame/buffer boundaries"
+        );
+    }
+    for (const auto size : boundary_sizes)
+    {
+        const auto value = co_await socket.receive();
+        require(
+            value && value->type() == ws::message_type::text && ws_text(*value) == text_payload(size),
+            "read-ahead lost bytes of fragmented text arriving in pieces"
+        );
+    }
+    for (std::size_t i = 0; i < resize_cycle_frames; ++i)
+    {
+        const auto value = co_await socket.receive();
+        require(
+            value && value->type() == ws::message_type::binary
+                && ws_text(*value) == boundary_payload(resize_cycle_size(i)),
+            "read-ahead lost bytes while growing and shrinking"
         );
     }
     co_await socket.send_text("validated");
@@ -363,6 +401,32 @@ pace::task<void> buffered_raw_client(pace::io_context& io, pace::tcp::endpoint e
     }
     // Coalesce the remainder, crossing both read-ahead and direct-read thresholds.
     co_await socket.write_all(pace::as_bytes(std::string_view(wire).substr(7)));
+    // The same sizes as two-frame text messages, in pieces that end inside headers and payloads.
+    wire.clear();
+    for (const auto size : boundary_sizes)
+    {
+        const auto payload = text_payload(size);
+        const auto text = std::string_view(payload);
+        wire += frame(1, text.substr(0, size / 2), false) + frame(0, text.substr(size / 2));
+    }
+    for (std::size_t offset = 0; offset < wire.size(); offset += 16001)
+    {
+        co_await socket.write_all(pace::as_bytes(std::string_view(wire).substr(offset, 16001)));
+        co_await io.sleep_for(1ms);
+    }
+    // Runs of small frames between large ones, first coalesced, then one frame per write.
+    wire.clear();
+    for (std::size_t i = 0; i < resize_cycle_frames / 2; ++i)
+    {
+        wire += frame(2, boundary_payload(resize_cycle_size(i)));
+    }
+    co_await socket.write_all(pace::as_bytes(wire));
+    for (std::size_t i = resize_cycle_frames / 2; i < resize_cycle_frames; ++i)
+    {
+        wire = frame(2, boundary_payload(resize_cycle_size(i)));
+        co_await socket.write_all(pace::as_bytes(wire));
+        co_await io.sleep_for(1ms);
+    }
     const auto reply = co_await read_frame(socket, pending, false);
     require(reply.first == 0x81 && reply.second == "validated", "buffered validation missing");
     const auto closing = frame(8, std::string("\x03\xE8", 2));
@@ -381,6 +445,219 @@ void buffered_boundaries()
     io.spawn(buffered_raw_client(io, listener.local_endpoint(), done));
     io.run();
     require(done.count == 2, "buffered boundary exchange incomplete");
+}
+
+constexpr std::array<std::size_t, 9> sent_sizes{0, 125, 126, 1023, 1024, 1025, 65535, 65536, 200000};
+
+// Two-, three- and four-byte characters at every offset of a 16-byte window inside ASCII.
+std::vector<std::string> utf8_texts()
+{
+    std::vector<std::string> result;
+    for (const std::string_view symbol : {"\xC3\xA9", "\xE2\x82\xAC", "\xF0\x9F\x98\x80"})
+    {
+        for (std::size_t offset = 0; offset <= 16; ++offset)
+        {
+            result.push_back(std::string(offset, 'a') + std::string(symbol) + std::string(24 - offset, 'z'));
+        }
+    }
+    return result;
+}
+
+pace::task<void> sized_send_server(pace::tcp::listener& listener, completion& done)
+{
+    ws::stream socket(co_await listener.accept(), ws::role::server);
+    co_await socket.accept();
+    for (const auto& text : utf8_texts())
+    {
+        auto value = co_await socket.receive();
+        require(
+            value && value->type() == ws::message_type::text && ws_text(*value) == text,
+            "valid UTF-8 text was changed or rejected"
+        );
+        co_await socket.send(std::move(*value));
+    }
+    for (const auto size : sent_sizes)
+    {
+        const auto payload = boundary_payload(size);
+        co_await socket.send_binary(pace::as_bytes(payload));
+    }
+    co_await socket.send_text(text_payload(5000), 1500);
+    require(!(co_await socket.receive()), "peer close missing after sized sends");
+    done.finish();
+}
+
+pace::task<void> sized_send_raw_client(pace::io_context& io, pace::tcp::endpoint endpoint, completion& done)
+{
+    pace::tcp::stream socket(io);
+    co_await socket.connect(std::move(endpoint));
+    co_await socket.write_all(pace::as_bytes(request));
+    std::string pending;
+    (void)co_await read_head(socket, pending);
+    for (const auto& text : utf8_texts())
+    {
+        const auto wire = frame(1, text);
+        co_await socket.write_all(pace::as_bytes(wire));
+        const auto echoed = co_await read_frame(socket, pending, false);
+        require(echoed.first == 0x81 && echoed.second == text, "UTF-8 text echo mismatch");
+    }
+    for (const auto size : sent_sizes)
+    {
+        std::string payload;
+        for (bool first = true, final = false; !final; first = false)
+        {
+            const auto part = co_await read_frame(socket, pending, false);
+            final = (part.first & 0x80) != 0;
+            require((part.first & 0x7f) == (first ? 2U : 0U), "sent frame opcode mismatch");
+            require(part.second.size() <= 64 * 1024, "sent frame exceeds max_frame_bytes");
+            require(final || part.second.size() == 64 * 1024, "sent message fragmented early");
+            payload += part.second;
+        }
+        require(payload == boundary_payload(size), "sent payload mismatch");
+    }
+    std::string text;
+    for (const auto expected : {0x01U, 0x00U, 0x00U, 0x80U})
+    {
+        const auto part = co_await read_frame(socket, pending, false);
+        require(part.first == expected, "explicit fragment header mismatch");
+        require(part.second.size() == (expected == 0x80U ? 500U : 1500U), "explicit fragment size mismatch");
+        text += part.second;
+    }
+    require(text == text_payload(5000), "explicitly fragmented text mismatch");
+    const auto closing = frame(8, std::string("\x03\xE8", 2));
+    co_await socket.write_all(pace::as_bytes(closing));
+    require((co_await read_frame(socket, pending, false)).first == 0x88, "close reply missing after sized sends");
+    socket.close();
+    done.finish();
+}
+
+void sized_sends()
+{
+    pace::io_context io;
+    pace::tcp::listener listener(io, {"127.0.0.1", 0});
+    completion done{io};
+    io.spawn(sized_send_server(listener, done));
+    io.spawn(sized_send_raw_client(io, listener.local_endpoint(), done));
+    io.run();
+    require(done.count == 2, "sized send exchange incomplete");
+}
+
+// A message in many tiny fragments must be assembled in linear time: 1 MB in 16-byte frames is 62500 appends.
+// The size is not a power of two, so storage that grew geometrically ends with spare capacity.
+constexpr std::size_t tiny_fragment = 16;
+constexpr std::size_t tiny_fragment_message = 1'000'000;
+
+pace::task<void> tiny_fragment_server(pace::tcp::listener& listener, completion& done)
+{
+    ws::stream socket(co_await listener.accept(), ws::role::server, {.max_fragments = 70000});
+    co_await socket.accept();
+    const auto started = std::chrono::steady_clock::now();
+    const auto binary = co_await socket.receive();
+    require(
+        binary && binary->type() == ws::message_type::binary
+            && ws_text(*binary) == boundary_payload(tiny_fragment_message),
+        "binary message in tiny fragments mismatch"
+    );
+    // Storage sized exactly for every fragment is reallocated, and the message copied, once per frame.
+    require(
+        std::get<std::vector<std::byte>>(binary->payload).capacity() > tiny_fragment_message,
+        "fragment reassembly reallocates for every frame"
+    );
+    const auto text = co_await socket.receive();
+    require(
+        text && text->type() == ws::message_type::text && ws_text(*text) == text_payload(tiny_fragment_message),
+        "text message in tiny fragments mismatch"
+    );
+    // Copying the assembled prefix for every fragment moves about 31 GB per message and takes far longer.
+    require(std::chrono::steady_clock::now() - started < 20s, "fragment reassembly is not linear");
+    require(!(co_await socket.receive()), "peer close missing after tiny fragments");
+    done.finish();
+}
+
+pace::task<void> tiny_fragment_raw_client(pace::io_context& io, pace::tcp::endpoint endpoint, completion& done)
+{
+    pace::tcp::stream socket(io);
+    co_await socket.connect(std::move(endpoint));
+    co_await socket.write_all(pace::as_bytes(request));
+    std::string pending;
+    (void)co_await read_head(socket, pending);
+    for (const bool text : {false, true})
+    {
+        const auto payload = text ? text_payload(tiny_fragment_message) : boundary_payload(tiny_fragment_message);
+        std::string wire;
+        wire.reserve(payload.size() / tiny_fragment * (tiny_fragment + 6));
+        for (std::size_t offset = 0; offset < payload.size(); offset += tiny_fragment)
+        {
+            wire += frame(
+                offset == 0 ? (text ? 1 : 2) : 0,
+                std::string_view(payload).substr(offset, tiny_fragment),
+                offset + tiny_fragment == payload.size()
+            );
+        }
+        co_await socket.write_all(pace::as_bytes(wire));
+    }
+    const auto closing = frame(8, std::string("\x03\xE8", 2));
+    co_await socket.write_all(pace::as_bytes(closing));
+    require((co_await read_frame(socket, pending, false)).first == 0x88, "close reply missing after tiny fragments");
+    socket.close();
+    done.finish();
+}
+
+void tiny_fragments()
+{
+    pace::io_context io;
+    pace::tcp::listener listener(io, {"127.0.0.1", 0});
+    completion done{io};
+    io.spawn(tiny_fragment_server(listener, done));
+    io.spawn(tiny_fragment_raw_client(io, listener.local_endpoint(), done));
+    io.run();
+    require(done.count == 2, "tiny fragment exchange incomplete");
+}
+
+// close() while a gathered header-and-payload write waits for a peer that does not read.
+pace::task<void> stalled_send_server(pace::tcp::listener& listener, completion& done)
+{
+    constexpr std::size_t size = std::size_t{32} * 1024 * 1024;
+    ws::stream socket(
+        co_await listener.accept(),
+        ws::role::server,
+        {.max_frame_bytes = size, .max_message_bytes = size}
+    );
+    co_await socket.accept();
+    auto timer = socket.context().call_after(20ms, [&] { socket.close(); });
+    bool failed = false;
+    try
+    {
+        co_await socket.send({std::vector<std::byte>(size)});
+    }
+    catch (const std::system_error&)
+    {
+        failed = true;
+    }
+    require(failed && !socket.is_open(), "a stalled gathered write survived close()");
+    done.finish();
+}
+
+pace::task<void> stalled_send_client(pace::io_context& io, pace::tcp::endpoint endpoint, completion& done)
+{
+    pace::tcp::stream socket(io);
+    co_await socket.connect(std::move(endpoint));
+    co_await socket.write_all(pace::as_bytes(request));
+    std::string pending;
+    (void)co_await read_head(socket, pending);
+    co_await io.sleep_for(100ms);
+    socket.close();
+    done.finish();
+}
+
+void stalled_send_close()
+{
+    pace::io_context io;
+    pace::tcp::listener listener(io, {"127.0.0.1", 0});
+    completion done{io};
+    io.spawn(stalled_send_server(listener, done));
+    io.spawn(stalled_send_client(io, listener.local_endpoint(), done));
+    io.run();
+    require(done.count == 2, "stalled send exchange incomplete");
 }
 
 pace::task<void> invalid_frame_server(
@@ -727,6 +1004,21 @@ TEST_CASE("read-ahead preserves bytes across frame and buffer boundaries")
     buffered_boundaries();
 }
 
+TEST_CASE("server frames of every size class arrive intact and multi-byte text passes validation")
+{
+    sized_sends();
+}
+
+TEST_CASE("messages in many tiny fragments are reassembled in linear time")
+{
+    tiny_fragments();
+}
+
+TEST_CASE("close during a stalled gathered write fails the send")
+{
+    stalled_send_close();
+}
+
 TEST_CASE("close timeout bounds a silent peer")
 {
     bounded_close();
@@ -785,6 +1077,19 @@ TEST_CASE("invalid frames fail with the expected close code")
     {
         CAPTURE(test.name);
         bad_frame(test.wire, test.expected, test.bounds);
+    }
+    // Validation reads ASCII a word at a time; an invalid byte is found at any position in or after a word.
+    for (const std::size_t offset : {0U, 7U, 8U, 9U, 15U, 16U, 23U})
+    {
+        CAPTURE(offset);
+        std::string text(24, 'a');
+        text[offset] = '\xFF';
+        bad_frame(frame(1, text), 1007);
+    }
+    for (const std::size_t prefix : {0U, 7U, 8U, 14U, 15U})
+    {
+        CAPTURE(prefix);
+        bad_frame(frame(1, std::string(prefix, 'a') + "\xE2\x82"), 1007);
     }
 }
 

@@ -374,7 +374,7 @@ rejection, which leaves the running operation alone.
 | Close reason | 123 bytes of UTF-8 | fixed |
 | `close_gracefully()` linger | 100 ms | |
 | Default close code | 1000 | |
-| Receive buffer | 8 KiB per stream | fixed |
+| Receive buffer | 8 KiB per stream | grows to hold one whole data frame, up to 68 KiB; returns to 8 KiB after 16 consecutive data frames that fit it |
 
 Not provided: `permessage-deflate` compression, URL parsing, automatic
 reconnection, streaming delivery of partial messages, and simultaneous reading and writing.

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- WebSocket streams do less work per message. `receive()` parses a frame from one transport read in a single
+  coroutine and builds a binary message directly as bytes; a stream that receives data frames larger than its
+  8 KiB read-ahead grows it to hold one whole frame, up to 68 KiB, and returns to 8 KiB after 16 consecutive
+  data frames that fit it. A server writes a frame of 1 KiB or more over
+  TCP as one gathered write, without copying the payload. UTF-8 validation checks ASCII eight bytes at a time.
+
 - QUIC reports a congestion-window exception during UDP submission to the affected connection’s stream waiters
   and keeps the socket writer available to other connections.
 

@@ -1,4 +1,4 @@
-<!-- source-hash: 4d9d09d918c2 -->
+<!-- source-hash: 3c0ad18cb178 -->
 # WebSocket
 
 [English](README.md) · [参考](../README.zh.md)
@@ -348,7 +348,7 @@ CONNECT 的请求应答 400，`authorize` 返回 false 时应答 403。`handle` 
 | 关闭 reason | 123 字节 UTF-8 | 固定 |
 | `close_gracefully()` 逗留时间 | 100 毫秒 | |
 | 默认关闭码 | 1000 | |
-| 接收缓冲区 | 每流 8 KiB | 固定 |
+| 接收缓冲区 | 每流 8 KiB | 增长到可容纳一个完整数据帧，最大 68 KiB；连续 16 个数据帧都能放入 8 KiB 后恢复为 8 KiB |
 
 不提供：`permessage-deflate` 压缩、URL 解析、自动重连、部分消息的流式交付
 以及同时读写。
