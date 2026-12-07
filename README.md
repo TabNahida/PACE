@@ -37,12 +37,12 @@ handled 258,567 TCP echoes/s, and the WebSocket probe completed 101,504 round tr
   <a href="docs/performance/comparisons.md">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/comparisons-dark.svg">
-      <img src="docs/assets/readme/comparisons-light.svg" alt="Linux cases where PACE bb662d2a led in median throughput, including TCP echo, HTTP/1.1, gateway, HTTP/2 and HTTP/3. Each group includes the fastest measured peer." width="100%">
+      <img src="docs/assets/readme/comparisons-light.svg" alt="Linux cases where PACE bb662d2a led in median throughput, including TCP echo, TLS 1.3 resumption with PACE built on AWS-LC, HTTP/1.1, gateway, HTTP/2 and HTTP/3. Each group includes the fastest measured peer." width="100%">
     </picture>
   </a>
 </p>
 
-The chart shows selected workloads where PACE bb662d2a had the highest median throughput on the Debian 13 Xeon E5-2683 v4 guest. Each group has its own scale and includes the fastest peer measured on that workload. The [full comparison](docs/performance/comparisons.md) gives every case, implementation and trial range.
+The chart shows selected workloads where PACE bb662d2a had the highest median throughput on the Debian 13 Xeon E5-2683 v4 guest. Each group has its own scale and includes the fastest peer measured on that workload. The TLS group shows PACE 94d9c5a6 built with AWS-LC, the cryptography library rustls uses. With its default OpenSSL provider, PACE trailed rustls in every handshake case. The [full comparison](docs/performance/comparisons.md) gives every case, implementation and trial range.
 
 ## 30-second example
 

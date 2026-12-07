@@ -23,6 +23,8 @@ import time
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 PEER = Path("build/external/linux/x86_64/releasedbg/pace_external_peer")
+# The same adapter and flags with --crypto=aws-lc. Only the TLS suite measures it.
+PEER_AWS = Path("build/external-aws/linux/x86_64/releasedbg/pace_external_peer")
 TLS_CLIENT = Path("build/external/tls_client")
 H2O = Path("peers/h2o/build/h2o")
 MSQUIC = Path("peers/msquic/build/bin/Release/secnetperf")
@@ -35,6 +37,7 @@ RUST = Path("build/rust/release/comparison-server")
 GO = Path("build/external/go-peer")
 ECHO_CLIENT = Path("build/external/echo-client")
 CIPHER = "TLS_AES_128_GCM_SHA256"
+TLS_PEERS = ("pace", "pace-aws", "openssl", "rustls")
 CLOCK_TICKS = os.sysconf("SC_CLK_TCK")
 PERCENTILES = (50, 95, 99)
 
@@ -348,8 +351,8 @@ def run_tls(args, impl, case, scratch, raw, certs):
     version, group, cert_type, mode = case
     cert, key = certs[cert_type]
     cipher12 = f"ECDHE-{'ECDSA' if cert_type == 'ecdsa' else 'RSA'}-AES128-GCM-SHA256"
-    if impl == "pace":
-        command = [PEER, "tls", args.port, 1, cert, key, version, group, mode]
+    if impl in ("pace", "pace-aws"):
+        command = [PEER if impl == "pace" else PEER_AWS, "tls", args.port, 1, cert, key, version, group, mode]
     elif impl == "rustls":
         command = [RUST, "tls", args.port, 1, cert, key, version, group, mode]
     else:
@@ -606,7 +609,7 @@ def main():
     parser.add_argument("--http-mode", choices=("h1", "h1-tls", "h2", "h2-tls"), help="measure one block under the host lock")
     parser.add_argument("--smoke", action="store_true")
     parser.add_argument(
-        "--profile", choices=("pace", "h2o", "nginx", "msquic", "ngtcp2", "quiche", "openssl"),
+        "--profile", choices=("pace", "pace-aws", "h2o", "nginx", "msquic", "ngtcp2", "quiche", "openssl"),
         help="profile one server in a separate run",
     )
     args = parser.parse_args()
@@ -631,7 +634,7 @@ def main():
     elif args.suite == "h3":
         execute, peers, metric = run_http, ("pace", "nginx", "h2o", "ngtcp2", "quiche"), "requests_per_s"
     elif args.suite == "tls":
-        execute, peers, metric = run_tls, ("pace", "openssl", "rustls"), "handshakes_per_s"
+        execute, peers, metric = run_tls, TLS_PEERS, "handshakes_per_s"
     elif args.suite == "tcp":
         execute, peers, metric = run_echo, ("pace", "asio", "libuv", "tokio", "go"), "requests_per_s"
     elif args.suite == "ws":
@@ -658,7 +661,7 @@ def main():
             result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, timeout=10)
             manifest[command[0]] = (result.stdout + result.stderr).strip()
     manifest["sha256"] = {}
-    for binary in (PEER, TLS_CLIENT, H2O, MSQUIC, NGTCP2_H3, NGTCP2_PERF, QUICHE_SERVER, RUST, GO, ECHO_CLIENT,
+    for binary in (PEER, PEER_AWS, TLS_CLIENT, H2O, MSQUIC, NGTCP2_H3, NGTCP2_PERF, QUICHE_SERVER, RUST, GO, ECHO_CLIENT,
                    PEER.with_name("pace_bench"), Path("build/external/uws"), Path("build/external/beast")):
         if (ROOT / binary).is_file():
             with (ROOT / binary).open("rb") as executable:

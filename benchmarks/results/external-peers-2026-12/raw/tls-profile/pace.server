@@ -1,0 +1,3 @@
+ready epoll
+[ perf record: Woken up 1 times to write data ]
+[ perf record: Captured and wrote 0.254 MB $RUN/pace.perf (6254 samples) ]

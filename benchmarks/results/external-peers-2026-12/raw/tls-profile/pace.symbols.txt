@@ -1,0 +1,1014 @@
+# To display the perf.data header info, please use --header/--header-only options.
+#
+#
+# Total Lost Samples: 0
+#
+# Samples: 6K of event 'cpu-clock'
+# Event count (approx.): 1251050160
+#
+# Overhead  Shared Object         Symbol
+# ........  ....................  ..............................................................................................................................
+#
+     6.68%  pace_external_peer    [.] fe_mul
+     5.13%  pace_external_peer    [.] x25519_fe64_sqr
+     5.02%  pace_external_peer    [.] sha256_block_data_order_avx2
+     4.41%  [kernel.kallsyms]     [k] _raw_spin_unlock_irqrestore
+     2.78%  pace_external_peer    [.] x25519_fe64_mul
+     2.01%  libc.so.6             [.] malloc
+     1.55%  pace_external_peer    [.] fe_sq
+     1.54%  pace_external_peer    [.] x25519_fe64_add
+     1.52%  [kernel.kallsyms]     [k] finish_task_switch.isra.0
+     1.50%  pace_external_peer    [.] ossl_fnv1a_hash
+     1.39%  pace_external_peer    [.] ecp_nistz256_ord_sqr_montx
+     1.34%  libc.so.6             [.] 0x000000000008f3a7
+     1.30%  pace_external_peer    [.] cmov
+     1.26%  pace_external_peer    [.] __ecp_nistz256_sqr_montx
+     1.25%  pace_external_peer    [.] ecp_nistz256_avx2_gather_w7
+     1.22%  libc.so.6             [.] cfree
+     0.93%  pace_external_peer    [.] OPENSSL_cleanse
+     0.82%  pace_external_peer    [.] __ecp_nistz256_mul_montx
+     0.78%  pace_external_peer    [.] x25519_scalar_mult
+     0.74%  [kernel.kallsyms]     [k] do_syscall_64
+     0.74%  pace_external_peer    [.] x25519_fe64_sub
+     0.61%  libc.so.6             [.] epoll_ctl
+     0.58%  pace_external_peer    [.] pace::tls::stream::implementation::receive(pace::tls::stream::implementation::receive(bool*, pace::channel<std::vector<std
+     0.56%  pace_external_peer    [.] fe_invert
+     0.54%  [kernel.kallsyms]     [k] __virt_addr_valid
+     0.48%  [kernel.kallsyms]     [k] kmem_cache_free
+     0.43%  libc.so.6             [.] 0x000000000016dbab
+     0.43%  pace_external_peer    [.] pace::io_context::run_loop()
+     0.42%  [kernel.kallsyms]     [k] tcp_ack
+     0.37%  [kernel.kallsyms]     [k] aa_inet_msg_perm
+     0.37%  pace_external_peer    [.] void pace::tls::wire::extensions<pace::tls::handshake13::implementation::accept_hello(pace::tls::wire::reader&, std::span<
+     0.35%  [kernel.kallsyms]     [k] __tcp_transmit_skb
+     0.35%  libstdc++.so.6.0.33   [.] operator new(unsigned long)
+     0.34%  pace_external_peer    [.] ossl_sa_get
+     0.32%  [kernel.kallsyms]     [k] tcp_recvmsg_locked
+     0.32%  libc.so.6             [.] pthread_rwlock_rdlock
+     0.32%  pace_external_peer    [.] evp_md_ctx_clear_digest
+     0.30%  [kernel.kallsyms]     [k] _raw_spin_unlock_irq
+     0.30%  [kernel.kallsyms]     [k] memset_orig
+     0.30%  libc.so.6             [.] __getpid
+     0.30%  pace_external_peer    [.] OPENSSL_init_crypto
+     0.30%  pace_external_peer    [.] ecp_nistz256_point_add_affinex
+     0.30%  pace_external_peer    [.] getrn
+     0.30%  pace_external_peer    [.] ossl_ht_get
+     0.30%  pace_external_peer    [.] pace::tls::session::implementation::handshake(std::span<std::byte const, 18446744073709551615ul>, std::vector<std::byte, s
+     0.29%  pace_external_peer    [.] pace::tls::handshake13::implementation::accept_hello(pace::tls::wire::reader&, std::span<std::byte const, 1844674407370955
+     0.27%  [kernel.kallsyms]     [k] __inet_lookup_established
+     0.27%  [kernel.kallsyms]     [k] handle_softirqs
+     0.27%  [kernel.kallsyms]     [k] kmem_cache_alloc_node_noprof
+     0.27%  pace_external_peer    [.] ecp_nistz256_ord_mul_montx
+     0.27%  pace_external_peer    [.] evp_cipher_init_internal
+     0.26%  [kernel.kallsyms]     [k] ip_rcv_finish_core
+     0.26%  [kernel.kallsyms]     [k] tcp_v4_rcv
+     0.26%  pace_external_peer    [.] pace::tcp::stream::read_impl(pace::tcp::stream::read_impl<false, false>(std::span<std::byte, 18446744073709551615ul>, bool
+     0.24%  pace_external_peer    [.] EVP_MD_free
+     0.22%  [kernel.kallsyms]     [k] ip_finish_output2
+     0.22%  [kernel.kallsyms]     [k] kmem_cache_alloc_noprof
+     0.22%  libstdc++.so.6.0.33   [.] std::_V2::system_category()
+     0.22%  pace_external_peer    [.] evp_generic_fetch
+     0.22%  pace_external_peer    [.] ossl_param_find_pidx
+     0.22%  pace_external_peer    [.] table_select
+     0.21%  [kernel.kallsyms]     [k] x64_sys_call
+     0.21%  pace_external_peer    [.] ENGINE_finish
+     0.21%  pace_external_peer    [.] EVP_MD_up_ref
+     0.21%  pace_external_peer    [.] SHA256_Final
+     0.21%  pace_external_peer    [.] evp_md_init_internal
+     0.19%  [kernel.kallsyms]     [k] __memcg_slab_post_alloc_hook
+     0.19%  [kernel.kallsyms]     [k] enqueue_to_backlog
+     0.19%  [kernel.kallsyms]     [k] lock_sock_nested
+     0.19%  [kernel.kallsyms]     [k] mod_memcg_state
+     0.19%  [kernel.kallsyms]     [k] net_rx_action
+     0.19%  [kernel.kallsyms]     [k] sock_poll
+     0.19%  [kernel.kallsyms]     [k] tcp_rcv_established
+     0.19%  libc.so.6             [.] pthread_once
+     0.19%  libc.so.6             [.] pthread_rwlock_unlock
+     0.19%  pace_external_peer    [.] ge_madd
+     0.19%  pace_external_peer    [.] sha512_block_data_order_avx2
+     0.18%  [kernel.kallsyms]     [k] __netif_receive_skb_core.constprop.0
+     0.18%  [kernel.kallsyms]     [k] __skb_datagram_iter
+     0.18%  [kernel.kallsyms]     [k] fdget
+     0.18%  [kernel.kallsyms]     [k] mutex_lock
+     0.18%  [kernel.kallsyms]     [k] pvclock_clocksource_read_nowd
+     0.18%  [kernel.kallsyms]     [k] schedule_hrtimeout_range_clock
+     0.18%  libc.so.6             [.] pthread_getspecific
+     0.18%  pace_external_peer    [.] BN_num_bits
+     0.18%  pace_external_peer    [.] CRYPTO_clear_free
+     0.18%  pace_external_peer    [.] HMAC_Init_ex
+     0.18%  pace_external_peer    [.] OBJ_nid2obj
+     0.18%  pace_external_peer    [.] pace::tcp::listener::accept_impl(pace::tcp::listener::accept_impl<false>()::_ZN4pace3tcp8listener11accept_implILb0EEENS_4t
+     0.18%  pace_external_peer    [.] pace::tls::stream::implementation::send(pace::tls::stream::implementation::send(std::span<std::byte const, 184467440737095
+     0.16%  [kernel.kallsyms]     [k] __rcu_read_unlock
+     0.16%  [kernel.kallsyms]     [k] sk_filter_trim_cap
+     0.16%  pace_external_peer    [.] CRYPTO_zalloc
+     0.16%  pace_external_peer    [.] OSSL_PARAM_locate
+     0.16%  pace_external_peer    [.] bn2binpad
+     0.16%  pace_external_peer    [.] ossl_namemap_name2num
+     0.16%  pace_external_peer    [.] pace::tls::handshake13::implementation::accept_hello(pace::tls::wire::reader&, std::span<std::byte const, 1844674407370955
+     0.14%  [kernel.kallsyms]     [k] __local_bh_enable_ip
+     0.14%  [kernel.kallsyms]     [k] __memcg_slab_free_hook
+     0.14%  [kernel.kallsyms]     [k] __schedule
+     0.14%  [kernel.kallsyms]     [k] do_epoll_wait
+     0.14%  [kernel.kallsyms]     [k] rep_movs_alternative
+     0.14%  [kernel.kallsyms]     [k] tcp_data_queue
+     0.14%  [kernel.kallsyms]     [k] tcp_poll
+     0.14%  pace_external_peer    [.] CRYPTO_THREAD_run_once
+     0.14%  pace_external_peer    [.] CRYPTO_memcmp
+     0.14%  pace_external_peer    [.] __ecp_nistz256_sub_fromx
+     0.14%  pace_external_peer    [.] aesni_ctr32_encrypt_blocks
+     0.14%  pace_external_peer    [.] ossl_method_store_cache_get
+     0.14%  pace_external_peer    [.] pace::detail::promise_base::operator new(unsigned long)
+     0.14%  pace_external_peer    [.] pace::tls::accept(pace::tls::accept(pace::tcp::stream, pace::tls::config)::_ZN4pace3tls6acceptENS_3tcp6streamENS0_6configE
+     0.14%  pace_external_peer    [.] pace::tls::session::receive_input(std::span<std::byte const, 18446744073709551615ul>, bool, std::vector<std::byte, std::al
+     0.14%  pace_external_peer    [.] pace::tls::stream::implementation::complete_handshake(pace::tls::stream::implementation::complete_handshake(std::span<std:
+     0.14%  pace_external_peer    [.] sn_cmp_BSEARCH_CMP_FN
+     0.13%  libstdc++.so.6.0.33   [.] operator delete(void*)
+     0.13%  pace_external_peer    [.] (anonymous namespace)::tls_exchange((anonymous namespace)::tls_exchange(pace::tcp::stream, pace::tls::config const&)::_ZN1
+     0.13%  pace_external_peer    [.] CRYPTO_free
+     0.13%  pace_external_peer    [.] EVP_DigestFinal_ex
+     0.13%  pace_external_peer    [.] SHA256_Update
+     0.13%  pace_external_peer    [.] aesni_set_encrypt_key
+     0.13%  pace_external_peer    [.] ecp_nistz256_points_mul
+     0.13%  pace_external_peer    [.] gcm_init_avx
+     0.13%  pace_external_peer    [.] ossl_engine_table_select
+     0.13%  pace_external_peer    [.] ossl_err_get_state_int
+     0.13%  pace_external_peer    [.] ossl_lib_ctx_get_data
+     0.13%  pace_external_peer    [.] pace::tls::handshake13::implementation::implementation(pace::tls::config, bool, std::__cxx11::basic_string<char, std::char
+     0.13%  pace_external_peer    [.] pace::tls::stream::stream(pace::tcp::stream, pace::tls::config, pace::tls::role)
+     0.13%  pace_external_peer    [.] std::__detail::_MakeUniq<pace::tls::session::implementation>::__single_object std::make_unique<pace::tls::session::impleme
+     0.13%  pace_external_peer    [.] x25519_fe64_mul121666
+     0.11%  [kernel.kallsyms]     [k] __raw_callee_save___pv_queued_spin_unlock
+     0.11%  [kernel.kallsyms]     [k] __task_pid_nr_ns
+     0.11%  [kernel.kallsyms]     [k] __x64_sys_epoll_wait
+     0.11%  [kernel.kallsyms]     [k] _raw_spin_lock
+     0.11%  [kernel.kallsyms]     [k] dentry_kill
+     0.11%  [kernel.kallsyms]     [k] do_epoll_ctl_file
+     0.11%  [kernel.kallsyms]     [k] file_init_path
+     0.11%  [kernel.kallsyms]     [k] mntget
+     0.11%  [kernel.kallsyms]     [k] process_backlog
+     0.11%  [kernel.kallsyms]     [k] tcp_event_new_data_sent
+     0.11%  libc.so.6             [.] 0x000000000016ad92
+     0.11%  libc.so.6             [.] 0x000000000016b500
+     0.11%  libc.so.6             [.] 0x000000000016bf80
+     0.11%  pace_external_peer    [.] CRYPTO_malloc
+     0.11%  pace_external_peer    [.] EVP_DigestUpdate
+     0.11%  pace_external_peer    [.] EVP_MD_CTX_reset
+     0.11%  pace_external_peer    [.] aesni_encrypt
+     0.11%  pace_external_peer    [.] pace::tls::config::~config()
+     0.11%  pace_external_peer    [.] pace::tls::record_protection::append_opened(std::span<std::byte const, 18446744073709551615ul>, std::vector<std::byte, std
+     0.11%  pace_external_peer    [.] pace::tls::wire::append(std::vector<std::byte, std::allocator<std::byte> >&, std::span<std::byte const, 184467440737095516
+     0.11%  pace_external_peer    [.] sha256_dupctx
+     0.10%  [kernel.kallsyms]     [k] __call_rcu_common
+     0.10%  [kernel.kallsyms]     [k] __d_alloc
+     0.10%  [kernel.kallsyms]     [k] __dev_queue_xmit
+     0.10%  [kernel.kallsyms]     [k] _raw_spin_lock_bh
+     0.10%  [kernel.kallsyms]     [k] eth_type_trans
+     0.10%  [kernel.kallsyms]     [k] nf_hook_slow
+     0.10%  [kernel.kallsyms]     [k] skb_defer_free_flush
+     0.10%  [kernel.kallsyms]     [k] skb_release_data
+     0.10%  [kernel.kallsyms]     [k] tcp_sendmsg_locked
+     0.10%  [kernel.kallsyms]     [k] try_charge_memcg
+     0.10%  libc.so.6             [.] explicit_bzero
+     0.10%  libc.so.6             [.] 0x000000000008f3a8
+     0.10%  libc.so.6             [.] 0x000000000009ec26
+     0.10%  libc.so.6             [.] 0x000000000016dbc4
+     0.10%  pace_external_peer    [.] EC_KEY_get0_group
+     0.10%  pace_external_peer    [.] EVP_MAC_free
+     0.10%  pace_external_peer    [.] EVP_Q_mac
+     0.10%  pace_external_peer    [.] auto pace::task_group::spawn<pace::task_group::spawn<void>(pace::task<void>)::{lambda()#1}>(pace::task_group::spawn<void>(
+     0.10%  pace_external_peer    [.] drbg_ctr_generate
+     0.10%  pace_external_peer    [.] ecp_nistz256_sqr_mont
+     0.10%  pace_external_peer    [.] evp_mac_up_ref
+     0.10%  pace_external_peer    [.] pace::detail::run_task_group(pace::detail::run_task_group<pace::tls::stream::close_gracefully(std::chrono::duration<long,
+     0.10%  pace_external_peer    [.] pace::tcp::stream::write_impl(pace::tcp::stream::write_impl<false, false>(std::span<std::byte const, 18446744073709551615u
+     0.10%  pace_external_peer    [.] pace::tcp::stream::~stream()
+     0.10%  pace_external_peer    [.] pace::tls::handshake13::implementation::consume(pace::tls::encryption_level, std::span<std::byte const, 184467440737095516
+     0.10%  pace_external_peer    [.] pace::tls::record_protection::append_sealed(std::vector<std::byte, std::allocator<std::byte> >&, pace::tls::content_type,
+     0.10%  pace_external_peer    [.] pace::tls::session::implementation::process(std::span<std::byte const, 18446744073709551615ul>, pace::tls::session_output&
+     0.10%  pace_external_peer    [.] pace::tls::stream::perform_handshake(pace::tls::stream::perform_handshake(std::__cxx11::basic_string<char, std::char_trait
+     0.10%  pace_external_peer    [.] pace::tls::stream::read_view(pace::tls::stream::read_view(unsigned long, bool)::_ZN4pace3tls6stream9read_viewEmb.Frame*) [
+     0.08%  [kernel.kallsyms]     [k] __fput
+     0.08%  [kernel.kallsyms]     [k] __ip_queue_xmit
+     0.08%  [kernel.kallsyms]     [k] __sk_dst_check
+     0.08%  [kernel.kallsyms]     [k] __sk_mem_raise_allocated
+     0.08%  [kernel.kallsyms]     [k] __sys_recvfrom
+     0.08%  [kernel.kallsyms]     [k] cubictcp_acked
+     0.08%  [kernel.kallsyms]     [k] do_softirq.part.0
+     0.08%  [kernel.kallsyms]     [k] init_file
+     0.08%  [kernel.kallsyms]     [k] ip_protocol_deliver_rcu
+     0.08%  [kernel.kallsyms]     [k] kvm_clock_get_cycles
+     0.08%  [kernel.kallsyms]     [k] schedule
+     0.08%  [kernel.kallsyms]     [k] simple_xattrs_free
+     0.08%  [kernel.kallsyms]     [k] tcp_ack_update_rtt
+     0.08%  [kernel.kallsyms]     [k] tcp_current_mss
+     0.08%  [kernel.kallsyms]     [k] tcp_send_ack
+     0.08%  [kernel.kallsyms]     [k] validate_xmit_skb
+     0.08%  libc.so.6             [.] __errno_location
+     0.08%  libc.so.6             [.] clock_gettime
+     0.08%  libc.so.6             [.] recv
+     0.08%  libc.so.6             [.] setsockopt
+     0.08%  libc.so.6             [.] 0x000000000016aff0
+     0.08%  libc.so.6             [.] 0x000000000016b51d
+     0.08%  libc.so.6             [.] 0x000000000016bfcd
+     0.08%  libc.so.6             [.] 0x000000000016dbc8
+     0.08%  libc.so.6             [.] 0x000000000016e35d
+     0.08%  libstdc++.so.6.0.33   [.] operator delete(void*, unsigned long)
+     0.08%  pace_external_peer    [.] ENGINE_get_digest_engine
+     0.08%  pace_external_peer    [.] ERR_set_mark
+     0.08%  pace_external_peer    [.] EVP_MAC_up_ref
+     0.08%  pace_external_peer    [.] EVP_MD_CTX_copy_ex
+     0.08%  pace_external_peer    [.] EVP_MD_CTX_test_flags
+     0.08%  pace_external_peer    [.] EVP_aes_128_gcm
+     0.08%  pace_external_peer    [.] OPENSSL_strcasecmp
+     0.08%  pace_external_peer    [.] OSSL_PARAM_construct_size_t
+     0.08%  pace_external_peer    [.] aesni_gcm_encrypt
+     0.08%  pace_external_peer    [.] bin2bn
+     0.08%  pace_external_peer    [.] bn_div_fixed_top
+     0.08%  pace_external_peer    [.] ecdsa_sign_setup
+     0.08%  pace_external_peer    [.] ge_p2_dbl
+     0.08%  pace_external_peer    [.] ossl_ecx_key_up_ref
+     0.08%  pace_external_peer    [.] ossl_gcm_get_ctx_params
+     0.08%  pace_external_peer    [.] ossl_provider_ctx
+     0.08%  pace_external_peer    [.] ossl_rcu_uptr_deref
+     0.08%  pace_external_peer    [.] pace::crypto::aead::open(std::span<std::byte const, 12ul>, std::span<std::byte const, 18446744073709551615ul>, std::span<s
+     0.08%  pace_external_peer    [.] pace::detail::drain_group(pace::detail::drain_group(std::shared_ptr<pace::group_access::state>, bool)::_ZN4pace6detail11dr
+     0.08%  pace_external_peer    [.] pace::io_context::io_awaiter::resume_error()
+     0.08%  pace_external_peer    [.] pace::io_context::stopped() const
+     0.08%  pace_external_peer    [.] pace::tls::config::config(pace::tls::config&&)
+     0.08%  pace_external_peer    [.] pace::tls::handshake13::implementation::finished(std::span<std::byte const, 18446744073709551615ul>) const
+     0.08%  pace_external_peer    [.] pace::tls::handshake13::implementation::handshake_keys(pace::crypto::secret_buffer)
+     0.08%  pace_external_peer    [.] pace::tls::handshake13::implementation::negotiated() const
+     0.08%  pace_external_peer    [.] pace::tls::session::implementation::emit(std::vector<std::byte, std::allocator<std::byte> >&, pace::tls::handshake_message
+     0.06%  [kernel.kallsyms]     [k] __sk_mem_reduce_allocated
+     0.06%  [kernel.kallsyms]     [k] __sys_sendto
+     0.06%  [kernel.kallsyms]     [k] __tcp_cleanup_rbuf
+     0.06%  [kernel.kallsyms]     [k] _find_first_bit
+     0.06%  [kernel.kallsyms]     [k] apparmor_file_alloc_security
+     0.06%  [kernel.kallsyms]     [k] apparmor_ip_postroute
+     0.06%  [kernel.kallsyms]     [k] do_accept
+     0.06%  [kernel.kallsyms]     [k] ep_item_poll.isra.0
+     0.06%  [kernel.kallsyms]     [k] errseq_sample
+     0.06%  [kernel.kallsyms]     [k] inet_accept
+     0.06%  [kernel.kallsyms]     [k] inet_bhash2_conflict.isra.0
+     0.06%  [kernel.kallsyms]     [k] inet_recvmsg
+     0.06%  [kernel.kallsyms]     [k] ip_rcv_core
+     0.06%  [kernel.kallsyms]     [k] ip_skb_dst_mtu
+     0.06%  [kernel.kallsyms]     [k] ipv4_dst_check
+     0.06%  [kernel.kallsyms]     [k] kfree
+     0.06%  [kernel.kallsyms]     [k] mutex_unlock
+     0.06%  [kernel.kallsyms]     [k] skb_attempt_defer_free
+     0.06%  [kernel.kallsyms]     [k] skb_clone
+     0.06%  [kernel.kallsyms]     [k] skb_release_head_state
+     0.06%  [kernel.kallsyms]     [k] tcp_inbound_hash
+     0.06%  [kernel.kallsyms]     [k] tcp_schedule_loss_probe
+     0.06%  [kernel.kallsyms]     [k] tcp_send_fin
+     0.06%  [kernel.kallsyms]     [k] tcp_write_xmit
+     0.06%  libc.so.6             [.] memset@plt
+     0.06%  libc.so.6             [.] 0x000000000009ebfb
+     0.06%  libc.so.6             [.] 0x00000000000a18cc
+     0.06%  libc.so.6             [.] 0x000000000016b50d
+     0.06%  libstdc++.so.6.0.33   [.] std::_Rb_tree_insert_and_rebalance(bool, std::_Rb_tree_node_base*, std::_Rb_tree_node_base*, std::_Rb_tree_node_base&)
+     0.06%  pace_external_peer    [.] CRYPTO_gcm128_decrypt_ctr32
+     0.06%  pace_external_peer    [.] EVP_CIPHER_CTX_get_iv_length
+     0.06%  pace_external_peer    [.] EVP_CIPHER_CTX_get_key_length
+     0.06%  pace_external_peer    [.] EVP_CipherUpdate
+     0.06%  pace_external_peer    [.] EVP_PKEY_get_group_name
+     0.06%  pace_external_peer    [.] OPENSSL_LH_retrieve
+     0.06%  pace_external_peer    [.] OPENSSL_LH_strhash
+     0.06%  pace_external_peer    [.] SHA256_Init
+     0.06%  pace_external_peer    [.] bn_mul_mont
+     0.06%  pace_external_peer    [.] ecp_nistz256_inv_mod_ord
+     0.06%  pace_external_peer    [.] gcm_ghash_avx
+     0.06%  pace_external_peer    [.] hmac_init
+     0.06%  pace_external_peer    [.] int_ctx_new
+     0.06%  pace_external_peer    [.] memmove@plt
+     0.06%  pace_external_peer    [.] operator new(unsigned long)@plt
+     0.06%  pace_external_peer    [.] ossl_lib_ctx_get_concrete
+     0.06%  pace_external_peer    [.] ossl_prov_ctx_get0_libctx
+     0.06%  pace_external_peer    [.] ossl_tolower
+     0.06%  pace_external_peer    [.] pace::(anonymous namespace)::native_poller::wait(std::span<pace::poll_event, 18446744073709551615ul>, int)
+     0.06%  pace_external_peer    [.] pace::crypto::aead::~aead()
+     0.06%  pace_external_peer    [.] pace::crypto::hash_size(pace::crypto::hash)
+     0.06%  pace_external_peer    [.] pace::crypto::provider_access::sign(pace::crypto::credentials const&, pace::crypto::signature_scheme, std::span<std::byte
+     0.06%  pace_external_peer    [.] pace::crypto::secret_buffer::resize(unsigned long)
+     0.06%  pace_external_peer    [.] pace::io_context::arm(pace::io_context::io_awaiter&, std::__n4861::coroutine_handle<void>)
+     0.06%  pace_external_peer    [.] pace::tcp::stream::write_all(std::span<std::byte const, 18446744073709551615ul>)
+     0.06%  pace_external_peer    [.] pace::tls::expand_label(pace::crypto::hash, std::span<std::byte const, 18446744073709551615ul>, std::basic_string_view<cha
+     0.06%  pace_external_peer    [.] pace::tls::handshake13::implementation::configure()
+     0.06%  pace_external_peer    [.] pace::tls::handshake13::implementation::emit(pace::tls::encryption_level, unsigned char, std::span<std::byte const, 184467
+     0.06%  pace_external_peer    [.] pace::tls::handshake13::implementation::~implementation()
+     0.06%  pace_external_peer    [.] pace::tls::record_protection::tls13(pace::crypto::cipher, pace::crypto::direction, std::span<std::byte const, 184467440737
+     0.06%  pace_external_peer    [.] pace::tls::stream::close_gracefully(pace::tls::stream::close_gracefully(std::chrono::duration<long, std::ratio<1l, 1000l>
+     0.06%  pace_external_peer    [.] pace::tls::stream::handshake(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >)
+     0.06%  pace_external_peer    [.] pace::tls::stream::implementation::receive(bool*, pace::channel<std::vector<std::byte, std::allocator<std::byte> > >*, std
+     0.06%  pace_external_peer    [.] pace::tls::wire::list16(std::span<std::byte const, 18446744073709551615ul>)
+     0.06%  pace_external_peer    [.] std::__n4861::coroutine_handle<void> pace::task<void>::awaiter::await_suspend<pace::task<void>::promise_type>(std::__n4861
+     0.06%  pace_external_peer    [.] void std::vector<std::byte, std::allocator<std::byte> >::_M_range_insert<__gnu_cxx::__normal_iterator<std::byte*, std::vec
+     0.05%  [kernel.kallsyms]     [k] __alloc_skb
+     0.05%  [kernel.kallsyms]     [k] __css_rstat_updated
+     0.05%  [kernel.kallsyms]     [k] __list_del_entry_valid_or_report
+     0.05%  [kernel.kallsyms]     [k] __netif_receive_skb_one_core
+     0.05%  [kernel.kallsyms]     [k] __sk_mem_schedule
+     0.05%  [kernel.kallsyms]     [k] __tcp_send_ack.part.0
+     0.05%  [kernel.kallsyms]     [k] __x64_sys_recvfrom
+     0.05%  [kernel.kallsyms]     [k] alloc_empty_file
+     0.05%  [kernel.kallsyms]     [k] apparmor_file_free_security
+     0.05%  [kernel.kallsyms]     [k] apparmor_socket_sock_rcv_skb
+     0.05%  [kernel.kallsyms]     [k] bpf_inode_storage_free
+     0.05%  [kernel.kallsyms]     [k] cubictcp_cong_avoid
+     0.05%  [kernel.kallsyms]     [k] dev_hard_start_xmit
+     0.05%  [kernel.kallsyms]     [k] do_user_addr_fault
+     0.05%  [kernel.kallsyms]     [k] dst_release
+     0.05%  [kernel.kallsyms]     [k] ep_remove
+     0.05%  [kernel.kallsyms]     [k] ep_send_events
+     0.05%  [kernel.kallsyms]     [k] inet_csk_accept
+     0.05%  [kernel.kallsyms]     [k] inet_release
+     0.05%  [kernel.kallsyms]     [k] inet_send_prepare
+     0.05%  [kernel.kallsyms]     [k] ip_queue_xmit
+     0.05%  [kernel.kallsyms]     [k] kmem_cache_alloc_lru_noprof
+     0.05%  [kernel.kallsyms]     [k] loopback_xmit
+     0.05%  [kernel.kallsyms]     [k] netif_rx_internal
+     0.05%  [kernel.kallsyms]     [k] netif_skb_features
+     0.05%  [kernel.kallsyms]     [k] raw_local_deliver
+     0.05%  [kernel.kallsyms]     [k] sk_forced_mem_schedule
+     0.05%  [kernel.kallsyms]     [k] skb_rbtree_purge
+     0.05%  [kernel.kallsyms]     [k] sock_def_readable
+     0.05%  [kernel.kallsyms]     [k] tcp_established_options
+     0.05%  [kernel.kallsyms]     [k] tcp_queue_rcv
+     0.05%  [kernel.kallsyms]     [k] tcp_replace_ts_recent
+     0.05%  [kernel.kallsyms]     [k] tcp_setsockopt
+     0.05%  [kernel.kallsyms]     [k] tcp_try_rmem_schedule
+     0.05%  [kernel.kallsyms]     [k] tcp_tso_segs
+     0.05%  [kernel.kallsyms]     [k] tcp_update_pacing_rate
+     0.05%  [kernel.kallsyms]     [k] tcp_wfree
+     0.05%  [vdso]                [.] 0x000000000000092e
+     0.05%  [vdso]                [.] 0x0000000000000c60
+     0.05%  libc.so.6             [.] __send
+     0.05%  libc.so.6             [.] epoll_wait
+     0.05%  libc.so.6             [.] 0x000000000008f3c4
+     0.05%  libc.so.6             [.] 0x00000000000a1460
+     0.05%  libc.so.6             [.] 0x000000000016bf96
+     0.05%  libc.so.6             [.] 0x000000000016c036
+     0.05%  libc.so.6             [.] 0x000000000016db90
+     0.05%  libc.so.6             [.] 0x000000000016db9c
+     0.05%  libc.so.6             [.] 0x000000000016dbaf
+     0.05%  libc.so.6             [.] 0x000000000016dbbb
+     0.05%  libc.so.6             [.] 0x000000000016dbc0
+     0.05%  libc.so.6             [.] 0x000000000016dbce
+     0.05%  libstdc++.so.6.0.33   [.] free@plt
+     0.05%  libstdc++.so.6.0.33   [.] malloc@plt
+     0.05%  libstdc++.so.6.0.33   [.] std::__detail::_Prime_rehash_policy::_M_need_rehash(unsigned long, unsigned long, unsigned long) const
+     0.05%  pace_external_peer    [.] BN_CTX_get
+     0.05%  pace_external_peer    [.] BN_new
+     0.05%  pace_external_peer    [.] BN_num_bits_word
+     0.05%  pace_external_peer    [.] CRYPTO_ctr128_encrypt_ctr32
+     0.05%  pace_external_peer    [.] CRYPTO_gcm128_init
+     0.05%  pace_external_peer    [.] CRYPTO_gcm128_setiv
+     0.05%  pace_external_peer    [.] CRYPTO_secure_clear_free
+     0.05%  pace_external_peer    [.] EC_GROUP_get_field_type
+     0.05%  pace_external_peer    [.] EVP_CIPHER_CTX_ctrl
+     0.05%  pace_external_peer    [.] EVP_CipherInit_ex
+     0.05%  pace_external_peer    [.] EVP_DigestSignFinal
+     0.05%  pace_external_peer    [.] EVP_EncryptUpdate
+     0.05%  pace_external_peer    [.] EVP_KEYMGMT_up_ref
+     0.05%  pace_external_peer    [.] EVP_MAC_settable_ctx_params
+     0.05%  pace_external_peer    [.] EVP_MD_CTX_gettable_params
+     0.05%  pace_external_peer    [.] EVP_MD_fetch
+     0.05%  pace_external_peer    [.] EVP_MD_get0_name
+     0.05%  pace_external_peer    [.] EVP_MD_get_size
+     0.05%  pace_external_peer    [.] EVP_PKEY_CTX_free
+     0.05%  pace_external_peer    [.] EVP_PKEY_CTX_new_id
+     0.05%  pace_external_peer    [.] EVP_PKEY_asn1_find_str
+     0.05%  pace_external_peer    [.] EVP_SIGNATURE_free
+     0.05%  pace_external_peer    [.] EVP_sha256
+     0.05%  pace_external_peer    [.] HMAC_CTX_reset
+     0.05%  pace_external_peer    [.] HMAC_Final
+     0.05%  pace_external_peer    [.] OPENSSL_sk_value
+     0.05%  pace_external_peer    [.] OPENSSL_strncasecmp
+     0.05%  pace_external_peer    [.] OSSL_PARAM_construct_octet_string
+     0.05%  pace_external_peer    [.] OSSL_PARAM_construct_utf8_string
+     0.05%  pace_external_peer    [.] OSSL_PARAM_get_octet_string
+     0.05%  pace_external_peer    [.] SHA512_Final
+     0.05%  pace_external_peer    [.] aesni_gcm_initkey
+     0.05%  pace_external_peer    [.] bn_expand2
+     0.05%  pace_external_peer    [.] bool pace::io_context::io_awaiter::await_suspend<pace::task<unsigned long>::promise_type>(std::__n4861::coroutine_handle<p
+     0.05%  pace_external_peer    [.] common_get_params
+     0.05%  pace_external_peer    [.] ctr_update
+     0.05%  pace_external_peer    [.] drbg_ctr_get_ctx_params
+     0.05%  pace_external_peer    [.] ecdsa_digest_sign_final
+     0.05%  pace_external_peer    [.] ecx_set_peer
+     0.05%  pace_external_peer    [.] evp_generic_fetch_from_prov
+     0.05%  pace_external_peer    [.] evp_md_ctx_free_algctx
+     0.05%  pace_external_peer    [.] evp_pkey_export_to_provider
+     0.05%  pace_external_peer    [.] explicit_bzero@plt
+     0.05%  pace_external_peer    [.] gcm_gmult_clmul
+     0.05%  pace_external_peer    [.] hmac_final
+     0.05%  pace_external_peer    [.] hmac_free
+     0.05%  pace_external_peer    [.] malloc@plt
+     0.05%  pace_external_peer    [.] ossl_bsearch
+     0.05%  pace_external_peer    [.] ossl_ec_GFp_simple_point_init
+     0.05%  pace_external_peer    [.] ossl_ec_group_todata
+     0.05%  pace_external_peer    [.] ossl_namemap_stored
+     0.05%  pace_external_peer    [.] ossl_prov_digest_load_from_params
+     0.05%  pace_external_peer    [.] ossl_prov_drbg_generate
+     0.05%  pace_external_peer    [.] pace::cancellation_source::link(pace::cancellation_token)
+     0.05%  pace_external_peer    [.] pace::cancellation_token::throw_if_cancelled() const
+     0.05%  pace_external_peer    [.] pace::io_context::cancellation_handle::cancellation_handle(pace::io_context::cancellation_handle&&)
+     0.05%  pace_external_peer    [.] pace::io_context::completed(void*, std::__n4861::coroutine_handle<void>)
+     0.05%  pace_external_peer    [.] pace::task<unsigned long>::awaiter::await_resume()
+     0.05%  pace_external_peer    [.] pace::task<void>::awaiter::await_resume()
+     0.05%  pace_external_peer    [.] pace::tcp::(anonymous namespace)::accept_socket(int)
+     0.05%  pace_external_peer    [.] pace::tls::(anonymous namespace)::recycle_record_buffer(std::vector<std::byte, std::allocator<std::byte> >&)
+     0.05%  pace_external_peer    [.] pace::tls::config::config(pace::tls::config const&)
+     0.05%  pace_external_peer    [.] pace::tls::handshake13::implementation::transcript_hash() const
+     0.05%  pace_external_peer    [.] pace::tls::handshake13::receive(pace::tls::encryption_level, std::span<std::byte const, 18446744073709551615ul>)
+     0.05%  pace_external_peer    [.] pace::tls::record_protection::seal(pace::tls::content_type, std::span<std::byte const, 18446744073709551615ul>, unsigned l
+     0.05%  pace_external_peer    [.] pace::tls::session::connected() const
+     0.05%  pace_external_peer    [.] pace::tls::session::implementation::connected() const
+     0.05%  pace_external_peer    [.] pace::tls::stream::implementation::check(bool) const
+     0.05%  pace_external_peer    [.] pace::tls::stream::implementation::send(pace::tls::stream::implementation::send(std::span<std::byte const, 184467440737095
+     0.05%  pace_external_peer    [.] query_cmp
+     0.05%  pace_external_peer    [.] std::__detail::_MakeUniq<pace::tls::handshake13::implementation>::__single_object std::make_unique<pace::tls::handshake13:
+     0.03%  [kernel.kallsyms]     [k] __account_obj_stock
+     0.03%  [kernel.kallsyms]     [k] __destroy_inode
+     0.03%  [kernel.kallsyms]     [k] __ip_finish_output
+     0.03%  [kernel.kallsyms]     [k] __ip_local_out
+     0.03%  [kernel.kallsyms]     [k] __kfree_rcu_sheaf
+     0.03%  [kernel.kallsyms]     [k] __rcu_read_lock
+     0.03%  [kernel.kallsyms]     [k] __sock_wfree
+     0.03%  [kernel.kallsyms]     [k] __tcp_ack_snd_check
+     0.03%  [kernel.kallsyms]     [k] __usecs_to_jiffies
+     0.03%  [kernel.kallsyms]     [k] __wake_up
+     0.03%  [kernel.kallsyms]     [k] __x64_sys_accept4
+     0.03%  [kernel.kallsyms]     [k] __x64_sys_getpid
+     0.03%  [kernel.kallsyms]     [k] __x64_sys_sendto
+     0.03%  [kernel.kallsyms]     [k] _copy_to_iter
+     0.03%  [kernel.kallsyms]     [k] _find_next_bit
+     0.03%  [kernel.kallsyms]     [k] aa_inet_accept_perm
+     0.03%  [kernel.kallsyms]     [k] alloc_inode
+     0.03%  [kernel.kallsyms]     [k] bpf_lsm_inode_free_security
+     0.03%  [kernel.kallsyms]     [k] bpf_lsm_socket_sock_rcv_skb
+     0.03%  [kernel.kallsyms]     [k] d_flags_for_inode
+     0.03%  [kernel.kallsyms]     [k] d_instantiate
+     0.03%  [kernel.kallsyms]     [k] do_tcp_setsockopt
+     0.03%  [kernel.kallsyms]     [k] down_write
+     0.03%  [kernel.kallsyms]     [k] dput
+     0.03%  [kernel.kallsyms]     [k] evict
+     0.03%  [kernel.kallsyms]     [k] file_close_fd
+     0.03%  [kernel.kallsyms]     [k] hook_socket_sendmsg
+     0.03%  [kernel.kallsyms]     [k] import_ubuf
+     0.03%  [kernel.kallsyms]     [k] inode_wait_for_writeback
+     0.03%  [kernel.kallsyms]     [k] ip_finish_output
+     0.03%  [kernel.kallsyms]     [k] ip_local_deliver
+     0.03%  [kernel.kallsyms]     [k] ip_send_check
+     0.03%  [kernel.kallsyms]     [k] kfree_skbmem
+     0.03%  [kernel.kallsyms]     [k] kvfree_call_rcu
+     0.03%  [kernel.kallsyms]     [k] locks_free_lock_context
+     0.03%  [kernel.kallsyms]     [k] mem_cgroup_sk_charge
+     0.03%  [kernel.kallsyms]     [k] module_put
+     0.03%  [kernel.kallsyms]     [k] percpu_counter_add_batch
+     0.03%  [kernel.kallsyms]     [k] release_sock
+     0.03%  [kernel.kallsyms]     [k] security_d_instantiate
+     0.03%  [kernel.kallsyms]     [k] security_inode_alloc
+     0.03%  [kernel.kallsyms]     [k] security_socket_recvmsg
+     0.03%  [kernel.kallsyms]     [k] security_socket_sendmsg
+     0.03%  [kernel.kallsyms]     [k] sk_page_frag_refill
+     0.03%  [kernel.kallsyms]     [k] skb_clone_tx_timestamp
+     0.03%  [kernel.kallsyms]     [k] skb_network_protocol
+     0.03%  [kernel.kallsyms]     [k] sock_alloc_inode
+     0.03%  [kernel.kallsyms]     [k] sock_recvmsg
+     0.03%  [kernel.kallsyms]     [k] sock_rfree
+     0.03%  [kernel.kallsyms]     [k] strlen
+     0.03%  [kernel.kallsyms]     [k] task_work_add
+     0.03%  [kernel.kallsyms]     [k] tcp_check_oom
+     0.03%  [kernel.kallsyms]     [k] tcp_delack_max
+     0.03%  [kernel.kallsyms]     [k] tcp_fin
+     0.03%  [kernel.kallsyms]     [k] tcp_measure_rcv_mss
+     0.03%  [kernel.kallsyms]     [k] tcp_recvmsg
+     0.03%  [kernel.kallsyms]     [k] tcp_sendmsg
+     0.03%  [kernel.kallsyms]     [k] tcp_v4_do_rcv
+     0.03%  [kernel.kallsyms]     [k] validate_xmit_xfrm
+     0.03%  [kernel.kallsyms]     [k] xa_destroy
+     0.03%  [kernel.kallsyms]     [k] xas_load
+     0.03%  libc.so.6             [.] accept4
+     0.03%  libc.so.6             [.] pthread_rwlock_destroy
+     0.03%  libc.so.6             [.] pthread_rwlock_init
+     0.03%  libc.so.6             [.] 0x000000000008f34d
+     0.03%  libc.so.6             [.] 0x000000000008f35a
+     0.03%  libc.so.6             [.] 0x000000000009eaf0
+     0.03%  libc.so.6             [.] 0x000000000009ed80
+     0.03%  libc.so.6             [.] 0x00000000000a0327
+     0.03%  libc.so.6             [.] 0x00000000000a1456
+     0.03%  libc.so.6             [.] 0x000000000016ad80
+     0.03%  libc.so.6             [.] 0x000000000016b521
+     0.03%  libc.so.6             [.] 0x000000000016b540
+     0.03%  libc.so.6             [.] 0x000000000016b595
+     0.03%  libc.so.6             [.] 0x000000000016bf84
+     0.03%  libc.so.6             [.] 0x000000000016bfb0
+     0.03%  libc.so.6             [.] 0x000000000016c03b
+     0.03%  libc.so.6             [.] 0x000000000016c080
+     0.03%  libc.so.6             [.] 0x000000000016dba7
+     0.03%  libc.so.6             [.] 0x000000000016dbd3
+     0.03%  libc.so.6             [.] 0x000000000016dbd6
+     0.03%  libc.so.6             [.] 0x000000000016e0f0
+     0.03%  libstdc++.so.6.0.33   [.] std::_Rb_tree_increment(std::_Rb_tree_node_base*)
+     0.03%  libstdc++.so.6.0.33   [.] std::__detail::_List_node_base::_M_hook(std::__detail::_List_node_base*)
+     0.03%  libstdc++.so.6.0.33   [.] std::chrono::_V2::steady_clock::now()
+     0.03%  pace_external_peer    [.] (anonymous namespace)::tls_server((anonymous namespace)::tls_server(pace::tcp::listener&, pace::tls::config const&)::_ZN12
+     0.03%  pace_external_peer    [.] BN_CTX_new_ex
+     0.03%  pace_external_peer    [.] BN_CTX_start
+     0.03%  pace_external_peer    [.] BN_div
+     0.03%  pace_external_peer    [.] BN_free
+     0.03%  pace_external_peer    [.] BN_get_flags
+     0.03%  pace_external_peer    [.] CRYPTO_atomic_load
+     0.03%  pace_external_peer    [.] CRYPTO_gcm128_decrypt
+     0.03%  pace_external_peer    [.] CRYPTO_gcm128_encrypt
+     0.03%  pace_external_peer    [.] CRYPTO_gcm128_encrypt_ctr32
+     0.03%  pace_external_peer    [.] CRYPTO_gcm128_finish
+     0.03%  pace_external_peer    [.] CRYPTO_secure_zalloc
+     0.03%  pace_external_peer    [.] EC_KEY_up_ref
+     0.03%  pace_external_peer    [.] EC_POINT_new
+     0.03%  pace_external_peer    [.] ENGINE_get_cipher_engine
+     0.03%  pace_external_peer    [.] ENGINE_get_pkey_meth_engine
+     0.03%  pace_external_peer    [.] ENGINE_pkey_asn1_find_str
+     0.03%  pace_external_peer    [.] ERR_pop_to_mark
+     0.03%  pace_external_peer    [.] ERR_set_error
+     0.03%  pace_external_peer    [.] EVP_CIPHER_CTX_reset
+     0.03%  pace_external_peer    [.] EVP_DigestInit_ex
+     0.03%  pace_external_peer    [.] EVP_EncryptFinal_ex
+     0.03%  pace_external_peer    [.] EVP_MAC_CTX_new
+     0.03%  pace_external_peer    [.] EVP_MAC_fetch
+     0.03%  pace_external_peer    [.] EVP_MD_CTX_clear_flags
+     0.03%  pace_external_peer    [.] EVP_MD_CTX_free
+     0.03%  pace_external_peer    [.] EVP_MD_CTX_new
+     0.03%  pace_external_peer    [.] EVP_MD_get_type
+     0.03%  pace_external_peer    [.] EVP_PKEY_CTX_dup
+     0.03%  pace_external_peer    [.] EVP_PKEY_keygen_init
+     0.03%  pace_external_peer    [.] EVP_PKEY_new_raw_public_key
+     0.03%  pace_external_peer    [.] EVP_RAND_generate
+     0.03%  pace_external_peer    [.] HMAC
+     0.03%  pace_external_peer    [.] OBJ_nid2sn
+     0.03%  pace_external_peer    [.] OPENSSL_sk_insert
+     0.03%  pace_external_peer    [.] OSSL_PARAM_BLD_new
+     0.03%  pace_external_peer    [.] OSSL_PARAM_BLD_push_octet_string
+     0.03%  pace_external_peer    [.] WPACKET_allocate_bytes
+     0.03%  pace_external_peer    [.] WPACKET_close
+     0.03%  pace_external_peer    [.] WPACKET_put_bytes__
+     0.03%  pace_external_peer    [.] WPACKET_reserve_bytes
+     0.03%  pace_external_peer    [.] __ecp_nistz256_subx
+     0.03%  pace_external_peer    [.] _aesni_ctr32_ghash_6x
+     0.03%  pace_external_peer    [.] aes128gcm_newctx
+     0.03%  pace_external_peer    [.] bn_lshift_fixed_top
+     0.03%  pace_external_peer    [.] bn_mul_words
+     0.03%  pace_external_peer    [.] ecdsa_newctx
+     0.03%  pace_external_peer    [.] ecdsa_set_ctx_params
+     0.03%  pace_external_peer    [.] ecdsa_setup_md.isra.0
+     0.03%  pace_external_peer    [.] ecp_nistz256_gather_w7
+     0.03%  pace_external_peer    [.] ecp_nistz256_get_affine
+     0.03%  pace_external_peer    [.] ecp_nistz256_mul_mont
+     0.03%  pace_external_peer    [.] ecp_nistz256_neg
+     0.03%  pace_external_peer    [.] ecx_derive
+     0.03%  pace_external_peer    [.] ecx_export
+     0.03%  pace_external_peer    [.] evp_keymgmt_util_cache_keyinfo
+     0.03%  pace_external_peer    [.] evp_keymgmt_util_export_to_provider
+     0.03%  pace_external_peer    [.] evp_rand_generate_locked
+     0.03%  pace_external_peer    [.] find_ameth
+     0.03%  pace_external_peer    [.] free@plt
+     0.03%  pace_external_peer    [.] ge_scalarmult_base
+     0.03%  pace_external_peer    [.] generic_aes_gcm_cipher_update
+     0.03%  pace_external_peer    [.] hmac_set_ctx_params
+     0.03%  pace_external_peer    [.] i2d_ECDSA_SIG
+     0.03%  pace_external_peer    [.] memcpy@plt
+     0.03%  pace_external_peer    [.] memset@plt
+     0.03%  pace_external_peer    [.] ossl_bn_get_libctx
+     0.03%  pace_external_peer    [.] ossl_cipher_generic_einit
+     0.03%  pace_external_peer    [.] ossl_ec_check_group_type_id2name
+     0.03%  pace_external_peer    [.] ossl_ecdsa_sign_sig
+     0.03%  pace_external_peer    [.] ossl_ecx_key_free
+     0.03%  pace_external_peer    [.] ossl_ecx_key_fromdata
+     0.03%  pace_external_peer    [.] ossl_ecx_key_new
+     0.03%  pace_external_peer    [.] ossl_encode_der_dsa_sig
+     0.03%  pace_external_peer    [.] ossl_encode_der_length
+     0.03%  pace_external_peer    [.] ossl_gcm_dinit
+     0.03%  pace_external_peer    [.] ossl_gcm_stream_final
+     0.03%  pace_external_peer    [.] ossl_namemap_empty
+     0.03%  pace_external_peer    [.] ossl_prov_aes_hw_gcm
+     0.03%  pace_external_peer    [.] ossl_prov_digest_reset
+     0.03%  pace_external_peer    [.] ossl_prov_is_running
+     0.03%  pace_external_peer    [.] ossl_vaes_vpclmulqdq_capable
+     0.03%  pace_external_peer    [.] ossl_x25519_public_from_private
+     0.03%  pace_external_peer    [.] pace::crypto::aead::seal(std::span<std::byte const, 12ul>, std::span<std::byte const, 18446744073709551615ul>, std::span<s
+     0.03%  pace_external_peer    [.] pace::crypto::credentials::supports(pace::crypto::signature_scheme) const
+     0.03%  pace_external_peer    [.] pace::crypto::erase(std::span<std::byte, 18446744073709551615ul>)
+     0.03%  pace_external_peer    [.] pace::crypto::key_exchange::accept(pace::crypto::named_group, std::span<std::byte const, 18446744073709551615ul>)
+     0.03%  pace_external_peer    [.] pace::crypto::secret_buffer::operator=(pace::crypto::secret_buffer&&)
+     0.03%  pace_external_peer    [.] pace::crypto::secret_buffer::secret_buffer(unsigned long)
+     0.03%  pace_external_peer    [.] pace::detail::promise_base::~promise_base()
+     0.03%  pace_external_peer    [.] pace::detail::run_group_child(pace::detail::run_group_child<pace::task_group::spawn<void>(pace::task<void>)::{lambda()#1}>
+     0.03%  pace_external_peer    [.] pace::io_context::io_awaiter::await_ready()
+     0.03%  pace_external_peer    [.] pace::io_context::io_awaiter::~io_awaiter()
+     0.03%  pace_external_peer    [.] pace::io_context::spawn(pace::task<void>)
+     0.03%  pace_external_peer    [.] pace::net::pending_operation::pending_operation(bool&, char const*)
+     0.03%  pace_external_peer    [.] pace::socket_completion_access::enabled(pace::io_context const&, bool)
+     0.03%  pace_external_peer    [.] pace::tcp::stream::read_impl(pace::tcp::stream::read_impl<false, true>(std::span<std::byte, 18446744073709551615ul>, bool,
+     0.03%  pace_external_peer    [.] pace::tcp::stream::set_no_delay(bool)
+     0.03%  pace_external_peer    [.] pace::tls::accept(pace::tcp::stream, pace::tls::config)
+     0.03%  pace_external_peer    [.] pace::tls::handshake13::early_data_offered() const
+     0.03%  pace_external_peer    [.] pace::tls::handshake13::traffic_secret(pace::tls::encryption_level, pace::crypto::direction) const
+     0.03%  pace_external_peer    [.] pace::tls::handshake_message& std::vector<pace::tls::handshake_message, std::allocator<pace::tls::handshake_message> >::em
+     0.03%  pace_external_peer    [.] pace::tls::select_hello_host(pace::tls::config const&, std::span<std::byte const, 18446744073709551615ul>)
+     0.03%  pace_external_peer    [.] pace::tls::session::session(pace::tls::session&&)
+     0.03%  pace_external_peer    [.] pace::tls::stream::close_gracefully(std::chrono::duration<long, std::ratio<1l, 1000l> >)
+     0.03%  pace_external_peer    [.] pace::tls::stream::implementation::close()
+     0.03%  pace_external_peer    [.] pace::tls::stream::implementation::operation::operation(pace::tls::stream::implementation const&, bool&, bool)
+     0.03%  pace_external_peer    [.] pace::tls::stream::implementation::protocol()
+     0.03%  pace_external_peer    [.] pace::tls::stream::perform_handshake(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >, std:
+     0.03%  pace_external_peer    [.] pace::tls::stream::read_impl(pace::tls::stream::read_impl(std::span<std::byte, 18446744073709551615ul>, bool)::_ZN4pace3tl
+     0.03%  pace_external_peer    [.] pace::tls::wire::integer(std::vector<std::byte, std::allocator<std::byte> >&, unsigned int, unsigned long) [clone .constpr
+     0.03%  pace_external_peer    [.] pthread_once@plt
+     0.03%  pace_external_peer    [.] sha256_block_data_order
+     0.03%  pace_external_peer    [.] sha256_internal_final
+     0.03%  pace_external_peer    [.] sha256_internal_init
+     0.03%  pace_external_peer    [.] std::_Sp_counted_ptr_inplace<pace::group_access::state, std::allocator<void>, (__gnu_cxx::_Lock_policy)2>::_M_dispose()
+     0.03%  pace_external_peer    [.] std::__n4861::coroutine_handle<std::__n4861::noop_coroutine_promise>::__frame::__dummy_resume_destroy()
+     0.03%  pace_external_peer    [.] std::__n4861::coroutine_handle<void> pace::task<unsigned long>::awaiter::await_suspend<pace::task<bool>::promise_type>(std
+     0.03%  pace_external_peer    [.] x25519_newctx
+     0.02%  [kernel.kallsyms]     [k] __check_object_size
+     0.02%  [kernel.kallsyms]     [k] __copy_skb_header
+     0.02%  [kernel.kallsyms]     [k] __d_instantiate
+     0.02%  [kernel.kallsyms]     [k] __fput_deferred
+     0.02%  [kernel.kallsyms]     [k] __fsnotify_inode_delete
+     0.02%  [kernel.kallsyms]     [k] __handle_mm_fault
+     0.02%  [kernel.kallsyms]     [k] __kfree_skb
+     0.02%  [kernel.kallsyms]     [k] __mod_memcg_lruvec_state
+     0.02%  [kernel.kallsyms]     [k] __netif_receive_skb
+     0.02%  [kernel.kallsyms]     [k] __percpu_counter_compare
+     0.02%  [kernel.kallsyms]     [k] __refill_obj_stock
+     0.02%  [kernel.kallsyms]     [k] __refill_objects_node
+     0.02%  [kernel.kallsyms]     [k] __reqsk_free
+     0.02%  [kernel.kallsyms]     [k] __sock_release
+     0.02%  [kernel.kallsyms]     [k] __tcp_close
+     0.02%  [kernel.kallsyms]     [k] __tcp_push_pending_frames
+     0.02%  [kernel.kallsyms]     [k] __tcp_select_window
+     0.02%  [kernel.kallsyms]     [k] __wake_up_sync_key
+     0.02%  [kernel.kallsyms]     [k] __x86_indirect_thunk_rax
+     0.02%  [kernel.kallsyms]     [k] __xfrm_policy_check2.constprop.0
+     0.02%  [kernel.kallsyms]     [k] _copy_from_user
+     0.02%  [kernel.kallsyms]     [k] _raw_write_lock_bh
+     0.02%  [kernel.kallsyms]     [k] _raw_write_unlock_bh
+     0.02%  [kernel.kallsyms]     [k] alloc_fd
+     0.02%  [kernel.kallsyms]     [k] anon_vma_clone
+     0.02%  [kernel.kallsyms]     [k] apparmor_sock_graft
+     0.02%  [kernel.kallsyms]     [k] apparmor_socket_recvmsg
+     0.02%  [kernel.kallsyms]     [k] apparmor_socket_sendmsg
+     0.02%  [kernel.kallsyms]     [k] bpf_lsm_d_instantiate
+     0.02%  [kernel.kallsyms]     [k] check_stack_object
+     0.02%  [kernel.kallsyms]     [k] clear_highpages_kasan_tagged
+     0.02%  [kernel.kallsyms]     [k] cubictcp_cwnd_event_tx_start
+     0.02%  [kernel.kallsyms]     [k] dentry_free
+     0.02%  [kernel.kallsyms]     [k] dentry_unlink_inode
+     0.02%  [kernel.kallsyms]     [k] destroy_inode
+     0.02%  [kernel.kallsyms]     [k] dnotify_flush
+     0.02%  [kernel.kallsyms]     [k] do_fault
+     0.02%  [kernel.kallsyms]     [k] ep_ptable_queue_proc
+     0.02%  [kernel.kallsyms]     [k] ep_remove_file.isra.0
+     0.02%  [kernel.kallsyms]     [k] evm_file_release
+     0.02%  [kernel.kallsyms]     [k] exit_to_user_mode_loop
+     0.02%  [kernel.kallsyms]     [k] filemap_map_pages
+     0.02%  [kernel.kallsyms]     [k] fsnotify_destroy_marks
+     0.02%  [kernel.kallsyms]     [k] get_mem_cgroup_from_mm
+     0.02%  [kernel.kallsyms]     [k] get_next_ino
+     0.02%  [kernel.kallsyms]     [k] hook_file_free_security
+     0.02%  [kernel.kallsyms]     [k] ima_file_free
+     0.02%  [kernel.kallsyms]     [k] inet_sk_rx_dst_set
+     0.02%  [kernel.kallsyms]     [k] ip_local_deliver_finish
+     0.02%  [kernel.kallsyms]     [k] ip_local_out
+     0.02%  [kernel.kallsyms]     [k] ip_mc_drop_socket
+     0.02%  [kernel.kallsyms]     [k] ip_output
+     0.02%  [kernel.kallsyms]     [k] ip_rcv
+     0.02%  [kernel.kallsyms]     [k] iput
+     0.02%  [kernel.kallsyms]     [k] ipv4_mtu
+     0.02%  [kernel.kallsyms]     [k] is_vmalloc_addr
+     0.02%  [kernel.kallsyms]     [k] kmalloc_reserve
+     0.02%  [kernel.kallsyms]     [k] kmem_cache_charge
+     0.02%  [kernel.kallsyms]     [k] ktime_get
+     0.02%  [kernel.kallsyms]     [k] lock_timer_base
+     0.02%  [kernel.kallsyms]     [k] lockref_put_return
+     0.02%  [kernel.kallsyms]     [k] locks_remove_posix
+     0.02%  [kernel.kallsyms]     [k] make_kuid
+     0.02%  [kernel.kallsyms]     [k] map_id_range_down
+     0.02%  [kernel.kallsyms]     [k] mas_prev
+     0.02%  [kernel.kallsyms]     [k] mas_prev_slot
+     0.02%  [kernel.kallsyms]     [k] mas_wr_node_store
+     0.02%  [kernel.kallsyms]     [k] mem_cgroup_sk_uncharge
+     0.02%  [kernel.kallsyms]     [k] memcg_list_lru_alloc
+     0.02%  [kernel.kallsyms]     [k] mntput
+     0.02%  [kernel.kallsyms]     [k] mod_timer
+     0.02%  [kernel.kallsyms]     [k] netdev_core_pick_tx
+     0.02%  [kernel.kallsyms]     [k] next_uptodate_folio
+     0.02%  [kernel.kallsyms]     [k] obj_cgroup_charge_pages
+     0.02%  [kernel.kallsyms]     [k] rb_erase
+     0.02%  [kernel.kallsyms]     [k] rb_next
+     0.02%  [kernel.kallsyms]     [k] rcu_core
+     0.02%  [kernel.kallsyms]     [k] rcu_do_batch
+     0.02%  [kernel.kallsyms]     [k] rcu_nocb_unlock_irqrestore.part.0
+     0.02%  [kernel.kallsyms]     [k] schedule_hrtimeout_range
+     0.02%  [kernel.kallsyms]     [k] security_socket_accept
+     0.02%  [kernel.kallsyms]     [k] security_socket_setsockopt
+     0.02%  [kernel.kallsyms]     [k] sk_stream_wait_close
+     0.02%  [kernel.kallsyms]     [k] skb_copy_datagram_iter
+     0.02%  [kernel.kallsyms]     [k] skb_csum_hwoffload_help
+     0.02%  [kernel.kallsyms]     [k] skb_page_frag_refill
+     0.02%  [kernel.kallsyms]     [k] skb_push
+     0.02%  [kernel.kallsyms]     [k] sock_alloc
+     0.02%  [kernel.kallsyms]     [k] sock_common_setsockopt
+     0.02%  [kernel.kallsyms]     [k] stream_open
+     0.02%  [kernel.kallsyms]     [k] tcp_add_backlog
+     0.02%  [kernel.kallsyms]     [k] tcp_bpf_rtt
+     0.02%  [kernel.kallsyms]     [k] tcp_chrono_stop
+     0.02%  [kernel.kallsyms]     [k] tcp_close
+     0.02%  [kernel.kallsyms]     [k] tcp_data_ready
+     0.02%  [kernel.kallsyms]     [k] tcp_do_parse_auth_options
+     0.02%  [kernel.kallsyms]     [k] tcp_in_ack_event
+     0.02%  [kernel.kallsyms]     [k] tcp_leave_memory_pressure
+     0.02%  [kernel.kallsyms]     [k] tcp_options_write
+     0.02%  [kernel.kallsyms]     [k] tcp_push
+     0.02%  [kernel.kallsyms]     [k] tcp_rate_check_app_limited
+     0.02%  [kernel.kallsyms]     [k] tcp_rcv_space_adjust
+     0.02%  [kernel.kallsyms]     [k] tcp_rearm_rto
+     0.02%  [kernel.kallsyms]     [k] tcp_send_delayed_ack
+     0.02%  [kernel.kallsyms]     [k] tcp_skb_entail
+     0.02%  [kernel.kallsyms]     [k] tcp_v4_fill_cb
+     0.02%  [kernel.kallsyms]     [k] tcp_validate_incoming
+     0.02%  [kernel.kallsyms]     [k] tomoyo_socket_sendmsg_permission
+     0.02%  [kernel.kallsyms]     [k] wake_up_var
+     0.02%  [kernel.kallsyms]     [k] xa_load
+     0.02%  [kernel.kallsyms]     [k] xas_start
+     0.02%  [vdso]                [.] 0x0000000000000c71
+     0.02%  [vdso]                [.] 0x0000000000000cc9
+     0.02%  ld-linux-x86-64.so.2  [.] 0x000000000000a545
+     0.02%  ld-linux-x86-64.so.2  [.] 0x000000000000ae54
+     0.02%  ld-linux-x86-64.so.2  [.] 0x000000000000ee81
+     0.02%  ld-linux-x86-64.so.2  [.] 0x0000000000023052
+     0.02%  libc.so.6             [.] __close
+     0.02%  libc.so.6             [.] 0x000000000008f341
+     0.02%  libc.so.6             [.] 0x000000000008f344
+     0.02%  libc.so.6             [.] 0x000000000008f353
+     0.02%  libc.so.6             [.] 0x000000000008f3cd
+     0.02%  libc.so.6             [.] 0x000000000008f3ce
+     0.02%  libc.so.6             [.] 0x000000000008f3cf
+     0.02%  libc.so.6             [.] 0x000000000008f3e7
+     0.02%  libc.so.6             [.] 0x000000000009eb09
+     0.02%  libc.so.6             [.] 0x000000000009eb1d
+     0.02%  libc.so.6             [.] 0x000000000009eb65
+     0.02%  libc.so.6             [.] 0x000000000009ebdb
+     0.02%  libc.so.6             [.] 0x000000000009ec83
+     0.02%  libc.so.6             [.] 0x000000000009ec8b
+     0.02%  libc.so.6             [.] 0x000000000009ec90
+     0.02%  libc.so.6             [.] 0x000000000009ecb7
+     0.02%  libc.so.6             [.] 0x000000000009ed45
+     0.02%  libc.so.6             [.] 0x000000000009ed8a
+     0.02%  libc.so.6             [.] 0x00000000000a01a0
+     0.02%  libc.so.6             [.] 0x00000000000a01b0
+     0.02%  libc.so.6             [.] 0x00000000000a02e0
+     0.02%  libc.so.6             [.] 0x00000000000a0357
+     0.02%  libc.so.6             [.] 0x00000000000a0fe0
+     0.02%  libc.so.6             [.] 0x00000000000a109b
+     0.02%  libc.so.6             [.] 0x00000000000a121a
+     0.02%  libc.so.6             [.] 0x00000000000a12db
+     0.02%  libc.so.6             [.] 0x00000000000a133a
+     0.02%  libc.so.6             [.] 0x00000000000a1341
+     0.02%  libc.so.6             [.] 0x00000000000a134a
+     0.02%  libc.so.6             [.] 0x00000000000a134e
+     0.02%  libc.so.6             [.] 0x00000000000a137f
+     0.02%  libc.so.6             [.] 0x00000000000a1452
+     0.02%  libc.so.6             [.] 0x00000000000a1573
+     0.02%  libc.so.6             [.] 0x00000000000a157c
+     0.02%  libc.so.6             [.] 0x00000000000a15f1
+     0.02%  libc.so.6             [.] 0x00000000000a165e
+     0.02%  libc.so.6             [.] 0x00000000000a16a0
+     0.02%  libc.so.6             [.] 0x00000000000a1800
+     0.02%  libc.so.6             [.] 0x00000000000a1852
+     0.02%  libc.so.6             [.] 0x00000000000a18d2
+     0.02%  libc.so.6             [.] 0x000000000016afe4
+     0.02%  libc.so.6             [.] 0x000000000016b503
+     0.02%  libc.so.6             [.] 0x000000000016b509
+     0.02%  libc.so.6             [.] 0x000000000016b517
+     0.02%  libc.so.6             [.] 0x000000000016b52c
+     0.02%  libc.so.6             [.] 0x000000000016b545
+     0.02%  libc.so.6             [.] 0x000000000016b556
+     0.02%  libc.so.6             [.] 0x000000000016b576
+     0.02%  libc.so.6             [.] 0x000000000016b590
+     0.02%  libc.so.6             [.] 0x000000000016b5b1
+     0.02%  libc.so.6             [.] 0x000000000016b5d0
+     0.02%  libc.so.6             [.] 0x000000000016b6fa
+     0.02%  libc.so.6             [.] 0x000000000016bf91
+     0.02%  libc.so.6             [.] 0x000000000016bfb5
+     0.02%  libc.so.6             [.] 0x000000000016bfc7
+     0.02%  libc.so.6             [.] 0x000000000016bfd2
+     0.02%  libc.so.6             [.] 0x000000000016bfde
+     0.02%  libc.so.6             [.] 0x000000000016c00e
+     0.02%  libc.so.6             [.] 0x000000000016c033
+     0.02%  libc.so.6             [.] 0x000000000016c060
+     0.02%  libc.so.6             [.] 0x000000000016c084
+     0.02%  libc.so.6             [.] 0x000000000016c090
+     0.02%  libc.so.6             [.] 0x000000000016dbb3
+     0.02%  libc.so.6             [.] 0x000000000016dedf
+     0.02%  libc.so.6             [.] 0x000000000016e340
+     0.02%  libc.so.6             [.] 0x000000000016e34e
+     0.02%  libc.so.6             [.] 0x000000000016e361
+     0.02%  libc.so.6             [.] 0x000000000016e365
+     0.02%  libc.so.6             [.] 0x000000000016e4a1
+     0.02%  libstdc++.so.6.0.33   [.] std::_Rb_tree_rebalance_for_erase(std::_Rb_tree_node_base*, std::_Rb_tree_node_base&)
+     0.02%  pace_external_peer    [.] BN_CTX_free
+     0.02%  pace_external_peer    [.] BN_bin2bn
+     0.02%  pace_external_peer    [.] BN_bn2binpad
+     0.02%  pace_external_peer    [.] BN_clear_free
+     0.02%  pace_external_peer    [.] BN_nnmod
+     0.02%  pace_external_peer    [.] CRYPTO_THREAD_get_local
+     0.02%  pace_external_peer    [.] CRYPTO_THREAD_read_lock
+     0.02%  pace_external_peer    [.] CRYPTO_THREAD_unlock
+     0.02%  pace_external_peer    [.] CRYPTO_free_ex_data
+     0.02%  pace_external_peer    [.] CRYPTO_gcm128_aad
+     0.02%  pace_external_peer    [.] ECDSA_sign_ex
+     0.02%  pace_external_peer    [.] EC_KEY_can_sign
+     0.02%  pace_external_peer    [.] EC_KEY_free
+     0.02%  pace_external_peer    [.] EC_KEY_get_conv_form
+     0.02%  pace_external_peer    [.] EC_KEY_get_enc_flags
+     0.02%  pace_external_peer    [.] ERR_clear_last_mark
+     0.02%  pace_external_peer    [.] ERR_new
+     0.02%  pace_external_peer    [.] EVP_CIPHER_CTX_get_block_size
+     0.02%  pace_external_peer    [.] EVP_CIPHER_CTX_new
+     0.02%  pace_external_peer    [.] EVP_CIPHER_get_key_length
+     0.02%  pace_external_peer    [.] EVP_CIPHER_up_ref
+     0.02%  pace_external_peer    [.] EVP_DigestSignInit
+     0.02%  pace_external_peer    [.] EVP_KEYEXCH_free
+     0.02%  pace_external_peer    [.] EVP_KEYMGMT_fetch
+     0.02%  pace_external_peer    [.] EVP_KEYMGMT_get0_name
+     0.02%  pace_external_peer    [.] EVP_MAC_CTX_get_mac_size
+     0.02%  pace_external_peer    [.] EVP_MAC_final
+     0.02%  pace_external_peer    [.] EVP_MD_CTX_get0_md
+     0.02%  pace_external_peer    [.] EVP_MD_CTX_get_size_ex
+     0.02%  pace_external_peer    [.] EVP_MD_CTX_set_flags
+     0.02%  pace_external_peer    [.] EVP_MD_get_block_size
+     0.02%  pace_external_peer    [.] EVP_PKEY_asn1_find
+     0.02%  pace_external_peer    [.] EVP_PKEY_derive_init
+     0.02%  pace_external_peer    [.] EVP_PKEY_derive_init_ex
+     0.02%  pace_external_peer    [.] EVP_PKEY_derive_set_peer_ex
+     0.02%  pace_external_peer    [.] EVP_PKEY_free
+     0.02%  pace_external_peer    [.] EVP_PKEY_fromdata_init
+     0.02%  pace_external_peer    [.] EVP_PKEY_generate
+     0.02%  pace_external_peer    [.] EVP_PKEY_get_id
+     0.02%  pace_external_peer    [.] EVP_PKEY_get_params
+     0.02%  pace_external_peer    [.] EVP_PKEY_up_ref
+     0.02%  pace_external_peer    [.] EVP_SIGNATURE_fetch
+     0.02%  pace_external_peer    [.] HMAC_Update
+     0.02%  pace_external_peer    [.] OBJ_obj2txt
+     0.02%  pace_external_peer    [.] OBJ_txt2nid
+     0.02%  pace_external_peer    [.] OPENSSL_sk_num
+     0.02%  pace_external_peer    [.] OPENSSL_sk_push
+     0.02%  pace_external_peer    [.] OSSL_EC_curve_nid2name
+     0.02%  pace_external_peer    [.] OSSL_PARAM_construct_uint
+     0.02%  pace_external_peer    [.] OSSL_PARAM_get_int
+     0.02%  pace_external_peer    [.] OSSL_PARAM_locate_const
+     0.02%  pace_external_peer    [.] OSSL_PARAM_modified
+     0.02%  pace_external_peer    [.] OSSL_PARAM_set_int32
+     0.02%  pace_external_peer    [.] OSSL_PARAM_set_octet_string
+     0.02%  pace_external_peer    [.] OSSL_PARAM_set_uint
+     0.02%  pace_external_peer    [.] OSSL_PARAM_set_uint64
+     0.02%  pace_external_peer    [.] RAND_OpenSSL
+     0.02%  pace_external_peer    [.] RAND_bytes
+     0.02%  pace_external_peer    [.] WPACKET_finish
+     0.02%  pace_external_peer    [.] WPACKET_get_curr
+     0.02%  pace_external_peer    [.] WPACKET_get_total_written
+     0.02%  pace_external_peer    [.] WPACKET_init_der
+     0.02%  pace_external_peer    [.] WPACKET_init_null
+     0.02%  pace_external_peer    [.] WPACKET_init_static_len
+     0.02%  pace_external_peer    [.] _aesni_encrypt3
+     0.02%  pace_external_peer    [.] ameth_cmp_BSEARCH_CMP_FN
+     0.02%  pace_external_peer    [.] bn_add_words
+     0.02%  pace_external_peer    [.] bn_copy_words
+     0.02%  pace_external_peer    [.] bn_mul_mont_fixed_top
+     0.02%  pace_external_peer    [.] bn_set_words
+     0.02%  pace_external_peer    [.] bn_sub_words
+     0.02%  pace_external_peer    [.] bn_to_mont_fixed_top
+     0.02%  pace_external_peer    [.] bn_wexpand
+     0.02%  pace_external_peer    [.] bool pace::io_context::io_awaiter::await_suspend<pace::task<pace::tcp::stream>::promise_type>(std::__n4861::coroutine_hand
+     0.02%  pace_external_peer    [.] cipher_hw_aesni_ecb
+     0.02%  pace_external_peer    [.] cleanup_old_md_data
+     0.02%  pace_external_peer    [.] do_sigver_init
+     0.02%  pace_external_peer    [.] drbg_ctr_generate_wrapper
+     0.02%  pace_external_peer    [.] ec_query_operation_name
+     0.02%  pace_external_peer    [.] ecdsa_digest_sign_init
+     0.02%  pace_external_peer    [.] ecdsa_digest_signverify_update
+     0.02%  pace_external_peer    [.] ecdsa_freectx
+     0.02%  pace_external_peer    [.] ecp_nistz256_is_affine_G
+     0.02%  pace_external_peer    [.] ecx_gen_cleanup
+     0.02%  pace_external_peer    [.] ecx_gen_set_params
+     0.02%  pace_external_peer    [.] ecx_import
+     0.02%  pace_external_peer    [.] err_string_data_hash
+     0.02%  pace_external_peer    [.] evp_keymgmt_fetch_from_prov
+     0.02%  pace_external_peer    [.] evp_keymgmt_gen_cleanup
+     0.02%  pace_external_peer    [.] evp_keymgmt_util_export
+     0.02%  pace_external_peer    [.] evp_keymgmt_util_fromdata
+     0.02%  pace_external_peer    [.] evp_keymgmt_util_has
+     0.02%  pace_external_peer    [.] evp_keymgmt_util_query_operation_name
+     0.02%  pace_external_peer    [.] get_raw_key_details
+     0.02%  pace_external_peer    [.] hmac_new
+     0.02%  pace_external_peer    [.] hmac_settable_ctx_params
+     0.02%  pace_external_peer    [.] hmac_update
+     0.02%  pace_external_peer    [.] keymgmt_from_algorithm
+     0.02%  pace_external_peer    [.] operator delete(void*, unsigned long)@plt
+     0.02%  pace_external_peer    [.] ossl_DER_w_algorithmIdentifier_ECDSA_with_MD
+     0.02%  pace_external_peer    [.] ossl_bn_gen_dsa_nonce_fixed_top
+     0.02%  pace_external_peer    [.] ossl_bn_is_word_fixed_top
+     0.02%  pace_external_peer    [.] ossl_cipher_generic_set_ctx_params
+     0.02%  pace_external_peer    [.] ossl_cipher_hw_generic_ctr
+     0.02%  pace_external_peer    [.] ossl_digest_get_approved_nid
+     0.02%  pace_external_peer    [.] ossl_drbg_lock
+     0.02%  pace_external_peer    [.] ossl_ec_GFp_simple_point_finish
+     0.02%  pace_external_peer    [.] ossl_ec_group_do_inverse_ord
+     0.02%  pace_external_peer    [.] ossl_ec_group_simple_order_bits
+     0.02%  pace_external_peer    [.] ossl_ec_key_get_libctx
+     0.02%  pace_external_peer    [.] ossl_ec_pt_format_id2name
+     0.02%  pace_external_peer    [.] ossl_ecdsa_simple_sign_sig
+     0.02%  pace_external_peer    [.] ossl_encode_der_integer
+     0.02%  pace_external_peer    [.] ossl_gcm_cipher_final
+     0.02%  pace_external_peer    [.] ossl_gcm_einit
+     0.02%  pace_external_peer    [.] ossl_gcm_set_ctx_params
+     0.02%  pace_external_peer    [.] ossl_gcm_setiv
+     0.02%  pace_external_peer    [.] ossl_gcm_stream_update
+     0.02%  pace_external_peer    [.] ossl_param_build_set_bn_pad
+     0.02%  pace_external_peer    [.] ossl_param_build_set_utf8_string
+     0.02%  pace_external_peer    [.] ossl_x25519
+     0.02%  pace_external_peer    [.] pace::(anonymous namespace)::native_poller::remove(int)
+     0.02%  pace_external_peer    [.] pace::cancellation_token::error() const
+     0.02%  pace_external_peer    [.] pace::cancellation_token::expires() const
+     0.02%  pace_external_peer    [.] pace::crypto::(anonymous namespace)::generate(pace::crypto::named_group)
+     0.02%  pace_external_peer    [.] pace::crypto::credentials::sign(pace::crypto::signature_scheme, std::span<std::byte const, 18446744073709551615ul>) const
+     0.02%  pace_external_peer    [.] pace::crypto::hmac(pace::crypto::hash, std::span<std::byte const, 18446744073709551615ul>, std::span<std::byte const, 1844
+     0.02%  pace_external_peer    [.] pace::crypto::key_size(pace::crypto::cipher)
+     0.02%  pace_external_peer    [.] pace::detail::promise_base::operator delete(void*, unsigned long)
+     0.02%  pace_external_peer    [.] pace::detail::run_group_child(pace::detail::run_group_child<pace::task_group::spawn<void>(pace::task<void>)::{lambda()#1}>
+     0.02%  pace_external_peer    [.] pace::detail::run_task_group(pace::detail::run_task_group<pace::tls::stream::close_gracefully(std::chrono::duration<long,
+     0.02%  pace_external_peer    [.] pace::group_access::wait::await_suspend(std::__n4861::coroutine_handle<void>)
+     0.02%  pace_external_peer    [.] pace::io_context::call_at(std::chrono::time_point<std::chrono::_V2::steady_clock, std::chrono::duration<long, std::ratio<1
+     0.02%  pace_external_peer    [.] pace::io_context::cancel(int)
+     0.02%  pace_external_peer    [.] pace::io_context::cancellation_handle::~cancellation_handle()
+     0.02%  pace_external_peer    [.] pace::io_context::current()
+     0.02%  pace_external_peer    [.] pace::io_context::timer_handle::cancel()
+     0.02%  pace_external_peer    [.] pace::net::socket_state(pace::io_context const&, int, bool)
+     0.02%  pace_external_peer    [.] pace::poller::wait(std::span<pace::poll_event, 18446744073709551615ul>, int)
+     0.02%  pace_external_peer    [.] pace::task<bool>::awaiter::await_resume()
+     0.02%  pace_external_peer    [.] pace::tcp::listener::accept()
+     0.02%  pace_external_peer    [.] pace::tcp::stream::read_interruptible(pace::tcp::stream::read_storage&)
+     0.02%  pace_external_peer    [.] pace::tcp::stream::stream(pace::tcp::stream&&)
+     0.02%  pace_external_peer    [.] pace::tls::(anonymous namespace)::suite_id(pace::crypto::cipher)
+     0.02%  pace_external_peer    [.] pace::tls::accept(pace::tls::accept(pace::tcp::stream, pace::tls::config)::_ZN4pace3tls6acceptENS_3tcp6streamENS0_6configE
+     0.02%  pace_external_peer    [.] pace::tls::accept(pace::tls::accept(pace::tcp::stream, pace::tls::config)::_ZN4pace3tls6acceptENS_3tcp6streamENS0_6configE
+     0.02%  pace_external_peer    [.] pace::tls::handshake13::implementation::choose_psk(pace::tls::psk_offer const&, std::span<std::byte const, 184467440737095
+     0.02%  pace_external_peer    [.] pace::tls::handshake13::implementation::record(std::span<std::byte const, 18446744073709551615ul>)
+     0.02%  pace_external_peer    [.] pace::tls::handshake13::~handshake13()
+     0.02%  pace_external_peer    [.] pace::tls::log_secret(pace::tls::config const&, std::basic_string_view<char, std::char_traits<char> >, std::span<std::byte
+     0.02%  pace_external_peer    [.] pace::tls::session::close_notify()
+     0.02%  pace_external_peer    [.] pace::tls::session::peer_closed() const
+     0.02%  pace_external_peer    [.] pace::tls::session::server(pace::tls::config)
+     0.02%  pace_external_peer    [.] pace::tls::stream::close_gracefully(std::chrono::duration<long, std::ratio<1l, 1000l> >)::{lambda(pace::task_group&)#1}::o
+     0.02%  pace_external_peer    [.] pace::tls::stream::handshake_impl(pace::tls::stream::handshake_impl(std::__cxx11::basic_string<char, std::char_traits<char
+     0.02%  pace_external_peer    [.] pace::tls::stream::implementation::complete_handshake(pace::tls::stream::implementation::complete_handshake(std::span<std:
+     0.02%  pace_external_peer    [.] pace::tls::stream::implementation::complete_handshake(std::span<std::byte const, 18446744073709551615ul>)
+     0.02%  pace_external_peer    [.] pace::tls::stream::implementation::drain_close_notify(pace::tls::stream::implementation::drain_close_notify()::_ZN4pace3tl
+     0.02%  pace_external_peer    [.] pace::tls::stream::implementation::send(std::span<std::byte const, 18446744073709551615ul>)
+     0.02%  pace_external_peer    [.] pace::tls::stream::perform_handshake(pace::tls::stream::perform_handshake(std::__cxx11::basic_string<char, std::char_trait
+     0.02%  pace_external_peer    [.] pace::tls::stream::read_some(std::span<std::byte, 18446744073709551615ul>)
+     0.02%  pace_external_peer    [.] pace::tls::stream::read_view(unsigned long, bool)
+     0.02%  pace_external_peer    [.] pace::tls::stream::state() const
+     0.02%  pace_external_peer    [.] pace::tls::stream::~stream()
+     0.02%  pace_external_peer    [.] pace::tls::validate_server_names(pace::tls::config const&)
+     0.02%  pace_external_peer    [.] pace::tls::wire::extension(std::vector<std::byte, std::allocator<std::byte> >&, unsigned short, std::span<std::byte const,
+     0.02%  pace_external_peer    [.] pace::tls::wire::integer(std::vector<std::byte, std::allocator<std::byte> >&, unsigned int, unsigned long) [clone .constpr
+     0.02%  pace_external_peer    [.] pace::tls::wire::reader::integer(unsigned int) [clone .constprop.0]
+     0.02%  pace_external_peer    [.] pthread_getspecific@plt
+     0.02%  pace_external_peer    [.] pthread_rwlock_unlock@plt
+     0.02%  pace_external_peer    [.] pthread_rwlock_wrlock@plt
+     0.02%  pace_external_peer    [.] reserve_decoder_store
+     0.02%  pace_external_peer    [.] send@plt
+     0.02%  pace_external_peer    [.] sha256_freectx
+     0.02%  pace_external_peer    [.] sha256_newctx
+     0.02%  pace_external_peer    [.] sha512_internal_final
+     0.02%  pace_external_peer    [.] std::_Rb_tree_iterator<std::pair<pace::crypto::named_group const, std::span<std::byte const, 18446744073709551615ul> > > s
+     0.02%  pace_external_peer    [.] std::_Sp_counted_ptr_inplace<pace::detail::cancellation_state, pace::reactor_allocator<pace::detail::cancellation_state>,
+     0.02%  pace_external_peer    [.] std::_V2::system_category()@plt
+     0.02%  pace_external_peer    [.] std::__n4861::coroutine_handle<void> pace::task<void>::awaiter::await_suspend<pace::task<bool>::promise_type>(std::__n4861
+     0.02%  pace_external_peer    [.] std::__shared_count<(__gnu_cxx::_Lock_policy)2>::__shared_count(std::__shared_count<(__gnu_cxx::_Lock_policy)2> const&)
+     0.02%  pace_external_peer    [.] std::chrono::_V2::steady_clock::now()@plt
+     0.02%  pace_external_peer    [.] std::vector<std::byte, std::allocator<std::byte> >::vector(std::initializer_list<std::byte>, std::allocator<std::byte> con
+     0.02%  pace_external_peer    [.] strcmp@plt
+     0.02%  pace_external_peer    [.] void pace::unique_function<void ()>::destroy_target<pace::tls::stream::close_gracefully(std::chrono::duration<long, std::r
+     0.02%  pace_external_peer    [.] x25519_fe64_eligible
+     0.02%  pace_external_peer    [.] x25519_gen_init
+     0.02%  pace_external_peer    [.] x25519_get_params
+#
+# (Tip: To count events every 1000 msec: perf stat -I 1000)
+#

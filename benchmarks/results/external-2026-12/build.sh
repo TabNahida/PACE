@@ -14,7 +14,26 @@ clone_tag() {
     printf '%s %s\n' "$3" "$revision"
 }
 
+build_rust() {
+    test "$(rustc --version | cut -d' ' -f2)" = 1.85.1
+    cargo build --locked --release -j 4 --target-dir build/rust --manifest-path "$benchmarks/rust/Cargo.toml"
+}
+
 case ${1:-all} in
+pace-aws)
+    # The PACE adapter on AWS-LC, the library rustls uses, for the TLS suite. Its own configuration directory
+    # leaves the OpenSSL build of the pace stage as the tree's active configuration.
+    export XMAKE_CONFIGDIR="$PWD/build/external-aws/config"
+    xmake f -P . -c -m releasedbg --cc=gcc-14 --cxx=g++-14 -o build/external-aws --crypto=aws-lc \
+        --tls=y --dns=y --quic=y --http2=y --http3=y --proxy=y --uring=y --tests=n --examples=n \
+        --websocket=y --benchmarks=y --protocol_benchmarks=y -y
+    xmake build -P . -j 6 -y pace_external_peer
+    exit
+    ;;
+rust)
+    build_rust
+    exit
+    ;;
 all|pace)
     xmake f -P . -c -m releasedbg --cc=gcc-14 --cxx=g++-14 -o build/external \
         --tls=y --dns=y --quic=y --http2=y --http3=y --proxy=y --uring=y --tests=n --examples=n \
@@ -25,7 +44,6 @@ all|pace)
 wide)
     test "$(go env GOVERSION)" = go1.24.4
     test "$(node --version)" = v20.19.2
-    test "$(rustc --version | cut -d' ' -f2)" = 1.85.1
     test "$(dpkg-query -W -f='${Version}' libboost1.83-dev)" = 1.83.0-4.2
     clone_tag https://github.com/uNetworking/uWebSockets.git v20.81.0 uWebSockets 045bbc11ef4f3ec933c112579d3e8922302a798b
     git -C peers/uWebSockets submodule update --init --depth 1 uSockets
@@ -36,7 +54,7 @@ wide)
         "$benchmarks/uws.cpp" peers/uWebSockets/uSockets/uSockets.a -lz -o build/external/uws
     g++-14 -std=c++20 -O3 -DNDEBUG -pthread "$benchmarks/beast.cpp" -o build/external/beast
     g++-14 -std=c++20 -O3 -pthread "$benchmarks/echo_client.cpp" -o build/external/echo-client
-    cargo build --locked --release -j 4 --target-dir build/rust --manifest-path "$benchmarks/rust/Cargo.toml"
+    build_rust
     root=$PWD
     (cd "$benchmarks/go" && go build -mod=readonly -o "$root/build/external/go-peer" .)
     (cd "$benchmarks/node" && npm ci --ignore-scripts --no-audit --no-fund)
@@ -51,7 +69,7 @@ quiche)
     cd peers/quiche
     exec cargo build --locked --release -p quiche_apps --no-default-features --bin quiche-server --bin quiche-client -j 4
     ;;
-*) echo "usage: $0 [all|pace|peers|quiche|wide]" >&2; exit 2 ;;
+*) echo "usage: $0 [all|pace|pace-aws|peers|quiche|rust|wide]" >&2; exit 2 ;;
 esac
 
 if [ "${1:-all}" = pace ]; then

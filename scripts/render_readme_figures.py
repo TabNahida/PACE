@@ -128,18 +128,20 @@ def comparisons():
     groups = []
     trial_counts = set()
 
-    def rate(suite, case, title, detail, *, also=(), count=2):
+    def rate(suite, case, title, detail, *, also=(), count=2, build="pace"):
         metric = "handshakes_per_s" if suite == "tls" else "requests_per_s"
         values = {peer: float(row["median"]) for (key, peer, m), row in suites[suite].items()
                   if key == case and m == metric}
-        pace = values.pop("pace")
+        # The TLS suite has two PACE builds. Only the named one is drawn, and neither is a peer.
+        pace = values.pop(build)
+        values = {peer: value for peer, value in values.items() if not peer.startswith("pace")}
         fastest = max(values, key=values.get)
         if pace <= values[fastest]:
             return
         others = [p for p in dict.fromkeys((fastest, *also, *preferred)) if p in values]
         shown = sorted(others[:count], key=values.get, reverse=True)
         bars = [("PACE", pace), *((preferred[p], values[p]) for p in shown)]
-        trial_counts.update(int(suites[suite][case, p, metric]["trials"]) for p in ["pace", *others[:count]])
+        trial_counts.update(int(suites[suite][case, p, metric]["trials"]) for p in [build, *others[:count]])
         groups.append((title, detail, "handshakes/s" if suite == "tls" else "req/s", bars))
 
     records = json.loads((COMPARISONS / "raw/gateway.json").read_text())["summaries"]
@@ -152,12 +154,12 @@ def comparisons():
             trial_counts.update((pace["samples"], nginx["samples"]))
             groups.append((title, f"{workers}W · {backend}", "req/s", [("PACE", pace["median"]), ("nginx", nginx["median"])]))
 
-    rate("tcp", "tcp-8-64", "TCP echo", "8 conn · 64 B", also=("tokio", "go", "asio"), count=3)
     rate("ws", "ws-1-64", "WebSocket", "1 conn · 64 B")
     rate("ws", "ws-8-64", "WebSocket", "8 conn · 64 B")
     rate("ws", "ws-1-16384", "WebSocket", "1 conn · 16 KiB")
-    rate("tls", "13-X25519-ecdsa-full", "TLS 1.3 full", "X25519 · EC")
-    rate("tls", "13-X25519-ecdsa-resumed", "TLS 1.3 resumed", "X25519 · EC")
+    rate("tcp", "tcp-8-64", "TCP echo", "8 conn · 64 B", also=("tokio", "asio"))
+    # rustls runs on aws-lc-rs, so the TLS group draws the PACE build on AWS-LC and says so beside the title.
+    rate("tls", "13-X25519-rsa-resumed", "TLS 1.3 resumed", "X25519 · AWS-LC", also=("openssl",), build="pace-aws")
     rate("http", "h1-1-4096", "HTTP/1.1", "1W · 4 KiB")
     rate("http", "h1-4-64", "HTTP/1.1", "4W · 64 B", also=("nginx", "go"), count=3)
     rate("http", "h1-tls-4-4096", "HTTP/1.1 TLS", "4W · 4 KiB", also=("h2o",))
@@ -336,7 +338,8 @@ def comparison_chart(theme, data):
     available = width - 2 * margin
     label(margin, 42, "Linux workloads where PACE led", 23, t["text"], available, 700, "start")
     units = "Requests/s or TLS handshakes/s" if any(unit == "handshakes/s" for _, _, unit, _ in groups) else "Requests/s"
-    label(margin, 68, f"{units} · independent scales · W = workers · gateway bodies = 4 KiB",
+    tls_note = " · TLS: PACE built with AWS-LC" if "handshakes" in units else ""
+    label(margin, 68, f"{units} · independent scales · W = workers · gateway bodies = 4 KiB{tls_note}",
           15, t["muted"], available, align="start")
     for row, line in enumerate(lines):
         if not 6 <= len(line) <= 7 or sum(len(bars) for _, _, _, bars in line) > 20:

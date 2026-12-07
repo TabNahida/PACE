@@ -1,0 +1,3 @@
+ready epoll
+[ perf record: Woken up 1 times to write data ]
+[ perf record: Captured and wrote 0.186 MB $RUN/pace-aws.perf (4476 samples) ]

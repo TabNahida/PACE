@@ -57,7 +57,7 @@ def publish(source, destination):
         if not path.is_file():
             continue
         original = path.read_text()
-        text = re.sub(r"/home/[^/]+/pace-bench/compare(?=/|\b)", "$ROOT", original)
+        text = re.sub(r"/home/[^/]+/pace-bench/(?:compare|tlsaws)(?=/|\b)", "$ROOT", original)
         text = re.sub(r"(?:\$ROOT/build/(?:results(?:/retries/[\w-]+)?|tmp)|/tmp)/"
                       r"(?:run-|pace-gateway-bench-)[\w-]+", "$RUN", text)
         text = "\n".join(line.rstrip() for line in text.splitlines()).rstrip("\n")

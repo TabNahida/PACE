@@ -2,13 +2,14 @@
 
 [简体中文](README.zh.md) · [Performance report](../../../docs/performance/comparisons.md) · [Previous campaign](../external-perf-2026-12/README.md)
 
-On 7 December 2026, PACE library revision `bb662d2a06cf3984210140938697e0196d88d788` ran on the same Debian 13 x86-64 KVM guest as the 6 December campaign. The host had 16 vCPUs on an Intel Xeon E5-2683 v4, Linux 7.3.4 and GCC 14.2.0. The benchmark adapters and load client accompany this record. [Session log](raw/status) · [Installed versions and lockfile hashes](raw/versions.txt)
+On 7 December 2026, PACE library revision `bb662d2a06cf3984210140938697e0196d88d788` ran on the same Debian 13 x86-64 KVM guest as the 6 December campaign. The host had 16 vCPUs on an Intel Xeon E5-2683 v4, Linux 7.3.4 and GCC 14.2.0. The TLS handshake suite was measured again later the same day at `94d9c5a653811673b1a43ec1d770ba7e22c0cff4`, whose library code is identical, with a PACE build on AWS-LC added. The benchmark adapters and load client accompany this record. [Session log](raw/status) · [Installed versions and lockfile hashes](raw/versions.txt)
 
 ## Implementations
 
 | Implementation | Release and source commit | Server configuration |
 |:--|:--|:--|
 | PACE | `bb662d2a` | GCC 14 releasedbg, OpenSSL 3.5.7 cryptography built with `-O3`, epoll for protocol and echo trials |
+| PACE + AWS-LC | `94d9c5a6` | The PACE build with `--crypto=aws-lc`, AWS-LC 5.12.0. TLS handshake suite only |
 | nginx | Debian 1.26.3 | System OpenSSL 3.5.9, cached file descriptors, sendfile, access log off |
 | H2O | 2.3.0-DEV, `18a1f0f0d08eafc648af9373b088a364ed29e61b` | CMake Release, MRuby off |
 | OpenSSL | Debian 3.5.9 | System `s_server` with the case's group, cipher, certificate and ticket count |
@@ -46,13 +47,25 @@ sh benchmarks/results/external-peers-2026-12/campaign.sh
 python3 benchmarks/results/external-2026-12/publish.py build/fetched/compare/build/results build/published/raw
 ```
 
+The TLS session used its own sync and three build stages. The profile ran under one more measurement lock.
+
+```sh
+"$NAS" run 'mkdir -p tlsaws'
+"$NAS" sync "$PWD" tlsaws
+for target in pace pace-aws rust; do
+    "$NAS" build tlsaws "sh benchmarks/results/external-2026-12/build.sh $target"
+done
+sh benchmarks/results/external-peers-2026-12/campaign.sh tls
+"$NAS" bench tlsaws '. benchmarks/results/external-2026-12/cache-env.sh; export PACE_IO_BACKEND=epoll; python3 benchmarks/results/external-peers-2026-12/raw/tls-profile/profile.py build/results/tls-profile'
+```
+
 The raw files use `$ROOT` for the synced tree and `$RUN` for temporary fixtures. Manifests record binary hashes for each block. The echo client uses the OS random generator and implements the RFC 6455 accept calculation with no protocol-library dependency. After plaintext HTTP/1.1, a locked rebuild restricted rustls HTTP to AES-128-GCM, matched the Go and Tokio TCP read buffers to the existing echo servers, and installed the optional ws masking addon before those cases ran. Those changes did not affect the plaintext HTTP handlers.
 
 ## Results at a glance
 
 PACE led 14 of the 16 HTTP/1.1 and HTTP/2 cases. With one worker, hyper led plaintext HTTP/1.1 at 64 bytes and H2O led HTTP/2 TLS at 4 KiB. In HTTP/3, H2O led at 64 bytes and PACE led at 4 KiB. Both PACE gateway backends exceeded nginx's median rate in all eight scenario and worker combinations.
 
-rustls led all 12 handshake cases. MsQuic led the 64 MiB download. quiche led QUIC request/reply throughput and had the lowest p50 and p99. PACE led TCP echo throughput and p99, while libuv had the lowest p50. uWebSockets led all three WebSocket rates. PACE had the lowest p99 with eight 64-byte connections. Boost.Beast and tokio-tungstenite also exceeded PACE's rate on the single 16 KiB connection.
+With its default OpenSSL provider, PACE trailed rustls in all 12 handshake cases. Built with AWS-LC, the library rustls uses, PACE led 11 of them and rustls led TLS 1.2 X25519 ECDSA by less than 0.1%. MsQuic led the 64 MiB download. quiche led QUIC request/reply throughput and had the lowest p50 and p99. PACE led TCP echo throughput and p99, while libuv had the lowest p50. uWebSockets led all three WebSocket rates. PACE had the lowest p99 with eight 64-byte connections. Boost.Beast and tokio-tungstenite also exceeded PACE's rate on the single 16 KiB connection.
 
 ## HTTP/1.1 and HTTP/2
 
@@ -90,20 +103,24 @@ Thousands of requests/s. One worker served eight connections with eight concurre
 
 Handshakes/s from the fixed libssl client. Each trial recorded 1,000 sequential TCP connects and handshakes after one untimed exchange. The client checked certificate, hostname, version, cipher, group, session reuse and clean shutdown. TLS 1.3 resumed cases issued one ticket per connection. The TLS 1.2 matrix uses full handshakes. The X25519/ECDSA case also advertises P-256 for the signing certificate and checks that X25519 was negotiated. [Raw summary](raw/tls/summary.csv)
 
-| Version | Group | Certificate | Handshake | Trials | PACE | OpenSSL | rustls | PACE 72dee849 |
-| :-- | --: | --: | --: | --: | --: | --: | --: | --: |
-| 1.3 | X25519 | ECDSA | Full | 5 | 1,090 [1,066–1,098] | 940 [925–941] | **1,181** [1,167–1,209] | 1,081 |
-| 1.3 | X25519 | ECDSA | Resumed | 5 | 1,517 [1,459–1,528] | 1,311 [1,286–1,328] | **1,691** [1,684–1,700] | 1,513 |
-| 1.3 | X25519 | RSA | Full | 5 | 614 [590–627] | 572 [562–588] | **652** [633–662] | 620 |
-| 1.3 | X25519 | RSA | Resumed | 5 | 1,516 [1,484–1,548] | 1,363 [1,308–1,365] | **1,698** [1,669–1,741] | 1,510 |
-| 1.3 | P-256 | ECDSA | Full | 5 | 985 [971–1,004] | 878 [876–890] | **1,110** [1,108–1,111] | 975 |
-| 1.3 | P-256 | ECDSA | Resumed | 5 | 1,337 [1,322–1,355] | 1,210 [1,175–1,220] | **1,472** [1,455–1,505] | 1,321 |
-| 1.3 | P-256 | RSA | Full | 5 | 590 [577–595] | 555 [550–557] | **622** [617–626] | 590 |
-| 1.3 | P-256 | RSA | Resumed | 5 | 1,350 [1,333–1,378] | 1,201 [1,193–1,220] | **1,500** [1,494–1,509] | 1,335 |
-| 1.2 | X25519 | ECDSA | Full | 5 | 1,106 [1,095–1,111] | 983 [967–994] | **1,246** [1,229–1,251] | 1,073 |
-| 1.2 | X25519 | RSA | Full | 5 | 624 [608–628] | 591 [573–594] | **665** [664–668] | 626 |
-| 1.2 | P-256 | ECDSA | Full | 5 | 1,013 [1,006–1,018] | 928 [914–931] | **1,144** [1,127–1,145] | 993 |
-| 1.2 | P-256 | RSA | Full | 5 | 592 [583–595] | 561 [558–564] | **632** [631–636] | 587 |
+The TLS table is from a separate session on 7 December at `94d9c5a6`, whose library code is identical to `bb662d2a`, with all four servers in one rotation. PACE's default cryptography provider is OpenSSL, which is the PACE column. rustls uses aws-lc-rs, so the PACE + AWS-LC column (`--crypto=aws-lc`, AWS-LC 5.12.0) compares the two TLS implementations on the same cryptography library. PACE + AWS-LC had the highest median in 11 cases. In TLS 1.2 X25519 ECDSA, rustls's median was 1,208.2 against 1,207.8.
+
+A `perf` profile of the TLS 1.3 X25519 ECDSA full case sampled 417 µs of server CPU per connection for PACE on OpenSSL, 298 µs for PACE on AWS-LC and 331 µs for rustls. Kernel time was 94–109 µs for all three. Of the 119 µs between the two PACE builds, X25519 took 43 µs (85 against 42) and OpenSSL's EVP, provider and other non-primitive library code 52 µs (71 against 19). [Profile summary](raw/tls-profile/summary.csv) · [Profile driver](raw/tls-profile/profile.py)
+
+| Version | Group | Certificate | Handshake | Trials | PACE | PACE + AWS-LC | OpenSSL | rustls | PACE 72dee849 |
+| :-- | --: | --: | --: | --: | --: | --: | --: | --: | --: |
+| 1.3 | X25519 | ECDSA | Full | 9 | 1,048 [1,007–1,068] | **1,183** [1,159–1,214] | 905 [842–918] | 1,168 [1,138–1,179] | 1,081 |
+| 1.3 | X25519 | ECDSA | Resumed | 9 | 1,486 [1,440–1,537] | **1,728** [1,687–1,770] | 1,301 [1,262–1,311] | 1,672 [1,607–1,694] | 1,513 |
+| 1.3 | X25519 | RSA | Full | 9 | 615 [594–621] | **655** [639–667] | 576 [562–581] | 646 [632–652] | 620 |
+| 1.3 | X25519 | RSA | Resumed | 5 | 1,502 [1,476–1,523] | **1,721** [1,692–1,767] | 1,321 [1,271–1,329] | 1,633 [1,593–1,679] | 1,510 |
+| 1.3 | P-256 | ECDSA | Full | 9 | 956 [935–971] | **1,094** [1,080–1,114] | 850 [838–860] | 1,063 [1,043–1,083] | 975 |
+| 1.3 | P-256 | ECDSA | Resumed | 9 | 1,309 [1,278–1,327] | **1,489** [1,430–1,527] | 1,165 [1,136–1,204] | 1,437 [1,406–1,454] | 1,321 |
+| 1.3 | P-256 | RSA | Full | 9 | 577 [560–584] | **612** [605–621] | 540 [530–548] | 603 [586–609] | 590 |
+| 1.3 | P-256 | RSA | Resumed | 5 | 1,334 [1,294–1,341] | **1,507** [1,481–1,532] | 1,188 [1,178–1,208] | 1,431 [1,418–1,450] | 1,335 |
+| 1.2 | X25519 | ECDSA | Full | 9 | 1,070 [1,044–1,083] | 1,208 [1,185–1,222] | 957 [945–972] | **1,208** [1,173–1,220] | 1,073 |
+| 1.2 | X25519 | RSA | Full | 9 | 613 [593–627] | **664** [654–667] | 581 [566–591] | 656 [653–672] | 626 |
+| 1.2 | P-256 | ECDSA | Full | 9 | 977 [967–997] | **1,116** [1,108–1,129] | 889 [872–899] | 1,106 [1,089–1,125] | 993 |
+| 1.2 | P-256 | RSA | Full | 9 | 579 [576–589] | **625** [616–629] | 543 [523–550] | 619 [605–627] | 587 |
 
 ## QUIC transport
 
@@ -170,11 +187,11 @@ Binary RFC 6455 echo over cleartext TCP, with one server CPU, TCP_NODELAY and co
 
 ## Trial coverage
 
-The tables include 1,284 successful trials. Every requested peer and workload has a measured result.
+The tables include 1,504 successful trials. Every requested peer and workload has a measured result.
 
 - In the first HTTP/3 run, H2O's curl readiness probe timed out in 64-byte trials 2, 5 and 9 and 4 KiB trial 5. After repeating both cases with all five peers, ngtcp2 timed out in 64-byte trial 2. Both ngtcp2 and H2O timed out in 4 KiB trial 9. Those three cells each use eight successful trials. [Initial ledger](raw/initial/h3/trials.jsonl) · [Final ledger](raw/h3/trials.jsonl)
 - In the first WebSocket run, the probe closed TCP immediately after sending Close. The PACE benchmark server exited, invalidating its 27 trials. The client now waits for the close reply and TCP shutdown outside the timed window, and the tokio-tungstenite server flushes its queued close reply. A check of all 18 combinations passed, followed by 162 successful measurement trials across all six servers. [Initial ledger](raw/initial/ws/trials.jsonl) · [Close-handshake check](raw/ws-close-check.jsonl) · [Final ledger](raw/ws/trials.jsonl)
 
 ## Against the 6 December campaign
 
-Four-worker 4 KiB HTTP/2 TLS went from 419.5 to 413.1 thousand requests/s. Single-worker 4 KiB HTTP/3 went from 86.4 to 78.4 thousand requests/s. The 64 MiB QUIC download went from 541.0 to 548.8 MiB/s, and TLS 1.3 X25519 ECDSA resumption from 1,513 to 1,517 handshakes/s. The two campaigns used the same guest in separate sessions. The earlier TCP echo run used an unpinned combined server/client process and this one used separately pinned processes. The earlier campaign had no cross-library WebSocket measurement.
+Four-worker 4 KiB HTTP/2 TLS went from 419.5 to 413.1 thousand requests/s. Single-worker 4 KiB HTTP/3 went from 86.4 to 78.4 thousand requests/s. The 64 MiB QUIC download went from 541.0 to 548.8 MiB/s, and TLS 1.3 X25519 ECDSA resumption on OpenSSL from 1,513 to 1,486 handshakes/s. The two campaigns used the same guest in separate sessions. The earlier TCP echo run used an unpinned combined server/client process and this one used separately pinned processes. The earlier campaign had no cross-library WebSocket measurement.

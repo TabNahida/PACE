@@ -153,6 +153,12 @@ class ExternalBenchmarks(unittest.TestCase):
                 self.assertEqual(run.http_config(impl, mode, 4, 1234, Path("."), cert, key),
                                  ([binary, mode, 1234, 4, *tls], None))
 
+    def test_tls_suite_measures_both_pace_crypto_builds(self):
+        self.assertEqual(run.TLS_PEERS, ("pace", "pace-aws", "openssl", "rustls"))
+        self.assertNotEqual(run.PEER, run.PEER_AWS)
+        self.assertEqual(run.PEER.name, run.PEER_AWS.name)
+        self.assertEqual({run.rotation(run.TLS_PEERS, trial)[0] for trial in range(4)}, set(run.TLS_PEERS))
+
     def test_requested_case_matrices(self):
         self.assertEqual(len(run.cases_for("http")), 16)
         self.assertEqual(len(run.cases_for("tls")), 12)

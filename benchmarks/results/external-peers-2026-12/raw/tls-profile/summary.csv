@@ -1,0 +1,31 @@
+case,peer,category,server_cpu_us_per_connection
+13-X25519-ecdsa-full,pace,Total,416.9
+13-X25519-ecdsa-full,pace,Kernel,109.1
+13-X25519-ecdsa-full,pace,X25519,84.8
+13-X25519-ecdsa-full,pace,Crypto library glue,71.2
+13-X25519-ecdsa-full,pace,libc and libstdc++,51.7
+13-X25519-ecdsa-full,pace,Protocol code,41.0
+13-X25519-ecdsa-full,pace,P-256 ECDSA and bignum,32.9
+13-X25519-ecdsa-full,pace,SHA-2 and SHA-3 blocks,23.0
+13-X25519-ecdsa-full,pace,AES-GCM,6.5
+13-X25519-ecdsa-full,pace,Random numbers,1.4
+13-X25519-ecdsa-full,pace-aws,Total,298.4
+13-X25519-ecdsa-full,pace-aws,Kernel,100.0
+13-X25519-ecdsa-full,pace-aws,X25519,42.0
+13-X25519-ecdsa-full,pace-aws,Protocol code,41.6
+13-X25519-ecdsa-full,pace-aws,SHA-2 and SHA-3 blocks,29.1
+13-X25519-ecdsa-full,pace-aws,P-256 ECDSA and bignum,27.3
+13-X25519-ecdsa-full,pace-aws,libc and libstdc++,26.3
+13-X25519-ecdsa-full,pace-aws,Crypto library glue,18.8
+13-X25519-ecdsa-full,pace-aws,AES-GCM,5.7
+13-X25519-ecdsa-full,pace-aws,Random numbers,4.2
+13-X25519-ecdsa-full,rustls,Total,331.4
+13-X25519-ecdsa-full,rustls,Kernel,93.9
+13-X25519-ecdsa-full,rustls,Protocol code,46.7
+13-X25519-ecdsa-full,rustls,SHA-2 and SHA-3 blocks,40.0
+13-X25519-ecdsa-full,rustls,libc and libstdc++,39.8
+13-X25519-ecdsa-full,rustls,X25519,38.5
+13-X25519-ecdsa-full,rustls,Crypto library glue,31.0
+13-X25519-ecdsa-full,rustls,P-256 ECDSA and bignum,27.7
+13-X25519-ecdsa-full,rustls,AES-GCM,7.4
+13-X25519-ecdsa-full,rustls,Random numbers,5.3

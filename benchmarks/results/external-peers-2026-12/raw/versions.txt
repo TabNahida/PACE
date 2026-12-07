@@ -70,3 +70,4 @@ pace-websocket-comparison@0.1.0 $ROOT/benchmarks/results/external-2026-12/node
 └─┬ ws@8.23.1
   ├── bufferutil@4.2.0 deduped
   └── UNMET OPTIONAL DEPENDENCY utf-8-validate@>=5.0.2
+aws-lc v5.12.0 (xmake package, PACE + AWS-LC build of the TLS session)
