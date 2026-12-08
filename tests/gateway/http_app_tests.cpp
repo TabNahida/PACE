@@ -1084,7 +1084,8 @@ TEST_CASE("http::app serves one WebSocket route over the HTTP/1.1 Upgrade and ex
             {
                 const auto reply = co_await raw_exchange(bound[0], std::move(request));
                 require(
-                    reply.find("\r\nConnection: close\r\n") != std::string::npos,
+                    reply.find("\r\nConnection: close\r\n") != std::string::npos
+                        || reply.find("\r\nConnection: upgrade, close\r\n") != std::string::npos,
                     "a rejection keeps the connection"
                 );
                 co_return reply.substr(0, std::min<std::size_t>(reply.find("\r\n"), reply.size()));
@@ -1175,6 +1176,95 @@ TEST_CASE("http::app serves one WebSocket route over the HTTP/1.1 Upgrade and ex
             );
             co_await h3.close_gracefully();
 #endif
+#endif
+        }
+    );
+}
+#endif
+
+#ifdef PACE_HAS_WEBSOCKET
+TEST_CASE("http::app WebSocket sessions honour a handler's deadline and end when a client never sends its FIN")
+{
+    namespace ws = pace::websocket;
+    h::app app;
+    int timed_out = 0, finished = 0;
+    const auto idle = ws::accept_handler(
+        [&](ws::tunneled_stream& socket) -> task<void>
+        {
+            const auto started = std::chrono::steady_clock::now();
+            try
+            {
+                (void)co_await with_deadline(deadline::after(100ms), socket.receive());
+            }
+            catch (const std::system_error& error)
+            {
+                if (error.code() == std::errc::timed_out && std::chrono::steady_clock::now() - started < 2s)
+                {
+                    ++timed_out;
+                }
+            }
+        }
+    );
+    const auto closing = ws::accept_handler(
+        [&](ws::tunneled_stream& socket) -> task<void>
+        {
+            while (co_await socket.receive())
+            {
+            }
+            ++finished;
+        }
+    );
+    app.route("CONNECT", "/idle", idle).get("/idle", idle).get("/close", closing);
+    app.listen({"127.0.0.1", 0});
+#ifdef PACE_HAS_TLS
+    const auto root = test::certificates();
+    app.certificate(root / "localhost.pem", root / "localhost-key.pem");
+    app.listen_tls({"127.0.0.1", 0});
+#endif
+    with_server(
+        app,
+        [&]([[maybe_unused]] io_context& io, std::span<const tcp::endpoint> bound) -> task<void>
+        {
+            const auto wait_for = [&](const int& counter, int value, std::string what) -> task<void>
+            {
+                for (unsigned attempt = 0; attempt < 300 && counter < value; ++attempt)
+                {
+                    co_await pace::sleep_for(10ms);
+                }
+                require(counter == value, what);
+            };
+            // An idle ws:// client: the handler's own deadline ends the pending receive.
+            auto quiet = co_await ws::connect(bound[0], "localhost", "/idle");
+            co_await wait_for(timed_out, 1, "a deadline around receive() on an upgraded HTTP/1.1 connection");
+#ifdef PACE_HAS_HTTP2
+            http2::connection h2c(co_await tcp::connect(bound[0]), "localhost");
+            try
+            {
+                // The server's session ends abortively, which resets the stream.
+                co_await ws::connect(
+                    h2c,
+                    "/idle",
+                    [](ws::tunneled_stream& socket) -> task<void> { (void)co_await socket.receive(); }
+                );
+            }
+            catch (const std::system_error&) // NOLINT(bugprone-empty-catch): the server's side is checked
+            {
+            }
+            co_await wait_for(timed_out, 2, "a deadline around receive() on an extended CONNECT stream");
+            co_await h2c.close_gracefully();
+#endif
+            // A client that sends Close and then neither reads nor sends its FIN: the server's close linger ends.
+            auto silent = co_await ws::connect(bound[0], "localhost", "/close");
+            co_await silent.send_close();
+            co_await wait_for(finished, 1, "the close linger of a ws:// session");
+#ifdef PACE_HAS_TLS
+            auto secure = co_await ws::upgrade(
+                co_await tls::connect(io, client_config({"http/1.1"}), bound[1], "localhost"),
+                "localhost",
+                "/close"
+            );
+            co_await secure.send_close();
+            co_await wait_for(finished, 2, "the close linger of a wss:// session");
 #endif
         }
     );

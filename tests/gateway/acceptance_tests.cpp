@@ -849,6 +849,13 @@ h::response identity(const h::request& req)
     {
         body += "X-Forwarded-Port leaked\n";
     }
+    for (const auto& field : req.headers)
+    {
+        if (field.name.find('_') != std::string::npos)
+        {
+            body += field.name + " leaked\n";
+        }
+    }
     return h::text(std::move(body));
 }
 
@@ -887,6 +894,9 @@ h::request spoofed(std::string path, std::string host = {})
     result.headers.push_back({"X-Forwarded-Proto", "https"});
     result.headers.push_back({"X-Forwarded-Host", "evil.example"});
     result.headers.push_back({"X-Forwarded-Port", "1"});
+    // CGI, WSGI, PHP and Rack read these as X-Forwarded-For and X-Forwarded-Host.
+    result.headers.push_back({"X_Forwarded_For", "7.7.7.7"});
+    result.headers.push_back({"X-Forwarded_Host", "evil.example"});
     return result;
 }
 
@@ -1149,6 +1159,21 @@ TEST_CASE("Gateway reverse proxy preserves Host and adds Forwarded and X-Forward
                             ),
                             "an IPv6 client is quoted in brackets"
                         );
+                        h1::connection mapped(
+                            co_await proxied_from(proxied, {"::ffff:192.0.2.9", 45678}, {"2001:db8::1", 443})
+                        );
+                        expect_identity(
+                            co_await mapped.request(get("/xfwd/who", "client.example")),
+                            "HTTP/1.1",
+                            fields(h1_authority, "", "192.0.2.9", "http", "client.example"),
+                            "an IPv4-mapped client is written as IPv4"
+                        );
+                        expect_identity(
+                            co_await mapped.request(get("/fwd/who", "client.example")),
+                            "HTTP/1.1",
+                            fields(h1_authority, ours("http", "client.example", "192.0.2.9"), "", "", ""),
+                            "an IPv4-mapped client in Forwarded"
+                        );
                         group.cancel();
                     }
                 );
@@ -1160,6 +1185,95 @@ TEST_CASE("Gateway reverse proxy preserves Host and adds Forwarded and X-Forward
         }
     );
 }
+
+#ifdef PACE_HAS_HTTP2
+namespace
+{
+task<void> serve_counted(tcp::stream socket, h::handler routes, std::size_t& open)
+{
+    try
+    {
+        co_await http2::serve_connection(std::move(socket), std::move(routes));
+    }
+    catch (const std::exception&) // NOLINT(bugprone-empty-catch): only the count of open connections matters
+    {
+    }
+    --open;
+}
+} // namespace
+
+TEST_CASE("preserve_host keeps HTTP/2 upstream sessions per normalized authority, for a bounded set of authorities")
+{
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            tcp::listener origin(io, {"127.0.0.1", 0});
+            h::router routes;
+            routes.get("/who", [](h::request req) { return h::text(std::string(req.header("Host"))); });
+            std::size_t accepted = 0;
+            std::size_t open = 0;
+            const g::reverse_proxy proxy(
+                "/",
+                {origin_url("h2c", origin.local_endpoint().port)},
+                {.max_idle_connections = 2, .preserve_host = true}
+            );
+            co_await with_task_group(
+                [&](task_group& group) -> task<void>
+                {
+                    start(
+                        group,
+                        [&]() -> task<void>
+                        {
+                            co_await with_task_group(
+                                [&](task_group& connections) -> task<void>
+                                {
+                                    for (;;)
+                                    {
+                                        auto socket = co_await origin.accept();
+                                        ++accepted;
+                                        ++open;
+                                        (void)connections.spawn(serve_counted(std::move(socket), routes, open));
+                                    }
+                                }
+                            );
+                        }
+                    );
+                    const auto host_of = [&](std::string host) -> task<std::string>
+                    {
+                        const auto reply = co_await proxy(get("/who", std::move(host)));
+                        require(reply.status == 200, "proxied through HTTP/2: " + reply.body);
+                        co_return reply.body;
+                    };
+                    for (const auto* spelling :
+                         {"client.example", "CLIENT.Example:80", "client.example.", "client.example:80"})
+                    {
+                        require(co_await host_of(spelling) == "client.example", std::string("normalized ") + spelling);
+                    }
+                    require(accepted == 1, "spellings of one authority share a session");
+                    require(co_await host_of("[0:0::1]:8080") == "[::1]:8080", "an IPv6 authority");
+                    require(co_await host_of("[::1]:8080") == "[::1]:8080", "the same IPv6 authority");
+                    require(accepted == 2, "a second authority has its own session");
+                    for (int index = 0; index < 6; ++index)
+                    {
+                        const auto host = "h" + std::to_string(index) + ".example";
+                        require(co_await host_of(host) == host, "authority " + host);
+                    }
+                    require(accepted == 8, "each new authority dialed once");
+                    for (unsigned attempt = 0; attempt < 300 && open > 2; ++attempt)
+                    {
+                        co_await pace::sleep_for(10ms);
+                    }
+                    require(
+                        open <= 2,
+                        "at most max_idle_connections authorities keep sessions: " + std::to_string(open)
+                    );
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
+#endif
 
 TEST_CASE("reverse_proxy validates its forwarding options and names an unknown client")
 {

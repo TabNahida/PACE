@@ -1,4 +1,4 @@
-<!-- source-hash: ce022cf6437c -->
+<!-- source-hash: 385886c044c0 -->
 # 安全模型
 
 [English](security.md) · [设计说明](README.zh.md)
@@ -127,7 +127,9 @@ PACE 负责收发 TLS、QUIC、HTTP/1.1、HTTP/2、HTTP/3、WebSocket、DNS 和�
   `forwarded` 后，它添加自己的 `Forwarded` 或 `X-Forwarded-*` 字段，内容取自连接（套接字对端，或可信 PROXY 头部给出的
   客户端）、下游方案和 `Host`；入站的同类字段只有来自 `trusted_proxies` 中的对端时才会保留，并且只会追加本跳后转发，
   绝不原样传递。因此代理之后的应用可以把 `X-Forwarded-For` 的最后一个地址、或 `Forwarded` 的最后一个 `for=`，当作本代理
-  看到的地址。它转发路径时不做规范化，
+  看到的地址。带 `_` 的写法（`X_Forwarded_For`）同样会被移除。其他客户端地址字段（`X-Real-IP`、`True-Client-IP` 等）
+  会被原样转发，不能信任。在 PROXY LOCAL 或 UNKNOWN 连接上，客户端地址就是负载均衡器自己的地址，因此把负载均衡器列入
+  `trusted_proxies` 会让这类连接上客户端发来的字段被信任。它转发路径时不做规范化，
   并以 400 拒绝含有 `.` 或 `..` 路径段（包括写成 `%2e`）、编码的斜杠、反斜杠或 NUL、未编码的反斜杠、`%u` 转义或非 UTF-8 转义的路径，因此在会做规范化的上游上，
   请求无法离开它的挂载前缀。
 

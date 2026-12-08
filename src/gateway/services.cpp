@@ -4,6 +4,7 @@
 #include "gateway/content_hash.hpp"
 #include "gateway/upstream.hpp"
 #include "http/hop_fields.hpp"
+#include "http/host_pattern.hpp"
 #include "http/proxy_route.hpp"
 #include "http/response_body_buffer.hpp"
 #include "http/stream_exchange.hpp"
@@ -1193,6 +1194,42 @@ bool x_forwarded_identity(std::string_view name)
     return iequals(name, "x-forwarded-for") || iequals(name, "x-forwarded-proto") || iequals(name, "x-forwarded-host");
 }
 
+// Whether `name` equals the lower-case, dashed `expected` when ASCII case is ignored and '_' counts as '-': CGI,
+// WSGI, PHP and Rack fold X_Forwarded_For and X-Forwarded-For into the same variable.
+bool folded_equals(std::string_view name, std::string_view expected)
+{
+    if (name.size() != expected.size())
+    {
+        return false;
+    }
+    for (std::size_t index = 0; index < name.size(); ++index)
+    {
+        const char c = name[index] == '_' ? '-' : ascii::to_lower(name[index]);
+        if (c != expected[index])
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Forwarded and X-Forwarded-*, also spelled with underscores.
+bool forwarding_field(std::string_view name)
+{
+    return folded_equals(name, "forwarded") || (name.size() >= 12 && folded_equals(name.substr(0, 12), "x-forwarded-"));
+}
+
+// The client address as forwarding fields write it: an IPv4-mapped IPv6 address as plain IPv4.
+std::string_view client_address(const tcp::endpoint& peer)
+{
+    std::string_view address = peer.address;
+    if (address.size() > 7 && iequals(address.substr(0, 7), "::ffff:") && address.find('.') != std::string_view::npos)
+    {
+        address.remove_prefix(7);
+    }
+    return address;
+}
+
 void strip_headers(
     header_map& headers,
     bool outgoing_request,
@@ -1246,8 +1283,7 @@ void strip_headers(
                 {
                     return false;
                 }
-                return iequals(name, "host") || iequals(name, "expect") || iequals(name, "forwarded")
-                       || iequals(name.substr(0, 12), "x-forwarded-");
+                return iequals(name, "host") || iequals(name, "expect") || forwarding_field(name);
             }
             return iequals(name, "content-type");
         }
@@ -2603,6 +2639,43 @@ struct reverse_proxy::implementation
         }
     }
 
+    // With preserve_host, rewrites the client's Host to one spelling per authority, so that spellings of one name do
+    // not open upstream sessions of their own: lower case, without a trailing dot or the downstream scheme's default
+    // port, an IPv6 address in canonical form.
+    void normalize_host(request& req) const
+    {
+        if (!options.preserve_host)
+        {
+            return;
+        }
+        for (auto& field : req.headers)
+        {
+            if (!iequals(field.name, "Host"))
+            {
+                continue;
+            }
+            try
+            {
+                const auto parsed = http::parse_authority(field.value);
+                const auto* connection = req.connection.get();
+                const bool secure = (connection && connection->secure) || req.version == "HTTP/3";
+                const std::uint16_t default_port = connection && connection->authority_default_port
+                                                       ? connection->authority_default_port
+                                                       : static_cast<std::uint16_t>(secure ? 443 : 80);
+                auto host = parsed.name.find(':') != std::string::npos ? "[" + parsed.name + "]" : parsed.name;
+                if (parsed.port && *parsed.port != default_port)
+                {
+                    host.append(":").append(std::to_string(*parsed.port));
+                }
+                field.value = std::move(host);
+            }
+            catch (const std::invalid_argument&) // NOLINT(bugprone-empty-catch): servers validate Host; keep it as sent
+            {
+            }
+            return;
+        }
+    }
+
     // The authority of requests to upstream `index`: the client's with preserve_host, else the upstream's. Before
     // prepare_request_fields and after it, the request's Host is the client's when preserve_host keeps it.
     std::string_view upstream_authority(const request& req, std::size_t index) const
@@ -2742,13 +2815,13 @@ struct reverse_proxy::implementation
             {
                 element += "unknown";
             }
-            else if (peer->address.find(':') != std::string::npos)
+            else if (const auto address = client_address(*peer); address.find(':') != std::string_view::npos)
             {
-                append_forwarded_value(element, "[" + peer->address + "]");
+                append_forwarded_value(element, "[" + std::string(address) + "]");
             }
             else
             {
-                element += peer->address;
+                element += address;
             }
             element.append(";proto=").append(proto);
             if (!host.empty())
@@ -2763,7 +2836,7 @@ struct reverse_proxy::implementation
         {
             if (peer)
             {
-                join(inbound_for, peer->address);
+                join(inbound_for, client_address(*peer));
             }
             if (!inbound_for.empty())
             {
@@ -2821,6 +2894,7 @@ struct reverse_proxy::implementation
             result = text("Invalid path\n", 400);
             co_return;
         }
+        self->normalize_host(req);
         const auto parent = co_await this_task::cancellation();
         parent.throw_if_cancelled();
         auto& worker = local_worker(self);
@@ -2928,6 +3002,7 @@ struct reverse_proxy::implementation
         {
             co_return text("Invalid path\n", 400);
         }
+        self->normalize_host(req);
         const auto parent = co_await this_task::cancellation();
         parent.throw_if_cancelled();
         const bool upgrade = writer && wants_upgrade(req);

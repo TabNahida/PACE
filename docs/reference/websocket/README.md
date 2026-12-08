@@ -330,15 +330,21 @@ Upgrade; one handler can serve both routes:
   `Upgrade: websocket` and `Connection: upgrade` among the tokens, a single well-formed 16-byte
   `Sec-WebSocket-Key`, at most one `Origin`. It answers 101 with `Sec-WebSocket-Accept` through the server's
   takeover of the connection (`body_writer::accept_tunnel`) and runs `handle` on the switched connection, which
-  closes when the session ends. A version other than 13 gets 426 with `Sec-WebSocket-Version: 13` and
-  `Upgrade: websocket`, any other invalid request 400; on HTTP/2 and HTTP/3, where `GET` cannot upgrade, it gets
-  400. A rejected Upgrade request is answered with `Connection: close`, like every HTTP/1.1 request that asks for an
-  Upgrade the route does not perform.
+  closes when the session ends. After the closing handshake the server sends its FIN and waits at most 100 ms for
+  the client's, as `tcp::stream::close_gracefully` does, so a client that keeps the connection open cannot hold it.
+  A version other than 13 gets 426 with `Sec-WebSocket-Version: 13`, `Upgrade: websocket` and
+  `Connection: upgrade, close`, any other invalid request 400; on HTTP/2 and HTTP/3, where `GET` cannot upgrade, it
+  gets 400. A rejected Upgrade request is answered with `Connection: close`, like every HTTP/1.1 request that asks
+  for an Upgrade the route does not perform.
 
 In both cases it selects the first of `protocols` that the client offered, asks `authorize` (if set; it runs
 synchronously and must not block; it sees the target, `Host` or `:authority`, `Origin` and offered protocols) and
 answers 403 when it returns false, applies `bounds` to the stream, and runs `handle`. It throws
 `std::invalid_argument` for an empty `handle` or an invalid protocol list.
+
+The server does not time out an idle session: after the handshake the HTTP server's request and header timeouts no
+longer apply. The stream's operations follow the handler's own cancellation and deadlines, so bound them there, for
+example with `with_deadline(deadline::after(60s), socket.receive())`.
 
 `connect` opens an extended CONNECT stream for the origin-form `target` on an established connection, offers
 `protocols`, validates the answer and runs `handle` with the stream. Other requests can run on the connection

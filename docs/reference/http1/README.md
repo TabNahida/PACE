@@ -162,7 +162,9 @@ the field were absent ([RFC 9110 section 7.8](https://www.rfc-editor.org/rfc/rfc
 `curl --http2` against a cleartext server gets its response over HTTP/1.1. The upgrade to HTTP/2 (`Upgrade: h2c`)
 is not offered. Only a streaming handler can switch protocols, with a 101 head;
 [`websocket::accept_handler`](../websocket/README.md#extended-connect) on a `GET` route is one that switches to
-WebSocket. Every response to a request that
+WebSocket. A response that carries an `Upgrade` field without switching (a 426, say) names `upgrade` in
+`Connection` too ([RFC 9110 section 7.8](https://www.rfc-editor.org/rfc/rfc9110#section-7.8)). Every response to a
+request that
 carried `Upgrade` and did not switch protocols is sent with `Connection: close`, from buffered and streaming
 handlers alike, so that a front proxy which starts to tunnel on any Upgrade request has no HTTP server left
 behind it.

@@ -1180,11 +1180,19 @@ std::string_view encode_response(
     auto type_size = output.size() - type_begin;
     bool type_overridden = false;
     bool handler_dated = false;
-    output += keep_alive ? "Connection: keep-alive\r\n" : "Connection: close\r\n";
+    bool upgrade_named = false;
+    output += "Connection: ";
+    auto connection_options = output.size();
+    output += keep_alive ? "keep-alive\r\n" : "close\r\n";
     for (const auto& field : result.headers)
     {
         validate_output_field(field);
         const std::string_view name = field.name;
+        if (name.size() == 7 && iequals(name, "upgrade") && !std::exchange(upgrade_named, true))
+        {
+            // A response that advertises Upgrade (a 426, say) names it in Connection too (RFC 9110 section 7.8).
+            output.insert(connection_options, "upgrade, ");
+        }
         if (name.size() == 12 && iequals(name, "content-type"))
         {
             // A Content-Type among the header fields replaces response::content_type; only the first is sent.
@@ -1192,6 +1200,7 @@ std::string_view encode_response(
             {
                 continue;
             }
+            connection_options -= type_size;
             output.erase(type_begin, std::exchange(type_size, 0));
             if (field.value.empty() || result.status == 204)
             {

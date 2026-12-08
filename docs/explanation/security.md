@@ -148,7 +148,10 @@ connection IDs) and accepted for 30 seconds.
   fields, built from the connection (the socket peer, or the client a trusted PROXY header named), the downstream
   scheme and the `Host`; inbound fields of those kinds survive only from a peer in `trusted_proxies`, and then
   only extended with this hop, never passed through as they arrived. An application behind the proxy can therefore
-  read the last address of `X-Forwarded-For`, or the last `for=` of `Forwarded`, as the address this proxy saw. It forwards paths without normalizing them and refuses, with 400, a
+  read the last address of `X-Forwarded-For`, or the last `for=` of `Forwarded`, as the address this proxy saw.
+  Spellings with `_` (`X_Forwarded_For`) are removed too. Other client-address fields (`X-Real-IP`,
+  `True-Client-IP`, …) pass through and must not be trusted. On a PROXY LOCAL or UNKNOWN connection the client
+  address is the load balancer's own, so a load balancer in `trusted_proxies` makes the client's fields trusted there. It forwards paths without normalizing them and refuses, with 400, a
   path with a `.` or `..` segment (also as `%2e`), an encoded slash, backslash or NUL, a raw backslash, a `%u`
   escape or escapes that are not UTF-8, so a request cannot leave its mount prefix on an upstream that normalizes.
 

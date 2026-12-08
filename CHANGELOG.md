@@ -17,7 +17,15 @@
   `Forwarded` and `X-Forwarded-For`, `-Proto` and `-Host` describing the client, for HTTP/1.1, HTTP/2 and HTTP/3
   on either side and with PROXY-protocol client addresses. Inbound fields of those kinds are replaced, unless the
   peer is in the new `trusted_proxies` networks, whose fields the proxy extends with its own hop. The defaults keep
-  the 1.0 behaviour. With `preserve_host`, HTTP/2 and HTTP/3 upstream sessions are kept per client authority.
+  the 1.0 behaviour. With `preserve_host`, the client's host is normalized (case, trailing dot, default port) and
+  HTTP/2 and HTTP/3 upstream sessions are kept per authority, for at most `max(1, max_idle_connections)`
+  authorities per upstream and worker. Forwarding fields spelled with `_` (`X_Forwarded_For`) are removed like
+  their dashed forms, and IPv4-mapped client addresses are written as IPv4.
+- A `tunneled_stream`'s reads and writes now follow the session's own cancellation and deadlines, so
+  `with_deadline(…, socket.receive())` ends a receive that waits on an idle HTTP/2 or HTTP/3 extended CONNECT stream;
+  before, only the end of the request cancelled it.
+- An HTTP/1.1 response that carries an `Upgrade` field without switching protocols names `upgrade` in its
+  `Connection` field (RFC 9110 section 7.8).
 
 ## 1.0.0 — 2026-12-08
 

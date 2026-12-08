@@ -90,8 +90,13 @@ struct upstream_pool
     std::shared_ptr<pace::detail::reactor_signal> capacity_changed;
     bool connecting = false;
 
-    // Sessions serve the requests of one authority each; see upstream_session::authority.
+    // Sessions serve the requests of one authority each; see upstream_session::authority. At most
+    // max(1, max_idle_connections) authorities hold sessions at once.
     void prune(const reverse_proxy_options& options);
+    // Whether a new session for `authority` would pass max_connections or the bound on authorities.
+    bool full_for(const reverse_proxy_options& options, std::string_view authority) const;
+    // Closes the idle session of another authority that was used longest ago; false when there is none.
+    bool evict_idle(std::string_view authority);
     bool available(const reverse_proxy_options& options, std::string_view authority) const;
     bool can_wait_for_credit(std::string_view authority) const;
     void notify();

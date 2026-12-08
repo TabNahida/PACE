@@ -218,7 +218,10 @@ closed. Application routes can accept classic CONNECT via `body_writer::accept_t
 | `X-Forwarded-Host` | The client's `Host` or `:authority`, when it sent one |
 
 The client address is the downstream peer of the request: the address a trusted PROXY header reported on a listener
-with [`proxy_protocol`](../net/tcp.md) configured, else the socket's peer (for HTTP/3, the QUIC path's).
+with [`proxy_protocol`](../net/tcp.md) configured, else the socket's peer (for HTTP/3, the QUIC path's); an
+IPv4-mapped IPv6 address is written as IPv4. A PROXY header of the LOCAL command or of the UNKNOWN family reports no
+client, so the peer is then the load balancer itself: if `trusted_proxies` lists the load balancer, the fields a
+client sent on such a connection are kept.
 
 **Trust.** Forwarding fields that a client sends are claims anyone can make, so the proxy never passes them through
 as they arrived. Fields of a kind `forwarded` does not add are always removed. Fields of the kinds it adds are
@@ -226,11 +229,21 @@ removed and generated afresh, unless the client address is in `trusted_proxies`,
 (`"10.0.0.0/8"`, `"::1"`) of the proxies in front of this one. For a trusted peer the proxy appends its own hop:
 `Forwarded: <theirs>, for=<peer>;…` and `X-Forwarded-For: <theirs>, <peer>`, and it keeps their
 `X-Forwarded-Proto` and `X-Forwarded-Host`, which describe the original client; its other `X-Forwarded-*` fields are
-still removed. List only the addresses of proxies you run: everything to the left of the first untrusted address
-in these lists is as reliable as that address. The fields are added to every upstream protocol and on the Upgrade
-and extended CONNECT paths; on an HTTP/2 or HTTP/3 upstream, `preserve_host` sets `:authority`, so each client
-authority gets its own upstream sessions within `max_connections` (an idle session of another authority is closed
-to make room).
+still removed. Names are matched ignoring case and with `_` taken as `-`, since CGI, WSGI, PHP and Rack read
+`X_Forwarded_For` as `X-Forwarded-For`. Other client-address fields, such as `X-Real-IP`, `True-Client-IP` or
+`CF-Connecting-IP`, are not removed; an upstream must not trust them. List only the addresses of proxies you run:
+everything to the left of the first untrusted address in these lists is as reliable as that address. The fields
+are added to every upstream protocol and on the Upgrade and extended CONNECT paths.
+
+**Authorities on HTTP/2 and HTTP/3 upstreams.** With `preserve_host` the proxy writes the client's host in one
+spelling per authority: lower case, without a trailing dot or the downstream scheme's default port, an IPv6
+address in canonical form. An HTTP/2 or HTTP/3 session carries one `:authority`, so the proxy keeps upstream
+sessions per authority: at most `max(1, max_idle_connections)` authorities hold sessions per upstream and worker,
+within `max_connections`. A request for another authority closes the least recently used idle session of another
+authority to make room, or waits for one like a full pool. Each new authority costs a connection and its handshake,
+and a client that cycles through host names can make the proxy reconnect for every one of them. Use
+`preserve_host` with HTTP/2 and HTTP/3 upstreams on sites that accept a fixed set of names, or with HTTP/1.1
+upstreams, whose pooled connections carry any `Host`.
 
 **PROXY protocol.** Set `upstream_proxy_protocol` to send a V1 or V2 header before upstream TCP HTTP or TLS.
 The header carries the client address and any trusted V2 TLVs. Each exchange opens a new TCP connection

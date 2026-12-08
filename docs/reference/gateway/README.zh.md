@@ -1,4 +1,4 @@
-<!-- source-hash: 329d98208bad -->
+<!-- source-hash: 8f1d5ac7904b -->
 # 网关服务
 
 [English](README.md) · [参考](../README.zh.md)
@@ -172,16 +172,27 @@ HTTP/1.1 上游、目标中带空格的 HTTP/2 请求）得到 400（`Invalid re
 | `X-Forwarded-Host` | 客户端发送的 `Host` 或 `:authority`（若有） |
 
 客户端地址是请求的下游对端：在配置了 [`proxy_protocol`](../net/tcp.zh.md) 的监听器上是可信 PROXY 头部报告的地址，
-否则是套接字的对端（HTTP/3 为 QUIC 路径的对端）。
+否则是套接字的对端（HTTP/3 为 QUIC 路径的对端）；IPv4 映射的 IPv6 地址按 IPv4 书写。LOCAL 命令或 UNKNOWN 地址族的
+PROXY 头部不报告客户端，此时对端就是负载均衡器本身：如果 `trusted_proxies` 列出了该负载均衡器，客户端在这类连接上
+发来的字段会被保留。
 
 **信任。** 客户端发来的转发字段是任何人都能伪造的声明，因此代理从不原样传递。`forwarded` 不添加的那类字段总是被
 移除。它添加的那类字段会被移除并重新生成，除非客户端地址位于 `trusted_proxies` 中；`trusted_proxies` 是位于本代理
 之前的代理的数字 CIDR 网段（`"10.0.0.0/8"`、`"::1"`）。对可信对端，代理追加自己这一跳：
 `Forwarded: <对方的值>, for=<对端>;…` 和 `X-Forwarded-For: <对方的值>, <对端>`，并保留对方的 `X-Forwarded-Proto` 和
-`X-Forwarded-Host`（它们描述原始客户端）；对方的其他 `X-Forwarded-*` 字段仍被移除。只列出你自己运行的代理的地址：
+`X-Forwarded-Host`（它们描述原始客户端）；对方的其他 `X-Forwarded-*` 字段仍被移除。字段名匹配时忽略大小写，并把
+`_` 视同 `-`，因为 CGI、WSGI、PHP 和 Rack 会把 `X_Forwarded_For` 读成 `X-Forwarded-For`。其他客户端地址字段，例如
+`X-Real-IP`、`True-Client-IP` 或 `CF-Connecting-IP`，不会被移除；上游不得信任它们。只列出你自己运行的代理的地址：
 这些列表中第一个不可信地址左边的内容，可信程度不会超过该地址。这些字段对所有上游协议添加，在 Upgrade 和扩展
-CONNECT 路径上也添加；对 HTTP/2 或 HTTP/3 上游，`preserve_host` 设置的是 `:authority`，因此每个客户端 authority 在
-`max_connections` 之内使用各自的上游会话（为腾出位置，会关闭其他 authority 的空闲会话）。
+CONNECT 路径上也添加。
+
+**HTTP/2 和 HTTP/3 上游的 authority。** 启用 `preserve_host` 时，代理把每个 authority 的客户端 host 写成同一种形式：
+小写、去掉末尾的点和下游方案的默认端口、IPv6 地址采用规范形式。一个 HTTP/2 或 HTTP/3 会话只携带一个 `:authority`，
+因此代理按 authority 保留上游会话：每个上游、每个 worker 最多 `max(1, max_idle_connections)` 个 authority 持有会话，
+且不超过 `max_connections`。请求其他 authority 时，代理会关闭另一 authority 最久未使用的空闲会话以腾出位置，否则像
+连接池已满时那样等待。每个新 authority 都要付出一条连接及其握手的代价，不断变换主机名的客户端可以让代理为每个名字
+重新连接。请在只接受固定主机名的站点上对 HTTP/2 和 HTTP/3 上游使用 `preserve_host`，或者使用 HTTP/1.1 上游，其连接池中的
+连接可以携带任意 `Host`。
 
 **PROXY 协议。** 用 `upstream_proxy_protocol` 在上游 TCP 连接的 TLS 或 HTTP 字节之前发送 V1 或 V2 头部。
 头部携带客户端地址以及来自可信连接的 V2 TLV；每次交换使用独立的 TCP 连接。使用 HTTP/3 上游时请保留此选项

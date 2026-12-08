@@ -1,4 +1,4 @@
-<!-- source-hash: b037f3299d68 -->
+<!-- source-hash: 8bee70c85845 -->
 # WebSocket
 
 [English](README.md) · [参考](../README.zh.md)
@@ -310,13 +310,18 @@ HTTP/1.1 Upgrade；同一个处理器可以同时用于两个路由：
 - **HTTP/1.1 Upgrade**（`GET`）：按 `basic_stream::accept` 的规则校验请求：HTTP/1.1、没有请求体、`Upgrade` 记号中
   有 `websocket` 且 `Connection` 记号中有 `upgrade`、恰好一个格式正确的 16 字节 `Sec-WebSocket-Key`、至多一个
   `Origin`。通过服务器对连接的接管（`body_writer::accept_tunnel`）应答带 `Sec-WebSocket-Accept` 的 101，然后在切换后的
-  连接上运行 `handle`，会话结束时连接关闭。版本不是 13 时应答 426，附带 `Sec-WebSocket-Version: 13` 和
-  `Upgrade: websocket`；其他无效请求应答 400；在无法通过 `GET` 升级的 HTTP/2 和 HTTP/3 上应答 400。被拒绝的
-  Upgrade 请求以 `Connection: close` 应答，与其他请求了路由不执行的 Upgrade 的 HTTP/1.1 请求相同。
+  连接上运行 `handle`，会话结束时连接关闭。关闭握手之后，服务器发送 FIN，并像 `tcp::stream::close_gracefully` 那样
+  最多等待 100 毫秒客户端的 FIN，因此保持连接不关的客户端无法占住它。版本不是 13 时应答 426，附带
+  `Sec-WebSocket-Version: 13`、`Upgrade: websocket` 和 `Connection: upgrade, close`；其他无效请求应答 400；在无法通过
+  `GET` 升级的 HTTP/2 和 HTTP/3 上应答 400。被拒绝的 Upgrade 请求以 `Connection: close` 应答，与其他请求了路由不执行的
+  Upgrade 的 HTTP/1.1 请求相同。
 
 两种情况下，它都在 `protocols` 中选出第一个客户端也提供的子协议，询问 `authorize`（若已设置；同步执行且不得阻塞；
 它能看到 target、`Host` 或 `:authority`、`Origin` 以及提供的子协议），返回 false 时应答 403，把 `bounds` 应用到流上，
 然后运行 `handle`。`handle` 为空或子协议列表无效时抛出 `std::invalid_argument`。
+
+服务器不会让空闲会话超时：握手之后，HTTP 服务器的请求超时和请求头超时不再适用。流的操作遵循处理器自己的取消和
+截止时间，请在那里加以限制，例如 `with_deadline(deadline::after(60s), socket.receive())`。
 
 `connect` 在已建立的连接上为 origin 形式的 `target` 打开扩展 CONNECT 流，提供 `protocols`，校验应答，并以该流运行
 `handle`。其间连接上可以运行其他请求。`handle` 结束且会话终止后它才返回；流位于连接的请求流中，因此不能比这次调用

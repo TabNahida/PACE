@@ -422,12 +422,12 @@ public:
         if (raw_ && !closed_)
         {
             // The server closes the TCP connection after the closing handshake (RFC 6455 section 7.1.1). As
-            // tcp::stream::close_gracefully does, it sends its FIN and discards input until the client's, for a short
-            // while, so that closing with unread input does not reset the connection under the client's last reads.
+            // tcp::stream::close_gracefully does, it sends its FIN and discards input until the client's, for at most
+            // close_linger, so that closing with unread input does not reset the connection under the client's last
+            // reads. One deadline bounds both: a TLS close_notify can block, and a client may never send its FIN.
             try
             {
-                co_await task_access::bind(raw_->shutdown_write(), stop_.token());
-                co_await with_deadline(deadline::after(close_linger), drain(*raw_));
+                co_await with_deadline(deadline::after(close_linger), linger(*raw_));
             }
             catch (const std::exception&) // NOLINT(bugprone-empty-catch): the connection closes below in any case
             {
@@ -436,16 +436,38 @@ public:
         close();
     }
 
+    // The I/O of a switched HTTP/1.1 connection inherits the caller's cancellation and deadline, and close() closes
+    // the connection under it. An extended CONNECT stream's I/O is also cancelled by close(), through stop_.
     task<std::size_t> read_some(std::span<std::byte> bytes)
     {
         if (raw_)
         {
-            co_return co_await task_access::bind(raw_->read_some(bytes), stop_.token());
+            return raw_->read_some(bytes);
         }
+        return read_stream(bytes);
+    }
+
+    task<void> write_all(std::span<const std::byte> bytes)
+    {
+        if (raw_)
+        {
+            return raw_->write_all(bytes);
+        }
+        return with_cancellation(
+            stop_.token(),
+            write_(std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()))
+        );
+    }
+
+private:
+    static constexpr std::chrono::milliseconds close_linger{100};
+    static constexpr std::size_t close_discard_limit = std::size_t{64} * 1024;
+
+    task<std::size_t> read_stream(std::span<std::byte> bytes)
+    {
         if (offset_ == pending_.size())
         {
-            auto pending = reader_->read();
-            pending_ = co_await task_access::bind(std::move(pending), stop_.token());
+            pending_ = co_await with_cancellation(stop_.token(), reader_->read());
             offset_ = 0;
         }
         const auto count = std::min(bytes.size(), pending_.size() - offset_);
@@ -454,29 +476,14 @@ public:
         co_return count;
     }
 
-    task<void> write_all(std::span<const std::byte> bytes)
+    static task<void> linger(http::tunnel& raw)
     {
-        if (raw_)
-        {
-            return task_access::bind(raw_->write_all(bytes), stop_.token());
-        }
-        return task_access::bind(
-            write_(std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size())),
-            stop_.token()
-        );
-    }
-
-private:
-    static constexpr std::chrono::milliseconds close_linger{100};
-    static constexpr std::size_t close_discard_limit = std::size_t{64} * 1024;
-
-    task<void> drain(http::tunnel& raw)
-    {
+        co_await raw.shutdown_write();
         std::array<std::byte, 4096> discarded{};
         std::size_t total = 0;
         while (total < close_discard_limit)
         {
-            const auto count = co_await task_access::bind(raw.read_some(discarded), stop_.token());
+            const auto count = co_await raw.read_some(discarded);
             if (count == 0)
             {
                 break;

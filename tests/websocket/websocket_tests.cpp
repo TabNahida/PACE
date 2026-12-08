@@ -1267,7 +1267,7 @@ TEST_CASE("accept_handler serves the HTTP/1.1 Upgrade on a GET route of an HTTP/
                         status(answer).starts_with("HTTP/1.1 426 ")
                             && answer.find("Sec-WebSocket-Version: 13\r\n") != std::string::npos
                             && answer.find("Upgrade: websocket\r\n") != std::string::npos
-                            && answer.find("Connection: close\r\n") != std::string::npos,
+                            && answer.find("Connection: upgrade, close\r\n") != std::string::npos,
                         "wrong version: " + answer
                     );
                     answer = co_await raw_reply(

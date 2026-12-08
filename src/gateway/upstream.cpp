@@ -3,6 +3,10 @@
 #include <pace/runtime/ascii.hpp>
 #include <pace/runtime/operation.hpp>
 
+#include <algorithm>
+#include <string_view>
+#include <vector>
+
 namespace pace::gateway
 {
 using http::body_reader;
@@ -220,10 +224,50 @@ void upstream_pool::prune(const reverse_proxy_options& options)
     );
 }
 
+bool upstream_pool::full_for(const reverse_proxy_options& options, std::string_view authority) const
+{
+    if (sessions.size() >= options.max_connections)
+    {
+        return true;
+    }
+    std::vector<std::string_view> authorities;
+    for (const auto& session : sessions)
+    {
+        if (session->authority == authority)
+        {
+            return false;
+        }
+        if (std::ranges::find(authorities, session->authority) == authorities.end())
+        {
+            authorities.emplace_back(session->authority);
+        }
+    }
+    return authorities.size() >= std::max<std::size_t>(1, options.max_idle_connections);
+}
+
+bool upstream_pool::evict_idle(std::string_view authority)
+{
+    auto oldest = sessions.end();
+    for (auto it = sessions.begin(); it != sessions.end(); ++it)
+    {
+        if ((*it)->authority != authority && (*it)->active == 0
+            && (oldest == sessions.end() || (*it)->last_used < (*oldest)->last_used))
+        {
+            oldest = it;
+        }
+    }
+    if (oldest == sessions.end())
+    {
+        return false;
+    }
+    sessions.erase(oldest);
+    return true;
+}
+
 bool upstream_pool::available(const reverse_proxy_options& options, std::string_view authority) const
 {
     // An idle session of another authority gives way to a new one.
-    return connecting || sessions.size() < options.max_connections
+    return connecting || !full_for(options, authority)
            || std::ranges::any_of(
                sessions,
                [&](const auto& session)
@@ -278,19 +322,11 @@ task<std::shared_ptr<upstream_session>> upstream_pool::acquire(
             co_await capacity_changed->wait(expires.time());
             continue;
         }
-        if (!dialed && sessions.size() >= options.max_connections)
+        // A full pool makes room by closing the least recently used idle sessions of other authorities.
+        while (!dialed && full_for(options, authority) && evict_idle(authority))
         {
-            // A full pool makes room by closing an idle session of another authority.
-            const auto idle = std::ranges::find_if(
-                sessions,
-                [&](const auto& session) { return session->authority != authority && session->active == 0; }
-            );
-            if (idle != sessions.end())
-            {
-                sessions.erase(idle);
-            }
         }
-        if (dialed || sessions.size() >= options.max_connections)
+        if (dialed || full_for(options, authority))
         {
             if (!wait_for_credit || !can_wait_for_credit(authority))
             {
