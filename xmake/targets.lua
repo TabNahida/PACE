@@ -186,6 +186,11 @@ if has_config("websocket") then
     module("websocket", {files = "src/websocket/*.cpp", deps = join({"net", "http"}, outbound, tls, when(has_config("http2"), "http2"), when(has_config("http3"), "http3")), feature = "WEBSOCKET"})
 end
 
+if has_config("webtransport") and has_config("http3") then
+    module("webtransport", {files = "src/webtransport/*.cpp",
+                            deps = join({"net", "http", "quic", "http3"}, outbound, tls, dns), feature = "WEBTRANSPORT"})
+end
+
 -- Every enabled module: add_deps("pace").
 target("pace")
     set_kind("headeronly")

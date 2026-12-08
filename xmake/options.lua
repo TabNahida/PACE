@@ -9,6 +9,7 @@ option("fuzz", {default = "none", values = {"none", "libfuzzer", "replay"}, show
 option("http_client", {default = true, showmenu = true, description = "Build the unified client when an HTTP protocol is enabled"})
 option("http1", {default = true, showmenu = true, description = "Enable the HTTP/1.0 and HTTP/1.1 application module"})
 option("websocket", {default = true, showmenu = true, description = "Enable the WebSocket application module"})
+option("webtransport", {default = true, showmenu = true, description = "Enable WebTransport over HTTP/3 when http3 is enabled"})
 option("crypto", {default = "openssl", values = {"openssl", "aws-lc"}, showmenu = true, description = "Compile-time cryptographic provider"})
 option("tls", {default = false, showmenu = true, description = "Enable TLS/HTTPS streams"})
 option("dns", {default = false, showmenu = true, description = "Enable the native asynchronous DNS resolver"})

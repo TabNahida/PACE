@@ -32,6 +32,9 @@
 #ifdef PACE_HAS_WEBSOCKET
 #include <pace/websocket.hpp>
 #endif
+#ifdef PACE_HAS_WEBTRANSPORT
+#include <pace/webtransport.hpp>
+#endif
 #ifdef PACE_HAS_PROXY
 #include <pace/proxy.hpp>
 #endif

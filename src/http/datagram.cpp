@@ -12,6 +12,7 @@ struct datagram_tunnel::state
     tunnel stream;
     std::shared_ptr<detail::datagram_inbox> inbox;
     capsule_parser parser;
+    std::function<void(std::uint64_t, std::string)> on_capsule;
     std::deque<std::vector<std::byte>> pending;
     // Received datagrams discarded because 16 were already pending (HTTP Datagrams are unreliable).
     std::uint64_t dropped = 0;
@@ -194,9 +195,16 @@ task<std::optional<std::vector<std::byte>>> datagram_tunnel::receive()
         {
             state_->parser.feed(
                 std::string_view(buffer.data(), count),
-                [&](std::uint64_t, const std::string& bytes)
+                [&](std::uint64_t type, std::string bytes)
                 {
-                    if (state_->pending.size() < 16)
+                    if (type != datagram_capsule)
+                    {
+                        if (state_->on_capsule)
+                        {
+                            state_->on_capsule(type, std::move(bytes));
+                        }
+                    }
+                    else if (state_->pending.size() < 16)
                     {
                         const auto payload = as_bytes(bytes);
                         state_->pending.emplace_back(payload.begin(), payload.end());
@@ -270,6 +278,85 @@ std::optional<std::vector<std::byte>> datagram_access::try_receive(datagram_tunn
     auto value = std::move(tunnel.state_->pending.front());
     tunnel.state_->pending.pop_front();
     return value;
+}
+
+detail::datagram_inbox* datagram_access::inbox(const datagram_tunnel& tunnel) noexcept
+{
+    return tunnel.state_ ? tunnel.state_->inbox.get() : nullptr;
+}
+
+void datagram_access::observe(
+    datagram_tunnel& tunnel,
+    capsule_parser::type_filter accepts,
+    std::function<void(std::uint64_t, std::string)> observer
+)
+{
+    if (auto* incoming = inbox(tunnel))
+    {
+        observe(*incoming, accepts, std::move(observer));
+        return;
+    }
+    tunnel.state_->parser.accept(accepts);
+    tunnel.state_->on_capsule = std::move(observer);
+}
+
+void datagram_access::observe(
+    detail::datagram_inbox& inbox,
+    capsule_parser::type_filter accepts,
+    std::function<void(std::uint64_t, std::string)> observer
+)
+{
+    inbox.parser.accept(accepts);
+    inbox.on_capsule = std::move(observer);
+    for (auto& [type, value] : std::exchange(inbox.held_capsules, {}))
+    {
+        if (accepts(type) && inbox.on_capsule)
+        {
+            inbox.on_capsule(type, std::move(value));
+        }
+    }
+}
+
+void datagram_access::hold_capsules(detail::datagram_inbox& inbox)
+{
+    inbox.parser.accept([](std::uint64_t) { return true; });
+    inbox.on_capsule = [&inbox](std::uint64_t type, std::string value)
+    {
+        if (inbox.held_capsules.size() == 8)
+        {
+            throw capsule_error("too many HTTP capsules before the session started");
+        }
+        inbox.held_capsules.emplace_back(type, std::move(value));
+    };
+}
+
+task<void> datagram_access::send_capsule(datagram_tunnel& tunnel, std::uint64_t type, std::string_view value)
+{
+    auto& state = *tunnel.state_;
+    while (state.sending)
+    {
+        co_await state.stream.context().yield();
+    }
+    if (!state.stream.is_open())
+    {
+        throw std::system_error(std::make_error_code(std::errc::connection_aborted));
+    }
+    const pending_operation guard(state.sending);
+    std::string capsule;
+    append_varint(capsule, type);
+    append_varint(capsule, value.size());
+    capsule.append(value);
+    co_await state.stream.write_all(as_bytes(capsule));
+}
+
+task<void> datagram_access::shutdown_write(datagram_tunnel& tunnel)
+{
+    auto& state = *tunnel.state_;
+    while (state.sending)
+    {
+        co_await state.stream.context().yield();
+    }
+    co_await state.stream.shutdown_write();
 }
 
 std::size_t datagram_access::max_receive_payload_size(const datagram_tunnel& tunnel)

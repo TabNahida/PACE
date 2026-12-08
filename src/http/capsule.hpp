@@ -132,10 +132,23 @@ public:
 
     void finish() const
     {
-        if (phase_ != phase::type || used_)
+        if (!idle())
         {
             throw capsule_error("truncated HTTP capsule");
         }
+    }
+
+    // Between capsules: no part of a capsule is buffered.
+    [[nodiscard]] bool idle() const noexcept
+    {
+        return phase_ == phase::type && !used_;
+    }
+
+    // Collect the capsule types `accepts` selects from the next capsule on; DATAGRAM is always one of them for
+    // datagram tunnels.
+    void accept(type_filter accepts) noexcept
+    {
+        accepts_ = accepts;
     }
 
 private:

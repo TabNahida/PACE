@@ -25,7 +25,7 @@ local test_modules = {
     crypto = "crypto", native = "tls", tls = "tls", dns = "dns", quic = "quic",
     unified_client = "http", http_extended = "http1", http_services = "gateway", http_app = "gateway",
     customization = "customization",
-    http2 = "http2", http3 = "http3", websocket = "websocket",
+    http2 = "http2", http3 = "http3", websocket = "websocket", webtransport = "webtransport",
 }
 local function test_file(name)
     return path.join(pace_root, "tests", test_modules[name], name .. "_tests.cpp")
@@ -73,6 +73,7 @@ if has_config("tests") then
     if has_config("dns") then table.insert(test_names, "dns") end
     if has_config("quic") or has_config("http3") then table.insert(test_names, "quic") end
     if has_config("http3") then table.insert(test_names, "http3") end
+    if has_config("http3") and has_config("webtransport") then table.insert(test_names, "webtransport") end
     for _, name in ipairs(test_names) do
         target("pace_" .. name .. "_tests")
             set_kind("binary")

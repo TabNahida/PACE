@@ -5,6 +5,7 @@
 #include "http3/frame.hpp"
 #include "http3/qpack.hpp"
 #include "http3/stream_nodes.hpp"
+#include "http3/webtransport.hpp"
 
 #include <algorithm>
 #include <array>
@@ -115,6 +116,13 @@ concept engine_handler = requires(
     { handler.provide(id) } -> std::same_as<body_chunk>;
 };
 
+// A handler that takes WebTransport streams (draft-ietf-webtrans-http3): the peer opened stream `id` for session
+// `session` and these bytes follow its header; the engine reads nothing more from the stream.
+template <class Handler>
+concept webtransport_handler = requires(Handler& handler, stream_id id, std::uint64_t session, std::string_view bytes) {
+    handler.on_webtransport_stream(id, session, bytes, true);
+};
+
 // A server handler that takes a request's initial field section before it is split into a header map.
 template <class Handler>
 concept request_handler =
@@ -180,7 +188,7 @@ struct input_stream
     std::string after_blocked;
     bool fin_while_blocked = false;
     bool got_head = false, got_trailers = false, rejected = false;
-    bool priority_update = false, tunnel = false;
+    bool priority_update = false, tunnel = false, framed = false;
     http::priority_parameters priority;
 };
 
@@ -287,6 +295,8 @@ struct engine_state
     std::uint64_t peer_field_limit = max_varint, bidi_limit = 64;
     stream_id next_request = 0;
     bool got_settings = false, connect = false, peer_datagrams = false, prioritized = false;
+    // WebTransport: offered by this endpoint, and SETTINGS_WT_ENABLED received from the peer.
+    bool webtransport_local = false, webtransport_peer = false;
     std::size_t blocked_count = 0, blocked_bytes = 0;
     std::size_t clock = 0, sent_body_bytes = 0, fair_at = 0;
     std::array<stream_id, 8> last_incremental{};
@@ -338,6 +348,15 @@ struct engine_state
                         throw connection_error(settings_error, "HTTP/3 invalid DATAGRAM setting");
                     }
                     peer_datagrams = value == 1;
+                    break;
+                case webtransport_wire::enabled_setting:
+                case webtransport_wire::enabled_setting_draft16:
+                    // Draft 17 section 3.1: a client treats a value above 1 as an error, a server ignores it.
+                    if (value > 1 && !server)
+                    {
+                        throw connection_error(settings_error, "HTTP/3 invalid WebTransport setting");
+                    }
+                    webtransport_peer = webtransport_peer || value == 1;
                     break;
                 case connect_protocol:
                     if (value > 1)
@@ -596,6 +615,12 @@ struct engine_state
         {
             setting(values, datagram_setting, 1);
         }
+        if (webtransport_local)
+        {
+            // Both versions this endpoint speaks (draft 17 section 7.1); their wire format is the same.
+            setting(values, webtransport_wire::enabled_setting, 1);
+            setting(values, webtransport_wire::enabled_setting_draft16, 1);
+        }
         append_frame(control_output, settings_frame, values);
         check_control_output();
     }
@@ -636,6 +661,18 @@ struct engine_state
     bool datagrams() const noexcept
     {
         return datagrams_enabled && peer_datagrams;
+    }
+
+    // Before bind(): offer WebTransport and accept its streams.
+    void enable_webtransport() noexcept
+    {
+        webtransport_local = true;
+    }
+
+    // Whether WebTransport sessions may start: offered here and, on a client, by the server's SETTINGS.
+    bool webtransport() const noexcept
+    {
+        return webtransport_local && (server || webtransport_peer);
     }
 
     bool blocked_input(stream_id id) const
@@ -761,6 +798,7 @@ public:
     using engine_state::close;
     using engine_state::control_pending;
     using engine_state::datagrams;
+    using engine_state::enable_webtransport;
     using engine_state::establish_tunnel;
     using engine_state::extended_connect;
     using engine_state::open_request;
@@ -771,6 +809,7 @@ public:
     using engine_state::stop_output;
     using engine_state::submit_goaway;
     using engine_state::submit_priority;
+    using engine_state::webtransport;
 
     void submit_informational(stream_id id, const http::header_map& fields)
     {
@@ -1178,6 +1217,25 @@ private:
                 {
                     break;
                 }
+                if (stream.type != control_stream && webtransport_local)
+                {
+                    // On a bidirectional stream the signal value and the session ID take the place of a frame
+                    // header; only the stream's initiator may send it, and only first (draft 17 section 4.3).
+                    const bool peer_initiated = ((id & 1) == 0) == server;
+                    if (frame.type == webtransport_wire::stream_signal)
+                    {
+                        if (!peer_initiated || stream.framed)
+                        {
+                            throw connection_error(frame_unexpected, "HTTP/3 misplaced WebTransport stream signal");
+                        }
+                        return webtransport_stream(id, stream, frame.length, bytes, fin, size);
+                    }
+                    if (!server && peer_initiated)
+                    {
+                        throw connection_error(stream_creation_error, "HTTP/3 server opened a bidirectional stream");
+                    }
+                }
+                stream.framed = true;
                 start_frame(stream, frame);
                 stream.frame = frame;
             }
@@ -1283,6 +1341,16 @@ private:
                     previous = id;
                 }
             }
+            if (*stream.type == webtransport_wire::uni_stream_type && webtransport_local)
+            {
+                std::uint64_t session = 0;
+                if (!parse_header(bytes, stream.partial, session, read_varint, 8))
+                {
+                    // A stream that ends before its session ID carries nothing.
+                    return size;
+                }
+                return webtransport_stream(id, stream, session, bytes, fin, size);
+            }
             const auto consumed = size - bytes.size();
             if (*stream.type >= encoder_stream)
             {
@@ -1290,7 +1358,7 @@ private:
             }
             return consumed + read_frames(id, stream, bytes, fin);
         }
-        if (!server && !record.has_output)
+        if (!server && !record.has_output && !webtransport_local)
         {
             throw connection_error(stream_creation_error, "HTTP/3 unexpected bidirectional stream");
         }
@@ -1308,6 +1376,29 @@ private:
             reject(id, stream, error.code);
             return 0; // Reset discards and releases outstanding credit for this stream.
         }
+    }
+
+    // Hands a WebTransport stream to the handler; the engine credits every byte read so far and ignores the rest.
+    std::size_t webtransport_stream(
+        stream_id id,
+        detail::input_stream& stream,
+        std::uint64_t session,
+        std::string_view rest,
+        bool fin,
+        std::size_t size
+    )
+    {
+        // A session ID names the client-initiated bidirectional stream of the CONNECT (draft 17 section 4.5).
+        if ((session & 3) != 0)
+        {
+            throw connection_error(id_error, "HTTP/3 invalid WebTransport session ID");
+        }
+        stream.rejected = true;
+        if constexpr (webtransport_handler<Handler>)
+        {
+            events_.on_webtransport_stream(id, session, rest, fin);
+        }
+        return size;
     }
 
     void prepare_body(stream_id id, detail::output_stream& item)

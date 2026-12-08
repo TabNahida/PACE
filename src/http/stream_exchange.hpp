@@ -27,6 +27,12 @@ struct stream_exchange
         return writer.start_.target<buffered_response_start>();
     }
 
+    // The inbox through which the connection delivers this request's HTTP Datagrams (HTTP/3), or null.
+    static detail::datagram_inbox* datagram_inbox(const body_writer& writer) noexcept
+    {
+        return writer.datagrams_.get();
+    }
+
     detail::streaming_function handle;
     std::function<void()> wake;
     channel<bool> readable, writable;

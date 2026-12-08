@@ -96,6 +96,10 @@ struct server_options
     /// that take turns behind connection-level credit that keeps opening are not stalled. Expiry is found about a
     /// quarter of the timeout late at most. Empty: no limit.
     std::optional<std::chrono::milliseconds> send_timeout = std::chrono::seconds(60);
+    /// Offer WebTransport (SETTINGS_WT_ENABLED, draft-ietf-webtrans-http3-17 and the compatible drafts 15 and 16) and
+    /// route WebTransport streams to their sessions. Sessions are accepted by a handler from
+    /// webtransport::accept_handler() on a CONNECT route. Needs QUIC DATAGRAM support on the listener.
+    bool webtransport = false;
 };
 
 /// A client HTTP/3 session over an owned QUIC transport that negotiated ALPN "h3". HTTP Datagrams are available
@@ -128,6 +132,7 @@ public:
 private:
     friend struct connection_access;
     struct impl;
+    explicit connection(std::shared_ptr<impl> state) noexcept;
     std::shared_ptr<impl> state_;
 };
 

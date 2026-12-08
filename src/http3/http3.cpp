@@ -11,6 +11,7 @@
 #include "http3/pool.hpp"
 #include "http3/serve.hpp"
 #include "http3/stream_nodes.hpp"
+#include "http3/webtransport.hpp"
 #include "quic/driver.hpp"
 #ifdef PACE_HAS_HTTP3
 #include <algorithm>
@@ -241,12 +242,40 @@ struct session
     std::uint64_t written_total = 0, stalled_total = 0;
     std::chrono::steady_clock::time_point connection_stalled{};
 
-    session(bool is_server, limits value, bool enable_datagrams)
+    // WebTransport (draft-ietf-webtrans-http3): the sessions by the ID of their CONNECT stream; peer streams found
+    // in this pass that belong to a session; streams of sessions whose CONNECT has not been read yet; requests
+    // that wait for the client's SETTINGS (section 3.1).
+    struct webtransport_stream
+    {
+        wire::stream_id id;
+        std::uint64_t session;
+        std::string prefix;
+        bool fin;
+    };
+
+    struct early_stream
+    {
+        std::uint64_t session;
+        detail::webtransport_bridge::arrival stream;
+    };
+
+    std::map<std::uint64_t, std::shared_ptr<detail::webtransport_bridge>> webtransport_sessions;
+    std::vector<webtransport_stream> webtransport_arrivals;
+    std::vector<early_stream> early_streams;
+    std::vector<wire::stream_id> awaiting_settings;
+    // One past the highest client-initiated bidirectional stream ID the server has seen.
+    std::uint64_t peer_bidi_end = 0;
+
+    session(bool is_server, limits value, bool enable_datagrams, bool enable_webtransport = false)
         : bounds(validate_limits(value))
         , datagrams(enable_datagrams)
         , engine(is_server, bounds, *this, enable_datagrams)
         , server(is_server)
     {
+        if (enable_webtransport)
+        {
+            engine.enable_webtransport();
+        }
     }
 
     ~session()
@@ -258,6 +287,137 @@ struct session
                 state.flow->datagrams->finish();
             }
         }
+        for (auto& [id, bridge] : webtransport_sessions)
+        {
+            bridge->detach();
+        }
+        for (auto& early : early_streams)
+        {
+            detail::webtransport_bridge::reject(early.stream.stream, webtransport_wire::session_gone);
+        }
+    }
+
+    // A WebTransport session for the extended CONNECT on stream `id`, whose datagrams arrive in `inbox`.
+    void open_webtransport(wire::stream_id id, http::detail::datagram_inbox& inbox)
+    {
+        auto bridge = std::make_shared<detail::webtransport_bridge>(
+            datagram_transport->context(),
+            static_cast<std::uint64_t>(id)
+        );
+        bridge->try_open = [this](quic::stream_type type)
+        {
+            return datagram_transport ? quic::detail::driver::try_open_stream(*datagram_transport, type)
+                                      : std::optional<quic::stream>{};
+        };
+        bridge->wait_events = [this]
+        {
+            if (!datagram_transport)
+            {
+                throw std::system_error(std::make_error_code(std::errc::connection_aborted));
+            }
+            return quic::detail::driver::wait_events(*datagram_transport);
+        };
+        if (peer_goaway || draining)
+        {
+            bridge->draining = true;
+        }
+        inbox.session_bridge = bridge;
+        http::datagram_access::hold_capsules(inbox);
+        const auto session = static_cast<std::uint64_t>(id);
+        for (auto it = early_streams.begin(); it != early_streams.end();)
+        {
+            if (it->session == session)
+            {
+                bridge->offer(std::move(it->stream));
+                it = early_streams.erase(it);
+            }
+            else
+            {
+                ++it;
+            }
+        }
+        webtransport_sessions.insert_or_assign(session, std::move(bridge));
+    }
+
+    // The CONNECT stream of a session is gone: no stream belongs to the session any more.
+    void close_webtransport(wire::stream_id id) noexcept
+    {
+        if (const auto found = webtransport_sessions.find(static_cast<std::uint64_t>(id));
+            found != webtransport_sessions.end())
+        {
+            found->second->close();
+            webtransport_sessions.erase(found);
+        }
+    }
+
+    void drain_webtransport()
+    {
+        for (auto& [id, bridge] : webtransport_sessions)
+        {
+            bridge->drain();
+        }
+    }
+
+    // The engine found a WebTransport stream; receive() routes it once the engine call has returned.
+    void on_webtransport_stream(wire::stream_id id, std::uint64_t session, std::string_view bytes, bool fin)
+    {
+        webtransport_arrivals.push_back({id, session, std::string(bytes), fin});
+    }
+
+    void route_webtransport(webtransport_stream arrival)
+    {
+        const auto it = transports.find(arrival.id);
+        if (it == transports.end())
+        {
+            return;
+        }
+        detail::webtransport_bridge::arrival stream{
+            std::move(it->second.stream),
+            std::move(arrival.prefix),
+            arrival.fin
+        };
+        erase_transport(it);
+        engine.close(arrival.id, wire::no_error);
+        if (const auto found = webtransport_sessions.find(arrival.session); found != webtransport_sessions.end())
+        {
+            found->second->offer(std::move(stream));
+            return;
+        }
+        // A session whose CONNECT has not been read yet (section 4.6): buffer a bounded number of its streams.
+        const bool unseen = server
+                            && (arrival.session >= peer_bidi_end
+                                || (transports.contains(static_cast<wire::stream_id>(arrival.session))
+                                    && !streams.contains(static_cast<wire::stream_id>(arrival.session))));
+        if (!unseen)
+        {
+            detail::webtransport_bridge::reject(stream.stream, webtransport_wire::session_gone);
+        }
+        else if (early_streams.size() >= webtransport_wire::early_stream_limit)
+        {
+            detail::webtransport_bridge::reject(stream.stream, webtransport_wire::buffered_stream_rejected);
+        }
+        else
+        {
+            early_streams.push_back({arrival.session, std::move(stream)});
+        }
+    }
+
+    // Early streams whose CONNECT turned out to be no WebTransport session, or was reset before its request.
+    void expire_early_streams()
+    {
+        std::erase_if(
+            early_streams,
+            [this](early_stream& early)
+            {
+                const auto id = static_cast<wire::stream_id>(early.session);
+                if (early.session >= peer_bidi_end || (transports.contains(id) && !streams.contains(id)))
+                {
+                    return false;
+                }
+                detail::webtransport_bridge::reject(early.stream.stream, webtransport_wire::session_gone);
+                return true;
+            }
+        );
     }
 
     void note_settings_output(std::string_view bytes, std::uint64_t offset)
@@ -287,11 +447,15 @@ struct session
         settings_sent = settings_end && offset + bytes.size() >= settings_end;
     }
 
+    // Ends the datagram tunnels when the connection goes away. WebTransport sessions continue until the application
+    // closes them (draft-ietf-webtrans-http3 section 4.7); they learn that the connection drains.
     void stop_datagram_tunnels()
     {
+        drain_webtransport();
         for (const auto& [id, state] : streams)
         {
-            if (state.flow && state.flow->datagrams && state.flow->datagrams->active)
+            if (state.flow && state.flow->datagrams && state.flow->datagrams->active
+                && !webtransport_sessions.contains(static_cast<std::uint64_t>(id)))
             {
                 queue_reset(id, wire::request_cancelled, false);
             }
@@ -705,11 +869,24 @@ struct session
         {
             throw wire::stream_error{wire::request_rejected};
         }
+        if (draining && !webtransport_sessions.empty())
+        {
+            // Stream openings were left alone for the sessions' streams; a request after GOAWAY is refused.
+            throw wire::stream_error{wire::request_rejected};
+        }
         auto& stream = streams.try_emplace(id, true).first->second;
         stream.slot = true;
         ++request_slots;
         decode_request(stream, head);
-        stream.datagram_semantics = stream.request.connect_protocol == "connect-udp";
+        const bool webtransport = engine.webtransport() && stream.request.method == "CONNECT"
+                                  && webtransport_wire::is_protocol(stream.request.connect_protocol);
+        if (webtransport && !webtransport_sessions.empty())
+        {
+            // Without WebTransport flow control a connection carries one session (draft 17 section 4.1).
+            throw wire::stream_error{wire::request_rejected};
+        }
+        // A WebTransport client may send datagrams before the session is accepted; they are dropped, not an error.
+        stream.datagram_semantics = stream.request.connect_protocol == "connect-udp" || webtransport;
         ++accepted;
         highest_accepted = std::max(id, highest_accepted);
         if (!handoff && accepted == bounds.max_requests_per_connection)
@@ -736,9 +913,26 @@ struct session
                         }
                     };
                     bind_datagrams(id, *stream.flow->datagrams);
+                    if (webtransport)
+                    {
+                        open_webtransport(id, *stream.flow->datagrams);
+                    }
                 }
-                ready.push_back(id);
+                // The server processes no WebTransport request before the client's SETTINGS (section 3.1).
+                if (webtransport && !engine.settings_received())
+                {
+                    awaiting_settings.push_back(id);
+                }
+                else
+                {
+                    ready.push_back(id);
+                }
             }
+        }
+        if (server && webtransport && !webtransport_sessions.contains(static_cast<std::uint64_t>(id)))
+        {
+            // No streaming handler takes the session: its early streams are gone.
+            expire_early_streams();
         }
     }
 
@@ -1021,7 +1215,9 @@ struct session
         }
         engine.close(id, code);
         std::erase(ready, id);
+        std::erase(awaiting_settings, id);
         streams.erase(id);
+        close_webtransport(id);
     }
 
     void stop_upload(wire::stream_id id)
@@ -1250,6 +1446,10 @@ struct session
         {
             state.datagram_semantics = true;
             bind_datagrams(id, *state.flow->datagrams);
+            if (engine.webtransport() && webtransport_wire::is_protocol(request.connect_protocol))
+            {
+                open_webtransport(id, *state.flow->datagrams);
+            }
         }
         if (!job)
         {
@@ -1396,11 +1596,18 @@ struct session
             }
             if (!server)
             {
-                throw wire::connection_error(
-                    wire::stream_creation_error,
-                    "HTTP/3 server opened a bidirectional stream"
-                );
+                // A WebTransport server opens bidirectional streams; the engine checks their signal value.
+                if (!engine.webtransport())
+                {
+                    throw wire::connection_error(
+                        wire::stream_creation_error,
+                        "HTTP/3 server opened a bidirectional stream"
+                    );
+                }
+                transports.try_emplace(id, std::move(*stream));
+                continue;
             }
+            peer_bidi_end = std::max(peer_bidi_end, static_cast<std::uint64_t>(id) + 4);
             engine.open_request(id);
             if (draining || peer_request_transports >= bounds.max_concurrent_streams + extra_request_streams)
             {
@@ -1435,7 +1642,13 @@ struct session
                 reset_code.reset();
             }
             const auto stop_code = input_state.stop;
-            if (reset_code || (stop_code && !transport.stopped))
+            // A peer stream that may still turn out to be a WebTransport stream is read before a STOP_SENDING on it
+            // is acted upon: the WebTransport peer that stops it no longer wants this side's data, but its header
+            // and data still name a session.
+            const bool unidentified = engine.webtransport() && !transport.stream.is_unidirectional()
+                                      && !transport.stream.is_local() && !streams.contains(id) && input_state.readable
+                                      && !transport.read_fin;
+            if (reset_code || (stop_code && !transport.stopped && !unidentified))
             {
                 engine.peer_reset(id);
                 const auto code = reset_code.value_or(stop_code.value_or(wire::request_cancelled));
@@ -1467,7 +1680,9 @@ struct session
                 }
                 progress = true;
             }
-            if (draining && !transport.stream.is_unidirectional() && !streams.contains(id))
+            // While WebTransport sessions run, their peers may still open streams for them (section 4.7).
+            if (draining && !transport.stream.is_unidirectional() && !streams.contains(id)
+                && webtransport_sessions.empty())
             {
                 reset(id, wire::request_rejected, "HTTP/3 connection draining");
                 progress = true;
@@ -1505,6 +1720,15 @@ struct session
                     quic::detail::driver::credit(transport.stream, consumed);
                 }
                 progress = true;
+                if (!webtransport_arrivals.empty())
+                {
+                    // The stream belongs to a WebTransport session now: it leaves this connection's streams.
+                    for (auto& arrival : std::exchange(webtransport_arrivals, {}))
+                    {
+                        route_webtransport(std::move(arrival));
+                    }
+                    break;
+                }
                 if (chunk.fin)
                 {
                     transport.read_fin = true;
@@ -1520,10 +1744,20 @@ struct session
         {
             engine.submit_goaway(highest_accepted + 4);
             goaway_queued = true;
+            drain_webtransport();
         }
         if (peer_goaway)
         {
             stop_datagram_tunnels();
+        }
+        if (!awaiting_settings.empty() && engine.settings_received())
+        {
+            ready.insert(ready.end(), awaiting_settings.begin(), awaiting_settings.end());
+            awaiting_settings.clear();
+        }
+        if (!early_streams.empty())
+        {
+            expire_early_streams();
         }
         for (const auto& bytes : deferred)
         {
@@ -1713,6 +1947,7 @@ struct session
                         found->second.job->complete(std::move(found->second.response));
                     }
                     streams.erase(found);
+                    close_webtransport(id);
                 }
                 engine.close(id, wire::no_error);
                 erase_transport(it);
@@ -2279,7 +2514,8 @@ static task<void> drive_pool_impl(
     http::pool_connection& pool,
     Transport& transport,
     limits bounds,
-    control_streams* control = nullptr
+    control_streams* control = nullptr,
+    bool webtransport = false
 )
 {
     struct close_connection
@@ -2302,7 +2538,7 @@ static task<void> drive_pool_impl(
     } close{transport};
 
     require_h3(transport);
-    session state(false, bounds, datagrams_negotiated(transport));
+    session state(false, bounds, datagrams_negotiated(transport), webtransport);
     if (control)
     {
         state.bind_control(*control);
@@ -2374,6 +2610,18 @@ static task<void> drive_pool_impl(
                             job->fail(
                                 std::make_exception_ptr(
                                     http::protocol_error("HTTP/3 peer did not enable extended CONNECT")
+                                )
+                            );
+                            continue;
+                        }
+                        // A WebTransport session needs the server's SETTINGS_WT_ENABLED and HTTP Datagrams (draft
+                        // 17 section 3.1).
+                        if (webtransport && webtransport_wire::is_protocol(job->outgoing.connect_protocol)
+                            && (!state.engine.webtransport() || !state.engine.datagrams()))
+                        {
+                            job->fail(
+                                std::make_exception_ptr(
+                                    http::protocol_error("HTTP/3 peer did not enable WebTransport")
                                 )
                             );
                             continue;
@@ -2476,19 +2724,25 @@ struct connection::impl : http::pool_connection
     channel<bool> settings;
     std::exception_ptr failure;
 
-    impl(io_context& context, std::string name, limits bounds)
+    impl(io_context& context, std::string name, limits bounds, bool enable_webtransport = false)
         : http::pool_connection(context)
         , authority(std::move(name))
         , finished(context, 1)
         , settings(context, 1)
         , body_limit(bounds.max_streamed_body_bytes)
+        , webtransport(enable_webtransport)
     {
         capacity = bounds.max_concurrent_streams;
         request_limit = bounds.max_requests_per_connection;
         on_settings = [this] { settings.close(); };
     }
 
-    static std::shared_ptr<impl> start(transport_connection transport, std::string authority, limits bounds)
+    static std::shared_ptr<impl> start(
+        transport_connection transport,
+        std::string authority,
+        limits bounds,
+        bool webtransport = false
+    )
     {
         require_h3(transport);
         if (!validation::valid_authority(authority))
@@ -2496,7 +2750,7 @@ struct connection::impl : http::pool_connection
             throw std::invalid_argument("HTTP/3 requires an authority");
         }
         auto& io = transport.context();
-        auto state = std::make_shared<impl>(io, std::move(authority), validate_limits(bounds));
+        auto state = std::make_shared<impl>(io, std::move(authority), validate_limits(bounds), webtransport);
         io.spawn(run(state, std::move(transport), bounds));
         return state;
     }
@@ -2505,7 +2759,7 @@ struct connection::impl : http::pool_connection
     {
         try
         {
-            auto driver = drive_pool_impl(*self, transport, bounds);
+            auto driver = drive_pool_impl(*self, transport, bounds, nullptr, self->webtransport);
             co_await task_access::bind(std::move(driver), self->stop.token());
         }
         catch (...)
@@ -2759,6 +3013,22 @@ struct connection::impl : http::pool_connection
         co_return http::datagram_access::bind(http::require_open_tunnel(std::move(opened.first)), opened.second);
     }
 
+    static task<std::pair<http::response, std::optional<http::datagram_tunnel>>> open_session(
+        std::shared_ptr<impl> self,
+        http::request request
+    )
+    {
+        http::response head;
+        auto opened = co_await connect_tunnel(std::move(self), std::move(request), true, &head);
+        if (!opened.first)
+        {
+            co_return std::pair{std::move(head), std::optional<http::datagram_tunnel>{}};
+        }
+        // WebTransport implies the Capsule Protocol; servers need not send Capsule-Protocol.
+        http::datagram_access::validate(head);
+        co_return std::pair{std::move(head), std::optional{http::datagram_access::bind(std::move(*opened.first), opened.second)}};
+    }
+
     static task<http::response> exchange(std::shared_ptr<impl> self, http::request message, http::request_stream body)
     {
         check_request(self);
@@ -2898,10 +3168,16 @@ struct connection::impl : http::pool_connection
 
     std::optional<std::size_t> body_limit;
     bool driver_finished = false;
+    bool webtransport = false;
 };
 
 connection::connection(transport_connection transport, std::string authority, limits bounds)
     : state_(impl::start(std::move(transport), std::move(authority), bounds))
+{
+}
+
+connection::connection(std::shared_ptr<impl> state) noexcept
+    : state_(std::move(state))
 {
 }
 
@@ -3010,6 +3286,19 @@ task<std::pair<http::response, std::optional<http::tunnel>>> connection_access::
     );
 }
 
+connection connection_access::webtransport_client(transport_connection transport, std::string authority, limits bounds)
+{
+    return connection(connection::impl::start(std::move(transport), std::move(authority), bounds, true));
+}
+
+task<std::pair<http::response, std::optional<http::datagram_tunnel>>> connection_access::open_webtransport(
+    connection& client,
+    http::request request
+)
+{
+    return connection::impl::open_session(client.state_, std::move(request));
+}
+
 handed_off_connection::handed_off_connection(transport_connection connection, std::vector<quic::stream> retained)
     : transport_(std::move(connection))
     , retained_(std::move(retained))
@@ -3079,7 +3368,7 @@ task<void> serve_drainable_connection(
 )
 {
     validate_server_options(options);
-    session state(true, options.bounds, datagrams_negotiated(transport));
+    session state(true, options.bounds, datagrams_negotiated(transport), options.webtransport);
     state.idle_timeout = options.idle_timeout;
     state.request_timeout = options.request_timeout;
     state.send_timeout = options.send_timeout;
@@ -3100,7 +3389,7 @@ task<std::optional<handed_off_connection>> serve_for_handoff(
     validate_server_options(options);
     auto bounds = options.bounds;
     bounds.max_requests_per_connection = std::min<std::size_t>(bounds.max_requests_per_connection, 1);
-    session state(true, bounds, datagrams_negotiated(transport));
+    session state(true, bounds, datagrams_negotiated(transport), options.webtransport);
     state.request_timeout = options.request_timeout;
     state.send_timeout = options.send_timeout;
     if (co_await run_server(state, transport, std::move(handle), true))

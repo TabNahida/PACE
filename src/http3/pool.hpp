@@ -22,6 +22,14 @@ struct connection_access
         http::streamed_response_handler receive,
         http::response_head_handler informational
     );
+    // A client connection that offers WebTransport (webtransport module).
+    static connection webtransport_client(transport_connection transport, std::string authority, limits bounds);
+    // Sends a WebTransport extended CONNECT. A 2xx response returns the session's datagram tunnel, whose inbox
+    // carries the session's webtransport_bridge; another response is returned with its body and no tunnel.
+    static task<std::pair<http::response, std::optional<http::datagram_tunnel>>> open_webtransport(
+        connection& client,
+        http::request request
+    );
 };
 
 using control_streams = std::array<quic::stream, 3>;
