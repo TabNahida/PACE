@@ -1293,8 +1293,8 @@ struct session
     )
     {
         const bool streaming = job && job->flow;
-        // Reserve the predicted client stream id so the provider's state has
-        // a stable address before the first mem_send call.
+        // Reserve the predicted client stream id so the stream's body state has
+        // a stable address before the engine first asks for its body.
         const auto predicted = static_cast<int32_t>(engine.next_stream_id());
         auto& state = streams()[predicted];
         ++application_streams;
@@ -1313,8 +1313,8 @@ struct session
         {
             state.sent_header_bytes += field.name.size() + field.value.size() + 32;
         }
-        const bool has_provider = streaming || !state.outgoing.empty() || !state.trailers.empty();
-        const auto id = engine.submit_request(std::move(fields.headers), {.provided = has_provider});
+        const bool has_body = streaming || !state.outgoing.empty() || !state.trailers.empty();
+        const auto id = engine.submit_request(std::move(fields.headers), {.provided = has_body});
         if (streaming && state.flow->write_finished && state.flow->output.empty())
         {
             finish_stream_data(id, state);

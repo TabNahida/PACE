@@ -4,6 +4,7 @@
 #include "support/pace_test.hpp"
 
 #include <charconv>
+#include <stdexcept>
 #include <vector>
 
 namespace
@@ -632,4 +633,97 @@ TEST_CASE("HTTP/3 queued informational and final framing survives a partial writ
     conn.close(0, no_error);
     conn.submit_generated(4, {204, {}, {}}, false);
     CHECK(conn.write().id == 4);
+}
+
+TEST_CASE("an HTTP/3 handler's stream error resets the stream and any other exception leaves the read")
+{
+    struct throwing : events
+    {
+        bool fatal = false;
+
+        void on_headers(stream_id, pace::http::header_map&&, bool)
+        {
+            if (fatal)
+            {
+                throw std::runtime_error("handler failed");
+            }
+            throw stream_error{message_error};
+        }
+    } calls;
+
+    engine<throwing> conn(true, {}, calls);
+    conn.bind({3, 7, 11});
+    const auto request = frame(1, hex("0000 d1 d7 c1 70 09") + "localhost" + hex("c4"));
+    CHECK(conn.read(0, request, true) == 0);
+    CHECK(calls.resets == std::vector<std::pair<stream_id, std::uint64_t>>{{0, message_error}});
+    calls.fatal = true;
+    CHECK_THROWS_WITH_AS(conn.read(4, request, true), "handler failed", std::runtime_error);
+    CHECK(calls.resets.size() == 1);
+}
+
+TEST_CASE("an HTTP/3 body the handler defers waits for resume")
+{
+    struct deferring : events
+    {
+        bool ready = false;
+
+        body_chunk provide(stream_id)
+        {
+            return ready ? body_chunk{"late", nullptr, true} : body_chunk{};
+        }
+    } calls;
+
+    engine<deferring> conn(true, {}, calls);
+    conn.bind({3, 7, 11});
+    (void)drain(conn, 3);
+    conn.submit(0, {{":status", "200"}}, true);
+    auto out = conn.write();
+    REQUIRE(out.id == 0);
+    CHECK_FALSE(out.fin);
+    CHECK(out.chunks[1].empty());
+    conn.advance(0, out.chunks[0].size());
+    CHECK(conn.write().id == -1);
+    calls.ready = true;
+    CHECK(conn.write().id == -1);
+    conn.resume(0);
+    out = conn.write();
+    REQUIRE(out.id == 0);
+    CHECK(out.fin);
+    CHECK(out.chunks[1] == "late");
+}
+
+TEST_CASE("an HTTP/3 body the handler ends with trailers sends them after its DATA")
+{
+    struct trailing : events
+    {
+        pace::http::header_map trailers{{"x-trailer", "end"}};
+
+        body_chunk provide(stream_id)
+        {
+            return {"body", &trailers, true};
+        }
+    } calls;
+
+    engine<trailing> conn(true, {}, calls);
+    conn.bind({3, 7, 11});
+    (void)drain(conn, 3);
+    conn.submit(0, {{":status", "200"}}, true);
+    auto out = conn.write();
+    REQUIRE(out.id == 0);
+    CHECK_FALSE(out.fin);
+    CHECK(out.chunks[1] == "body");
+    conn.advance(0, out.chunks[0].size() + out.chunks[1].size());
+    out = conn.write();
+    REQUIRE(out.id == 0);
+    CHECK(out.fin);
+    CHECK(out.chunks[1].empty());
+    auto trailer = out.chunks[0];
+    frame_header header;
+    REQUIRE(read_frame_header(trailer, header));
+    CHECK(header.type == 1);
+    CHECK(header.length == trailer.size());
+    conn.advance(0, out.chunks[0].size());
+    // The stream stays schedulable until the driver closes it after the FIN.
+    conn.close(0, no_error);
+    CHECK(conn.write().id == -1);
 }

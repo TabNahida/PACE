@@ -8,6 +8,8 @@
 #include <functional>
 #include <memory>
 #include <span>
+#include <stdexcept>
+#include <vector>
 
 namespace
 {
@@ -751,4 +753,96 @@ TEST_CASE("acknowledging a smaller HPACK table invalidates a previously validate
     h2.receive(frame(wire::settings, wire::flag_ack, 0));
     h2.receive(frame(wire::headers, 5, 5, get_block));
     h2.check_goaway(wire::compression_error);
+}
+
+namespace
+{
+// The type, flags and stream of each frame in `bytes`.
+std::vector<std::array<std::uint32_t, 3>> frames_of(std::string_view bytes)
+{
+    std::vector<std::array<std::uint32_t, 3>> result;
+    while (const auto head = wire::read_frame_header(bytes))
+    {
+        result.push_back({head->type, head->flags, static_cast<std::uint32_t>(head->stream_id)});
+        bytes.remove_prefix(wire::frame_header_size + head->length);
+    }
+    return result;
+}
+} // namespace
+
+TEST_CASE("an HTTP/2 handler that throws fails the connection with INTERNAL_ERROR and keeps the exception")
+{
+    server h2;
+    SUBCASE("a field section event")
+    {
+        h2.events.respond = [](auto&, std::int32_t) { throw std::runtime_error("handler failed"); };
+        h2.receive(frame(wire::headers, 5, 1, get_block));
+        h2.check_goaway(wire::internal_error);
+    }
+    SUBCASE("a body request")
+    {
+        h2.events.respond = [](auto& engine, std::int32_t id)
+        { engine.submit_response(id, {{":status", "200"}}, {.provided = true}); };
+        h2.events.body = [](std::int32_t, std::span<std::uint8_t>) -> wire::body_chunk
+        { throw std::runtime_error("handler failed"); };
+        h2.receive(frame(wire::headers, 5, 1, get_block));
+        // The engine asks for the body as it produces output. The failure discards the queued HEADERS.
+        const auto output = h2.send();
+        CHECK(h2.engine.connection_error() == wire::internal_error);
+        const auto sent = frames_of(output);
+        REQUIRE(sent.size() == 1);
+        CHECK(sent[0][0] == wire::goaway);
+        CHECK(wire::read_uint(std::string_view(output).substr(13, 4)) == wire::internal_error);
+    }
+    const auto failure = h2.engine.handler_failure();
+    REQUIRE(failure);
+    CHECK_THROWS_WITH_AS(std::rethrow_exception(failure), "handler failed", std::runtime_error);
+}
+
+TEST_CASE("an HTTP/2 body the handler defers waits for resume_data")
+{
+    server h2;
+    bool ready = false;
+    h2.events.respond = [](auto& engine, std::int32_t id)
+    { engine.submit_response(id, {{":status", "200"}}, {.provided = true}); };
+    h2.events.body = [&](std::int32_t, std::span<std::uint8_t> buffer)
+    {
+        if (!ready)
+        {
+            return wire::body_chunk{.status = wire::body_status::deferred};
+        }
+        buffer[0] = 'x';
+        return wire::body_chunk{1, wire::body_status::end};
+    };
+    h2.receive(frame(wire::headers, 5, 1, get_block));
+    const auto head = frames_of(h2.send());
+    REQUIRE(head.size() == 1);
+    CHECK(head[0][0] == wire::headers);
+    CHECK(h2.send().empty());
+    ready = true;
+    CHECK(h2.send().empty());
+    h2.engine.resume_data(1);
+    CHECK(h2.send() == frame(wire::data, wire::flag_end_stream, 1, "x"));
+    CHECK(h2.engine.open_streams().empty());
+}
+
+TEST_CASE("an HTTP/2 body the handler ends with trailers sends them after its DATA")
+{
+    server h2;
+    h2.events.respond = [](auto& engine, std::int32_t id)
+    { engine.submit_response(id, {{":status", "200"}}, {.provided = true}); };
+    h2.events.body = [&](std::int32_t id, std::span<std::uint8_t> buffer)
+    {
+        buffer[0] = 'x';
+        h2.engine.submit_trailer(id, {{"x-trailer", "end"}});
+        return wire::body_chunk{1, wire::body_status::trailers};
+    };
+    h2.receive(frame(wire::headers, 5, 1, get_block));
+    const auto output = h2.send();
+    const auto sent = frames_of(output);
+    REQUIRE(sent.size() == 3);
+    CHECK(sent[1] == std::array<std::uint32_t, 3>{wire::data, wire::flag_none, 1});
+    CHECK(sent[2] == std::array<std::uint32_t, 3>{wire::headers, wire::flag_end_headers | wire::flag_end_stream, 1});
+    CHECK(output.find(frame(wire::data, wire::flag_none, 1, "x")) != std::string::npos);
+    CHECK(h2.engine.open_streams().empty());
 }
