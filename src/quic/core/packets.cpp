@@ -136,7 +136,8 @@ bool connection_state::send_packet(
     bytes probe_cid,
     packet_probe purpose,
     stamp pacing_time,
-    std::optional<std::uint32_t> ack_path
+    std::optional<std::uint32_t> ack_path,
+    std::optional<std::size_t> ack_delay_field
 )
 {
     std::optional<path_view> surviving;
@@ -230,9 +231,10 @@ bool connection_state::send_packet(
     }
     else if (
         content && !content->unreliable && level == kind::application && !probe && s.ack_at != never
-        && !s.received.empty()
+        && !s.received.empty() && stalled_since == never
     )
     {
+        // Not behind a blocked writer: an ACK-only packet would wait there too, but takes its ACK Delay as it leaves.
         // Carry a pending 1-RTT ACK on outgoing data rather than in a datagram of its own. A DATAGRAM
         // frame without a length runs to the end of the packet, so it never carries one.
         auto ack = s.ack_frame(now(), multipath() ? std::optional<std::uint32_t>(0) : std::nullopt);
@@ -321,6 +323,7 @@ bool connection_state::send_packet(
     buffer packet;
     buffer traced_body;
     send_slice slice;
+    std::optional<ack_stamp> restamp;
     if (!tracing && pacing_time != never && level == kind::application && socket->batched && !socket->transformed
         && !probe && !closing && size <= ethernet_payload)
     {
@@ -397,7 +400,17 @@ bool connection_state::send_packet(
                 traced_body.assign(body.begin(), body.end());
             }
         }
-        tx->seal(packet, header_size, pn, path_id);
+        if (ack_delay_field && level == kind::application && !content && !closing && !socket->transformed)
+        {
+            // Into an idle queue the packet leaves now; behind others endpoint::live() stamps and seals it.
+            const bool wide = *ack_delay_field != std::numeric_limits<std::size_t>::max();
+            restamp = ack_stamp{s.largest_time, key_epoch, header_size, wide ? header_size + *ack_delay_field : 0};
+            restamp->sealed = !wide || (!socket->writing && socket->packets.empty());
+        }
+        if (!restamp || restamp->sealed)
+        {
+            tx->seal(packet, header_size, pn, path_id);
+        }
     }
     if (level == kind::application)
     {
@@ -434,7 +447,9 @@ bool connection_state::send_packet(
         purpose,
         paced,
         on_candidate,
-        (content && purpose != packet_probe::pto) || purpose == packet_probe::mtu
+        (content && purpose != packet_probe::pto) || purpose == packet_probe::mtu,
+        restamp,
+        r.stalls
     };
     bool filtered = false;
     const bool accepted = owner->send(
@@ -449,7 +464,8 @@ bool connection_state::send_packet(
         level == kind::application && purpose != packet_probe::mtu && !on_candidate && socket->can_probe_mtu,
         closing ? std::nullopt : std::optional(metadata),
         &filtered,
-        std::move(slice)
+        std::move(slice),
+        closing
     );
     if (accepted && !closing)
     {
@@ -496,8 +512,7 @@ bool connection_state::send_packet(
     }
     if (includes_ack && accepted)
     {
-        s.ack_at = never;
-        s.eliciting = 0;
+        s.sent_ack();
     }
     const bool marked = accepted && marking;
     if (marked)
@@ -590,6 +605,31 @@ bool connection_state::send_packet(
     return true;
 }
 
+bool connection_state::stamp_ack(outgoing_packet& packet)
+{
+    if (!packet.quic || !packet.quic->restamp)
+    {
+        return true;
+    }
+    auto& quic = *packet.quic;
+    auto& deferred = *quic.restamp;
+    auto& tx = key(kind::application).tx;
+    if (!tx || deferred.keys != key_epoch)
+    {
+        return false;
+    }
+    const auto now = this->now();
+    // ACK Delay in units of 2^3 microseconds, the ack_delay_exponent this endpoint advertises.
+    const auto waited = std::max(micros::zero(), std::chrono::duration_cast<micros>(now - deferred.largest_time));
+    const auto units = std::min<std::uint64_t>(static_cast<std::uint64_t>(waited.count()) / 8, 0x3fff);
+    auto& data = packet.data;
+    data[deferred.delay_field] = static_cast<std::byte>(0x40 | (units >> 8));
+    data[deferred.delay_field + 1] = static_cast<std::byte>(units & 0xff);
+    tx->seal(data, deferred.header_size, quic.number, packet.path_id);
+    deferred.sealed = true;
+    return true;
+}
+
 void connection_state::change_keys(bool peer_update)
 {
     if ((!confirmed && !peer_update) || !phase_acked)
@@ -609,6 +649,7 @@ void connection_state::change_keys(bool peer_update)
     crypto::erase(tx_secret);
     tx_secret = std::move(secret);
     sent_phase = !sent_phase;
+    ++key_epoch;
     if (log)
     {
         log->key(kind::application, server(), peer_update ? "remote_update" : "local_update");
@@ -681,6 +722,8 @@ void connection_state::receive(const wire::header& h, bytes packet, path_view ro
                 s.skip(number);
             }
             s.awaiting_send.clear();
+            s.submitting.clear();
+            s.acked_submitting.clear();
             for (auto it = s.sent.rbegin(); it != s.sent.rend(); ++it)
             {
                 const auto& p = it->second;
@@ -1043,10 +1086,28 @@ void connection_state::rotate()
     destination = it->second.id;
 }
 
-template bool connection_state::send_packet<
-    false>(kind, bytes, item, const path_view*, bytes, packet_probe, stamp, std::optional<std::uint32_t>);
-template bool connection_state::send_packet<
-    true>(kind, bytes, item, const path_view*, bytes, packet_probe, stamp, std::optional<std::uint32_t>);
+template bool connection_state::send_packet<false>(
+    kind,
+    bytes,
+    item,
+    const path_view*,
+    bytes,
+    packet_probe,
+    stamp,
+    std::optional<std::uint32_t>,
+    std::optional<std::size_t>
+);
+template bool connection_state::send_packet<true>(
+    kind,
+    bytes,
+    item,
+    const path_view*,
+    bytes,
+    packet_probe,
+    stamp,
+    std::optional<std::uint32_t>,
+    std::optional<std::size_t>
+);
 template void connection_state::receive<false>(const wire::header&, bytes, path_view);
 template void connection_state::receive<true>(const wire::header&, bytes, path_view);
 } // namespace pace::quic::detail

@@ -381,6 +381,30 @@ std::string_view describe(object& frame, object&, const wire::path_cids_blocked_
     return "path_cids_blocked";
 }
 
+std::string_view describe(object& frame, object&, const wire::reset_stream_at_frame& f)
+{
+    frame.number("stream_id", f.stream_id);
+    error_code(frame, "error", f.error, true);
+    frame.number("final_size", f.final_size);
+    frame.number("reliable_size", f.reliable_size);
+    return "reset_stream_at";
+}
+
+// draft-ietf-quic-ack-frequency has no qlog definition yet; docs/reference/quic/ack-frequency.cddl gives these.
+std::string_view describe(object& frame, object&, const wire::ack_frequency_frame& f)
+{
+    frame.number("sequence_number", f.sequence);
+    frame.number("ack_eliciting_threshold", f.threshold);
+    frame.field("requested_max_ack_delay", milliseconds(micros(f.max_delay)));
+    frame.number("reordering_threshold", f.reordering);
+    return "ack_frequency";
+}
+
+std::string_view describe(object&, object&, const wire::immediate_ack_frame&)
+{
+    return "immediate_ack";
+}
+
 // The path ID that leads the qlog fields of a multipath frame; MAX_PATH_ID and PATHS_BLOCKED report their limit.
 template <class T>
 std::uint64_t qlog_path_id(const T& f)
@@ -455,12 +479,20 @@ std::unique_ptr<qlog_trace> qlog_trace::start(const connection_state& c)
 
     trace.field("common_fields", common.json());
     trace.field("vantage_point", "{\"type\":" + json_quote(side) + "}");
-    log->multipath_schema_ = c.owner->config->initial_max_path_id.has_value();
-    trace.field(
-        "event_schemas",
-        log->multipath_schema_ ? R"(["urn:ietf:params:qlog:events:quic-14","urn:pace:qlog:multipath-1"])"
-                               : R"(["urn:ietf:params:qlog:events:quic-14"])"
-    );
+    const auto& config = *c.owner->config;
+    log->multipath_schema_ = config.initial_max_path_id.has_value();
+    // An endpoint that may send or receive ACK Frequency frames records them with PACE's extension.
+    log->ack_frequency_schema_ = config.min_ack_delay || config.request_ack_frequency;
+    std::string schemas = R"(["urn:ietf:params:qlog:events:quic-14")";
+    if (log->multipath_schema_)
+    {
+        schemas += R"(,"urn:pace:qlog:multipath-1")";
+    }
+    if (log->ack_frequency_schema_)
+    {
+        schemas += R"(,"urn:pace:qlog:ack-frequency-1")";
+    }
+    trace.field("event_schemas", schemas + "]");
     file.string("file_schema", "urn:ietf:params:qlog:file:sequential");
     file.string("serialization_format", "application/qlog+json-seq");
     file.field("trace", trace.json());
@@ -729,12 +761,17 @@ void qlog_trace::parameters(const wire::parameters& p, bool local)
     d.number("ack_delay_exponent", p.ack_exponent);
     d.number("active_connection_id_limit", p.cid_limit);
     d.number("max_datagram_frame_size", p.max_datagram_frame_size);
+    if (ack_frequency_schema_ && p.min_ack_delay)
+    {
+        d.field("min_ack_delay", milliseconds(micros(*p.min_ack_delay)));
+    }
     if (multipath_schema_ && p.initial_max_path_id)
     {
         d.number("initial_max_path_id", *p.initial_max_path_id);
     }
     d.field("disable_active_migration", p.disable_migration ? "true" : "false");
     d.field("grease_quic_bit", p.grease ? "true" : "false");
+    d.field("reset_stream_at", p.reset_stream_at ? "true" : "false");
     if (p.initial)
     {
         d.string("initial_source_connection_id", hex(*p.initial));

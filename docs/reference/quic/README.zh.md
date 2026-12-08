@@ -1,4 +1,4 @@
-<!-- source-hash: 4d33d469e614 -->
+<!-- source-hash: 50f54ec1f7dd -->
 # QUIC
 
 [English](README.md) · [参考](../README.zh.md)
@@ -341,6 +341,19 @@ public:
 接受完整的线上 CID，包括服务端自用的后缀。`quic_lb` 是一种 `connection_id` 策略：各副本在监听器和工作线程之间共享
 同一个 nonce 序列和轮换状态。`rotate` 保持运行中监听器的线上 CID 长度，新配置会改变长度时抛出 `std::invalid_argument`。
 
+### 确认频率
+
+PACE 按 [draft-ietf-quic-ack-frequency-14](https://www.ietf.org/archive/id/draft-ietf-quic-ack-frequency-14.html)
+实现确认频率扩展，使用草案的临时码点。每个端点都通告 `min_ack_delay`（`transport_options::min_ack_delay`，默认
+1 ms），并遵循对端发来的 ACK_FREQUENCY 和 IMMEDIATE_ACK 帧：未确认的触发确认的包多于所请求的阈值时，或经过所请求
+的延迟后发送确认；收到 IMMEDIATE_ACK、乱序超过所请求的重排阈值，以及阈值大于 1 时一串 CE 标记中的第一个包，都会
+立即确认。收到请求之前沿用 RFC 9000 的规则：每两个触发确认的包确认一次，乱序包立即确认。
+
+设置 `request_ack_frequency` 后，单路径连接上的发送端会请求对端减少确认：至多每十个触发确认的包、每个拥塞窗口四次
+确认一次，每个往返至少四次，但不晚于对端自己的 `max_ack_delay`；乱序达到三个包（丢包检测的包数阈值）时立即确认。
+它每个往返至多更新一次请求，探测超时包携带 IMMEDIATE_ACK。该选项默认关闭：减少 ACK 能降低接收端和反向路径的开销，
+但发送端的拥塞控制和丢包检测得到的反馈更粗。
+
 ### qlog
 
 在客户端或监听器的传输选项中设置 `transport_options::qlog` 即可跟踪其连接，与策略集无关。每条连接会生成一份
@@ -369,6 +382,8 @@ pace::quic::listener listen_traced(
 
 qlog 输出遵循 [qlog 主 schema 第 15 版](https://www.ietf.org/archive/id/draft-ietf-quic-qlog-main-schema-15.html)
 和 [QUIC 事件第 14 版](https://www.ietf.org/archive/id/draft-ietf-quic-qlog-quic-events-14.html)。
+通告 `min_ack_delay` 或设置了 `request_ack_frequency` 的端点还会声明 `urn:pace:qlog:ack-frequency-1`：其中的
+`ack_frequency`、`immediate_ack` 帧和 `min_ack_delay` 传输参数由 [PACE ACK Frequency CDDL](ack-frequency.cddl) 描述。
 对于使用 0.3 导入器的 qvis 版本，在仓库根目录执行以下命令，然后用 qvis 打开 `view.sqlog`。
 
 ```sh
@@ -480,7 +495,8 @@ PACE 实现的 QUIC 版本。其他取值只出现在版本协商中。`transpor
 `tls::config::alpn` 为空时使用 `{"pace-quic"}`。每个标识符占 1–255 字节，编码后的列表最多 65535 字节。
 服务端按自己的顺序选择第一个客户端也提供的协议；没有交集时握手失败。`connection::selected_protocol()` 返回协商结果。
 
-`quic::transport_options` 设置版本、握手和空闲超时、Retry、地址验证令牌、迁移和多路径、DATAGRAM 接收上限和 qlog。
+`quic::transport_options` 设置版本、握手和空闲超时、Retry、地址验证令牌、迁移和多路径、DATAGRAM 接收上限、qlog、
+流控窗口与流数量上限，以及确认频率。
 连接和监听器构造时复制配置，传输选项的副本共享客户端地址验证令牌缓存。
 
 ### `transport_options`
@@ -498,6 +514,15 @@ struct transport_options
     std::optional<std::uint32_t> initial_max_path_id;
     std::size_t max_datagram_frame_size = 65527;
     std::optional<trace::qlog> qlog;
+    // Added in 1.1.
+    std::uint64_t initial_max_data = 4 * 1024 * 1024;
+    std::uint64_t initial_max_stream_data = 256 * 1024;
+    std::uint64_t max_data_window = 16 * 1024 * 1024;
+    std::uint64_t max_stream_data_window = 1024 * 1024;
+    std::uint64_t initial_max_streams_bidi = 64;
+    std::uint64_t initial_max_streams_uni = 64;
+    std::optional<std::chrono::microseconds> min_ack_delay = std::chrono::milliseconds(1);
+    bool request_ack_frequency = false;
 };
 ```
 
@@ -516,6 +541,14 @@ struct transport_options
 | `initial_max_path_id` | `std::optional<std::uint32_t>` | 空：不启用多路径 | 以该初始路径 ID 上限提供多路径 QUIC（RFC 10069）；0 只协商路径 0。最多为 8 |
 | `max_datagram_frame_size` | `std::size_t` | 65527 | 可接收的最大 DATAGRAM 帧字节数，含帧头；0 表示不提供 DATAGRAM。最多 65527 |
 | `qlog` | `std::optional<trace::qlog>` | 空：不启用 qlog | 通过该目标为每条连接写入 qlog，与策略无关 |
+| `initial_max_data` | `std::uint64_t` | 4 MiB | 对端在本端追加额度前可在整条连接上发送的流数据字节数（`initial_max_data`）。它同时限制本端在所有流上缓冲待发送的数据量，含未确认的数据。至少 1200，至多 `max_data_window` |
+| `initial_max_stream_data` | `std::uint64_t` | 256 KiB | 对端在本端追加额度前可在每个流上发送的字节数（`initial_max_stream_data_bidi_local`、`_bidi_remote` 和 `_uni`）。它同时限制单个流缓冲待发送的数据量。至少 1200，至多 `max_stream_data_window` |
+| `max_data_window` | `std::uint64_t` | 16 MiB | 应用读取速度跟得上到达速度时，连接接收窗口最多可增长到的大小。至多 2^62 − 1 |
+| `max_stream_data_window` | `std::uint64_t` | 1 MiB | 每个流的接收窗口最多可增长到的大小，规则同 `max_data_window`。至多 2^62 − 1 |
+| `initial_max_streams_bidi` | `std::uint64_t` | 64 | 对端起初可打开的双向流数量（`initial_max_streams_bidi`）；每关闭一个，对端可再打开一个。至多 2^60 |
+| `initial_max_streams_uni` | `std::uint64_t` | 64 | 对端起初可打开的单向流数量（`initial_max_streams_uni`），规则同上。至多 2^60 |
+| `min_ack_delay` | `std::optional<std::chrono::microseconds>` | 1 ms | 通告的 `min_ack_delay`：对端据此可以要求本端更频繁或更稀疏地确认。空：不通告，对端发来 ACK_FREQUENCY 或 IMMEDIATE_ACK 即为 `PROTOCOL_VIOLATION`。须为正且至多 25 ms |
+| `request_ack_frequency` | `bool` | `false` | 拥塞窗口能容纳较多包时，请通告了 `min_ack_delay` 的对端降低确认频率，见[确认频率](#确认频率) |
 
 ```cpp
 using namespace std::chrono_literals;
@@ -527,7 +560,15 @@ pace::quic::transport_options options{
     .initial_max_path_id = 2,
 };
 options.max_datagram_frame_size = 0; // Do not offer DATAGRAM.
+// A long, fast path: let a stream carry 4 MiB per round trip.
+options.initial_max_stream_data = 4 * 1024 * 1024;
+options.max_stream_data_window = 16 * 1024 * 1024;
+options.initial_max_data = 16 * 1024 * 1024;
+options.max_data_window = 64 * 1024 * 1024;
 ```
+
+HTTP/3 接受完整的 `quic::transport_options`（`http::client_options::http3_transport`、
+`http3::client_options::transport` 和 `http::http3_listen_options::transport`），因此这些字段会原样传到 HTTP/3。
 
 ### 超时
 
@@ -583,6 +624,7 @@ public:
     transport_statistics statistics() const;
     std::optional<path_statistics> statistics(std::uint32_t path_id) const;
     bool can_update_keys() const noexcept;
+    bool reset_stream_at_supported() const noexcept; // Added in 1.1.
     void update_keys();
     void rotate_connection_id();
     udp::endpoint local_endpoint() const;
@@ -651,6 +693,8 @@ public:
 - `statistics()` 返回 `transport_statistics` 快照；`statistics(path_id)` 返回一条路径的 `path_statistics`，
   路径未知、正在验证或已放弃时返回 `std::nullopt`。
 - `can_update_keys()`、`update_keys()` 和 `rotate_connection_id()` 用于发起密钥更新，以及切换到对端签发的新连接 ID。
+- 对端的传输参数通告了 `reset_stream_at` 后，`reset_stream_at_supported()` 为 true，此时 `stream::reset_at()`
+  可以保留非零的可靠长度。
 - `local_endpoint()` 和 `remote_endpoint()` 返回活动路径的本地地址和对端地址。`preferred_addresses()` 返回服务端
   经认证的首选地址，按本地地址族偏好排序。
 - `multipath_negotiated()`、`increase_max_path_id(limit)`、`validated_paths()`、`set_path_backup(path_id, backup)`
@@ -731,6 +775,7 @@ public:
     task<void> drain();
     void finish_write();
     void reset(std::uint64_t application_error = 0) noexcept;
+    void reset_at(std::uint64_t application_error, std::uint64_t reliable_size); // Added in 1.1.
     std::optional<std::uint64_t> peer_reset() const noexcept;
     std::optional<std::uint64_t> peer_stop() const noexcept;
 };
@@ -761,6 +806,15 @@ public:
   流句柄，也会立即丢弃未读数据，并返还这些数据占用的连接流控额度。它还会丢弃对端尚未确认的已写入数据：
   RESET_STREAM 之后不再发送或重传任何 STREAM 帧，该流占用的连接发送缓冲区立即释放。数据和 FIN 都已被确认的发送方向
   已经完成，不会被重置。
+- `reset_at(application_error, reliable_size)` 只放弃发送方向，但仍交付其前 `reliable_size` 个字节：即 RESET_STREAM_AT
+  帧（[draft-ietf-quic-reliable-stream-reset-11](https://www.ietf.org/archive/id/draft-ietf-quic-reliable-stream-reset-11.html)）。
+  这些字节会一直重传到被确认，对端先读到它们，然后才看到重置；超出部分的已写入数据被丢弃，其占用的发送缓冲区立即释放。
+  接收方向仍可使用，写入以 `operation_canceled` 失败。之后的调用只能调低 `reliable_size`；`reset()` 或对端的
+  STOP_SENDING 会把它降为 0。`reliable_size` 为 0 时发送 RESET_STREAM。`reliable_size` 超过已写入字节数时抛出
+  `std::invalid_argument`，在单向流的只接收端调用抛出 `std::logic_error`，对端未通告 `reset_stream_at`
+  （`connection_base::reset_stream_at_supported()`）而 `reliable_size` 非零时抛出
+  `std::system_error(operation_not_supported)`。PACE 总会通告该参数：对端的 RESET_STREAM_AT 先把可靠部分交给
+  `read_some()`，之后 `peer_reset()` 才报告错误码，读取随即失败。
 - `peer_reset()` 返回对端放弃其发送方向时 RESET_STREAM 中的应用错误码，`peer_stop()` 返回对端拒绝继续接收数据时
   STOP_SENDING 中的应用错误码；在相应的帧到达前各自为 `std::nullopt`。前者之后的读取和后者之后的写入以
   `operation_canceled` 失败。
@@ -1156,8 +1210,11 @@ task<connection> connect(tls::config settings, udp::endpoint peer, std::string e
 | 向对端签发的连接 ID | 对端的 `active_connection_id_limit`，最多 4 个；每个被退役的都会补发 |
 | 监听器为其保留状态的关闭中连接 | 4,096 个，各保留三个探测超时；之后改用无状态重置 |
 | UDP 发送失败后的重试 | 1 ms，逐次加倍至 128 ms |
+| 初始流数量上限（`initial_max_streams_bidi`、`_uni`） | 64 和 64 |
+| 通告的 `min_ack_delay` / `max_ack_delay` | 1 ms / 25 ms |
 
-每流和每连接的流控窗口初值分别是 256 KiB 和 4 MiB，最大可增至初值的四倍。相邻的未读流分片合并到大小有限的块中，
+每流和每连接的流控窗口初值分别是 256 KiB 和 4 MiB，最大可增至 1 MiB 和 16 MiB（`transport_options::initial_max_stream_data`、
+`initial_max_data`、`max_stream_data_window`、`max_data_window`）。相邻的未读流分片合并到大小有限的块中，
 以限制内存分配和排队开销。监听器最多可排队 256 个待接受连接。
 
 ## 参见

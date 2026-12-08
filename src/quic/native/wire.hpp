@@ -19,6 +19,10 @@ using crypto::detail::bytes;
 using crypto::detail::octets;
 constexpr std::uint32_t v1 = 1, v2 = 0x6b3343cf;
 constexpr std::uint64_t maximum = (std::uint64_t{1} << 62) - 1;
+// The provisional min_ack_delay transport parameter of draft-ietf-quic-ack-frequency.
+constexpr std::uint64_t min_ack_delay_parameter = 0xff04de1b;
+// The reset_stream_at transport parameter of draft-ietf-quic-reliable-stream-reset-11.
+constexpr std::uint64_t reset_stream_at_parameter = 0x1d;
 
 struct error : std::system_error
 {
@@ -142,6 +146,10 @@ struct parameters
     std::uint64_t idle{}, max_udp = 65527, max_data{}, bidi_local{}, bidi_remote{}, uni{}, max_bidi{}, max_uni{};
     std::uint64_t ack_exponent = 3, ack_delay = 25, cid_limit = 2;
     std::uint64_t max_datagram_frame_size{};
+    // draft-ietf-quic-ack-frequency, in microseconds; empty when the endpoint does not support ACK Frequency.
+    std::optional<std::uint64_t> min_ack_delay;
+    // draft-ietf-quic-reliable-stream-reset: the endpoint accepts RESET_STREAM_AT.
+    bool reset_stream_at{};
     bool grease{}, disable_migration{};
     std::uint32_t chosen{};
     std::vector<std::uint32_t> versions;

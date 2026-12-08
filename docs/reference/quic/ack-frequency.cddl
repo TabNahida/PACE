@@ -1,0 +1,16 @@
+; PACE extension to qlog main-schema-15 and quic-events-14 for draft-ietf-quic-ack-frequency-14
+; Schema identifier: urn:pace:qlog:ack-frequency-1
+$$quic-parametersset-extension //= (? min_ack_delay: float64)
+
+$QuicFrame /= AckFrequencyFrame / ImmediateAckFrame
+
+AckFrequencyFrame = {
+    frame_type: "ack_frequency",
+    sequence_number: uint,
+    ack_eliciting_threshold: uint,
+    ; In milliseconds.
+    requested_max_ack_delay: float64,
+    reordering_threshold: uint,
+    ? raw: RawInfo
+}
+ImmediateAckFrame = {frame_type: "immediate_ack", ? raw: RawInfo}

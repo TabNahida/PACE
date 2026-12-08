@@ -451,6 +451,11 @@ bool connection_base::can_update_keys() const noexcept
     return is_open() && state_->confirmed && state_->phase_acked;
 }
 
+bool connection_base::reset_stream_at_supported() const noexcept
+{
+    return state_ && state_->parameters_set && state_->remote.reset_stream_at;
+}
+
 void connection_base::update_keys()
 {
     state_->check();

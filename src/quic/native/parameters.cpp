@@ -91,6 +91,14 @@ buffer parameters::encode() const
     {
         number(out, 0x20, max_datagram_frame_size);
     }
+    if (min_ack_delay)
+    {
+        number(out, min_ack_delay_parameter, *min_ack_delay);
+    }
+    if (reset_stream_at)
+    {
+        field(out, reset_stream_at_parameter, {});
+    }
     if (disable_migration)
     {
         field(out, 12, {});
@@ -224,6 +232,16 @@ parameters parameters::decode(bytes input, bool from_server)
                 case 0x20:
                     p.max_datagram_frame_size = numeric(data);
                     break;
+                case min_ack_delay_parameter:
+                    p.min_ack_delay = numeric(data);
+                    break;
+                case reset_stream_at_parameter:
+                    if (!data.empty())
+                    {
+                        throw error(8, "non-empty reset_stream_at transport parameter");
+                    }
+                    p.reset_stream_at = true;
+                    break;
                 case 17:
                 {
                     reader versions{data};
@@ -261,7 +279,10 @@ parameters parameters::decode(bytes input, bool from_server)
         throw error(8, "chosen QUIC version missing from available versions");
     }
     if (p.cid_limit < 2 || p.max_udp < 1200 || p.ack_exponent > 20 || p.ack_delay >= 16384
-        || p.max_bidi > (std::uint64_t{1} << 60) || p.max_uni > (std::uint64_t{1} << 60))
+        || p.max_bidi > (std::uint64_t{1} << 60)
+        || p.max_uni > (std::uint64_t{1} << 60)
+        // draft-ietf-quic-ack-frequency, Section 3: min_ack_delay, in microseconds, at most max_ack_delay.
+        || (p.min_ack_delay && *p.min_ack_delay > p.ack_delay * 1000))
     {
         throw error(8, "QUIC transport parameter out of range");
     }

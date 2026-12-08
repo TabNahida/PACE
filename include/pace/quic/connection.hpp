@@ -142,6 +142,37 @@ struct transport_options
     // Diagnostics.
     /// Write a qlog trace for every connection through this destination, whatever the policies. Empty: no qlog.
     std::optional<trace::qlog> qlog{};
+
+    // Flow control (added in 1.1).
+    /// Bytes of stream data the peer may send on the whole connection before this endpoint grants more
+    /// (initial_max_data). The same amount bounds what this endpoint buffers for sending, unacknowledged data
+    /// included, across all its streams. At least 1200 and at most max_data_window.
+    std::uint64_t initial_max_data = std::uint64_t{4} * 1024 * 1024;
+    /// Bytes the peer may send on each stream before this endpoint grants more (initial_max_stream_data_bidi_local,
+    /// _bidi_remote and _uni). The same amount bounds what one stream buffers for sending. At least 1200 and at most
+    /// max_stream_data_window.
+    std::uint64_t initial_max_stream_data = std::uint64_t{256} * 1024;
+    /// How far the connection receive window may grow while the application reads as fast as data arrives (window
+    /// auto-tuning). At most 2^62 - 1.
+    std::uint64_t max_data_window = std::uint64_t{16} * 1024 * 1024;
+    /// How far each stream's receive window may grow, as max_data_window. At most 2^62 - 1.
+    std::uint64_t max_stream_data_window = std::uint64_t{1024} * 1024;
+    /// Bidirectional streams the peer may open at first (initial_max_streams_bidi); each stream that closes lets it
+    /// open another. At most 2^60.
+    std::uint64_t initial_max_streams_bidi = 64;
+    /// Unidirectional streams the peer may open at first (initial_max_streams_uni), as initial_max_streams_bidi.
+    std::uint64_t initial_max_streams_uni = 64;
+
+    // Acknowledgement frequency (draft-ietf-quic-ack-frequency; added in 1.1).
+    /// The shortest ACK delay this endpoint honours, advertised as min_ack_delay: a peer may then ask it, with
+    /// ACK_FREQUENCY and IMMEDIATE_ACK frames, to acknowledge more or less often. Empty: not advertised, and a peer
+    /// that sends those frames violates the protocol. Positive and at most 25 ms, this endpoint's max_ack_delay.
+    std::optional<std::chrono::microseconds> min_ack_delay = std::chrono::milliseconds(1);
+    /// Ask a peer that advertised min_ack_delay to acknowledge less often while this endpoint's congestion window
+    /// holds many packets: at most every tenth ack-eliciting packet, and at least four times per round trip but
+    /// never later than the peer's own max_ack_delay. Probe timeouts then ask for an immediate acknowledgement. Fewer
+    /// ACKs cost the peer and the path less but give the sender coarser feedback. Off by default.
+    bool request_ack_frequency = false;
 };
 
 /// One QUIC stream of a connection. Move-only; the handle keeps its connection's state alive.
@@ -190,6 +221,14 @@ public:
     /// not yet acknowledged is discarded, not delivered; the peer is not told again once it has acknowledged all
     /// data and the FIN.
     void reset(std::uint64_t application_error = 0) noexcept;
+    /// Abandons the sending direction with `application_error` but still delivers its first `reliable_size` bytes
+    /// (RESET_STREAM_AT, draft-ietf-quic-reliable-stream-reset-11): they are retransmitted until acknowledged, and
+    /// the peer reads them before it sees the reset. Data beyond them is discarded. The receiving direction stays
+    /// usable. Calling it again may only lower `reliable_size`; reset() lowers it to 0. A `reliable_size` of 0 sends
+    /// RESET_STREAM. Throws std::invalid_argument if `reliable_size` exceeds the bytes written, std::logic_error on
+    /// the receive-only side of a unidirectional stream, and std::system_error(operation_not_supported) for a nonzero
+    /// `reliable_size` when the peer did not advertise reset_stream_at (connection_base::reset_stream_at_supported()).
+    void reset_at(std::uint64_t application_error, std::uint64_t reliable_size);
     /// The application error code of the RESET_STREAM with which the peer abandoned its sending direction, or empty.
     /// Reads fail with std::system_error(operation_canceled) from then on.
     [[nodiscard]] std::optional<std::uint64_t> peer_reset() const noexcept;
@@ -242,6 +281,9 @@ public:
     [[nodiscard]] std::optional<path_statistics> statistics(std::uint32_t path_id) const;
     /// Whether update_keys() may start a key update now: the handshake is confirmed and the last update acknowledged.
     [[nodiscard]] bool can_update_keys() const noexcept;
+    /// Whether the peer advertised reset_stream_at, so that stream::reset_at() may keep a nonzero reliable size;
+    /// false before the handshake has delivered its transport parameters.
+    [[nodiscard]] bool reset_stream_at_supported() const noexcept;
     /// Starts a key update (RFC 9001 section 6). Throws std::logic_error unless can_update_keys().
     void update_keys();
     /// Switches to a fresh connection ID the peer issued, retiring the current one.

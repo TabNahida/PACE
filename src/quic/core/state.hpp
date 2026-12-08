@@ -45,8 +45,9 @@ constexpr auto never = stamp::max();
 constexpr std::size_t short_header_budget = 1 + 20 + 4 + 16;
 constexpr std::size_t stream_frame_budget = 1 + 3 * 8;
 constexpr std::uint32_t max_additional_paths = 8;
-constexpr std::size_t base_mtu = 1200, segment = 960, stream_window = std::size_t{256} * 1024,
-                      connection_window = std::size_t{4} * 1024 * 1024;
+constexpr std::size_t base_mtu = 1200, segment = 960;
+// The max_ack_delay this endpoint advertises, in milliseconds (RFC 9000's default).
+constexpr std::uint64_t max_ack_delay = 25;
 
 constexpr std::size_t ethernet_payload = 1472; // Largest UDP payload in a 1500-byte IPv4 packet.
 constexpr std::size_t pacing_burst = 10 * base_mtu;
@@ -126,6 +127,13 @@ struct configuration
     std::uint32_t initial_version;
     std::size_t datagram_limit;
     std::uint64_t initial_bidi_streams = 64, initial_uni_streams = 64;
+    // Receive windows: their initial sizes, which also bound the send buffers, and how far auto-tuning grows them.
+    std::uint64_t connection_window = std::uint64_t{4} * 1024 * 1024, stream_window = std::uint64_t{256} * 1024,
+                  max_connection_window = std::uint64_t{16} * 1024 * 1024,
+                  max_stream_window = std::uint64_t{1024} * 1024;
+    // The advertised min_ack_delay; empty without ACK Frequency support.
+    std::optional<std::chrono::microseconds> min_ack_delay;
+    bool request_ack_frequency{};
     std::optional<std::uint32_t> initial_max_path_id;
     bool retry, disable_migration;
     std::optional<trace::qlog> log_destination;
@@ -211,7 +219,16 @@ struct stream_buffer
     void pop_ready();
     void clear_receive();
     std::size_t position{};
-    receive_window window{stream_window, stream_window};
+    // Bytes of this stream's STREAM frames that are queued or in flight and not yet acknowledged: its share of
+    // connection_state::buffered_send.
+    std::uint64_t unsettled{};
+    // draft-ietf-quic-reliable-stream-reset. Sending: after a reset, the bytes still delivered (0 for RESET_STREAM)
+    // and the reset's error code. Receiving: the smallest Reliable Size of the peer's RESET_STREAM_AT and its code,
+    // while the application has not read that far; the reset then reaches it as peer_reset.
+    std::uint64_t reliable_size{};
+    std::optional<std::uint64_t> reset_code, reset_at, pending_reset;
+    // Set from the configuration as the stream opens.
+    receive_window window{std::uint64_t{256} * 1024, std::uint64_t{256} * 1024};
     std::optional<std::uint64_t> final_size, blocked_at, peer_reset, peer_stop;
     bool finish{}, fin_acked{}, reset{}, send_reset{}, receive_reset{}, read_stopped{}, early{}, released{},
         announced{};
@@ -225,6 +242,9 @@ struct transmission
     std::uint64_t offset{};
     bool fin{}, done{}, queued = true, unreliable{};
     std::optional<std::uint64_t> latest_packet{};
+    // connection_state::frames_queued when the frame was queued, which tells whether its stream may have been reset
+    // since (connection_state::abandon_output).
+    std::uint64_t order{};
     // A bundle carries several queued frames in one packet. Its parts are acknowledged and
     // retransmitted individually. Only a rebuilt PTO probe materializes the concatenation.
     std::vector<std::shared_ptr<transmission>> parts{};
@@ -245,6 +265,24 @@ struct transmission
     bool carries_stream_data() const
     {
         return bytes || fin || std::ranges::any_of(parts, [](const auto& part) { return part->carries_stream_data(); });
+    }
+
+    // A STREAM frame whose stream has been reset: no STREAM frame follows RESET_STREAM, not even a retransmission
+    // (RFC 9000, Section 3.3), except below the Reliable Size of a RESET_STREAM_AT. A stream closes with frames still
+    // outstanding only after a reset.
+    bool abandoned() const
+    {
+        if (!bytes && !fin)
+        {
+            return false;
+        }
+        if (const auto owner = stream.lock())
+        {
+            return owner->send_reset && offset >= owner->reliable_size;
+        }
+        // Expired rather than never bound: a frame built without a stream (a test's) has no owner to lose.
+        const std::weak_ptr<stream_buffer> unbound;
+        return stream.owner_before(unbound) || unbound.owner_before(stream);
     }
 };
 
@@ -308,15 +346,33 @@ struct packet_space
     stamp ack_at = never, largest_time{}, last_sent{}, loss_at = never;
     unsigned eliciting{};
     ecn_counts received_ecn{};
+    // The largest number the last ACK frame sent from this space acknowledged, and whether one was sent; whether the
+    // last ack-eliciting packet was CE-marked (draft-ietf-quic-ack-frequency, Section 6).
+    std::uint64_t largest_reported{};
+    bool reported{}, last_ce{};
     bool remember(std::uint64_t number, stamp now, unsigned ecn = 0);
+    // An ACK frame of this space left: the delayed-ACK state starts over.
+    void sent_ack();
+    // Whether ack-eliciting packet `number`, already remembered, reveals reordering of at least `threshold` packets
+    // that the last ACK sent has not reported (draft-ietf-quic-ack-frequency, Section 6.2).
+    bool reordered(std::uint64_t number, std::uint64_t threshold) const;
     void skip(std::uint64_t number);
     bool take_awaiting(std::uint64_t number);
     item outstanding_payload(kind level) const;
+    // With `delay_field`, the ACK Delay takes two bytes, at the offset it receives, so that the frame can be stamped
+    // again when its packet is handed to the socket (endpoint::live).
     buffer ack_frame(
         stamp now,
         std::optional<std::uint32_t> path_id = {},
-        std::size_t limit = std::numeric_limits<std::size_t>::max()
+        std::size_t limit = std::numeric_limits<std::size_t>::max(),
+        std::size_t* delay_field = nullptr
     ) const;
+    // Numbers handed to the socket whose write has not completed, and those of them an ACK named in the meantime:
+    // their acknowledgement waits for the write's result (RFC 9000, Section 13.1). Asynchronous writes only; a
+    // synchronous one completes before an ACK can arrive.
+    std::vector<std::uint64_t> submitting, acked_submitting;
+    // The write of `number` completed; true if an ACK named it while it was in progress.
+    bool complete_submission(std::uint64_t number);
 
     std::uint64_t expected() const
     {
@@ -390,6 +446,8 @@ struct frame_context
     bool initial_probe{};
     // Only the last PATH_CHALLENGE of a packet is answered.
     std::optional<wire::path_challenge_frame> challenge{};
+    // The packet carried IMMEDIATE_ACK.
+    bool immediate_ack{};
 
     template <class T>
     void count(const T&)
@@ -470,6 +528,11 @@ struct path_recovery
     stamp last_delivery{}, last_delivery_sent{}, next_send{};
     micros srtt{333000}, variance{166500}, minimum = micros::max(), latest{333000};
     std::size_t queued_bytes{};
+    // Since when the socket writer has been waiting to write this path's datagrams (core_host reports it through
+    // output_deferred), or never. Meanwhile the probe timer stops: its datagrams have not left yet.
+    stamp stalled_since = never;
+    // Stalls so far (see queued_packet::stalls).
+    std::uint32_t stalls{};
     bool batch_blocked{};
     std::shared_ptr<local_port> output_blocked;
     unsigned backoff{};
@@ -500,6 +563,20 @@ struct multipath_route
     bool abandoned{};
 };
 
+// An ACK-only 1-RTT packet, whose ACK Delay must count the time it waits for the socket (RFC 9000, Section 13.2.5).
+// Queued behind other datagrams or a busy writer it stays unsealed: endpoint::live() writes its ACK Delay and seals it
+// as the socket takes it. Sealed at once into an idle queue, it is dropped and sent anew if the writer then stalls
+// (queued_packet::stalls).
+struct ack_stamp
+{
+    // When the largest acknowledged packet arrived, and the keys the packet was built for.
+    stamp largest_time{};
+    std::uint64_t keys{};
+    // The packet's header size, and where its two-byte ACK Delay starts.
+    std::size_t header_size{}, delay_field{};
+    bool sealed{};
+};
+
 struct queued_packet
 {
     kind level{};
@@ -508,6 +585,11 @@ struct queued_packet
     std::optional<std::uint32_t> ack_path;
     packet_probe purpose{};
     bool paced{}, candidate{}, congestion_limited{};
+    std::optional<ack_stamp> restamp{};
+    // The path's writer stalls counted when the packet was built (path_recovery::stalls). A packet sealed with an ACK
+    // before a stall reports an ACK Delay that ends before the wait: live() drops it, and its frames and ACK are sent
+    // anew.
+    std::uint32_t stalls{};
 };
 
 enum class output_result
@@ -765,6 +847,21 @@ struct endpoint : std::enable_shared_from_this<endpoint>
                || std::ranges::any_of(path_sockets, [&](const auto& entry) { return same_port(entry.second); });
     }
 
+    bool retires(const local_port& s) const
+    {
+        return std::ranges::any_of(retiring, [&](const auto& entry) { return entry.first.get() == &s; });
+    }
+
+    // Ports no connection uses any more whose writer may still hold a PATH_RESPONSE: the response, and nothing else,
+    // leaves on the tuple its challenge arrived on (RFC 9000, Section 8.2.2) before the host releases the port, at
+    // the latest by the deadline beside it.
+    std::vector<std::pair<port_ref, stamp>> retiring;
+    // Releases a port the connections no longer use: at once when its writer is idle and holds no PATH_RESPONSE,
+    // else when the endpoint's timer finds it so, or at `deadline`.
+    void retire_port(port_ref, stamp deadline);
+    // Releases the retiring ports whose writers are done, or whose deadline has passed.
+    void release_retired();
+
     // One received datagram, its ECN codepoint and, on a wildcard-bound port, the local address it reached.
     template <bool tracing>
     void receive(
@@ -779,7 +876,7 @@ struct endpoint : std::enable_shared_from_this<endpoint>
     // The socket of `port` failed with `reason`: the connections that need it give it up or fail.
     void port_failed(const port_ref&, const std::error_code& reason);
     // Queues a datagram on `via` (the endpoint's port by default); false if the queue is full or the transform
-    // dropped it (then `*filtered`).
+    // dropped it (then `*filtered`). A `reserved` datagram, a connection's one CONNECTION_CLOSE, joins a full queue.
     bool send(
         udp::endpoint,
         buffer,
@@ -792,11 +889,13 @@ struct endpoint : std::enable_shared_from_this<endpoint>
         bool path_mtu_limited = false,
         const std::optional<queued_packet>& quic = {},
         bool* filtered = nullptr,
-        send_slice slice = {}
+        send_slice slice = {},
+        bool reserved = false
     );
     // Whether a queued datagram may still leave: its connection and path are open and its keys and route current.
     // With `submit` the connection accounts for it as submitted.
-    bool live(const outgoing_packet&, const local_port&, bool submit = false) const;
+    // A deferred ACK Delay is stamped and its packet sealed here, as the socket takes it.
+    bool live(outgoing_packet&, const local_port&, bool submit = false) const;
     // A queued datagram left the queue with `result`.
     static void finish(const outgoing_packet&, output_result result);
     template <bool tracing>
@@ -831,6 +930,26 @@ struct endpoint : std::enable_shared_from_this<endpoint>
     std::uint64_t seconds_now() const;
     // Gives a path's port back: released to the host unless the endpoint still holds it.
     void release_path_port(std::uint32_t id);
+};
+
+// draft-ietf-quic-ack-frequency-14 on path zero's application space: what the peer asked of this endpoint's
+// acknowledgements, and what this endpoint last asked of the peer's.
+struct ack_frequency
+{
+    // Receiving: the peer's latest ACK_FREQUENCY, or the RFC 9000 behaviour before one arrives.
+    std::optional<std::uint64_t> received_sequence;
+    std::uint64_t threshold = 1, reordering = 1;
+    micros max_delay = std::chrono::milliseconds(max_ack_delay);
+    // Sending: the next sequence number and the values last requested, when.
+    std::uint64_t next_sequence{}, requested_threshold = 1, requested_reordering = 1;
+    micros requested_delay{};
+    stamp requested_at{};
+
+    // The sender has asked the peer to acknowledge less often than RFC 9000 does.
+    bool reduced() const
+    {
+        return requested_threshold > 1;
+    }
 };
 
 // NOLINTNEXTLINE(misc-multiple-inheritance): path zero's recovery state is the connection's own
@@ -1030,7 +1149,22 @@ struct connection_state
     bool fit_application_frame(packet_space&, const item&, std::size_t mtu);
     std::pair<item, std::size_t> bundle(const packet_space&, std::size_t room) const;
     void settle(const item&);
-    void abandon_output(const stream_buffer&);
+    // A reset stream gives back its share of the send buffer at once. Its frames are dropped as they come up, from the
+    // queue or for retransmission, rather than looked for in every queued and in-flight packet: frames queued before
+    // abandon_floor are checked as they are sent, and frames chosen for retransmission or a probe always.
+    void abandon_output(stream_buffer&);
+    std::uint64_t frames_queued{}, abandon_floor{};
+
+    // Whether a frame at the head of the queue belongs to a reset stream; it is then settled as done.
+    bool drop_abandoned(transmission& content) const
+    {
+        if (content.order >= abandon_floor || !content.abandoned())
+        {
+            return false;
+        }
+        content.done = true;
+        return true;
+    }
 
     wire::parameters local, remote;
     buffer original, source, destination, first_peer, retry_id, token;
@@ -1081,7 +1215,8 @@ struct connection_state
     unsigned early_initial_retries{};
     std::uint64_t total_sent{};
     std::uint64_t total_received{};
-    receive_window window{connection_window, connection_window};
+    // Set from the configuration as the connection starts.
+    receive_window window{std::uint64_t{4} * 1024 * 1024, std::uint64_t{4} * 1024 * 1024};
     // idle_since starts with the connection.
     stamp idle_since{}, expiry = never, armed_expiry = never;
     // Retry invalidates writes but only version negotiation restarts packet numbering.
@@ -1092,7 +1227,13 @@ struct connection_state
     // cannot carry QUIC: it is retired when another path is usable, and otherwise the connection closes with
     // NO_VIABLE_PATH.
     static constexpr unsigned max_size_rejections = 16;
+    // Writes the ACK Delay of an unsealed ACK-only packet as the socket takes it and seals the packet; false drops it
+    // when its keys changed since. A dropped ACK is sent again.
+    bool stamp_ack(outgoing_packet&);
     void output_submitted(const queued_packet&, std::uint32_t id);
+    // The writer of a path resumes after a stall: what waited leaves now, so pacing, the probe timer and the send
+    // times of the waiting packets start from now.
+    void resume_output(packet_space&, std::uint32_t id, stamp now);
     void output_deferred(const queued_packet&, std::uint32_t id);
     void output_finished(const queued_packet&, std::uint32_t id, output_result);
     std::uint64_t received_bytes{}, sent_bytes{};
@@ -1100,6 +1241,8 @@ struct connection_state
          authenticated_packet{};
     bool connecting{}, opening{}, accepting{}, idle_restart{}, sent_phase{}, received_phase{}, phase_acked{}, closing{};
     std::uint64_t tx_generation_count{};
+    // Key updates of the sending keys so far: an unsealed queued packet is sealed only with the keys it was built for.
+    std::uint64_t key_epoch{};
     std::array<std::uint8_t, 8> fixed_bit_random{};
     unsigned fixed_bit_remaining{};
     crypto::secret_buffer tx_secret, rx_secret, next_secret;
@@ -1263,6 +1406,30 @@ struct connection_state
     template <bool tracing>
     void on_frame(frame_context&, const wire::path_cids_blocked_frame&);
     template <bool tracing>
+    void on_frame(frame_context&, const wire::ack_frequency_frame&);
+    template <bool tracing>
+    void on_frame(frame_context&, const wire::immediate_ack_frame&);
+    template <bool tracing>
+    void on_frame(frame_context&, const wire::reset_stream_at_frame&);
+    // Resets the sending part of `s` with `code`, still delivering its first `reliable` bytes: RESET_STREAM_AT when
+    // `reliable` is not 0, else RESET_STREAM (draft-ietf-quic-reliable-stream-reset-11, Section 5). A later call may
+    // only lower `reliable`.
+    void reset_sending(stream_buffer& s, std::uint64_t code, std::uint64_t reliable);
+    // Settles the queued and in-flight STREAM frames of `s` from offset `reliable` on, and returns their bytes to the
+    // send buffer. Only a RESET_STREAM_AT pays for this walk; a RESET_STREAM drops frames as they come up.
+    void abandon_beyond(stream_buffer& s, std::uint64_t reliable);
+    // The peer's reset of `s` reaches the application: reads fail from now on.
+    void reset_received(stream_buffer& s, std::uint64_t code);
+    ack_frequency ack_rate;
+    // Whether ack-eliciting packet `number` of application space `s` on path zero needs an ACK at once.
+    bool acknowledge_now(packet_space& s, std::uint64_t number, std::uint64_t expected, unsigned ecn, bool requested);
+    // The sender policy of request_ack_frequency, after an ACK on path zero: may queue an ACK_FREQUENCY frame.
+    void update_ack_frequency(stamp now);
+    // A PTO probe that asks the peer to acknowledge at once, once it was asked to acknowledge less often.
+    item immediate_probe(const item& probe) const;
+    // `ack_delay_field` marks an ACK-only 1-RTT payload from packet_space::ack_frame(): the offset of its two-byte
+    // ACK Delay, or SIZE_MAX for a minimal one (see ack_stamp).
+    template <bool tracing>
     bool send_packet(
         kind,
         bytes,
@@ -1271,7 +1438,8 @@ struct connection_state
         bytes probe_cid = {},
         packet_probe purpose = packet_probe::none,
         stamp pacing_time = never,
-        std::optional<std::uint32_t> ack_path = {}
+        std::optional<std::uint32_t> ack_path = {},
+        std::optional<std::size_t> ack_delay_field = {}
     );
     item enqueue(
         kind,
@@ -1283,6 +1451,15 @@ struct connection_state
     );
     template <bool tracing>
     void ack(kind, const wire::ack_frame&, bool on_active_path, std::uint32_t id = 0);
+    // One acknowledged packet of `s`: recovery, the congestion controller and its frames.
+    void acknowledge_sent(
+        kind,
+        packet_space& s,
+        std::uint64_t number,
+        std::uint32_t id,
+        bool on_active_path,
+        stamp now
+    );
     template <bool tracing>
     void detect_loss(packet_space&, stamp, std::uint32_t id = 0);
     void resolve(const sent_packet&, loss_history::outcome, stamp, std::uint32_t id = 0);
@@ -1302,7 +1479,8 @@ struct connection_state
         bool fin,
         std::optional<std::uint64_t> reset,
         bool early,
-        buffer* single_frame = nullptr
+        buffer* single_frame = nullptr,
+        std::uint64_t reliable = 0
     );
     void consumed(stream_buffer&, std::uint64_t);
     void release(stream_buffer&);

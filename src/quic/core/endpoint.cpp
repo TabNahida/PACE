@@ -58,6 +58,14 @@ configuration::configuration(tls::config cfg, role value, const transport_option
           )
       )
     , datagram_limit(options.max_datagram_frame_size)
+    , initial_bidi_streams(options.initial_max_streams_bidi)
+    , initial_uni_streams(options.initial_max_streams_uni)
+    , connection_window(options.initial_max_data)
+    , stream_window(options.initial_max_stream_data)
+    , max_connection_window(options.max_data_window)
+    , max_stream_window(options.max_stream_data_window)
+    , min_ack_delay(options.min_ack_delay)
+    , request_ack_frequency(options.request_ack_frequency)
     , initial_max_path_id(options.initial_max_path_id)
     , retry(options.require_retry)
     , disable_migration(!options.active_migration)
@@ -88,6 +96,24 @@ configuration::configuration(tls::config cfg, role value, const transport_option
     if (options.handshake_timeout && options.handshake_timeout->count() <= 0)
     {
         throw std::invalid_argument("invalid QUIC handshake timeout");
+    }
+    // A window below one packet's payload could never carry a full STREAM frame.
+    if (options.initial_max_data < base_mtu || options.initial_max_stream_data < base_mtu
+        || options.max_data_window < options.initial_max_data
+        || options.max_stream_data_window < options.initial_max_stream_data || options.max_data_window > wire::maximum
+        || options.max_stream_data_window > wire::maximum)
+    {
+        throw std::invalid_argument("invalid QUIC flow-control window");
+    }
+    if (options.initial_max_streams_bidi > (std::uint64_t{1} << 60)
+        || options.initial_max_streams_uni > (std::uint64_t{1} << 60))
+    {
+        throw std::invalid_argument("invalid QUIC initial stream limit");
+    }
+    if (options.min_ack_delay
+        && (options.min_ack_delay->count() <= 0 || *options.min_ack_delay > std::chrono::milliseconds(max_ack_delay)))
+    {
+        throw std::invalid_argument("invalid QUIC min_ack_delay");
     }
     if (options.initial_max_path_id && *options.initial_max_path_id > max_additional_paths)
     {
@@ -273,8 +299,57 @@ void endpoint::close()
     stop_connections();
 }
 
+namespace
+{
+bool holds_response(const local_port& port)
+{
+    return std::ranges::any_of(
+        port.packets,
+        [](const outgoing_packet& packet) { return packet.quic && packet.quic->purpose == packet_probe::validation; }
+    );
+}
+} // namespace
+
+void endpoint::retire_port(port_ref retired, stamp deadline)
+{
+    if (!retired || holds(*retired) || retires(*retired))
+    {
+        return;
+    }
+    // A writer at work may hold a response it took from the queue and could not write yet.
+    if (open && (retired->writing || holds_response(*retired)))
+    {
+        retiring.emplace_back(std::move(retired), deadline);
+        host->arm_endpoint(deadline);
+        return;
+    }
+    host->release(retired);
+}
+
+void endpoint::release_retired()
+{
+    const auto time = now();
+    for (auto it = retiring.begin(); it != retiring.end();)
+    {
+        if (it->second > time && (it->first->writing || holds_response(*it->first)))
+        {
+            ++it;
+            continue;
+        }
+        auto retired = std::move(it->first);
+        it = retiring.erase(it);
+        host->release(retired);
+    }
+}
+
 void endpoint::stop_connections()
 {
+    for (auto retired = std::move(retiring); auto& [p, deadline] : retired)
+    {
+        p->clear();
+        host->release(p);
+    }
+    retiring.clear();
     auto connections = std::move(routes);
     routes.clear();
     for (const auto& [id, weak] : connections)
@@ -299,9 +374,14 @@ void local_port::clear()
     waiters.clear();
 }
 
-bool endpoint::live(const outgoing_packet& packet, const local_port& socket, bool submit) const
+bool endpoint::live(outgoing_packet& packet, const local_port& socket, bool submit) const
 {
-    if (!open || !holds(socket))
+    if (!open)
+    {
+        return false;
+    }
+    if (!holds(socket)
+        && (!packet.quic || packet.quic->purpose != packet_probe::validation || retiring.empty() || !retires(socket)))
     {
         return false;
     }
@@ -343,6 +423,13 @@ bool endpoint::live(const outgoing_packet& packet, const local_port& socket, boo
                 c->fail(std::current_exception());
                 return false;
             }
+        }
+        // An ACK sealed before the writer stalled; one still unsealed takes its ACK Delay now.
+        const bool unsealed = quic.restamp && !quic.restamp->sealed;
+        if ((quic.ack_path && !unsealed && quic.stalls != c->recovery_for(id).stalls)
+            || (unsealed && !c->stamp_ack(packet)))
+        {
+            return false;
         }
         if (submit)
         {
@@ -516,13 +603,14 @@ bool endpoint::send(
     bool path_mtu_limited,
     const std::optional<queued_packet>& quic,
     bool* filtered,
-    send_slice slice
+    send_slice slice,
+    bool reserved
 )
 {
     // The queue a datagram joins is its port's: the core owns it, and the host only drains it.
     auto& output = via ? *via : *port;
     const auto size = slice.slab ? slice.bytes.size() : data.size();
-    if (!live() || !output.has_room(size))
+    if (!live() || (!reserved && !output.has_room(size)))
     {
         return false;
     }
@@ -534,7 +622,7 @@ bool endpoint::send(
         }
         return false;
     }
-    if (!open || !output.has_room(size))
+    if (!open || (!reserved && !output.has_room(size)))
     {
         return false;
     }
@@ -710,9 +798,18 @@ void endpoint::on_timer()
         auto node = terminal_expiry.extract(terminal_expiry.begin());
         expire_terminal(node.mapped().first, node.mapped().second);
     }
-    if (!terminal_expiry.empty())
+    auto next = terminal_expiry.empty() ? never : terminal_expiry.begin()->first;
+    if (!retiring.empty())
     {
-        host->arm_endpoint(terminal_expiry.begin()->first);
+        release_retired();
+        for (const auto& [p, deadline] : retiring)
+        {
+            next = std::min(next, deadline);
+        }
+    }
+    if (next != never)
+    {
+        host->arm_endpoint(next);
     }
 }
 
@@ -748,7 +845,7 @@ void endpoint::release_path_port(std::uint32_t id)
     auto entry = path_sockets.extract(id);
     if (!entry.empty())
     {
-        host->release(entry.mapped());
+        retire_port(std::move(entry.mapped()), now() + std::chrono::seconds(1));
     }
 }
 
@@ -1163,7 +1260,6 @@ connection_state::connection_state(std::shared_ptr<endpoint> socket)
 {
     const auto start = now();
     last_delivery = last_delivery_sent = start;
-    window.updated = start;
     idle_since = start;
     ++owner->connection_count;
 }

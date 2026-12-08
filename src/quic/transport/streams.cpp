@@ -249,7 +249,8 @@ void stream::reset(std::uint64_t application_error) noexcept
     auto& c = *state_->owner;
     auto& s = *state_->data;
     s.reset = true;
-    const bool announced = std::exchange(s.send_reset, true);
+    // A RESET_STREAM_AT still delivering data is lowered to nothing.
+    const bool announced = s.send_reset && !s.reliable_size;
     s.clear_receive();
     try
     {
@@ -262,15 +263,51 @@ void stream::reset(std::uint64_t application_error) noexcept
             {
                 // No STREAM frame follows RESET_STREAM, not even a retransmission (RFC 9000, Section 3.3). This
                 // also returns the stream's share of the connection's send buffer.
-                c.abandon_output(s);
-                c.enqueue(kind::application, wire::encode(wire::reset_stream_frame{id(), application_error, s.total}));
+                c.reset_sending(s, application_error, 0);
             }
+            s.send_reset = true;
             if (!is_unidirectional() || !is_local())
             {
                 c.enqueue(kind::application, wire::encode(wire::stop_sending_frame{id(), application_error}));
             }
             c.consumed(s, s.highest - s.window.consumed);
         }
+    }
+    catch (...)
+    {
+        c.fail(std::current_exception());
+    }
+    c.notify();
+}
+
+void stream::reset_at(std::uint64_t application_error, std::uint64_t reliable_size)
+{
+    if (!state_)
+    {
+        throw std::logic_error("QUIC stream reset_at on a moved-from stream");
+    }
+    auto& c = *state_->owner;
+    auto& s = *state_->data;
+    if (is_unidirectional() && !is_local())
+    {
+        throw std::logic_error("cannot reset the receive-only side of a QUIC stream");
+    }
+    if (reliable_size > s.total)
+    {
+        throw std::invalid_argument("QUIC reliable size beyond the bytes written");
+    }
+    if (reliable_size && !c.remote.reset_stream_at)
+    {
+        throw std::system_error(std::make_error_code(std::errc::operation_not_supported));
+    }
+    // Nothing is left to reset once data and FIN were all acknowledged (RFC 9000, Section 3.1).
+    if (s.reset || !c.open || (s.fin_acked && s.acknowledged == s.total))
+    {
+        return;
+    }
+    try
+    {
+        c.reset_sending(s, application_error, reliable_size);
     }
     catch (...)
     {

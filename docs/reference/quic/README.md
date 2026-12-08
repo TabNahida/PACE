@@ -408,6 +408,23 @@ including any server-use suffix. `quic_lb` is a `connection_id` policy: copies s
 state across listeners and workers. `rotate` keeps the wire CID length of a live listener and throws
 `std::invalid_argument` when the next configuration would change it.
 
+### Acknowledgement frequency
+
+PACE implements [draft-ietf-quic-ack-frequency-14](https://www.ietf.org/archive/id/draft-ietf-quic-ack-frequency-14.html)
+with its provisional code points. Each endpoint advertises `min_ack_delay` (`transport_options::min_ack_delay`,
+1 ms by default) and follows the ACK_FREQUENCY and IMMEDIATE_ACK frames its peer sends: it acknowledges once it
+holds more unacknowledged ack-eliciting packets than the requested threshold or after the requested delay, at once
+for an IMMEDIATE_ACK, for reordering beyond the requested reordering threshold, and, above a threshold of 1, for
+the first CE-marked packet of a run. Until a request arrives it keeps RFC 9000's rule: every second ack-eliciting
+packet, and any packet out of order.
+
+With `request_ack_frequency`, a sender asks for fewer acknowledgements on a single-path connection: at most one
+per tenth ack-eliciting packet and four per congestion window, at least four per round trip but no later than the
+peer's own `max_ack_delay`, and an immediate one after a reordering of three packets, the loss detection's packet
+threshold. It updates the request at most once per round trip, and its probe timeouts carry IMMEDIATE_ACK. The
+option is off by default: fewer ACKs cost the receiver and the reverse path less, but the sender's congestion
+controller and loss detection see coarser feedback.
+
 ### qlog
 
 Set `transport_options::qlog` on a client or listener to trace its connections, whatever its policy set. Each
@@ -441,6 +458,9 @@ are omitted. On a multipath connection, path events carry the path ID as describ
 
 The qlog output follows [qlog main schema 15](https://www.ietf.org/archive/id/draft-ietf-quic-qlog-main-schema-15.html)
 and [QUIC events 14](https://www.ietf.org/archive/id/draft-ietf-quic-qlog-quic-events-14.html).
+An endpoint that advertises `min_ack_delay` or sets `request_ack_frequency` also declares
+`urn:pace:qlog:ack-frequency-1`: the `ack_frequency` and `immediate_ack` frames and the `min_ack_delay` transport
+parameter, described by the [PACE ACK Frequency CDDL](ack-frequency.cddl).
 For qvis releases using its 0.3 importer, run the following command from the repository root and
 open `view.sqlog` in qvis.
 
@@ -559,7 +579,8 @@ most 65,535 bytes. The server selects the first protocol in its own list the cli
 fails if the lists have no overlap. Read the result with `connection::selected_protocol()`.
 
 Use `quic::transport_options` for versions, the handshake and idle timeouts, Retry, address-validation tokens,
-migration, multipath, receive DATAGRAM limits and qlog. A connection or listener copies its configuration on
+migration, multipath, receive DATAGRAM limits, qlog, flow-control windows and stream limits, and acknowledgement
+frequency. A connection or listener copies its configuration on
 construction. Copies of the transport options share the client address-validation token cache.
 
 ### `transport_options`
@@ -577,6 +598,15 @@ struct transport_options
     std::optional<std::uint32_t> initial_max_path_id;
     std::size_t max_datagram_frame_size = 65527;
     std::optional<trace::qlog> qlog;
+    // Added in 1.1.
+    std::uint64_t initial_max_data = 4 * 1024 * 1024;
+    std::uint64_t initial_max_stream_data = 256 * 1024;
+    std::uint64_t max_data_window = 16 * 1024 * 1024;
+    std::uint64_t max_stream_data_window = 1024 * 1024;
+    std::uint64_t initial_max_streams_bidi = 64;
+    std::uint64_t initial_max_streams_uni = 64;
+    std::optional<std::chrono::microseconds> min_ack_delay = std::chrono::milliseconds(1);
+    bool request_ack_frequency = false;
 };
 ```
 
@@ -595,6 +625,14 @@ An aggregate: set the fields with designated initializers, in this order, or ass
 | `initial_max_path_id` | `std::optional<std::uint32_t>` | empty: no multipath | Offer multipath QUIC (RFC 10069) with this initial path ID limit; 0 negotiates path 0 only. At most 8 |
 | `max_datagram_frame_size` | `std::size_t` | 65527 | Largest incoming DATAGRAM frame in bytes, including framing; 0 does not offer DATAGRAM. At most 65527 |
 | `qlog` | `std::optional<trace::qlog>` | empty: no qlog | Write a qlog trace for every connection through this destination, whatever the policies |
+| `initial_max_data` | `std::uint64_t` | 4 MiB | Stream bytes the peer may send on the whole connection before this endpoint grants more (`initial_max_data`). Also bounds what this endpoint buffers for sending across its streams, unacknowledged data included. At least 1200 and at most `max_data_window` |
+| `initial_max_stream_data` | `std::uint64_t` | 256 KiB | Bytes the peer may send on each stream before this endpoint grants more (`initial_max_stream_data_bidi_local`, `_bidi_remote` and `_uni`). Also bounds what one stream buffers for sending. At least 1200 and at most `max_stream_data_window` |
+| `max_data_window` | `std::uint64_t` | 16 MiB | How far the connection receive window may grow while the application reads as fast as data arrives. At most 2^62 − 1 |
+| `max_stream_data_window` | `std::uint64_t` | 1 MiB | How far each stream's receive window may grow, as `max_data_window`. At most 2^62 − 1 |
+| `initial_max_streams_bidi` | `std::uint64_t` | 64 | Bidirectional streams the peer may open at first (`initial_max_streams_bidi`); each one that closes lets it open another. At most 2^60 |
+| `initial_max_streams_uni` | `std::uint64_t` | 64 | Unidirectional streams the peer may open at first (`initial_max_streams_uni`), as above. At most 2^60 |
+| `min_ack_delay` | `std::optional<std::chrono::microseconds>` | 1 ms | Advertised `min_ack_delay`: the peer may then ask this endpoint to acknowledge more or less often. Empty: not advertised, and ACK_FREQUENCY or IMMEDIATE_ACK from the peer is a `PROTOCOL_VIOLATION`. Positive and at most 25 ms |
+| `request_ack_frequency` | `bool` | `false` | Ask a peer that advertised `min_ack_delay` to acknowledge less often while the congestion window holds many packets; see [Acknowledgement frequency](#acknowledgement-frequency) |
 
 ```cpp
 using namespace std::chrono_literals;
@@ -606,7 +644,15 @@ pace::quic::transport_options options{
     .initial_max_path_id = 2,
 };
 options.max_datagram_frame_size = 0; // Do not offer DATAGRAM.
+// A long, fast path: let a stream carry 4 MiB per round trip.
+options.initial_max_stream_data = 4 * 1024 * 1024;
+options.max_stream_data_window = 16 * 1024 * 1024;
+options.initial_max_data = 16 * 1024 * 1024;
+options.max_data_window = 64 * 1024 * 1024;
 ```
+
+HTTP/3 takes a whole `quic::transport_options` (`http::client_options::http3_transport`,
+`http3::client_options::transport` and `http::http3_listen_options::transport`), so these fields reach it unchanged.
 
 ### Timeouts
 
@@ -665,6 +711,7 @@ public:
     transport_statistics statistics() const;
     std::optional<path_statistics> statistics(std::uint32_t path_id) const;
     bool can_update_keys() const noexcept;
+    bool reset_stream_at_supported() const noexcept; // Added in 1.1.
     void update_keys();
     void rotate_connection_id();
     udp::endpoint local_endpoint() const;
@@ -738,6 +785,8 @@ so code that does not depend on the policies can take a `connection_base&`. It i
   `path_statistics`, or `std::nullopt` for an unknown, validating or abandoned path.
 - `can_update_keys()`, `update_keys()` and `rotate_connection_id()` start a key update and switch to a fresh
   connection ID the peer issued.
+- `reset_stream_at_supported()` is true once the peer's transport parameters advertised `reset_stream_at`, so that
+  `stream::reset_at()` may keep a nonzero reliable size.
 - `local_endpoint()` and `remote_endpoint()` return the local and peer addresses of the active path.
   `preferred_addresses()` returns the server's authenticated preferred addresses, in local-family preference order.
 - `multipath_negotiated()`, `increase_max_path_id(limit)`, `validated_paths()`, `set_path_backup(path_id, backup)`
@@ -823,6 +872,7 @@ public:
     task<void> drain();
     void finish_write();
     void reset(std::uint64_t application_error = 0) noexcept;
+    void reset_at(std::uint64_t application_error, std::uint64_t reliable_size); // Added in 1.1.
     std::optional<std::uint64_t> peer_reset() const noexcept;
     std::optional<std::uint64_t> peer_stop() const noexcept;
 };
@@ -858,6 +908,17 @@ One stream of a connection. Move-only. A stream handle keeps its connection's st
   and the application keeps the handle. It also discards written data the peer has not acknowledged: no STREAM
   frame is sent or retransmitted after the RESET_STREAM, and the stream's share of the connection's send buffer is
   free at once. A sending direction whose data and FIN were all acknowledged is complete and is not reset.
+- `reset_at(application_error, reliable_size)` abandons only the sending direction but still delivers its first
+  `reliable_size` bytes: a RESET_STREAM_AT frame ([draft-ietf-quic-reliable-stream-reset-11](https://www.ietf.org/archive/id/draft-ietf-quic-reliable-stream-reset-11.html)).
+  Those bytes are retransmitted until acknowledged and the peer reads them before it sees the reset; written data
+  beyond them is discarded and its share of the send buffer is free at once. The receiving direction stays usable,
+  and writes fail with `operation_canceled`. A later call may only lower `reliable_size`; `reset()`, or a
+  STOP_SENDING from the peer, lowers it to 0. `reliable_size` 0 sends RESET_STREAM. It throws
+  `std::invalid_argument` if `reliable_size` exceeds the bytes written, `std::logic_error` on the receive-only side
+  of a unidirectional stream, and `std::system_error(operation_not_supported)` for a nonzero `reliable_size` when
+  the peer did not advertise `reset_stream_at` (`connection_base::reset_stream_at_supported()`). PACE always
+  advertises it: a peer's RESET_STREAM_AT delivers the reliable bytes to `read_some()`, and only then does
+  `peer_reset()` report the code and reads fail.
 - `peer_reset()` returns the application error code of the RESET_STREAM with which the peer abandoned its sending
   direction, and `peer_stop()` that of the STOP_SENDING with which it refused further data; each is `std::nullopt`
   until that frame arrives. Reads after the first and writes after the second fail with `operation_canceled`.
@@ -1304,8 +1365,11 @@ once and moves its data to the others.
 | Connection IDs issued to the peer | Its `active_connection_id_limit`, at most 4; each retired one is replaced |
 | Closing connections a listener keeps state for | 4,096, each for three probe timeouts; then stateless resets |
 | Retry after a failed UDP send | 1 ms, doubling to 128 ms |
+| Initial stream limits (`initial_max_streams_bidi`, `_uni`) | 64 and 64 |
+| Advertised `min_ack_delay` / `max_ack_delay` | 1 ms / 25 ms |
 
-The stream and connection flow-control windows start at 256 KiB and 4 MiB and can grow to four times those sizes.
+The stream and connection flow-control windows start at 256 KiB and 4 MiB and can grow to 1 MiB and 16 MiB
+(`transport_options::initial_max_stream_data`, `initial_max_data`, `max_stream_data_window`, `max_data_window`).
 Adjacent unread stream fragments share bounded chunks to limit allocation and queue overhead.
 A listener queues up to 256 pending connections.
 

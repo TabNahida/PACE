@@ -4,8 +4,11 @@
 #include "support/quic_simulator.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
+#include <map>
 #include <memory>
 #include <random>
 #include <tuple>
@@ -553,4 +556,765 @@ TEST_CASE("ECN validation follows what the simulated path does to the marks")
         CHECK(test.client->ecn == quic::ecn_state::capable);
         CHECK(test.client->validated_ecn[2] > 0);
     }
+}
+
+namespace
+{
+// The datagrams `from` sent at exactly `when`, and from `when` on.
+std::size_t sent_at(const quic_network& net, const pace::udp::endpoint& from, stamp when)
+{
+    return static_cast<std::size_t>(std::ranges::count_if(
+        net.sent,
+        [&](const datagram& d) { return d.from.address == from.address && d.from.port == from.port && d.sent == when; }
+    ));
+}
+
+std::size_t sent_since(const quic_network& net, const pace::udp::endpoint& from, stamp when)
+{
+    return static_cast<std::size_t>(std::ranges::count_if(
+        net.sent,
+        [&](const datagram& d) { return d.from.address == from.address && d.from.port == from.port && d.sent >= when; }
+    ));
+}
+
+// Has `c` queue `count` separate ack-eliciting packets; one PING each.
+void elicit(quic_network& net, core::connection_state& c, unsigned count, core::buffer frame = {})
+{
+    for (unsigned i = 0; i < count; ++i)
+    {
+        c.enqueue(kind::application, frame.empty() ? wire::encode(wire::ping_frame{}) : frame);
+        net.run_for(100us);
+    }
+}
+
+std::uint64_t transport_error(const std::exception_ptr& failure)
+{
+    if (!failure)
+    {
+        return 0;
+    }
+    try
+    {
+        std::rethrow_exception(failure);
+    }
+    catch (const wire::error& e)
+    {
+        return e.code;
+    }
+    catch (...)
+    {
+        return 0;
+    }
+}
+} // namespace
+
+TEST_CASE("an ACK that waits for a blocked QUIC writer counts the wait in its ACK Delay")
+{
+    pair test;
+    REQUIRE(test.handshake());
+    REQUIRE(transfer(test.net, test.server, test.client, 20'000));
+    auto& server = *test.server;
+    const auto port = test.client_node->port;
+    auto& writer = test.client_node->writer_of(port);
+    bool data_ahead = false;
+    SUBCASE("the ACK is sealed into an idle queue and the socket then blocks")
+    {
+    }
+    SUBCASE("the ACK waits behind the client's own data")
+    {
+        data_ahead = true;
+    }
+    for (unsigned round = 0; round < 12; ++round)
+    {
+        INFO("round " << round);
+        writer.blocked = true;
+        if (data_ahead)
+        {
+            auto out = open_stream(test.client);
+            REQUIRE(out);
+            const auto data = pattern(3000, round);
+            REQUIRE(write_some(*out, data, 0) == data.size());
+        }
+        const auto start = test.net.now();
+        // Two ack-eliciting packets: the client acknowledges at once, but its writer holds the ACK for 15 ms.
+        elicit(test.net, server, 2);
+        test.net.run_until([&] { return test.net.now() >= start + 25ms; });
+        test.client_node->unblock(port);
+        test.net.run_for(40ms);
+    }
+    // Each sample spans 35 ms, 15 of them in the client's queue: an ACK Delay that counts them keeps the 20 ms path
+    // RTT. Without them the estimate would approach 35 ms.
+    CHECK(server.srtt < 22ms);
+    CHECK(server.open);
+    CHECK(test.client->open);
+}
+
+TEST_CASE("a full QUIC transmit queue still takes a connection's first CONNECTION_CLOSE")
+{
+    pair test;
+    REQUIRE(test.handshake());
+    // Until the server has nothing left to send.
+    test.net.run_for(2s);
+    const auto port = test.client_node->port;
+    test.client_node->writer_of(port).blocked = true;
+    // Datagrams of no connection fill the client's queue: the server drops them.
+    while (port->has_room(1))
+    {
+        core::outgoing_packet junk{};
+        junk.peer = server_address;
+        junk.data = buffer(1);
+        port->packets.push_back(std::move(junk));
+        ++port->queued;
+    }
+    test.client->close(0x42, true);
+    test.client_node->unblock(port);
+    // The server is silent, so only that first CONNECTION_CLOSE can tell it.
+    REQUIRE(test.net.run_until([&] { return !test.server->open; }, 1s));
+    CHECK(test.server->peer_application_error == 0x42);
+}
+
+TEST_CASE("a PATH_RESPONSE queued on a QUIC client's retired port still leaves")
+{
+    pair test;
+    REQUIRE(test.handshake());
+    auto& c = *test.client;
+    REQUIRE(test.net.run_until([&] { return c.peer_ids.upper_bound(c.used_peer_id) != c.peer_ids.end(); }));
+    REQUIRE(transfer(test.net, test.client, test.server, 20'000));
+    const auto old = test.client_node->port;
+    // A NAT rebinding: the server validates the new tuple, and its PATH_CHALLENGE reaches the client's port while the
+    // client's writer is blocked, so the PATH_RESPONSE waits in that port's queue.
+    old->local.port = 40000;
+    c.enqueue(kind::application, wire::encode(wire::ping_frame{}));
+    REQUIRE(test.net.run_until([&] { return test.server->candidate != nullptr; }));
+    test.client_node->writer_of(old).blocked = true;
+    test.net.run_for(15ms);
+    // The client moves to another port and retires the old one. (The server, busy validating the NAT tuple, would
+    // ignore the client's own probes until that validation timed out: activate the new path directly.)
+    const pace::udp::endpoint moved{"10.0.0.2", 50001};
+    auto fresh = test.client_node->open_port(moved);
+    test.client_node->alternate = fresh;
+    auto p = c.start_migration(fresh, server_address);
+    p->validated = true;
+    c.activate_path();
+    REQUIRE(p->completed);
+    REQUIRE(test.client_node->port == fresh);
+    CHECK(test.client_node->retires(*old));
+    test.net.record = true;
+    const auto resumed = test.net.now();
+    test.client_node->unblock(old);
+    test.net.settle();
+    // The response leaves on the tuple its challenge arrived on; the stale data behind it does not.
+    CHECK(sent_since(test.net, old->local, resumed) == 1);
+    // The port is released once its writer has nothing left to do.
+    test.net.run_for(2s);
+    CHECK_FALSE(test.client_node->retires(*old));
+    REQUIRE(transfer(test.net, test.client, test.server, 20'000));
+}
+
+TEST_CASE("an ACK for a QUIC packet whose asynchronous write is in progress waits for the write's result")
+{
+    pair test;
+    REQUIRE(test.handshake());
+    const auto port = test.client_node->port;
+    auto& writer = test.client_node->writer_of(port);
+    // Each write completes 40 ms after its submission, after the 20 ms round trip of its packet.
+    writer.completion = 40ms;
+    SUBCASE("the peer acknowledges what left")
+    {
+        const auto received = transfer(test.net, test.client, test.server, 30'000);
+        REQUIRE(received);
+        CHECK(*received == pattern(30'000, 30'000));
+        CHECK(test.client->open);
+        CHECK(test.client->spaces[2].acked_submitting.empty());
+    }
+    SUBCASE("an ACK names a packet whose write then fails")
+    {
+        test.net.run_for(200ms);
+        bool fail_next = true;
+        writer.result = [&](const core::outgoing_packet& packet)
+        {
+            if (fail_next && packet.quic && packet.quic->paced)
+            {
+                fail_next = false;
+                return core::output_result::failed;
+            }
+            return core::output_result::sent;
+        };
+        auto out = open_stream(test.client);
+        REQUIRE(out);
+        const auto data = pattern(1000, 1);
+        REQUIRE(write_some(*out, data, 0, false) == data.size());
+        REQUIRE(test.net.run_until([&] { return !fail_next; }, 1s));
+        // The packet never left, but an ACK names it before its write reports the failure.
+        auto& c = *test.client;
+        REQUIRE(c.spaces[2].submitting.size() == 1);
+        const auto number = c.spaces[2].submitting.front();
+        wire::ack_frame forged;
+        forged.ranges = {{number, number}};
+        c.ack<false>(kind::application, forged, true);
+        test.net.run_for(60ms);
+        // The STREAM data was never taken as delivered, and the connection closed with PROTOCOL_VIOLATION.
+        CHECK(out->data->acknowledged == 0);
+        CHECK_FALSE(c.open);
+        CHECK(transport_error(c.failure) == 10);
+    }
+}
+
+namespace
+{
+// A congestion controller whose window the test sets.
+struct adjustable_window
+{
+    static inline std::uint64_t window = std::uint64_t{1} << 20;
+
+    void on_packet_sent(const pace::quic::cc::sample&)
+    {
+    }
+
+    void on_ack(const pace::quic::cc::sample&)
+    {
+    }
+
+    void on_loss(const pace::quic::cc::sample&)
+    {
+    }
+
+    void on_persistent_congestion(const pace::quic::cc::sample&)
+    {
+    }
+
+    std::uint64_t congestion_window() const
+    {
+        return window;
+    }
+
+    std::uint64_t pacing_rate() const
+    {
+        return std::uint64_t{100} * 1000 * 1000;
+    }
+};
+
+struct adjustable_policies : quic::default_policies
+{
+    using congestion_control = adjustable_window;
+};
+} // namespace
+
+TEST_CASE("a QUIC packet the socket deferred is checked against the congestion window when retried")
+{
+    quic_node::options adjustable;
+    adjustable.make_path = pace::quic::detail::engine_access::factory<adjustable_policies>().path;
+    pair test(1, {}, {}, {}, adjustable);
+    REQUIRE(test.handshake());
+    const auto port = test.client_node->port;
+    auto& writer = test.client_node->writer_of(port);
+    auto out = open_stream(test.client);
+    REQUIRE(out);
+    const auto data = pattern(100'000, 7);
+    std::size_t offset = 0;
+    writer.blocked = true;
+    offset = write_some(*out, data, offset);
+    test.net.run_for(5ms);
+    // The window shrinks while the writer waits for the socket: what it holds may no longer leave.
+    adjustable_window::window = 0;
+    test.net.record = true;
+    const auto resumed = test.net.now();
+    test.client_node->unblock(port);
+    test.net.settle();
+    CHECK(
+        std::ranges::none_of(
+            test.net.sent,
+            [&](const datagram& d)
+            { return d.from.port == client_address.port && d.sent >= resumed && d.bytes.size() > 200; }
+        )
+    );
+    adjustable_window::window = std::uint64_t{1} << 20;
+    std::shared_ptr<core::stream_state> in;
+    buffer received;
+    REQUIRE(test.net.run_until(
+        [&]
+        {
+            if (offset < data.size())
+            {
+                offset = write_some(*out, data, offset);
+            }
+            if (!in)
+            {
+                in = accept_stream(test.server);
+            }
+            return in && read_all(*in, received);
+        }
+    ));
+    CHECK(received == data);
+}
+
+TEST_CASE("a QUIC writer stall neither runs probe timeouts nor frees a second burst")
+{
+    pair test;
+    REQUIRE(test.handshake());
+    REQUIRE(transfer(test.net, test.client, test.server, 300'000));
+    auto& c = *test.client;
+    const auto port = test.client_node->port;
+    auto& writer = test.client_node->writer_of(port);
+    SUBCASE("a stalled writer holds a small write for seconds")
+    {
+        writer.blocked = true;
+        auto out = open_stream(test.client);
+        REQUIRE(out);
+        const auto data = pattern(1000, 3);
+        REQUIRE(write_some(*out, data, 0) == data.size());
+        // Probe timeouts would expire every few tens of milliseconds and admit probes into the blocked queue.
+        test.net.run_for(3s);
+        CHECK(c.backoff == 0);
+        test.client_node->unblock(port);
+        std::shared_ptr<core::stream_state> in;
+        buffer received;
+        REQUIRE(test.net.run_until(
+            [&]
+            {
+                if (!in)
+                {
+                    in = accept_stream(test.server);
+                }
+                return in && read_all(*in, received);
+            }
+        ));
+        CHECK(received == data);
+        CHECK(c.backoff == 0);
+    }
+    SUBCASE("a stalled writer releases its queue in one burst, not two")
+    {
+        auto out = open_stream(test.client);
+        REQUIRE(out);
+        const auto data = pattern(2'000'000, 5);
+        std::size_t offset = write_some(*out, data, 0);
+        REQUIRE(test.net.run_until(
+            [&]
+            {
+                offset = write_some(*out, data, offset);
+                return c.traffic.bytes_sent > 500'000;
+            }
+        ));
+        writer.blocked = true;
+        test.net.run_until(
+            [&]
+            {
+                offset = write_some(*out, data, offset);
+                return false;
+            },
+            200ms
+        );
+        test.net.record = true;
+        const auto resumed = test.net.now();
+        test.client_node->unblock(port);
+        test.net.settle();
+        // The queue holds at most one pacing burst (12,000 bytes) of datagrams, which leave at once; what follows is
+        // paced from then on. Pacing from before the stall would release another burst at once.
+        const auto burst = sent_at(test.net, client_address, resumed);
+        MESSAGE("datagrams at the end of the stall: " << burst);
+        CHECK(burst <= 13);
+    }
+}
+
+TEST_CASE("resetting QUIC streams with data in flight returns their send buffer at once")
+{
+    pair test;
+    REQUIRE(test.handshake());
+    auto& c = *test.client;
+    std::vector<std::shared_ptr<core::stream_state>> streams;
+    const auto data = pattern(60'000, 9);
+    for (unsigned i = 0; i < 8; ++i)
+    {
+        streams.push_back(open_stream(test.client));
+        REQUIRE(streams.back());
+        REQUIRE(write_some(*streams.back(), data, 0, i % 2 == 0) == data.size());
+    }
+    REQUIRE(c.buffered_send == 8 * data.size());
+    test.net.run_for(25ms);
+    // Drop the odd streams without finishing them: each is reset, with data queued and in flight.
+    std::uint64_t kept{};
+    for (unsigned i = 1; i < streams.size(); i += 2)
+    {
+        streams[i].reset();
+    }
+    for (unsigned i = 0; i < streams.size(); i += 2)
+    {
+        kept += streams[i]->data->unsettled;
+    }
+    CHECK(c.buffered_send == kept);
+    // The finished streams arrive whole; the reset ones end with RESET_STREAM.
+    std::vector<std::shared_ptr<core::stream_state>> incoming;
+    std::map<std::uint64_t, buffer> received;
+    unsigned complete = 0, reset = 0;
+    REQUIRE(test.net.run_until(
+        [&]
+        {
+            while (auto in = accept_stream(test.server))
+            {
+                incoming.push_back(std::move(in));
+            }
+            complete = reset = 0;
+            for (const auto& in : incoming)
+            {
+                if (in->data->peer_reset)
+                {
+                    ++reset;
+                    continue;
+                }
+                auto& bytes = received[in->data->id];
+                complete += read_all(*in, bytes);
+            }
+            return complete == 4 && reset == 4;
+        }
+    ));
+    for (const auto& [id, bytes] : received)
+    {
+        if (id % 8 == 0)
+        {
+            CHECK(bytes == data);
+        }
+    }
+    REQUIRE(test.net.run_until([&] { return c.buffered_send == 0; }));
+    CHECK(c.open);
+}
+
+TEST_CASE("QUIC flow-control windows and stream limits follow the transport options")
+{
+    quic::transport_options small;
+    small.initial_max_data = 64 * 1024;
+    small.max_data_window = 64 * 1024;
+    small.initial_max_stream_data = 16 * 1024;
+    small.max_stream_data_window = 16 * 1024;
+    small.initial_max_streams_bidi = 3;
+    small.initial_max_streams_uni = 1;
+    pair test(1, small, {});
+    REQUIRE(test.handshake());
+    auto& c = *test.client;
+    CHECK(c.remote.max_data == 64 * 1024);
+    CHECK(c.remote.bidi_local == 16 * 1024);
+    CHECK(c.remote.bidi_remote == 16 * 1024);
+    CHECK(c.remote.uni == 16 * 1024);
+    CHECK(c.remote.max_bidi == 3);
+    CHECK(c.remote.max_uni == 1);
+    // The client's own defaults bound what the server may send it.
+    CHECK(test.server->remote.max_data == quic::transport_options{}.initial_max_data);
+    CHECK(test.server->remote.max_bidi == 64);
+    // A transfer proceeds in 16 KiB windows that never grow.
+    const auto received = transfer(test.net, test.client, test.server, 200'000);
+    REQUIRE(received);
+    CHECK(*received == pattern(200'000, 200'000));
+    CHECK(test.server->window.size == 64 * 1024);
+    for (const auto& [id, s] : test.server->streams)
+    {
+        CHECK(s->window.size == 16 * 1024);
+    }
+    // Three bidirectional streams in all, the transfer's included, and one unidirectional.
+    std::vector<std::shared_ptr<core::stream_state>> open;
+    for (unsigned i = 0; i < 2; ++i)
+    {
+        open.push_back(open_stream(test.client));
+        REQUIRE(open.back());
+    }
+    CHECK_FALSE(open_stream(test.client));
+    open.push_back(open_stream(test.client, quic::stream_type::unidirectional));
+    CHECK(open.back());
+    CHECK_FALSE(open_stream(test.client, quic::stream_type::unidirectional));
+
+    // A larger send buffer: one write takes up to the stream window.
+    quic::transport_options large;
+    large.initial_max_stream_data = 1024 * 1024;
+    large.max_stream_data_window = 4 * 1024 * 1024;
+    large.initial_max_data = 8 * 1024 * 1024;
+    large.max_data_window = 32 * 1024 * 1024;
+    pair wide(2, large, large);
+    REQUIRE(wide.handshake());
+    auto out = open_stream(wide.client);
+    REQUIRE(out);
+    const auto data = pattern(2'000'000, 4);
+    CHECK(write_some(*out, data, 0) == 1024 * 1024);
+}
+
+TEST_CASE("QUIC rejects flow-control, stream-limit and min_ack_delay options out of range")
+{
+    const auto rejects = [](auto change)
+    {
+        quic::transport_options options;
+        change(options);
+        CHECK_THROWS_AS(core::configuration(keys().client, role::client, options), std::invalid_argument);
+    };
+    rejects([](auto& o) { o.initial_max_data = 1199; });
+    rejects([](auto& o) { o.initial_max_stream_data = 0; });
+    rejects([](auto& o) { o.max_data_window = o.initial_max_data - 1; });
+    rejects([](auto& o) { o.max_stream_data_window = o.initial_max_stream_data - 1; });
+    rejects([](auto& o) { o.max_data_window = std::uint64_t{1} << 62; });
+    rejects([](auto& o) { o.initial_max_streams_bidi = (std::uint64_t{1} << 60) + 1; });
+    rejects([](auto& o) { o.initial_max_streams_uni = (std::uint64_t{1} << 60) + 1; });
+    rejects([](auto& o) { o.min_ack_delay = std::chrono::microseconds(0); });
+    rejects([](auto& o) { o.min_ack_delay = std::chrono::microseconds(25'001); });
+    quic::transport_options edge;
+    edge.initial_max_data = edge.initial_max_stream_data = 1200;
+    edge.max_data_window = edge.max_stream_data_window = wire::maximum;
+    edge.initial_max_streams_bidi = edge.initial_max_streams_uni = std::uint64_t{1} << 60;
+    edge.min_ack_delay = 25ms;
+    CHECK_NOTHROW(core::configuration(keys().client, role::client, edge));
+    edge.min_ack_delay.reset();
+    CHECK_NOTHROW(core::configuration(keys().client, role::client, edge));
+}
+
+TEST_CASE("a QUIC receiver follows the ACK_FREQUENCY and IMMEDIATE_ACK frames of draft-ietf-quic-ack-frequency-14")
+{
+    pair test;
+    REQUIRE(test.handshake());
+    REQUIRE(transfer(test.net, test.server, test.client, 10'000));
+    auto& server = *test.server;
+    auto& client = *test.client;
+    REQUIRE(client.local.min_ack_delay == 1000U);
+    REQUIRE(server.remote.min_ack_delay == 1000U);
+    test.net.run_for(100ms);
+    test.net.record = true;
+    const auto acks_after = [&](unsigned packets, core::buffer frame = {})
+    {
+        test.net.sent.clear();
+        const auto start = test.net.now();
+        elicit(test.net, server, packets, std::move(frame));
+        // Past the arrival of the last packet, before any delayed ACK.
+        test.net.run_until([&] { return test.net.now() >= start + 10ms + packets * 100us + 500us; });
+        return sent_since(test.net, client_address, start);
+    };
+    // RFC 9000: every second ack-eliciting packet, and any packet after a gap.
+    CHECK(acks_after(5) >= 2);
+    test.net.run_for(100ms);
+    // At most four unacknowledged ack-eliciting packets, and no reordering trigger.
+    server.enqueue(kind::application, wire::encode(wire::ack_frequency_frame{1, 4, 2000, 0}));
+    test.net.run_for(100ms);
+    CHECK(client.ack_rate.received_sequence == 1U);
+    CHECK(client.ack_rate.threshold == 4);
+    CHECK(client.ack_rate.max_delay == 2ms);
+    CHECK(acks_after(5) == 1);
+    test.net.run_for(100ms);
+    // The requested max ack delay bounds a lone packet's wait.
+    {
+        test.net.sent.clear();
+        const auto start = test.net.now();
+        elicit(test.net, server, 1);
+        test.net.run_until([&] { return sent_since(test.net, client_address, start) > 0; });
+        CHECK(test.net.now() - start <= 10ms + 100us + 2ms);
+    }
+    test.net.run_for(100ms);
+    // IMMEDIATE_ACK asks for an ACK at once.
+    CHECK(acks_after(1, wire::encode(wire::immediate_ack_frame{})) == 1);
+    test.net.run_for(100ms);
+    // An older sequence number is ignored.
+    server.enqueue(kind::application, wire::encode(wire::ack_frequency_frame{0, 0, 25000, 1}));
+    test.net.run_for(100ms);
+    CHECK(client.ack_rate.threshold == 4);
+    // A Requested Max Ack Delay below the advertised min_ack_delay is a PROTOCOL_VIOLATION.
+    server.enqueue(kind::application, wire::encode(wire::ack_frequency_frame{2, 1, 999, 1}));
+    REQUIRE(test.net.run_until([&] { return !client.open; }));
+    CHECK(transport_error(client.failure) == 10);
+}
+
+TEST_CASE("an endpoint that does not advertise min_ack_delay rejects ACK Frequency frames")
+{
+    quic::transport_options none;
+    none.min_ack_delay.reset();
+    pair test(1, {}, none);
+    REQUIRE(test.handshake());
+    CHECK_FALSE(test.client->local.min_ack_delay);
+    CHECK_FALSE(test.server->remote.min_ack_delay);
+    SUBCASE("ACK_FREQUENCY")
+    {
+        test.server->enqueue(kind::application, wire::encode(wire::ack_frequency_frame{0, 1, 25000, 1}));
+    }
+    SUBCASE("IMMEDIATE_ACK")
+    {
+        test.server->enqueue(kind::application, wire::encode(wire::immediate_ack_frame{}));
+    }
+    REQUIRE(test.net.run_until([&] { return !test.client->open; }));
+    CHECK(transport_error(test.client->failure) == 10);
+}
+
+TEST_CASE("a QUIC receiver with a reordering threshold acknowledges gaps the sender could declare lost")
+{
+    // draft-ietf-quic-ack-frequency-14, Section 6.2.1, with a Reordering Threshold of 3.
+    core::packet_space s;
+    const auto now = core::clock::now();
+    const auto receive = [&](std::uint64_t number)
+    {
+        REQUIRE(s.remember(number, now));
+        return s.reordered(number, 3);
+    };
+    CHECK_FALSE(receive(0));
+    CHECK_FALSE(receive(1));
+    CHECK_FALSE(receive(3)); // 2 is missing: 3 - 2 < 3.
+    CHECK_FALSE(receive(4));
+    CHECK(receive(5)); // 5 - 2 >= 3: the sender may declare 2 lost.
+    s.sent_ack();
+    CHECK(s.largest_reported == 5);
+    CHECK_FALSE(receive(6));
+    CHECK_FALSE(receive(7));
+    CHECK(receive(2)); // 2 <= 5 - 3: the sender may have declared it lost already.
+    s.sent_ack();
+    CHECK_FALSE(receive(9)); // 8 is missing, but above Largest Reported Missing by less than the threshold.
+    CHECK_FALSE(receive(10));
+    CHECK(receive(11));
+}
+
+TEST_CASE("a QUIC sender asks for fewer ACKs during a bulk transfer when request_ack_frequency is set")
+{
+    const auto run = [](bool request)
+    {
+        quic::transport_options sender;
+        sender.request_ack_frequency = request;
+        pair test(1, sender, {});
+        REQUIRE(test.handshake());
+        test.net.record = true;
+        const auto start = test.net.now();
+        const auto received = transfer(test.net, test.server, test.client, 3'000'000);
+        REQUIRE(received);
+        CHECK(*received == pattern(3'000'000, 3'000'000));
+        CHECK(test.server->open);
+        if (request)
+        {
+            const auto& rate = test.client->ack_rate;
+            REQUIRE(rate.received_sequence);
+            CHECK(rate.threshold > 1);
+            CHECK(rate.threshold <= 9);
+            CHECK(rate.reordering == 3);
+            CHECK(rate.max_delay >= 1ms);
+            CHECK(rate.max_delay <= 25ms);
+            CHECK(test.server->ack_rate.reduced());
+        }
+        else
+        {
+            CHECK_FALSE(test.client->ack_rate.received_sequence);
+        }
+        return std::pair{sent_since(test.net, client_address, start), test.net.now() - start};
+    };
+    const auto [acks_off, time_off] = run(false);
+    const auto [acks_on, time_on] = run(true);
+    MESSAGE(
+        "client datagrams: " << acks_off << " without, " << acks_on << " with ACK_FREQUENCY; transfer "
+                             << std::chrono::duration_cast<microseconds>(time_off).count() << " us and "
+                             << std::chrono::duration_cast<microseconds>(time_on).count() << " us"
+    );
+    CHECK(acks_on * 2 < acks_off);
+}
+
+TEST_CASE("a QUIC RESET_STREAM_AT delivers its reliable bytes before the peer reads the reset")
+{
+    for (std::uint64_t seed = 1; seed <= 4; ++seed)
+    {
+        INFO("seed " << seed);
+        pair test(seed);
+        REQUIRE(test.handshake());
+        REQUIRE(test.client->remote.reset_stream_at);
+        REQUIRE(test.server->remote.reset_stream_at);
+        test.net.defaults.loss = 0.05 * static_cast<double>(seed - 1);
+        auto& c = *test.client;
+        auto out = open_stream(test.client);
+        REQUIRE(out);
+        const auto data = pattern(150'000, 11);
+        REQUIRE(write_some(*out, data, 0, false) == data.size());
+        test.net.run_for(30ms);
+        std::uint64_t reliable = 60'000;
+        c.reset_sending(*out->data, 9, reliable);
+        SUBCASE("one Reliable Size")
+        {
+        }
+        SUBCASE("a lower Reliable Size follows")
+        {
+            test.net.run_for(5ms);
+            reliable = 20'000;
+            c.reset_sending(*out->data, 9, reliable);
+            // A higher one is ignored.
+            c.reset_sending(*out->data, 9, 50'000);
+            CHECK(out->data->reliable_size == reliable);
+        }
+        CHECK_THROWS_AS(write_some(*out, data, 0), std::system_error);
+        // The server reads the reliable bytes, then the reset.
+        std::shared_ptr<core::stream_state> in;
+        buffer received;
+        bool reset = false;
+        REQUIRE(test.net.run_until(
+            [&]
+            {
+                if (!in)
+                {
+                    in = accept_stream(test.server);
+                }
+                if (in && !reset)
+                {
+                    try
+                    {
+                        read_all(*in, received);
+                    }
+                    catch (const std::system_error& e)
+                    {
+                        CHECK(e.code() == std::errc::operation_canceled);
+                        reset = true;
+                    }
+                }
+                return reset;
+            },
+            120s
+        ));
+        CHECK(in->data->peer_reset == 9U);
+        // At least the reliable bytes; the server may have read further before a lower Reliable Size arrived.
+        REQUIRE(received.size() >= reliable);
+        CHECK(received.size() <= 60'000);
+        CHECK(std::equal(received.begin(), received.end(), data.begin()));
+        // Everything the client buffered returns, and both ends forget the stream.
+        REQUIRE(test.net.run_until([&] { return c.buffered_send == 0 && out->data->acknowledged >= reliable; }, 60s));
+        CHECK(c.open);
+        CHECK(test.server->open);
+        out.reset();
+        in.reset();
+        REQUIRE(test.net.run_until([&] { return c.streams.empty() && test.server->streams.empty(); }, 60s));
+    }
+}
+
+TEST_CASE("STOP_SENDING lowers a QUIC RESET_STREAM_AT to a RESET_STREAM")
+{
+    pair test;
+    REQUIRE(test.handshake());
+    auto& c = *test.client;
+    auto out = open_stream(test.client);
+    REQUIRE(out);
+    const auto data = pattern(200'000, 2);
+    REQUIRE(write_some(*out, data, 0, false) == data.size());
+    test.net.run_for(15ms);
+    c.reset_sending(*out->data, 4, 150'000);
+    std::shared_ptr<core::stream_state> in;
+    REQUIRE(test.net.run_until(
+        [&]
+        {
+            in = in ? in : accept_stream(test.server);
+            return in != nullptr;
+        }
+    ));
+    // The server stops reading: the client sends no more than it already has, and resets with the same code.
+    in.reset();
+    REQUIRE(test.net.run_until([&] { return out->data->reliable_size == 0 && out->data->peer_stop; }));
+    CHECK(out->data->reset_code == 4U);
+    REQUIRE(test.net.run_until([&] { return c.buffered_send == 0; }));
+    CHECK(c.open);
+    CHECK(test.server->open);
+}
+
+TEST_CASE("a QUIC peer that changes the error code of a stream reset violates STREAM_STATE")
+{
+    pair test;
+    REQUIRE(test.handshake());
+    auto out = open_stream(test.client);
+    REQUIRE(out);
+    const auto data = pattern(10'000, 3);
+    REQUIRE(write_some(*out, data, 0, false) == data.size());
+    test.client->enqueue(
+        kind::application,
+        wire::encode(wire::reset_stream_at_frame{out->data->id, 1, data.size(), 5000})
+    );
+    test.client->enqueue(kind::application, wire::encode(wire::reset_stream_frame{out->data->id, 2, data.size()}));
+    REQUIRE(test.net.run_until([&] { return !test.server->open; }));
+    CHECK(transport_error(test.server->failure) == 5);
 }

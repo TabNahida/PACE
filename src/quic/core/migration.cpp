@@ -333,7 +333,7 @@ void connection_state::abandon_path()
     if (owner->alternate && p->socket == owner->alternate)
     {
         owner->alternate.reset();
-        owner->host->release(p->socket);
+        owner->retire_port(p->socket, now() + probe_interval(*this));
     }
     if (p->cid != current_id)
     {
@@ -370,7 +370,7 @@ void connection_state::activate_path()
     {
         auto old = std::exchange(owner->port, p->socket);
         owner->alternate.reset();
-        owner->host->release(old);
+        owner->retire_port(std::move(old), now() + probe_interval(*this));
     }
     active_route_id = p->id;
     if (!p->incoming_cid.empty())

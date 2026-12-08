@@ -149,7 +149,58 @@ bool packet_space::remember(std::uint64_t n, stamp now, unsigned ecn)
     return true;
 }
 
-buffer packet_space::ack_frame(stamp now, std::optional<std::uint32_t> path_id, std::size_t limit) const
+void packet_space::sent_ack()
+{
+    ack_at = never;
+    eliciting = 0;
+    if (!received.empty())
+    {
+        largest_reported = received.rbegin()->second;
+        reported = true;
+    }
+}
+
+bool packet_space::reordered(std::uint64_t number, std::uint64_t threshold) const
+{
+    // Largest Acked - Reordering Threshold: the peer may already have declared this packet lost.
+    if (reported && largest_reported >= threshold && number <= largest_reported - threshold)
+    {
+        return true;
+    }
+    // The smallest Unreported Missing packet: the first gap above Largest Reported Missing, or above everything this
+    // space still remembers.
+    const auto largest = received.rbegin()->second;
+    auto missing = std::max(floor, reported && largest_reported >= threshold ? largest_reported - threshold + 1 : 0);
+    if (auto after = received.upper_bound(missing); after != received.begin() && std::prev(after)->second >= missing)
+    {
+        missing = std::prev(after)->second + 1;
+    }
+    return missing < largest && largest - missing >= threshold;
+}
+
+bool packet_space::complete_submission(std::uint64_t number)
+{
+    const auto submitted = std::ranges::find(submitting, number);
+    if (submitted == submitting.end())
+    {
+        return false;
+    }
+    submitting.erase(submitted);
+    const auto acked = std::ranges::find(acked_submitting, number);
+    if (acked == acked_submitting.end())
+    {
+        return false;
+    }
+    acked_submitting.erase(acked);
+    return true;
+}
+
+buffer packet_space::ack_frame(
+    stamp now,
+    std::optional<std::uint32_t> path_id,
+    std::size_t limit,
+    std::size_t* delay_field
+) const
 {
     auto it = received.rbegin();
     if (it == received.rend())
@@ -171,7 +222,16 @@ buffer packet_space::ack_frame(stamp now, std::optional<std::uint32_t> path_id, 
         wire::varint(result, *path_id);
     }
     wire::varint(result, it->second);
-    wire::varint(result, static_cast<std::uint64_t>(delay) / 8);
+    if (delay_field)
+    {
+        // A two-byte varint holds up to 131 ms, past any max_ack_delay a peer counts (RFC 9002, Section 5.3).
+        *delay_field = result.size();
+        wire::integer(result, 2, 0x4000 | std::min<std::uint64_t>(static_cast<std::uint64_t>(delay) / 8, 0x3fff));
+    }
+    else
+    {
+        wire::varint(result, static_cast<std::uint64_t>(delay) / 8);
+    }
     // At most 64 ranges are retained, so the additional range count takes one byte.
     const auto range_count = result.size();
     result.push_back(std::byte{0});
@@ -222,6 +282,7 @@ item connection_state::enqueue(
         send_allocator<transmission>{},
         transmission{std::move(data), std::move(stream), count, offset, fin}
     );
+    content->order = frames_queued++;
     space(level).pending.push_back(content);
     schedule();
     return content;
@@ -245,6 +306,7 @@ void connection_state::discard(kind level)
     if (level == kind::early)
     {
         reset.awaiting_send = std::move(s.awaiting_send);
+        reset.submitting = std::move(s.submitting);
         reset.skipped = std::move(s.skipped);
         reset.skipped_floor = s.skipped_floor;
     }
@@ -274,7 +336,17 @@ namespace
 {
 bool can_retransmit(const item& content)
 {
-    return content && !content->unreliable && !content->done && !content->queued;
+    if (!content || content->unreliable || content->done || content->queued)
+    {
+        return false;
+    }
+    // Retransmission is the loss and probe path: check every STREAM frame for a reset of its stream.
+    if (content->abandoned())
+    {
+        content->done = true;
+        return false;
+    }
+    return true;
 }
 
 void retransmit(packet_space& s, const item& content)
@@ -428,6 +500,12 @@ void connection_state::send_pending_pto(std::uint32_t id)
             {
                 probe = pto_ping();
             }
+            // A peer asked to acknowledge less often is asked to acknowledge the probe at once.
+            if (level == kind::application && !id && ack_rate.reduced()
+                && probe->data.size() + 1 + short_header_budget <= send_mtu(id))
+            {
+                probe = immediate_probe(probe);
+            }
             const bool admitted = id ? send_on<tracing>(id, probe->data, probe, packet_probe::pto)
                                      : send_packet<tracing>(level, probe->data, probe, nullptr, {}, packet_probe::pto);
             if (!admitted)
@@ -540,6 +618,11 @@ void connection_state::output_submitted(const queued_packet& packet, std::uint32
         {
             return;
         }
+        s.submitting.push_back(packet.number);
+        if (recovery_for(id).stalled_since != never)
+        {
+            resume_output(s, id, now());
+        }
         if (!s.sent.empty() && s.largest_ack && packet.number <= *s.largest_ack)
         {
             // A later packet can be acknowledged while this binding is still waiting.
@@ -556,6 +639,45 @@ void connection_state::output_submitted(const queued_packet& packet, std::uint32
     }
 }
 
+void connection_state::resume_output(packet_space& s, std::uint32_t id, stamp now)
+{
+    auto& r = recovery_for(id);
+    const auto since = std::exchange(r.stalled_since, never);
+    if (now - since < micros(1000))
+    {
+        return; // Within the timer granularity: nothing to correct.
+    }
+    // The datagrams that waited leave now, as one burst at most: pace from here, not from when they were built, so
+    // that the credit of the stall is not spent again on the next flight (RFC 9002, Section 7.7).
+    const auto& binding = controller_for(id);
+    const auto rate = std::max<std::uint64_t>(1, binding.rate(binding.controller));
+    r.next_send =
+        std::max(r.next_send, now + pacing_interval(r.queued_bytes, rate) - pacing_interval(pacing_burst, rate));
+    // They are sent now for the probe timer, RTT samples and time-threshold loss detection too.
+    bool moved = false;
+    const auto restart = [&](std::uint64_t number)
+    {
+        if (s.sent.contains(number))
+        {
+            s.sent.at(number).time = now;
+            moved = true;
+        }
+    };
+    for (const auto number : s.awaiting_send)
+    {
+        restart(number);
+    }
+    for (const auto number : s.submitting)
+    {
+        restart(number);
+    }
+    if (moved)
+    {
+        s.last_sent = std::max(s.last_sent, now);
+    }
+    schedule();
+}
+
 void connection_state::output_deferred(const queued_packet& packet, std::uint32_t id)
 {
     if (packet.generation < send_space_generation)
@@ -570,6 +692,15 @@ void connection_state::output_deferred(const queued_packet& packet, std::uint32_
     }
     auto& awaiting = s.awaiting_send;
     awaiting.insert(std::ranges::lower_bound(awaiting, packet.number), packet.number);
+    std::erase(s.submitting, packet.number);
+    // The writer waits for the socket: hold the probe timer until it writes again. The ACKs sealed into this packet
+    // and those queued behind it report delays that end now: they are sent anew when the writer resumes.
+    auto& r = recovery_for(id);
+    if (r.stalled_since == never)
+    {
+        r.stalled_since = now();
+        ++r.stalls;
+    }
     if (packet.purpose == packet_probe::mtu)
     {
         auto& mtu = recovery_for(id).pmtu;
@@ -592,6 +723,12 @@ void connection_state::output_finished(const queued_packet& packet, std::uint32_
             schedule();
         }
     }
+    if (r.stalled_since != never)
+    {
+        // The writer gave the packet up rather than submit it: it no longer waits.
+        r.stalled_since = never;
+        schedule();
+    }
     if (!open || packet.generation < send_space_generation)
     {
         return;
@@ -603,6 +740,23 @@ void connection_state::output_finished(const queued_packet& packet, std::uint32_
             space(packet.level).skip(packet.number);
         }
         return;
+    }
+    auto& space_of = id ? application_space(id) : space(packet.level);
+    if (space_of.complete_submission(packet.number))
+    {
+        // An ACK named this packet while its write was in progress. A cancelled write may still have left; any other
+        // failure means the peer acknowledged a packet that never left (RFC 9000, Section 13.1).
+        if (result != output_result::sent && result != output_result::interrupted)
+        {
+            fail(std::make_exception_ptr(wire::error(10, "QUIC ACK for an unsent packet")));
+            return;
+        }
+        if (space_of.sent.contains(packet.number))
+        {
+            acknowledge_sent(packet.level, space_of, packet.number, id, true, now());
+            schedule();
+        }
+        result = output_result::sent;
     }
     if (result == output_result::sent)
     {
@@ -756,7 +910,9 @@ void connection_state::detect_loss(packet_space& s, stamp now, std::uint32_t id)
     for (auto it = s.sent.begin(); it != s.sent.end() && it->first <= *s.largest_ack;)
     {
         const auto pending = has_pending ? std::ranges::lower_bound(s.awaiting_send, it->first) : s.awaiting_send.end();
-        if (pending != s.awaiting_send.end() && *pending == it->first)
+        if ((pending != s.awaiting_send.end() && *pending == it->first)
+            || (!s.acked_submitting.empty()
+                && std::ranges::find(s.acked_submitting, it->first) != s.acked_submitting.end()))
         {
             ++it;
             continue;
@@ -838,12 +994,73 @@ void connection_state::detect_loss(packet_space& s, stamp now, std::uint32_t id)
     }
 }
 
+void connection_state::acknowledge_sent(
+    kind level,
+    packet_space& s,
+    std::uint64_t number,
+    std::uint32_t id,
+    bool on_active_path,
+    stamp now
+)
+{
+    const auto it = s.sent.find(number);
+    if (it == s.sent.end())
+    {
+        return;
+    }
+    auto& transport = recovery_for(id);
+    const auto& binding = controller_for(id);
+    const auto& p = it->second;
+    transport.flight -= p.size;
+    transport.backoff = 0;
+    transport.pending_pto.reset();
+    resolve(p, loss_history::outcome::acknowledged, now, id);
+    if (id || (p.route_id == active_route_id && (on_active_path || has_validated_extra())))
+    {
+        if (transport.pmtu.large_losses && p.size >= transport.pmtu.smallest_loss)
+        {
+            transport.pmtu.large_losses = 0;
+        }
+        transport.delivered += p.size;
+        auto elapsed = std::max(now - p.delivery_time, p.time - p.delivery_sent);
+        auto interval = std::max(micros(1), std::chrono::duration_cast<micros>(elapsed));
+        const auto rate = static_cast<std::uint64_t>(
+            static_cast<double>(transport.delivered - p.delivered) * 1e6 / static_cast<double>(interval.count())
+        );
+        cc::sample event{
+            now,
+            p.time,
+            p.size,
+            transport.flight,
+            transport.delivered,
+            p.delivered,
+            rate,
+            transport.srtt,
+            transport.latest,
+            transport.validated_ecn,
+            p.limited
+        };
+        binding.ack(binding.controller, event);
+        if (log)
+        {
+            log->metrics(*this, id, p.time);
+        }
+        transport.last_delivery = now;
+        transport.last_delivery_sent = std::max(transport.last_delivery_sent, p.time);
+    }
+    if (level == kind::application && p.phase == sent_phase)
+    {
+        phase_acked = true;
+    }
+    settle(p.content);
+    s.sent.erase(it);
+}
+
 template <bool tracing>
 void connection_state::ack(kind level, const wire::ack_frame& f, bool on_active_path, std::uint32_t id)
 {
     auto& s = id ? paths.at(id).packets : space(level);
     auto& transport = recovery_for(id);
-    const auto& binding = controller_for(id);
     const auto largest = f.ranges.front().last;
     if (largest >= s.next
         || ((!s.skipped.empty() || (!s.awaiting_send.empty() && s.awaiting_send.front() <= largest))
@@ -926,98 +1143,33 @@ void connection_state::ack(kind level, const wire::ack_frame& f, bool on_active_
     {
         for (auto it = s.sent.lower_bound(r.first); it != s.sent.end() && it->first <= r.last;)
         {
-            const auto& p = it->second;
-            transport.flight -= p.size;
-            transport.backoff = 0;
-            transport.pending_pto.reset();
-            resolve(p, loss_history::outcome::acknowledged, now, id);
-            if (id || (p.route_id == active_route_id && (on_active_path || has_validated_extra())))
+            const auto number = it->first;
+            ++it;
+            if (!s.submitting.empty() && std::ranges::find(s.submitting, number) != s.submitting.end())
             {
-                if (transport.pmtu.large_losses && p.size >= transport.pmtu.smallest_loss)
+                // Its write has not completed: output_finished() settles it once the write reports its result.
+                if (std::ranges::find(s.acked_submitting, number) == s.acked_submitting.end())
                 {
-                    transport.pmtu.large_losses = 0;
+                    s.acked_submitting.push_back(number);
                 }
-                transport.delivered += p.size;
-                auto elapsed = std::max(now - p.delivery_time, p.time - p.delivery_sent);
-                auto interval = std::max(micros(1), std::chrono::duration_cast<micros>(elapsed));
-                const auto rate = static_cast<std::uint64_t>(
-                    static_cast<double>(transport.delivered - p.delivered) * 1e6 / static_cast<double>(interval.count())
-                );
-                cc::sample event{
-                    now,
-                    p.time,
-                    p.size,
-                    transport.flight,
-                    transport.delivered,
-                    p.delivered,
-                    rate,
-                    transport.srtt,
-                    transport.latest,
-                    transport.validated_ecn,
-                    p.limited
-                };
-                binding.ack(binding.controller, event);
-                if constexpr (tracing)
-                {
-                    if (log)
-                    {
-                        log->metrics(*this, id, p.time);
-                    }
-                }
-                transport.last_delivery = now;
-                transport.last_delivery_sent = std::max(transport.last_delivery_sent, p.time);
+                continue;
             }
-            if (level == kind::application && p.phase == sent_phase)
-            {
-                phase_acked = true;
-            }
-            settle(p.content);
-            it = s.sent.erase(it);
+            acknowledge_sent(level, s, number, id, on_active_path, now);
         }
     }
     detect_loss<tracing>(s, now, id);
 }
 
-void connection_state::abandon_output(const stream_buffer& stream)
+void connection_state::abandon_output(stream_buffer& stream)
 {
-    // Nothing is queued or in flight for a stream whose bytes, and FIN if it sent one, were all acknowledged:
-    // skip the scan of both queues, which a handle released after a completed exchange would otherwise pay.
+    // Nothing is queued or in flight for a stream whose bytes, and FIN if it sent one, were all acknowledged.
     if (stream.acknowledged == stream.total && (!stream.finish || stream.fin_acked))
     {
         return;
     }
-    const auto discard = [&](const auto& self, const item& content) -> void
-    {
-        if (!content || content->done)
-        {
-            return;
-        }
-        if (content->stream.lock().get() == &stream)
-        {
-            content->done = true;
-            buffered_send -= content->bytes;
-        }
-        for (const auto& part : content->parts)
-        {
-            self(self, part);
-        }
-    };
-    const auto discard_from = [&](const packet_space& packets)
-    {
-        for (const auto& content : packets.pending)
-        {
-            discard(discard, content);
-        }
-        for (const auto& [number, packet] : packets.sent)
-        {
-            discard(discard, packet.content);
-        }
-    };
-    discard_from(spaces[2]);
-    for (const auto& [id, path] : paths)
-    {
-        discard_from(path.packets);
-    }
+    buffered_send -= stream.unsettled;
+    stream.unsettled = 0;
+    abandon_floor = frames_queued;
 }
 
 std::pair<item, std::size_t> connection_state::bundle(const packet_space& s, std::size_t room) const
@@ -1031,7 +1183,7 @@ std::pair<item, std::size_t> connection_state::bundle(const packet_space& s, std
     for (; count < s.pending.size(); ++count)
     {
         const auto& next = s.pending[count];
-        if (next->done)
+        if (next->done || drop_abandoned(*next))
         {
             continue;
         }
@@ -1176,24 +1328,35 @@ void connection_state::flush()
         }
         auto send_due_ack = [&]
         {
-            if (!output_blocked && s.ack_at <= now && tx_level != kind::early
-                && send_packet<tracing>(
+            if (output_blocked || s.ack_at > now || tx_level == kind::early)
+            {
+                return;
+            }
+            // A 1-RTT ACK counts in its ACK Delay the time it waits for the socket. Behind other datagrams or a busy
+            // writer, its ACK Delay is written as the socket takes it, into a field wide enough for any wait.
+            const auto& port = *primary_port();
+            const bool restamp = level == kind::application && !port.transformed;
+            const bool behind = restamp && (port.writing || !port.packets.empty());
+            std::size_t delay_field = std::numeric_limits<std::size_t>::max();
+            auto frame = s.ack_frame(
+                now,
+                level == kind::application && multipath() ? std::optional<std::uint32_t>(0) : std::nullopt,
+                level == kind::initial ? initial_payload_limit() : std::numeric_limits<std::size_t>::max(),
+                behind ? &delay_field : nullptr
+            );
+            if (send_packet<tracing>(
                     level,
-                    s.ack_frame(
-                        now,
-                        level == kind::application && multipath() ? std::optional<std::uint32_t>(0) : std::nullopt,
-                        level == kind::initial ? initial_payload_limit() : std::numeric_limits<std::size_t>::max()
-                    ),
+                    frame,
                     {},
                     nullptr,
                     {},
                     packet_probe::none,
                     never,
-                    0
+                    0,
+                    restamp ? std::optional<std::size_t>(delay_field) : std::nullopt
                 ))
             {
-                s.ack_at = never;
-                s.eliciting = 0;
+                s.sent_ack();
             }
         };
         // Preserve application ACK priority when the socket has only one slot left.
@@ -1216,7 +1379,7 @@ void connection_state::flush()
         while (!s.pending.empty())
         {
             auto content = s.pending.front();
-            if (content->done)
+            if (content->done || drop_abandoned(*content))
             {
                 s.pending.pop_front();
                 continue;
@@ -1400,7 +1563,9 @@ void connection_state::refresh()
                  p.recovery.ecn_deadline,
                  mtu_deadline(id),
                  p.packets.loss_at,
-                 p.recovery.pending_pto ? never : probe_time(p.packets, pto(true, id), p.recovery.backoff)}
+                 p.recovery.pending_pto || p.recovery.stalled_since != never
+                     ? never
+                     : probe_time(p.packets, pto(true, id), p.recovery.backoff)}
             );
         }
     }
@@ -1441,7 +1606,9 @@ void connection_state::refresh()
             {
                 when = std::min(when, s.ack_at);
             }
-            if (!pending_pto && !s.sent.empty() && (level != kind::application || (confirmed && !zero_abandoned)))
+            // No probe timeout while the writer waits for the socket: nothing it holds has left yet.
+            if (!pending_pto && stalled_since == never && !s.sent.empty()
+                && (level != kind::application || (confirmed && !zero_abandoned)))
             {
                 when = std::min(when, s.last_sent + pto(level == kind::application) * (1U << std::min(backoff, 16U)));
             }
@@ -1589,7 +1756,7 @@ void connection_state::timeout()
             {
                 detect_loss<tracing>(s, now, id);
             }
-            if (r.pending_pto || probe_time(s, pto(true, id), r.backoff) > now)
+            if (r.pending_pto || r.stalled_since != never || probe_time(s, pto(true, id), r.backoff) > now)
             {
                 return;
             }
@@ -1618,7 +1785,7 @@ void connection_state::timeout()
             detect_loss<tracing>(s, now);
         }
         else if (
-            !pending_pto && key(level).tx && (level != kind::application || confirmed)
+            !pending_pto && stalled_since == never && key(level).tx && (level != kind::application || confirmed)
             && probe_time(s, pto(level == kind::application), backoff) <= now
         )
         {

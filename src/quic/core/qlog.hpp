@@ -79,7 +79,7 @@ private:
     void record(std::string);
     void event(std::string_view name, std::string_view data, std::optional<std::size_t> tuple = {});
     bool multipath_negotiated_{};
-    bool multipath_schema_{};
+    bool multipath_schema_{}, ack_frequency_schema_{};
     trace::qlog::writer write_;
     // The connection's host tells the time of each event.
     const core_host* host_{};

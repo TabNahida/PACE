@@ -274,14 +274,15 @@ bool local_resource_error(const std::error_code& error)
 std::size_t send_batch(engine& owner, local_port& port, udp::batch_mode mode)
 {
     const auto& socket = engine::binding(port);
-    const auto& packets = port.packets;
+    // live() may seal a packet whose ACK Delay waited for the socket.
+    auto& packets = port.packets;
     if (!socket.native_udp)
     {
         return 0;
     }
     std::array<udp::batch_output, udp::max_gso_segments> batch;
     std::size_t count = 0;
-    for (const auto& packet : packets)
+    for (auto& packet : packets)
     {
         if (count == batch.size() || packet.slice.header_key)
         {

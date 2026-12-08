@@ -9,7 +9,8 @@
 #include <variant>
 #include <vector>
 
-// QUIC frames, one type per frame (RFC 9000 Section 19, RFC 9221 DATAGRAM, RFC 10069 multipath).
+// QUIC frames, one type per frame (RFC 9000 Section 19, RFC 9221 DATAGRAM, RFC 10069 multipath,
+// draft-ietf-quic-ack-frequency, draft-ietf-quic-reliable-stream-reset).
 //
 // Each frame type T provides:
 //   static constexpr std::uint64_t first, last   the frame type codes it covers;
@@ -555,6 +556,62 @@ struct path_cids_blocked_frame
     void write(buffer&) const;
 };
 
+// draft-ietf-quic-reliable-stream-reset-11, Section 4: RESET_STREAM that still delivers the first `reliable_size`
+// bytes. A Reliable Size above the Final Size is a FRAME_ENCODING_ERROR.
+struct reset_stream_at_frame
+{
+    static constexpr std::uint64_t first = 0x24, last = 0x24;
+    static constexpr bool ack_eliciting = true, probing = false;
+    std::uint64_t stream_id{}, error{}, final_size{}, reliable_size{};
+
+    static constexpr bool permitted(kind level, std::uint64_t type)
+    {
+        return levels::zero_or_one_rtt(level, type);
+    }
+
+    static reset_stream_at_frame read(reader&, std::uint64_t);
+    void write(buffer&) const;
+};
+
+// draft-ietf-quic-ack-frequency-14, Section 4: asks the peer to change how often it acknowledges. Its frame type is
+// still provisional.
+struct ack_frequency_frame
+{
+    static constexpr std::uint64_t first = 0xaf, last = 0xaf;
+    static constexpr bool ack_eliciting = true, probing = false;
+    std::uint64_t sequence{};
+    // The peer acknowledges once it holds more unacknowledged ack-eliciting packets than this.
+    std::uint64_t threshold{};
+    // Requested Max Ack Delay, in microseconds.
+    std::uint64_t max_delay{};
+    // The out-of-order distance that triggers an immediate acknowledgement; 0 never does.
+    std::uint64_t reordering{};
+
+    // Not in 0-RTT (Section 4); a handshake packet cannot carry it either.
+    static constexpr bool permitted(kind level, std::uint64_t type)
+    {
+        return levels::one_rtt(level, type);
+    }
+
+    static ack_frequency_frame read(reader&, std::uint64_t);
+    void write(buffer&) const;
+};
+
+// draft-ietf-quic-ack-frequency-14, Section 5: asks the peer to acknowledge at once.
+struct immediate_ack_frame
+{
+    static constexpr std::uint64_t first = 0x1f, last = 0x1f;
+    static constexpr bool ack_eliciting = true, probing = false;
+
+    static constexpr bool permitted(kind level, std::uint64_t type)
+    {
+        return levels::one_rtt(level, type);
+    }
+
+    static immediate_ack_frame read(reader&, std::uint64_t);
+    void write(buffer&) const;
+};
+
 using frame = std::variant<
     padding_frame,
     ping_frame,
@@ -584,7 +641,10 @@ using frame = std::variant<
     path_retire_connection_id_frame,
     max_path_id_frame,
     paths_blocked_frame,
-    path_cids_blocked_frame>;
+    path_cids_blocked_frame,
+    ack_frequency_frame,
+    immediate_ack_frame,
+    reset_stream_at_frame>;
 
 // One frame from a packet of kind `level`. Throws wire::error with FRAME_ENCODING_ERROR for a malformed or unknown
 // frame and PROTOCOL_VIOLATION for a frame the packet type does not allow.
@@ -598,7 +658,7 @@ concept frame_type = requires(const T& f, buffer& out) {
 
 // The RFC 10069 frame types.
 template <class T>
-constexpr bool is_multipath = T::first >= path_ack;
+constexpr bool is_multipath = multipath_frame(T::first);
 
 template <frame_type T>
 buffer encode(const T& f)

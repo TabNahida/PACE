@@ -56,19 +56,27 @@ void connection_state::start(std::string name)
     }
     initial_keys(retry_id.empty() ? bytes(original) : bytes(retry_id));
     local.max_datagram_frame_size = owner->config->datagram_limit;
-    local.max_data = connection_window;
-    local.bidi_local = local.bidi_remote = local.uni = stream_window;
+    const auto& config = *owner->config;
+    local.max_data = config.connection_window;
+    local.bidi_local = local.bidi_remote = local.uni = config.stream_window;
+    window = {config.connection_window, config.connection_window, 0, now()};
     local.max_bidi = owner->config->initial_bidi_streams;
     local.max_uni = owner->config->initial_uni_streams;
     local.idle = static_cast<std::uint64_t>(owner->config->idle_timeout.count());
     local.grease = true;
     local.disable_migration = owner->config->disable_migration;
     local.cid_limit = 4;
+    local.reset_stream_at = true;
     auto cfg = owner->config->settings;
     // Bind tickets to persistent early-data limits before adding connection-specific identifiers.
     local.chosen = version;
     auto stable = local;
     local.initial_max_path_id = owner->config->initial_max_path_id;
+    // A ticket must not remember min_ack_delay (draft-ietf-quic-ack-frequency, Section 3).
+    if (const auto delay = owner->config->min_ack_delay)
+    {
+        local.min_ack_delay = static_cast<std::uint64_t>(delay->count());
+    }
     auto ticket_parameters = stable.encode();
     local.initial = source;
     local.chosen = version;
@@ -128,12 +136,15 @@ void connection_state::start(std::string name)
             // Early requests are queued whole, so each must fit the peer's credit and our own
             // send buffers, which later writes on the returned streams also count against.
             auto remaining = std::min<std::uint64_t>(
-                {remote.max_data, handshake_engine().early_data_limit(), connection_window - buffered_send}
+                {remote.max_data,
+                 handshake_engine().early_data_limit(),
+                 owner->config->connection_window - buffered_send}
             );
             for (const auto& request : early_requests)
             {
                 if (request.empty()
-                    || request.size() > std::min<std::uint64_t>({remaining, remote.bidi_remote, stream_window})
+                    || request.size()
+                           > std::min<std::uint64_t>({remaining, remote.bidi_remote, owner->config->stream_window})
                     || early_stream_count >= remote.max_bidi)
                 {
                     break;
@@ -208,7 +219,8 @@ void connection_state::apply_parameters(bytes encoded)
     if (!server() && early_sent && handshake_engine().early_data_accepted()
         && (p.max_data < remote.max_data || p.max_bidi < remote.max_bidi || p.bidi_remote < remote.bidi_remote
             || p.max_uni < remote.max_uni || p.uni < remote.uni || p.bidi_local < remote.bidi_local
-            || p.max_datagram_frame_size < remote.max_datagram_frame_size || p.cid_limit < remote.cid_limit))
+            || p.max_datagram_frame_size < remote.max_datagram_frame_size || p.cid_limit < remote.cid_limit
+            || (remote.reset_stream_at && !p.reset_stream_at)))
     {
         throw wire::error(10, "reduced remembered QUIC early-data limits");
     }

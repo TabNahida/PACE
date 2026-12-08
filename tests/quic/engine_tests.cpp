@@ -53,6 +53,8 @@ using namespace std::chrono_literals;
 namespace quic = pace::quic;
 namespace wire = quic::wire;
 using buffer = std::vector<std::byte>;
+// The flow-control windows of the default transport_options.
+constexpr std::size_t stream_window = std::size_t{256} * 1024, connection_window = std::size_t{4} * 1024 * 1024;
 
 // Lets a test exercise the native UDP batch paths with `socket`.
 void attach_native(quic::detail::local_port& port, pace::udp::socket& socket)
@@ -1548,7 +1550,9 @@ TEST_CASE("QUIC only accepts ACKs for packet numbers handed to the writer")
             CHECK_FALSE(second->done);
             feedback.ranges = {{0, 0}};
             CHECK_NOTHROW(c.ack<false>(kind::application, feedback, true));
-            CHECK(first->done);
+            // The ACK is accepted, but settles packet 0 only once its write reports that it left.
+            CHECK_FALSE(first->done);
+            CHECK(s.sent.contains(0));
 
             test.controller().window = 0;
             test.writer->blocked = false;
@@ -1557,12 +1561,58 @@ TEST_CASE("QUIC only accepts ACKs for packet numbers handed to the writer")
             {
                 co_await io.yield();
             }
+            CHECK(first->done);
+            CHECK(c.open);
             REQUIRE(s.sent.empty());
             REQUIRE(s.pending.size() == 1);
             CHECK(s.pending.front() == second);
             feedback.ranges = {{1, 1}};
             CHECK_THROWS_AS(c.ack<false>(kind::application, feedback, true), quic::wire::error);
             CHECK_FALSE(second->done);
+        }
+    );
+}
+
+TEST_CASE("QUIC rejects an ACK for a packet whose asynchronous write then fails")
+{
+    using namespace quic::detail;
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            paced_test_connection test(io);
+            auto& c = *test.state;
+            auto& s = c.space(kind::application);
+            const auto first = test.pending(kind::application, 1400);
+            test.writer->blocked = true;
+            c.flush<false>();
+            while (!test.writer->entered)
+            {
+                co_await io.yield();
+            }
+            // An ACK names packet 0 while its write is in progress, and the write then fails: the packet never left,
+            // so the ACK was invalid, and its STREAM data was never settled.
+            quic::wire::ack_frame feedback;
+            feedback.ranges = {{0, 0}};
+            CHECK_NOTHROW(c.ack<false>(kind::application, feedback, true));
+            test.writer->fail_with = std::errc::host_unreachable;
+            test.writer->blocked = false;
+            test.writer->gate.notify();
+            while (test.owner->port->writing)
+            {
+                co_await io.yield();
+            }
+            CHECK_FALSE(first->done);
+            CHECK_FALSE(c.open);
+            REQUIRE(c.failure);
+            try
+            {
+                std::rethrow_exception(c.failure);
+            }
+            catch (const quic::wire::error& e)
+            {
+                CHECK(e.code == 10);
+            }
+            CHECK(s.acked_submitting.empty());
         }
     );
 }
@@ -2205,6 +2255,7 @@ TEST_CASE("QUIC PTO rebuilds a bundle after STOP_SENDING abandons one stream")
     c.streams[stopped->id] = stopped;
     c.streams[live->id] = live;
     stopped->total = live->total = 1;
+    stopped->unsettled = live->unsettled = 1;
     c.buffered_send = 2;
     auto first = c.enqueue(kind::application, control({0x0a, 0, 1, 'a'}), stopped, 1);
     auto second = c.enqueue(kind::application, control({0x0a, 4, 1, 'b'}), live, 1);
@@ -2215,7 +2266,8 @@ TEST_CASE("QUIC PTO rebuilds a bundle after STOP_SENDING abandons one stream")
     frame_context context{kind::application};
     c.on_frame<false>(context, quic::wire::stop_sending_frame{.stream_id = 0});
     REQUIRE(stopped->send_reset);
-    REQUIRE(first->done);
+    // The stopped stream's share of the send buffer returns at once; its frame is dropped when it comes up again.
+    CHECK(c.buffered_send == 1);
     test.controller().window = c.flight;
     s.last_sent = clock::now() - 2s;
     c.timeout<false>();
@@ -2224,6 +2276,7 @@ TEST_CASE("QUIC PTO rebuilds a bundle after STOP_SENDING abandons one stream")
     CHECK(probe->data == second->data);
     REQUIRE(probe->parts.size() == 1);
     CHECK(probe->parts.front() == second);
+    CHECK(first->done);
 }
 
 TEST_CASE("client Initial output is invalidated at the first completed Handshake write")
@@ -6920,7 +6973,7 @@ TEST_CASE("resetting or dropping a QUIC stream discards its queued data")
         // The handle goes without finish_write(): RESET_STREAM, and RFC 9000 section 3.3 allows no STREAM frame
         // after it. All twenty used to follow, and to be retransmitted when lost.
     }
-    CHECK(stream_frames() == 0);
+    // The stream's share of the send buffer returns at once.
     CHECK(c.buffered_send == 0);
     const auto reset = control({4, 0, 0, body.size()});
     CHECK(
@@ -6930,6 +6983,12 @@ TEST_CASE("resetting or dropping a QUIC stream discards its queued data")
         )
         == 1
     );
+    // Its frames are dropped as they reach the head of the queue: only the RESET_STREAM leaves.
+    c.flush<false>();
+    CHECK(stream_frames() == 0);
+    const auto& sent = c.space(kind::application).sent;
+    REQUIRE_FALSE(sent.empty());
+    CHECK(std::ranges::none_of(sent, [](const auto& e) { return e.second.content->carries_stream_data(); }));
 }
 
 TEST_CASE("QUIC stream reset stops queued data, reaches the peer once and reports its code")
@@ -7415,3 +7474,58 @@ TEST_CASE("QUIC leaves no closing routes behind when retaining them fails")
     CHECK(test.owner->terminal_routes == 0);
 }
 } // namespace
+
+TEST_CASE("QUIC stream reset_at delivers the reliable bytes, then the peer reads the reset")
+{
+    using namespace quic::detail;
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            settings config;
+            quic::listener listener(io, {"127.0.0.1", 0}, config.server, config.server_transport);
+            auto client = co_await quic::connect(config.client, listener.local_endpoint(), "localhost");
+            auto peer = co_await listener.accept();
+            CHECK(client.reset_stream_at_supported());
+            CHECK(peer.reset_stream_at_supported());
+            auto out = co_await client.open_stream();
+            // Within the peer's stream window: the peer reads only after the reset.
+            std::string payload(200 * 1024, 'x');
+            for (std::size_t i = 0; i < payload.size(); ++i)
+            {
+                payload[i] = static_cast<char>('a' + i % 26);
+            }
+            co_await out.write_all(pace::as_bytes(payload));
+            CHECK_THROWS_AS(out.reset_at(3, payload.size() + 1), std::invalid_argument);
+            out.reset_at(3, 100'000);
+            CHECK_THROWS_AS(co_await out.write_all(pace::as_bytes("late")), std::system_error);
+            auto in = co_await peer.accept_stream();
+            std::string received;
+            std::array<std::byte, 4096> scratch{};
+            for (;;)
+            {
+                auto read = co_await pace::as_result(in.read_some(scratch));
+                if (!read)
+                {
+                    CHECK(read.error() == std::errc::operation_canceled);
+                    break;
+                }
+                REQUIRE(read.value() != 0);
+                received.append(reinterpret_cast<const char*>(scratch.data()), read.value());
+            }
+            CHECK(in.peer_reset() == 3U);
+            REQUIRE(received.size() == 100'000);
+            CHECK(received == payload.substr(0, 100'000));
+            // The receiving direction of the reset stream still works.
+            co_await in.write_all(pace::as_bytes("ok"));
+            in.finish_write();
+            CHECK(pace::as_string_view(co_await pace::read_exact(out, 2)) == "ok");
+            // A reliable size of 0 is a RESET_STREAM, which needs no support from the peer.
+            auto plain = co_await client.open_stream(quic::stream_type::unidirectional);
+            co_await plain.write_all(pace::as_bytes("abc"));
+            plain.reset_at(5, 0);
+            auto other = co_await peer.accept_stream();
+            CHECK_FALSE(co_await pace::as_result(other.read_some(scratch)));
+            CHECK(other.peer_reset() == 5U);
+        }
+    );
+}

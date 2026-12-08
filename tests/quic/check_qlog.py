@@ -1,4 +1,4 @@
-"""Run the native qlog integration case and check its JSON records against the P6 IETF CDDL."""
+"""Run the native qlog integration case and check its JSON records against the P6 IETF CDDL and PACE's extensions."""
 import argparse
 import functools
 import json
@@ -85,6 +85,8 @@ def validate(paths, rules, multipath=False, failover=False, path_limits=False):
         schemas = ["urn:ietf:params:qlog:events:quic-14"]
         if multipath:
             schemas.append("urn:pace:qlog:multipath-1")
+        # Endpoints advertise min_ack_delay by default, and record ACK Frequency frames with PACE's extension.
+        schemas.append("urn:pace:qlog:ack-frequency-1")
         assert trace["event_schemas"] == schemas
         groups.setdefault(trace["common_fields"]["group_id"], set()).add(trace["vantage_point"]["type"])
         assert events[0]["name"] == "quic:connection_started" and events[-1]["name"] == "quic:connection_closed"
@@ -300,13 +302,13 @@ def main():
     with tempfile.TemporaryDirectory() as directory:
         subprocess.run([args.binary.resolve(), "--test-case=native qlog records*"], check=True,
                        env={**os.environ, "QLOGDIR": directory, "PACE_TEST_QLOGDIR": "1"}, timeout=60)
-        rules = schema_rules(args.schema_checkout)
+        reference = Path(__file__).resolve().parents[2] / "docs/reference/quic"
+        rules = schema_rules(args.schema_checkout) + "\n" + (reference / "ack-frequency.cddl").read_text()
         validate(list(Path(directory).glob("*.sqlog")), rules)
     with tempfile.TemporaryDirectory() as directory:
         subprocess.run([args.binary.resolve(), "--test-case=native multipath establishes*"], check=True,
                        env={**os.environ, "QLOGDIR": directory}, timeout=60)
-        extension = Path(__file__).resolve().parents[2] / "docs/reference/quic/multipath.cddl"
-        extended = rules + "\n" + extension.read_text()
+        extended = rules + "\n" + (reference / "multipath.cddl").read_text()
         validate(list(Path(directory).glob("*.sqlog")), extended, multipath=True)
     with tempfile.TemporaryDirectory() as directory:
         subprocess.run([args.binary.resolve(), "--test-case=native primary backup delivers*", "--subcase=three probe timeouts"],

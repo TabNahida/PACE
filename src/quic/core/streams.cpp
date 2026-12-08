@@ -201,7 +201,8 @@ std::shared_ptr<stream_buffer> connection_state::stream_for(std::uint64_t id, bo
     stream->fragments.shared = stream_fragments;
     stream->fragments.limit = max_stream_fragments;
     stream->send_limit = uni ? remote.uni : ours ? remote.bidi_remote : remote.bidi_local;
-    stream->window.updated = now();
+    const auto receive_window = owner->config->stream_window;
+    stream->window = {receive_window, receive_window, 0, now()};
     streams.emplace(id, stream);
     if (!ours && !sending)
     {
@@ -239,7 +240,8 @@ void connection_state::receive_stream(
     bool fin,
     std::optional<std::uint64_t> reset,
     bool early,
-    buffer* single_frame
+    buffer* single_frame,
+    std::uint64_t reliable
 )
 {
     const bool ours = (id & 1) == server();
@@ -278,14 +280,30 @@ void connection_state::receive_stream(
     }
     if (reset)
     {
-        // Reads fail from now on and the credit returns to the connection below, so the
-        // unread payload must not stay resident until the application drops its handle.
-        s->receive_reset = true;
-        if (!s->peer_reset)
+        // A later reset of the same stream may lower its Reliable Size but not change its error code
+        // (draft-ietf-quic-reliable-stream-reset-11, Section 5.2).
+        const auto code = s->peer_reset ? s->peer_reset : s->pending_reset;
+        if (code && *code != *reset)
         {
-            s->peer_reset = reset;
+            throw wire::error(5, "QUIC stream reset with another error code");
         }
-        s->clear_receive();
+        const auto keep = std::min(reliable, s->reset_at.value_or(reliable));
+        if (!s->receive_reset && keep > s->delivered && !s->reset && !s->read_stopped && !s->released)
+        {
+            // The application reads the first `keep` bytes before it hears of the reset.
+            s->reset_at = keep;
+            s->pending_reset = reset;
+        }
+        else if (!s->receive_reset)
+        {
+            // Reads fail from now on and the credit returns to the connection below, so the
+            // unread payload must not stay resident until the application drops its handle.
+            s->receive_reset = true;
+            s->peer_reset = reset;
+            s->reset_at.reset();
+            s->pending_reset.reset();
+            s->clear_receive();
+        }
     }
     if (s->reset || s->receive_reset || s->read_stopped || s->released)
     {
@@ -323,18 +341,20 @@ void connection_state::receive_stream(
 void connection_state::consumed(stream_buffer& s, std::uint64_t n)
 {
     const auto time = now();
-    if (s.window.advance(n, srtt, 4 * stream_window, time) && !s.final_size)
+    if (s.window.advance(n, srtt, owner->config->max_stream_window, time) && !s.final_size)
     {
         enqueue(kind::application, wire::encode(wire::max_stream_data_frame{s.id, s.window.limit}));
     }
-    if (window.advance(n, srtt, 4 * connection_window, time))
+    if (window.advance(n, srtt, owner->config->max_connection_window, time))
     {
         enqueue(kind::application, wire::encode(wire::max_data_frame{window.limit}));
     }
     const bool uni = (s.id & 2) != 0;
     const bool ours = (s.id & 1) == server();
     const bool receive_complete = (uni && ours) || s.final_size.has_value();
-    const bool send_complete = (uni && !ours) || s.send_reset || (s.fin_acked && s.acknowledged == s.total);
+    // After a RESET_STREAM_AT, once the bytes it still delivers are acknowledged.
+    const bool send_complete = (uni && !ours) || (s.send_reset && s.acknowledged >= s.reliable_size)
+                               || (s.fin_acked && s.acknowledged == s.total);
     if (!s.released || !receive_complete || !send_complete || !streams.contains(s.id))
     {
         return;
@@ -353,6 +373,85 @@ void connection_state::consumed(stream_buffer& s, std::uint64_t n)
     streams.erase(s.id);
 }
 
+void connection_state::reset_received(stream_buffer& s, std::uint64_t code)
+{
+    s.receive_reset = true;
+    s.peer_reset = code;
+    s.reset_at.reset();
+    s.pending_reset.reset();
+    s.clear_receive();
+    consumed(s, s.highest - s.window.consumed);
+}
+
+void connection_state::reset_sending(stream_buffer& s, std::uint64_t code, std::uint64_t reliable)
+{
+    if (s.send_reset)
+    {
+        // Only a lower Reliable Size, with the same code (draft-ietf-quic-reliable-stream-reset-11, Section 5.2).
+        if (reliable >= s.reliable_size)
+        {
+            return;
+        }
+        code = s.reset_code.value_or(code);
+    }
+    s.send_reset = true;
+    s.reset_code = code;
+    if (reliable)
+    {
+        abandon_beyond(s, reliable);
+        s.reliable_size = reliable;
+        enqueue(kind::application, wire::encode(wire::reset_stream_at_frame{s.id, code, s.total, reliable}));
+        return;
+    }
+    if (s.reliable_size)
+    {
+        abandon_beyond(s, 0);
+        s.reliable_size = 0;
+    }
+    else
+    {
+        abandon_output(s);
+    }
+    enqueue(kind::application, wire::encode(wire::reset_stream_frame{s.id, code, s.total}));
+}
+
+void connection_state::abandon_beyond(stream_buffer& s, std::uint64_t reliable)
+{
+    const auto drop = [&](const auto& self, const item& content) -> void
+    {
+        if (!content || content->done)
+        {
+            return;
+        }
+        if ((content->bytes || content->fin) && content->offset >= reliable && content->stream.lock().get() == &s)
+        {
+            content->done = true;
+            buffered_send -= content->bytes;
+            s.unsettled -= content->bytes;
+        }
+        for (const auto& part : content->parts)
+        {
+            self(self, part);
+        }
+    };
+    const auto from = [&](const packet_space& packets)
+    {
+        for (const auto& content : packets.pending)
+        {
+            drop(drop, content);
+        }
+        for (const auto& [number, packet] : packets.sent)
+        {
+            drop(drop, packet.content);
+        }
+    };
+    from(spaces[2]);
+    for (const auto& [id, path] : paths)
+    {
+        from(path.packets);
+    }
+}
+
 bool connection_state::stream_closed(std::uint64_t id) const
 {
     const auto& ranges = closed_streams[id % 4];
@@ -367,10 +466,8 @@ void connection_state::release(stream_buffer& s)
     const bool ours = (s.id & 1) == server();
     if (!s.finish && !s.send_reset && (!uni || ours))
     {
-        s.send_reset = true;
         // RFC 9000, Section 3.3: no STREAM frame follows RESET_STREAM, not even a retransmission.
-        abandon_output(s);
-        enqueue(kind::application, wire::encode(wire::reset_stream_frame{s.id, 0, s.total}));
+        reset_sending(s, 0, 0);
     }
     if (!s.final_size && !s.reset && !s.read_stopped && (!uni || !ours))
     {
@@ -457,8 +554,14 @@ void connection_state::settle(const item& content)
     {
         settle(part);
     }
-    buffered_send -= content->bytes;
-    if (auto stream = content->stream.lock())
+    auto stream = content->stream.lock();
+    // A reset stream gave its share of the send buffer back when it was reset (abandon_output, abandon_beyond).
+    if (stream && (!stream->send_reset || content->offset < stream->reliable_size))
+    {
+        buffered_send -= content->bytes;
+        stream->unsettled -= content->bytes;
+    }
+    if (stream)
     {
         stream->acknowledge(content->offset, content->bytes);
         stream->fin_acked |= content->fin;
@@ -501,6 +604,7 @@ void connection_state::send_stream(stream_buffer& s, bytes data, bool fin, kind 
     s.total += size;
     total_sent += size;
     buffered_send += size;
+    s.unsettled += size;
     s.finish |= fin;
 }
 
@@ -538,9 +642,10 @@ bool connection_state::fit_application_frame(packet_space& s, const item& origin
         const auto offset = frame.offset + begin;
         const bool fin = frame.fin && end == frame.data.size();
         auto payload = stream_payload(frame.stream_id, offset, frame.data.subspan(begin, length), fin);
-        s.pending.push_front(
-            std::make_shared<transmission>(transmission{std::move(payload), original->stream, length, offset, fin})
-        );
+        auto part =
+            std::make_shared<transmission>(transmission{std::move(payload), original->stream, length, offset, fin});
+        part->order = original->order;
+        s.pending.push_front(std::move(part));
         end = begin;
     }
     return false;
@@ -602,7 +707,12 @@ std::optional<std::size_t> read_stream(
         return fin ? std::optional<std::size_t>(0) : std::nullopt;
     }
     const auto remaining = s.ready.size() - s.position;
-    const auto n = std::min(out.size(), remaining);
+    auto n = std::min(out.size(), remaining);
+    if (s.reset_at)
+    {
+        // A RESET_STREAM_AT reaches the application after its Reliable Size.
+        n = static_cast<std::size_t>(std::min<std::uint64_t>(n, *s.reset_at - s.delivered));
+    }
     if (chunk && n == remaining)
     {
         chunk->storage = std::move(s.ready);
@@ -631,6 +741,10 @@ std::optional<std::size_t> read_stream(
     {
         state.owner->consumed(s, n);
     }
+    if (s.reset_at && s.pending_reset && s.delivered >= *s.reset_at)
+    {
+        state.owner->reset_received(s, *s.pending_reset);
+    }
     return n;
 }
 
@@ -650,8 +764,8 @@ std::size_t write_stream(stream_state& state, bytes first, bytes second, bool fi
     const auto room = std::min<std::uint64_t>(
         {s.send_limit - s.total,
          c.remote.max_data - c.total_sent,
-         connection_window - c.buffered_send,
-         stream_window - (s.total - s.acknowledged)}
+         c.owner->config->connection_window - c.buffered_send,
+         c.owner->config->stream_window - (s.total - s.acknowledged)}
     );
     const auto head = first.first(std::min<std::size_t>(first.size(), room));
     const auto tail = second.first(std::min<std::size_t>(second.size(), room - head.size()));

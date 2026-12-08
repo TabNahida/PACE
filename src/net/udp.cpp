@@ -522,7 +522,10 @@ task<result_access::value<with_result, std::size_t>> socket::send_impl(
                 .address_size = target.length,
                 .send_message = info ? send_extension(fd_) : nullptr
 #else
-                .data = &message.header
+                .data = &message.header,
+                // A full send buffer completes with EAGAIN instead of a wait inside io_uring, so that `check` runs
+                // again before the retry: a QUIC packet must not leave after its congestion window has shrunk.
+                .flags = MSG_DONTWAIT
 #endif
             };
         }

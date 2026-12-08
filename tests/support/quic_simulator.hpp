@@ -84,6 +84,20 @@ struct link
 
 class quic_network;
 
+// How a node's UDP writer treats the datagrams of one port. By default it hands each to the network as soon as the
+// core queues it, and the write completes at once.
+struct writer
+{
+    // The socket would block: the writer takes the first datagram, finds it cannot write and waits, as after EAGAIN
+    // (the core hears of it through output_deferred). The other datagrams wait in the port's queue.
+    bool blocked{};
+    // Each write completes this long after the writer submitted it, one at a time, as with a completion-based socket
+    // API; a successful datagram leaves at the submission.
+    microseconds completion{};
+    // The result of each submitted write; a datagram whose write fails never leaves.
+    std::function<core::output_result(const core::outgoing_packet&)> result;
+};
+
 // One endpoint of the protocol core and its simulated host.
 class quic_node final
     : public core::core_host
@@ -149,6 +163,15 @@ public:
 
     // Progress reports the core gave the application.
     std::size_t notifications{};
+
+    // The writer of `port`'s queue.
+    writer& writer_of(const core::port_ref& port)
+    {
+        return writers_[port.get()];
+    }
+
+    // Lets a blocked writer write again.
+    void unblock(const core::port_ref& port);
 
     stamp now() const override;
 
@@ -221,6 +244,9 @@ private:
     std::vector<core::port_ref> ports_;
     std::map<const core::connection_state*, std::pair<stamp, std::weak_ptr<core::connection_state>>> timers_;
     stamp endpoint_deadline_ = core::never;
+    std::map<const core::local_port*, writer> writers_;
+    // A blocked writer's datagram, taken from the queue and waiting for the socket.
+    std::map<const core::local_port*, core::outgoing_packet> held_;
 
     static std::vector<std::byte> random_cid(void*)
     {
@@ -251,6 +277,9 @@ private:
 
     // Hands the port's queued datagrams to the network, as a socket writer would.
     void drain(core::local_port&);
+    // Submits one datagram the writer holds; false when the writer waits for its completion.
+    bool submit(core::local_port&, core::outgoing_packet);
+    void complete(core::local_port&, core::outgoing_packet&, core::output_result);
 };
 
 class quic_network
@@ -356,6 +385,13 @@ private:
     std::vector<std::shared_ptr<quic_node>> nodes_;
     std::deque<std::weak_ptr<core::connection_state>> deferred_;
     std::deque<std::pair<quic_node*, core::port_ref>> transmitting_;
+    // Write completions the simulated writers wait for, in time order.
+    std::multimap<std::pair<stamp, std::uint64_t>, std::function<void()>> completions_;
+
+    void later(stamp when, std::function<void()> event)
+    {
+        completions_.emplace(std::pair{when, order_++}, std::move(event));
+    }
 
     void send(const core::local_port& from, const udp::endpoint& to, core::bytes payload, bool ect0)
     {
@@ -394,10 +430,17 @@ private:
     // Moves the clock to the next event before `end` and runs it; false when there is none.
     bool advance(stamp end)
     {
+        // Work a predicate of run_until() left, such as a stream write, runs first.
+        if (!deferred_.empty() || !transmitting_.empty())
+        {
+            settle();
+            return true;
+        }
         enum class source
         {
             none,
             datagram,
+            completion,
             timer,
             endpoint
         };
@@ -409,6 +452,13 @@ private:
         {
             next = in_flight_.begin()->first.first;
             kind = source::datagram;
+        }
+        if (!completions_.empty()
+            && (completions_.begin()->first.first < next
+                || (kind == source::none && completions_.begin()->first.first <= next)))
+        {
+            next = completions_.begin()->first.first;
+            kind = source::completion;
         }
         for (const auto& node : nodes_)
         {
@@ -439,6 +489,11 @@ private:
         {
             auto node = in_flight_.extract(in_flight_.begin());
             deliver(node.mapped());
+        }
+        else if (kind == source::completion)
+        {
+            auto node = completions_.extract(completions_.begin());
+            node.mapped()();
         }
         else if (kind == source::timer)
         {
@@ -530,26 +585,98 @@ inline void quic_node::transmit(core::local_port& socket)
     }
 }
 
+inline void quic_node::unblock(const core::port_ref& port)
+{
+    writers_[port.get()].blocked = false;
+    network_.transmitting_.emplace_back(this, port);
+    port->writing = true;
+}
+
+inline void quic_node::complete(core::local_port& socket, core::outgoing_packet& packet, core::output_result result)
+{
+    core::endpoint::finish(packet, result);
+    socket.recycle(packet.data);
+    ++socket.finished;
+}
+
+inline bool quic_node::submit(core::local_port& socket, core::outgoing_packet packet)
+{
+    const auto& w = writers_[&socket];
+    // The check before each write attempt, as udp::send_access::check runs it.
+    const bool submitted = live(packet, socket, true);
+    auto result = !submitted ? core::output_result::invalidated
+                  : w.result ? w.result(packet)
+                             : core::output_result::sent;
+    if (result == core::output_result::sent)
+    {
+        network_.send(socket, packet.peer, packet.payload(), packet.ect0);
+    }
+    if (submitted && w.completion.count() > 0)
+    {
+        auto held = std::make_shared<core::outgoing_packet>(std::move(packet));
+        network_.later(
+            network_.now() + w.completion,
+            [this, port = socket.shared_from_this(), held, result]
+            {
+                complete(*port, *held, result);
+                drain(*port);
+            }
+        );
+        return false;
+    }
+    complete(socket, packet, result);
+    return true;
+}
+
 inline void quic_node::drain(core::local_port& socket)
 {
-    while (open && !socket.packets.empty())
+    while (open)
     {
-        if (socket.packets.front().slice.header_key)
+        const auto& w = writers_[&socket];
+        core::outgoing_packet packet;
+        if (auto held = held_.find(&socket); held != held_.end())
         {
-            socket.protect_front();
+            if (w.blocked)
+            {
+                return; // Still waiting for the socket.
+            }
+            packet = std::move(held->second);
+            held_.erase(held);
         }
-        auto packet = std::move(socket.packets.front());
-        socket.jumbo_slots -= packet.extra_slots;
-        socket.packets.pop_front();
-        socket.available();
-        const bool submitted = live(packet, socket, true);
-        if (submitted)
+        else
         {
-            network_.send(socket, packet.peer, packet.payload(), packet.ect0);
+            if (socket.packets.empty())
+            {
+                break;
+            }
+            if (socket.packets.front().slice.header_key)
+            {
+                socket.protect_front();
+            }
+            packet = std::move(socket.packets.front());
+            socket.jumbo_slots -= packet.extra_slots;
+            socket.packets.pop_front();
+            socket.available();
+            if (w.blocked)
+            {
+                // The write would block: the core accounted for the submission, and hears that it waits.
+                if (!live(packet, socket, true))
+                {
+                    complete(socket, packet, core::output_result::invalidated);
+                    continue;
+                }
+                if (auto c = packet.quic ? packet.connection.lock() : nullptr)
+                {
+                    c->output_deferred(*packet.quic, packet.path_id);
+                }
+                held_.emplace(&socket, std::move(packet));
+                return;
+            }
         }
-        core::endpoint::finish(packet, submitted ? core::output_result::sent : core::output_result::invalidated);
-        socket.recycle(packet.data);
-        ++socket.finished;
+        if (!submit(socket, std::move(packet)))
+        {
+            return; // The write completes later and drains on.
+        }
     }
     socket.writing = false;
 }

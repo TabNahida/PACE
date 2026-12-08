@@ -104,6 +104,31 @@
   `connect_ip_path`.
 - HTTP/3 reads a stream that a WebTransport peer opened before acting on a `STOP_SENDING` for it, and HTTP Datagram
   tunnels keep capsules other than DATAGRAM for the protocol that observes them.
+- `quic::transport_options` gains flow-control fields: `initial_max_data` and `initial_max_stream_data` set the
+  connection and stream receive windows a QUIC endpoint advertises, and also bound its own send buffers;
+  `max_data_window` and `max_stream_data_window` bound their growth; `initial_max_streams_bidi` and
+  `initial_max_streams_uni` set the initial stream limits. The defaults (4 MiB, 256 KiB, 16 MiB, 1 MiB, 64, 64)
+  are the 1.0 values. HTTP/3 takes them through its `quic::transport_options`.
+- QUIC implements ACK Frequency (draft-ietf-quic-ack-frequency-14, provisional code points): endpoints advertise
+  `min_ack_delay` (`transport_options::min_ack_delay`, 1 ms; empty disables it) and follow a peer's
+  ACK_FREQUENCY and IMMEDIATE_ACK frames. With the new `transport_options::request_ack_frequency`, off by default,
+  a sender asks for at most one acknowledgement per ten packets and four per congestion window, at least four per
+  round trip, and IMMEDIATE_ACK on probe timeouts. qlog records the frames under `urn:pace:qlog:ack-frequency-1`.
+- QUIC implements Stream Resets with Partial Delivery (draft-ietf-quic-reliable-stream-reset-11): endpoints
+  advertise `reset_stream_at`, the new `stream::reset_at(code, reliable_size)` resets the sending direction while
+  still delivering the first `reliable_size` bytes, a peer's RESET_STREAM_AT delivers those bytes before
+  `peer_reset()` reports it, and `connection_base::reset_stream_at_supported()` tells whether the peer accepts it.
+- QUIC fixes left over from 1.0. An ACK-only packet stamps its ACK Delay as the socket takes it, and an ACK sealed
+  before the writer blocked is sent anew, so the peer's RTT estimate no longer counts the time an ACK waited in the
+  send queue. A connection's first CONNECTION_CLOSE joins a full transmit queue. A PATH_RESPONSE queued on a port
+  the client stopped using still leaves before the port closes. An ACK that names a packet whose asynchronous write
+  is still in progress settles it only once the write has left, and closes the connection with
+  `PROTOCOL_VIOLATION` if the write fails. After the UDP writer was blocked, pacing, the probe timeout and RTT
+  samples count from the moment the waiting datagrams leave, and no probe timeout runs while the writer waits. On
+  Linux with io_uring, a full socket send buffer returns to the writer, which checks the congestion window again
+  before it retries.
+- Resetting a QUIC stream with data queued or in flight no longer walks every queued and in-flight packet: its share
+  of the send buffer returns at once, and its frames are dropped when they come up for sending or retransmission.
 
 ## 1.0.0 — 2026-12-08
 

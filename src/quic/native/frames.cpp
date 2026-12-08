@@ -519,6 +519,58 @@ void path_cids_blocked_frame::write(buffer& out) const
     varint(out, next_sequence);
 }
 
+reset_stream_at_frame reset_stream_at_frame::read(reader& r, std::uint64_t)
+{
+    reset_stream_at_frame f;
+    f.stream_id = r.varint();
+    f.error = r.varint();
+    f.final_size = r.varint();
+    f.reliable_size = r.varint();
+    if (f.reliable_size > f.final_size)
+    {
+        throw wire::error(7, "QUIC RESET_STREAM_AT reliable size beyond its final size");
+    }
+    return f;
+}
+
+void reset_stream_at_frame::write(buffer& out) const
+{
+    varint(out, first);
+    varint(out, stream_id);
+    varint(out, error);
+    varint(out, final_size);
+    varint(out, reliable_size);
+}
+
+ack_frequency_frame ack_frequency_frame::read(reader& r, std::uint64_t)
+{
+    ack_frequency_frame f;
+    f.sequence = r.varint();
+    f.threshold = r.varint();
+    f.max_delay = r.varint();
+    f.reordering = r.varint();
+    return f;
+}
+
+void ack_frequency_frame::write(buffer& out) const
+{
+    varint(out, first);
+    varint(out, sequence);
+    varint(out, threshold);
+    varint(out, max_delay);
+    varint(out, reordering);
+}
+
+immediate_ack_frame immediate_ack_frame::read(reader&, std::uint64_t)
+{
+    return {};
+}
+
+void immediate_ack_frame::write(buffer& out) const
+{
+    varint(out, first);
+}
+
 namespace
 {
 // How read_frame handles one frame type: checked against the packet type, then parsed.

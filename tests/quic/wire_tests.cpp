@@ -295,6 +295,9 @@ TEST_CASE("typed QUIC frames encode the bytes of the field-by-field 1.0 encoder"
     CHECK(encode(max_path_id_frame{3}) == fields({max_path_id, 3}));
     CHECK(encode(paths_blocked_frame{3}) == fields({paths_blocked, 3}));
     CHECK(encode(path_cids_blocked_frame{2, 0}) == fields({path_cids_blocked, 2, 0}));
+    CHECK(encode(ack_frequency_frame{1, 9, 5000, 3}) == fields({0xaf, 1, 9, 5000, 3}));
+    CHECK(encode(immediate_ack_frame{}) == fields({0x1f}));
+    CHECK(encode(reset_stream_at_frame{4, 7, 1024, 256}) == fields({0x24, 4, 7, 1024, 256}));
 
     const auto data = pace::test::bytes_of(1, 2, 3);
     auto crypto = fields({6, 1200});
@@ -321,4 +324,113 @@ TEST_CASE("typed QUIC frames encode the bytes of the field-by-field 1.0 encoder"
     auto challenge = fields({0x1a});
     append(challenge, cid);
     CHECK(encode(path_challenge_frame{cid}) == challenge);
+}
+
+TEST_CASE("ACK Frequency frames and min_ack_delay follow draft-ietf-quic-ack-frequency-14")
+{
+    const auto input = seed("ack-frequency");
+    reader r{input};
+    const auto first = std::get<ack_frequency_frame>(read_frame(r, kind::application));
+    CHECK(first.sequence == 0);
+    CHECK(first.threshold == 0);
+    CHECK(first.max_delay == 1000);
+    CHECK(first.reordering == 0);
+    const auto second = std::get<ack_frequency_frame>(read_frame(r, kind::application));
+    CHECK(second.sequence == 7);
+    CHECK(second.threshold == 65536);
+    CHECK(second.max_delay == 16383);
+    CHECK(second.reordering == 100);
+    CHECK(std::holds_alternative<immediate_ack_frame>(read_frame(r, kind::application)));
+    // Both are ack-eliciting, not probing, and belong to 1-RTT packets only.
+    for (const auto& octets : {buffer{std::byte{0x1f}}, encode(ack_frequency_frame{1, 1, 25000, 1})})
+    {
+        reader frame{octets};
+        const auto decoded = read_frame(frame, kind::application);
+        CHECK(ack_eliciting(decoded));
+        CHECK_FALSE(probing(decoded));
+        for (auto level : {kind::initial, kind::early, kind::handshake})
+        {
+            reader other{octets};
+            CHECK_THROWS_AS(read_frame(other, level), error);
+        }
+    }
+
+    const auto advertised = parameters::decode(seed("min-ack-delay"), true);
+    REQUIRE(advertised.min_ack_delay);
+    CHECK(*advertised.min_ack_delay == 1000);
+    CHECK(parameters::decode(advertised.encode(), true).min_ack_delay == advertised.min_ack_delay);
+    CHECK_FALSE(parameters::decode(parameters{}.encode(), true).min_ack_delay);
+    // min_ack_delay, in microseconds, may not exceed max_ack_delay, in milliseconds.
+    parameters slow;
+    slow.ack_delay = 2;
+    slow.min_ack_delay = 2000;
+    CHECK(parameters::decode(slow.encode(), true).min_ack_delay == 2000);
+    slow.min_ack_delay = 2001;
+    try
+    {
+        (void)parameters::decode(slow.encode(), true);
+        FAIL("min_ack_delay above max_ack_delay accepted");
+    }
+    catch (const error& e)
+    {
+        CHECK(e.code == 8);
+    }
+}
+
+TEST_CASE("RESET_STREAM_AT and reset_stream_at follow draft-ietf-quic-reliable-stream-reset-11")
+{
+    const auto input = seed("reset-stream-at");
+    reader r{input};
+    for (const auto expected : {reset_stream_at_frame{0, 0, 0, 0}, {8, 5, 65536, 65536}, {1, 16, 1280, 256}})
+    {
+        const auto frame = std::get<reset_stream_at_frame>(read_frame(r, kind::application));
+        CHECK(frame.stream_id == expected.stream_id);
+        CHECK(frame.error == expected.error);
+        CHECK(frame.final_size == expected.final_size);
+        CHECK(frame.reliable_size == expected.reliable_size);
+    }
+    CHECK(r.rest.empty());
+    // 0-RTT may carry it, as RESET_STREAM; the handshake levels may not.
+    const auto encoded = encode(reset_stream_at_frame{4, 1, 100, 50});
+    for (auto level : {kind::early, kind::application})
+    {
+        reader frame{encoded};
+        CHECK(ack_eliciting(read_frame(frame, level)));
+    }
+    for (auto level : {kind::initial, kind::handshake})
+    {
+        reader frame{encoded};
+        CHECK_THROWS_AS(read_frame(frame, level), error);
+    }
+    // A Reliable Size beyond the Final Size is a FRAME_ENCODING_ERROR.
+    const auto beyond = encode(reset_stream_at_frame{4, 1, 100, 101});
+    reader invalid{beyond};
+    try
+    {
+        (void)read_frame(invalid, kind::application);
+        FAIL("Reliable Size beyond Final Size accepted");
+    }
+    catch (const error& e)
+    {
+        CHECK(e.code == 7);
+    }
+
+    const auto advertised = parameters::decode(seed("reset-stream-at-parameter"), true);
+    CHECK(advertised.reset_stream_at);
+    CHECK(parameters::decode(advertised.encode(), true).reset_stream_at);
+    CHECK_FALSE(parameters::decode(parameters{}.encode(), true).reset_stream_at);
+    // The parameter is empty.
+    buffer valued;
+    varint(valued, reset_stream_at_parameter);
+    varint(valued, 1);
+    varint(valued, 0);
+    try
+    {
+        (void)parameters::decode(valued, true);
+        FAIL("non-empty reset_stream_at accepted");
+    }
+    catch (const error& e)
+    {
+        CHECK(e.code == 8);
+    }
 }

@@ -127,11 +127,35 @@ void connection_state::frames(kind level, wire::plaintext plain, std::size_t pac
     if (context.eliciting)
     {
         ++s.eliciting;
-        auto delay = level == kind::initial || level == kind::handshake || s.eliciting >= 2 || plain.number != expected
-                         ? 0
-                         : local.ack_delay;
-        s.ack_at = std::min(s.ack_at, now + std::chrono::milliseconds(delay));
+        const bool immediate = level == kind::initial || level == kind::handshake
+                               || acknowledge_now(s, plain.number, expected, route.ecn, context.immediate_ack);
+        s.ack_at = std::min(s.ack_at, immediate ? now : now + ack_rate.max_delay);
     }
+}
+
+bool connection_state::acknowledge_now(
+    packet_space& s,
+    std::uint64_t number,
+    std::uint64_t expected,
+    unsigned ecn,
+    bool requested
+)
+{
+    // draft-ietf-quic-ack-frequency-14, Section 6. Its defaults, a threshold and a reordering threshold of 1, are
+    // RFC 9000's: every second ack-eliciting packet, and any packet out of order, is acknowledged at once.
+    const auto& rate = ack_rate;
+    const bool ce = ecn == 3;
+    const bool ce_onset = ce && !s.last_ce;
+    s.last_ce = ce;
+    if (requested || s.eliciting > rate.threshold || (rate.threshold > 1 && ce_onset))
+    {
+        return true;
+    }
+    if (rate.reordering <= 1)
+    {
+        return rate.reordering && number != expected;
+    }
+    return s.reordered(number, rate.reordering);
 }
 
 template <bool tracing, class T>
@@ -190,6 +214,10 @@ void connection_state::on_frame(frame_context& context, const wire::ack_frame& f
     if (context.level != kind::application || !zero_abandoned)
     {
         ack<tracing>(context.level, frame, context.route && active(*context.route));
+        if (context.level == kind::application && owner->config->request_ack_frequency)
+        {
+            update_ack_frequency(now());
+        }
     }
 }
 
@@ -214,12 +242,13 @@ void connection_state::on_frame(frame_context&, const wire::stop_sending_frame& 
         throw wire::error(5, "STOP_SENDING on receive-only stream");
     }
     auto stream = stream_for(frame.stream_id, true);
-    if (!stream->send_reset && (!stream->fin_acked || stream->acknowledged != stream->total))
+    // The peer reads no more. Answer with RESET_STREAM, unless the stream was already reset or delivered; what a
+    // RESET_STREAM_AT still delivers is no longer needed (draft-ietf-quic-reliable-stream-reset-11, Section 5.4).
+    const bool unfinished = !stream->send_reset && (!stream->fin_acked || stream->acknowledged != stream->total);
+    if (unfinished || (stream->send_reset && stream->reliable_size))
     {
         stream->peer_stop = frame.error;
-        stream->send_reset = true;
-        abandon_output(*stream);
-        enqueue(kind::application, wire::encode(wire::reset_stream_frame{frame.stream_id, frame.error, stream->total}));
+        reset_sending(*stream, frame.error, 0);
     }
 }
 
@@ -570,6 +599,68 @@ void connection_state::on_frame(frame_context&, const wire::path_cids_blocked_fr
 }
 
 // The engine tests hand a STOP_SENDING frame to the connection directly.
+template <bool tracing>
+void connection_state::on_frame(frame_context& context, const wire::reset_stream_at_frame& frame)
+{
+    // draft-ietf-quic-reliable-stream-reset-11, Section 3: only to an endpoint that advertised reset_stream_at.
+    if (!local.reset_stream_at)
+    {
+        throw wire::error(10, "RESET_STREAM_AT without reset_stream_at");
+    }
+    if (!stream_closed(frame.stream_id))
+    {
+        receive_stream(
+            frame.stream_id,
+            frame.final_size,
+            {},
+            true,
+            frame.error,
+            context.level == kind::early,
+            nullptr,
+            frame.reliable_size
+        );
+    }
+}
+
+template <bool tracing>
+void connection_state::on_frame(frame_context&, const wire::ack_frequency_frame& frame)
+{
+    // draft-ietf-quic-ack-frequency-14, Section 4. A peer may send it only to an endpoint that advertised
+    // min_ack_delay, and may not ask for a delay below it or of 2^14 ms or more.
+    if (!local.min_ack_delay)
+    {
+        throw wire::error(10, "ACK_FREQUENCY without min_ack_delay");
+    }
+    if (frame.max_delay < *local.min_ack_delay || frame.max_delay >= (std::uint64_t{1} << 14) * 1000)
+    {
+        throw wire::error(10, "invalid QUIC Requested Max Ack Delay");
+    }
+    if (ack_rate.received_sequence && frame.sequence <= *ack_rate.received_sequence)
+    {
+        return;
+    }
+    ack_rate.received_sequence = frame.sequence;
+    ack_rate.threshold = frame.threshold;
+    ack_rate.reordering = frame.reordering;
+    ack_rate.max_delay = micros(frame.max_delay);
+    // A pending delayed ACK keeps its deadline unless the new delay brings it forward.
+    auto& s = spaces[2];
+    if (s.ack_at != never && s.eliciting)
+    {
+        s.ack_at = std::min(s.ack_at, now() + ack_rate.max_delay);
+    }
+}
+
+template <bool tracing>
+void connection_state::on_frame(frame_context& context, const wire::immediate_ack_frame&)
+{
+    if (!local.min_ack_delay)
+    {
+        throw wire::error(10, "IMMEDIATE_ACK without min_ack_delay");
+    }
+    context.immediate_ack = true;
+}
+
 template void connection_state::on_frame<false>(frame_context&, const wire::stop_sending_frame&);
 template void connection_state::frames<false>(kind, wire::plaintext, std::size_t, path_view);
 template void connection_state::frames<true>(kind, wire::plaintext, std::size_t, path_view);

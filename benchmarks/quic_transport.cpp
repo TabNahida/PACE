@@ -100,11 +100,16 @@ task<void> client(quic::connection& connection, udp::endpoint peer, bool latency
 
 int main(int argc, char** argv)
 {
-    if (argc != 2 || (std::string_view(argv[1]) != "latency" && std::string_view(argv[1]) != "bulk"))
+    // An optional "ack-frequency" asks the receiver to acknowledge less often
+    // (transport_options::request_ack_frequency).
+    if (argc < 2 || argc > 3 || (std::string_view(argv[1]) != "latency" && std::string_view(argv[1]) != "bulk")
+        || (argc == 3 && std::string_view(argv[2]) != "ack-frequency"))
     {
         return 2;
     }
     const bool latency = std::string_view(argv[1]) == "latency";
+    quic::transport_options transport;
+    transport.request_ack_frequency = argc == 3;
     io_context io;
     tls::config tls_server, tls_client;
     tls_server.identity =
@@ -113,8 +118,8 @@ int main(int argc, char** argv)
     // 0.6.1 probe did not load them.
     tls_client.trust =
         pace::crypto::trust_store(pace::crypto::trust_roots::none).with_roots_from_pem_file("tests/certs/ca.pem");
-    quic::listener listener(io, {"127.0.0.1", 0}, tls_server);
-    quic::connection connection(io, tls_client);
+    quic::listener listener(io, {"127.0.0.1", 0}, tls_server, transport);
+    quic::connection connection(io, tls_client, transport);
     io.spawn(server(listener, latency));
     io.spawn(client(connection, listener.local_endpoint(), latency));
     io.run();
