@@ -163,6 +163,7 @@ struct datagram_access
     // Until observe() installs an observer, keep the capsules `accepts` selects (at most 8; more fail the tunnel) for
     // it: the session that will read them starts after the connection may already have read some.
     static void hold_capsules(detail::datagram_inbox& inbox, capsule_parser::type_filter accepts);
+
     // What receive_any() found: a datagram, the end of the tunnel (`ended`), or neither when an observed capsule
     // arrived first.
     struct received

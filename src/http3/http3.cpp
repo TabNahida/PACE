@@ -2635,9 +2635,7 @@ static task<void> drive_pool_impl(
                             && (!state.engine.webtransport() || !state.engine.datagrams()))
                         {
                             job->fail(
-                                std::make_exception_ptr(
-                                    http::protocol_error("HTTP/3 peer did not enable WebTransport")
-                                )
+                                std::make_exception_ptr(http::protocol_error("HTTP/3 peer did not enable WebTransport"))
                             );
                             continue;
                         }
@@ -3053,7 +3051,10 @@ struct connection::impl : http::pool_connection
         {
             co_return std::pair{std::move(head), std::optional<http::datagram_tunnel>{}};
         }
-        co_return std::pair{std::move(head), std::optional{http::datagram_access::bind(std::move(*opened.first), opened.second)}};
+        co_return std::pair{
+            std::move(head),
+            std::optional{http::datagram_access::bind(std::move(*opened.first), opened.second)}
+        };
     }
 
     static task<http::response> exchange(std::shared_ptr<impl> self, http::request message, http::request_stream body)

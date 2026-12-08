@@ -702,10 +702,8 @@ task<opened_datagrams> datagram_route::open(
         co_return opened_datagrams{std::move(connection), std::move(tunnel), std::move(local), nullptr};
     }
 #endif
-    auto tunnel = co_await with_deadline(
-        expires,
-        chain::upgrade_datagrams(std::move(transport), authority, request, protocol)
-    );
+    auto tunnel =
+        co_await with_deadline(expires, chain::upgrade_datagrams(std::move(transport), authority, request, protocol));
     co_return opened_datagrams{nullptr, std::move(tunnel), std::move(local), nullptr};
 }
 

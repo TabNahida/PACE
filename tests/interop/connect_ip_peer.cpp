@@ -31,8 +31,8 @@ proxy::ip_prefix prefix(std::string_view text)
 // A UDP packet from 192.0.2.2 to 198.51.100.7 with a valid IPv4 header checksum and no UDP checksum.
 std::vector<std::byte> packet()
 {
-    std::vector<std::uint8_t> b{0x45, 0,   0,  32,  0,    0,    0,    0,    64, 17,  0,   0,   192, 0,   2,   2,
-                                198,  51,  100, 7,  0x30, 0x39, 0x30, 0x3a, 0,  12,  0,   0,   'p', 'i', 'n', 'g'};
+    std::vector<std::uint8_t> b{0x45, 0,  0,   32, 0,    0,    0,    0,    64, 17, 0, 0, 192, 0,   2,   2,
+                                198,  51, 100, 7,  0x30, 0x39, 0x30, 0x3a, 0,  12, 0, 0, 'p', 'i', 'n', 'g'};
     std::uint32_t sum = 0;
     for (std::size_t i = 0; i < 20; i += 2)
     {
@@ -89,14 +89,18 @@ int run_server(const std::filesystem::path& certs)
             proxy::connect_ip_options options;
             options.uri = proxy::connect_ip_template("/vpn");
             // A test proxy on loopback only.
-            options.authorize = [](const proxy::ip_access_request& request) { return request.peer.address == "127.0.0.1"; };
+            options.authorize = [](const proxy::ip_access_request& request)
+            { return request.peer.address == "127.0.0.1"; };
             options.handle = [&](proxy::ip_tunnel& tunnel) -> task<void>
             {
                 co_await tunnel.assign({{0, prefix("192.0.2.2")}});
                 co_await tunnel.advertise({proxy::ip_route::from_prefix(prefix("198.51.100.0/24"))});
                 while (auto received = co_await tunnel.receive())
                 {
-                    check(co_await tunnel.send(reflect(std::move(*received))) == proxy::ip_send_result::sent, "reflect");
+                    check(
+                        co_await tunnel.send(reflect(std::move(*received))) == proxy::ip_send_result::sent,
+                        "reflect"
+                    );
                     passed = true;
                 }
             };

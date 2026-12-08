@@ -132,7 +132,8 @@ int run_server(const std::filesystem::path& certs)
                             throw;
                         }
                     },
-                    {.protocols = {"test/1"}, .check_origin = [](std::string_view, const http::request&) { return true; }}
+                    {.protocols = {"test/1"},
+                     .check_origin = [](std::string_view, const http::request&) { return true; }}
                 )
             );
             http3::server_options options;
@@ -210,8 +211,7 @@ int run_client(const std::filesystem::path& certs, const std::string& address)
                 (void)co_await session.send_datagram(as_bytes("datagram"));
                 try
                 {
-                    auto datagram =
-                        co_await with_deadline(deadline::after(200ms), session.receive_datagram());
+                    auto datagram = co_await with_deadline(deadline::after(200ms), session.receive_datagram());
                     echoed = datagram && as_string_view(*datagram) == "datagram";
                 }
                 catch (const std::system_error&)

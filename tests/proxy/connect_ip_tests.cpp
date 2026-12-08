@@ -124,15 +124,30 @@ TEST_CASE("CONNECT-IP capsules round-trip and reject malformed values")
     std::swap(reversed.start, reversed.end);
     CHECK_FALSE(wire::parse_routes(wire::encode_routes({reversed})));
     CHECK_FALSE(wire::parse_routes(wire::encode_routes({routes[2], routes[0]})));
-    CHECK_FALSE(wire::parse_routes(wire::encode_routes(
-        {proxy::ip_route::from_prefix(prefix("198.51.100.0/24")), proxy::ip_route::from_prefix(prefix("198.51.100.128/25"))}
-    )));
-    CHECK_FALSE(wire::parse_routes(wire::encode_routes(
-        {proxy::ip_route::from_prefix(prefix("198.51.100.0/24")), proxy::ip_route::from_prefix(prefix("198.51.100.7"), 6)}
-    )));
-    CHECK(wire::parse_routes(wire::encode_routes(
-        {proxy::ip_route::from_prefix(prefix("198.51.100.0/25")), proxy::ip_route::from_prefix(prefix("198.51.100.128/25"), 6)}
-    )));
+    CHECK_FALSE(
+        wire::parse_routes(
+            wire::encode_routes(
+                {proxy::ip_route::from_prefix(prefix("198.51.100.0/24")),
+                 proxy::ip_route::from_prefix(prefix("198.51.100.128/25"))}
+            )
+        )
+    );
+    CHECK_FALSE(
+        wire::parse_routes(
+            wire::encode_routes(
+                {proxy::ip_route::from_prefix(prefix("198.51.100.0/24")),
+                 proxy::ip_route::from_prefix(prefix("198.51.100.7"), 6)}
+            )
+        )
+    );
+    CHECK(
+        wire::parse_routes(
+            wire::encode_routes(
+                {proxy::ip_route::from_prefix(prefix("198.51.100.0/25")),
+                 proxy::ip_route::from_prefix(prefix("198.51.100.128/25"), 6)}
+            )
+        )
+    );
     CHECK_FALSE(wire::parse_routes(wire::encode_routes(routes).substr(1)));
 }
 
@@ -462,7 +477,13 @@ TEST_CASE("CONNECT-IP proxies drop invalid packets with ICMP, deny by default an
                     auto transport = co_await quic::connect(io, config.client, listener.local_endpoint(), "localhost");
                     http3::connection client(std::move(transport), "localhost");
                     const auto request = [](std::string target)
-                    { return http::request{.method = "CONNECT", .target = std::move(target), .connect_protocol = "connect-ip"}; };
+                    {
+                        return http::request{
+                            .method = "CONNECT",
+                            .target = std::move(target),
+                            .connect_protocol = "connect-ip"
+                        };
+                    };
 
                     // Without authenticate or authorize every request is refused.
                     CHECK_THROWS_AS(co_await client.open_datagrams(request("/closed/*/*/")), std::system_error);
@@ -493,12 +514,14 @@ TEST_CASE("CONNECT-IP proxies drop invalid packets with ICMP, deny by default an
                     co_await send(ipv4_packet(v4(192, 0, 2, 2), v4(198, 51, 100, 7), 6));
                     CHECK(co_await icmp_code() == 13); // outside the scope's protocol
                     // No ICMP answers an ICMP error, a malformed packet, or another context.
-                    co_await send(proxy::ip_wire::icmp_error(
-                        *proxy::ip_wire::parse_packet(ipv4_packet(v4(198, 51, 100, 7), v4(192, 0, 2, 3))),
-                        ipv4_packet(v4(198, 51, 100, 7), v4(192, 0, 2, 3)),
-                        v4(203, 0, 113, 1),
-                        0
-                    ));
+                    co_await send(
+                        proxy::ip_wire::icmp_error(
+                            *proxy::ip_wire::parse_packet(ipv4_packet(v4(198, 51, 100, 7), v4(192, 0, 2, 3))),
+                            ipv4_packet(v4(198, 51, 100, 7), v4(192, 0, 2, 3)),
+                            v4(203, 0, 113, 1),
+                            0
+                        )
+                    );
                     co_await send(std::vector<std::byte>(30, std::byte{0x45}));
                     std::vector<std::byte> other_context{std::byte{2}, std::byte{0x45}};
                     require(co_await raw.send(other_context), "context 2");
@@ -650,6 +673,68 @@ TEST_CASE("CONNECT-IP moves packets between a tunnel and an application TUN devi
                     (void)tun.from_kernel.try_send(reflect(outbound));
                     CHECK(co_await tunnel.receive() == reflect(outbound));
                     tunnel.close();
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
+#endif
+
+#ifdef PACE_HAS_HTTP3
+TEST_CASE("CONNECT-IP proxies answer 502 for unresolvable targets and end idle tunnels")
+{
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            quic_configs config;
+            quic::listener listener(io, {"127.0.0.1", 0}, config.server);
+            proxy::connect_ip_options idle;
+            idle.uri = proxy::connect_ip_template("/idle/{target}/{ipproto}/");
+            idle.idle_timeout = 200ms;
+            idle.authorize = [](const proxy::ip_access_request&) { return true; };
+            bool resolved = false;
+            idle.handle = [&resolved](proxy::ip_tunnel& tunnel) -> task<void>
+            {
+                resolved = tunnel.scope().target == "localhost";
+                co_await tunnel.assign({{0, prefix("192.0.2.2")}});
+                while (co_await tunnel.receive())
+                {
+                }
+            };
+            http::router routes;
+            routes.mount("/idle", proxy::connect_ip(std::move(idle)));
+            proxy::chain route({"masque://127.0.0.1:" + std::to_string(listener.local_endpoint().port)});
+            route.quic_trust = &config.client;
+            route.connect_ip_path = "/idle/{target}/{ipproto}/";
+            co_await with_task_group(
+                {.deadline = deadline::after(10s)},
+                [&](task_group& group) -> task<void>
+                {
+                    (void)group.spawn([&] { return http3::serve(listener, routes); });
+                    try
+                    {
+                        (void)co_await route.connect_ip({"test.onion", {}});
+                        throw test::failure("an unresolvable target was accepted");
+                    }
+                    catch (const std::system_error& error)
+                    {
+                        CHECK(std::string_view(error.what()).find("502") != std::string_view::npos);
+                    }
+                    auto tunnel = co_await route.connect_ip({"localhost", {}});
+                    const auto start = std::chrono::steady_clock::now();
+                    try
+                    {
+                        while (co_await tunnel.receive())
+                        {
+                        }
+                    }
+                    catch (const std::exception&) // NOLINT(bugprone-empty-catch): the reset of an idle tunnel
+                    {
+                    }
+                    CHECK_FALSE(tunnel.is_open());
+                    CHECK(std::chrono::steady_clock::now() - start < 5s);
+                    CHECK(resolved);
                     group.cancel();
                 }
             );

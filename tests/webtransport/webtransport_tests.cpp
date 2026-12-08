@@ -2,7 +2,6 @@
 #include <pace/http3/protocol.hpp>
 #include <pace/runtime/operation.hpp>
 #include <pace/runtime/task_group.hpp>
-#include <pace/runtime/task_group.hpp>
 #include <pace/webtransport.hpp>
 #include "http3/frame.hpp"
 #include "http3/native.hpp"
@@ -555,7 +554,9 @@ TEST_CASE("WebTransport servers enforce Origin, authorization and the session li
             CHECK(co_await status_of(wrong) == "WebTransport CONNECT returned 403");
 
             auto same = test.options();
-            same.headers.push_back({"Origin", "https://localhost:" + std::to_string(test.listener->local_endpoint().port)});
+            same.headers.push_back(
+                {"Origin", "https://localhost:" + std::to_string(test.listener->local_endpoint().port)}
+            );
             auto first = co_await wt::connect(test.io, test.url("/limited"), same);
             CHECK(first.is_open());
             CHECK(co_await status_of(test.options()) == "WebTransport CONNECT returned 429");
@@ -582,7 +583,10 @@ TEST_CASE("WebTransport needs a server that offers it")
         [&]() -> pace::task<void>
         {
             CHECK_THROWS_AS(co_await wt::connect(test.io, test.url("/wt"), test.options()), pace::http::protocol_error);
-            CHECK_THROWS_AS(co_await wt::connect(test.io, "http://localhost/wt", test.options()), std::invalid_argument);
+            CHECK_THROWS_AS(
+                co_await wt::connect(test.io, "http://localhost/wt", test.options()),
+                std::invalid_argument
+            );
         }
     );
 }
@@ -614,7 +618,8 @@ TEST_CASE("WebTransport rejects a second session on a connection and a malformed
     test.run(
         [&]() -> pace::task<void>
         {
-            auto transport = co_await pace::quic::connect(test.io, test.client, test.listener->local_endpoint(), "localhost");
+            auto transport =
+                co_await pace::quic::connect(test.io, test.client, test.listener->local_endpoint(), "localhost");
             pace::http3::connection client(std::move(transport), "localhost");
             pace::http::request request{.method = "CONNECT", .target = "/wt", .connect_protocol = "webtransport-h3"};
             auto first = co_await client.open_tunnel(request);
@@ -642,6 +647,49 @@ TEST_CASE("WebTransport rejects a second session on a connection and a malformed
             }
             CHECK_FALSE(seen->clean);
             co_await client.close_gracefully();
+        }
+    );
+}
+
+TEST_CASE("WebTransport drain capsules reach the peer and the session stays usable")
+{
+    fixture test;
+    pace::http::router routes;
+    bool server_saw_drain = false;
+    routes.add(
+        "CONNECT",
+        "/drain",
+        wt::accept_handler(
+            [&](wt::session& session) -> pace::task<void>
+            {
+                co_await session.drain();
+                while (!session.draining())
+                {
+                    co_await session.context().sleep_for(5ms);
+                }
+                server_saw_drain = true;
+                // Still usable after WT_DRAIN_SESSION (draft 17 section 4.7).
+                auto stream = co_await session.open_stream(pace::quic::stream_type::unidirectional);
+                co_await stream.write_all(bytes_of("still here"));
+                stream.finish_write();
+                (void)co_await session.closed();
+            }
+        )
+    );
+    test.serve(std::move(routes));
+    test.run(
+        [&]() -> pace::task<void>
+        {
+            auto session = co_await wt::connect(test.io, test.url("/drain"), test.options());
+            while (!session.draining())
+            {
+                co_await test.io.sleep_for(5ms);
+            }
+            co_await session.drain();
+            auto stream = co_await session.accept_stream();
+            CHECK(co_await read_all(stream) == "still here");
+            CHECK(server_saw_drain);
+            co_await session.close();
         }
     );
 }

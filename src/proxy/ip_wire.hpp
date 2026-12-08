@@ -479,9 +479,11 @@ inline std::optional<packet_info> parse_packet(std::span<const std::byte> packet
 inline bool unicast(std::uint8_t version, const std::array<std::uint8_t, 16>& address) noexcept
 {
     const auto size = address_size(version);
-    const bool zero = std::all_of(address.begin(), address.begin() + static_cast<std::ptrdiff_t>(size), [](auto b) {
-        return b == 0;
-    });
+    const bool zero = std::all_of(
+        address.begin(),
+        address.begin() + static_cast<std::ptrdiff_t>(size),
+        [](auto b) { return b == 0; }
+    );
     if (zero)
     {
         return false;

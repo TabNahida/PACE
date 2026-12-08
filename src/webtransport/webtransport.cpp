@@ -446,8 +446,7 @@ struct session::state : std::enable_shared_from_this<session::state>
 
     stream adopt(quic::stream transport, std::string prefix, bool fin, std::uint64_t header = 0)
     {
-        auto created =
-            std::make_shared<stream_access::state>(std::move(transport), std::move(prefix), fin, header);
+        auto created = std::make_shared<stream_access::state>(std::move(transport), std::move(prefix), fin, header);
         std::erase_if(streams, [](const auto& weak) { return weak.expired(); });
         streams.push_back(created);
         return stream_access::make(std::move(created));
@@ -807,10 +806,7 @@ task<void> run_session(const server_state& server, session_access::state& curren
                 co_await current.send_close(0, {});
                 try
                 {
-                    co_await with_deadline(
-                        deadline::after(server.options.close_timeout),
-                        await_client_end(current)
-                    );
+                    co_await with_deadline(deadline::after(server.options.close_timeout), await_client_end(current));
                 }
                 catch (const std::system_error&) // NOLINT(bugprone-empty-catch): HTTP/3 resets the stream instead
                 {
@@ -945,7 +941,8 @@ task<session> open_session(
     request.headers = std::move(options.headers);
     if (!options.protocols.empty())
     {
-        request.headers.erase_if([](const auto& field) { return ascii::iequals(field.name, "WT-Available-Protocols"); });
+        request.headers.erase_if([](const auto& field)
+                                 { return ascii::iequals(field.name, "WT-Available-Protocols"); });
         request.headers.push_back({"WT-Available-Protocols", fields::serialize_list(options.protocols)});
     }
     std::pair<http::response, std::optional<http::datagram_tunnel>> opened;

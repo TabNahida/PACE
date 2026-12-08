@@ -92,7 +92,8 @@ std::string encode_target(std::string_view target)
 
 std::optional<std::string> decode_target(std::string_view encoded)
 {
-    if (encoded.empty() || encoded.size() > 3 * 253 || encoded.find_first_not_of(value_characters) != std::string_view::npos)
+    if (encoded.empty() || encoded.size() > 3 * 253
+        || encoded.find_first_not_of(value_characters) != std::string_view::npos)
     {
         return std::nullopt;
     }
@@ -176,7 +177,11 @@ bool icmp(std::uint8_t version, std::uint8_t protocol) noexcept
     return protocol == (version == 4 ? ip_wire::icmp : ip_wire::icmpv6);
 }
 
-bool assigned(const std::vector<ip_assignment>& entries, std::uint8_t version, const std::array<std::uint8_t, 16>& address)
+bool assigned(
+    const std::vector<ip_assignment>& entries,
+    std::uint8_t version,
+    const std::array<std::uint8_t, 16>& address
+)
 {
     return std::ranges::any_of(
         entries,
@@ -665,7 +670,10 @@ struct ip_tunnel::state : std::enable_shared_from_this<ip_tunnel::state>
         }
         const bool v4 = info.version == 4;
         // Section 7.2.1: invalid source address (code 5 for ICMPv6), no route, or administratively prohibited.
-        const std::uint8_t code = reason == verdict::no_route ? 0 : reason == verdict::bad_source && !v4 ? 5 : v4 ? 13 : 1;
+        const std::uint8_t code = reason == verdict::no_route            ? 0
+                                  : reason == verdict::bad_source && !v4 ? 5
+                                  : v4                                   ? 13
+                                                                         : 1;
         auto error = ip_wire::icmp_error(info, packet, *source, code);
         if (error.size() <= max_packet())
         {
@@ -1063,7 +1071,8 @@ struct connect_ip_handler
         const auto token = co_await this_task::cancellation();
         try
         {
-            auto addresses = co_await with_deadline(deadline::after(options.setup_timeout), resolve_addresses(scope.target));
+            auto addresses =
+                co_await with_deadline(deadline::after(options.setup_timeout), resolve_addresses(scope.target));
             for (const auto& address : addresses)
             {
                 if (const auto prefix = ip_prefix::parse(address))
@@ -1126,7 +1135,8 @@ struct connect_ip_handler
             *scope
         };
         // Without a policy, only authenticated callers are allowed.
-        const bool allowed = options.authorize ? co_await options.authorize(access) : static_cast<bool>(options.authenticate);
+        const bool allowed =
+            options.authorize ? co_await options.authorize(access) : static_cast<bool>(options.authenticate);
         if (!allowed)
         {
             co_return 403;
