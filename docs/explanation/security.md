@@ -142,7 +142,9 @@ connection IDs) and accepted for 30 seconds.
 - **CONNECT-IP** denies every request when neither `authenticate` nor `authorize` is set. A tunnel checks every packet
   in both directions against the addresses the two ends assigned, the routes they advertised and, on the proxy, the
   request's `{target}` and `{ipproto}` scope, so a client cannot spoof a source address or reach a destination the
-  proxy did not route (BCP 38, RFC 9484 sections 7.2 and 11). Refused packets are dropped and answered with
+  proxy did not route (BCP 38, RFC 9484 sections 7.2 and 11). On the proxy only the proxy's own assignments and
+  routes count; a client's `ADDRESS_ASSIGN` and `ROUTE_ADVERTISEMENT` widen the checks only when the application
+  approves them (`approve_client_addresses`, `approve_client_routes`). Refused packets are dropped and answered with
   rate-limited ICMP. The proxy creates no interface and forwards nothing by itself: the application's `handle`
   decides where packets go.
 - **WebTransport** servers check `Origin` (by default it must be `https://` with the request's own authority, so a

@@ -106,7 +106,8 @@ enum class ip_send_result
 /// Packets are checked in both directions. A packet is accepted from the peer only when its source lies in an
 /// address this end assigned to the peer or a route the peer advertised, its destination in an address the peer
 /// assigned to this end or a route this end advertised, its protocol matches the route (ICMP always does), and, on
-/// a proxy, its destination and protocol are inside the request's scope. A packet that fails is dropped and counted,
+/// a proxy, its destination and protocol are inside the request's scope. A proxy counts the client's own routes and
+/// assignments only when connect_ip_options::approve_client_routes or approve_client_addresses approves them. A packet that fails is dropped and counted,
 /// and the peer gets an ICMP Destination Unreachable (rate-limited, never for ICMP errors). send() applies the same
 /// rules from this end's side. Hop limits are left to the application, which forwards the packets.
 ///

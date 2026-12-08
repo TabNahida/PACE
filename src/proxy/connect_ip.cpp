@@ -485,6 +485,12 @@ struct ip_tunnel::state : std::enable_shared_from_this<ip_tunnel::state>
     std::vector<ip_prefix> remote;
     std::string user;
     std::vector<ip_assignment> local, peer;
+    // What the peer's ADDRESS_ASSIGN and ROUTE_ADVERTISEMENT allow in the packet checks. A client trusts its proxy;
+    // a proxy uses what its client assigned or advertised only when the application approves it.
+    std::vector<ip_assignment> trusted_local;
+    std::vector<ip_route> trusted_routes;
+    std::function<bool(const std::vector<ip_assignment>&)> approve_addresses;
+    std::function<bool(const std::vector<ip_route>&)> approve_routes;
     std::vector<ip_route> routes, advertised;
     std::vector<ip_address_request> requests;
     std::set<std::uint64_t> peer_request_ids, own_request_ids;
@@ -546,8 +552,25 @@ struct ip_tunnel::state : std::enable_shared_from_this<ip_tunnel::state>
                 {
                     throw http::capsule_error("malformed ADDRESS_ASSIGN capsule");
                 }
-                std::erase_if(*entries, [](const ip_assignment& entry) { return ip_wire::rejection(entry.prefix); });
+                // RFC 9484 section 4.7.1: a nonzero Request ID answers one of this end's requests. Entries that answer
+                // no request are not this end's addresses; rejections are not either.
+                std::erase_if(
+                    *entries,
+                    [this](const ip_assignment& entry)
+                    {
+                        return ip_wire::rejection(entry.prefix)
+                               || (entry.request_id && !own_request_ids.contains(entry.request_id));
+                    }
+                );
                 local = std::move(*entries);
+                if (!server || (approve_addresses && approve_addresses(local)))
+                {
+                    trusted_local = local;
+                }
+                else
+                {
+                    trusted_local.clear();
+                }
                 break;
             }
             case ip_wire::address_request:
@@ -576,6 +599,14 @@ struct ip_tunnel::state : std::enable_shared_from_this<ip_tunnel::state>
                     throw http::capsule_error("malformed ROUTE_ADVERTISEMENT capsule");
                 }
                 routes = std::move(*entries);
+                if (!server || (approve_routes && approve_routes(routes)))
+                {
+                    trusted_routes = routes;
+                }
+                else
+                {
+                    trusted_routes.clear();
+                }
                 break;
             }
             default:
@@ -604,13 +635,16 @@ struct ip_tunnel::state : std::enable_shared_from_this<ip_tunnel::state>
                );
     }
 
+    // A proxy checks a client's packets only against what the proxy itself assigned and advertised, unless the
+    // application approved the client's own assignments or routes.
     verdict check_incoming(const ip_wire::packet_info& info) const
     {
-        if (!assigned(peer, info.version, info.source) && !routed(routes, info.version, info.source, info.protocol))
+        if (!assigned(peer, info.version, info.source)
+            && !routed(trusted_routes, info.version, info.source, info.protocol))
         {
             return verdict::bad_source;
         }
-        if (!assigned(local, info.version, info.destination)
+        if (!assigned(trusted_local, info.version, info.destination)
             && !routed(advertised, info.version, info.destination, info.protocol))
         {
             return verdict::no_route;
@@ -620,10 +654,10 @@ struct ip_tunnel::state : std::enable_shared_from_this<ip_tunnel::state>
 
     bool check_outgoing(const ip_wire::packet_info& info) const
     {
-        return (assigned(local, info.version, info.source)
+        return (assigned(trusted_local, info.version, info.source)
                 || routed(advertised, info.version, info.source, info.protocol))
                && (assigned(peer, info.version, info.destination)
-                   || routed(routes, info.version, info.destination, info.protocol))
+                   || routed(trusted_routes, info.version, info.destination, info.protocol))
                && in_scope(info, server ? info.source : info.destination);
     }
 
@@ -631,12 +665,12 @@ struct ip_tunnel::state : std::enable_shared_from_this<ip_tunnel::state>
     // from it, else one of its assigned addresses or advertised routes.
     std::optional<std::array<std::uint8_t, 16>> icmp_source(const ip_wire::packet_info& info) const
     {
-        if (assigned(local, info.version, info.destination)
+        if (assigned(trusted_local, info.version, info.destination)
             || routed(advertised, info.version, info.destination, info.protocol))
         {
             return info.destination;
         }
-        for (const auto& entry : local)
+        for (const auto& entry : trusted_local)
         {
             if (entry.prefix.version == info.version)
             {
@@ -1168,6 +1202,8 @@ struct connect_ip_handler
         current->scope = std::move(*scope);
         current->remote = std::move(*remote);
         current->user = std::move(user);
+        current->approve_addresses = options.approve_client_addresses;
+        current->approve_routes = options.approve_client_routes;
         auto* incoming = http::stream_exchange::datagram_inbox(writer);
         if (incoming)
         {

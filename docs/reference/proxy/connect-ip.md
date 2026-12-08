@@ -47,12 +47,21 @@ zero); `ip_route::from_prefix(prefix, protocol)` makes the range a prefix covers
 
 ### Packet checks
 
-RFC 9484 leaves the checks to local policy (sections 7.2 and 11); `ip_tunnel` applies these in both directions:
+RFC 9484 leaves the checks to local policy (sections 7.2 and 11). A client trusts its proxy's assignments and routes.
+A proxy checks its client's packets only against what the proxy itself assigned and advertised: the client's own
+`ROUTE_ADVERTISEMENT` and `ADDRESS_ASSIGN` are reported by `routes()` and `local_addresses()` but count in the checks
+only when `connect_ip_options::approve_client_routes` or `approve_client_addresses` approves them (a site-to-site
+client). Otherwise a client could assign itself `0.0.0.0/0` and send from any address to anywhere.
 
 | Direction | Source | Destination | Protocol |
 |:--|:--|:--|:--|
-| From the peer | In an address this end assigned to the peer, or in a route the peer advertised | In an address the peer assigned to this end, or in a route this end advertised | The route's protocol, if it has one; on a proxy, the scope's `{ipproto}` and destination `{target}` |
-| To the peer (`send`) | In an address the peer assigned to this end, or in a route this end advertised | In an address this end assigned to the peer, or in a route the peer advertised | The same, with the source checked against `{target}` on a proxy |
+| Proxy, from the client | In an address the proxy assigned to the client, or in an approved client route | In a route the proxy advertised, or in an approved address the client assigned to the proxy | The route's protocol, if it has one; the scope's `{ipproto}`; destination inside `{target}` |
+| Proxy, to the client (`send`) | In a route the proxy advertised, or in an approved address the client assigned to the proxy | In an address the proxy assigned to the client, or in an approved client route | The same, with the source inside `{target}` |
+| Client, from the proxy | In an address the client assigned to the proxy, or in a route the proxy advertised | In an address the proxy assigned to the client, or in a route the client advertised | The route's protocol, if it has one |
+| Client, to the proxy (`send`) | In an address the proxy assigned to the client, or in a route the client advertised | In an address the client assigned to the proxy, or in a route the proxy advertised | The same |
+
+An `ADDRESS_ASSIGN` entry with a nonzero Request ID that answers none of this end's requests is ignored (section
+4.7.1 says the ID is zero for an unprompted assignment).
 
 ICMP is allowed whatever the protocol. Malformed packets (wrong IPv4 header checksum, length fields that do not match
 the datagram, truncated IPv6 extension headers) are dropped. A packet from the peer that fails a check is dropped and
@@ -98,6 +107,8 @@ client ends the stream, or after `idle_timeout` without packets in either direct
 | `max_sessions` | 256 | Concurrent tunnels |
 | `authorize` | empty | `policy_callback<bool(const ip_access_request&)>` |
 | `authenticate` | empty | `policy_callback<std::optional<std::string>(const http::request&)>` |
+| `approve_client_routes` | empty (never) | `bool(const std::vector<ip_route>&)`: whether the client's routes count in the packet checks |
+| `approve_client_addresses` | empty (never) | `bool(const std::vector<ip_assignment>&)`: whether addresses the client assigns to the proxy count |
 
 This handler gives the client one address, routes a prefix through the proxy and moves packets to and from a TUN
 device that the application owns (here a type with `read()` and `write()`):

@@ -744,3 +744,106 @@ TEST_CASE("CONNECT-IP proxies answer 502 for unresolvable targets and end idle t
     );
 }
 #endif
+
+#ifdef PACE_HAS_HTTP3
+namespace
+{
+std::string capsule_bytes(std::uint64_t type, std::string_view value)
+{
+    std::string bytes;
+    http::append_varint(bytes, type);
+    http::append_varint(bytes, value.size());
+    bytes.append(value);
+    return bytes;
+}
+
+std::string packet_capsule(const std::vector<std::byte>& packet)
+{
+    return capsule_bytes(0, std::string(1, '\0') + std::string(as_string_view(packet)));
+}
+
+struct spoof_result
+{
+    std::size_t accepted = 0;
+    std::uint64_t rejected = 0;
+};
+
+proxy::connect_ip_options spoof_proxy(std::string path, spoof_result& result, bool approve)
+{
+    proxy::connect_ip_options options;
+    options.uri = proxy::connect_ip_template(path + "/{target}/{ipproto}/");
+    options.authorize = [](const proxy::ip_access_request&) { return true; };
+    if (approve)
+    {
+        options.approve_client_routes = [](const std::vector<proxy::ip_route>& routes) { return !routes.empty(); };
+        options.approve_client_addresses = [](const std::vector<proxy::ip_assignment>&) { return true; };
+    }
+    options.handle = [&result](proxy::ip_tunnel& tunnel) -> task<void>
+    {
+        co_await tunnel.assign({{0, prefix("192.0.2.2")}});
+        co_await tunnel.advertise({proxy::ip_route::from_prefix(prefix("198.51.100.0/24"))});
+        while (co_await tunnel.receive())
+        {
+            ++result.accepted;
+            result.rejected = tunnel.rejected_incoming();
+        }
+    };
+    return options;
+}
+} // namespace
+
+TEST_CASE("CONNECT-IP proxies ignore a client's own assignments and routes unless the application approves them")
+{
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            quic_configs config;
+            quic::listener listener(io, {"127.0.0.1", 0}, config.server);
+            spoof_result strict, approved;
+            http::router routes;
+            routes.mount("/strict", proxy::connect_ip(spoof_proxy("/strict", strict, false)));
+            routes.mount("/approved", proxy::connect_ip(spoof_proxy("/approved", approved, true)));
+            co_await with_task_group(
+                {.deadline = deadline::after(10s)},
+                [&](task_group& group) -> task<void>
+                {
+                    (void)group.spawn([&] { return http3::serve(listener, routes); });
+                    auto transport = co_await quic::connect(io, config.client, listener.local_endpoint(), "localhost");
+                    http3::connection client(std::move(transport), "localhost");
+                    // The client claims every IPv4 address for itself and for the proxy, and a route to everything.
+                    proxy::ip_route everything{.version = 4, .start = v4(0, 0, 0, 0), .end = v4(255, 255, 255, 255)};
+                    const auto claims =
+                        capsule_bytes(proxy::ip_wire::address_assign, proxy::ip_wire::encode_assign({{0, prefix("0.0.0.0/0")}}))
+                        + capsule_bytes(proxy::ip_wire::route_advertisement, proxy::ip_wire::encode_routes({everything}));
+                    const auto spoofed = ipv4_packet(v4(203, 0, 113, 9), v4(198, 51, 100, 7));
+                    const auto unrouted = ipv4_packet(v4(192, 0, 2, 2), v4(10, 1, 2, 3));
+                    const auto valid = ipv4_packet(v4(192, 0, 2, 2), v4(198, 51, 100, 7));
+                    for (auto* path : {"/strict/*/*/", "/approved/*/*/"})
+                    {
+                        auto tunnel = co_await client.open_tunnel(
+                            {.method = "CONNECT", .target = path, .connect_protocol = "connect-ip"}
+                        );
+                        co_await tunnel.write_all(as_bytes(
+                            claims + packet_capsule(spoofed) + packet_capsule(unrouted) + packet_capsule(valid)
+                        ));
+                        auto& result = std::string_view(path).starts_with("/strict") ? strict : approved;
+                        while (result.accepted + result.rejected < 3)
+                        {
+                            co_await io.sleep_for(5ms);
+                        }
+                        tunnel.close();
+                    }
+                    // By default the spoofed source and the unrouted destination are refused.
+                    CHECK(strict.accepted == 1);
+                    CHECK(strict.rejected == 2);
+                    // Approved, the client's route covers the spoofed source and its assignment the destination.
+                    CHECK(approved.accepted == 3);
+                    CHECK(approved.rejected == 0);
+                    co_await client.close_gracefully();
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
+#endif

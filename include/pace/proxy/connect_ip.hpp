@@ -14,6 +14,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace pace::proxy
 {
@@ -71,6 +72,14 @@ struct connect_ip_options
     /// Extracts and authenticates the caller's identity. May be a plain function or a coroutine. An empty result
     /// answers 407.
     policy_callback<std::optional<std::string>(const http::request&)> authenticate{};
+    /// Decides whether the routes a client advertises (ROUTE_ADVERTISEMENT, a site-to-site client) may be the sources
+    /// of its packets and the destinations of packets sent to it. Called with each advertisement on the tunnel's
+    /// context; it must not block or throw. Empty: never; the routes are only reported by ip_tunnel::routes().
+    std::function<bool(const std::vector<ip_route>&)> approve_client_routes{};
+    /// Decides whether the addresses a client assigns to the proxy (ADDRESS_ASSIGN) may be the destinations of its
+    /// packets. Called like approve_client_routes. Empty: never; they are only reported by
+    /// ip_tunnel::local_addresses().
+    std::function<bool(const std::vector<ip_assignment>&)> approve_client_addresses{};
 };
 
 /// Builds a streaming handler for CONNECT-IP on HTTP/1.1 (Upgrade: connect-ip), HTTP/2 and HTTP/3 (extended

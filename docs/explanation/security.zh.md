@@ -124,7 +124,8 @@ PACE 负责收发 TLS、QUIC、HTTP/1.1、HTTP/2、HTTP/3、WebSocket、DNS 和�
 - **CONNECT-UDP** 在未设置 `authenticate` 回调时拒绝所有请求。
 - **CONNECT-IP** 在 `authenticate` 和 `authorize` 都未设置时拒绝所有请求。隧道在两个方向上用双方分配的地址、通告的路由，以及代理端
   请求的 `{target}` 和 `{ipproto}` 范围检查每个数据包，因此客户端无法伪造源地址，也无法到达代理没有路由的目的地（BCP 38，RFC 9484
-  第 7.2 和 11 节）。被拒绝的包会被丢弃，并以限速的 ICMP 回复。代理不创建接口，也不自行转发任何东西：数据包去向由应用的 `handle`
+  第 7.2 和 11 节）。代理端只认代理自己的分配和路由；客户端的 `ADDRESS_ASSIGN` 和 `ROUTE_ADVERTISEMENT` 只有在应用批准时
+  （`approve_client_addresses`、`approve_client_routes`）才会放宽检查。被拒绝的包会被丢弃，并以限速的 ICMP 回复。代理不创建接口，也不自行转发任何东西：数据包去向由应用的 `handle`
   决定。
 - **WebTransport** 服务端先检查 `Origin`（默认必须是 `https://` 加请求自身的 authority，使其他站点的浏览器页面无法打开会话），再调用
   可选的 `authorize` 回调。WebTransport 路由接受通过这些检查的任何客户端；在把它开放给浏览器应用之外的客户端之前，请加上
