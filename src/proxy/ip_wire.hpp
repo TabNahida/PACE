@@ -393,7 +393,7 @@ inline std::optional<packet_info> parse_packet(std::span<const std::byte> packet
     info.version = bytes[0] >> 4;
     if (info.version == 4)
     {
-        const std::size_t header = (bytes[0] & 0x0fU) * 4U;
+        const std::size_t header = std::size_t{bytes[0] & 0x0fU} * 4;
         if (bytes.size() < 20 || header < 20 || header > bytes.size() || read16(bytes, 2) != bytes.size()
             || checksum_finish(checksum_add(0, bytes.first(header))) != 0)
         {

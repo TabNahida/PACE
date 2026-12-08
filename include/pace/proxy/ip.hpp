@@ -30,8 +30,8 @@ struct ip_prefix
     [[nodiscard]] static std::optional<ip_prefix> parse(std::string_view text);
     /// The text form "address/length".
     [[nodiscard]] std::string to_string() const;
-    /// Whether `address` (4 or 16 bytes, of the same version) lies in this prefix.
-    [[nodiscard]] bool contains(std::span<const std::uint8_t> address) const noexcept;
+    /// Whether `candidate` (4 or 16 bytes, of the same version) lies in this prefix.
+    [[nodiscard]] bool contains(std::span<const std::uint8_t> candidate) const noexcept;
 
     bool operator==(const ip_prefix&) const = default;
 };

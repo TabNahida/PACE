@@ -181,14 +181,14 @@ TEST_CASE("CONNECT-IP prefixes and URI templates")
     CHECK_FALSE(uri.parse("/.well-known/masque/ip/fe80%3A%3A1%2525eth0/*/")); // a zone identifier
     CHECK_FALSE(uri.parse("/.well-known/masque/ip/a/b/c/"));
     CHECK_FALSE(uri.parse("/.well-known/masque/udp/*/*/"));
-    CHECK_THROWS_AS(uri.expand({"bad name!", {}}), std::invalid_argument);
+    CHECK_THROWS_AS((void)uri.expand({"bad name!", {}}), std::invalid_argument);
 
     const proxy::connect_ip_template query("/vpn?t={target}&p={ipproto}");
     CHECK(query.expand({"192.0.2.0/24", 1}) == "/vpn?t=192.0.2.0%2F24&p=1");
     CHECK(query.parse("/vpn?t=192.0.2.0%2F24&p=1") == proxy::ip_scope{"192.0.2.0/24", 1});
     const proxy::connect_ip_template fixed("/vpn");
     CHECK(fixed.parse("/vpn") == proxy::ip_scope{});
-    CHECK_THROWS_AS(fixed.expand({"192.0.2.1", {}}), std::invalid_argument);
+    CHECK_THROWS_AS((void)fixed.expand({"192.0.2.1", {}}), std::invalid_argument);
     CHECK_THROWS_AS(proxy::connect_ip_template("/ip/{target}{ipproto}"), std::invalid_argument);
     CHECK_THROWS_AS(proxy::connect_ip_template("/ip/{target}/{other}"), std::invalid_argument);
     CHECK_THROWS_AS(proxy::connect_ip_template("relative"), std::invalid_argument);
@@ -467,7 +467,7 @@ TEST_CASE("CONNECT-IP proxies drop invalid packets with ICMP, deny by default an
             closed.uri = proxy::connect_ip_template("/closed/{target}/{ipproto}/");
             closed.handle = [](proxy::ip_tunnel&) -> task<void> { co_return; };
             routes.mount("/closed", proxy::connect_ip(std::move(closed)));
-            CHECK_THROWS_AS(proxy::connect_ip({}), std::invalid_argument);
+            CHECK_THROWS_AS((void)proxy::connect_ip({}), std::invalid_argument);
 
             co_await with_task_group(
                 {.deadline = deadline::after(10s)},

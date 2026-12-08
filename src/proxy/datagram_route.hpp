@@ -19,7 +19,7 @@ struct opened_datagrams
 {
     // What keeps the tunnel's connection alive (an HTTP/2 or HTTP/3 connection), or null for HTTP/1.1.
     std::shared_ptr<void> session;
-    std::optional<http::datagram_tunnel> tunnel;
+    http::datagram_tunnel tunnel;
     udp::endpoint local;
     // The session again when it is an HTTP/3 connection, so that its owner can close it gracefully.
     std::shared_ptr<http3::connection> http3_session;

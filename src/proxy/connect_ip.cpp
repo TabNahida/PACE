@@ -92,7 +92,7 @@ std::string encode_target(std::string_view target)
 
 std::optional<std::string> decode_target(std::string_view encoded)
 {
-    if (encoded.empty() || encoded.size() > 3 * 253
+    if (encoded.empty() || encoded.size() > std::size_t{3} * 253
         || encoded.find_first_not_of(value_characters) != std::string_view::npos)
     {
         return std::nullopt;
@@ -142,8 +142,9 @@ std::optional<std::optional<std::uint8_t>> decode_protocol(std::string_view text
         return std::optional<std::uint8_t>{};
     }
     unsigned value = 256;
-    const auto* end = text.data() + text.size();
-    const auto parsed = std::from_chars(text.data(), end, value);
+    const auto* first = text.data();
+    const auto* end = first + text.size();
+    const auto parsed = std::from_chars(first, end, value);
     if (text.empty() || text.size() > 3 || parsed.ec != std::errc{} || parsed.ptr != end || value > 255)
     {
         return std::nullopt;
@@ -271,8 +272,9 @@ std::optional<ip_prefix> ip_prefix::parse(std::string_view text)
     {
         const auto digits = text.substr(slash + 1);
         unsigned length = 256;
-        const auto* end = digits.data() + digits.size();
-        const auto parsed = std::from_chars(digits.data(), end, length);
+        const auto* first = digits.data();
+        const auto* end = first + digits.size();
+        const auto parsed = std::from_chars(first, end, length);
         if (digits.empty() || digits.size() > 3 || parsed.ec != std::errc{} || parsed.ptr != end || length > 128)
         {
             return std::nullopt;
@@ -461,6 +463,17 @@ struct ip_tunnel::state : std::enable_shared_from_this<ip_tunnel::state>
     io_context& io;
     bool server;
     std::optional<http::datagram_tunnel> tunnel;
+
+    // The request stream and the tunnel's datagrams.
+    http::datagram_tunnel& connect_stream()
+    {
+        if (!tunnel)
+        {
+            throw std::logic_error("CONNECT-IP tunnel without its request stream");
+        }
+        return *tunnel;
+    }
+
     http::detail::datagram_inbox* inbox = nullptr;
     // A client keeps its connection.
     std::shared_ptr<void> session;
@@ -500,13 +513,13 @@ struct ip_tunnel::state : std::enable_shared_from_this<ip_tunnel::state>
 
     void install_stream()
     {
-        http::datagram_access::observe(*tunnel, ip_wire::capsule, observer());
+        http::datagram_access::observe(connect_stream(), ip_wire::capsule, observer());
     }
 
     std::function<void(std::uint64_t, std::string)> observer()
     {
         const std::weak_ptr<state> self = shared_from_this();
-        return [self](std::uint64_t type, std::string value)
+        return [self](std::uint64_t type, const std::string& value)
         {
             if (const auto current = self.lock())
             {
@@ -697,7 +710,7 @@ struct ip_tunnel::state : std::enable_shared_from_this<ip_tunnel::state>
         std::copy(packet.begin(), packet.end(), datagram.begin() + 1);
         try
         {
-            co_return co_await tunnel->send(datagram);
+            co_return co_await connect_stream().send(datagram);
         }
         catch (const std::system_error& error)
         {
@@ -745,7 +758,7 @@ struct ip_tunnel::state : std::enable_shared_from_this<ip_tunnel::state>
     // The tunnel must carry the IPv6 minimum MTU over QUIC DATAGRAM frames (section 7.2).
     [[nodiscard]] bool mtu_ok() const
     {
-        return !tunnel->uses_quic_datagrams() || !inbox || !inbox->quic_send_ceiling
+        return !tunnel || !tunnel->uses_quic_datagrams() || !inbox || !inbox->quic_send_ceiling
                || inbox->quic_send_ceiling() >= ip_wire::minimum_mtu + 1;
     }
 
@@ -835,7 +848,7 @@ task<std::optional<std::vector<std::byte>>> ip_tunnel::receive()
         {
             co_return std::nullopt;
         }
-        auto next = co_await http::datagram_access::receive_any(*current->tunnel);
+        auto next = co_await http::datagram_access::receive_any(current->connect_stream());
         if (next.ended)
         {
             current->finish();
@@ -867,7 +880,7 @@ task<void> ip_tunnel::wait_for_configuration()
             (void)co_await current->configuration.receive();
             continue;
         }
-        auto next = co_await http::datagram_access::receive_any(*current->tunnel);
+        auto next = co_await http::datagram_access::receive_any(current->connect_stream());
         if (next.ended)
         {
             current->finish();
@@ -1008,7 +1021,7 @@ void ip_tunnel::close() noexcept
 
 task<ip_tunnel> ip_tunnel_access::client(opened_datagrams opened, ip_scope scope, deadline expires)
 {
-    auto current = std::make_shared<ip_tunnel::state>(opened.tunnel->context(), false);
+    auto current = std::make_shared<ip_tunnel::state>(opened.tunnel.context(), false);
     current->session = std::move(opened.session);
 #ifdef PACE_HAS_HTTP3
     current->http3_session = std::move(opened.http3_session);
@@ -1018,7 +1031,7 @@ task<ip_tunnel> ip_tunnel_access::client(opened_datagrams opened, ip_scope scope
     {
         current->remote.push_back(*prefix);
     }
-    current->tunnel.emplace(std::move(*opened.tunnel));
+    current->tunnel.emplace(std::move(opened.tunnel));
     ip_tunnel result(current);
     if (auto* incoming = http::datagram_access::inbox(*current->tunnel))
     {
@@ -1032,7 +1045,7 @@ task<ip_tunnel> ip_tunnel_access::client(opened_datagrams opened, ip_scope scope
     if (!current->mtu_ok()
         || !co_await with_deadline(
             expires,
-            http::datagram_access::wait_payload_size(*current->tunnel, ip_wire::minimum_mtu + 1)
+            http::datagram_access::wait_payload_size(current->connect_stream(), ip_wire::minimum_mtu + 1)
         ))
     {
         throw std::system_error(

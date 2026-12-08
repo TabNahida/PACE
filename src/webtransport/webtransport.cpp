@@ -316,6 +316,16 @@ struct session::state : std::enable_shared_from_this<session::state>
     close_info reason;
     bool ended = false, peer_closed = false, peer_draining = false, write_finished = false, connect_done = false;
 
+    // The CONNECT stream and the session's datagrams.
+    http::datagram_tunnel& connect_stream()
+    {
+        if (!tunnel)
+        {
+            throw std::logic_error("WebTransport session without its CONNECT stream");
+        }
+        return *tunnel;
+    }
+
     // The connection reads the CONNECT stream's capsules and reports its end through the inbox.
     void install(http::detail::datagram_inbox& incoming)
     {
@@ -331,7 +341,7 @@ struct session::state : std::enable_shared_from_this<session::state>
         http::datagram_access::observe(
             incoming,
             wire::session_capsule,
-            [self](std::uint64_t type, std::string value)
+            [self](std::uint64_t type, const std::string& value)
             {
                 if (const auto current = self.lock())
                 {
@@ -467,7 +477,7 @@ struct session::state : std::enable_shared_from_this<session::state>
         }
         try
         {
-            co_await http::datagram_access::shutdown_write(*tunnel);
+            co_await http::datagram_access::shutdown_write(connect_stream());
         }
         catch (const std::exception&) // NOLINT(bugprone-empty-catch): the stream is already gone
         {
@@ -485,7 +495,7 @@ struct session::state : std::enable_shared_from_this<session::state>
         {
             if (writable())
             {
-                co_await http::datagram_access::send_capsule(*tunnel, wire::close_session, value);
+                co_await http::datagram_access::send_capsule(connect_stream(), wire::close_session, value);
             }
         }
         catch (const std::system_error&) // NOLINT(bugprone-empty-catch): the session ends either way
@@ -633,7 +643,7 @@ task<bool> session::send_datagram(std::span<const std::byte> bytes)
     {
         session_ended();
     }
-    co_return co_await current->tunnel->send(bytes);
+    co_return co_await current->connect_stream().send(bytes);
 }
 
 task<std::optional<std::vector<std::byte>>> session::receive_datagram()
@@ -643,12 +653,12 @@ task<std::optional<std::vector<std::byte>>> session::receive_datagram()
     {
         co_return std::nullopt;
     }
-    co_return co_await current->tunnel->receive();
+    co_return co_await current->connect_stream().receive();
 }
 
 std::size_t session::max_datagram_size() const
 {
-    return state_->ended ? 0 : state_->tunnel->max_payload_size();
+    return state_->ended || !state_->tunnel ? 0 : state_->connect_stream().max_payload_size();
 }
 
 std::uint64_t session::dropped_datagrams() const noexcept
@@ -671,7 +681,7 @@ task<void> session::drain()
     }
     if (current->writable())
     {
-        co_await http::datagram_access::send_capsule(*current->tunnel, wire::drain_session, {});
+        co_await http::datagram_access::send_capsule(current->connect_stream(), wire::drain_session, {});
     }
 }
 
@@ -991,7 +1001,6 @@ task<session> open_session(
         if (!selected || std::ranges::find(options.protocols, *selected) == options.protocols.end())
         {
             // Section 3.3: the server must pick one of the offered protocols.
-            current->tunnel->close();
             current->abort();
             throw http::protocol_error("WebTransport server selected a protocol that was not offered");
         }

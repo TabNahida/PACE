@@ -66,7 +66,7 @@ inline bool skip_parameters(std::string_view& input)
     {
         input.remove_prefix(1);
         skip_spaces(input);
-        if (input.empty() || !((input.front() >= 'a' && input.front() <= 'z') || input.front() == '*'))
+        if (input.empty() || ((input.front() < 'a' || input.front() > 'z') && input.front() != '*'))
         {
             return false;
         }

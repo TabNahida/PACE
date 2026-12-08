@@ -722,7 +722,7 @@ task<udp_association> chain::associate(address destination, client_options optio
     co_return udp_association(
         std::make_shared<udp_association::masque_state>(
             std::move(opened.session),
-            std::move(*opened.tunnel),
+            std::move(opened.tunnel),
             std::move(destination),
             std::move(opened.local),
             std::move(opened.http3_session)

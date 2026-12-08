@@ -35,13 +35,13 @@ inline constexpr std::uint64_t last_application_error = 0x52e5ac983162;
 using http3::webtransport_wire::session_capsule;
 
 // The HTTP/3 code for application code `code`, skipping the reserved code points 0x1f * N + 0x21 (section 4.4).
-inline constexpr std::uint64_t to_http3_error(std::uint32_t code) noexcept
+constexpr std::uint64_t to_http3_error(std::uint32_t code) noexcept
 {
     return first_application_error + code + code / 0x1e;
 }
 
 // The application code of an HTTP/3 code, or empty outside the range or on a reserved code point.
-inline constexpr std::optional<std::uint32_t> from_http3_error(std::uint64_t code) noexcept
+constexpr std::optional<std::uint32_t> from_http3_error(std::uint64_t code) noexcept
 {
     if (code < first_application_error || code > last_application_error || (code - 0x21) % 0x1f == 0)
     {
