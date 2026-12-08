@@ -225,4 +225,5 @@ context. End the session only after the loop has finished, for example after its
 - [Handles and signals](../reference/runtime/handles-and-signals.md): which descriptors each backend accepts, `wait_handle`
 - [`io_context`](../reference/runtime/io-context.md): `wait_readable`, `wait_writable`, `cancel`, `release_socket`
 - [`runtime`](../reference/runtime/runtime.md): one context per worker, for multi-queue devices
+- [CONNECT-IP](../reference/proxy/connect-ip.md): carry the device's packets through an HTTP proxy (RFC 9484)
 - Linux kernel: [Universal TUN/TAP device driver](https://docs.kernel.org/networking/tuntap.html)

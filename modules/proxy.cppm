@@ -25,6 +25,9 @@ using ::pace::proxy::authentication_policy;
 using ::pace::proxy::chain;
 using ::pace::proxy::command;
 using ::pace::proxy::command_aware_method;
+using ::pace::proxy::connect_ip;
+using ::pace::proxy::connect_ip_options;
+using ::pace::proxy::connect_ip_template;
 using ::pace::proxy::connect_options;
 using ::pace::proxy::connect_udp;
 using ::pace::proxy::connect_udp_options;
@@ -32,8 +35,8 @@ using ::pace::proxy::connect_udp_template;
 using ::pace::proxy::connection;
 using ::pace::proxy::credentials;
 using ::pace::proxy::datagram;
+using ::pace::proxy::default_connect_ip_template;
 using ::pace::proxy::default_connect_udp_template;
-using ::pace::proxy::udp_dns_transport;
 } // namespace pace::proxy
 #endif
 
@@ -50,6 +53,14 @@ export namespace pace::proxy
 {
 using ::pace::proxy::handshake_options;
 using ::pace::proxy::in_subnet;
+using ::pace::proxy::ip_access_request;
+using ::pace::proxy::ip_address_request;
+using ::pace::proxy::ip_assignment;
+using ::pace::proxy::ip_prefix;
+using ::pace::proxy::ip_route;
+using ::pace::proxy::ip_scope;
+using ::pace::proxy::ip_send_result;
+using ::pace::proxy::ip_tunnel;
 using ::pace::proxy::make_error_code;
 using ::pace::proxy::no_auth;
 using ::pace::proxy::open;
@@ -64,6 +75,7 @@ using ::pace::proxy::server_options;
 using ::pace::proxy::stream;
 using ::pace::proxy::to_reply;
 using ::pace::proxy::udp_association;
+using ::pace::proxy::udp_dns_transport;
 } // namespace pace::proxy
 #endif
 

@@ -1,4 +1,4 @@
-<!-- source-hash: d19422645289 -->
+<!-- source-hash: 3ab0ffaaff05 -->
 # HTTP/3
 
 [English](README.md) · [参考](../README.zh.md)
@@ -133,6 +133,7 @@ struct server_options
     std::optional<std::chrono::milliseconds> idle_timeout = std::chrono::seconds(60);
     std::optional<std::chrono::milliseconds> request_timeout = std::chrono::minutes(5);
     std::optional<std::chrono::milliseconds> send_timeout = std::chrono::seconds(60);
+    bool webtransport = false;
 };
 ```
 
@@ -151,6 +152,8 @@ struct server_options
   因为各流轮流共用它：只有整个连接在这么久内没有写出任何数据时，这样的流才会被重置。它衡量的是没有进展的时间，而不是响应的持续时间。
   检查它的定时器以超时的四分之一为间隔，只在有流等待额度时运行，因此空闲的打开流没有任何开销，到期最多大约晚四分之一个超时被发现。
   不再确认或完全不发送任何数据的对端由 QUIC 丢包检测和 QUIC 空闲超时关闭。
+- `webtransport`：提供 [WebTransport](../webtransport/README.zh.md)（`SETTINGS_WT_ENABLED`），并把 WebTransport 流交给它们的
+  会话；`CONNECT` 路由上的 `webtransport::accept_handler` 接受会话。默认关闭，需要 `webtransport` 模块。
 
 超时为空表示不限制。设置的超时必须大于零，否则调用抛出 `std::invalid_argument`。
 
@@ -396,6 +399,7 @@ CONNECT 成功后由 DATA 帧承载隧道数据，后续 HEADERS 帧属于协议
 - 传输层 [QUIC](../quic/README.zh.md)
 - [HTTP 消息与 handler](../http/README.zh.md)、[路由](../http/router.zh.md)、[URL 客户端](../http/clients.zh.md)
 - [HTTP/2](../http2/README.zh.md)、[协议调优](../../guides/protocol-tuning.zh.md)
+- [WebTransport](../webtransport/README.zh.md)、[CONNECT-IP](../proxy/connect-ip.zh.md)
 - 教程：[QUIC 与 HTTP/3](../../tutorial/13-quic-and-http3.zh.md)
 - [可运行示例](../../../examples/tutorial_http3.cpp)
 - [RFC 9114](https://www.rfc-editor.org/rfc/rfc9114)、[RFC 9204](https://www.rfc-editor.org/rfc/rfc9204)

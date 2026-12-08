@@ -538,3 +538,122 @@ TEST_CASE("CONNECT-IP proxies drop invalid packets with ICMP, deny by default an
     );
 }
 #endif
+
+#ifdef PACE_HAS_HTTP3
+namespace
+{
+// The TUN device of the documentation example: PACE creates no network interfaces, so the application supplies one.
+// Here two in-memory queues stand in for the kernel.
+struct tun_device
+{
+    channel<std::vector<std::byte>> from_kernel, to_kernel;
+
+    explicit tun_device(io_context& io)
+        : from_kernel(io, 16)
+        , to_kernel(io, 16)
+    {
+    }
+
+    task<std::vector<std::byte>> read()
+    {
+        auto packet = co_await from_kernel.receive();
+        if (!packet)
+        {
+            throw std::system_error(std::make_error_code(std::errc::connection_aborted));
+        }
+        co_return std::move(*packet);
+    }
+
+    task<void> write(std::span<const std::byte> packet)
+    {
+        (void)to_kernel.try_send(std::vector<std::byte>(packet.begin(), packet.end()));
+        co_return;
+    }
+};
+
+proxy::connect_ip_options tun_proxy(tun_device& tun)
+{
+    // [doc:connect-ip-tun]
+    proxy::connect_ip_options options;
+    // Deny by default: only callers with the expected credentials get a tunnel.
+    options.authenticate = [](const http::request& request) -> std::optional<std::string>
+    {
+        if (request.header("Proxy-Authorization") != "Basic dnBuOnNlY3JldA==")
+        {
+            return std::nullopt;
+        }
+        return "vpn-user";
+    };
+    options.handle = [&tun](proxy::ip_tunnel& tunnel) -> task<void>
+    {
+        // Give the client one address and route a prefix through this proxy.
+        co_await tunnel.assign({{0, *proxy::ip_prefix::parse("192.0.2.2")}});
+        co_await tunnel.advertise({proxy::ip_route::from_prefix(*proxy::ip_prefix::parse("198.51.100.0/24"))});
+        // Move packets between the tunnel and the TUN device until either side ends.
+        co_await with_task_group(
+            [&](task_group& group) -> task<void>
+            {
+                (void)group.spawn(
+                    [&]() -> task<void>
+                    {
+                        while (auto packet = co_await tunnel.receive())
+                        {
+                            co_await tun.write(*packet);
+                        }
+                        group.cancel();
+                    }
+                );
+                for (;;)
+                {
+                    const auto packet = co_await tun.read();
+                    (void)co_await tunnel.send(packet);
+                }
+            }
+        );
+    };
+    // [doc:end]
+    return options;
+}
+} // namespace
+
+TEST_CASE("CONNECT-IP moves packets between a tunnel and an application TUN device")
+{
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            quic_configs config;
+            quic::listener listener(io, {"127.0.0.1", 0}, config.server);
+            tun_device tun(io);
+            http::router routes;
+            routes.mount("/.well-known/masque/ip", proxy::connect_ip(tun_proxy(tun)));
+            const auto port = std::to_string(listener.local_endpoint().port);
+            proxy::chain anonymous({"masque://127.0.0.1:" + port});
+            anonymous.quic_trust = &config.client;
+            // userinfo "vpn:secret" sends Proxy-Authorization: Basic dnBuOnNlY3JldA==.
+            proxy::chain route({"masque://vpn:secret@127.0.0.1:" + port});
+            route.quic_trust = &config.client;
+            co_await with_task_group(
+                {.deadline = deadline::after(10s)},
+                [&](task_group& group) -> task<void>
+                {
+                    (void)group.spawn([&] { return http3::serve(listener, routes); });
+                    // Without credentials the proxy answers 407.
+                    CHECK_THROWS_AS(co_await anonymous.connect_ip(), std::system_error);
+                    auto tunnel = co_await route.connect_ip();
+                    while (tunnel.local_addresses().empty() || tunnel.routes().empty())
+                    {
+                        co_await tunnel.wait_for_configuration();
+                    }
+                    const auto outbound = ipv4_packet(v4(192, 0, 2, 2), v4(198, 51, 100, 7));
+                    CHECK(co_await tunnel.send(outbound) == proxy::ip_send_result::sent);
+                    CHECK(co_await tun.to_kernel.receive() == outbound);
+                    (void)tun.from_kernel.try_send(reflect(outbound));
+                    CHECK(co_await tunnel.receive() == reflect(outbound));
+                    tunnel.close();
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
+#endif

@@ -1444,6 +1444,48 @@
         }
       ]
     },
+    "webtransport": {
+      "header": "webtransport.hpp",
+      "deps": [
+        "net",
+        "http"
+      ],
+      "feature": "PACE_HAS_WEBTRANSPORT",
+      "exports": [
+        {
+          "name": "pace::webtransport::accept_handler",
+          "requires": null
+        },
+        {
+          "name": "pace::webtransport::client_options",
+          "requires": null
+        },
+        {
+          "name": "pace::webtransport::close_info",
+          "requires": null
+        },
+        {
+          "name": "pace::webtransport::connect",
+          "requires": null
+        },
+        {
+          "name": "pace::webtransport::server_options",
+          "requires": null
+        },
+        {
+          "name": "pace::webtransport::session",
+          "requires": null
+        },
+        {
+          "name": "pace::webtransport::session_handler",
+          "requires": null
+        },
+        {
+          "name": "pace::webtransport::stream",
+          "requires": null
+        }
+      ]
+    },
     "crypto": {
       "header": "crypto.hpp",
       "deps": [],
@@ -1790,6 +1832,18 @@
           "requires": null
         },
         {
+          "name": "pace::proxy::connect_ip",
+          "requires": null
+        },
+        {
+          "name": "pace::proxy::connect_ip_options",
+          "requires": null
+        },
+        {
+          "name": "pace::proxy::connect_ip_template",
+          "requires": null
+        },
+        {
           "name": "pace::proxy::connect_options",
           "requires": null
         },
@@ -1818,11 +1872,11 @@
           "requires": null
         },
         {
-          "name": "pace::proxy::default_connect_udp_template",
+          "name": "pace::proxy::default_connect_ip_template",
           "requires": null
         },
         {
-          "name": "pace::proxy::udp_dns_transport",
+          "name": "pace::proxy::default_connect_udp_template",
           "requires": null
         },
         {
@@ -1839,6 +1893,38 @@
         },
         {
           "name": "pace::proxy::in_subnet",
+          "requires": null
+        },
+        {
+          "name": "pace::proxy::ip_access_request",
+          "requires": null
+        },
+        {
+          "name": "pace::proxy::ip_address_request",
+          "requires": null
+        },
+        {
+          "name": "pace::proxy::ip_assignment",
+          "requires": null
+        },
+        {
+          "name": "pace::proxy::ip_prefix",
+          "requires": null
+        },
+        {
+          "name": "pace::proxy::ip_route",
+          "requires": null
+        },
+        {
+          "name": "pace::proxy::ip_scope",
+          "requires": null
+        },
+        {
+          "name": "pace::proxy::ip_send_result",
+          "requires": null
+        },
+        {
+          "name": "pace::proxy::ip_tunnel",
           "requires": null
         },
         {
@@ -1895,6 +1981,10 @@
         },
         {
           "name": "pace::proxy::udp_association",
+          "requires": null
+        },
+        {
+          "name": "pace::proxy::udp_dns_transport",
           "requires": null
         },
         {

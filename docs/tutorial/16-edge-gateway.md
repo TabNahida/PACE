@@ -180,4 +180,4 @@ the TCP endpoint of its TLS backend. A backend handling inner ClientHello messag
 to a backend with its certificate and current retry configs. When that listener expects an incoming PROXY
 header, set the version on its backend entry. The backend must begin its handshake within `accept_timeout`. [Gateway reference](../reference/gateway/README.md#split-mode-ech)
 
-Next: [Guides](../guides/README.md), for recipes beyond the tutorial.
+Next: [17. WebTransport](17-webtransport.md)

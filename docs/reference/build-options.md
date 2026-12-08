@@ -23,6 +23,7 @@ target("app")
 | `http_client` | `true` | Unified URL calls and per-origin pooling when any HTTP protocol is enabled |
 | `http1` | `true` | HTTP/1.0 and HTTP/1.1, `http1::app` and the gateway services |
 | `websocket` | `true` | WebSocket |
+| `webtransport` | `true` | WebTransport over HTTP/3 when `http3` is enabled |
 | `tls` | `false` | PACE TLS 1.2/1.3 and ECH; also adds the TLS forms of HTTP/1, HTTP/2 and WebSocket |
 | `dns` | `false` | Native asynchronous DNS; the URL clients then resolve host names |
 | `proxy` | `false` | SOCKS5 server and outbound proxy chains, enables DNS |
@@ -92,6 +93,7 @@ third-party library; each optional module adds only its own packages.
 | `--http_client=y/n` | `y` | Build the unified HTTP client |
 | `--http1=y/n` | `y` | HTTP/1.0 and HTTP/1.1 module, including `http1::app` and the gateway services (`pace_http1`) |
 | `--websocket=y/n` | `y` | WebSocket module (`pace_websocket`) |
+| `--webtransport=y/n` | `y` | WebTransport module (`pace_webtransport`), built when `--http3=y` |
 | `--tls=y/n` | `n` | PACE TLS 1.2/1.3, ECH and HTTPS (`pace_tls`); also adds the TLS forms of HTTP/1, HTTP/2 and WebSocket |
 | `--dns=y/n` | `n` | Asynchronous native DNS (`pace_dns`); the URL clients then resolve host names |
 | `--quic=y/n` | `n` | QUIC (`pace_quic`), enables PACE TLS |
@@ -158,9 +160,10 @@ These are the targets of a source build. Package users link `add_packages("pace"
 | `pace_http1` | static | HTTP/1, `http1::app`, gateway | `pace_net`, `pace_http`, and `pace_proxy`, `pace_tls`, `pace_dns`, `pace_http2`, `pace_http3` when enabled | — |
 | `pace_http2` | static | HTTP/2 | `pace_net`, `pace_http`, and `pace_tls`, `pace_dns` when enabled | — |
 | `pace_http3` | static | HTTP/3 | `pace_net`, `pace_http`, `pace_quic`, and `pace_dns` when enabled | — |
-| `pace_proxy` | static | SOCKS5, HTTP CONNECT, CONNECT-UDP, outbound proxy chains, and the proxy-aware HTTP/2 and HTTP/3 URL adapters | `pace_net`, `pace_dns`, `pace_http`, and `pace_tls`, `pace_http2`, `pace_http3` when enabled | — |
+| `pace_proxy` | static | SOCKS5, HTTP CONNECT, CONNECT-UDP, CONNECT-IP, outbound proxy chains, and the proxy-aware HTTP/2 and HTTP/3 URL adapters | `pace_net`, `pace_dns`, `pace_http`, and `pace_tls`, `pace_http2`, `pace_http3` when enabled | — |
 | `pace_http_client` | static | Unified URL client and per-origin pooling | `pace_net`, `pace_http`, and the enabled HTTP, DNS, TLS and proxy modules | — |
 | `pace_websocket` | static | WebSocket | `pace_net`, `pace_http`, and `pace_proxy`, `pace_tls`, `pace_http2`, `pace_http3` when enabled | — |
+| `pace_webtransport` | static | WebTransport over HTTP/3 | `pace_net`, `pace_http`, `pace_quic`, `pace_http3`, and `pace_proxy`, `pace_tls`, `pace_dns` when enabled | — |
 | `pace` | header-only | Every enabled module, and `<pace/pace.hpp>` | all of the above that are enabled | — |
 | `pace_module` | static | C++ named modules (with `--modules=y`) | `pace` | — |
 

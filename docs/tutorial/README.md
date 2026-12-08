@@ -27,6 +27,7 @@ and ends with something that runs.
 | [14. Static files and a reverse proxy](14-gateway.md) | Mount a directory, proxy an API, caching, workers | |
 | [15. Use and run a SOCKS5 proxy](15-socks5.md) | A SOCKS5 server with an access callback, an HTTP request through a proxy chain, UDP ASSOCIATE | |
 | [16. An edge gateway](16-edge-gateway.md) | Virtual hosts behind HAProxy, a CONNECT listener, streaming upstreams, SOCKS5 and HTTP on one port | |
+| [17. WebTransport](17-webtransport.md) | A WebTransport session over HTTP/3: a stream, a datagram, an orderly close | |
 
 Apart from the HTTPS section of chapter 2, chapters 1 to 9 use only what the default build contains. Your own programs live in the practice project of
 chapter 1 and run from there. The companion programs are complete, self-checking versions of the exercises in PACE's
@@ -41,7 +42,7 @@ describes, and checks the output. The shorter excerpts are copied from sources t
 
 ## Optional modules
 
-Chapters 10 to 13, 15 and 16 need modules that are off by default. Enable their configs in your project's `add_requires` and
+Chapters 10 to 13 and 15 to 17 need modules that are off by default. Enable their configs in your project's `add_requires` and
 configure again. For the companions, configure the PACE checkout with the source-build options of the same names
 (`--tls=y` for `tls = true`). xmake downloads the third-party libraries the first time.
 
@@ -53,6 +54,7 @@ configure again. For the companions, configure the PACE checkout with the source
 | 13. QUIC and HTTP/3 | `quic = true` for QUIC only, `http3 = true` for both | OpenSSL or AWS-LC |
 | 15. SOCKS5 | `proxy = true` (turns DNS on) | |
 | 16. Edge gateway | `proxy = true` | |
+| 17. WebTransport | `http3 = true` (`webtransport` is on by default) | OpenSSL or AWS-LC |
 
 QUIC and HTTP/3 run on Linux, macOS, FreeBSD and Windows. The TLS and QUIC exercises use the public test certificates in
 `tests/certs`, which are for local practice only. DNS resolves the numeric `127.0.0.1` by default and needs an

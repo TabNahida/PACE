@@ -1,4 +1,4 @@
-<!-- source-hash: 89044742b910 -->
+<!-- source-hash: d44f90ee6b1c -->
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/banner-dark.svg">
@@ -108,8 +108,9 @@ int main()
 | [HTTP/2](docs/reference/http2/README.zh.md) | `<pace/http2.hpp>` | net、http | `http2 = true` | PACE 自研 |
 | [HTTP/3](docs/reference/http3/README.zh.md) | `<pace/http3.hpp>` | quic、http | `http3 = true` | PACE 自研 |
 | [WebSocket](docs/reference/websocket/README.zh.md) | `<pace/websocket.hpp>` | net | `websocket`，默认开启 | PACE |
+| [WebTransport](docs/reference/webtransport/README.zh.md) | `<pace/webtransport.hpp>` | http3 | `webtransport`，启用 `http3` 时默认开启 | PACE：draft-ietf-webtrans-http3-17 |
 | [HTTP 客户端](docs/reference/http/clients.zh.md) | `<pace/http_client.hpp>` | 已启用的 HTTP 模块 | `http_client`，默认开启 | PACE：URL 调用、按源站复用连接、升级到 h2/h3 |
-| [代理](docs/reference/proxy/README.zh.md) | `<pace/proxy.hpp>` | net、dns | `proxy = true` | PACE：SOCKS5 客户端与服务端、HTTP CONNECT、CONNECT-UDP |
+| [代理](docs/reference/proxy/README.zh.md) | `<pace/proxy.hpp>` | net、dns | `proxy = true` | PACE：SOCKS5 客户端与服务端、HTTP CONNECT、CONNECT-UDP、CONNECT-IP |
 | [网关](docs/reference/gateway/README.zh.md) | `<pace/gateway.hpp>` | http1 | 随 HTTP/1.1 | PACE：多协议服务器 `http::app`、静态文件、反向代理、缓存、负载均衡 |
 
 TLS 1.2/1.3、QUIC、HTTP/2、HTTP/3 和 DNS 都由 PACE 实现；OpenSSL 或 AWS-LC 只提供密码学原语和 X.509 验证。

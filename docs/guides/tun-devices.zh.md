@@ -1,4 +1,4 @@
-<!-- source-hash: 126326fba5b1 -->
+<!-- source-hash: e5a7e6143705 -->
 # TUN 设备
 
 [English](tun-devices.md) · [指南](README.zh.md) · [教程](../tutorial/README.zh.md) · [API 参考](../reference/README.zh.md)
@@ -219,4 +219,5 @@ pace::task<void> wintun_loop(pace::io_context& io, WINTUN_SESSION_HANDLE session
 - [句柄与信号](../reference/runtime/handles-and-signals.zh.md)：各后端接受哪些描述符，`wait_handle`
 - [`io_context`](../reference/runtime/io-context.zh.md)：`wait_readable`、`wait_writable`、`cancel`、`release_socket`
 - [`runtime`](../reference/runtime/runtime.zh.md)：每个工作线程一个 context，适合多队列设备
+- [CONNECT-IP](../reference/proxy/connect-ip.zh.md)：通过 HTTP 代理传送设备的数据包（RFC 9484）
 - Linux 内核：[Universal TUN/TAP device driver](https://docs.kernel.org/networking/tuntap.html)

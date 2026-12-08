@@ -1,4 +1,4 @@
-<!-- source-hash: 6e49cf427bf3 -->
+<!-- source-hash: 0df83aedbe93 -->
 # SOCKS5 与出站代理链
 
 [English](README.md) · [参考手册](../README.zh.md) · [客户端与服务端教程](../../tutorial/15-socks5.zh.md)
@@ -18,6 +18,7 @@
 | `<pace/proxy/policy_callback.hpp>` | `policy_callback` |
 | `<pace/proxy/protocol.hpp>` | `address`、`command`、`reply`、`credentials`（RFC 1929 用户名和密码）、`datagram`（完整的 UDP 载荷及其地址）、`in_subnet` 和[线路编解码](#线格式与错误) |
 | `<pace/proxy/connect_udp.hpp>` | [CONNECT-UDP](#connect-udp)：`connect_udp`、`connect_udp_options`、`connect_udp_template`、`udp_dns_transport` |
+| `<pace/proxy/connect_ip.hpp>`、`<pace/proxy/ip.hpp>` | [CONNECT-IP](connect-ip.zh.md)：`connect_ip`、`connect_ip_options`、`ip_tunnel` 和地址类型；客户端为 `chain::connect_ip` |
 
 ## 出站连接
 
@@ -221,4 +222,5 @@ TCP 可同时进行一次读和一次写，经过 TLS 隧道时需要串行操�
 可以是普通函数或协程。`authorize` 为空时只允许已认证的调用方（设置了 `authenticate` 回调），否则全部拒绝，这与 SOCKS
 未认证服务端须提供策略的规则一致；由于处理器不知道自己的监听器，这里没有环回例外。
 `udp_dns_transport(chain)` 可为显式配置服务器地址的 DNS 解析器提供 UDP 上游。
-见 [CONNECT-UDP](../../guides/connect-udp.zh.md)。
+见 [CONNECT-UDP](../../guides/connect-udp.zh.md)。IP 包以同样的方式通过 [CONNECT-IP](connect-ip.zh.md)：
+`chain::connect_ip(scope)` 和 `connect_ip(options)` 处理器。

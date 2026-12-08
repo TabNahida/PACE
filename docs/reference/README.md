@@ -12,7 +12,7 @@ defaults. Headers under `src/` are internal and not documented here.
 | Networking | `<pace/net.hpp>` | always included | [overview](net/README.md) · [TCP](net/tcp.md) · [UDP](net/udp.md) |
 | TLS | `<pace/tls.hpp>` | `tls = true` | [TLS](tls/README.md) |
 | Crypto | `<pace/crypto.hpp>` | `tls = true`, `quic = true` or `http3 = true` | [Crypto](crypto/README.md) |
-| SOCKS5 | `<pace/proxy.hpp>` | `proxy = true` | [SOCKS5](proxy/README.md) |
+| SOCKS5 | `<pace/proxy.hpp>` | `proxy = true` | [SOCKS5](proxy/README.md) · [CONNECT-IP](proxy/connect-ip.md) |
 | DNS | `<pace/dns.hpp>` | `dns = true` | [DNS](dns/README.md) |
 | QUIC | `<pace/quic.hpp>` | `quic = true` | [QUIC](quic/README.md) |
 | HTTP | `<pace/http.hpp>` | always included | [overview](http/README.md) · [routing](http/router.md) · [URL clients](http/clients.md) |
@@ -20,6 +20,7 @@ defaults. Headers under `src/` are internal and not documented here.
 | HTTP/2 | `<pace/http2.hpp>` | `http2 = true` | [HTTP/2](http2/README.md) |
 | HTTP/3 | `<pace/http3.hpp>` | `http3 = true` | [HTTP/3](http3/README.md) |
 | WebSocket | `<pace/websocket.hpp>` | `websocket` (on by default) | [WebSocket](websocket/README.md) |
+| WebTransport | `<pace/webtransport.hpp>` | `webtransport` (on by default), with `http3 = true` | [WebTransport](webtransport/README.md) |
 | Gateway | `<pace/gateway.hpp>` | `http1` (on by default) | [gateway](gateway/README.md) |
 
 `<pace/pace.hpp>` includes the umbrella header of every enabled module.

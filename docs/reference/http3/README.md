@@ -138,6 +138,7 @@ struct server_options
     std::optional<std::chrono::milliseconds> idle_timeout = std::chrono::seconds(60);
     std::optional<std::chrono::milliseconds> request_timeout = std::chrono::minutes(5);
     std::optional<std::chrono::milliseconds> send_timeout = std::chrono::seconds(60);
+    bool webtransport = false;
 };
 ```
 
@@ -163,6 +164,9 @@ connects directly. Both are borrowed and must outlive the call. A build without 
   the timeout apart and runs only while a stream waits for credit, so an idle open stream costs nothing and
   expiry is found about a quarter of the timeout late at most. A peer that stops acknowledging or sends nothing
   at all is closed by QUIC loss detection and the QUIC idle timeout.
+- `webtransport`: offer [WebTransport](../webtransport/README.md) (`SETTINGS_WT_ENABLED`) and hand WebTransport
+  streams to their sessions; a `webtransport::accept_handler` on a `CONNECT` route accepts the sessions. Off by
+  default; it needs the `webtransport` module.
 
 An empty timeout sets no limit. A set timeout must be positive; otherwise the call throws `std::invalid_argument`.
 
@@ -443,6 +447,7 @@ The server accepts MAX_PUSH_ID. Server push and WebTransport are unsupported.
 - [QUIC](../quic/README.md), the transport
 - [HTTP messages and handlers](../http/README.md), [routing](../http/router.md), [URL clients](../http/clients.md)
 - [HTTP/2](../http2/README.md), [protocol tuning](../../guides/protocol-tuning.md)
+- [WebTransport](../webtransport/README.md), [CONNECT-IP](../proxy/connect-ip.md)
 - Tutorial: [QUIC and HTTP/3](../../tutorial/13-quic-and-http3.md)
 - [Runnable example](../../../examples/tutorial_http3.cpp)
 - [RFC 9114](https://www.rfc-editor.org/rfc/rfc9114), [RFC 9204](https://www.rfc-editor.org/rfc/rfc9204)

@@ -80,6 +80,8 @@ Defaults are finite; zero in a limit means "none allowed", not unlimited. The va
 | TLS | ClientHello and ServerHello 128 KiB; other handshake messages and the transcript 2 MiB; 16 KiB record plaintext; 32 empty records, compatibility ChangeCipherSpec records or KeyUpdates in a row; Brotli-compressed certificates decoded within twice their declared size, rounded up to a power of two, plus 3 MiB; a single-use record of 65536 early-data tickets, each kept for at most 20 s |
 | SOCKS5 server | 256 connections; handshake 30 s; greeting 257, authentication 65539 and request 262 bytes; relay idle 5 min; BIND 60 s; UDP idle 120 s |
 | CONNECT-UDP (MASQUE) server | 256 sessions (503 beyond); setup 30 s; idle 120 s |
+| CONNECT-IP server | 256 tunnels (503 beyond); DNS setup 30 s; idle 120 s; 16 received packets waiting; 256 entries per capsule; 10 ICMP errors per second |
+| WebTransport | 256 sessions per handler (429 beyond); one session per HTTP/3 connection; 64 peer streams waiting for `accept_stream()` and 16 streams of sessions not yet seen per connection (reset with `WT_BUFFERED_STREAM_REJECTED` beyond); 16 received datagrams waiting; close message 1024 bytes |
 | DNS resolver | Whole lookup 5 s; 2 tries unless the platform says otherwise; 1232-byte EDNS buffer; TTLs capped at 1 hour; 512 cached entries |
 | PROXY protocol | Off unless configured; header within 1 s and 4096 bytes |
 | Gateway | Static files up to 8 MiB; reverse proxy 64 connections and 32 tunnels per upstream and worker, responses up to 8 MiB, 30 s exchange and idle timeouts, stream idle 60 s, tunnel idle 5 min |
@@ -137,6 +139,17 @@ connection IDs) and accepted for 30 seconds.
   BIND and UDP ASSOCIATE are opt-in. PACE does not filter private or loopback destinations itself: decide them in
   `authorize` (see [server policies](../reference/proxy/README.md#server-policies)).
 - **CONNECT-UDP** denies every request when no `authenticate` callback is set.
+- **CONNECT-IP** denies every request when neither `authenticate` nor `authorize` is set. A tunnel checks every packet
+  in both directions against the addresses the two ends assigned, the routes they advertised and, on the proxy, the
+  request's `{target}` and `{ipproto}` scope, so a client cannot spoof a source address or reach a destination the
+  proxy did not route (BCP 38, RFC 9484 sections 7.2 and 11). Refused packets are dropped and answered with
+  rate-limited ICMP. The proxy creates no interface and forwards nothing by itself: the application's `handle`
+  decides where packets go.
+- **WebTransport** servers check `Origin` (by default it must be `https://` with the request's own authority, so a
+  browser page from another site cannot open a session), then the optional `authorize` callback. A WebTransport
+  route accepts any client that passes these; add `authorize` (or a token check in the session handler) before
+  exposing it beyond a browser application. Without WebTransport flow control a connection carries one session, so
+  one client cannot open many sessions on a connection.
 - **httpoxy.** `proxy::chain::from_environment` ignores uppercase `HTTP_PROXY` while `REQUEST_METHOD` is set, so a
   CGI request cannot choose the proxy through its `Proxy` header (CVE-2016-5385). On Windows, where environment
   names ignore case, it ignores `http_proxy` too.
@@ -186,7 +199,7 @@ Comparisons inside application callbacks, such as a SOCKS5 password check, are t
   instead of disabling verification.
 - For mutual TLS, load only the CA that issues your clients. A server never uses the system roots unless its
   `trust` was built from them explicitly.
-- Give every SOCKS5 or CONNECT-UDP server authentication or an `authorize` callback, and decide private,
+- Give every SOCKS5, CONNECT-UDP or CONNECT-IP server authentication or an `authorize` callback, and decide private,
   loopback and link-local destinations there.
 - Enable PROXY protocol only behind a load balancer, with `trusted_sources` limited to it.
 - Put only the addresses of proxies you operate in a reverse proxy's `trusted_proxies`; behind it, trust a

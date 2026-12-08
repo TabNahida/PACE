@@ -1,4 +1,4 @@
-<!-- source-hash: 71fb224db5ff -->
+<!-- source-hash: dcce26ae0adf -->
 # 教程
 
 [English](README.md) · [文档首页](../README.zh.md) · [API 参考](../reference/README.zh.md)
@@ -25,6 +25,7 @@
 | [14. 静态文件与反向代理](14-gateway.zh.md) | 挂载目录、代理 API、缓存、多工作线程 | |
 | [15. 使用和运行 SOCKS5 代理](15-socks5.zh.md) | 带访问回调的 SOCKS5 服务器、经代理链发送 HTTP 请求、UDP ASSOCIATE | |
 | [16. 搭建边缘网关](16-edge-gateway.zh.md) | HAProxy 之后的虚拟主机、CONNECT 监听器、流式上游、SOCKS5 与 HTTP 共用端口 | |
+| [17. WebTransport](17-webtransport.zh.md) | 基于 HTTP/3 的 WebTransport 会话：一条流、一个数据报、有序关闭 | |
 
 除了第 2 章的 HTTPS 一节，第 1 到 9 章只用到默认构建包含的内容。你自己的程序放在第 1 章的练习项目中，并在那里运行。配套程序是各章练习的完整、可自检的版本，位于 PACE 的 `examples/` 目录；在 PACE 源码目录中以 `--examples=y` 配置后构建，再用 `xmake run <名称>` 运行。它们会自行结束；保持监听的服务器（`tutorial_http serve`、`tutorial_tcp serve`、`tutorial_websocket serve`）用 Ctrl-C 停止。
 
@@ -34,7 +35,7 @@
 
 ## 可选模块
 
-第 10 到 13 章以及第 15、16 章需要默认关闭的模块。在你项目的 `add_requires` 中启用它们的 config 并重新配置。对于配套程序，用同名的源码构建选项配置 PACE 源码目录（`tls = true` 对应 `--tls=y`）。xmake 第一次会下载第三方库。
+第 10 到 13 章以及第 15 到 17 章需要默认关闭的模块。在你项目的 `add_requires` 中启用它们的 config 并重新配置。对于配套程序，用同名的源码构建选项配置 PACE 源码目录（`tls = true` 对应 `--tls=y`）。xmake 第一次会下载第三方库。
 
 | 章节 | 包 config | 下载 |
 |:--|:--|:--|
@@ -44,6 +45,7 @@
 | 13. QUIC 与 HTTP/3 | 只用 QUIC 时 `quic = true`，两者都用时 `http3 = true` | OpenSSL 或 AWS-LC |
 | 15. SOCKS5 | `proxy = true`（同时启用 DNS） | |
 | 16. 边缘网关 | `proxy = true` | |
+| 17. WebTransport | `http3 = true`（`webtransport` 默认开启） | OpenSSL 或 AWS-LC |
 
 QUIC 和 HTTP/3 可在 Linux、macOS、FreeBSD 和 Windows 上运行。TLS 和 QUIC 练习使用 `tests/certs` 中公开的测试证书，它们仅供本地练习。DNS 默认解析数字形式的 `127.0.0.1`，只有解析真实主机名时才需要外部网络。具体配置见[构建选项](../reference/build-options.zh.md)和[平台支持](../reference/platform-support.zh.md)。
 

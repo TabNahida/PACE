@@ -50,6 +50,7 @@ if has_config("examples") then
         {"13_h3_get", "http3"}, {"13_h3_server", "http3"}, {"13_h3_client", "http3"},
         {"15_socks5_server", "proxy"}, {"15_socks5_client", "proxy", "http1"},
         {"16_edge", "proxy", "http1"},
+        {"17_wt_server", "http3", "webtransport"}, {"17_wt_client", "http3", "webtransport"},
     }
     for _, chapter in ipairs(chapters) do
         local enabled = true

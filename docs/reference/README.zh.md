@@ -1,4 +1,4 @@
-<!-- source-hash: 309c7a6157fe -->
+<!-- source-hash: 8fdb9dfc00ca -->
 # 参考
 
 [English](README.md) · [文档](../README.zh.md)
@@ -12,7 +12,7 @@
 | 网络 | `<pace/net.hpp>` | 始终包含 | [概览](net/README.zh.md) · [TCP](net/tcp.zh.md) · [UDP](net/udp.zh.md) |
 | TLS | `<pace/tls.hpp>` | `tls = true` | [TLS](tls/README.zh.md) |
 | 密码学 | `<pace/crypto.hpp>` | `tls = true`、`quic = true` 或 `http3 = true` | [密码学](crypto/README.zh.md) |
-| SOCKS5 | `<pace/proxy.hpp>` | `proxy = true` | [SOCKS5](proxy/README.zh.md) |
+| SOCKS5 | `<pace/proxy.hpp>` | `proxy = true` | [SOCKS5](proxy/README.zh.md) · [CONNECT-IP](proxy/connect-ip.zh.md) |
 | DNS | `<pace/dns.hpp>` | `dns = true` | [DNS](dns/README.zh.md) |
 | QUIC | `<pace/quic.hpp>` | `quic = true` | [QUIC](quic/README.zh.md) |
 | HTTP | `<pace/http.hpp>` | 始终包含 | [概览](http/README.zh.md) · [路由](http/router.zh.md) · [URL 客户端](http/clients.zh.md) |
@@ -20,6 +20,7 @@
 | HTTP/2 | `<pace/http2.hpp>` | `http2 = true` | [HTTP/2](http2/README.zh.md) |
 | HTTP/3 | `<pace/http3.hpp>` | `http3 = true` | [HTTP/3](http3/README.zh.md) |
 | WebSocket | `<pace/websocket.hpp>` | `websocket`（默认开启） | [WebSocket](websocket/README.zh.md) |
+| WebTransport | `<pace/webtransport.hpp>` | `webtransport`（默认开启），需 `http3 = true` | [WebTransport](webtransport/README.zh.md) |
 | 网关 | `<pace/gateway.hpp>` | `http1`（默认开启） | [网关](gateway/README.zh.md) |
 
 `<pace/pace.hpp>` 包含所有已启用模块的伞头。

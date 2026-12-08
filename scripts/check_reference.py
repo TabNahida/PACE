@@ -30,7 +30,7 @@ ALLOWLIST = ROOT / "scripts" / "reference_allowlist.txt"
 SECTIONS = {
     "runtime": ["runtime"], "net": ["net"], "http": ["http"], "http1": ["http1"], "http2": ["http2"],
     "http3": ["http3"], "http_client": ["http"], "gateway": ["gateway", "http"], "tls": ["tls"], "crypto": ["crypto"],
-    "dns": ["dns"], "quic": ["quic"], "proxy": ["proxy"], "websocket": ["websocket"],
+    "dns": ["dns"], "quic": ["quic"], "proxy": ["proxy"], "websocket": ["websocket"], "webtransport": ["webtransport"],
 }
 FENCE = re.compile(r"^(`{3,}|~{3,})[^\n]*\n(.*?)^\1[ \t]*$", re.M | re.S)
 SPAN = re.compile(r"(`+)(.+?)\1", re.S)

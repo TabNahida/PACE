@@ -17,6 +17,7 @@ and `socks5_gssapi = true` for Kerberos. The named module is `pace.proxy`.
 | `<pace/proxy/policy_callback.hpp>` | `policy_callback` |
 | `<pace/proxy/protocol.hpp>` | `address`, `command`, `reply`, `credentials` (an RFC 1929 username and password), `datagram` (a complete UDP payload and its address), `in_subnet` and the [wire codec](#wire-format-and-errors) |
 | `<pace/proxy/connect_udp.hpp>` | [CONNECT-UDP](#connect-udp): `connect_udp`, `connect_udp_options`, `connect_udp_template`, `udp_dns_transport` |
+| `<pace/proxy/connect_ip.hpp>`, `<pace/proxy/ip.hpp>` | [CONNECT-IP](connect-ip.md): `connect_ip`, `connect_ip_options`, `ip_tunnel` and the address types; the client is `chain::connect_ip` |
 
 ## Outbound connections
 
@@ -272,4 +273,5 @@ be plain functions or coroutines. An empty `authorize` allows only authenticated
 callback is set) and denies everything otherwise, matching the SOCKS rule that an unauthenticated server needs a
 policy; there is no loopback exception, because a handler does not know its listener.
 `udp_dns_transport(chain)` supplies a UDP upstream for a DNS resolver with explicitly configured servers.
-See [CONNECT-UDP](../../guides/connect-udp.md).
+See [CONNECT-UDP](../../guides/connect-udp.md). IP packets go through [CONNECT-IP](connect-ip.md) the same way:
+`chain::connect_ip(scope)` and the `connect_ip(options)` handler.

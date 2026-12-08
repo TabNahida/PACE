@@ -6,7 +6,7 @@ The pages under docs/tutorial/ show these files verbatim (scripts/check_snippets
 
 Each check starts the chapter's server, waits until it listens, runs the chapter's client or sends the requests the
 chapter shows, and checks the replies. The programs use the fixed loopback ports of the chapters (1080, 8080, 8081,
-9000, 9090 to 9094), so the check fails if one of them stays in use for 15 seconds. Servers that run until stopped are
+9000, 9090 to 9095), so the check fails if one of them stays in use for 15 seconds. Servers that run until stopped are
 terminated afterwards; the one-connection servers must exit by themselves with status 0. The whole run takes a few
 seconds; every wait is bounded.
 
@@ -305,6 +305,10 @@ def chapter_13(runner):
     one_connection(runner, "chapter13_h3_server", "chapter13_h3_client", 9094, "200 ok", udp=True)
 
 
+def chapter_17(runner):
+    one_connection(runner, "chapter17_wt_server", "chapter17_wt_client", 9095, "Hello over WebTransport", udp=True)
+
+
 def chapter_14(runner):
     with tempfile.TemporaryDirectory() as directory:
         public = pathlib.Path(directory) / "public"
@@ -362,6 +366,7 @@ CHECKS = [
     ("14. Static files and an API", chapter_14),
     ("15. SOCKS5", chapter_15),
     ("16. Edge gateway", chapter_16),
+    ("17. WebTransport", chapter_17),
 ]
 
 

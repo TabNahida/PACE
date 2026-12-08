@@ -15,6 +15,7 @@ if mode == "libfuzzer" or mode == "replay" then
     if has_config("proxy") or has_config("socks5_gssapi") then
         fuzzers.http_connect = "pace_proxy"
         fuzzers.proxy_config = "pace_proxy"
+        fuzzers.connect_ip_capsule = "pace_proxy"
         for _, name in ipairs({"methods","password","request","udp","reassembly","gss"}) do
             fuzzers["socks_" .. name] = "pace_proxy"
         end
@@ -38,6 +39,9 @@ if mode == "libfuzzer" or mode == "replay" then
         fuzzers.http2_hpack = "pace_http2"
         fuzzers.http2_server = "pace_http2"
         fuzzers.http2_client = "pace_http2"
+    end
+    if has_config("http3") and has_config("webtransport") then
+        fuzzers.webtransport_capsule = "pace_webtransport"
     end
     if has_config("http3") then
         fuzzers.http3_frame = "pace_http3"
@@ -74,7 +78,8 @@ if mode == "libfuzzer" or mode == "replay" then
             set_default(true)
             add_files(path.join(pace_root, "tests/fuzz", name .. ".cpp"))
             add_includedirs(path.join(pace_root, "tests"))
-            if name == "http_connect" or name == "socks_gss" or name == "http_capsule" or name == "proxy_protocol" or name == "http1_client" then
+            if name == "http_connect" or name == "socks_gss" or name == "http_capsule" or name == "proxy_protocol" or name == "http1_client"
+                or name == "webtransport_capsule" or name == "connect_ip_capsule" then
                 add_includedirs(path.join(pace_root, "src"))
             end
             if name == "tls_certificate_compression" then

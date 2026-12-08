@@ -74,6 +74,8 @@ PACE 负责收发 TLS、QUIC、HTTP/1.1、HTTP/2、HTTP/3、WebSocket、DNS 和�
 | TLS | ClientHello 与 ServerHello 128 KiB；其他握手消息与 transcript 2 MiB；记录明文 16 KiB；连续最多 32 个空记录、兼容性 ChangeCipherSpec 记录或 KeyUpdate；Brotli 压缩证书的解码内存不超过声明大小向上取整到 2 的幂后的两倍再加 3 MiB；单次使用记录最多保存 65536 张早期数据票据，每张最多保存 20 秒 |
 | SOCKS5 服务器 | 256 个连接；握手 30 秒；问候 257 字节、认证 65539 字节、请求 262 字节；转发空闲 5 分钟；BIND 60 秒；UDP 空闲 120 秒 |
 | CONNECT-UDP（MASQUE）服务器 | 256 个会话（超出回应 503）；建立 30 秒；空闲 120 秒 |
+| CONNECT-IP 服务器 | 256 条隧道（超出回应 503）；DNS 建立 30 秒；空闲 120 秒；等待接收的包 16 个；每个胶囊 256 个条目；每秒 10 个 ICMP 错误 |
+| WebTransport | 每个处理器 256 个会话（超出回应 429）；每条 HTTP/3 连接一个会话；对端打开、等待 `accept_stream()` 的流 64 条，以及每条连接上属于尚未见到的会话的流 16 条（超出以 `WT_BUFFERED_STREAM_REJECTED` 重置）；等待接收的数据报 16 个；关闭消息 1024 字节 |
 | DNS 解析器 | 整次查询 5 秒；除非平台另有设置否则尝试 2 次；EDNS 缓冲 1232 字节；TTL 上限 1 小时；缓存 512 条 |
 | PROXY 协议 | 未配置时关闭；协议头须在 1 秒内、4096 字节以内 |
 | 网关 | 静态文件最大 8 MiB；反向代理每个上游、每个工作线程 64 个连接和 32 条隧道，响应最大 8 MiB，交换与空闲超时 30 秒，流空闲 60 秒，隧道空闲 5 分钟 |
@@ -120,6 +122,14 @@ PACE 负责收发 TLS、QUIC、HTTP/1.1、HTTP/2、HTTP/3、WebSocket、DNS 和�
   拒绝启动。默认只启用 CONNECT；BIND 和 UDP ASSOCIATE 需要显式开启。PACE 本身不过滤私有或回环目标地址，请在 `authorize` 中决定
   （见[服务端策略](../reference/proxy/README.zh.md#服务端策略)）。
 - **CONNECT-UDP** 在未设置 `authenticate` 回调时拒绝所有请求。
+- **CONNECT-IP** 在 `authenticate` 和 `authorize` 都未设置时拒绝所有请求。隧道在两个方向上用双方分配的地址、通告的路由，以及代理端
+  请求的 `{target}` 和 `{ipproto}` 范围检查每个数据包，因此客户端无法伪造源地址，也无法到达代理没有路由的目的地（BCP 38，RFC 9484
+  第 7.2 和 11 节）。被拒绝的包会被丢弃，并以限速的 ICMP 回复。代理不创建接口，也不自行转发任何东西：数据包去向由应用的 `handle`
+  决定。
+- **WebTransport** 服务端先检查 `Origin`（默认必须是 `https://` 加请求自身的 authority，使其他站点的浏览器页面无法打开会话），再调用
+  可选的 `authorize` 回调。WebTransport 路由接受通过这些检查的任何客户端；在把它开放给浏览器应用之外的客户端之前，请加上
+  `authorize`（或在会话处理器中检查令牌）。没有 WebTransport 流量控制时一条连接只承载一个会话，因此一个客户端无法在一条连接上打开
+  许多会话。
 - **httpoxy。** 设置了 `REQUEST_METHOD` 时，`proxy::chain::from_environment` 忽略大写的 `HTTP_PROXY`，因此 CGI 请求无法通过其
   `Proxy` 首部指定代理（CVE-2016-5385）。Windows 的环境变量名不区分大小写，因此在 Windows 上也忽略 `http_proxy`。
 - **虚拟主机。** Host 或 `:authority` 与 TLS 服务器名称不一致的请求回应 421；在 TLS 上未匹配任何站点的请求同样回应 421。
@@ -156,7 +166,7 @@ MAC、令牌和其他秘密值使用 `crypto::constant_time_equal`（提供者�
 ## 安全配置
 
 - 保持证书校验开启。要信任私有 CA，请用 `trust_store::with_roots_from_pem_file` 添加或使用证书固定，而不是关闭校验。
-- 为每个 SOCKS5 或 CONNECT-UDP 服务器配置认证或 `authorize` 回调，并在其中决定私有、回环和链路本地目标地址。
+- 为每个 SOCKS5、CONNECT-UDP 或 CONNECT-IP 服务器配置认证或 `authorize` 回调，并在其中决定私有、回环和链路本地目标地址。
 - 只在负载均衡器之后开启 PROXY 协议，并把 `trusted_sources` 限定为它。
 - 反向代理的 `trusted_proxies` 只填写你自己运行的代理的地址；在它之后，转发字段只可信到你自己的代理所添加的最后一个
   地址为止。

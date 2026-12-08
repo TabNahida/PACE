@@ -76,6 +76,21 @@
   serves 3–5% more round trips per second.
 - Completion backends (io_uring, IOCP) track submitted socket operations in a per-descriptor list instead of a
   hash multimap.
+- WebTransport over HTTP/3 (draft-ietf-webtrans-http3-17, compatible with drafts 15 and 16): the new
+  `webtransport` module (package config `webtransport`, on by default, built with `http3`) has
+  `webtransport::session` and `stream`, `accept_handler` for a `CONNECT` route of an HTTP/3 server that sets the new
+  `http3::server_options::webtransport`, and `connect` for clients. Sessions carry bidirectional and unidirectional
+  streams and datagrams, negotiate application protocols, check `Origin`, and close with `WT_CLOSE_SESSION` and
+  `WT_DRAIN_SESSION`; stream reset codes map to the `WT_APPLICATION_ERROR` range. WebTransport over HTTP/2 and
+  WebTransport flow control are not implemented.
+- CONNECT-IP (RFC 9484) in the proxy module: `proxy::chain::connect_ip` opens an `ip_tunnel` through an
+  `https://` (HTTP/2, HTTP/1.1) or `masque://` (HTTP/3) proxy, and the `proxy::connect_ip` handler serves tunnels
+  to an application callback. Tunnels exchange `ADDRESS_ASSIGN`, `ADDRESS_REQUEST` and `ROUTE_ADVERTISEMENT`,
+  check every packet against assignments, routes and the request's scope, answer refused packets with ICMP, and
+  need a 1280-byte MTU over QUIC. Servers deny requests without `authenticate` or `authorize`. `proxy::chain` gains
+  `connect_ip_path`.
+- HTTP/3 reads a stream that a WebTransport peer opened before acting on a `STOP_SENDING` for it, and HTTP Datagram
+  tunnels keep capsules other than DATAGRAM for the protocol that observes them.
 
 ## 1.0.0 — 2026-12-08
 

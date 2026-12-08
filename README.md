@@ -109,8 +109,9 @@ way Boost's libraries are; `<pace/pace.hpp>` brings in every enabled module.
 | [HTTP/2](docs/reference/http2/README.md) | `<pace/http2.hpp>` | net, http | `http2 = true` | PACE |
 | [HTTP/3](docs/reference/http3/README.md) | `<pace/http3.hpp>` | quic, http | `http3 = true` | PACE |
 | [WebSocket](docs/reference/websocket/README.md) | `<pace/websocket.hpp>` | net | `websocket`, default on | PACE |
+| [WebTransport](docs/reference/webtransport/README.md) | `<pace/webtransport.hpp>` | http3 | `webtransport`, default on with `http3` | PACE: draft-ietf-webtrans-http3-17 |
 | [HTTP client](docs/reference/http/clients.md) | `<pace/http_client.hpp>` | the enabled HTTP modules | `http_client`, default on | PACE: URL calls, per-origin pooling, h2/h3 upgrade |
-| [Proxy](docs/reference/proxy/README.md) | `<pace/proxy.hpp>` | net, dns | `proxy = true` | PACE: SOCKS5 client and server, HTTP CONNECT, CONNECT-UDP |
+| [Proxy](docs/reference/proxy/README.md) | `<pace/proxy.hpp>` | net, dns | `proxy = true` | PACE: SOCKS5 client and server, HTTP CONNECT, CONNECT-UDP, CONNECT-IP |
 | [Gateway](docs/reference/gateway/README.md) | `<pace/gateway.hpp>` | http1 | with HTTP/1.1 | PACE: multi-protocol server `http::app`, static files, reverse proxy, cache, balancing |
 
 TLS 1.2/1.3, QUIC, HTTP/2, HTTP/3 and DNS are implemented in PACE; OpenSSL or AWS-LC provides only the

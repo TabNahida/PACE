@@ -1,4 +1,4 @@
-<!-- source-hash: e39b987ddde7 -->
+<!-- source-hash: 2e8ea2dda12e -->
 # 16. 搭建边缘网关
 
 [English](16-edge-gateway.md) · [学习路线](README.zh.md) · [上一章：SOCKS5](15-socks5.zh.md)
@@ -177,4 +177,4 @@ socks.authorize = [](const proxy::access_request& request)
 后端必须在 `accept_timeout` 内开始应答握手。
 [网关参考](../reference/gateway/README.zh.md)
 
-下一章：[实用指南](../guides/README.zh.md)，教程之外的配方。
+下一章：[17. WebTransport](17-webtransport.zh.md)

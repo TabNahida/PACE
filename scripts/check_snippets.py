@@ -35,7 +35,7 @@ import textwrap
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 FEATURES = [
     "CRYPTO", "TLS", "DNS", "DNS_ENCRYPTED", "DOH", "DOQ", "QUIC", "PROXY", "HTTP1", "HTTP2", "HTTP3",
-    "HTTP_CLIENT", "WEBSOCKET",
+    "HTTP_CLIENT", "WEBSOCKET", "WEBTRANSPORT",
 ]
 REGION = re.compile(r"^[ \t]*// \[doc:([a-z0-9-]+)\][ \t]*\n(.*?)^[ \t]*// \[doc:end\][ \t]*$", re.M | re.S)
 REFERENCE = re.compile(r"^<!-- snippet: ([a-z0-9-]+) -->\n+```cpp\n(.*?)^```", re.M | re.S)

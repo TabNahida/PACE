@@ -119,6 +119,7 @@ nav:
       - tutorial/14-gateway.md
       - tutorial/15-socks5.md
       - tutorial/16-edge-gateway.md
+      - tutorial/17-webtransport.md
   - Guides:
       - guides/README.md
       - guides/multi-protocol-server.md
@@ -148,6 +149,7 @@ nav:
       - reference/crypto/README.md
       - reference/dns/README.md
       - reference/proxy/README.md
+      - reference/proxy/connect-ip.md
       - reference/quic/README.md
       - HTTP:
           - reference/http/README.md
@@ -162,6 +164,7 @@ nav:
       - reference/http2/README.md
       - reference/http3/README.md
       - reference/websocket/README.md
+      - reference/webtransport/README.md
       - reference/gateway/README.md
       - reference/errors.md
       - reference/customization-points.md
