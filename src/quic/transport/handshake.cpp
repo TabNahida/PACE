@@ -354,14 +354,24 @@ void connection_state::sync()
         {
             key(kind::early).tx.reset();
         }
-        if (!destination.empty() && remote.cid_limit >= 2)
-        {
-            if (local_ids.size() < remote.cid_limit)
-            {
-                issue_id();
-            }
-            provision_paths();
-        }
+        issue_spare_ids();
+    }
+}
+
+void connection_state::issue_spare_ids()
+{
+    // Spare CIDs let the peer migrate or rotate without linking its paths, also a peer that itself uses a
+    // zero-length CID (RFC 9000, Section 5.1.1). Each one the peer retires is replaced, so this is the number it
+    // holds from here on.
+    constexpr std::uint64_t issued_limit = 4;
+    while (local_ids.size() < std::min(remote.cid_limit, issued_limit))
+    {
+        issue_id();
+    }
+    // Each multipath path addresses the peer by a CID of its own.
+    if (!destination.empty() && remote.cid_limit >= 2)
+    {
+        provision_paths();
     }
 }
 

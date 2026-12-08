@@ -79,9 +79,16 @@ task<void> receive_packets(std::weak_ptr<engine> weak, socket_binding port)
             if (port.decode)
             {
                 transformed.assign(payload.begin(), payload.end());
-                if (!port.decode(port.state.get(), transformed))
+                try
                 {
-                    return;
+                    if (!port.decode(port.state.get(), transformed))
+                    {
+                        return;
+                    }
+                }
+                catch (...)
+                {
+                    return; // A throwing transform costs this datagram, not the socket's receive loop.
                 }
                 payload = transformed;
             }
@@ -195,11 +202,19 @@ task<void> receive_packets(std::weak_ptr<engine> weak, socket_binding port)
             }
         }
     }
-    catch (const std::system_error&)
+    catch (const std::system_error& error)
     {
         if (auto owner = weak.lock(); owner && owner->open && owner->holds(port))
         {
-            owner->socket_failed(port);
+            owner->socket_failed(port, error.code());
+        }
+    }
+    catch (...)
+    {
+        // A packet I/O policy may throw anything. The socket no longer receives, as after a system error.
+        if (auto owner = weak.lock(); owner && owner->open && owner->holds(port))
+        {
+            owner->socket_failed(port, std::make_error_code(std::errc::io_error));
         }
     }
 }
@@ -320,6 +335,58 @@ bool message_too_large(const std::error_code& error)
     return error == std::errc::message_size;
 }
 
+// Errors that describe the network or the host's buffers at this moment, not the socket: a later send may
+// succeed, so recovery treats the datagram as lost in transit.
+bool transient_send_error(const std::error_code& error)
+{
+#if defined(_WIN32)
+    constexpr std::array
+        native{WSAENOBUFS, WSAENETUNREACH, WSAEHOSTUNREACH, WSAEHOSTDOWN, WSAENETDOWN, WSAECONNRESET, WSAENETRESET};
+#else
+    // Neither has a std::errc name: an ARP or neighbour discovery failure on BSD and Darwin, and a machine off
+    // the network on Linux.
+    constexpr std::array native{
+#if defined(EHOSTDOWN)
+        EHOSTDOWN,
+#endif
+#if defined(ENONET)
+        ENONET,
+#endif
+        EHOSTUNREACH
+    };
+#endif
+    if (std::ranges::any_of(native, [&](int code) { return error == std::error_code(code, std::system_category()); }))
+    {
+        return true;
+    }
+    constexpr std::array codes{
+        std::errc::no_buffer_space,
+        std::errc::not_enough_memory,
+        std::errc::resource_unavailable_try_again,
+        std::errc::network_unreachable,
+        std::errc::host_unreachable,
+        std::errc::network_down,
+        std::errc::address_not_available,
+        std::errc::operation_not_permitted,
+        std::errc::connection_refused,
+        std::errc::connection_reset
+    };
+    return std::ranges::any_of(codes, [&](std::errc code) { return error == code; });
+}
+
+// The transient errors that concern this host's own resources and say nothing about the route to the peer.
+bool local_resource_error(const std::error_code& error)
+{
+#if defined(_WIN32)
+    if (error == std::error_code(WSAENOBUFS, std::system_category()))
+    {
+        return true;
+    }
+#endif
+    return error == std::errc::no_buffer_space || error == std::errc::not_enough_memory
+           || error == std::errc::resource_unavailable_try_again;
+}
+
 #if defined(__linux__)
 std::size_t send_batch(engine& owner, const socket_binding& socket, udp::batch_mode mode)
 {
@@ -406,8 +473,24 @@ void complete_sent(engine& owner, socket_output& output, std::size_t count)
         {
             if (auto c = connection.lock())
             {
-                c->output_submitted(*metadata, id);
-                c->output_finished(*metadata, id, output_result::sent);
+                // The socket has taken the whole batch. A connection that throws while it records its packet
+                // fails alone; the packets behind it are still completed as sent.
+                try
+                {
+                    c->output_submitted(*metadata, id);
+                    c->output_finished(*metadata, id, output_result::sent);
+                }
+                catch (...)
+                {
+                    try
+                    {
+                        c->fail(std::current_exception());
+                    }
+                    catch (...)
+                    {
+                        c->stop();
+                    }
+                }
             }
         }
     }
@@ -453,83 +536,148 @@ task<void> send_packets(std::shared_ptr<engine> owner, socket_binding socket)
     const auto mode = udp::batch_access::mode();
     std::size_t sent_since_yield = 0;
 #endif
-    while (owner->open && !output.packets.empty())
+    for (;;)
     {
-        if (!protect_ready(*owner, output))
-        {
-            continue;
-        }
-#if defined(__linux__)
-        if (mode != udp::batch_mode::single)
-        {
-            const auto count = send_batch(*owner, socket, mode);
-            if (!owner->open)
-            {
-                break;
-            }
-            if (count)
-            {
-                complete_sent(*owner, output, count);
-                sent_since_yield += count;
-                if (sent_since_yield >= 64)
-                {
-                    sent_since_yield = 0;
-                    co_await owner->io.yield();
-                }
-                continue;
-            }
-        }
-#endif
-        auto packet = std::move(output.packets.front());
-        output.jumbo_slots -= packet.extra_slots;
-        output.packets.pop_front();
-        output.available();
         try
         {
-            const output_submission submission{*owner, socket, packet};
-            const auto sent = co_await submission.send();
-            finish_output(
-                packet,
-                sent == udp::send_access::check::rejected ? output_result::invalidated : output_result::sent
-            );
-            output.recycle(packet.data);
-            ++output.finished;
-            owner->sent.notify();
-        }
-        catch (const std::system_error& error)
-        {
-            const bool too_large = message_too_large(error.code());
-            const bool interrupted =
-                error.code() == std::errc::operation_canceled || error.code() == std::errc::timed_out;
-            finish_output(
-                packet,
-                too_large     ? output_result::too_large
-                : interrupted ? output_result::interrupted
-                              : output_result::failed
-            );
-            ++output.finished;
-            owner->sent.notify();
-            if (too_large || !owner->open || !owner->holds(socket))
+            while (owner->open && !output.packets.empty())
             {
-                continue;
-            }
-            const auto path_id = packet.path_id;
-            const auto candidate_path = packet.candidate_path;
-            if (auto c = packet.connection.lock();
-                c && c->multipath() && (c->has_validated_extra() || c->zero_abandoned || c->validating_extra()))
-            {
-                if (c->open && c->usable(path_id) && (path_id || !candidate_path)
-                    && c->route_for(path_id).socket.state == socket.state)
+                if (!protect_ready(*owner, output))
                 {
-                    c->retire_data_path(path_id, "socket_error");
+                    continue;
                 }
-                continue;
+#if defined(__linux__)
+                if (mode != udp::batch_mode::single)
+                {
+                    const auto count = send_batch(*owner, socket, mode);
+                    if (!owner->open)
+                    {
+                        break;
+                    }
+                    if (count)
+                    {
+                        complete_sent(*owner, output, count);
+                        sent_since_yield += count;
+                        if (sent_since_yield >= 64)
+                        {
+                            sent_since_yield = 0;
+                            co_await owner->io.yield();
+                        }
+                        continue;
+                    }
+                }
+#endif
+                auto packet = std::move(output.packets.front());
+                output.jumbo_slots -= packet.extra_slots;
+                output.packets.pop_front();
+                output.available();
+                try
+                {
+                    const output_submission submission{*owner, socket, packet};
+                    const auto sent = co_await submission.send();
+                    finish_output(
+                        packet,
+                        sent == udp::send_access::check::rejected ? output_result::invalidated : output_result::sent
+                    );
+                    output.recycle(packet.data);
+                    ++output.finished;
+                    owner->sent.notify();
+                }
+                catch (const std::system_error& error)
+                {
+                    const bool too_large = message_too_large(error.code());
+                    const bool interrupted =
+                        error.code() == std::errc::operation_canceled || error.code() == std::errc::timed_out;
+                    finish_output(
+                        packet,
+                        too_large     ? output_result::too_large
+                        : interrupted ? output_result::interrupted
+                                      : output_result::failed
+                    );
+                    ++output.finished;
+                    owner->sent.notify();
+                    if (too_large || !owner->open || !owner->holds(socket))
+                    {
+                        continue;
+                    }
+                    const auto path_id = packet.path_id;
+                    const auto candidate_path = packet.candidate_path;
+                    if (auto c = packet.connection.lock();
+                        c && c->multipath() && (c->has_validated_extra() || c->zero_abandoned || c->validating_extra()))
+                    {
+                        // A shortage of buffers says nothing about the path: output_finished() backs off. Any
+                        // other error moves the data to the paths that work.
+                        if (!local_resource_error(error.code()) && c->open && c->usable(path_id)
+                            && (path_id || !candidate_path) && c->route_for(path_id).socket.state == socket.state)
+                        {
+                            c->retire_data_path(path_id, "socket_error");
+                        }
+                        continue;
+                    }
+                    // One unreachable peer must not stop a shared server port.
+                    // A broken server socket also fails its receive loop.
+                    if (candidate_path || socket.state != owner->port.state || owner->config->mode != role::client)
+                    {
+                        continue;
+                    }
+                    if (interrupted)
+                    {
+                        owner->close();
+                        continue;
+                    }
+                    if (!transient_send_error(error.code()))
+                    {
+                        // The client's only socket is unusable. Its connections report why.
+                        owner->fail(error.code());
+                        continue;
+                    }
+                    // output_finished() requeued the frames and backs off, as for a datagram lost in transit: probe
+                    // timeouts and the idle timeout decide. Only before the peer has answered at all, also with a
+                    // Retry or a Version Negotiation, is a routing error the answer to the connection attempt, as
+                    // it is for a TCP connect.
+                    if (auto c = packet.connection.lock(); c && c->open && !c->authenticated_packet
+                                                           && c->retry_id.empty() && !c->negotiated_retry
+                                                           && !local_resource_error(error.code()))
+                    {
+                        c->abort(error.code());
+                    }
+                }
+                catch (...)
+                {
+                    // A packet I/O policy threw something else. The datagram did not leave: recovery sends its frames
+                    // again.
+                    finish_output(packet, output_result::failed);
+                    ++output.finished;
+                    owner->sent.notify();
+                }
             }
-            // One unreachable peer must not stop a shared server port.
-            // A broken server socket also fails its receive loop.
-            if (!candidate_path && socket.state == owner->port.state && owner->config->mode == role::client)
+            break;
+        }
+        catch (...)
+        {
+            // Nothing above expects to throw outside a send. Keep the writer, which other connections share, and
+            // fail the connection at the head of the queue: its packets are then discarded as stale, without
+            // touching packet numbers that may have reached the socket. A head without a live connection is
+            // dropped, so a repeated failure cannot spin.
+            if (owner->open && !output.packets.empty())
             {
-                owner->close();
+                if (auto c = output.packets.front().connection.lock(); c && c->open)
+                {
+                    try
+                    {
+                        c->fail(std::current_exception());
+                    }
+                    catch (...)
+                    {
+                        c->stop();
+                    }
+                }
+                else
+                {
+                    output.jumbo_slots -= output.packets.front().extra_slots;
+                    output.packets.pop_front();
+                    ++output.finished;
+                }
             }
         }
     }
@@ -653,12 +801,24 @@ void engine::listen_on(const socket_binding& socket)
     }
 }
 
-void engine::socket_failed(const socket_binding& socket)
+void engine::fail(const std::error_code& reason)
+{
+    for (const auto& [id, weak] : routes)
+    {
+        if (auto c = weak.lock(); c && c->open && !c->failure)
+        {
+            c->failure = std::make_exception_ptr(std::system_error(reason));
+        }
+    }
+    close();
+}
+
+void engine::socket_failed(const socket_binding& socket, const std::error_code& reason)
 {
     // One server socket can serve many connections. Only the client owns multiple local sockets.
     if (config->mode == role::server)
     {
-        close();
+        fail(reason);
         return;
     }
     for (const auto& [cid, weak] : routes)
@@ -675,7 +835,7 @@ void engine::socket_failed(const socket_binding& socket)
         }
         if (!survivor)
         {
-            close();
+            fail(reason);
             return;
         }
         for (const auto& [id, p] : c->paths)
@@ -747,6 +907,7 @@ void engine::close()
         }
     }
     terminal.clear();
+    terminal_routes = 0;
     reset_routes.clear();
     pending.clear();
     handshakes.clear();
@@ -809,7 +970,15 @@ std::size_t socket_output::complete_application_prefix(std::size_t count)
     finished += n;
     if (wake)
     {
-        c->schedule();
+        // The packets are accounted for: a failure to schedule concerns this connection alone.
+        try
+        {
+            c->schedule();
+        }
+        catch (...)
+        {
+            c->stop();
+        }
     }
     return n;
 }
@@ -1044,7 +1213,7 @@ buffer engine::new_token(const udp::endpoint& peer, std::uint32_t version)
     auto contents = buffer_of(1);
     wire::append(contents, address_token(bound, version));
     wire::integer(contents, 8, seconds_now());
-    return tls::detail::ticket_keys_access::seal(tokens, contents);
+    return tls::detail::ticket_keys_access::seal(new_tokens, contents);
 }
 
 buffer engine::register_reset(bytes token, const std::shared_ptr<connection_state>& c)
@@ -1091,7 +1260,8 @@ bool engine::handle_reset(bytes token, const udp::endpoint& peer)
 
 void engine::retain_terminal(const connection_state& c, buffer response)
 {
-    if (!open || io.stopped())
+    // Past the limit a closed connection keeps no state: its peer's later packets draw a stateless reset.
+    if (!open || io.stopped() || terminal_routes >= terminal_limit)
     {
         return;
     }
@@ -1103,10 +1273,6 @@ void engine::retain_terminal(const connection_state& c, buffer response)
     if (route.source)
     {
         t->source = *route.source;
-    }
-    if (!c.server() && t->socket.state != port.state)
-    {
-        draining_socket = t->socket;
     }
     t->response = std::move(response);
     t->expires = clock::now() + 3 * c.pto(true, id);
@@ -1125,36 +1291,95 @@ void engine::retain_terminal(const connection_state& c, buffer response)
     {
         ids.push_back(cid);
     }
+    try
+    {
+        for (const auto& id : ids)
+        {
+            terminal[id] = t;
+        }
+        t->timer = io.call_at(t->expires, [self = shared_from_this(), ids, t] { self->expire_terminal(ids, t); });
+    }
+    catch (...)
+    {
+        // No timer would ever remove the routes already entered.
+        forget_terminal(ids, t);
+        throw;
+    }
+    ++terminal_routes;
+    if (!c.server() && t->socket.state != port.state)
+    {
+        draining_socket = t->socket;
+    }
+}
+
+void engine::forget_terminal(const std::vector<buffer>& ids, const std::shared_ptr<terminal_route>& t)
+{
     for (const auto& id : ids)
     {
-        terminal[id] = t;
-    }
-    t->timer = io.call_at(
-        t->expires,
-        [self = shared_from_this(), ids = std::move(ids), t]
+        auto it = terminal.find(id);
+        if (it != terminal.end() && it->second == t)
         {
-            if (self->draining_socket && self->draining_socket->state == t->socket.state)
-            {
-                self->draining_socket.reset();
-                if (!self->holds(t->socket))
-                {
-                    t->socket.close(t->socket.state.get());
-                }
-            }
-            for (const auto& id : ids)
-            {
-                auto it = self->terminal.find(id);
-                if (it != self->terminal.end() && it->second == t)
-                {
-                    self->terminal.erase(it);
-                }
-            }
+            terminal.erase(it);
         }
-    );
+    }
+}
+
+void engine::expire_terminal(const std::vector<buffer>& ids, const std::shared_ptr<terminal_route>& t)
+{
+    if (open)
+    {
+        --terminal_routes;
+    }
+    if (draining_socket && draining_socket->state == t->socket.state)
+    {
+        draining_socket.reset();
+        if (!holds(t->socket))
+        {
+            t->socket.close(t->socket.state.get());
+        }
+    }
+    forget_terminal(ids, t);
+}
+
+void engine::stateless_reset(
+    bytes id,
+    std::size_t packet_size,
+    const udp::endpoint& peer,
+    const socket_binding& via,
+    const udp::packet_info* arrival
+)
+{
+    // Shorter than the packet it answers, so that two endpoints cannot reset each other forever (RFC 9000,
+    // Section 10.3.3).
+    buffer reset(std::min<std::size_t>(packet_size - 1, 42) - 16);
+    crypto::random_bytes(reset);
+    reset[0] = (reset[0] & std::byte{0x3f}) | std::byte{0x40};
+    wire::append(reset, reset_token(id));
+    send(peer, std::move(reset), &via, false, false, {}, 0, arrival);
 }
 
 template <bool tracing>
 void engine::receive(
+    const socket_binding& ingress,
+    const udp::endpoint& peer,
+    bytes datagram,
+    unsigned ecn,
+    const udp::packet_info* arrival
+)
+{
+    // Stateless replies run outside any connection: a connection ID policy that throws or repeats an ID, or a
+    // failed allocation, costs the datagram that met it, not the listener or its reactor.
+    try
+    {
+        dispatch<tracing>(ingress, peer, datagram, ecn, arrival);
+    }
+    catch (...) // NOLINT(bugprone-empty-catch): the datagram is dropped
+    {
+    }
+}
+
+template <bool tracing>
+void engine::dispatch(
     const socket_binding& ingress,
     const udp::endpoint& peer,
     bytes datagram,
@@ -1236,11 +1461,7 @@ void engine::receive(
             }
             if (h.type == kind::application && packet.size() > 21)
             {
-                buffer reset(std::min<std::size_t>(packet.size() - 1, 42) - 16);
-                crypto::random_bytes(reset);
-                reset[0] = (reset[0] & std::byte{0x3f}) | std::byte{0x40};
-                wire::append(reset, reset_token(id));
-                send(peer, std::move(reset), nullptr, false, false, {}, 0, arrival);
+                stateless_reset(id, packet.size(), peer, port, arrival);
                 return;
             }
             if (h.type != kind::initial || received < 1200)
@@ -1251,11 +1472,17 @@ void engine::receive(
             buffer retry;
             bool validated = false;
             bool from_new_token = false;
+            std::optional<std::chrono::steady_clock::time_point> new_token_expires;
             if (!h.token.empty())
             {
                 // A Retry token binds both CIDs and the full address. NEW_TOKEN binds the IP,
                 // interface scope and version and permits the client's ephemeral port to change.
-                if (auto plain = tls::detail::ticket_keys_access::open(tokens, h.token); plain && !plain->empty())
+                // Each kind has its own key ring and lifetime: a Retry token returns within the handshake, a NEW_TOKEN
+                // on a later connection.
+                const auto retry_plain = tls::detail::ticket_keys_access::open(tokens, h.token);
+                const auto plain =
+                    retry_plain ? retry_plain : tls::detail::ticket_keys_access::open(new_tokens, h.token);
+                if (plain && !plain->empty() && (plain->front() == std::byte{0}) == retry_plain.has_value())
                 {
                     wire::reader r{*plain};
                     const bool is_retry = r.integer(1) == 0;
@@ -1268,7 +1495,11 @@ void engine::receive(
                     if (r.rest.size() >= address.size() + 8 && same(r.take(address.size()), address))
                     {
                         const auto issued = r.integer(8);
-                        if (issued <= seconds_now() && seconds_now() - issued <= 30)
+                        const auto now = seconds_now();
+                        const auto lifetime = static_cast<std::uint64_t>(
+                            (is_retry ? retry_token_lifetime : std::chrono::seconds(new_token_lifetime)).count()
+                        );
+                        if (issued <= now && now - issued <= lifetime)
                         {
                             if (is_retry)
                             {
@@ -1279,9 +1510,14 @@ void engine::receive(
                                 }
                                 odcid.assign(original.begin(), original.end());
                                 retry.assign(id.begin(), id.end());
+                                validated = true;
                             }
-                            validated = true;
-                            from_new_token = !is_retry;
+                            else
+                            {
+                                from_new_token = true;
+                                new_token_expires =
+                                    std::chrono::steady_clock::now() + std::chrono::seconds(lifetime - (now - issued));
+                            }
                         }
                     }
                     if (is_retry && !validated)
@@ -1299,6 +1535,31 @@ void engine::receive(
             if (id.size() < 8 && retry.empty())
             {
                 return; // A shorter Initial DCID is valid only if we issued it in Retry.
+            }
+            // Authenticate the first datagram before allocating persistent connection state.
+            const auto authentic = [&]
+            {
+                auto initial = wire::protection::initial(h.version, id, false, crypto::direction::decrypt);
+                try
+                {
+                    return initial.open(packet, h.number_offset, 0).has_value();
+                }
+                catch (const wire::error&)
+                {
+                    return false;
+                }
+            };
+            if (new_token_expires)
+            {
+                // A token is spent only by an Initial that authenticates, so damage in transit does not cost the
+                // client its token. RFC 9000, Section 8.1.4: a NEW_TOKEN validates one handshake. A replayed one,
+                // or one the full filter cannot remember, leaves the client unvalidated: the 3x anti-amplification
+                // limit and the unvalidated share of the handshake table apply, and a Retry may follow.
+                if (!authentic())
+                {
+                    return;
+                }
+                validated = tls::detail::ticket_keys_access::use_once(new_tokens, h.token, *new_token_expires);
             }
             auto source = handshake_source_of(peer);
             const auto admission = admit(source, validated);
@@ -1321,16 +1582,7 @@ void engine::receive(
                 send(peer, std::move(response), nullptr, false, false, {}, 0, arrival);
                 return;
             }
-            // Authenticate the first datagram before allocating persistent connection state.
-            auto initial = wire::protection::initial(h.version, id, false, crypto::direction::decrypt);
-            try
-            {
-                if (!initial.open(packet, h.number_offset, 0))
-                {
-                    return;
-                }
-            }
-            catch (const wire::error&)
+            if (!new_token_expires && !authentic())
             {
                 return;
             }
@@ -1368,6 +1620,12 @@ void engine::receive(
         }
         if (!c || !c->open)
         {
+            // A connection that stopped without closing state, after an idle timeout for example, lives on for as
+            // long as the application holds a handle. Tell a peer that still sends, as if the state were gone.
+            if (c && h.type == kind::application && packet.size() > 21)
+            {
+                stateless_reset(id, packet.size(), peer, ingress, arrival);
+            }
             return;
         }
         // RFC 9000, Section 14.1: a server discards an Initial packet carried in a datagram smaller than 1200 bytes,
@@ -1537,6 +1795,11 @@ connection_state::~connection_state()
 
 void connection_state::check(bool established) const
 {
+    // The reason this connection failed says more than that its engine has closed since.
+    if (io_context::current() == &owner->io && failure)
+    {
+        std::rethrow_exception(failure);
+    }
     owner->check();
     if (failure)
     {
@@ -1590,7 +1853,25 @@ void connection_state::stop()
 
 void connection_state::drain()
 {
-    owner->retain_terminal(*this, std::move(close_packet));
+    // A server keeps closing state only for a client whose address it validated. An Initial is cheap to spoof,
+    // and one that fails its handshake has drawn at most the one CONNECTION_CLOSE that close() sent.
+    if (!server() || address_valid)
+    {
+        try
+        {
+            owner->retain_terminal(*this, std::move(close_packet));
+        }
+        catch (...) // NOLINT(bugprone-empty-catch): without closing state the peer gets stateless resets
+        {
+        }
+    }
+    stop();
+}
+
+void connection_state::abort(const std::error_code& reason)
+{
+    failure = std::make_exception_ptr(std::system_error(reason));
+    finish_log("local", "error");
     stop();
 }
 

@@ -370,6 +370,8 @@ void connection_state::release(stream_buffer& s)
     if (!s.finish && !s.send_reset && (!uni || ours))
     {
         s.send_reset = true;
+        // RFC 9000, Section 3.3: no STREAM frame follows RESET_STREAM, not even a retransmission.
+        abandon_output(s);
         enqueue(kind::application, control({4, s.id, 0, s.total}));
     }
     if (!s.final_size && !s.reset && !s.read_stopped && (!uni || !ours))
@@ -964,14 +966,20 @@ void stream::reset(std::uint64_t application_error) noexcept
     auto& c = *state_->owner;
     auto& s = *state_->data;
     s.reset = true;
-    s.send_reset = true;
+    const bool announced = std::exchange(s.send_reset, true);
     s.clear_receive();
     try
     {
         if (c.open)
         {
-            if (!is_unidirectional() || is_local())
+            // A stream whose data and FIN were all acknowledged has nothing left to reset (RFC 9000, Section 3.1),
+            // and one already reset, in answer to STOP_SENDING, has said so.
+            const bool delivered = s.fin_acked && s.acknowledged == s.total;
+            if ((!is_unidirectional() || is_local()) && !delivered && !announced)
             {
+                // No STREAM frame follows RESET_STREAM, not even a retransmission (RFC 9000, Section 3.3). This
+                // also returns the stream's share of the connection's send buffer.
+                c.abandon_output(s);
                 c.enqueue(kind::application, control({4, id(), application_error, s.total}));
             }
             if (!is_unidirectional() || !is_local())

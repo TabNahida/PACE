@@ -441,6 +441,12 @@ struct path_recovery
     unsigned backoff{};
     std::unique_ptr<pto_round> pending_pto;
     bool backup{}, local_backup{};
+    // Rounds of writer rejections on this path that followed one another at the retry cadence. Each doubles the
+    // retry delay, from 1 ms to 128 ms; a rejection that comes later than that cadence starts over.
+    // size_rejections counts the rounds in which the socket refused a datagram of at most 1200 bytes as too large.
+    unsigned send_rejections{}, size_rejections{};
+    stamp last_send_rejection{}, rejection_retry{};
+    micros rejection_backoff(stamp now, bool undersized);
     std::optional<std::size_t> qlog_tuple;
     std::optional<std::uint64_t> status_sequence;
     std::uint64_t next_status_sequence{};
@@ -600,7 +606,15 @@ struct engine : std::enable_shared_from_this<engine>
     static constexpr std::size_t backlog_limit = 256, handshake_limit = 256, unvalidated_limit = 64;
     std::deque<std::shared_ptr<connection_state>> pending, handshakes;
     std::size_t connection_count{};
-    tls::ticket_keys tokens{std::chrono::seconds(30)};
+    // Closing and draining connections (RFC 9000, Section 10.2), each kept for three probe timeouts. Past
+    // terminal_limit a closing connection keeps no state and its peer is answered with stateless resets.
+    static constexpr std::size_t terminal_limit = 4096;
+    std::size_t terminal_routes{};
+    // A Retry token returns within one handshake. A NEW_TOKEN serves a later connection from the same address
+    // and validates one handshake: `new_tokens` also remembers the tokens already used, at most 65536 of them.
+    static constexpr std::chrono::seconds retry_token_lifetime{30};
+    static constexpr std::chrono::hours new_token_lifetime{2};
+    tls::ticket_keys tokens{retry_token_lifetime}, new_tokens{new_token_lifetime};
     std::array<std::byte, 32> reset_key{};
     std::size_t cid_length{};
     bool open = true, accepting{}, started{};
@@ -641,7 +655,18 @@ struct engine : std::enable_shared_from_this<engine>
         unsigned,
         const udp::packet_info* arrival = nullptr
     );
-    void socket_failed(const socket_binding&);
+    template <bool tracing>
+    void dispatch(const socket_binding&, const udp::endpoint&, bytes, unsigned, const udp::packet_info* arrival);
+    void stateless_reset(
+        bytes id,
+        std::size_t packet_size,
+        const udp::endpoint&,
+        const socket_binding& via,
+        const udp::packet_info* arrival
+    );
+    void socket_failed(const socket_binding&, const std::error_code&);
+    /// Closes the engine; its open connections report `reason`.
+    void fail(const std::error_code& reason);
     enum class admission
     {
         start,
@@ -654,6 +679,8 @@ struct engine : std::enable_shared_from_this<engine>
     buffer cid();
     buffer new_token(const udp::endpoint&, std::uint32_t version);
     void retain_terminal(const connection_state&, buffer);
+    void forget_terminal(const std::vector<buffer>& ids, const std::shared_ptr<terminal_route>&);
+    void expire_terminal(const std::vector<buffer>& ids, const std::shared_ptr<terminal_route>&);
     bool handle_reset(bytes token, const udp::endpoint&);
     buffer register_reset(bytes token, const std::shared_ptr<connection_state>&);
     buffer reset_token(bytes id) const;
@@ -900,6 +927,10 @@ struct connection_state
     std::uint64_t send_generation{}, send_space_generation{};
     stamp send_retry_at = never;
     unsigned initial_size_rejections{};
+    // A path that refuses datagrams of at most 1200 bytes as too large for this many retry rounds (about 1.3 s)
+    // cannot carry QUIC: it is retired when another path is usable, and otherwise the connection closes with
+    // NO_VIABLE_PATH.
+    static constexpr unsigned max_size_rejections = 16;
     void output_submitted(const queued_packet&, std::uint32_t id);
     void output_deferred(const queued_packet&, std::uint32_t id);
     void output_finished(const queued_packet&, std::uint32_t id, output_result);
@@ -922,6 +953,8 @@ struct connection_state
     std::string handshake_source;
     io_context::timer_handle timer;
     std::exception_ptr failure;
+    // The error code of the CONNECTION_CLOSE the peer sent, by frame type (0x1c or 0x1d).
+    std::optional<std::uint64_t> peer_transport_error, peer_application_error;
     explicit connection_state(std::shared_ptr<engine>);
     ~connection_state();
 
@@ -948,6 +981,8 @@ struct connection_state
         bool app = false
     );
     void drain();
+    /// Stops without a CONNECTION_CLOSE; pending and later operations report `reason`.
+    void abort(const std::error_code& reason);
     void close(std::uint64_t code, bool application);
     void fail(const std::exception_ptr&);
     void schedule();
@@ -999,6 +1034,7 @@ struct connection_state
     micros pto(bool app, std::uint32_t id = 0) const;
     void change_keys(bool peer_update = false);
     void issue_id();
+    void issue_spare_ids();
     void rotate();
     std::shared_ptr<stream_buffer> stream_for(std::uint64_t, bool sending = false);
     std::shared_ptr<stream_buffer> new_stream(stream_type);

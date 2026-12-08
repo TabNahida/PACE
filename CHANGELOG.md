@@ -73,6 +73,39 @@
   and keeps the socket writer available to other connections.
 
 - QUIC keeps streams open when the primary link fails while the peer is still validating a backup path.
+- QUIC multipath no longer reads a connection ID from an abandoned path. When a peer abandoned the selected path
+  while its replacement was still validating, the next acknowledgement was addressed with the CID of a path that
+  had released all of them. Feedback now waits for a usable path, and a retirement always moves the selection off
+  an unusable path when another one is usable.
+- A QUIC client keeps an established connection through local UDP send errors such as `ENOBUFS`, `ENETUNREACH`,
+  `EHOSTUNREACH`, `ENETDOWN` and `EPERM`. The datagram counts as lost and its frames are sent again, after 1 ms and
+  then with a doubling delay up to 128 ms while sends keep failing; probe timeouts and the idle timeout decide. Such
+  an error before the server has answered fails `connect()` at once with that error, and a socket that can no
+  longer send closes the connection with its error. Both used to surface as `operation_canceled`.
+- A QUIC path whose socket refuses datagrams of 1,200 bytes or less as too large closes with NO_VIABLE_PATH after
+  about 1.3 s instead of retrying every millisecond. With another validated multipath path, only the failing path
+  backs off and is abandoned, and a shortage of send buffers no longer abandons a path.
+- A QUIC server keeps no closing state for a handshake that fails before the client's address is validated, and
+  keeps closing state for at most 4,096 connections per listener. A flood of spoofed Initials with invalid TLS data
+  could grow that table without limit. A peer that still sends to a connection without closing state, including one
+  that timed out idle while the application holds a handle, gets a stateless reset.
+- A QUIC listener drops the datagram, and keeps running, when its connection ID issuer or packet transform throws
+  while it handles a datagram or sends a stateless reply. A packet I/O policy that throws something other than
+  `std::system_error` from a send no longer stops the socket's writer.
+- QUIC NEW_TOKEN tokens are valid for 2 hours instead of 30 seconds, under their own key, and validate one
+  handshake each: a replayed token leaves the client under the 3x anti-amplification limit. Retry tokens keep
+  their 30 seconds.
+- `quic::stream::reset()`, `close()` and the destructor of a stream without `finish_write()` discard the data the
+  peer has not acknowledged: no STREAM frame follows the RESET_STREAM, and the stream's share of the connection's
+  send buffer is released at once. A stream whose data and FIN were acknowledged is no longer reset.
+- `quic::basic_connection::congestion(path_id)` throws `std::invalid_argument` for a path that is still validating
+  instead of returning a null reference. The reference is invalidated when the path is abandoned or, without
+  `reset_path()`, when path 0 moves to a new peer address.
+- QUIC issues the peer up to four connection IDs, bounded by its `active_connection_id_limit`, and also when the
+  peer uses a zero-length connection ID, so such a peer can migrate.
+- `quic::connection_base::peer_transport_error()` and `peer_application_error()` return the error code of the
+  peer's CONNECTION_CLOSE. `quic::stream::peer_reset()` and `peer_stop()` return the codes of its RESET_STREAM and
+  STOP_SENDING.
 - The December 2026 Linux performance report and README figures add TCP and WebSocket echo comparisons and
   measurements against uWebSockets, Boost.Beast, Tokio, tokio-tungstenite, hyper, rustls, quinn, Go net/http,
   gorilla/websocket and Node.js ws.

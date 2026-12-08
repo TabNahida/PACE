@@ -36,6 +36,12 @@ Share one `transport_options::tokens` cache across client connections to reuse a
 the options share it. `{.versions = {quic::version::v2, quic::version::v1}}` prefers v2 and allows v1. Add
 `.initial_version = quic::version::v1` to send a v1 Initial and advertise a preference for upgrading to v2.
 `.require_retry = true` requires address validation before the server allocates connection state.
+A server sends each client one NEW_TOKEN token when its handshake completes. The token is bound to the client's IP
+address and the QUIC version, is valid for 2 hours and validates one handshake. It is spent by the first Initial
+that carries it and authenticates. A replayed token, or one presented
+after the server has remembered 65,536 used tokens that have not yet expired, leaves the client unvalidated, so the
+server still limits what it sends to three times what it received and may answer with a Retry. Retry tokens are
+valid for 30 seconds. Both kinds are sealed with keys held in memory, so they do not outlive the listener.
 After the handshake, `negotiated_version()` reports the version in use; it is empty before. `update_keys()` requires
 handshake confirmation and acknowledgment of the current sending keys. Wait for transport events until
 `can_update_keys()` returns true before starting an update. `rotate_connection_id()` uses a spare CID
@@ -60,9 +66,10 @@ void authenticated(pace::quic::basic_connection<policies>& connection)
 }
 ```
 
-`congestion(path_id)` returns the controller of one path, path 0 by default. Paths added later start from a
+`congestion(path_id)` returns the controller of one validated path, path 0 by default. Paths added later start from a
 default-constructed controller, so name the algorithm in the policy (`using congestion_control = cc::bbr_v1;`) to
-apply it to every path.
+apply it to every path. Do not keep the reference across a change of path; see
+[Lifetime and ownership](#lifetime-and-ownership).
 
 The defaults are CUBIC, an identity packet transform, a PACE UDP socket, random 12-byte CIDs,
 endpoint validation, minimum-RTT multipath scheduling, and no packet tracer. A custom congestion controller
@@ -640,7 +647,9 @@ public:
 ```
 
 The address-validation tokens a client received in NEW_TOKEN frames, kept per server so that later connections can
-skip a Retry round trip. Opaque, safe to share between connections and threads, and holds at most 64 tokens.
+skip a Retry round trip. Each token is used for one connection; the server sends a new one on every connection. A
+PACE server accepts a token for 2 hours. Opaque, safe to share between connections and threads, and holds at most 64
+tokens.
 `transport_options::tokens` holds one by `std::shared_ptr`; set the same pointer in several option sets to share it.
 
 ### `connection_base`
@@ -691,6 +700,8 @@ public:
     const crypto::certificate_chain& peer_certificates() const noexcept;
     bool is_open() const noexcept;
     void close(std::uint64_t application_error = 0) noexcept;
+    std::optional<std::uint64_t> peer_transport_error() const noexcept;
+    std::optional<std::uint64_t> peer_application_error() const noexcept;
 };
 ```
 
@@ -739,6 +750,12 @@ so code that does not depend on the policies can take a `connection_base&`. It i
   graceful drain. The packet is written when the owning context next runs, so a context that stops right after
   `close()` (for example a `pace::run` entry that returns) may never send it, and the peer then waits for its idle
   timeout. Closing one accepted connection leaves the listener's other connections running.
+- `peer_transport_error()` and `peer_application_error()` return the error code of the CONNECTION_CLOSE the peer
+  sent, and `std::nullopt` if it sent none (the connection is open, was closed locally, idled out or was reset).
+  At most one of them has a value. `peer_application_error()` is the code the peer's application passed to its
+  `close(application_error)`. `peer_transport_error()` is a QUIC transport error code (RFC 9000 section 20.1) from
+  the peer's QUIC stack; 0x100 to 0x1ff carry a TLS alert. Pending operations still fail with
+  `connection_aborted`; ask these afterwards for the reason.
 
 ### `basic_connection` and `connection`
 
@@ -774,8 +791,9 @@ A client connection, or a connection returned by `basic_listener::accept()`, who
 - `inject(payload, peer, info)` feeds one received datagram from the application-owned port.
 - `congestion(path_id)` returns the congestion controller of path `path_id`, path 0 by default, for example to select
   an algorithm with `cc::select::use<>()`. Paths added later start from a default-constructed controller, so choose
-  the algorithm in the policy to apply it to every path. The reference stays valid until that path is abandoned or
-  the connection is closed. Throws `std::invalid_argument` for an unknown or abandoned path.
+  the algorithm in the policy to apply it to every path. Throws `std::invalid_argument` unless the path is
+  validated: for an unknown or abandoned path, and for one that is still validating, which has no controller yet.
+  [Lifetime and ownership](#lifetime-and-ownership) says when the reference is invalidated.
 
 ### `stream`
 
@@ -802,8 +820,15 @@ public:
     task<void> drain();
     void finish_write();
     void reset(std::uint64_t application_error = 0) noexcept;
+    std::optional<std::uint64_t> peer_reset() const noexcept;
+    std::optional<std::uint64_t> peer_stop() const noexcept;
 };
 ```
+
+**`close()` is abortive.** `stream::close()` is `reset(0)`, not a graceful end: it abandons both directions and
+discards every written byte the peer has not acknowledged. Generic code written against `pace::byte_stream` that
+calls `close()` when it is done cuts a QUIC stream short. To deliver everything, call `finish_write()` (or
+`shutdown_write()`), then `co_await drain()`, and read to the peer's FIN before the handle goes.
 
 One stream of a connection. Move-only. A stream handle keeps its connection's state alive. A `quic::stream` is a
 [`pace::byte_stream`](../net/README.md#byte_stream): it reads and writes `std::byte` spans (text goes through
@@ -821,14 +846,21 @@ One stream of a connection. Move-only. A stream handle keeps its connection's st
 - `shutdown_write()` is `finish_write()` in the form `pace::byte_stream` requires: it queues FIN and completes at
   once.
 - `close()` is `reset()` with application error 0, in the form `pace::byte_stream` requires: it abandons both
-  directions at once and wakes pending operations. It does nothing on a moved-from stream.
+  directions at once, discards written data the peer has not acknowledged and wakes pending operations. It is not a
+  graceful close; see the note above. It does nothing on a moved-from stream.
 - `drain()` waits until the peer acknowledges queued payload bytes. FIN is tracked separately.
 - `finish_write()` queues FIN on the sending direction. The receive direction stays usable.
 - `reset(application_error)` abandons the stream with `application_error` and wakes its pending operations.
   It discards unread data and returns its connection flow-control credit immediately, even if the peer has sent FIN
-  and the application keeps the handle.
+  and the application keeps the handle. It also discards written data the peer has not acknowledged: no STREAM
+  frame is sent or retransmitted after the RESET_STREAM, and the stream's share of the connection's send buffer is
+  free at once. A sending direction whose data and FIN were all acknowledged is complete and is not reset.
+- `peer_reset()` returns the application error code of the RESET_STREAM with which the peer abandoned its sending
+  direction, and `peer_stop()` that of the STOP_SENDING with which it refused further data; each is `std::nullopt`
+  until that frame arrives. Reads after the first and writes after the second fail with `operation_canceled`.
 - The destructor releases the handle without waiting. After `finish_write()`, queued data is still delivered while
-  the connection stays open; without `finish_write()`, the stream is reset with code 0 in both directions.
+  the connection stays open; without `finish_write()`, the stream is reset with code 0 in both directions and its
+  unacknowledged data is discarded, as by `reset()`.
 
 Reading the sending-only side of a unidirectional stream, writing its receive-only side, and writing after
 `finish_write()` are errors. A moved-from stream may only be destroyed, assigned to, or asked `context()` or
@@ -913,6 +945,14 @@ A listener whose accepted connections use `Policies`. The other members are thos
   that still finds no room is refused with CONNECTION_REFUSED, unless the address group (an IPv4 address or an IPv6
   /64) holding the most handshakes holds more than the client's own group would; then that group's oldest
   handshake is closed to make room.
+- A handshake that fails before the client's address is validated is answered with at most one CONNECTION_CLOSE
+  and leaves no closing state. Other closed connections keep closing state for three probe timeouts, at most 4,096
+  of them per listener; beyond that, and for a connection that timed out idle while the application still holds a
+  handle, later packets from the peer are answered with a stateless reset. The limit bounds memory, not service:
+  clients that validate their addresses and then close, or a peer with a long probe timeout, can fill it within
+  that window, and connections closed meanwhile fall back to stateless resets.
+- An exception from the connection ID issuer or the packet transform while the listener handles a datagram drops
+  that datagram. The listener keeps running.
 
 ### Statistics
 
@@ -1146,23 +1186,39 @@ The stream helpers of [`<pace/net/stream_io.hpp>`](../net/README.md#functions) (
 
 | Condition | Exception |
 |:--|:--|
-| Invalid argument: malformed or oversized ALPN, empty or NUL-containing name, port 0, stream type, an invalid `transport_options` value (when the connection or listener is created), an unknown or abandoned path ID, an invalid port-hopping schedule or QUIC-LB configuration | `std::invalid_argument` |
+| Invalid argument: malformed or oversized ALPN, empty or NUL-containing name, port 0, stream type, an invalid `transport_options` value (when the connection or listener is created), an unknown, validating or abandoned path ID, an invalid port-hopping schedule or QUIC-LB configuration | `std::invalid_argument` |
 | Overlapping operation of the same kind, call from another context, operation before the handshake, wrong stream direction, write after FIN, migration on a server, a second preferred address | `std::logic_error` |
 | Handshake timeout, path validation that gave up after three probe timeouts, enclosing deadline | `std::system_error` with `std::errc::timed_out` |
 | Connection, listener or context closed or stopped; cancellation | `std::system_error` with `std::errc::operation_canceled` |
 | Peer closed the connection, idle timeout | `std::system_error` with `std::errc::connection_aborted` |
-| TLS or QUIC failure: untrusted or mismatched certificate, no common ALPN or a protocol violation | `std::system_error` with `std::errc::protocol_error` |
+| TLS or QUIC failure: untrusted or mismatched certificate, no common ALPN, a protocol violation, or a path that cannot carry a 1,200-byte datagram | `std::system_error` with `std::errc::protocol_error` |
 | DATAGRAM not negotiated, multipath not negotiated, migration disabled by the peer, a second socket on an injected port | `std::system_error` with `std::errc::operation_not_supported` |
 | DATAGRAM above `max_datagram_size()` | `std::system_error` with `std::errc::message_size` |
 | DATAGRAM send queue full | `std::system_error` with `std::errc::no_buffer_space` |
 | Path rejected by the path policy | `std::system_error` with `std::errc::permission_denied` |
 | Path IDs exhausted | `std::system_error` with `std::errc::no_space_on_device` |
-| UDP socket failure | `std::system_error` with the system error |
+| UDP socket failure; a network or host that is unreachable before the peer has answered | `std::system_error` with the system error |
 
 A policy set that does not satisfy `policy_set` is a compile-time error, not an exception.
 
 A failure inside the shared UDP engine closes it and is reported to every operation on it. A server should catch
 per-peer errors around `accept()` and the work on each connection so one peer cannot stop unrelated tasks.
+
+A send error that describes the network or the host's buffers at that moment (`ENOBUFS`, `ENETUNREACH`,
+`EHOSTUNREACH`, `EHOSTDOWN`, `ENONET`, `ENETDOWN`, `EADDRNOTAVAIL`, `EPERM`, `ECONNREFUSED` and their Windows
+equivalents) does not close
+an established connection. The datagram counts as lost: its frames are sent again, first after 1 ms and then after
+twice the previous wait up to 128 ms while sends keep failing, and probe timeouts and the idle timeout decide the
+connection's fate. On a client, such an error before the peer has answered at all (other than a shortage of
+buffers) fails `connect()` at once with that error, as a TCP connect would. Any other send error on a client's
+only socket closes the connection, and its operations report that error rather than `operation_canceled`. If the
+socket keeps refusing datagrams of 1,200 bytes or less as too large for about 1.3 s, the path cannot carry QUIC and
+the connection closes with NO_VIABLE_PATH (`protocol_error`).
+
+With several validated multipath paths the backoff and the 1.3 s limit belong to the failing path. The scheduler
+passes it over while it backs off, the other paths keep sending, and a path that cannot carry 1,200 bytes is
+abandoned instead of closing the connection. A send error other than a shortage of buffers abandons the path at
+once and moves its data to the others.
 
 ## Threads and concurrency
 
@@ -1212,8 +1268,10 @@ per-peer errors around `accept()` and the work on each connection so one peer ca
 - `connection::close()` invalidates every stream of the connection. `listener::close()` and the listener's
   destructor invalidate every connection accepted on it, so keep the listener alive while its connections are in
   use.
-- The reference returned by `congestion(path_id)` stays valid until that path is abandoned or the connection is
-  closed.
+- The reference returned by `congestion(path_id)` is invalidated when that path is abandoned, when the last handle
+  to the connection is released, and, for path 0, when the peer's address changes and the controller has no
+  `reset_path()`: the connection then replaces it with a fresh one. Fetch the reference again after a migration,
+  NAT rebinding or path change instead of keeping it.
 - `write_all()` and `read_some()` borrow their buffers until the task completes. `connect_early` copies its request
   before the call returns. An `io::injected::send` callback borrows its payload until its task completes.
 - Connections and listeners copy their `tls::config` and `transport_options`; the copies share the options'
@@ -1236,7 +1294,12 @@ per-peer errors around `accept()` and the work on each connection so one peer ca
 | DATAGRAM frame size / queue | 65,527 bytes / 128 messages per direction |
 | Multipath initial path ID limit | At most 8 |
 | Address-validation tokens per `token_cache` | 64 |
+| NEW_TOKEN token lifetime / uses / used tokens a listener remembers | 2 hours / 1 / 65,536 |
+| Retry token lifetime | 30 s |
 | Connection ID length (`cid::random`) | 12 bytes |
+| Connection IDs issued to the peer | Its `active_connection_id_limit`, at most 4; each retired one is replaced |
+| Closing connections a listener keeps state for | 4,096, each for three probe timeouts; then stateless resets |
+| Retry after a failed UDP send | 1 ms, doubling to 128 ms |
 
 The stream and connection flow-control windows start at 256 KiB and 4 MiB and can grow to four times those sizes.
 Adjacent unread stream fragments share bounded chunks to limit allocation and queue overhead.

@@ -10,6 +10,7 @@
 #include "quic/transport/state.hpp"
 #include "support/pace_test.hpp"
 #include "support/quic_simulator.hpp"
+#include "tls/ticket_state.hpp"
 
 #include <algorithm>
 #include <array>
@@ -873,6 +874,7 @@ struct paced_test_writer
     pace::detail::reactor_signal gate;
     std::vector<std::size_t> sent;
     bool blocked{}, entered{}, reject{}, cancel{}, reject_all{};
+    std::optional<std::errc> fail_with;
 
     pace::task<std::size_t> send(std::size_t size)
     {
@@ -888,6 +890,10 @@ struct paced_test_writer
         if (reject_all || std::exchange(reject, false))
         {
             throw std::system_error(std::make_error_code(std::errc::message_size));
+        }
+        if (fail_with)
+        {
+            throw std::system_error(std::make_error_code(*fail_with));
         }
         sent.push_back(size);
         co_return size;
@@ -5271,19 +5277,34 @@ struct admission_test
     std::shared_ptr<std::vector<recorded_datagram>> sent = std::make_shared<std::vector<recorded_datagram>>();
     std::shared_ptr<quic::detail::engine> owner;
 
+    static inline const pace::udp::endpoint local{"127.0.0.1", 4433};
+
+    quic::io::injected port() const
+    {
+        return {
+            local,
+            [log = sent](auto bytes, auto peer, auto)
+            { return record_datagram(log, buffer(bytes.begin(), bytes.end()), std::move(peer)); }
+        };
+    }
+
     explicit admission_test(pace::io_context& io, const quic::transport_options& options = {})
+        : admission_test(io, options, {})
+    {
+    }
+
+    // `custom` replaces the default policies, for a test that supplies its own connection ID issuer.
+    admission_test(
+        pace::io_context& io,
+        const quic::transport_options& options,
+        std::optional<quic::detail::policy_factory> custom
+    )
     {
         using namespace quic::detail;
         settings config;
-        const pace::udp::endpoint local{"127.0.0.1", 4433};
-        auto factory = engine_access::factory<injected_server_policies>(
-            [] { return quic::cid::random{}; },
-            quic::io::injected{
-                local,
-                [log = sent](auto bytes, auto peer, auto)
-                { return record_datagram(log, buffer(bytes.begin(), bytes.end()), std::move(peer)); }
-            }
-        );
+        auto factory =
+            custom ? std::move(*custom)
+                   : engine_access::factory<injected_server_policies>([] { return quic::cid::random{}; }, port());
         owner = std::make_shared<engine>(
             io,
             local,
@@ -6315,5 +6336,1049 @@ TEST_CASE("native endpoint updates keys before the AEAD limit and closes with AE
     CHECK(error_code(c.failure) == 0xf);
     // The CONNECTION_CLOSE itself still went out.
     CHECK(c.traffic.packets_sent == packets + 1);
+}
+
+// Delivers one 1-RTT packet from `from` to the test connection, as a peer on multipath path `path_id` would.
+void deliver_on_path(
+    paced_test_connection& test,
+    std::uint32_t path_id,
+    const pace::udp::endpoint& from,
+    std::uint64_t number,
+    buffer payload
+)
+{
+    using namespace quic::detail;
+    auto& c = *test.state;
+    const path_view route{test.owner->port, from, 0, path_id, nullptr};
+    c.frames<false>(kind::application, {std::move(payload), number, 0}, 1200, route);
+}
+
+TEST_CASE("QUIC holds feedback while the selected path is abandoned and its successor still validates")
+{
+    using namespace quic::detail;
+    pace::io_context io;
+    paced_test_connection test(io);
+    auto& c = *test.state;
+    c.confirmed = c.parameters_set = true;
+    c.local.initial_max_path_id = c.remote.initial_max_path_id = 2;
+    c.local_path_limit = c.peer_path_limit = 2;
+    test.add_path(test.owner->port);
+    const pace::udp::endpoint third_peer{"127.0.0.1", 25003};
+    auto& third = c.paths[2];
+    third.controller = test.owner->policies.path();
+    third.validation.socket = test.owner->port;
+    third.validation.peer = third_peer;
+    third.validation.deadline = clock::now() + 1s;
+    third.peer_ids[0].id.assign(8, std::byte{0x22});
+    // The peer abandons path 0 and carries on over path 1.
+    c.retire_data_path(0, "peer_abandoned");
+    REQUIRE(c.open);
+    REQUIRE(c.selected_path == 1);
+    auto& output = *test.owner->port.output;
+    output.packets.clear();
+    // While path 2 validates, it abandons path 1 in an ack-eliciting packet on path 2. No path can carry the
+    // PATH_ACK: sending it on the selected path once read the CID of a path that had released all of them.
+    auto abandon = control({quic::wire::path_abandon, 1, 0});
+    quic::wire::append(abandon, control({1}));
+    deliver_on_path(test, 2, third_peer, 0, std::move(abandon));
+    REQUIRE(c.open);
+    CHECK(c.paths.at(1).abandoned);
+    CHECK(c.paths.at(1).peer_ids.empty());
+    CHECK_FALSE(c.send_on<false>(1, control({1})));
+    CHECK(c.paths.at(2).packets.ack_at == never);
+    CHECK(output.packets.empty());
+    // Once path 2 can send, the next ack-eliciting packet draws its feedback there.
+    third.validation.validated = true;
+    third.validation.deadline = never;
+    deliver_on_path(test, 2, third_peer, 1, control({1}));
+    REQUIRE(c.open);
+    REQUIRE(output.packets.size() == 1);
+    CHECK(output.packets.front().path_id == 2);
+    CHECK(c.paths.at(2).packets.ack_at == never);
+}
+
+TEST_CASE("QUIC moves off an abandoned selected path when another path is usable")
+{
+    using namespace quic::detail;
+    pace::io_context io;
+    paced_test_connection test(io);
+    auto& c = *test.state;
+    c.confirmed = c.parameters_set = true;
+    c.local.initial_max_path_id = c.remote.initial_max_path_id = 2;
+    c.local_path_limit = c.peer_path_limit = 2;
+    test.add_path(test.owner->port);
+    c.retire_data_path(0, "peer_abandoned");
+    REQUIRE(c.selected_path == 1);
+    // Path 1 goes while path 2 only validates: nothing usable is left to select.
+    auto& third = c.paths[2];
+    third.controller = test.owner->policies.path();
+    third.validation.socket = test.owner->port;
+    third.validation.peer = c.peer;
+    third.validation.deadline = clock::now() + 1s;
+    third.peer_ids[0].id.assign(8, std::byte{0x22});
+    third.recovery.pmtu.state = mtu_discovery::phase::complete;
+    c.retire_data_path(1, "peer_abandoned");
+    REQUIRE(c.open);
+    CHECK(c.selected_path == 1);
+    // Path 2 validates and path 1's ID is reused for nothing: a later retirement finds the stale selection.
+    third.validation.validated = true;
+    third.validation.deadline = never;
+    c.zero_abandoned = false;
+    c.retire_data_path(0, "peer_abandoned");
+    REQUIRE(c.open);
+    CHECK(c.selected_path == 2);
+}
+
+TEST_CASE("an established QUIC client rides out local send errors as packet loss")
+{
+    settings config;
+    network_log::clear(false);
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            quic::basic_listener<policies> server(io, {"127.0.0.1", 0}, config.server, config.server_transport);
+            quic::basic_connection<policies> client(io, config.client, config.client_transport);
+            co_await client.connect(server.local_endpoint(), "localhost");
+            auto peer = co_await server.accept();
+            auto out = co_await client.open_stream();
+            co_await out.write_all(pace::as_bytes("a"));
+            auto in = co_await peer.accept_stream();
+            REQUIRE(pace::as_string_view(co_await pace::read_exact(in, 1)) == "a");
+            // ENETUNREACH on every send, as while an interface is down: this once closed the client at once.
+            network_log::failed_port = client.local_endpoint().port;
+            network_log::socket_error = true;
+            co_await out.write_all(pace::as_bytes("after"));
+            co_await io.sleep_for(40ms);
+            CHECK(client.is_open());
+            CHECK(network_log::dropped > 1);
+            network_log::failed_port = 0;
+            REQUIRE(pace::as_string_view(co_await pace::read_exact(in, 5)) == "after");
+            CHECK(client.is_open());
+        }
+    );
+    network_log::clear(false);
+}
+
+TEST_CASE("a QUIC connect that cannot reach the network reports the socket's error")
+{
+    settings config;
+    network_log::clear(false);
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            quic::basic_listener<policies> server(io, {"127.0.0.1", 0}, config.server, config.server_transport);
+            quic::basic_connection<policies> client(io, config.client, config.client_transport);
+            network_log::failed_port = client.local_endpoint().port;
+            network_log::socket_error = true;
+            const auto started = quic::cc::clock::now();
+            const auto result = co_await pace::as_result(client.connect(server.local_endpoint(), "localhost"));
+            REQUIRE_FALSE(result);
+            // Not operation_canceled, which callers take for their own cancellation.
+            CHECK(result.error() == std::errc::network_unreachable);
+            CHECK(quic::cc::clock::now() - started < 2s);
+            CHECK_FALSE(client.is_open());
+        }
+    );
+    network_log::clear(false);
+}
+
+TEST_CASE("a QUIC client reports the error of a socket it can no longer send on")
+{
+    using namespace quic::detail;
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            paced_test_connection test(io);
+            auto& c = *test.state;
+            c.authenticated_packet = true;
+            c.source = test.owner->cid();
+            c.local_ids[0] = c.source;
+            test.owner->routes[c.source] = c.weak_from_this();
+            test.writer->fail_with = std::errc::bad_file_descriptor;
+            REQUIRE(c.send_on<false>(0, control({1})));
+            while (test.owner->port.output->writing)
+            {
+                co_await io.yield();
+            }
+            CHECK_FALSE(test.owner->open);
+            CHECK_FALSE(c.open);
+            try
+            {
+                c.check(false);
+                FAIL("a failed connection passed its check");
+            }
+            catch (const std::system_error& e)
+            {
+                CHECK(e.code() == std::errc::bad_file_descriptor);
+            }
+        }
+    );
+}
+
+TEST_CASE("QUIC backs off after consecutive writer rejections and gives up a path below 1200 bytes")
+{
+    using namespace quic::detail;
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            paced_test_connection test(io);
+            auto& c = *test.state;
+            c.authenticated_packet = true;
+            const auto round = [&]() -> pace::task<void>
+            {
+                c.send_retry_at = never;
+                c.flush<false>();
+                while (test.owner->port.output->writing)
+                {
+                    co_await io.yield();
+                }
+            };
+            // ENOBUFS: the frame is requeued and each round waits twice as long, 1 ms to 128 ms.
+            test.writer->fail_with = std::errc::no_buffer_space;
+            const auto content = test.pending(kind::application, 50);
+            for (unsigned i = 0; i < 10; ++i)
+            {
+                co_await round();
+                REQUIRE(c.open);
+                REQUIRE(test.owner->open);
+                REQUIRE(c.space(kind::application).pending.front() == content);
+                CHECK(c.send_rejections == i + 1);
+                CHECK(c.send_retry_at - clock::now() <= 1ms * (1U << std::min(i, 7U)));
+            }
+            // By now the wait is 128 ms: well above the single millisecond every retry used to take.
+            CHECK(c.send_retry_at - clock::now() > 64ms);
+            // A rejection long after the last retry starts a new series.
+            c.last_send_rejection = clock::now() - 2s;
+            CHECK(c.rejection_backoff(clock::now(), false) == 1ms);
+            // EMSGSIZE for a datagram of at most 1200 bytes: no QUIC path. It ends in NO_VIABLE_PATH rather
+            // than a retry every millisecond for as long as the peer keeps the connection from idling out.
+            test.writer->fail_with.reset();
+            test.writer->reject_all = true;
+            c.send_rejections = c.size_rejections = 0;
+            for (unsigned i = 0; i + 1 < connection_state::max_size_rejections; ++i)
+            {
+                co_await round();
+                REQUIRE(c.open);
+            }
+            co_await round();
+            CHECK_FALSE(c.open);
+            CHECK(error_code(c.failure) == 0x10);
+        }
+    );
+}
+
+TEST_CASE("a QUIC socket writer survives a packet I/O policy that throws something other than a system error")
+{
+    using namespace quic::detail;
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            auto sent = std::make_shared<std::vector<std::size_t>>();
+            auto failures = std::make_shared<unsigned>(1);
+            paced_test_connection test(
+                io,
+                quic::io::injected{
+                    {"127.0.0.1", 25001},
+                    [sent, failures](auto bytes, auto, auto) -> pace::task<std::size_t>
+                    {
+                        if (*failures)
+                        {
+                            --*failures;
+                            throw std::runtime_error("packet I/O policy failure");
+                        }
+                        sent->push_back(bytes.size());
+                        co_return bytes.size();
+                    },
+                    false,
+                    true
+                }
+            );
+            auto& c = *test.state;
+            auto& output = *test.owner->port.output;
+            const auto content = test.pending(kind::application, 50);
+            c.flush<false>();
+            REQUIRE(output.writing);
+            for (unsigned turn = 0; turn < 1000 && output.writing; ++turn)
+            {
+                co_await io.yield();
+            }
+            // The writer used to end with the exception and leave `writing` set: nothing left this socket again.
+            REQUIRE_FALSE(output.writing);
+            CHECK(test.owner->open);
+            CHECK(c.open);
+            CHECK(sent->empty());
+            // Recovery treats the datagram as lost and sends its frame again.
+            REQUIRE(c.space(kind::application).pending.size() == 1);
+            CHECK(c.space(kind::application).pending.front() == content);
+            c.send_retry_at = never;
+            c.flush<false>();
+            for (unsigned turn = 0; turn < 1000 && output.writing; ++turn)
+            {
+                co_await io.yield();
+            }
+            CHECK(sent->size() == 1);
+        }
+    );
+}
+
+struct switchable_cid
+{
+    std::shared_ptr<bool> failing = std::make_shared<bool>();
+
+    std::vector<std::byte> operator()() const
+    {
+        if (*failing)
+        {
+            throw std::runtime_error("connection ID policy failure");
+        }
+        return random_cid();
+    }
+};
+
+struct switchable_cid_policies : injected_server_policies
+{
+    using connection_id = switchable_cid;
+};
+
+TEST_CASE("native listener drops the datagram when its connection ID policy throws in a stateless reply")
+{
+    using namespace quic::detail;
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            const switchable_cid issuer;
+            auto sent = std::make_shared<std::vector<recorded_datagram>>();
+            admission_test server(
+                io,
+                {.require_retry = true},
+                engine_access::factory<switchable_cid_policies>(
+                    [issuer] { return issuer; },
+                    quic::io::injected{
+                        admission_test::local,
+                        [sent](auto bytes, auto peer, auto)
+                        { return record_datagram(sent, buffer(bytes.begin(), bytes.end()), std::move(peer)); }
+                    }
+                )
+            );
+            server.sent = sent;
+            const pace::udp::endpoint client{"192.0.2.1", 1000};
+            // The Retry needs a new CID. The exception once left through the receive loop and took the listener, or
+            // through inject() into the application's own receive loop.
+            *issuer.failing = true;
+            CHECK_NOTHROW(server.initial(client, random_cid()));
+            co_await io.sleep_for(2ms);
+            CHECK(server.owner->open);
+            CHECK(sent->empty());
+            *issuer.failing = false;
+            server.initial(client, random_cid());
+            co_await io.sleep_for(2ms);
+            CHECK(server.count(kind::retry) == 1);
+            // The same for the Initial that would start a handshake.
+            *issuer.failing = true;
+            const auto handshakes = server.owner->handshakes.size();
+            CHECK_NOTHROW(server.follow_retry(client));
+            CHECK(server.owner->open);
+            CHECK(server.owner->handshakes.size() == handshakes);
+        }
+    );
+}
+
+// A NEW_TOKEN token as engine::new_token seals it, issued `age` ago.
+buffer aged_new_token(quic::detail::engine& owner, const pace::udp::endpoint& peer, std::chrono::seconds age)
+{
+    using namespace quic::detail;
+    const auto now = std::chrono::duration_cast<std::chrono::seconds>(clock::now().time_since_epoch());
+    REQUIRE(now > age);
+    auto contents = buffer_of(1);
+    quic::wire::append(contents, pace::crypto::detail::copy(pace::crypto::detail::text(peer.address)));
+    contents.push_back(std::byte{0});
+    quic::wire::integer(contents, 4, peer.scope_id);
+    quic::wire::integer(contents, 2, 0);
+    quic::wire::integer(contents, 4, quic::wire::v1);
+    quic::wire::integer(contents, 8, static_cast<std::uint64_t>((now - age).count()));
+    return pace::tls::detail::ticket_keys_access::seal(owner.new_tokens, contents);
+}
+
+TEST_CASE("a NEW_TOKEN validates one handshake for hours after it was issued")
+{
+    using namespace quic::detail;
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            admission_test server(io);
+            auto& owner = *server.owner;
+            const pace::udp::endpoint client{"192.0.2.1", 1000};
+            const auto uptime = std::chrono::duration_cast<std::chrono::seconds>(clock::now().time_since_epoch());
+            // A token the engine issues is the one the test builds.
+            server.initial(client, random_cid(), owner.new_token(client, quic::wire::v1));
+            REQUIRE(owner.handshakes.size() == 1);
+            CHECK(owner.handshakes.back()->address_valid);
+            if (uptime <= engine::new_token_lifetime + 1min)
+            {
+                MESSAGE("the steady clock is too young to age a token");
+                co_return;
+            }
+            // Thirty seconds was the lifetime of Retry and NEW_TOKEN tokens alike: a token for a later connection
+            // was useless by the time it was wanted.
+            const auto token = aged_new_token(owner, client, 10min);
+            server.initial({"192.0.2.1", 2000}, random_cid(), token);
+            REQUIRE(owner.handshakes.size() == 2);
+            CHECK(owner.handshakes.back()->address_valid);
+            // Replayed, it validates nothing: the handshake stays under the 3x anti-amplification limit.
+            server.initial({"192.0.2.1", 3000}, random_cid(), token);
+            REQUIRE(owner.handshakes.size() == 3);
+            CHECK_FALSE(owner.handshakes.back()->address_valid);
+            // Nor does one from another address, or one past its lifetime.
+            server.initial({"192.0.2.9", 1000}, random_cid(), aged_new_token(owner, client, 10min));
+            REQUIRE(owner.handshakes.size() == 4);
+            CHECK_FALSE(owner.handshakes.back()->address_valid);
+            const auto expired = aged_new_token(owner, client, engine::new_token_lifetime + 1min);
+            server.initial({"192.0.2.1", 4000}, random_cid(), expired);
+            REQUIRE(owner.handshakes.size() == 5);
+            CHECK_FALSE(owner.handshakes.back()->address_valid);
+            // A NEW_TOKEN is not a Retry token, whatever its key: sealed with the Retry ring it is ignored.
+            auto contents = buffer_of(1);
+            quic::wire::integer(contents, 8, 0);
+            const auto misplaced = pace::tls::detail::ticket_keys_access::seal(owner.tokens, contents);
+            server.initial({"192.0.2.1", 5000}, random_cid(), misplaced);
+            REQUIRE(owner.handshakes.size() == 6);
+            CHECK_FALSE(owner.handshakes.back()->address_valid);
+        }
+    );
+}
+
+TEST_CASE("native server keeps no closing state for handshakes that fail before address validation")
+{
+    using namespace quic::detail;
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            admission_test server(io);
+            auto& owner = *server.owner;
+            // Not a ClientHello: TLS fails each handshake at once, which frees its slot for the next spoofed
+            // Initial. Each one used to leave closing state behind for three probe timeouts, without limit.
+            const std::array garbage{
+                std::byte{2},
+                std::byte{0},
+                std::byte{0},
+                std::byte{4},
+                std::byte{1},
+                std::byte{2},
+                std::byte{3},
+                std::byte{4}
+            };
+            const buffer scid(8, std::byte{0x5a});
+            for (std::uint16_t i = 0; i < 1000; ++i)
+            {
+                owner.inject(
+                    padded_initial(random_cid(), scid, 0, crypto_frame(0, garbage)),
+                    {"192.0.2.1", static_cast<std::uint16_t>(1000 + i)},
+                    {}
+                );
+                if (i == 0)
+                {
+                    REQUIRE(owner.handshakes.size() == 1);
+                    REQUIRE_FALSE(owner.handshakes.front()->open);
+                }
+            }
+            CHECK(owner.terminal.empty());
+            CHECK(owner.terminal_routes == 0);
+            CHECK(owner.handshakes.size() <= engine::unvalidated_limit + 1);
+            co_await io.sleep_for(5ms);
+            // At most one CONNECTION_CLOSE answered each, within the anti-amplification limit.
+            CHECK(server.sent->size() <= 1000);
+            // A client that proved its address does get closing state when its handshake fails.
+            admission_test careful(io, {.require_retry = true});
+            const pace::udp::endpoint client{"198.51.100.7", 443};
+            careful.initial(client, random_cid());
+            co_await io.sleep_for(2ms);
+            careful.follow_retry(client);
+            REQUIRE(careful.owner->handshakes.size() == 1);
+            REQUIRE(careful.owner->handshakes.back()->address_valid);
+            careful.owner->handshakes.back()->close(10, false);
+            CHECK(careful.owner->terminal_routes == 1);
+            CHECK_FALSE(careful.owner->terminal.empty());
+        }
+    );
+}
+
+TEST_CASE("QUIC bounds the closing state an engine keeps")
+{
+    using namespace quic::detail;
+    pace::io_context io;
+    paced_test_connection test(io, role::server);
+    auto& c = *test.state;
+    auto& owner = *test.owner;
+    for (std::size_t i = 0; i < engine::terminal_limit + 100; ++i)
+    {
+        c.local_ids[0] = random_cid();
+        owner.retain_terminal(c, buffer(40));
+    }
+    CHECK(owner.terminal_routes == engine::terminal_limit);
+    CHECK(owner.terminal.size() <= 2 * engine::terminal_limit);
+    owner.close();
+    CHECK(owner.terminal_routes == 0);
+}
+
+TEST_CASE("native endpoint answers a stopped connection's peer with a stateless reset")
+{
+    using namespace quic::detail;
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            admission_test server(io);
+            auto& owner = *server.owner;
+            const pace::udp::endpoint client{"192.0.2.1", 1000};
+            server.initial(client, random_cid());
+            REQUIRE(owner.handshakes.size() == 1);
+            // Held like an application's handle while the connection idles out: no closing state, yet its routes
+            // stay, and the peer's packets used to vanish until its own timeout.
+            const auto c = owner.handshakes.front();
+            c->stop();
+            co_await io.sleep_for(2ms);
+            server.sent->clear();
+            buffer packet(60);
+            pace::crypto::random_bytes(packet);
+            packet[0] = std::byte{0x41};
+            std::ranges::copy(c->source, packet.begin() + 1);
+            owner.inject(packet, client, {});
+            co_await io.sleep_for(2ms);
+            REQUIRE(server.sent->size() == 1);
+            const auto& reset = server.sent->front().data;
+            CHECK(reset.size() < packet.size());
+            const auto token = owner.reset_token(c->source);
+            CHECK(std::ranges::equal(std::span(reset).last(16), token));
+        }
+    );
+}
+
+TEST_CASE("resetting or dropping a QUIC stream discards its queued data")
+{
+    using namespace quic::detail;
+    pace::io_context io;
+    paced_test_connection test(io);
+    auto& c = *test.state;
+    c.confirmed = true;
+    c.remote.max_bidi = 2;
+    c.remote.max_data = connection_window;
+    c.remote.bidi_remote = c.remote.bidi_local = stream_window;
+    const buffer body(20000, std::byte{0xae});
+    const auto stream_frames = [&]
+    {
+        return std::ranges::count_if(
+            c.space(kind::application).pending,
+            [](const auto& content) { return !content->done && content->carries_stream_data(); }
+        );
+    };
+    {
+        auto state = std::make_shared<stream_state>();
+        state->owner = test.state;
+        state->data = c.new_stream(quic::stream_type::bidirectional);
+        REQUIRE(state->data);
+        bytes rest(body);
+        while (!rest.empty())
+        {
+            const auto part = rest.first(std::min<std::size_t>(rest.size(), 1000));
+            c.send_stream(*state->data, part, false);
+            rest = rest.subspan(part.size());
+        }
+        REQUIRE(c.buffered_send == body.size());
+        REQUIRE(stream_frames() == 20);
+        // The handle goes without finish_write(): RESET_STREAM, and RFC 9000 section 3.3 allows no STREAM frame
+        // after it. All twenty used to follow, and to be retransmitted when lost.
+    }
+    CHECK(stream_frames() == 0);
+    CHECK(c.buffered_send == 0);
+    const auto reset = control({4, 0, 0, body.size()});
+    CHECK(
+        std::ranges::count_if(
+            c.space(kind::application).pending,
+            [&](const auto& content) { return !content->done && content->data == reset; }
+        )
+        == 1
+    );
+}
+
+TEST_CASE("QUIC stream reset stops queued data, reaches the peer once and reports its code")
+{
+    using namespace quic::detail;
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            settings config;
+            quic::listener listener(io, {"127.0.0.1", 0}, config.server, config.server_transport);
+            auto client = co_await quic::connect(config.client, listener.local_endpoint(), "localhost");
+            auto peer = co_await listener.accept();
+            auto out = co_await client.open_stream();
+            co_await out.write_all(pace::as_bytes("hi"));
+            auto in = co_await peer.accept_stream();
+            REQUIRE(pace::as_string_view(co_await pace::read_exact(in, 2)) == "hi");
+            co_await out.drain();
+            CHECK_FALSE(in.peer_reset());
+            CHECK_FALSE(out.peer_stop());
+            // 200 KiB queued and none of it sent yet: after reset() none of it leaves.
+            const auto before = client.statistics().bytes_sent;
+            const std::string payload(200 * 1024, 'x');
+            co_await out.write_all(pace::as_bytes(payload));
+            out.reset(7);
+            std::array<std::byte, 16> scratch{};
+            const auto read = co_await pace::as_result(in.read_some(scratch));
+            REQUIRE_FALSE(read);
+            CHECK(in.peer_reset() == 7U);
+            co_await io.sleep_for(20ms);
+            CHECK(client.statistics().bytes_sent - before < 16 * 1024);
+            // reset() also stops the receive direction: the peer learns that code through STOP_SENDING.
+            while (!in.peer_stop())
+            {
+                co_await driver::wait_events(in);
+            }
+            CHECK(in.peer_stop() == 7U);
+
+            // A stream whose data and FIN were acknowledged is not reset afterwards.
+            auto done = co_await client.open_stream(quic::stream_type::unidirectional);
+            co_await done.write_all(pace::as_bytes("all"));
+            done.finish_write();
+            auto received = co_await peer.accept_stream();
+            REQUIRE(pace::as_string_view(co_await pace::read_exact(received, 3)) == "all");
+            CHECK(co_await received.read_some(scratch) == 0);
+            while (!driver::send_complete(done))
+            {
+                co_await driver::wait_events(done);
+            }
+            done.reset(9);
+            // A later stream's data arrives behind any RESET_STREAM that reset() might have queued.
+            auto marker = co_await client.open_stream(quic::stream_type::unidirectional);
+            co_await marker.write_all(pace::as_bytes("m"));
+            auto marked = co_await peer.accept_stream();
+            REQUIRE(pace::as_string_view(co_await pace::read_exact(marked, 1)) == "m");
+            CHECK_FALSE(received.peer_reset());
+        }
+    );
+}
+
+TEST_CASE("QUIC reports the error code of the peer's CONNECTION_CLOSE")
+{
+    settings config;
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            quic::listener listener(io, {"127.0.0.1", 0}, config.server, config.server_transport);
+            auto client = co_await quic::connect(config.client, listener.local_endpoint(), "localhost");
+            auto peer = co_await listener.accept();
+            CHECK_FALSE(peer.peer_application_error());
+            CHECK_FALSE(peer.peer_transport_error());
+            client.close(42);
+            const auto closed = co_await pace::as_result(peer.accept_stream());
+            REQUIRE_FALSE(closed);
+            CHECK(peer.peer_application_error() == 42U);
+            CHECK_FALSE(peer.peer_transport_error());
+            CHECK_FALSE(client.peer_application_error());
+        }
+    );
+}
+
+TEST_CASE("QUIC reports a transport error the peer closed with")
+{
+    using namespace quic::detail;
+    pace::io_context io;
+    paced_test_connection test(io);
+    short_header_peer peer(test);
+    auto& c = *test.state;
+    peer.deliver(control({0x1c, 0x0a, 0, 0}));
+    CHECK_FALSE(c.open);
+    CHECK(c.peer_transport_error == 0x0aU);
+    CHECK_FALSE(c.peer_application_error);
+}
+
+TEST_CASE("congestion(path_id) refuses a path that is still validating")
+{
+    settings config;
+    config.client_transport.initial_max_path_id = 1;
+    config.server_transport.initial_max_path_id = 1;
+    network_log::clear(false);
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            quic::basic_listener<standby_policies> server(io, {"127.0.0.1", 0}, config.server, config.server_transport);
+            quic::basic_connection<standby_policies> client(io, config.client, config.client_transport);
+            co_await client.connect(server.local_endpoint(), "localhost");
+            auto peer = co_await server.accept();
+            network_log::delay_validation_to = server.local_endpoint().port;
+            REQUIRE(co_await client.add_path({"127.0.0.1", 0}, server.local_endpoint()) == 1);
+            // The server has seen path 1 but not validated it: it has no controller yet, and the reference
+            // returned for it was null.
+            REQUIRE(peer.validated_paths() == std::vector<std::uint32_t>{0});
+            CHECK_THROWS_AS((void)peer.congestion(1), std::invalid_argument);
+            CHECK_NOTHROW((void)peer.congestion(0));
+            CHECK_NOTHROW((void)client.congestion(1));
+            CHECK_THROWS_AS((void)client.congestion(7), std::invalid_argument);
+        }
+    );
+    network_log::clear(false);
+}
+
+TEST_CASE("a peer with a zero-length connection ID gets spare CIDs and can migrate with one")
+{
+    using namespace quic::detail;
+    pace::io_context io;
+    paced_test_connection test(io, role::server);
+    auto& c = *test.state;
+    auto& owner = *test.owner;
+    c.confirmed = true;
+    c.pmtu.state = mtu_discovery::phase::complete;
+    // The client chose an empty source CID, so the server addresses it with none.
+    c.destination.clear();
+    c.peer_ids[0] = {};
+    c.remote.cid_limit = 8;
+    c.source = owner.cid();
+    c.local_ids[0] = c.source;
+    owner.routes[c.source] = c.weak_from_this();
+    // Issuance once stopped at one spare CID, and at none for a peer without a CID of its own, which then had
+    // no fresh CID to move to (RFC 9000, Section 9.5).
+    c.issue_spare_ids();
+    REQUIRE(c.local_ids.size() == 4);
+    CHECK(c.id_announcements.size() == 3);
+    for (const auto& [sequence, id] : c.local_ids)
+    {
+        CHECK(owner.routes.contains(id));
+    }
+    // A peer that allows fewer gets fewer.
+    c.flush<false>();
+    test.owner->port.output->packets.clear();
+
+    const buffer secret(8, std::byte{0x11});
+    c.key(kind::application)
+        .rx.emplace(quic::wire::protection::initial(c.version, secret, true, pace::crypto::direction::decrypt));
+    auto sealer = quic::wire::protection::initial(c.version, secret, true, pace::crypto::direction::encrypt);
+    std::uint64_t number = 0;
+    const auto send = [&](const pace::udp::endpoint& from, const buffer& dcid, buffer payload)
+    {
+        auto header = quic::wire::prefix(kind::application, c.version, dcid, {});
+        header.front() |= std::byte{3};
+        quic::wire::integer(header, 4, number);
+        payload.resize(1200 - header.size() - 16);
+        const auto packet = sealer.seal(header, payload, number++);
+        owner.receive<false>(owner.port, from, packet, 0);
+    };
+    send(c.peer, c.source, control({1}));
+    REQUIRE(c.open);
+    REQUIRE_FALSE(c.candidate);
+    // The client moves to a new port and, as it must, to a CID it has not used on the old path.
+    const pace::udp::endpoint moved{"127.0.0.1", 25099};
+    send(moved, c.local_ids.at(1), control({1}));
+    REQUIRE(c.open);
+    REQUIRE(c.candidate);
+    REQUIRE_FALSE(c.candidate->probes.empty());
+    auto response = buffer_of(0x1b);
+    quic::wire::append(response, c.candidate->probes.back().token);
+    send(moved, c.local_ids.at(1), std::move(response));
+    REQUIRE(c.open);
+    CHECK_FALSE(c.candidate);
+    CHECK(c.peer.port == moved.port);
+}
+
+TEST_CASE("QUIC issues no more connection IDs than the peer's active_connection_id_limit")
+{
+    using namespace quic::detail;
+    pace::io_context io;
+    paced_test_connection test(io);
+    auto& c = *test.state;
+    c.source = test.owner->cid();
+    c.local_ids[0] = c.source;
+    c.remote.cid_limit = 2;
+    c.issue_spare_ids();
+    CHECK(c.local_ids.size() == 2);
+    c.remote.cid_limit = 3;
+    c.issue_spare_ids();
+    CHECK(c.local_ids.size() == 3);
+}
+
+// A deterministic driver for connection_state::frames: sequences of valid frames that a peer holding the keys
+// could send, in orders no real stack produces, over three path IDs. The connection may close with a protocol
+// error; it must not read released state or leave an unusable path selected beside a usable one.
+TEST_CASE("QUIC survives arbitrary authenticated multipath frame sequences")
+{
+    using namespace quic::detail;
+    std::uint32_t random = 20261208;
+    const auto next = [&](std::uint32_t bound)
+    {
+        random = 1664525U * random + 1013904223U;
+        return (random >> 8) % bound;
+    };
+    unsigned closed{};
+    for (unsigned seed = 0; seed < 300; ++seed)
+    {
+        pace::io_context io;
+        paced_test_connection test(io, seed % 2 ? role::server : role::client);
+        auto& c = *test.state;
+        c.confirmed = c.parameters_set = true;
+        c.pmtu.state = mtu_discovery::phase::complete;
+        c.local.initial_max_path_id = c.remote.initial_max_path_id = 2;
+        c.local_path_limit = c.peer_path_limit = 2;
+        c.local.cid_limit = 4;
+        c.remote.cid_limit = 4;
+        c.local.max_bidi = c.remote.max_bidi = 8;
+        c.local.max_data = c.remote.max_data = connection_window;
+        c.local.bidi_local = c.local.bidi_remote = c.remote.bidi_local = c.remote.bidi_remote = stream_window;
+        c.source = test.owner->cid();
+        c.local_ids[0] = c.source;
+        c.peer_ids[0] = {c.destination, buffer(16, std::byte{0x70}), {}};
+        test.owner->routes[c.source] = c.weak_from_this();
+        std::array<std::uint64_t, 3> numbers{};
+        std::array<std::uint64_t, 3> sequences{1, 0, 0}; // Path 0 holds the handshake CID as sequence 0.
+        const std::array<pace::udp::endpoint, 3> peers{
+            c.peer,
+            pace::udp::endpoint{"127.0.0.1", 25003},
+            pace::udp::endpoint{"127.0.0.1", 25004}
+        };
+        const auto frame = [&]() -> buffer
+        {
+            const auto path = next(3);
+            switch (next(14))
+            {
+                case 0:
+                    return control({quic::wire::path_abandon, path, 0});
+                case 1:
+                case 2:
+                case 3:
+                {
+                    const auto sequence = next(4) || !sequences[path] ? sequences[path]++ : sequences[path] - 1;
+                    auto out = control({quic::wire::path_new_cid, path, sequence, next(8) ? 0 : sequence});
+                    quic::wire::integer(out, 1, 8);
+                    buffer id(8, static_cast<std::byte>(0x80 + 16 * path + sequence % 16));
+                    id[0] = static_cast<std::byte>(seed);
+                    quic::wire::append(out, id);
+                    buffer token(16, static_cast<std::byte>(0x40 + 16 * path + sequence % 16));
+                    quic::wire::append(out, token);
+                    return out;
+                }
+                case 4:
+                    return control(
+                        {next(2) ? quic::wire::path_status_backup : quic::wire::path_status_available, path, next(8)}
+                    );
+                case 5:
+                    return control({quic::wire::max_path_id, 2});
+                case 6:
+                {
+                    // Only a CID this endpoint has sent may be retired.
+                    const auto it = c.paths.find(path);
+                    if (it != c.paths.end() && !it->second.local_ids.empty()
+                        && it->second.local_ids.begin()->second.announcement->latest_packet)
+                    {
+                        return control({quic::wire::path_retire_cid, path, it->second.local_ids.begin()->first});
+                    }
+                    return control({1});
+                }
+                case 7:
+                    return control({quic::wire::path_cids_blocked, path, path ? c.paths[path].next_id : c.next_id});
+                case 8:
+                {
+                    auto out = buffer_of(0x1a);
+                    quic::wire::append(out, buffer(8, static_cast<std::byte>(next(256))));
+                    return out;
+                }
+                case 9:
+                {
+                    // Answer a challenge this endpoint sent on some path, when it has one outstanding.
+                    auto out = buffer_of(0x1b);
+                    const auto it = c.paths.find(1 + next(2));
+                    if (it != c.paths.end() && !it->second.validation.probes.empty())
+                    {
+                        quic::wire::append(out, it->second.validation.probes.back().token);
+                    }
+                    else
+                    {
+                        quic::wire::append(out, buffer(8, std::byte{0}));
+                    }
+                    return out;
+                }
+                case 10:
+                    return control({0x0a, 4 * next(4) + (c.server() ? 0U : 1U), 1, 0x21});
+                case 11:
+                {
+                    const auto stream = 4 * next(4) + (c.server() ? 0U : 1U);
+                    return next(2) ? control({5, stream, next(4)}) : control({4, stream, next(4), 1});
+                }
+                case 12:
+                    return control({quic::wire::paths_blocked, 2});
+                default:
+                    return control({1});
+            }
+        };
+        for (unsigned packet = 0; packet < 60 && c.open; ++packet)
+        {
+            const auto path = next(3);
+            buffer payload;
+            for (auto count = 1 + next(4); count; --count)
+            {
+                quic::wire::append(payload, frame());
+            }
+            const path_view route{test.owner->port, peers[next(8) ? path : next(3)], 0, path, nullptr};
+            try
+            {
+                if (path && !c.paths.contains(path))
+                {
+                    continue; // The engine routes by CID: a path without one receives nothing.
+                }
+                if (c.allow(route, kind::application))
+                {
+                    c.frames<false>(kind::application, {std::move(payload), numbers[path]++, 0}, 1200, route);
+                }
+                if (c.open && next(4) == 0)
+                {
+                    c.send_retry_at = never;
+                    c.flush<false>();
+                }
+                if (c.open && next(16) == 0)
+                {
+                    c.timeout<false>();
+                }
+            }
+            catch (...)
+            {
+                c.fail(std::current_exception());
+            }
+            test.owner->port.output->packets.clear();
+            if (c.open)
+            {
+                const bool any =
+                    c.usable(0)
+                    || std::ranges::any_of(c.paths, [&](const auto& entry) { return c.usable(entry.first); });
+                INFO("seed " << seed << " packet " << packet);
+                REQUIRE((!any || c.usable(c.selected_path)));
+            }
+        }
+        closed += !c.open;
+    }
+    // Most sequences break a rule sooner or later; some must survive for the driver to mean anything.
+    CHECK(closed < 300);
+    MESSAGE("sequences that closed their connection: " << closed);
+}
+
+// A connection with multipath negotiated and a validated path 1 on a socket of its own, whose writer `other` owns.
+quic::detail::multipath_route& second_socket_path(paced_test_connection& test, paced_test_connection& other)
+{
+    auto& c = *test.state;
+    c.confirmed = c.parameters_set = c.authenticated_packet = true;
+    c.local.initial_max_path_id = c.remote.initial_max_path_id = 1;
+    c.local_path_limit = c.peer_path_limit = 1;
+    test.owner->path_sockets.emplace(1, other.owner->port);
+    return test.add_path(other.owner->port);
+}
+
+TEST_CASE("a multipath QUIC path survives a shortage of send buffers and is retired by a routing error")
+{
+    using namespace quic::detail;
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            paced_test_connection test(io), other(io);
+            auto& c = *test.state;
+            second_socket_path(test, other);
+            const auto attempt = [&]() -> pace::task<void>
+            {
+                c.send_retry_at = never;
+                REQUIRE(c.send_on<false>(1, control({1})));
+                while (other.owner->port.output->writing)
+                {
+                    co_await io.yield();
+                }
+            };
+            // ENOBUFS used to retire the path like any other error.
+            other.writer->fail_with = std::errc::no_buffer_space;
+            co_await attempt();
+            REQUIRE(c.open);
+            CHECK(c.usable(1));
+            CHECK_FALSE(c.paths.at(1).abandoned);
+            CHECK(c.paths.at(1).recovery.send_rejections == 1);
+            // The other path is not held back by more than the connection's 1 ms retry.
+            CHECK(c.send_rejections == 0);
+            CHECK(c.send_retry_at - clock::now() <= 1ms);
+            other.writer->fail_with = std::errc::network_unreachable;
+            co_await attempt();
+            REQUIRE(c.open);
+            CHECK_FALSE(c.usable(1));
+            CHECK(c.usable(0));
+        }
+    );
+}
+
+TEST_CASE("QUIC retires one path that cannot carry 1200 bytes and keeps the connection on the others")
+{
+    using namespace quic::detail;
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            paced_test_connection test(io), other(io);
+            auto& c = *test.state;
+            auto& extra = second_socket_path(test, other);
+            other.writer->reject_all = true;
+            for (unsigned round = 0; round < connection_state::max_size_rejections; ++round)
+            {
+                REQUIRE(c.usable(1));
+                CHECK(extra.recovery.size_rejections == round);
+                // Stand in for the wait until this path's own retry time.
+                extra.recovery.rejection_retry = {};
+                c.send_retry_at = never;
+                REQUIRE(c.send_on<false>(1, control({1})));
+                while (other.owner->port.output->writing)
+                {
+                    co_await io.yield();
+                }
+                REQUIRE(c.open);
+                // The backoff belongs to the failing path: path 0 keeps the 1 ms retry and its own clean record.
+                CHECK(c.send_retry_at - clock::now() <= 1ms);
+                CHECK(c.send_rejections == 0);
+            }
+            // The whole connection used to back off with it and then close with NO_VIABLE_PATH.
+            CHECK(c.open);
+            CHECK_FALSE(c.usable(1));
+            CHECK(c.paths.at(1).abandoned);
+            CHECK(c.usable(0));
+            CHECK(c.selected_path == 0);
+        }
+    );
+}
+
+TEST_CASE("a forged Initial does not spend a client's NEW_TOKEN")
+{
+    using namespace quic::detail;
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            admission_test server(io);
+            auto& owner = *server.owner;
+            const pace::udp::endpoint client{"192.0.2.1", 1000};
+            const auto token = owner.new_token(client, quic::wire::v1);
+            // An observer replays the token in an Initial that does not authenticate.
+            auto forged = silent_initial(random_cid(), token);
+            forged.back() ^= std::byte{1};
+            owner.inject(forged, client, {});
+            CHECK(owner.handshakes.empty());
+            // The client's own Initial still finds the token unused.
+            server.initial(client, random_cid(), token);
+            REQUIRE(owner.handshakes.size() == 1);
+            CHECK(owner.handshakes.back()->address_valid);
+            co_return;
+        }
+    );
+}
+
+TEST_CASE("QUIC leaves no closing routes behind when retaining them fails")
+{
+    using namespace quic::detail;
+    pace::io_context io;
+    paced_test_connection test(io, role::server);
+    auto& c = *test.state;
+    c.local_ids[0] = random_cid();
+    // Path 1 does not exist: reading its route throws before anything is entered.
+    c.zero_abandoned = true;
+    c.selected_path = 1;
+    CHECK_THROWS(test.owner->retain_terminal(c, buffer(40)));
+    CHECK(test.owner->terminal_routes == 0);
+    CHECK(test.owner->terminal.empty());
+    c.drain();
+    CHECK_FALSE(c.open);
+    CHECK(test.owner->terminal_routes == 0);
 }
 } // namespace

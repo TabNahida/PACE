@@ -1,4 +1,4 @@
-<!-- source-hash: 463a089ec7bb -->
+<!-- source-hash: 784161643e79 -->
 # QUIC
 
 [English](README.md) · [参考](../README.zh.md)
@@ -31,7 +31,12 @@ PACE 在 UDP 套接字上实现 QUIC v1 和 v2，接受数字 IPv4 和 IPv6 端�
 多个客户端连接共用同一个 `transport_options::tokens` 缓存即可复用地址验证令牌，选项的副本共享该缓存。
 `{.versions = {quic::version::v2, quic::version::v1}}` 优先选择 v2，也允许 v1。再加上
 `.initial_version = quic::version::v1`，可用 v1 发送首个 Initial，同时向服务端声明优先升级到 v2。
-`.require_retry = true` 使服务端仅在验证地址后分配连接状态。握手后可用 `negotiated_version()` 读取使用中的版本，
+`.require_retry = true` 使服务端仅在验证地址后分配连接状态。
+服务端在每个客户端握手完成时向它发送一个 NEW_TOKEN 令牌。令牌绑定客户端的 IP 地址和 QUIC 版本，有效期 2 小时，
+只能验证一次握手，由第一个携带它并通过认证的 Initial 消耗。重放的令牌，或在服务端已记住 65,536 个尚未过期的已用令牌之后出示的令牌，不会使客户端通过验证，
+服务端仍把发送量限制在已接收量的三倍以内，并可能回复 Retry。Retry 令牌有效期为 30 秒。两种令牌都用保存在内存中
+的密钥封装，因此不会比监听器存活得更久。
+握手后可用 `negotiated_version()` 读取使用中的版本，
 握手前为空。`update_keys()` 要求握手已确认，且对端已确认当前发送密钥保护的包。可等待传输事件，直到
 `can_update_keys()` 返回 true 后更新密钥。`rotate_connection_id()` 使用对端提供的备用连接 ID。
 上述两个操作在前提不满足时抛出 `std::logic_error`。
@@ -54,8 +59,9 @@ void authenticated(pace::quic::basic_connection<policies>& connection)
 }
 ```
 
-`congestion(path_id)` 返回某条路径的控制器，默认为路径 0。之后新增的路径从默认构造的控制器开始，
-因此要让所有路径使用同一算法，应在策略中指定（`using congestion_control = cc::bbr_v1;`）。
+`congestion(path_id)` 返回某条已验证路径的控制器，默认为路径 0。之后新增的路径从默认构造的控制器开始，
+因此要让所有路径使用同一算法，应在策略中指定（`using congestion_control = cc::bbr_v1;`）。不要跨路径变化保留该引用，
+见[生命周期与所有权](#生命周期与所有权)。
 
 默认策略为 CUBIC、恒等包变换、PACE UDP 套接字、随机 12 字节 CID、地址验证与最小 RTT 多路径调度，不使用包跟踪器。
 自定义拥塞控制器满足 `cc::controller`。回调的 [`cc::sample`](#拥塞控制) 包含字节数、发送与反馈时间、RTT、以字节每秒计的交付速率、ECN 计数和应用受限标志。
@@ -559,7 +565,8 @@ public:
 };
 ```
 
-客户端通过 NEW_TOKEN 帧收到的地址验证令牌，按服务端分别保存，使之后的连接可以省去 Retry 往返。类型不透明，可在
+客户端通过 NEW_TOKEN 帧收到的地址验证令牌，按服务端分别保存，使之后的连接可以省去 Retry 往返。每个令牌只用于
+一个连接；服务端在每个连接上都会发送新的令牌。PACE 服务端在 2 小时内接受令牌。类型不透明，可在
 连接和线程之间安全共享，最多保存 64 个令牌。`transport_options::tokens` 通过 `std::shared_ptr` 持有缓存；在多份选项中
 设置同一个指针即可共享。
 
@@ -611,6 +618,8 @@ public:
     const crypto::certificate_chain& peer_certificates() const noexcept;
     bool is_open() const noexcept;
     void close(std::uint64_t application_error = 0) noexcept;
+    std::optional<std::uint64_t> peer_transport_error() const noexcept;
+    std::optional<std::uint64_t> peer_application_error() const noexcept;
 };
 ```
 
@@ -651,6 +660,11 @@ public:
   使该连接的所有流失效并唤醒它们挂起的操作。没有优雅排空。数据包在所属 context 下一次运行时才写出，因此
   `close()` 之后立即停止的 context（例如返回的 `pace::run` 入口）可能根本没有发送它，对端只能等到空闲超时。
   关闭一个已接受的连接不影响同一监听器上的其他连接。
+- `peer_transport_error()` 和 `peer_application_error()` 返回对端发送的 CONNECTION_CLOSE 中的错误码；对端没有发送时
+  （连接仍打开、由本端关闭、空闲超时或被重置）返回 `std::nullopt`。两者至多一个有值。
+  `peer_application_error()` 是对端应用传给其 `close(application_error)` 的错误码。`peer_transport_error()` 是对端
+  QUIC 协议栈给出的 QUIC 传输错误码（RFC 9000 第 20.1 节）；0x100 到 0x1ff 携带 TLS 警报。挂起的操作仍以
+  `connection_aborted` 失败；之后可用这两个函数查询原因。
 
 ### `basic_connection` 与 `connection`
 
@@ -685,8 +699,9 @@ using connection = basic_connection<>;
   应用持有的端口或两者。
 - `inject(payload, peer, info)` 把应用持有的端口收到的一个数据报交给连接。
 - `congestion(path_id)` 返回路径 `path_id`（默认路径 0）的拥塞控制器，例如用 `cc::select::use<>()` 选择算法。
-  之后新增的路径从默认构造的控制器开始，因此要对所有路径生效，应在策略中选择算法。在该路径被放弃或连接关闭前，
-  返回的引用保持有效。路径未知或已放弃时抛出 `std::invalid_argument`。
+  之后新增的路径从默认构造的控制器开始，因此要对所有路径生效，应在策略中选择算法。路径未通过验证时抛出
+  `std::invalid_argument`：路径未知或已放弃，或仍在验证中（此时它还没有控制器）。
+  引用何时失效见[生命周期与所有权](#生命周期与所有权)。
 
 ### `stream`
 
@@ -713,8 +728,14 @@ public:
     task<void> drain();
     void finish_write();
     void reset(std::uint64_t application_error = 0) noexcept;
+    std::optional<std::uint64_t> peer_reset() const noexcept;
+    std::optional<std::uint64_t> peer_stop() const noexcept;
 };
 ```
+
+**`close()` 是中止式的。**`stream::close()` 等于 `reset(0)`，不是优雅结束：它放弃两个方向，并丢弃对端尚未确认的
+所有已写入字节。按 `pace::byte_stream` 编写、在完成时调用 `close()` 的通用代码会截断 QUIC 流。要让全部数据送达，
+应先调用 `finish_write()`（或 `shutdown_write()`），再 `co_await drain()`，并在释放句柄前读到对端的 FIN。
 
 连接中的一个流。只能移动。流句柄会让其连接的状态保持存活。`quic::stream` 是一个
 [`pace::byte_stream`](../net/README.zh.md#byte_stream)：它以 `std::byte` span 读写（文本经过
@@ -729,14 +750,19 @@ public:
 - `write_all(bytes)` 在传输层接受了全部字节后完成，必要时施加流量控制背压。这并不表示对端已收到或确认。字节
   是借用的：在任务完成前保持其有效。
 - `shutdown_write()` 是 `pace::byte_stream` 所要求形式的 `finish_write()`：排入 FIN 并立即完成。
-- `close()` 是 `pace::byte_stream` 所要求形式的 `reset()`（应用错误码为 0）：立即放弃两个方向，并唤醒挂起的操作。
-  对被移动后的流不做任何事。
+- `close()` 是 `pace::byte_stream` 所要求形式的 `reset()`（应用错误码为 0）：立即放弃两个方向，丢弃对端尚未确认的
+  已写入数据，并唤醒挂起的操作。它不是优雅关闭，见上面的说明。对被移动后的流不做任何事。
 - `drain()` 等待对端确认已排队的流数据。FIN 单独跟踪。
 - `finish_write()` 在发送方向上排入 FIN，接收方向仍可使用。
 - `reset(application_error)` 以 `application_error` 放弃该流，并唤醒其挂起的操作。即使对端已经发送 FIN 且应用仍保留
-  流句柄，也会立即丢弃未读数据，并返还这些数据占用的连接流控额度。
+  流句柄，也会立即丢弃未读数据，并返还这些数据占用的连接流控额度。它还会丢弃对端尚未确认的已写入数据：
+  RESET_STREAM 之后不再发送或重传任何 STREAM 帧，该流占用的连接发送缓冲区立即释放。数据和 FIN 都已被确认的发送方向
+  已经完成，不会被重置。
+- `peer_reset()` 返回对端放弃其发送方向时 RESET_STREAM 中的应用错误码，`peer_stop()` 返回对端拒绝继续接收数据时
+  STOP_SENDING 中的应用错误码；在相应的帧到达前各自为 `std::nullopt`。前者之后的读取和后者之后的写入以
+  `operation_canceled` 失败。
 - 析构函数释放句柄而不等待。调用过 `finish_write()` 时，只要连接保持打开，已排队的数据仍会送达；未调用
-  `finish_write()` 时，流的两个方向都以错误码 0 重置。
+  `finish_write()` 时，流的两个方向都以错误码 0 重置，未确认的数据与 `reset()` 一样被丢弃。
 
 读取单向流的只发送端、写入其只接收端以及在 `finish_write()` 之后写入都是错误。被移动后的流只能销毁、被赋值，
 或调用 `context()` 和 `close()`。
@@ -814,6 +840,11 @@ using listener = basic_listener<>;
   进行中握手达到 64 个，或任一上限已满时，新客户端会先收到 Retry 以验证地址，与 `require_retry` 对每个客户端的
   做法相同。地址已验证但仍无空位的客户端会收到 CONNECTION_REFUSED；但如果持有最多握手的地址组（一个 IPv4 地址
   或一个 IPv6 /64）比该客户端所在地址组接纳后的数量还多，则关闭该组最早的握手来腾出空位。
+- 在客户端地址通过验证之前失败的握手至多得到一个 CONNECTION_CLOSE，不留下关闭状态。其他已关闭的连接在三个探测
+  超时内保留关闭状态，每个监听器最多 4,096 个；超出此数时，以及连接已空闲超时而应用仍持有句柄时，对端之后发来的
+  包会收到无状态重置。该上限限制的是内存而不是服务：先验证地址再关闭的客户端，或探测超时很长的对端，可以在这段
+  时间内把它占满，期间关闭的连接退回到无状态重置。
+- 监听器处理数据报时，连接 ID 签发器或包变换抛出的异常只会丢弃该数据报。监听器继续运行。
 
 ### 统计
 
@@ -1026,23 +1057,34 @@ task<connection> connect(tls::config settings, udp::endpoint peer, std::string e
 
 | 情况 | 异常 |
 |:--|:--|
-| 无效参数：非法的 ALPN 标识符或过大的 ALPN 列表、空的或含 NUL 的名称、端口 0、流类型、无效的 `transport_options` 值（创建连接或监听器时）、未知或已放弃的路径 ID、无效的端口跳变计划或 QUIC-LB 配置 | `std::invalid_argument` |
+| 无效参数：非法的 ALPN 标识符或过大的 ALPN 列表、空的或含 NUL 的名称、端口 0、流类型、无效的 `transport_options` 值（创建连接或监听器时）、未知、验证中或已放弃的路径 ID、无效的端口跳变计划或 QUIC-LB 配置 | `std::invalid_argument` |
 | 同类操作重叠、从其他 context 调用、握手前操作、流方向错误、FIN 之后写入、在服务端迁移、第二次设置首选地址 | `std::logic_error` |
 | 握手超时、路径验证在三次探测超时后放弃、外层截止时间到达 | `std::system_error`，`std::errc::timed_out` |
 | 连接、监听器或 context 已关闭或停止；取消 | `std::system_error`，`std::errc::operation_canceled` |
 | 对端关闭连接、空闲超时 | `std::system_error`，`std::errc::connection_aborted` |
-| TLS 或 QUIC 失败：证书不受信或不匹配、没有共同 ALPN或协议违规 | `std::system_error`，`std::errc::protocol_error` |
+| TLS 或 QUIC 失败：证书不受信或不匹配、没有共同 ALPN、协议违规，或路径无法承载 1,200 字节的数据报 | `std::system_error`，`std::errc::protocol_error` |
 | 未协商 DATAGRAM、未协商多路径、对端禁止迁移、注入端口需要第二个套接字 | `std::system_error`，`std::errc::operation_not_supported` |
 | DATAGRAM 超过 `max_datagram_size()` | `std::system_error`，`std::errc::message_size` |
 | DATAGRAM 发送队列已满 | `std::system_error`，`std::errc::no_buffer_space` |
 | 路径策略拒绝路径 | `std::system_error`，`std::errc::permission_denied` |
 | 路径 ID 耗尽 | `std::system_error`，`std::errc::no_space_on_device` |
-| UDP 套接字失败 | 带系统错误码的 `std::system_error` |
+| UDP 套接字失败；对端尚未应答时网络或主机不可达 | 带系统错误码的 `std::system_error` |
 
 不满足 `policy_set` 的策略集是编译期错误，而不是异常。
 
 共享 UDP 引擎内部的失败会关闭该引擎，并报告给其上的每个操作。服务端应在 `accept()` 和每个连接的处理周围捕获
 单个对端的错误，以免一个对端影响无关的任务。
+
+只反映当时网络或主机缓冲区状况的发送错误（`ENOBUFS`、`ENETUNREACH`、`EHOSTUNREACH`、`EHOSTDOWN`、`ENONET`、
+`ENETDOWN`、`EADDRNOTAVAIL`、`EPERM`、`ECONNREFUSED` 及其 Windows 对应错误）不会关闭已建立的连接。该数据报按丢失处理：它的帧会重新发送，
+先等待 1 ms，发送持续失败时每次等待加倍，最长 128 ms；连接的去留由探测超时和空闲超时决定。在客户端，如果对端
+尚未有任何应答时出现这类错误（缓冲区不足除外），`connect()` 立即以该错误失败，与 TCP 连接一样。客户端唯一的套接字
+上出现的其他发送错误会关闭连接，其操作报告该错误，而不是 `operation_canceled`。如果套接字在约 1.3 秒内持续以过大
+为由拒绝不超过 1,200 字节的数据报，说明该路径无法承载 QUIC，连接以 NO_VIABLE_PATH（`protocol_error`）关闭。
+
+存在多条已验证的多路径时，退避和 1.3 秒的上限只属于出错的那条路径。它退避期间调度器会跳过它，其他路径继续发送；
+无法承载 1,200 字节的路径会被放弃，而不是关闭连接。缓冲区不足以外的发送错误会立即放弃该路径，并把它的数据转移到
+其他路径。
 
 ## 线程与并发
 
@@ -1080,7 +1122,9 @@ task<connection> connect(tls::config settings, udp::endpoint peer, std::string e
   对端完成。未调用 `finish_write()` 就销毁的流，两个方向都以错误码 0 重置。
 - `connection::close()` 使该连接的所有流失效。`listener::close()` 和监听器的析构函数使其上接受的所有连接失效，
   因此在这些连接使用期间要保持监听器存活。
-- `congestion(path_id)` 返回的引用在该路径被放弃或连接关闭前保持有效。
+- `congestion(path_id)` 返回的引用在以下情况失效：该路径被放弃；连接的最后一个句柄被释放；对于路径 0，对端地址
+  变化而控制器没有 `reset_path()`，此时连接会换上一个新的控制器。在迁移、NAT 重绑定或路径变化之后应重新获取
+  引用，而不是继续保留。
 - `write_all()` 和 `read_some()` 借用缓冲区，直到任务完成。`connect_early` 在调用返回前复制请求。
   `io::injected::send` 回调在其任务完成前借用载荷。
 - 连接和监听器复制自己的 `tls::config` 和 `transport_options`；这些副本共享选项中的 `token_cache`。
@@ -1102,7 +1146,12 @@ task<connection> connect(tls::config settings, udp::endpoint peer, std::string e
 | DATAGRAM 帧大小 / 队列 | 65,527 字节 / 每个方向 128 条 |
 | 多路径初始路径 ID 上限 | 最多 8 |
 | 每个 `token_cache` 的地址验证令牌 | 64 个 |
+| NEW_TOKEN 令牌有效期 / 使用次数 / 监听器记住的已用令牌 | 2 小时 / 1 次 / 65,536 个 |
+| Retry 令牌有效期 | 30 秒 |
 | 连接 ID 长度（`cid::random`） | 12 字节 |
+| 向对端签发的连接 ID | 对端的 `active_connection_id_limit`，最多 4 个；每个被退役的都会补发 |
+| 监听器为其保留状态的关闭中连接 | 4,096 个，各保留三个探测超时；之后改用无状态重置 |
+| UDP 发送失败后的重试 | 1 ms，逐次加倍至 128 ms |
 
 每流和每连接的流控窗口初值分别是 256 KiB 和 4 MiB，最大可增至初值的四倍。相邻的未读流分片合并到大小有限的块中，
 以限制内存分配和排队开销。监听器最多可排队 256 个待接受连接。

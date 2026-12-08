@@ -176,7 +176,9 @@ public:
     task<void> write_all(std::span<const std::byte> bytes);
     /// finish_write() as a byte_stream operation: queues FIN and completes at once.
     task<void> shutdown_write();
-    /// reset() as a byte_stream operation: abandons both directions at once. Does nothing on a moved-from stream.
+    /// Abortive: reset() with code 0 as a byte_stream operation. It abandons both directions at once and discards
+    /// written data the peer has not acknowledged; it is not a graceful end. To deliver everything, call
+    /// finish_write() (or shutdown_write()) and await drain() first. Does nothing on a moved-from stream.
     void close() noexcept;
 
     /// Wait until all queued payload bytes are acknowledged. FIN is tracked separately.
@@ -184,8 +186,16 @@ public:
     /// Queues FIN on the sending direction; the receive direction stays usable.
     /// Throws std::logic_error on the receive-only side of a unidirectional stream.
     void finish_write();
-    /// Abandons the stream with `application_error` and wakes its pending operations.
+    /// Abandons the stream with `application_error` and wakes its pending operations. Data that was written but
+    /// not yet acknowledged is discarded, not delivered; the peer is not told again once it has acknowledged all
+    /// data and the FIN.
     void reset(std::uint64_t application_error = 0) noexcept;
+    /// The application error code of the RESET_STREAM with which the peer abandoned its sending direction, or empty.
+    /// Reads fail with std::system_error(operation_canceled) from then on.
+    [[nodiscard]] std::optional<std::uint64_t> peer_reset() const noexcept;
+    /// The application error code of the STOP_SENDING with which the peer refused further data, or empty. Writes
+    /// fail with std::system_error(operation_canceled) from then on.
+    [[nodiscard]] std::optional<std::uint64_t> peer_stop() const noexcept;
 
 private:
     friend struct detail::driver;
@@ -200,8 +210,6 @@ private:
     std::size_t try_write(std::span<const std::byte> bytes);
     /// Bytes written but not yet acknowledged by the peer. Does not cover the FIN itself.
     [[nodiscard]] std::uint64_t pending_write_bytes() const;
-    [[nodiscard]] std::optional<std::uint64_t> peer_reset() const noexcept;
-    [[nodiscard]] std::optional<std::uint64_t> peer_stop() const noexcept;
     [[nodiscard]] bool send_complete() const noexcept;
     bool stop_read(std::uint64_t application_error);
     explicit stream(std::shared_ptr<detail::stream_state> state);
@@ -318,6 +326,12 @@ public:
     /// connection. Pending operations fail. Other connections on the same listener are not affected. The packet is
     /// written when the owning context next runs, so a context stopped right after close() may never send it.
     void close(std::uint64_t application_error = 0) noexcept;
+    /// The error code of the CONNECTION_CLOSE with which the peer's QUIC stack closed this connection: a transport
+    /// error code (RFC 9000 section 20.1; 0x100 to 0x1ff carry a TLS alert). Empty if the peer sent none.
+    [[nodiscard]] std::optional<std::uint64_t> peer_transport_error() const noexcept;
+    /// The error code of the CONNECTION_CLOSE with which the peer's application closed this connection, the value its
+    /// close(application_error) passed. Empty if the peer sent none.
+    [[nodiscard]] std::optional<std::uint64_t> peer_application_error() const noexcept;
 
 private:
     template <class>
@@ -417,8 +431,10 @@ public:
 
     /// The congestion controller of path `path_id` (0, the first path, by default), for example to select an
     /// algorithm with cc::select::use<>. Paths added later start from a default-constructed controller, so choose the
-    /// algorithm in the policy to apply it to every path. The reference stays valid until that path is abandoned or
-    /// the connection is closed. Throws std::invalid_argument for an unknown or abandoned path.
+    /// algorithm in the policy to apply it to every path. Throws std::invalid_argument unless the path is validated:
+    /// for an unknown or abandoned path, and for one still validating. The reference is invalidated when the path
+    /// is abandoned, when path 0 moves to a new peer address with a controller that has no reset_path(), which
+    /// replaces it, and when the connection's last handle is released; fetch it again after any of these.
     [[nodiscard]] detail::controller_of<Policies>::type& congestion(std::uint32_t path_id = 0);
 };
 

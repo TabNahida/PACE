@@ -211,7 +211,9 @@ void connection_state::retire_data_path(std::uint32_t id, std::string_view reaso
         }
         enqueue(kind::application, control({wire::path_abandon, 0, 0}));
     }
-    if (selected_path == id && alternative)
+    // Abandoning the last path closes the connection. Otherwise move off any unusable selection, also one an
+    // earlier retirement had to leave behind while its replacement was still validating.
+    if (open && !usable(selected_path) && has_alternative(id))
     {
         switch_path(select_path(0, clock::now()).id, reason);
     }

@@ -682,9 +682,58 @@ void connection_state::output_finished(const queued_packet& packet, std::uint32_
     if (result != output_result::invalidated
         && (!too_large || packet.size <= base_mtu || packet.level == kind::initial))
     {
-        send_retry_at = now + micros(1000);
+        const bool undersized = too_large && packet.level != kind::initial;
+        // The only usable path holds back all output while it backs off. Beside another usable path the backoff
+        // is this path's own: the scheduler passes it over, and the connection keeps its 1 ms retry.
+        const bool sole = !has_alternative(id);
+        // Packets of one flush fail together: they share a round and its retry time.
+        const bool pending = sole ? send_retry_at != never && send_retry_at > now : r.rejection_retry > now;
+        if (!pending)
+        {
+            r.rejection_retry = now + r.rejection_backoff(now, undersized);
+        }
+        if (sole)
+        {
+            if (!pending)
+            {
+                send_retry_at = r.rejection_retry;
+            }
+        }
+        else
+        {
+            r.next_send = std::max(r.next_send, r.rejection_retry);
+            if (send_retry_at == never || send_retry_at <= now)
+            {
+                send_retry_at = now + micros(1000);
+            }
+        }
+        if (undersized && r.size_rejections >= max_size_rejections)
+        {
+            r.send_rejections = r.size_rejections = 0;
+            if (sole || !usable(id))
+            {
+                fail(std::make_exception_ptr(wire::error(0x10, "QUIC path cannot carry a 1200-byte datagram")));
+                return;
+            }
+            retire_data_path(id, "socket_error");
+            return;
+        }
     }
     schedule();
+}
+
+micros path_recovery::rejection_backoff(stamp now, bool undersized)
+{
+    const auto delay = [](unsigned round) { return micros(1000) * (1U << std::min(round, 7U)); }; // To 128 ms.
+    // The retry after `send_rejections` rounds waited delay(send_rejections - 1). A rejection well past that did
+    // not come from the retry: sends succeeded, or there was nothing to send, in between.
+    if (send_rejections && now - last_send_rejection > 4 * delay(send_rejections - 1))
+    {
+        send_rejections = size_rejections = 0;
+    }
+    last_send_rejection = now;
+    size_rejections = undersized ? size_rejections + 1 : 0;
+    return delay(send_rejections++);
 }
 
 template <bool tracing>
@@ -926,6 +975,12 @@ void connection_state::ack(kind level, const wire::frame& f, bool on_active_path
 
 void connection_state::abandon_output(const stream_buffer& stream)
 {
+    // Nothing is queued or in flight for a stream whose bytes, and FIN if it sent one, were all acknowledged:
+    // skip the scan of both queues, which a handle released after a completed exchange would otherwise pay.
+    if (stream.acknowledged == stream.total && (!stream.finish || stream.fin_acked))
+    {
+        return;
+    }
     const auto discard = [&](const auto& self, const item& content) -> void
     {
         if (!content || content->done)
@@ -1099,9 +1154,11 @@ void connection_state::flush()
         if (!p.abandoned && !p.recovery.output_blocked && p.packets.ack_at <= now)
         {
             const auto via = usable(id) ? id : selected_path;
-            p.packets.ack_at = send_on<tracing>(via, p.packets.ack_frame(now, id), {}, packet_probe::none, id)
-                                   ? never
-                                   : now + micros(1000);
+            // Feedback that no path can carry is dropped, not retried every millisecond.
+            p.packets.ack_at =
+                !usable(via) || send_on<tracing>(via, p.packets.ack_frame(now, id), {}, packet_probe::none, id)
+                    ? never
+                    : now + micros(1000);
         }
     }
     for (auto level : {kind::initial, kind::handshake, kind::application})

@@ -341,13 +341,22 @@ bool connection_base::early_data_accepted() const noexcept
 
 void* connection_base::congestion_state(std::uint32_t path_id) const
 {
-    const auto& paths = state_->paths;
-    const auto found = paths.find(path_id);
-    if (path_id ? found == paths.end() || found->second.abandoned : state_->zero_abandoned)
+    // An additional path gets its controller when it validates; before that there is none to return.
+    if (!state_->usable(path_id))
     {
-        throw std::invalid_argument("unknown or abandoned QUIC path");
+        throw std::invalid_argument("unknown, validating or abandoned QUIC path");
     }
     return state_->controller_for(path_id).controller;
+}
+
+std::optional<std::uint64_t> connection_base::peer_transport_error() const noexcept
+{
+    return state_ ? state_->peer_transport_error : std::nullopt;
+}
+
+std::optional<std::uint64_t> connection_base::peer_application_error() const noexcept
+{
+    return state_ ? state_->peer_application_error : std::nullopt;
 }
 
 std::optional<version> connection_base::negotiated_version() const noexcept

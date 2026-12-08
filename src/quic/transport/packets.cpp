@@ -105,6 +105,12 @@ bool connection_state::send_on(
         return send_packet<
             tracing>(kind::application, payload, std::move(content), nullptr, {}, purpose, never, ack_path);
     }
+    // An abandoned path has released its peer CIDs and a validating one may not hold any yet; a stale selected
+    // path can name either.
+    if (!usable(id))
+    {
+        return false;
+    }
     const auto route = route_for(id);
     return send_packet<tracing>(
         kind::application,
@@ -1176,8 +1182,13 @@ void connection_state::frames(kind level, wire::plaintext plain, std::size_t pac
     {
         // Once validated, return feedback on the same path so its RTT sample measures that route.
         const auto via = usable(route.path_id) ? route.path_id : selected_path;
-        s.ack_at =
-            send_on<tracing>(via, s.ack_frame(now, route.path_id), {}, packet_probe::none, route.path_id) ? never : now;
+        // With no usable path there is nothing to retry on: the next ack-eliciting packet asks again.
+        if (usable(via))
+        {
+            s.ack_at = send_on<tracing>(via, s.ack_frame(now, route.path_id), {}, packet_probe::none, route.path_id)
+                           ? never
+                           : now;
+        }
         return;
     }
     if (eliciting)
@@ -1403,6 +1414,7 @@ void connection_state::handle(kind level, const wire::frame& f, buffer* single_f
             break;
         case 0x1c:
         case 0x1d:
+            (f.type == 0x1d ? peer_application_error : peer_transport_error) = f.value;
             failure = std::make_exception_ptr(
                 std::system_error(
                     std::make_error_code(connected ? std::errc::connection_aborted : std::errc::protocol_error)
