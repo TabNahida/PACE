@@ -113,4 +113,6 @@ Changes land in `CHANGELOG.md` under `## Unreleased` as they are made. A release
 2. renames `## Unreleased` to `## <version> — <date>` and adds a paragraph summarizing the release.
 
 The release is tagged `v<version>`, and the `pace` recipe in
-[repo-xmake](https://github.com/TabNahida/repo-xmake) gets the new version with the tag archive's SHA-256.
+[repo-xmake](https://github.com/TabNahida/repo-xmake) gets the new version with the tag archive's SHA-256. A final
+release is then submitted to [xmake-repo](https://github.com/xmake-io/xmake-repo), xmake's official repository, which
+the documentation recommends by default.

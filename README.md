@@ -15,7 +15,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-0f766e" alt="MIT license"></a>
 </p>
 
-<p align="center">English · <a href="README.zh.md">简体中文</a> · <a href="https://tabnahida.github.io/PACE/">Website</a> · <a href="docs/README.md">Documentation</a></p>
+<p align="center">English · <a href="README.zh.md">简体中文</a> · <a href="https://pace.tab.homes/">Website</a> · <a href="docs/README.md">Documentation</a></p>
 
 **PACE is a C++20 coroutine networking library: TCP and UDP, TLS, DNS, QUIC, HTTP/1.1, HTTP/2, HTTP/3 and
 WebSocket, on one thread, a fixed worker pool, or threads your application owns.**
@@ -118,14 +118,12 @@ updated as each rewrite lands. QUIC and HTTP/3 use PACE's own QUIC implementatio
 ## Install
 
 You need [xmake](https://xmake.io/) and a C++20 compiler; [platform support](docs/reference/platform-support.md)
-lists the compilers and systems CI tests. The `pace` package lives in
-[repo-xmake](https://github.com/TabNahida/repo-xmake): add that repository, require `pace` with the modules you
-use, and link the package.
+lists the compilers and systems CI tests. The `pace` package is in xmake's official repository, so no extra
+repository is needed: require `pace` with the modules you use and link the package.
 
 ```lua
 set_languages("cxx20")
 add_rules("mode.debug", "mode.release")
-add_repositories("tab-repo https://github.com/TabNahida/repo-xmake.git")
 add_requires("pace", {configs = {tls = true, dns = true, http2 = true, http3 = true}})
 
 target("app")
@@ -140,8 +138,9 @@ xmake -y
 ```
 
 The default package includes HTTP/1.1 and WebSocket and needs no third-party library. Enabling HTTP/2
-uses PACE's engine by default. xmake fetches library dependencies for features such as TLS and HTTP/3. `add_requires("pace 1.0.0-alpha.5", …)` pins a
-release. xmake's own repository still serves the 0.6 releases; the 1.0 package moves there once the API is frozen.
+uses PACE's engine by default. xmake fetches library dependencies for features such as TLS and HTTP/3. `add_requires("pace 1.0.0", …)` pins a
+release. Pre-releases are served by [repo-xmake](https://github.com/TabNahida/repo-xmake), which gets each release
+first: add it with `add_repositories("tab-repo https://github.com/TabNahida/repo-xmake.git")` to use them.
 C++20 named modules are available with `modules = true`: `import pace;`, or one module at a time such as
 `import pace.runtime;` and `import pace.net;`. [Package configs and build options →](docs/reference/build-options.md)
 
@@ -157,7 +156,7 @@ C++20 named modules are available with `modules = true`: `import pace;`, or one 
 | [Migration](docs/migration/README.md) | Upgrading between versions |
 | [Security](docs/explanation/security.md) | Threat model, defaults and limits, secure configuration; report vulnerabilities as [SECURITY.md](SECURITY.md) describes |
 
-The same documentation is published at [tabnahida.github.io/PACE](https://tabnahida.github.io/PACE/), in English
+The same documentation is published at [pace.tab.homes](https://pace.tab.homes/), in English
 and Chinese.
 
 ## License

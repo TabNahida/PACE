@@ -1,17 +1,15 @@
-<!-- source-hash: 6f8a4ed6e3bc -->
+<!-- source-hash: b83142dc03cf -->
 # 构建选项
 
 [English](build-options.md) · [参考](README.zh.md)
 
 ## 包 config
 
-应用以 xmake 包的形式使用 PACE。本仓库同时也是一个包仓库；和 Boost 的各个库一样，每个模块都是 `pace` 包的一个
-config：
+应用以 xmake 包的形式从 xmake 官方仓库使用 PACE；和 Boost 的各个库一样，每个模块都是 `pace` 包的一个 config：
 
 ```lua
 set_languages("cxx20")
 add_rules("mode.debug", "mode.release")
-add_repositories("tab-repo https://github.com/TabNahida/repo-xmake.git")
 add_requires("pace", {configs = {tls = true, http2 = true}})
 
 target("app")
@@ -41,12 +39,11 @@ target("app")
 
 `add_packages("pace")` 会提供 include 路径、`PACE_HAS_<MODULE>` 定义、按顺序排列的库以及系统库。包为每个启用的模块
 安装一个静态库（`libpace_http1.a` 等，就像 Boost 安装 `libboost_*`），应用不需要写出它们的名字。
-`add_requires("pace 1.0.0-alpha.5", …)` 可固定到某个版本。包定义是
-[repo-xmake](https://github.com/TabNahida/repo-xmake) 中的 `packages/p/pace/xmake.lua`，它提供 0.1.0 起的所有版本；
-[包工作流](../../.github/workflows/package.yml)在 Linux、macOS 和 Windows 上用它安装每一个提交，并为 Android 和 iOS
-链接一个使用方程序。交叉构建照常选择平台，例如 `xmake f -p android --ndk=<path> --ndk_sdkver=30` 或
-`xmake f -p iphoneos`；包定义从 1.0.0-beta.1 之后的版本起支持 Android 和 iOS。xmake 官方仓库提供
-0.6 系列；1.0 的包定义会在 API 冻结后迁入官方仓库。
+`add_requires("pace 1.0.0", …)` 可固定到某个版本。xmake 官方仓库提供正式版本。
+[repo-xmake](https://github.com/TabNahida/repo-xmake) 会先收到每个版本，并提供预发布版本；需要时用
+`add_repositories("tab-repo https://github.com/TabNahida/repo-xmake.git")` 添加。[包工作流](../../.github/workflows/package.yml)
+通过其中的 `packages/p/pace/xmake.lua` 在 Linux、macOS 和 Windows 上安装每一个提交，并为 Android 和 iOS 链接一个使用方程序。交叉构建照常选择平台，例如 `xmake f -p android --ndk=<path> --ndk_sdkver=30` 或
+`xmake f -p iphoneos`；包定义从 1.0.0-beta.1 之后的版本起支持 Android 和 iOS。
 
 本页其余部分介绍从源码检出构建 PACE：开发 PACE 本身，以及它的测试、示例和基准测试。
 

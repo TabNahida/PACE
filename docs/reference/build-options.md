@@ -4,13 +4,12 @@
 
 ## Package configs
 
-Applications use PACE as an xmake package. This repository is also a package repository; each module is a config
-of the `pace` package, the way Boost's libraries are:
+Applications use PACE as an xmake package from xmake's official repository; each module is a config of the `pace`
+package, the way Boost's libraries are:
 
 ```lua
 set_languages("cxx20")
 add_rules("mode.debug", "mode.release")
-add_repositories("tab-repo https://github.com/TabNahida/repo-xmake.git")
 add_requires("pace", {configs = {tls = true, http2 = true}})
 
 target("app")
@@ -40,13 +39,14 @@ target("app")
 
 `add_packages("pace")` supplies the include path, the `PACE_HAS_<MODULE>` definitions, the libraries in link order
 and the system libraries. The package installs one static library per enabled module (`libpace_http1.a` and so
-on, as Boost installs `libboost_*`); applications never name them. `add_requires("pace 1.0.0-alpha.5", …)` pins a
-release. The recipe is `packages/p/pace/xmake.lua` in [repo-xmake](https://github.com/TabNahida/repo-xmake), which
-serves every release from 0.1.0 on, and the [package workflow](../../.github/workflows/package.yml) installs every
-commit through it on Linux, macOS and Windows, and links a consumer for Android and iOS. A cross build selects the
+on, as Boost installs `libboost_*`); applications never name them. `add_requires("pace 1.0.0", …)` pins a
+release. xmake's official repository serves the final releases. [repo-xmake](https://github.com/TabNahida/repo-xmake)
+gets every release first and also serves the pre-releases; add it with
+`add_repositories("tab-repo https://github.com/TabNahida/repo-xmake.git")` to use them. The
+[package workflow](../../.github/workflows/package.yml) installs every commit through its `packages/p/pace/xmake.lua`
+recipe on Linux, macOS and Windows, and links a consumer for Android and iOS. A cross build selects the
 platform as usual, for example `xmake f -p android --ndk=<path> --ndk_sdkver=30` or `xmake f -p iphoneos`; the
-recipe supports Android and iOS for releases after 1.0.0-beta.1. xmake's own repository serves the 0.6 releases;
-the 1.0 recipe moves there once the API is frozen.
+recipe supports Android and iOS for releases after 1.0.0-beta.1.
 
 The rest of this page covers building PACE from a source checkout: working on PACE, its tests, examples and
 benchmarks.

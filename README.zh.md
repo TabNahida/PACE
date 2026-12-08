@@ -1,4 +1,4 @@
-<!-- source-hash: 2e026f22dac2 -->
+<!-- source-hash: c399409a8e64 -->
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/banner-dark.svg">
@@ -16,7 +16,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-0f766e" alt="MIT 许可证"></a>
 </p>
 
-<p align="center"><a href="README.md">English</a> · 简体中文 · <a href="https://tabnahida.github.io/PACE/zh/">网站</a> · <a href="docs/README.zh.md">文档</a></p>
+<p align="center"><a href="README.md">English</a> · 简体中文 · <a href="https://pace.tab.homes/zh/">网站</a> · <a href="docs/README.zh.md">文档</a></p>
 
 **PACE 是一个 C++20 协程网络库：TCP 与 UDP、TLS、DNS、QUIC、HTTP/1.1、HTTP/2、HTTP/3 和 WebSocket，
 可以运行在单个线程、固定的工作线程池，或者由应用自己管理的线程上。**
@@ -116,13 +116,12 @@ TCP 和 QUIC 共用 `tls::config`。各模块的 API 按当前状态记录，每
 ## 安装
 
 需要 [xmake](https://xmake.io/) 和支持 C++20 的编译器；CI 实际测试的编译器与系统见
-[平台支持](docs/reference/platform-support.zh.md)。`pace` 包位于
-[repo-xmake](https://github.com/TabNahida/repo-xmake)：添加这个仓库，用所需模块作为 config 引入 `pace`，再链接这个包。
+[平台支持](docs/reference/platform-support.zh.md)。`pace` 包已收录在 xmake 官方仓库中，无需添加额外仓库：用所需模块作为
+config 引入 `pace`，再链接这个包。
 
 ```lua
 set_languages("cxx20")
 add_rules("mode.debug", "mode.release")
-add_repositories("tab-repo https://github.com/TabNahida/repo-xmake.git")
 add_requires("pace", {configs = {tls = true, dns = true, http2 = true, http3 = true}})
 
 target("app")
@@ -137,8 +136,9 @@ xmake -y
 ```
 
 默认包包含 HTTP/1.1 和 WebSocket，不需要第三方库。启用 HTTP/2 时默认使用 PACE 的引擎。
-启用 TLS、HTTP/3 等功能时，xmake 会获取对应的库依赖。`add_requires("pace 1.0.0-alpha.5", …)` 可固定到某个版本。xmake 官方仓库
-目前仍提供 0.6 系列；1.0 的包会在 API 冻结后迁入官方仓库。C++20 命名模块用 `modules = true` 启用：`import pace;`，
+启用 TLS、HTTP/3 等功能时，xmake 会获取对应的库依赖。`add_requires("pace 1.0.0", …)` 可固定到某个版本。预发布版本由
+[repo-xmake](https://github.com/TabNahida/repo-xmake) 提供，每个版本也会先在那里发布；需要时用
+`add_repositories("tab-repo https://github.com/TabNahida/repo-xmake.git")` 添加。C++20 命名模块用 `modules = true` 启用：`import pace;`，
 或按模块导入，如 `import pace.runtime;` 和 `import pace.net;`。[包 config 与构建选项 →](docs/reference/build-options.zh.md)
 
 ## 文档
@@ -153,7 +153,7 @@ xmake -y
 | [迁移](docs/migration/README.zh.md) | 版本升级指南 |
 | [安全](docs/explanation/security.zh.md) | 威胁模型、默认值与限制、安全配置；报告漏洞请按 [SECURITY.zh.md](SECURITY.zh.md) 的说明进行 |
 
-同一套文档也发布在 [tabnahida.github.io/PACE](https://tabnahida.github.io/PACE/zh/)，提供中英文两个版本。
+同一套文档也发布在 [pace.tab.homes](https://pace.tab.homes/zh/)，提供中英文两个版本。
 
 ## 许可证
 

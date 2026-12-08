@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The documentation site moves to [pace.tab.homes](https://pace.tab.homes/). The install guides use `pace` from
+  xmake's official repository by default; repo-xmake remains the source for pre-releases.
 - WebSocket streams do less work per message. `receive()` parses a frame from one transport read in a single
   coroutine and builds a binary message directly as bytes; a stream that receives data frames larger than its
   8 KiB read-ahead grows it to hold one whole frame, up to 68 KiB, and returns to 8 KiB after 16 consecutive

@@ -1,4 +1,4 @@
-<!-- source-hash: b79d8d50c9bd -->
+<!-- source-hash: 6c959f8ad45f -->
 # 参与开发
 
 [English](README.md) · [文档](../README.zh.md)
@@ -106,4 +106,4 @@ python3 tests/interop/run_interop.py --build-dir build/<name>
 2. 把 `## Unreleased` 改名为 `## <version> — <date>`，并加一段发布概述。
 
 发布打上 `v<version>` 标签，[repo-xmake](https://github.com/TabNahida/repo-xmake) 中的 `pace` 配方再加入新版本及该标签
-归档的 SHA-256。
+归档的 SHA-256。正式版本随后提交到 xmake 官方仓库 [xmake-repo](https://github.com/xmake-io/xmake-repo)，文档默认推荐使用官方仓库。

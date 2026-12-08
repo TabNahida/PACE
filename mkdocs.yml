@@ -1,6 +1,6 @@
 site_name: PACE
 site_description: C++20 coroutine networking — runtime, TCP/UDP, TLS, DNS, QUIC, HTTP/1-2-3 and WebSocket.
-site_url: https://tabnahida.github.io/PACE/
+site_url: https://pace.tab.homes/
 repo_url: https://github.com/TabNahida/PACE
 repo_name: TabNahida/PACE
 edit_uri: edit/main/docs/
