@@ -17,10 +17,12 @@ public:
         if (count_ == ring_.size())
         {
             overflow_.push_back(handle);
+            ++size_;
             return;
         }
         ring_[(first_ + count_) % ring_.size()] = handle;
         ++count_;
+        ++size_;
     }
 
     [[nodiscard]] std::coroutine_handle<> front() const noexcept
@@ -30,7 +32,8 @@ public:
 
     void pop_front() noexcept
     {
-        if (overflow_.empty())
+        --size_;
+        if (size_ < count_)
         {
             --count_;
         }
@@ -48,9 +51,10 @@ public:
         return count_ == 0;
     }
 
+    // Read on every turn of the reactor: kept as a count, since a deque computes its size from its iterators.
     [[nodiscard]] std::size_t size() const noexcept
     {
-        return count_ + overflow_.size();
+        return size_;
     }
 
     void clear() noexcept
@@ -58,6 +62,7 @@ public:
         overflow_.clear();
         count_ = 0;
         first_ = 0;
+        size_ = 0;
     }
 
 private:
@@ -65,5 +70,6 @@ private:
     std::deque<std::coroutine_handle<>> overflow_;
     std::size_t first_ = 0;
     std::size_t count_ = 0;
+    std::size_t size_ = 0;
 };
 } // namespace pace

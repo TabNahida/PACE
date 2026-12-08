@@ -95,7 +95,7 @@ void io_context::timer_awaiter::await_resume()
     }
     if (error)
     {
-        throw std::system_error(error);
+        throw std::system_error(error.code());
     }
     if (context.stopped())
     {

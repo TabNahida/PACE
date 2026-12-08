@@ -44,6 +44,14 @@
 #include <system_error>
 #include <utility>
 
+namespace pace::net
+{
+void throw_foreign_context()
+{
+    throw std::logic_error("socket operation used from a different io_context");
+}
+} // namespace pace::net
+
 namespace pace::tcp
 {
 namespace
@@ -564,7 +572,7 @@ task<result_access::value<with_result, void>> stream::connect_impl(
         {
             co_return result_access::fail<with_result, void>(socket_error_code(status), "connect");
         }
-        if (auto reason = co_await net::socket_wait{context_->wait_writable(fd_)})
+        if (auto reason = co_await net::socket_wait{*context_, fd_, true})
         {
             co_return result_access::fail<with_result, void>(reason, "TCP connect");
         }
@@ -701,7 +709,7 @@ task<result_access::value<with_result, std::size_t>> stream::read_impl(
     }
     if (!read_may_be_ready_)
     {
-        if (auto reason = co_await net::socket_wait{context_->wait_readable(fd_)})
+        if (auto reason = co_await net::socket_wait{*context_, fd_, false})
         {
             co_return result_access::fail<with_result, std::size_t>(reason, "TCP read_some");
         }
@@ -747,7 +755,7 @@ task<result_access::value<with_result, std::size_t>> stream::read_impl(
             buffer = {};
             storage->release();
         }
-        if (auto reason = co_await net::socket_wait{context_->wait_readable(fd_)})
+        if (auto reason = co_await net::socket_wait{*context_, fd_, false})
         {
             co_return result_access::fail<with_result, std::size_t>(reason, "TCP read_some");
         }
@@ -935,7 +943,7 @@ task<result_access::value<with_result, void>> stream::write_impl(
         {
             co_return result_access::fail<with_result, void>(completion.error, "send");
         }
-        if (auto reason = co_await net::socket_wait{context_->wait_writable(fd_)})
+        if (auto reason = co_await net::socket_wait{*context_, fd_, true})
         {
             co_return result_access::fail<with_result, void>(reason, "TCP write_all");
         }
@@ -1364,7 +1372,7 @@ task<result_access::value<with_result, stream>> listener::accept_impl()
         accept_attempts_ = 0;
         if (would_block(error))
         {
-            if (auto reason = co_await net::socket_wait{context_->wait_readable(fd_)})
+            if (auto reason = co_await net::socket_wait{*context_, fd_, false})
             {
                 co_return result_access::fail<with_result, stream>(reason, "TCP accept");
             }

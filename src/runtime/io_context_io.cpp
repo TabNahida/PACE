@@ -37,7 +37,7 @@ bool socket_io::submit(std::coroutine_handle<> waiting)
     }
 
     auto& state = *context.impl_;
-    const auto slot = state.register_operation(*this);
+    state.register_operation(*this);
     result.supported = false;
     bool submitted;
     try
@@ -46,12 +46,12 @@ bool socket_io::submit(std::coroutine_handle<> waiting)
     }
     catch (...)
     {
-        state.retire_operation(slot);
+        state.retire_operation(*this);
         throw;
     }
     if (!submitted)
     {
-        state.retire_operation(slot);
+        state.retire_operation(*this);
         return false;
     }
     continuation = waiting;
@@ -71,9 +71,7 @@ void socket_io::cancel(std::error_code error) noexcept
 void socket_io::complete(socket_io_result outcome) noexcept
 {
     auto& state = *context.impl_;
-    const auto [first, last] = state.socket_operations.equal_range(fd);
-    auto slot = std::find_if(first, last, [this](const auto& entry) { return entry.second == this; });
-    state.retire_operation(slot);
+    state.retire_operation(*this);
     pending = false;
     registration.cancel();
 
@@ -85,7 +83,7 @@ void socket_io::complete(socket_io_result outcome) noexcept
         }
         outcome = {.error = cancelled_with};
     }
-    if (closing && !state.socket_operations.contains(fd))
+    if (closing && !state.socket_operations.find(fd))
     {
         close_native_socket(fd);
     }
@@ -101,18 +99,6 @@ void socket_io::complete(socket_io_result outcome) noexcept
     state.socket_ready_tail = this;
 }
 
-bool socket_completion_access::enabled(const io_context& io, [[maybe_unused]] bool adopted) noexcept
-{
-#if defined(_WIN32)
-    // The caller can configure an adopted handle to suppress completion packets on immediate success.
-    if (adopted)
-    {
-        return false;
-    }
-#endif
-    return io.impl_->completion_io && active_context == &io;
-}
-
 void socket_completion_access::close(io_context& io, native_socket_type fd) noexcept
 {
     io.release_socket(fd);
@@ -121,47 +107,12 @@ void socket_completion_access::close(io_context& io, native_socket_type fd) noex
         close_native_socket(fd);
         return;
     }
-    const auto [first, last] = io.impl_->socket_operations.equal_range(fd);
-    if (first == last)
+    if (!io.impl_->socket_operations.find(fd))
     {
         close_native_socket(fd);
         return;
     }
-    for (auto it = first; it != last; ++it)
-    {
-        it->second->closing = true;
-    }
-}
-
-bool io_context::io_awaiter::await_ready() noexcept
-{
-    if (context.stopped())
-    {
-        error = cancelled();
-        return true;
-    }
-    return false;
-}
-
-std::error_code io_context::io_awaiter::resume_error() noexcept
-{
-    if (token.can_be_cancelled())
-    {
-        registration.cancel();
-        if (auto reason = token.error())
-        {
-            return reason;
-        }
-    }
-    return !error && context.stopped() ? cancelled() : error;
-}
-
-void io_context::io_awaiter::await_resume()
-{
-    if (auto reason = resume_error())
-    {
-        throw std::system_error(reason);
-    }
+    io.impl_->each_operation(fd, [](socket_io& operation) { operation.closing = true; });
 }
 
 bool io_context::arm(io_awaiter& operation, std::coroutine_handle<> handle)
@@ -179,15 +130,15 @@ bool io_context::arm(io_awaiter& operation, std::coroutine_handle<> handle)
         return false;
     }
     auto& p = *impl_;
-    auto token_it = p.tokens.find(operation.fd);
-    const bool inserted = token_it == p.tokens.end();
+    auto* const known = p.tokens.find(operation.fd);
+    const bool inserted = !known;
     std::uint64_t token;
     if (inserted)
     {
         token = p.add_descriptor(operation.fd);
         try
         {
-            p.tokens.emplace(operation.fd, token);
+            p.tokens.slot(operation.fd) = token;
         }
         catch (...)
         {
@@ -197,7 +148,7 @@ bool io_context::arm(io_awaiter& operation, std::coroutine_handle<> handle)
     }
     else
     {
-        token = token_it->second;
+        token = *known;
     }
     auto& state = *p.find_descriptor(token);
     const bool read = !operation.writable || operation.either;
@@ -271,23 +222,20 @@ void io_context::cancel(native_socket_type fd) noexcept
     auto& p = *impl_;
     if (p.completion_io)
     {
-        const auto [first, last] = p.socket_operations.equal_range(fd);
-        for (auto it = first; it != last; ++it)
-        {
-            it->second->cancel(cancelled());
-        }
+        p.each_operation(fd, [](socket_io& operation) { operation.cancel(cancelled()); });
     }
-    const auto it = p.tokens.find(fd);
-    if (it == p.tokens.end())
+    auto* const known = p.tokens.find(fd);
+    if (!known)
     {
         return;
     }
-    auto& state = *p.find_descriptor(it->second);
+    const auto token = *known;
+    auto& state = *p.find_descriptor(token);
     p.poller.remove(fd, state.interests ? poll_registration::present : poll_registration::absent);
     p.finish(state, state.reader, cancelled());
     p.finish(state, state.writer, cancelled());
-    p.erase_descriptor(it->second);
-    p.tokens.erase(it);
+    p.erase_descriptor(token);
+    p.tokens.erase(fd);
 }
 
 void io_context::release_socket(native_socket_type fd) noexcept
@@ -319,7 +267,7 @@ void io_context::handle_awaiter::await_resume()
     }
     if (error)
     {
-        throw std::system_error(error);
+        throw std::system_error(error.code());
     }
     if (context.stopped())
     {

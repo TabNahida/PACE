@@ -108,9 +108,15 @@ void detail::promise_base::operator delete(void* frame, std::size_t size, std::a
 
 constinit thread_local io_context* active_context = nullptr;
 
+void throw_foreign_affinity()
+{
+    throw std::logic_error("I/O must execute on its owning io_context");
+}
+
 io_context::io_context(io_backend selected)
     : impl_(std::make_unique<implementation>(selected))
 {
+    completion_io_ = impl_->completion_io;
     impl_->anchor->context = this;
 }
 
@@ -168,14 +174,9 @@ io_context* io_context::current() noexcept
     return active_context;
 }
 
-bool io_context::stopped() const noexcept
-{
-    return impl_->stopping.load(std::memory_order_acquire);
-}
-
 void io_context::stop() noexcept
 {
-    if (!impl_->stopping.exchange(true, std::memory_order_acq_rel))
+    if (!stopping_.exchange(true, std::memory_order_acq_rel))
     {
         impl_->poller.wake();
     }
@@ -385,19 +386,16 @@ void io_context::run()
 
 void io_context::implementation::drain_sockets() noexcept
 {
-    if (retain_requests || socket_operations.empty())
+    if (retain_requests || !socket_operation_count)
     {
         return;
     }
     poller.start_drain();
-    for (const auto& entry : socket_operations)
-    {
-        entry.second->cancel(cancelled());
-    }
+    each_operation([](socket_io& operation) { operation.cancel(cancelled()); });
     std::array<poll_event, 256> events{};
     try
     {
-        while (!socket_operations.empty())
+        while (socket_operation_count)
         {
             poller.wait(events, -1);
         }
@@ -405,7 +403,7 @@ void io_context::implementation::drain_sockets() noexcept
     catch (...)
     {
         first_error = std::current_exception();
-        retain_requests = !socket_operations.empty();
+        retain_requests = socket_operation_count != 0;
     }
 }
 
@@ -640,7 +638,7 @@ void io_context::run_loop()
         // Task-only loops have no descriptor readiness to collect: nothing waits on a descriptor, whether or not
         // an earlier wait left one registered. Inbox and timers are still checked on every bounded dispatch turn
         // above.
-        if (timeout == 0 && !p.waiting && p.socket_operations.empty())
+        if (timeout == 0 && !p.waiting && !p.socket_operation_count)
         {
             continue;
         }

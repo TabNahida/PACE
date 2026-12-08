@@ -7,10 +7,7 @@ void io_context::implementation::cancel_all(bool running_on_owner)
 {
     poller.start_drain();
     notify_shutdown();
-    for (const auto& entry : socket_operations)
-    {
-        entry.second->cancel(cancelled());
-    }
+    each_operation([](socket_io& operation) { operation.cancel(cancelled()); });
     for (auto& state : descriptors)
     {
         if (state.fd == invalid_socket)
@@ -59,11 +56,6 @@ void io_context::implementation::cancel_all(bool running_on_owner)
     }
 }
 
-io_context::cancellation_handle::~cancellation_handle()
-{
-    cancel();
-}
-
 io_context::cancellation_handle::cancellation_handle(cancellation_handle&& other) noexcept
     : records_(std::move(other.records_))
     , id_(std::exchange(other.id_, 0))
@@ -81,15 +73,13 @@ io_context::cancellation_handle& io_context::cancellation_handle::operator=(canc
     return *this;
 }
 
-void io_context::cancellation_handle::cancel() noexcept
+void io_context::cancellation_handle::unregister() noexcept
 {
-    if (auto id = std::exchange(id_, 0))
+    if (auto records = records_.lock())
     {
-        if (auto records = records_.lock())
-        {
-            records->cancel(id);
-        }
+        records->cancel(id_);
     }
+    id_ = 0;
     records_.reset();
 }
 
@@ -134,18 +124,18 @@ io_context::cancellation_handle io_context::on_cancel(
 
 void io_context::cancel_wait(io_awaiter& operation, std::error_code error)
 {
-    const auto token = impl_->tokens.find(operation.fd);
-    if (token == impl_->tokens.end())
+    auto* const token = impl_->tokens.find(operation.fd);
+    if (!token)
     {
         return;
     }
-    auto& state = *impl_->find_descriptor(token->second);
+    auto& state = *impl_->find_descriptor(*token);
     if (state.reader != &operation && state.writer != &operation)
     {
         return;
     }
     impl_->finish(state, &operation, error);
-    impl_->update(state, token->second);
+    impl_->update(state, *token);
 }
 
 void io_context::cancel_wait(timer_awaiter& operation, std::error_code error)

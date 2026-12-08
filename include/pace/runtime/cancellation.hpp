@@ -97,12 +97,10 @@ public:
     /// Throws std::system_error(error()) if cancelled().
     void throw_if_cancelled() const
     {
+        // Checked on every co_await of a task: an empty token costs one test.
         if (state_)
         {
-            if (auto e = error())
-            {
-                throw std::system_error(e);
-            }
+            throw_if_error();
         }
     }
 
@@ -112,6 +110,8 @@ public:
 private:
     friend class cancellation_source;
     friend class cancellation_registration;
+
+    void throw_if_error() const;
 
     explicit cancellation_token(std::shared_ptr<detail::cancellation_state> state)
         : state_(std::move(state))

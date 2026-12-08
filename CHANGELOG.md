@@ -66,6 +66,15 @@
   HelloRetryRequest has arrived. A compatibility ChangeCipherSpec is dropped whatever its legacy record version, as
   RFC 8446 §5.1 says to ignore that field. A client whose server accepted early data protects an alert with its early traffic keys
   until EndOfEarlyData, which the server is still reading.
+- Socket operations and readiness waits cost less on every backend. The reactor finds a descriptor's record by
+  direct index instead of a hash lookup, `io_context::stopped()` and the empty-error, empty-token and
+  no-registration cases of a wait no longer call into the library, and a task no longer copies an empty
+  cancellation token on every `co_await`. On Linux (epoll, one server thread, Xeon E5-2683 v4) TCP echo over 8
+  connections uses 1,260 user cycles per message instead of 1,756 and serves 2% more requests per second.
+  WebSocket echo of 64-byte messages uses 12–17% fewer user cycles and serves 1–3% more round trips per second,
+  narrowing the gap to uWebSockets from 5–7% to 2–4%.
+- Completion backends (io_uring, IOCP) track submitted socket operations in a per-descriptor list instead of a
+  hash multimap.
 
 ## 1.0.0 — 2026-12-08
 

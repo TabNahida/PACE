@@ -1,6 +1,7 @@
 #pragma once
 
 #include <pace/runtime/io_context.hpp>
+#include "runtime/active_context.hpp"
 
 #if defined(_WIN32)
 #include <mswsock.h>
@@ -23,7 +24,7 @@ enum class socket_opcode
 struct socket_io_result
 {
     native_socket_type value = 0;
-    std::error_code error{};
+    detail::error_slot error{};
     bool supported = true;
 };
 
@@ -56,7 +57,7 @@ struct socket_io
     socket_io_result result{.supported = false};
     std::coroutine_handle<> continuation{};
     io_context::cancellation_handle registration{};
-    std::error_code cancelled_with{};
+    detail::error_slot cancelled_with{};
     bool pending = false;
     bool closing = false;
     bool zero_copy = false;
@@ -69,6 +70,9 @@ struct socket_io
     bool cancel_submitted = false;
     socket_io* next_cancel = nullptr;
     socket_io* next_ready = nullptr;
+    // The reactor's list of the submitted operations on `fd`.
+    socket_io* previous_on_descriptor = nullptr;
+    socket_io* next_on_descriptor = nullptr;
 
     ~socket_io();
 
@@ -108,7 +112,19 @@ struct socket_io
 
 struct socket_completion_access
 {
-    static bool enabled(const io_context& io, bool adopted) noexcept;
+    // Whether socket operations on `io` go through its completion backend (io_uring or IOCP) from this thread.
+    static bool enabled(const io_context& io, [[maybe_unused]] bool adopted) noexcept
+    {
+#if defined(_WIN32)
+        // The caller can configure an adopted handle to suppress completion packets on immediate success.
+        if (adopted)
+        {
+            return false;
+        }
+#endif
+        return io.completion_io_ && active_context == &io;
+    }
+
     static void close(io_context& io, native_socket_type fd) noexcept;
 };
 } // namespace pace

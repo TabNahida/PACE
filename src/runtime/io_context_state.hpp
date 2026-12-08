@@ -2,6 +2,8 @@
 
 // Internal: io_context's private state, shared by the io_context*.cpp files.
 #include <pace/runtime/io_context.hpp>
+#include "runtime/active_context.hpp"
+#include "runtime/descriptor_map.hpp"
 #include "runtime/poller.hpp"
 #include "runtime/profiling.hpp"
 #include "runtime/reactor_allocator.hpp"
@@ -19,14 +21,11 @@
 #include <stdexcept>
 #include <system_error>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace pace
 {
-// The context running on this thread. constinit lets other translation units read it without a
-// thread_local initialization wrapper on every access.
-extern constinit thread_local io_context* active_context;
-
 inline constexpr std::size_t dispatch_limit = 256;
 
 inline std::error_code cancelled()
@@ -34,11 +33,13 @@ inline std::error_code cancelled()
     return std::make_error_code(std::errc::operation_canceled);
 }
 
+[[noreturn]] void throw_foreign_affinity();
+
 inline void check_affinity(io_context* context)
 {
     if (active_context != context)
     {
-        throw std::logic_error("I/O must execute on its owning io_context");
+        throw_foreign_affinity();
     }
 }
 
@@ -246,14 +247,8 @@ struct io_context::implementation
         , persistent_interests(poller.persistent())
         , completion_io(poller.completion_io())
     {
-        if (completion_io)
-        {
-            // Reserve once so completion and shutdown can recycle a batch without allocating.
-            spare_operations.reserve(dispatch_limit);
-        }
     }
 
-    std::atomic<bool> stopping{false};
     std::atomic<bool> running{false};
     bool has_run = false;
     bool poll_after_yield = false;
@@ -350,33 +345,74 @@ struct io_context::implementation
 
     std::unordered_map<const void*, service> services;
 
-    using operation_map = std::unordered_multimap<native_socket_type, socket_io*>;
-    operation_map socket_operations;
-    std::vector<operation_map::node_type> spare_operations;
+    // Submitted completion-based operations, linked through the operations themselves per descriptor: registering
+    // and retiring one is a direct index and two pointer updates, with no allocation after the table has grown.
+    descriptor_map<socket_io*> socket_operations;
+    std::size_t socket_operation_count = 0;
 
-    operation_map::iterator register_operation(socket_io& operation)
+    // Throws std::bad_alloc when the descriptor table cannot grow; nothing is registered then.
+    void register_operation(socket_io& operation)
     {
-        if (spare_operations.empty())
+        auto& head = socket_operations.slot(operation.fd);
+        operation.previous_on_descriptor = nullptr;
+        operation.next_on_descriptor = head;
+        if (head)
         {
-            return socket_operations.emplace(operation.fd, &operation);
+            head->previous_on_descriptor = &operation;
         }
-        auto node = std::move(spare_operations.back());
-        spare_operations.pop_back();
-        node.key() = operation.fd;
-        node.mapped() = &operation;
-        return socket_operations.insert(std::move(node));
+        head = &operation;
+        ++socket_operation_count;
     }
 
-    void retire_operation(operation_map::iterator entry) noexcept
+    void retire_operation(socket_io& operation) noexcept
     {
-        if (spare_operations.size() < spare_operations.capacity())
+        auto* const previous = std::exchange(operation.previous_on_descriptor, nullptr);
+        auto* const next = std::exchange(operation.next_on_descriptor, nullptr);
+        if (next)
         {
-            spare_operations.push_back(socket_operations.extract(entry));
+            next->previous_on_descriptor = previous;
+        }
+        if (previous)
+        {
+            previous->next_on_descriptor = next;
+        }
+        else if (next)
+        {
+            socket_operations.slot(operation.fd) = next; // An existing entry: does not allocate.
         }
         else
         {
-            socket_operations.erase(entry);
+            socket_operations.erase(operation.fd);
         }
+        --socket_operation_count;
+    }
+
+    // Calls `visit` for each submitted operation on `fd`. `visit` may retire the operation it is given.
+    template <class Visit>
+    void each_operation(native_socket_type fd, Visit visit)
+    {
+        auto* const head = socket_operations.find(fd);
+        for (auto* operation = head ? *head : nullptr; operation;)
+        {
+            auto* const next = operation->next_on_descriptor;
+            visit(*operation);
+            operation = next;
+        }
+    }
+
+    // Calls `visit` for every submitted operation. `visit` must not retire any.
+    template <class Visit>
+    void each_operation(Visit visit)
+    {
+        socket_operations.for_each(
+            [&](native_socket_type, socket_io* head)
+            {
+                for (auto* operation = head; operation; operation = operation->next_on_descriptor)
+                {
+                    visit(*operation);
+                }
+            }
+        );
     }
 
     struct fd_state
@@ -397,7 +433,8 @@ struct io_context::implementation
     std::vector<std::uint32_t> free_descriptors;
     // Suspended readiness waits. Zero means a poll could deliver nothing that anyone awaits.
     std::size_t waiting = 0;
-    std::unordered_map<native_socket_type, std::uint64_t> tokens;
+    // The slot token of each descriptor with a record; 0 for none (a token's generation is never 0).
+    descriptor_map<std::uint64_t> tokens;
 
     // Cancellation can remove any sleeper, including thousands at once. Keep
     // its slot in the coroutine frame to avoid a scan and heap rebuild.

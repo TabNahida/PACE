@@ -5,6 +5,7 @@
 #include <pace/runtime/task.hpp>
 #include <pace/runtime/unique_function.hpp>
 
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -18,6 +19,60 @@ namespace pace
 struct scheduler_access;
 struct remote_access;
 class runtime;
+
+namespace detail
+{
+/// The error of a runtime awaiter. Unlike std::error_code, an empty one is created without looking up
+/// std::system_category(), which is an out-of-line library call; the category is read only when an error is stored.
+/// Converts to and from std::error_code. Not part of the API.
+class error_slot
+{
+public:
+    error_slot() noexcept = default;
+
+    // NOLINTNEXTLINE(google-explicit-constructor): stores any std::error_code
+    error_slot(std::error_code code) noexcept
+        : category_(code ? &code.category() : nullptr)
+        , value_(code.value())
+    {
+    }
+
+    /// As std::error_code(value, category).
+    error_slot(int value, const std::error_category& category) noexcept
+        : category_(value != 0 ? &category : nullptr)
+        , value_(value)
+    {
+    }
+
+    /// Whether an error is stored.
+    explicit operator bool() const noexcept
+    {
+        return category_ != nullptr;
+    }
+
+    /// The stored code's value; 0 when empty.
+    [[nodiscard]] int value() const noexcept
+    {
+        return value_;
+    }
+
+    /// The stored code; an empty std::error_code when none is stored.
+    [[nodiscard]] std::error_code code() const noexcept
+    {
+        return category_ ? std::error_code(value_, *category_) : std::error_code();
+    }
+
+    // NOLINTNEXTLINE(google-explicit-constructor): passes to every API that takes std::error_code
+    operator std::error_code() const noexcept
+    {
+        return code();
+    }
+
+private:
+    const std::error_category* category_ = nullptr;
+    int value_ = 0;
+};
+} // namespace detail
 
 /// One reactor run by one thread. spawn, post, stop and stopped are thread-safe; sockets, timers and waits are used
 /// only from the thread running the context. Single-use: it cannot be restarted.
@@ -66,8 +121,13 @@ public:
     void run();
     /// Requests a permanent stop: pending waits resume with operation_canceled. Thread-safe, idempotent, no wait.
     void stop() noexcept;
+
     /// Whether stop was requested. Thread-safe.
-    [[nodiscard]] bool stopped() const noexcept;
+    [[nodiscard]] bool stopped() const noexcept
+    {
+        return stopping_.load(std::memory_order_acquire);
+    }
+
     /// The context running on the calling thread, or nullptr.
     [[nodiscard]] static io_context* current() noexcept;
     /// cancel(fd), then drops the backend registration and the context's record of the number. Accepts any awaited
@@ -124,16 +184,30 @@ public:
     {
     public:
         cancellation_handle() noexcept = default;
-        ~cancellation_handle();
+
+        ~cancellation_handle()
+        {
+            cancel();
+        }
+
         cancellation_handle(cancellation_handle&&) noexcept;
         cancellation_handle& operator=(cancellation_handle&&) noexcept;
         cancellation_handle(const cancellation_handle&) = delete;
         cancellation_handle& operator=(const cancellation_handle&) = delete;
+
         /// Unregisters the callback and destroys it now; does nothing if it already ran or was released.
-        void cancel() noexcept;
+        void cancel() noexcept
+        {
+            // Every wait owns a handle and most hold no registration: keep that case free of a call.
+            if (id_ != 0)
+            {
+                unregister();
+            }
+        }
 
     private:
         friend class io_context;
+        void unregister() noexcept;
         std::weak_ptr<cancellation_records> records_;
         std::uint64_t id_ = 0;
     };
@@ -150,10 +224,31 @@ public:
     /// of the API.
     struct [[nodiscard]] io_awaiter
     {
+        // A constructor rather than aggregate initialization: GCC clears a braced aggregate of this size with
+        // `rep stos`, which costs more than the rest of a socket wait.
+        io_awaiter(
+            io_context& owner,
+            native_socket_type descriptor,
+            bool for_writing,
+            detail::error_slot initial_error = {},
+            std::coroutine_handle<> waiting = {},
+            bool both = false,
+            bool owned_socket = false
+        ) noexcept
+            : context(owner)
+            , fd(descriptor)
+            , writable(for_writing)
+            , error(initial_error)
+            , continuation(waiting)
+            , either(both)
+            , owned(owned_socket)
+        {
+        }
+
         io_context& context;
         native_socket_type fd;
         bool writable;
-        std::error_code error;
+        detail::error_slot error;
         std::coroutine_handle<> continuation;
         bool either = false;
         /// Set only by PACE, for a socket it closes itself: the wait may reuse the registration the reactor recorded
@@ -162,14 +257,26 @@ public:
         bool owned = false;
         cancellation_token token{};
         cancellation_handle registration{};
-        bool await_ready() noexcept;
+
+        bool await_ready() noexcept
+        {
+            if (context.stopped())
+            {
+                error = std::make_error_code(std::errc::operation_canceled);
+                return true;
+            }
+            return false;
+        }
 
         template <class P>
         bool await_suspend(std::coroutine_handle<P> handle)
         {
             if constexpr (requires { handle.promise().cancellation; })
             {
-                token = handle.promise().cancellation;
+                if (handle.promise().cancellation.can_be_cancelled())
+                {
+                    token = handle.promise().cancellation;
+                }
             }
             if (token.can_be_cancelled())
             {
@@ -183,8 +290,31 @@ public:
             return context.arm(*this, handle);
         }
 
-        std::error_code resume_error() noexcept;
-        void await_resume();
+        /// The wait's outcome: the token's reason, the recorded error, or operation_canceled once stopped.
+        detail::error_slot resume_error() noexcept
+        {
+            if (token.can_be_cancelled())
+            {
+                registration.cancel();
+                if (auto reason = token.error())
+                {
+                    return reason;
+                }
+            }
+            if (!error && context.stopped())
+            {
+                return std::make_error_code(std::errc::operation_canceled);
+            }
+            return error;
+        }
+
+        void await_resume()
+        {
+            if (auto reason = resume_error())
+            {
+                throw std::system_error(reason.code());
+            }
+        }
     };
 
     /// Suspends until `fd` is readable, at end of stream or in error. Transfers no bytes; retry the nonblocking
@@ -216,7 +346,7 @@ public:
     {
         io_context& context;
         HANDLE object;
-        std::error_code error;
+        detail::error_slot error;
         std::coroutine_handle<> continuation;
         cancellation_token token{};
         cancellation_handle registration{};
@@ -230,7 +360,10 @@ public:
         {
             if constexpr (requires { waiting.promise().cancellation; })
             {
-                token = waiting.promise().cancellation;
+                if (waiting.promise().cancellation.can_be_cancelled())
+                {
+                    token = waiting.promise().cancellation;
+                }
             }
             if (token.can_be_cancelled())
             {
@@ -263,7 +396,7 @@ public:
     {
         io_context& context;
         std::chrono::steady_clock::time_point deadline;
-        std::error_code error;
+        detail::error_slot error;
         std::coroutine_handle<> continuation;
         cancellation_token token{};
         cancellation_handle registration{};
@@ -276,7 +409,10 @@ public:
         {
             if constexpr (requires { handle.promise().cancellation; })
             {
-                token = handle.promise().cancellation;
+                if (handle.promise().cancellation.can_be_cancelled())
+                {
+                    token = handle.promise().cancellation;
+                }
             }
             if (token.can_be_cancelled())
             {
@@ -331,7 +467,10 @@ public:
         {
             if constexpr (requires { handle.promise().cancellation; })
             {
-                token = handle.promise().cancellation;
+                if (handle.promise().cancellation.can_be_cancelled())
+                {
+                    token = handle.promise().cancellation;
+                }
             }
             context.schedule(handle, true);
         }
@@ -348,6 +487,10 @@ public:
 private:
     friend class runtime;
     runtime* runtime_ = nullptr;
+    // Read on every socket operation and wait, so it lives here, where stopped() can be inline.
+    std::atomic<bool> stopping_{false};
+    // The backend completes socket operations itself (io_uring, IOCP); fixed at construction.
+    bool completion_io_ = false;
     friend struct socket_io;
     friend struct socket_completion_access;
     friend struct scheduler_access;

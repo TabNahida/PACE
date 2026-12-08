@@ -14,9 +14,8 @@
 #include <sys/eventfd.h>
 #include <unistd.h>
 #elif defined(__APPLE__) || defined(__FreeBSD__)
+#include "runtime/descriptor_map.hpp"
 #include "runtime/process_owner.hpp"
-
-#include <unordered_map>
 
 #include <fcntl.h>
 #include <sys/event.h>
@@ -282,9 +281,12 @@ struct native_poller::implementation
         std::uint64_t token = 0;
         unsigned filters = 0;
         std::size_t event_index = max_batch;
+
+        bool operator==(const interest&) const = default;
     };
 
-    std::unordered_map<native_socket_type, interest> interests;
+    // Indexed by descriptor: every delivered event looks its descriptor up.
+    descriptor_map<interest> interests;
 
     implementation()
     {
@@ -345,7 +347,7 @@ void native_poller::update(native_socket_type fd, bool readable, bool writable, 
         remove(fd);
         return;
     }
-    auto& interest = impl_->interests[fd];
+    auto& interest = impl_->interests.slot(fd);
     const auto previous = interest.filters;
     std::array<struct kevent, 2> changes{};
     int count = 0;
@@ -407,20 +409,20 @@ void native_poller::remove(native_socket_type fd) noexcept
     {
         return;
     }
-    const auto entry = impl_->interests.find(fd);
-    if (entry == impl_->interests.end())
+    auto* const entry = impl_->interests.find(fd);
+    if (!entry)
     {
         return;
     }
-    if (entry->second.filters & 1U)
+    if (entry->filters & 1U)
     {
         impl_->erase(fd, EVFILT_READ);
     }
-    if (entry->second.filters & 2U)
+    if (entry->filters & 2U)
     {
         impl_->erase(fd, EVFILT_WRITE);
     }
-    impl_->interests.erase(entry);
+    impl_->interests.erase(fd);
 }
 
 std::size_t native_poller::wait(std::span<poll_event> output, int timeout_ms)
@@ -471,13 +473,13 @@ std::size_t native_poller::wait(std::span<poll_event> output, int timeout_ms)
             continue;
         }
         const auto fd = static_cast<native_socket_type>(event.ident);
-        const auto entry = impl_->interests.find(fd);
+        auto* const entry = impl_->interests.find(fd);
         const auto token = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(event.udata));
-        if (entry == impl_->interests.end() || entry->second.token != token)
+        if (!entry || entry->token != token)
         {
             continue;
         }
-        auto& interest = entry->second;
+        auto& interest = *entry;
         const bool readable = event.filter == EVFILT_READ;
         const bool writable = event.filter == EVFILT_WRITE;
         const bool error = (event.flags & EV_ERROR) || ((event.flags & EV_EOF) && event.fflags != 0);

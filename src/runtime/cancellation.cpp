@@ -148,6 +148,14 @@ std::error_code cancellation_token::error() const noexcept
     return state_->expires.expired() ? std::make_error_code(std::errc::timed_out) : std::error_code{};
 }
 
+void cancellation_token::throw_if_error() const
+{
+    if (auto e = error())
+    {
+        throw std::system_error(e);
+    }
+}
+
 deadline cancellation_token::expires() const noexcept
 {
     return state_ ? state_->expires : deadline{};

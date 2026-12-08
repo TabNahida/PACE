@@ -575,7 +575,7 @@ task<result_access::value<with_result, std::size_t>> socket::send_impl(
         {
             check.defer(check.state);
         }
-        if (auto reason = co_await net::socket_wait{context_->wait_writable(fd_)})
+        if (auto reason = co_await net::socket_wait{*context_, fd_, true})
         {
             co_return result_access::fail<with_result, std::size_t>(reason, "UDP send_to");
         }
@@ -713,7 +713,7 @@ task<result_access::value<with_result, datagram>> socket::receive_impl(std::span
         {
             co_return result_access::fail<with_result, datagram>(completion.error, "UDP receive");
         }
-        if (auto reason = co_await net::socket_wait{context_->wait_readable(fd_)})
+        if (auto reason = co_await net::socket_wait{*context_, fd_, false})
         {
             co_return result_access::fail<with_result, datagram>(reason, "UDP receive_from");
         }
