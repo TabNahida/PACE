@@ -112,7 +112,8 @@ if has_config("tests") then
             if name == "native" then
                 add_files(path.join(pace_root, "tests/tls/fingerprint_tests.cpp"),
                           path.join(pace_root, "tests/tls/server_answer_tests.cpp"),
-                          path.join(pace_root, "tests/tls/robustness_tests.cpp"))
+                          path.join(pace_root, "tests/tls/robustness_tests.cpp"),
+                          path.join(pace_root, "tests/tls/post_handshake_auth_tests.cpp"))
                 -- The tests expect what the library decodes: RFC 8879 IDs of the compiled codecs.
                 local compression = get_config("certificate_compression")
                 if compression and compression ~= "none" then

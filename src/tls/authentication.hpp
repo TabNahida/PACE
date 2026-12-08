@@ -87,11 +87,13 @@ struct certificate_request_fields
     }
 };
 
-inline certificate_request_fields read_certificate_request13(reader& in)
+// `post_handshake` allows the request context that a post-handshake CertificateRequest carries (RFC 8446 section
+// 4.3.2).
+inline certificate_request_fields read_certificate_request13(reader& in, bool post_handshake = false)
 {
     certificate_request_fields result;
     result.context = copy(in.vector(1));
-    if (!result.context.empty())
+    if (!result.context.empty() && !post_handshake)
     {
         reject("nonempty initial TLS certificate request context", wire::alert_description::illegal_parameter);
     }
@@ -159,10 +161,12 @@ inline void read_certificate_message(
     certificate_extensions offered,
     crypto::certificate_chain& peer_chain,
     buffer& staple,
-    buffer* delegated_credential = nullptr
+    buffer* delegated_credential = nullptr,
+    bytes request_context = {}
 )
 {
-    if (!in.vector(1).empty())
+    // Empty except in an answer to a post-handshake CertificateRequest, which it echoes.
+    if (!equal(in.vector(1), request_context))
     {
         reject("unexpected TLS certificate request context", wire::alert_description::illegal_parameter);
     }

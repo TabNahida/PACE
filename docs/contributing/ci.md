@@ -23,7 +23,7 @@ and on pull requests, and can be started by hand.
 | Static analysis | `tidy.yml` | clang-tidy on every library source and on the lines a change touches |
 | Documentation | `docs.yml` | Translations, structure, links, reference coverage and README figures checked; site built with `mkdocs build --strict` and published to GitHub Pages from `main` once Pages is enabled |
 | Fuzz | `fuzz.yml` | libFuzzer on protocol parsers; seed corpus replay on Linux, macOS and Windows |
-| Interop | `interop.yml` | curl, `openssl s_client` and h2spec against PACE servers |
+| Interop | `interop.yml` | curl, `openssl s_client` and h2spec against PACE servers; BoGo and tlsfuzzer TLS conformance |
 | QUIC interop matrix | `quic-interop.yml` | Manual run of 22 upstream cases with PACE in both roles against five pinned endpoints. Each job archives its runner JSON and case logs. |
 | Benchmark baseline | `baseline.yml` | Manual: every benchmark suite for one revision, raw results as artifacts |
 | Network and runtime performance | `network-performance.yml`, `runtime-performance.yml` | Manual or on measurement branches: paired comparisons on hosted runners |
@@ -174,6 +174,28 @@ enabled tests, including the cross-translation-unit ABI test.
 it: curl over HTTP/1.1, HTTPS, h2c and h2, `openssl s_client`, and h2spec 2.6.0. h2spec runs in strict mode.
 `tests/interop/peers.json` pins external peers. The HTTP/3 curl peer builds its own nghttp3, and the HTTP/2 job runs
 h2load and nghttpx.
+
+### TLS conformance
+
+The `native-tls` job of `interop.yml` runs `tests/interop/native_tls.py` once with OpenSSL and once with AWS-LC:
+
+- **BoGo.** The pinned BoringSSL runner drives `pace_bogo_shim` through the positive handshakes and the negative
+  families: downgrade, version negotiation and minimum versions, unexpected, malformed and trailing messages,
+  client authentication and certificate verification, invalid signatures and key shares, renegotiation refusal,
+  OCSP stapling, ECH (decoding errors and outer extensions included), PSK binders, resumption, 0-RTT, KeyUpdate,
+  HelloRetryRequest and ChangeCipherSpec. `tests/interop/bogo-http1-alpn.patch` makes the runner negotiate
+  HTTP/1.1 in server tests that enable early data, because PACE accepts TCP 0-RTT only there. The runner checks
+  outcomes and the alerts PACE sends rather than BoringSSL's error strings (`-loose-errors`). `bogo_config.json`
+  disables the cases PACE fails by design, each with its reason; a case that needs a shim flag PACE does not
+  implement reports SKIP, and every case that runs must pass.
+- **tlsfuzzer.** The script starts `pace_interop_server` and runs the TLS 1.3 conformance scripts listed in
+  `native_tls.py` against its HTTPS endpoint, with the probes left out and why, and `test-tls13-post-handshake-auth`
+  against the `native_pha` endpoints, which request a client certificate after reading `GET /secret`.
+  tlsfuzzer's TLS 1.2 scripts are not run: they send no extended_master_secret, which PACE requires.
+
+To run them locally, check out the commits that `peers.json` pins, apply the patch to BoringSSL, install
+tlsfuzzer's `requirements.txt` in a virtual environment and run
+`python tests/interop/native_tls.py <build directory> --bogo <boringssl>/ssl/test/runner --tlsfuzzer <tlsfuzzer>`.
 
 ## Performance workflows
 

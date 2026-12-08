@@ -363,6 +363,22 @@ public:
     [[nodiscard]] bool ech_accepted() const noexcept;
     [[nodiscard]] bool early_data_accepted() const noexcept;
 
+    /// Server only: whether request_client_certificate() can be called now. Requires a completed TLS 1.3 handshake
+    /// with config::post_handshake_auth, a client that offered post-handshake authentication, a protocol other than
+    /// h2 (RFC 8740), no pending request and no close_notify in either direction.
+    [[nodiscard]] bool post_handshake_auth_available() const noexcept;
+    /// Server only: asks the client for a certificate after the handshake (RFC 8446 section 4.6.2), for example
+    /// after reading a request that needs one, and waits for the answer. Returns true when the client sent a
+    /// certificate that verified under the configured verification policy, false when it declined;
+    /// peer_certificates() and peer_verified() then describe that answer. Application data that arrives before the
+    /// answer, up to 1 MiB, stays readable afterwards. Requires no other read; a write may overlap. A certificate
+    /// that fails verification, or no certificate under client_authentication::require, sends an alert and throws
+    /// std::system_error(protocol_error), as does more application data before the answer. Failure and
+    /// cancellation close the stream.
+    /// Throws std::invalid_argument for client_authentication::none and std::logic_error unless
+    /// post_handshake_auth_available().
+    task<bool> request_client_certificate(client_authentication policy = client_authentication::request);
+
     /// The negotiated ALPN protocol, or an empty string.
     [[nodiscard]] std::string selected_protocol() const;
 

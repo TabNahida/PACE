@@ -383,6 +383,13 @@ record_view record_protection::open_record(std::span<const std::byte> record, Pa
     {
         unexpected_record();
     }
+    const std::size_t overhead = 5 + (explicit_nonce_ ? 8 : 0) + 16;
+    if (record.size() > overhead + max_plaintext + (tls13 ? 1 : 0))
+    {
+        // RFC 8446 section 5.4 and RFC 5246 section 6.2.3: a protected record whose plaintext can only exceed the
+        // limit, whatever its tag.
+        wire::reject("TLS record overflow", wire::alert_description::record_overflow);
+    }
     auto opened = unseal(record, writable);
     if (!opened)
     {

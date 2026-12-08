@@ -36,6 +36,8 @@ enum class extension_type : std::uint16_t
     early_data = 42,
     supported_versions = 43,
     psk_key_exchange_modes = 45,
+    /// Sent, empty, only when config::post_handshake_auth is set.
+    post_handshake_auth = 49,
     signature_algorithms_cert = 50,
     key_share = 51,
     application_settings_old = 0x4469,

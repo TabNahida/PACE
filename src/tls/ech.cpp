@@ -86,7 +86,8 @@ struct hello
             padding = r.take(r.remaining());
             if (!sid.empty() || !std::ranges::all_of(padding, [](auto c) { return c == std::byte{0}; }))
             {
-                reject("invalid encoded ClientHelloInner");
+                // RFC 9849 section 5.1.
+                reject("invalid encoded ClientHelloInner", alert_description::illegal_parameter);
             }
         }
         r.end();
@@ -116,7 +117,8 @@ buffer reconstruct(bytes decrypted, const hello& outer)
     auto tag = inner.get(ech_type);
     if (tag.size() != 1 || tag[0] != std::byte{1})
     {
-        reject("missing inner ECH extension");
+        // RFC 9849 section 7.1.
+        reject("missing inner ECH extension", alert_description::illegal_parameter);
     }
     buffer result;
     std::bitset<65536> seen;
@@ -124,7 +126,7 @@ buffer reconstruct(bytes decrypted, const hello& outer)
     {
         if (seen.test(id))
         {
-            reject("duplicate reconstructed inner extension");
+            reject("duplicate reconstructed inner extension", alert_description::illegal_parameter);
         }
         seen.set(id);
         extension(result, id, value);
@@ -149,7 +151,8 @@ buffer reconstruct(bytes decrypted, const hello& outer)
             const auto ref = refs.integer(2);
             if (ref == ech_type || ref == outer_extensions)
             {
-                reject("invalid ECH outer extension reference");
+                // RFC 9849 section 5.1: these and the next two are illegal_parameter.
+                reject("invalid ECH outer extension reference", alert_description::illegal_parameter);
             }
             while (current != outer.exts.end() && current->first != ref)
             {
@@ -157,7 +160,7 @@ buffer reconstruct(bytes decrypted, const hello& outer)
             }
             if (current == outer.exts.end())
             {
-                reject("missing or unordered ECH outer extension");
+                reject("missing or unordered ECH outer extension", alert_description::illegal_parameter);
             }
             put(current->first, current->second);
             ++current;
@@ -165,6 +168,11 @@ buffer reconstruct(bytes decrypted, const hello& outer)
     }
     auto body = inner.encode(outer.sid, result);
     hello rebuilt(body);
+    if (rebuilt.get(43).empty())
+    {
+        // RFC 9849 section 7.1: ClientHelloInner offers TLS 1.3, which needs supported_versions.
+        reject("ECH requires TLS 1.3", alert_description::illegal_parameter);
+    }
     reader versions(rebuilt.get(43));
     reader offered(versions.vector(1));
     versions.end();
@@ -174,13 +182,14 @@ buffer reconstruct(bytes decrypted, const hello& outer)
         auto v = offered.integer(2);
         if (v >= 0x0300 && v < 0x0304)
         {
-            reject("legacy TLS version in ECH inner");
+            // RFC 9849 section 7.1.
+            reject("legacy TLS version in ECH inner", alert_description::illegal_parameter);
         }
         tls13 |= v == 0x0304;
     }
     if (!tls13)
     {
-        reject("ECH requires TLS 1.3");
+        reject("ECH requires TLS 1.3", alert_description::illegal_parameter);
     }
     auto message = buffer_of(1);
     vector(message, 3, body);
@@ -533,7 +542,8 @@ std::optional<buffer> ech_frontend::open(bytes client_hello)
     {
         if (context_)
         {
-            reject("missing second ECH extension");
+            // RFC 9849 section 7.1.1.
+            reject("missing second ECH extension", alert_description::missing_extension);
         }
         return {};
     }
@@ -563,7 +573,7 @@ std::optional<buffer> ech_frontend::open(bytes client_hello)
     {
         if (!enc.empty() || kdf != 1 || suite != aead_ || id != id_)
         {
-            reject("invalid second ECH offer");
+            reject("invalid second ECH offer", alert_description::illegal_parameter);
         }
         auto opened = context_->open(aad, ciphertext);
         if (!opened)

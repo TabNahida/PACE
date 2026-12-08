@@ -98,7 +98,11 @@ cancellation.
 - **Certificate policy.** RSA and DSA keys need 2048 bits, EC keys 224 bits, and signatures at least 112 bits of
   security, so SHA-1 signatures fail; trust anchors are exempt. Names match subject alternative names only, never the common name; partial wildcards
   and peer names with a leading dot are not matched. A server that requests client certificates must configure how
-  to verify them; it never uses the system roots by default.
+  to verify them; it never uses the system roots by default. The same applies to TLS 1.3 post-handshake client
+  authentication (`post_handshake_auth`), which both sides must enable. It runs over TCP only, never on an HTTP/2
+  connection (RFC 8740) or over QUIC (RFC 9001), and each request uses a fresh context, so a recorded answer cannot be
+  replayed; a client sends nothing to a server that asks without its consent and bounds requests between application
+  records, as it does KeyUpdates.
 - **Versions and algorithms.** `protocol_version::automatic` negotiates TLS 1.3 or 1.2; QUIC uses TLS 1.3 only.
   TLS 1.3 offers AES-128-GCM, AES-256-GCM and ChaCha20-Poly1305 and the groups X25519MLKEM768, X25519, P-256 and
   P-384. TLS 1.2 is limited to ECDHE with AEAD suites and requires Extended Master Secret; renegotiation and
@@ -215,6 +219,14 @@ Comparisons inside application callbacks, such as a SOCKS5 password check, are t
 - **Sanitizers.** The test suite runs under AddressSanitizer, UndefinedBehaviorSanitizer and LeakSanitizer in CI.
 - **Interoperability.** curl, `openssl s_client`, h2spec in strict mode, h2load and nghttpx run against PACE in CI,
   and the QUIC interop runner's cases against independent implementations run on demand.
+- **TLS conformance.** CI runs BoringSSL's BoGo runner against both roles of PACE TLS: the positive handshakes and
+  the negative families (downgrade and version negotiation, unexpected and malformed messages, trailing data, client
+  authentication, invalid signatures and key shares, renegotiation refusal, ECH decoding and outer extensions, PSK
+  binders, resumption and 0-RTT). The runner checks the alert PACE sends. Cases that need a feature PACE omits on
+  purpose (TLS 1.0 and 1.1, RSA key exchange, session-ID resumption, renegotiation) or where RFC 8446 lets PACE
+  answer differently from BoringSSL are listed with their reasons in `tests/interop/bogo_config.json`. tlsfuzzer runs
+  its TLS 1.3 conformance, fuzzed-record and invalid-message scripts, and TLS 1.3 post-handshake authentication,
+  against the PACE server. See [CI](../contributing/ci.md#tls-conformance).
 - **Static analysis.** clang-tidy runs over every source file; warnings fail the build.
 - **Security reviews.** Before 1.0 the TLS state machine and the QUIC transport had independent reviews, summarized
   below. Defences against the attack classes above (request smuggling, HTTP/2 rapid reset and CONTINUATION floods,

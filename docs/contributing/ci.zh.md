@@ -1,4 +1,4 @@
-<!-- source-hash: 091a45e219d3 -->
+<!-- source-hash: c60b5de9a008 -->
 # 持续集成与架构覆盖
 
 [English](ci.md) · [参与贡献](README.zh.md)
@@ -22,7 +22,7 @@ PACE 的 CI 把原生执行、模拟执行和针对外部 SDK 的编译区分开
 | 静态分析 | `tidy.yml` | 对每个库源文件和改动涉及的行运行 clang-tidy |
 | 文档 | `docs.yml` | 检查译文、结构、链接、参考覆盖面与 README 配图；用 `mkdocs build --strict` 构建站点，启用 GitHub Pages 后从 `main` 发布 |
 | 模糊测试 | `fuzz.yml` | 对协议解析器运行 libFuzzer；在 Linux、macOS 和 Windows 上回放种子语料 |
-| 互通测试 | `interop.yml` | curl、`openssl s_client` 和 h2spec 对接 PACE 服务端 |
+| 互通测试 | `interop.yml` | curl、`openssl s_client` 和 h2spec 对接 PACE 服务端；BoGo 与 tlsfuzzer TLS 一致性测试 |
 | QUIC 互通矩阵 | `quic-interop.yml` | 手动运行 22 个上游用例，对五个固定版本的对端分别执行客户端和服务端测试。每组归档 runner JSON 和用例日志。 |
 | 基准基线 | `baseline.yml` | 手动：为某个版本运行全部基准套件，原始结果作为产物上传 |
 | 网络与运行时性能 | `network-performance.yml`、`runtime-performance.yml` | 手动或在测量分支上：在托管 runner 上做配对比较 |
@@ -156,6 +156,25 @@ NAT 端口变化、多路径切换和 qlog。
 `interop.yml` 构建启用全部协议的 `pace_interop_server`，并对它运行 `tests/interop/run_interop.py`：基于 HTTP/1.1、
 HTTPS、h2c 和 h2 的 curl，`openssl s_client`，以及 h2spec 2.6.0。h2spec 以严格模式运行。
 `tests/interop/peers.json` 固定了互通对端的版本；curl 的 HTTP/3 对端单独构建 nghttp3，HTTP/2 任务运行 h2load 和 nghttpx。
+
+### TLS 一致性
+
+`interop.yml` 的 `native-tls` 任务分别以 OpenSSL 和 AWS-LC 运行 `tests/interop/native_tls.py`：
+
+- **BoGo。** 固定版本的 BoringSSL runner 驱动 `pace_bogo_shim`，运行正向握手和负面用例族：降级、版本协商与最低版本，
+  意外、畸形与带尾随数据的消息，客户端认证与证书验证，无效签名与密钥份额，拒绝重协商，OCSP stapling，ECH（含解码
+  错误与外层扩展），PSK binder，会话恢复，0-RTT，KeyUpdate，HelloRetryRequest 与 ChangeCipherSpec。
+  `tests/interop/bogo-http1-alpn.patch` 让 runner 在启用早期数据的服务端用例中协商 HTTP/1.1，因为 PACE 只在这种情况
+  下接受 TCP 0-RTT。runner 检查结果和 PACE 发出的告警，而不是 BoringSSL 的错误字符串（`-loose-errors`）。
+  `bogo_config.json` 禁用 PACE 按设计不通过的用例，并逐条写明原因；需要 PACE 未实现的 shim 标志的用例报告 SKIP，
+  实际运行的用例必须全部通过。
+- **tlsfuzzer。** 脚本启动 `pace_interop_server`，对其 HTTPS 端点运行 `native_tls.py` 中列出的 TLS 1.3 一致性脚本，
+  并注明排除的探测及原因；`test-tls13-post-handshake-auth` 则针对 `native_pha` 端点运行，这些端点在读到
+  `GET /secret` 后请求客户端证书。tlsfuzzer 的 TLS 1.2 脚本不运行：它们不发送 extended_master_secret，而 PACE 要求它。
+
+在本地运行时，检出 `peers.json` 固定的提交，对 BoringSSL 应用补丁，在虚拟环境中安装 tlsfuzzer 的
+`requirements.txt`，然后运行
+`python tests/interop/native_tls.py <构建目录> --bogo <boringssl>/ssl/test/runner --tlsfuzzer <tlsfuzzer>`。
 
 ## 性能工作流
 

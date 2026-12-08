@@ -498,6 +498,89 @@ TEST_CASE("native TLS interoperates with a libssl server requesting client certi
     }
 }
 
+#ifndef OPENSSL_IS_AWSLC
+// libssl from OpenSSL implements post-handshake authentication in both roles; AWS-LC's does not.
+TEST_CASE("native post-handshake authentication interoperates with libssl in both roles")
+{
+    const auto dir = pace::test::certificates();
+    const auto client_ca = (dir / "client-ca.pem").string();
+    auto handshake = [](peer& other, session& native)
+    {
+        for (unsigned i = 0; i < 12 && !(native.connected() && SSL_is_init_finished(other.ssl.get())); ++i)
+        {
+            const int result = SSL_do_handshake(other.ssl.get());
+            INFO("libssl handshake " << std::string(ERR_error_string(ERR_peek_last_error(), nullptr)));
+            REQUIRE((result == 1 || SSL_get_error(other.ssl.get(), result) == SSL_ERROR_WANT_READ));
+            other.put(native.receive(other.take()).outbound);
+        }
+        REQUIRE(native.connected());
+        REQUIRE(SSL_is_init_finished(other.ssl.get()));
+    };
+    std::array<std::byte, 64> got{};
+    const auto ping = pace::test::bytes_of(1, 0, 2, 3);
+    // A libssl server asks the native client after the handshake.
+    for (bool present : {true, false})
+    {
+        CAPTURE(present);
+        peer other(true, "X25519:P-256", {}, {}, false, nullptr);
+        REQUIRE(SSL_CTX_load_verify_locations(other.ctx.get(), client_ca.c_str(), nullptr) == 1);
+        SSL_set_verify(other.ssl.get(), SSL_VERIFY_PEER | SSL_VERIFY_POST_HANDSHAKE, nullptr);
+        auto cc = client_config();
+        cc.post_handshake_auth = true;
+        if (present)
+        {
+            cc.identity = client_credentials("ecdsa");
+        }
+        auto client = session::client(cc, "localhost");
+        other.put(client.start());
+        handshake(other, client);
+        CHECK(SSL_get0_peer_certificate(other.ssl.get()) == nullptr);
+        REQUIRE(SSL_verify_client_post_handshake(other.ssl.get()) == 1);
+        REQUIRE(
+            SSL_write(other.ssl.get(), ping.data(), static_cast<int>(ping.size())) == static_cast<int>(ping.size())
+        );
+        auto output = client.receive(other.take());
+        CHECK(output.application == ping);
+        other.put(output.outbound);
+        other.put(client.write(ping));
+        REQUIRE(SSL_read(other.ssl.get(), got.data(), got.size()) == static_cast<int>(ping.size()));
+        CHECK((SSL_get0_peer_certificate(other.ssl.get()) != nullptr) == present);
+        CHECK(SSL_get_verify_result(other.ssl.get()) == X509_V_OK);
+    }
+    // A libssl client answers the native server.
+    for (bool present : {true, false})
+    {
+        CAPTURE(present);
+        peer other(false, "X25519:P-256", {}, {}, false, nullptr);
+        SSL_set_post_handshake_auth(other.ssl.get(), 1);
+        if (present)
+        {
+            const auto chain = (dir / "client-ecdsa.pem").string();
+            const auto key = (dir / "client-ecdsa-key.pem").string();
+            REQUIRE(SSL_use_certificate_file(other.ssl.get(), chain.c_str(), SSL_FILETYPE_PEM) == 1);
+            REQUIRE(SSL_use_PrivateKey_file(other.ssl.get(), key.c_str(), SSL_FILETYPE_PEM) == 1);
+        }
+        auto sc = server_config();
+        sc.post_handshake_auth = true;
+        load_verify_file(sc, dir / "client-ca.pem");
+        auto server = session::server(sc);
+        handshake(other, server);
+        REQUIRE(server.post_handshake_auth_available());
+        other.put(server.request_client_certificate());
+        // libssl answers while reading; no application data is pending yet.
+        CHECK(SSL_read(other.ssl.get(), got.data(), got.size()) <= 0);
+        REQUIRE(
+            SSL_write(other.ssl.get(), ping.data(), static_cast<int>(ping.size())) == static_cast<int>(ping.size())
+        );
+        auto output = server.receive(other.take());
+        CHECK(output.application == ping);
+        CHECK_FALSE(server.client_certificate_pending());
+        CHECK(server.peer_verified() == present);
+        CHECK(server.peer_certificates().size() == (present ? 1U : 0U));
+    }
+}
+#endif
+
 #endif
 
 TEST_CASE("native PEM file loaders report missing files and invalid contents")

@@ -66,6 +66,12 @@ public:
         return protection_.has_value();
     }
 
+    // The current traffic secret, which finishes a post-handshake authentication exchange.
+    bytes secret() const noexcept
+    {
+        return secret_;
+    }
+
 private:
     void reset()
     {
@@ -339,7 +345,7 @@ struct session::implementation
     // compatibility ChangeCipherSpec records and empty records in a row, and KeyUpdates (each a key derivation)
     // without application data between them.
     static constexpr unsigned max_empty_records = 32, max_key_updates = 32;
-    unsigned empty_records = 0, key_updates = 0;
+    unsigned empty_records = 0, key_updates = 0, certificate_requests = 0;
 
     void empty_record()
     {
@@ -443,9 +449,11 @@ struct session::implementation
                 tls12->consume(message, outbound);
                 continue;
             }
-            if ((type == 1 || type == 2 || type == 5 || type == 20 || type == 24) && !pending.empty())
+            // A post-handshake Finished changes no keys.
+            if ((type == 1 || type == 2 || type == 5 || (type == 20 && !connected()) || type == 24) && !pending.empty())
             {
-                reject("TLS key transition inside record");
+                // RFC 8446 section 5.1.
+                reject("TLS key transition inside record", wire::alert_description::unexpected_message);
             }
             if (connected())
             {
@@ -453,8 +461,39 @@ struct session::implementation
                 {
                     (void)tls13().receive(encryption_level::application, message);
                 }
+                else if (type == 13 && client_side)
+                {
+                    // Each answer signs: bound the requests between application records, as for KeyUpdate.
+                    if (++certificate_requests > max_key_updates)
+                    {
+                        reject("too many TLS CertificateRequests", alert_description::unexpected_message);
+                    }
+                    // Answer a post-handshake CertificateRequest, unless close_notify already ended our side.
+                    auto answer = tls13().receive_post_handshake(message, write.secret());
+                    if (!local_close)
+                    {
+                        for (const auto& reply : answer)
+                        {
+                            emit(outbound, reply);
+                        }
+                    }
+                }
+                else if (
+                    (type == 11 || type == 15 || type == 20) && !client_side && tls13().client_certificate_pending()
+                )
+                {
+                    (void)tls13().receive_post_handshake(message, read.secret());
+                }
                 else if (type == 24)
                 {
+                    if (tls13().client_certificate_answer_started())
+                    {
+                        // RFC 8446 section 4.6.2: Certificate, CertificateVerify and Finished arrive together.
+                        reject(
+                            "TLS KeyUpdate inside a client authentication answer",
+                            alert_description::unexpected_message
+                        );
+                    }
                     if (message.size() != 5)
                     {
                         reject("malformed TLS KeyUpdate");
@@ -484,10 +523,17 @@ struct session::implementation
             {
                 level = encryption_level::early_data;
             }
+            const bool second_hello = type == 1 && !client_side && tls13().hello_retried();
             auto flight = tls13().receive(level, message);
             if (early_read && type == 5)
             {
                 early_read.reset();
+            }
+            if (second_hello)
+            {
+                // Rejected early data precedes the second ClientHello; nothing after it is skipped.
+                trial = false;
+                trial_probe.reset();
             }
             if (type == 1 && !client_side && tls13().early_data_offered())
             {
@@ -561,9 +607,10 @@ struct session::implementation
         {
             return;
         } // RFC 8446 section 6.1
-        if (!tls12 && type == content_type::change_cipher_spec && saw_hello && partial_handshake.empty() && !connected()
-            && payload.size() == 1 && payload.front() == std::byte{1} && record[1] == std::byte{3}
-            && record[2] == std::byte{3})
+        if (!tls12 && type == content_type::change_cipher_spec && saw_hello && partial_handshake.empty()
+            && !connected()
+            // RFC 8446 section 5.1: legacy_record_version is ignored; middlebox-compatible clients send 0x0301 here.
+            && payload.size() == 1 && payload.front() == std::byte{1} && record[1] == std::byte{3})
         {
             empty_record();
             return;
@@ -628,6 +675,11 @@ struct session::implementation
             type = inner.type;
             payload = decoded;
         }
+        else if (type == content_type::application)
+        {
+            // RFC 8446 section 5: no application data before the keys that protect it.
+            reject("TLS application data before Finished", wire::alert_description::unexpected_message);
+        }
         else if (
             record[1] != std::byte{3}
             || (record[2] != std::byte{3} && (saw_hello || client_side || type != content_type::handshake))
@@ -653,7 +705,7 @@ struct session::implementation
             empty_records = 0;
             if (type == content_type::application)
             {
-                key_updates = 0;
+                key_updates = certificate_requests = 0;
             }
         }
         switch (type)
@@ -743,7 +795,12 @@ struct session::implementation
         try
         {
             auto payload = buffer_of(2, description);
-            if (tls12 || write.installed())
+            if (client_side && early_write && engine && engine->early_data_accepted())
+            {
+                // Before EndOfEarlyData the server reads this client's early data keys.
+                append(prefix, early_write->seal(content_type::alert, payload));
+            }
+            else if (tls12 || write.installed())
             {
                 append(prefix, protect(content_type::alert, payload));
             }
@@ -1224,5 +1281,33 @@ const crypto::certificate_chain& session::peer_certificates() const noexcept
         return empty;
     }
     return impl_->tls12 ? impl_->tls12->peer_certificates() : impl_->tls13().peer_certificates();
+}
+
+bool session::post_handshake_auth_available() const noexcept
+{
+    return impl_ && !impl_->tls12 && impl_->engine && !impl_->failed && !impl_->detached && !impl_->local_close
+           && !impl_->peer_close && impl_->tls13().post_handshake_auth_available();
+}
+
+buffer session::request_client_certificate(client_authentication policy)
+{
+    impl_->usable();
+    if (policy == client_authentication::none)
+    {
+        throw std::invalid_argument("a TLS client certificate request needs request or require");
+    }
+    if (impl_->tls12 || !impl_->engine || impl_->local_close || impl_->peer_close)
+    {
+        throw std::logic_error("TLS post-handshake authentication is unavailable on this connection");
+    }
+    auto message = impl_->tls13().request_client_certificate(policy == client_authentication::require);
+    buffer output;
+    impl_->emit(output, message);
+    return output;
+}
+
+bool session::client_certificate_pending() const noexcept
+{
+    return impl_ && !impl_->tls12 && impl_->engine && impl_->tls13().client_certificate_pending();
 }
 } // namespace pace::tls

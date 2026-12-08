@@ -81,9 +81,9 @@ void add_server_name(config& configuration, std::string_view name, const config&
 
 void validate_client_authentication(const config& configuration)
 {
-    if (configuration.client_auth != client_authentication::none && !configuration.trust
-        && !configuration.certificate_pin && !configuration.spki_pin && !configuration.verify_peer
-        && !configuration.insecure_skip_verify)
+    if ((configuration.client_auth != client_authentication::none || configuration.post_handshake_auth)
+        && !configuration.trust && !configuration.certificate_pin && !configuration.spki_pin
+        && !configuration.verify_peer && !configuration.insecure_skip_verify)
     {
         throw std::invalid_argument(
             "TLS client authentication requires a trust store, a pin, verify_peer or insecure_skip_verify"

@@ -71,6 +71,22 @@ public:
     [[nodiscard]] std::string_view server_name() const noexcept;
     [[nodiscard]] bool peer_verified() const noexcept;
     [[nodiscard]] const crypto::certificate_chain& peer_certificates() const noexcept;
+    /// Server only: whether request_client_certificate() can be called now. Requires a completed TLS 1.3 handshake
+    /// with config::post_handshake_auth, a client that offered post-handshake authentication, a protocol other than
+    /// h2 (RFC 8740), no pending request and no close_notify in either direction.
+    [[nodiscard]] bool post_handshake_auth_available() const noexcept;
+    /// Server only: the records of a post-handshake CertificateRequest (RFC 8446 section 4.6.2). Send them, then
+    /// keep passing the client's records to receive() until client_certificate_pending() is false. Application data
+    /// may arrive before the answer. peer_certificates() and peer_verified() then describe the answer: the verified
+    /// chain, or nothing when the client declined. A certificate that fails the configured verification policy
+    /// fails the session with bad_certificate; with client_authentication::require, so does an answer without a
+    /// certificate, with certificate_required. Throws std::invalid_argument for client_authentication::none and
+    /// std::logic_error unless post_handshake_auth_available().
+    [[nodiscard]] std::vector<std::byte> request_client_certificate(
+        client_authentication policy = client_authentication::request
+    );
+    /// Whether a post-handshake certificate request still awaits the client's Finished.
+    [[nodiscard]] bool client_certificate_pending() const noexcept;
 
 private:
     friend class stream;

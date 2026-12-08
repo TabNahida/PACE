@@ -629,6 +629,54 @@ bool stream::early_data_accepted() const noexcept
     return impl_ && impl_->engine && impl_->engine->early_data_accepted();
 }
 
+bool stream::post_handshake_auth_available() const noexcept
+{
+    return impl_ && impl_->engine && impl_->mode == role::server && impl_->engine->post_handshake_auth_available();
+}
+
+task<bool> stream::request_client_certificate(client_authentication policy)
+{
+    // Application data the client sends before its answer, kept for later reads.
+    constexpr std::size_t held_limit = std::size_t{1} << 20;
+    auto& current = state();
+    implementation::operation op(current, current.reading);
+    current.check(true);
+    if (current.mode != role::server)
+    {
+        throw std::logic_error("only a TLS server requests client certificates");
+    }
+    const auto request = current.protocol().request_client_certificate(policy);
+    std::vector<std::byte> held(current.readable.begin(), current.readable.end());
+    current.readable = {};
+    try
+    {
+        co_await current.send(request);
+        while (current.protocol().client_certificate_pending())
+        {
+            if (current.protocol().peer_closed())
+            {
+                wire::reject("TLS peer closed before answering a certificate request");
+            }
+            (void)co_await current.receive(nullptr, nullptr, nullptr, true);
+            if (current.readable.size() > held_limit - held.size())
+            {
+                wire::reject("TLS client sent too much data before its certificate");
+            }
+            held.insert(held.end(), current.readable.begin(), current.readable.end());
+            current.readable = {};
+        }
+    }
+    catch (...)
+    {
+        close();
+        throw;
+    }
+    recycle_record_buffer(current.pending);
+    current.pending = std::move(held);
+    current.readable = current.pending;
+    co_return !current.protocol().peer_certificates().empty();
+}
+
 tcp::endpoint stream::remote_endpoint() const
 {
     if (!impl_ || !impl_->socket)

@@ -170,6 +170,17 @@ struct config
     // TCP clients only. Called for each ClientHello after its key shares exist and before it enters the
     // transcript and is sent; with ECH it receives the encrypted inner ClientHello.
     std::function<void(client_hello_builder&)> finalize_client_hello{};
+    /// TLS 1.3 post-handshake client authentication (RFC 8446 section 4.6.2), over TCP only.
+    ///
+    /// A client offers it in its ClientHello and answers a server's later CertificateRequest with
+    /// select_client_identity or identity, or with an empty Certificate when neither yields a compatible one. With
+    /// a ClientHello template, the template needs an extension_type::post_handshake_auth slot. A server may call
+    /// session::request_client_certificate or stream::request_client_certificate when the client offered it, and
+    /// verifies the client's certificate under the verification policy of this configuration (trust, a pin,
+    /// verify_peer or insecure_skip_verify). That policy must be set, as for client_auth, or creating the server
+    /// throws std::invalid_argument. Ignored over QUIC (RFC 9001 section 4.4). Never used on an HTTP/2 connection
+    /// (RFC 8740): a client that negotiated h2 fails on a post-handshake CertificateRequest.
+    bool post_handshake_auth = false;
 };
 
 /// Add a retained virtual host. Exact DNS names win over the longest matching wildcard suffix.
@@ -254,6 +265,16 @@ private:
     // A server takes the ECH frontend that already processed its first ClientHello, and the inner hello it opened,
     // so that ClientHello is decrypted once.
     void adopt_ech_frontend(ech_frontend frontend, std::optional<std::vector<std::byte>> inner);
+    // Post-handshake client authentication over TCP (RFC 8446 section 4.6.2), driven by session. `client_secret` is
+    // the client's current application traffic secret.
+    [[nodiscard]] bool post_handshake_auth_available() const noexcept;
+    [[nodiscard]] handshake_message request_client_certificate(bool required);
+    [[nodiscard]] std::vector<handshake_message> receive_post_handshake(
+        std::span<const std::byte> message,
+        std::span<const std::byte> client_secret
+    );
+    [[nodiscard]] bool client_certificate_pending() const noexcept;
+    [[nodiscard]] bool client_certificate_answer_started() const noexcept;
     struct implementation;
     explicit handshake13(std::unique_ptr<implementation> state);
     std::unique_ptr<implementation> impl_;

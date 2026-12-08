@@ -115,6 +115,60 @@ pace::task<void> native_https(pace::tcp::listener& listener, pace::tls::config c
 #endif
 
 #ifdef PACE_HAS_TLS
+// TLS 1.3 post-handshake authentication: a request for /secret asks for a client certificate after the request has
+// arrived (tlsfuzzer's --pha-as-reply), answers 200 when one verified and 403 otherwise; any other path answers 200.
+pace::task<void> native_pha(
+    pace::tcp::listener& listener,
+    pace::tls::config cfg,
+    pace::tls::client_authentication policy
+)
+{
+    for (;;)
+    {
+        auto socket = co_await listener.accept();
+        listener.context().spawn(
+            [](pace::tcp::stream socket,
+               pace::tls::config cfg,
+               pace::tls::client_authentication policy) -> pace::task<void>
+            {
+                try
+                {
+                    pace::tls::stream stream(std::move(socket), std::move(cfg));
+                    co_await stream.handshake();
+                    std::string head;
+                    std::array<char, 4096> buffer{};
+                    while (head.find("\r\n\r\n") == std::string::npos)
+                    {
+                        const auto count = co_await stream.read_some(pace::as_writable_bytes(std::span(buffer)));
+                        if (!count || head.size() + count > 8192)
+                        {
+                            co_return;
+                        }
+                        head.append(buffer.data(), count);
+                    }
+                    std::string status = "200 OK", body = "hello from PACE\n";
+                    if (head.starts_with("GET /secret"))
+                    {
+                        const bool verified = stream.post_handshake_auth_available()
+                                              && co_await stream.request_client_certificate(policy);
+                        status = verified ? "200 OK" : "403 Forbidden";
+                        body = verified ? "client certificate verified\n" : "no client certificate\n";
+                    }
+                    co_await pace::write(
+                        stream,
+                        "HTTP/1.0 " + status + "\r\nContent-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body
+                    );
+                    co_await stream.close_gracefully(std::chrono::seconds(1));
+                }
+                catch (const std::exception& e)
+                {
+                    std::cerr << "Native PHA peer: " << e.what() << '\n';
+                }
+            }(std::move(socket), cfg, policy)
+        );
+    }
+}
+
 // Raw TLS echo: one handshake, then echo bytes until the peer closes.
 pace::task<void> tls_echo(pace::tcp::listener& listener, const pace::tls::config& configuration)
 {
@@ -259,6 +313,24 @@ int main(int argc, char** argv)
             return std::cref(*contexts.back());
         };
         io.spawn(tls_echo(listen("tls_echo"), server_context({})));
+        {
+            // Client certificates for post-handshake authentication chain to client-ca.pem when the directory has
+            // one; otherwise any certificate within its validity period is accepted.
+            pace::tls::config pha;
+            pace::tls::use_certificate_chain(pha, certificate, key);
+            pha.post_handshake_auth = true;
+            pha.tickets = std::make_shared<pace::tls::ticket_keys>();
+            if (std::filesystem::exists(certs / "client-ca.pem"))
+            {
+                pace::tls::load_verify_file(pha, certs / "client-ca.pem");
+            }
+            else
+            {
+                pha.verify_peer = [](const pace::crypto::certificate_chain&) { return true; };
+            }
+            io.spawn(native_pha(listen("native_pha"), pha, pace::tls::client_authentication::request));
+            io.spawn(native_pha(listen("native_pha_required"), pha, pace::tls::client_authentication::require));
+        }
 #ifdef PACE_HAS_HTTP1
         io.spawn(pace::http1::serve(listen("https1"), server_context({"http/1.1"}), respond));
 #endif

@@ -1,4 +1,4 @@
-<!-- source-hash: 385886c044c0 -->
+<!-- source-hash: 78dc85f682c4 -->
 # 安全模型
 
 [English](security.md) · [设计说明](README.zh.md)
@@ -88,7 +88,10 @@ PACE 负责收发 TLS、QUIC、HTTP/1.1、HTTP/2、HTTP/3、WebSocket、DNS 和�
   IP 地址。`insecure_skip_verify` 必须显式设置；即使使用证书或 SPKI 固定或 `verify_peer` 回调，客户端仍会检查名称和叶证书的
   有效期，此时空的对端名称需要设置 `allow_empty_peer_name`。
 - **证书策略。** RSA 与 DSA 密钥至少 2048 位，EC 密钥至少 224 位，签名至少具有 112 位安全强度，因此 SHA-1 签名不予接受；信任锚
-  不受此限。不匹配部分通配符。
+  不受此限。不匹配部分通配符。请求客户端证书的服务端必须配置验证方式，默认从不使用系统信任根；TLS 1.3 握手后客户端认证
+  （`post_handshake_auth`，需双方都开启）同样如此。它只用于 TCP，不用于 HTTP/2 连接（RFC 8740）和 QUIC（RFC 9001）；
+  每次请求使用新的上下文，录下的应答无法重放；客户端不会应答它未同意的请求，并像限制 KeyUpdate 一样限制两条应用
+  记录之间的请求数。
 - **版本与算法。** `protocol_version::automatic` 协商 TLS 1.3 或 1.2；QUIC 只使用 TLS 1.3。TLS 1.3 提供 AES-128-GCM、
   AES-256-GCM 和 ChaCha20-Poly1305，以及 X25519MLKEM768、X25519、P-256、P-384 密钥交换组。TLS 1.2 仅限 ECDHE 加 AEAD
   套件，并要求 Extended Master Secret；不支持重新协商和压缩。支持 TLS 1.3 的服务器会发送 RFC 8446 降级哨兵。
@@ -178,6 +181,12 @@ MAC、令牌和其他秘密值使用 `crypto::constant_time_equal`（提供者�
 - **Sanitizer。** CI 在 AddressSanitizer、UndefinedBehaviorSanitizer 和 LeakSanitizer 下运行测试套件。
 - **互通。** CI 中以 curl、`openssl s_client`、严格模式的 h2spec、h2load 和 nghttpx 对 PACE 进行测试；QUIC interop runner 针对
   其他独立实现的用例按需运行。
+- **TLS 一致性。** CI 用 BoringSSL 的 BoGo runner 测试 PACE TLS 的两种角色：正向握手，以及负面用例族（降级与版本协商、
+  意外与畸形消息、尾随数据、客户端认证、无效签名与密钥份额、拒绝重协商、ECH 解码与外层扩展、PSK binder、会话恢复与
+  0-RTT）。runner 会检查 PACE 发出的告警。需要 PACE 有意不实现的功能（TLS 1.0 与 1.1、RSA 密钥交换、会话 ID 恢复、
+  重协商）的用例，以及 RFC 8446 允许 PACE 与 BoringSSL 作出不同应答的用例，连同原因列在
+  `tests/interop/bogo_config.json` 中。tlsfuzzer 对 PACE 服务端运行 TLS 1.3 一致性、记录模糊和无效消息脚本，以及
+  TLS 1.3 握手后认证。见 [CI](../contributing/ci.zh.md#tls-一致性)。
 - **静态分析。** clang-tidy 检查每个源文件；任何警告都会使构建失败。
 - **安全审查。** 1.0 之前，TLS 状态机和 QUIC 传输层接受了独立审查，总结见下文。针对上述攻击类别（请求走私、HTTP/2 rapid
   reset 与 CONTINUATION 洪泛、QUIC 放大、TLS 降级、开放中继）的防御都有回归测试；修复模糊测试发现的问题时，会把对应输入加入

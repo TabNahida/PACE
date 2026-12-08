@@ -32,6 +32,7 @@ enum class alert_description : std::uint8_t
     decrypt_error = 51,
     protocol_version = 70,
     internal_error = 80,
+    no_renegotiation = 100,
     missing_extension = 109,
     unsupported_extension = 110,
     unrecognized_name = 112,
@@ -156,20 +157,28 @@ inline void extension(buffer& out, std::uint16_t type, bytes value)
 template <typename Visit>
 void extensions(reader& message, Visit visit)
 {
-    reader list(message.vector(2));
+    const auto block = message.vector(2);
+    message.end();
+    // A duplicate makes the whole block malformed (RFC 8446 section 4.2), whatever its first copy says.
+    reader scan(block);
     std::bitset<65536> seen;
-    while (!list.empty())
+    while (!scan.empty())
     {
-        auto type = static_cast<std::uint16_t>(list.integer(2));
+        auto type = static_cast<std::uint16_t>(scan.integer(2));
         if (seen.test(type))
         {
             reject("duplicate TLS extension");
         }
         seen.set(type);
+        scan.vector(2);
+    }
+    reader list(block);
+    while (!list.empty())
+    {
+        auto type = static_cast<std::uint16_t>(list.integer(2));
         auto value = list.vector(2);
         visit(type, value);
     }
-    message.end();
 }
 
 inline bytes text(std::string_view value)

@@ -252,6 +252,27 @@ const client_hello_extension* template_entry(const client_hello_template& layout
     return it == layout.extensions.end() ? nullptr : &*it;
 }
 
+// Whether a ServerHello or HelloRetryRequest message carries supported_versions, which TLS 1.3 requires.
+bool server_hello_has_versions(bytes message)
+{
+    reader probe(message.subspan(4));
+    probe.take(2 + 32);
+    probe.vector(1);
+    probe.take(3);
+    bool found = false;
+    if (!probe.empty())
+    {
+        reader block(probe.vector(2));
+        while (!block.empty())
+        {
+            const bool versions = block.integer(2) == 43;
+            block.vector(2);
+            found = found || versions;
+        }
+    }
+    return found;
+}
+
 // A uniform index below `bound`.
 std::size_t uniform(std::size_t bound)
 {
@@ -323,6 +344,29 @@ struct handshake13::implementation
     std::vector<std::pair<named_group, buffer>> offered_shares;
     bool cookie_echoed = false;
     std::optional<certificate_request_fields> client_request;
+
+    // Post-handshake client authentication over TCP (RFC 8446 section 4.6.2). `post_handshake_offered` records the
+    // client's post_handshake_auth extension, sent or received. When both sides enable it, `post_handshake_base`
+    // keeps the transcript hash through the client Finished, the base of every later exchange.
+    struct post_handshake_exchange
+    {
+        enum class step
+        {
+            certificate,
+            certificate_verify,
+            finished
+        };
+
+        buffer context;
+        bool required = false;
+        step next = step::certificate;
+        crypto::certificate_chain chain;
+        crypto::detail::parsed_certificate leaf{nullptr, X509_free};
+    };
+
+    bool post_handshake_offered = false;
+    std::optional<post_handshake_exchange> post_handshake;
+    std::uint64_t post_handshake_requests = 0;
     bool retried = false;
     std::optional<named_group> retry_group;
     buffer cookie, first_hello_identity;
@@ -347,6 +391,7 @@ struct handshake13::implementation
     buffer transcript;
     using digest_context = std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)>;
     digest_context running_hash{nullptr, EVP_MD_CTX_free};
+    digest_context post_handshake_base{nullptr, EVP_MD_CTX_free};
     std::size_t hashed_bytes = 0;
     crypto::certificate_chain peer_chain;
     resumable_authentication authentication;
@@ -400,6 +445,12 @@ struct handshake13::implementation
             {
                 throw std::invalid_argument("TLS fingerprint has no server_name slot for the client SNI");
             }
+            if (configuration.fingerprint && configuration.post_handshake_auth
+                && !template_entry(*configuration.fingerprint, extension_type::post_handshake_auth))
+            {
+                throw std::invalid_argument("TLS fingerprint has no post_handshake_auth slot");
+            }
+            post_handshake_offered = configuration.post_handshake_auth && !quic_parameters;
         }
         if (client && !configuration.ech_configs.empty())
         {
@@ -419,7 +470,7 @@ struct handshake13::implementation
 
     void configure()
     {
-        if (client_side || requests_client_certificate(configuration))
+        if (client_side || requests_client_certificate(configuration) || configuration.post_handshake_auth)
         {
             prepare_verification(configuration, !client_side);
         }
@@ -584,6 +635,13 @@ struct handshake13::implementation
         buffer{}.swap(transcript);
     }
 
+    static digest_context copy_transcript_hash(const EVP_MD_CTX* source)
+    {
+        digest_context copy(EVP_MD_CTX_new(), EVP_MD_CTX_free);
+        check_digest(copy && EVP_MD_CTX_copy_ex(copy.get(), source) == 1);
+        return copy;
+    }
+
     buffer transcript_hash() const
     {
         if (!running_hash)
@@ -696,6 +754,10 @@ struct handshake13::implementation
         }
         erase(master);
         master.clear();
+        if (post_handshake_offered && (client_side || configuration.post_handshake_auth) && running_hash)
+        {
+            post_handshake_base = copy_transcript_hash(running_hash.get());
+        }
         running_hash.reset();
         hashed_bytes = 0;
     }
@@ -1196,6 +1258,10 @@ struct handshake13::implementation
             extension(extensions, 0, names);
         }
         alpn_extension(extensions, configuration.alpn);
+        if (post_handshake_offered)
+        {
+            extension(extensions, 49, {});
+        }
         if (quic_parameters)
         {
             extension(extensions, 57, *quic_parameters);
@@ -1304,6 +1370,12 @@ struct handshake13::implementation
                 case extension_type::extended_master_secret:
                 case extension_type::signed_certificate_timestamp:
                     out.emplace_back(type, buffer{});
+                    break;
+                case extension_type::post_handshake_auth:
+                    if (post_handshake_offered)
+                    {
+                        out.emplace_back(type, buffer{});
+                    }
                     break;
                 case extension_type::renegotiation_info:
                     out.emplace_back(type, buffer_of(0));
@@ -1606,7 +1678,13 @@ struct handshake13::implementation
         {
             reject("TLS virtual host requires TLS 1.2", wire::alert_description::protocol_version);
         }
-        if (hello.integer(2) != 0x0303)
+        const auto legacy_version = hello.integer(2);
+        if (legacy_version <= 0x0300)
+        {
+            // RFC 8446 appendix D.5: SSL 3.0 or below.
+            reject("TLS ClientHello legacy_version below TLS 1.0", wire::alert_description::protocol_version);
+        }
+        if (legacy_version != 0x0303)
         {
             reject("invalid TLS 1.3 legacy version");
         }
@@ -1614,9 +1692,14 @@ struct handshake13::implementation
         std::ranges::copy(random_field, client_random.begin());
         session_id = copy(hello.vector(1));
         auto offered = list16(hello.vector(2));
-        if (session_id.size() > 32 || (quic_parameters && !session_id.empty()) || !equal(hello.vector(1), buffer_of(0)))
+        if (session_id.size() > 32 || (quic_parameters && !session_id.empty()))
         {
             reject("invalid TLS 1.3 legacy parameters");
+        }
+        if (!equal(hello.vector(1), buffer_of(0)))
+        {
+            // RFC 8446 section 4.1.2: legacy_compression_methods is exactly the null method.
+            reject("invalid TLS 1.3 compression methods", wire::alert_description::illegal_parameter);
         }
         const auto previous_suite = suite;
         suite.reset();
@@ -1641,13 +1724,16 @@ struct handshake13::implementation
         bool dhe = false;
         bool psk_modes = false;
         bool psk_seen = false;
+        bool groups_sent = false;
+        bool shares_sent = false;
         extensions(
             hello,
             [&](std::uint16_t type, bytes value)
             {
                 if (psk_seen)
                 {
-                    reject("pre_shared_key must be last");
+                    // RFC 8446 section 4.2.11.
+                    reject("pre_shared_key must be last", wire::alert_description::illegal_parameter);
                 }
                 psk_seen = type == 41;
                 reader ext(value);
@@ -1753,6 +1839,7 @@ struct handshake13::implementation
                         break;
                     case 10:
                         supported = list16(ext.vector(2));
+                        groups_sent = true;
                         break;
                     case 13:
                         sigs = list16(ext.vector(2));
@@ -1762,6 +1849,7 @@ struct handshake13::implementation
                         return;
                     case 51:
                     {
+                        shares_sent = true;
                         reader entries(ext.vector(2));
                         while (!entries.empty())
                         {
@@ -1780,22 +1868,37 @@ struct handshake13::implementation
                             remote_parameters = copy(value);
                         }
                         return;
+                    case 49:
+                        // RFC 9001 section 4.4: QUIC servers never request post-handshake authentication.
+                        post_handshake_offered = !quic_parameters;
+                        break;
                     default:
                         return;
                 }
                 ext.end();
             }
         );
-        if (early_offered && offer.entries.empty())
-        {
-            reject("early data without PSK");
-        }
+        // Early data without a PSK cannot be accepted. RFC 8446 section 4.2.10 lets the server skip it as rejected
+        // early data, which the record layer does within its bound.
         if (!offer.entries.empty() && !psk_modes)
         {
             // RFC 8446 section 4.2.9.
             reject("TLS PSK without psk_key_exchange_modes", wire::alert_description::missing_extension);
         }
-        if (!tls13 || !suite || sigs.empty() || (quic_parameters && !remote_parameters))
+        if (!tls13)
+        {
+            // A TLS 1.3-only server: RFC 8446 section 4.2.1.
+            reject("TLS client does not offer TLS 1.3", wire::alert_description::protocol_version);
+        }
+        if (groups_sent != shares_sent)
+        {
+            // RFC 8446 section 9.2: supported_groups and key_share come together.
+            reject(
+                "TLS supported_groups without key_share, or the reverse",
+                wire::alert_description::missing_extension
+            );
+        }
+        if (!suite || sigs.empty() || (quic_parameters && !remote_parameters))
         {
             reject("missing common TLS parameters", wire::alert_description::handshake_failure);
         }
@@ -1911,7 +2014,7 @@ struct handshake13::implementation
             }
             selected_signature = *scheme;
         }
-        auto agreement = key_exchange::accept(*g, keys.at(*g));
+        auto agreement = with_peer_share([&] { return key_exchange::accept(*g, keys.at(*g)); });
         record(message);
         auto body = buffer_of(3, 3);
         std::array<std::byte, 32> random{};
@@ -2037,7 +2140,14 @@ struct handshake13::implementation
         bool retry = equal(hello.take(32), retry_random);
         if (retry && retried)
         {
-            reject("repeated HelloRetryRequest", wire::alert_description::illegal_parameter);
+            // RFC 8446 section 4.1.4.
+            reject("repeated HelloRetryRequest", wire::alert_description::unexpected_message);
+        }
+        if (!server_hello_has_versions(message))
+        {
+            // RFC 8446 section 4.2.1: without supported_versions the server chose TLS 1.2 or older, which this client
+            // did not offer.
+            reject("TLS server selected a version below 1.3", wire::alert_description::protocol_version);
         }
         if (!equal(hello.vector(1), session_id))
         {
@@ -2137,9 +2247,14 @@ struct handshake13::implementation
         );
         if (retry)
         {
-            if (!tls13 || (!retry_group && cookie.empty()))
+            if (!tls13)
             {
-                reject("empty TLS retry request");
+                reject("TLS retry request without TLS 1.3");
+            }
+            if (!retry_group && cookie.empty())
+            {
+                // RFC 8446 section 4.1.4: a retry request that would not change the ClientHello.
+                reject("empty TLS retry request", wire::alert_description::illegal_parameter);
             }
             if (retry_group)
             {
@@ -2181,7 +2296,7 @@ struct handshake13::implementation
                 transcript = std::move(outer_hello);
             }
         }
-        auto shared = agree(selected_group, remote);
+        auto shared = with_peer_share([&] { return agree(selected_group, remote); });
         shares.clear();
         x25519_from_hybrid = false;
         record(message);
@@ -2214,7 +2329,14 @@ struct handshake13::implementation
                     case 20:
                         reject("unsolicited server certificate type", wire::alert_description::unsupported_extension);
                     case 0:
-                        if (offered_sni.empty() || !value.empty())
+                        if (offered_sni.empty())
+                        {
+                            reject(
+                                "unsolicited TLS SNI acknowledgement",
+                                wire::alert_description::unsupported_extension
+                            );
+                        }
+                        if (!value.empty())
                         {
                             reject("invalid SNI acknowledgement");
                         }
@@ -2222,9 +2344,13 @@ struct handshake13::implementation
                     case 16:
                     {
                         auto names = protocols(value);
-                        if (names.size() != 1 || !contains(configuration.alpn, names.front()))
+                        if (configuration.alpn.empty())
                         {
                             reject("unsolicited TLS ALPN", wire::alert_description::unsupported_extension);
+                        }
+                        if (names.size() != 1 || !contains(configuration.alpn, names.front()))
+                        {
+                            reject("TLS ALPN selection was not offered", wire::alert_description::illegal_parameter);
                         }
                         selected_alpn = std::move(names.front());
                         break;
@@ -2237,20 +2363,32 @@ struct handshake13::implementation
                         break;
                     }
                     case 42:
-                        if (!early_offered || !resumed || retried || !value.empty()
-                            || negotiated() != resumed_ticket(configuration).cipher_suite)
+                        if (!early_offered || !resumed || retried || !value.empty())
                         {
                             reject(
                                 "unsolicited TLS early data acknowledgement",
                                 wire::alert_description::unsupported_extension
                             );
                         }
+                        // The server now reads early data keys, which also protect an alert until EndOfEarlyData.
                         early_accepted = true;
+                        if (negotiated() != resumed_ticket(configuration).cipher_suite)
+                        {
+                            // RFC 8446 section 4.2.10: early data needs the ticket's cipher suite.
+                            reject(
+                                "TLS early data accepted with another cipher",
+                                wire::alert_description::illegal_parameter
+                            );
+                        }
                         break;
                     case 0xfe0d:
                         if (ech && !ech_rejected)
                         {
-                            reject("ECH retry_configs after acceptance");
+                            // RFC 9849 section 6.1.4.
+                            reject(
+                                "ECH retry_configs after acceptance",
+                                wire::alert_description::unsupported_extension
+                            );
                         }
                         select_ech(value);
                         if (ech_rejected)
@@ -2350,7 +2488,11 @@ struct handshake13::implementation
         }
     }
 
-    void send_client_certificate(flight& output, const certificate_request_fields& request)
+    void send_client_certificate(
+        flight& output,
+        const certificate_request_fields& request,
+        encryption_level level = encryption_level::handshake
+    )
     {
         auto selected = choose_client_certificate(configuration, request.view(), signatures);
         buffer chain;
@@ -2365,14 +2507,169 @@ struct handshake13::implementation
         buffer body;
         vector(body, 1, request.context);
         vector(body, 3, chain);
-        output.push_back(emit(encryption_level::handshake, 11, body));
+        output.push_back(emit(level, 11, body));
         if (selected)
         {
             body.clear();
             integer(body, 2, static_cast<std::uint16_t>(selected->scheme));
             vector(body, 2, selected->identity->sign(selected->scheme, signed_message(true)));
-            output.push_back(emit(encryption_level::handshake, 15, body));
+            output.push_back(emit(level, 15, body));
         }
+    }
+
+    // RFC 8446 section 4.4.1: each post-handshake exchange hashes its own messages after the handshake transcript.
+    void start_post_handshake_transcript()
+    {
+        running_hash = copy_transcript_hash(post_handshake_base.get());
+        hashed_bytes = 0;
+    }
+
+    bool post_handshake_usable() const noexcept
+    {
+        // RFC 8740 section 3: never on HTTP/2.
+        return state == phase::connected && post_handshake_base && selected_alpn != "h2";
+    }
+
+    handshake_message request_client_certificate(bool required)
+    {
+        if (client_side || !post_handshake_usable() || post_handshake)
+        {
+            throw std::logic_error(
+                client_side      ? "only a TLS server requests client certificates"
+                : post_handshake ? "a TLS client certificate request is already pending"
+                                 : "TLS post-handshake authentication is unavailable on this connection"
+            );
+        }
+        auto& exchange = post_handshake.emplace();
+        exchange.required = required;
+        // RFC 8446 section 4.3.2: unique within the connection.
+        const auto sequence = ++post_handshake_requests;
+        integer(exchange.context, 4, static_cast<std::uint32_t>(sequence >> 32));
+        integer(exchange.context, 4, static_cast<std::uint32_t>(sequence));
+        buffer request_extensions;
+        algorithm_extension(request_extensions, 13, signatures);
+        certificate_signature_extension(request_extensions);
+        buffer body;
+        vector(body, 1, exchange.context);
+        vector(body, 2, request_extensions);
+        start_post_handshake_transcript();
+        return emit(encryption_level::application, 13, body);
+    }
+
+    // The client's answer to a post-handshake CertificateRequest, finished with its current application traffic
+    // secret.
+    flight answer_certificate_request(bytes message, reader& in, bytes client_secret)
+    {
+        if (!post_handshake_base)
+        {
+            reject("unsolicited post-handshake TLS CertificateRequest", wire::alert_description::unexpected_message);
+        }
+        if (selected_alpn == "h2")
+        {
+            reject("TLS post-handshake authentication on HTTP/2", wire::alert_description::unexpected_message);
+        }
+        const auto request = read_certificate_request13(in, true);
+        start_post_handshake_transcript();
+        record(message);
+        flight output;
+        send_client_certificate(output, request, encryption_level::application);
+        output.push_back(emit(encryption_level::application, 20, finished(client_secret)));
+        running_hash.reset();
+        return output;
+    }
+
+    // `exchange` is *post_handshake, which the Finished clears.
+    void accept_client_authentication(
+        post_handshake_exchange& exchange,
+        std::uint8_t type,
+        bytes message,
+        reader& in,
+        bytes client_secret
+    )
+    {
+        using step = post_handshake_exchange::step;
+        if (exchange.next == step::certificate && type == 11)
+        {
+            buffer ignored;
+            wire::read_certificate_message(in, {}, exchange.chain, ignored, nullptr, exchange.context);
+            if (exchange.chain.empty())
+            {
+                if (exchange.required)
+                {
+                    reject("client certificate required", wire::alert_description::certificate_required);
+                }
+                exchange.next = step::finished;
+            }
+            else
+            {
+                exchange.leaf = parse_peer_leaf(exchange.chain);
+                authenticate_client(configuration, exchange.chain, exchange.leaf.get());
+                exchange.next = step::certificate_verify;
+            }
+            record(message);
+        }
+        else if (exchange.next == step::certificate_verify && type == 15)
+        {
+            auto scheme = static_cast<signature_scheme>(in.integer(2));
+            auto sig = in.vector(2);
+            in.end();
+            if (!contains(signatures, scheme))
+            {
+                reject("unoffered TLS CertificateVerify scheme", wire::alert_description::illegal_parameter);
+            }
+            if (!crypto::detail::verify_handshake_signature(
+                    exchange.leaf.get(),
+                    scheme,
+                    signed_message(true),
+                    sig,
+                    false
+                ))
+            {
+                reject("invalid TLS CertificateVerify", wire::alert_description::decrypt_error);
+            }
+            exchange.next = step::finished;
+            record(message);
+        }
+        else if (exchange.next == step::finished && type == 20)
+        {
+            if (message.size() != 4 + hash_size(algorithm()))
+            {
+                reject("invalid TLS Finished length");
+            }
+            if (!equal(message.subspan(4), finished(client_secret)))
+            {
+                reject("invalid TLS Finished", wire::alert_description::decrypt_error);
+            }
+            peer_chain = std::move(exchange.chain);
+            running_hash.reset();
+            post_handshake.reset();
+        }
+        else
+        {
+            reject("unexpected TLS post-handshake message", wire::alert_description::unexpected_message);
+        }
+    }
+
+    flight receive_post_handshake(bytes message, bytes client_secret)
+    {
+        reader frame(message);
+        const auto type = static_cast<std::uint8_t>(frame.integer(1));
+        reader in(frame.vector(3));
+        frame.end();
+        if (state != phase::connected || message.size() > handshake_message_limit(type))
+        {
+            reject("unexpected TLS post-handshake message", wire::alert_description::unexpected_message);
+        }
+        if (client_side && type == 13)
+        {
+            return answer_certificate_request(message, in, client_secret);
+        }
+        if (!client_side && post_handshake)
+        {
+            accept_client_authentication(*post_handshake, type, message, in, client_secret);
+            return {};
+        }
+        reject("unexpected TLS post-handshake message", wire::alert_description::unexpected_message);
     }
 
     flight consume(encryption_level level, bytes message)
@@ -2390,17 +2687,22 @@ struct handshake13::implementation
         {
             reject("post-handshake client authentication is unsupported", wire::alert_description::unexpected_message);
         }
-        if (state == phase::early_end && type == 5 && level == encryption_level::early_data && in.empty())
+        if (state == phase::early_end && type == 5 && level == encryption_level::early_data)
         {
+            in.end(); // EndOfEarlyData has an empty body.
             record(message);
             state = phase::client_finished;
             return {};
         }
         const bool initial = state == phase::client_hello || state == phase::server_hello;
-        if (level != (initial ? encryption_level::initial : encryption_level::handshake)
-            || message.size() > handshake_message_limit(type))
+        if (message.size() > handshake_message_limit(type))
         {
-            reject("invalid TLS handshake level or message size");
+            reject("TLS handshake message too large");
+        }
+        if (level != (initial ? encryption_level::initial : encryption_level::handshake))
+        {
+            // A message under the wrong keys, such as anything but EndOfEarlyData under early data keys.
+            reject("TLS handshake message at the wrong encryption level", wire::alert_description::unexpected_message);
         }
         if (state == phase::client_hello && type == 1)
         {
@@ -2504,6 +2806,10 @@ struct handshake13::implementation
         }
         else if ((state == phase::server_finished || state == phase::client_finished) && type == 20)
         {
+            if (message.size() != 4 + hash_size(algorithm()))
+            {
+                reject("invalid TLS Finished length"); // RFC 8446 section 4.4.4: Hash.length bytes.
+            }
             if (!equal(message.subspan(4), finished(client_side ? server_hs : client_hs)))
             {
                 reject("invalid TLS Finished", wire::alert_description::decrypt_error);
@@ -2740,6 +3046,44 @@ std::string_view handshake13::server_name() const noexcept
 std::string_view handshake13::selected_protocol() const noexcept
 {
     return impl_ ? std::string_view(impl_->selected_alpn) : std::string_view{};
+}
+
+bool handshake13::post_handshake_auth_available() const noexcept
+{
+    return impl_ && !impl_->client_side && impl_->post_handshake_usable() && !impl_->post_handshake;
+}
+
+handshake_message handshake13::request_client_certificate(bool required)
+{
+    if (!impl_)
+    {
+        throw std::logic_error("moved-from TLS handshake");
+    }
+    return impl_->request_client_certificate(required);
+}
+
+flight handshake13::receive_post_handshake(bytes message, bytes client_secret)
+{
+    try
+    {
+        return impl_->receive_post_handshake(message, client_secret);
+    }
+    catch (...)
+    {
+        impl_->state = phase::failed;
+        throw;
+    }
+}
+
+bool handshake13::client_certificate_pending() const noexcept
+{
+    return impl_ && impl_->post_handshake.has_value();
+}
+
+bool handshake13::client_certificate_answer_started() const noexcept
+{
+    return impl_ && impl_->post_handshake
+           && impl_->post_handshake->next != implementation::post_handshake_exchange::step::certificate;
 }
 
 bool handshake13::peer_verified() const noexcept

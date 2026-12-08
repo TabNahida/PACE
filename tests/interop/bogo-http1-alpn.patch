@@ -1,28 +1,6 @@
---- a/ssl/test/runner/tls13_tests.go
-+++ b/ssl/test/runner/tls13_tests.go
-@@ -632,13 +632,19 @@
- 		config: Config{
- 			MaxVersion: VersionTLS13,
- 			MinVersion: VersionTLS13,
-+			NextProtos: []string{"http/1.1"},
- 		},
- 		messageCount:  2,
- 		resumeSession: true,
- 		earlyData:     true,
- 		flags: []string{
-+			"-select-alpn", "http/1.1",
- 			"-on-initial-expect-early-data-reason", "no_session_offered",
- 			"-on-resume-expect-early-data-reason", "accept",
-+		},
-+		expectations: connectionExpectations{
-+			nextProto:     "http/1.1",
-+			nextProtoType: alpn,
- 		},
- 	})
- 
 --- a/ssl/test/runner/ech_tests.go
 +++ b/ssl/test/runner/ech_tests.go
-@@ -821,7 +821,7 @@
+@@ -821,7 +821,7 @@ read ack
  		// TODO(crbug.com/381113363): Enable these tests for DTLS once we
  		// support early data in DTLS 1.3.
  		if protocol != dtls {
@@ -31,7 +9,7 @@
  				testType: serverTest,
  				protocol: protocol,
  				name:     prefix + "ECH-Server-EarlyData",
-@@ -840,7 +840,14 @@
+@@ -840,7 +840,14 @@ read ack
  				expectations: connectionExpectations{
  					echAccepted: true,
  				},
@@ -47,3 +25,47 @@
  			testCases = append(testCases, testCase{
  				testType: serverTest,
  				protocol: protocol,
+--- a/ssl/test/runner/runner.go
++++ b/ssl/test/runner/runner.go
+@@ -1730,6 +1730,18 @@ func runTest(dispatcher *shimDispatcher, statusChan chan statusMsg, test *testCa
+ 		}
+ 	}
+ 
++	// PACE servers accept 0-RTT over TCP only on HTTP/1.1 connections, so offer and select it
++	// wherever a server test enables early data without choosing a protocol itself.
++	if test.protocol == tls && test.testType == serverTest && len(test.config.NextProtos) == 0 &&
++		(test.earlyData || slices.Contains(test.flags, "-enable-early-data")) &&
++		!slices.Contains(test.flags, "-select-alpn") {
++		flags = append(flags, "-select-alpn", "http/1.1")
++		test.config.NextProtos = []string{"http/1.1"}
++		if test.resumeConfig != nil && len(test.resumeConfig.NextProtos) == 0 {
++			test.resumeConfig.NextProtos = []string{"http/1.1"}
++		}
++	}
++
+ 	if test.earlyData {
+ 		if !test.resumeSession {
+ 			panic("earlyData set without resumeSession in " + test.name)
+--- a/ssl/test/runner/tls13_tests.go
++++ b/ssl/test/runner/tls13_tests.go
+@@ -632,14 +632,20 @@ func addTLS13HandshakeTests() {
+ 		config: Config{
+ 			MaxVersion: VersionTLS13,
+ 			MinVersion: VersionTLS13,
++			NextProtos: []string{"http/1.1"},
+ 		},
+ 		messageCount:  2,
+ 		resumeSession: true,
+ 		earlyData:     true,
+ 		flags: []string{
++			"-select-alpn", "http/1.1",
+ 			"-on-initial-expect-early-data-reason", "no_session_offered",
+ 			"-on-resume-expect-early-data-reason", "accept",
+ 		},
++		expectations: connectionExpectations{
++			nextProto:     "http/1.1",
++			nextProtoType: alpn,
++		},
+ 	})
+ 
+ 	// The above tests the most recent ticket. Additionally test that 0-RTT

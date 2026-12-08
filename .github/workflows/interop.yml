@@ -353,11 +353,13 @@ jobs:
           repository: tlsfuzzer/tlsfuzzer
           ref: 51aad6e9ae42f5b045fa9b76129fe0746631784d
           path: interop-deps/tlsfuzzer
-      - name: Check full and resumed Go connections, BoGo and tlsfuzzer
+      # BoGo runs the positive handshakes and the negative families, with bogo_config.json's reasoned exclusions;
+      # tlsfuzzer runs the TLS 1.3 conformance scripts and post-handshake authentication (native_tls.py).
+      - name: Check Go connections, BoGo positive and negative cases, and tlsfuzzer
         run: |
           binaries=build/linux/x86_64/debug
           go run tests/interop/go_tls_peer.go "$binaries/pace_bogo_shim" tests/certs
-          # PACE's TCP server enables 0-RTT only with HTTP/1.1 ALPN.
+          # PACE's TCP server enables 0-RTT only with HTTP/1.1 ALPN; the patch negotiates it in early data tests.
           git -C interop-deps/boringssl apply "$PWD/tests/interop/bogo-http1-alpn.patch"
           python3 -m venv "$RUNNER_TEMP/tls-peers"
           "$RUNNER_TEMP/tls-peers/bin/pip" install -r interop-deps/tlsfuzzer/requirements.txt

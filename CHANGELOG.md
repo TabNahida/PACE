@@ -29,6 +29,38 @@
 - QUIC's protocol core no longer performs I/O: the engine drives it with datagrams, timers and application commands,
   and tests run two cores against each other over a simulated network with a virtual clock, loss, reordering and
   duplication. QUIC frames have one type each. The API and the behaviour on the wire are unchanged.
+- TLS 1.3 post-handshake client authentication (RFC 8446 §4.6.2). `tls::config::post_handshake_auth` makes a
+  client offer it and answer a later CertificateRequest, and lets a server ask after the handshake:
+  `stream::request_client_certificate()` sends the request and returns whether a certificate verified under the
+  configured policy; `session::request_client_certificate()` and `client_certificate_pending()` do the same for
+  the sans-I/O session, and `post_handshake_auth_available()` reports whether the client offered it. Over TCP only,
+  never on HTTP/2 (RFC 8740) or QUIC (RFC 9001). `tls::extension_type::post_handshake_auth` places the extension in
+  a ClientHello template; a template that listed code point 49 itself now sends it only with the flag set.
+- The native TLS interop job runs the negative BoGo families (downgrade and version negotiation, unexpected and
+  malformed messages, client authentication, signatures, key shares, renegotiation refusal, OCSP, ECH decoding and
+  outer extensions, PSK binders, resumption and 0-RTT) and more tlsfuzzer scripts, including TLS 1.3
+  post-handshake authentication. `tests/interop/bogo_config.json` lists the cases PACE answers differently by
+  design, with reasons.
+- TLS answers malformed peers with the alerts the RFCs name. A key share that is not a valid point is
+  `illegal_parameter` (it was `internal_error`). A key change that does not end its record, a second
+  HelloRetryRequest and a handshake message under the wrong keys are `unexpected_message`, and plaintext
+  application data during the handshake too. A HelloRetryRequest that changes nothing, `pre_shared_key` that is
+  not last, PSK identity and binder counts that differ, a TLS 1.3 ClientHello with a compression method other than
+  null, an unoffered ALPN selection and early data accepted under another cipher suite are `illegal_parameter`. A TLS 1.3-only endpoint facing TLS 1.2 or a ClientHello
+  `legacy_version` of SSL 3.0 or below gets `protocol_version`; `supported_groups` without `key_share` (or the
+  reverse) gets `missing_extension`. An unsolicited `server_name` acknowledgement is `unsupported_extension`, a
+  Finished or EndOfEarlyData of the wrong length and an empty PSK binder list are `decode_error`, and a protected
+  record whose plaintext can only exceed the limit is `record_overflow` (it was `bad_record_mac`). A repeated
+  extension is `decode_error` whatever its first copy says. TLS 1.2 refuses renegotiation with `no_renegotiation`
+  instead of `unexpected_message`.
+- An ECH server answers a ClientHelloInner with bad padding, a bad `ech_outer_extensions` list, no inner ECH
+  extension or no TLS 1.3 with `illegal_parameter`, and a second ClientHello without ECH after accepting it with
+  `missing_extension` (RFC 9849); a client rejects `retry_configs` after acceptance with `unsupported_extension`.
+- A TLS 1.3 server skips early data offered without a PSK as rejected early data instead of failing the handshake
+  (RFC 8446 §4.2.10), and stops skipping undecryptable records once the second ClientHello after a
+  HelloRetryRequest has arrived. A compatibility ChangeCipherSpec is dropped whatever its legacy record version, as
+  RFC 8446 §5.1 says to ignore that field. A client whose server accepted early data protects an alert with its early traffic keys
+  until EndOfEarlyData, which the server is still reading.
 
 ## 1.0.0 — 2026-12-08
 

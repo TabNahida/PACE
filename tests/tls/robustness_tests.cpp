@@ -1263,7 +1263,7 @@ TEST_CASE("a TLS 1.2 server rejects a client certificate without CertificateVeri
 TEST_CASE("TLS rejects a HelloRequest or a ClientHello after the handshake")
 {
     const auto hello_request = wire::framed(0, {});
-    // TLS 1.2 renegotiation, which PACE does not implement in either role.
+    // TLS 1.2 renegotiation, which PACE does not implement in either role: no_renegotiation (RFC 5246 7.2.2).
     {
         auto offer = session::client(client_config(), "localhost");
         const auto client_hello = plaintext_flight(offer.start()).messages.at(0);
@@ -1272,11 +1272,11 @@ TEST_CASE("TLS rejects a HelloRequest or a ClientHello after the handshake")
         CHECK(pair.server.receive(pair.from_client->seal(content_type::application, ping)).application == ping);
         CHECK(
             alert_of([&] { (void)pair.server.receive(pair.from_client->seal(content_type::handshake, client_hello)); })
-            == alert_description::unexpected_message
+            == alert_description::no_renegotiation
         );
         CHECK(
             alert_of([&] { (void)pair.client.receive(pair.from_server->seal(content_type::handshake, hello_request)); })
-            == alert_description::unexpected_message
+            == alert_description::no_renegotiation
         );
     }
     // TLS 1.3 has neither message after the handshake (RFC 8446 section 4.6).
@@ -1506,33 +1506,40 @@ TEST_CASE("an ECH server rebuilds a ClientHelloInner that refers to the outer he
         CHECK(seen == expected.message());
     }
     // What a reference list may not do. Each hello decrypts; the reconstruction rejects it.
+    // RFC 9849 sections 5.1 and 7.1 make a bad reference list or inner hello illegal_parameter; a list that does
+    // not parse is decode_error.
     auto rejected = [&](const extension_list& inner_list, const extension_list& outer_list)
     {
         ech_frontend frontend(keys);
         const auto sealed = sealed_hello(keys, plain, inner_list, outer_list);
-        return alert_of([&] { (void)frontend.open(sealed); }).has_value();
+        return alert_of([&] { (void)frontend.open(sealed); });
     };
-    CHECK_FALSE(rejected(with_references(references), outer));
-    CHECK(rejected(with_references({}), outer)); // An empty list.
+    constexpr auto illegal = alert_description::illegal_parameter;
+    CHECK_FALSE(rejected(with_references(references), outer).has_value());
+    CHECK(rejected(with_references({}), outer) == alert_description::decode_error); // An empty list.
     buffer reversed;
     for (std::size_t i = references.size(); i > 0; i -= 2)
     {
         wire::append(reversed, bytes(references).subspan(i - 2, 2));
     }
-    CHECK(rejected(with_references(reversed), outer)); // Not in the outer hello's order.
+    CHECK(rejected(with_references(reversed), outer) == illegal); // Not in the outer hello's order.
     auto twice = references;
     wire::append(twice, bytes(references).last(2));
-    CHECK(rejected(with_references(twice), outer));                            // The same extension twice.
-    CHECK(rejected(with_references(pace::test::bytes_of(0xfe, 0x0d)), outer)); // The ECH extension itself.
-    CHECK(rejected(with_references(pace::test::bytes_of(0xfd, 0x00)), outer)); // ech_outer_extensions itself.
-    CHECK(rejected(with_references(pace::test::bytes_of(0x7a, 0x7a)), outer)); // Not in the outer hello.
+    CHECK(rejected(with_references(twice), outer) == illegal);                            // The same extension twice.
+    CHECK(rejected(with_references(pace::test::bytes_of(0xfe, 0x0d)), outer) == illegal); // The ECH extension.
+    CHECK(rejected(with_references(pace::test::bytes_of(0xfd, 0x00)), outer) == illegal); // Itself.
+    CHECK(rejected(with_references(pace::test::bytes_of(0x7a, 0x7a)), outer) == illegal); // Not in the outer hello.
     auto odd = references;
     odd.pop_back();
-    CHECK(rejected(with_references(odd), outer)); // Half a reference.
+    CHECK(rejected(with_references(odd), outer) == alert_description::decode_error); // Half a reference.
     // An extension both present in the inner hello and copied from the outer one.
     auto duplicated = with_references(references);
     duplicated.insert(duplicated.begin(), outer.at(1));
-    CHECK(rejected(duplicated, outer));
+    CHECK(rejected(duplicated, outer) == illegal);
+    // An inner hello without the inner ECH extension.
+    auto untagged = with_references(references);
+    std::erase_if(untagged, [](const auto& entry) { return entry.first == 0xfe0d; });
+    CHECK(rejected(untagged, outer) == illegal);
     // Without supported_versions the rebuilt hello does not offer TLS 1.3.
     auto old = outer;
     std::erase_if(old, [](const auto& e) { return e.first == 43; });
@@ -1544,5 +1551,481 @@ TEST_CASE("an ECH server rebuilds a ClientHelloInner that refers to the outer he
             wire::integer(fewer, 2, type);
         }
     }
-    CHECK(rejected(with_references(fewer), old));
+    CHECK(rejected(with_references(fewer), old) == illegal);
+}
+
+namespace
+{
+// A ServerHello or HelloRetryRequest split into its fields, to forge variants of a real one.
+struct parsed_server_hello
+{
+    buffer head; // legacy_version, random, session ID, cipher suite and compression method.
+    std::vector<std::pair<std::uint16_t, buffer>> extensions;
+
+    explicit parsed_server_hello(bytes message)
+    {
+        wire::reader frame(message);
+        REQUIRE(frame.integer(1) == 2);
+        wire::reader body(frame.vector(3));
+        frame.end();
+        const auto start = body.remaining();
+        body.take(2 + 32);
+        body.vector(1);
+        body.take(3);
+        head = wire::copy(message.subspan(4, start - body.remaining()));
+        wire::reader entries(body.vector(2));
+        body.end();
+        while (!entries.empty())
+        {
+            const auto type = static_cast<std::uint16_t>(entries.integer(2));
+            extensions.emplace_back(type, wire::copy(entries.vector(2)));
+        }
+    }
+
+    buffer* find(std::uint16_t type)
+    {
+        auto it = std::ranges::find(extensions, type, &std::pair<std::uint16_t, buffer>::first);
+        return it == extensions.end() ? nullptr : &it->second;
+    }
+
+    [[nodiscard]] buffer message() const
+    {
+        buffer body = head;
+        buffer list;
+        for (const auto& [type, value] : extensions)
+        {
+            wire::extension(list, type, value);
+        }
+        wire::vector(body, 2, list);
+        return wire::framed(2, body);
+    }
+};
+
+// An EncryptedExtensions message with `edit` applied to its extension list.
+buffer edited_extensions(bytes message, const std::function<void(std::vector<std::pair<std::uint16_t, buffer>>&)>& edit)
+{
+    wire::reader frame(message);
+    REQUIRE(frame.integer(1) == 8);
+    wire::reader body(frame.vector(3));
+    wire::reader entries(body.vector(2));
+    std::vector<std::pair<std::uint16_t, buffer>> list;
+    while (!entries.empty())
+    {
+        const auto type = static_cast<std::uint16_t>(entries.integer(2));
+        list.emplace_back(type, wire::copy(entries.vector(2)));
+    }
+    edit(list);
+    buffer encoded;
+    for (const auto& [type, value] : list)
+    {
+        wire::extension(encoded, type, value);
+    }
+    buffer rebuilt;
+    wire::vector(rebuilt, 2, encoded);
+    return wire::framed(8, rebuilt);
+}
+
+// The alert a client fails with when its server's first flight is edited by `edit`.
+std::optional<alert_description> client_alert(
+    config cc,
+    config sc,
+    const std::function<void(std::vector<handshake_message>&)>& edit
+)
+{
+    auto client = handshake13::client(std::move(cc), "localhost");
+    auto server = handshake13::server(std::move(sc));
+    const auto hello = client.start();
+    auto flight = server.receive(hello.level, hello.data);
+    edit(flight);
+    return alert_of(
+        [&]
+        {
+            for (const auto& message : flight)
+            {
+                (void)client.receive(message.level, message.data);
+            }
+        }
+    );
+}
+} // namespace
+
+TEST_CASE("TLS 1.3 answers forged hellos, retries and key shares with the alerts RFC 8446 names")
+{
+    auto cc = client_config();
+    cc.groups = {named_group::x25519};
+    auto sc = server_config();
+    // Section 4.2.8.2: a share that is not a valid point (here the all-zero X25519 point) is illegal_parameter, at
+    // the server and at the client.
+    SUBCASE("invalid key shares")
+    {
+        auto client = handshake13::client(cc, "localhost");
+        auto server = handshake13::server(sc);
+        parsed_hello hello(client.start().data);
+        auto& shares = *hello.find(51);
+        // The X25519 share is last, after a GREASE one.
+        REQUIRE(pace::test::octet(shares[shares.size() - 33]) == 32);
+        std::fill(shares.end() - 32, shares.end(), std::byte{0});
+        const auto alert = alert_of([&] { (void)server.receive(encryption_level::initial, hello.message()); });
+        REQUIRE(alert.has_value());
+        CHECK(static_cast<int>(*alert) == static_cast<int>(alert_description::illegal_parameter));
+    }
+    SUBCASE("invalid server key share")
+    {
+        CHECK(
+            client_alert(
+                cc,
+                sc,
+                [](auto& flight)
+                {
+                    parsed_server_hello hello(flight.at(0).data);
+                    auto& share = *hello.find(51);
+                    std::fill(share.begin() + 4, share.end(), std::byte{0});
+                    flight.at(0).data = hello.message();
+                }
+            )
+            == alert_description::illegal_parameter
+        );
+    }
+    // Section 4.2.1: a ServerHello without supported_versions selects TLS 1.2 or older, which a TLS 1.3 client did
+    // not offer, and a TLS 1.3-only server answers a client that offers no TLS 1.3 with protocol_version.
+    SUBCASE("versions")
+    {
+        CHECK(
+            client_alert(
+                cc,
+                sc,
+                [](auto& flight)
+                {
+                    parsed_server_hello hello(flight.at(0).data);
+                    std::erase_if(hello.extensions, [](const auto& entry) { return entry.first == 43; });
+                    flight.at(0).data = hello.message();
+                }
+            )
+            == alert_description::protocol_version
+        );
+        {
+            auto client = handshake13::client(cc, "localhost");
+            auto server = handshake13::server(sc);
+            parsed_hello hello(client.start().data);
+            *hello.find(43) = pace::test::bytes_of(2, 3, 3);
+            CHECK(
+                alert_of([&] { (void)server.receive(encryption_level::initial, hello.message()); })
+                == alert_description::protocol_version
+            );
+        }
+    }
+    // Section 4.1.4: a second HelloRetryRequest is unexpected_message, and one that would not change the
+    // ClientHello is illegal_parameter.
+    SUBCASE("retries")
+    {
+        auto retrying = sc;
+        retrying.groups = {named_group::p256};
+        auto offering = cc;
+        offering.groups = {named_group::x25519, named_group::p256}; // A share for X25519 only.
+        auto client = handshake13::client(offering, "localhost");
+        auto server = handshake13::server(retrying);
+        const auto first = client.start();
+        const auto retry = server.receive(first.level, first.data);
+        REQUIRE(retry.size() == 1);
+        parsed_server_hello empty(retry[0].data);
+        std::erase_if(empty.extensions, [](const auto& entry) { return entry.first != 43; });
+        auto fresh = handshake13::client(offering, "localhost");
+        (void)fresh.start();
+        CHECK(
+            alert_of([&] { (void)fresh.receive(encryption_level::initial, empty.message()); })
+            == alert_description::illegal_parameter
+        );
+        (void)client.receive(retry[0].level, retry[0].data);
+        CHECK(
+            alert_of([&] { (void)client.receive(retry[0].level, retry[0].data); })
+            == alert_description::unexpected_message
+        );
+    }
+    // Section 5.1: a handshake message that changes keys must end its record.
+    SUBCASE("key change inside a record")
+    {
+        auto client = session::client(cc, "localhost");
+        auto server = session::server(sc);
+        auto flight = server.receive(client.start()).outbound;
+        plaintext_flight hello(flight);
+        REQUIRE(hello.messages.size() == 1);
+        auto packed = hello.messages[0];
+        wire::append(packed, wire::framed(8, pace::test::bytes_of(0, 0)));
+        buffer record = pace::test::bytes_of(22, 3, 3);
+        wire::vector(record, 2, packed);
+        CHECK(alert_of([&] { (void)client.receive(record); }) == alert_description::unexpected_message);
+    }
+}
+
+TEST_CASE("a TLS 1.3 client checks EncryptedExtensions with the RFC alerts")
+{
+    auto cc = client_config();
+    cc.alpn = {"http/1.1"};
+    auto sc = server_config();
+    sc.alpn = {"http/1.1"};
+    auto edit = [](std::function<void(std::vector<std::pair<std::uint16_t, buffer>>&)> change)
+    {
+        return [change](std::vector<handshake_message>& flight)
+        {
+            auto& extensions = flight.at(1);
+            REQUIRE(pace::test::octet(extensions.data[0]) == 8);
+            extensions.data = edited_extensions(extensions.data, change);
+        };
+    };
+    CHECK_FALSE(client_alert(cc, sc, edit([](auto&) {})).has_value());
+    // RFC 7301 section 3.2 offers one protocol back; one the client did not offer is illegal_parameter.
+    CHECK(
+        client_alert(
+            cc,
+            sc,
+            edit(
+                [](auto& list)
+                {
+                    for (auto& [type, value] : list)
+                    {
+                        if (type == 16)
+                        {
+                            value = pace::test::bytes_of(0, 3, 2, 'h', '2');
+                        }
+                    }
+                }
+            )
+        )
+        == alert_description::illegal_parameter
+    );
+    // An extension the client never sent is unsupported_extension, even server_name (RFC 8446 section 4.2).
+    auto anonymous = cc;
+    anonymous.server_name = "";
+    CHECK(
+        client_alert(anonymous, sc, edit([](auto& list) { list.emplace_back(0, buffer{}); }))
+        == alert_description::unsupported_extension
+    );
+    // A repeated extension makes the block malformed before either copy is interpreted.
+    CHECK(
+        client_alert(
+            cc,
+            sc,
+            edit(
+                [](auto& list)
+                {
+                    list.emplace_back(0x7a7a, buffer{});
+                    list.emplace_back(0x7a7a, buffer{});
+                }
+            )
+        )
+        == alert_description::decode_error
+    );
+    // A handshake message under the wrong keys is unexpected_message.
+    {
+        auto client = handshake13::client(cc, "localhost");
+        auto server = handshake13::server(sc);
+        const auto hello = client.start();
+        const auto flight = server.receive(hello.level, hello.data);
+        (void)client.receive(flight.at(0).level, flight.at(0).data);
+        CHECK(
+            alert_of([&] { (void)client.receive(encryption_level::initial, flight.at(1).data); })
+            == alert_description::unexpected_message
+        );
+    }
+}
+
+TEST_CASE("a TLS 1.3 server checks pre_shared_key and early_data with the RFC 8446 alerts")
+{
+    auto cc = client_config();
+    auto sc = server_config();
+    sc.tickets = std::make_shared<ticket_keys>();
+    sc.alpn = cc.alpn = {"http/1.1"};
+    sc.max_early_data = cc.max_early_data = 1024;
+    cc.on_ticket = [&](auto next) { cc.resume = std::move(next); };
+    {
+        connected_pair seed(cc, sc);
+        (void)seed.client.receive(seed.server.write(pace::test::bytes_of(1)));
+    }
+    REQUIRE(cc.resume);
+    auto server_alert = [&](const std::function<void(parsed_hello&)>& edit)
+    {
+        auto client = handshake13::client(cc, "localhost");
+        auto server = handshake13::server(sc);
+        parsed_hello hello(client.start().data);
+        REQUIRE(hello.find(41) != nullptr);
+        edit(hello);
+        return alert_of([&] { (void)server.receive(encryption_level::initial, hello.message()); });
+    };
+    CHECK_FALSE(server_alert([](parsed_hello&) {}).has_value());
+    // Section 4.2.11: pre_shared_key must be last, else illegal_parameter.
+    CHECK(
+        server_alert([](parsed_hello& hello)
+                     { std::rotate(hello.extensions.begin(), hello.extensions.end() - 1, hello.extensions.end()); })
+        == alert_description::illegal_parameter
+    );
+    // One binder per identity: a well-formed list of another length is illegal_parameter, an empty one malformed.
+    auto binders = [](parsed_hello& hello, bool extra)
+    {
+        auto& value = *hello.find(41);
+        wire::reader ext(value);
+        const auto identities = wire::copy(ext.vector(2));
+        auto list = wire::copy(ext.vector(2));
+        if (extra)
+        {
+            const auto first = wire::copy(bytes(list).first(1 + pace::test::octet(list[0])));
+            wire::append(list, first);
+        }
+        else
+        {
+            list.clear();
+        }
+        value.clear();
+        wire::vector(value, 2, identities);
+        wire::vector(value, 2, list);
+    };
+    CHECK(server_alert([&](parsed_hello& hello) { binders(hello, true); }) == alert_description::illegal_parameter);
+    CHECK(server_alert([&](parsed_hello& hello) { binders(hello, false); }) == alert_description::decode_error);
+    // Section 4.2.10: early_data without a PSK cannot be accepted; the server ignores it and skips the data.
+    {
+        auto fresh = cc;
+        fresh.resume.reset();
+        auto client = session::client(fresh, "localhost");
+        auto server = session::server(sc);
+        plaintext_flight flight(client.start());
+        parsed_hello hello(flight.messages.at(0));
+        REQUIRE(hello.find(41) == nullptr);
+        hello.insert(42, {});
+        flight.messages.at(0) = hello.message();
+        const auto answer = server.receive(flight.records());
+        CHECK_FALSE(answer.outbound.empty());
+        CHECK_FALSE(server.early_data_accepted());
+    }
+}
+
+TEST_CASE("a TLS 1.3 client rejects early data accepted under another cipher suite")
+{
+    // RFC 8446 section 4.2.10: 0-RTT keeps the ticket's cipher suite. AES-128-GCM and ChaCha20-Poly1305 share
+    // SHA-256, so a forged ServerHello can resume with the other one.
+    auto cc = client_config();
+    auto sc = server_config();
+    sc.tickets = std::make_shared<ticket_keys>();
+    sc.alpn = cc.alpn = {"http/1.1"};
+    sc.max_early_data = cc.max_early_data = 1024;
+    cc.tls13_ciphers = {cipher::aes_128_gcm, cipher::chacha20_poly1305};
+    cc.on_ticket = [&](auto next) { cc.resume = std::move(next); };
+    {
+        connected_pair seed(cc, sc);
+        (void)seed.client.receive(seed.server.write(pace::test::bytes_of(1)));
+    }
+    REQUIRE(cc.resume);
+    REQUIRE(cc.resume->max_early_data());
+    auto client = handshake13::client(cc, "localhost");
+    auto server = handshake13::server(sc);
+    const auto hello = client.start();
+    REQUIRE(client.early_data_offered());
+    auto flight = server.receive(hello.level, hello.data);
+    REQUIRE(server.early_data_accepted());
+    parsed_server_hello forged(flight.at(0).data);
+    const auto suite = forged.head.size() - 3;
+    REQUIRE(pace::test::octet(forged.head[suite + 1]) == 0x01);
+    forged.head[suite + 1] = std::byte{0x03};
+    (void)client.receive(flight.at(0).level, forged.message());
+    CHECK(
+        alert_of([&] { (void)client.receive(flight.at(1).level, flight.at(1).data); })
+        == alert_description::illegal_parameter
+    );
+}
+
+TEST_CASE("a TLS 1.3 server checks ClientHello fields and record sizes with the RFC 8446 alerts")
+{
+    auto server_alert = [](const std::function<void(parsed_hello&)>& edit)
+    {
+        auto client = handshake13::client(client_config(), "localhost");
+        auto server = handshake13::server(server_config());
+        parsed_hello hello(client.start().data);
+        edit(hello);
+        return alert_of([&] { (void)server.receive(encryption_level::initial, hello.message()); });
+    };
+    // Section 4.1.2: only the null compression method; appendix D.5: no SSL 3.0 legacy_version.
+    CHECK(
+        server_alert([](parsed_hello& hello) { hello.compression = pace::test::bytes_of(1, 1); })
+        == alert_description::illegal_parameter
+    );
+    CHECK(
+        server_alert([](parsed_hello& hello) { hello.random[1] = std::byte{0}; }) == alert_description::protocol_version
+    );
+    // Section 9.2: supported_groups and key_share come together.
+    CHECK(
+        server_alert([](parsed_hello& hello)
+                     { std::erase_if(hello.extensions, [](const auto& entry) { return entry.first == 51; }); })
+        == alert_description::missing_extension
+    );
+    // Section 4.4.4: a Finished of another length is malformed, not a failed check.
+    {
+        auto client = handshake13::client(client_config(), "localhost");
+        auto server = handshake13::server(server_config());
+        const auto hello = client.start();
+        std::vector<handshake_message> answer;
+        for (const auto& message : server.receive(hello.level, hello.data))
+        {
+            for (auto& reply : client.receive(message.level, message.data))
+            {
+                answer.push_back(std::move(reply));
+            }
+        }
+        REQUIRE(answer.size() == 1);
+        auto finished = answer[0].data;
+        finished.pop_back();
+        finished[3] = static_cast<std::byte>(pace::test::octet(finished[3]) - 1);
+        CHECK(alert_of([&] { (void)server.receive(answer[0].level, finished); }) == alert_description::decode_error);
+    }
+    // Section 5.4: plaintext over 2^14 + 1 octets is record_overflow, whatever the tag.
+    {
+        connected_pair pair;
+        buffer inner(16386, std::byte{'a'});
+        inner.back() = std::byte{23};
+        const auto record = raw_record(pair.client_secret, 0, inner);
+        CHECK(alert_of([&] { (void)pair.server.receive(record); }) == alert_description::record_overflow);
+    }
+    // Section 5: application data before any keys is unexpected_message, and a compatibility ChangeCipherSpec is
+    // dropped whatever its legacy record version (section 5.1).
+    {
+        auto client = session::client(client_config(), "localhost");
+        auto server = session::server(server_config());
+        auto records = client.start();
+        wire::append(records, pace::test::bytes_of(20, 3, 1, 0, 1, 1));
+        const auto answer = server.receive(records);
+        CHECK_FALSE(answer.outbound.empty());
+        // A ClientHello cut after its first record header and two bytes, then empty application data.
+        auto fresh = session::server(server_config());
+        buffer partial = pace::test::bytes_of(22, 3, 1, 0, 2, 1, 0);
+        wire::append(partial, pace::test::bytes_of(23, 3, 1, 0, 0));
+        CHECK(alert_of([&] { (void)fresh.receive(partial); }) == alert_description::unexpected_message);
+    }
+}
+
+TEST_CASE("a TLS 1.3 server stops skipping rejected early data at the second ClientHello")
+{
+    // RFC 8446 section 4.2.10: after a HelloRetryRequest the server skips the first flight's early data. A
+    // protected record after the second ClientHello is not early data and must authenticate.
+    auto cc = client_config();
+    auto sc = server_config();
+    sc.tickets = std::make_shared<ticket_keys>();
+    sc.alpn = cc.alpn = {"http/1.1"};
+    sc.max_early_data = cc.max_early_data = 1024;
+    cc.on_ticket = [&](auto next) { cc.resume = std::move(next); };
+    {
+        connected_pair seed(cc, sc);
+        (void)seed.client.receive(seed.server.write(pace::test::bytes_of(1)));
+    }
+    REQUIRE(cc.resume);
+    cc.groups = {named_group::x25519, named_group::p256};
+    sc.groups = {named_group::p256};
+    auto client = session::client(cc, "localhost");
+    auto server = session::server(sc);
+    auto first = client.start();
+    wire::append(first, client.write_early(pace::test::bytes_of(1, 2, 3)));
+    const auto retry = server.receive(first);
+    REQUIRE(server.hello_retried());
+    const auto second = client.receive(retry.outbound).outbound;
+    REQUIRE_FALSE(second.empty());
+    CHECK_FALSE(server.receive(second).outbound.empty());
+    buffer garbage = pace::test::bytes_of(23, 3, 3, 0, 48);
+    garbage.resize(5 + 48, std::byte{0x5a});
+    CHECK(alert_of([&] { (void)server.receive(garbage); }) == alert_description::bad_record_mac);
 }

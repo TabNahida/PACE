@@ -756,9 +756,13 @@ struct handshake12::implementation
                     case 16:
                     {
                         auto names = protocols(value);
-                        if (names.size() != 1 || !contains(configuration.alpn, names.front()))
+                        if (configuration.alpn.empty())
                         {
                             reject("unsolicited TLS ALPN", wire::alert_description::unsupported_extension);
+                        }
+                        if (names.size() != 1 || !contains(configuration.alpn, names.front()))
+                        {
+                            reject("TLS ALPN selection was not offered", wire::alert_description::illegal_parameter);
                         }
                         selected_alpn = names.front();
                         return;
@@ -913,7 +917,7 @@ struct handshake12::implementation
             reject("invalid TLS ServerKeyExchange signature", wire::alert_description::decrypt_error);
         }
         crypto::detail::recycle_leaf(std::move(peer_leaf), chain.front());
-        auto exchange = key_exchange::accept(g, share);
+        auto exchange = with_peer_share([&] { return key_exchange::accept(g, share); });
         client_share = std::move(exchange.share);
         agreed = std::move(exchange.secret);
         state = step::server_done;
@@ -926,8 +930,17 @@ struct handshake12::implementation
         auto body = frame.vector(3);
         frame.end();
         reader in(body);
+        if (state == step::connected && (client ? type == 0 : type == 1))
+        {
+            // A HelloRequest or a renegotiating ClientHello. RFC 5246 section 7.2.2 names the alert.
+            reject("TLS renegotiation is not supported", wire::alert_description::no_renegotiation);
+        }
         if (state == step::finished && type == 20)
         {
+            if (body.size() != 12)
+            {
+                reject("invalid TLS 1.2 Finished length"); // RFC 5246 section 7.4.9: verify_data<12>.
+            }
             if (!equal(body, finished(!client)))
             {
                 reject("invalid TLS 1.2 Finished", wire::alert_description::decrypt_error);
@@ -1046,7 +1059,8 @@ struct handshake12::implementation
             {
                 throw std::logic_error("TLS 1.2 server key share missing");
             }
-            agreed = key->finish(in.vector(1));
+            const auto share = in.vector(1);
+            agreed = with_peer_share([&] { return key->finish(share); });
             in.end();
             key.reset();
             derive_keys();

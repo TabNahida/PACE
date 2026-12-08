@@ -3,6 +3,8 @@
 
 #include <algorithm>
 #include <string>
+#include <system_error>
+#include <utility>
 
 #include <openssl/crypto.h>
 #include <openssl/x509v3.h>
@@ -126,6 +128,29 @@ void algorithm_extension(buffer& extensions, std::uint16_t type, const auto& alg
     buffer list;
     vector(list, 2, values);
     extension(extensions, type, list);
+}
+
+// Runs a key agreement with a peer's share. The provider reports an invalid share (not on the curve, low order, of
+// the wrong length) as std::system_error(protocol_error); RFC 8446 section 4.2.8 makes that illegal_parameter.
+template <class Agreement>
+auto with_peer_share(Agreement&& agreement)
+{
+    try
+    {
+        return std::forward<Agreement>(agreement)();
+    }
+    catch (const protocol_error&)
+    {
+        throw;
+    }
+    catch (const std::system_error& error)
+    {
+        if (error.code() != std::errc::protocol_error)
+        {
+            throw;
+        }
+        reject("invalid TLS key share", alert_description::illegal_parameter);
+    }
 }
 
 inline buffer framed(std::uint8_t type, bytes body)

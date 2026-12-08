@@ -103,14 +103,36 @@ struct psk_offer
         {
             auto id = ids.vector(2);
             auto age = ids.integer(4);
-            auto binder = binders.vector(1);
-            if (id.empty() || binder.size() < 32)
+            if (id.empty())
             {
-                wire::reject("invalid TLS PSK identity or binder");
+                wire::reject("empty TLS PSK identity");
             }
-            entries.push_back({id, binder, age});
+            entries.push_back({id, {}, age});
         }
-        binders.end();
+        if (binders.empty())
+        {
+            // PskBinderEntry binders<33..2^16-1>.
+            wire::reject("empty TLS PSK binder list");
+        }
+        std::size_t count = 0;
+        while (!binders.empty())
+        {
+            auto binder = binders.vector(1);
+            if (binder.size() < 32)
+            {
+                wire::reject("invalid TLS PSK binder length");
+            }
+            if (count < entries.size())
+            {
+                entries[count].binder = binder;
+            }
+            ++count;
+        }
+        if (count != entries.size())
+        {
+            // One binder per identity (RFC 8446 section 4.2.11); both lists parsed, so the count is semantic.
+            wire::reject("TLS PSK identity and binder counts differ", wire::alert_description::illegal_parameter);
+        }
     }
 };
 

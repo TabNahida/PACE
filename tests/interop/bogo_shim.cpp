@@ -19,7 +19,8 @@ struct options
     bool check_close = false, expect_miss = false, verify = false;
     std::optional<bool> hrr;
     bool early_disabled = false, expect_ech = false, resume_writes_first = false, ticket_early = false;
-    bool no_initial_early = false;
+    bool no_initial_early = false, no_tls12 = false, no_tls13 = false, send_sni = false;
+    std::optional<tls::client_authentication> client_auth;
     std::optional<bool> resume_early;
     std::string expect_sni;
     std::vector<std::byte> ech_config;
@@ -86,9 +87,13 @@ task<void> exchange(io_context& io, const options& o, tls::config& cfg, bool res
         co_await socket.write_all(std::as_bytes(std::span(hello)));
     }
     const std::span<const std::byte> first(reinterpret_cast<const std::byte*>("hello"), 5);
+    // Early data beyond the ticket's allowance follows the handshake, as with BoringSSL's SSL_write.
+    std::span<const std::byte> after_handshake;
     if (!o.server && resuming && o.resume_writes_first)
     {
-        auto early = session.write_early(first);
+        const auto early_size = std::min<std::size_t>(first.size(), session.early_write_capacity());
+        auto early = session.write_early(first.first(early_size));
+        after_handshake = first.subspan(early_size);
         co_await socket.write_all(std::as_bytes(std::span(early)));
     }
     bool handshake_done = false;
@@ -104,7 +109,38 @@ task<void> exchange(io_context& io, const options& o, tls::config& cfg, bool res
             }
             co_return;
         }
-        auto result = session.receive({reinterpret_cast<const std::byte*>(input.data()), size});
+        tls::session_output result;
+        std::exception_ptr failure;
+        try
+        {
+            result = session.receive({reinterpret_cast<const std::byte*>(input.data()), size});
+        }
+        catch (...)
+        {
+            failure = std::current_exception();
+        }
+        if (failure)
+        {
+            // Report the failure to the runner with the alert PACE chose, as a real endpoint does.
+            auto alert = session.take_pending_alert();
+            if (!alert.empty())
+            {
+                co_await socket.write_all(std::as_bytes(std::span(alert)));
+                // Read until the runner closes, so that closing with its later records unread does not reset the
+                // connection before it reads the alert.
+                try
+                {
+                    co_await socket.shutdown_write();
+                    while (co_await socket.read_some(input))
+                    {
+                    }
+                }
+                catch (const std::system_error&) // NOLINT(bugprone-empty-catch): the alert is already sent.
+                {
+                }
+            }
+            std::rethrow_exception(failure);
+        }
         auto send = [&](std::vector<std::byte> data) -> task<void>
         {
             if (!data.empty())
@@ -146,6 +182,10 @@ task<void> exchange(io_context& io, const options& o, tls::config& cfg, bool res
             if (resuming && session.resumed() == o.expect_miss)
             {
                 throw std::runtime_error("unexpected resumption status");
+            }
+            if (!after_handshake.empty())
+            {
+                co_await send(session.write(after_handshake));
             }
             if (o.writes_first)
             {
@@ -232,6 +272,7 @@ int main(int argc, char** argv)
             else if (arg == "-host-name")
             {
                 o.hostname = value();
+                o.send_sni = true;
             }
             else if (arg == "-select-alpn")
             {
@@ -298,6 +339,60 @@ int main(int argc, char** argv)
             }
             else if (arg == "-async")
             { /* Every exchange already uses PACE asynchronous socket I/O. */
+            }
+            else if (arg == "-curves")
+            {
+                const auto group = std::stoul(value());
+                if (group != 23 && group != 24 && group != 29 && group != 0x11ec)
+                {
+                    return 89;
+                }
+                cfg.groups.push_back(static_cast<crypto::named_group>(group));
+            }
+            else if (arg == "-tls13-ciphers")
+            {
+                const auto id = std::stoul(value());
+                if (id < 0x1301 || id > 0x1303)
+                {
+                    return 89;
+                }
+                cfg.tls13_ciphers.push_back(
+                    std::array{
+                        crypto::cipher::aes_128_gcm,
+                        crypto::cipher::aes_256_gcm,
+                        crypto::cipher::chacha20_poly1305
+                    }[id - 0x1301]
+                );
+            }
+            else if (arg == "-no-tls1" || arg == "-no-tls11")
+            { /* PACE never negotiates TLS 1.0 or 1.1. */
+            }
+            else if (arg == "-no-tls12" || arg == "-no-tls13")
+            {
+                (arg == "-no-tls12" ? o.no_tls12 : o.no_tls13) = true;
+            }
+            else if (arg == "-require-any-client-certificate")
+            {
+                o.client_auth = tls::client_authentication::require;
+            }
+            else if (arg == "-advertise-alpn")
+            {
+                // A wire-format protocol list: each name follows its one-byte length.
+                const auto list = value();
+                for (std::size_t at = 0; at < list.size();)
+                {
+                    const std::size_t size = static_cast<unsigned char>(list[at]);
+                    if (!size || at + 1 + size > list.size())
+                    {
+                        return 89;
+                    }
+                    cfg.alpn.push_back(list.substr(at + 1, size));
+                    at += 1 + size;
+                }
+            }
+            else if (arg == "-ocsp-response")
+            {
+                cfg.ocsp_staple = decode64(value());
             }
             else if (arg == "-pace-group")
             {
@@ -390,6 +485,20 @@ int main(int argc, char** argv)
                 return 89;
             }
         }
+        if (o.no_tls12 && o.no_tls13)
+        {
+            return 89;
+        }
+        if (o.no_tls12 || o.no_tls13)
+        {
+            cfg.version = o.no_tls12 ? tls::protocol_version::tls13 : tls::protocol_version::tls12;
+        }
+        if (o.server && (o.verify || o.client_auth))
+        {
+            // BoringSSL's -verify-peer asks for a certificate; the shim's verification callback accepts any chain.
+            cfg.client_auth = o.client_auth.value_or(tls::client_authentication::request);
+            cfg.verify_peer = [](const crypto::certificate_chain&) { return true; };
+        }
         if (o.server || !o.chain.empty())
         {
             cfg.identity = crypto::credentials::from_pem_files(o.chain, o.key);
@@ -412,6 +521,11 @@ int main(int argc, char** argv)
         else
         {
             cfg.insecure_skip_verify = !o.verify;
+            if (!o.send_sni)
+            {
+                // As the BoringSSL shim: SNI only with -host-name. "localhost" stays the verified name.
+                cfg.server_name = "";
+            }
             if (o.verify)
             {
                 auto store = std::make_shared<crypto::trust_store>(pace::crypto::trust_roots::none);
@@ -430,7 +544,7 @@ int main(int argc, char** argv)
                 cfg.resume = std::move(ticket);
             };
         }
-        if (!o.port || (o.server && o.verify))
+        if (!o.port)
         {
             return 89;
         }

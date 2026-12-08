@@ -151,6 +151,57 @@ initial handshake.
 After the handshake, `peer_verified()` reports whether the client authenticated, and
 `peer_certificates()` returns its chain on `stream`, `session` and `handshake13`.
 
+### Post-handshake client authentication
+
+A TLS 1.3 server can ask for a client certificate after the handshake (RFC 8446 §4.6.2), for example only when a
+request reaches a protected path. Both sides opt in with `config::post_handshake_auth = true`:
+
+- **Client.** The ClientHello offers the `post_handshake_auth` extension. A CertificateRequest that arrives later is
+  answered while the client reads, with `select_client_identity` or `identity` as during the handshake, or with an
+  empty Certificate when neither yields a compatible certificate. A client that did not offer the extension fails
+  on such a request with `unexpected_message`. A ClientHello template needs an `extension_type::post_handshake_auth`
+  slot; creating the client throws `std::invalid_argument` without one.
+- **Server.** The server verifies the client's certificate under its verification policy (`trust`, a pin,
+  `verify_peer` or `insecure_skip_verify`), which must be set as for `client_auth`; otherwise creating the server
+  throws `std::invalid_argument`. Unlike `client_auth`, the flag does not ask during the handshake and leaves
+  resumption tickets enabled. A resumed connection starts without a client certificate.
+
+```cpp
+pace::tls::config server;
+pace::tls::use_certificate_chain(server, "server-chain.pem", "server-key.pem");
+pace::tls::load_verify_file(server, "client-ca.pem");
+server.post_handshake_auth = true;
+
+pace::tls::stream secure(std::move(socket), server);
+co_await secure.handshake();
+// ... read a request that needs a client certificate ...
+const bool authenticated = secure.post_handshake_auth_available() && co_await secure.request_client_certificate();
+```
+
+| Member | Effect |
+|:--|:--|
+| `stream::post_handshake_auth_available()`, `session::post_handshake_auth_available()` | Server only: true after a TLS 1.3 handshake whose client offered the extension, with `post_handshake_auth` set, a protocol other than `h2`, no request pending and no `close_notify` in either direction |
+| `stream::request_client_certificate(policy = client_authentication::request)` | Sends a CertificateRequest and waits for the answer. Returns true when the client sent a certificate that verified, false when it declined |
+| `session::request_client_certificate(policy = client_authentication::request)` | The CertificateRequest records to send; keep calling `receive` until `client_certificate_pending()` is false |
+| `session::client_certificate_pending()` | Whether a request still awaits the client's Finished |
+
+Afterwards `peer_certificates()` and `peer_verified()` describe the latest answer: a later declined request clears
+an earlier certificate. A certificate that fails verification fails the connection with `bad_certificate`; with
+`client_authentication::require`, so does an answer without a certificate, with `certificate_required`. Both throw
+`std::system_error(std::errc::protocol_error)` after sending the alert. `client_authentication::none` throws
+`std::invalid_argument`, and a call while the exchange is unavailable throws `std::logic_error`.
+
+`stream::request_client_certificate` takes the read direction, so no other read may be pending; a write may overlap.
+Application data that the client sends before its answer, up to 1 MiB, stays readable afterwards; more fails the
+call with `protocol_error`. Failure and cancellation close the stream. A client may take as long as it likes to
+answer, so bound the wait with a deadline or cancellation.
+
+Post-handshake authentication is TLS 1.3 over TCP only. QUIC ignores the flag (RFC 9001 §4.4 forbids the
+exchange) and TLS 1.2 has no such message. HTTP/2 forbids it (RFC 8740): a server never offers it on an `h2`
+connection and a client that negotiated `h2` fails with `unexpected_message` on a post-handshake CertificateRequest.
+The HTTP servers of PACE own their streams and do not expose this exchange; use it on a `tls::stream` or
+`tls::session` the application drives.
+
 ### Server name routing (SNI)
 
 ```cpp
@@ -270,6 +321,7 @@ goes. What an extension carries depends on its `type`:
 | `type` | Content |
 |:--|:--|
 | `server_name`, `extended_master_secret`, `renegotiation_info`, `ec_point_formats`, `status_request`, `signed_certificate_timestamp`, `session_ticket`, `padding`, `encrypted_client_hello`, `early_data`, `pre_shared_key` | Written by PACE; leave the fields empty |
+| `post_handshake_auth` | Leave the fields empty; sent only when `config.post_handshake_auth` is set |
 | `supported_groups`, `signature_algorithms`, `signature_algorithms_cert`, `delegated_credentials`, `supported_versions`, `psk_key_exchange_modes`, `compress_certificate` | `values` in wire order |
 | `key_share` | `values`: the groups that get a key share; `grease` adds a one-byte GREASE share |
 | `record_size_limit` | `record_size_limit`: the limit, or 0 to use `config.record_size_limit` |
@@ -695,6 +747,8 @@ destroyed or assigned to; a moved-from session's const accessors report "not con
 consumed. `application_record` reports whether the call completed an application-data record.
 `session::detach()` returns a `detached_session` with the records the session would still send (`outbound`, for
 example a requested KeyUpdate response, which a caller switching to raw bytes normally drops) and the buffered
-ciphertext (`unread`). Afterwards every operation on the session throws `std::logic_error`. The protocol and peer checks are listed in the
+ciphertext (`unread`). Afterwards every operation on the session throws `std::logic_error`.
+`post_handshake_auth_available()`, `request_client_certificate(policy)` and `client_certificate_pending()` drive
+[post-handshake client authentication](#post-handshake-client-authentication) on a server session. The protocol and peer checks are listed in the
 [interop manifest](../../../tests/interop/peers.json). For a complete loopback example with test
 certificates, see [TLS and DNS](../../tutorial/10-tls-and-dns.md).
