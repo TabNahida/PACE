@@ -32,6 +32,9 @@ struct promise_base
     bool cancellation_bound = false;
     std::coroutine_handle<> continuation = std::noop_coroutine();
     std::exception_ptr exception;
+    std::coroutine_handle<> completed_next{};
+    void* completion_context = nullptr;
+    void (*on_completion)(void*, std::coroutine_handle<>) noexcept = nullptr;
 
     /// Every task starts suspended.
     std::suspend_always initial_suspend() const noexcept
@@ -57,13 +60,9 @@ struct promise_base
         std::coroutine_handle<> await_suspend(std::coroutine_handle<P> h) const noexcept
         {
             auto& p = h.promise();
-            // Only a task<void> can be a root; other frames skip the check.
-            if constexpr (requires { p.on_completion; })
+            if (p.on_completion)
             {
-                if (p.on_completion)
-                {
-                    p.on_completion(p.completion_context, h);
-                }
+                p.on_completion(p.completion_context, h);
             }
             return p.continuation;
         }
@@ -283,11 +282,7 @@ public:
     /// The coroutine promise; used by the compiler.
     struct promise_type : detail::promise_base
     {
-        // Used only while owned by io_context::spawn.
-        std::size_t root_index = 0;
-        std::coroutine_handle<> completed_next{};
-        void* completion_context = nullptr;
-        void (*on_completion)(void*, std::coroutine_handle<>) noexcept = nullptr;
+        std::size_t root_index = 0; ///< Used only while owned by io_context::spawn.
 
         /// The task that owns the new frame.
         task get_return_object() noexcept

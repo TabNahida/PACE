@@ -68,6 +68,18 @@ public:
         return code();
     }
 
+    /// Compares the stored code, as std::error_code does.
+    friend bool operator==(const error_slot& slot, const std::error_code& other) noexcept
+    {
+        return slot.code() == other;
+    }
+
+    /// Compares the stored code with a generic condition, as std::error_code does.
+    friend bool operator==(const error_slot& slot, std::errc condition) noexcept
+    {
+        return slot.code() == condition;
+    }
+
 private:
     const std::error_category* category_ = nullptr;
     int value_ = 0;

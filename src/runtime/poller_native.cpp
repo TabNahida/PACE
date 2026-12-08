@@ -412,6 +412,8 @@ void native_poller::remove(native_socket_type fd) noexcept
     auto* const entry = impl_->interests.find(fd);
     if (!entry)
     {
+        // Releases a record that was claimed but never filled (a failed update).
+        impl_->interests.erase(fd);
         return;
     }
     if (entry->filters & 1U)

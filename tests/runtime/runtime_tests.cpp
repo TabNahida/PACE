@@ -1,5 +1,6 @@
 #include <pace/runtime/run.hpp>
 #include <pace/runtime/runtime.hpp>
+#include "runtime/descriptor_map.hpp"
 #include "runtime/frame_pool.hpp"
 #include "runtime/poller.hpp"
 #include "runtime/profiling.hpp"
@@ -1907,6 +1908,59 @@ void entry_runner_contract()
 }
 
 } // namespace
+
+TEST_CASE("descriptor tables stay proportional to their live entries and shrink when emptied")
+{
+    using table = pace::descriptor_map<std::uint64_t>;
+    constexpr auto page = table::page_size;
+    table records;
+    // Dense numbers, as one context sees on a busy server: all direct.
+    for (pace::native_socket_type fd = 3; fd < 3003; ++fd)
+    {
+        records.slot(fd) = static_cast<std::uint64_t>(fd) + 1;
+    }
+    require(records.size() == 3000 && records.overflow_size() == 0, "dense descriptors are indexed directly");
+    require(records.pages() <= 3003 / page + 1, "dense descriptors fill their pages");
+    // Sparse numbers, as one of many contexts sees: pages stay within the budget, the rest is hashed.
+    for (pace::native_socket_type fd = 100000; fd < 900000; fd += 997)
+    {
+        records.slot(fd) = static_cast<std::uint64_t>(fd) + 1;
+    }
+    require(records.overflow_size() > 0, "sparse descriptors beyond the page budget are hashed");
+    require(
+        records.pages() * page <= table::page_budget * records.size() + page,
+        "allocated pages stay within the budget"
+    );
+    std::size_t visited = 0;
+    records.for_each(
+        [&](pace::native_socket_type fd, std::uint64_t value)
+        {
+            require(value == static_cast<std::uint64_t>(fd) + 1, "each entry is visited with its value");
+            ++visited;
+        }
+    );
+    require(visited == records.size(), "every entry is visited once");
+    for (pace::native_socket_type fd = 100000; fd < 900000; fd += 997)
+    {
+        auto* const found = records.find(fd);
+        require(found && *found == static_cast<std::uint64_t>(fd) + 1, "sparse entry lookup");
+        records.erase(fd);
+        require(!records.find(fd), "erased sparse entry");
+    }
+    require(records.overflow_size() == 0, "the hash part empties");
+    for (pace::native_socket_type fd = 3; fd < 3003; ++fd)
+    {
+        require(records.find(fd) && *records.find(fd) == static_cast<std::uint64_t>(fd) + 1, "dense entry lookup");
+        records.erase(fd);
+    }
+    require(records.size() == 0 && records.pages() == 0, "emptied pages are freed");
+    require(!records.find(5) && !records.find(500000), "an empty table finds nothing");
+    // A claimed entry that is never filled is released by erase.
+    (void)records.slot(7);
+    require(records.pages() == 1 && !records.find(7), "an unfilled entry is not found");
+    records.erase(7);
+    require(records.pages() == 0, "erasing an unfilled entry frees its page");
+}
 
 #ifndef _WIN32
 TEST_CASE("ready continuations retain FIFO order across ring wrap and overflow")

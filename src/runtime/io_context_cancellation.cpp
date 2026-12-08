@@ -75,11 +75,11 @@ io_context::cancellation_handle& io_context::cancellation_handle::operator=(canc
 
 void io_context::cancellation_handle::unregister() noexcept
 {
+    const auto id = std::exchange(id_, 0);
     if (auto records = records_.lock())
     {
-        records->cancel(id_);
+        records->cancel(id);
     }
-    id_ = 0;
     records_.reset();
 }
 
