@@ -2,7 +2,7 @@
 #include <pace/runtime/operation.hpp>
 #include "net/socket_address.hpp"
 #include "quic/driver.hpp"
-#include "quic/transport/state.hpp"
+#include "quic/transport/engine.hpp"
 
 namespace pace::quic::detail
 {
@@ -21,7 +21,7 @@ task<void> handshake(std::shared_ptr<connection_state> state)
         {
             throw std::system_error(std::make_error_code(std::errc::timed_out));
         }
-        co_await state->events.wait(until);
+        co_await io_of(*state).events.wait(until);
     }
     state->check();
 }
@@ -63,73 +63,6 @@ token_cache::token_cache()
 token_cache::~token_cache() = default;
 } // namespace pace::quic
 
-namespace pace::quic::detail
-{
-configuration::configuration(tls::config cfg, role value, const transport_options& options)
-    : settings(std::move(cfg))
-    , mode(value)
-    , initial_version(
-          static_cast<std::uint32_t>(
-              options.initial_version.value_or(options.versions.empty() ? version::v1 : options.versions.front())
-          )
-      )
-    , datagram_limit(options.max_datagram_frame_size)
-    , initial_max_path_id(options.initial_max_path_id)
-    , retry(options.require_retry)
-    , disable_migration(!options.active_migration)
-    , log_destination(options.qlog)
-    , idle_timeout(options.idle_timeout.value_or(std::chrono::milliseconds::zero()))
-    , handshake_timeout(options.handshake_timeout)
-    , tokens(options.tokens ? options.tokens->store_ : nullptr)
-{
-    for (auto v : options.versions)
-    {
-        versions.push_back(static_cast<std::uint32_t>(v));
-    }
-    if (versions.empty() || versions.size() > 2 || std::ranges::find(versions, initial_version) == versions.end()
-        || std::ranges::any_of(versions, [](auto v) { return v != wire::v1 && v != wire::v2; })
-        || (versions.size() == 2 && versions.front() == versions.back()))
-    {
-        throw std::invalid_argument("invalid QUIC version list");
-    }
-    if (options.max_datagram_frame_size > 65527)
-    {
-        throw std::invalid_argument("QUIC DATAGRAM limit exceeds the QUIC UDP payload limit");
-    }
-    if (options.idle_timeout
-        && (options.idle_timeout->count() <= 0 || *options.idle_timeout > std::chrono::hours(24 * 365)))
-    {
-        throw std::invalid_argument("invalid QUIC idle timeout");
-    }
-    if (options.handshake_timeout && options.handshake_timeout->count() <= 0)
-    {
-        throw std::invalid_argument("invalid QUIC handshake timeout");
-    }
-    if (options.initial_max_path_id && *options.initial_max_path_id > max_additional_paths)
-    {
-        throw std::invalid_argument("native QUIC supports up to eight additional paths");
-    }
-    if (settings.alpn.empty())
-    {
-        settings.alpn = {"pace-quic"};
-    }
-    std::size_t size = 0;
-    for (const auto& value : settings.alpn)
-    {
-        if (value.empty() || value.size() > 255)
-        {
-            throw std::invalid_argument("invalid QUIC ALPN");
-        }
-        size += 1 + value.size();
-    }
-    if (!size || size > 65535)
-    {
-        throw std::invalid_argument("invalid QUIC ALPN protocols");
-    }
-}
-
-} // namespace pace::quic::detail
-
 namespace pace::quic
 {
 using namespace detail;
@@ -140,7 +73,7 @@ void connection_base::receive_external(
     const udp::packet_info& info
 )
 {
-    state_->owner->inject(payload, std::move(peer), info);
+    engine_of(*state_).inject(payload, std::move(peer), info);
 }
 
 connection_base::connection_base(
@@ -152,14 +85,14 @@ connection_base::connection_base(
     : context_(&io)
 {
     auto config = std::make_shared<configuration>(settings, role::client, options);
-    state_ = std::make_shared<connection_state>(
+    state_ = std::make_shared<connection_io>(
         std::make_shared<engine>(io, udp::endpoint{"0.0.0.0", 0}, std::move(config), std::move(factory))
     );
 }
 
 connection_base::connection_base(std::shared_ptr<connection_state> state)
     : state_(std::move(state))
-    , context_(&state_->owner->io)
+    , context_(&engine_of(*state_).io)
 {
 }
 
@@ -174,7 +107,7 @@ io_context& connection_base::context() const noexcept
 
 bool connection_base::is_open() const noexcept
 {
-    return state_ && state_->open && state_->owner->open && !state_->owner->io.stopped();
+    return state_ && state_->open && state_->owner->live();
 }
 
 std::string connection_base::server_name() const
@@ -237,18 +170,19 @@ task<void> connection_base::connect(udp::endpoint peer, std::string name)
             throw std::invalid_argument("invalid QUIC peer");
         }
         auto address = net::parse_socket_address(peer.address, peer.port, peer.family, peer.scope_id);
-        auto& port = state->owner->port;
-        if (!port.receive && canonical(port.local(port.state.get())).family != address.family())
+        auto& owner = engine_of(*state);
+        const bool receives = engine::binding(*owner.port).receive != nullptr;
+        if (!receives && canonical(owner.port->local).family != address.family())
         {
             throw std::invalid_argument("external UDP port and peer address families differ");
         }
-        if (address.family() == address_family::ipv6 && port.receive)
+        if (address.family() == address_family::ipv6 && receives)
         {
-            state->owner->port = state->owner->policies.socket(context(), udp::endpoint{"::", 0});
+            owner.port = owner.open_port(udp::endpoint{"::", 0});
         }
         state->peer = net::socket_endpoint<udp::endpoint>(address.data(), address.length);
         state->start(std::move(name));
-        state->owner->start();
+        engine_of(*state).start();
         co_await handshake(state);
     }
     catch (...)
@@ -471,8 +405,7 @@ void connection_base::send_datagram(std::span<const std::byte> data)
     }
     auto frame = std::make_shared<transmission>();
     frame->unreliable = true;
-    frame->data.push_back(std::byte{0x30});
-    wire::append(frame->data, {reinterpret_cast<const std::byte*>(data.data()), data.size()});
+    wire::datagram_frame{{reinterpret_cast<const std::byte*>(data.data()), data.size()}}.write(frame->data);
     state_->space(kind::application).pending.push_back(std::move(frame));
     ++state_->queued_datagrams;
     state_->schedule();
@@ -505,7 +438,7 @@ task<std::vector<std::byte>> connection_base::receive_datagram()
     guard operation(state->reading_datagram);
     while (state->datagrams.empty())
     {
-        co_await state->events.wait();
+        co_await io_of(*state).events.wait();
         state->check();
     }
     auto result = std::move(state->datagrams.front());
@@ -522,7 +455,7 @@ void connection_base::update_keys()
 {
     state_->check();
     state_->change_keys();
-    state_->enqueue(kind::application, control({1}));
+    state_->enqueue(kind::application, wire::encode(wire::ping_frame{}));
 }
 
 void connection_base::rotate_connection_id()
@@ -541,7 +474,7 @@ task<stream> connection_base::open_stream(stream_type type)
         {
             co_return stream(std::move(s));
         }
-        co_await state->events.wait();
+        co_await io_of(*state).events.wait();
     }
 }
 
@@ -576,7 +509,7 @@ task<stream> connection_base::accept_stream()
         {
             co_return stream(std::move(s));
         }
-        co_await state->incoming_stream.wait();
+        co_await io_of(*state).incoming_stream.wait();
     }
 }
 
@@ -584,7 +517,7 @@ task<void> connection_base::wait_events()
 {
     auto state = state_;
     state->check();
-    co_await state->events.wait();
+    co_await io_of(*state).events.wait();
     state->check();
 }
 
@@ -624,7 +557,7 @@ void listener_base::close() noexcept
 
 bool listener_base::is_open() const noexcept
 {
-    return state_->open && !state_->io.stopped();
+    return state_->live();
 }
 
 io_context& listener_base::context() const noexcept
@@ -634,7 +567,7 @@ io_context& listener_base::context() const noexcept
 
 udp::endpoint listener_base::local_endpoint() const
 {
-    return state_->port.local(state_->port.state.get());
+    return state_->port->local;
 }
 
 task<connection_base> listener_base::accept_connection()
@@ -667,7 +600,7 @@ namespace
 // datagram to the socket is all that is awaited, not the peer.
 constexpr auto close_linger = std::chrono::milliseconds(100);
 
-task<void> await_sent(std::shared_ptr<engine> owner, std::shared_ptr<socket_output> output, std::uint64_t sequence)
+task<void> await_sent(std::shared_ptr<engine> owner, std::shared_ptr<local_port> output, std::uint64_t sequence)
 {
     const auto until = clock::now() + close_linger;
     while (output->finished < sequence && owner->open && !owner->io.stopped() && clock::now() < until)
@@ -684,7 +617,11 @@ task<void> driver::flush_close(connection_base& c)
         co_return;
     }
     auto& state = *c.state_;
-    co_await shield(await_sent(state.owner, std::exchange(state.close_output, {}), state.close_sequence));
+    co_await shield(await_sent(
+        std::static_pointer_cast<engine>(state.owner),
+        std::exchange(state.close_output, {}),
+        state.close_sequence
+    ));
 }
 
 void driver::wake(connection_base& c)

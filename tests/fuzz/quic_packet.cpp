@@ -3,7 +3,7 @@
 // so its frames are reached), frames at the Initial, 0-RTT and Handshake levels, Retry integrity tags, and
 // transport parameters sent by a client, which must re-encode to something that decodes again.
 
-#include "quic/native/wire.hpp"
+#include "quic/native/frames.hpp"
 
 #include <array>
 #include <cstddef>

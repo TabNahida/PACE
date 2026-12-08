@@ -1,5 +1,6 @@
 #pragma once
 #include <pace/quic/connection.hpp>
+#include "quic/core/stream_chunk.hpp"
 
 namespace pace::quic::detail
 {
@@ -69,17 +70,7 @@ struct driver
 
     // For protocol drivers: hold the complete receive chunk while parsing it, or use the caller's
     // scratch for a partial read. Credit is returned separately after the protocol consumes the bytes.
-    struct stream_input
-    {
-        stream_input() = default;
-        ~stream_input() = default;
-        stream_input(const stream_input&) = delete;
-        stream_input& operator=(const stream_input&) = delete;
-
-        std::vector<std::byte> storage;
-        std::span<const std::byte> bytes;
-        bool fin = false;
-    };
+    using stream_input = stream_chunk;
 
     struct input_status
     {

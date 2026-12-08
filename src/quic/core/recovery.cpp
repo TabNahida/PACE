@@ -1,4 +1,4 @@
-#include "quic/transport/state.hpp"
+#include "quic/core/state.hpp"
 
 #include <cmath>
 #include <iterator>
@@ -161,7 +161,11 @@ buffer packet_space::ack_frame(stamp now, std::optional<std::uint32_t> path_id, 
     buffer result;
     // Most ACKs cover one contiguous range. Leave room for the counters without growing on each field.
     result.reserve(32 + 2 * received.size());
-    wire::varint(result, path_id ? (report ? wire::path_ack_ecn : wire::path_ack) : (report ? 3U : 2U));
+    wire::varint(
+        result,
+        path_id ? (report ? wire::path_ack_frame::last : wire::path_ack_frame::first)
+                : (report ? wire::ack_frame::last : wire::ack_frame::first)
+    );
     if (path_id)
     {
         wire::varint(result, *path_id);
@@ -229,7 +233,7 @@ void connection_state::discard(kind level)
     for (const auto& [n, p] : s.sent)
     {
         flight -= p.size;
-        resolve(p, loss_history::outcome::acknowledged, clock::now());
+        resolve(p, loss_history::outcome::acknowledged, now());
     }
     if (log && !s.sent.empty())
     {
@@ -316,7 +320,7 @@ item probe_payload(const item& content)
 
 item pto_ping()
 {
-    return std::make_shared<transmission>(transmission{.data = control({1}), .queued = false});
+    return std::make_shared<transmission>(transmission{.data = wire::encode(wire::ping_frame{}), .queued = false});
 }
 } // namespace
 
@@ -329,7 +333,8 @@ item packet_space::outstanding_payload(kind level) const
         {
             if (const auto probe = probe_payload(data);
                 probe && !probe->data.empty()
-                && (level == kind::application ? probe->carries_stream_data() : probe->data.front() == std::byte{6}))
+                && (level == kind::application ? probe->carries_stream_data()
+                                               : probe->data.front() == std::byte{wire::crypto_frame::first}))
             {
                 return data;
             }
@@ -472,7 +477,7 @@ void connection_state::evacuate(std::uint32_t id)
         {
             continue;
         }
-        cc.loss(cc.controller, cc::sample{clock::now(), packet.time, packet.size, r.flight});
+        cc.loss(cc.controller, cc::sample{now(), packet.time, packet.size, r.flight});
         ++r.traffic.packets_lost;
         if (log)
         {
@@ -503,7 +508,7 @@ void connection_state::restart_recovery()
         s.loss_at = never;
     }
     flight = delivered = backoff = 0;
-    last_delivery = last_delivery_sent = clock::now();
+    last_delivery = last_delivery_sent = now();
     next_send = {};
     history = {};
     srtt = latest = micros(333000);
@@ -511,7 +516,7 @@ void connection_state::restart_recovery()
     minimum = micros::max();
     if (!path.reset_congestion(path.controller))
     {
-        path = owner->policies.path();
+        path = owner->make_path();
     }
 }
 
@@ -538,14 +543,14 @@ void connection_state::output_submitted(const queued_packet& packet, std::uint32
         if (!s.sent.empty() && s.largest_ack && packet.number <= *s.largest_ack)
         {
             // A later packet can be acknowledged while this binding is still waiting.
-            s.loss_at = std::min(s.loss_at, clock::now());
+            s.loss_at = std::min(s.loss_at, now());
             schedule();
         }
         if (packet.purpose == packet_probe::mtu)
         {
             auto& mtu = recovery_for(id).pmtu;
             ++mtu.attempts;
-            mtu.due = clock::now() + std::max(micros(std::chrono::seconds(1)), 3 * pto(true, id));
+            mtu.due = now() + std::max(micros(std::chrono::seconds(1)), 3 * pto(true, id));
             schedule();
         }
     }
@@ -607,7 +612,7 @@ void connection_state::output_finished(const queued_packet& packet, std::uint32_
         }
         if (packet.purpose == packet_probe::mtu && idle_restart)
         {
-            idle_since = clock::now();
+            idle_since = now();
             idle_restart = false;
             schedule();
         }
@@ -618,7 +623,7 @@ void connection_state::output_finished(const queued_packet& packet, std::uint32_
         }
         return;
     }
-    const auto now = clock::now();
+    const auto now = this->now();
     auto& s = id ? application_space(id) : space(packet.level);
     const bool was_queued = s.take_awaiting(packet.number);
     // Cancelling a submitted UDP operation can race with a successful native send.
@@ -834,7 +839,7 @@ void connection_state::detect_loss(packet_space& s, stamp now, std::uint32_t id)
 }
 
 template <bool tracing>
-void connection_state::ack(kind level, const wire::frame& f, bool on_active_path, std::uint32_t id)
+void connection_state::ack(kind level, const wire::ack_frame& f, bool on_active_path, std::uint32_t id)
 {
     auto& s = id ? paths.at(id).packets : space(level);
     auto& transport = recovery_for(id);
@@ -873,7 +878,7 @@ void connection_state::ack(kind level, const wire::frame& f, bool on_active_path
     {
         peer_validated = true;
     }
-    const auto now = clock::now();
+    const auto now = this->now();
     if (level == kind::application)
     {
         // Retained sends can still be settled, but pruned gaps cannot validate ECN feedback.
@@ -907,7 +912,7 @@ void connection_state::ack(kind level, const wire::frame& f, bool on_active_path
             if (level == kind::application && confirmed)
             {
                 const auto cap = remote.ack_delay * 1000;
-                auto delay = micros(std::min(cap, std::min(f.value, cap) << remote.ack_exponent));
+                auto delay = micros(std::min(cap, std::min(f.delay, cap) << remote.ack_exponent));
                 if (transport.latest - transport.minimum >= delay)
                 {
                     adjusted -= delay;
@@ -1052,28 +1057,28 @@ std::pair<item, std::size_t> connection_state::bundle(const packet_space& s, std
 
 void connection_state::schedule()
 {
-    if (queued || !open || !owner->open || owner->io.stopped())
+    if (queued || !open || !owner->live())
     {
         return;
     }
-    queued = true;
-    owner->io.post(
-        [weak = weak_from_this()]
-        {
-            if (auto self = weak.lock(); self && self->open && self->owner->open && std::exchange(self->queued, false))
-            {
-                try
-                {
-                    self->flush_scheduled();
-                    self->events.notify();
-                }
-                catch (...)
-                {
-                    self->fail(std::current_exception());
-                }
-            }
-        }
-    );
+    queued = owner->host->defer(*this);
+}
+
+void connection_state::run_scheduled()
+{
+    run_scheduled([this] { flush_now(); });
+}
+
+void connection_state::flush_now()
+{
+    if (log)
+    {
+        flush<true>();
+    }
+    else
+    {
+        flush<false>();
+    }
 }
 
 stamp connection_state::batch_deadline(const packet_space& packets) const
@@ -1081,7 +1086,7 @@ stamp connection_state::batch_deadline(const packet_space& packets) const
     // On an established backlogged path, wake for several earned datagrams together. Bound the
     // wait by both the observed RTT and the controller's remaining send window. Short writes
     // and probes use their ordinary deadlines.
-    if (packets.pending.size() < 8 || !confirmed || !primary_port().native_udp || has_validated_extra()
+    if (packets.pending.size() < 8 || !confirmed || !primary_port()->batched || has_validated_extra()
         || responding_to_migration() || !delivered || packets.pending.front()->data.size() < base_mtu / 2)
     {
         return next_send;
@@ -1102,7 +1107,7 @@ stamp connection_state::batch_deadline(const packet_space& packets) const
 template <bool tracing>
 void connection_state::flush()
 {
-    auto now = clock::now();
+    auto now = this->now();
     application_send_at = never;
     if (((output_blocked || zero_abandoned) && !has_validated_extra())
         || (send_retry_at != never && send_retry_at > now))
@@ -1192,8 +1197,8 @@ void connection_state::flush()
             }
         };
         // Preserve application ACK priority when the socket has only one slot left.
-        const auto& output = *primary_port().output;
-        if (level == kind::application && output.packets.size() + output.jumbo_slots + 1 >= socket_output::limit)
+        const auto& output = *primary_port();
+        if (level == kind::application && output.packets.size() + output.jumbo_slots + 1 >= local_port::limit)
         {
             send_due_ack();
         }
@@ -1371,7 +1376,7 @@ stamp probe_time(const packet_space& space, micros pto, unsigned backoff)
 
 void connection_state::refresh()
 {
-    auto now = clock::now();
+    auto now = this->now();
     auto when = std::min(
         {idle_deadline(),
          validation_deadline(),
@@ -1461,7 +1466,7 @@ void connection_state::refresh()
     }
     if (when == never)
     {
-        timer.cancel();
+        owner->host->disarm(*this);
         expiry = armed_expiry = never;
         return;
     }
@@ -1472,45 +1477,40 @@ void connection_state::refresh()
     {
         return;
     }
-    timer.cancel();
     armed_expiry = when;
-    timer = owner->io.call_at(
-        when,
-        [weak = weak_from_this()]
+    owner->host->arm(*this, when);
+}
+
+void connection_state::on_timer()
+{
+    const auto alarm = std::exchange(armed_expiry, never);
+    try
+    {
+        if (expiry > alarm && expiry > now())
         {
-            if (auto c = weak.lock(); c && c->open)
-            {
-                const auto alarm = std::exchange(c->armed_expiry, never);
-                try
-                {
-                    if (c->expiry > alarm && c->expiry > clock::now())
-                    {
-                        c->refresh();
-                        return;
-                    }
-                    c->expiry = never;
-                    if (c->log)
-                    {
-                        c->timeout<true>();
-                    }
-                    else
-                    {
-                        c->timeout<false>();
-                    }
-                }
-                catch (...)
-                {
-                    c->fail(std::current_exception());
-                }
-            }
+            refresh();
+            return;
         }
-    );
+        expiry = never;
+        if (log)
+        {
+            timeout<true>();
+        }
+        else
+        {
+            timeout<false>();
+        }
+    }
+    catch (...)
+    {
+        fail(std::current_exception());
+    }
 }
 
 template <bool tracing>
 void connection_state::timeout()
 {
-    auto now = clock::now();
+    auto now = this->now();
     if (previous_expiry <= now)
     {
         previous_rx.reset();
@@ -1627,7 +1627,7 @@ void connection_state::timeout()
         }
     }
     flush<tracing>();
-    events.notify();
+    notify();
 }
 
 template void connection_state::send_pending_pto<false>(std::uint32_t);
@@ -1638,6 +1638,6 @@ template void connection_state::flush<false>();
 template void connection_state::flush<true>();
 template void connection_state::timeout<false>();
 template void connection_state::timeout<true>();
-template void connection_state::ack<false>(kind, const wire::frame&, bool, std::uint32_t);
-template void connection_state::ack<true>(kind, const wire::frame&, bool, std::uint32_t);
+template void connection_state::ack<false>(kind, const wire::ack_frame&, bool, std::uint32_t);
+template void connection_state::ack<true>(kind, const wire::ack_frame&, bool, std::uint32_t);
 } // namespace pace::quic::detail

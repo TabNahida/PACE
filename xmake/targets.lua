@@ -117,7 +117,7 @@ if has_config("dns") or proxy then
 end
 if quic then
     module("quic", {
-        files = {"src/quic/native_engine.cpp", "src/quic/transport/*.cpp", "src/quic/native/*.cpp"},
+        files = {"src/quic/native_engine.cpp", "src/quic/core/*.cpp", "src/quic/transport/*.cpp", "src/quic/native/*.cpp"},
         deps = {"net", "tls"},
         feature = "QUIC",
     })

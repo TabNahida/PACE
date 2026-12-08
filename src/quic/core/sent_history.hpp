@@ -1,6 +1,6 @@
 #pragma once
 
-#include "quic/transport/send_allocator.hpp"
+#include "quic/core/send_allocator.hpp"
 
 #include <bit>
 #include <cstdint>

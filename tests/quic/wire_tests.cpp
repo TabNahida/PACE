@@ -1,10 +1,12 @@
 #include "crypto/hex.hpp"
-#include "quic/native/wire.hpp"
+#include "quic/native/frames.hpp"
 
 #include <array>
 #include <fstream>
 #include <iterator>
+#include <set>
 #include <string>
+#include <variant>
 
 #include <doctest/doctest.h>
 
@@ -34,8 +36,8 @@ TEST_CASE("native QUIC authenticates the RFC 9001 and RFC 9369 server Initial an
         REQUIRE(plain.has_value());
         CHECK(plain->number == 1);
         reader frames{plain->payload};
-        CHECK(read_frame(frames, h.type).type == 2);
-        CHECK(read_frame(frames, h.type).data.size() == 90);
+        CHECK(std::holds_alternative<ack_frame>(read_frame(frames, h.type)));
+        CHECK(std::get<crypto_frame>(read_frame(frames, h.type)).data.size() == 90);
         CHECK(frames.rest.empty());
         auto header = prefix(h.type, version, h.destination, h.source);
         header.front() = std::byte{plain->flags};
@@ -57,7 +59,7 @@ TEST_CASE("native QUIC rejects invalid ACK ranges, frame levels and transport pa
 {
     auto input = seed("ack-ranges");
     reader r{input};
-    auto f = read_frame(r, kind::application);
+    auto f = std::get<ack_frame>(read_frame(r, kind::application));
     REQUIRE(f.ranges.size() == 2);
     CHECK(f.ranges[1].first == 3);
     input.back() = std::byte{20};
@@ -96,10 +98,9 @@ TEST_CASE("RFC 10069 separates path nonces and bounds transport parameters and f
     REQUIRE(rx.open(extra, 2, 0, 0x01020304));
     const auto frame = pace::test::bytes_of(0x7e, 0x78, 2, 0, 0, 1, 42, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     reader r{frame};
-    auto cid = read_frame(r, kind::application);
-    CHECK(cid.type == path_new_cid);
+    auto cid = std::get<path_new_connection_id_frame>(read_frame(r, kind::application));
     CHECK(cid.path_id == 2);
-    CHECK(cid.id == 0);
+    CHECK(cid.id.sequence == 0);
     CHECK(r.rest.empty());
     r = {frame};
     CHECK_THROWS_AS(read_frame(r, kind::early), error);
@@ -112,12 +113,14 @@ TEST_CASE("DATAGRAM lengths include framing and respect encryption levels")
 {
     const auto encoded = pace::test::bytes_of(0x31, 0x40, 0x01, 42, 0x30, 9, 8);
     reader r{encoded};
-    auto first = read_frame(r, kind::application);
-    CHECK(first.value == 4);
+    auto first = std::get<datagram_frame>(read_frame(r, kind::application));
+    CHECK(first.size == 4);
+    CHECK(first.length);
     REQUIRE(first.data.size() == 1);
     CHECK(first.data.front() == std::byte{42});
-    auto last = read_frame(r, kind::early);
-    CHECK(last.value == 3);
+    auto last = std::get<datagram_frame>(read_frame(r, kind::early));
+    CHECK(last.size == 3);
+    CHECK_FALSE(last.length);
     CHECK(last.data.size() == 2);
     CHECK(r.rest.empty());
     r = {encoded};
@@ -132,15 +135,17 @@ TEST_CASE("QUIC consumes a run of canonical PADDING without consuming the follow
     payload.push_back(std::byte{1});
     payload.resize(payload.size() + 3);
     reader input{payload};
-    REQUIRE(read_frame(input, kind::application).type == 0);
+    const auto run = read_frame(input, kind::application);
+    REQUIRE(std::holds_alternative<padding_frame>(run));
+    CHECK(std::get<padding_frame>(run).length == 16384);
     REQUIRE(input.rest.size() == 4);
-    CHECK(read_frame(input, kind::application).type == 1);
-    CHECK(read_frame(input, kind::application).type == 0);
+    CHECK(std::holds_alternative<ping_frame>(read_frame(input, kind::application)));
+    CHECK(std::holds_alternative<padding_frame>(read_frame(input, kind::application)));
     CHECK(input.rest.empty());
 
     const auto invalid = pace::test::bytes_of(0, 0, 0x40, 0);
     input = {invalid};
-    CHECK(read_frame(input, kind::application).type == 0);
+    CHECK(std::holds_alternative<padding_frame>(read_frame(input, kind::application)));
     CHECK_THROWS_AS(read_frame(input, kind::application), error);
 }
 
@@ -184,8 +189,14 @@ TEST_CASE("native QUIC decodes core frame types with exact field boundaries")
         const auto view = std::as_bytes(std::span(octets));
         const buffer frame(view.begin(), view.end());
         reader r{frame};
-        CHECK(read_frame(r, kind::application).type == octets.front());
+        const auto decoded = read_frame(r, kind::application);
+        CHECK(covers(decoded, octets.front()));
         CHECK(r.rest.empty());
+        // Encoding the decoded frame and decoding it again gives the same frame.
+        const auto encoded = encode(decoded);
+        reader again{encoded};
+        CHECK(encode(read_frame(again, kind::application)) == encoded);
+        CHECK(again.rest.empty());
         if (frame.size() > 1 && !(octets.front() >= 8 && octets.front() <= 15 && !(octets.front() & 2)))
         {
             r = {bytes(frame).first(frame.size() - 1)};
@@ -231,3 +242,83 @@ TEST_CASE("QUIC protection authenticates a long header and can open again after 
     }
 }
 } // namespace
+
+TEST_CASE("every QUIC frame type decodes, encodes and decodes again to the same frame")
+{
+    const auto input = seed("all-frames");
+    reader r{input};
+    std::set<std::size_t> seen;
+    while (!r.rest.empty())
+    {
+        const auto decoded = read_frame(r, kind::application);
+        seen.insert(decoded.index());
+        const auto encoded = encode(decoded);
+        reader again{encoded};
+        const auto repeated = read_frame(again, kind::application);
+        CHECK(again.rest.empty());
+        CHECK(repeated.index() == decoded.index());
+        CHECK(encode(repeated) == encoded);
+    }
+    CHECK(seen.size() == std::variant_size_v<frame>);
+}
+
+TEST_CASE("typed QUIC frames encode the bytes of the field-by-field 1.0 encoder")
+{
+    const auto fields = [](std::initializer_list<std::uint64_t> values)
+    {
+        buffer out;
+        for (auto value : values)
+        {
+            varint(out, value);
+        }
+        return out;
+    };
+    CHECK(encode(ping_frame{}) == fields({1}));
+    CHECK(encode(reset_stream_frame{4, 1, 900}) == fields({4, 4, 1, 900}));
+    CHECK(encode(stop_sending_frame{8, 3}) == fields({5, 8, 3}));
+    CHECK(encode(max_data_frame{1U << 20}) == fields({0x10, 1U << 20}));
+    CHECK(encode(max_stream_data_frame{4, 70000}) == fields({0x11, 4, 70000}));
+    CHECK(encode(max_streams_frame{100, false}) == fields({0x12, 100}));
+    CHECK(encode(max_streams_frame{100, true}) == fields({0x13, 100}));
+    CHECK(encode(data_blocked_frame{9}) == fields({0x14, 9}));
+    CHECK(encode(stream_data_blocked_frame{2, 9}) == fields({0x15, 2, 9}));
+    CHECK(encode(streams_blocked_frame{64, false}) == fields({0x16, 64}));
+    CHECK(encode(streams_blocked_frame{64, true}) == fields({0x17, 64}));
+    CHECK(encode(retire_connection_id_frame{3}) == fields({0x19, 3}));
+    CHECK(encode(connection_close_frame{.error = 2}) == fields({0x1c, 2, 0, 0}));
+    CHECK(encode(connection_close_frame{.error = 7, .application = true}) == fields({0x1d, 7, 0}));
+    CHECK(encode(handshake_done_frame{}) == fields({0x1e}));
+    CHECK(encode(path_abandon_frame{1, 0}) == fields({path_abandon, 1, 0}));
+    CHECK(encode(path_status_frame{2, 5, true}) == fields({path_status_backup, 2, 5}));
+    CHECK(encode(path_status_frame{2, 6, false}) == fields({path_status_available, 2, 6}));
+    CHECK(encode(path_retire_connection_id_frame{1, {4}}) == fields({path_retire_cid, 1, 4}));
+    CHECK(encode(max_path_id_frame{3}) == fields({max_path_id, 3}));
+    CHECK(encode(paths_blocked_frame{3}) == fields({paths_blocked, 3}));
+    CHECK(encode(path_cids_blocked_frame{2, 0}) == fields({path_cids_blocked, 2, 0}));
+
+    const auto data = pace::test::bytes_of(1, 2, 3);
+    auto crypto = fields({6, 1200});
+    vector(crypto, data);
+    CHECK(encode(crypto_frame{1200, data}) == crypto);
+    // A STREAM frame always carries Offset and Length, also at offset 0.
+    auto stream = fields({0x0f, 4, 0, 3});
+    append(stream, data);
+    CHECK(encode(stream_frame{4, 0, data, true}) == stream);
+    const buffer cid(8, std::byte{0x11}), token(16, std::byte{0x22});
+    auto issued = fields({0x18, 2, 0});
+    integer(issued, 1, cid.size());
+    append(issued, cid);
+    append(issued, token);
+    CHECK(encode(new_connection_id_frame{2, 0, cid, token}) == issued);
+    auto path_issued = fields({path_new_cid, 1, 2, 0});
+    integer(path_issued, 1, cid.size());
+    append(path_issued, cid);
+    append(path_issued, token);
+    CHECK(encode(path_new_connection_id_frame{1, {2, 0, cid, token}}) == path_issued);
+    auto datagram = fields({0x30});
+    append(datagram, data);
+    CHECK(encode(datagram_frame{data}) == datagram);
+    auto challenge = fields({0x1a});
+    append(challenge, cid);
+    CHECK(encode(path_challenge_frame{cid}) == challenge);
+}

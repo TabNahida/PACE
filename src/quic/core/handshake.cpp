@@ -1,4 +1,4 @@
-#include "quic/transport/state.hpp"
+#include "quic/core/state.hpp"
 #include "tls/ticket_state.hpp"
 
 #include <string>
@@ -285,9 +285,7 @@ void connection_state::submit(const tls::handshake_message& msg)
     while (!remaining.empty())
     {
         auto data = remaining.first(std::min(segment, remaining.size()));
-        buffer payload = control({6, offset});
-        wire::vector(payload, data);
-        enqueue(level, std::move(payload));
+        enqueue(level, wire::encode(wire::crypto_frame{offset, data}));
         offset += data.size();
         remaining = remaining.subspan(data.size());
     }
@@ -321,7 +319,7 @@ void connection_state::sync()
         connected = true;
         if (log && multipath())
         {
-            qlog_tuple = log->assign_tuple(primary_port().local(primary_port().state.get()), peer);
+            qlog_tuple = log->assign_tuple(primary_port()->local, peer);
             log->multipath(0, "negotiated", qlog_tuple);
             log->metrics(*this, 0);
         }
@@ -330,12 +328,10 @@ void connection_state::sync()
         {
             owner->handshake_complete(shared_from_this());
             confirmed = true;
-            early_expiry = clock::now() + 3 * pto(true);
+            early_expiry = now() + 3 * pto(true);
             address_valid = true;
-            enqueue(kind::application, control({0x1e}));
-            auto frame = buffer_of(7);
-            wire::vector(frame, owner->new_token(peer, version));
-            enqueue(kind::application, std::move(frame));
+            enqueue(kind::application, wire::encode(wire::handshake_done_frame{}));
+            enqueue(kind::application, wire::encode(wire::new_token_frame{owner->new_token(peer, version)}));
         }
         if (!server() && early_sent && !handshake_engine().early_data_accepted())
         {
@@ -375,7 +371,7 @@ void connection_state::issue_spare_ids()
     }
 }
 
-void connection_state::receive_crypto(kind level, const wire::frame& f)
+void connection_state::receive_crypto(kind level, const wire::crypto_frame& f)
 {
     auto& state = key(level);
     // CRYPTO data buffered per encryption level, and the largest TLS message accepted there (RFC 9000, Section 7.5

@@ -1,4 +1,4 @@
-<!-- source-hash: b4e330e06c3f -->
+<!-- source-hash: 1ebd43d63f4c -->
 # 架构与执行契约
 
 [English](architecture.md) · [原理阐释](README.zh.md)
@@ -231,6 +231,13 @@ HTTP/2 扩展 CONNECT 流上使用相同的帧编解码器。
 不需要阻塞的网络查询线程。
 [QUIC](../reference/quic/README.zh.md) 在 UDP 上提供双向流和单向流。连接使用 PACE TLS 1.3 认证。[HTTP/3](../reference/http3/README.zh.md) 在这些流之上处理 HTTP 分帧
 和 QPACK，handler 的并发模型与 HTTP/2 相同。这些协议都是可选的，并已针对本地对端测试。
+
+QUIC 分为不含 I/O 的协议核心和驱动它的引擎。核心持有端点及其连接：输入是带路径、ECN 标记和到达地址的数据报、
+定时器到期和应用命令，输出是各本地端口发送队列中的数据报、定时器截止时间和进度事件。核心从宿主读取时间，自身不调用
+socket、定时器、协程或时钟。引擎负责 socket、包变换、带 GSO/GRO 的批量 UDP 写、定时器，以及 `basic_connection`、
+`basic_listener` 和 `basic_stream` 背后的协程唤醒。拥塞控制、路径策略与调度器、连接 ID 都在核心中运行。QUIC 帧是强类型的，
+每种帧一个类型，新增帧类型只需加一个类型和它的处理函数。测试让两个核心通过模拟网络直接对接，使用虚拟时钟，并模拟丢包、乱序、
+重复和延迟；核心属于内部实现，没有公开 API。
 
 CONNECT 隧道、流式接收 HTTP 请求 body 和异步文件操作都没有对外提供。HTTP/2 和 HTTP/3 仍缓冲 body；HTTP/1 通过
 应用持有的 source 提供已知长度的流式响应。头部和 body 的限额约束单条消息的解析，一般并不约束连接的生命周期。

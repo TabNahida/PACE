@@ -1,8 +1,8 @@
 #pragma once
 #include <pace/net/udp.hpp>
 #include <pace/quic/qlog.hpp>
+#include "quic/core/packet_counts.hpp"
 #include "quic/native/wire.hpp"
-#include "quic/transport/packet_counts.hpp"
 
 #include <chrono>
 #include <map>
@@ -11,6 +11,7 @@
 namespace pace::quic::detail
 {
 struct connection_state;
+class core_host;
 
 class qlog_trace
 {
@@ -80,7 +81,9 @@ private:
     bool multipath_negotiated_{};
     bool multipath_schema_{};
     trace::qlog::writer write_;
-    std::chrono::steady_clock::time_point epoch_ = std::chrono::steady_clock::now();
+    // The connection's host tells the time of each event.
+    const core_host* host_{};
+    std::chrono::steady_clock::time_point epoch_{};
     using endpoint_key = std::tuple<std::string, std::uint16_t, std::uint32_t>;
     std::map<std::pair<endpoint_key, endpoint_key>, std::size_t> tuples_;
     static constexpr unsigned max_drop_budget = 64;

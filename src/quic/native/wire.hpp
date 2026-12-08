@@ -126,27 +126,6 @@ struct range
     std::uint64_t first{}, last{};
 };
 
-constexpr std::uint64_t path_ack = 0x3e, path_ack_ecn = 0x3f, path_abandon = 0x3e75, path_status_backup = 0x3e76,
-                        path_status_available = 0x3e77, path_new_cid = 0x3e78, path_retire_cid = 0x3e79,
-                        max_path_id = 0x3e7a, paths_blocked = 0x3e7b, path_cids_blocked = 0x3e7c;
-
-constexpr bool multipath_frame(std::uint64_t type)
-{
-    return type == path_ack || type == path_ack_ecn || (type >= path_abandon && type <= path_cids_blocked);
-}
-
-struct frame
-{
-    std::uint64_t type{}, id{}, offset{}, value{};
-    bytes data{}, token{};
-    bool fin{};
-    std::vector<range> ranges{};
-    std::array<std::uint64_t, 3> ecn{};
-    std::uint64_t path_id{};
-};
-
-frame read_frame(reader&, kind level);
-
 struct preferred_address
 {
     std::array<std::byte, 4> ipv4{};

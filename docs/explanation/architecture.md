@@ -199,6 +199,16 @@ PACE TLS 1.3 authenticates the connection. [HTTP/3](../reference/http3/README.md
 implements HTTP framing and QPACK over those streams, with the same handler concurrency model as HTTP/2.
 These protocols are optional and are tested against local peers.
 
+QUIC is split into a protocol core without I/O and the engine that drives it. The core holds the endpoint and its
+connections: it takes received datagrams with their path, ECN mark and arrival address, timer expiries and
+application commands, and produces datagrams in the transmit queue of each local port, timer deadlines and progress
+events. It reads the time from its host and calls no socket, timer, coroutine or clock itself. The engine supplies
+the sockets, the packet transform, batched UDP writes with GSO and GRO, timers and the coroutine wake-ups behind
+`basic_connection`, `basic_listener` and `basic_stream`. Congestion control, the path policy and scheduler, and
+connection IDs run in the core. QUIC frames are typed, one type per frame, so a new frame type adds a type and its
+handler. Tests run two cores against each other over a simulated network with a virtual clock, loss, reordering,
+duplication and delay; the core is internal and has no public API.
+
 CONNECT tunneling, streaming incoming HTTP bodies and asynchronous file operations
 are not exposed. HTTP/2 and HTTP/3 retain buffered bodies; HTTP/1 offers known-length
 streaming responses through application-owned sources. Header/body limits bound individual message parsing;

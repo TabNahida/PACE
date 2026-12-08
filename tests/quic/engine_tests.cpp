@@ -7,7 +7,7 @@
 #include <pace/http_client/client.hpp>
 #endif
 #include "quic/driver.hpp"
-#include "quic/transport/state.hpp"
+#include "quic/transport/engine.hpp"
 #include "support/pace_test.hpp"
 #include "support/quic_simulator.hpp"
 #include "tls/ticket_state.hpp"
@@ -53,6 +53,24 @@ using namespace std::chrono_literals;
 namespace quic = pace::quic;
 namespace wire = quic::wire;
 using buffer = std::vector<std::byte>;
+
+// Lets a test exercise the native UDP batch paths with `socket`.
+void attach_native(quic::detail::local_port& port, pace::udp::socket& socket)
+{
+    quic::detail::engine::binding(port).native_udp = &socket;
+    port.batched = true;
+}
+
+// A frame a test builds field by field: each value as a QUIC varint.
+buffer control(std::initializer_list<std::uint64_t> fields)
+{
+    buffer result;
+    for (auto value : fields)
+    {
+        wire::varint(result, value);
+    }
+    return result;
+}
 
 struct network_log
 {
@@ -755,7 +773,7 @@ TEST_CASE("native QUIC seals a batch from retained plaintext and preserves each 
         const buffer secret(suite == cipher::aes_256_gcm ? 48 : 32, std::byte{0x34});
         const buffer next_secret(secret.size(), std::byte{0x72});
         const buffer body(1427, std::byte{0x67});
-        socket_output output;
+        local_port output;
         std::vector<buffer> expected;
         for (unsigned generation = 0; generation < 2; ++generation)
         {
@@ -794,7 +812,7 @@ TEST_CASE("native QUIC seals a batch from retained plaintext and preserves each 
 TEST_CASE("native QUIC bounds per-worker send storage across suspended writes")
 {
     using namespace quic::detail;
-    socket_output output;
+    local_port output;
     auto first = output.acquire_slice(65536);
     auto second = output.acquire_slice(65536);
     REQUIRE(first.slab);
@@ -811,7 +829,7 @@ TEST_CASE("native QUIC bounds per-worker send storage across suspended writes")
 TEST_CASE("stalled native QUIC sockets leave send storage for an active writer")
 {
     using namespace quic::detail;
-    socket_output left, right, active;
+    local_port left, right, active;
     auto pin_left = left.acquire_slice(32);
     auto pin_right = right.acquire_slice(32);
     REQUIRE(pin_left.slab);
@@ -823,7 +841,7 @@ TEST_CASE("stalled native QUIC sockets leave send storage for an active writer")
         auto second = active.acquire_slice(65536);
         REQUIRE(first.slab);
         REQUIRE(second.slab);
-        socket_output overflow;
+        local_port overflow;
         CHECK_FALSE(overflow.acquire_slice(1).slab);
     }
 }
@@ -931,7 +949,7 @@ struct paced_test_connection
             }
         );
         owner = std::make_shared<engine>(io, pace::udp::endpoint{"127.0.0.1", 25001}, config, std::move(factory));
-        state = std::make_shared<connection_state>(owner);
+        state = std::make_shared<connection_io>(owner);
         state->peer = {"127.0.0.1", 25002};
         state->destination.assign(8, std::byte{0x11});
         state->version = state->chosen = quic::wire::v1;
@@ -958,7 +976,7 @@ struct paced_test_connection
         owner->close();
     }
 
-    quic::detail::multipath_route& add_path(const quic::detail::socket_binding& socket)
+    quic::detail::multipath_route& add_path(const quic::detail::port_ref& socket)
     {
         auto& path = state->paths[1];
         path.controller = owner->policies.path();
@@ -1013,7 +1031,7 @@ TEST_CASE("paced QUIC caps the bytes built during a flush and behind a stalled w
                 co_await io.yield();
             }
             // The active write has left the deque. A later flush has fresh time credit.
-            CHECK(test.owner->port.output->packets.size() == 7);
+            CHECK(test.owner->port->packets.size() == 7);
             c.next_send = {};
             c.flush<false>();
             CHECK(s.pending.size() == 10);
@@ -1021,7 +1039,7 @@ TEST_CASE("paced QUIC caps the bytes built during a flush and behind a stalled w
             CHECK(test.writer->sent.empty());
             test.writer->blocked = false;
             test.writer->gate.notify();
-            while (!s.pending.empty() || test.owner->port.output->writing)
+            while (!s.pending.empty() || test.owner->port->writing)
             {
                 co_await io.yield();
             }
@@ -1037,7 +1055,7 @@ TEST_CASE("native QUIC completes only the accepted submitted prefix for one conn
     paced_test_connection test(io);
     auto& c = *test.state;
     auto& space = c.application_space(0);
-    auto& output = *test.owner->port.output;
+    auto& output = *test.owner->port;
     for (unsigned i = 0; i < 6; ++i)
     {
         test.pending(kind::application, 1400);
@@ -1067,7 +1085,7 @@ TEST_CASE("native QUIC bounds the wait for a backlogged pacing quantum")
     pace::udp::socket socket(io, {"127.0.0.1", 0});
     paced_test_connection test(io);
     auto& c = *test.state;
-    test.owner->port.native_udp = &socket;
+    attach_native(*test.owner->port, socket);
     c.confirmed = true;
     c.srtt = 200us;
     c.delivered = c.pmtu.current * 100;
@@ -1113,7 +1131,7 @@ TEST_CASE("QUIC reuses only settled STREAM storage with a single owner")
     c.send_stream(*stream, body, true);
     REQUIRE(pending.back()->data.data() == storage);
     quic::wire::reader reader{pending.back()->data};
-    const auto frame = quic::wire::read_frame(reader, kind::application);
+    const auto frame = std::get<quic::wire::stream_frame>(quic::wire::read_frame(reader, kind::application));
     CHECK(frame.fin);
     CHECK(frame.offset == 2000);
     CHECK(std::ranges::equal(frame.data, body));
@@ -1154,7 +1172,7 @@ TEST_CASE("native UDP batches one tick of earned QUIC pacing credit within the w
     pace::udp::socket socket(io, {"127.0.0.1", 0});
     paced_test_connection test(io);
     auto& c = *test.state;
-    test.owner->port.native_udp = &socket;
+    attach_native(*test.owner->port, socket);
     auto& controller = test.controller();
     constexpr std::size_t size = 1429;
     controller.rate = 20 * size * 1000;
@@ -1203,7 +1221,7 @@ TEST_CASE("a full QUIC output queue retains the frame without charging flight or
             auto& c = *test.state;
             auto& s = c.space(kind::application);
             auto content = test.pending(kind::application, 1200);
-            test.owner->port.output->packets.resize(socket_output::limit);
+            test.owner->port->packets.resize(local_port::limit);
             const auto deadline = c.next_send;
             c.flush<false>();
             REQUIRE(s.pending.size() == 1);
@@ -1212,8 +1230,8 @@ TEST_CASE("a full QUIC output queue retains the frame without charging flight or
             CHECK(c.flight == 0);
             CHECK(c.next_send == deadline);
             CHECK(c.sent_bytes == 0);
-            test.owner->port.output->packets.clear();
-            test.owner->port.output->available();
+            test.owner->port->packets.clear();
+            test.owner->port->available();
             while (test.writer->sent.empty())
             {
                 co_await io.yield();
@@ -1255,7 +1273,7 @@ TEST_CASE("QUIC releases flight and requeues reliable data rejected by the write
             {
                 c.pmtu.current = base_mtu;
             }
-            while (test.owner->port.output->writing)
+            while (test.owner->port->writing)
             {
                 co_await io.yield();
             }
@@ -1267,7 +1285,7 @@ TEST_CASE("QUIC releases flight and requeues reliable data rejected by the write
             CHECK(s.sent.empty());
             REQUIRE(s.pending.size() == 1);
             CHECK(s.pending.front() == content);
-            quic::wire::frame feedback{.type = 2, .ranges = {{0, 0}}};
+            quic::wire::ack_frame feedback{.ranges = {{0, 0}}};
             CHECK_THROWS_AS(c.ack<false>(kind::application, feedback, true), quic::wire::error);
         }
     );
@@ -1336,22 +1354,22 @@ TEST_CASE("QUIC schedules loss detection when a second binding's ACK precedes ha
             c.flush<false>();
             REQUIRE(s.awaiting_send == std::vector<std::uint64_t>{0});
             s.sent.at(0).time -= 1s;
-            const path_view route{*test.owner->preferred_port, c.peer};
+            const path_view route{test.owner->preferred_port, c.peer};
             const auto second = std::make_shared<transmission>(transmission{.data = control({1})});
             REQUIRE(c.send_packet<false>(kind::application, second->data, second, &route, c.destination));
-            while (route.socket.output->writing)
+            while (route.socket->writing)
             {
                 co_await io.yield();
             }
             REQUIRE(s.awaiting_send == std::vector<std::uint64_t>{0});
-            c.ack<false>(kind::application, wire::frame{.type = 2, .ranges = {{1, 1}}}, false);
+            c.ack<false>(kind::application, wire::ack_frame{.ranges = {{1, 1}}}, false);
             REQUIRE(second->done);
             REQUIRE(s.sent.contains(0));
             REQUIRE(s.loss_at == never);
 
             test.writer->blocked = false;
             test.writer->gate.notify();
-            while (test.owner->port.output->writing)
+            while (test.owner->port->writing)
             {
                 co_await io.yield();
             }
@@ -1387,7 +1405,7 @@ TEST_CASE("QUIC bounds skipped packet ranges while settling outstanding sends")
         s.skip(number);
     }
     REQUIRE(s.skipped.size() == packet_space::max_skipped_ranges);
-    quic::wire::frame ack{.type = 2, .ranges = {{s.next - 1, s.next - 1}, {0, 0}}};
+    quic::wire::ack_frame ack{.ranges = {{s.next - 1, s.next - 1}, {0, 0}}};
     CHECK_THROWS_AS(c.ack<false>(kind::application, ack, false), quic::wire::error);
     CHECK_FALSE(sent->done);
     ack.ranges = {{0, 2}};
@@ -1431,7 +1449,7 @@ TEST_CASE("QUIC ignores ECN feedback spanning pruned packet-number gaps")
     s.sent[0] = {.content = old_send, .time = now};
     s.sent[s.next - 1] = {.content = new_send, .time = now};
 
-    wire::frame ack{.type = 3, .ranges = {{1, 1}}, .ecn = {1, 7, 0}};
+    wire::ack_frame ack{.ranges = {{1, 1}}, .ecn = ecn_counts{1, 7, 0}};
     c.ack<false>(kind::application, ack, true);
     CHECK_FALSE(s.largest_ack);
     CHECK(c.peer_ecn == ecn_counts{1, 0, 0});
@@ -1471,7 +1489,7 @@ TEST_CASE("QUIC only accepts ACKs for packet numbers handed to the writer")
             c.flush<false>();
             REQUIRE(s.sent.size() == 2);
 
-            quic::wire::frame feedback{.type = 2};
+            quic::wire::ack_frame feedback;
             feedback.ranges = {{0, 0}};
             CHECK_THROWS_AS(c.ack<false>(kind::application, feedback, true), quic::wire::error);
             CHECK_FALSE(first->done);
@@ -1491,7 +1509,7 @@ TEST_CASE("QUIC only accepts ACKs for packet numbers handed to the writer")
             test.controller().window = 0;
             test.writer->blocked = false;
             test.writer->gate.notify();
-            while (test.owner->port.output->writing)
+            while (test.owner->port->writing)
             {
                 co_await io.yield();
             }
@@ -1511,7 +1529,7 @@ TEST_CASE("QUIC seals a due ACK and bundled reliable frames in one native send s
     pace::io_context io;
     auto native = pace::udp::bind(io, {"127.0.0.1", 0});
     paced_test_connection test(io);
-    test.owner->port.native_udp = &native;
+    attach_native(*test.owner->port, native);
     auto& c = *test.state;
     auto& space = c.space(kind::application);
     const auto now = clock::now();
@@ -1521,7 +1539,7 @@ TEST_CASE("QUIC seals a due ACK and bundled reliable frames in one native send s
     test.pending(kind::application, 1);
     c.flush<false>();
 
-    auto& output = *test.owner->port.output;
+    auto& output = *test.owner->port;
     REQUIRE(output.packets.size() == 1);
     REQUIRE(output.packets.front().slice.header_key);
     CHECK(space.ack_at == never);
@@ -1530,9 +1548,9 @@ TEST_CASE("QUIC seals a due ACK and bundled reliable frames in one native send s
     const auto decoded = receiver.open(output.packets.front().payload(), 1 + c.destination.size(), 0);
     REQUIRE(decoded);
     quic::wire::reader frames{decoded->payload};
-    CHECK(quic::wire::read_frame(frames, kind::application).type == 1);
-    CHECK(quic::wire::read_frame(frames, kind::application).type == 1);
-    const auto ack = quic::wire::read_frame(frames, kind::application);
+    CHECK(std::holds_alternative<quic::wire::ping_frame>(quic::wire::read_frame(frames, kind::application)));
+    CHECK(std::holds_alternative<quic::wire::ping_frame>(quic::wire::read_frame(frames, kind::application)));
+    const auto ack = std::get<quic::wire::ack_frame>(quic::wire::read_frame(frames, kind::application));
     REQUIRE(ack.ranges.size() == 1);
     CHECK(ack.ranges.front().first == 7);
     CHECK(ack.ranges.front().last == 7);
@@ -1555,12 +1573,12 @@ TEST_CASE("QUIC sends due feedback when application data is paced or one output 
     }
     SUBCASE("one output slot remains")
     {
-        test.owner->port.output->jumbo_slots = socket_output::limit - 1;
+        test.owner->port->jumbo_slots = local_port::limit - 1;
     }
     test.pending(kind::application, 1);
     c.flush<false>();
-    REQUIRE(test.owner->port.output->packets.size() == 1);
-    CHECK_FALSE(test.owner->port.output->packets.front().quic->paced);
+    REQUIRE(test.owner->port->packets.size() == 1);
+    CHECK_FALSE(test.owner->port->packets.front().quic->paced);
     CHECK(space.pending.size() == 1);
     CHECK(space.ack_at == never);
 }
@@ -1594,7 +1612,7 @@ TEST_CASE("a queued QUIC packet reports a congestion policy failure at submissio
             auto& c = *test.state;
             test.pending(kind::application, 100);
             c.flush<false>();
-            auto& output = *test.owner->port.output;
+            auto& output = *test.owner->port;
             REQUIRE(output.packets.size() == 1);
             // The engine also has an unrelated datagram waiting on this writer.
             REQUIRE(test.enqueue_raw(17));
@@ -1683,11 +1701,11 @@ TEST_CASE("native QUIC keeps a shared socket's scheduled packets together")
         {
             auto socket = pace::udp::bind(io, {"127.0.0.1", 0});
             paced_test_connection first(io);
-            first.owner->port.native_udp = &socket;
-            auto second = std::make_shared<connection_state>(first.owner);
+            attach_native(*first.owner->port, socket);
+            auto second = std::make_shared<connection_io>(first.owner);
             first.pending(kind::application, 12);
-            first.state->flush_scheduled();
-            const auto& output = *first.owner->port.output;
+            first.owner->flush(*first.state);
+            const auto& output = *first.owner->port;
             REQUIRE(output.packets.size() == 1);
             CHECK(output.writing);
             CHECK(output.finished == 0);
@@ -1711,10 +1729,10 @@ TEST_CASE("a native QUIC flush completes a ready datagram before returning to th
             paced_test_connection test(io);
             auto& c = *test.state;
             c.peer = receiver.local_endpoint();
-            test.owner->port.native_udp = &sender;
+            attach_native(*test.owner->port, sender);
             test.pending(kind::application, 12);
-            c.flush_scheduled();
-            const auto& output = *test.owner->port.output;
+            test.owner->flush(c);
+            const auto& output = *test.owner->port;
             REQUIRE(output.finished == 1);
             CHECK_FALSE(output.writing);
             CHECK(output.packets.empty());
@@ -1747,7 +1765,7 @@ TEST_CASE("an acknowledged initial window lets a backlogged QUIC path start MTU 
     c.flush<false>();
     REQUIRE(c.pmtu.packet_number);
     CHECK(c.pmtu.current == base_mtu);
-    CHECK(test.owner->port.output->packets.back().quic->purpose == packet_probe::mtu);
+    CHECK(test.owner->port->packets.back().quic->purpose == packet_probe::mtu);
 }
 
 TEST_CASE("QUIC checks the protected size of a packet carrying a piggybacked ACK")
@@ -1767,8 +1785,8 @@ TEST_CASE("QUIC checks the protected size of a packet carrying a piggybacked ACK
     test.controller().window = 2400;
     test.pending(kind::application, 1120);
     c.flush<false>();
-    REQUIRE(test.owner->port.output->packets.size() == 1);
-    CHECK(test.owner->port.output->packets.front().data.size() == 1149);
+    REQUIRE(test.owner->port->packets.size() == 1);
+    CHECK(test.owner->port->packets.front().data.size() == 1149);
     CHECK(c.in_flight() <= 2400);
     CHECK(s.ack_at != never);
 }
@@ -1793,8 +1811,8 @@ TEST_CASE("QUIC applies Handshake PTO credit only to the selected probe")
     c.flight = test.controller().window;
     c.next_send = clock::now() + 1s;
     c.timeout<false>();
-    REQUIRE(test.owner->port.output->packets.size() == 1);
-    CHECK(quic::wire::inspect(test.owner->port.output->packets.front().data, 8).type == kind::handshake);
+    REQUIRE(test.owner->port->packets.size() == 1);
+    CHECK(quic::wire::inspect(test.owner->port->packets.front().data, 8).type == kind::handshake);
     REQUIRE(handshake.sent.contains(1));
     CHECK(handshake.sent.at(1).content == selected);
     REQUIRE(initial.pending.size() == 1);
@@ -1822,7 +1840,7 @@ TEST_CASE("QUIC sends a cross-space Initial PTO probe before the Handshake probe
     }
     c.flight = 300;
     c.timeout<false>();
-    const auto& packets = c.primary_port().output->packets;
+    const auto& packets = c.primary_port()->packets;
     REQUIRE(packets.size() == 2);
     CHECK(packets[0].quic->level == kind::initial);
     CHECK(packets[1].quic->level == kind::handshake);
@@ -1853,7 +1871,7 @@ TEST_CASE("a cancelled QUIC write keeps its original socket through rebind")
             test.writer->cancel = true;
             test.writer->blocked = false;
             test.writer->gate.notify();
-            while (original.output->writing || test.owner->port.output->writing)
+            while (original->writing || test.owner->port->writing)
             {
                 co_await io.yield();
             }
@@ -1861,10 +1879,10 @@ TEST_CASE("a cancelled QUIC write keeps its original socket through rebind")
             CHECK(std::ranges::find(replacement.writer->sent, 200) == replacement.writer->sent.end());
             CHECK(test.writer->sent.empty());
             // The old write was submitted, so its cancellation alone cannot rule out delivery.
-            quic::wire::frame feedback{.type = 2, .ranges = {{0, 0}}};
+            quic::wire::ack_frame feedback{.ranges = {{0, 0}}};
             CHECK_NOTHROW(c.ack<false>(kind::application, feedback, false));
             REQUIRE(test.enqueue_raw(300));
-            while (test.owner->port.output->writing)
+            while (test.owner->port->writing)
             {
                 co_await io.yield();
             }
@@ -1896,21 +1914,21 @@ TEST_CASE("QUIC preferred address migration drops queued data and preserves old 
             const auto response = control({0x1b, 0, 0, 0, 0, 0, 0, 0, 0});
             REQUIRE(c.send_probe({original, c.peer}, response) == base_mtu);
             c.candidate = std::make_shared<path_validation>();
-            c.candidate->socket = *test.owner->preferred_port;
+            c.candidate->socket = test.owner->preferred_port;
             c.candidate->peer = {"127.0.0.2", c.peer.port};
             c.candidate->id = 1;
             c.activate_path();
             CHECK(c.space(kind::application).sent.empty());
             CHECK(c.space(kind::application).pending.front() == data);
             c.flush<false>();
-            while (preferred.owner->port.output->writing)
+            while (preferred.owner->port->writing)
             {
                 co_await io.yield();
             }
             REQUIRE_FALSE(preferred.writer->sent.empty());
             test.writer->blocked = false;
             test.writer->gate.notify();
-            while (original.output->writing)
+            while (original->writing)
             {
                 co_await io.yield();
             }
@@ -1939,14 +1957,14 @@ TEST_CASE("QUIC drops stale candidate writes after activation when another probe
             }
 
             c.candidate = std::make_shared<path_validation>();
-            c.candidate->socket = *test.owner->preferred_port;
+            c.candidate->socket = test.owner->preferred_port;
             c.candidate->peer = {"127.0.0.2", c.peer.port};
             c.candidate->id = ++c.next_route_id;
             c.candidate->migrating = c.candidate->validated = c.candidate->reachable = true;
             c.peer_ids[0].id = c.destination;
             const auto data = test.pending(kind::application, 900);
             c.flush<false>();
-            const auto& output = *preferred.owner->port.output;
+            const auto& output = *preferred.owner->port;
             REQUIRE(output.packets.size() == 1);
             REQUIRE(output.packets.front().quic->candidate);
             c.activate_path();
@@ -1990,16 +2008,16 @@ TEST_CASE("QUIC removes binding waiters on migration and connection shutdown")
     pace::io_context io;
     paced_test_connection test(io, {}, role::server), preferred(io);
     auto& c = *test.state;
-    auto& old = *test.owner->port.output;
-    auto& next = *preferred.owner->port.output;
+    auto& old = *test.owner->port;
+    auto& next = *preferred.owner->port;
     test.owner->preferred_port = preferred.owner->port;
-    old.packets.resize(socket_output::limit);
+    old.packets.resize(local_port::limit);
     test.pending(kind::application, 120);
     c.flush<false>();
     REQUIRE(old.waiters.size() == 1);
 
     c.candidate = std::make_shared<path_validation>();
-    c.candidate->socket = *test.owner->preferred_port;
+    c.candidate->socket = test.owner->preferred_port;
     c.candidate->peer = c.peer;
     c.candidate->id = 1;
     c.activate_path();
@@ -2007,7 +2025,7 @@ TEST_CASE("QUIC removes binding waiters on migration and connection shutdown")
     c.flush<false>();
     REQUIRE_FALSE(next.packets.empty());
 
-    next.packets.resize(socket_output::limit);
+    next.packets.resize(local_port::limit);
     test.pending(kind::application, 120);
     c.next_send = {};
     c.flush<false>();
@@ -2027,7 +2045,7 @@ TEST_CASE("QUIC retains a selected PTO probe until admission opens")
     auto level = kind::handshake;
     SUBCASE("full output queue")
     {
-        c.primary_port().output->packets.resize(socket_output::limit);
+        c.primary_port()->packets.resize(local_port::limit);
     }
     SUBCASE("full paced batch")
     {
@@ -2056,8 +2074,8 @@ TEST_CASE("QUIC retains a selected PTO probe until admission opens")
     CHECK(c.pending_pto->probes[0].second == selected);
     CHECK(s.sent.size() == 1);
 
-    c.primary_port().output->packets.clear();
-    c.primary_port().output->available();
+    c.primary_port()->packets.clear();
+    c.primary_port()->available();
     c.queued_bytes = 0;
     c.batch_blocked = false;
     c.send_retry_at = clock::now() - 1ms;
@@ -2084,7 +2102,7 @@ TEST_CASE("failed PTO admissions do not retire a multipath QUIC route")
     s.sent[0] = {.content = std::make_shared<transmission>(), .time = s.last_sent, .size = 30};
     for (unsigned admitted = 0; admitted < 3; ++admitted)
     {
-        test.owner->port.output->packets.resize(socket_output::limit);
+        test.owner->port->packets.resize(local_port::limit);
         for (unsigned i = 0; i < 4; ++i)
         {
             s.last_sent = clock::now() - 20s;
@@ -2092,8 +2110,8 @@ TEST_CASE("failed PTO admissions do not retire a multipath QUIC route")
             REQUIRE(c.usable(1));
             CHECK(path.recovery.backoff == admitted);
         }
-        test.owner->port.output->packets.clear();
-        test.owner->port.output->available();
+        test.owner->port->packets.clear();
+        test.owner->port->available();
         c.flush<false>();
         CHECK(path.recovery.backoff == admitted + 1);
         CHECK(s.next == admitted + 2);
@@ -2117,7 +2135,7 @@ TEST_CASE("QUIC gathers reliable frames into the protected datagram and retains 
     const auto& bundled = packets.sent.begin()->second.content;
     CHECK(bundled->data.empty());
     REQUIRE(bundled->parts.size() == 2);
-    const auto& datagram = test.owner->port.output->packets.front().data;
+    const auto& datagram = test.owner->port->packets.front().data;
     const auto header = quic::wire::inspect(datagram, c.destination.size());
     auto key = quic::wire::protection::initial(c.version, c.destination, false, pace::crypto::direction::decrypt);
     const auto plain = key.open(datagram, header.number_offset, 0);
@@ -2150,7 +2168,7 @@ TEST_CASE("QUIC PTO rebuilds a bundle after STOP_SENDING abandons one stream")
     auto& s = c.space(kind::application);
     REQUIRE(s.sent.size() == 1);
     REQUIRE(s.sent.at(0).content->parts.size() == 2);
-    c.handle<false>(kind::application, quic::wire::frame{.type = 5, .id = 0});
+    c.handle<false>(kind::application, quic::wire::stop_sending_frame{.stream_id = 0});
     REQUIRE(stopped->send_reset);
     REQUIRE(first->done);
     test.controller().window = c.flight;
@@ -2180,7 +2198,7 @@ TEST_CASE("client Initial output is invalidated at the first completed Handshake
             SUBCASE("both packets are available to the native writer")
             {
                 auto sockets = quic::detail::engine_access::factory<quic::default_policies>();
-                test.owner->port = sockets.socket(io, {"127.0.0.1", 0});
+                test.owner->port = quic::detail::engine::bind(io, sockets, {"127.0.0.1", 0}, 0);
                 c.peer = sink.local_endpoint();
             }
             REQUIRE(c.send_packet<false>(kind::handshake, control({1})));
@@ -2197,7 +2215,7 @@ TEST_CASE("client Initial output is invalidated at the first completed Handshake
             REQUIRE(c.sent_bytes > handshake_size);
             test.writer->blocked = false;
             test.writer->gate.notify();
-            while (test.owner->port.output->writing)
+            while (test.owner->port->writing)
             {
                 co_await io.yield();
             }
@@ -2226,8 +2244,8 @@ TEST_CASE("a long QUIC Initial token cannot cause an immediate congestion retry"
     CHECK(c.expiry > clock::now());
     test.controller().window = c.pending_packet_size(kind::initial, frame);
     c.flush<false>();
-    REQUIRE(c.primary_port().output->packets.size() == 1);
-    CHECK(c.primary_port().output->packets.front().data.size() == test.controller().window);
+    REQUIRE(c.primary_port()->packets.size() == 1);
+    CHECK(c.primary_port()->packets.front().data.size() == test.controller().window);
     CHECK(c.space(kind::initial).pending.empty());
 }
 
@@ -2265,8 +2283,7 @@ TEST_CASE("QUIC splits retransmitted Initial CRYPTO to make room for a Retry tok
     {
         CHECK(packet.size == base_mtu);
         wire::reader reader{packet.content->data};
-        const auto frame = wire::read_frame(reader, kind::initial);
-        CHECK(frame.type == 6);
+        const auto frame = std::get<wire::crypto_frame>(wire::read_frame(reader, kind::initial));
         CHECK(frame.offset == reassembled.size());
         wire::append(reassembled, frame.data);
     }
@@ -2289,7 +2306,7 @@ TEST_CASE("QUIC trims older Initial ACK ranges to fit a long Retry token")
     }
     s.ack_at = now;
     c.flush<false>();
-    const auto& output = *test.owner->port.output;
+    const auto& output = *test.owner->port;
     REQUIRE(output.packets.size() == 1);
     const auto& packet = output.packets.front().data;
     REQUIRE(packet.size() == base_mtu);
@@ -2299,8 +2316,7 @@ TEST_CASE("QUIC trims older Initial ACK ranges to fit a long Retry token")
     const auto plain = rx.open(packet, header.number_offset, 0);
     REQUIRE(plain);
     wire::reader reader{plain->payload};
-    const auto ack = wire::read_frame(reader, kind::initial);
-    CHECK(ack.type == 3);
+    const auto ack = std::get<wire::ack_frame>(wire::read_frame(reader, kind::initial));
     CHECK(ack.ecn == ecn_counts{64, 0, 0});
     REQUIRE(ack.ranges.size() > 1);
     REQUIRE(ack.ranges.size() < s.received.size());
@@ -2329,8 +2345,8 @@ TEST_CASE("QUIC bounds retries when the writer definitively rejects a minimum In
             {
                 c.send_retry_at = clock::now() - 1ms;
                 c.flush<false>();
-                REQUIRE(c.primary_port().output->packets.size() == 1);
-                while (c.primary_port().output->writing)
+                REQUIRE(c.primary_port()->packets.size() == 1);
+                while (c.primary_port()->writing)
                 {
                     co_await io.yield();
                 }
@@ -2418,7 +2434,7 @@ TEST_CASE("QUIC refresh arms a retry that became due after flush deferred output
     c.timeout<false>();
     CHECK(c.send_retry_at == never);
     CHECK(c.space(kind::application).pending.empty());
-    REQUIRE(c.primary_port().output->packets.size() == 1);
+    REQUIRE(c.primary_port()->packets.size() == 1);
 }
 
 TEST_CASE("a blocked QUIC binding does not hold back another socket on the engine")
@@ -2444,7 +2460,7 @@ TEST_CASE("a blocked QUIC binding does not hold back another socket on the engin
             }
             SUBCASE("the primary socket's output queue is full")
             {
-                test.owner->port.output->packets.resize(socket_output::limit);
+                test.owner->port->packets.resize(local_port::limit);
             }
             test.pending(kind::application, 100);
             c.flush<false>();
@@ -2452,8 +2468,8 @@ TEST_CASE("a blocked QUIC binding does not hold back another socket on the engin
             CHECK(c.space(kind::application).pending.empty());
             CHECK(test.writer->sent.empty());
             CHECK(extra.writer->sent.size() == 1);
-            test.owner->port.output->packets.clear();
-            test.owner->port.output->available();
+            test.owner->port->packets.clear();
+            test.owner->port->available();
             test.writer->blocked = false;
             test.writer->gate.notify();
         }
@@ -2474,14 +2490,14 @@ TEST_CASE("QUIC rechecks congestion after waiting to submit a UDP datagram")
             pace::udp::send_test_access::hold(shared);
             c.flush<false>();
             co_await io.yield();
-            REQUIRE(c.primary_port().output->packets.empty()); // The writer is waiting inside UDP.
-            REQUIRE(c.primary_port().output->writing);
+            REQUIRE(c.primary_port()->packets.empty()); // The writer is waiting inside UDP.
+            REQUIRE(c.primary_port()->writing);
             test.controller().window = 0;
             auto ping = std::make_shared<transmission>(transmission{.data = control({1}), .queued = false});
             REQUIRE(c.send_packet<false>(kind::application, ping->data, ping, nullptr, {}, packet_probe::pto));
             REQUIRE(c.send_packet<false>(kind::application, control({2, 0, 0, 0, 0})));
             pace::udp::send_test_access::release(shared);
-            while (c.primary_port().output->writing)
+            while (c.primary_port()->writing)
             {
                 co_await io.yield();
             }
@@ -2498,14 +2514,14 @@ TEST_CASE("jumbo QUIC datagrams count against the socket writer's existing byte 
     using namespace quic::detail;
     pace::io_context io;
     paced_test_connection test(io);
-    auto& output = *test.owner->port.output;
+    auto& output = *test.owner->port;
     output.writing = true;
     constexpr std::size_t size = 32 * ethernet_payload;
-    for (std::size_t i = 0; i < socket_output::limit / 32; ++i)
+    for (std::size_t i = 0; i < local_port::limit / 32; ++i)
     {
         REQUIRE(test.owner->send(test.state->peer, buffer(size)));
     }
-    CHECK(output.packets.size() == socket_output::limit / 32);
+    CHECK(output.packets.size() == local_port::limit / 32);
     CHECK_FALSE(test.owner->send(test.state->peer, buffer(1)));
     test.owner->close();
     CHECK(output.jumbo_slots == 0);
@@ -2514,7 +2530,7 @@ TEST_CASE("jumbo QUIC datagrams count against the socket writer's existing byte 
 TEST_CASE("QUIC reuses completed packet storage within a fixed per-socket budget")
 {
     using namespace quic::detail;
-    socket_output output;
+    local_port output;
     buffer sent(1472, std::byte{0xf3});
     const auto* address = sent.data();
     output.recycle(sent);
@@ -2560,7 +2576,7 @@ TEST_CASE("a jumbo QUIC MTU probe can follow queued data within its congestion w
     c.probe_mtu<false>(0, clock::now());
     REQUIRE(c.pmtu.packet_number);
     CHECK_FALSE(c.batch_blocked);
-    CHECK(c.primary_port().output->packets.back().payload().size() == c.pmtu.target);
+    CHECK(c.primary_port()->packets.back().payload().size() == c.pmtu.target);
 }
 
 TEST_CASE("QUIC confirms each jumbo probe before increasing the packet size")
@@ -2585,14 +2601,14 @@ TEST_CASE("QUIC confirms each jumbo probe before increasing the packet size")
                 c.next_send = {};
                 c.probe_mtu<false>(0, clock::now());
                 REQUIRE(c.pmtu.packet_number);
-                while (c.primary_port().output->writing)
+                while (c.primary_port()->writing)
                 {
                     co_await io.yield();
                 }
                 REQUIRE(test.writer->sent.back() == target);
                 CHECK(c.in_flight() == target);
                 const auto number = *c.pmtu.packet_number;
-                quic::wire::frame ack{};
+                quic::wire::ack_frame ack{};
                 ack.ranges.push_back({number + 1, number + 1});
                 c.ack_mtu(0, ack, clock::now());
                 CHECK(c.pmtu.current < target);
@@ -2654,7 +2670,7 @@ TEST_CASE("QUIC PMTU attempts start at submission and use definitive size eviden
             using phase = mtu_discovery::phase;
             REQUIRE(c.pmtu.state == phase::base);
 
-            const auto& output = *c.primary_port().output;
+            const auto& output = *c.primary_port();
             for (unsigned attempt = 0; attempt <= mtu_discovery::max_probes; ++attempt)
             {
                 test.controller().window = base_mtu;
@@ -2866,7 +2882,7 @@ TEST_CASE("a blocked peer can reclaim consumed receive credit before the next ba
 {
     quic::detail::receive_window window{1024, 1024};
     CHECK_FALSE(window.release_credit(1024));
-    CHECK_FALSE(window.advance(128, 10ms, 4096));
+    CHECK_FALSE(window.advance(128, 10ms, 4096, quic::cc::clock::now()));
     CHECK_FALSE(window.release_credit(1023));
     REQUIRE(window.release_credit(1024));
     CHECK(window.limit == 1152);
@@ -2886,7 +2902,7 @@ TEST_CASE("finishing a stream coalesces only with bytes that have never been tra
         config,
         quic::detail::engine_access::factory<fixed_policies>()
     );
-    auto c = std::make_shared<connection_state>(owner);
+    auto c = std::make_shared<connection_io>(owner);
     auto s = std::make_shared<stream_buffer>();
     c->streams.emplace(s->id, s);
     auto& pending = c->space(kind::application).pending;
@@ -2897,7 +2913,7 @@ TEST_CASE("finishing a stream coalesces only with bytes that have never been tra
         REQUIRE(pending.size() == 1);
         CHECK(pending.front()->fin);
         quic::wire::reader reader{pending.front()->data};
-        const auto frame = quic::wire::read_frame(reader, kind::application);
+        const auto frame = std::get<quic::wire::stream_frame>(quic::wire::read_frame(reader, kind::application));
         CHECK(frame.fin);
         CHECK(frame.data.size() == 1);
     }
@@ -3248,8 +3264,7 @@ TEST_CASE("native ACK_ECN counts authenticated packet numbers once in each numbe
     CHECK(space.remember(6, now, 0));
     const auto encoded = space.ack_frame(now);
     quic::wire::reader reader{encoded};
-    const auto ack = quic::wire::read_frame(reader, quic::wire::kind::application);
-    CHECK(ack.type == 3);
+    const auto ack = std::get<quic::wire::ack_frame>(quic::wire::read_frame(reader, quic::wire::kind::application));
     CHECK(ack.ecn == quic::detail::ecn_counts{2, 1, 1});
     quic::detail::packet_space other;
     CHECK(other.remember(5, now, 0));
@@ -3367,15 +3382,16 @@ TEST_CASE("native QUIC bounds queued storage for one-byte STREAM fragments")
         payload[i] = static_cast<std::byte>(i % 251);
     }
 
-    quic::wire::frame fragment{};
-    fragment.type = 0x0e;
-    fragment.id = 1;
     const auto receive_byte = [&](std::size_t offset)
     {
-        fragment.offset = offset;
-        fragment.data = quic::wire::bytes(payload).subspan(offset, 1);
-        fragment.fin = offset + 1 == payload.size();
-        connection.stream_frame(fragment, false);
+        connection.receive_stream(
+            1,
+            offset,
+            quic::wire::bytes(payload).subspan(offset, 1),
+            offset + 1 == payload.size(),
+            std::nullopt,
+            false
+        );
     };
     receive_byte(1);
     receive_byte(0);
@@ -3384,7 +3400,7 @@ TEST_CASE("native QUIC bounds queued storage for one-byte STREAM fragments")
         receive_byte(i);
     }
 
-    auto& stream = *connection.streams.at(fragment.id);
+    auto& stream = *connection.streams.at(1);
     CHECK(stream.final_size == payload.size());
     CHECK(stream.delivered == 0);
     CHECK(stream.fragments.parts.empty());
@@ -3603,10 +3619,9 @@ TEST_CASE("native ECN allows an application ACK delay before handshake confirmat
             CHECK(c.ecn == quic::ecn_state::testing);
             c.check_ecn_timer(0, sent + 25ms);
 
-            quic::wire::frame feedback{};
-            feedback.type = 3;
+            quic::wire::ack_frame feedback{};
             feedback.ranges = {{0, 0}};
-            feedback.ecn = {1, 0, 0};
+            feedback.ecn = ecn_counts{1, 0, 0};
             c.ack<false>(kind::application, feedback, true);
             CHECK(c.ecn == quic::ecn_state::capable);
             co_return;
@@ -3665,10 +3680,9 @@ TEST_CASE("native ECN rejects invalid advancing counters and ignores reordered A
             };
             transmit();
             transmit();
-            quic::wire::frame f{};
-            f.type = 3;
+            quic::wire::ack_frame f{};
             f.ranges = {{1, 1}};
-            f.ecn = {0, 0, 1};
+            f.ecn = ecn_counts{0, 0, 1};
             c.ack<false>(kind::application, f, true);
             REQUIRE(c.ecn == quic::ecn_state::capable);
             auto& controller = *static_cast<fixed_rate*>(c.path.controller);
@@ -3676,7 +3690,7 @@ TEST_CASE("native ECN rejects invalid advancing counters and ignores reordered A
             c.ack<false>(kind::application, f, true);
             CHECK(controller.ce_events == 1);
             f.ranges = {{0, 0}};
-            f.ecn = {0, 2, 0};
+            f.ecn = ecn_counts{0, 2, 0};
             c.ack<false>(kind::application, f, true);
             CHECK(c.ecn == quic::ecn_state::capable);
             CHECK(controller.ce_events == 1);
@@ -3695,8 +3709,9 @@ TEST_CASE("native ECN rejects invalid advancing counters and ignores reordered A
             {
                 f.ranges = {{2, 2}};
             }
-            f.type = (error == invalid::missing || error == invalid::late_missing) ? 2 : 3;
-            f.ecn = error == invalid::decrease ? ecn_counts{2, 0, 0} : ecn_counts{0, 0, 4};
+            f.ecn = error == invalid::missing || error == invalid::late_missing ? std::nullopt
+                    : error == invalid::decrease                                ? std::optional(ecn_counts{2, 0, 0})
+                                                                                : std::optional(ecn_counts{0, 0, 4});
             c.ack<false>(kind::application, f, true);
             CHECK(c.ecn == quic::ecn_state::failed);
             CHECK(controller.ce_events == 1);
@@ -4083,7 +4098,7 @@ TEST_CASE("QUIC dequeue drops queued data above the current MTU and sends probes
                 config,
                 quic::detail::engine_access::factory<quic::default_policies>()
             );
-            auto connection = std::make_shared<connection_state>(owner);
+            auto connection = std::make_shared<connection_io>(owner);
             pace::udp::socket receiver(io, {"127.0.0.1", 0});
             const auto peer = receiver.local_endpoint();
             const auto enqueue = [&](std::size_t size, std::uint8_t marker, bool mtu_limited)
@@ -4145,11 +4160,9 @@ TEST_CASE("cross-path feedback resolves only the named path's probe and ECN tria
                 c.start_ecn(id);
                 c.sent_marked(id);
             }
-            quic::wire::frame feedback{};
-            feedback.type = quic::wire::path_ack_ecn;
-            feedback.path_id = 1;
+            quic::wire::ack_frame feedback{};
             feedback.ranges = {{0, 1}};
-            feedback.ecn = {0, 0, 1};
+            feedback.ecn = ecn_counts{0, 0, 1};
             // The feedback for path 1 arrives on path 0. Both spaces used the same two packet numbers.
             c.ack<false>(kind::application, feedback, false, 1);
             auto& r = extra.recovery;
@@ -4286,7 +4299,7 @@ TEST_CASE("losing the last QUIC path keeps the existing backup validation deadli
     REQUIRE_FALSE(c.usable(1));
     test.pending(kind::application, 50);
     c.flush<false>();
-    CHECK(test.owner->port.output->packets.empty());
+    CHECK(test.owner->port->packets.empty());
     CHECK(c.expiry == backup.validation.deadline);
     backup.validation.deadline = clock::now();
     c.timeout<false>();
@@ -4453,7 +4466,7 @@ TEST_CASE("native multipath binds validation credit and challenge responses to e
                 config,
                 quic::detail::engine_access::factory<quic::default_policies>()
             );
-            auto c = std::make_shared<connection_state>(owner);
+            auto c = std::make_shared<connection_io>(owner);
             c->peer = remote;
             c->address_valid = c->connected = c->confirmed = c->parameters_set = true;
             c->local.initial_max_path_id = c->remote.initial_max_path_id = 2;
@@ -4839,7 +4852,7 @@ TEST_CASE("shared UDP serializes a suspended application send with QUIC output")
                     (void)group.spawn(application_send());
                     co_await io.yield();
                     CHECK_FALSE(application_finished);
-                    CHECK(c.primary_port().output->writing);
+                    CHECK(c.primary_port()->writing);
                     pace::udp::send_test_access::release(shared);
                     std::array<std::byte, 128> data;
                     std::array<std::size_t, 2> sizes;
@@ -4982,19 +4995,19 @@ TEST_CASE("server sends application data from its original address until preferr
         config,
         quic::detail::engine_access::factory<quic::default_policies>()
     );
-    owner->preferred_port = owner->policies.socket(io, {"127.0.0.1", 0});
+    owner->preferred_port = owner->open_port({"127.0.0.1", 0});
     connection_state connection(owner);
     connection.candidate = std::make_shared<path_validation>();
     auto& candidate = *connection.candidate;
     candidate.migrating = true;
-    candidate.socket = *owner->preferred_port;
+    candidate.socket = owner->preferred_port;
     CHECK_FALSE(connection.responding_to_migration());
     candidate.validated = true;
     CHECK(connection.responding_to_migration());
     candidate.validated = false;
     candidate.socket = owner->port;
     CHECK(connection.responding_to_migration());
-    candidate.socket = *owner->preferred_port;
+    candidate.socket = owner->preferred_port;
     connection.using_preferred_port = true;
     CHECK(connection.responding_to_migration());
 }
@@ -5011,7 +5024,7 @@ TEST_CASE("native QUIC keeps migration credit for CONNECTION_CLOSE when packet p
         config,
         quic::detail::engine_access::factory<quic::default_policies>()
     );
-    owner->port.output->writing = true; // Keep queued packets available for inspection.
+    owner->port->writing = true; // Keep queued packets available for inspection.
     connection_state connection(owner);
     connection.address_valid = true;
     connection.candidate = std::make_shared<path_validation>();
@@ -5040,14 +5053,14 @@ TEST_CASE("native QUIC keeps migration credit for CONNECTION_CLOSE when packet p
     }
 
     CHECK(candidate.sent == 0);
-    CHECK(owner->port.output->packets.empty());
+    CHECK(owner->port->packets.empty());
 
     cid.assign(valid_cid.begin(), valid_cid.end());
     tx.emplace(quic::wire::protection::initial(quic::wire::v1, valid_cid, true, direction::encrypt));
     connection.closing = true;
     REQUIRE(connection.send_on<false>(0, control({0x1c, 1, 0, 0})));
-    REQUIRE(owner->port.output->packets.size() == 1);
-    const auto& packet = owner->port.output->packets.front();
+    REQUIRE(owner->port->packets.size() == 1);
+    const auto& packet = owner->port->packets.front();
     CHECK(packet.candidate_path);
     CHECK(same_endpoint(packet.peer, candidate.peer));
     CHECK(candidate.sent == packet.data.size());
@@ -5713,13 +5726,10 @@ TEST_CASE("native multipath endpoint rejects retirement of a path CID it has not
     auto& c = *test.state;
     (void)c.paths[1];
     c.issue_path_id(1);
-    quic::wire::frame retire{};
-    retire.type = quic::wire::path_retire_cid;
-    retire.path_id = 1;
-    retire.value = 0;
+    const quic::wire::path_retire_connection_id_frame retire{.path_id = 1, .retire = {0}};
     try
     {
-        c.multipath_control(retire);
+        c.path_retire_connection_id(retire);
         FAIL("retired an unsent path CID");
     }
     catch (const quic::wire::error& e)
@@ -5727,14 +5737,14 @@ TEST_CASE("native multipath endpoint rejects retirement of a path CID it has not
         CHECK(e.code == 10);
     }
     c.flush<false>();
-    c.multipath_control(retire);
+    c.path_retire_connection_id(retire);
     CHECK(c.paths.at(1).local_ids.size() == 1);
     CHECK(c.paths.at(1).local_ids.begin()->first == 1);
 }
 
 buffer new_connection_id(std::uint64_t sequence, std::uint64_t retire_prior_to, std::byte fill)
 {
-    auto frame = quic::detail::control({0x18, sequence, retire_prior_to});
+    auto frame = control({0x18, sequence, retire_prior_to});
     quic::wire::integer(frame, 1, 8);
     quic::wire::append(frame, buffer(8, fill));
     quic::wire::append(frame, buffer(16, fill));
@@ -5743,7 +5753,7 @@ buffer new_connection_id(std::uint64_t sequence, std::uint64_t retire_prior_to, 
 
 std::size_t queued_retirements(const quic::detail::connection_state& c, std::uint64_t sequence)
 {
-    const auto frame = quic::detail::control({0x19, sequence});
+    const auto frame = control({0x19, sequence});
     return static_cast<std::size_t>(std::ranges::count_if(
         c.spaces[2].pending,
         [&](const auto& content) { return !content->done && content->data == frame; }
@@ -5812,17 +5822,15 @@ TEST_CASE("native multipath endpoint retires a stale path CID once")
     p.peer_ids[5] = {buffer(8, std::byte{0x44}), buffer(16, std::byte{0x44}), {}};
     p.retire_before = 5;
     const buffer cid(8, std::byte{0x33}), token(16, std::byte{0x33});
-    quic::wire::frame stale{};
-    stale.type = quic::wire::path_new_cid;
-    stale.path_id = 1;
-    stale.id = 1;
-    stale.data = cid;
-    stale.token = token;
+    const quic::wire::path_new_connection_id_frame stale{
+        .path_id = 1,
+        .id = {.sequence = 1, .connection_id = cid, .reset_token = token}
+    };
     for (unsigned i = 0; i < 100; ++i)
     {
-        c.multipath_control(stale);
+        c.path_new_connection_id(stale);
     }
-    const auto retire = control({quic::wire::path_retire_cid, 1, 1});
+    const auto retire = quic::wire::encode(quic::wire::path_retire_connection_id_frame{1, {1}});
     CHECK(
         std::ranges::count_if(c.spaces[2].pending, [&](const auto& content) { return content->data == retire; }) == 1
     );
@@ -5897,16 +5905,12 @@ TEST_CASE("native endpoint bounds out-of-order STREAM fragments across all strea
     {
         for (const std::uint64_t type : {0U, 2U})
         {
-            quic::wire::frame f{};
-            f.type = 0x0e;
-            f.id = 4 * ordinal + type;
+            const auto id = 4 * ordinal + type;
             for (std::uint64_t offset = 1; offset < 2 * 8192 && !error; offset += 2)
             {
-                f.offset = offset;
-                f.data = quic::wire::bytes(&one, 1);
                 try
                 {
-                    c.stream_frame(f, false);
+                    c.receive_stream(id, offset, quic::wire::bytes(&one, 1), false, std::nullopt, false);
                     ++fragments;
                 }
                 catch (const quic::wire::error& e)
@@ -5929,28 +5933,20 @@ TEST_CASE("native endpoint coalesces STREAM data that continues a waiting fragme
     auto& c = *test.state;
     c.local.max_bidi = 2;
     const buffer chunk(1000, std::byte{0x61});
-    quic::wire::frame f{};
-    f.type = 0x0a;
-    f.id = 0;
     // The first packet is lost; the 200 behind it arrive in order and wait in one fragment.
     for (std::uint64_t i = 1; i <= 200; ++i)
     {
-        f.offset = i * chunk.size();
-        f.data = chunk;
-        c.stream_frame(f, false);
+        c.receive_stream(0, i * chunk.size(), chunk, false, std::nullopt, false);
     }
     const auto& stream = *c.streams.at(0);
     CHECK(stream.fragments.parts.size() == 1);
     CHECK(*c.stream_fragments == 1);
-    f.offset = 0;
-    c.stream_frame(f, false);
+    c.receive_stream(0, 0, chunk, false, std::nullopt, false);
     CHECK(stream.fragments.parts.empty());
     CHECK(*c.stream_fragments == 0);
     CHECK(stream.fragments.next == 201 * chunk.size());
     // A reset stream returns its fragments to the connection's count.
-    f.id = 4;
-    f.offset = 10;
-    c.stream_frame(f, false);
+    c.receive_stream(4, 10, chunk, false, std::nullopt, false);
     CHECK(*c.stream_fragments == 1);
     c.streams.at(4)->clear_receive();
     CHECK(*c.stream_fragments == 0);
@@ -5963,8 +5959,7 @@ TEST_CASE("native endpoint bounds CRYPTO reassembly per encryption level")
     paced_test_connection test(io, role::server);
     auto& c = *test.state;
     const std::byte one{0x16};
-    quic::wire::frame f{};
-    f.type = 6;
+    quic::wire::crypto_frame f{};
     f.data = quic::wire::bytes(&one, 1);
     const auto rejected = [&](kind level, std::uint64_t offset)
     {
@@ -6021,7 +6016,7 @@ buffer padded_initial(
 
 buffer crypto_frame(std::uint64_t offset, std::span<const std::byte> data)
 {
-    auto frame = quic::detail::control({6, offset});
+    auto frame = control({6, offset});
     quic::wire::vector(frame, data);
     return frame;
 }
@@ -6064,9 +6059,9 @@ pace::task<captured_hello> capture_client_hello(pace::udp::socket& sink)
         while (!reader.rest.empty())
         {
             const auto frame = quic::wire::read_frame(reader, quic::wire::kind::initial);
-            if (frame.type == 6)
+            if (const auto* crypto = std::get_if<quic::wire::crypto_frame>(&frame))
             {
-                stream[frame.offset].assign(frame.data.begin(), frame.data.end());
+                stream[crypto->offset].assign(crypto->data.begin(), crypto->data.end());
             }
         }
         buffer joined;
@@ -6164,16 +6159,13 @@ TEST_CASE("QUIC contiguous STREAM delivery respects the shared fragment limit an
     stream->fragments.limit = 1;
     auto& shared = *stream->fragments.shared;
     shared = 1;
-    quic::wire::frame frame{};
-    frame.type = 0x0a;
-    frame.id = 2;
-    frame.data = pace::as_bytes("ab");
-    CHECK_THROWS_AS(c.stream_frame(frame, false), quic::wire::error);
+    const auto receive = [&](std::string_view data)
+    { c.receive_stream(2, 0, pace::as_bytes(data), false, std::nullopt, false); };
+    CHECK_THROWS_AS(receive("ab"), quic::wire::error);
     CHECK(stream->fragments.next == 0);
     shared = 0;
-    c.stream_frame(frame, false);
-    frame.data = pace::as_bytes("abcd");
-    c.stream_frame(frame, false);
+    receive("ab");
+    receive("abcd");
     CHECK(pace::as_string_view(stream->ready) == "abcd");
     CHECK(stream->fragments.next == 4);
     CHECK(shared == 0);
@@ -6189,24 +6181,20 @@ TEST_CASE("native stream ID gaps a peer leaves stay within its stream limit")
     c.local.max_uni = initial;
     // A peer that opens only odd ordinals leaves a gap below each one. The gaps count as opened streams (RFC 9000,
     // Section 3.2), and only closed streams return credit, so they can never outnumber the initial limit.
-    quic::wire::frame f{};
-    f.type = 0x09;
-    f.fin = true;
     std::uint64_t completed = 0;
     std::optional<std::uint64_t> error;
     for (std::uint64_t ordinal = 1; !error; ordinal += 2)
     {
-        f.id = 4 * ordinal + 2;
         try
         {
-            c.stream_frame(f, false);
+            c.receive_stream(4 * ordinal + 2, 0, {}, true, std::nullopt, false);
         }
         catch (const quic::wire::error& e)
         {
             error = e.code;
             break;
         }
-        c.release(*c.streams.at(f.id));
+        c.release(*c.streams.at(4 * ordinal + 2));
         ++completed;
     }
     // Ordinal 2k - 1 needs a limit of 2k, while k - 1 closed streams raised it to initial + k - 1.
@@ -6284,7 +6272,7 @@ TEST_CASE("native frame decoder reports retire_prior_to above the sequence numbe
     for (const auto type : {std::uint64_t{0x18}, std::uint64_t{quic::wire::path_new_cid}})
     {
         CAPTURE(type);
-        auto frame = type == 0x18 ? quic::detail::control({type, 3, 4}) : quic::detail::control({type, 1, 3, 4});
+        auto frame = type == 0x18 ? control({type, 3, 4}) : control({type, 1, 3, 4});
         quic::wire::integer(frame, 1, 8);
         quic::wire::append(frame, buffer(24, std::byte{0x21}));
         quic::wire::reader reader{frame};
@@ -6374,7 +6362,7 @@ TEST_CASE("QUIC holds feedback while the selected path is abandoned and its succ
     c.retire_data_path(0, "peer_abandoned");
     REQUIRE(c.open);
     REQUIRE(c.selected_path == 1);
-    auto& output = *test.owner->port.output;
+    auto& output = *test.owner->port;
     output.packets.clear();
     // While path 2 validates, it abandons path 1 in an ack-eliciting packet on path 2. No path can carry the
     // PATH_ACK: sending it on the selected path once read the CID of a path that had released all of them.
@@ -6496,7 +6484,7 @@ TEST_CASE("a QUIC client reports the error of a socket it can no longer send on"
             test.owner->routes[c.source] = c.weak_from_this();
             test.writer->fail_with = std::errc::bad_file_descriptor;
             REQUIRE(c.send_on<false>(0, control({1})));
-            while (test.owner->port.output->writing)
+            while (test.owner->port->writing)
             {
                 co_await io.yield();
             }
@@ -6528,7 +6516,7 @@ TEST_CASE("QUIC backs off after consecutive writer rejections and gives up a pat
             {
                 c.send_retry_at = never;
                 c.flush<false>();
-                while (test.owner->port.output->writing)
+                while (test.owner->port->writing)
                 {
                     co_await io.yield();
                 }
@@ -6594,7 +6582,7 @@ TEST_CASE("a QUIC socket writer survives a packet I/O policy that throws somethi
                 }
             );
             auto& c = *test.state;
-            auto& output = *test.owner->port.output;
+            auto& output = *test.owner->port;
             const auto content = test.pending(kind::application, 50);
             c.flush<false>();
             REQUIRE(output.writing);
@@ -7044,7 +7032,7 @@ TEST_CASE("a peer with a zero-length connection ID gets spare CIDs and can migra
     }
     // A peer that allows fewer gets fewer.
     c.flush<false>();
-    test.owner->port.output->packets.clear();
+    test.owner->port->packets.clear();
 
     const buffer secret(8, std::byte{0x11});
     c.key(kind::application)
@@ -7238,7 +7226,7 @@ TEST_CASE("QUIC survives arbitrary authenticated multipath frame sequences")
             {
                 c.fail(std::current_exception());
             }
-            test.owner->port.output->packets.clear();
+            test.owner->port->packets.clear();
             if (c.open)
             {
                 const bool any =
@@ -7279,7 +7267,7 @@ TEST_CASE("a multipath QUIC path survives a shortage of send buffers and is reti
             {
                 c.send_retry_at = never;
                 REQUIRE(c.send_on<false>(1, control({1})));
-                while (other.owner->port.output->writing)
+                while (other.owner->port->writing)
                 {
                     co_await io.yield();
                 }
@@ -7321,7 +7309,7 @@ TEST_CASE("QUIC retires one path that cannot carry 1200 bytes and keeps the conn
                 extra.recovery.rejection_retry = {};
                 c.send_retry_at = never;
                 REQUIRE(c.send_on<false>(1, control({1})));
-                while (other.owner->port.output->writing)
+                while (other.owner->port->writing)
                 {
                     co_await io.yield();
                 }

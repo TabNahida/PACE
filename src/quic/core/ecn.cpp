@@ -1,4 +1,4 @@
-#include "quic/transport/state.hpp"
+#include "quic/core/state.hpp"
 
 namespace pace::quic::detail
 {
@@ -14,7 +14,7 @@ void connection_state::set_ecn(std::uint32_t id, ecn_state next, std::string_vie
         constexpr std::array<std::string_view, 5> names{"", "testing", "unknown", "capable", "failed"};
         auto route = route_for(id);
         const auto& port = route.socket;
-        const auto tuple = log->assign_tuple(port.local(port.state.get()), route.peer);
+        const auto tuple = log->assign_tuple(port->local, route.peer);
         log->ecn_updated(tuple, id, names[static_cast<unsigned>(r.ecn)], names[static_cast<unsigned>(next)], trigger);
     }
     r.ecn = next;
@@ -38,7 +38,7 @@ void connection_state::start_ecn(std::uint32_t id)
     r.route_start_pn = !id && active_route_id ? space(kind::application).next : 0;
     const auto route = route_for(id);
     const auto& port = route.socket;
-    if (port.can_mark(port.state.get()))
+    if (port->can_mark())
     {
         set_ecn(id, ecn_state::testing, "new_path");
     }
@@ -72,7 +72,7 @@ void connection_state::check_ecn_timer(std::uint32_t id, stamp now)
     }
 }
 
-bool connection_state::mark_ecn(std::uint32_t id, const socket_binding& port)
+bool connection_state::mark_ecn(std::uint32_t id, const local_port& port)
 {
     auto& r = recovery_for(id);
     if (r.ecn == ecn_state::idle)
@@ -83,11 +83,11 @@ bool connection_state::mark_ecn(std::uint32_t id, const socket_binding& port)
     {
         return false;
     }
-    if (!port.can_mark(port.state.get()))
+    if (!port.can_mark())
     {
         set_ecn(id, ecn_state::failed, "socket_ecn_unavailable");
     }
-    check_ecn_timer(id, clock::now());
+    check_ecn_timer(id, now());
     return r.ecn == ecn_state::testing || r.ecn == ecn_state::capable;
 }
 
@@ -103,12 +103,12 @@ void connection_state::sent_marked(std::uint32_t id)
         }
         if (r.ecn_deadline == never)
         {
-            r.ecn_deadline = clock::now() + ecn_trial_duration(id);
+            r.ecn_deadline = now() + ecn_trial_duration(id);
         }
     }
 }
 
-void connection_state::validate_ecn(std::uint32_t id, packet_space& s, const wire::frame& f, stamp now)
+void connection_state::validate_ecn(std::uint32_t id, packet_space& s, const wire::ack_frame& f, stamp now)
 {
     auto& r = recovery_for(id);
     // A packet can arrive after recovery declared it lost. Consume that mark
@@ -131,11 +131,11 @@ void connection_state::validate_ecn(std::uint32_t id, packet_space& s, const wir
     {
         return;
     }
-    const bool has_counts = f.type == 3 || f.type == wire::path_ack_ecn;
+    const bool has_counts = f.ecn.has_value();
     const auto previous = r.peer_ecn;
     if (has_counts)
     {
-        r.peer_ecn = f.ecn;
+        r.peer_ecn = *f.ecn;
     }
     if (r.ecn == ecn_state::idle || r.ecn == ecn_state::failed || f.ranges.front().last < r.route_start_pn)
     {
@@ -167,7 +167,7 @@ void connection_state::validate_ecn(std::uint32_t id, packet_space& s, const wir
         }
         return;
     }
-    const auto& c = f.ecn;
+    const auto& c = *f.ecn;
     if (c[0] < previous[0] || c[1] < previous[1] || c[2] < previous[2] || c[0] < r.ecn_baseline[0]
         || c[2] < r.ecn_baseline[2])
     {

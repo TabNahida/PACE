@@ -26,6 +26,9 @@
   before, only the end of the request cancelled it.
 - An HTTP/1.1 response that carries an `Upgrade` field without switching protocols names `upgrade` in its
   `Connection` field (RFC 9110 section 7.8).
+- QUIC's protocol core no longer performs I/O: the engine drives it with datagrams, timers and application commands,
+  and tests run two cores against each other over a simulated network with a virtual clock, loss, reordering and
+  duplication. QUIC frames have one type each. The API and the behaviour on the wire are unchanged.
 
 ## 1.0.0 — 2026-12-08
 

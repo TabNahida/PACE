@@ -1,10 +1,10 @@
 #pragma once
 #include <pace/quic/connection.hpp>
-#include "quic/native/wire.hpp"
-#include "quic/transport/packet_counts.hpp"
-#include "quic/transport/qlog.hpp"
-#include "quic/transport/sent_history.hpp"
-#include "runtime/reactor_signal.hpp"
+#include "quic/core/packet_counts.hpp"
+#include "quic/core/qlog.hpp"
+#include "quic/core/sent_history.hpp"
+#include "quic/core/stream_chunk.hpp"
+#include "quic/native/frames.hpp"
 
 #include <algorithm>
 #include <array>
@@ -24,6 +24,11 @@
 #include <utility>
 #include <vector>
 
+// The QUIC protocol core: connections and the endpoint that routes datagrams to them, as state machines without I/O.
+// They take datagrams with their path, ECN mark and arrival address, timer expiries and application commands, and
+// produce datagrams in the transmit queue of a local port, timer deadlines and events. Everything else (sockets,
+// packet transforms, timers, coroutine wake-ups and the clock) belongs to the core_host that drives them:
+// the transport engine (src/quic/transport) with sockets and an io_context, or a test simulator with a virtual clock.
 namespace pace::quic::detail
 {
 using wire::as_uint;
@@ -187,8 +192,9 @@ struct assembler
 struct receive_window
 {
     std::uint64_t size{}, limit{}, consumed{};
-    stamp updated = clock::now();
-    bool advance(std::uint64_t amount, micros rtt, std::uint64_t cap);
+    // When the limit last moved; set when the window opens.
+    stamp updated{};
+    bool advance(std::uint64_t amount, micros rtt, std::uint64_t cap, stamp now);
     bool release_credit(std::uint64_t blocked_limit);
 };
 
@@ -340,14 +346,17 @@ struct peer_cid
     buffer id, token, reset_index;
 };
 
+struct local_port;
+struct endpoint;
+using port_ref = std::shared_ptr<local_port>;
+
 struct terminal_route
 {
-    socket_binding socket;
+    port_ref socket;
     udp::endpoint peer;
     udp::packet_info source;
     buffer response;
     stamp next_response{}, expires{};
-    io_context::timer_handle timer;
     micros interval{1000};
 };
 
@@ -358,7 +367,7 @@ inline bool same_endpoint(const udp::endpoint& a, const udp::endpoint& b)
 
 struct path_view
 {
-    const socket_binding& socket;
+    const port_ref& socket;
     const udp::endpoint& peer;
     unsigned ecn{};
     std::uint32_t path_id{};
@@ -367,14 +376,38 @@ struct path_view
     const udp::packet_info* source{};
 };
 
-inline bool probing_frame(std::uint64_t type)
+// What the frames of one authenticated packet tell connection_state::frames(), which acknowledges and accounts for
+// the packet once they are handled.
+struct frame_context
 {
-    return type == 0 || type == 0x18 || type == 0x1a || type == 0x1b;
-}
+    kind level{};
+    // Where the packet arrived; null for a frame handled outside a packet.
+    const path_view* route{};
+    // The packet's plaintext while the frame being handled ends it, else null: a STREAM frame may keep the buffer.
+    buffer* payload{};
+    bool eliciting{}, nonprobing{};
+    // The Initial packet repeats data the server already received: the client may still wait for the server's.
+    bool initial_probe{};
+    // Only the last PATH_CHALLENGE of a packet is answered.
+    std::optional<wire::path_challenge_frame> challenge{};
+
+    template <class T>
+    void count(const T&)
+    {
+        eliciting |= T::ack_eliciting;
+        nonprobing |= !T::probing;
+    }
+
+    // A PATH_ACK that reaches here names another path than 0, and leaves this packet's ACK and probing status as it
+    // is, as in 1.0.
+    void count(const wire::path_ack_frame&)
+    {
+    }
+};
 
 struct path_validation
 {
-    socket_binding socket;
+    port_ref socket;
     udp::endpoint peer;
     udp::packet_info source;
     std::uint64_t id{}, cid{}, received{}, sent{};
@@ -393,7 +426,7 @@ struct path_validation
 
     bool matches(path_view route) const
     {
-        return socket.state == route.socket.state && same_endpoint(peer, route.peer);
+        return socket == route.socket && same_endpoint(peer, route.peer);
     }
 };
 
@@ -433,11 +466,12 @@ struct path_recovery
 
     loss_history history;
     std::uint64_t flight{}, delivered{};
-    stamp last_delivery = clock::now(), last_delivery_sent = last_delivery, next_send{};
+    // Set when the path's recovery starts.
+    stamp last_delivery{}, last_delivery_sent{}, next_send{};
     micros srtt{333000}, variance{166500}, minimum = micros::max(), latest{333000};
     std::size_t queued_bytes{};
     bool batch_blocked{};
-    std::shared_ptr<socket_output> output_blocked;
+    std::shared_ptr<local_port> output_blocked;
     unsigned backoff{};
     std::unique_ptr<pto_round> pending_pto;
     bool backup{}, local_backup{};
@@ -489,7 +523,7 @@ struct send_slab
 {
     std::array<std::byte, 65536> data{};
     std::size_t used{};
-    const socket_output* writer{}; // Identity only while queued slices keep the block alive.
+    const local_port* writer{}; // Identity only while queued slices keep the block alive.
 };
 
 struct send_slice
@@ -528,8 +562,36 @@ struct cid_less
     }
 };
 
-struct socket_output
+// A local UDP port as the protocol core sees it: its address, what the socket behind it can do, and the queue of
+// datagrams the core has produced for it. The core_host owns the socket and drains the queue.
+struct local_port : std::enable_shared_from_this<local_port>
 {
+    // The bound address, with the port the system chose.
+    udp::endpoint local;
+    // The socket sets the don't-fragment bit, so lost oversized probes measure the path MTU.
+    bool can_probe_mtu{};
+    // The host writes this queue in native UDP batches: pacing may release a batch quantum at once.
+    bool batched{};
+    // The host applies a packet transform or tracer to each datagram (core_host::encode).
+    bool transformed{};
+    // The port's connection ID and ECN policies, from its socket binding.
+    std::shared_ptr<void> policy;
+    std::vector<std::byte> (*issue_cid)(void*){};
+    bool (*marks_ecn)(void*){};
+    // The host's socket behind the port. The core keeps it alive with the port and never uses it.
+    std::shared_ptr<void> io;
+
+    std::vector<std::byte> cid() const
+    {
+        return issue_cid(policy.get());
+    }
+
+    bool can_mark() const
+    {
+        return marks_ecn(policy.get());
+    }
+
+    // The transmit queue: datagrams in send order, each with what the core needs to settle it when it leaves.
     static constexpr std::size_t limit = 4096;
     std::deque<outgoing_packet, send_allocator<outgoing_packet>> packets;
     std::size_t jumbo_slots{};
@@ -544,9 +606,11 @@ struct socket_output
         return packets.size() + jumbo_slots + extra_slots(size) < limit;
     }
 
+    // Connections that found the queue full, by path; available() reschedules them.
     std::map<std::pair<const connection_state*, std::uint32_t>, std::weak_ptr<connection_state>> waiters;
     // Packets ever queued, and ever finished (sent, failed or discarded); both count in queue order.
     std::uint64_t queued{}, finished{};
+    // Owned by the host: a writer is draining the queue.
     bool writing{};
 
     // Completed writes own no references into these buffers. Bound storage independently of the path MTU.
@@ -577,24 +641,76 @@ struct socket_output
     void protect_front();
     std::size_t complete_application_prefix(std::size_t count);
     void available();
+    // Drops every queued datagram and waiter.
+    void clear();
 };
 
-struct engine : std::enable_shared_from_this<engine>
+// What the protocol core asks of whatever drives it. Every effect outside the core's own state goes through here:
+// the transport engine implements it with sockets and an io_context, the test simulator with a virtual network.
+class core_host
 {
-    io_context& io;
+public:
+    core_host() = default;
+    core_host(const core_host&) = delete;
+    core_host& operator=(const core_host&) = delete;
+    virtual ~core_host() = default;
+
+    // The current time. The core reads it as it builds each packet, so that send times measure RTT.
+    virtual stamp now() const = 0;
+    // The calendar time, for the reference time of a qlog trace.
+    virtual std::chrono::system_clock::time_point wall_clock() const = 0;
+    // Whether the host still runs: false once its event loop has stopped. Nothing the core asks for then happens.
+    virtual bool running() const = 0;
+    // Whether the caller runs on the host, the thread and loop that own the core.
+    virtual bool on_host() const = 0;
+
+    // The connections of a server endpoint, created as Initials arrive.
+    virtual std::shared_ptr<connection_state> make_connection(std::shared_ptr<endpoint>) = 0;
+    // Run connection_state::run_scheduled() after the current input; false if it cannot run.
+    virtual bool defer(connection_state&) = 0;
+    // Run connection_state::on_timer() at `deadline`, replacing the connection's earlier alarm.
+    virtual void arm(connection_state&, stamp deadline) = 0;
+    virtual void disarm(connection_state&) = 0;
+    // The connection made progress the application may wait for; `incoming_stream` when the peer opened a stream.
+    virtual void notify(connection_state&, bool incoming_stream = false) = 0;
+    // A server connection completed its handshake and waits in endpoint::pending.
+    virtual void accept_ready() = 0;
+    // Run endpoint::on_timer() at `deadline`.
+    virtual void arm_endpoint(stamp deadline) = 0;
+
+    // Applies the port's packet transform to an outgoing datagram; false drops it. Called only for transformed ports.
+    virtual bool encode(const local_port&, buffer&) = 0;
+    // The port's queue has datagrams to send.
+    virtual void transmit(local_port&) = 0;
+    // The core no longer uses the port: its socket can close unless the endpoint still holds it.
+    virtual void release(const port_ref&) = 0;
+    // The MTU of the interface that reaches `peer` from the port, if the host can tell.
+    virtual std::optional<std::size_t> interface_mtu(
+        const local_port&,
+        const udp::endpoint& peer,
+        const udp::packet_info*
+    ) = 0;
+};
+
+// A QUIC endpoint without its I/O: the connection ID routes to its connections, the closing state of finished ones,
+// address validation and the stateless replies that need no connection (Version Negotiation, Retry, stateless
+// reset, CONNECTION_REFUSED). A datagram enters through receive().
+struct endpoint : std::enable_shared_from_this<endpoint>
+{
+    core_host* host{};
     std::shared_ptr<configuration> config;
-    policy_factory policies;
-    socket_binding port;
-    std::optional<socket_binding> alternate, draining_socket, preferred_port;
+    // A new path's congestion controller, path policy and scheduler.
+    path_binding (*make_path)();
+    // The ports the connections use; the host owns their sockets. `port` is the first one and the server's port.
+    port_ref port, alternate, draining_socket, preferred_port;
+    std::map<std::uint32_t, port_ref> path_sockets;
     wire::preferred_address advertised;
-    std::map<std::uint32_t, socket_binding> path_sockets;
-    pace::detail::reactor_signal events;
-    // Notified as the socket writers finish packets.
-    pace::detail::reactor_signal sent;
     std::map<buffer, std::weak_ptr<connection_state>, cid_less> routes;
     std::map<buffer, std::shared_ptr<terminal_route>, cid_less> terminal;
+    // When each closing route expires, earliest first.
+    std::multimap<stamp, std::pair<std::vector<buffer>, std::shared_ptr<terminal_route>>> terminal_expiry;
     std::map<buffer, std::weak_ptr<connection_state>> reset_routes;
-    // A server runs every handshake inside the engine (`handshakes`, in arrival order) and queues a connection for
+    // A server runs every handshake inside the endpoint (`handshakes`, in arrival order) and queues a connection for
     // accept() (`pending`) only once its handshake completes, so a peer that never finishes holds no place in the
     // accept queue and cannot delay the connections behind it (RFC 9000, Sections 8 and 21.1.1.1).
     // backlog_limit: completed connections the application has not accepted yet.
@@ -617,26 +733,57 @@ struct engine : std::enable_shared_from_this<engine>
     tls::ticket_keys tokens{retry_token_lifetime}, new_tokens{new_token_lifetime};
     std::array<std::byte, 32> reset_key{};
     std::size_t cid_length{};
-    bool open = true, accepting{}, started{};
-    engine(io_context&, udp::endpoint, std::shared_ptr<configuration>, policy_factory);
-    ~engine();
-    void close();
-    void check() const;
-    void start();
-    void listen_on(const socket_binding&);
-    void inject(std::span<const std::byte>, udp::endpoint, const udp::packet_info&);
+    bool open = true;
 
-    bool holds(const socket_binding& s) const
+    endpoint(core_host&, port_ref, std::shared_ptr<configuration>, path_binding (*path_factory)());
+    endpoint(const endpoint&) = delete;
+    endpoint& operator=(const endpoint&) = delete;
+    virtual ~endpoint();
+
+    stamp now() const
     {
-        return port.state == s.state || (preferred_port && preferred_port->state == s.state)
-               || (draining_socket && draining_socket->state == s.state) || (alternate && alternate->state == s.state)
-               || std::ranges::any_of(path_sockets, [&](const auto& entry) { return entry.second.state == s.state; });
+        return host->now();
     }
 
+    // Open and its host still running.
+    bool live() const
+    {
+        return open && host->running();
+    }
+
+    // Throws unless the endpoint is open and the caller runs on its host.
+    void check() const;
+    // Stops every connection and forgets the routes. A host that owns sockets closes them too.
+    virtual void close();
+    // close() without the sockets: stops the connections and clears the tables.
+    void stop_connections();
+
+    bool holds(const local_port& s) const
+    {
+        const auto same_port = [&](const port_ref& p) { return p.get() == &s; };
+        return same_port(port) || same_port(preferred_port) || same_port(draining_socket) || same_port(alternate)
+               || std::ranges::any_of(path_sockets, [&](const auto& entry) { return same_port(entry.second); });
+    }
+
+    // One received datagram, its ECN codepoint and, on a wildcard-bound port, the local address it reached.
+    template <bool tracing>
+    void receive(
+        const port_ref&,
+        const udp::endpoint& peer,
+        bytes,
+        unsigned ecn,
+        const udp::packet_info* arrival = nullptr
+    );
+    // Terminal routes that expire.
+    void on_timer();
+    // The socket of `port` failed with `reason`: the connections that need it give it up or fail.
+    void port_failed(const port_ref&, const std::error_code& reason);
+    // Queues a datagram on `via` (the endpoint's port by default); false if the queue is full or the transform
+    // dropped it (then `*filtered`).
     bool send(
         udp::endpoint,
         buffer,
-        const socket_binding* via = nullptr,
+        local_port* via = nullptr,
         bool candidate_path = false,
         bool ect0 = false,
         std::weak_ptr<connection_state> connection = {},
@@ -647,25 +794,21 @@ struct engine : std::enable_shared_from_this<engine>
         bool* filtered = nullptr,
         send_slice slice = {}
     );
+    // Whether a queued datagram may still leave: its connection and path are open and its keys and route current.
+    // With `submit` the connection accounts for it as submitted.
+    bool live(const outgoing_packet&, const local_port&, bool submit = false) const;
+    // A queued datagram left the queue with `result`.
+    static void finish(const outgoing_packet&, output_result result);
     template <bool tracing>
-    void receive(
-        const socket_binding&,
-        const udp::endpoint&,
-        bytes,
-        unsigned,
-        const udp::packet_info* arrival = nullptr
-    );
-    template <bool tracing>
-    void dispatch(const socket_binding&, const udp::endpoint&, bytes, unsigned, const udp::packet_info* arrival);
+    void dispatch(const port_ref&, const udp::endpoint&, bytes, unsigned, const udp::packet_info* arrival);
     void stateless_reset(
         bytes id,
         std::size_t packet_size,
         const udp::endpoint&,
-        const socket_binding& via,
+        local_port& via,
         const udp::packet_info* arrival
     );
-    void socket_failed(const socket_binding&, const std::error_code&);
-    /// Closes the engine; its open connections report `reason`.
+    /// Closes the endpoint; its open connections report `reason`.
     void fail(const std::error_code& reason);
     enum class admission
     {
@@ -684,6 +827,10 @@ struct engine : std::enable_shared_from_this<engine>
     bool handle_reset(bytes token, const udp::endpoint&);
     buffer register_reset(bytes token, const std::shared_ptr<connection_state>&);
     buffer reset_token(bytes id) const;
+    // Seconds on the clock, for address validation tokens.
+    std::uint64_t seconds_now() const;
+    // Gives a path's port back: released to the host unless the endpoint still holds it.
+    void release_path_port(std::uint32_t id);
 };
 
 // NOLINTNEXTLINE(misc-multiple-inheritance): path zero's recovery state is the connection's own
@@ -691,7 +838,7 @@ struct connection_state
     : std::enable_shared_from_this<connection_state>
     , path_recovery
 {
-    std::shared_ptr<engine> owner;
+    std::shared_ptr<endpoint> owner;
     path_binding path;
     std::shared_ptr<path_validation> candidate;
     std::optional<std::uint64_t> latest_nonprobing;
@@ -752,11 +899,18 @@ struct connection_state
         return parameters_set && local.initial_max_path_id && remote.initial_max_path_id;
     }
 
+    // The path's entry, created with its recovery started now.
+    multipath_route& path_entry(std::uint32_t id);
     void provision_paths();
     void issue_path_id(std::uint32_t id);
-    void multipath_control(const wire::frame&);
+    void path_abandon(const wire::path_abandon_frame&);
+    void path_status(const wire::path_status_frame&);
+    void path_new_connection_id(const wire::path_new_connection_id_frame&);
+    void path_retire_connection_id(const wire::path_retire_connection_id_frame&);
+    void path_cids_blocked(const wire::path_cids_blocked_frame&);
     void observe_extra(path_view, std::size_t);
-    void extra_challenge(path_view, const wire::frame&);
+    void extra_challenge(path_view, bytes data);
+    void extra_response(path_view, bytes data);
     void abandon_extra(std::uint32_t);
     void advertise_backup(std::uint32_t, bool);
     void release_extra_sockets();
@@ -764,24 +918,25 @@ struct connection_state
 
     bool using_preferred_port{};
 
-    const socket_binding& primary_port() const
+    const port_ref& primary_port() const
     {
-        return using_preferred_port && owner->preferred_port ? *owner->preferred_port : owner->port;
+        return using_preferred_port && owner->preferred_port ? owner->preferred_port : owner->port;
     }
 
-    const udp::packet_info* primary_source(const socket_binding& socket) const
+    const udp::packet_info* primary_source(const port_ref& socket) const
     {
-        return !local_source.local_address.empty() && socket.state == owner->port.state ? &local_source : nullptr;
+        return !local_source.local_address.empty() && socket == owner->port ? &local_source : nullptr;
     }
 
     bool active(path_view r) const
     {
-        return !r.path_id && r.socket.state == primary_port().state && same_endpoint(peer, r.peer);
+        return !r.path_id && r.socket == primary_port() && same_endpoint(peer, r.peer);
     }
 
     bool allow(path_view, kind) const;
     bool observe(path_view, std::size_t, const wire::plaintext&);
-    void path_frame(path_view, const wire::frame&);
+    void path_challenge(path_view, bytes data);
+    void path_response(bytes data);
     void finish_observation(path_view, std::uint64_t, bool);
     bool probe_path(path_validation&, std::uint32_t id = 0, bytes response = {});
     void abandon_path();
@@ -796,8 +951,8 @@ struct connection_state
         // RFC 9000 section 9.6.2 keeps non-probing traffic on the original
         // server address until the preferred path has passed validation.
         return candidate && !candidate->initiated && candidate->migrating
-               && (!owner->preferred_port || using_preferred_port
-                   || candidate->socket.state != owner->preferred_port->state || candidate->validated);
+               && (!owner->preferred_port || using_preferred_port || candidate->socket != owner->preferred_port
+                   || candidate->validated);
     }
 
     std::uint64_t output_route_id() const
@@ -805,6 +960,13 @@ struct connection_state
         return responding_to_migration() ? candidate->id : active_route_id;
     }
 
+    // Application commands that move the connection: start validating `socket` towards `remote` for a migration,
+    // or for the additional path `id`. The caller waits for the outcome.
+    std::shared_ptr<path_validation> start_migration(port_ref socket, const udp::endpoint& remote);
+    void start_path(std::uint32_t id, port_ref socket, const udp::endpoint& remote);
+    // The ID of an unused path whose CIDs both sides hold, or zero while one is still on its way. Throws when no
+    // path ID is left.
+    std::uint32_t claim_path();
     void retire_peer_id(std::uint64_t);
     // RETIRE_CONNECTION_ID (or PATH_RETIRE_CONNECTION_ID) frames for peer CIDs that await acknowledgement, by
     // sequence number, on path zero; each multipath_route keeps its own. A sequence number is retired once while its
@@ -818,8 +980,6 @@ struct connection_state
     // `from_peer` applies the limit to retirements a peer's frames force; local ones stay unlimited.
     void retire_peer_cid(std::uint32_t path_id, std::uint64_t sequence, bool from_peer);
     std::unique_ptr<qlog_trace> log;
-    pace::detail::reactor_signal events;
-    pace::detail::reactor_signal incoming_stream;
     udp::endpoint peer;
     // Path zero's local address on a wildcard-bound server port (see path_view::source).
     udp::packet_info local_source;
@@ -830,13 +990,13 @@ struct connection_state
     void set_ecn(std::uint32_t id, ecn_state, std::string_view);
     micros ecn_trial_duration(std::uint32_t id) const;
     void check_ecn_timer(std::uint32_t id, stamp);
-    bool mark_ecn(std::uint32_t id, const socket_binding&);
+    bool mark_ecn(std::uint32_t id, const local_port&);
     void sent_marked(std::uint32_t id = 0);
-    void validate_ecn(std::uint32_t id, packet_space&, const wire::frame&, stamp);
+    void validate_ecn(std::uint32_t id, packet_space&, const wire::ack_frame&, stamp);
     void start_mtu(std::uint32_t id = 0, bool same_path = false, bool base_validated = false);
     template <bool tracing>
     void probe_mtu(std::uint32_t id, stamp now);
-    void ack_mtu(std::uint32_t id, const wire::frame&, stamp);
+    void ack_mtu(std::uint32_t id, const wire::ack_frame&, stamp);
     void reject_mtu(std::uint32_t id, stamp now, bool too_large);
     void lost_large_packet(std::uint32_t id, std::size_t);
     void log_mtu(std::uint32_t id, std::optional<std::size_t> old) const;
@@ -892,7 +1052,7 @@ struct connection_state
 
     buffer close_packet, packet_destination;
     // Where our CONNECTION_CLOSE was queued, and its place in that queue.
-    std::shared_ptr<socket_output> close_output;
+    std::shared_ptr<local_port> close_output;
     std::uint64_t close_sequence{};
     bool version_locked{}, peer_validated{};
     std::optional<wire::protection> original_rx;
@@ -922,7 +1082,8 @@ struct connection_state
     std::uint64_t total_sent{};
     std::uint64_t total_received{};
     receive_window window{connection_window, connection_window};
-    stamp idle_since = clock::now(), expiry = never, armed_expiry = never;
+    // idle_since starts with the connection.
+    stamp idle_since{}, expiry = never, armed_expiry = never;
     // Retry invalidates writes but only version negotiation restarts packet numbering.
     std::uint64_t send_generation{}, send_space_generation{};
     stamp send_retry_at = never;
@@ -949,14 +1110,51 @@ struct connection_state
     stamp validation_deadline() const;
     // A server bounds each handshake from its first Initial (transport_options::handshake_timeout).
     stamp handshake_deadline = never;
-    // The address group a server admits this client's handshake under (see engine::admit).
+    // The address group a server admits this client's handshake under (see endpoint::admit).
     std::string handshake_source;
-    io_context::timer_handle timer;
     std::exception_ptr failure;
     // The error code of the CONNECTION_CLOSE the peer sent, by frame type (0x1c or 0x1d).
     std::optional<std::uint64_t> peer_transport_error, peer_application_error;
-    explicit connection_state(std::shared_ptr<engine>);
-    ~connection_state();
+    explicit connection_state(std::shared_ptr<endpoint>);
+    connection_state(const connection_state&) = delete;
+    connection_state& operator=(const connection_state&) = delete;
+    virtual ~connection_state();
+
+    stamp now() const
+    {
+        return owner->now();
+    }
+
+    // Tells the host the application may have progress to collect.
+    void notify(bool incoming_stream = false)
+    {
+        owner->host->notify(*this, incoming_stream);
+    }
+
+    // The input the host owes after schedule(): `assemble` builds and queues what the connection can send (a host
+    // may also write it out), then the application hears of the progress.
+    template <class Assemble>
+    void run_scheduled(Assemble&& assemble)
+    {
+        if (open && owner->open && std::exchange(queued, false))
+        {
+            try
+            {
+                assemble();
+                notify();
+            }
+            catch (...)
+            {
+                fail(std::current_exception());
+            }
+        }
+    }
+
+    void run_scheduled();
+    // The host's alarm for the deadline that refresh() last armed.
+    void on_timer();
+    // Assembles and queues what can be sent now, with or without qlog.
+    void flush_now();
 
     tls::handshake13& handshake_engine()
     {
@@ -986,7 +1184,6 @@ struct connection_state
     void close(std::uint64_t code, bool application);
     void fail(const std::exception_ptr&);
     void schedule();
-    void flush_scheduled();
     template <bool tracing>
     void flush();
     stamp batch_deadline(const packet_space& packets) const;
@@ -996,7 +1193,7 @@ struct connection_state
     void start(std::string name);
     void initial_keys(bytes dcid);
     void install(kind level, crypto::direction dir);
-    void receive_crypto(kind level, const wire::frame&);
+    void receive_crypto(kind level, const wire::crypto_frame&);
     void sync();
     void apply_parameters(bytes encoded);
     void submit(const tls::handshake_message&);
@@ -1004,8 +1201,70 @@ struct connection_state
     void receive(const wire::header&, bytes, path_view);
     template <bool tracing>
     void frames(kind, wire::plaintext, std::size_t packet_size, path_view);
+    template <bool tracing, class T>
+    void receive_frame(frame_context&, const T&);
+    // One handler per frame type (frame_handlers.cpp).
     template <bool tracing>
-    void handle(kind, const wire::frame&, buffer* single_frame = nullptr);
+    void on_frame(frame_context&, const wire::padding_frame&);
+    template <bool tracing>
+    void on_frame(frame_context&, const wire::ping_frame&);
+    template <bool tracing>
+    void on_frame(frame_context&, const wire::ack_frame&);
+    template <bool tracing>
+    void on_frame(frame_context&, const wire::reset_stream_frame&);
+    template <bool tracing>
+    void on_frame(frame_context&, const wire::stop_sending_frame&);
+    template <bool tracing>
+    void on_frame(frame_context&, const wire::crypto_frame&);
+    template <bool tracing>
+    void on_frame(frame_context&, const wire::new_token_frame&);
+    template <bool tracing>
+    void on_frame(frame_context&, const wire::stream_frame&);
+    template <bool tracing>
+    void on_frame(frame_context&, const wire::max_data_frame&);
+    template <bool tracing>
+    void on_frame(frame_context&, const wire::max_stream_data_frame&);
+    template <bool tracing>
+    void on_frame(frame_context&, const wire::max_streams_frame&);
+    template <bool tracing>
+    void on_frame(frame_context&, const wire::data_blocked_frame&);
+    template <bool tracing>
+    void on_frame(frame_context&, const wire::stream_data_blocked_frame&);
+    template <bool tracing>
+    void on_frame(frame_context&, const wire::streams_blocked_frame&);
+    template <bool tracing>
+    void on_frame(frame_context&, const wire::new_connection_id_frame&);
+    template <bool tracing>
+    void on_frame(frame_context&, const wire::retire_connection_id_frame&);
+    template <bool tracing>
+    void on_frame(frame_context&, const wire::path_challenge_frame&);
+    template <bool tracing>
+    void on_frame(frame_context&, const wire::path_response_frame&);
+    template <bool tracing>
+    void on_frame(frame_context&, const wire::connection_close_frame&);
+    template <bool tracing>
+    void on_frame(frame_context&, const wire::handshake_done_frame&);
+    template <bool tracing>
+    void on_frame(frame_context&, const wire::datagram_frame&);
+    template <bool tracing>
+    void on_frame(frame_context&, const wire::path_ack_frame&);
+    template <bool tracing>
+    void on_frame(frame_context&, const wire::path_abandon_frame&);
+    template <bool tracing>
+    void on_frame(frame_context&, const wire::path_status_frame&);
+    template <bool tracing>
+    void on_frame(frame_context&, const wire::path_new_connection_id_frame&);
+    template <bool tracing>
+    void on_frame(frame_context&, const wire::path_retire_connection_id_frame&);
+    template <bool tracing>
+    void on_frame(frame_context&, const wire::max_path_id_frame&);
+    template <bool tracing>
+    void on_frame(frame_context&, const wire::paths_blocked_frame&);
+    template <bool tracing>
+    void on_frame(frame_context&, const wire::path_cids_blocked_frame&);
+    // One frame outside a packet, with no path.
+    template <bool tracing>
+    void handle(kind, const wire::frame&);
     template <bool tracing>
     bool send_packet(
         kind,
@@ -1026,7 +1285,7 @@ struct connection_state
         std::uint64_t offset = 0
     );
     template <bool tracing>
-    void ack(kind, const wire::frame&, bool on_active_path, std::uint32_t id = 0);
+    void ack(kind, const wire::ack_frame&, bool on_active_path, std::uint32_t id = 0);
     template <bool tracing>
     void detect_loss(packet_space&, stamp, std::uint32_t id = 0);
     void resolve(const sent_packet&, loss_history::outcome, stamp, std::uint32_t id = 0);
@@ -1038,7 +1297,16 @@ struct connection_state
     void rotate();
     std::shared_ptr<stream_buffer> stream_for(std::uint64_t, bool sending = false);
     std::shared_ptr<stream_buffer> new_stream(stream_type);
-    void stream_frame(const wire::frame&, bool early, buffer* single_frame = nullptr);
+    // STREAM data, or with `reset` a RESET_STREAM whose final size is `offset`.
+    void receive_stream(
+        std::uint64_t id,
+        std::uint64_t offset,
+        bytes data,
+        bool fin,
+        std::optional<std::uint64_t> reset,
+        bool early,
+        buffer* single_frame = nullptr
+    );
     void consumed(stream_buffer&, std::uint64_t);
     void release(stream_buffer&);
     bool stream_closed(std::uint64_t id) const;
@@ -1075,8 +1343,19 @@ struct stream_state
     void check() const;
 };
 
+// Application commands on one stream. read_stream() copies into `out` (nullopt: no data yet, 0: FIN) or, given
+// `chunk`, may hand over a whole receive chunk instead; without `defer_credit` the bytes return their flow-control
+// credit at once. write_stream() queues what the flow-control windows allow of `first` then `second`, with FIN after
+// the last byte if `fin` and everything fits, and returns the bytes it took.
+std::optional<std::size_t> read_stream(
+    stream_state&,
+    std::span<std::byte> out,
+    bool defer_credit = false,
+    stream_chunk* chunk = nullptr
+);
+std::size_t write_stream(stream_state&, bytes first, bytes second = {}, bool fin = false);
+
 micros probe_interval(const connection_state&);
 udp::endpoint canonical(const udp::endpoint&);
-buffer control(std::initializer_list<std::uint64_t> fields);
 bool same(bytes a, bytes b);
 } // namespace pace::quic::detail

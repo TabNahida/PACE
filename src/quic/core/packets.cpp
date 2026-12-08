@@ -1,4 +1,4 @@
-#include "quic/transport/state.hpp"
+#include "quic/core/state.hpp"
 
 #include <iterator>
 #include <limits>
@@ -62,13 +62,15 @@ std::size_t connection_state::initial_payload_limit() const
 
 void connection_state::fit_initial_frame(packet_space& s, const item& content)
 {
-    if (content->data.front() != std::byte{6} || pending_packet_size(kind::initial, content) <= base_mtu)
+    if (content->data.front() != std::byte{wire::crypto_frame::first}
+        || pending_packet_size(kind::initial, content) <= base_mtu)
     {
         return;
     }
-    wire::reader frame{bytes(content->data).subspan(1)};
-    const auto offset = frame.varint();
-    const auto data = frame.vector();
+    wire::reader frame{content->data};
+    const auto crypto = std::get<wire::crypto_frame>(wire::read_frame(frame, kind::initial));
+    const auto offset = crypto.offset;
+    const auto data = crypto.data;
     const auto limit = initial_payload_limit();
     const auto offset_size = 1 + wire::varint_width(offset);
     if (offset_size + 1 >= limit)
@@ -80,10 +82,8 @@ void connection_state::fit_initial_frame(packet_space& s, const item& content)
     // A fragment at the varint boundary may have room for one more byte.
     length += length + 1 + wire::varint_width(length + 1) <= room;
 
-    auto first = control({6, offset});
-    wire::vector(first, data.first(length));
-    auto rest = control({6, offset + length});
-    wire::vector(rest, data.subspan(length));
+    auto first = wire::encode(wire::crypto_frame{offset, data.first(length)});
+    auto rest = wire::encode(wire::crypto_frame{offset + length, data.subspan(length)});
     s.pending.insert(
         std::next(s.pending.begin()),
         std::make_shared<transmission>(transmission{.data = std::move(rest)})
@@ -157,7 +157,7 @@ bool connection_state::send_packet(
     {
         return false;
     }
-    if (!closing && send_retry_at != never && send_retry_at > clock::now())
+    if (!closing && send_retry_at != never && send_retry_at > now())
     {
         return false;
     }
@@ -221,7 +221,7 @@ bool connection_state::send_packet(
     {
         // Repeat the current ACK with handshake data. Losing an ACK-only datagram
         // must not deprive a peer that received our TLS flight of an RTT sample.
-        auto ack = s.ack_frame(clock::now());
+        auto ack = s.ack_frame(now());
         const auto with_ack = packet_size(payload_size + ack.size()).size();
         if (with_ack <= base_mtu && (!server() || address_valid || sent_bytes + with_ack <= 3 * received_bytes))
         {
@@ -235,7 +235,7 @@ bool connection_state::send_packet(
     {
         // Carry a pending 1-RTT ACK on outgoing data rather than in a datagram of its own. A DATAGRAM
         // frame without a length runs to the end of the packet, so it never carries one.
-        auto ack = s.ack_frame(clock::now(), multipath() ? std::optional<std::uint32_t>(0) : std::nullopt);
+        auto ack = s.ack_frame(now(), multipath() ? std::optional<std::uint32_t>(0) : std::nullopt);
         if (packet_size(payload_size + ack.size()).size() <= send_mtu(0))
         {
             piggybacked_ack = std::move(ack);
@@ -243,7 +243,7 @@ bool connection_state::send_packet(
     }
     const bool paced = level == kind::application && (content || purpose == packet_probe::mtu);
     const auto& binding = controller_for(path_id);
-    const auto burst = socket.native_udp && pacing_time != never
+    const auto burst = socket->batched && pacing_time != never
                            ? pacing_batch(binding.rate(binding.controller), r.delivered, send_mtu(path_id))
                            : pacing_burst;
     // One eligible jumbo datagram may exceed the earned batch budget. Charge its full pacing interval.
@@ -263,13 +263,13 @@ bool connection_state::send_packet(
     }
     const bool includes_ack = !piggybacked_ack.empty();
     const auto size = plan.size();
-    if (!closing && !socket.output->has_room(size))
+    if (!closing && !socket->has_room(size))
     {
-        if (purpose != packet_probe::validation && r.output_blocked != socket.output)
+        if (purpose != packet_probe::validation && r.output_blocked != socket)
         {
             clear_output_waiter(path_id);
-            socket.output->waiters.emplace(std::pair{this, path_id}, weak_from_this());
-            r.output_blocked = socket.output;
+            socket->waiters.emplace(std::pair{this, path_id}, weak_from_this());
+            r.output_blocked = socket;
         }
         return false;
     }
@@ -321,10 +321,10 @@ bool connection_state::send_packet(
     buffer packet;
     buffer traced_body;
     send_slice slice;
-    if (!tracing && pacing_time != never && level == kind::application && socket.native_udp && !socket.encode && !probe
-        && !closing && size <= ethernet_payload)
+    if (!tracing && pacing_time != never && level == kind::application && socket->batched && !socket->transformed
+        && !probe && !closing && size <= ethernet_payload)
     {
-        slice = socket.output->acquire_slice(size);
+        slice = socket->acquire_slice(size);
     }
     if (slice.slab)
     {
@@ -363,7 +363,7 @@ bool connection_state::send_packet(
             destination_id,
             source,
             plan.token + plan.length + plan.protected_size,
-            socket.output->take_buffer(size)
+            socket->take_buffer(size)
         );
         packet.front() = (packet.front() | std::byte{3}) ^ flags;
         if (level == kind::initial)
@@ -414,7 +414,7 @@ bool connection_state::send_packet(
     {
         if (log)
         {
-            tuple = log->assign_tuple(socket.local(socket.state.get()), target);
+            tuple = log->assign_tuple(socket->local, target);
             if (!on_candidate)
             {
                 r.qlog_tuple = tuple;
@@ -422,7 +422,7 @@ bool connection_state::send_packet(
         }
     }
     const bool marking = level == kind::application && content && !on_candidate && (!probe || usable(path_id))
-                         && purpose == packet_probe::none && mark_ecn(path_id, socket);
+                         && purpose == packet_probe::none && mark_ecn(path_id, *socket);
     const auto route_id = on_candidate ? candidate->id : active_route_id;
     const queued_packet metadata{
         level,
@@ -440,13 +440,13 @@ bool connection_state::send_packet(
     const bool accepted = owner->send(
         std::move(target),
         std::move(packet),
-        &socket,
+        socket.get(),
         on_candidate || path_id,
         marking,
         weak_from_this(),
         path_id,
         source,
-        level == kind::application && purpose != packet_probe::mtu && !on_candidate && socket.can_probe_mtu,
+        level == kind::application && purpose != packet_probe::mtu && !on_candidate && socket->can_probe_mtu,
         closing ? std::nullopt : std::optional(metadata),
         &filtered,
         std::move(slice)
@@ -457,8 +457,8 @@ bool connection_state::send_packet(
     }
     if (accepted && closing)
     {
-        close_output = socket.output;
-        close_sequence = socket.output->queued;
+        close_output = socket;
+        close_sequence = socket->queued;
     }
     if (!accepted)
     {
@@ -466,7 +466,7 @@ bool connection_state::send_packet(
     }
     if (!accepted && !filtered)
     {
-        send_retry_at = clock::now() + micros(1000);
+        send_retry_at = now() + micros(1000);
         if constexpr (tracing)
         {
             if (log)
@@ -480,7 +480,7 @@ bool connection_state::send_packet(
     // It has no queue slot, and an ACK it carried still needs to go out.
     if (filtered && (!content || purpose == packet_probe::mtu))
     {
-        send_retry_at = clock::now() + micros(1000);
+        send_retry_at = now() + micros(1000);
         return false;
     }
     ++r.traffic.packets_sent;
@@ -534,7 +534,7 @@ bool connection_state::send_packet(
     }
     if (content)
     {
-        const auto now = clock::now();
+        const auto now = this->now();
         if (idle_restart)
         {
             idle_since = now;
@@ -630,7 +630,7 @@ void connection_state::receive(const wire::header& h, bytes packet, path_view ro
                     h.type,
                     packet.size(),
                     reason,
-                    log->known_tuple(route.socket.local(route.socket.state.get()), route.peer),
+                    log->known_tuple(route.socket->local, route.peer),
                     route.path_id
                 );
             }
@@ -661,7 +661,7 @@ void connection_state::receive(const wire::header& h, bytes packet, path_view ro
                     packet.size(),
                     {},
                     {},
-                    log->assign_tuple(route.socket.local(route.socket.state.get()), route.peer)
+                    log->assign_tuple(route.socket->local, route.peer)
                 );
             }
         }
@@ -735,7 +735,7 @@ void connection_state::receive(const wire::header& h, bytes packet, path_view ro
                     packet.size(),
                     {},
                     {},
-                    log->assign_tuple(route.socket.local(route.socket.state.get()), route.peer)
+                    log->assign_tuple(route.socket->local, route.peer)
                 );
             }
         }
@@ -835,7 +835,7 @@ void connection_state::receive(const wire::header& h, bytes packet, path_view ro
     // its HANDSHAKE_DONE reaches the client (RFC 9001, Section 6.1). Follow such an update.
     if (!plain && h.type == kind::application && (confirmed || connected))
     {
-        if (previous_rx && clock::now() < previous_expiry)
+        if (previous_rx && now() < previous_expiry)
         {
             plain = previous_rx->open(packet, h.number_offset, s.expected(), route.path_id);
             if (plain && (plain->number >= s.rx_phase_start || ((plain->flags & 4) != 0) == received_phase))
@@ -874,7 +874,7 @@ void connection_state::receive(const wire::header& h, bytes packet, path_view ro
                     throw wire::error(0xe, "invalid QUIC key update");
                 }
                 previous_rx.emplace(std::move(epoch.rx.value()));
-                previous_expiry = clock::now() + 3 * pto(true);
+                previous_expiry = now() + 3 * pto(true);
                 epoch.rx.emplace(std::move(next));
                 next_rx.reset();
                 crypto::erase(rx_secret);
@@ -952,7 +952,7 @@ void connection_state::receive(const wire::header& h, bytes packet, path_view ro
         if (log && !r.qlog_tuple)
         {
             // A first authenticated packet on a path can close the connection before validation starts.
-            r.qlog_tuple = log->assign_tuple(route.socket.local(route.socket.state.get()), route.peer);
+            r.qlog_tuple = log->assign_tuple(route.socket->local, route.peer);
         }
     }
     authenticated_packet = true;
@@ -977,7 +977,7 @@ void connection_state::receive(const wire::header& h, bytes packet, path_view ro
     if (!tracing && !queued && open && confirmed && !closing && !candidate && paths.empty() && !zero_abandoned
         && !key(kind::initial).tx && !key(kind::handshake).tx && !pending_pto
         && pmtu.state == mtu_discovery::phase::complete && pmtu.due == never && !output_blocked
-        && send_retry_at == never && app.pending.empty() && app.ack_at > clock::now())
+        && send_retry_at == never && app.pending.empty() && app.ack_at > now())
     {
         refresh();
     }
@@ -987,465 +987,19 @@ void connection_state::receive(const wire::header& h, bytes packet, path_view ro
     }
     if (!incoming.empty())
     {
-        incoming_stream.notify();
+        notify(true);
     }
-    events.notify();
-}
-
-template <bool tracing>
-void connection_state::frames(kind level, wire::plaintext plain, std::size_t packet_size, path_view route)
-{
-    if (plain.payload.empty())
+    else
     {
-        throw wire::error(10, "empty authenticated QUIC packet");
-    }
-    auto& s = route.path_id ? paths.at(route.path_id).packets : space(level);
-    auto now = clock::now();
-    auto expected = s.expected();
-    if (level == kind::application && !route.path_id && !active(route))
-    {
-        // Check freshness before assigning amplification credit, and admit a new
-        // tuple before adding its packet number to outgoing ACK ranges.
-        const auto after = s.received.upper_bound(plain.number);
-        const bool seen =
-            plain.number < s.floor || (after != s.received.begin() && std::prev(after)->second >= plain.number);
-        if (!seen && !observe(route, packet_size, plain))
-        {
-            return;
-        }
-    }
-    if (!s.remember(plain.number, now, route.ecn))
-    {
-        if constexpr (tracing)
-        {
-            if (log)
-            {
-                // A replayed packet can come from any address: it assigns no tuple.
-                log->packet(
-                    "packet_dropped",
-                    level,
-                    plain.number,
-                    packet_size,
-                    {},
-                    "duplicate",
-                    log->known_tuple(route.socket.local(route.socket.state.get()), route.peer),
-                    false,
-                    route.path_id
-                );
-            }
-        }
-        return;
-    }
-    if constexpr (tracing)
-    {
-        if (log)
-        {
-            log->packet(
-                "packet_received",
-                level,
-                plain.number,
-                packet_size,
-                plain.payload,
-                {},
-                log->assign_tuple(route.socket.local(route.socket.state.get()), route.peer),
-                false,
-                route.path_id
-            );
-        }
-    }
-    // Only a packet processed successfully restarts the idle timer (RFC 9000, Section 10.1):
-    // not a duplicate, nor one from a tuple that was not admitted.
-    idle_since = now;
-    idle_restart = true;
-    if (route.path_id)
-    {
-        observe_extra(route, packet_size);
-    }
-    wire::reader reader{plain.payload};
-    bool eliciting = false;
-    bool nonprobing = false;
-    bool initial_probe = false;
-    // Answer only the last PATH_CHALLENGE of a packet. Each answer is a padded datagram, so answering every frame
-    // let one packet of 130 challenges draw 130 full-size datagrams. A peer repeats a challenge left unanswered.
-    std::optional<wire::frame> challenge;
-    while (!reader.rest.empty() && open)
-    {
-        auto frame = wire::read_frame(reader, level);
-        if (wire::multipath_frame(frame.type))
-        {
-            if (!multipath())
-            {
-                throw wire::error(10, "multipath frame without negotiation");
-            }
-            if (frame.type != wire::max_path_id && frame.path_id > local_path_limit)
-            {
-                throw wire::error(10, "path exceeds advertised limit");
-            }
-            if (!frame.path_id && zero_abandoned && frame.type != wire::max_path_id
-                && frame.type != wire::paths_blocked)
-            {
-                eliciting |= frame.type != wire::path_ack && frame.type != wire::path_ack_ecn;
-                continue;
-            }
-            if (!frame.path_id && (frame.type == wire::path_new_cid || frame.type == wire::path_retire_cid))
-            {
-                frame.type = frame.type == wire::path_new_cid ? 0x18 : 0x19;
-            }
-            if (frame.type == wire::path_ack || frame.type == wire::path_ack_ecn)
-            {
-                if (frame.path_id)
-                {
-                    auto id = static_cast<std::uint32_t>(frame.path_id);
-                    auto it = paths.find(id);
-                    if (it == paths.end())
-                    {
-                        throw wire::error(10, "PATH_ACK for unknown path");
-                    }
-                    if (!it->second.abandoned)
-                    {
-                        ack<tracing>(level, frame, route.path_id == id, id);
-                    }
-                    continue;
-                }
-                frame.type = frame.type == wire::path_ack ? 2 : 3;
-            }
-        }
-        if (level == kind::initial && server()
-            && (frame.type == 1
-                || (frame.type == 6 && !frame.data.empty() && frame.offset < key(level).fragments.next)))
-        {
-            initial_probe = true;
-        }
-        eliciting |= frame.type != 0 && frame.type != 2 && frame.type != 3 && frame.type != 0x1c && frame.type != 0x1d;
-        nonprobing |= !probing_frame(frame.type);
-        if (frame.type == 0x1a)
-        {
-            challenge = frame;
-        }
-        else if (frame.type == 0x1b)
-        {
-            if (route.path_id)
-            {
-                extra_challenge(route, frame);
-            }
-            else
-            {
-                path_frame(route, frame);
-            }
-        }
-        else if (frame.type == 2 || frame.type == 3)
-        {
-            if (level != kind::application || !zero_abandoned)
-            {
-                ack<tracing>(level, frame, active(route));
-            }
-        }
-        else
-        {
-            if (wire::multipath_frame(frame.type))
-            {
-                multipath_control(frame);
-            }
-            else
-            {
-                handle<tracing>(level, frame, reader.rest.empty() ? &plain.payload : nullptr);
-            }
-        }
-    }
-    if (challenge && open)
-    {
-        if (route.path_id)
-        {
-            extra_challenge(route, *challenge);
-        }
-        else
-        {
-            path_frame(route, *challenge);
-        }
-    }
-    // After its ClientHello is acknowledged a client can only probe with PING.
-    // Process all ACKs first, then help a peer still waiting for ServerHello.
-    if (initial_probe && open && early_initial_retries < 3 && now - s.last_sent >= std::max(micros(1000), srtt))
-    {
-        if (auto pending = s.outstanding_payload(kind::initial))
-        {
-            ++early_initial_retries;
-            pending->queued = true;
-            s.pending.push_front(std::move(pending));
-        }
-    }
-    if (!zero_abandoned && !route.path_id && level == kind::application && open)
-    {
-        finish_observation(route, plain.number, nonprobing);
-    }
-    if (route.path_id && eliciting && open)
-    {
-        // Once validated, return feedback on the same path so its RTT sample measures that route.
-        const auto via = usable(route.path_id) ? route.path_id : selected_path;
-        // With no usable path there is nothing to retry on: the next ack-eliciting packet asks again.
-        if (usable(via))
-        {
-            s.ack_at = send_on<tracing>(via, s.ack_frame(now, route.path_id), {}, packet_probe::none, route.path_id)
-                           ? never
-                           : now;
-        }
-        return;
-    }
-    if (eliciting)
-    {
-        ++s.eliciting;
-        auto delay = level == kind::initial || level == kind::handshake || s.eliciting >= 2 || plain.number != expected
-                         ? 0
-                         : local.ack_delay;
-        s.ack_at = std::min(s.ack_at, now + std::chrono::milliseconds(delay));
-    }
-}
-
-template <bool tracing>
-void connection_state::handle(kind level, const wire::frame& f, buffer* single_frame)
-{
-    if (zero_abandoned && (f.type == 0x18 || f.type == 0x19))
-    {
-        return;
-    }
-    if ((f.type == 4 || f.type == 5 || f.type == 0x11 || f.type == 0x15 || (f.type >= 8 && f.type <= 15))
-        && stream_closed(f.id))
-    {
-        return;
-    }
-    if (f.type >= 8 && f.type <= 15)
-    {
-        stream_frame(f, level == kind::early, single_frame);
-        return;
-    }
-    switch (f.type)
-    {
-        case 4:
-            stream_frame(f, level == kind::early);
-            break;
-        case 5:
-        {
-            if ((f.id & 2) && (f.id & 1) != server())
-            {
-                throw wire::error(5, "STOP_SENDING on receive-only stream");
-            }
-            auto stream = stream_for(f.id, true);
-            if (!stream->send_reset && (!stream->fin_acked || stream->acknowledged != stream->total))
-            {
-                stream->peer_stop = f.value;
-                stream->send_reset = true;
-                abandon_output(*stream);
-                enqueue(kind::application, control({4, f.id, f.value, stream->total}));
-            }
-            break;
-        }
-        case 6:
-            if (!server() && level == kind::initial)
-            {
-                version_locked = true;
-            }
-            receive_crypto(level, f);
-            break;
-        case 7:
-            if (server())
-            {
-                throw wire::error(10, "client sent NEW_TOKEN");
-            }
-            if (owner->config->tokens)
-            {
-                owner->config->tokens->save_token(token_key(), f.token);
-            }
-            break;
-        case 0x10:
-            remote.max_data = std::max(remote.max_data, f.value);
-            break;
-        case 0x11:
-        {
-            if ((f.id & 2) && (f.id & 1) != server())
-            {
-                throw wire::error(5, "MAX_STREAM_DATA on receive-only stream");
-            }
-            auto stream = stream_for(f.id, true);
-            stream->send_limit = std::max(stream->send_limit, f.value);
-            break;
-        }
-        case 0x12:
-        case 0x13:
-        {
-            if (f.value > (std::uint64_t{1} << 60))
-            {
-                throw wire::error(7, "excessive MAX_STREAMS");
-            }
-            auto& limit = f.type == 0x12 ? remote.max_bidi : remote.max_uni;
-            limit = std::max(limit, f.value);
-            break;
-        }
-        case 0x14:
-            if (window.release_credit(f.value))
-            {
-                enqueue(kind::application, control({0x10, window.limit}));
-            }
-            break;
-        case 0x15:
-        {
-            if ((f.id & 2) && (f.id & 1) == server())
-            {
-                throw wire::error(5, "STREAM_DATA_BLOCKED on send-only stream");
-            }
-            auto stream = stream_for(f.id, true);
-            if (!stream->final_size && stream->window.release_credit(f.value))
-            {
-                enqueue(kind::application, control({0x11, f.id, stream->window.limit}));
-            }
-            break;
-        }
-        case 0x16:
-        case 0x17:
-            if (f.value > (std::uint64_t{1} << 60))
-            {
-                throw wire::error(7, "excessive STREAMS_BLOCKED");
-            }
-            if (f.value == (f.type == 0x17 ? local.max_uni : local.max_bidi))
-            {
-                advertise_stream_credit(f.type == 0x17, true);
-            }
-            break;
-        case 0x18:
-        {
-            if (destination.empty())
-            {
-                throw wire::error(10, "NEW_CONNECTION_ID with zero-length CID");
-            }
-            retire_before = std::max(retire_before, f.value);
-            if (f.id < retire_before || (f.id <= used_peer_id && !peer_ids.contains(f.id)))
-            {
-                retire_peer_cid(0, f.id, true);
-                break;
-            }
-            auto [it, inserted] = peer_ids.try_emplace(
-                f.id,
-                peer_cid{buffer(f.data.begin(), f.data.end()), buffer(f.token.begin(), f.token.end()), {}}
-            );
-            if (!inserted && (!same(f.data, it->second.id) || !same(f.token, it->second.token)))
-            {
-                throw wire::error(10, "inconsistent NEW_CONNECTION_ID");
-            }
-            if (inserted)
-            {
-                for (const auto& [id, mp] : paths)
-                {
-                    for (const auto& [seq, cid] : mp.peer_ids)
-                    {
-                        if (same(f.data, cid.id) || same(f.token, cid.token))
-                        {
-                            throw wire::error(10, "reused QUIC CID or reset token");
-                        }
-                    }
-                }
-                for (const auto& [n, prior] : peer_ids)
-                {
-                    if (n != f.id && (prior.id == it->second.id || prior.token == it->second.token))
-                    {
-                        throw wire::error(10, "reused QUIC CID or reset token");
-                    }
-                }
-                it->second.reset_index = owner->register_reset(f.token, shared_from_this());
-            }
-            while (!peer_ids.empty() && peer_ids.begin()->first < retire_before)
-            {
-                retire_peer_cid(0, peer_ids.begin()->first, true);
-                owner->reset_routes.erase(peer_ids.begin()->second.reset_index);
-                peer_ids.erase(peer_ids.begin());
-            }
-            if (peer_ids.size() > local.cid_limit)
-            {
-                throw wire::error(9, "peer supplied too many CIDs");
-            }
-            if (candidate && candidate->cid < retire_before)
-            {
-                abandon_path();
-            }
-            if (current_id < retire_before)
-            {
-                current_id = peer_ids.begin()->first;
-                used_peer_id = std::max(used_peer_id, current_id);
-                destination = peer_ids.begin()->second.id;
-            }
-            break;
-        }
-        case 0x19:
-        {
-            // RFC 9000, Section 19.16: retiring a sequence number never sent is a PROTOCOL_VIOLATION. A queued
-            // NEW_CONNECTION_ID has not been sent; accepting it let one packet retire a chain of CIDs that each
-            // retirement had just issued.
-            const auto announced = id_announcements.find(f.value);
-            if (f.value >= next_id || (announced != id_announcements.end() && !announced->second->latest_packet))
-            {
-                throw wire::error(10, "retired unsent QUIC CID");
-            }
-            if (auto it = local_ids.find(f.value); it != local_ids.end())
-            {
-                if (it->second == packet_destination)
-                {
-                    throw wire::error(10, "retired destination CID of enclosing packet");
-                }
-                owner->routes.erase(it->second);
-                local_ids.erase(it);
-                if (announced != id_announcements.end())
-                {
-                    announced->second->done = true; // Never retransmit a retired CID.
-                    id_announcements.erase(announced);
-                }
-                issue_id();
-            }
-            break;
-        }
-        case 0x30:
-        case 0x31:
-            if (f.value > local.max_datagram_frame_size)
-            {
-                throw wire::error(10, "DATAGRAM exceeds advertised limit");
-            }
-            if (datagrams.size() < datagram_queue_limit)
-            {
-                auto payload = std::as_bytes(f.data);
-                datagrams.emplace_back(payload.begin(), payload.end());
-            }
-            break;
-        case 0x1c:
-        case 0x1d:
-            (f.type == 0x1d ? peer_application_error : peer_transport_error) = f.value;
-            failure = std::make_exception_ptr(
-                std::system_error(
-                    std::make_error_code(connected ? std::errc::connection_aborted : std::errc::protocol_error)
-                )
-            );
-            if constexpr (tracing)
-            {
-                finish_log("remote", "unspecified", f.value, f.type == 0x1d);
-            }
-            drain();
-            break;
-        case 0x1e:
-            if (server())
-            {
-                throw wire::error(10, "client sent HANDSHAKE_DONE");
-            }
-            confirmed = true;
-            discard(kind::handshake);
-            break;
-        default:
-            break;
+        notify();
     }
 }
 
 void connection_state::issue_id()
 {
     auto id = owner->cid();
-    auto data = control({0x18, next_id, 0});
-    wire::integer(data, 1, id.size());
-    wire::append(data, id);
-    wire::append(data, owner->reset_token(id));
+    const auto reset = owner->reset_token(id);
+    auto data = wire::encode(wire::new_connection_id_frame{next_id, 0, id, reset});
     local_ids.emplace(next_id, id);
     owner->routes[id] = weak_from_this();
     id_announcements.emplace(next_id++, enqueue(kind::application, std::move(data)));
@@ -1463,7 +1017,8 @@ void connection_state::retire_peer_cid(std::uint32_t path_id, std::uint64_t sequ
     {
         throw wire::error(9, "too many unacknowledged QUIC CID retirements");
     }
-    auto frame = path_id ? control({wire::path_retire_cid, path_id, sequence}) : control({0x19, sequence});
+    auto frame = path_id ? wire::encode(wire::path_retire_connection_id_frame{path_id, {sequence}})
+                         : wire::encode(wire::retire_connection_id_frame{sequence});
     retiring.emplace(sequence, enqueue(kind::application, std::move(frame)));
 }
 
@@ -1492,10 +1047,6 @@ template bool connection_state::send_packet<
     false>(kind, bytes, item, const path_view*, bytes, packet_probe, stamp, std::optional<std::uint32_t>);
 template bool connection_state::send_packet<
     true>(kind, bytes, item, const path_view*, bytes, packet_probe, stamp, std::optional<std::uint32_t>);
-template void connection_state::frames<false>(kind, wire::plaintext, std::size_t, path_view);
-template void connection_state::frames<true>(kind, wire::plaintext, std::size_t, path_view);
-template void connection_state::handle<false>(kind, const wire::frame&, buffer*);
-template void connection_state::handle<true>(kind, const wire::frame&, buffer*);
 template void connection_state::receive<false>(const wire::header&, bytes, path_view);
 template void connection_state::receive<true>(const wire::header&, bytes, path_view);
 } // namespace pace::quic::detail

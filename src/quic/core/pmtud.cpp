@@ -1,5 +1,4 @@
-#include "net/udp_batch.hpp"
-#include "quic/transport/state.hpp"
+#include "quic/core/state.hpp"
 
 namespace pace::quic::detail
 {
@@ -12,7 +11,7 @@ void connection_state::log_mtu(std::uint32_t id, std::optional<std::size_t> old)
         const auto route = route_for(id);
         const auto& port = route.socket;
         const auto& mtu = recovery_for(id).pmtu;
-        const auto tuple = log->assign_tuple(port.local(port.state.get()), route.peer);
+        const auto tuple = log->assign_tuple(port->local, route.peer);
         log->mtu_updated(tuple, id, old, mtu.current, mtu.state == phase::complete);
     }
 }
@@ -24,15 +23,13 @@ void connection_state::start_mtu(std::uint32_t id, bool same_path, bool base_val
     const auto old = mtu.current;
     mtu = {};
     unsigned link_mtu = 1500;
-#if defined(__linux__)
-    if (route.socket.can_probe_mtu && route.socket.native_udp)
+    if (route.socket->can_probe_mtu && route.socket->batched)
     {
-        if (const auto size = udp::batch_access::interface_mtu(*route.socket.native_udp, route.peer, route.source))
+        if (const auto size = owner->host->interface_mtu(*route.socket, route.peer, route.source))
         {
-            link_mtu = size;
+            link_mtu = static_cast<unsigned>(*size);
         }
     }
-#endif
     const auto overhead = route.peer.family == address_family::ipv6 ? 48U : 28U;
     // No IP jumbograms. Ordinary IPv6 payloads may carry up to 65527 UDP payload bytes.
     const auto maximum = overhead == 48 ? 65527U : 65507U;
@@ -43,13 +40,13 @@ void connection_state::start_mtu(std::uint32_t id, bool same_path, bool base_val
     // 1252 needs a 1280-byte IPv4 path or a 1300-byte IPv6 path.
     mtu.first_probe = std::min(mtu.ceiling, std::size_t{1252});
     mtu.upper = mtu.ceiling;
-    mtu.state = route.socket.can_probe_mtu ? phase::base : phase::complete;
-    if (base_validated && route.socket.can_probe_mtu)
+    mtu.state = route.socket->can_probe_mtu ? phase::base : phase::complete;
+    if (base_validated && route.socket->can_probe_mtu)
     {
         mtu.state = mtu.ceiling > base_mtu ? phase::search : phase::complete;
         mtu.target = mtu.first_probe;
     }
-    mtu.due = mtu.state == phase::complete ? never : clock::now();
+    mtu.due = mtu.state == phase::complete ? never : now();
     log_mtu(id, same_path ? std::optional(old) : std::nullopt);
 }
 
@@ -58,7 +55,7 @@ stamp connection_state::mtu_deadline(std::uint32_t id) const
     const auto& r = recovery_for(id);
     const auto& mtu = r.pmtu;
     if (!usable(id) || !confirmed || closing || (!id && candidate) || mtu.state == phase::idle || mtu.due == never
-        || r.output_blocked || (send_retry_at != never && send_retry_at > clock::now()) || r.batch_blocked)
+        || r.output_blocked || (send_retry_at != never && send_retry_at > now()) || r.batch_blocked)
     {
         return never;
     }
@@ -100,7 +97,7 @@ static void next_mtu(mtu_discovery& mtu, stamp now)
     mtu.due = now;
 }
 
-void connection_state::ack_mtu(std::uint32_t id, const wire::frame& ack, stamp now)
+void connection_state::ack_mtu(std::uint32_t id, const wire::ack_frame& ack, stamp now)
 {
     auto& mtu = recovery_for(id).pmtu;
     if (!mtu.packet_number
@@ -189,7 +186,7 @@ void connection_state::probe_mtu(std::uint32_t id, stamp now)
         {
             const auto route = route_for(id);
             const auto& port = route.socket;
-            const auto tuple = log->assign_tuple(port.local(port.state.get()), route.peer);
+            const auto tuple = log->assign_tuple(port->local, route.peer);
             log->packet("packet_lost", kind::application, mtu.packet_number, 0, {}, "time_threshold", tuple, true, id);
         }
         ++r.traffic.packets_lost;

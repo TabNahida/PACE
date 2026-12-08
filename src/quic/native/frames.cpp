@@ -1,15 +1,49 @@
-#include "quic/native/wire.hpp"
+#include "quic/native/frames.hpp"
 
 #include <algorithm>
+#include <array>
+#include <type_traits>
 
 namespace pace::quic::wire
 {
 namespace
 {
-void read_ack(reader& r, frame& f)
+void check_end(std::uint64_t offset, bytes data, const char* reason)
+{
+    if (data.size() > maximum - offset)
+    {
+        throw error(7, reason);
+    }
+}
+} // namespace
+
+padding_frame padding_frame::read(reader& r, std::uint64_t)
+{
+    const auto end = std::ranges::find_if(r.rest, [](auto b) { return b != std::byte{0}; });
+    const auto run = static_cast<std::size_t>(end - r.rest.begin());
+    r.rest = r.rest.subspan(run);
+    return {1 + run};
+}
+
+void padding_frame::write(buffer& out) const
+{
+    out.insert(out.end(), length, std::byte{0});
+}
+
+ping_frame ping_frame::read(reader&, std::uint64_t)
+{
+    return {};
+}
+
+void ping_frame::write(buffer& out) const
+{
+    varint(out, first);
+}
+
+void ack_frame::read_body(reader& r, bool with_ecn)
 {
     auto largest = r.varint();
-    f.value = r.varint();
+    delay = r.varint();
     const auto count = r.varint();
     for (std::uint64_t i = 0;; ++i)
     {
@@ -19,7 +53,7 @@ void read_ack(reader& r, frame& f)
             throw error(7, "QUIC ACK range underflow");
         }
         const auto first = largest - length;
-        f.ranges.push_back({first, largest});
+        ranges.push_back({first, largest});
         if (i == count)
         {
             break;
@@ -31,158 +65,568 @@ void read_ack(reader& r, frame& f)
         }
         largest = first - gap - 2;
     }
-    if (f.type == 3 || f.type == path_ack_ecn)
+    if (with_ecn)
     {
-        for (auto& value : f.ecn)
+        ecn_counts counts{};
+        for (auto& value : counts)
         {
             value = r.varint();
+        }
+        ecn = counts;
+    }
+}
+
+void ack_frame::write_body(buffer& out) const
+{
+    varint(out, ranges.front().last);
+    varint(out, delay);
+    varint(out, ranges.size() - 1);
+    varint(out, ranges.front().last - ranges.front().first);
+    for (std::size_t i = 1; i < ranges.size(); ++i)
+    {
+        varint(out, ranges[i - 1].first - ranges[i].last - 2);
+        varint(out, ranges[i].last - ranges[i].first);
+    }
+    if (ecn)
+    {
+        for (auto count : *ecn)
+        {
+            varint(out, count);
         }
     }
 }
 
-bool permitted(std::uint64_t type, kind level)
+ack_frame ack_frame::read(reader& r, std::uint64_t type)
 {
-    if (level == kind::application || type == 0 || type == 1 || type == 0x1c)
+    ack_frame f;
+    f.read_body(r, type == last);
+    return f;
+}
+
+void ack_frame::write(buffer& out) const
+{
+    varint(out, ecn ? last : first);
+    write_body(out);
+}
+
+reset_stream_frame reset_stream_frame::read(reader& r, std::uint64_t)
+{
+    reset_stream_frame f;
+    f.stream_id = r.varint();
+    f.error = r.varint();
+    f.final_size = r.varint();
+    return f;
+}
+
+void reset_stream_frame::write(buffer& out) const
+{
+    varint(out, first);
+    varint(out, stream_id);
+    varint(out, error);
+    varint(out, final_size);
+}
+
+stop_sending_frame stop_sending_frame::read(reader& r, std::uint64_t)
+{
+    stop_sending_frame f;
+    f.stream_id = r.varint();
+    f.error = r.varint();
+    return f;
+}
+
+void stop_sending_frame::write(buffer& out) const
+{
+    varint(out, first);
+    varint(out, stream_id);
+    varint(out, error);
+}
+
+crypto_frame crypto_frame::read(reader& r, std::uint64_t)
+{
+    crypto_frame f;
+    f.offset = r.varint();
+    f.data = r.vector();
+    check_end(f.offset, f.data, "QUIC CRYPTO offset overflow");
+    return f;
+}
+
+void crypto_frame::write(buffer& out) const
+{
+    varint(out, first);
+    varint(out, offset);
+    vector(out, data);
+}
+
+new_token_frame new_token_frame::read(reader& r, std::uint64_t)
+{
+    new_token_frame f{r.vector()};
+    if (f.token.empty())
     {
+        throw error(7, "empty NEW_TOKEN");
+    }
+    return f;
+}
+
+void new_token_frame::write(buffer& out) const
+{
+    varint(out, first);
+    vector(out, token);
+}
+
+stream_frame stream_frame::read(reader& r, std::uint64_t type)
+{
+    stream_frame f;
+    f.stream_id = r.varint();
+    f.fin = (type & 1) != 0;
+    f.offset = (type & 4) != 0 ? r.varint() : 0;
+    f.data = (type & 2) != 0 ? r.vector() : r.take(r.rest.size());
+    check_end(f.offset, f.data, "QUIC stream offset overflow");
+    return f;
+}
+
+void stream_frame::write_header(
+    buffer& out,
+    std::uint64_t stream_id,
+    std::uint64_t offset,
+    std::uint64_t length,
+    bool fin
+)
+{
+    varint(out, fin ? 0x0f : 0x0e);
+    varint(out, stream_id);
+    varint(out, offset);
+    varint(out, length);
+}
+
+void stream_frame::write(buffer& out) const
+{
+    write_header(out, stream_id, offset, data.size(), fin);
+    append(out, data);
+}
+
+max_data_frame max_data_frame::read(reader& r, std::uint64_t)
+{
+    return {r.varint()};
+}
+
+void max_data_frame::write(buffer& out) const
+{
+    varint(out, first);
+    varint(out, maximum);
+}
+
+max_stream_data_frame max_stream_data_frame::read(reader& r, std::uint64_t)
+{
+    max_stream_data_frame f;
+    f.stream_id = r.varint();
+    f.maximum = r.varint();
+    return f;
+}
+
+void max_stream_data_frame::write(buffer& out) const
+{
+    varint(out, first);
+    varint(out, stream_id);
+    varint(out, maximum);
+}
+
+max_streams_frame max_streams_frame::read(reader& r, std::uint64_t type)
+{
+    return {r.varint(), type == last};
+}
+
+void max_streams_frame::write(buffer& out) const
+{
+    varint(out, unidirectional ? last : first);
+    varint(out, maximum);
+}
+
+data_blocked_frame data_blocked_frame::read(reader& r, std::uint64_t)
+{
+    return {r.varint()};
+}
+
+void data_blocked_frame::write(buffer& out) const
+{
+    varint(out, first);
+    varint(out, limit);
+}
+
+stream_data_blocked_frame stream_data_blocked_frame::read(reader& r, std::uint64_t)
+{
+    stream_data_blocked_frame f;
+    f.stream_id = r.varint();
+    f.limit = r.varint();
+    return f;
+}
+
+void stream_data_blocked_frame::write(buffer& out) const
+{
+    varint(out, first);
+    varint(out, stream_id);
+    varint(out, limit);
+}
+
+streams_blocked_frame streams_blocked_frame::read(reader& r, std::uint64_t type)
+{
+    return {r.varint(), type == last};
+}
+
+void streams_blocked_frame::write(buffer& out) const
+{
+    varint(out, unidirectional ? last : first);
+    varint(out, limit);
+}
+
+void new_connection_id_frame::read_body(reader& r)
+{
+    sequence = r.varint();
+    retire_prior_to = r.varint();
+    connection_id = r.take(r.integer(1));
+    reset_token = r.take(16);
+    if (connection_id.empty() || connection_id.size() > 20)
+    {
+        throw error(7, "invalid NEW_CONNECTION_ID length");
+    }
+    if (retire_prior_to > sequence)
+    {
+        throw error(7, "invalid retire_prior_to"); // RFC 9000, Section 19.15: FRAME_ENCODING_ERROR
+    }
+}
+
+void new_connection_id_frame::write_body(buffer& out) const
+{
+    varint(out, sequence);
+    varint(out, retire_prior_to);
+    integer(out, 1, connection_id.size());
+    append(out, connection_id);
+    append(out, reset_token);
+}
+
+new_connection_id_frame new_connection_id_frame::read(reader& r, std::uint64_t)
+{
+    new_connection_id_frame f;
+    f.read_body(r);
+    return f;
+}
+
+void new_connection_id_frame::write(buffer& out) const
+{
+    varint(out, first);
+    write_body(out);
+}
+
+retire_connection_id_frame retire_connection_id_frame::read(reader& r, std::uint64_t)
+{
+    return {r.varint()};
+}
+
+void retire_connection_id_frame::write(buffer& out) const
+{
+    varint(out, first);
+    varint(out, sequence);
+}
+
+path_challenge_frame path_challenge_frame::read(reader& r, std::uint64_t)
+{
+    return {r.take(8)};
+}
+
+void path_challenge_frame::write(buffer& out) const
+{
+    varint(out, first);
+    append(out, data);
+}
+
+path_response_frame path_response_frame::read(reader& r, std::uint64_t)
+{
+    return {r.take(8)};
+}
+
+void path_response_frame::write(buffer& out) const
+{
+    varint(out, first);
+    append(out, data);
+}
+
+connection_close_frame connection_close_frame::read(reader& r, std::uint64_t type)
+{
+    connection_close_frame f;
+    f.application = type == last;
+    f.error = r.varint();
+    if (!f.application)
+    {
+        f.frame_type = r.varint();
+    }
+    f.reason = r.vector();
+    return f;
+}
+
+void connection_close_frame::write(buffer& out) const
+{
+    varint(out, application ? last : first);
+    varint(out, error);
+    if (!application)
+    {
+        varint(out, frame_type);
+    }
+    vector(out, reason);
+}
+
+handshake_done_frame handshake_done_frame::read(reader&, std::uint64_t)
+{
+    return {};
+}
+
+void handshake_done_frame::write(buffer& out) const
+{
+    varint(out, first);
+}
+
+datagram_frame datagram_frame::read(reader& r, std::uint64_t type)
+{
+    datagram_frame f;
+    f.length = type == last;
+    const auto before = r.rest.size();
+    f.data = f.length ? r.vector() : r.take(before);
+    f.size = 1 + before - r.rest.size();
+    return f;
+}
+
+void datagram_frame::write(buffer& out) const
+{
+    varint(out, length ? last : first);
+    if (length)
+    {
+        vector(out, data);
+    }
+    else
+    {
+        append(out, data);
+    }
+}
+
+path_ack_frame path_ack_frame::read(reader& r, std::uint64_t type)
+{
+    path_ack_frame f;
+    f.path_id = r.varint();
+    f.ack.read_body(r, type == last);
+    return f;
+}
+
+void path_ack_frame::write(buffer& out) const
+{
+    varint(out, ack.ecn ? last : first);
+    varint(out, path_id);
+    ack.write_body(out);
+}
+
+path_abandon_frame path_abandon_frame::read(reader& r, std::uint64_t)
+{
+    path_abandon_frame f;
+    f.path_id = r.varint();
+    f.error = r.varint();
+    return f;
+}
+
+void path_abandon_frame::write(buffer& out) const
+{
+    varint(out, first);
+    varint(out, path_id);
+    varint(out, error);
+}
+
+path_status_frame path_status_frame::read(reader& r, std::uint64_t type)
+{
+    path_status_frame f;
+    f.path_id = r.varint();
+    f.sequence = r.varint();
+    f.backup = type == path_status_backup;
+    return f;
+}
+
+void path_status_frame::write(buffer& out) const
+{
+    varint(out, backup ? path_status_backup : path_status_available);
+    varint(out, path_id);
+    varint(out, sequence);
+}
+
+path_new_connection_id_frame path_new_connection_id_frame::read(reader& r, std::uint64_t)
+{
+    path_new_connection_id_frame f;
+    f.path_id = r.varint();
+    f.id.read_body(r);
+    return f;
+}
+
+void path_new_connection_id_frame::write(buffer& out) const
+{
+    varint(out, first);
+    varint(out, path_id);
+    id.write_body(out);
+}
+
+path_retire_connection_id_frame path_retire_connection_id_frame::read(reader& r, std::uint64_t)
+{
+    path_retire_connection_id_frame f;
+    f.path_id = r.varint();
+    f.retire.sequence = r.varint();
+    return f;
+}
+
+void path_retire_connection_id_frame::write(buffer& out) const
+{
+    varint(out, first);
+    varint(out, path_id);
+    varint(out, retire.sequence);
+}
+
+max_path_id_frame max_path_id_frame::read(reader& r, std::uint64_t)
+{
+    return {r.varint()};
+}
+
+void max_path_id_frame::write(buffer& out) const
+{
+    varint(out, first);
+    varint(out, maximum);
+}
+
+paths_blocked_frame paths_blocked_frame::read(reader& r, std::uint64_t)
+{
+    return {r.varint()};
+}
+
+void paths_blocked_frame::write(buffer& out) const
+{
+    varint(out, first);
+    varint(out, maximum);
+}
+
+path_cids_blocked_frame path_cids_blocked_frame::read(reader& r, std::uint64_t)
+{
+    path_cids_blocked_frame f;
+    f.path_id = r.varint();
+    f.next_sequence = r.varint();
+    return f;
+}
+
+void path_cids_blocked_frame::write(buffer& out) const
+{
+    varint(out, first);
+    varint(out, path_id);
+    varint(out, next_sequence);
+}
+
+namespace
+{
+// How read_frame handles one frame type: checked against the packet type, then parsed.
+struct frame_reader
+{
+    bool (*permitted)(kind, std::uint64_t);
+    frame (*read)(reader&, std::uint64_t);
+};
+
+template <class T>
+constexpr frame_reader reader_for{
+    &T::permitted,
+    [](reader& r, std::uint64_t type) -> frame { return T::read(r, type); }
+};
+
+constexpr std::size_t short_types = 64; // Frame types with a one-byte encoding.
+
+template <class T>
+constexpr void add_short(std::array<const frame_reader*, short_types>& table)
+{
+    constexpr auto last = std::min<std::uint64_t>(T::last, short_types - 1);
+    for (auto type = T::first; type <= last; ++type)
+    {
+        table[type] = &reader_for<T>;
+    }
+}
+
+// The readers of one-byte frame types, indexed by type, built from the alternatives of `frame`.
+template <std::size_t... index>
+consteval std::array<const frame_reader*, short_types> short_readers(std::index_sequence<index...>)
+{
+    std::array<const frame_reader*, short_types> table{};
+    (add_short<std::variant_alternative_t<index, frame>>(table), ...);
+    return table;
+}
+
+using frame_indices = std::make_index_sequence<std::variant_size_v<frame>>;
+constexpr auto short_table = short_readers(frame_indices{});
+
+template <class T>
+bool find_long(std::uint64_t type, const frame_reader*& found)
+{
+    if (T::last >= short_types && T::first <= type && type <= T::last)
+    {
+        found = &reader_for<T>;
         return true;
     }
-    if (level == kind::early)
-    {
-        return !multipath_frame(type) && type != 2 && type != 3 && type != 6 && type != 7 && type != 0x1b
-               && type != 0x1e;
-    }
-    return type == 2 || type == 3 || type == 6;
+    return false;
+}
+
+template <std::size_t... index>
+const frame_reader* long_reader(std::uint64_t type, std::index_sequence<index...>)
+{
+    const frame_reader* found = nullptr;
+    (void)(find_long<std::variant_alternative_t<index, frame>>(type, found) || ...);
+    return found;
 }
 } // namespace
 
 frame read_frame(reader& r, kind level)
 {
-    frame f;
     const auto before = r.rest.size();
-    f.type = r.varint();
-    const auto width = before - r.rest.size();
-    if (width != (f.type < 64 ? 1U : f.type < 16384 ? 2U : f.type < (1U << 30) ? 4U : 8U))
+    const auto type = r.varint();
+    if (before - r.rest.size() != varint_width(type))
     {
         throw error(7, "nonminimal QUIC frame type");
     }
-    if (!permitted(f.type, level))
+    const auto* entry = type < short_types ? short_table[type] : long_reader(type, frame_indices{});
+    if (!entry)
+    {
+        // Where the packet type admits frames beyond the handshake ones, an unknown type is a FRAME_ENCODING_ERROR.
+        if (level == kind::application || level == kind::early)
+        {
+            throw error(7, "unknown QUIC frame type");
+        }
+        throw error(10, "QUIC frame at invalid level");
+    }
+    if (!entry->permitted(level, type))
     {
         throw error(10, "QUIC frame at invalid level");
     }
-    if (f.type >= 8 && f.type <= 15)
-    {
-        f.id = r.varint();
-        f.fin = (f.type & 1) != 0;
-        f.offset = f.type & 4 ? r.varint() : 0;
-        f.data = f.type & 2 ? r.vector() : r.take(r.rest.size());
-        if (f.data.size() > maximum - f.offset)
+    return entry->read(r, type);
+}
+
+buffer encode(const frame& f)
+{
+    return std::visit([](const auto& typed) { return encode(typed); }, f);
+}
+
+bool covers(const frame& f, std::uint64_t type)
+{
+    return std::visit(
+        [&](const auto& typed)
         {
-            throw error(7, "QUIC stream offset overflow");
-        }
-        return f;
-    }
-    if (multipath_frame(f.type))
-    {
-        f.path_id = r.varint();
-    }
-    switch (f.type)
-    {
-        case 0:
-        {
-            const auto end = std::ranges::find_if(r.rest, [](auto b) { return b != std::byte{0}; });
-            r.rest = r.rest.subspan(static_cast<std::size_t>(end - r.rest.begin()));
-            break;
-        }
-        case 1:
-        case max_path_id:
-        case paths_blocked:
-        case 0x1e:
-            break;
-        case path_ack:
-        case path_ack_ecn:
-        case 2:
-        case 3:
-            read_ack(r, f);
-            break;
-        case 4:
-            f.id = r.varint();
-            f.value = r.varint();
-            f.offset = r.varint();
-            break;
-        case 5:
-        case 0x11:
-        case 0x15:
-            f.id = r.varint();
-            f.value = r.varint();
-            break;
-        case 6:
-            f.offset = r.varint();
-            f.data = r.vector();
-            if (f.data.size() > maximum - f.offset)
-            {
-                throw error(7, "QUIC CRYPTO offset overflow");
-            }
-            break;
-        case 7:
-            f.token = r.vector();
-            if (f.token.empty())
-            {
-                throw error(7, "empty NEW_TOKEN");
-            }
-            break;
-        case 0x10:
-        case 0x12:
-        case 0x13:
-        case 0x14:
-        case 0x16:
-        case 0x17:
-        case path_cids_blocked:
-        case path_status_available:
-        case path_status_backup:
-        case path_abandon:
-        case path_retire_cid:
-        case 0x19:
-            f.value = r.varint();
-            break;
-        case path_new_cid:
-        case 0x18:
-            f.id = r.varint();
-            f.value = r.varint();
-            f.data = r.take(r.integer(1));
-            f.token = r.take(16);
-            if (f.data.empty() || f.data.size() > 20)
-            {
-                throw error(7, "invalid NEW_CONNECTION_ID length");
-            }
-            if (f.value > f.id)
-            {
-                throw error(7, "invalid retire_prior_to"); // RFC 9000, Section 19.15: FRAME_ENCODING_ERROR
-            }
-            break;
-        case 0x30:
-        case 0x31:
-        {
-            auto before = r.rest.size();
-            f.data = f.type == 0x31 ? r.vector() : r.take(before);
-            f.value = 1 + before - r.rest.size(); // Entire frame, including the encoded length.
-            break;
-        }
-        case 0x1a:
-        case 0x1b:
-            f.data = r.take(8);
-            break;
-        case 0x1c:
-        case 0x1d:
-            f.value = r.varint();
-            if (f.type == 0x1c)
-            {
-                f.id = r.varint();
-            }
-            f.data = r.vector();
-            break;
-        default:
-            throw error(7, "unknown QUIC frame type");
-    }
-    return f;
+            using alternative = std::decay_t<decltype(typed)>;
+            return alternative::first <= type && type <= alternative::last;
+        },
+        f
+    );
+}
+
+bool ack_eliciting(const frame& f)
+{
+    return std::visit([](const auto& typed) { return std::decay_t<decltype(typed)>::ack_eliciting; }, f);
+}
+
+bool probing(const frame& f)
+{
+    return std::visit([](const auto& typed) { return std::decay_t<decltype(typed)>::probing; }, f);
 }
 } // namespace pace::quic::wire

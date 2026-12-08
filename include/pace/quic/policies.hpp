@@ -635,8 +635,6 @@ struct path_binding
     std::string_view policy_name;
 };
 
-struct socket_output;
-
 struct socket_binding
 {
     std::shared_ptr<void> state{};
@@ -658,7 +656,6 @@ struct socket_binding
     bool can_probe_mtu{};
     bool (*can_mark)(void*){};
     udp::socket* native_udp = nullptr;
-    std::shared_ptr<socket_output> output{};
 };
 
 struct policy_factory

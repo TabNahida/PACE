@@ -1,5 +1,7 @@
 #include <pace/quic/load_balancer.hpp>
-#include "quic/native/wire.hpp"
+#include "quic/native/frames.hpp"
+
+#include <cstdlib>
 
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* input, std::size_t size)
 {
@@ -17,7 +19,13 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* input, std::size_t siz
         reader r{data};
         while (!r.rest.empty())
         {
-            (void)read_frame(r, kind::application);
+            // Each typed frame encodes to bytes that decode to the same frame.
+            const auto encoded = encode(read_frame(r, kind::application));
+            reader again{encoded};
+            if (encode(read_frame(again, kind::application)) != encoded || !again.rest.empty())
+            {
+                std::abort();
+            }
         }
     }
     catch (const error&)

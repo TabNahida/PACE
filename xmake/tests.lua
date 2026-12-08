@@ -102,6 +102,7 @@ if has_config("tests") then
                 -- MSVC ARM64 exceeds the standard COFF section limit in engine_tests.cpp.
                 if is_plat("windows") then add_cxxflags("/bigobj") end
                 add_files(path.join(pace_root, "tests/quic/wire_tests.cpp"), path.join(pace_root, "tests/quic/engine_tests.cpp"),
+                          path.join(pace_root, "tests/quic/core_tests.cpp"),
                           path.join(pace_root, "tests/quic/load_balancer_tests.cpp"), path.join(pace_root, "tests/quic/resumption_peer.cpp"))
             end
             if name == "proxy" then

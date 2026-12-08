@@ -1,85 +1,7 @@
-#include "quic/transport/state.hpp"
+#include "quic/core/state.hpp"
 
 #include <cstdio>
-#include <cstdlib>
 #include <string>
-
-namespace pace::quic::trace
-{
-qlog::qlog(writer_factory open)
-    : factory_(std::move(open))
-{
-}
-
-qlog qlog::directory(std::filesystem::path dir)
-{
-    return qlog(
-        [dir = std::move(dir)](std::string_view name) -> writer
-        {
-            const std::filesystem::path basename(name);
-            if (basename.empty() || basename.has_parent_path() || basename.has_root_path() || basename == "."
-                || basename == "..")
-            {
-                return {};
-            }
-            auto path = dir / basename;
-#ifdef _WIN32
-            auto* handle = _wfopen(path.c_str(), L"wbx");
-#else
-            auto* handle = std::fopen(path.c_str(), "wbx");
-#endif
-            if (!handle)
-            {
-                return {};
-            }
-            auto file = std::shared_ptr<std::FILE>(handle, std::fclose);
-            return [file](std::string_view record)
-            {
-                if (std::fwrite(record.data(), 1, record.size(), file.get()) != record.size()
-                    || std::fflush(file.get()))
-                {
-                    throw std::system_error(std::make_error_code(std::errc::io_error), "qlog file write failed");
-                }
-            };
-        }
-    );
-}
-
-qlog qlog::streams(stream_factory open)
-{
-    return qlog(
-        [open = std::move(open)](std::string_view filename) -> writer
-        {
-            auto stream = open(filename);
-            if (!stream)
-            {
-                return {};
-            }
-            return [stream](std::string_view record)
-            {
-                stream->write(record.data(), static_cast<std::streamsize>(record.size()));
-                if (!*stream)
-                {
-                    throw std::system_error(std::make_error_code(std::errc::io_error), "qlog stream write failed");
-                }
-            };
-        }
-    );
-}
-
-qlog::writer qlog::open(std::string_view name) const
-{
-    if (factory_)
-    {
-        return factory_(name);
-    }
-    if (const char* dir = std::getenv("QLOGDIR"); dir && *dir)
-    {
-        return directory(dir).open(name);
-    }
-    return {};
-}
-} // namespace pace::quic::trace
 
 namespace pace::quic::detail
 {
@@ -129,10 +51,10 @@ std::string milliseconds(micros duration)
     return std::to_string(n / 1000) + "." + std::to_string(1000 + n % 1000).substr(1);
 }
 
-std::string wall_clock_time()
+std::string wall_clock_time(std::chrono::system_clock::time_point wall)
 {
     using namespace std::chrono;
-    const auto now = floor<std::chrono::milliseconds>(system_clock::now());
+    const auto now = floor<std::chrono::milliseconds>(wall);
     const auto day = floor<days>(now);
     const year_month_day date{day};
     const hh_mm_ss time{now - day};
@@ -195,7 +117,7 @@ void path_counters(object& data, std::uint32_t id, const packet_counts& counts)
     data.number("bytes_received", counts.bytes_received);
 }
 
-std::string endpoint(const udp::endpoint& ep, bytes cid)
+std::string endpoint_json(const udp::endpoint& ep, bytes cid)
 {
     object addr;
     object info;
@@ -246,162 +168,249 @@ void error_code(object& data, std::string_view field, std::uint64_t code, bool a
     }
 }
 
+// The qlog fields of each frame type; returns its qlog frame_type.
+std::string_view describe(object&, object&, const wire::padding_frame&)
+{
+    return "padding";
+}
+
+std::string_view describe(object&, object&, const wire::ping_frame&)
+{
+    return "ping";
+}
+
+void describe_ack(object& frame, const wire::ack_frame& f)
+{
+    std::string ranges = "[";
+    for (auto range : f.ranges)
+    {
+        if (ranges.size() > 1)
+        {
+            ranges += ',';
+        }
+        ranges += '[' + std::to_string(range.first) + ',' + std::to_string(range.last) + ']';
+    }
+    frame.field("acked_ranges", ranges + ']');
+    if (f.ecn)
+    {
+        frame.number("ect0", (*f.ecn)[0]);
+        frame.number("ect1", (*f.ecn)[1]);
+        frame.number("ce", (*f.ecn)[2]);
+    }
+}
+
+std::string_view describe(object& frame, object&, const wire::ack_frame& f)
+{
+    describe_ack(frame, f);
+    return "ack";
+}
+
+std::string_view describe(object& frame, object&, const wire::reset_stream_frame& f)
+{
+    frame.number("stream_id", f.stream_id);
+    error_code(frame, "error", f.error, true);
+    frame.number("final_size", f.final_size);
+    return "reset_stream";
+}
+
+std::string_view describe(object& frame, object&, const wire::stop_sending_frame& f)
+{
+    frame.number("stream_id", f.stream_id);
+    error_code(frame, "error", f.error, true);
+    return "stop_sending";
+}
+
+std::string_view describe(object& frame, object& raw, const wire::crypto_frame& f)
+{
+    frame.number("offset", f.offset);
+    raw.number("payload_length", f.data.size());
+    return "crypto";
+}
+
+std::string_view describe(object& frame, object&, const wire::new_token_frame&)
+{
+    frame.field("token", R"({"type":"resumption"})");
+    return "new_token";
+}
+
+std::string_view describe(object& frame, object& raw, const wire::stream_frame& f)
+{
+    frame.number("stream_id", f.stream_id);
+    frame.number("offset", f.offset);
+    frame.field("fin", f.fin ? "true" : "false");
+    raw.number("payload_length", f.data.size());
+    return "stream";
+}
+
+std::string_view describe(object& frame, object&, const wire::max_data_frame& f)
+{
+    frame.number("maximum", f.maximum);
+    return "max_data";
+}
+
+std::string_view describe(object& frame, object&, const wire::max_stream_data_frame& f)
+{
+    frame.number("stream_id", f.stream_id);
+    frame.number("maximum", f.maximum);
+    return "max_stream_data";
+}
+
+std::string_view describe(object& frame, object&, const wire::max_streams_frame& f)
+{
+    frame.string("stream_type", f.unidirectional ? "unidirectional" : "bidirectional");
+    frame.number("maximum", f.maximum);
+    return "max_streams";
+}
+
+std::string_view describe(object& frame, object&, const wire::data_blocked_frame& f)
+{
+    frame.number("limit", f.limit);
+    return "data_blocked";
+}
+
+std::string_view describe(object& frame, object&, const wire::stream_data_blocked_frame& f)
+{
+    frame.number("stream_id", f.stream_id);
+    frame.number("limit", f.limit);
+    return "stream_data_blocked";
+}
+
+std::string_view describe(object& frame, object&, const wire::streams_blocked_frame& f)
+{
+    frame.string("stream_type", f.unidirectional ? "unidirectional" : "bidirectional");
+    frame.number("limit", f.limit);
+    return "streams_blocked";
+}
+
+void describe_cid(object& frame, const wire::new_connection_id_frame& f)
+{
+    frame.number("sequence_number", f.sequence);
+    frame.number("retire_prior_to", f.retire_prior_to);
+    frame.string("connection_id", hex(f.connection_id));
+}
+
+std::string_view describe(object& frame, object&, const wire::new_connection_id_frame& f)
+{
+    describe_cid(frame, f);
+    return "new_connection_id";
+}
+
+std::string_view describe(object& frame, object&, const wire::retire_connection_id_frame& f)
+{
+    frame.number("sequence_number", f.sequence);
+    return "retire_connection_id";
+}
+
+std::string_view describe(object& frame, object&, const wire::path_challenge_frame& f)
+{
+    frame.string("data", hex(f.data));
+    return "path_challenge";
+}
+
+std::string_view describe(object& frame, object&, const wire::path_response_frame& f)
+{
+    frame.string("data", hex(f.data));
+    return "path_response";
+}
+
+std::string_view describe(object& frame, object&, const wire::connection_close_frame& f)
+{
+    frame.string("error_space", f.application ? "application" : "transport");
+    error_code(frame, "error", f.error, f.application);
+    if (!f.application)
+    {
+        frame.number("trigger_frame_type", f.frame_type);
+    }
+    return "connection_close";
+}
+
+std::string_view describe(object&, object&, const wire::handshake_done_frame&)
+{
+    return "handshake_done";
+}
+
+std::string_view describe(object&, object& raw, const wire::datagram_frame& f)
+{
+    raw.number("payload_length", f.data.size());
+    return "datagram";
+}
+
+std::string_view describe(object& frame, object&, const wire::path_ack_frame& f)
+{
+    describe_ack(frame, f.ack);
+    return "path_ack";
+}
+
+std::string_view describe(object& frame, object&, const wire::path_abandon_frame& f)
+{
+    frame.number("error_code", f.error);
+    return "path_abandon";
+}
+
+std::string_view describe(object& frame, object&, const wire::path_status_frame& f)
+{
+    frame.number("sequence_number", f.sequence);
+    return f.backup ? "path_status_backup" : "path_status_available";
+}
+
+std::string_view describe(object& frame, object&, const wire::path_new_connection_id_frame& f)
+{
+    describe_cid(frame, f.id);
+    return "path_new_connection_id";
+}
+
+std::string_view describe(object& frame, object&, const wire::path_retire_connection_id_frame& f)
+{
+    frame.number("sequence_number", f.retire.sequence);
+    return "path_retire_connection_id";
+}
+
+std::string_view describe(object&, object&, const wire::max_path_id_frame&)
+{
+    return "max_path_id";
+}
+
+std::string_view describe(object&, object&, const wire::paths_blocked_frame&)
+{
+    return "paths_blocked";
+}
+
+std::string_view describe(object& frame, object&, const wire::path_cids_blocked_frame& f)
+{
+    frame.number("next_sequence_number", f.next_sequence);
+    return "path_cids_blocked";
+}
+
+// The path ID that leads the qlog fields of a multipath frame; MAX_PATH_ID and PATHS_BLOCKED report their limit.
+template <class T>
+std::uint64_t qlog_path_id(const T& f)
+{
+    if constexpr (requires { f.path_id; })
+    {
+        return f.path_id;
+    }
+    else
+    {
+        return f.maximum;
+    }
+}
+
 std::string frame_json(const wire::frame& f, std::size_t size)
 {
     object frame;
     object raw;
     raw.number("length", size);
-    std::string_view type;
-    if (wire::multipath_frame(f.type))
-    {
-        frame.number("path_id", f.path_id);
-    }
-    if (f.type >= 8 && f.type <= 15)
-    {
-        type = "stream";
-        frame.number("stream_id", f.id);
-        frame.number("offset", f.offset);
-        frame.field("fin", f.fin ? "true" : "false");
-        raw.number("payload_length", f.data.size());
-    }
-    else
-    {
-        switch (f.type)
+    const auto type = std::visit(
+        [&]<class T>(const T& typed)
         {
-            case 0:
-                type = "padding";
-                break;
-            case 1:
-                type = "ping";
-                break;
-            case wire::path_ack:
-            case wire::path_ack_ecn:
-            case 2:
-            case 3:
+            if constexpr (wire::is_multipath<T>)
             {
-                type = f.type >= wire::path_ack ? "path_ack" : "ack";
-                std::string ranges = "[";
-                for (auto range : f.ranges)
-                {
-                    if (ranges.size() > 1)
-                    {
-                        ranges += ',';
-                    }
-                    ranges += '[' + std::to_string(range.first) + ',' + std::to_string(range.last) + ']';
-                }
-                frame.field("acked_ranges", ranges + ']');
-                if (f.type == 3 || f.type == wire::path_ack_ecn)
-                {
-                    frame.number("ect0", f.ecn[0]);
-                    frame.number("ect1", f.ecn[1]);
-                    frame.number("ce", f.ecn[2]);
-                }
-                break;
+                frame.number("path_id", qlog_path_id(typed));
             }
-            case 4:
-            case 5:
-                type = f.type == 4 ? "reset_stream" : "stop_sending";
-                frame.number("stream_id", f.id);
-                error_code(frame, "error", f.value, true);
-                if (f.type == 4)
-                {
-                    frame.number("final_size", f.offset);
-                }
-                break;
-            case 6:
-                type = "crypto";
-                frame.number("offset", f.offset);
-                raw.number("payload_length", f.data.size());
-                break;
-            case 7:
-                type = "new_token";
-                frame.field("token", R"({"type":"resumption"})");
-                break;
-            case 0x10:
-            case 0x11:
-                type = f.type == 0x10 ? "max_data" : "max_stream_data";
-                if (f.type == 0x11)
-                {
-                    frame.number("stream_id", f.id);
-                }
-                frame.number("maximum", f.value);
-                break;
-            case 0x12:
-            case 0x13:
-            case 0x16:
-            case 0x17:
-                type = f.type < 0x16 ? "max_streams" : "streams_blocked";
-                frame.string("stream_type", f.type & 1 ? "unidirectional" : "bidirectional");
-                frame.number(f.type < 0x16 ? "maximum" : "limit", f.value);
-                break;
-            case 0x14:
-            case 0x15:
-                type = f.type == 0x14 ? "data_blocked" : "stream_data_blocked";
-                if (f.type == 0x15)
-                {
-                    frame.number("stream_id", f.id);
-                }
-                frame.number("limit", f.value);
-                break;
-            case wire::path_abandon:
-                type = "path_abandon";
-                frame.number("error_code", f.value);
-                break;
-            case wire::path_status_backup:
-            case wire::path_status_available:
-                type = f.type == wire::path_status_backup ? "path_status_backup" : "path_status_available";
-                frame.number("sequence_number", f.value);
-                break;
-            case wire::max_path_id:
-                type = "max_path_id";
-                break;
-            case wire::paths_blocked:
-                type = "paths_blocked";
-                break;
-            case wire::path_cids_blocked:
-                type = "path_cids_blocked";
-                frame.number("next_sequence_number", f.value);
-                break;
-            case wire::path_new_cid:
-            case 0x18:
-                type = f.type == 0x18 ? "new_connection_id" : "path_new_connection_id";
-                frame.number("sequence_number", f.id);
-                frame.number("retire_prior_to", f.value);
-                frame.string("connection_id", hex(f.data));
-                break;
-            case wire::path_retire_cid:
-            case 0x19:
-                type = f.type == 0x19 ? "retire_connection_id" : "path_retire_connection_id";
-                frame.number("sequence_number", f.value);
-                break;
-            case 0x1a:
-            case 0x1b:
-                type = f.type == 0x1a ? "path_challenge" : "path_response";
-                frame.string("data", hex(f.data));
-                break;
-            case 0x1c:
-            case 0x1d:
-                type = "connection_close";
-                frame.string("error_space", f.type == 0x1c ? "transport" : "application");
-                error_code(frame, "error", f.value, f.type == 0x1d);
-                if (f.type == 0x1c)
-                {
-                    frame.number("trigger_frame_type", f.id);
-                }
-                break;
-            case 0x1e:
-                type = "handshake_done";
-                break;
-            case 0x30:
-            case 0x31:
-                type = "datagram";
-                raw.number("payload_length", f.data.size());
-                break;
-            default:
-                type = "unknown";
-                frame.number("frame_type_bytes", f.type);
-        }
-    }
+            return describe(frame, raw, typed);
+        },
+        f
+    );
     frame.string("frame_type", type);
     frame.field("raw", raw.json());
     return frame.json();
@@ -439,8 +448,9 @@ std::unique_ptr<qlog_trace> qlog_trace::start(const connection_state& c)
     object reference;
     reference.string("clock_type", "monotonic");
     reference.string("epoch", "unknown");
-    log->epoch_ = clock::now();
-    reference.string("wall_clock_time", wall_clock_time());
+    log->host_ = c.owner->host;
+    log->epoch_ = c.now();
+    reference.string("wall_clock_time", wall_clock_time(c.owner->host->wall_clock()));
     common.field("reference_time", reference.json());
 
     trace.field("common_fields", common.json());
@@ -455,9 +465,9 @@ std::unique_ptr<qlog_trace> qlog_trace::start(const connection_state& c)
     file.string("serialization_format", "application/qlog+json-seq");
     file.field("trace", trace.json());
     log->record(file.json());
-    auto local_address = c.primary_port().local(c.primary_port().state.get());
-    const auto local = endpoint(local_address, c.source);
-    const auto remote = endpoint(c.peer, c.destination);
+    auto local_address = c.primary_port()->local;
+    const auto local = endpoint_json(local_address, c.source);
+    const auto remote = endpoint_json(c.peer, c.destination);
     object started;
     started.field("local", local);
     started.field("remote", remote);
@@ -476,8 +486,8 @@ std::size_t qlog_trace::assign_tuple(const udp::endpoint& local, const udp::endp
     {
         object tuple;
         tuple.string("tuple_id", std::to_string(it->second));
-        tuple.field("tuple_local", endpoint(local, {}));
-        tuple.field("tuple_remote", endpoint(peer, {}));
+        tuple.field("tuple_local", endpoint_json(local, {}));
+        tuple.field("tuple_remote", endpoint_json(peer, {}));
         event("tuple_assigned", tuple.json(), it->second);
     }
     return it->second;
@@ -581,7 +591,7 @@ void qlog_trace::record(std::string json)
 void qlog_trace::event(std::string_view name, std::string_view data, std::optional<std::size_t> tuple)
 {
     object e;
-    e.field("time", milliseconds(std::chrono::duration_cast<micros>(clock::now() - epoch_)));
+    e.field("time", milliseconds(std::chrono::duration_cast<micros>(host_->now() - epoch_)));
     e.string("name", (name.starts_with("pace:") ? "" : "quic:") + std::string(name));
     e.field("data", data);
     if (tuple)

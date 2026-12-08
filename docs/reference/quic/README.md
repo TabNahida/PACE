@@ -18,6 +18,9 @@ The C++ named module is `pace.quic`. [DNS resolution](../dns/README.md)
 
 ## Transport
 
+A listener, or a client connection, runs on one engine that owns its UDP sockets and timers and drives a protocol
+core without I/O of its own (see [Architecture](../../explanation/architecture.md#tcp-and-http)).
+
 The receiver extends consecutive ACK ranges in place. Reordered packets still merge adjacent ranges,
 and duplicate packet numbers are counted once for ECN feedback. Each stream holds the buffer for its
 first readable fragment directly and allocates a receive queue when another fragment needs to wait.

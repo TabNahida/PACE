@@ -1,9 +1,18 @@
 #pragma once
-// A deterministic datagram network for QUIC transport tests.
+// Deterministic datagram networks for QUIC transport tests.
+#include <pace/quic/custom_policies.hpp>
+#include "quic/core/state.hpp"
+
+#include <array>
 #include <chrono>
 #include <cstddef>
+#include <deque>
+#include <functional>
 #include <map>
+#include <memory>
 #include <optional>
+#include <random>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -37,4 +46,561 @@ public:
 private:
     std::multimap<time, std::vector<std::byte>> packets_;
 };
+
+// QUIC protocol cores connected directly: no sockets, no io_context and no real time. A quic_network owns a virtual
+// clock and the datagrams in flight between its quic_nodes, each an endpoint of the protocol core whose host queues
+// the core's deferred work, timers and transmit queues on the network. run_until() moves the clock from one event to
+// the next, so seconds of protocol time take milliseconds, and a run repeats exactly for a seed.
+namespace quic_sim
+{
+namespace core = pace::quic::detail;
+using core::stamp;
+using std::chrono::microseconds;
+using namespace std::chrono_literals;
+
+struct datagram
+{
+    udp::endpoint from, to;
+    std::vector<std::byte> bytes;
+    // The ECN codepoint the receiver reads: 0 not-ECT, 2 ECT(0), 3 CE.
+    unsigned ecn{};
+    stamp sent{};
+};
+
+// What happens to datagrams from one address to another.
+struct link
+{
+    microseconds delay = 10ms;
+    // Each datagram is delayed by up to this much more, so that datagrams overtake each other.
+    microseconds jitter{};
+    double loss{}, duplicate{};
+    // Larger datagrams are dropped, as on a path whose MTU is below what the endpoints assume.
+    std::size_t mtu = 65527;
+    // Clears ECN marks, or marks every ECT(0) datagram CE.
+    bool bleach_ecn{}, congestion{};
+    // Drops the datagrams for which it returns true, after the losses above.
+    std::function<bool(const datagram&)> drop;
+};
+
+class quic_network;
+
+// One endpoint of the protocol core and its simulated host.
+class quic_node final
+    : public core::core_host
+    , public core::endpoint
+{
+public:
+    struct options
+    {
+        // Whether the node's ports can send ECN marks and probe the path MTU.
+        bool ecn = true, probe_mtu = true;
+        // The congestion controller, path policy and scheduler of each path.
+        core::path_binding (*make_path)() =
+            pace::quic::detail::engine_access::factory<pace::quic::default_policies>().path;
+    };
+
+    quic_node(
+        quic_network& network,
+        udp::endpoint address,
+        core::role mode,
+        const tls::config& settings,
+        const pace::quic::transport_options& transport,
+        options configuration
+    );
+
+    // Starts a client connection to `server` that verifies `name`; the handshake runs as the network does.
+    std::shared_ptr<core::connection_state> connect(const udp::endpoint& server, std::string name)
+    {
+        auto c = make_connection(shared_from_this());
+        c->peer = server;
+        c->start(std::move(name));
+        return c;
+    }
+
+    // A server connection whose handshake completed, or null.
+    std::shared_ptr<core::connection_state> accept()
+    {
+        while (!pending.empty())
+        {
+            auto c = std::move(pending.front());
+            pending.pop_front();
+            if (c->open)
+            {
+                return c;
+            }
+        }
+        return {};
+    }
+
+    // Another local port, as a client opens for a migration or an additional path.
+    core::port_ref open_port(const udp::endpoint& address);
+
+    core::port_ref port_at(const udp::endpoint& address) const
+    {
+        for (const auto& p : ports_)
+        {
+            if (p->local.address == address.address && p->local.port == address.port)
+            {
+                return p;
+            }
+        }
+        return {};
+    }
+
+    // Progress reports the core gave the application.
+    std::size_t notifications{};
+
+    stamp now() const override;
+
+    std::chrono::system_clock::time_point wall_clock() const override
+    {
+        return std::chrono::system_clock::time_point{} + std::chrono::hours(24 * 365 * 56);
+    }
+
+    bool running() const override
+    {
+        return true;
+    }
+
+    bool on_host() const override
+    {
+        return true;
+    }
+
+    std::shared_ptr<core::connection_state> make_connection(std::shared_ptr<core::endpoint> owner) override
+    {
+        return std::make_shared<core::connection_state>(std::move(owner));
+    }
+
+    bool defer(core::connection_state&) override;
+    void arm(core::connection_state&, stamp deadline) override;
+
+    void disarm(core::connection_state& c) override
+    {
+        timers_.erase(&c);
+    }
+
+    void notify(core::connection_state&, bool) override
+    {
+        ++notifications;
+    }
+
+    void accept_ready() override
+    {
+    }
+
+    void arm_endpoint(stamp deadline) override
+    {
+        endpoint_deadline_ = std::min(endpoint_deadline_, deadline);
+    }
+
+    bool encode(const core::local_port&, core::buffer&) override
+    {
+        return true;
+    }
+
+    void transmit(core::local_port&) override;
+
+    void release(const core::port_ref&) override
+    {
+    }
+
+    std::optional<std::size_t> interface_mtu(
+        const core::local_port&,
+        const udp::endpoint&,
+        const udp::packet_info*
+    ) override
+    {
+        return std::nullopt;
+    }
+
+private:
+    friend class quic_network;
+    quic_network& network_;
+    options options_;
+    std::vector<core::port_ref> ports_;
+    std::map<const core::connection_state*, std::pair<stamp, std::weak_ptr<core::connection_state>>> timers_;
+    stamp endpoint_deadline_ = core::never;
+
+    static std::vector<std::byte> random_cid(void*)
+    {
+        std::vector<std::byte> id(12);
+        crypto::random_bytes(id);
+        return id;
+    }
+
+    static bool marks(void*)
+    {
+        return true;
+    }
+
+    static bool no_marks(void*)
+    {
+        return false;
+    }
+
+    static core::port_ref make_port(const udp::endpoint& address, const options& configuration)
+    {
+        auto port = std::make_shared<core::local_port>();
+        port->local = address;
+        port->can_probe_mtu = configuration.probe_mtu;
+        port->issue_cid = &random_cid;
+        port->marks_ecn = configuration.ecn ? &marks : &no_marks;
+        return port;
+    }
+
+    // Hands the port's queued datagrams to the network, as a socket writer would.
+    void drain(core::local_port&);
+};
+
+class quic_network
+{
+public:
+    explicit quic_network(std::uint64_t seed = 1)
+        : random_(seed)
+    {
+    }
+
+    stamp now() const
+    {
+        return now_;
+    }
+
+    // The datagrams from `from` to `to`; the defaults apply to every other pair.
+    link& between(const udp::endpoint& from, const udp::endpoint& to)
+    {
+        return links_[{from.address, to.address}];
+    }
+
+    link defaults;
+    // With `record`, every datagram the network accepted, in send order, before losses.
+    bool record = false;
+    std::vector<datagram> sent;
+    std::size_t delivered{}, dropped{};
+
+    std::shared_ptr<quic_node> add(
+        udp::endpoint address,
+        core::role mode,
+        const tls::config& settings,
+        const pace::quic::transport_options& transport = {},
+        quic_node::options configuration = {}
+    )
+    {
+        auto node = std::make_shared<quic_node>(*this, address, mode, settings, transport, configuration);
+        nodes_.push_back(node);
+        return node;
+    }
+
+    // Runs until `done` holds or `limit` of virtual time passes; returns whether `done` holds.
+    template <class Predicate>
+    bool run_until(Predicate done, microseconds limit = 60s)
+    {
+        settle();
+        const auto end = now_ + limit;
+        while (!done())
+        {
+            if (!advance(end))
+            {
+                return done();
+            }
+        }
+        return true;
+    }
+
+    // Runs for `duration` of virtual time.
+    void run_for(microseconds duration)
+    {
+        run_until([] { return false; }, duration);
+    }
+
+    // Runs the work the current input left: deferred flushes and the datagrams they queued.
+    void settle()
+    {
+        while (!deferred_.empty() || !transmitting_.empty())
+        {
+            if (!deferred_.empty())
+            {
+                auto weak = std::move(deferred_.front());
+                deferred_.pop_front();
+                if (auto c = weak.lock())
+                {
+                    c->run_scheduled();
+                }
+                continue;
+            }
+            auto [node, port] = std::move(transmitting_.front());
+            transmitting_.pop_front();
+            node->drain(*port);
+        }
+    }
+
+    bool chance(double p)
+    {
+        return p > 0 && std::bernoulli_distribution(p)(random_);
+    }
+
+    std::mt19937_64& random()
+    {
+        return random_;
+    }
+
+private:
+    friend class quic_node;
+    stamp now_ = core::clock::now();
+    std::mt19937_64 random_;
+    std::uint64_t order_{};
+    std::map<std::pair<std::string, std::string>, link> links_;
+    std::multimap<std::pair<stamp, std::uint64_t>, datagram> in_flight_;
+    std::vector<std::shared_ptr<quic_node>> nodes_;
+    std::deque<std::weak_ptr<core::connection_state>> deferred_;
+    std::deque<std::pair<quic_node*, core::port_ref>> transmitting_;
+
+    void send(const core::local_port& from, const udp::endpoint& to, core::bytes payload, bool ect0)
+    {
+        datagram d{from.local, to, {payload.begin(), payload.end()}, ect0 ? 2U : 0U, now_};
+        if (record)
+        {
+            sent.push_back(d);
+        }
+        auto found = links_.find({d.from.address, d.to.address});
+        auto& path = found == links_.end() ? defaults : found->second;
+        if (d.bytes.size() > path.mtu || chance(path.loss) || (path.drop && path.drop(d)))
+        {
+            ++dropped;
+            return;
+        }
+        if (path.bleach_ecn)
+        {
+            d.ecn = 0;
+        }
+        else if (path.congestion && d.ecn == 2)
+        {
+            d.ecn = 3;
+        }
+        const auto copies = chance(path.duplicate) ? 2 : 1;
+        for (int i = 0; i < copies; ++i)
+        {
+            auto delay = path.delay;
+            if (path.jitter.count() > 0)
+            {
+                delay += microseconds(std::uniform_int_distribution<std::int64_t>(0, path.jitter.count())(random_));
+            }
+            in_flight_.emplace(std::pair{now_ + delay, order_++}, d);
+        }
+    }
+
+    // Moves the clock to the next event before `end` and runs it; false when there is none.
+    bool advance(stamp end)
+    {
+        enum class source
+        {
+            none,
+            datagram,
+            timer,
+            endpoint
+        };
+        auto next = end;
+        auto kind = source::none;
+        quic_node* owner = nullptr;
+        const core::connection_state* timer = nullptr;
+        if (!in_flight_.empty() && in_flight_.begin()->first.first <= next)
+        {
+            next = in_flight_.begin()->first.first;
+            kind = source::datagram;
+        }
+        for (const auto& node : nodes_)
+        {
+            for (const auto& [key, entry] : node->timers_)
+            {
+                if (entry.first < next || (kind == source::none && entry.first <= next))
+                {
+                    next = entry.first;
+                    kind = source::timer;
+                    owner = node.get();
+                    timer = key;
+                }
+            }
+            if (node->endpoint_deadline_ < next || (kind == source::none && node->endpoint_deadline_ <= next))
+            {
+                next = node->endpoint_deadline_;
+                kind = source::endpoint;
+                owner = node.get();
+            }
+        }
+        if (kind == source::none)
+        {
+            now_ = std::max(now_, end);
+            return false;
+        }
+        now_ = std::max(now_, next);
+        if (kind == source::datagram)
+        {
+            auto node = in_flight_.extract(in_flight_.begin());
+            deliver(node.mapped());
+        }
+        else if (kind == source::timer)
+        {
+            auto entry = owner->timers_.extract(timer);
+            if (auto c = entry.mapped().second.lock(); c && c->open)
+            {
+                c->on_timer();
+            }
+        }
+        else
+        {
+            owner->endpoint_deadline_ = core::never;
+            owner->on_timer();
+        }
+        settle();
+        return true;
+    }
+
+    void deliver(const datagram& d)
+    {
+        for (const auto& node : nodes_)
+        {
+            if (auto port = node->port_at(d.to))
+            {
+                ++delivered;
+                if (node->config->log_destination)
+                {
+                    node->receive<true>(port, d.from, d.bytes, d.ecn);
+                }
+                else
+                {
+                    node->receive<false>(port, d.from, d.bytes, d.ecn);
+                }
+                return;
+            }
+        }
+        ++dropped;
+    }
+};
+
+inline quic_node::quic_node(
+    quic_network& network,
+    udp::endpoint address,
+    core::role mode,
+    const tls::config& settings,
+    const pace::quic::transport_options& transport,
+    options configuration
+)
+    : core::endpoint(
+          *this,
+          make_port(address, configuration),
+          std::make_shared<core::configuration>(settings, mode, transport),
+          configuration.make_path
+      )
+    , network_(network)
+    , options_(configuration)
+{
+    ports_.push_back(port);
+}
+
+inline core::port_ref quic_node::open_port(const udp::endpoint& address)
+{
+    auto p = make_port(address, options_);
+    ports_.push_back(p);
+    return p;
+}
+
+inline stamp quic_node::now() const
+{
+    return network_.now_;
+}
+
+inline bool quic_node::defer(core::connection_state& c)
+{
+    network_.deferred_.push_back(c.weak_from_this());
+    return true;
+}
+
+inline void quic_node::arm(core::connection_state& c, stamp deadline)
+{
+    timers_[&c] = {deadline, c.weak_from_this()};
+}
+
+inline void quic_node::transmit(core::local_port& socket)
+{
+    if (!std::exchange(socket.writing, true))
+    {
+        network_.transmitting_.emplace_back(this, socket.shared_from_this());
+    }
+}
+
+inline void quic_node::drain(core::local_port& socket)
+{
+    while (open && !socket.packets.empty())
+    {
+        if (socket.packets.front().slice.header_key)
+        {
+            socket.protect_front();
+        }
+        auto packet = std::move(socket.packets.front());
+        socket.jumbo_slots -= packet.extra_slots;
+        socket.packets.pop_front();
+        socket.available();
+        const bool submitted = live(packet, socket, true);
+        if (submitted)
+        {
+            network_.send(socket, packet.peer, packet.payload(), packet.ect0);
+        }
+        core::endpoint::finish(packet, submitted ? core::output_result::sent : core::output_result::invalidated);
+        socket.recycle(packet.data);
+        ++socket.finished;
+    }
+    socket.writing = false;
+}
+
+// Application commands on the core's streams, as basic_stream issues them.
+inline std::shared_ptr<core::stream_state> open_stream(
+    const std::shared_ptr<core::connection_state>& c,
+    pace::quic::stream_type type = pace::quic::stream_type::bidirectional
+)
+{
+    auto data = c->new_stream(type);
+    if (!data)
+    {
+        return {};
+    }
+    auto handle = std::make_shared<core::stream_state>();
+    handle->owner = c;
+    handle->data = std::move(data);
+    return handle;
+}
+
+inline std::shared_ptr<core::stream_state> accept_stream(const std::shared_ptr<core::connection_state>& c)
+{
+    if (c->incoming.empty())
+    {
+        return {};
+    }
+    auto handle = std::make_shared<core::stream_state>();
+    handle->owner = c;
+    handle->data = c->incoming.front();
+    c->incoming.pop_front();
+    return handle;
+}
+
+// Queues what flow control admits of `data` from `offset` on, with FIN after the last byte; returns the new offset.
+inline std::size_t write_some(core::stream_state& s, core::bytes data, std::size_t offset, bool fin = true)
+{
+    return offset + core::write_stream(s, data.subspan(offset), {}, fin);
+}
+
+// Appends what the stream has received to `out`; true once FIN arrived.
+inline bool read_all(core::stream_state& s, std::vector<std::byte>& out)
+{
+    std::array<std::byte, 16384> chunk{};
+    while (auto n = core::read_stream(s, chunk))
+    {
+        if (!*n)
+        {
+            return true;
+        }
+        out.insert(out.end(), chunk.begin(), chunk.begin() + static_cast<std::ptrdiff_t>(*n));
+    }
+    return false;
+}
+} // namespace quic_sim
 } // namespace pace::test
