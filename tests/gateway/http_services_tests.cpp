@@ -13,7 +13,9 @@
 #include <fstream>
 #include <thread>
 
-#ifndef _WIN32
+#ifdef _WIN32
+#include <windows.h>
+#else
 #include <sys/socket.h>
 #endif
 using namespace std::chrono_literals;
@@ -428,10 +430,45 @@ pace::task<void> static_test(directory& dir)
           "/assets/%5csecret",
           "/assets/.env",
           "/assets/a:b",
-          "/assets/%xx"})
+          "/assets/%xx",
+          // Not UTF-8: a lone byte, an overlong slash, a surrogate, a truncated sequence and a value past U+10FFFF.
+          "/assets/%ff",
+          "/assets/%c0%af",
+          "/assets/%ed%a0%80",
+          "/assets/sub/%e2%82",
+          "/assets/%f4%90%80%80"})
     {
         require((co_await files(request(target))).status == 400, "unsafe path rejected");
     }
+    require((co_await files(request("/assets/%C3%A9t%C3%A9.txt"))).body == "summer", "UTF-8 file name");
+#ifdef _WIN32
+    // An 8.3 short name reaches a dotfile under a name that has no leading dot. Volumes can turn short names off;
+    // then there is no alias to test.
+    for (const auto* hidden : {".git", ".htaccess"})
+    {
+        std::wstring alias(MAX_PATH, L'\0');
+        const auto length =
+            GetShortPathNameW((dir.path / hidden).c_str(), alias.data(), static_cast<DWORD>(alias.size()));
+        require(length < alias.size(), "short path fits");
+        alias.resize(length);
+        alias.erase(0, alias.find_last_of(L'\\') + 1);
+        std::string name;
+        for (const auto c : alias)
+        {
+            name.push_back(static_cast<char>(c));
+        }
+        if (name.empty() || name.front() == '.')
+        {
+            continue;
+        }
+        const auto target = "/assets/" + name + (name.starts_with("GIT") ? "/config" : "");
+        require((co_await files(request(target))).status == 404, "short name of a dotfile stays hidden");
+        g::static_files_options open_options;
+        open_options.allow_dotfiles = true;
+        g::static_files open_files("/assets", dir.path, open_options);
+        require((co_await open_files(request(target))).body == "private", "short name served with dotfiles allowed");
+    }
+#endif
     auto missing = request("/assets/missing");
     missing.headers.push_back({"If-None-Match", "*"});
     require((co_await files(missing)).status == 404, "missing file must not become 304");
@@ -462,7 +499,9 @@ pace::task<void> static_test(directory& dir)
     g::static_files_options tiny;
     tiny.max_file_bytes = 2;
     g::static_files limited("/", dir.path, tiny);
-    require((co_await limited(request("/hello.txt"))).status == 413, "file allocation bound");
+    // The file is there and the request is fine: the limit is the server's, so the answer is 500, not 413.
+    const auto oversized = co_await limited(request("/hello.txt"));
+    require(oversized.status == 500 && oversized.body.find("size limit") != std::string::npos, "file size bound");
     h1::app app;
     app.mount("/assets", dir.path).mount("/", dir.path).get("/assets/hello.txt", [] { return h::text("exact"); });
     auto snapshot = app.routes();
@@ -639,7 +678,9 @@ pace::task<void> proxy_test(
     slow.fail_timeout = 1s;
     g::reverse_proxy timeout("/", {url(a)}, slow);
     require((co_await timeout(request("/slow"))).status == 504, "upstream deadline");
-    require((co_await timeout(request("/next"))).status == 503, "passive failure cooldown");
+    // This line used to expect 503 from a cooldown. One timeout no longer starts one, and the only upstream of a
+    // proxy is never ejected. "reverse proxy passive ejection" below covers the cooldown.
+    require((co_await timeout(request("/next"))).body == "a /next ", "one timeout keeps the upstream in rotation");
     g::reverse_proxy_options least;
     least.balance = g::load_balance::least_connections;
     least.max_connections = 1;
@@ -1117,6 +1158,10 @@ TEST_CASE("static files, mounts and service lifetime")
     dir.write("hello.txt", "hello world");
     dir.write("sub/index.html", "index");
     dir.write(".env", "private");
+    dir.write(".htaccess", "private");
+    fs::create_directories(dir.path / ".git");
+    dir.write(".git/config", "private");
+    std::ofstream(dir.path / fs::path(u8"\u00e9t\u00e9.txt"), std::ios::binary) << "summer";
 #ifndef _WIN32
     fs::create_symlink("/etc/passwd", dir.path / "link");
     fs::create_directory_symlink(dir.path, dir.path / "directory-link");
@@ -1242,4 +1287,381 @@ TEST_CASE("reverse proxy pooling, caching, balancing and deadlines")
     io.spawn(accept_upstream(b, second));
     io.spawn(proxy_test(io, a, b, first, second));
     io.run();
+}
+
+namespace
+{
+// An HTTP/1.1 origin that answers one request per connection as if it would keep the connection alive, then
+// closes it: at once, or (`on_next_request`) only when the next request arrives on it.
+pace::task<void> closing_origin(pace::tcp::listener& listener, unsigned& connections, bool on_next_request)
+{
+    for (;;)
+    {
+        auto socket = co_await listener.accept();
+        ++connections;
+        std::array<char, 4096> block{};
+        std::string wire;
+        while (wire.find("\r\n\r\n") == std::string::npos)
+        {
+            const auto n = co_await socket.read_some(pace::as_writable_bytes(block));
+            require(n > 0 && wire.size() < block.size(), "origin received a request head");
+            wire.append(block.data(), n);
+        }
+        co_await pace::write(socket, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+        if (on_next_request)
+        {
+            (void)co_await socket.read_some(pace::as_writable_bytes(block));
+        }
+    }
+}
+} // namespace
+
+TEST_CASE("reverse proxy redials when the origin closed a pooled connection")
+{
+    pace::run(
+        []() -> pace::task<void>
+        {
+            // The origin closes while the connection is idle: the pool sees the FIN before reusing it.
+            auto idle = pace::tcp::listen({"127.0.0.1", 0});
+            // The origin closes as the next request arrives: the request fails and is sent again.
+            auto racing = pace::tcp::listen({"127.0.0.1", 0});
+            auto gateway = pace::tcp::listen({"127.0.0.1", 0});
+            unsigned idle_connections = 0;
+            unsigned racing_connections = 0;
+            g::reverse_proxy_options options;
+            options.fail_timeout = 30s;
+            g::reverse_proxy proxy("/", {url(idle)}, options);
+            g::reverse_proxy replayed("/", {url(racing)}, options);
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(closing_origin(idle, idle_connections, false));
+                    (void)group.spawn(closing_origin(racing, racing_connections, true));
+                    (void)group.spawn(h1::serve(gateway, replayed));
+                    for (int i = 0; i < 3; ++i)
+                    {
+                        const auto reply = co_await proxy(request("/"));
+                        require(reply.status == 200 && reply.body == "ok", "request after an idle close");
+                    }
+                    require(idle_connections == 3, "one origin connection per request");
+                    for (int i = 0; i < 3; ++i)
+                    {
+                        const auto reply = co_await replayed(request("/"));
+                        require(reply.status == 200 && reply.body == "ok", "replayed on a fresh connection");
+                    }
+                    require(racing_connections == 3, "each stale connection was replaced once");
+                    // A request that is not safe to repeat is not replayed, and the failure starts no cooldown.
+                    const auto post = co_await replayed(request("/", "POST"));
+                    require(
+                        post.status == 502 && post.body == "Upstream closed the connection\n",
+                        "POST is not replayed"
+                    );
+                    require(racing_connections == 3, "no redial for POST");
+                    require((co_await replayed(request("/"))).status == 200, "the upstream stays in rotation");
+                    // The same through the HTTP/1 forwarding route of a served gateway.
+                    h1::connection client(co_await pace::tcp::connect(gateway.local_endpoint()));
+                    for (int i = 0; i < 3; ++i)
+                    {
+                        const auto reply = co_await client.request(request("/"));
+                        require(reply.status == 200 && reply.body == "ok", "forwarded after a stale connection");
+                    }
+                    client.close();
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("reverse proxy passive ejection spares healthy upstreams and the last one")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            pace::tcp::listener a(io, {"127.0.0.1", 0}), b(io, {"127.0.0.1", 0});
+            upstream first{"a"}, second{"b"};
+            // A port nothing listens on.
+            std::string dead;
+            {
+                const pace::tcp::listener closed(io, {"127.0.0.1", 0});
+                dead = url(closed);
+            }
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(accept_upstream(a, first));
+                    (void)group.spawn(accept_upstream(b, second));
+                    const auto body = [](g::reverse_proxy& proxy, std::string target) -> pace::task<std::string>
+                    { co_return (co_await proxy(request(std::move(target)))).body; };
+
+                    // A response over max_response_bytes is the origin answering: no cooldown.
+                    g::reverse_proxy_options small;
+                    small.max_response_bytes = 64;
+                    small.fail_timeout = 30s;
+                    g::reverse_proxy bounded("/", {url(a), url(b)}, small);
+                    require((co_await bounded(request("/large"))).status == 502, "oversized upstream response");
+                    require(co_await body(bounded, "/1") == "b /1 ", "round robin continues");
+                    require(co_await body(bounded, "/2") == "a /2 ", "an oversized response does not eject");
+
+                    // A refused connection starts the cooldown at once.
+                    g::reverse_proxy_options options;
+                    options.fail_timeout = 30s;
+                    g::reverse_proxy failing("/", {dead, url(b)}, options);
+                    require((co_await failing(request("/1"))).status == 502, "refused connection");
+                    for (const auto* target : {"/2", "/3", "/4"})
+                    {
+                        require(co_await body(failing, target) == std::string("b ") + target + " ", "cooldown");
+                    }
+
+                    // The only upstream is tried even while it cools down.
+                    g::reverse_proxy lonely("/", {dead}, options);
+                    for (int i = 0; i < 3; ++i)
+                    {
+                        require((co_await lonely(request("/"))).status == 502, "the last upstream is still tried");
+                    }
+
+                    // One timeout does not eject; three in a row with no response between them do.
+                    g::reverse_proxy_options slow;
+                    slow.timeout = 60ms;
+                    slow.fail_timeout = 30s;
+                    g::reverse_proxy timed("/", {url(a), url(b)}, slow);
+                    require((co_await timed(request("/slow"))).status == 504, "first timeout on a");
+                    require(co_await body(timed, "/1") == "b /1 ", "b follows");
+                    require(co_await body(timed, "/2") == "a /2 ", "a single timeout does not eject");
+                    for (int i = 0; i < 3; ++i)
+                    {
+                        require(co_await body(timed, "/b") == "b /b ", "b between the timeouts");
+                        require((co_await timed(request("/slow"))).status == 504, "consecutive timeout on a");
+                    }
+                    for (const auto* target : {"/3", "/4", "/5"})
+                    {
+                        require(co_await body(timed, target) == std::string("b ") + target + " ", "a is cooling");
+                    }
+                    // A cooling upstream is not a fallback for a healthy one that is only busy: the overflow gets
+                    // 503 at once, as it did before cooldowns were bypassed for the last upstream.
+                    g::reverse_proxy_options single;
+                    single.fail_timeout = 30s;
+                    single.max_connections = 1;
+                    single.max_idle_connections = 1;
+                    g::reverse_proxy busy("/", {dead, url(b)}, single);
+                    require((co_await busy(request("/1"))).status == 502, "the dead upstream starts cooling");
+                    {
+                        auto long_request = group.spawn(busy(request("/slow")));
+                        co_await pace::sleep_for(10ms);
+                        require(
+                            (co_await busy(request("/2"))).status == 503,
+                            "a busy healthy upstream is not bypassed for a cooling one"
+                        );
+                        require((co_await std::move(long_request)).body == "b /slow ", "the busy upstream answered");
+                    }
+                    g::reverse_proxy alone("/", {url(a)}, slow);
+                    for (int i = 0; i < 4; ++i)
+                    {
+                        require((co_await alone(request("/slow"))).status == 504, "timeouts on the only upstream");
+                    }
+                    require(co_await body(alone, "/6") == "a /6 ", "the only upstream is never ejected");
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("reverse proxy refuses paths that could leave the mount and requests it cannot encode")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            pace::tcp::listener a(io, {"127.0.0.1", 0});
+            auto gateway = pace::tcp::listen({"127.0.0.1", 0});
+            upstream first{"a"};
+            g::reverse_proxy proxy("/api", {url(a) + "/v1"});
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(accept_upstream(a, first));
+                    (void)group.spawn(h1::serve(gateway, proxy));
+                    for (const auto* target :
+                         {"/api/../admin",
+                          "/api/%2e%2e/admin",
+                          "/api/%2E%2e/admin",
+                          "/api/.%2E/admin",
+                          "/api/x/../../admin?q=1",
+                          "/api/./x",
+                          "/api/%2e/x",
+                          "/api/.",
+                          "/api/..",
+                          "/api/x/..",
+                          "/api/..;v=1/admin",
+                          "/api/a%2fb",
+                          "/api/a%2Fb",
+                          "/api/a%5cb",
+                          "/api/a%5C..%5Cb",
+                          "/api/a\\b",
+                          "/api/a%00b",
+                          "/api/%u002e%u002e/admin",
+                          "/api/%U002E/x",
+                          // Escapes that are not UTF-8: the overlong dot, a lone byte and a truncated sequence.
+                          "/api/%c0%ae%c0%ae/admin",
+                          "/api/%ff",
+                          "/api/a%e2%82"})
+                    {
+                        CAPTURE(target);
+                        const auto reply = co_await proxy(request(target));
+                        require(reply.status == 400 && reply.body == "Invalid path\n", "ambiguous path refused");
+                    }
+                    require(first.calls == 0, "nothing reached the upstream");
+                    for (const auto* target :
+                         {"/api/.well-known/x",
+                          "/api/a..b",
+                          "/api/.../x",
+                          "/api/a.b/",
+                          "/api/%C3%A9t%c3%a9",
+                          "/api/x?next=../y%2f.."})
+                    {
+                        CAPTURE(target);
+                        const auto reply = co_await proxy(request(target));
+                        require(
+                            reply.body == "a /v1" + std::string(target).substr(4) + " ",
+                            "dots inside a segment and in the query pass"
+                        );
+                    }
+                    // The HTTP/1 forwarding route of a served gateway applies the same check.
+                    const auto calls = first.calls;
+                    auto client = co_await pace::tcp::connect(gateway.local_endpoint());
+                    co_await pace::write(client, "GET /api/%2e%2e/admin HTTP/1.1\r\nHost: local\r\n\r\n");
+                    std::array<char, 512> block{};
+                    std::string wire;
+                    while (wire.find("\r\n\r\n") == std::string::npos)
+                    {
+                        const auto n = co_await client.read_some(pace::as_writable_bytes(block));
+                        require(n > 0 && wire.size() < block.size(), "gateway replied");
+                        wire.append(block.data(), n);
+                    }
+                    require(wire.starts_with("HTTP/1.1 400"), "forwarding route refuses the path");
+                    require(first.calls == calls, "the forwarding route sent nothing upstream");
+                    client.close();
+
+                    // A request that cannot be written as HTTP/1.1 is the client's error, not an exception.
+                    const auto unencodable = co_await proxy(request("/api/a b"));
+                    require(
+                        unencodable.status == 400 && unencodable.body == "Invalid request\n",
+                        "unencodable request"
+                    );
+                    require(first.calls == calls, "the unencodable request was not sent");
+                    require((co_await proxy(request("/api/ok"))).body == "a /v1/ok ", "the upstream stays usable");
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("reverse proxy blames the upstream for an invalid interim response")
+{
+    // The HTTP/1 forwarding route, and the streaming route a cache-enabled proxy uses.
+    for (const bool streamed : {false, true})
+    {
+        CAPTURE(streamed);
+        pace::run(
+            [streamed](pace::io_context& io) -> pace::task<void>
+            {
+                auto hinting = pace::tcp::listen({"127.0.0.1", 0});
+                pace::tcp::listener b(io, {"127.0.0.1", 0});
+                auto gateway = pace::tcp::listen({"127.0.0.1", 0});
+                upstream second{"b"};
+                g::reverse_proxy_options options;
+                options.fail_timeout = 30s;
+                if (streamed)
+                {
+                    options.cache = {.max_bytes = 65536, .max_entries = 8, .ttl = 30s, .shards = 1};
+                }
+                g::reverse_proxy proxy("/", {url(hinting), url(b)}, options);
+                const auto serve_hints = [&]() -> pace::task<void>
+                {
+                    auto socket = co_await hinting.accept();
+                    std::array<char, 4096> block{};
+                    std::string wire;
+                    while (wire.find("\r\n\r\n") == std::string::npos)
+                    {
+                        const auto n = co_await socket.read_some(pace::as_writable_bytes(block));
+                        require(n > 0 && wire.size() < block.size(), "origin received a request head");
+                        wire.append(block.data(), n);
+                    }
+                    // A framing field has no place in an interim response. The failure is the upstream's, never a 400.
+                    std::string reply = "HTTP/1.1 103 Early Hints\r\nContent-Length: 0\r\n\r\n";
+                    reply += "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+                    co_await pace::write(socket, reply);
+                    (void)co_await socket.read_some(pace::as_writable_bytes(block));
+                };
+                co_await pace::with_task_group(
+                    [&](pace::task_group& group) -> pace::task<void>
+                    {
+                        (void)group.spawn(serve_hints());
+                        (void)group.spawn(accept_upstream(b, second));
+                        (void)group.spawn(h1::serve(gateway, proxy));
+                        h1::connection client(co_await pace::tcp::connect(gateway.local_endpoint()));
+                        unsigned hints = 0;
+                        const auto count = [&](const h::response&) -> pace::task<void>
+                        {
+                            ++hints;
+                            co_return;
+                        };
+                        const auto failed = co_await client.request(request("/"), count);
+                        require(
+                            failed.status == 502 && hints == 0,
+                            "the invalid interim response is the upstream's fault"
+                        );
+                        // The failure counted against the upstream: it is cooling and the other one serves.
+                        for (const auto* target : {"/1", "/2", "/3"})
+                        {
+                            const auto reply = co_await client.request(request(target));
+                            require(
+                                reply.body == std::string("b ") + target + " ",
+                                "the misbehaving upstream is cooling"
+                            );
+                        }
+                        client.close();
+                        group.cancel();
+                    }
+                );
+            }
+        );
+    }
+}
+
+TEST_CASE("reverse proxy ejects an upstream whose connection cannot be established in time")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            pace::tcp::listener b(io, {"127.0.0.1", 0});
+            upstream second{"b"};
+            g::reverse_proxy_options options;
+            options.timeout = 150ms;
+            options.fail_timeout = 30s;
+            // TEST-NET-1 is not routed: the connect hangs, or fails at once on a host without a default route.
+            // Either way one failed connection, unlike one slow response, starts the cooldown.
+            g::reverse_proxy proxy("/", {"http://192.0.2.1:9", url(b)}, options);
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(accept_upstream(b, second));
+                    const auto first = co_await proxy(request("/0"));
+                    if (first.status != 504 && first.status != 502)
+                    {
+                        MESSAGE("Skipping: this network answers for 192.0.2.1.");
+                        group.cancel();
+                        co_return;
+                    }
+                    for (const auto* target : {"/1", "/2", "/3"})
+                    {
+                        const auto reply = co_await proxy(request(target));
+                        require(reply.body == std::string("b ") + target + " ", "the unreachable upstream is cooling");
+                    }
+                    group.cancel();
+                }
+            );
+        }
+    );
 }

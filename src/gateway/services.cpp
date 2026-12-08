@@ -12,6 +12,7 @@
 #include "http1/forwarded_head.hpp"
 #include "http1/socket_deadline.hpp"
 #include "http1/upgrade.hpp"
+#include "net/socket_ops.hpp"
 #include "runtime/random_bytes.hpp"
 #include "websocket/upgrade.hpp"
 
@@ -565,6 +566,42 @@ cache_statistics response_cache::statistics() const
 
 namespace
 {
+// Whether `text` is well-formed UTF-8: no overlong forms, surrogates or values above U+10FFFF.
+bool valid_utf8(std::string_view text) noexcept
+{
+    for (std::size_t i = 0; i < text.size();)
+    {
+        const auto lead = static_cast<unsigned char>(text[i]);
+        if (lead < 0x80)
+        {
+            ++i;
+            continue;
+        }
+        const std::size_t length = lead >= 0xf0 ? 4 : lead >= 0xe0 ? 3 : 2;
+        if (lead < 0xc2 || lead > 0xf4 || text.size() - i < length)
+        {
+            return false;
+        }
+        // The second byte's range excludes overlong forms, surrogates and values above U+10FFFF.
+        const auto second = static_cast<unsigned char>(text[i + 1]);
+        const unsigned char low = lead == 0xe0 ? 0xa0 : lead == 0xf0 ? 0x90 : 0x80;
+        const unsigned char high = lead == 0xed ? 0x9f : lead == 0xf4 ? 0x8f : 0xbf;
+        if (second < low || second > high)
+        {
+            return false;
+        }
+        for (std::size_t k = 2; k < length; ++k)
+        {
+            if ((static_cast<unsigned char>(text[i + k]) & 0xc0) != 0x80)
+            {
+                return false;
+            }
+        }
+        i += length;
+    }
+    return true;
+}
+
 // Decode into the owned target. NUL separators let openat borrow each validated
 // component directly; the string supplies the final terminator.
 void decode_file_path(std::string& target, std::string_view input, bool dotfiles)
@@ -574,8 +611,10 @@ void decode_file_path(std::string& target, std::string_view input, bool dotfiles
     auto check_segment = [&]
     {
         const auto part = std::string_view(target).substr(start, written - start);
+        // File names are UTF-8 on every platform: Windows converts them to UTF-16, and one spelling of a name
+        // keeps the cache key and the file system in agreement.
         if (part == "." || part == ".." || (!dotfiles && part.front() == '.') || part.back() == '.'
-            || part.back() == ' ')
+            || part.back() == ' ' || !valid_utf8(part))
         {
             throw std::invalid_argument("unsafe path segment");
         }
@@ -668,6 +707,26 @@ std::wstring final_path(HANDLE h)
     }
     result.resize(n);
     return result;
+}
+
+// Whether a component of `relative`, a resolved path below the root, starts with a dot. `skip_last` leaves out the
+// final component.
+bool hidden_component(std::wstring_view relative, bool skip_last) noexcept
+{
+    while (!relative.empty())
+    {
+        const auto end = relative.find(L'\\');
+        if (end == std::wstring_view::npos && skip_last)
+        {
+            return false;
+        }
+        if (relative.front() == L'.')
+        {
+            return true;
+        }
+        relative.remove_prefix(end == std::wstring_view::npos ? relative.size() : end + 1);
+    }
+    return false;
 }
 #else
 struct file_handle
@@ -865,6 +924,7 @@ struct static_files::implementation
         const auto utf8 = [](std::string_view text)
         { return std::filesystem::path(std::u8string(text.begin(), text.end())); };
         auto name = root;
+        bool indexed = false;
         while (!parts.empty())
         {
             filename = next_file_segment(parts);
@@ -883,6 +943,7 @@ struct static_files::implementation
             }
             name /= utf8(options.index);
             filename = options.index;
+            indexed = true;
         }
         file.value = CreateFileW(
             name.c_str(),
@@ -907,6 +968,13 @@ struct static_files::implementation
         const auto resolved = final_path(file.value);
         if (resolved.size() <= root_name.size()
             || _wcsnicmp(resolved.c_str(), root_name.c_str(), root_name.size()) != 0)
+        {
+            return text("Not Found\n", 404);
+        }
+        // The request may have named a component by an alias the segment checks never saw, such as the 8.3 short
+        // name GIT~1 for .git. Apply the dotfile rule to the names the file system reports. The configured index
+        // is the operator's choice and is exempt, as it is from the request checks.
+        if (!options.allow_dotfiles && hidden_component(std::wstring_view(resolved).substr(root_name.size()), indexed))
         {
             return text("Not Found\n", 404);
         }
@@ -976,7 +1044,9 @@ struct static_files::implementation
 #endif
         if (size > options.max_file_bytes || size > std::numeric_limits<std::size_t>::max())
         {
-            return text("File exceeds configured limit\n", 413);
+            // The request is fine and the file exists; the server is configured not to serve it. 413 would blame
+            // a request body that a GET does not have.
+            return text("File exceeds the configured size limit\n", 500);
         }
         response result{.body = {}, .content_type = mime(filename)};
         http::response_body_buffer::acquire(result.body, static_cast<std::size_t>(size));
@@ -1357,6 +1427,134 @@ std::chrono::seconds cache_ttl(const response& result, std::chrono::seconds conf
     ttl -= age;
     return ttl;
 }
+
+// Whether a request path could name something outside its mount once the upstream normalizes it: a "." or ".."
+// segment, plain or spelled with %2e, also before a ";parameter"; an encoded slash, backslash or NUL; a raw
+// backslash; a %u escape; or escapes that do not decode to UTF-8, such as the overlong dot %c0%ae. The proxy
+// forwards paths as received, so it refuses these instead of guessing the upstream's rules.
+bool ambiguous_path(std::string_view path)
+{
+    const auto hex = [](char c) -> int
+    {
+        if (c >= '0' && c <= '9')
+        {
+            return c - '0';
+        }
+        c = static_cast<char>(c | 0x20);
+        return c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+    };
+    // The current segment up to its first ';': how many dots it has, and whether it has anything else.
+    std::size_t dots = 0;
+    bool other = false;
+    bool parameters = false;
+    const auto dot_segment = [&] { return !other && (dots == 1 || dots == 2); };
+    bool high = false;
+    for (std::size_t i = 0; i < path.size(); ++i)
+    {
+        char c = path[i];
+        bool encoded = false;
+        if (c == '%' && i + 1 < path.size() && (path[i + 1] | 0x20) == 'u')
+        {
+            return true;
+        }
+        if (c == '%' && i + 2 < path.size() && hex(path[i + 1]) >= 0 && hex(path[i + 2]) >= 0)
+        {
+            c = static_cast<char>(hex(path[i + 1]) * 16 + hex(path[i + 2]));
+            if (c == '/' || c == '\\' || c == '\0')
+            {
+                return true;
+            }
+            high = high || static_cast<unsigned char>(c) >= 0x80;
+            encoded = true;
+            i += 2;
+        }
+        if (c == '\\')
+        {
+            return true;
+        }
+        if (c == '/' && !encoded)
+        {
+            if (dot_segment())
+            {
+                return true;
+            }
+            dots = 0;
+            other = false;
+            parameters = false;
+        }
+        else if (c == ';' && !encoded)
+        {
+            parameters = true;
+        }
+        else if (!parameters)
+        {
+            if (c == '.')
+            {
+                ++dots;
+            }
+            else
+            {
+                other = true;
+            }
+        }
+    }
+    if (dot_segment())
+    {
+        return true;
+    }
+    if (!high)
+    {
+        return false;
+    }
+    // Rare: the path has escaped bytes above ASCII. Decode it and require UTF-8.
+    std::string decoded;
+    decoded.reserve(path.size());
+    for (std::size_t i = 0; i < path.size(); ++i)
+    {
+        if (path[i] == '%' && i + 2 < path.size() && hex(path[i + 1]) >= 0 && hex(path[i + 2]) >= 0)
+        {
+            decoded.push_back(static_cast<char>(hex(path[i + 1]) * 16 + hex(path[i + 2])));
+            i += 2;
+        }
+        else
+        {
+            decoded.push_back(path[i]);
+        }
+    }
+    return !valid_utf8(decoded);
+}
+
+// Whether a request may be sent again after a connection failed before any response byte arrived.
+bool replayable(std::string_view method) noexcept
+{
+    return method == "GET" || method == "HEAD" || method == "PUT" || method == "DELETE" || method == "OPTIONS"
+           || method == "TRACE";
+}
+
+// Whether an idle connection has input waiting or has reached end of stream. Either makes it unusable for a new
+// request: an HTTP/1 origin sends nothing between exchanges, so this is nearly always its FIN.
+bool peer_input(tcp::stream& stream)
+{
+    char byte = 0;
+    for (;;)
+    {
+        if (::recv(stream.native_handle(), &byte, 1, MSG_PEEK) >= 0)
+        {
+            return true;
+        }
+        const auto error = net::last_socket_error();
+        if (!net::interrupted(error))
+        {
+            return !net::would_block(error);
+        }
+    }
+}
+
+// A pooled connection failed before any response byte arrived and the request cannot be replayed. The origin
+// most likely closed the connection while it was idle, which says nothing about its health.
+struct stale_connection
+{
+};
 } // namespace
 
 struct reverse_proxy::implementation
@@ -1380,9 +1578,19 @@ struct reverse_proxy::implementation
             return plain && plain->is_open();
         }
 
+        // Whether an idle connection can carry another request. is_open() cannot see a FIN the origin sent while
+        // the connection was idle; a plain connection is probed for it. A TLS connection is not, and relies on
+        // the redial in exchange().
+        bool reusable() const
+        {
+            return open() && (!plain || !peer_input(plain->transport()));
+        }
+
+        // `started` reports whether any response byte arrived.
         task<void> send(
             const request& req,
             response& result,
+            bool& started,
             const response_head_handler& informational,
             http1::forwarded_head* forwarded
         )
@@ -1390,10 +1598,10 @@ struct reverse_proxy::implementation
 #ifdef PACE_HAS_TLS
             if (secure)
             {
-                return http1::client_access::send(*secure, req, result, informational, forwarded);
+                return http1::client_access::send_impl(*secure, req, result, &started, informational, forwarded);
             }
 #endif
-            return http1::client_access::send(*plain, req, result, informational, forwarded);
+            return http1::client_access::send_impl(*plain, req, result, &started, informational, forwarded);
         }
     };
 
@@ -1407,7 +1615,12 @@ struct reverse_proxy::implementation
         // established tunnels that hold their own upstream connection (HTTP/1 upgrades).
         std::size_t active = 0, tunnels = 0, established = 0, connected = 0;
         clock_type::time_point failed_until{};
+        // Consecutive HTTP/1 exchanges that ran out of time, since the last completed one.
+        unsigned timeouts = 0;
     };
+
+    // One slow response is not evidence of a dead upstream; this many in a row with no response between them is.
+    static constexpr unsigned timeout_threshold = 3;
 
     struct reservation
     {
@@ -1510,13 +1723,41 @@ struct reverse_proxy::implementation
         }
     }
 
+    // Starts the upstream's cooldown. select() passes over a cooling upstream while another one can take the
+    // request.
     void fail(upstream_state& state) const
     {
         state.failed_until = deadline::after(options.fail_timeout).time();
+        state.timeouts = 0;
         state.idle.clear();
 #if defined(PACE_HAS_HTTP2) || defined(PACE_HAS_HTTP3)
         std::erase_if(state.multiplex.sessions, [](const auto& session) { return session->active == 0; });
 #endif
+    }
+
+    // Records a failed exchange. A connection or protocol failure starts the cooldown at once and a timeout only as
+    // the last of timeout_threshold consecutive ones. A response over a size limit never does: the origin answered.
+    void failed(upstream_state& state, const std::system_error& error) const
+    {
+        if (error.code() == std::errc::message_size)
+        {
+            return;
+        }
+        if (error.code() == std::errc::timed_out && ++state.timeouts < timeout_threshold)
+        {
+            return;
+        }
+        fail(state);
+    }
+
+    // A connection that could not be established before the deadline is a connection failure, not a slow
+    // response: the failed() that follows starts the cooldown at once.
+    void dial_failed(upstream_state& state, const std::system_error& error, deadline expires) const
+    {
+        if (error.code() == std::errc::timed_out || expires.expired())
+        {
+            state.timeouts = timeout_threshold - 1;
+        }
     }
 
 #ifdef PACE_HAS_TLS
@@ -1539,11 +1780,25 @@ struct reverse_proxy::implementation
     }
 #endif
 
+    // The downstream encoder refuses an interim response it cannot forward: a ninth one, or one with a field it
+    // manages. That is the upstream's fault, unlike the std::invalid_argument of a request that cannot be encoded.
+    [[noreturn]] static void invalid_informational()
+    {
+        throw protocol_error("upstream sent an informational response that cannot be forwarded");
+    }
+
     static task<void> forward_informational(body_writer& writer, const response& head)
     {
         auto metadata = head;
         strip_response_headers(metadata);
-        co_await writer.inform(metadata);
+        try
+        {
+            co_await writer.inform(metadata);
+        }
+        catch (const std::invalid_argument&)
+        {
+            invalid_informational();
+        }
     }
 
     static response_head_handler informational_handler(body_writer* writer)
@@ -1605,34 +1860,73 @@ struct reverse_proxy::implementation
         {
             transport = std::move(state.idle.back());
             state.idle.pop_back();
-            if (transport->open() && now - transport->used < options.idle_timeout)
+            if (now - transport->used < options.idle_timeout && transport->reusable())
             {
                 break;
             }
             transport.reset();
         }
-        if (!transport)
+        // The origin may close an idle connection between the probe above and the request reaching it, and the
+        // probe cannot see a TLS close at all. A pooled connection that fails before any response byte is replaced
+        // by a fresh one, once.
+        for (bool pooled = transport != nullptr;; pooled = false)
         {
-            auto dialing = dial_http1(worker, index, req);
-            if (parsed)
+            if (!transport)
             {
-                dialing = with_deadline(expires, std::move(dialing));
+                try
+                {
+                    transport = co_await with_deadline(expires, dial_http1(worker, index, req));
+                }
+                catch (const std::system_error& error)
+                {
+                    dial_failed(state, error, expires);
+                    throw;
+                }
             }
-            transport = co_await std::move(dialing);
-        }
-        auto sending = transport->send(req, result, informational, parsed ? &parsed->head : nullptr);
-        if (parsed && transport->plain)
-        {
-            co_await parsed->io.run(transport->plain->transport(), std::move(sending), expires);
-        }
-        else
-        {
-            if (parsed)
+            bool started = false;
+            auto sending = transport->send(req, result, started, informational, parsed ? &parsed->head : nullptr);
+            try
             {
-                sending = with_deadline(expires, std::move(sending));
+                if (parsed && transport->plain)
+                {
+                    co_await parsed->io.run(transport->plain->transport(), std::move(sending), expires);
+                }
+                else
+                {
+                    if (parsed)
+                    {
+                        sending = with_deadline(expires, std::move(sending));
+                    }
+                    co_await std::move(sending);
+                }
+                break;
             }
-            co_await std::move(sending);
+            catch (const std::system_error& error)
+            {
+                if (!pooled || started || error.code() == std::errc::timed_out
+                    || error.code() == std::errc::operation_canceled || expires.expired())
+                {
+                    throw;
+                }
+                // The origin may have processed a request that is not safe to repeat.
+                if (!replayable(req.method))
+                {
+                    throw stale_connection{};
+                }
+            }
+            catch (const std::invalid_argument&)
+            {
+                // Before any response byte this is the request failing to encode, which the caller reports as the
+                // client's error. Afterwards the response could not be handled.
+                if (!started)
+                {
+                    throw;
+                }
+                throw protocol_error("invalid upstream response");
+            }
+            transport.reset();
         }
+        state.timeouts = 0;
         if (!options.upstream_proxy_protocol && transport->open() && state.idle.size() < options.max_idle_connections)
         {
             transport->used = clock_type::now();
@@ -1745,6 +2039,7 @@ struct reverse_proxy::implementation
     )
     {
         auto upstream = co_await with_deadline(expires, std::move(opening));
+        active.state.timeouts = 0;
         if (!upstream.accepted)
         {
             co_return std::move(upstream.reply);
@@ -1773,11 +2068,22 @@ struct reverse_proxy::implementation
         std::size_t index,
         const request& req,
         const upgrade_request& change,
-        const response_head_handler& informational
+        const response_head_handler& informational,
+        deadline expires
     )
     {
         const auto& dest = upstreams[index];
-        auto stream = co_await http_url::connect_url(this_context(), dest);
+        std::optional<tcp::stream> connected;
+        try
+        {
+            connected.emplace(co_await http_url::connect_url(this_context(), dest));
+        }
+        catch (const std::system_error& error)
+        {
+            dial_failed(worker.upstreams[index], error, expires);
+            throw;
+        }
+        auto stream = std::move(*connected);
         stream.set_no_delay();
         if (options.upstream_proxy_protocol)
         {
@@ -2159,7 +2465,8 @@ struct reverse_proxy::implementation
         bool upgrade,
         [[maybe_unused]] bool extended,
         [[maybe_unused]] bool allow_wait,
-        const std::vector<bool>& tried
+        const std::vector<bool>& tried,
+        bool cooling = false
     ) const
     {
         const auto now = clock_type::now();
@@ -2169,7 +2476,7 @@ struct reverse_proxy::implementation
             const auto n = (worker.cursor + i) % upstreams.size();
             auto& state = worker.upstreams[n];
             // An HTTP/1 tunnel keeps its upstream connection, so it keeps counting against max_connections.
-            if ((!tried.empty() && tried[n]) || state.failed_until > now
+            if ((!tried.empty() && tried[n]) || (!cooling && state.failed_until > now)
                 || state.active + state.connected >= options.max_connections
                 || (upgrade && state.tunnels >= options.max_tunnels))
             {
@@ -2198,6 +2505,14 @@ struct reverse_proxy::implementation
             }
         }
         return chosen;
+    }
+
+    // Whether every upstream is in its cooldown. Only then is a cooling upstream tried: the last upstream is never
+    // ejected, but a healthy one that is merely busy is not bypassed for one known to be failing.
+    bool all_cooling(const worker_state& worker) const
+    {
+        const auto now = clock_type::now();
+        return std::ranges::all_of(worker.upstreams, [&](const auto& state) { return state.failed_until > now; });
     }
 
     static response transport_failure(const std::system_error& error)
@@ -2291,11 +2606,20 @@ struct reverse_proxy::implementation
             result = text("Invalid target\n", 400);
             co_return;
         }
+        if (ambiguous_path(path))
+        {
+            result = text("Invalid path\n", 400);
+            co_return;
+        }
         const auto parent = co_await this_task::cancellation();
         parent.throw_if_cancelled();
         auto& worker = local_worker(self);
         const auto expires = deadline::after(self->options.timeout);
-        const auto chosen = self->select(worker, false, false, false, {});
+        auto chosen = self->select(worker, false, false, false, {});
+        if (chosen == self->upstreams.size() && self->all_cooling(worker))
+        {
+            chosen = self->select(worker, false, false, false, {}, true);
+        }
         if (chosen == self->upstreams.size())
         {
             result = text("No available upstream\n", 503);
@@ -2319,7 +2643,14 @@ struct reverse_proxy::implementation
             {
                 auto metadata = head;
                 strip_response_headers(metadata);
-                co_await with_options(budget, parsed->inform(metadata));
+                try
+                {
+                    co_await with_options(budget, parsed->inform(metadata));
+                }
+                catch (const std::invalid_argument&)
+                {
+                    invalid_informational();
+                }
             }
         } interim{&parsed, info_budget};
 
@@ -2331,9 +2662,20 @@ struct reverse_proxy::implementation
             parsed.head.accepted = true;
             co_return;
         }
-        catch (const protocol_error&)
+        catch (const stale_connection&)
         {
-            self->fail(state);
+            result = text("Upstream closed the connection\n", 502);
+            co_return;
+        }
+        catch (const std::invalid_argument&)
+        {
+            // The request cannot be written as HTTP/1.1; nothing was sent.
+            result = text("Invalid request\n", 400);
+            co_return;
+        }
+        catch (const protocol_error& error)
+        {
+            self->failed(state, error);
             result = text("Invalid upstream response\n", 502);
             co_return;
         }
@@ -2344,7 +2686,7 @@ struct reverse_proxy::implementation
             {
                 throw;
             }
-            self->fail(state);
+            self->failed(state, error);
             result = transport_failure(error);
             co_return;
         }
@@ -2371,6 +2713,10 @@ struct reverse_proxy::implementation
         if (req.target.find('#') != std::string::npos)
         {
             co_return text("Invalid target\n", 400);
+        }
+        if (ambiguous_path(path))
+        {
+            co_return text("Invalid path\n", 400);
         }
         const auto parent = co_await this_task::cancellation();
         parent.throw_if_cancelled();
@@ -2416,8 +2762,21 @@ struct reverse_proxy::implementation
 #endif
         std::vector<bool> tried;
         std::vector<bool> deferred;
-        for (bool allow_wait : {false, true})
+        // Two passes over the upstreams outside their cooldown, the second willing to wait for stream credit. Only
+        // when both find nothing and every upstream is cooling are the cooling ones tried, the same way.
+        for (unsigned pass = 0; pass < 4; ++pass)
         {
+            const bool cooling = pass >= 2;
+            const bool allow_wait = pass % 2 != 0;
+            if (pass == 2)
+            {
+                if (!self->all_cooling(*worker))
+                {
+                    break;
+                }
+                tried.clear();
+                deferred.clear();
+            }
             for (;;)
             {
                 chosen = self->select(
@@ -2425,7 +2784,8 @@ struct reverse_proxy::implementation
                     upgrade,
                     !req.connect_protocol.empty(),
                     allow_wait,
-                    allow_wait ? deferred : tried
+                    allow_wait ? deferred : tried,
+                    cooling
                 );
                 if (chosen == self->upstreams.size())
                 {
@@ -2583,7 +2943,7 @@ struct reverse_proxy::implementation
                 req.trailers.clear();
                 req.keep_alive = true;
                 result = co_await self->finish_upgrade(
-                    self->exchange_upgrade(*worker, chosen, req, *change, informational),
+                    self->exchange_upgrade(*worker, chosen, req, *change, informational, expires),
                     expires,
                     *writer,
                     *committed,
@@ -2665,13 +3025,26 @@ struct reverse_proxy::implementation
             co_return text("Invalid upstream stream\n", 502);
         }
 #endif
-        catch (const protocol_error&)
+        catch (const stale_connection&)
+        {
+            co_return text("Upstream closed the connection\n", 502);
+        }
+        catch (const std::invalid_argument&)
         {
             if (committed && *committed)
             {
                 throw;
             }
-            self->fail(state);
+            // The request cannot be written for the upstream's protocol; it was not sent.
+            co_return text("Invalid request\n", 400);
+        }
+        catch (const protocol_error& error)
+        {
+            if (committed && *committed)
+            {
+                throw;
+            }
+            self->failed(state, error);
             co_return text("Invalid upstream response\n", 502);
         }
         catch (const std::system_error& error)
@@ -2683,7 +3056,7 @@ struct reverse_proxy::implementation
             }
             if (!multiplex || error.code() != std::errc::timed_out)
             {
-                self->fail(state);
+                self->failed(state, error);
             }
             co_return transport_failure(error);
         }

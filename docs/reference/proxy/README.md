@@ -11,7 +11,7 @@ and `socks5_gssapi = true` for Kerberos. The named module is `pace.proxy`.
 | `<pace/proxy/chain.hpp>` | `chain`, `connect_options`, the proxied `tcp::connect` and `tls::connect` overloads |
 | `<pace/proxy/client.hpp>` | `connection`, `open`, `udp_association` |
 | `<pace/proxy/stream.hpp>` | `stream` |
-| `<pace/proxy/server.hpp>` | `serve`, `server_options`, `access_request`, `access_decision`, `server_authenticator` |
+| `<pace/proxy/server.hpp>` | `serve`, `server_options`, `access_request`, `access_phase`, `access_decision`, `server_authenticator` |
 | `<pace/proxy/auth.hpp>` | `no_auth`, `password_method`, `authentication_policy`, `handshake_options` |
 | `<pace/proxy/gss.hpp>` | `gss_method`, `gss_protection`, with `socks5_gssapi = true` |
 | `<pace/proxy/policy_callback.hpp>` | `policy_callback` |
@@ -157,10 +157,27 @@ without blocking the reactor. `in_subnet(host, cidr)` matches numeric addresses 
 hostname and throws `std::invalid_argument` for a malformed block. PACE does not filter loopback, link-local or
 metadata destinations itself; do that in `authorize_endpoint`.
 
-UDP runs authorization at association setup and for each complete outbound datagram. The declared source address
+UDP runs authorization at association setup and for each complete outbound datagram, and
+`access_request::phase` tells the two apart. At setup it is `access_phase::request` and `target` is the source
+endpoint the client declared, usually `0.0.0.0:0`, not a destination. For a datagram it is `access_phase::datagram`
+and `target` is the datagram's destination; the endpoint checks that follow carry the same phase. A destination
+allow-list therefore applies to the datagram phase and lets the setup pass:
+
+```cpp
+options.authorize = [](const pace::proxy::access_request& req)
+{
+    const bool setup = req.cmd == pace::proxy::command::udp_associate
+                       && req.phase == pace::proxy::access_phase::request;
+    return pace::proxy::access_decision{.allow = setup || pace::proxy::in_subnet(req.target.host, "192.0.2.0/24")};
+};
+```
+
+CONNECT and BIND are decided once, with `access_phase::request`. The declared source address
 and any nonzero port constrain packet admission. A wildcard address uses the TCP peer IP. An unspecified port is
-learned only after a complete, authorized datagram is forwarded. BIND checks the accepted peer before the
-second reply and closes the temporary listener when the control connection closes.
+learned only after a complete, authorized datagram is forwarded. BIND checks each accepted peer before the
+second reply: a connection from another address or port, or one the endpoint check refuses, is closed and the
+server keeps waiting for the expected peer until `bind_timeout`. It closes the temporary listener when the
+control connection closes.
 
 `bytes_per_second` (an optional rate; empty is unlimited) shares a transfer budget across a user's connections and
 both directions. Unauthenticated connections share one budget. TCP relays wait with at most one pending write per direction per connection,

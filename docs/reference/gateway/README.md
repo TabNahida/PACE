@@ -81,14 +81,18 @@ must exist. Copies share one service, including its cache.
 - `clear_cache()` empties the local cache; `cache_statistics()` reads its counters.
 
 **Path safety.** Rejected with 400: invalid percent escapes, `.` and `..` segments, control bytes, backslashes,
-Windows alternate data streams (`:`), segments ending in a dot or space, and hidden segments (starting with `.`)
-unless `allow_dotfiles` is set. Symbolic links are never followed, neither as the file nor as an intermediate
-directory; on Windows reparse points are rejected too and the opened file's final path is checked against the
-root. Missing files and anything other than a regular file get 404. The root directory itself is trusted: publish
+Windows alternate data streams (`:`), segments ending in a dot or space, segments that are not UTF-8, and hidden
+segments (starting with `.`) unless `allow_dotfiles` is set. File names are UTF-8 on every platform. Symbolic
+links are never followed, neither as the file nor as an intermediate directory; on Windows reparse points are
+rejected too and the opened file's final path is checked against the root. Windows also applies the hidden-segment
+rule to the names in that final path, so an 8.3 short name such as `GIT~1` for `.git` gets 404 unless
+`allow_dotfiles` is set. The configured `index` is exempt from the hidden-segment rule. Missing files and anything
+other than a regular file get 404. The root directory itself is trusted: publish
 only a directory whose whole content may be served.
 
 **Reads.** Files are read synchronously on the event loop and returned as a buffered body, up to
-`max_file_bytes` (larger files get 413). There is no `sendfile`, asynchronous disk I/O or streaming. Even a cache
+`max_file_bytes`. A larger file gets 500 with the body `File exceeds the configured size limit`: the request is
+valid and the limit is the server's, so no 4xx status fits. There is no `sendfile`, asynchronous disk I/O or streaming. Even a cache
 hit copies the body into the response. Keep served files small; a large or cold file set belongs on a dedicated
 file server. With the cache disabled, each request opens the file, reads its current metadata and hashes the bytes
 it serves. Each thread reuses the formatted `Last-Modified` date when successive timestamps match.
@@ -117,7 +121,7 @@ struct static_files_options
 | Member | Meaning |
 |:--|:--|
 | `index` | File served for a directory: one file name, no separators, `%`, `.` or `..`. Empty means a directory gets 404 |
-| `max_file_bytes` | Largest file served; larger files get 413 |
+| `max_file_bytes` | Largest file served; larger files get 500 |
 | `allow_dotfiles` | Serve path segments that start with `.` |
 | `cache_control` | `Cache-Control` value sent to clients; empty sends none. Independent of the local cache |
 | `cache` | The local cache; disabled while `cache.max_bytes` is 0 |
@@ -163,6 +167,15 @@ total response body. HTTP/1.1 upstream exchanges, cache-enabled GETs, and direct
 The response limit is independent of the downstream request limits. HEAD and 304 responses preserve the
 upstream representation length when supplied. A 204 response has no body framing. The proxy forwards up to
 eight informational heads in order before the final response. A 101 still follows the Upgrade path.
+
+**Path scope.** The proxy forwards the path as received and does not normalize it. So that an upstream which
+does normalize cannot be led outside the mount prefix and the upstream's base path, the proxy answers 400
+(`Invalid path`) without contacting an upstream when the path has a `.` or `..` segment, spelled plainly or with
+`%2e` in either case, also when a `;parameter` follows the dots; an encoded slash or backslash (`%2f`, `%5c`); or a
+raw backslash; an encoded NUL (`%00`); a `%u` escape; or escapes that do not decode to UTF-8, such as the
+overlong dot `%c0%ae`. Dots elsewhere in a segment (`/.well-known/`, `a..b`) and anything in the query pass. A request
+that cannot be written for the upstream, such as an HTTP/2 target with a space sent to an HTTP/1.1 upstream, gets
+400 (`Invalid request`).
 [RFC 9110 §15.2](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.2)
 
 For a buffered reply without trailers, HTTP/1 writes the final head and bodies up to 16 KiB together. For
@@ -201,8 +214,10 @@ when this option is set. Configure HTTP/3 upstreams without this option.
 - `round_robin` rotates among available origins. `least_connections` counts active requests and established tunnels and rotates among ties.
 - The proxy reuses sessions within the peer's stream limit and tries other eligible origins when a pool is full. An HTTP/3 session with no stream credit can wait for MAX_STREAMS within the acquisition deadline when another connection cannot help.
 - Requests unprocessed because a connection is draining can be retried once on a fresh session, provided no upload bytes have been consumed and no response was sent.
-- When all origins are unavailable, the proxy returns 503. Connection or transport failures can cool down the origin. A reset of a single stream before its response head gives that request 502. A failure after the final head interrupts the downstream response.
-- Each origin retains up to `max_idle_connections` idle connections. An idle connection older than `idle_timeout` is discarded before reuse.
+- When no origin outside its cooldown can take a request, because each is at `max_connections` (or `max_tunnels` for an upgrade) or has no stream credit to wait for, the proxy returns 503. A reset of a single stream before its response head gives that request 502. A failure after the final head interrupts the downstream response.
+- **Passive ejection.** A failed connection, a TLS failure, a transport error or a malformed response puts the origin into a cooldown of `fail_timeout`, on the worker that saw it. A connection that cannot be established before `timeout` counts as a connection failure. On an HTTP/1.1 origin, a request that reaches `timeout` on an established connection starts the cooldown only as the third consecutive timeout with no completed response between them; on HTTP/2 and HTTP/3 a request timeout never does. A response over `max_response_bytes` gets 502 and never starts a cooldown, because the origin answered. During a cooldown the proxy sends requests to the other origins, and a healthy origin that is only busy is never bypassed for a cooling one. When every origin is cooling, the proxy tries them anyway instead of answering 503, so a proxy with one origin keeps trying it.
+- Each origin retains up to `max_idle_connections` idle connections. An idle connection older than `idle_timeout` is discarded before reuse, and so is a cleartext HTTP/1.1 connection the origin has closed or written to while idle.
+- **Stale connections.** An origin may close an idle HTTP/1.1 connection just as the proxy reuses it. When a pooled connection fails before any response byte arrives, the proxy sends a `GET`, `HEAD`, `PUT`, `DELETE`, `OPTIONS` or `TRACE` request once more on a new connection. Other methods get 502 (`Upstream closed the connection`), since the origin may have processed the request. Neither case starts a cooldown.
 
 **Proxy cache.** When `options.cache.max_bytes` is non-zero, the proxy caches a response only if all of these hold:
 
@@ -269,7 +284,7 @@ duration disables that limit; a set one must be positive.
 | `max_response_bytes` | Largest upstream body |
 | `timeout` | Positive deadline through the buffered response, streamed response head or upgrade handshake. Expiry gives 504 |
 | `idle_timeout` | Age after which an idle connection is discarded instead of reused; not negative |
-| `fail_timeout` | Cooldown after a connection-level protocol or transport failure; not negative |
+| `fail_timeout` | Cooldown of an origin after a connection, transport or protocol failure, or three consecutive HTTP/1.1 timeouts (see passive ejection); not negative |
 | `stream_idle_timeout` | Maximum inactivity after a streamed response head. Empty disables it |
 | `stream_timeout` | Maximum elapsed time after a streamed response head. Empty (the default) disables it |
 | `tunnel_idle_timeout` | Maximum inactivity on an established tunnel. Empty disables it |
@@ -375,10 +390,12 @@ accounted bytes. Counters are summed shard by shard, so a sample taken during tr
 | No upstream, `max_connections` 0, `max_idle_connections > max_connections`, `timeout` not positive, negative `idle_timeout` or `fail_timeout`, a set `stream_idle_timeout`, `stream_timeout`, `tunnel_idle_timeout` or `tunnel_timeout` that is not positive | `reverse_proxy` constructor throws `std::invalid_argument` |
 | Upstream URL invalid, with query or fragment, HTTPS without TLS support, host name without DNS support | `reverse_proxy` constructor throws `std::invalid_argument` |
 | `cache_options` with `shards` 0 or above 256, `max_entries` 0 or negative `ttl` | Constructor throws `std::invalid_argument` |
-| Static request: bad method / unsafe path / missing file / too large | 405 / 400 / 404 / 413 response |
-| Proxy: no eligible upstream | 503 response |
+| Static request: bad method / unsafe path / missing file / file above `max_file_bytes` | 405 / 400 / 404 / 500 response |
+| Proxy: path with a dot segment, an encoded slash, backslash or NUL, a `%u` escape or escapes that are not UTF-8; request the upstream protocol cannot express | 400 response |
+| Proxy: no upstream outside its cooldown has capacity | 503 response |
 | Proxy: connection, TLS or transport failure | 502 response |
-| Proxy: malformed upstream response | 502 response |
+| Proxy: malformed upstream response, one over `max_response_bytes`, or an interim response that cannot be forwarded | 502 response |
+| Proxy: pooled connection closed by the origin under a request that is not safe to repeat | 502 response |
 | Proxy: `timeout` reached | 504 response |
 | Proxy: classic CONNECT or another extended CONNECT protocol | 501 or 405 response |
 | Cancellation of the downstream request | Propagates as `std::system_error` |

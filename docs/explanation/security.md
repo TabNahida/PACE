@@ -134,10 +134,15 @@ connection IDs) and accepted for 30 seconds.
   names ignore case, it ignores `http_proxy` too.
 - **Virtual hosts.** A request whose Host or `:authority` disagrees with the TLS server name is answered 421, as is
   one that matches no site on TLS.
-- **Static files** never follow symbolic links or reparse points, refuse dot segments, encoded separators and
-  dotfiles with 400, and do not serve anything outside their directory.
+- **Static files** never follow symbolic links or reparse points, refuse dot segments, encoded separators,
+  names that are not UTF-8 and dotfiles with 400, and do not serve anything outside their directory. On Windows
+  the dotfile rule also covers 8.3 short names. Without the local cache, every request reads the whole file from
+  disk and copies it into the response, up to `max_file_bytes` (8 MiB); a cache hit still copies it. Size that
+  limit and the connection limits together.
 - **Reverse proxy** strips hop-by-hop fields, `Forwarded` and `X-Forwarded-*` from requests and verifies upstream
-  TLS against the system roots by default.
+  TLS against the system roots by default. It forwards paths without normalizing them and refuses, with 400, a
+  path with a `.` or `..` segment (also as `%2e`), an encoded slash, backslash or NUL, a raw backslash, a `%u`
+  escape or escapes that are not UTF-8, so a request cannot leave its mount prefix on an upstream that normalizes.
 
 ### Constant-time comparisons
 

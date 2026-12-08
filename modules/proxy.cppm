@@ -16,6 +16,7 @@ export module pace.proxy;
 export namespace pace::proxy
 {
 using ::pace::proxy::access_decision;
+using ::pace::proxy::access_phase;
 using ::pace::proxy::access_request;
 using ::pace::proxy::address;
 using ::pace::proxy::authentication;

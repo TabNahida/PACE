@@ -15,6 +15,15 @@
 
 namespace pace::proxy
 {
+/// Which step of a SOCKS5 exchange a policy is asked about.
+enum class access_phase
+{
+    /// The client's command: CONNECT, BIND, or the setup of a UDP association.
+    request,
+    /// One datagram a client sends through an established UDP association.
+    datagram
+};
+
 /// What an authorization policy decides on.
 struct access_request
 {
@@ -23,8 +32,13 @@ struct access_request
     /// The authenticated identity, or empty.
     std::string user{};
     command cmd = command::connect;
-    /// The requested destination; for UDP ASSOCIATE, the client's declared source.
+    /// The requested destination. For UDP ASSOCIATE it depends on `phase`: the source endpoint the client declared
+    /// (often 0.0.0.0:0) during access_phase::request, and the datagram's destination during
+    /// access_phase::datagram.
     address target{};
+    /// The step being decided. Only UDP ASSOCIATE reaches access_phase::datagram, once for every datagram the
+    /// client sends; a destination allow-list applies there and lets the access_phase::request call pass.
+    access_phase phase = access_phase::request;
 };
 
 /// An authorization answer. A default-constructed decision denies: set `allow = true` to grant.
@@ -52,12 +66,14 @@ struct server_options
     /// The whole handshake, from acceptance through the reply to the command.
     std::chrono::milliseconds handshake_timeout{30000};
 
-    /// Decides each request after authentication. May be a plain function or a coroutine. Empty: allow every request
-    /// that reaches it. That is safe only because serving refuses to start without authentication or this callback
-    /// unless the listener is bound to loopback or `allow_open_relay` is set.
+    /// Decides each request after authentication, and each datagram of a UDP association (see
+    /// access_request::phase). May be a plain function or a coroutine. Empty: allow every request that reaches it.
+    /// That is safe only because serving refuses to start without authentication or this callback unless the
+    /// listener is bound to loopback or `allow_open_relay` is set.
     policy_callback<access_decision(const access_request&)> authorize{};
-    /// Checks numeric endpoints after rewriting and resolution, and the accepted BIND peer. May be a plain function
-    /// or a coroutine. Empty: the `allow` result of authorize.
+    /// Checks numeric endpoints after rewriting and resolution, and the accepted BIND peer. Its request carries the
+    /// phase of the step that named the endpoint. May be a plain function or a coroutine. Empty: the `allow` result
+    /// of authorize.
     policy_callback<bool(const access_request&)> authorize_endpoint{};
     /// Opt in to serving a non-loopback listener with a policy that admits unauthenticated clients and no
     /// authorize callback.
@@ -65,7 +81,7 @@ struct server_options
 
     /// Established TCP relays: idle for 5 minutes ends them; an empty idle_timeout disables that.
     relay_options relay{.idle_timeout = std::chrono::minutes(5), .splice = true};
-    /// Waiting for BIND's incoming connection.
+    /// Waiting for BIND's incoming connection. Connections from other peers are closed and do not end the wait.
     std::chrono::milliseconds bind_timeout{60000};
     /// A UDP association without traffic.
     std::chrono::milliseconds udp_idle_timeout{120000};

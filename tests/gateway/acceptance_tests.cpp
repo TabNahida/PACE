@@ -1578,6 +1578,60 @@ TEST_CASE("Gateway waits on HTTP/3 MAX_STREAMS when a session has no credit")
 }
 #endif
 
+#if defined(PACE_HAS_HTTP2) && defined(PACE_HAS_HTTP3)
+TEST_CASE("Gateway waits for HTTP/3 stream credit rather than fall back to a cooling upstream")
+{
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            h3_tls settings;
+            quic::listener origin(io, {"127.0.0.1", 0}, settings.server);
+            quic::detail::driver::limit_initial_streams(origin, 1, 3);
+            tcp::listener edge(io, {"127.0.0.1", 0});
+            // A port nothing listens on: the first request fails there and starts its cooldown.
+            std::uint16_t dead = 0;
+            {
+                const tcp::listener closed(io, {"127.0.0.1", 0});
+                dead = closed.local_endpoint().port;
+            }
+            const auto gateway = g::reverse_proxy(
+                                     "/",
+                                     {origin_url("http", dead), origin_url("h3", origin.local_endpoint().port)},
+                                     trusting_ca({.max_connections = 1, .max_idle_connections = 1, .fail_timeout = 30s})
+            )
+                                     .as_handler();
+            h::router upstream;
+            upstream.add("CONNECT", "/socket", echo_tunnel);
+            upstream.get("/", [] { return h::text("healthy origin"); });
+            co_await with_task_group(
+                [&](task_group& group) -> task<void>
+                {
+                    start(group, [&] { return http3::serve(origin, upstream); });
+                    start(group, [&] { return g::serve_gateway(edge, gateway); });
+                    http2::connection client(co_await tcp::connect(edge.local_endpoint()), "gateway");
+                    const auto refused = co_await with_deadline(deadline::after(2s), client.request(get()));
+                    require(refused.status == 502, "the dead upstream failed the first request");
+                    // The tunnel takes the healthy session's only stream.
+                    auto open = client.open_tunnel(extended_connect());
+                    auto tunnel = co_await with_deadline(deadline::after(2s), std::move(open));
+                    auto request = group.spawn(
+                        [&]() -> task<h::response>
+                        { co_return co_await with_deadline(deadline::after(2s), client.request(get())); }
+                    );
+                    co_await io.sleep_for(60ms);
+                    co_await exchange_tunnel(tunnel);
+                    require(
+                        (co_await std::move(request)).body == "healthy origin",
+                        "gateway sent the request to the cooling upstream instead of waiting for credit"
+                    );
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
+#endif
+
 TEST_CASE("Gateway forwards Early Hints and preserves bodyless response metadata across HTTP versions")
 {
     pace::run(

@@ -2,6 +2,34 @@
 
 ## Unreleased
 
+- The reverse proxy answers 400 for a path with a `.` or `..` segment (also spelled `%2e`, or followed by a
+  `;parameter`), an encoded slash, backslash or NUL (`%2f`, `%5c`, `%00`), a raw backslash, a `%u` escape or
+  escapes that are not UTF-8 (`%c0%ae`), without contacting an upstream.
+  It forwards paths without normalizing them, so `/api/../admin` on a mount at `/api` used to reach an upstream
+  that normalizes as `/admin`, outside the mount prefix and the upstream's base path.
+- The reverse proxy no longer fails when an origin has closed a pooled HTTP/1.1 connection. An idle cleartext
+  connection the origin closed is discarded before reuse. When a pooled connection fails before any response byte
+  arrives, a `GET`, `HEAD`, `PUT`, `DELETE`, `OPTIONS` or `TRACE` request is sent once more on a new connection;
+  other methods get 502. Neither case starts the origin's cooldown. Before, the request got 502 and the next
+  one 503.
+- Reverse proxy passive ejection is harder to trigger. A response over `max_response_bytes` no longer starts a
+  cooldown. A response timeout on an HTTP/1.1 origin starts one only as the third consecutive timeout; a
+  connection that cannot be established in time still starts one at once. When every origin is cooling, they are
+  tried anyway instead of answering 503, so a proxy with one origin never ejects it. A healthy origin that is
+  only busy still gives 503 and is not bypassed for a cooling one.
+- The reverse proxy answers 400 instead of throwing `std::invalid_argument` for a request that cannot be written
+  for the upstream protocol, such as a target with a space.
+- `static_files` answers 500 instead of 413 for a file above `max_file_bytes`, and 400 for a path segment that is
+  not UTF-8. On Windows, `allow_dotfiles = false` also hides dotfiles reached through their 8.3 short names
+  (`/GIT~1/config`), which get 404.
+- `proxy::access_request` gains `phase` (`access_phase::request` or `access_phase::datagram`), so a SOCKS5 policy
+  can tell the setup of a UDP association, whose target is the client's declared source, from the check of each
+  datagram's destination.
+- SOCKS5 BIND keeps waiting for the expected peer until `bind_timeout` when another peer connects first, and
+  closes the stray connection, including one that resets as it connects. Before, the first stray connection
+  failed the BIND with `reply::denied`.
+- A SOCKS5 server resolves CONNECT host names through one resolver for all its connections instead of a new one
+  for each request.
 - The documentation site moves to [pace.tab.homes](https://pace.tab.homes/). The install guides use `pace` from
   xmake's official repository by default; repo-xmake remains the source for pre-releases.
 - WebSocket streams do less work per message. `receive()` parses a frame from one transport read in a single

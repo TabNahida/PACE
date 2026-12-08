@@ -37,7 +37,7 @@ task<access_decision> authorize(const server_options& options, access_request& r
 
 task<bool> permits_endpoint(const server_options& options, const access_request& req, const address& endpoint)
 {
-    co_return co_await permits_endpoint(options, access_request{req.source, req.user, req.cmd, endpoint});
+    co_return co_await permits_endpoint(options, access_request{req.source, req.user, req.cmd, endpoint, req.phase});
 }
 
 task<void> respond(stream& control, std::size_t maximum, reply status, const address& bound = {})
@@ -50,7 +50,12 @@ task<void> respond(stream& control, std::size_t maximum, reply status, const add
     return pace::write(control, std::move(wire));
 }
 
-task<stream> connect_target(const server_options& options, const access_request& req, const socket_options& socket)
+task<stream> connect_target(
+    const server_options& options,
+    const access_request& req,
+    const socket_options& socket,
+    dns::resolver& lookup
+)
 {
     auto filter = [&](std::string& host) -> task<bool>
     {
@@ -68,7 +73,6 @@ task<stream> connect_target(const server_options& options, const access_request&
         }
         co_return co_await connect(std::move(host));
     }
-    dns::resolver lookup(this_context());
     co_return co_await dns::detail::connect_hostname<stream>(lookup, req.target.host, connect, filter);
 }
 
@@ -143,7 +147,27 @@ task<std::optional<tcp::stream>> wait_for_peer(stream& control, tcp::listener& l
                     group.cancel();
                 }
             );
-            peer.emplace(co_await listener.accept());
+            // A peer that connects and resets at once can fail the accept itself, or the setup of the accepted
+            // socket, on some systems. That peer is gone; the wait for the expected one goes on.
+            while (!peer)
+            {
+                try
+                {
+                    peer.emplace(co_await listener.accept());
+                }
+                catch (const std::system_error& error)
+                {
+                    if (error.code() != std::errc::invalid_argument && error.code() != std::errc::connection_reset
+                        && error.code() != std::errc::connection_aborted && error.code() != std::errc::not_connected)
+                    {
+                        throw;
+                    }
+                }
+                if (!peer)
+                {
+                    co_await listener.context().yield();
+                }
+            }
             group.cancel();
         }
     );
@@ -169,25 +193,40 @@ task<std::optional<stream>> bind_target(
         respond(control, maximum, reply::success, from_endpoint(listener.local_endpoint()))
     );
     const auto expires = deadline::after(options.bind_timeout);
-    auto peer = co_await with_deadline(expires, wait_for_peer(control, listener));
-    if (!peer)
+    // The port is open to anyone who can reach it. A connection from another peer is closed, and the wait for the
+    // expected one goes on until bind_timeout.
+    for (;;)
     {
-        co_return std::nullopt;
+        auto peer = co_await with_deadline(expires, wait_for_peer(control, listener));
+        if (!peer)
+        {
+            co_return std::nullopt;
+        }
+        address source;
+        try
+        {
+            source = from_endpoint(peer->remote_endpoint());
+        }
+        catch (const std::system_error&)
+        {
+            // A peer that connected and reset at once has no address left to check.
+            continue;
+        }
+        source.host = normalize_host(std::move(source.host));
+        if ((!wildcard(target.host)
+             && std::none_of(
+                 sources.begin(),
+                 sources.end(),
+                 [&](const auto& candidate) { return normalize_host(candidate) == source.host; }
+             ))
+            || (target.port && source.port != target.port)
+            || !co_await with_deadline(expires, permits_endpoint(options, req, source)))
+        {
+            continue;
+        }
+        co_await with_deadline(expires, respond(control, maximum, reply::success, source));
+        co_return stream(std::move(*peer));
     }
-    auto source = from_endpoint(peer->remote_endpoint());
-    source.host = normalize_host(std::move(source.host));
-    if ((!wildcard(target.host)
-         && std::none_of(
-             sources.begin(),
-             sources.end(),
-             [&](const auto& candidate) { return normalize_host(candidate) == source.host; }
-         ))
-        || (target.port && source.port != target.port) || !co_await permits_endpoint(options, req, source))
-    {
-        throw std::system_error(make_error_code(reply::denied));
-    }
-    co_await with_deadline(expires, respond(control, maximum, reply::success, source));
-    co_return stream(std::move(*peer));
 }
 
 struct udp_session
@@ -282,6 +321,7 @@ struct udp_session
     task<void> send_packet(datagram data, task_group& group, const udp::endpoint& peer)
     {
         access_request route = req;
+        route.phase = access_phase::datagram;
         route.target = std::move(data.target);
         route.target.host = normalize_host(std::move(route.target.host));
         const auto choice = co_await authorize(options, route);
@@ -417,6 +457,7 @@ task<void> serve_connection(
     const server_options& options,
     const detail::server_authenticator& auth,
     rate_limiter& limiter,
+    dns::resolver& lookup,
     const shared_port* port,
     deadline accepted
 )
@@ -459,7 +500,7 @@ task<void> serve_connection(
         proxy_header = socket.proxy_header();
     }
     stream control(std::move(socket), as_bytes(prefix));
-    access_request req{control.remote_endpoint(), {}, command::connect, {}};
+    access_request req{control.remote_endpoint(), {}, command::connect, {}, access_phase::request};
     req.source.address = normalize_host(std::move(req.source.address));
     if (parse_ip(req.source.address).family == AF_INET)
     {
@@ -523,7 +564,9 @@ task<void> serve_connection(
             }
             else
             {
-                remote.emplace(co_await with_deadline(request_deadline, connect_target(options, req, choice.socket)));
+                remote.emplace(
+                    co_await with_deadline(request_deadline, connect_target(options, req, choice.socket, lookup))
+                );
                 if (const auto version = options.upstream_proxy_protocol)
                 {
                     const auto info =
@@ -663,6 +706,9 @@ task<void> serve_shared_listener(
         }
     }
     rate_limiter limiter{options};
+    // Every connection is served on this context, so their CONNECT lookups share one resolver and with it the
+    // resolver's DNS-over-TCP connections. It is destroyed after the task group below has joined them.
+    dns::resolver lookup(this_context());
     std::size_t active = 0;
     auto session = [&](tcp::stream socket, deadline accepted) -> task<void>
     {
@@ -682,7 +728,15 @@ task<void> serve_shared_listener(
         } guard{active};
         try
         {
-            co_await serve_connection(std::move(socket), options, auth, limiter, port ? &*port : nullptr, accepted);
+            co_await serve_connection(
+                std::move(socket),
+                options,
+                auth,
+                limiter,
+                lookup,
+                port ? &*port : nullptr,
+                accepted
+            );
         }
         catch (...) // NOLINT(bugprone-empty-catch): isolate SOCKS authentication and handoff failures
         {

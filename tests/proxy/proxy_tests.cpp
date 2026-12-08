@@ -5,7 +5,7 @@
 #include <cstdlib>
 #include <thread>
 
-#if defined(__linux__)
+#ifndef _WIN32
 #include <sys/socket.h>
 #endif
 
@@ -171,18 +171,136 @@ TEST_CASE("two SOCKS hops forward CONNECT and BIND checks the incoming peer")
                     CHECK(accepted.port == peer.local_endpoint().port);
                     co_await pace::write(peer, "bind");
                     CHECK(text_of(co_await pace::read_exact(bound.transport, 4)) == "bind");
+                    // A connection from an address the client did not name is closed, and the listening port stays
+                    // open for the expected peer until bind_timeout.
                     auto reject = co_await open(proxy, command::bind, {"127.0.0.2", 0});
-                    auto unexpected = co_await dial(reject.bound);
-                    std::error_code code;
-                    try
+                    for (int attempt = 0; attempt < 2; ++attempt)
                     {
-                        (void)co_await receive_reply(reject.transport);
+                        auto unexpected = co_await dial(reject.bound);
+                        CHECK(co_await unexpected.read_some(eof) == 0);
                     }
-                    catch (const std::system_error& e)
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("BIND closes a stray connection and accepts the expected peer after it")
+{
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            auto listener = tcp::listen(io, {"127.0.0.1", 0});
+            const auto proxy = proxy_address(listener.local_endpoint());
+            server_options options;
+            // The policy turns the first peer away, as a port scanner reaching the BIND port first would be.
+            unsigned peers = 0;
+            options.authorize_endpoint = [&](const access_request& req)
+            { return req.cmd != command::bind || ++peers > 1; };
+            co_await with_task_group(
+                [&](task_group& group) -> task<void>
+                {
+                    (void)group.spawn(serve(listener, all_commands(options)));
+                    auto bound = co_await open(proxy, command::bind, {"127.0.0.1", 0});
+                    auto stray = co_await dial(bound.bound);
+                    std::array<std::byte, 1> eof{};
+                    CHECK(co_await stray.read_some(eof) == 0);
+                    auto peer = co_await dial(bound.bound);
+                    const auto accepted = co_await receive_reply(bound.transport);
+                    CHECK(accepted.port == peer.local_endpoint().port);
+                    CHECK(peers == 2);
+                    co_await pace::write(peer, "bind");
+                    CHECK(text_of(co_await pace::read_exact(bound.transport, 4)) == "bind");
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
+
+#ifndef _WIN32
+TEST_CASE("BIND survives peers that connect and reset at once")
+{
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            auto listener = tcp::listen(io, {"127.0.0.1", 0});
+            const auto proxy = proxy_address(listener.local_endpoint());
+            server_options options;
+            bool expected = false;
+            options.authorize_endpoint = [&](const access_request& req)
+            { return req.cmd != command::bind || expected; };
+            co_await with_task_group(
+                [&](task_group& group) -> task<void>
+                {
+                    (void)group.spawn(serve(listener, all_commands(options)));
+                    auto bound = co_await open(proxy, command::bind, {"127.0.0.1", 0});
+                    // The accepted socket of such a peer may have no peer address left to report.
+                    for (int i = 0; i < 8; ++i)
                     {
-                        code = e.code();
+                        auto stray = co_await tcp::connect(tcp::endpoint{bound.bound.host, bound.bound.port});
+                        const linger abort{.l_onoff = 1, .l_linger = 0};
+                        CHECK(::setsockopt(stray.native_handle(), SOL_SOCKET, SO_LINGER, &abort, sizeof(abort)) == 0);
+                        stray.close();
                     }
-                    CHECK(code == std::errc::permission_denied);
+                    // The server takes peers in order: once this one is closed, the resets are behind it.
+                    auto marker = co_await dial(bound.bound);
+                    std::array<std::byte, 1> eof{};
+                    CHECK(co_await marker.read_some(eof) == 0);
+                    expected = true;
+                    auto peer = co_await dial(bound.bound);
+                    const auto accepted = co_await receive_reply(bound.transport);
+                    CHECK(accepted.port == peer.local_endpoint().port);
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
+#endif
+
+TEST_CASE("a UDP ASSOCIATE policy tells the association from its datagrams")
+{
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            auto listener = tcp::listen(io, {"127.0.0.1", 0});
+            udp::socket allowed(io, {"127.0.0.1", 0}), denied(io, {"127.0.0.1", 0});
+            const address permitted{"127.0.0.1", allowed.local_endpoint().port};
+            const address refused{"127.0.0.1", denied.local_endpoint().port};
+            unsigned setups = 0;
+            unsigned refusals = 0;
+            server_options options;
+            // A destination allow-list. During setup the target is the client's declared source, not a destination.
+            options.authorize = [&](const access_request& req)
+            {
+                if (req.cmd != command::udp_associate || req.phase == access_phase::request)
+                {
+                    CHECK(req.phase == access_phase::request);
+                    CHECK(req.target == address{"0.0.0.0", 0});
+                    ++setups;
+                    return access_decision{.allow = true};
+                }
+                refusals += req.target != permitted;
+                return access_decision{.allow = req.target == permitted};
+            };
+            co_await with_task_group(
+                [&](task_group& group) -> task<void>
+                {
+                    (void)group.spawn(serve(listener, all_commands(options)));
+                    auto association = co_await udp_association::attach(
+                        co_await open(proxy_address(listener.local_endpoint()), command::udp_associate, {})
+                    );
+                    CHECK(setups == 1);
+                    (void)co_await association.send_to(as_bytes(std::string_view("refused")), refused);
+                    (void)co_await association.send_to(as_bytes(std::string_view("permitted")), permitted);
+                    CHECK(text_of((co_await allowed.receive()).data) == "permitted");
+                    CHECK(refusals == 1);
+                    CHECK(setups == 1);
+                    // The refused datagram was dropped before the permitted one was relayed.
+                    co_await allowed.send(as_bytes(std::string_view("probe")), denied.local_endpoint());
+                    CHECK(text_of((co_await denied.receive()).data) == "probe");
                     group.cancel();
                 }
             );

@@ -448,7 +448,8 @@ struct connect_udp_handler
             req.connection ? req.connection->peer.value_or(tcp::endpoint{"", 0}) : tcp::endpoint{"", 0},
             std::move(user),
             command::udp_associate,
-            std::move(*target)
+            std::move(*target),
+            access_phase::request
         };
         access.target.host = normalize_host(std::move(access.target.host));
         // Without a policy, only authenticated callers are allowed, as with an unauthenticated SOCKS listener.

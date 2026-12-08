@@ -97,7 +97,7 @@ struct static_files_options
 {
     /// File served for a directory: one file name; empty means directories get 404.
     std::string index = "index.html";
-    /// Largest file served; larger files get 413.
+    /// Largest file served; larger files get 500. An uncached request reads and copies the whole file.
     std::size_t max_file_bytes = std::size_t{8} * 1024 * 1024;
     /// Serve path segments that start with '.'.
     bool allow_dotfiles = false;
@@ -116,7 +116,8 @@ public:
     /// Serves `directory` for paths under `prefix`. Throws std::invalid_argument for an invalid prefix, index or
     /// cache_control and std::system_error when the directory cannot be opened.
     static_files(std::string prefix, std::filesystem::path directory, static_files_options options = {});
-    /// Answers one request: 405 for other methods, 400 for unsafe paths, 404, 413, 304, 206, 416 or 200.
+    /// Answers one request: 405 for other methods, 400 for unsafe paths, 404, 500 for a file above
+    /// max_file_bytes, 304, 206, 416 or 200.
     task<http::response> operator()(http::request incoming) const;
     /// Empties the local cache; thread-safe.
     void clear_cache() const;
@@ -161,7 +162,9 @@ struct reverse_proxy_options
     std::chrono::milliseconds timeout{30000};
     /// Idle connections older than this are discarded instead of reused; not negative.
     std::chrono::milliseconds idle_timeout{30000};
-    /// Cooldown of an upstream after a transport failure, timeout or malformed response; not negative.
+    /// Cooldown of an upstream after a connection, transport or protocol failure, or after three consecutive
+    /// HTTP/1.1 requests that timed out; not negative. An oversized response starts none. A cooling upstream is
+    /// skipped, unless every upstream is cooling: then they are tried anyway.
     std::chrono::milliseconds fail_timeout{1000};
     /// Inactivity limit after a streamed response head; empty disables it, a set value must be positive.
     std::optional<std::chrono::milliseconds> stream_idle_timeout{std::chrono::seconds(60)};
@@ -196,8 +199,9 @@ public:
     /// invalid, has a query or fragment, or needs a protocol the build lacks. Use http:// or https:// for
     /// HTTP/1.1, h2:// for HTTP/2 over TLS, h2c:// for cleartext prior knowledge, and h3:// for HTTP/3.
     reverse_proxy(std::string prefix, std::vector<std::string> upstreams, reverse_proxy_options options = {});
-    /// Forwards one buffered request. No eligible upstream gives 503, a transport or response failure 502, a
-    /// timeout 504.
+    /// Forwards one buffered request. A path with a "." or ".." segment, an encoded slash or backslash, or a
+    /// request the upstream protocol cannot express gives 400; no upstream with capacity 503; a transport or
+    /// response failure 502; a timeout 504.
     task<http::response> operator()(http::request incoming) const;
     /// Adapts the service for an HTTP server, including its streaming and upgrade paths. http::make_handler and
     /// router::add and mount call it, so mounting the service directly keeps those paths.

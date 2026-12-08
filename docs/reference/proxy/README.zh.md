@@ -1,4 +1,4 @@
-<!-- source-hash: b0313b44c73d -->
+<!-- source-hash: 6e49cf427bf3 -->
 # SOCKS5 与出站代理链
 
 [English](README.md) · [参考手册](../README.zh.md) · [客户端与服务端教程](../../tutorial/15-socks5.zh.md)
@@ -12,7 +12,7 @@
 | `<pace/proxy/chain.hpp>` | `chain`、`connect_options`，以及经代理的 `tcp::connect` 和 `tls::connect` 重载 |
 | `<pace/proxy/client.hpp>` | `connection`、`open`、`udp_association` |
 | `<pace/proxy/stream.hpp>` | `stream` |
-| `<pace/proxy/server.hpp>` | `serve`、`server_options`、`access_request`、`access_decision`、`server_authenticator` |
+| `<pace/proxy/server.hpp>` | `serve`、`server_options`、`access_request`、`access_phase`、`access_decision`、`server_authenticator` |
 | `<pace/proxy/auth.hpp>` | `no_auth`、`password_method`、`authentication_policy`、`handshake_options` |
 | `<pace/proxy/gss.hpp>` | `gss_method`、`gss_protection`，需要 `socks5_gssapi = true` |
 | `<pace/proxy/policy_callback.hpp>` | `policy_callback` |
@@ -127,9 +127,24 @@ IPv6 地址转换成 IPv4。这两个回调与 CONNECT-UDP 的回调一样都是
 匹配数字地址，主机名返回 false，格式错误的网段抛出 `std::invalid_argument`。PACE 本身不过滤环回、链路本地或元数据地址，
 请在 `authorize_endpoint` 中处理。
 
-UDP 在建立关联时以及每个完整数据报发出前进行授权。入口数据报必须符合声明的来源地址与非零端口。
+UDP 在建立关联时以及每个完整数据报发出前进行授权，`access_request::phase` 用来区分这两种情况。建立关联时它是
+`access_phase::request`，`target` 是客户端声明的来源端点（通常为 `0.0.0.0:0`），不是目的地。对数据报它是
+`access_phase::datagram`，`target` 是该数据报的目的地；随后的端点检查带有相同的阶段。因此目的地白名单应作用于数据报阶段，
+并放行关联的建立：
+
+```cpp
+options.authorize = [](const pace::proxy::access_request& req)
+{
+    const bool setup = req.cmd == pace::proxy::command::udp_associate
+                       && req.phase == pace::proxy::access_phase::request;
+    return pace::proxy::access_decision{.allow = setup || pace::proxy::in_subnet(req.target.host, "192.0.2.0/24")};
+};
+```
+
+CONNECT 和 BIND 只决定一次，阶段为 `access_phase::request`。入口数据报必须符合声明的来源地址与非零端口。
 通配地址使用 TCP 对端 IP。端口未指定时，转发首个已授权的完整数据报后才固定来源端口。
-BIND 在第二次应答前检查已接受的对端，控制连接关闭时会关闭临时监听器。
+BIND 在第二次应答前检查每个已接受的对端：来自其他地址或端口的连接，或被端点检查拒绝的连接会被关闭，服务端继续等待预期的对端，
+直到 `bind_timeout`。控制连接关闭时会关闭临时监听器。
 
 `bytes_per_second`（可选速率，为空表示不限）对同一用户的所有连接、两个方向共用一个速率预算。未认证的连接共用一个预算。
 TCP 中继会排队等待，每个连接的每个方向最多有一次待写入操作，因此 TCP 积压量受 `max_connections` 限制。
