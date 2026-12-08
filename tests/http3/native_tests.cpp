@@ -53,29 +53,48 @@ struct events
     std::vector<std::pair<stream_id, std::uint64_t>> resets;
     std::vector<stream_id> goaway_ids;
     std::size_t data = 0, credit = 0;
+    // The whole body of every response.
+    std::string_view body;
 
-    callbacks handlers()
+    void on_headers(stream_id id, pace::http::header_map&& headers, bool)
     {
-        return {
-            [](void* state, stream_id id, pace::http::header_map&& headers, bool)
-            {
-                auto& self = *static_cast<events*>(state);
-                self.heads.push_back(id);
-                self.fields = std::move(headers);
-            },
-            [](void* state, stream_id, std::string_view data)
-            {
-                static_cast<events*>(state)->data += data.size();
-                return std::size_t{0};
-            },
-            [](void* state, stream_id id) { static_cast<events*>(state)->ends.push_back(id); },
-            [](void*, stream_id, std::size_t) {},
-            [](void* state, stream_id id, std::uint64_t error)
-            { static_cast<events*>(state)->resets.emplace_back(id, error); },
-            [](void* state, stream_id id) { static_cast<events*>(state)->goaway_ids.push_back(id); },
-            [](void* state, stream_id, std::size_t bytes) { static_cast<events*>(state)->credit += bytes; },
-            [](void*, stream_id) { return body_chunk{{}, nullptr, true}; }
-        };
+        heads.push_back(id);
+        fields = std::move(headers);
+    }
+
+    std::size_t on_data(stream_id, std::string_view bytes)
+    {
+        data += bytes.size();
+        return 0;
+    }
+
+    void on_end_stream(stream_id id)
+    {
+        ends.push_back(id);
+    }
+
+    void on_output_consumed(stream_id, std::size_t)
+    {
+    }
+
+    void on_reset(stream_id id, std::uint64_t error)
+    {
+        resets.emplace_back(id, error);
+    }
+
+    void on_goaway(stream_id id)
+    {
+        goaway_ids.push_back(id);
+    }
+
+    void on_credit(stream_id, std::size_t bytes)
+    {
+        credit += bytes;
+    }
+
+    body_chunk provide(stream_id)
+    {
+        return {body, nullptr, true};
     }
 };
 
@@ -86,7 +105,8 @@ std::string frame(std::uint64_t type, std::string_view bytes)
     return result;
 }
 
-std::uint64_t error_for(engine& connection, stream_id id, std::string_view bytes, bool fin = false)
+template <class Handler>
+std::uint64_t error_for(engine<Handler>& connection, stream_id id, std::string_view bytes, bool fin = false)
 {
     try
     {
@@ -99,7 +119,8 @@ std::uint64_t error_for(engine& connection, stream_id id, std::string_view bytes
     }
 }
 
-std::string drain(engine& connection, stream_id id)
+template <class Handler>
+std::string drain(engine<Handler>& connection, stream_id id)
 {
     std::string result;
     for (auto output = connection.write(); output.id >= 0; output = connection.write())
@@ -203,7 +224,7 @@ TEST_CASE("HTTP/3 native engine maps connection errors to application codes")
     {
         CAPTURE(code);
         events calls;
-        engine conn(server, {}, &calls, calls.handlers());
+        engine<events> conn(server, {}, calls);
         conn.bind(server ? std::array<stream_id, 3>{3, 7, 11} : std::array<stream_id, 3>{2, 6, 10});
         CHECK(error_for(conn, stream, input, fin) == code);
     };
@@ -244,7 +265,7 @@ TEST_CASE("HTTP/3 native engine maps connection errors to application codes")
     verify(true, hex("0380"), 0x202, 10);
 
     events calls;
-    engine conn(true, {}, &calls, calls.handlers());
+    engine<events> conn(true, {}, calls);
     conn.bind({3, 7, 11});
     CHECK(error_for(conn, 2, settings) == no_error);
     CHECK(error_for(conn, 6, settings) == stream_creation_error);
@@ -269,7 +290,7 @@ TEST_CASE("HTTP/3 buffers and resumes a QPACK-blocked section, then cancels the 
     pace::http3::limits bounds;
     bounds.max_dynamic_table_bytes = 220;
     bounds.max_qpack_blocked_streams = 1;
-    engine conn(true, bounds, &calls, calls.handlers());
+    engine<events> conn(true, bounds, calls);
     conn.bind({3, 7, 11});
     (void)drain(conn, 11);
     const auto request = frame(1, hex("0381 10 11")) + frame(0, "body");
@@ -300,7 +321,7 @@ TEST_CASE("HTTP/3 buffers and resumes a QPACK-blocked section, then cancels the 
 TEST_CASE("HTTP/3 owns a blocked HEADERS payload after the receive buffer is reused")
 {
     events calls;
-    engine conn(true, {.max_dynamic_table_bytes = 220}, &calls, calls.handlers());
+    engine<events> conn(true, {.max_dynamic_table_bytes = 220}, calls);
     std::string bytes = frame(1, hex("0280 10")) + frame(0, "data");
     SUBCASE("headers and DATA in one read")
     {
@@ -325,13 +346,13 @@ TEST_CASE("HTTP/3 owns a blocked HEADERS payload after the receive buffer is reu
 TEST_CASE("HTTP/3 graceful GOAWAY goes on the control stream with a nonincreasing identifier")
 {
     events calls;
-    engine sender(true, {}, &calls, calls.handlers());
+    engine<events> sender(true, {}, calls);
     sender.bind({3, 7, 11});
     sender.submit_goaway(100);
     sender.submit_goaway(104);
     sender.submit_goaway(4);
     const auto bytes = drain(sender, 3);
-    engine receiver(false, {}, &calls, calls.handlers());
+    engine<events> receiver(false, {}, calls);
     receiver.bind({2, 6, 10});
     for (const auto& byte : bytes)
     {
@@ -343,10 +364,9 @@ TEST_CASE("HTTP/3 graceful GOAWAY goes on the control stream with a nonincreasin
 TEST_CASE("HTTP/3 lends a short body to the transport across partial framing and body writes")
 {
     events calls;
-    auto cb = calls.handlers();
     static constexpr std::string_view body = "a short body";
-    cb.body = [](void*, stream_id) { return body_chunk{body, nullptr, true}; };
-    engine conn(true, {}, &calls, cb);
+    calls.body = body;
+    engine<events> conn(true, {}, calls);
     conn.bind({3, 7, 11});
     (void)drain(conn, 3);
     conn.submit(0, {{":status", "200"}}, true);
@@ -370,7 +390,7 @@ TEST_CASE("HTTP/3 lends a short body to the transport across partial framing and
 TEST_CASE("HTTP/3 repeated generated heads respect changed fields and late peer field limits")
 {
     events calls;
-    engine conn(true, {}, &calls, calls.handlers());
+    engine<events> conn(true, {}, calls);
     conn.bind({3, 7, 11});
     (void)drain(conn, 3);
     stream_id id = 0;
@@ -415,7 +435,7 @@ TEST_CASE("HTTP/3 generated response heads enforce local byte and field limits")
     pace::http3::limits bounds;
     bounds.max_header_bytes = 42; // name, value and QPACK overhead for :status 200.
     bounds.max_header_fields = 1;
-    engine conn(true, bounds, &calls, calls.handlers());
+    engine<events> conn(true, bounds, calls);
     conn.submit_generated(0, {200, {}, {}}, false);
     REQUIRE(conn.write().id == 0);
     conn.close(0, no_error);
@@ -423,28 +443,16 @@ TEST_CASE("HTTP/3 generated response heads enforce local byte and field limits")
     CHECK_THROWS_AS(conn.submit_generated(8, {200, {}, std::string(100, 'a')}, false), std::invalid_argument);
 
     bounds.max_header_bytes = 1024;
-    engine one_field(true, bounds, &calls, calls.handlers());
+    engine<events> one_field(true, bounds, calls);
     CHECK_THROWS_AS(one_field.submit_generated(0, {200, 0, {}}, false), std::invalid_argument);
 }
 
 TEST_CASE("HTTP/3 priority updates reserve a turn for waiting lower-priority streams")
 {
     events calls;
-    auto cb = calls.handlers();
     const std::string body(128 * 1024, 'a');
-
-    struct scheduling_state
-    {
-        events& calls;
-        const std::string& body;
-    } state{calls, body};
-
-    cb.headers = [](void* opaque, stream_id id, pace::http::header_map&&, bool)
-    { static_cast<scheduling_state*>(opaque)->calls.heads.push_back(id); };
-    cb.body = [](void* opaque, stream_id)
-    { return body_chunk{static_cast<scheduling_state*>(opaque)->body, nullptr, true}; };
-
-    engine conn(true, {}, &state, cb);
+    calls.body = body;
+    engine<events> conn(true, {}, calls);
     conn.bind({3, 7, 11});
     (void)drain(conn, 3);
     std::string update;
@@ -484,7 +492,7 @@ TEST_CASE("HTTP/3 bounds blocked field bytes and queued control output independe
     pace::http3::limits bounds;
     bounds.max_qpack_blocked_bytes = 1;
     bounds.max_control_bytes = 256;
-    engine conn(true, bounds, &calls, calls.handlers());
+    engine<events> conn(true, bounds, calls);
     conn.bind({3, 7, 11});
     CHECK(error_for(conn, 0, frame(1, hex("0381 10 11"))) == no_error);
     REQUIRE(calls.resets.size() == 1);
@@ -525,26 +533,23 @@ TEST_CASE("QPACK field visitors borrow literal bytes and reuse Huffman scratch w
     // A never-indexed literal name and value, then two Huffman-encoded values (RFC 7541 Appendix C).
     const auto data = hex("31 78 03 726177 50 8c f1e3c2e5f23a6ba0ab90f4ff 50 8c f1e3c2e5f23a6ba0ab90f4ff");
 
-    struct capture
+    struct capture final : qpack::field_sink
     {
         const std::string& wire;
         unsigned count = 0;
-    } result{data};
 
-    codec.decode(
-        data,
-        {0, 0},
-        256,
-        3,
-        &result,
-        [](void* user, std::string_view name, std::string_view value, bool never_index)
+        explicit capture(const std::string& bytes)
+            : wire(bytes)
         {
-            auto& call = *static_cast<capture*>(user);
-            if (call.count++ == 0)
+        }
+
+        void field(std::string_view name, std::string_view value, bool never_index) override
+        {
+            if (count++ == 0)
             {
                 CHECK(never_index);
-                CHECK(name.data() == call.wire.data() + 1);
-                CHECK(value.data() == call.wire.data() + 3);
+                CHECK(name.data() == wire.data() + 1);
+                CHECK(value.data() == wire.data() + 3);
                 CHECK(value == "raw");
             }
             else
@@ -554,7 +559,9 @@ TEST_CASE("QPACK field visitors borrow literal bytes and reuse Huffman scratch w
                 CHECK(value == "www.example.com");
             }
         }
-    );
+    } result{data};
+
+    codec.decode(data, {0, 0}, 256, 3, result);
     CHECK(result.count == 3);
 }
 
@@ -563,18 +570,18 @@ TEST_CASE("HTTP/3 delivers decoded request fields only after validating the comp
     struct receiver : events
     {
         std::optional<decoded_request> request;
+
+        void on_request(stream_id, decoded_request& head)
+        {
+            if (head.invalid)
+            {
+                throw stream_error{message_error};
+            }
+            request = std::move(head);
+        }
     } calls;
 
-    auto handlers = calls.handlers();
-    handlers.request = [](void* context, stream_id, decoded_request& head)
-    {
-        if (head.invalid)
-        {
-            throw stream_error{message_error};
-        }
-        static_cast<receiver*>(context)->request = std::move(head);
-    };
-    engine conn(true, {}, &calls, handlers);
+    engine<receiver> conn(true, {}, calls);
     conn.bind({3, 7, 11});
     const auto head = hex("0000 d1 d7 c1 70 09") + "localhost" + hex("c4");
     auto input = frame(1, head);
@@ -598,7 +605,7 @@ TEST_CASE("HTTP/3 delivers decoded request fields only after validating the comp
 TEST_CASE("HTTP/3 queued informational and final framing survives a partial write across inline storage")
 {
     events calls;
-    engine conn(true, {}, &calls, calls.handlers());
+    engine<events> conn(true, {}, calls);
     pace::http::header_map interim{{":status", "103"}, {"x-hint", std::string(44, 'a')}};
     conn.submit_informational(0, interim);
     const auto first = std::string(conn.write().chunks.front());

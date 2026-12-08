@@ -477,14 +477,6 @@ void wake_driver(io_context& io, Driver& driver)
     }
 }
 
-void check(int result)
-{
-    if (result < 0)
-    {
-        throw http::protocol_error(std::string("HTTP/2: ") + wire::strerror(result));
-    }
-}
-
 bool valid_value(std::string_view value)
 {
     return std::all_of(value.begin(), value.end(), [](unsigned char c) { return c == '\t' || (c >= 32 && c != 127); });
@@ -627,9 +619,9 @@ struct response_head
     }
 };
 
+// The HTTP/2 engine's handler: the application side of one connection.
 struct session
 {
-    wire::session* native = nullptr;
     limits bounds;
     bool server;
     http::http_dispatch* dispatch = nullptr;
@@ -640,22 +632,22 @@ struct session
     std::map<int32_t, stream_state> lingering;
     std::size_t application_streams = 0;
 
-    wire::stream_table& streams() const
+    wire::stream_table& streams()
     {
-        return wire::open_streams(native);
+        return engine.open_streams();
     }
 
     std::deque<int32_t> ready;
     response_head cached_head;
     std::vector<http::response> responses;
-    std::exception_ptr failure, refused;
+    std::exception_ptr refused;
     std::size_t accepted = 0, completed = 0, buffered = 0;
     bool goaway = false, peer_settings = false, settings_acknowledged = false;
     std::uint32_t peer_error = wire::no_error, local_error = wire::no_error;
+    // Declared last: the engine and its streams are destroyed before the rest of the session.
+    wire::engine<session> engine;
 
-    explicit session(bool is_server, limits value)
-        : bounds(value)
-        , server(is_server)
+    static limits checked(limits bounds)
     {
         if (!bounds.max_header_bytes || !bounds.max_header_fields || !bounds.max_concurrent_streams
             || bounds.max_concurrent_streams > 10000 || !bounds.max_requests_per_connection
@@ -669,113 +661,75 @@ struct session
             throw std::invalid_argument("invalid HTTP/2 limits");
         }
         bounds.max_buffered_body_bytes = std::max(bounds.max_buffered_body_bytes, bounds.max_body_bytes);
-        native = wire::create(
-            server,
-            bounds,
-            this,
-            begin_headers,
-            header<fields>,
-            data,
-            frame,
-            closed,
-            header<std::span<indexed_field>>
-        );
-        try
-        {
-            wire::setting settings[] = {
-                {wire::settings_max_concurrent_streams, static_cast<uint32_t>(bounds.max_concurrent_streams)},
-                {wire::settings_max_header_list_size,
-                 static_cast<uint32_t>(std::min<std::size_t>(bounds.max_header_bytes, UINT32_MAX))},
-                {server ? wire::settings_enable_connect_protocol : wire::settings_enable_push, server ? 1U : 0U},
-                {wire::settings_header_table_size, static_cast<std::uint32_t>(bounds.max_dynamic_table_bytes)},
-                {wire::settings_no_rfc7540_priorities, 1},
-                {wire::settings_initial_window_size, bounds.initial_stream_receive_window}
-            };
-            check(wire::submit_settings(native, wire::flag_none, settings, std::size(settings)));
-            check(wire::set_connection_receive_window(native, bounds.connection_receive_window));
-        }
-        catch (...)
-        {
-            wire::del(native);
-            throw;
-        }
+        return bounds;
     }
 
-    ~session()
+    explicit session(bool is_server, limits value)
+        : bounds(checked(value))
+        , server(is_server)
+        , engine(is_server, bounds, *this)
     {
-        wire::del(native);
+        const wire::setting settings[] = {
+            {wire::settings_max_concurrent_streams, static_cast<uint32_t>(bounds.max_concurrent_streams)},
+            {wire::settings_max_header_list_size,
+             static_cast<uint32_t>(std::min<std::size_t>(bounds.max_header_bytes, UINT32_MAX))},
+            {server ? wire::settings_enable_connect_protocol : wire::settings_enable_push, server ? 1U : 0U},
+            {wire::settings_header_table_size, static_cast<std::uint32_t>(bounds.max_dynamic_table_bytes)},
+            {wire::settings_no_rfc7540_priorities, 1},
+            {wire::settings_initial_window_size, bounds.initial_stream_receive_window}
+        };
+        engine.submit_settings(settings);
+        engine.set_connection_receive_window(bounds.connection_receive_window);
     }
 
+    ~session() = default;
     session(const session&) = delete;
     session& operator=(const session&) = delete;
 
-    template <class F>
-    static int callback(void* pointer, F&& action) noexcept
-    {
-        auto& self = *static_cast<session*>(pointer);
-        try
-        {
-            action(self);
-            return 0;
-        }
-        catch (...)
-        {
-            self.failure = std::current_exception();
-            return wire::err_callback_failure;
-        }
-    }
-
     std::uint32_t protocol_failure() const
     {
-        const auto engine_error = wire::connection_error(native);
+        const auto engine_error = engine.connection_error();
         return engine_error != wire::no_error ? engine_error : local_error != wire::no_error ? local_error : peer_error;
     }
 
     void abort(std::uint32_t code)
     {
         local_error = code;
-        check(wire::terminate_session(native, code));
+        engine.terminate(code);
     }
 
-    void rethrow()
+    // An exception from a handler event, which failed the connection.
+    void rethrow() const
     {
-        if (failure)
+        if (const auto failure = engine.handler_failure())
         {
             std::rethrow_exception(failure);
         }
     }
 
-    static int begin_headers(wire::session*, const wire::frame* frame, void* pointer)
+    void on_headers_begin(int32_t id, wire::stream& state, wire::block_kind kind)
     {
-        return callback(
-            pointer,
-            [&](session& self)
+        if (server && kind == wire::block_kind::request)
+        {
+            state.opened = std::chrono::steady_clock::now();
+            const auto open = ++application_streams;
+            if (accepted >= bounds.max_requests_per_connection || open > bounds.max_concurrent_streams)
             {
-                auto& state = *frame->application;
-                if (self.server && frame->headers.cat == wire::hcat_request)
-                {
-                    state.opened = std::chrono::steady_clock::now();
-                    const auto open = ++self.application_streams;
-                    if (self.accepted >= self.bounds.max_requests_per_connection
-                        || open > self.bounds.max_concurrent_streams)
-                    {
-                        self.reset(frame->hd.stream_id, state, wire::refused_stream);
-                        return;
-                    }
-                    ++self.accepted;
-                    state.request.version = "HTTP/2";
-                }
-                state.decoded_bytes = 0;
-                state.trailer_block = frame->headers.cat == wire::hcat_headers && (self.server || state.final_status);
-                if (!self.server && !state.trailer_block)
-                {
-                    state.response.headers.clear();
-                    state.response.status = 0;
-                    state.response.version = "HTTP/2";
-                    state.response.content_type.clear();
-                }
+                reset(id, state, wire::refused_stream);
+                return;
             }
-        );
+            ++accepted;
+            state.request.version = "HTTP/2";
+        }
+        state.decoded_bytes = 0;
+        state.trailer_block = kind == wire::block_kind::headers && (server || state.final_status);
+        if (!server && !state.trailer_block)
+        {
+            state.response.headers.clear();
+            state.response.status = 0;
+            state.response.version = "HTTP/2";
+            state.response.content_type.clear();
+        }
     }
 
     void store_header(int32_t id, stream_state& state, auto& field)
@@ -849,291 +803,266 @@ struct session
         }
     }
 
+    // Decoded fields, or with HPACK's borrowed views a request's fields.
     template <class Fields>
-    static int header(wire::session*, const wire::frame* frame, Fields& decoded, std::size_t list_size, void* pointer)
+    void on_fields(int32_t id, wire::stream& state, Fields& decoded, std::size_t list_size)
     {
-        return callback(
-            pointer,
-            [&](session& self)
+        if (state.resetting)
+        {
+            return;
+        }
+        if (list_size > bounds.max_header_bytes - state.header_bytes
+            || decoded.size() > bounds.max_header_fields - state.header_fields)
+        {
+            reset(id, state, wire::protocol_error);
+            return;
+        }
+        state.header_bytes += list_size;
+        state.header_fields += decoded.size();
+        for (auto& field : decoded)
+        {
+            store_header(id, state, field);
+            if (state.resetting)
             {
-                const auto id = frame->hd.stream_id;
-                auto& state = *frame->application;
-                if (state.resetting)
-                {
-                    return;
-                }
-                if (list_size > self.bounds.max_header_bytes - state.header_bytes
-                    || decoded.size() > self.bounds.max_header_fields - state.header_fields)
-                {
-                    self.reset(id, state, wire::protocol_error);
-                    return;
-                }
-                state.header_bytes += list_size;
-                state.header_fields += decoded.size();
-                for (auto& field : decoded)
-                {
-                    self.store_header(id, state, field);
-                    if (state.resetting)
-                    {
-                        break;
-                    }
-                }
+                break;
             }
-        );
+        }
     }
 
-    static int data(wire::session*, uint8_t, int32_t id, const uint8_t* bytes, size_t size, void* pointer)
+    void on_data(int32_t id, wire::stream& state, std::string_view bytes)
     {
-        return callback(
-            pointer,
-            [&](session& self)
+        const auto size = bytes.size();
+        auto& body = server ? state.request.body : state.response.body;
+        const bool too_large = state.flow ? !state.flow->accepts(size) : size > bounds.max_body_bytes - body.size();
+        const bool buffer_full = server && !state.flow && size > bounds.max_buffered_body_bytes - buffered;
+        if (state.resetting || too_large || buffer_full
+            || (!server && !state.connect_request && state.response.status == 205 && size != 0))
+        {
+            engine.consume_connection(size);
+            if (!state.resetting)
             {
-                auto& state = self.streams().at(id);
-                auto& body = self.server ? state.request.body : state.response.body;
-                const bool too_large =
-                    state.flow ? !state.flow->accepts(size) : size > self.bounds.max_body_bytes - body.size();
-                const bool buffer_full =
-                    self.server && !state.flow && size > self.bounds.max_buffered_body_bytes - self.buffered;
-                if (state.resetting || too_large || buffer_full
-                    || (!self.server && !state.connect_request && state.response.status == 205 && size != 0))
-                {
-                    check(wire::consume_connection(self.native, size));
-                    if (!state.resetting)
-                    {
-                        self.reset(
-                            id,
-                            state,
-                            buffer_full && !too_large && !state.incoming_complete ? wire::refused_stream
-                                                                                  : wire::protocol_error
-                        );
-                    }
-                    return;
-                }
-                if (state.flow)
-                {
-                    state.flow->append(bytes, size);
-                    return;
-                }
-                body.append(reinterpret_cast<const char*>(bytes), size);
-                if (self.server)
-                {
-                    self.buffered += size;
-                    state.buffered += size;
-                }
-                check(wire::consume_connection(self.native, size));
-                check(wire::consume_stream(self.native, id, size));
+                reset(
+                    id,
+                    state,
+                    buffer_full && !too_large && !state.incoming_complete ? wire::refused_stream : wire::protocol_error
+                );
             }
-        );
+            return;
+        }
+        if (state.flow)
+        {
+            state.flow->append(reinterpret_cast<const uint8_t*>(bytes.data()), size);
+            return;
+        }
+        body.append(bytes);
+        if (server)
+        {
+            buffered += size;
+            state.buffered += size;
+        }
+        engine.consume_connection(size);
+        engine.consume_stream(id, size);
     }
 
-    static int frame(wire::session*, const wire::frame* frame, void* pointer)
+    void on_settings(bool acknowledgment)
     {
-        return callback(
-            pointer,
-            [&](session& self)
-            {
-                if (frame->hd.type == wire::settings)
-                {
-                    if ((frame->hd.flags & wire::flag_ack) != 0)
-                    {
-                        self.settings_acknowledged = true;
-                    }
-                    else
-                    {
-                        self.peer_settings = true;
-                    }
-                }
-                if (frame->hd.type == wire::goaway)
-                {
-                    self.goaway = true;
-                    self.peer_error = frame->goaway.error_code;
-                }
-                if (frame->hd.type == wire::rst_stream)
-                {
-                    const auto found = self.streams().find(frame->hd.stream_id);
-                    if (found != self.streams().end() && found->second.flow && !found->second.resetting
-                        && found->second.flow->tunneled)
-                    {
-                        found->second.flow->failure = std::make_exception_ptr(
-                            std::system_error(std::make_error_code(std::errc::connection_reset), "HTTP/2 tunnel reset")
-                        );
-                    }
-                    return;
-                }
-                if (frame->hd.type != wire::headers && frame->hd.type != wire::data)
-                {
-                    return;
-                }
-                auto& state = *frame->application;
-                if (state.resetting)
-                {
-                    return;
-                }
-                if (self.server && frame->hd.type == wire::headers && frame->headers.cat == wire::hcat_request)
-                {
-                    state.request.connection = self.dispatch->connection;
-                    if (state.authority_default_port
-                        && state.authority_default_port
-                               != (self.dispatch->connection && self.dispatch->connection->secure ? 443 : 80))
-                    {
-                        auto info = std::make_shared<http::connection_info>(
-                            self.dispatch->connection ? *self.dispatch->connection : http::connection_info{}
-                        );
-                        info->authority_default_port = state.authority_default_port;
-                        state.request.connection = std::move(info);
-                    }
-                    if (state.request.method == "CONNECT" && state.request.connect_protocol.empty())
-                    {
-                        if (state.authority_index == std::string_view::npos
-                            || !http::http_url::valid_connect_authority(
-                                state.request.headers[state.authority_index].value
-                            ))
-                        {
-                            self.reset(frame->hd.stream_id, state, wire::protocol_error);
-                            return;
-                        }
-                        state.request.target = state.request.headers[state.authority_index].value;
-                    }
-                    self.first_head_timer.cancel();
-                    http::join_cookie_fields(state.request.headers);
-                    state.flow = self.dispatch->select(
-                        state.request,
-                        self.bounds.max_streamed_body_bytes,
-                        self.bounds.max_body_bytes
-                    );
-                    if (state.flow || state.request.method == "CONNECT")
-                    {
-                        self.ready.push_back(frame->hd.stream_id);
-                    }
-                }
-                if (!self.server && frame->hd.type == wire::headers)
-                {
-                    if (state.job && !state.trailer_block)
-                    {
-                        if (state.final_status)
-                        {
-                            state.job->finish_informational();
-                        }
-                        else if (!state.job->report_informational(state.response))
-                        {
-                            self.reset(frame->hd.stream_id, state, wire::enhance_your_calm);
-                            return;
-                        }
-                    }
-                    if (state.flow && state.final_status && !state.trailer_block)
-                    {
-                        if (state.request.method == "CONNECT" && state.response.status < 300)
-                        {
-                            state.flow->accept_tunnel();
-                        }
-                        if (state.flow->response_head->try_send(state.response) != send_status::sent)
-                        {
-                            self.reset(frame->hd.stream_id, state, wire::enhance_your_calm);
-                        }
-                    }
-                }
-                if ((frame->hd.flags & wire::flag_end_stream) != 0)
-                {
-                    state.incoming_complete = true;
-                    if (state.flow)
-                    {
-                        state.flow->end_input();
-                    }
-                    else if (self.server && !frame->application->connect_request)
-                    {
-                        self.ready.push_back(frame->hd.stream_id);
-                    }
-                }
-            }
-        );
+        if (acknowledgment)
+        {
+            settings_acknowledged = true;
+        }
+        else
+        {
+            peer_settings = true;
+        }
     }
 
-    static int closed(wire::session*, int32_t id, wire::stream& state, uint32_t error, void* pointer)
+    void on_goaway(uint32_t error)
     {
-        return callback(
-            pointer,
-            [&](session& self)
+        goaway = true;
+        peer_error = error;
+    }
+
+    void on_peer_reset(int32_t id)
+    {
+        const auto found = streams().find(id);
+        if (found != streams().end() && found->second.flow && !found->second.resetting && found->second.flow->tunneled)
+        {
+            found->second.flow->failure = std::make_exception_ptr(
+                std::system_error(std::make_error_code(std::errc::connection_reset), "HTTP/2 tunnel reset")
+            );
+        }
+    }
+
+    void on_headers_end(int32_t id, wire::stream& state, wire::block_kind kind, bool end_stream)
+    {
+        if (state.resetting)
+        {
+            return;
+        }
+        if (server && kind == wire::block_kind::request)
+        {
+            state.request.connection = dispatch->connection;
+            if (state.authority_default_port
+                && state.authority_default_port != (dispatch->connection && dispatch->connection->secure ? 443 : 80))
             {
-                if (self.server && state.opened == std::chrono::steady_clock::time_point{})
+                auto info = std::make_shared<http::connection_info>(
+                    dispatch->connection ? *dispatch->connection : http::connection_info{}
+                );
+                info->authority_default_port = state.authority_default_port;
+                state.request.connection = std::move(info);
+            }
+            if (state.request.method == "CONNECT" && state.request.connect_protocol.empty())
+            {
+                if (state.authority_index == std::string_view::npos
+                    || !http::http_url::valid_connect_authority(state.request.headers[state.authority_index].value))
                 {
-                    return; // The initial field section never reached the application.
+                    reset(id, state, wire::protocol_error);
+                    return;
                 }
-                const auto tunnel_failure = state.flow ? state.flow->failure : std::exception_ptr{};
-                if (!self.server)
+                state.request.target = state.request.headers[state.authority_index].value;
+            }
+            first_head_timer.cancel();
+            http::join_cookie_fields(state.request.headers);
+            state.flow = dispatch->select(state.request, bounds.max_streamed_body_bytes, bounds.max_body_bytes);
+            if (state.flow || state.request.method == "CONNECT")
+            {
+                ready.push_back(id);
+            }
+        }
+        if (!server)
+        {
+            if (state.job && !state.trailer_block)
+            {
+                if (state.final_status)
                 {
-                    if (tunnel_failure || error != wire::no_error || !state.incoming_complete || !state.final_status)
+                    state.job->finish_informational();
+                }
+                else if (!state.job->report_informational(state.response))
+                {
+                    reset(id, state, wire::enhance_your_calm);
+                    return;
+                }
+            }
+            if (state.flow && state.final_status && !state.trailer_block)
+            {
+                if (state.request.method == "CONNECT" && state.response.status < 300)
+                {
+                    state.flow->accept_tunnel();
+                }
+                // A client's streaming flow gets its response channel when it is created.
+                // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
+                if (state.flow->response_head->try_send(state.response) != send_status::sent)
+                {
+                    reset(id, state, wire::enhance_your_calm);
+                }
+            }
+        }
+        if (end_stream)
+        {
+            end_input(id, state);
+        }
+    }
+
+    void on_end_stream(int32_t id, wire::stream& state)
+    {
+        if (!state.resetting)
+        {
+            end_input(id, state);
+        }
+    }
+
+    void end_input(int32_t id, wire::stream& state)
+    {
+        state.incoming_complete = true;
+        if (state.flow)
+        {
+            state.flow->end_input();
+        }
+        else if (server && !state.connect_request)
+        {
+            ready.push_back(id);
+        }
+    }
+
+    void on_close(int32_t id, wire::stream& state, uint32_t error)
+    {
+        if (server && state.opened == std::chrono::steady_clock::time_point{})
+        {
+            return; // The initial field section never reached the application.
+        }
+        const auto tunnel_failure = state.flow ? state.flow->failure : std::exception_ptr{};
+        if (!server)
+        {
+            if (tunnel_failure || error != wire::no_error || !state.incoming_complete || !state.final_status)
+            {
+                const bool refusal = error == wire::refused_stream && !state.final_status;
+                auto failure =
+                    refusal
+                        ? std::make_exception_ptr(http::request_refused("HTTP/2 request refused"))
+                        : std::make_exception_ptr(http::stream_failure("HTTP/2 stream reset or incomplete response"));
+                if (state.job)
+                {
+                    if (!state.job->done)
                     {
-                        const bool refused = error == wire::refused_stream && !state.final_status;
-                        auto failure = refused
-                                           ? std::make_exception_ptr(http::request_refused("HTTP/2 request refused"))
-                                           : std::make_exception_ptr(
-                                                 http::stream_failure("HTTP/2 stream reset or incomplete response")
-                                             );
-                        if (state.job)
+                        if (refusal && !goaway && !state.flow)
                         {
-                            if (!state.job->done)
-                            {
-                                if (refused && !self.goaway && !state.flow)
-                                {
-                                    state.job->outgoing.body = std::move(state.outgoing);
-                                    state.job->refuse(failure);
-                                }
-                                else
-                                {
-                                    state.job->fail(tunnel_failure ? tunnel_failure : failure);
-                                }
-                            }
-                        }
-                        else if (error == wire::refused_stream && self.goaway)
-                        {
-                            self.refused = std::move(failure);
+                            state.job->outgoing.body = std::move(state.outgoing);
+                            state.job->refuse(failure);
                         }
                         else
                         {
-                            std::rethrow_exception(failure);
+                            state.job->fail(tunnel_failure ? tunnel_failure : failure);
                         }
                     }
-                    else if (state.job)
-                    {
-                        state.job->complete(std::move(state.response));
-                    }
-                    else
-                    {
-                        self.responses.at(state.result_index) = std::move(state.response);
-                    }
-                    ++self.completed;
                 }
-                if (self.dispatch && error != wire::no_error)
+                else if (error == wire::refused_stream && goaway)
                 {
-                    self.dispatch->cancel(id);
+                    refused = std::move(failure);
                 }
-                self.buffered -= std::exchange(state.buffered, 0);
-                if (state.flow)
+                else
                 {
-                    if (!self.server || tunnel_failure || error != wire::no_error)
-                    {
-                        state.flow->close();
-                    }
-                    if (error == wire::no_error && !tunnel_failure && !state.resetting
-                        && (self.server ? !state.flow->finished : !state.flow->input.empty()))
-                    {
-                        // Wire completion and delivery to the coroutine are distinct events.
-                        state.wire_closed = true;
-                        self.lingering.emplace(id, std::move(static_cast<stream_state&>(state)));
-                        return;
-                    }
-                    self.discard_input(state);
+                    std::rethrow_exception(failure);
                 }
-                std::erase(self.ready, id);
-                --self.application_streams;
             }
-        );
+            else if (state.job)
+            {
+                state.job->complete(std::move(state.response));
+            }
+            else
+            {
+                responses.at(state.result_index) = std::move(state.response);
+            }
+            ++completed;
+        }
+        if (dispatch && error != wire::no_error)
+        {
+            dispatch->cancel(id);
+        }
+        buffered -= std::exchange(state.buffered, 0);
+        if (state.flow)
+        {
+            if (!server || tunnel_failure || error != wire::no_error)
+            {
+                state.flow->close();
+            }
+            if (error == wire::no_error && !tunnel_failure && !state.resetting
+                && (server ? !state.flow->finished : !state.flow->input.empty()))
+            {
+                // Wire completion and delivery to the coroutine are distinct events.
+                state.wire_closed = true;
+                lingering.emplace(id, std::move(static_cast<stream_state&>(state)));
+                return;
+            }
+            discard_input(state);
+        }
+        std::erase(ready, id);
+        --application_streams;
     }
 
     void discard_input(stream_state& stream)
     {
         auto& flow = *stream.flow;
-        check(wire::consume_connection(native, std::exchange(flow.credit, 0) + flow.input.size()));
+        engine.consume_connection(std::exchange(flow.credit, 0) + flow.input.size());
         flow.input.clear();
     }
 
@@ -1141,10 +1070,10 @@ struct session
     {
         if (const auto credit = std::exchange(stream.flow->credit, 0))
         {
-            check(wire::consume_connection(native, credit));
+            engine.consume_connection(credit);
             if (!stream.wire_closed)
             {
-                check(wire::consume_stream(native, id, credit));
+                engine.consume_stream(id, credit);
             }
         }
     }
@@ -1162,7 +1091,7 @@ struct session
 
     void reset(int32_t id, stream_state& stream, uint32_t code)
     {
-        check(wire::submit_rst_stream(native, wire::flag_none, id, code));
+        engine.submit_reset(id, code);
         stream.resetting = true;
         if (dispatch)
         {
@@ -1180,7 +1109,7 @@ struct session
     void finish_data(int32_t id, stream_state& stream)
     {
         (void)stream;
-        wire::mark_data_finished(native, id);
+        engine.mark_data_finished(id);
     }
 
     void finish_stream_data(int32_t id, stream_state& stream)
@@ -1207,7 +1136,7 @@ struct session
 
     bool blocked_output() const
     {
-        return wire::output_blocked(native);
+        return engine.output_blocked();
     }
 
     static bool has_response_data(const wire::stream& stream)
@@ -1225,74 +1154,56 @@ struct session
     // Response data waits for the connection's flow-control window.
     bool awaits_connection_credit() const
     {
-        return wire::get_remote_window_size(native) <= 0 && wire::credit_starved(native);
+        return engine.connection_send_window() <= 0 && engine.credit_starved();
     }
 
-    static std::ptrdiff_t provide(
-        wire::session* native,
-        int32_t id,
-        uint8_t* buffer,
-        size_t length,
-        uint32_t* flags,
-        wire::data_source* source,
-        void* pointer
-    ) noexcept
+    wire::body_chunk provide(int32_t id, wire::stream& state, std::span<uint8_t> buffer)
     {
-        auto& self = *static_cast<session*>(pointer);
-        try
+        if (state.flow && state.flow->started)
         {
-            auto& state = *static_cast<stream_state*>(source->ptr);
-            if (state.flow && state.flow->started)
+            auto& flow = *state.flow;
+            if (flow.output.empty())
             {
-                auto& flow = *state.flow;
-                if (flow.output.empty())
+                if (!flow.write_finished)
                 {
-                    if (!flow.write_finished)
-                    {
-                        flow.deferred = true;
-                        return wire::err_deferred;
-                    }
-                    *flags |= wire::data_flag_eof;
-                    if (!state.trailers.empty())
-                    {
-                        *flags |= wire::data_flag_no_end_stream;
-                        check(wire::submit_trailer(native, id, std::move(state.trailers)));
-                    }
-                    return 0;
+                    flow.deferred = true;
+                    return {.status = wire::body_status::deferred};
                 }
-                const auto count = std::min(length, flow.output.size() - flow.offset);
-                // NOLINTNEXTLINE(bugprone-not-null-terminated-result): binary DATA payload
-                std::memcpy(buffer, flow.output.data() + flow.offset, count);
-                flow.offset += count;
-                if (flow.offset == flow.output.size())
-                {
-                    flow.release_output();
-                }
-                return static_cast<std::ptrdiff_t>(count);
+                return {.status = end_body(id, state)};
             }
-            const auto count = std::min(length, state.outgoing.size() - state.offset);
-            if (count)
+            const auto count = std::min(buffer.size(), flow.output.size() - flow.offset);
+            // NOLINTNEXTLINE(bugprone-not-null-terminated-result): binary DATA payload
+            std::memcpy(buffer.data(), flow.output.data() + flow.offset, count);
+            flow.offset += count;
+            if (flow.offset == flow.output.size())
             {
-                // NOLINTNEXTLINE(bugprone-not-null-terminated-result): binary DATA payload, not a C string
-                std::memcpy(buffer, state.outgoing.data() + state.offset, count);
+                flow.release_output();
             }
-            state.offset += count;
-            if (state.offset == state.outgoing.size())
-            {
-                *flags |= wire::data_flag_eof;
-                if (!state.trailers.empty())
-                {
-                    *flags |= wire::data_flag_no_end_stream;
-                    check(wire::submit_trailer(native, id, std::move(state.trailers)));
-                }
-            }
-            return static_cast<std::ptrdiff_t>(count);
+            return {.size = count};
         }
-        catch (...)
+        const auto count = std::min(buffer.size(), state.outgoing.size() - state.offset);
+        if (count)
         {
-            self.failure = std::current_exception();
-            return wire::err_callback_failure;
+            // NOLINTNEXTLINE(bugprone-not-null-terminated-result): binary DATA payload, not a C string
+            std::memcpy(buffer.data(), state.outgoing.data() + state.offset, count);
         }
+        state.offset += count;
+        if (state.offset == state.outgoing.size())
+        {
+            return {.size = count, .status = end_body(id, state)};
+        }
+        return {.size = count};
+    }
+
+    // The body has ended: the stream ends with it or with the trailers.
+    wire::body_status end_body(int32_t id, stream_state& state)
+    {
+        if (state.trailers.empty())
+        {
+            return wire::body_status::end;
+        }
+        engine.submit_trailer(id, std::move(state.trailers));
+        return wire::body_status::trailers;
     }
 
     void submit_batch(const std::string& authority, std::vector<http::request>& pending, const std::string& scheme)
@@ -1384,7 +1295,7 @@ struct session
         const bool streaming = job && job->flow;
         // Reserve the predicted client stream id so the provider's state has
         // a stable address before the first mem_send call.
-        const auto predicted = static_cast<int32_t>(wire::get_next_stream_id(native));
+        const auto predicted = static_cast<int32_t>(engine.next_stream_id());
         auto& state = streams()[predicted];
         ++application_streams;
         state.job = job;
@@ -1402,12 +1313,8 @@ struct session
         {
             state.sent_header_bytes += field.name.size() + field.value.size() + 32;
         }
-        wire::data_provider provider{};
-        provider.source.ptr = static_cast<stream_state*>(&state);
-        provider.read_callback = provide;
         const bool has_provider = streaming || !state.outgoing.empty() || !state.trailers.empty();
-        const auto id = wire::submit_request(native, std::move(fields.headers), has_provider ? &provider : nullptr);
-        check(id);
+        const auto id = engine.submit_request(std::move(fields.headers), {.provided = has_provider});
         if (streaming && state.flow->write_finished && state.flow->output.empty())
         {
             finish_stream_data(id, state);
@@ -1427,7 +1334,7 @@ struct session
         fields headers{{":status", std::to_string(result.status)}};
         add_headers(headers, result.headers, bounds, field_kind::response);
         check_combined_headers(headers, {}, bounds);
-        check(wire::submit_informational(native, id, headers));
+        engine.submit_informational(id, headers);
     }
 
     void respond(int32_t id, wire::stream& state, http::response& result, bool streaming = false)
@@ -1526,27 +1433,18 @@ struct session
             }
             state.sent_header_fields = headers.size();
         }
-        wire::data_provider provider{};
-        provider.source.ptr = static_cast<stream_state*>(&state);
-        provider.read_callback = provide;
-        const bool has_provider = !no_body && (streaming || !state.outgoing.empty() || !state.trailers.empty());
+        wire::body_source body{
+            .provided = !no_body && (streaming || !state.outgoing.empty() || !state.trailers.empty())
+        };
         if (!streaming && !state.outgoing.empty())
         {
-            provider.buffered = state.outgoing;
+            body.buffered = state.outgoing;
             if (!state.trailers.empty())
             {
-                check(wire::submit_trailer(native, id, std::move(state.trailers)));
+                engine.submit_trailer(id, std::move(state.trailers));
             }
         }
-        check(
-            wire::submit_response(
-                native,
-                id,
-                headers,
-                has_provider ? &provider : nullptr,
-                cacheable ? &cached_head.encoding : nullptr
-            )
-        );
+        engine.submit_response(id, headers, body, cacheable ? &cached_head.encoding : nullptr);
         if (!streaming && state.outgoing.empty())
         {
             finish_data(id, state);
@@ -1607,20 +1505,12 @@ struct session
 
     void receive(std::span<const char> input)
     {
-        const auto count = wire::mem_recv(native, reinterpret_cast<const uint8_t*>(input.data()), input.size());
+        engine.receive({input.data(), input.size()});
         if (protocol_failure() != wire::no_error)
         {
             return;
         }
         rethrow();
-        if (count < 0)
-        {
-            check(static_cast<int>(count));
-        }
-        if (static_cast<std::size_t>(count) != input.size())
-        {
-            throw http::protocol_error("incomplete HTTP/2 input consumption");
-        }
     }
 };
 
@@ -1666,7 +1556,7 @@ struct pump
     bool read_input()
     {
         bool progress = driver.progress();
-        if (!eof && driver.read_allowed() && wire::want_read(state.native))
+        if (!eof && driver.read_allowed() && state.engine.want_read())
         {
             for (unsigned attempt = 0; attempt < 4; ++attempt)
             {
@@ -1683,7 +1573,7 @@ struct pump
                 state.receive(*count);
                 progress = true;
                 if (count->size() < input.size() || state.protocol_failure() != wire::no_error
-                    || !wire::want_read(state.native))
+                    || !state.engine.want_read())
                 {
                     break;
                 }
@@ -1697,7 +1587,7 @@ struct pump
         bool progress = false;
         if (offset == output.size() && driver.write_allowed())
         {
-            wire::take_output(state.native, output);
+            state.engine.take_output(output);
             offset = 0;
         }
         if (offset < output.size() && driver.write_allowed())
@@ -1723,7 +1613,7 @@ struct pump
 
     bool drained() const
     {
-        return offset == output.size() && !wire::want_write(state.native) && driver.drained();
+        return offset == output.size() && !state.engine.want_write() && driver.drained();
     }
 };
 
@@ -1865,7 +1755,7 @@ task<std::vector<http::response>> exchange_impl(
                     }
                     if (state.completed == state.responses.size() && !terminating)
                     {
-                        check(wire::terminate_session(state.native, wire::no_error));
+                        state.engine.terminate(wire::no_error);
                         terminating = true;
                         continue;
                     }
@@ -1877,7 +1767,7 @@ task<std::vector<http::response>> exchange_impl(
                     {
                         throw http::protocol_error("HTTP/2 truncated response");
                     }
-                    if (!terminating && !wire::want_read(state.native) && pending.drained())
+                    if (!terminating && !state.engine.want_read() && pending.drained())
                     {
                         throw http::protocol_error("HTTP/2 peer ended session before responses completed");
                     }
@@ -1970,7 +1860,7 @@ task<void> pooled_impl(
                     }
                     if (!stream.resetting && std::exchange(flow.deferred, false))
                     {
-                        check(wire::resume_data(state.native, id));
+                        state.engine.resume_data(id);
                     }
                 }
             }
@@ -1981,7 +1871,7 @@ task<void> pooled_impl(
             // Retiring the last wire-closed stream can make GOAWAY ready without any more socket activity.
             if (pool.drain_requested && pool.jobs.empty() && state.application_streams == 0 && !terminating)
             {
-                check(wire::terminate_session(state.native, wire::no_error));
+                state.engine.terminate(wire::no_error);
                 terminating = true;
             }
             for (const auto& job : pool.jobs)
@@ -1990,12 +1880,12 @@ task<void> pooled_impl(
                 {
                     break;
                 }
-                if (!job->submitted && !job->done && !job->abandoned && wire::can_submit(state.native))
+                if (!job->submitted && !job->done && !job->abandoned && state.engine.can_submit())
                 {
                     job->submit(
                         [&]
                         {
-                            if (!job->outgoing.connect_protocol.empty() && !wire::extended_connect(state.native))
+                            if (!job->outgoing.connect_protocol.empty() && !state.engine.extended_connect())
                             {
                                 if (!state.peer_settings)
                                 {
@@ -2013,15 +1903,9 @@ task<void> pooled_impl(
             const bool progress = pending.step();
             if (pool.on_settings && state.peer_settings)
             {
-                const auto limit = []<class Engine>(const Engine* engine, std::size_t configured)
-                {
-                    if constexpr (requires { peer_concurrency_limit(engine); })
-                    {
-                        return std::min<std::size_t>(configured, peer_concurrency_limit(engine));
-                    }
-                    return configured;
-                }(state.native, bounds.max_concurrent_streams);
-                pool.observe_settings(limit, wire::extended_connect(state.native));
+                const auto limit =
+                    std::min<std::size_t>(bounds.max_concurrent_streams, state.engine.peer_concurrency_limit());
+                pool.observe_settings(limit, state.engine.extended_connect());
             }
             if (state.goaway)
             {
@@ -2030,7 +1914,7 @@ task<void> pooled_impl(
             }
             pool.refresh();
             if (pending.eof
-                || ((terminating || state.protocol_failure() != wire::no_error || !wire::want_read(state.native))
+                || ((terminating || state.protocol_failure() != wire::no_error || !state.engine.want_read())
                     && pending.drained()))
             {
                 break;
@@ -2216,7 +2100,7 @@ task<void> drive_server(
                     }
                     if (std::exchange(flow.deferred, false))
                     {
-                        check(wire::resume_data(state.native, id));
+                        state.engine.resume_data(id);
                     }
                 }
             }
@@ -2262,7 +2146,7 @@ task<void> drive_server(
                 if (due <= now)
                 {
                     // Idle past the limit: GOAWAY, then close once the output drains.
-                    check(wire::terminate_session(state.native, wire::no_error));
+                    state.engine.terminate(wire::no_error);
                     state.goaway = true;
                     progress = true;
                 }
@@ -2322,11 +2206,11 @@ task<void> drive_server(
             }
             else if (
                 window_stalled == std::chrono::steady_clock::time_point{}
-                || wire::sent_data_bytes(state.native) != window_sent
+                || state.engine.sent_data_bytes() != window_sent
             )
             {
                 window_stalled = now;
-                window_sent = wire::sent_data_bytes(state.native);
+                window_sent = state.engine.sent_data_bytes();
             }
             else if (now - window_stalled >= *state.send_timeout)
             {
@@ -2340,7 +2224,7 @@ task<void> drive_server(
                 }
                 if (!state.goaway)
                 {
-                    check(wire::terminate_session(state.native, wire::no_error));
+                    state.engine.terminate(wire::no_error);
                     state.goaway = true;
                 }
                 progress = true;
@@ -2368,7 +2252,7 @@ task<void> drive_server(
         }
         if (drain_due && !state.goaway)
         {
-            check(wire::terminate_session(state.native, wire::no_error));
+            state.engine.terminate(wire::no_error);
             state.goaway = true;
             progress = true;
         }
@@ -2421,14 +2305,12 @@ task<void> drive_server(
                 break;
             }
         }
-        else if (
-            (state.goaway || !wire::want_read(state.native)) && state.application_streams == 0 && pending.drained()
-        )
+        else if ((state.goaway || !state.engine.want_read()) && state.application_streams == 0 && pending.drained())
         {
             break;
         }
         if (!progress && state.send_timeout && !send_armed
-            && (pending.offset < pending.output.size() || !driver.drained() || wire::credit_starved(state.native)))
+            && (pending.offset < pending.output.size() || !driver.drained() || state.engine.credit_starved()))
         {
             send_armed = true;
             send_timer = dispatch.io.call_after(
@@ -2444,7 +2326,7 @@ task<void> drive_server(
         {
             co_await dispatch.io.yield();
         }
-        else if (!pending.eof && wire::want_read(state.native))
+        else if (!pending.eof && state.engine.want_read())
         {
             waiting = true;
             co_await wait_driver(dispatch.io, driver, &wake, false, &pending.timeout);
@@ -2468,8 +2350,7 @@ task<void> drive_server(
             for (auto& [id, stream] : state.streams())
             {
                 if (!stream.resetting && stream.flow && !stream.flow->output.empty()
-                    && (wire::get_remote_window_size(state.native) <= 0
-                        || wire::get_stream_remote_window_size(state.native, id) <= 0))
+                    && (state.engine.connection_send_window() <= 0 || state.engine.stream_send_window(id) <= 0))
                 {
                     state.reset(id, stream, wire::internal_error);
                     reset = true;

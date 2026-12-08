@@ -530,17 +530,18 @@ http::header_map qpack::decode(
     std::size_t field_count
 ) const
 {
-    http::header_map fields;
-    decode(
-        input,
-        reference,
-        bytes,
-        field_count,
-        &fields,
-        [](void* context, std::string_view name, std::string_view value, bool never_index)
-        { static_cast<http::header_map*>(context)->push_back({std::string(name), std::string(value), never_index}); }
-    );
-    return fields;
+    struct collect final : field_sink
+    {
+        http::header_map fields;
+
+        void field(std::string_view name, std::string_view value, bool never_index) override
+        {
+            fields.push_back({std::string(name), std::string(value), never_index});
+        }
+    } sink;
+
+    decode(input, reference, bytes, field_count, sink);
+    return std::move(sink.fields);
 }
 
 void qpack::decode(
@@ -548,8 +549,7 @@ void qpack::decode(
     prefix reference,
     std::size_t bytes,
     std::size_t field_count,
-    void* user,
-    field_visitor visit
+    field_sink& sink
 ) const
 {
     constexpr auto code = error_code::decompression;
@@ -649,7 +649,7 @@ void qpack::decode(
             throw error(error_code::field_limit);
         }
         bytes -= value.size();
-        visit(user, name, value, never_index);
+        sink.field(name, value, never_index);
     }
     if (largest_reference != reference.required)
     {

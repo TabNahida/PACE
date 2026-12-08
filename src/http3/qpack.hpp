@@ -45,15 +45,25 @@ public:
     void advance_encoder(std::size_t bytes);
     prefix read_prefix(std::string_view& input) const;
     http::header_map decode(std::string_view input, prefix reference, std::size_t bytes, std::size_t field_count) const;
-    using field_visitor = void (*)(void*, std::string_view, std::string_view, bool);
-    // Field views are valid only during the visit. A section is complete after its last reference is checked.
+
+    // Receives the fields of a section as decode() reads them.
+    class field_sink
+    {
+    public:
+        // The views are valid only during the call.
+        virtual void field(std::string_view name, std::string_view value, bool never_index) = 0;
+
+    protected:
+        ~field_sink() = default;
+    };
+
+    // A section is complete after its last reference is checked.
     void decode(
         std::string_view input,
         prefix reference,
         std::size_t bytes,
         std::size_t field_count,
-        void* user,
-        field_visitor visit
+        field_sink& sink
     ) const;
     std::string encode(
         std::uint64_t stream,

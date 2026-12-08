@@ -1988,39 +1988,56 @@ namespace
 {
 using pace::http3::wire::append_frame;
 using pace::http3::wire::body_chunk;
-using pace::http3::wire::callbacks;
 using pace::http3::wire::connection_error;
 using pace::http3::wire::engine;
 using pace::http3::wire::stream_id;
 using pace::http3::wire::write_varint;
 
-struct wire_callbacks
+struct wire_events
 {
     std::string large = std::string(128 * 1024, 'a');
     std::string_view small = "ok";
     std::vector<std::pair<stream_id, std::uint64_t>> resets;
 
-    callbacks get()
+    void on_headers(stream_id, pace::http::header_map&&, bool)
     {
-        return {
-            [](void*, stream_id, pace::http::header_map&&, bool) {},
-            [](void*, stream_id, std::string_view data) { return data.size(); },
-            [](void*, stream_id) {},
-            [](void*, stream_id, std::size_t) {},
-            [](void* state, stream_id id, std::uint64_t code)
-            { static_cast<wire_callbacks*>(state)->resets.emplace_back(id, code); },
-            [](void*, stream_id) {},
-            [](void*, stream_id, std::size_t) {},
-            [](void* state, stream_id id)
-            {
-                auto& self = *static_cast<wire_callbacks*>(state);
-                return body_chunk{id == 4 ? std::string_view(self.large) : self.small, nullptr, true};
-            }
-        };
+    }
+
+    std::size_t on_data(stream_id, std::string_view data)
+    {
+        return data.size();
+    }
+
+    void on_end_stream(stream_id)
+    {
+    }
+
+    void on_output_consumed(stream_id, std::size_t)
+    {
+    }
+
+    void on_reset(stream_id id, std::uint64_t code)
+    {
+        resets.emplace_back(id, code);
+    }
+
+    void on_goaway(stream_id)
+    {
+    }
+
+    void on_credit(stream_id, std::size_t)
+    {
+    }
+
+    body_chunk provide(stream_id id)
+    {
+        return {id == 4 ? std::string_view(large) : small, nullptr, true};
     }
 };
 
-std::uint64_t frame_error_for(engine& conn, stream_id id, std::string_view input)
+using wire_engine = engine<wire_events>;
+
+std::uint64_t frame_error_for(wire_engine& conn, stream_id id, std::string_view input)
 {
     try
     {
@@ -2050,19 +2067,19 @@ void priority_update(std::string& output, std::uint64_t id, std::string_view val
 TEST_CASE("HTTP/3 DATAGRAM requires both SETTINGS and rejects a value greater than one")
 {
     using namespace pace::http3::wire;
-    wire_callbacks calls;
+    wire_events calls;
     for (const bool local : {false, true})
     {
         for (const bool peer : {false, true})
         {
-            engine conn(true, {}, &calls, calls.get(), local);
+            wire_engine conn(true, {}, calls, local);
             conn.bind({3, 7, 11});
             CHECK_FALSE(conn.datagrams());
             (void)conn.read(2, bytes({0, 4, 2, 0x33, static_cast<std::uint8_t>(peer)}), false);
             CHECK(conn.datagrams() == (local && peer));
         }
     }
-    engine conn(true, {}, &calls, calls.get());
+    wire_engine conn(true, {}, calls);
     conn.bind({3, 7, 11});
     CHECK(frame_error_for(conn, 2, bytes({0, 4, 2, 0x33, 2})) == settings_error);
 }
@@ -2279,8 +2296,8 @@ TEST_CASE("HTTP/3 rejects a datagram associated with a byte-only extended CONNEC
 TEST_CASE("HTTP/3 ignores delayed priorities for retired requests and validates future IDs")
 {
     using namespace pace::http3::wire;
-    wire_callbacks calls;
-    engine conn(true, {}, &calls, calls.get());
+    wire_events calls;
+    wire_engine conn(true, {}, calls);
     conn.bind({3, 7, 11});
     conn.peer_bidi_limit(100);
     const auto request = request_head();
@@ -2304,8 +2321,8 @@ TEST_CASE("HTTP/3 ignores delayed priorities for retired requests and validates 
 TEST_CASE("HTTP/3 gives a low urgency response a turn during high urgency output")
 {
     using namespace pace::http3::wire;
-    wire_callbacks calls;
-    engine conn(true, {}, &calls, calls.get());
+    wire_events calls;
+    wire_engine conn(true, {}, calls);
     conn.bind({3, 7, 11});
     conn.peer_bidi_limit(64);
     auto control = bytes({0, 4, 0});
@@ -2348,8 +2365,8 @@ TEST_CASE("HTTP/3 gives a low urgency response a turn during high urgency output
 TEST_CASE("HTTP/3 rejects HEADERS in an established CONNECT tunnel")
 {
     using namespace pace::http3::wire;
-    wire_callbacks calls;
-    engine conn(true, {}, &calls, calls.get());
+    wire_events calls;
+    wire_engine conn(true, {}, calls);
     conn.bind({3, 7, 11});
     conn.peer_bidi_limit(64);
     const auto request = bytes({1, 14, 0, 0, 0xcf, 0x50, 9}) + "localhost";
@@ -2363,21 +2380,21 @@ TEST_CASE("HTTP/3 rejects HEADERS in an established CONNECT tunnel")
 TEST_CASE("HTTP/3 push identifier errors agree across engines")
 {
     using namespace pace::http3::wire;
-    wire_callbacks calls;
-    engine server(true, {}, &calls, calls.get());
+    wire_events calls;
+    wire_engine server(true, {}, calls);
     server.bind({3, 7, 11});
     CHECK(frame_error_for(server, 2, bytes({0, 4, 0, 0xd, 1, 1, 0xd, 1})) == no_error);
     CHECK(frame_error_for(server, 2, bytes({0})) == id_error);
-    engine client(false, {}, &calls, calls.get());
+    wire_engine client(false, {}, calls);
     client.bind({2, 6, 10});
     CHECK(frame_error_for(client, 3, bytes({1})) == id_error);
-    engine cancelled(true, {}, &calls, calls.get());
+    wire_engine cancelled(true, {}, calls);
     cancelled.bind({3, 7, 11});
     CHECK(frame_error_for(cancelled, 2, bytes({0, 4, 0, 3, 1, 0})) == id_error);
-    engine trailing(true, {}, &calls, calls.get());
+    wire_engine trailing(true, {}, calls);
     trailing.bind({3, 7, 11});
     CHECK(frame_error_for(trailing, 2, bytes({0, 4, 0, 0xd, 2, 0, 0})) == frame_error);
-    engine settings(true, {}, &calls, calls.get());
+    wire_engine settings(true, {}, calls);
     settings.bind({3, 7, 11});
     CHECK(frame_error_for(settings, 2, bytes({0, 4, 4, 0x21, 0, 0x21, 1})) == settings_error);
 }
@@ -2428,10 +2445,10 @@ TEST_CASE("HTTP/3 server WebSocket abort sends H3_REQUEST_CANCELLED")
 TEST_CASE("HTTP/3 stops decoding a field section at the configured decoded limit")
 {
     using namespace pace::http3::wire;
-    wire_callbacks calls;
+    wire_events calls;
     pace::http3::limits bounds;
     bounds.max_header_bytes = 4096;
-    engine conn(true, bounds, &calls, calls.get());
+    wire_engine conn(true, bounds, calls);
     conn.bind({3, 7, 11});
     conn.peer_bidi_limit(64);
     const auto request = request_head();
@@ -2603,8 +2620,8 @@ TEST_CASE("HTTP/3 rejects outgoing trailers on a successful CONNECT")
 TEST_CASE("HTTP/3 keeps the encoder static when its dynamic table is disabled")
 {
     using namespace pace::http3::wire;
-    wire_callbacks calls;
-    engine conn(true, {.max_dynamic_table_bytes = 0}, &calls, calls.get());
+    wire_events calls;
+    wire_engine conn(true, {.max_dynamic_table_bytes = 0}, calls);
     conn.bind({3, 7, 11});
     conn.peer_bidi_limit(64);
     (void)conn.read(2, bytes({0, 4, 5, 1, 0x50, 0, 7, 1}), false);

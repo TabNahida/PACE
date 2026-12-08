@@ -196,11 +196,12 @@ bool datagrams_negotiated(Transport& transport)
     return quic::detail::driver::datagrams_negotiated(transport);
 }
 
+// The HTTP/3 engine's handler: the application side of one connection.
 struct session
 {
     limits bounds;
     bool datagrams;
-    wire::engine engine;
+    wire::engine<session> engine;
     bool server;
     std::optional<int64_t> goaway;
     http::http_dispatch* dispatch = nullptr;
@@ -243,13 +244,7 @@ struct session
     session(bool is_server, limits value, bool enable_datagrams)
         : bounds(validate_limits(value))
         , datagrams(enable_datagrams)
-        , engine(
-              is_server,
-              bounds,
-              this,
-              {headers, data, end_stream, consumed_output, schedule_reset, shutdown, credit, provide, incoming_request},
-              enable_datagrams
-          )
+        , engine(is_server, bounds, *this, enable_datagrams)
         , server(is_server)
     {
     }
@@ -467,9 +462,10 @@ struct session
         ++reset_count;
     }
 
-    static void schedule_reset(void* pointer, wire::stream_id id, std::uint64_t code)
+    // A stream error the engine found.
+    void on_reset(wire::stream_id id, std::uint64_t code)
     {
-        static_cast<session*>(pointer)->queue_reset(id, code, code != wire::internal_error);
+        queue_reset(id, code, code != wire::internal_error);
     }
 
     void queue_reset(wire::stream_id id, std::uint64_t code, bool peer_induced)
@@ -699,38 +695,35 @@ struct session
         state.content_length = length;
     }
 
-    static void incoming_request(void* pointer, wire::stream_id id, wire::decoded_request& head)
+    void on_request(wire::stream_id id, wire::decoded_request& head)
     {
-        auto& self = *static_cast<session*>(pointer);
-        if (self.resets.contains(id))
+        if (resets.contains(id))
         {
             return;
         }
-        if (self.accepted >= self.bounds.max_requests_per_connection
-            || self.request_slots >= self.bounds.max_concurrent_streams)
+        if (accepted >= bounds.max_requests_per_connection || request_slots >= bounds.max_concurrent_streams)
         {
             throw wire::stream_error{wire::request_rejected};
         }
-        auto& stream = self.streams.try_emplace(id, true).first->second;
+        auto& stream = streams.try_emplace(id, true).first->second;
         stream.slot = true;
-        ++self.request_slots;
-        self.decode_request(stream, head);
+        ++request_slots;
+        decode_request(stream, head);
         stream.datagram_semantics = stream.request.connect_protocol == "connect-udp";
-        ++self.accepted;
-        self.highest_accepted = std::max(id, self.highest_accepted);
-        if (!self.handoff && self.accepted == self.bounds.max_requests_per_connection)
+        ++accepted;
+        highest_accepted = std::max(id, highest_accepted);
+        if (!handoff && accepted == bounds.max_requests_per_connection)
         {
-            self.draining = true;
+            draining = true;
         }
-        if (self.dispatch)
+        if (dispatch)
         {
-            stream.flow =
-                self.dispatch->select(stream.request, self.bounds.max_streamed_body_bytes, self.bounds.max_body_bytes);
+            stream.flow = dispatch->select(stream.request, bounds.max_streamed_body_bytes, bounds.max_body_bytes);
             if (stream.flow)
             {
                 if (!stream.request.connect_protocol.empty())
                 {
-                    stream.flow->datagrams = std::make_shared<http::detail::datagram_inbox>(self.dispatch->io);
+                    stream.flow->datagrams = std::make_shared<http::detail::datagram_inbox>(dispatch->io);
                     stream.flow->datagrams->on_accept = [flow = stream.flow.get()]
                     {
                         auto input = std::exchange(flow->input, {});
@@ -742,28 +735,27 @@ struct session
                             flow->datagrams->end_input();
                         }
                     };
-                    self.bind_datagrams(id, *stream.flow->datagrams);
+                    bind_datagrams(id, *stream.flow->datagrams);
                 }
-                self.ready.push_back(id);
+                ready.push_back(id);
             }
         }
     }
 
-    static void headers(void* pointer, wire::stream_id id, fields&& block, bool trailers)
+    void on_headers(wire::stream_id id, fields&& block, bool trailers)
     {
-        auto& self = *static_cast<session*>(pointer);
-        if (self.resets.contains(id))
+        if (resets.contains(id))
         {
             return;
         }
-        auto& stream = self.streams.at(id);
-        self.decode_head(stream, std::move(block), trailers);
+        auto& stream = streams.at(id);
+        decode_head(stream, std::move(block), trailers);
         if (!trailers && stream.final_status && stream.flow)
         {
             if (stream.request.method == "CONNECT" && stream.response.status < 300)
             {
                 stream.tunnel = true;
-                self.engine.establish_tunnel(id);
+                engine.establish_tunnel(id);
             }
             auto& response_head = stream.flow->response_head;
             if (response_head)
@@ -785,14 +777,13 @@ struct session
         }
     }
 
-    static std::size_t data(void* pointer, wire::stream_id id, std::string_view bytes)
+    std::size_t on_data(wire::stream_id id, std::string_view bytes)
     {
-        auto& self = *static_cast<session*>(pointer);
-        if (self.resets.contains(id))
+        if (resets.contains(id))
         {
             return 0;
         }
-        auto& state = self.streams.at(id);
+        auto& state = streams.at(id);
         if (state.no_body || (state.content_length && bytes.size() > *state.content_length - state.received))
         {
             throw wire::stream_error{wire::message_error};
@@ -812,7 +803,7 @@ struct session
                 }
                 return bytes.size();
             }
-            if (!self.server)
+            if (!server)
             {
                 // A failed CONNECT response can carry ordinary HTTP content. open_datagrams reports its status.
                 return bytes.size();
@@ -827,27 +818,26 @@ struct session
             state.flow->append(reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size());
             return 0;
         }
-        auto& body = self.server ? state.request.body : state.response.body;
-        if (bytes.size() > self.bounds.max_body_bytes - body.size()
-            || bytes.size() > self.bounds.max_buffered_body_bytes - self.buffered)
+        auto& body = server ? state.request.body : state.response.body;
+        if (bytes.size() > bounds.max_body_bytes - body.size()
+            || bytes.size() > bounds.max_buffered_body_bytes - buffered)
         {
             throw wire::stream_error{wire::excessive_load};
         }
         body.append(bytes);
         state.buffered += bytes.size();
-        self.buffered += bytes.size();
+        buffered += bytes.size();
         return bytes.size();
     }
 
-    static void end_stream(void* pointer, wire::stream_id id)
+    void on_end_stream(wire::stream_id id)
     {
-        auto& self = *static_cast<session*>(pointer);
-        if (self.resets.contains(id))
+        if (resets.contains(id))
         {
             return;
         }
-        auto& state = self.streams.at(id);
-        if ((!self.server && !state.final_status) || (state.content_length && state.received != *state.content_length))
+        auto& state = streams.at(id);
+        if ((!server && !state.final_status) || (state.content_length && state.received != *state.content_length))
         {
             throw wire::stream_error{wire::message_error};
         }
@@ -863,30 +853,29 @@ struct session
                 throw wire::stream_error{wire::message_error};
             }
         }
-        else if (self.server)
+        else if (server)
         {
-            self.ready.push_back(id);
+            ready.push_back(id);
         }
         else if (!state.job)
         {
-            self.responses.at(state.result_index) = std::move(state.response);
+            responses.at(state.result_index) = std::move(state.response);
             state.buffered = 0; // The batch result is still resident until the call completes.
-            ++self.completed;
+            ++completed;
         }
         else if (state.output_body().empty() && state.trailers.empty())
         {
             // There is no upload to finish. The driver still owns the stream
             // and waits for send completion before closing the connection.
             state.job->complete(std::move(state.response));
-            self.buffered -= std::exchange(state.buffered, 0);
+            buffered -= std::exchange(state.buffered, 0);
         }
     }
 
-    static void consumed_output(void* pointer, wire::stream_id id, std::size_t bytes)
+    void on_output_consumed(wire::stream_id id, std::size_t bytes)
     {
-        auto& self = *static_cast<session*>(pointer);
-        auto found = self.streams.find(id);
-        if (found != self.streams.end() && found->second.flow && found->second.flow->offset)
+        auto found = streams.find(id);
+        if (found != streams.end() && found->second.flow && found->second.flow->offset)
         {
             auto& flow = *found->second.flow;
             if (bytes > flow.offset)
@@ -901,21 +890,25 @@ struct session
         }
     }
 
-    static void shutdown(void* pointer, wire::stream_id id)
+    void on_goaway(wire::stream_id id)
     {
-        auto& self = *static_cast<session*>(pointer);
-        self.peer_goaway = true;
-        if (!self.server)
+        peer_goaway = true;
+        if (!server)
         {
-            self.goaway = id;
+            goaway = id;
         }
     }
 
-    static void credit(void* pointer, wire::stream_id id, std::size_t bytes)
+    void on_credit(wire::stream_id id, std::size_t bytes)
     {
-        auto& self = *static_cast<session*>(pointer);
-        const auto found = self.transports.find(id);
-        if (bytes && found != self.transports.end())
+        credit(id, bytes);
+    }
+
+    // Returns consumed stream bytes to the peer's flow-control credit.
+    void credit(wire::stream_id id, std::size_t bytes)
+    {
+        const auto found = transports.find(id);
+        if (bytes && found != transports.end())
         {
             quic::detail::driver::credit(found->second.stream, bytes);
         }
@@ -1076,10 +1069,9 @@ struct session
         }
     }
 
-    static wire::body_chunk provide(void* pointer, wire::stream_id id)
+    wire::body_chunk provide(wire::stream_id id)
     {
-        auto& self = *static_cast<session*>(pointer);
-        auto& state = self.streams.at(id);
+        auto& state = streams.at(id);
         if (state.reset_pending)
         {
             return {};
@@ -1091,19 +1083,19 @@ struct session
             {
                 if (state.tunnel && !flow.outgoing_trailers.empty())
                 {
-                    self.queue_reset(id, wire::frame_unexpected, false);
+                    queue_reset(id, wire::frame_unexpected, false);
                     return {};
                 }
                 try
                 {
-                    auto remaining = self.bounds;
+                    auto remaining = bounds;
                     remaining.max_header_bytes -= state.sent_header_bytes;
                     remaining.max_header_fields -= state.sent_header_fields;
                     add_headers(state.trailers, flow.outgoing_trailers, remaining, true);
                 }
                 catch (const std::exception&)
                 {
-                    self.queue_reset(id, wire::message_error, false);
+                    queue_reset(id, wire::message_error, false);
                     return {};
                 }
                 return {{}, state.trailers.empty() ? nullptr : &state.trailers, true};
@@ -1714,7 +1706,7 @@ struct session
                     if (found->second.flow)
                     {
                         auto& flow = *found->second.flow;
-                        credit(this, id, std::exchange(flow.credit, 0) + flow.input.size());
+                        credit(id, std::exchange(flow.credit, 0) + flow.input.size());
                     }
                     if (found->second.job && !found->second.job->done)
                     {
@@ -2095,7 +2087,7 @@ task<bool> run_server(
                         continue;
                     }
                     auto& flow = *stream.flow;
-                    session::credit(&state, id, std::exchange(flow.credit, 0));
+                    state.credit(id, std::exchange(flow.credit, 0));
                     while (!flow.informational.empty())
                     {
                         state.inform(id, flow.informational.front());
@@ -2351,7 +2343,7 @@ static task<void> drive_pool_impl(
                 const auto& [id, stream] = *it++;
                 if (stream.flow)
                 {
-                    session::credit(&state, id, std::exchange(stream.flow->credit, 0));
+                    state.credit(id, std::exchange(stream.flow->credit, 0));
                     if (std::exchange(stream.flow->resume, false) && std::exchange(stream.flow->deferred, false))
                     {
                         state.engine.resume(id);
