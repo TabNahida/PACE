@@ -118,15 +118,17 @@
   advertise `reset_stream_at`, the new `stream::reset_at(code, reliable_size)` resets the sending direction while
   still delivering the first `reliable_size` bytes, a peer's RESET_STREAM_AT delivers those bytes before
   `peer_reset()` reports it, and `connection_base::reset_stream_at_supported()` tells whether the peer accepts it.
-- QUIC fixes left over from 1.0. An ACK-only packet stamps its ACK Delay as the socket takes it, and an ACK sealed
-  before the writer blocked is sent anew, so the peer's RTT estimate no longer counts the time an ACK waited in the
-  send queue. A connection's first CONNECTION_CLOSE joins a full transmit queue. A PATH_RESPONSE queued on a port
-  the client stopped using still leaves before the port closes. An ACK that names a packet whose asynchronous write
-  is still in progress settles it only once the write has left, and closes the connection with
-  `PROTOCOL_VIOLATION` if the write fails. After the UDP writer was blocked, pacing, the probe timeout and RTT
-  samples count from the moment the waiting datagrams leave, and no probe timeout runs while the writer waits. On
-  Linux with io_uring, a full socket send buffer returns to the writer, which checks the congestion window again
-  before it retries.
+- QUIC fixes left over from 1.0. An ACK-only packet stamps its ACK Delay as the socket takes it, in a two-byte field
+  that holds about 131 ms (an ACK that waits longer is built anew), and a 1-RTT ACK sealed before the writer blocked
+  is sent anew, so the peer's RTT estimate no longer counts the time an ACK waited in the send queue. A connection's
+  first CONNECTION_CLOSE joins a full transmit queue. A PATH_RESPONSE queued on a port the client stopped using
+  still leaves, alone, before the port closes. An ACK that names a packet whose asynchronous write is still in
+  progress settles it only once the write has left, and closes the connection with `PROTOCOL_VIOLATION` if the
+  write fails or would block. After the UDP writer was blocked, pacing, the probe timeout and RTT samples count from
+  the moment the waiting datagrams leave. No probe timeout runs while the writer waits; on a multipath connection a
+  path whose socket stays unwritable for three probe timeouts fails and its data moves to the others. On Linux with
+  io_uring, a full socket send buffer returns to the writer, which checks the congestion window again before it
+  retries.
 - Resetting a QUIC stream with data queued or in flight no longer walks every queued and in-flight packet: its share
   of the send buffer returns at once, and its frames are dropped when they come up for sending or retransmission.
 

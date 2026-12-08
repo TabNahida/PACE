@@ -705,8 +705,7 @@ TEST_CASE("a PATH_RESPONSE queued on a QUIC client's retired port still leaves")
     test.net.settle();
     // The response leaves on the tuple its challenge arrived on; the stale data behind it does not.
     CHECK(sent_since(test.net, old->local, resumed) == 1);
-    // The port is released once its writer has nothing left to do.
-    test.net.run_for(2s);
+    // The port is released as soon as its writer has nothing left to do.
     CHECK_FALSE(test.client_node->retires(*old));
     REQUIRE(transfer(test.net, test.client, test.server, 20'000));
 }
@@ -1317,4 +1316,118 @@ TEST_CASE("a QUIC peer that changes the error code of a stream reset violates ST
     test.client->enqueue(kind::application, wire::encode(wire::reset_stream_frame{out->data->id, 2, data.size()}));
     REQUIRE(test.net.run_until([&] { return !test.server->open; }));
     CHECK(transport_error(test.server->failure) == 5);
+}
+
+TEST_CASE("a QUIC writer stall ends with one burst also when the datagram that waited carried a stale ACK")
+{
+    pair test;
+    REQUIRE(test.handshake());
+    REQUIRE(transfer(test.net, test.client, test.server, 300'000));
+    auto& c = *test.client;
+    const auto port = test.client_node->port;
+    auto& writer = test.client_node->writer_of(port);
+    // Two PINGs draw an immediate ACK, sealed into the idle queue; it is the datagram the blocked writer takes and
+    // waits on. When the writer resumes the ACK is dropped as stale, and the stall must still end as if a datagram
+    // had left.
+    test.net.run_for(50ms);
+    writer.blocked = true;
+    elicit(test.net, *test.server, 2);
+    test.net.run_for(12ms);
+    REQUIRE(c.stalled_since != core::never);
+    auto out = open_stream(test.client);
+    REQUIRE(out);
+    const auto data = pattern(2'000'000, 6);
+    std::size_t offset = 0;
+    test.net.run_until(
+        [&]
+        {
+            offset = write_some(*out, data, offset);
+            return false;
+        },
+        200ms
+    );
+    REQUIRE(c.stalled_since != core::never);
+    test.net.record = true;
+    const auto resumed = test.net.now();
+    test.client_node->unblock(port);
+    test.net.settle();
+    const auto burst = sent_at(test.net, client_address, resumed);
+    MESSAGE("datagrams at the end of the stall: " << burst);
+    CHECK(burst <= 13);
+    CHECK(c.stalled_since == core::never);
+    // What waited counts as sent now, for the probe timer, RTT samples and loss detection.
+    REQUIRE_FALSE(c.spaces[2].sent.empty());
+    CHECK(std::ranges::all_of(c.spaces[2].sent, [&](const auto& entry) { return entry.second.time >= resumed; }));
+    CHECK(c.spaces[2].last_sent >= resumed);
+}
+
+TEST_CASE("multipath QUIC fails a path whose writer stays blocked and moves its data to the others")
+{
+    multipath_pair test;
+    const auto id = test.id;
+    REQUIRE(transfer(test.net, test.client, test.server, 100'000));
+    // The extra path's socket never becomes writable again: without a bound on the stall, its queued and in-flight
+    // data would wait forever while path 0 keeps the connection alive.
+    test.client_node->writer_of(test.extra).blocked = true;
+    const auto received = transfer(test.net, test.client, test.server, 300'000, 60s);
+    REQUIRE(received);
+    CHECK(*received == pattern(300'000, 300'000));
+    CHECK(test.client->paths.at(id).abandoned);
+    CHECK(test.client->open);
+    CHECK(test.server->open);
+}
+
+TEST_CASE("an ACK for a QUIC packet the socket then refused to take is a protocol violation")
+{
+    pair test;
+    REQUIRE(test.handshake());
+    test.net.run_for(200ms);
+    const auto port = test.client_node->port;
+    // The write completes later, as with a completion-based socket: the packet is submitted, not yet sent.
+    test.client_node->writer_of(port).completion = 40ms;
+    auto out = open_stream(test.client);
+    REQUIRE(out);
+    const auto data = pattern(1000, 8);
+    REQUIRE(write_some(*out, data, 0, false) == data.size());
+    auto& c = *test.client;
+    REQUIRE(test.net.run_until([&] { return !c.spaces[2].submitting.empty(); }, 1s));
+    const auto number = c.spaces[2].submitting.front();
+    wire::ack_frame forged;
+    forged.ranges = {{number, number}};
+    c.ack<false>(kind::application, forged, true);
+    REQUIRE(c.spaces[2].acked_submitting.size() == 1);
+    // The socket then reports that it would block: the datagram the ACK named never left.
+    core::queued_packet deferred{};
+    deferred.level = kind::application;
+    deferred.number = number;
+    deferred.generation = c.send_generation;
+    c.output_deferred(deferred, 0);
+    CHECK(c.spaces[2].acked_submitting.empty());
+    CHECK_FALSE(c.open);
+    CHECK(transport_error(c.failure) == 10);
+    CHECK(out->data->acknowledged == 0);
+}
+
+TEST_CASE("two QUIC RESET_STREAM frames with different codes keep the first one")
+{
+    pair test;
+    REQUIRE(test.handshake());
+    auto out = open_stream(test.client);
+    REQUIRE(out);
+    const auto data = pattern(1000, 4);
+    REQUIRE(write_some(*out, data, 0, false) == data.size());
+    // RFC 9000 does not forbid it; only draft-ietf-quic-reliable-stream-reset does, once RESET_STREAM_AT is used.
+    test.client->enqueue(kind::application, wire::encode(wire::reset_stream_frame{out->data->id, 1, data.size()}));
+    test.client->enqueue(kind::application, wire::encode(wire::reset_stream_frame{out->data->id, 2, data.size()}));
+    std::shared_ptr<core::stream_state> in;
+    REQUIRE(test.net.run_until(
+        [&]
+        {
+            in = in ? in : accept_stream(test.server);
+            return in && in->data->peer_reset;
+        }
+    ));
+    test.net.run_for(100ms);
+    CHECK(in->data->peer_reset == 1U);
+    CHECK(test.server->open);
 }

@@ -305,7 +305,7 @@ bool holds_response(const local_port& port)
 {
     return std::ranges::any_of(
         port.packets,
-        [](const outgoing_packet& packet) { return packet.quic && packet.quic->purpose == packet_probe::validation; }
+        [](const outgoing_packet& packet) { return packet.quic && packet.quic->response; }
     );
 }
 } // namespace
@@ -331,7 +331,8 @@ void endpoint::release_retired()
     const auto time = now();
     for (auto it = retiring.begin(); it != retiring.end();)
     {
-        if (it->second > time && (it->first->writing || holds_response(*it->first)))
+        const auto& port = *it->first;
+        if (it->second > time && (holds_response(port) || (port.writing && !port.packets.empty())))
         {
             ++it;
             continue;
@@ -380,8 +381,7 @@ bool endpoint::live(outgoing_packet& packet, const local_port& socket, bool subm
     {
         return false;
     }
-    if (!holds(socket)
-        && (!packet.quic || packet.quic->purpose != packet_probe::validation || retiring.empty() || !retires(socket)))
+    if (!holds(socket) && (!packet.quic || !packet.quic->response || retiring.empty() || !retires(socket)))
     {
         return false;
     }
@@ -424,10 +424,12 @@ bool endpoint::live(outgoing_packet& packet, const local_port& socket, bool subm
                 return false;
             }
         }
-        // An ACK sealed before the writer stalled; one still unsealed takes its ACK Delay now.
+        // A 1-RTT ACK sealed before the writer stalled, once the handshake is confirmed: handshake flights keep
+        // their packets. An ACK still unsealed takes its ACK Delay now.
         const bool unsealed = quic.restamp && !quic.restamp->sealed;
-        if ((quic.ack_path && !unsealed && quic.stalls != c->recovery_for(id).stalls)
-            || (unsealed && !c->stamp_ack(packet)))
+        const bool stale = quic.ack_path && !unsealed && quic.level == kind::application && c->confirmed
+                           && quic.stalls != c->recovery_for(id).stalls;
+        if (stale || (unsealed && !c->stamp_ack(packet)))
         {
             return false;
         }

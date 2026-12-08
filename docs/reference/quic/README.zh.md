@@ -1,4 +1,4 @@
-<!-- source-hash: 50f54ec1f7dd -->
+<!-- source-hash: c2e8c8fbe25f -->
 # QUIC
 
 [English](README.md) · [参考](../README.zh.md)
@@ -203,7 +203,9 @@ using listener_type = pace::quic::basic_listener<standby>;
 两种策略都优先使用对端标记为可用的路径。`connection.set_path_backup(id, true)` 请求**对端**将路径作为备用，
 传入 `false` 可重新通告为可用。自定义调度器接收非空的 `std::span<const sched::path_candidate>`，返回候选路径 ID。
 
-已有其他已验证路径时，连续三次探测超时且未收到确认、本地套接字故障或对端发来 PATH_ABANDON 都可触发切换。
+已有其他已验证路径时，连续三次探测超时且未收到确认、本地套接字故障、套接字连续三个探测超时周期都不可写，
+或对端发来 PATH_ABANDON，都可触发切换。路径的套接字不可写期间，由于它排队的包都还没发出，其探测计时器暂停；在连接
+唯一的路径上，它会一直等到套接字可写，或由空闲超时关闭连接。
 尚未确认的可靠帧会在存活路径上重传。如果最后一条已验证路径失效时备用路径仍在验证，排队的流数据会等到收到匹配的挑战响应后再发送。
 等待期间，`validated_paths()` 返回空列表，原有验证期限仍然有效。
 已发出的 DATAGRAM 不重传。可用 `validated_paths()` 查询存活路径。

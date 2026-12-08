@@ -241,7 +241,7 @@ void connection_state::receive_stream(
     std::optional<std::uint64_t> reset,
     bool early,
     buffer* single_frame,
-    std::uint64_t reliable
+    std::optional<std::uint64_t> reliable
 )
 {
     const bool ours = (id & 1) == server();
@@ -280,14 +280,17 @@ void connection_state::receive_stream(
     }
     if (reset)
     {
-        // A later reset of the same stream may lower its Reliable Size but not change its error code
-        // (draft-ietf-quic-reliable-stream-reset-11, Section 5.2).
+        // Once a RESET_STREAM_AT is involved, a later reset of the same stream may lower its Reliable Size but not
+        // change its error code (draft-ietf-quic-reliable-stream-reset-11, Section 5.2). RFC 9000 alone does not
+        // forbid two RESET_STREAM frames with different codes: the first one counts.
+        s->reset_at_received |= reliable.has_value();
         const auto code = s->peer_reset ? s->peer_reset : s->pending_reset;
-        if (code && *code != *reset)
+        if (s->reset_at_received && code && *code != *reset)
         {
             throw wire::error(5, "QUIC stream reset with another error code");
         }
-        const auto keep = std::min(reliable, s->reset_at.value_or(reliable));
+        const auto delivered = reliable.value_or(0);
+        const auto keep = std::min(delivered, s->reset_at.value_or(delivered));
         if (!s->receive_reset && keep > s->delivered && !s->reset && !s->read_stopped && !s->released)
         {
             // The application reads the first `keep` bytes before it hears of the reset.

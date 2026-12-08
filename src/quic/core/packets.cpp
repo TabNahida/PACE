@@ -137,7 +137,7 @@ bool connection_state::send_packet(
     packet_probe purpose,
     stamp pacing_time,
     std::optional<std::uint32_t> ack_path,
-    std::optional<std::size_t> ack_delay_field
+    std::optional<ack_delay_slot> ack_delay
 )
 {
     std::optional<path_view> surviving;
@@ -400,11 +400,13 @@ bool connection_state::send_packet(
                 traced_body.assign(body.begin(), body.end());
             }
         }
-        if (ack_delay_field && level == kind::application && !content && !closing && !socket->transformed)
+        if (ack_delay && level == kind::application && !content && !closing && !socket->transformed)
         {
-            // Into an idle queue the packet leaves now; behind others endpoint::live() stamps and seals it.
-            const bool wide = *ack_delay_field != std::numeric_limits<std::size_t>::max();
-            restamp = ack_stamp{s.largest_time, key_epoch, header_size, wide ? header_size + *ack_delay_field : 0};
+            // Into an idle queue the packet leaves now; behind others endpoint::live() stamps and seals it. The
+            // largest acknowledged time is the frame's own space's: after path zero is abandoned, `s` is another.
+            const bool wide = ack_delay->offset != std::numeric_limits<std::size_t>::max();
+            restamp =
+                ack_stamp{ack_delay->largest_time, key_epoch, header_size, wide ? header_size + ack_delay->offset : 0};
             restamp->sealed = !wide || (!socket->writing && socket->packets.empty());
         }
         if (!restamp || restamp->sealed)
@@ -449,6 +451,8 @@ bool connection_state::send_packet(
         on_candidate,
         (content && purpose != packet_probe::pto) || purpose == packet_probe::mtu,
         restamp,
+        purpose == packet_probe::validation && !payload.empty()
+            && payload.front() == std::byte{wire::path_response_frame::first},
         r.stalls
     };
     bool filtered = false;
@@ -621,7 +625,11 @@ bool connection_state::stamp_ack(outgoing_packet& packet)
     const auto now = this->now();
     // ACK Delay in units of 2^3 microseconds, the ack_delay_exponent this endpoint advertises.
     const auto waited = std::max(micros::zero(), std::chrono::duration_cast<micros>(now - deferred.largest_time));
-    const auto units = std::min<std::uint64_t>(static_cast<std::uint64_t>(waited.count()) / 8, 0x3fff);
+    const auto units = static_cast<std::uint64_t>(waited.count()) / 8;
+    if (units > 0x3fff)
+    {
+        return false; // Past the two-byte field: the ACK is built anew with a field that holds its delay.
+    }
     auto& data = packet.data;
     data[deferred.delay_field] = static_cast<std::byte>(0x40 | (units >> 8));
     data[deferred.delay_field + 1] = static_cast<std::byte>(units & 0xff);
@@ -1095,7 +1103,7 @@ template bool connection_state::send_packet<false>(
     packet_probe,
     stamp,
     std::optional<std::uint32_t>,
-    std::optional<std::size_t>
+    std::optional<ack_delay_slot>
 );
 template bool connection_state::send_packet<true>(
     kind,
@@ -1106,7 +1114,7 @@ template bool connection_state::send_packet<true>(
     packet_probe,
     stamp,
     std::optional<std::uint32_t>,
-    std::optional<std::size_t>
+    std::optional<ack_delay_slot>
 );
 template void connection_state::receive<false>(const wire::header&, bytes, path_view);
 template void connection_state::receive<true>(const wire::header&, bytes, path_view);

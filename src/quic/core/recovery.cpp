@@ -224,7 +224,8 @@ buffer packet_space::ack_frame(
     wire::varint(result, it->second);
     if (delay_field)
     {
-        // A two-byte varint holds up to 131 ms, past any max_ack_delay a peer counts (RFC 9002, Section 5.3).
+        // A two-byte varint holds up to 16383 units, about 131 ms: past any max_ack_delay a peer counts (RFC 9002,
+        // Section 5.3). endpoint::live() builds a longer-waiting ACK anew rather than cap it.
         *delay_field = result.size();
         wire::integer(result, 2, 0x4000 | std::min<std::uint64_t>(static_cast<std::uint64_t>(delay) / 8, 0x3fff));
     }
@@ -678,6 +679,12 @@ void connection_state::resume_output(packet_space& s, std::uint32_t id, stamp no
     schedule();
 }
 
+stamp connection_state::stall_limit(std::uint32_t id) const
+{
+    const auto since = recovery_for(id).stalled_since;
+    return since == never ? never : since + 3 * pto(true, id);
+}
+
 void connection_state::output_deferred(const queued_packet& packet, std::uint32_t id)
 {
     if (packet.generation < send_space_generation)
@@ -688,6 +695,14 @@ void connection_state::output_deferred(const queued_packet& packet, std::uint32_
     if (packet.generation != send_generation)
     {
         s.skip(packet.number); // Retry keeps the packet number but invalidates the write.
+        return;
+    }
+    if (const auto acked = std::ranges::find(s.acked_submitting, packet.number); acked != s.acked_submitting.end())
+    {
+        // The socket did not take the datagram an ACK named: the peer acknowledged a packet that never left.
+        s.acked_submitting.erase(acked);
+        std::erase(s.submitting, packet.number);
+        fail(std::make_exception_ptr(wire::error(10, "QUIC ACK for an unsent packet")));
         return;
     }
     auto& awaiting = s.awaiting_send;
@@ -714,6 +729,11 @@ void connection_state::output_deferred(const queued_packet& packet, std::uint32_
 
 void connection_state::output_finished(const queued_packet& packet, std::uint32_t id, output_result result)
 {
+    // A retired port is released once its writer has finished what it queued.
+    if (!owner->retiring.empty())
+    {
+        owner->release_retired();
+    }
     auto& r = recovery_for(id);
     if (packet.paced)
     {
@@ -723,11 +743,15 @@ void connection_state::output_finished(const queued_packet& packet, std::uint32_
             schedule();
         }
     }
-    if (r.stalled_since != never)
+    if (r.stalled_since != never && open && packet.generation == send_generation)
     {
-        // The writer gave the packet up rather than submit it: it no longer waits.
+        // The writer gave the packet up rather than submit it, a stale ACK for example: it no longer waits, and
+        // what waited behind it leaves now.
+        resume_output(id ? application_space(id) : space(packet.level), id, now());
+    }
+    else if (r.stalled_since != never)
+    {
         r.stalled_since = never;
-        schedule();
     }
     if (!open || packet.generation < send_space_generation)
     {
@@ -1336,13 +1360,15 @@ void connection_state::flush()
             // writer, its ACK Delay is written as the socket takes it, into a field wide enough for any wait.
             const auto& port = *primary_port();
             const bool restamp = level == kind::application && !port.transformed;
-            const bool behind = restamp && (port.writing || !port.packets.empty());
-            std::size_t delay_field = std::numeric_limits<std::size_t>::max();
+            // An ACK that has already waited most of the field's 131 ms takes its delay now, in a minimal field.
+            const bool behind = restamp && (port.writing || !port.packets.empty())
+                                && now - s.largest_time < std::chrono::milliseconds(100);
+            ack_delay_slot slot{.largest_time = s.largest_time};
             auto frame = s.ack_frame(
                 now,
                 level == kind::application && multipath() ? std::optional<std::uint32_t>(0) : std::nullopt,
                 level == kind::initial ? initial_payload_limit() : std::numeric_limits<std::size_t>::max(),
-                behind ? &delay_field : nullptr
+                behind ? &slot.offset : nullptr
             );
             if (send_packet<tracing>(
                     level,
@@ -1353,7 +1379,7 @@ void connection_state::flush()
                     packet_probe::none,
                     never,
                     0,
-                    restamp ? std::optional<std::size_t>(delay_field) : std::nullopt
+                    restamp ? std::optional<ack_delay_slot>(slot) : std::nullopt
                 ))
             {
                 s.sent_ack();
@@ -1563,11 +1589,16 @@ void connection_state::refresh()
                  p.recovery.ecn_deadline,
                  mtu_deadline(id),
                  p.packets.loss_at,
+                 stall_limit(id),
                  p.recovery.pending_pto || p.recovery.stalled_since != never
                      ? never
                      : probe_time(p.packets, pto(true, id), p.recovery.backoff)}
             );
         }
+    }
+    if (has_validated_extra())
+    {
+        when = std::min(when, stall_limit(0));
     }
     const bool output_available = (!output_blocked && !zero_abandoned) || has_validated_extra();
     const bool can_send = output_available && send_retry_at == never;
@@ -1755,6 +1786,12 @@ void connection_state::timeout()
             if (s.loss_at <= now)
             {
                 detect_loss<tracing>(s, now, id);
+            }
+            if (stall_limit(id) <= now && has_alternative(id))
+            {
+                // A writer that cannot write for three probe timeouts fails the path; the others carry its data.
+                retire_data_path(id, "socket_error");
+                return;
             }
             if (r.pending_pto || r.stalled_since != never || probe_time(s, pto(true, id), r.backoff) > now)
             {

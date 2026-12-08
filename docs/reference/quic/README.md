@@ -243,7 +243,9 @@ Call `connection.set_path_backup(id, true)` to request backup treatment **at the
 `std::span<const sched::path_candidate>` and returns a candidate ID.
 
 With a validated alternative, three consecutive probe timeouts without acknowledgment, a local socket
-failure, or a peer PATH_ABANDON can move traffic off the failed path. Outstanding reliable frames can
+failure, a socket that stays unwritable for three probe timeouts, or a peer PATH_ABANDON can move traffic off the
+failed path. While a path's socket is unwritable its probe timer waits, since nothing it queued has left; on a
+connection's only path it waits until the socket drains or the idle timeout closes the connection. Outstanding reliable frames can
 be retransmitted on the survivor. If the last validated path fails while a backup is being validated,
 queued stream data waits for the matching challenge response. During that wait, `validated_paths()` is empty
 and the original validation deadline still applies.

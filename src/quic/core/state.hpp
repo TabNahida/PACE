@@ -227,6 +227,8 @@ struct stream_buffer
     // while the application has not read that far; the reset then reaches it as peer_reset.
     std::uint64_t reliable_size{};
     std::optional<std::uint64_t> reset_code, reset_at, pending_reset;
+    // A RESET_STREAM_AT arrived: from then on a reset may not change its error code.
+    bool reset_at_received{};
     // Set from the configuration as the stream opens.
     receive_window window{std::uint64_t{256} * 1024, std::uint64_t{256} * 1024};
     std::optional<std::uint64_t> final_size, blocked_at, peer_reset, peer_stop;
@@ -529,7 +531,9 @@ struct path_recovery
     micros srtt{333000}, variance{166500}, minimum = micros::max(), latest{333000};
     std::size_t queued_bytes{};
     // Since when the socket writer has been waiting to write this path's datagrams (core_host reports it through
-    // output_deferred), or never. Meanwhile the probe timer stops: its datagrams have not left yet.
+    // output_deferred), or never. Meanwhile the probe timer stops: its datagrams have not left yet. On a multipath
+    // connection a stall of three probe timeouts fails the path when another one is usable
+    // (connection_state::stall_limit); on its only path a connection waits, bounded by its idle timeout.
     stamp stalled_since = never;
     // Stalls so far (see queued_packet::stalls).
     std::uint32_t stalls{};
@@ -567,12 +571,21 @@ struct multipath_route
 // Queued behind other datagrams or a busy writer it stays unsealed: endpoint::live() writes its ACK Delay and seals it
 // as the socket takes it. Sealed at once into an idle queue, it is dropped and sent anew if the writer then stalls
 // (queued_packet::stalls).
+// An ACK-only payload from packet_space::ack_frame(): the offset of its two-byte ACK Delay, or SIZE_MAX for a
+// minimal one, and when the largest packet it acknowledges arrived, in the space that frame acknowledges.
+struct ack_delay_slot
+{
+    std::size_t offset = std::numeric_limits<std::size_t>::max();
+    stamp largest_time{};
+};
+
 struct ack_stamp
 {
     // When the largest acknowledged packet arrived, and the keys the packet was built for.
     stamp largest_time{};
     std::uint64_t keys{};
-    // The packet's header size, and where its two-byte ACK Delay starts.
+    // The packet's header size, and where its two-byte ACK Delay starts. The field holds at most 16383 units of
+    // 8 microseconds, about 131 ms: a longer wait drops the packet, and its ACK is built anew.
     std::size_t header_size{}, delay_field{};
     bool sealed{};
 };
@@ -586,6 +599,8 @@ struct queued_packet
     packet_probe purpose{};
     bool paced{}, candidate{}, congestion_limited{};
     std::optional<ack_stamp> restamp{};
+    // A path validation packet that answers a PATH_CHALLENGE: the only packet a retired port still sends.
+    bool response{};
     // The path's writer stalls counted when the packet was built (path_recovery::stalls). A packet sealed with an ACK
     // before a stall reports an ACK Delay that ends before the wait: live() drops it, and its frames and ACK are sent
     // anew.
@@ -853,13 +868,14 @@ struct endpoint : std::enable_shared_from_this<endpoint>
     }
 
     // Ports no connection uses any more whose writer may still hold a PATH_RESPONSE: the response, and nothing else,
-    // leaves on the tuple its challenge arrived on (RFC 9000, Section 8.2.2) before the host releases the port, at
-    // the latest by the deadline beside it.
+    // leaves on the tuple its challenge arrived on (RFC 9000, Section 8.2.2) before the host releases the port, once
+    // its queue has emptied after the response or at the latest by the deadline beside it.
     std::vector<std::pair<port_ref, stamp>> retiring;
     // Releases a port the connections no longer use: at once when its writer is idle and holds no PATH_RESPONSE,
-    // else when the endpoint's timer finds it so, or at `deadline`.
+    // else when its writer has finished its queue (release_retired), or at `deadline`.
     void retire_port(port_ref, stamp deadline);
-    // Releases the retiring ports whose writers are done, or whose deadline has passed.
+    // Releases the retiring ports that hold no PATH_RESPONSE and whose writers are idle or have emptied their queue,
+    // and those whose deadline has passed. Each finished packet of a connection calls it while a port retires.
     void release_retired();
 
     // One received datagram, its ECN codepoint and, on a wildcard-bound port, the local address it reached.
@@ -1234,6 +1250,8 @@ struct connection_state
     // The writer of a path resumes after a stall: what waited leaves now, so pacing, the probe timer and the send
     // times of the waiting packets start from now.
     void resume_output(packet_space&, std::uint32_t id, stamp now);
+    // When a stall of path `id` fails it: three probe timeouts after it began, or never.
+    stamp stall_limit(std::uint32_t id) const;
     void output_deferred(const queued_packet&, std::uint32_t id);
     void output_finished(const queued_packet&, std::uint32_t id, output_result);
     std::uint64_t received_bytes{}, sent_bytes{};
@@ -1427,8 +1445,7 @@ struct connection_state
     void update_ack_frequency(stamp now);
     // A PTO probe that asks the peer to acknowledge at once, once it was asked to acknowledge less often.
     item immediate_probe(const item& probe) const;
-    // `ack_delay_field` marks an ACK-only 1-RTT payload from packet_space::ack_frame(): the offset of its two-byte
-    // ACK Delay, or SIZE_MAX for a minimal one (see ack_stamp).
+    // `ack_delay` marks an ACK-only 1-RTT payload (see ack_delay_slot and ack_stamp).
     template <bool tracing>
     bool send_packet(
         kind,
@@ -1439,7 +1456,7 @@ struct connection_state
         packet_probe purpose = packet_probe::none,
         stamp pacing_time = never,
         std::optional<std::uint32_t> ack_path = {},
-        std::optional<std::size_t> ack_delay_field = {}
+        std::optional<ack_delay_slot> ack_delay = {}
     );
     item enqueue(
         kind,
@@ -1480,7 +1497,7 @@ struct connection_state
         std::optional<std::uint64_t> reset,
         bool early,
         buffer* single_frame = nullptr,
-        std::uint64_t reliable = 0
+        std::optional<std::uint64_t> reliable = {}
     );
     void consumed(stream_buffer&, std::uint64_t);
     void release(stream_buffer&);
