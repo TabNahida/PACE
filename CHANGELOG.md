@@ -74,6 +74,16 @@
   connections uses 17–28% fewer user cycles per message (about 1,400 instead of 1,700) and serves 2–3% more
   requests per second. WebSocket echo of 64-byte messages uses 11–17% fewer user cycles, and over 8 connections
   serves 3–5% more round trips per second.
+- WebSocket messages cost less to receive and send. A message that `send()` has written lends its storage to the
+  next `receive()`, so an echo loop no longer allocates; an unfragmented binary frame of at least 4 KiB that is
+  whole in the read-ahead (and fills at least half of it) becomes the received message's storage, unmasked as it
+  moves, instead of being copied out; masking uses 16-byte vector operations (SSE2, NEON); and frame headers are
+  checked outside the receive coroutine. Over TCP a stream reads and writes the socket from its own coroutine frame
+  instead of awaiting `tcp::stream::read_some` and `write_all`, which it still uses with io_uring and for the rest
+  of a frame that one send does not take. A stream keeps at most one spare buffer per message type, no larger than
+  its read-ahead (68 KiB at most). On Linux (epoll, one server thread) echo of 64-byte messages uses 15–20% fewer
+  user cycles and 23–25% fewer instructions per message (about 2,250 cycles instead of 2,800 over 8 connections),
+  echo of 16 KiB messages a third fewer of each, and round trips per second rise 1–3%.
 - Completion backends (io_uring, IOCP) track submitted socket operations in a per-descriptor list instead of a
   hash multimap.
 - WebTransport over HTTP/3 (draft-ietf-webtrans-http3-17, compatible with drafts 15 and 16): the new

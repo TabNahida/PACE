@@ -999,6 +999,93 @@ TEST_CASE("control frames interleave with fragmented text")
     control_interleaving();
 }
 
+// Sizes around the masking blocks, the adoption threshold and the read-ahead's growth steps.
+constexpr std::array<std::size_t, 22> echo_sizes{0,   1,    3,    4,    5,    15,   16,    17,    63,    64,    65,
+                                                 127, 4095, 4096, 4097, 8179, 8192, 16384, 20000, 20472, 65535, 65536};
+// One frame larger than the socket buffers, so that a send takes it in parts.
+constexpr std::size_t echo_large = std::size_t{1024} * 1024;
+
+pace::task<void> echo_server(pace::tcp::listener& listener, completion& done)
+{
+    ws::stream socket(
+        co_await listener.accept(),
+        ws::role::server,
+        {.max_frame_bytes = echo_large, .max_message_bytes = echo_large}
+    );
+    co_await socket.accept();
+    while (auto value = co_await socket.receive())
+    {
+        co_await socket.send(std::move(*value));
+    }
+    done.finish();
+}
+
+pace::task<void> echo_client(pace::tcp::endpoint endpoint, completion& done)
+{
+    auto socket = co_await ws::upgrade(
+        co_await pace::tcp::connect(std::move(endpoint)),
+        "localhost",
+        "/",
+        {},
+        {.max_frame_bytes = echo_large, .max_message_bytes = echo_large}
+    );
+    const auto expect = [](const std::optional<ws::message>& value, ws::message_type type, const std::string& payload)
+    { return value && value->type() == type && ws_text(*value) == payload; };
+    // One message at a time, so that each echo reuses the storage of the one before.
+    for (int round = 0; round < 2; ++round)
+    {
+        for (const auto size : echo_sizes)
+        {
+            const auto bytes = boundary_payload(size);
+            co_await socket.send_binary(pace::as_bytes(bytes));
+            require(expect(co_await socket.receive(), ws::message_type::binary, bytes), "binary echo changed");
+            const auto text = text_payload(size);
+            co_await socket.send_text(text);
+            require(expect(co_await socket.receive(), ws::message_type::text, text), "text echo changed");
+        }
+    }
+    // Several messages in flight: frames that follow a large one arrive in the same read.
+    for (std::size_t first = 0; first + 3 <= echo_sizes.size(); first += 3)
+    {
+        for (std::size_t i = first; i < first + 3; ++i)
+        {
+            co_await socket.send_binary(pace::as_bytes(boundary_payload(echo_sizes[i])));
+        }
+        for (std::size_t i = first; i < first + 3; ++i)
+        {
+            require(
+                expect(co_await socket.receive(), ws::message_type::binary, boundary_payload(echo_sizes[i])),
+                "pipelined echo changed"
+            );
+        }
+    }
+    // A fragmented message, then one frame of a mebibyte each way.
+    const auto fragmented = boundary_payload(300000);
+    co_await socket.send_binary(pace::as_bytes(fragmented), 65536);
+    require(expect(co_await socket.receive(), ws::message_type::binary, fragmented), "fragmented echo changed");
+    const auto large = boundary_payload(echo_large);
+    co_await socket.send_binary(pace::as_bytes(large));
+    require(expect(co_await socket.receive(), ws::message_type::binary, large), "large echo changed");
+    require(co_await socket.close_gracefully(1000, {}, 1s), "echo close handshake incomplete");
+    done.finish();
+}
+
+void echo_exchange()
+{
+    pace::io_context io;
+    pace::tcp::listener listener(io, {"127.0.0.1", 0});
+    completion done{io};
+    io.spawn(echo_server(listener, done));
+    io.spawn(echo_client(listener.local_endpoint(), done));
+    io.run();
+    require(done.count == 2, "echo exchange incomplete");
+}
+
+TEST_CASE("echoed messages of every size keep their bytes while their storage is reused")
+{
+    echo_exchange();
+}
+
 TEST_CASE("read-ahead preserves bytes across frame and buffer boundaries")
 {
     buffered_boundaries();
