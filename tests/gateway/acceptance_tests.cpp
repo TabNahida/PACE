@@ -1120,7 +1120,9 @@ TEST_CASE("Gateway reverse proxy preserves Host and adds Forwarded and X-Forward
                             h3_fresh,
                             "h3 to HTTP/1.1"
                         );
+#ifdef PACE_HAS_HTTP2
                         expect_identity(co_await h3.request(spoofed("/h2/who")), "HTTP/2", h3_fresh, "h3 to HTTP/2");
+#endif
                         expect_identity(co_await h3.request(spoofed("/h3/who")), "HTTP/3", h3_fresh, "h3 to HTTP/3");
                         co_await h3.close_gracefully();
 #endif
