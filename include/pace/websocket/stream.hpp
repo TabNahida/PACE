@@ -129,10 +129,11 @@ inline constexpr bool stream_transport =
 } // namespace detail
 
 /// An RFC 6455 WebSocket over an owned, connected `tcp::stream`, handshaken `tls::stream` or proxy stream, or over an
-/// HTTP/2 or HTTP/3 extended CONNECT stream (`tunneled_stream`, which has no handshake() or accept(): the HTTP layer
-/// performs the opening handshake). Only one operation may be active at a time, sends and receive included; an
-/// overlap throws std::logic_error and leaves the active operation running. Every member runs on the transport's
-/// io_context. Move only while idle; a moved-from stream may be destroyed, assigned to, or asked is_open() and close().
+/// HTTP/2 or HTTP/3 extended CONNECT stream or an HTTP/1.1 connection an HTTP server upgraded (`tunneled_stream`,
+/// which has no handshake() or accept(): the HTTP layer performs the opening handshake). Only one operation may be
+/// active at a time, sends and receive included; an overlap throws std::logic_error and leaves the active operation
+/// running. Every member runs on the transport's io_context. Move only while idle; a moved-from stream may be
+/// destroyed, assigned to, or asked is_open() and close().
 template <class Transport>
 class basic_stream
 {

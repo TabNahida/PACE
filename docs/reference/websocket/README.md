@@ -8,17 +8,20 @@
 verified TLS (`wss`): the HTTP/1.1 Upgrade handshake, text and binary messages, fragmentation, subprotocol
 selection, ping/pong and the closing handshake. With HTTP/2 or HTTP/3 enabled, the same streams also run over an
 extended CONNECT stream ([RFC 8441](https://www.rfc-editor.org/rfc/rfc8441),
-[RFC 9220](https://www.rfc-editor.org/rfc/rfc9220)); see [HTTP/2](#http2) and [HTTP/3](#http3).
+[RFC 9220](https://www.rfc-editor.org/rfc/rfc9220)); see [HTTP/2](#http2) and [HTTP/3](#http3). A route of an HTTP
+server ([`http::app`](../http/app.md), `http1::app`, a `router`) serves both the HTTP/1.1 Upgrade and extended
+CONNECT with one [`accept_handler`](#extended-connect).
 
 | Header | Package config |
 |:--|:--|
-| `<pace/websocket.hpp>` (content in `<pace/websocket/stream.hpp>` and the headers below) | `websocket` (on by default); `secure_stream` also needs `tls = true`; the extended CONNECT API needs `http2 = true` or `http3 = true` |
+| `<pace/websocket.hpp>` (content in `<pace/websocket/stream.hpp>` and the headers below) | `websocket` (on by default); `secure_stream` also needs `tls = true`; the `connect` overloads for HTTP/2 and HTTP/3 connections need `http2 = true` or `http3 = true` |
 
 The module defines `PACE_HAS_WEBSOCKET`. `<pace/websocket.hpp>` includes the parts the build supports: the
-extended CONNECT API (`<pace/websocket/tunneled.hpp>`) with either HTTP/2 or HTTP/3, and the `connect()` overload
-of each built version (`<pace/websocket/http2.hpp>`, `<pace/websocket/http3.hpp>`), so an HTTP/3 build without
-HTTP/2 has the whole HTTP/3 WebSocket API. Plain `ws` has no OpenSSL dependency and does not use the HTTP/1 module:
-a WebSocket stream parses its own Upgrade request or response. Nonces and masking keys come from the operating
+server-side API for HTTP routes (`<pace/websocket/tunneled.hpp>`: `tunneled_stream` and `accept_handler`) in every
+build, and the `connect()` overload of each built HTTP version (`<pace/websocket/http2.hpp>`,
+`<pace/websocket/http3.hpp>`), so an HTTP/3 build without HTTP/2 has the whole HTTP/3 WebSocket API. Plain `ws` has
+no OpenSSL dependency and does not use the HTTP/1 module: a WebSocket stream parses its own Upgrade request or
+response; `accept_handler` uses the HTTP types every HTTP server shares (`pace.http`). Nonces and masking keys come from the operating
 system's cryptographic random generator. The C++ named module is `pace.websocket`.
 
 After Upgrade, construct `websocket::message_stream adapter(std::move(ws))` on the owning context to use
@@ -208,13 +211,12 @@ and negotiated no ALPN or `http/1.1`, or a proxy stream; or over an extended CON
 transport to the WebSocket before reading any HTTP bytes from it: the stream parses the Upgrade itself, including
 frame bytes that arrive with the headers. There is no conversion from a request already parsed by an HTTP server.
 
-**Serving WebSocket next to an HTTP server.** Because of that rule, a route of
-[`http::app`](../http/app.md), `http1::app` or a `router` cannot accept the classic HTTP/1.1 Upgrade handshake:
-the server has read the request before the route runs. Those servers carry WebSocket only as extended CONNECT
-on HTTP/2 and HTTP/3, through [`accept_handler`](#extended-connect). To serve classic `ws://` or `wss://`
-clients, give WebSocket a listener of its own, on another port or address: accept each `tcp::stream` (for `wss`,
-complete the TLS handshake first) and pass it to `websocket::accept`, as the [synopsis](#synopsis) does. That
-accept loop can run as a task on the context that also runs `app.serve()`.
+**Serving WebSocket on an HTTP server.** A route of [`http::app`](../http/app.md), `http1::app` or a `router`
+served by the HTTP/1, HTTP/2 or HTTP/3 servers does not use `basic_stream::accept`: the server has read the
+request by the time the route runs. Register [`accept_handler`](#extended-connect) instead, on a `GET` route for
+the HTTP/1.1 Upgrade (`ws://`, and `wss://` on a TLS listener) and on a `CONNECT` route for extended CONNECT; the
+same handler serves both, and its session gets a `tunneled_stream`. A raw listener of its own, accepted with
+`websocket::accept` as in the [synopsis](#synopsis), remains the way to serve WebSocket without an HTTP server.
 
 - `basic_stream(transport, mode, bounds)` takes ownership of `transport` and validates `bounds`.
 - `handshake(host, target, protocols)` performs the client Upgrade. `host` is the `Host` value, independent of the
@@ -256,10 +258,11 @@ using tunneled_stream = basic_stream<tunnel_transport>;
 using tunneled_handler = std::function<task<void>(tunneled_stream&)>;
 ```
 
-With `http2 = true` or `http3 = true`. A `tunneled_stream` is a WebSocket carried by one HTTP/2 or HTTP/3 extended
-CONNECT stream; it is the same type for both versions. Its `tunnel_transport` is opaque: only
-[`accept_handler`](#extended-connect) and the [`connect`](#extended-connect) overloads for HTTP connections create
-one. The stream has every member of `basic_stream` except `handshake()` and `accept()`, which do not compile for
+A `tunneled_stream` is a WebSocket whose opening handshake the HTTP layer performed: one HTTP/2 or HTTP/3 extended
+CONNECT stream, or an HTTP/1.1 connection that an HTTP server switched with a 101 response for `accept_handler`. It is
+the same type for all three versions, in every build with the `websocket` module. Its `tunnel_transport` is opaque:
+only [`accept_handler`](#extended-connect) and the [`connect`](#extended-connect) overloads for HTTP connections
+create one. The stream has every member of `basic_stream` except `handshake()` and `accept()`, which do not compile for
 it. A `tunneled_handler` runs one WebSocket session; its stream is valid until the returned task completes.
 
 ## Functions
@@ -317,11 +320,25 @@ task<void> connect(http3::connection& connection, std::string target, tunneled_h
                    std::vector<std::string> protocols = {}, limits bounds = {}); // with http3 = true
 ```
 
-`accept_handler` returns an [`http::handler`](../http/README.md#handler) for an extended CONNECT route on an
-HTTP/2 or HTTP/3 server; register it with `router::add("CONNECT", path, …)`. It selects the first of `protocols`
-that the client offered, asks `authorize` (if set; it runs synchronously and must not block), answers 200 and runs
-`handle` with the stream. It answers 400 to a request that is not a valid WebSocket extended CONNECT and 403 when
-`authorize` returns false. It throws `std::invalid_argument` for an empty `handle` or an invalid protocol list.
+`accept_handler` returns an [`http::handler`](../http/README.md#handler) for a WebSocket route. Register it with
+`router::add("CONNECT", path, …)` for extended CONNECT on HTTP/2 and HTTP/3, and on `GET` for the RFC 6455 HTTP/1.1
+Upgrade; one handler can serve both routes:
+
+- **Extended CONNECT** (`CONNECT` with `:protocol` `websocket`): it answers 200, or 400 to a request that is not a
+  valid WebSocket extended CONNECT.
+- **HTTP/1.1 Upgrade** (`GET`): it validates the request as `basic_stream::accept` does: HTTP/1.1, no body,
+  `Upgrade: websocket` and `Connection: upgrade` among the tokens, a single well-formed 16-byte
+  `Sec-WebSocket-Key`, at most one `Origin`. It answers 101 with `Sec-WebSocket-Accept` through the server's
+  takeover of the connection (`body_writer::accept_tunnel`) and runs `handle` on the switched connection, which
+  closes when the session ends. A version other than 13 gets 426 with `Sec-WebSocket-Version: 13` and
+  `Upgrade: websocket`, any other invalid request 400; on HTTP/2 and HTTP/3, where `GET` cannot upgrade, it gets
+  400. A rejected Upgrade request is answered with `Connection: close`, like every HTTP/1.1 request that asks for an
+  Upgrade the route does not perform.
+
+In both cases it selects the first of `protocols` that the client offered, asks `authorize` (if set; it runs
+synchronously and must not block; it sees the target, `Host` or `:authority`, `Origin` and offered protocols) and
+answers 403 when it returns false, applies `bounds` to the stream, and runs `handle`. It throws
+`std::invalid_argument` for an empty `handle` or an invalid protocol list.
 
 `connect` opens an extended CONNECT stream for the origin-form `target` on an established connection, offers
 `protocols`, validates the answer and runs `handle` with the stream. Other requests can run on the connection
@@ -366,7 +383,8 @@ rejection, which leaves the running operation alone.
 - Outgoing data is owned by the operation; received messages are owned by the caller.
 - The `authorize` callback is stored for the duration of `accept()`, or by the handler that `accept_handler`
   returns; what it captures by reference must outlive it.
-- A `tunneled_stream&` is valid only while its `tunneled_handler` runs.
+- A `tunneled_stream&` is valid only while its `tunneled_handler` runs. On an HTTP/1.1 connection the session owns
+  the connection: it closes when the handler returns, and the server does not read another request from it.
 
 ## Limits and defaults
 
@@ -412,7 +430,7 @@ route. On the client, open an [HTTP/2 connection](../http2/README.md) and await
 
 ```cpp
 pace::http::router routes;
-routes.add("CONNECT", "/chat", pace::websocket::accept_handler(
+const auto chat = pace::websocket::accept_handler(
     [](pace::websocket::tunneled_stream& socket) -> pace::task<void>
     {
         while (auto message = co_await socket.receive())
@@ -420,7 +438,9 @@ routes.add("CONNECT", "/chat", pace::websocket::accept_handler(
             co_await socket.send(std::move(*message));
         }
     }
-));
+);
+routes.add("CONNECT", "/chat", chat); // RFC 8441 and RFC 9220 clients
+routes.get("/chat", chat);            // ws:// and wss:// clients (HTTP/1.1 Upgrade)
 
 // Client, on an established pace::http2::connection named connection:
 co_await pace::websocket::connect(

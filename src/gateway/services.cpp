@@ -12,6 +12,7 @@
 #include "http1/forwarded_head.hpp"
 #include "http1/socket_deadline.hpp"
 #include "http1/upgrade.hpp"
+#include "net/proxy_protocol.hpp"
 #include "net/socket_ops.hpp"
 #include "runtime/random_bytes.hpp"
 #include "websocket/upgrade.hpp"
@@ -1180,11 +1181,24 @@ cache_statistics static_files::cache_statistics() const
 
 namespace
 {
+// Forwarding fields of a trusted peer that strip_headers keeps on an outgoing request.
+enum forwarding_kept : unsigned
+{
+    keep_forwarded = 1,
+    keep_x_forwarded = 2
+};
+
+bool x_forwarded_identity(std::string_view name)
+{
+    return iequals(name, "x-forwarded-for") || iequals(name, "x-forwarded-proto") || iequals(name, "x-forwarded-host");
+}
+
 void strip_headers(
     header_map& headers,
     bool outgoing_request,
     std::string* content_type = nullptr,
-    const http::proxy_request_fields* parsed = nullptr
+    const http::proxy_request_fields* parsed = nullptr,
+    unsigned keep = 0
 )
 {
     std::vector<std::string> named;
@@ -1227,6 +1241,11 @@ void strip_headers(
             }
             if (outgoing_request)
             {
+                if (((keep & keep_forwarded) && iequals(name, "forwarded"))
+                    || ((keep & keep_x_forwarded) && x_forwarded_identity(name)))
+                {
+                    return false;
+                }
                 return iequals(name, "host") || iequals(name, "expect") || iequals(name, "forwarded")
                        || iequals(name.substr(0, 12), "x-forwarded-");
             }
@@ -1687,6 +1706,8 @@ struct reverse_proxy::implementation
     reverse_proxy_options options;
     std::vector<upstream_destination> upstreams;
     response_cache cache;
+    // options.trusted_proxies, parsed.
+    std::optional<net::proxy_policy> trusted_peers;
 
     task<void> send_proxy_header(tcp::stream& stream, const request& req) const
     {
@@ -1715,6 +1736,21 @@ struct reverse_proxy::implementation
             || !positive_or_empty(options.stream_idle_timeout) || !positive_or_empty(options.stream_timeout))
         {
             throw std::invalid_argument("invalid proxy limits");
+        }
+        if (static_cast<unsigned>(options.forwarded) > static_cast<unsigned>(forwarded_headers::both))
+        {
+            throw std::invalid_argument("invalid forwarded_headers");
+        }
+        if (!options.trusted_proxies.empty())
+        {
+            try
+            {
+                trusted_peers.emplace(tcp::proxy_protocol_options{.trusted_sources = options.trusted_proxies});
+            }
+            catch (const std::exception&)
+            {
+                throw std::invalid_argument("invalid trusted proxy network");
+            }
         }
         for (const auto& url : urls)
         {
@@ -2115,6 +2151,7 @@ struct reverse_proxy::implementation
         (void)worker; // Only TLS and HTTP/3 upstreams keep per-worker state.
 #endif
         const auto& dest = upstreams[index];
+        const auto authority = std::string(upstream_authority(req, index));
         auto& io = this_context();
         std::shared_ptr<upstream_session> session;
 #ifdef PACE_HAS_HTTP3
@@ -2127,7 +2164,8 @@ struct reverse_proxy::implementation
             auto stream = co_await http3::connect_url(io, *worker.tls_http3, dest, worker.quic_transport);
             http3::limits bounds;
             bounds.max_body_bytes = options.max_response_bytes;
-            session = std::make_shared<upstream_session>(http3::connection(std::move(stream), dest.authority, bounds));
+            session =
+                std::make_shared<upstream_session>(http3::connection(std::move(stream), authority, bounds), authority);
         }
 #endif
 #ifdef PACE_HAS_HTTP2
@@ -2150,14 +2188,18 @@ struct reverse_proxy::implementation
                 {
                     throw protocol_error("upstream did not negotiate h2");
                 }
-                session =
-                    std::make_shared<upstream_session>(http2::connection(std::move(secure), dest.authority, bounds));
+                session = std::make_shared<upstream_session>(
+                    http2::connection(std::move(secure), authority, bounds),
+                    authority
+                );
             }
             else
 #endif
             {
-                session =
-                    std::make_shared<upstream_session>(http2::connection(std::move(stream), dest.authority, bounds));
+                session = std::make_shared<upstream_session>(
+                    http2::connection(std::move(stream), authority, bounds),
+                    authority
+                );
             }
         }
 #else
@@ -2184,7 +2226,13 @@ struct reverse_proxy::implementation
             return with_deadline(expires, dial(worker, index, req));
         }
         auto connect = [this, &worker, index, &req] { return dial(worker, index, req); };
-        return worker.upstreams[index].multiplex.acquire(options, std::move(connect), wait_for_credit, expires);
+        return worker.upstreams[index].multiplex.acquire(
+            options,
+            std::string(upstream_authority(req, index)),
+            std::move(connect),
+            wait_for_credit,
+            expires
+        );
     }
 
     struct stream_slot
@@ -2462,6 +2510,7 @@ struct reverse_proxy::implementation
 
     std::size_t select(
         worker_state& worker,
+        [[maybe_unused]] const request& req,
         bool upgrade,
         [[maybe_unused]] bool extended,
         [[maybe_unused]] bool allow_wait,
@@ -2487,7 +2536,9 @@ struct reverse_proxy::implementation
                 && (!upgrade || extended))
             {
                 state.multiplex.prune(options);
-                if (!state.multiplex.available(options) && (!allow_wait || !state.multiplex.can_wait_for_credit()))
+                const auto authority = upstream_authority(req, n);
+                if (!state.multiplex.available(options, authority)
+                    && (!allow_wait || !state.multiplex.can_wait_for_credit(authority)))
                 {
                     continue;
                 }
@@ -2552,7 +2603,24 @@ struct reverse_proxy::implementation
         }
     }
 
-    static void prepare_request_fields(request& req, const http::proxy_request_fields* parsed = nullptr)
+    // The authority of requests to upstream `index`: the client's with preserve_host, else the upstream's. Before
+    // prepare_request_fields and after it, the request's Host is the client's when preserve_host keeps it.
+    std::string_view upstream_authority(const request& req, std::size_t index) const
+    {
+        if (options.preserve_host)
+        {
+            if (const auto host = req.header("Host"); !host.empty())
+            {
+                return host;
+            }
+        }
+        return upstreams[index].authority;
+    }
+
+    // Removes the fields that must not travel upstream, then adds the client identity options.forwarded selects and,
+    // with preserve_host, the client's Host. Fields of the kinds the proxy adds survive the removal only from a
+    // trusted peer, whose values the proxy extends.
+    void prepare_request_fields(request& req, const http::proxy_request_fields* parsed = nullptr) const
     {
         const bool early =
             req.early_data
@@ -2561,18 +2629,160 @@ struct reverse_proxy::implementation
                 req.headers.end(),
                 [](const header_field& field) { return iequals(field.name, "Early-Data") && field.value == "1"; }
             );
-        strip_headers(req.headers, true, nullptr, parsed);
+        const auto mode = options.forwarded;
+        const bool forwarded = mode == forwarded_headers::forwarded || mode == forwarded_headers::both;
+        const bool x_forwarded = mode == forwarded_headers::x_forwarded || mode == forwarded_headers::both;
+        std::string host;
+        if (options.preserve_host || forwarded || x_forwarded)
+        {
+            host = req.header("Host");
+        }
+        const auto* connection = req.connection.get();
+        const auto& peer = connection ? connection->peer : std::optional<tcp::endpoint>{};
+        unsigned keep = 0;
+        if (trusted_peers && peer && trusted_peers->trusts(*peer))
+        {
+            keep = (forwarded ? keep_forwarded : 0U) | (x_forwarded ? keep_x_forwarded : 0U);
+        }
+        strip_headers(req.headers, true, nullptr, parsed, keep);
         sanitize_trailers(req.trailers);
         if (early)
         {
             req.headers.erase_if([](const header_field& f) { return iequals(f.name, "Early-Data"); });
             req.headers.push_back({"Early-Data", "1"});
         }
+        if (forwarded || x_forwarded)
+        {
+            const bool secure = (connection && connection->secure) || req.version == "HTTP/3";
+            add_client_identity(req, forwarded, x_forwarded, peer, secure ? "https" : "http", host);
+        }
+        if (options.preserve_host && !host.empty())
+        {
+            req.headers.push_back({"Host", std::move(host)});
+        }
+    }
+
+    // A Forwarded parameter value: a token as is, anything else as a quoted string (RFC 7239 section 4).
+    static void append_forwarded_value(std::string& out, std::string_view value)
+    {
+        const bool plain =
+            !value.empty()
+            && std::ranges::all_of(
+                value,
+                [](unsigned char c)
+                {
+                    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+                           || std::string_view("!#$%&'*+-.^_`|~").find(static_cast<char>(c)) != std::string_view::npos;
+                }
+            );
+        if (plain)
+        {
+            out += value;
+            return;
+        }
+        out += '"';
+        for (const char c : value)
+        {
+            if (c == '"' || c == '\\')
+            {
+                out += '\\';
+            }
+            out += c;
+        }
+        out += '"';
+    }
+
+    // Appends this hop to the forwarding fields a trusted peer sent, which strip_headers kept, or adds them anew.
+    static void add_client_identity(
+        request& req,
+        bool forwarded,
+        bool x_forwarded,
+        const std::optional<tcp::endpoint>& peer,
+        std::string_view proto,
+        std::string_view host
+    )
+    {
+        std::string inbound_forwarded;
+        std::string inbound_for;
+        std::string inbound_proto;
+        std::string inbound_host;
+        const auto join = [](std::string& list, std::string_view value)
+        {
+            if (!list.empty())
+            {
+                list += ", ";
+            }
+            list += value;
+        };
+        for (const auto& field : req.headers)
+        {
+            if (iequals(field.name, "forwarded"))
+            {
+                join(inbound_forwarded, field.value);
+            }
+            else if (iequals(field.name, "x-forwarded-for"))
+            {
+                join(inbound_for, field.value);
+            }
+            else if (iequals(field.name, "x-forwarded-proto"))
+            {
+                join(inbound_proto, field.value);
+            }
+            else if (iequals(field.name, "x-forwarded-host"))
+            {
+                join(inbound_host, field.value);
+            }
+        }
+        req.headers.erase_if([](const header_field& field)
+                             { return iequals(field.name, "forwarded") || x_forwarded_identity(field.name); });
+        if (forwarded)
+        {
+            std::string element = "for=";
+            if (!peer)
+            {
+                element += "unknown";
+            }
+            else if (peer->address.find(':') != std::string::npos)
+            {
+                append_forwarded_value(element, "[" + peer->address + "]");
+            }
+            else
+            {
+                element += peer->address;
+            }
+            element.append(";proto=").append(proto);
+            if (!host.empty())
+            {
+                element += ";host=";
+                append_forwarded_value(element, host);
+            }
+            join(inbound_forwarded, element);
+            req.headers.push_back({"Forwarded", std::move(inbound_forwarded)});
+        }
+        if (x_forwarded)
+        {
+            if (peer)
+            {
+                join(inbound_for, peer->address);
+            }
+            if (!inbound_for.empty())
+            {
+                req.headers.push_back({"X-Forwarded-For", std::move(inbound_for)});
+            }
+            req.headers.push_back({"X-Forwarded-Proto", inbound_proto.empty() ? std::string(proto) : inbound_proto});
+            if (!inbound_host.empty() || !host.empty())
+            {
+                req.headers.push_back({"X-Forwarded-Host", inbound_host.empty() ? std::string(host) : inbound_host});
+            }
+        }
     }
 
     static void set_http1_framing(request& req, const upstream_destination& destination)
     {
-        req.headers.push_back({"Host", destination.authority});
+        if (req.header("Host").empty())
+        {
+            req.headers.push_back({"Host", destination.authority});
+        }
         req.version = "HTTP/1.1";
         req.chunked = !req.trailers.empty();
         req.keep_alive = true;
@@ -2615,10 +2825,10 @@ struct reverse_proxy::implementation
         parent.throw_if_cancelled();
         auto& worker = local_worker(self);
         const auto expires = deadline::after(self->options.timeout);
-        auto chosen = self->select(worker, false, false, false, {});
+        auto chosen = self->select(worker, req, false, false, false, {});
         if (chosen == self->upstreams.size() && self->all_cooling(worker))
         {
-            chosen = self->select(worker, false, false, false, {}, true);
+            chosen = self->select(worker, req, false, false, false, {}, true);
         }
         if (chosen == self->upstreams.size())
         {
@@ -2630,7 +2840,7 @@ struct reverse_proxy::implementation
         worker.cursor = (chosen + 1) % worker.upstreams.size();
         const auto& destination = self->upstreams[chosen];
         self->rewrite_target(req, destination);
-        prepare_request_fields(req, &parsed);
+        self->prepare_request_fields(req, &parsed);
         set_http1_framing(req, destination);
         const operation_options info_budget{.cancellation = parent, .deadline = expires};
 
@@ -2781,6 +2991,7 @@ struct reverse_proxy::implementation
             {
                 chosen = self->select(
                     *worker,
+                    req,
                     upgrade,
                     !req.connect_protocol.empty(),
                     allow_wait,
@@ -2824,7 +3035,8 @@ struct reverse_proxy::implementation
                             deferred.resize(self->upstreams.size());
                         }
                         tried[chosen] = true;
-                        deferred[chosen] = allow_wait || !state.multiplex.can_wait_for_credit();
+                        deferred[chosen] =
+                            allow_wait || !state.multiplex.can_wait_for_credit(self->upstream_authority(req, chosen));
                         continue;
                     }
                 }
@@ -2874,7 +3086,7 @@ struct reverse_proxy::implementation
                 std::string{}
             );
         }
-        prepare_request_fields(req);
+        self->prepare_request_fields(req);
         const auto informational = informational_handler(writer);
         response result{.body = {}, .content_type = {}};
         try
@@ -2937,7 +3149,10 @@ struct reverse_proxy::implementation
                     }
                 }
                 req.headers.push_back({"Upgrade", change->protocols});
-                req.headers.push_back({"Host", destination.authority});
+                if (req.header("Host").empty())
+                {
+                    req.headers.push_back({"Host", destination.authority});
+                }
                 req.version = "HTTP/1.1";
                 req.chunked = false;
                 req.trailers.clear();

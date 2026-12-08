@@ -179,15 +179,23 @@ In 1.0, h2c is always on for cleartext listeners in builds with HTTP/2; there is
 switch can be added compatibly later). The upgrade from HTTP/1.1 (`Upgrade: h2c`) is not offered: a request that
 asks for it, such as the one `curl --http2` sends, is answered over HTTP/1.1, with `Connection: close`.
 
-**WebSocket.** An app serves WebSocket only over extended CONNECT
+**WebSocket.** A WebSocket route runs [`websocket::accept_handler`](../websocket/README.md#extended-connect).
+Registered on `GET`, it serves the RFC 6455 HTTP/1.1 Upgrade handshake (`ws://` on a cleartext listener, `wss://`
+on a TLS listener that negotiated `http/1.1`); registered on `CONNECT`, it serves extended CONNECT
 ([RFC 8441](https://www.rfc-editor.org/rfc/rfc8441) on HTTP/2, [RFC 9220](https://www.rfc-editor.org/rfc/rfc9220)
-on HTTP/3), with a `CONNECT` route that runs
-[`websocket::accept_handler`](../websocket/README.md#extended-connect). It cannot serve the classic HTTP/1.1
-Upgrade handshake (`ws://`, or `wss://` from a client that speaks only HTTP/1.1): a WebSocket stream must parse
-the Upgrade request itself, and the app has read it by the time a route runs. Such a request gets the route's
-ordinary HTTP/1.1 answer (404 or 405 without a matching `GET` route). To serve classic WebSocket, accept its
-connections on a listener of their own with the websocket module, next to the app; see
-[serving WebSocket next to an HTTP server](../websocket/README.md#basic_stream-stream-and-secure_stream).
+on HTTP/3). Register the same handler on both to reach every client:
+
+```cpp
+const auto chat = pace::websocket::accept_handler(session, {"chat"}, authorize);
+app.route("CONNECT", "/chat", chat).get("/chat", chat);
+```
+
+The handler validates the Upgrade, answers 101 and runs the session on the HTTP/1.1 connection, with the same
+`authorize` (and so the same `Origin` policy), subprotocol selection and `limits` as on extended CONNECT; see
+[`accept_handler`](../websocket/README.md#extended-connect) for the answers to invalid handshakes. A route that is not
+a WebSocket route ignores an `Upgrade` request: it gets the route's ordinary HTTP/1.1 answer (404 or 405 without a
+matching route), with `Connection: close`. A CONNECT-only route therefore answers a `ws://` client with 405, as in
+1.0; add the `GET` route to serve it.
 
 | Field | Meaning |
 |:--|:--|

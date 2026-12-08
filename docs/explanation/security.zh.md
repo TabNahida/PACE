@@ -1,4 +1,4 @@
-<!-- source-hash: 05919289dd59 -->
+<!-- source-hash: ce022cf6437c -->
 # 安全模型
 
 [English](security.md) · [设计说明](README.zh.md)
@@ -23,6 +23,7 @@ PACE 负责收发 TLS、QUIC、HTTP/1.1、HTTP/2、HTTP/3、WebSocket、DNS 和�
 | 来自网络对端的字节，包括握手前后的全部内容 | 否 | 以明确的大小、数量和时间限制解析；格式错误的输入是协议错误（`std::system_error`），结束所在的流或连接 |
 | 从网络收到的 DNS 应答、Alt-Svc 字段、HTTPS 记录和 ECH 配置 | 否 | 与其他对端字节一样校验；只有服务器认证过的 ECH 重试配置才会被采用 |
 | PROXY 协议头 | 仅限 `trusted_sources` | 来自所配置网段之外的对端在 accept 时即被丢弃；可信对端必须发送协议头 |
+| 请求中的 `Forwarded` 和 `X-Forwarded-*` 字段 | 仅限反向代理的 `trusted_proxies` | 反向代理会移除它们，或替换为自己看到的客户端信息；只有来自 `trusted_proxies` 中对端的字段才会被追加 |
 | 本地配置：选项结构体、证书与密钥文件、`/etc/resolv.conf`、`/etc/hosts`、代理环境变量 | 是，但解析时保持防御 | 非法值在创建对象时抛出 `std::invalid_argument`；文件常被共享或自动生成，因此与对端输入同样谨慎地解析 |
 | 应用回调与处理函数（`authorize`、`verify_peer`、`select_identity`、路由） | 是 | PACE 以校验过的输入调用它们；它们作出的决定就是应用的策略 |
 | 密码学提供者（OpenSSL 3 或 AWS-LC）、操作系统和工具链 | 是 | PACE 依赖它们提供密码学原语、证书路径构建、随机数和套接字语义 |
@@ -122,7 +123,11 @@ PACE 负责收发 TLS、QUIC、HTTP/1.1、HTTP/2、HTTP/3、WebSocket、DNS 和�
 - **静态文件**从不跟随符号链接或重解析点，对点号路径段、编码的分隔符、非 UTF-8 的名称和点文件回应 400，不会提供目录之外的任何内容。
   在 Windows 上，点文件规则同样覆盖 8.3 短文件名。未启用本地缓存时，每个请求都会从磁盘读取整个文件并复制到响应中，
   上限为 `max_file_bytes`（8 MiB）；缓存命中时仍要复制一次。请把这一上限与连接数上限一起考虑。
-- **反向代理**从请求中删除逐跳字段、`Forwarded` 和 `X-Forwarded-*`，默认依据系统根证书校验上游 TLS。它转发路径时不做规范化，
+- **反向代理**从请求中删除逐跳字段、`Forwarded` 和 `X-Forwarded-*`，默认依据系统根证书校验上游 TLS。设置
+  `forwarded` 后，它添加自己的 `Forwarded` 或 `X-Forwarded-*` 字段，内容取自连接（套接字对端，或可信 PROXY 头部给出的
+  客户端）、下游方案和 `Host`；入站的同类字段只有来自 `trusted_proxies` 中的对端时才会保留，并且只会追加本跳后转发，
+  绝不原样传递。因此代理之后的应用可以把 `X-Forwarded-For` 的最后一个地址、或 `Forwarded` 的最后一个 `for=`，当作本代理
+  看到的地址。它转发路径时不做规范化，
   并以 400 拒绝含有 `.` 或 `..` 路径段（包括写成 `%2e`）、编码的斜杠、反斜杠或 NUL、未编码的反斜杠、`%u` 转义或非 UTF-8 转义的路径，因此在会做规范化的上游上，
   请求无法离开它的挂载前缀。
 
@@ -148,6 +153,8 @@ MAC、令牌和其他秘密值使用 `crypto::constant_time_equal`（提供者�
 - 保持证书校验开启。要信任私有 CA，请用 `trust_store::with_roots_from_pem_file` 添加或使用证书固定，而不是关闭校验。
 - 为每个 SOCKS5 或 CONNECT-UDP 服务器配置认证或 `authorize` 回调，并在其中决定私有、回环和链路本地目标地址。
 - 只在负载均衡器之后开启 PROXY 协议，并把 `trusted_sources` 限定为它。
+- 反向代理的 `trusted_proxies` 只填写你自己运行的代理的地址；在它之后，转发字段只可信到你自己的代理所添加的最后一个
+  地址为止。
 - 只为幂等路由开启 0-RTT，在工作线程之间共享 `accept_early_data` 检查，并保留 425 规则。
 - 对可能收到伪造流量的 QUIC 监听器使用 `require_retry`，并在应用中限制接受的连接数。
 - 定期轮换 `tls::ticket_keys`（`rotate()`）并保持较短的有效期；为同一名称服务的工作线程共享一个票据环。

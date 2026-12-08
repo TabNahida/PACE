@@ -1,4 +1,4 @@
-<!-- source-hash: 848c0b3cd739 -->
+<!-- source-hash: b037f3299d68 -->
 # WebSocket
 
 [English](README.md) · [参考](../README.zh.md)
@@ -8,17 +8,19 @@
 `pace::websocket` 提供 RFC 6455 WebSocket 客户端和服务端，运行在 TCP（`ws`）之上，启用 TLS 后也可运行在已验证的
 TLS（`wss`）之上：HTTP/1.1 Upgrade 握手、文本与二进制消息、分片、子协议选择、ping/pong 以及关闭握手。启用 HTTP/2
 或 HTTP/3 后，同样的流也可以运行在扩展 CONNECT 流之上（[RFC 8441](https://www.rfc-editor.org/rfc/rfc8441)、
-[RFC 9220](https://www.rfc-editor.org/rfc/rfc9220)）；见 [HTTP/2](#http2) 和 [HTTP/3](#http3)。
+[RFC 9220](https://www.rfc-editor.org/rfc/rfc9220)）；见 [HTTP/2](#http2) 和 [HTTP/3](#http3)。HTTP 服务器
+（[`http::app`](../http/app.zh.md)、`http1::app`、`router`）的同一个路由可以用一个 [`accept_handler`](#扩展-connect)
+同时提供 HTTP/1.1 Upgrade 和扩展 CONNECT。
 
 | 头文件 | 包 config |
 |:--|:--|
-| `<pace/websocket.hpp>`（内容在 `<pace/websocket/stream.hpp>` 和下文的头文件中） | `websocket`（默认开启）；`secure_stream` 还需要 `tls = true`；扩展 CONNECT 接口需要 `http2 = true` 或 `http3 = true` |
+| `<pace/websocket.hpp>`（内容在 `<pace/websocket/stream.hpp>` 和下文的头文件中） | `websocket`（默认开启）；`secure_stream` 还需要 `tls = true`；面向 HTTP/2、HTTP/3 连接的 `connect` 重载需要 `http2 = true` 或 `http3 = true` |
 
-本模块定义 `PACE_HAS_WEBSOCKET`。`<pace/websocket.hpp>` 包含构建所支持的部分：只要有 HTTP/2 或 HTTP/3，就包含扩展
-CONNECT 接口（`<pace/websocket/tunneled.hpp>`），并为每个已构建的版本包含对应的 `connect()` 重载
-（`<pace/websocket/http2.hpp>`、`<pace/websocket/http3.hpp>`），因此没有 HTTP/2 的 HTTP/3 构建也拥有完整的
-HTTP/3 WebSocket 接口。普通 `ws` 不依赖 OpenSSL，也不使用 HTTP/1 模块：WebSocket 流自行解析 Upgrade 请求
-或响应。nonce 和掩码密钥来自操作系统的密码学安全随机数生成器。对应的 C++ 命名模块是 `pace.websocket`。
+本模块定义 `PACE_HAS_WEBSOCKET`。`<pace/websocket.hpp>` 包含构建所支持的部分：每个构建都包含 HTTP 路由的服务端接口
+（`<pace/websocket/tunneled.hpp>`：`tunneled_stream` 和 `accept_handler`），并为每个已构建的 HTTP 版本包含对应的
+`connect()` 重载（`<pace/websocket/http2.hpp>`、`<pace/websocket/http3.hpp>`），因此没有 HTTP/2 的 HTTP/3 构建也拥有
+完整的 HTTP/3 WebSocket 接口。普通 `ws` 不依赖 OpenSSL，也不使用 HTTP/1 模块：WebSocket 流自行解析 Upgrade 请求
+或响应；`accept_handler` 使用各 HTTP 服务器共用的 HTTP 类型（`pace.http`）。nonce 和掩码密钥来自操作系统的密码学安全随机数生成器。对应的 C++ 命名模块是 `pace.websocket`。
 
 Upgrade 完成后，在所属 context 上构造 `websocket::message_stream adapter(std::move(ws))`，即可让
 `pace::relay` 通过 ws 或 wss 转发。两端须事先约定消息格式。空**文本**消息表示单向 EOF，其余文本与二进制
@@ -200,11 +202,11 @@ using secure_stream = basic_stream<tls::stream>; // with tls = true
 因为 HTTP 交换本身就是它的开启握手。在从传输层读取任何 HTTP 字节之前
 就把它交给 WebSocket：流自行解析 Upgrade，包括与头部一起到达的帧字节。不支持从 HTTP 服务端已解析的请求转换。
 
-**在 HTTP 服务器旁提供 WebSocket。** 由于这条规则，[`http::app`](../http/app.zh.md)、`http1::app` 或 `router` 的路由
-无法接受经典的 HTTP/1.1 Upgrade 握手：路由运行之前服务器已经读走了请求。这些服务器只能以 HTTP/2 和 HTTP/3 上的扩展 CONNECT
-承载 WebSocket，通过 [`accept_handler`](#扩展-connect) 实现。要服务经典的 `ws://` 或 `wss://` 客户端，请为 WebSocket
-单独准备一个监听器，使用另一个端口或地址：接受每个 `tcp::stream`（`wss` 需先完成 TLS 握手），再交给 `websocket::accept`，
-做法与[概要](#概要)相同。这个接受循环可以作为 task 运行在同时运行 `app.serve()` 的上下文上。
+**在 HTTP 服务器上提供 WebSocket。** 由 HTTP/1、HTTP/2 或 HTTP/3 服务器提供的 [`http::app`](../http/app.zh.md)、
+`http1::app` 或 `router` 的路由不使用 `basic_stream::accept`：路由运行时服务器已经读走了请求。请改为注册
+[`accept_handler`](#扩展-connect)：注册在 `GET` 路由上用于 HTTP/1.1 Upgrade（`ws://`，TLS 监听器上为 `wss://`），
+注册在 `CONNECT` 路由上用于扩展 CONNECT；同一个处理器可同时服务两者，会话拿到的是 `tunneled_stream`。不使用 HTTP
+服务器时，仍可像[概要](#概要)那样单独准备一个监听器并用 `websocket::accept` 接受连接。
 
 - `basic_stream(transport, mode, bounds)` 接管 `transport` 并校验 `bounds`。
 - `handshake(host, target, protocols)` 执行客户端 Upgrade。`host` 是 `Host` 的值，与传输层连接的数字地址无关；
@@ -239,9 +241,10 @@ using tunneled_stream = basic_stream<tunnel_transport>;
 using tunneled_handler = std::function<task<void>(tunneled_stream&)>;
 ```
 
-需要 `http2 = true` 或 `http3 = true`。`tunneled_stream` 是由一个 HTTP/2 或 HTTP/3 扩展 CONNECT 流承载的
-WebSocket；两个版本使用同一个类型。它的 `tunnel_transport` 是不透明的：只有 [`accept_handler`](#扩展-connect)
-和面向 HTTP 连接的 [`connect`](#扩展-connect) 重载能创建它。该流具备 `basic_stream` 除 `handshake()` 和
+`tunneled_stream` 是由 HTTP 层完成开启握手的 WebSocket：一个 HTTP/2 或 HTTP/3 扩展 CONNECT 流，或者 HTTP 服务器
+为 `accept_handler` 以 101 响应切换的 HTTP/1.1 连接。三个版本使用同一个类型，只要构建了 `websocket` 模块就可用。
+它的 `tunnel_transport` 是不透明的：只有 [`accept_handler`](#扩展-connect) 和面向 HTTP 连接的
+[`connect`](#扩展-connect) 重载能创建它。该流具备 `basic_stream` 除 `handshake()` 和
 `accept()` 以外的所有成员，对它调用这两个成员无法通过编译。`tunneled_handler` 运行一个 WebSocket 会话；其中的流
 在返回的 task 完成前有效。
 
@@ -298,11 +301,22 @@ task<void> connect(http3::connection& connection, std::string target, tunneled_h
                    std::vector<std::string> protocols = {}, limits bounds = {}); // with http3 = true
 ```
 
-`accept_handler` 返回一个 [`http::handler`](../http/README.zh.md#handler)，用于 HTTP/2 或 HTTP/3 服务器上的扩展
-CONNECT 路由；用 `router::add("CONNECT", path, …)` 注册。它在 `protocols` 中选出第一个客户端也提供的子协议，
-询问 `authorize`（若已设置；同步执行且不得阻塞），应答 200 并以该流运行 `handle`。对不是有效 WebSocket 扩展
-CONNECT 的请求应答 400，`authorize` 返回 false 时应答 403。`handle` 为空或子协议列表无效时抛出
-`std::invalid_argument`。
+`accept_handler` 返回一个用于 WebSocket 路由的 [`http::handler`](../http/README.zh.md#handler)。用
+`router::add("CONNECT", path, …)` 注册时服务 HTTP/2 和 HTTP/3 上的扩展 CONNECT，注册在 `GET` 上时服务 RFC 6455
+HTTP/1.1 Upgrade；同一个处理器可以同时用于两个路由：
+
+- **扩展 CONNECT**（`:protocol` 为 `websocket` 的 `CONNECT`）：应答 200；不是有效 WebSocket 扩展 CONNECT 的请求
+  应答 400。
+- **HTTP/1.1 Upgrade**（`GET`）：按 `basic_stream::accept` 的规则校验请求：HTTP/1.1、没有请求体、`Upgrade` 记号中
+  有 `websocket` 且 `Connection` 记号中有 `upgrade`、恰好一个格式正确的 16 字节 `Sec-WebSocket-Key`、至多一个
+  `Origin`。通过服务器对连接的接管（`body_writer::accept_tunnel`）应答带 `Sec-WebSocket-Accept` 的 101，然后在切换后的
+  连接上运行 `handle`，会话结束时连接关闭。版本不是 13 时应答 426，附带 `Sec-WebSocket-Version: 13` 和
+  `Upgrade: websocket`；其他无效请求应答 400；在无法通过 `GET` 升级的 HTTP/2 和 HTTP/3 上应答 400。被拒绝的
+  Upgrade 请求以 `Connection: close` 应答，与其他请求了路由不执行的 Upgrade 的 HTTP/1.1 请求相同。
+
+两种情况下，它都在 `protocols` 中选出第一个客户端也提供的子协议，询问 `authorize`（若已设置；同步执行且不得阻塞；
+它能看到 target、`Host` 或 `:authority`、`Origin` 以及提供的子协议），返回 false 时应答 403，把 `bounds` 应用到流上，
+然后运行 `handle`。`handle` 为空或子协议列表无效时抛出 `std::invalid_argument`。
 
 `connect` 在已建立的连接上为 origin 形式的 `target` 打开扩展 CONNECT 流，提供 `protocols`，校验应答，并以该流运行
 `handle`。其间连接上可以运行其他请求。`handle` 结束且会话终止后它才返回；流位于连接的请求流中，因此不能比这次调用
@@ -338,7 +352,8 @@ CONNECT 的请求应答 400，`authorize` 返回 false 时应答 403。`handle` 
 - 只在流空闲时移动它。被移出的流只支持析构、赋值、`close()` 和 `is_open()`。
 - 发出的数据由操作持有；收到的消息归调用方所有。
 - `authorize` 回调在 `accept()` 期间被保存，或由 `accept_handler` 返回的处理器保存；它按引用捕获的内容必须比它活得更久。
-- `tunneled_stream&` 只在其 `tunneled_handler` 运行期间有效。
+- `tunneled_stream&` 只在其 `tunneled_handler` 运行期间有效。在 HTTP/1.1 连接上，会话拥有该连接：处理器返回时连接
+  关闭，服务器不再从中读取下一个请求。
 
 ## 限制与默认值
 
@@ -384,7 +399,7 @@ CONNECT 路径。客户端建立 [HTTP/2 连接](../http2/README.zh.md)，调用
 
 ```cpp
 pace::http::router routes;
-routes.add("CONNECT", "/chat", pace::websocket::accept_handler(
+const auto chat = pace::websocket::accept_handler(
     [](pace::websocket::tunneled_stream& socket) -> pace::task<void>
     {
         while (auto message = co_await socket.receive())
@@ -392,7 +407,9 @@ routes.add("CONNECT", "/chat", pace::websocket::accept_handler(
             co_await socket.send(std::move(*message));
         }
     }
-));
+);
+routes.add("CONNECT", "/chat", chat); // RFC 8441 and RFC 9220 clients
+routes.get("/chat", chat);            // ws:// and wss:// clients (HTTP/1.1 Upgrade)
 
 // Client, on an established pace::http2::connection named connection:
 co_await pace::websocket::connect(

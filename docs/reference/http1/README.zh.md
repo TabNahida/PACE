@@ -1,4 +1,4 @@
-<!-- source-hash: e0b6cf72e1c8 -->
+<!-- source-hash: 8e553089737d -->
 # HTTP/1
 
 [English](README.md) · [参考](../README.zh.md)
@@ -113,7 +113,7 @@ struct limits
 
 **Expect。** 对带有 `Expect: 100-continue` 的 HTTP/1.1 请求，服务器在开始读取尚未到达的正文时发送 `100 Continue`：缓冲式处理器运行之前，或流式处理器第一次通过 `body_reader` 读取时。被 `admit` 拒绝的请求，或流式处理器不读正文就应答的请求，直接得到最终响应而没有 `100 Continue`，随后连接关闭。该字段保留在 `request.headers` 中。HTTP/1.0 请求的 `100-continue` 被忽略，其他期望一律应答 417。
 
-**Upgrade。** 带 `Upgrade` 字段的请求到达缓冲式处理器时，服务器按没有该字段处理，用 HTTP/1.1 应答（[RFC 9110 第 7.8 节](https://www.rfc-editor.org/rfc/rfc9110#section-7.8)）：对明文服务器执行 `curl --http2` 会得到 HTTP/1.1 响应。不提供到 HTTP/2 的升级（`Upgrade: h2c`）。只有流式处理器可以用 101 响应头切换协议。凡是带 `Upgrade` 却没有切换协议的请求，无论由缓冲式还是流式处理器应答，响应都带 `Connection: close`，这样一遇到 Upgrade 请求就开始透传的前置代理身后不会再留下一个 HTTP 服务器。
+**Upgrade。** 带 `Upgrade` 字段的请求到达缓冲式处理器时，服务器按没有该字段处理，用 HTTP/1.1 应答（[RFC 9110 第 7.8 节](https://www.rfc-editor.org/rfc/rfc9110#section-7.8)）：对明文服务器执行 `curl --http2` 会得到 HTTP/1.1 响应。不提供到 HTTP/2 的升级（`Upgrade: h2c`）。只有流式处理器可以用 101 响应头切换协议；注册在 `GET` 路由上的 [`websocket::accept_handler`](../websocket/README.zh.md#扩展-connect) 就是切换到 WebSocket 的这样一个处理器。凡是带 `Upgrade` 却没有切换协议的请求，无论由缓冲式还是流式处理器应答，响应都带 `Connection: close`，这样一遇到 Upgrade 请求就开始透传的前置代理身后不会再留下一个 HTTP 服务器。
 
 ## 函数
 

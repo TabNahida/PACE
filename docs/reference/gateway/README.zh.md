@@ -1,4 +1,4 @@
-<!-- source-hash: 18b0f857161a -->
+<!-- source-hash: 329d98208bad -->
 # 网关服务
 
 [English](README.md) · [参考](../README.zh.md)
@@ -125,8 +125,9 @@ public:
 HTTP/2。加密上游依据系统根证书验证。需要私有根证书、客户端证书、证书固定或其他验证策略时，把 `upstream_tls` 设为一个 `tls::config`；代理复制它，并按方案设置 ALPN。
 
 **转发。** 启用 `strip_prefix` 时，代理删除挂载前缀，再加上上游的基础路径。保留方法和查询串，并把 `Host`
-或 `:authority` 改为上游地址。代理移除逐跳字段、`Connection` 点名的字段，以及 `Forwarded` 和
-`X-Forwarded-*`。客户端请求 `TE: trailers` 时，代理向 HTTP/2 和 HTTP/3 上游转发这一字段。
+或 `:authority` 改为上游地址，除非 `preserve_host` 保留客户端的值。代理移除逐跳字段、`Connection` 点名的字段，
+以及 `Forwarded` 和 `X-Forwarded-*`，并添加 `forwarded` 所选的客户端身份字段（见下文）。客户端请求
+`TE: trailers` 时，代理向 HTTP/2 和 HTTP/3 上游转发这一字段。
 响应中的 `Connection` 若点名 `Content-Type`，代理会在转发或缓存前移除该内容类型。挂载的
 HTTP/2 或 HTTP/3 上游支持请求与响应正文的并发流式传输。当前数据写入下游后才继续读取上游。
 请求和响应末尾的 trailer 字段会转发，HTTP/1.1 响应可用分块编码发送。响应正文的总大小受
@@ -159,6 +160,29 @@ HTTP/1.1 上游、目标中带空格的 HTTP/2 请求）得到 400（`Invalid re
 独占一条上游连接，因此在关闭前一直计入 `max_connections`；多路复用的 HTTP/2 或 HTTP/3 会话上的隧道只是其中一条流，
 会释放请求名额。`max_tunnels`（默认 32）同时限制握手和已建立的隧道，已建立的隧道连续 `tunnel_idle_timeout`（默认 5 分钟）没有流量就会关闭。应用路由可调用 `body_writer::accept_tunnel()` 接受普通 CONNECT。
 
+**客户端身份。** 默认（`forwarded_headers::none`）上游得不到任何客户端信息：入站的 `Forwarded` 和 `X-Forwarded-*`
+字段被移除，也不添加新的，与 1.0 相同。`preserve_host` 向所有上游协议发送客户端的 `Host` 或 `:authority`，而不是
+上游地址（没有 `Host` 的 HTTP/1.0 请求使用上游地址）。`forwarded` 添加的字段描述下游这一跳：
+
+| 字段 | 值 |
+|:--|:--|
+| `Forwarded`（[RFC 7239](https://www.rfc-editor.org/rfc/rfc7239)） | `for=<客户端>;proto=<http 或 https>;host=<Host>`；IPv6 客户端写作 `for="[2001:db8::1]"`，带端口的 host 加引号，没有连接信息的请求（直接调用 `operator()`）为 `for=unknown` |
+| `X-Forwarded-For` | 客户端地址 |
+| `X-Forwarded-Proto` | TLS 和 HTTP/3 下游为 `https`，否则为 `http` |
+| `X-Forwarded-Host` | 客户端发送的 `Host` 或 `:authority`（若有） |
+
+客户端地址是请求的下游对端：在配置了 [`proxy_protocol`](../net/tcp.zh.md) 的监听器上是可信 PROXY 头部报告的地址，
+否则是套接字的对端（HTTP/3 为 QUIC 路径的对端）。
+
+**信任。** 客户端发来的转发字段是任何人都能伪造的声明，因此代理从不原样传递。`forwarded` 不添加的那类字段总是被
+移除。它添加的那类字段会被移除并重新生成，除非客户端地址位于 `trusted_proxies` 中；`trusted_proxies` 是位于本代理
+之前的代理的数字 CIDR 网段（`"10.0.0.0/8"`、`"::1"`）。对可信对端，代理追加自己这一跳：
+`Forwarded: <对方的值>, for=<对端>;…` 和 `X-Forwarded-For: <对方的值>, <对端>`，并保留对方的 `X-Forwarded-Proto` 和
+`X-Forwarded-Host`（它们描述原始客户端）；对方的其他 `X-Forwarded-*` 字段仍被移除。只列出你自己运行的代理的地址：
+这些列表中第一个不可信地址左边的内容，可信程度不会超过该地址。这些字段对所有上游协议添加，在 Upgrade 和扩展
+CONNECT 路径上也添加；对 HTTP/2 或 HTTP/3 上游，`preserve_host` 设置的是 `:authority`，因此每个客户端 authority 在
+`max_connections` 之内使用各自的上游会话（为腾出位置，会关闭其他 authority 的空闲会话）。
+
 **PROXY 协议。** 用 `upstream_proxy_protocol` 在上游 TCP 连接的 TLS 或 HTTP 字节之前发送 V1 或 V2 头部。
 头部携带客户端地址以及来自可信连接的 V2 TLV；每次交换使用独立的 TCP 连接。使用 HTTP/3 上游时请保留此选项
 的默认值。[边缘网关教程](../../tutorial/16-edge-gateway.zh.md)
@@ -182,7 +206,7 @@ HTTP/1.1 上游、目标中带空格的 HTTP/2 请求）得到 400（`Invalid re
 
 在 POSIX 上，未启用缓存且上游均为 HTTP/1 时，代理可在下游明文 HTTP/1.1 无正文请求的头部通过校验后直接转发，沿用两端解析出的 Connection 指定字段，并在最终响应头之前转发临时响应。分块请求、升级请求以及配置了下游流式正文上限或写超时的路由仍走流式处理器。
 
-### `reverse_proxy_options`, `load_balance`
+### `reverse_proxy_options`, `load_balance`, `forwarded_headers`
 
 ```cpp
 enum class load_balance
@@ -213,10 +237,22 @@ struct reverse_proxy_options
     std::optional<proxy_protocol::version> upstream_proxy_protocol{};
 
     cache_options cache{};
+
+    bool preserve_host = false;
+    forwarded_headers forwarded = forwarded_headers::none;
+    std::vector<std::string> trusted_proxies{};
+};
+
+enum class forwarded_headers
+{
+    none,
+    forwarded,
+    x_forwarded,
+    both
 };
 ```
 
-字段按上游选择、每个上游的上限、超时、上游传输和缓存分组；指定初始化器按这一顺序书写。每项上限都按上游、按 worker context 计。可选时长为空时关闭对应限制；设置的值必须为正。
+字段按上游选择、每个上游的上限、超时、上游传输、缓存和客户端身份分组；指定初始化器按这一顺序书写。每项上限都按上游、按 worker context 计。可选时长为空时关闭对应限制；设置的值必须为正。
 
 | 成员 | 含义 |
 |:--|:--|
@@ -236,6 +272,9 @@ struct reverse_proxy_options
 | `upstream_tls` | 用于 `https`、`h2` 和 `h3` 上游的客户端 TLS 配置，由服务复制保存；ALPN 按方案替换。为空时依据系统根证书验证 |
 | `upstream_proxy_protocol` | 发往上游的 PROXY 头部版本，可不设置 |
 | `cache` | 共享的代理缓存。`cache.max_bytes` 为 0 时禁用 |
+| `preserve_host` | 向上游发送客户端的 `Host` 或 `:authority`，而不是上游地址 |
+| `forwarded` | 要添加的客户端身份字段：`none`、`forwarded`（RFC 7239 `Forwarded`）、`x_forwarded`（`X-Forwarded-For`、`-Proto`、`-Host`）或 `both`；见[客户端身份](#reverse_proxy) |
+| `trusted_proxies` | 下游对端的数字 CIDR 网段，来自这些对端的转发字段会被保留并追加；`forwarded_headers::none` 时忽略 |
 
 ### `response_cache`
 
@@ -325,7 +364,7 @@ struct cache_statistics
 | 前缀不以 `/` 开头，或含 `?`、`#`、`\`、`%`、空格或控制字符 | 构造函数抛出 `std::invalid_argument` |
 | `index` 或 `cache_control` 无效 | `static_files` 构造函数抛出 `std::invalid_argument` |
 | 静态目录无法打开 | `static_files` 构造函数抛出 `std::system_error` |
-| 没有上游、`max_connections` 为 0、`max_idle_connections > max_connections`、`timeout` 不为正、`idle_timeout` 或 `fail_timeout` 为负、已设置的 `stream_idle_timeout`、`stream_timeout`、`tunnel_idle_timeout` 或 `tunnel_timeout` 不为正 | `reverse_proxy` 构造函数抛出 `std::invalid_argument` |
+| 没有上游、`max_connections` 为 0、`max_idle_connections > max_connections`、`timeout` 不为正、`idle_timeout` 或 `fail_timeout` 为负、已设置的 `stream_idle_timeout`、`stream_timeout`、`tunnel_idle_timeout` 或 `tunnel_timeout` 不为正、`forwarded` 不是枚举中的值、`trusted_proxies` 中有不是数字地址或 CIDR 网段的项 | `reverse_proxy` 构造函数抛出 `std::invalid_argument` |
 | 上游 URL 无效、带查询串或片段、没有 TLS 支持却是 HTTPS、没有 DNS 支持却是主机名 | `reverse_proxy` 构造函数抛出 `std::invalid_argument` |
 | `cache_options` 的 `shards` 为 0 或超过 256、`max_entries` 为 0 或 `ttl` 为负 | 构造函数抛出 `std::invalid_argument` |
 | 静态请求：方法不对 / 路径不安全 / 文件不存在 / 文件超过 `max_file_bytes` | 405 / 400 / 404 / 500 响应 |
@@ -369,6 +408,9 @@ struct cache_statistics
 | `reverse_proxy_options::tunnel_idle_timeout` | 5 分钟 |
 | `reverse_proxy_options::stream_timeout`、`reverse_proxy_options::tunnel_timeout` | 为空（不限） |
 | `reverse_proxy_options::upstream_tls` | 为空（系统根证书，开启验证） |
+| `reverse_proxy_options::preserve_host` | `false`（使用上游地址） |
+| `reverse_proxy_options::forwarded` | `forwarded_headers::none`（移除入站转发字段，不添加） |
+| `reverse_proxy_options::trusted_proxies` | 为空（不信任任何对端） |
 | `cache_options::max_bytes` | 0（缓存禁用） |
 | `cache_options::max_entries` | 1024 |
 | `cache_options::max_object_bytes` | 1 MiB |

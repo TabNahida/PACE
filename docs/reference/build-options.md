@@ -160,7 +160,7 @@ These are the targets of a source build. Package users link `add_packages("pace"
 | `pace_http3` | static | HTTP/3 | `pace_net`, `pace_http`, `pace_quic`, and `pace_dns` when enabled | — |
 | `pace_proxy` | static | SOCKS5, HTTP CONNECT, CONNECT-UDP, outbound proxy chains, and the proxy-aware HTTP/2 and HTTP/3 URL adapters | `pace_net`, `pace_dns`, `pace_http`, and `pace_tls`, `pace_http2`, `pace_http3` when enabled | — |
 | `pace_http_client` | static | Unified URL client and per-origin pooling | `pace_net`, `pace_http`, and the enabled HTTP, DNS, TLS and proxy modules | — |
-| `pace_websocket` | static | WebSocket | `pace_net`, and `pace_proxy`, `pace_tls`, `pace_http2`, `pace_http3` when enabled | — |
+| `pace_websocket` | static | WebSocket | `pace_net`, `pace_http`, and `pace_proxy`, `pace_tls`, `pace_http2`, `pace_http3` when enabled | — |
 | `pace` | header-only | Every enabled module, and `<pace/pace.hpp>` | all of the above that are enabled | — |
 | `pace_module` | static | C++ named modules (with `--modules=y`) | `pace` | — |
 

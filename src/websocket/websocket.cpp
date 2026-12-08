@@ -5,7 +5,9 @@
 #endif
 #include <pace/net/relay.hpp>
 #include <pace/runtime/ascii.hpp>
+#include <pace/runtime/operation.hpp>
 #include <pace/websocket/stream.hpp>
+#include <pace/websocket/tunneled.hpp>
 #include "http/multiplex_fields.hpp"
 #include "net/client_operation.hpp"
 #include "net/gather_write.hpp"
@@ -18,6 +20,7 @@
 #include <array>
 #include <bit>
 #include <cerrno>
+#include <chrono>
 #include <cstring>
 #include <limits>
 #include <type_traits>
@@ -333,7 +336,6 @@ head parse_head(std::string_view bytes)
 }
 } // namespace
 
-#if defined(PACE_HAS_HTTP2) || defined(PACE_HAS_HTTP3)
 namespace
 {
 class tunnel_cancelled : public std::system_error
@@ -346,6 +348,8 @@ public:
 };
 } // namespace
 
+// Either an HTTP/2 or HTTP/3 extended CONNECT stream (a body reader and a write function), or an HTTP/1.1
+// connection that the server switched with a 101 response (an http::tunnel).
 class tunnel_transport
 {
 public:
@@ -357,11 +361,20 @@ public:
         std::string subprotocol,
         cancellation_token parent
     )
-        : io_(this_context())
-        , reader_(reader)
+        : io_(&this_context())
+        , reader_(&reader)
         , write_(std::move(write))
         , finish_(std::move(finish))
-        , aborted_(aborted)
+        , aborted_(&aborted)
+        , protocol_(std::move(subprotocol))
+        , stop_(parent.expires())
+    {
+        stop_.link(std::move(parent));
+    }
+
+    tunnel_transport(http::tunnel upgraded, std::string subprotocol, cancellation_token parent)
+        : io_(&upgraded.context())
+        , raw_(std::move(upgraded))
         , protocol_(std::move(subprotocol))
         , stop_(parent.expires())
     {
@@ -370,7 +383,7 @@ public:
 
     io_context& context() const noexcept
     {
-        return io_;
+        return *io_;
     }
 
     bool is_open() const noexcept
@@ -387,8 +400,15 @@ public:
     {
         if (!std::exchange(closed_, true))
         {
-            aborted_ = !orderly_;
+            if (aborted_)
+            {
+                *aborted_ = !orderly_;
+            }
             stop_.request_cancellation();
+            if (raw_)
+            {
+                raw_->close();
+            }
             if (finish_)
             {
                 finish_();
@@ -399,15 +419,32 @@ public:
     task<void> close_gracefully()
     {
         orderly_ = true;
+        if (raw_ && !closed_)
+        {
+            // The server closes the TCP connection after the closing handshake (RFC 6455 section 7.1.1). As
+            // tcp::stream::close_gracefully does, it sends its FIN and discards input until the client's, for a short
+            // while, so that closing with unread input does not reset the connection under the client's last reads.
+            try
+            {
+                co_await task_access::bind(raw_->shutdown_write(), stop_.token());
+                co_await with_deadline(deadline::after(close_linger), drain(*raw_));
+            }
+            catch (const std::exception&) // NOLINT(bugprone-empty-catch): the connection closes below in any case
+            {
+            }
+        }
         close();
-        co_return;
     }
 
     task<std::size_t> read_some(std::span<std::byte> bytes)
     {
+        if (raw_)
+        {
+            co_return co_await task_access::bind(raw_->read_some(bytes), stop_.token());
+        }
         if (offset_ == pending_.size())
         {
-            auto pending = reader_.read();
+            auto pending = reader_->read();
             pending_ = co_await task_access::bind(std::move(pending), stop_.token());
             offset_ = 0;
         }
@@ -419,6 +456,10 @@ public:
 
     task<void> write_all(std::span<const std::byte> bytes)
     {
+        if (raw_)
+        {
+            return task_access::bind(raw_->write_all(bytes), stop_.token());
+        }
         return task_access::bind(
             write_(std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size())),
             stop_.token()
@@ -426,18 +467,36 @@ public:
     }
 
 private:
-    io_context& io_;
-    http::body_reader& reader_;
+    static constexpr std::chrono::milliseconds close_linger{100};
+    static constexpr std::size_t close_discard_limit = std::size_t{64} * 1024;
+
+    task<void> drain(http::tunnel& raw)
+    {
+        std::array<std::byte, 4096> discarded{};
+        std::size_t total = 0;
+        while (total < close_discard_limit)
+        {
+            const auto count = co_await task_access::bind(raw.read_some(discarded), stop_.token());
+            if (count == 0)
+            {
+                break;
+            }
+            total += count;
+        }
+    }
+
+    io_context* io_;
+    http::body_reader* reader_ = nullptr;
     std::function<task<void>(std::string_view)> write_;
     std::function<void()> finish_;
-    bool& aborted_;
+    bool* aborted_ = nullptr;
+    std::optional<http::tunnel> raw_;
     std::string protocol_;
     cancellation_source stop_;
     std::string pending_;
     std::size_t offset_ = 0;
     bool closed_ = false, orderly_ = false;
 };
-#endif
 
 template <class Transport>
 struct basic_stream<Transport>::implementation
@@ -468,13 +527,11 @@ struct basic_stream<Transport>::implementation
         {
             throw std::invalid_argument("invalid WebSocket role/limits");
         }
-#if defined(PACE_HAS_HTTP2) || defined(PACE_HAS_HTTP3)
         if constexpr (std::is_same_v<Transport, tunnel_transport>)
         {
             upgraded = true;
             protocol = transport.protocol();
         }
-#endif
     }
 
     void check(bool require_upgrade = true) const
@@ -1564,7 +1621,6 @@ task<void> message_stream<T>::shutdown_write()
     }
 }
 
-#if defined(PACE_HAS_HTTP2) || defined(PACE_HAS_HTTP3)
 namespace
 {
 using connect_handler = tunneled_handler;
@@ -1583,6 +1639,29 @@ std::vector<std::string> connect_protocols(const http::header_map& fields)
     }
     validate_protocols(protocols);
     return protocols;
+}
+
+// Runs `handle` with the stream and closes it; for an extended CONNECT stream, an abortive close resets the stream.
+task<void> run_session(const connect_handler& handle, basic_stream<tunnel_transport>& socket, const bool* aborted)
+{
+    std::exception_ptr failure;
+    try
+    {
+        co_await handle(socket);
+    }
+    catch (...)
+    {
+        failure = std::current_exception();
+    }
+    socket.close();
+    if (aborted && *aborted)
+    {
+        throw tunnel_cancelled{};
+    }
+    if (failure)
+    {
+        std::rethrow_exception(failure);
+    }
 }
 
 task<void> accept_connect_stream(
@@ -1644,26 +1723,127 @@ task<void> accept_connect_stream(
         std::move(cancellation)
     );
     basic_stream<tunnel_transport> socket(std::move(transport), role::server, bounds);
-    std::exception_ptr failure;
-    try
-    {
-        co_await handle(socket);
-    }
-    catch (...)
-    {
-        failure = std::current_exception();
-    }
-    socket.close();
-    if (aborted)
-    {
-        throw tunnel_cancelled{};
-    }
-    if (failure)
-    {
-        std::rethrow_exception(failure);
-    }
+    co_await run_session(handle, socket, &aborted);
 }
 
+task<void> reject(http::body_writer& writer, unsigned status, bool http1)
+{
+    http::response rejected;
+    rejected.status = status;
+    if (status == 426)
+    {
+        rejected.headers.push_back({"Sec-WebSocket-Version", "13"});
+        if (http1)
+        {
+            // RFC 9110 section 15.5.22: a 426 names the protocol to upgrade to.
+            rejected.headers.push_back({"Upgrade", "websocket"});
+        }
+    }
+    co_await writer.start(std::move(rejected), 0);
+}
+
+// The value of the field `name`, which must appear at most once; nullopt when it appears more often.
+std::optional<std::string_view> single_field(const http::header_map& fields, std::string_view name)
+{
+    std::optional<std::string_view> result = std::string_view{};
+    bool found = false;
+    for (const auto& field : fields)
+    {
+        if (iequals(field.name, name))
+        {
+            if (std::exchange(found, true))
+            {
+                return std::nullopt;
+            }
+            result = field.value;
+        }
+    }
+    return result;
+}
+
+// Whether a field line named `name` lists `value` as one of its comma-separated tokens. Throws protocol_error for a
+// list that is not made of tokens.
+bool lists_token(const http::header_map& fields, std::string_view name, std::string_view value)
+{
+    return std::any_of(
+        fields.begin(),
+        fields.end(),
+        [&](const auto& field) { return iequals(field.name, name) && contains_ci(field.value, value); }
+    );
+}
+
+// The RFC 6455 opening handshake of a GET on an HTTP/1.1 server: validates it as basic_stream::accept does, answers
+// 101 through the server's takeover, and runs `handle` on the switched connection.
+task<void> accept_upgrade(
+    const connect_handler& handle,
+    const std::vector<std::string>& protocols,
+    const std::function<bool(const upgrade_request&)>& authorize,
+    limits bounds,
+    http::request request,
+    http::body_writer& writer
+)
+{
+    const bool http1 = request.version.starts_with("HTTP/1.");
+    unsigned status = 400;
+    std::string key;
+    upgrade_request offered{request.target, std::string(request.header("host")), {}, {}};
+    try
+    {
+        const auto version = single_field(request.headers, "sec-websocket-version");
+        const auto challenge = single_field(request.headers, "sec-websocket-key");
+        const auto origin = single_field(request.headers, "origin");
+        const auto length = request.header("content-length");
+        const bool upgrade = request.version == "HTTP/1.1" && request.body.empty() && !request.chunked
+                             && request.header("transfer-encoding").empty() && (length.empty() || length == "0")
+                             && lists_token(request.headers, "upgrade", "websocket")
+                             && lists_token(request.headers, "connection", "upgrade") && version && challenge && origin;
+        if (upgrade && *version != "13")
+        {
+            status = 426;
+        }
+        else if (upgrade && valid_key(*challenge))
+        {
+            key = *challenge;
+            offered.origin = *origin;
+            offered.protocols = connect_protocols(request.headers);
+            status = 0;
+        }
+    }
+    catch (const std::exception&)
+    {
+        status = 400;
+    }
+    if (!status && authorize && !authorize(offered))
+    {
+        status = 403;
+    }
+    if (status)
+    {
+        co_await reject(writer, status, http1);
+        co_return;
+    }
+    http::response switching;
+    switching.status = 101;
+    switching.content_type.clear();
+    switching.headers.push_back({"Upgrade", "websocket"});
+    switching.headers.push_back({"Sec-WebSocket-Accept", accept_key(key)});
+    std::string selected;
+    for (const auto& protocol : protocols)
+    {
+        if (std::find(offered.protocols.begin(), offered.protocols.end(), protocol) != offered.protocols.end())
+        {
+            switching.headers.push_back({"Sec-WebSocket-Protocol", protocol});
+            selected = protocol;
+            break;
+        }
+    }
+    auto upgraded = co_await writer.accept_tunnel(std::move(switching));
+    tunnel_transport transport(std::move(upgraded), std::move(selected), co_await this_task::cancellation());
+    basic_stream<tunnel_transport> socket(std::move(transport), role::server, bounds);
+    co_await run_session(handle, socket, nullptr);
+}
+
+#if defined(PACE_HAS_HTTP2) || defined(PACE_HAS_HTTP3)
 template <class RequestStream, class Connection>
 task<void> connect_stream(
     Connection& connection,
@@ -1747,7 +1927,7 @@ task<void> connect_stream(
         co_return;
     }
 }
-
+#endif
 } // namespace
 
 http::handler accept_handler(
@@ -1765,8 +1945,14 @@ http::handler accept_handler(
     return [handle = std::move(handle),
             protocols = std::move(protocols),
             authorize = std::move(authorize),
-            bounds](http::request request, http::body_reader& reader, http::body_writer& writer)
-    { return accept_connect_stream(handle, protocols, authorize, bounds, std::move(request), reader, writer); };
+            bounds](http::request request, http::body_reader& reader, http::body_writer& writer) -> task<void>
+    {
+        if (request.method == "GET")
+        {
+            return accept_upgrade(handle, protocols, authorize, bounds, std::move(request), writer);
+        }
+        return accept_connect_stream(handle, protocols, authorize, bounds, std::move(request), reader, writer);
+    };
 }
 
 #ifdef PACE_HAS_HTTP2
@@ -1808,7 +1994,6 @@ task<void> connect(
 #endif
 
 template class basic_stream<tunnel_transport>;
-#endif
 
 template class message_stream<tcp::stream>;
 #ifdef PACE_HAS_TLS

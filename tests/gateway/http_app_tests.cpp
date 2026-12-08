@@ -1035,3 +1035,148 @@ TEST_CASE("http::app serves HTTP/3 on a TLS listener's port and advertises it wi
     );
 }
 #endif
+
+#ifdef PACE_HAS_WEBSOCKET
+TEST_CASE("http::app serves one WebSocket route over the HTTP/1.1 Upgrade and extended CONNECT")
+{
+    namespace ws = pace::websocket;
+    h::app app;
+    const auto chat = ws::accept_handler(
+        [](ws::tunneled_stream& socket) -> task<void>
+        {
+            while (auto message = co_await socket.receive())
+            {
+                co_await socket.send(std::move(*message));
+            }
+        },
+        {"chat"},
+        [](const ws::upgrade_request& offered)
+        { return offered.target == "/chat" && offered.origin != "https://evil.example"; }
+    );
+    app.route("CONNECT", "/chat", chat).get("/chat", chat);
+    app.get("/plain", [] { return h::text("plain"); });
+    app.listen({"127.0.0.1", 0});
+#ifdef PACE_HAS_TLS
+    const auto root = test::certificates();
+    app.certificate(root / "localhost.pem", root / "localhost-key.pem");
+    h::tls_listen_options secure;
+#ifdef PACE_HAS_HTTP3
+    secure.http3 = h::http3_listen_options{};
+#endif
+    app.listen_tls({"127.0.0.1", 0}, std::move(secure));
+#endif
+    with_server(
+        app,
+        [&]([[maybe_unused]] io_context& io, std::span<const tcp::endpoint> bound) -> task<void>
+        {
+            const auto echo = [](auto& socket, std::string text) -> task<void>
+            {
+                require(socket.selected_protocol() == "chat", "subprotocol over " + text);
+                co_await socket.send_text(text);
+                const auto reply = co_await socket.receive();
+                require(reply && std::get<std::string>(reply->payload) == text, "echo over " + text);
+                require(co_await socket.close_gracefully(1000, {}, 1s), "closing handshake over " + text);
+            };
+            auto classic = co_await ws::connect(bound[0], "localhost", "/chat", {"chat"});
+            co_await echo(classic, "ws");
+
+            const auto status_of = [&](std::string request) -> task<std::string>
+            {
+                const auto reply = co_await raw_exchange(bound[0], std::move(request));
+                require(
+                    reply.find("\r\nConnection: close\r\n") != std::string::npos,
+                    "a rejection keeps the connection"
+                );
+                co_return reply.substr(0, std::min<std::size_t>(reply.find("\r\n"), reply.size()));
+            };
+            const auto upgrade = [](std::string_view fields)
+            {
+                return "GET /chat HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                       + std::string(fields) + "\r\n";
+            };
+            require(
+                (co_await status_of(upgrade("Sec-WebSocket-Version: 13\r\n"))).starts_with("HTTP/1.1 400"),
+                "missing Sec-WebSocket-Key"
+            );
+            require(
+                (co_await status_of(upgrade("Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: short==\r\n")))
+                    .starts_with("HTTP/1.1 400"),
+                "invalid Sec-WebSocket-Key"
+            );
+            require(
+                (co_await status_of(
+                     upgrade("Sec-WebSocket-Version: 7\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n")
+                 ))
+                    .starts_with("HTTP/1.1 426"),
+                "wrong version"
+            );
+            require(
+                (co_await status_of(upgrade(
+                     "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+                     "Origin: https://evil.example\r\n"
+                 )))
+                    .starts_with("HTTP/1.1 403"),
+                "the Origin policy of authorize"
+            );
+            // A route that is not a WebSocket answers an Upgrade request as if it had not asked, and closes.
+            const auto plain = co_await raw_exchange(
+                bound[0],
+                "GET /plain HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+            );
+            require(
+                plain.starts_with("HTTP/1.1 200 OK\r\n") && plain.find("\r\nConnection: close\r\n") != std::string::npos
+                    && plain.ends_with("plain"),
+                "a non-WebSocket route ignored the 1.0 Upgrade rule: " + plain
+            );
+#ifdef PACE_HAS_HTTP2
+            http2::connection h2c(co_await tcp::connect(bound[0]), "localhost");
+            co_await ws::connect(
+                h2c,
+                "/chat",
+                [&](ws::tunneled_stream& socket) { return echo(socket, "h2c"); },
+                {"chat"}
+            );
+            co_await h2c.close_gracefully();
+#endif
+#ifdef PACE_HAS_TLS
+            auto secure_stream = co_await ws::upgrade(
+                co_await tls::connect(io, client_config({"http/1.1"}), bound[1], "localhost"),
+                "localhost",
+                "/chat",
+                {"chat"}
+            );
+            co_await echo(secure_stream, "wss");
+#ifdef PACE_HAS_HTTP2
+            http2::connection h2(co_await tls::connect(io, client_config({"h2"}), bound[1], "localhost"), "localhost");
+            co_await ws::connect(
+                h2,
+                "/chat",
+                [&](ws::tunneled_stream& socket) { return echo(socket, "h2"); },
+                {"chat"}
+            );
+            co_await h2.close_gracefully();
+#endif
+#ifdef PACE_HAS_HTTP3
+            http3::connection h3(
+                co_await quic::connect(
+                    io,
+                    client_config({"h3"}),
+                    udp::endpoint{"127.0.0.1", bound[1].port},
+                    "localhost"
+                ),
+                "localhost"
+            );
+            co_await ws::connect(
+                h3,
+                "/chat",
+                [&](ws::tunneled_stream& socket) { return echo(socket, "h3"); },
+                {"chat"}
+            );
+            co_await h3.close_gracefully();
+#endif
+#endif
+        }
+    );
+}
+#endif

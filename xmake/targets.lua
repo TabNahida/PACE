@@ -183,7 +183,7 @@ if has_config("dns") and tls_enabled then
     })
 end
 if has_config("websocket") then
-    module("websocket", {files = "src/websocket/*.cpp", deps = join({"net"}, outbound, tls, when(has_config("http2"), "http2"), when(has_config("http3"), "http3")), feature = "WEBSOCKET"})
+    module("websocket", {files = "src/websocket/*.cpp", deps = join({"net", "http"}, outbound, tls, when(has_config("http2"), "http2"), when(has_config("http3"), "http3")), feature = "WEBSOCKET"})
 end
 
 -- Every enabled module: add_deps("pace").

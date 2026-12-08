@@ -16,19 +16,7 @@ export module pace.websocket;
 export namespace pace::websocket
 {
 using ::pace::websocket::accept;
-} // namespace pace::websocket
-#endif
-
-#if defined(PACE_HAS_WEBSOCKET) && (defined(PACE_HAS_HTTP2) || defined(PACE_HAS_HTTP3))
-export namespace pace::websocket
-{
 using ::pace::websocket::accept_handler;
-} // namespace pace::websocket
-#endif
-
-#if defined(PACE_HAS_WEBSOCKET)
-export namespace pace::websocket
-{
 using ::pace::websocket::basic_stream;
 using ::pace::websocket::connect;
 using ::pace::websocket::limits;
@@ -51,21 +39,9 @@ using ::pace::websocket::secure_stream;
 export namespace pace::websocket
 {
 using ::pace::websocket::stream;
-} // namespace pace::websocket
-#endif
-
-#if defined(PACE_HAS_WEBSOCKET) && (defined(PACE_HAS_HTTP2) || defined(PACE_HAS_HTTP3))
-export namespace pace::websocket
-{
 using ::pace::websocket::tunnel_transport;
 using ::pace::websocket::tunneled_handler;
 using ::pace::websocket::tunneled_stream;
-} // namespace pace::websocket
-#endif
-
-#if defined(PACE_HAS_WEBSOCKET)
-export namespace pace::websocket
-{
 using ::pace::websocket::upgrade;
 using ::pace::websocket::upgrade_request;
 } // namespace pace::websocket

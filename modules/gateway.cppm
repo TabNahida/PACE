@@ -33,6 +33,7 @@ using ::pace::gateway::ech_frontend_options;
 #if defined(PACE_HAS_HTTP1)
 export namespace pace::gateway
 {
+using ::pace::gateway::forwarded_headers;
 using ::pace::gateway::gateway_options;
 using ::pace::gateway::load_balance;
 using ::pace::gateway::response_cache;

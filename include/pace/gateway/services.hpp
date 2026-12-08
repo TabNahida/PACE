@@ -138,6 +138,21 @@ enum class load_balance
     least_connections
 };
 
+/// Which client-identity fields reverse_proxy adds to the requests it forwards. Inbound fields of a kind it does not
+/// add are always removed; reverse_proxy_options::trusted_proxies decides whether inbound fields of the kinds it adds
+/// are kept.
+enum class forwarded_headers
+{
+    /// Add none and remove the inbound Forwarded and X-Forwarded-* fields (the 1.0 behaviour).
+    none,
+    /// RFC 7239 Forwarded with the for, proto and host parameters.
+    forwarded,
+    /// X-Forwarded-For, X-Forwarded-Proto and X-Forwarded-Host.
+    x_forwarded,
+    /// Both Forwarded and the X-Forwarded-* fields.
+    both
+};
+
 /// Options of reverse_proxy. Every bound applies per upstream and per worker context. Invalid values throw
 /// std::invalid_argument from its constructor.
 struct reverse_proxy_options
@@ -186,10 +201,22 @@ struct reverse_proxy_options
 
     /// Shared cache; only public or s-maxage GET 200 responses without Vary or cookies are stored.
     cache_options cache{};
+
+    /// Send the client's Host or :authority upstream instead of the upstream's authority. A request without one (an
+    /// HTTP/1.0 request without Host) gets the upstream's.
+    bool preserve_host = false;
+    /// The client-identity fields to add: the client's address (the one a trusted PROXY header reported, else the
+    /// socket peer), the downstream scheme and the downstream Host or :authority.
+    forwarded_headers forwarded = forwarded_headers::none;
+    /// Numeric CIDR networks ("10.0.0.0/8", "::1") of the downstream peers whose own fields of the kinds `forwarded`
+    /// adds are kept and extended: the proxy appends its hop to their Forwarded and X-Forwarded-For and keeps their
+    /// X-Forwarded-Proto and -Host. From any other peer those fields are removed and generated afresh. Ignored when
+    /// `forwarded` is none.
+    std::vector<std::string> trusted_proxies{};
 };
 
-/// Forwards requests under a prefix to fixed HTTP upstreams: keeps method, body and query, replaces authority,
-/// and removes hop-by-hop and forwarding fields.
+/// Forwards requests under a prefix to fixed HTTP upstreams: keeps method, body and query, replaces authority (unless
+/// options.preserve_host), removes hop-by-hop and forwarding fields and adds those options.forwarded selects.
 /// Connection pools and balancing state belong to each worker context; the cache is shared. Copies share one
 /// service; usable as a handler.
 class reverse_proxy

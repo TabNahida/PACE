@@ -1,4 +1,4 @@
-<!-- source-hash: 2dda5d71940f -->
+<!-- source-hash: 21517cda4459 -->
 # 多协议服务器
 
 [English](app.md) · [HTTP](README.zh.md)
@@ -174,13 +174,21 @@ struct listen_options
 在 1.0 中，构建了 HTTP/2 时明文监听器总是启用 h2c，没有关闭它的选项（以后可以兼容地增加开关）。不提供从 HTTP/1.1
 升级（`Upgrade: h2c`）的方式：提出这种升级的请求（例如 `curl --http2` 发出的请求）会以 HTTP/1.1 应答，并带 `Connection: close`。
 
-**WebSocket。** 应用只通过扩展 CONNECT 提供 WebSocket（HTTP/2 上的 [RFC 8441](https://www.rfc-editor.org/rfc/rfc8441)、
-HTTP/3 上的 [RFC 9220](https://www.rfc-editor.org/rfc/rfc9220)），方法是注册一条运行
-[`websocket::accept_handler`](../websocket/README.zh.md#扩展-connect) 的 `CONNECT` 路由。它不能提供经典的 HTTP/1.1 Upgrade
-握手（`ws://`，或只会 HTTP/1.1 的客户端发起的 `wss://`）：WebSocket 流必须自己解析 Upgrade 请求，而路由运行时应用已经把它读走了。
-这样的请求得到该路由普通的 HTTP/1.1 应答（没有匹配的 `GET` 路由时为 404 或 405）。要提供经典 WebSocket，请用 websocket
-模块在单独的监听器上接受这些连接，与应用并行运行；见
-[在 HTTP 服务器旁提供 WebSocket](../websocket/README.zh.md#basic_streamstream-与-secure_stream)。
+**WebSocket。** WebSocket 路由运行 [`websocket::accept_handler`](../websocket/README.zh.md#扩展-connect)。注册在
+`GET` 上时，它提供 RFC 6455 HTTP/1.1 Upgrade 握手（明文监听器上的 `ws://`，协商了 `http/1.1` 的 TLS 监听器上的
+`wss://`）；注册在 `CONNECT` 上时，它提供扩展 CONNECT（HTTP/2 上的 [RFC 8441](https://www.rfc-editor.org/rfc/rfc8441)、
+HTTP/3 上的 [RFC 9220](https://www.rfc-editor.org/rfc/rfc9220)）。把同一个处理器注册在两者上即可服务所有客户端：
+
+```cpp
+const auto chat = pace::websocket::accept_handler(session, {"chat"}, authorize);
+app.route("CONNECT", "/chat", chat).get("/chat", chat);
+```
+
+处理器校验 Upgrade，应答 101，并在 HTTP/1.1 连接上运行会话；`authorize`（因而 `Origin` 策略）、子协议选择和
+`limits` 与扩展 CONNECT 上相同。无效握手得到的应答见 [`accept_handler`](../websocket/README.zh.md#扩展-connect)。
+不是 WebSocket 路由的路由会忽略 `Upgrade` 请求：它得到该路由普通的 HTTP/1.1 应答（没有匹配的路由时为 404 或 405），
+并带 `Connection: close`。因此只注册了 `CONNECT` 的路由对 `ws://` 客户端仍像 1.0 一样应答 405；加上 `GET` 路由即可
+服务它。
 
 | 字段 | 含义 |
 |:--|:--|

@@ -157,8 +157,9 @@ Encrypted upstreams verify against the system roots. Set `upstream_tls` to a `tl
 client certificate, pins or another verification policy; the proxy copies it and sets the ALPN of each scheme.
 
 **Forwarding.** With `strip_prefix`, the proxy removes the mount prefix and prepends the upstream's base path.
-The method and query are preserved. The upstream address replaces `Host` or `:authority`. The proxy
-removes hop-by-hop fields, fields named by `Connection`, `Forwarded` and `X-Forwarded-*`. To HTTP/2 and HTTP/3
+The method and query are preserved. The upstream address replaces `Host` or `:authority`, unless `preserve_host`
+keeps the client's. The proxy removes hop-by-hop fields, fields named by `Connection`, `Forwarded` and
+`X-Forwarded-*`, and adds the client-identity fields `forwarded` selects (below). To HTTP/2 and HTTP/3
 it forwards `TE: trailers` when requested. On responses, a `Connection` option naming `Content-Type` removes
 the content type before forwarding or caching. A mounted HTTP/2 or HTTP/3 upstream streams request and response
 bodies concurrently. The proxy awaits downstream writes before reading more upstream data. Trailer fields
@@ -204,6 +205,33 @@ its streams and releases the request slot. `max_tunnels` (32 by default) bounds 
 tunnels together, and an established tunnel that stays quiet for `tunnel_idle_timeout` (5 minutes by default) is
 closed. Application routes can accept classic CONNECT via `body_writer::accept_tunnel()`.
 
+**Client identity.** By default (`forwarded_headers::none`) the upstream learns nothing about the client: inbound
+`Forwarded` and `X-Forwarded-*` fields are removed and none are added, as in 1.0. `preserve_host` sends the client's
+`Host` or `:authority` instead of the upstream's authority, to every upstream protocol (an HTTP/1.0 request without
+`Host` gets the upstream's). The fields `forwarded` adds describe the downstream hop:
+
+| Field | Value |
+|:--|:--|
+| `Forwarded` ([RFC 7239](https://www.rfc-editor.org/rfc/rfc7239)) | `for=<client>;proto=<http or https>;host=<Host>`; an IPv6 client is written `for="[2001:db8::1]"`, a host with a port is quoted, a request without connection information (a direct `operator()` call) gets `for=unknown` |
+| `X-Forwarded-For` | The client address |
+| `X-Forwarded-Proto` | `https` for TLS and HTTP/3 downstreams, else `http` |
+| `X-Forwarded-Host` | The client's `Host` or `:authority`, when it sent one |
+
+The client address is the downstream peer of the request: the address a trusted PROXY header reported on a listener
+with [`proxy_protocol`](../net/tcp.md) configured, else the socket's peer (for HTTP/3, the QUIC path's).
+
+**Trust.** Forwarding fields that a client sends are claims anyone can make, so the proxy never passes them through
+as they arrived. Fields of a kind `forwarded` does not add are always removed. Fields of the kinds it adds are
+removed and generated afresh, unless the client address is in `trusted_proxies`, numeric CIDR networks
+(`"10.0.0.0/8"`, `"::1"`) of the proxies in front of this one. For a trusted peer the proxy appends its own hop:
+`Forwarded: <theirs>, for=<peer>;…` and `X-Forwarded-For: <theirs>, <peer>`, and it keeps their
+`X-Forwarded-Proto` and `X-Forwarded-Host`, which describe the original client; its other `X-Forwarded-*` fields are
+still removed. List only the addresses of proxies you run: everything to the left of the first untrusted address
+in these lists is as reliable as that address. The fields are added to every upstream protocol and on the Upgrade
+and extended CONNECT paths; on an HTTP/2 or HTTP/3 upstream, `preserve_host` sets `:authority`, so each client
+authority gets its own upstream sessions within `max_connections` (an idle session of another authority is closed
+to make room).
+
 **PROXY protocol.** Set `upstream_proxy_protocol` to send a V1 or V2 header before upstream TCP HTTP or TLS.
 The header carries the client address and any trusted V2 TLVs. Each exchange opens a new TCP connection
 when this option is set. Configure HTTP/3 upstreams without this option.
@@ -236,7 +264,7 @@ It uses the parsed Connection nominations for both hops and forwards information
 Requests with chunked input or an upgrade, and routes with a downstream streamed-body limit or write timeout, use the
 streaming handler.
 
-### `reverse_proxy_options`, `load_balance`
+### `reverse_proxy_options`, `load_balance`, `forwarded_headers`
 
 ```cpp
 enum class load_balance
@@ -267,11 +295,23 @@ struct reverse_proxy_options
     std::optional<proxy_protocol::version> upstream_proxy_protocol{};
 
     cache_options cache{};
+
+    bool preserve_host = false;
+    forwarded_headers forwarded = forwarded_headers::none;
+    std::vector<std::string> trusted_proxies{};
+};
+
+enum class forwarded_headers
+{
+    none,
+    forwarded,
+    x_forwarded,
+    both
 };
 ```
 
-The fields are grouped as selection, per-upstream bounds, timeouts, upstream transport and cache; designated
-initializers follow that order. Every bound applies per upstream and per worker context. An empty optional
+The fields are grouped as selection, per-upstream bounds, timeouts, upstream transport, cache and client
+identity; designated initializers follow that order. Every bound applies per upstream and per worker context. An empty optional
 duration disables that limit; a set one must be positive.
 
 | Member | Meaning |
@@ -292,6 +332,9 @@ duration disables that limit; a set one must be positive.
 | `upstream_tls` | Client TLS configuration for `https`, `h2` and `h3` upstreams, copied by the service; its ALPN is replaced per scheme. Empty verifies against the system roots |
 | `upstream_proxy_protocol` | Optional PROXY header version sent to the upstream |
 | `cache` | The shared proxy cache. A zero `cache.max_bytes` disables it |
+| `preserve_host` | Send the client's `Host` or `:authority` upstream instead of the upstream's authority |
+| `forwarded` | The client-identity fields to add: `none`, `forwarded` (RFC 7239 `Forwarded`), `x_forwarded` (`X-Forwarded-For`, `-Proto`, `-Host`) or `both`; see [client identity](#reverse_proxy) |
+| `trusted_proxies` | Numeric CIDR networks of downstream peers whose own forwarding fields are kept and extended; ignored with `forwarded_headers::none` |
 
 ### `response_cache`
 
@@ -387,7 +430,7 @@ accounted bytes. Counters are summed shard by shard, so a sample taken during tr
 | Prefix not starting with `/`, or containing `?`, `#`, `\`, `%`, spaces or control characters | Constructor throws `std::invalid_argument` |
 | Invalid `index` or `cache_control` | `static_files` constructor throws `std::invalid_argument` |
 | Static directory cannot be opened | `static_files` constructor throws `std::system_error` |
-| No upstream, `max_connections` 0, `max_idle_connections > max_connections`, `timeout` not positive, negative `idle_timeout` or `fail_timeout`, a set `stream_idle_timeout`, `stream_timeout`, `tunnel_idle_timeout` or `tunnel_timeout` that is not positive | `reverse_proxy` constructor throws `std::invalid_argument` |
+| No upstream, `max_connections` 0, `max_idle_connections > max_connections`, `timeout` not positive, negative `idle_timeout` or `fail_timeout`, a set `stream_idle_timeout`, `stream_timeout`, `tunnel_idle_timeout` or `tunnel_timeout` that is not positive, a `forwarded` value outside the enumeration, a `trusted_proxies` entry that is not a numeric address or CIDR network | `reverse_proxy` constructor throws `std::invalid_argument` |
 | Upstream URL invalid, with query or fragment, HTTPS without TLS support, host name without DNS support | `reverse_proxy` constructor throws `std::invalid_argument` |
 | `cache_options` with `shards` 0 or above 256, `max_entries` 0 or negative `ttl` | Constructor throws `std::invalid_argument` |
 | Static request: bad method / unsafe path / missing file / file above `max_file_bytes` | 405 / 400 / 404 / 500 response |
@@ -438,6 +481,9 @@ while held, independently of the cache.
 | `reverse_proxy_options::tunnel_idle_timeout` | 5 min |
 | `reverse_proxy_options::stream_timeout`, `reverse_proxy_options::tunnel_timeout` | Empty (disabled) |
 | `reverse_proxy_options::upstream_tls` | Empty (system roots, verification on) |
+| `reverse_proxy_options::preserve_host` | `false` (the upstream's authority) |
+| `reverse_proxy_options::forwarded` | `forwarded_headers::none` (inbound forwarding fields removed, none added) |
+| `reverse_proxy_options::trusted_proxies` | Empty (no peer trusted) |
 | `cache_options::max_bytes` | 0 (cache disabled) |
 | `cache_options::max_entries` | 1024 |
 | `cache_options::max_object_bytes` | 1 MiB |

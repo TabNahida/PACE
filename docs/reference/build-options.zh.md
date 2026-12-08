@@ -1,4 +1,4 @@
-<!-- source-hash: 378892b2a417 -->
+<!-- source-hash: 09c8f5af2751 -->
 # 构建选项
 
 [English](build-options.md) · [参考](README.zh.md)
@@ -155,7 +155,7 @@ xmake f -c -m release --tls=y --dns=y --quic=y --http2=y --http3=y -y
 | `pace_http3` | static | HTTP/3 | `pace_net`、`pace_http`、`pace_quic`，启用时加 `pace_dns` | — |
 | `pace_proxy` | static | SOCKS5、HTTP CONNECT、CONNECT-UDP、出站代理链，以及支持代理的 HTTP/2 和 HTTP/3 URL 适配器 | `pace_net`、`pace_dns`、`pace_http`，启用时加 `pace_tls`、`pace_http2`、`pace_http3` | — |
 | `pace_http_client` | static | 统一 URL 客户端与按源站复用连接 | `pace_net`、`pace_http`，以及已启用的 HTTP、DNS、TLS 和代理模块 | — |
-| `pace_websocket` | static | WebSocket | `pace_net`，启用时加 `pace_proxy`、`pace_tls`、`pace_http2`、`pace_http3` | — |
+| `pace_websocket` | static | WebSocket | `pace_net`、`pace_http`，启用时加 `pace_proxy`、`pace_tls`、`pace_http2`、`pace_http3` | — |
 | `pace` | 仅头文件 | 所有启用的模块，以及 `<pace/pace.hpp>` | 上述已启用的全部目标 | — |
 | `pace_module` | static | C++ 命名模块（`--modules=y` 时） | `pace` | — |
 

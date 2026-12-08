@@ -54,9 +54,11 @@ using multiplex_transport = std::variant<
 
 struct upstream_session
 {
-    explicit upstream_session(multiplex_transport value);
+    upstream_session(multiplex_transport value, std::string name);
 
     multiplex_transport transport;
+    // The :authority of every request on the session: the upstream's, or a client's with preserve_host.
+    std::string authority;
     std::size_t active = 0;
     deadline::clock::time_point last_used = deadline::clock::now();
 
@@ -88,12 +90,14 @@ struct upstream_pool
     std::shared_ptr<pace::detail::reactor_signal> capacity_changed;
     bool connecting = false;
 
+    // Sessions serve the requests of one authority each; see upstream_session::authority.
     void prune(const reverse_proxy_options& options);
-    bool available(const reverse_proxy_options& options) const;
-    bool can_wait_for_credit() const;
+    bool available(const reverse_proxy_options& options, std::string_view authority) const;
+    bool can_wait_for_credit(std::string_view authority) const;
     void notify();
     task<std::shared_ptr<upstream_session>> acquire(
         const reverse_proxy_options& options,
+        std::string authority,
         std::function<task<std::shared_ptr<upstream_session>>()> dial,
         bool wait_for_credit,
         deadline expires

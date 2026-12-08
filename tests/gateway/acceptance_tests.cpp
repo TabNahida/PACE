@@ -1,4 +1,5 @@
 #include <pace/pace.hpp>
+#include <pace/runtime/ascii.hpp>
 #include <pace/runtime/operation.hpp>
 #include <pace/runtime/task_group.hpp>
 #include "support/pace_test.hpp"
@@ -716,7 +717,7 @@ TEST_CASE("Gateway acceptance echoes WebSockets through HTTP/1, HTTP/2 and HTTP/
         [](io_context& io) -> task<void>
         {
             namespace ws = pace::websocket;
-            tcp::listener h1(io, {"127.0.0.1", 0}), h2(io, {"127.0.0.1", 0});
+            tcp::listener h1(io, {"127.0.0.1", 0}), h2(io, {"127.0.0.1", 0}), h1_route(io, {"127.0.0.1", 0});
             std::optional<tcp::listener> edge_slot;
 #ifdef PACE_HAS_HTTP3
             const h3_tls settings;
@@ -734,7 +735,7 @@ TEST_CASE("Gateway acceptance echoes WebSockets through HTTP/1, HTTP/2 and HTTP/
             edge_slot.emplace(io, tcp::endpoint{"127.0.0.1", 0});
 #endif
             auto& edge = *edge_slot;
-            h::router upstream, gateway;
+            h::router upstream, gateway, routed;
             auto echo = [](auto& socket) -> task<void>
             {
                 auto message = co_await socket.receive();
@@ -746,6 +747,9 @@ TEST_CASE("Gateway acceptance echoes WebSockets through HTTP/1, HTTP/2 and HTTP/
                 (void)co_await socket.receive();
             };
             upstream.add("CONNECT", "/", ws::accept_handler(echo, {"chat"}));
+            // An HTTP/1 origin whose WebSocket is an http::router GET route.
+            routed.get("/", ws::accept_handler(echo, {"chat"}));
+            gateway.mount("/routed", g::reverse_proxy("/routed", {origin_url("http", h1_route.local_endpoint().port)}));
             gateway.mount("/http1", g::reverse_proxy("/http1", {origin_url("http", h1.local_endpoint().port)}));
             gateway.mount("/http2", g::reverse_proxy("/http2", {origin_url("h2c", h2.local_endpoint().port)}));
 #ifdef PACE_HAS_HTTP3
@@ -784,6 +788,7 @@ TEST_CASE("Gateway acceptance echoes WebSockets through HTTP/1, HTTP/2 and HTTP/
                         }
                     );
                     start(group, [&] { return http2::serve(h2, upstream); });
+                    start(group, [&] { return h1::serve(h1_route, routed); });
                     start(group, [&] { return g::serve_gateway(edge, gateway); });
 #ifdef PACE_HAS_HTTP3
                     start(group, [&] { return http3::serve(h3, upstream); });
@@ -797,11 +802,21 @@ TEST_CASE("Gateway acceptance echoes WebSockets through HTTP/1, HTTP/2 and HTTP/
                     co_await ws::connect(client_h2, "/http1", verify_echo);
                     const std::vector<std::string> protocols{"chat"};
                     co_await ws::connect(client_h2, "/http2", verify_echo, protocols);
+                    auto routed_h1 = co_await ws::upgrade(
+                        co_await tcp::connect(edge.local_endpoint()),
+                        "localhost",
+                        "/routed",
+                        protocols
+                    );
+                    require(routed_h1.selected_protocol() == "chat", "subprotocol through the HTTP/1 route");
+                    co_await verify_echo(routed_h1);
+                    co_await ws::connect(client_h2, "/routed", verify_echo, protocols);
 #ifdef PACE_HAS_HTTP3
                     auto client_h3 = co_await h3_client(io, settings, edge_h3.local_endpoint().port, "localhost");
                     co_await ws::connect(client_h3, "/http1", verify_echo);
                     co_await ws::connect(client_h3, "/http2", verify_echo, protocols);
                     co_await ws::connect(client_h3, "/http3", verify_echo, protocols);
+                    co_await ws::connect(client_h3, "/routed", verify_echo, protocols);
 #endif
                     group.cancel();
                 }
@@ -810,6 +825,394 @@ TEST_CASE("Gateway acceptance echoes WebSockets through HTTP/1, HTTP/2 and HTTP/
     );
 }
 #endif
+
+namespace
+{
+// The client-identity fields an origin received: one line per name, repeated lines joined with " | ".
+h::response identity(const h::request& req)
+{
+    std::string body = req.version + "\n";
+    for (const std::string_view name :
+         {"Host", "Forwarded", "X-Forwarded-For", "X-Forwarded-Proto", "X-Forwarded-Host"})
+    {
+        std::string values;
+        for (const auto& field : req.headers)
+        {
+            if (pace::ascii::iequals(field.name, name))
+            {
+                values += (values.empty() ? "" : " | ") + field.value;
+            }
+        }
+        body.append(name).append(": ").append(values).append("\n");
+    }
+    if (!req.header("X-Forwarded-Port").empty())
+    {
+        body += "X-Forwarded-Port leaked\n";
+    }
+    return h::text(std::move(body));
+}
+
+// What `identity` reported: the field lines, without the version line.
+std::string fields(
+    std::string_view host,
+    std::string_view forwarded,
+    std::string_view xff,
+    std::string_view proto,
+    std::string_view xhost
+)
+{
+    return "Host: " + std::string(host) + "\nForwarded: " + std::string(forwarded)
+           + "\nX-Forwarded-For: " + std::string(xff) + "\nX-Forwarded-Proto: " + std::string(proto)
+           + "\nX-Forwarded-Host: " + std::string(xhost) + "\n";
+}
+
+void expect_identity(
+    const h::response& reply,
+    std::string_view upstream_version,
+    const std::string& expected,
+    std::string_view what
+)
+{
+    require(
+        reply.status == 200 && reply.body == std::string(upstream_version) + "\n" + expected,
+        std::string(what) + ": got " + std::to_string(reply.status) + "\n" + reply.body + "expected\n" + expected
+    );
+}
+
+h::request spoofed(std::string path, std::string host = {})
+{
+    auto result = get(std::move(path), std::move(host));
+    result.headers.push_back({"Forwarded", "for=6.6.6.6;proto=https"});
+    result.headers.push_back({"X-Forwarded-For", "6.6.6.6"});
+    result.headers.push_back({"X-Forwarded-Proto", "https"});
+    result.headers.push_back({"X-Forwarded-Host", "evil.example"});
+    result.headers.push_back({"X-Forwarded-Port", "1"});
+    return result;
+}
+
+// A connection to `listener` that starts with a PROXY v2 header naming `source` as the client.
+task<tcp::stream> proxied_from(tcp::listener& listener, tcp::endpoint source, tcp::endpoint destination)
+{
+    auto socket = co_await tcp::connect(listener.local_endpoint());
+    const auto wire = proxy_protocol::encode({.source = std::move(source), .destination = std::move(destination)});
+    co_await socket.write_all(wire);
+    co_return socket;
+}
+} // namespace
+
+TEST_CASE("Gateway reverse proxy preserves Host and adds Forwarded and X-Forwarded-* across HTTP versions")
+{
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            h::router origin;
+            origin.get("/who", [](h::request req) { return identity(req); });
+            tcp::listener origin_h1(io, {"127.0.0.1", 0});
+            const auto h1_authority = authority(origin_h1.local_endpoint().port);
+#ifdef PACE_HAS_HTTP2
+            tcp::listener origin_h2(io, {"127.0.0.1", 0});
+#endif
+            std::optional<tcp::listener> edge_slot;
+#ifdef PACE_HAS_HTTP3
+            const h3_tls settings;
+            quic::listener origin_h3(io, {"127.0.0.1", 0}, settings.server);
+            std::optional<quic::listener> edge_h3_slot;
+            bind_same_port(
+                [&](std::uint16_t port)
+                {
+                    edge_slot.emplace(io, tcp::endpoint{"127.0.0.1", port});
+                    return edge_slot->local_endpoint().port;
+                },
+                [&](std::uint16_t port) { edge_h3_slot.emplace(io, udp::endpoint{"127.0.0.1", port}, settings.server); }
+            );
+#else
+            edge_slot.emplace(io, tcp::endpoint{"127.0.0.1", 0});
+#endif
+            auto& edge = *edge_slot;
+            tcp::listener proxied(
+                io,
+                {"127.0.0.1", 0},
+                {.proxy_protocol = tcp::proxy_protocol_options{.trusted_sources = {"127.0.0.1"}}}
+            );
+
+            const auto h1_url = origin_url("http", origin_h1.local_endpoint().port);
+            const g::reverse_proxy_options both{.preserve_host = true, .forwarded = g::forwarded_headers::both};
+            h::router gateway;
+            gateway.mount("/default", g::reverse_proxy("/default", {h1_url}));
+            gateway.mount("/h1", g::reverse_proxy("/h1", {h1_url}, both));
+            gateway.mount("/fwd", g::reverse_proxy("/fwd", {h1_url}, {.forwarded = g::forwarded_headers::forwarded}));
+            gateway.mount(
+                "/xfwd",
+                g::reverse_proxy("/xfwd", {h1_url}, {.forwarded = g::forwarded_headers::x_forwarded})
+            );
+            gateway.mount(
+                "/trusted",
+                g::reverse_proxy(
+                    "/trusted",
+                    {h1_url},
+                    {.forwarded = g::forwarded_headers::both, .trusted_proxies = {"10.0.0.0/8", "127.0.0.0/8"}}
+                )
+            );
+            gateway.mount(
+                "/untrusted",
+                g::reverse_proxy(
+                    "/untrusted",
+                    {h1_url},
+                    {.forwarded = g::forwarded_headers::both, .trusted_proxies = {"::1", "192.0.2.0/24"}}
+                )
+            );
+#ifdef PACE_HAS_HTTP2
+            gateway.mount("/h2", g::reverse_proxy("/h2", {origin_url("h2c", origin_h2.local_endpoint().port)}, both));
+#endif
+#ifdef PACE_HAS_HTTP3
+            gateway.mount(
+                "/h3",
+                g::reverse_proxy("/h3", {origin_url("h3", origin_h3.local_endpoint().port)}, trusting_ca(both))
+            );
+#endif
+            const auto ours = [](std::string_view proto, std::string_view host, std::string_view peer = "127.0.0.1")
+            {
+                const bool v6 = peer.find(':') != std::string_view::npos;
+                const bool token = host.find_first_of(":[]") == std::string_view::npos;
+                return "for=" + (v6 ? "\"[" + std::string(peer) + "]\"" : std::string(peer)) + ";proto="
+                       + std::string(proto) + ";host=" + (token ? std::string(host) : "\"" + std::string(host) + "\"");
+            };
+            std::string_view stage;
+            try
+            {
+                co_await with_task_group(
+                    [&](task_group& group) -> task<void>
+                    {
+                        start(group, [&] { return h1::serve(origin_h1, origin); });
+#ifdef PACE_HAS_HTTP2
+                        start(group, [&] { return http2::serve(origin_h2, origin); });
+#endif
+#ifdef PACE_HAS_HTTP3
+                        start(group, [&] { return http3::serve(origin_h3, origin); });
+                        start(group, [&] { return http3::serve(*edge_h3_slot, gateway); });
+#endif
+                        start(group, [&] { return g::serve_gateway(edge, gateway); });
+                        start(group, [&] { return g::serve_gateway(proxied, gateway); });
+
+                        stage = "HTTP/1.1 downstream";
+                        const std::string host = "client.example:8080";
+                        h1::connection client(co_await tcp::connect(edge.local_endpoint()));
+                        expect_identity(
+                            co_await client.request(spoofed("/default/who", host)),
+                            "HTTP/1.1",
+                            fields(h1_authority, "", "", "", ""),
+                            "the 1.0 default strips and adds nothing"
+                        );
+                        const auto fresh = fields(host, ours("http", host), "127.0.0.1", "http", host);
+                        expect_identity(
+                            co_await client.request(spoofed("/h1/who", host)),
+                            "HTTP/1.1",
+                            fresh,
+                            "preserve_host and both kinds, spoofed fields replaced"
+                        );
+                        expect_identity(
+                            co_await client.request(spoofed("/fwd/who", host)),
+                            "HTTP/1.1",
+                            fields(h1_authority, ours("http", host), "", "", ""),
+                            "Forwarded only"
+                        );
+                        expect_identity(
+                            co_await client.request(spoofed("/xfwd/who", host)),
+                            "HTTP/1.1",
+                            fields(h1_authority, "", "127.0.0.1", "http", host),
+                            "X-Forwarded-* only"
+                        );
+                        expect_identity(
+                            co_await client.request(spoofed("/trusted/who", host)),
+                            "HTTP/1.1",
+                            fields(
+                                h1_authority,
+                                "for=6.6.6.6;proto=https, " + ours("http", host),
+                                "6.6.6.6, 127.0.0.1",
+                                "https",
+                                "evil.example"
+                            ),
+                            "a trusted peer's fields are extended"
+                        );
+                        expect_identity(
+                            co_await client.request(get("/trusted/who", host)),
+                            "HTTP/1.1",
+                            fields(h1_authority, ours("http", host), "127.0.0.1", "http", host),
+                            "a trusted peer without fields"
+                        );
+                        expect_identity(
+                            co_await client.request(spoofed("/untrusted/who", host)),
+                            "HTTP/1.1",
+                            fields(h1_authority, ours("http", host), "127.0.0.1", "http", host),
+                            "a peer outside trusted_proxies"
+                        );
+#ifdef PACE_HAS_HTTP2
+                        expect_identity(
+                            co_await client.request(spoofed("/h2/who", host)),
+                            "HTTP/2",
+                            fresh,
+                            "to HTTP/2"
+                        );
+                        // Each client authority gets its own upstream session.
+                        expect_identity(
+                            co_await client.request(spoofed("/h2/who", "other.example")),
+                            "HTTP/2",
+                            fields(
+                                "other.example",
+                                ours("http", "other.example"),
+                                "127.0.0.1",
+                                "http",
+                                "other.example"
+                            ),
+                            "to HTTP/2 for another authority"
+                        );
+                        expect_identity(
+                            co_await client.request(spoofed("/h2/who", host)),
+                            "HTTP/2",
+                            fresh,
+                            "reused session"
+                        );
+#endif
+#ifdef PACE_HAS_HTTP3
+                        expect_identity(
+                            co_await client.request(spoofed("/h3/who", host)),
+                            "HTTP/3",
+                            fresh,
+                            "to HTTP/3"
+                        );
+#endif
+
+#ifdef PACE_HAS_HTTP2
+                        stage = "HTTP/2 downstream";
+                        http2::connection h2c(co_await tcp::connect(edge.local_endpoint()), "h2.example");
+                        const auto h2_fresh =
+                            fields("h2.example", ours("http", "h2.example"), "127.0.0.1", "http", "h2.example");
+                        expect_identity(
+                            co_await h2c.request(spoofed("/h1/who")),
+                            "HTTP/1.1",
+                            h2_fresh,
+                            "h2c to HTTP/1.1"
+                        );
+                        expect_identity(co_await h2c.request(spoofed("/h2/who")), "HTTP/2", h2_fresh, "h2c to HTTP/2");
+#ifdef PACE_HAS_HTTP3
+                        expect_identity(co_await h2c.request(spoofed("/h3/who")), "HTTP/3", h2_fresh, "h2c to HTTP/3");
+#endif
+                        co_await h2c.close_gracefully();
+#endif
+#ifdef PACE_HAS_HTTP3
+                        stage = "HTTP/3 downstream";
+                        auto h3 = co_await h3_client(io, settings, edge_h3_slot->local_endpoint().port, "localhost");
+                        const auto h3_fresh =
+                            fields("localhost", ours("https", "localhost"), "127.0.0.1", "https", "localhost");
+                        expect_identity(
+                            co_await h3.request(spoofed("/h1/who")),
+                            "HTTP/1.1",
+                            h3_fresh,
+                            "h3 to HTTP/1.1"
+                        );
+                        expect_identity(co_await h3.request(spoofed("/h2/who")), "HTTP/2", h3_fresh, "h3 to HTTP/2");
+                        expect_identity(co_await h3.request(spoofed("/h3/who")), "HTTP/3", h3_fresh, "h3 to HTTP/3");
+                        co_await h3.close_gracefully();
+#endif
+
+                        stage = "PROXY protocol";
+                        const tcp::endpoint destination{"127.0.0.1", proxied.local_endpoint().port};
+                        h1::connection v4(co_await proxied_from(proxied, {"192.0.2.7", 45678}, destination));
+                        expect_identity(
+                            co_await v4.request(spoofed("/h1/who", host)),
+                            "HTTP/1.1",
+                            fields(host, ours("http", host, "192.0.2.7"), "192.0.2.7", "http", host),
+                            "the client a trusted PROXY header names"
+                        );
+                        expect_identity(
+                            co_await v4.request(spoofed("/untrusted/who", host)),
+                            "HTTP/1.1",
+                            fields(
+                                h1_authority,
+                                "for=6.6.6.6;proto=https, " + ours("http", host, "192.0.2.7"),
+                                "6.6.6.6, 192.0.2.7",
+                                "https",
+                                "evil.example"
+                            ),
+                            "trust decided by the PROXY-reported address"
+                        );
+                        h1::connection v6(co_await proxied_from(proxied, {"2001:db8::7", 45678}, {"2001:db8::1", 443}));
+                        expect_identity(
+                            co_await v6.request(get("/h1/who", "[2001:db8::1]")),
+                            "HTTP/1.1",
+                            fields(
+                                "[2001:db8::1]",
+                                ours("http", "[2001:db8::1]", "2001:db8::7"),
+                                "2001:db8::7",
+                                "http",
+                                "[2001:db8::1]"
+                            ),
+                            "an IPv6 client is quoted in brackets"
+                        );
+                        group.cancel();
+                    }
+                );
+            }
+            catch (const std::exception& error)
+            {
+                throw test::failure(std::string(stage) + ": " + error.what());
+            }
+        }
+    );
+}
+
+TEST_CASE("reverse_proxy validates its forwarding options and names an unknown client")
+{
+    const auto invalid = [](g::reverse_proxy_options options)
+    {
+        try
+        {
+            g::reverse_proxy("/", {"http://127.0.0.1:1"}, std::move(options));
+        }
+        catch (const std::invalid_argument&)
+        {
+            return true;
+        }
+        return false;
+    };
+    g::reverse_proxy_options options;
+    options.forwarded = g::forwarded_headers::both;
+    options.trusted_proxies = {"not an address"};
+    require(invalid(options), "an invalid trusted proxy address");
+    options.trusted_proxies = {"10.0.0.0/33"};
+    require(invalid(options), "an invalid trusted proxy prefix");
+    options.trusted_proxies = {"10.0.0.0/8", "fd00::/8"};
+    require(!invalid(options), "valid trusted proxy networks");
+    options.forwarded = static_cast<g::forwarded_headers>(7);
+    require(invalid(options), "an invalid forwarded_headers value");
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            tcp::listener origin_h1(io, {"127.0.0.1", 0});
+            h::router origin;
+            origin.get("/who", [](h::request req) { return identity(req); });
+            co_await with_task_group(
+                [&](task_group& group) -> task<void>
+                {
+                    start(group, [&] { return h1::serve(origin_h1, origin); });
+                    // A request that did not come from a server has no peer address.
+                    const g::reverse_proxy proxy(
+                        "/",
+                        {origin_url("http", origin_h1.local_endpoint().port)},
+                        {.preserve_host = true, .forwarded = g::forwarded_headers::both}
+                    );
+                    expect_identity(
+                        co_await proxy(spoofed("/who", "app.example")),
+                        "HTTP/1.1",
+                        fields("app.example", "for=unknown;proto=http;host=app.example", "", "http", "app.example"),
+                        "no connection information"
+                    );
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
 
 #ifdef PACE_HAS_TLS
 namespace

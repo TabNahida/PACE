@@ -26,6 +26,7 @@ report a vulnerability, follow [SECURITY.md](https://github.com/TabNahida/PACE/b
 | Bytes from a network peer, including everything before and after a handshake | No | Parsed with explicit size, count and time limits; malformed input is a protocol error (`std::system_error`) that ends the stream or connection |
 | DNS answers, Alt-Svc fields, HTTPS records, ECH configurations received from the network | No | Validated like any peer bytes; ECH retry configurations are used only when the server authenticated them |
 | A PROXY protocol header | Only from `trusted_sources` | A peer outside the configured networks is dropped at accept; a trusted one must send a header |
+| `Forwarded` and `X-Forwarded-*` request fields | Only from a reverse proxy's `trusted_proxies` | A reverse proxy removes them, or replaces them with its own view of the client; it extends them only for a peer in `trusted_proxies` |
 | Local configuration: options structs, certificate and key files, `/etc/resolv.conf`, `/etc/hosts`, proxy environment variables | Yes, but parsed defensively | Invalid values throw `std::invalid_argument` when the object is created; files are parsed with the same care as peer input because they are often shared or generated |
 | Application callbacks and handlers (`authorize`, `verify_peer`, `select_identity`, routes) | Yes | PACE calls them with validated inputs; what they decide is the application's policy |
 | The crypto provider (OpenSSL 3 or AWS-LC), the operating system and the toolchain | Yes | PACE relies on them for primitives, certificate path building, randomness and socket semantics |
@@ -143,7 +144,11 @@ connection IDs) and accepted for 30 seconds.
   disk and copies it into the response, up to `max_file_bytes` (8 MiB); a cache hit still copies it. Size that
   limit and the connection limits together.
 - **Reverse proxy** strips hop-by-hop fields, `Forwarded` and `X-Forwarded-*` from requests and verifies upstream
-  TLS against the system roots by default. It forwards paths without normalizing them and refuses, with 400, a
+  TLS against the system roots by default. With `forwarded` set it adds its own `Forwarded` or `X-Forwarded-*`
+  fields, built from the connection (the socket peer, or the client a trusted PROXY header named), the downstream
+  scheme and the `Host`; inbound fields of those kinds survive only from a peer in `trusted_proxies`, and then
+  only extended with this hop, never passed through as they arrived. An application behind the proxy can therefore
+  read the last address of `X-Forwarded-For`, or the last `for=` of `Forwarded`, as the address this proxy saw. It forwards paths without normalizing them and refuses, with 400, a
   path with a `.` or `..` segment (also as `%2e`), an encoded slash, backslash or NUL, a raw backslash, a `%u`
   escape or escapes that are not UTF-8, so a request cannot leave its mount prefix on an upstream that normalizes.
 
@@ -177,6 +182,8 @@ Comparisons inside application callbacks, such as a SOCKS5 password check, are t
 - Give every SOCKS5 or CONNECT-UDP server authentication or an `authorize` callback, and decide private,
   loopback and link-local destinations there.
 - Enable PROXY protocol only behind a load balancer, with `trusted_sources` limited to it.
+- Put only the addresses of proxies you operate in a reverse proxy's `trusted_proxies`; behind it, trust a
+  forwarding field only as far as the last address your own proxies added.
 - Enable 0-RTT only for idempotent routes, add an `accept_early_data` check when servers of one name do not share a ticket ring, and keep the 425 rule.
 - Use `require_retry` on QUIC listeners exposed to spoofed traffic, and bound accepted connections in the
   application.

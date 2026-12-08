@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+- `websocket::accept_handler` also serves the RFC 6455 HTTP/1.1 Upgrade: registered on a `GET` route of
+  `http::app`, `http1::app` or a `router`, it validates `Sec-WebSocket-Key`, the version and the `Upgrade` and
+  `Connection` tokens, answers 101 with `Sec-WebSocket-Accept` and runs the same `tunneled_handler` on the
+  upgraded connection, with the same `authorize`, subprotocol selection and limits as extended CONNECT. Register
+  one handler on `CONNECT` and `GET` to serve `ws://`, `wss://`, HTTP/2 and HTTP/3 clients from one route. An
+  invalid handshake gets 400, a WebSocket version other than 13 gets 426. Routes that are not WebSocket routes keep
+  the 1.0 rule: an Upgrade request gets their ordinary answer with `Connection: close`.
+- `websocket::tunneled_stream`, `tunnel_transport`, `tunneled_handler` and `accept_handler` no longer need HTTP/2 or
+  HTTP/3: every build with the `websocket` module has them, so HTTP/1-only builds can serve `ws://` routes. The
+  `websocket` module now links the shared `http` module.
+- `gateway::reverse_proxy_options` gains `preserve_host`, which sends the client's `Host` or `:authority` upstream,
+  and `forwarded` (`gateway::forwarded_headers`: `none`, `forwarded`, `x_forwarded`, `both`), which adds RFC 7239
+  `Forwarded` and `X-Forwarded-For`, `-Proto` and `-Host` describing the client, for HTTP/1.1, HTTP/2 and HTTP/3
+  on either side and with PROXY-protocol client addresses. Inbound fields of those kinds are replaced, unless the
+  peer is in the new `trusted_proxies` networks, whose fields the proxy extends with its own hop. The defaults keep
+  the 1.0 behaviour. With `preserve_host`, HTTP/2 and HTTP/3 upstream sessions are kept per client authority.
+
 ## 1.0.0 — 2026-12-08
 
 PACE 1.0.0 freezes the source API that 1.0.0-rc.1 introduced: code written against it keeps compiling in every

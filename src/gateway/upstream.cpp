@@ -90,8 +90,9 @@ struct client_api<http3::connection> : http3::connection_access
 #endif
 } // namespace
 
-upstream_session::upstream_session(multiplex_transport value)
+upstream_session::upstream_session(multiplex_transport value, std::string name)
     : transport(std::move(value))
+    , authority(std::move(name))
 {
 }
 
@@ -219,18 +220,26 @@ void upstream_pool::prune(const reverse_proxy_options& options)
     );
 }
 
-bool upstream_pool::available(const reverse_proxy_options& options) const
+bool upstream_pool::available(const reverse_proxy_options& options, std::string_view authority) const
 {
+    // An idle session of another authority gives way to a new one.
     return connecting || sessions.size() < options.max_connections
            || std::ranges::any_of(
                sessions,
-               [](const auto& session) { return session->active < session->capacity().value_or(0); }
+               [&](const auto& session)
+               {
+                   return session->authority == authority ? session->active < session->capacity().value_or(0)
+                                                          : session->active == 0;
+               }
            );
 }
 
-bool upstream_pool::can_wait_for_credit() const
+bool upstream_pool::can_wait_for_credit(std::string_view authority) const
 {
-    return std::ranges::any_of(sessions, [](const auto& session) { return session->credit_limited(); });
+    return std::ranges::any_of(
+        sessions,
+        [&](const auto& session) { return session->authority == authority && session->credit_limited(); }
+    );
 }
 
 void upstream_pool::notify()
@@ -243,6 +252,7 @@ void upstream_pool::notify()
 
 task<std::shared_ptr<upstream_session>> upstream_pool::acquire(
     const reverse_proxy_options& options,
+    std::string authority,
     std::function<task<std::shared_ptr<upstream_session>>()> dial,
     bool wait_for_credit,
     deadline expires
@@ -258,7 +268,7 @@ task<std::shared_ptr<upstream_session>> upstream_pool::acquire(
         prune(options);
         for (const auto& session : sessions)
         {
-            if (session->active < session->capacity().value_or(0))
+            if (session->authority == authority && session->active < session->capacity().value_or(0))
             {
                 co_return session;
             }
@@ -268,9 +278,21 @@ task<std::shared_ptr<upstream_session>> upstream_pool::acquire(
             co_await capacity_changed->wait(expires.time());
             continue;
         }
+        if (!dialed && sessions.size() >= options.max_connections)
+        {
+            // A full pool makes room by closing an idle session of another authority.
+            const auto idle = std::ranges::find_if(
+                sessions,
+                [&](const auto& session) { return session->authority != authority && session->active == 0; }
+            );
+            if (idle != sessions.end())
+            {
+                sessions.erase(idle);
+            }
+        }
         if (dialed || sessions.size() >= options.max_connections)
         {
-            if (!wait_for_credit || !can_wait_for_credit())
+            if (!wait_for_credit || !can_wait_for_credit(authority))
             {
                 co_return nullptr;
             }

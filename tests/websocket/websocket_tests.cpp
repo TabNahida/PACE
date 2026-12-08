@@ -1127,6 +1127,189 @@ TEST_CASE("invalid upgrade requests fail with the expected HTTP status")
     }
 }
 
+#ifdef PACE_HAS_HTTP1
+#include <pace/http1/protocol.hpp>
+#include <pace/runtime/run.hpp>
+#include <pace/runtime/task_group.hpp>
+#include <pace/websocket/tunneled.hpp>
+
+namespace
+{
+// Sends raw bytes on a new connection and returns what the server sends until it closes, or with `head_only` until
+// the end of the response head.
+pace::task<std::string> raw_reply(pace::tcp::endpoint endpoint, std::string wire, bool head_only = false)
+{
+    auto stream = co_await pace::tcp::connect(endpoint);
+    co_await stream.write_all(pace::as_bytes(wire));
+    std::string reply;
+    std::array<std::byte, 4096> buffer{};
+    while (!head_only || reply.find("\r\n\r\n") == std::string::npos)
+    {
+        const auto count = co_await stream.read_some(buffer);
+        if (count == 0)
+        {
+            break;
+        }
+        reply.append(pace::as_string_view(std::span(buffer).first(count)));
+    }
+    co_return reply;
+}
+} // namespace
+
+TEST_CASE("accept_handler serves the HTTP/1.1 Upgrade on a GET route of an HTTP/1 server")
+{
+    pace::run(
+        []() -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            pace::http::router routes;
+            std::string seen_origin;
+            std::uint16_t limit_code = 0;
+            routes.get(
+                "/chat",
+                ws::accept_handler(
+                    [&](ws::tunneled_stream& stream) -> pace::task<void>
+                    {
+                        try
+                        {
+                            while (auto message = co_await stream.receive())
+                            {
+                                co_await stream.send(std::move(*message));
+                            }
+                        }
+                        catch (const ws::protocol_error& error)
+                        {
+                            limit_code = error.close_code();
+                            throw;
+                        }
+                    },
+                    {"chat"},
+                    [&](const ws::upgrade_request& offered)
+                    {
+                        seen_origin = offered.origin;
+                        return offered.target == "/chat?room=1" && offered.host == "localhost"
+                               && offered.origin != "https://evil.example";
+                    },
+                    {.max_frame_bytes = 4096, .max_message_bytes = 4096}
+                )
+            );
+            routes.get("/plain", [] { return pace::http::text("plain"); });
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(10s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(pace::http1::serve(listener, routes));
+                    const auto endpoint = listener.local_endpoint();
+                    auto socket = co_await ws::upgrade(
+                        co_await pace::tcp::connect(endpoint),
+                        "localhost",
+                        "/chat?room=1",
+                        {"other", "chat"}
+                    );
+                    require(socket.selected_protocol() == "chat", "client selected subprotocol");
+                    co_await socket.send_text("hello", 2);
+                    auto reply = co_await socket.receive();
+                    require(reply && ws_text(*reply) == "hello", "fragmented text echo");
+                    const std::array<std::byte, 3> bytes{std::byte{0}, std::byte{0xff}, std::byte{7}};
+                    co_await socket.send_binary(bytes);
+                    reply = co_await socket.receive();
+                    require(reply && reply->type() == ws::message_type::binary, "binary echo");
+                    // The route's limits apply: a message over max_message_bytes closes with 1009.
+                    co_await socket.send_text(std::string(5000, 'x'));
+                    try
+                    {
+                        // The server's close frame may or may not arrive before its connection resets.
+                        (void)co_await socket.receive();
+                    }
+                    catch (const std::system_error&) // NOLINT(bugprone-empty-catch): the server's view is checked
+                    {
+                    }
+                    for (unsigned wait = 0; wait < 200 && limit_code == 0; ++wait)
+                    {
+                        co_await pace::sleep_for(5ms);
+                    }
+                    require(limit_code == 1009, "route limits");
+
+                    socket = co_await ws::upgrade(co_await pace::tcp::connect(endpoint), "localhost", "/chat?room=1");
+                    co_await socket.send_text("again");
+                    reply = co_await socket.receive();
+                    require(
+                        reply && ws_text(*reply) == "again" && socket.selected_protocol().empty(),
+                        "second session"
+                    );
+                    require(co_await socket.close_gracefully(1000, {}, 1s), "closing handshake");
+
+                    const auto upgrade = [](std::string_view extra, std::string_view key = "dGhlIHNhbXBsZSBub25jZQ==")
+                    {
+                        return "GET /chat?room=1 HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\n"
+                               "Connection: Upgrade\r\nSec-WebSocket-Key: "
+                               + std::string(key) + "\r\n" + std::string(extra) + "\r\n";
+                    };
+                    const auto status = [](const std::string& reply)
+                    { return reply.substr(0, std::min<std::size_t>(reply.find("\r\n"), reply.size())); };
+                    auto answer = co_await raw_reply(endpoint, upgrade("Sec-WebSocket-Version: 13\r\n"), true);
+                    require(
+                        answer.starts_with("HTTP/1.1 101 Switching Protocols\r\n")
+                            && answer.find("Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n")
+                                   != std::string::npos,
+                        "RFC 6455 accept key"
+                    );
+                    answer = co_await raw_reply(endpoint, upgrade("Sec-WebSocket-Version: 13\r\n", "invalid"));
+                    require(status(answer) == "HTTP/1.1 400 Bad Request", "invalid key: " + status(answer));
+                    answer = co_await raw_reply(
+                        endpoint,
+                        "GET /chat HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                        "Sec-WebSocket-Version: 13\r\n\r\n"
+                    );
+                    require(status(answer) == "HTTP/1.1 400 Bad Request", "missing key: " + status(answer));
+                    answer = co_await raw_reply(endpoint, upgrade("Sec-WebSocket-Version: 8\r\n"));
+                    require(
+                        status(answer).starts_with("HTTP/1.1 426 ")
+                            && answer.find("Sec-WebSocket-Version: 13\r\n") != std::string::npos
+                            && answer.find("Upgrade: websocket\r\n") != std::string::npos
+                            && answer.find("Connection: close\r\n") != std::string::npos,
+                        "wrong version: " + answer
+                    );
+                    answer = co_await raw_reply(
+                        endpoint,
+                        upgrade("Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n")
+                    );
+                    require(status(answer) == "HTTP/1.1 400 Bad Request", "duplicate key: " + status(answer));
+                    answer = co_await raw_reply(
+                        endpoint,
+                        upgrade("Sec-WebSocket-Version: 13\r\nOrigin: https://evil.example\r\n")
+                    );
+                    require(
+                        status(answer) == "HTTP/1.1 403 Forbidden" && seen_origin == "https://evil.example",
+                        "Origin policy: " + status(answer)
+                    );
+                    answer = co_await raw_reply(
+                        endpoint,
+                        "GET /chat HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+                    );
+                    require(status(answer) == "HTTP/1.1 400 Bad Request", "GET without Upgrade: " + status(answer));
+                    answer = co_await raw_reply(
+                        endpoint,
+                        "GET /chat HTTP/1.0\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                        "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+                    );
+                    require(status(answer).ends_with(" 400 Bad Request"), "HTTP/1.0: " + status(answer));
+                    // A route that is not a WebSocket answers an Upgrade request normally and closes (the 1.0 rule).
+                    answer =
+                        co_await raw_reply(endpoint, "GET /plain" + upgrade("Sec-WebSocket-Version: 13\r\n").substr(9));
+                    require(
+                        answer.starts_with("HTTP/1.1 200 OK\r\n")
+                            && answer.find("Connection: close\r\n") != std::string::npos && answer.ends_with("plain"),
+                        "non-WebSocket route: " + answer
+                    );
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
+#endif
+
 #ifdef PACE_HAS_TLS
 TEST_CASE("WebSocket echo roundtrip over TLS")
 {
@@ -1280,7 +1463,6 @@ TEST_CASE("an HTTP/2 WebSocket close timeout cancels the tunnel and leaves its c
 }
 #endif
 
-#if defined(PACE_HAS_HTTP2) || defined(PACE_HAS_HTTP3)
 #include <pace/websocket/tunneled.hpp>
 
 // The HTTP exchange is the opening handshake of a tunneled WebSocket, so it has no HTTP/1 handshake members.
@@ -1291,7 +1473,6 @@ concept http1_handshake = requires(Stream& stream) {
 };
 static_assert(!http1_handshake<pace::websocket::tunneled_stream>);
 static_assert(http1_handshake<pace::websocket::stream>);
-#endif
 
 TEST_CASE("WebSocket messages carry text as a string and binary as bytes")
 {
