@@ -2,6 +2,7 @@
 #include <pace/runtime/ascii.hpp>
 #include <pace/runtime/operation.hpp>
 #include <pace/runtime/task_group.hpp>
+#include "http/date.hpp"
 #include "http/dispatch.hpp"
 #include "http/multiplex_fields.hpp"
 #include "http/serve_group.hpp"
@@ -49,6 +50,7 @@ void add_headers(fields& target, const fields& source, limits bounds, bool trail
     {
         throw std::invalid_argument("HTTP/3 outbound header limit");
     }
+    bool dated = false;
     for (const auto& item : source)
     {
         auto name = ascii::to_lower(item.name);
@@ -57,11 +59,13 @@ void add_headers(fields& target, const fields& source, limits bounds, bool trail
         {
             throw std::invalid_argument("invalid HTTP/3 header");
         }
-        if (response && name == "content-type")
-        {
-            throw std::invalid_argument("an HTTP response sets Content-Type through response::content_type");
-        }
+        // The caller sends these itself; a response's Content-Type field replaces response::content_type there.
         if (!trailers && (name == "content-length" || name == "host" || name == "content-type"))
+        {
+            continue;
+        }
+        // A response carries one Date: the handler's first.
+        if (response && name == "date" && std::exchange(dated, true))
         {
             continue;
         }
@@ -165,7 +169,12 @@ struct transport_state
     static constexpr auto no_slot = std::numeric_limits<std::size_t>::max();
     std::size_t retirement_slot = no_slot;
     std::uint64_t written = 0;
+    // The send timeout: when the stream was first seen unable to send, and the bytes written by then.
+    std::chrono::steady_clock::time_point stalled{};
+    std::uint64_t stalled_sent = 0;
     bool read_fin = false, write_fin = false, blocked = false, stopped = false, stopped_input = false;
+    // Another stream wrote after this one was refused in the same pass: its own flow-control window is closed.
+    bool stream_limited = false;
 
     bool readable = true, writable = true;
 
@@ -219,7 +228,7 @@ struct session
     wire::stream_id highest_accepted = -4;
     bool draining = false, goaway_queued = false, handoff = false, peer_goaway = false;
     // Server timeouts (server_options).
-    std::optional<std::chrono::milliseconds> idle_timeout, request_timeout;
+    std::optional<std::chrono::milliseconds> idle_timeout, request_timeout, send_timeout;
     std::shared_ptr<const http::connection_info> connection_info;
     transport_connection* datagram_transport = nullptr;
     wire::stream_id control_id = -1;
@@ -227,6 +236,9 @@ struct session
     std::size_t settings_prefix_size = 0, settings_end = 0;
     bool settings_sent = false;
     bool output_blocked = false;
+    // The send timeout: bytes written on all streams, and the connection's last progress while a stream waited.
+    std::uint64_t written_total = 0, stalled_total = 0;
+    std::chrono::steady_clock::time_point connection_stalled{};
 
     session(bool is_server, limits value, bool enable_datagrams)
         : bounds(validate_limits(value))
@@ -1266,7 +1278,7 @@ struct session
     void inform(wire::stream_id id, const http::response& result)
     {
         fields headers{{":status", std::to_string(result.status)}};
-        add_headers(headers, result.headers, bounds, false, true);
+        add_headers(headers, result.headers, bounds);
         check_combined_headers(headers, {}, bounds);
         engine.submit_informational(id, headers);
     }
@@ -1309,6 +1321,26 @@ struct session
         if (result.status != 204)
         {
             head.content_type = std::move(result.content_type);
+        }
+        // A tunnel is not a message of this server; a handler's own Date is sent as it is.
+        bool dated = tunnel;
+        bool type_overridden = false;
+        for (const auto& field : result.headers)
+        {
+            if (field.name.size() == 4 && ascii::iequals(field.name, "date"))
+            {
+                dated = true;
+            }
+            else if (field.name.size() == 12 && ascii::iequals(field.name, "content-type") && !type_overridden)
+            {
+                // A Content-Type among the header fields replaces response::content_type; only the first is sent.
+                type_overridden = true;
+                head.content_type = result.status == 204 ? std::string{} : field.value;
+            }
+        }
+        if (!dated)
+        {
+            std::ranges::copy(http::date_field::value(), head.date.begin());
         }
         if (!no_body)
         {
@@ -1526,6 +1558,10 @@ struct session
                 }
             }
         }
+        // Streams refused in this pass. Credit only shrinks during a pass, so a later write proves that the
+        // connection had credit when they were refused.
+        std::array<transport_state*, 8> refused{};
+        std::size_t refusals = 0;
         for (unsigned batch = 0; batch < 256; ++batch)
         {
             const auto output = engine.write();
@@ -1548,6 +1584,16 @@ struct session
                 note_settings_output(framing.substr(0, written), transport.written);
             }
             transport.written += written;
+            written_total += written;
+            if (written)
+            {
+                transport.stream_limited = false;
+                for (std::size_t index = 0; index < std::min(refusals, refused.size()); ++index)
+                {
+                    refused[index]->stream_limited = true;
+                }
+                refusals = 0;
+            }
             engine.advance(output.id, written);
             progress = progress || written != 0;
             if (all && output.fin)
@@ -1562,9 +1608,57 @@ struct session
                 engine.block(output.id, true);
                 transport.blocked = true;
                 output_blocked = true;
+                if (refusals < refused.size())
+                {
+                    refused[refusals] = &transport;
+                }
+                ++refusals;
             }
         }
         return process_resets() || progress;
+    }
+
+    // Resets the request streams whose response made no progress for send_timeout because the peer opened no
+    // flow-control credit for them. A stream that waits for the connection's credit is not stalled by itself, since
+    // the streams share it in turns: it is reset only once nothing was written on the whole connection for the
+    // timeout, or once another stream was seen to write after it was refused (so its own window is the closed one).
+    bool reset_stalled(std::chrono::steady_clock::time_point now, std::chrono::milliseconds limit)
+    {
+        if (!output_blocked)
+        {
+            connection_stalled = {};
+        }
+        else if (connection_stalled == std::chrono::steady_clock::time_point{} || written_total != stalled_total)
+        {
+            connection_stalled = now;
+            stalled_total = written_total;
+        }
+        const bool connection_expired =
+            connection_stalled != std::chrono::steady_clock::time_point{} && now - connection_stalled >= limit;
+        std::vector<wire::stream_id> expired;
+        for (auto& [id, transport] : transports)
+        {
+            if (transport.stream.is_unidirectional() || !transport.blocked || transport.stopped)
+            {
+                transport.stalled = {};
+                continue;
+            }
+            if (transport.stalled == std::chrono::steady_clock::time_point{}
+                || transport.written != transport.stalled_sent)
+            {
+                transport.stalled = now;
+                transport.stalled_sent = transport.written;
+            }
+            else if (now - transport.stalled >= limit && (transport.stream_limited || connection_expired))
+            {
+                expired.push_back(id);
+            }
+        }
+        for (const auto id : expired)
+        {
+            reset(id, wire::request_cancelled, "HTTP/3 send timeout");
+        }
+        return !expired.empty();
     }
 
     bool drained() const
@@ -1651,7 +1745,7 @@ void require_h3(const transport_connection& transport)
 
 void validate_server_options(const server_options& options)
 {
-    for (const auto& timeout : {options.idle_timeout, options.request_timeout})
+    for (const auto& timeout : {options.idle_timeout, options.request_timeout, options.send_timeout})
     {
         if (timeout && timeout->count() <= 0)
         {
@@ -1902,6 +1996,12 @@ task<bool> run_server(
     bool timeouts_due = true;
     bool was_idle = false;
     auto scanned = state.accepted;
+    // The send timeout: a timer ticking a quarter of it apart compares what was written. It is armed only while
+    // a stream waits for flow-control credit, so neither a response that leaves at once nor an idle open stream
+    // arms it.
+    io_context::timer_handle send_timer;
+    bool send_armed = false;
+    bool send_due = false;
     // A graceful stop drains like an idle timeout: GOAWAY, then close once the open streams finish.
     bool drain_due = drain && drain->requested();
     http::drain_signal::subscription drain_subscription;
@@ -2078,6 +2178,11 @@ task<bool> run_server(
                     }
                 }
             }
+            if (std::exchange(send_due, false) && state.send_timeout)
+            {
+                send_armed = false;
+                progress = state.reset_stalled(std::chrono::steady_clock::now(), *state.send_timeout) || progress;
+            }
             if (drain_due && !state.draining && !handoff)
             {
                 state.draining = true;
@@ -2112,6 +2217,16 @@ task<bool> run_server(
             }
             else
             {
+                if (state.send_timeout && !send_armed && state.output_blocked)
+                {
+                    send_armed = true;
+                    send_timer = flag_at(
+                        transport,
+                        std::chrono::steady_clock::now()
+                            + std::max(*state.send_timeout / 4, std::chrono::milliseconds(1)),
+                        send_due
+                    );
+                }
                 waiting_for_transport = true;
                 co_await pace::quic::detail::driver::wait_events(transport);
                 waiting_for_transport = false;
@@ -2975,6 +3090,7 @@ task<void> serve_drainable_connection(
     session state(true, options.bounds, datagrams_negotiated(transport));
     state.idle_timeout = options.idle_timeout;
     state.request_timeout = options.request_timeout;
+    state.send_timeout = options.send_timeout;
     co_await run_server(state, transport, std::move(handle), false, drain);
 }
 
@@ -2994,6 +3110,7 @@ task<std::optional<handed_off_connection>> serve_for_handoff(
     bounds.max_requests_per_connection = std::min<std::size_t>(bounds.max_requests_per_connection, 1);
     session state(true, bounds, datagrams_negotiated(transport));
     state.request_timeout = options.request_timeout;
+    state.send_timeout = options.send_timeout;
     if (co_await run_server(state, transport, std::move(handle), true))
     {
         co_return handed_off_connection(std::move(transport), state.take_streams());

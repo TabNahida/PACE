@@ -521,6 +521,20 @@ class router
         );
     }
 
+    // '{' or '}' anywhere, or ':' or '*' at the start of a path segment.
+    static bool reserved_pattern(std::string_view path) noexcept
+    {
+        for (std::size_t index = 0; index < path.size(); ++index)
+        {
+            const char c = path[index];
+            if (c == '{' || c == '}' || ((c == ':' || c == '*') && index != 0 && path[index - 1] == '/'))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
 public:
     /// Registers a route table for an exact authority or a wildcard such as "*.example.com".
     /// An optional port restricts the match. The routes registered directly on this router
@@ -529,7 +543,9 @@ public:
 
     /// Registers `function` (adapted with make_handler) for an exact method and path. Throws
     /// std::invalid_argument for a method that is not a token, a path that does not start with '/' or contains
-    /// spaces, controls, '?', '#' or a backslash, or a duplicate method and path.
+    /// spaces, controls, '?', '#' or a backslash, or a duplicate method and path. Matching is exact. Reserved for
+    /// path patterns of a later version, and also throwing std::invalid_argument: '{' and '}' anywhere, and ':' or
+    /// '*' at the start of a path segment ("/users/:id", "/files/*"). "/v1/items:batchGet" is an ordinary path.
     template <class Function>
     router& add(std::string method, std::string path, Function&& function)
     {
@@ -555,6 +571,10 @@ public:
             {
                 throw std::invalid_argument("invalid route path");
             }
+        }
+        if (reserved_pattern(path))
+        {
+            throw std::invalid_argument("'{' and '}', and ':' or '*' at the start of a segment, are reserved in paths");
         }
         std::size_t position = 0;
         if (routes_)
@@ -602,7 +622,8 @@ public:
 
     /// Registers `function` for every method on paths under `prefix`, matched by whole segments. Exact paths win;
     /// otherwise the longest prefix wins. The handler receives the full target. Trailing slashes are dropped.
-    /// Throws std::invalid_argument for an invalid or duplicate prefix.
+    /// Throws std::invalid_argument for an invalid or duplicate prefix, and for one with a character sequence that
+    /// add reserves.
     template <class Function>
     router& mount(std::string prefix, Function&& function)
     {
@@ -616,6 +637,10 @@ public:
             {
                 throw std::invalid_argument("invalid mount prefix");
             }
+        }
+        if (reserved_pattern(prefix))
+        {
+            throw std::invalid_argument("'{' and '}', and ':' or '*' at the start of a segment, are reserved in paths");
         }
         while (prefix.size() > 1 && prefix.back() == '/')
         {

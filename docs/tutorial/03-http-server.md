@@ -174,8 +174,9 @@ through the signal handling that [chapter 9](09-graceful-shutdown.md) explains.
 `listen` takes an `http::listen_options` as its second argument. Its `http1` member is an
 `http1::server_options`, which holds the HTTP/1 limits and timeouts. The defaults are finite: `header_timeout` (60 s) bounds the wait for each request head, so it also closes an idle
 keep-alive connection, and `request_timeout` (5 min) bounds receiving a request, including the route's reads from
-`body_reader`. `write_timeout` is empty by default, so a long-lived response such as server-sent events is not cut
-off; set it to bound the full response lifetime. Set a timeout to `std::nullopt` to disable it.
+`body_reader`. `send_timeout` (60 s) closes a connection whose client stops reading a response; it measures time
+without write progress, so a long-lived response such as server-sent events is not cut off. Set a timeout to
+`std::nullopt` to disable it.
 [Listener options](../reference/http/app.md#listen_options), [HTTP/1 server options](../reference/http1/server.md#server_options)
 
 ## Add HTTPS

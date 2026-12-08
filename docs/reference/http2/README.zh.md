@@ -1,4 +1,4 @@
-<!-- source-hash: 028deb18788f -->
+<!-- source-hash: 718e038a0acb -->
 # HTTP/2
 
 [English](README.md) · [参考](../README.zh.md)
@@ -119,6 +119,7 @@ struct server_options
     limits bounds{};
     std::optional<std::chrono::milliseconds> idle_timeout = std::chrono::seconds(60);
     std::optional<std::chrono::milliseconds> request_timeout = std::chrono::minutes(5);
+    std::optional<std::chrono::milliseconds> send_timeout = std::chrono::seconds(60);
 };
 ```
 
@@ -132,6 +133,12 @@ struct server_options
 - `idle_timeout`：连接持续这么久没有打开的流后，发送 GOAWAY 平稳关闭。
 - `request_timeout`：流打开这么久后请求仍未完整到达时，重置该请求流。CONNECT 请求收到请求头即算完整。
   流式处理器的 `body_reader` 随后以 `http::protocol_error` 失败。
+- `send_timeout`：因对端不读取而使响应毫无进展的最长时间，默认 60 秒。有响应数据待发、而自身流量控制窗口在这么久内一直关闭的流
+  会被 `RST_STREAM`（`CANCEL`）重置；其他流继续工作，不再有流的连接由 `idle_timeout` 结束。等待连接窗口的流本身不算停滞，
+  因为各流轮流共用这个窗口：只有连接窗口在这么久内一直关闭且有数据等待时，服务端才发送 GOAWAY 并重置等待中的流。传输层在这么久内
+  没有接收任何排队输出的连接会被关闭，`serve_connection` 抛出错误码为 `std::errc::timed_out` 的 `std::system_error`。
+  它衡量的是没有进展的时间，而不是响应的持续时间。检查它的定时器以超时的四分之一为间隔，只在有输出或响应数据等待时运行，
+  因此空闲的打开流没有任何开销，到期最多大约晚四分之一个超时被发现。
 
 超时为空表示不限制。设置的超时必须大于零，否则调用抛出 `std::invalid_argument`。
 
@@ -197,8 +204,10 @@ struct server_options
 - `authority` 参数（或 URL）提供 `:authority`；请求的 `target` 提供 `:path`。target 以 `/` 开头；只有
   `OPTIONS` 可以使用 `*`。扩展 CONNECT 通过 `request.connect_protocol` 提供 `:protocol`。
 - `headers` 中的 `Content-Length` 和 `Host` 字段会被生成的帧信息和 authority 取代。请求的 `Content-Type` 放在
-  `headers` 中。响应的 Content-Type 只来自 `response.content_type`：收到的响应把它放在这里而不是 `headers` 中；
-  服务端拒绝 `headers` 含 Content-Type 的响应（该流得到 500）。服务端不为 204 响应发送 Content-Type。
+  `headers` 中。收到的响应把 Content-Type 放在 `response.content_type` 而不是 `headers` 中。服务端发送
+  `response.content_type`，响应的 `headers` 中若有 Content-Type 字段则以第一个取代它；204 响应不发送。除非 `headers`
+  中已有 `date`（有多个时只发送第一个），服务端会为每个最终响应添加 `date` 字段，作为不加入 HPACK 动态表的字面量发送；
+  接受 CONNECT 的响应按原样发送。
 - 连接级字段（`Connection`、`Keep-Alive`、`Proxy-Connection`、`Transfer-Encoding`、`Upgrade`）以及值不是
   `trailers` 的 `TE` 会被拒绝。
 - `request.keep_alive`、`request.chunked`、`response.close`、`response.chunked` 以及发出消息的 `version` 都被忽略：
@@ -302,7 +311,7 @@ context 上运行，在 PACE context 内调用会抛出 `std::logic_error`。
 | 情况 | 异常 |
 |:--|:--|
 | 无效的 `limits` 或 `server_options`、空 authority、批量为空或过大、无效请求或发出的头部、批量中的 `CONNECT` | `std::invalid_argument` |
-| 发出的头部超出 `max_header_bytes` 或 `max_header_fields`、上传短于其 `content_length`、`headers` 含 Content-Type 的响应 | `std::invalid_argument` |
+| 发出的头部超出 `max_header_bytes` 或 `max_header_fields`、上传短于其 `content_length` | `std::invalid_argument` |
 | TLS 传输未协商 ALPN `h2` | `std::invalid_argument` |
 | 对端使用 `REFUSED_STREAM` 拒绝了尚未处理的请求，或 GOAWAY 使连接在请求发出前退役 | `http::request_refused`，派生自 `http::protocol_error` |
 | 对端协议错误、流被重置或不完整、收到的头部、尾字段或缓冲正文超出上限 | `http::protocol_error` |

@@ -1,6 +1,7 @@
 #include <pace/http1.hpp>
 #include <pace/runtime/channel.hpp>
 #include <pace/runtime/task_group.hpp>
+#include "http/date.hpp"
 #include "http1/header_scan.hpp"
 #include "support/pace_test.hpp"
 
@@ -828,7 +829,7 @@ template <class Transport>
 http_fixture start_admitted_server(
     pace::io_context& io,
     std::optional<std::chrono::milliseconds> request_timeout = 1s,
-    std::optional<std::chrono::milliseconds> write_timeout = 2s,
+    std::optional<std::chrono::milliseconds> send_timeout = 2s,
     std::shared_ptr<producer_state> state = {}
 )
 {
@@ -852,7 +853,7 @@ http_fixture start_admitted_server(
     pace::http1::server_options options;
     options.bounds.max_body_bytes = 2;
     options.request_timeout = request_timeout;
-    options.write_timeout = write_timeout;
+    options.send_timeout = send_timeout;
     options.admit = [state = result.state](const pace::http1::request_head& head)
     {
         ++state->admissions;
@@ -2410,20 +2411,24 @@ TEST_CASE("HTTP/1 route deadlines apply to the request reads and response writes
                     co_await writer.write("long");
                 }
             );
-            pace::channel<bool> write_timed_out(pace::this_context(), 1);
+            // A response the client never reads: the send timeout closes the connection under the handler's write.
+            pace::channel<bool> write_failed(pace::this_context(), 1);
             routes.get(
                 "/write",
                 [&](const request&, pace::http::body_reader&, pace::http::body_writer& writer) -> pace::task<void>
                 {
                     co_await writer.start({});
-                    co_await writer.write("first");
+                    const std::string block(std::size_t{1024} * 1024, 'x');
                     try
                     {
-                        co_await pace::sleep_for(1h);
+                        for (;;)
+                        {
+                            co_await writer.write(block);
+                        }
                     }
-                    catch (const std::system_error& error)
+                    catch (const std::system_error&)
                     {
-                        (void)write_timed_out.try_send(error.code() == std::errc::timed_out);
+                        (void)write_failed.try_send(true);
                         throw;
                     }
                 }
@@ -2446,7 +2451,7 @@ TEST_CASE("HTTP/1 route deadlines apply to the request reads and response writes
                     return pace::http1::admission{.max_body_bytes = 8};
                 },
                 .request_timeout = 100ms,
-                .write_timeout = 400ms
+                .send_timeout = 200ms
             };
             co_await pace::with_task_group(
                 {.deadline = pace::deadline::after(3s)},
@@ -2469,10 +2474,12 @@ TEST_CASE("HTTP/1 route deadlines apply to the request reads and response writes
                     const auto streamed =
                         co_await wire("GET /long HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n");
                     require(streamed.ends_with("long"), "request timeout cut off response writes");
-                    const auto slow = co_await wire("GET /write HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n");
-                    require(slow.ends_with("5\r\nfirst\r\n"), "write timeout did not stop the stream");
-                    const auto timed_out = co_await write_timed_out.receive();
-                    require(timed_out.value_or(false), "write deadline left the handler waiting");
+                    {
+                        auto idle_reader = co_await pace::tcp::connect(listener.local_endpoint());
+                        co_await idle_reader.write_all(pace::as_bytes("GET /write HTTP/1.1\r\nHost: test\r\n\r\n"));
+                        const auto failed = co_await write_failed.receive();
+                        require(failed.value_or(false), "send timeout left the handler writing to a stalled client");
+                    }
                     const auto stalled =
                         co_await wire("POST /read HTTP/1.1\r\nHost: test\r\nContent-Length: 4\r\n\r\n");
                     require(stalled.empty(), "streamed body did not time out");
@@ -2695,4 +2702,380 @@ TEST_CASE("HTTP datagram tunnels drop and count datagrams beyond the receive que
             require(oversized, "an oversized datagram did not fail with message_size");
         }
     );
+}
+
+namespace
+{
+// Reads from `socket` into `wire` until it holds `mark`.
+pace::task<void> read_until(pace::tcp::stream& socket, std::string& wire, std::string_view mark)
+{
+    std::array<std::byte, 4096> bytes{};
+    while (wire.find(mark) == std::string::npos)
+    {
+        const auto count = co_await socket.read_some(bytes);
+        require(count != 0, "connection closed before the expected bytes");
+        wire.append(pace::as_string_view(std::span(bytes).first(count)));
+    }
+}
+
+// Everything the server sends until it closes the connection.
+pace::task<std::string> read_to_end(pace::tcp::stream& socket)
+{
+    std::string wire;
+    std::array<std::byte, 4096> bytes{};
+    while (const auto count = co_await socket.read_some(bytes))
+    {
+        wire.append(pace::as_string_view(std::span(bytes).first(count)));
+    }
+    co_return wire;
+}
+
+std::size_t occurrences(std::string_view text, std::string_view part)
+{
+    std::size_t count = 0;
+    for (auto at = text.find(part); at != std::string_view::npos; at = text.find(part, at + part.size()))
+    {
+        ++count;
+    }
+    return count;
+}
+} // namespace
+
+TEST_CASE("HTTP/1 send timeout closes a connection whose client stops reading a buffered response")
+{
+    pace::run(
+        []() -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            pace::http::router routes;
+            routes.get("/large", [] { return response{.body = std::string(std::size_t{64} * 1024 * 1024, 'x')}; });
+            routes.get("/small", [] { return response{.body = "ok"}; });
+            pace::channel<std::errc> ended(pace::this_context(), 1);
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(10s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(
+                        [&]() -> pace::task<void>
+                        {
+                            auto accepted = co_await listener.accept();
+                            try
+                            {
+                                co_await pace::http1::serve_connection(
+                                    std::move(accepted),
+                                    routes,
+                                    {.send_timeout = 200ms}
+                                );
+                                (void)ended.try_send(std::errc{});
+                            }
+                            catch (const std::system_error& error)
+                            {
+                                (void)ended.try_send(static_cast<std::errc>(error.code().value()));
+                            }
+                        }
+                    );
+                    auto client = co_await pace::tcp::connect(listener.local_endpoint());
+                    // A response the transport takes at once is not affected, however long the client waits after it.
+                    co_await client.write_all(pace::as_bytes("GET /small HTTP/1.1\r\nHost: test\r\n\r\n"));
+                    std::string wire;
+                    co_await read_until(client, wire, "\r\n\r\nok");
+                    co_await pace::sleep_for(400ms);
+                    co_await client.write_all(pace::as_bytes("GET /large HTTP/1.1\r\nHost: test\r\n\r\n"));
+                    const auto started = std::chrono::steady_clock::now();
+                    const auto result = co_await ended.receive();
+                    const auto elapsed = std::chrono::steady_clock::now() - started;
+                    require(result == std::errc::timed_out, "a stalled reader did not end with timed_out");
+                    require(elapsed >= 200ms, "the send timeout fired early");
+                    require(elapsed < 5s, "the send timeout fired late");
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("HTTP/1 send timeout leaves a slow reader that keeps reading alone")
+{
+    pace::run(
+        []() -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            pace::http::router routes;
+            static constexpr std::size_t size = std::size_t{8} * 1024 * 1024;
+            routes.get("/large", [] { return response{.body = std::string(size, 'x')}; });
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(20s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(pace::http1::serve(listener, routes, {.send_timeout = 200ms}));
+                    auto client = co_await pace::tcp::connect(listener.local_endpoint());
+                    co_await client.write_all(
+                        pace::as_bytes("GET /large HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n")
+                    );
+                    // The whole response takes several timeouts, but the reader never stops for one.
+                    std::size_t total = 0;
+                    std::vector<std::byte> bytes(std::size_t{1024} * 1024);
+                    const auto started = std::chrono::steady_clock::now();
+                    while (const auto count = co_await client.read_some(bytes))
+                    {
+                        total += count;
+                        if (std::chrono::steady_clock::now() - started < 700ms)
+                        {
+                            co_await pace::sleep_for(50ms);
+                        }
+                    }
+                    require(total > size, "a slow but live reader lost part of the response");
+                    listener.close();
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("HTTP/1 answers an Upgrade request on a buffered route over HTTP/1.1 and closes the connection")
+{
+    pace::run(
+        []() -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            pace::http::router routes;
+            routes.get("/", [] { return response{.body = "plain"}; });
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(5s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(pace::http1::serve(listener, routes));
+                    auto client = co_await pace::tcp::connect(listener.local_endpoint());
+                    // What curl --http2 sends to a cleartext server.
+                    co_await client.write_all(
+                        pace::as_bytes(
+                            "GET / HTTP/1.1\r\nHost: test\r\nConnection: Upgrade, HTTP2-Settings\r\nUpgrade: h2c\r\n"
+                            "HTTP2-Settings: AAMAAABkAAQAoAAAAAIAAAAA\r\n\r\n"
+                        )
+                    );
+                    // The server closes after the response: a front proxy that started to tunnel on the Upgrade
+                    // request must not find a server that still parses requests behind it.
+                    const auto wire = co_await read_to_end(client);
+                    require(wire.starts_with("HTTP/1.1 200 OK\r\n"), "an Upgrade request was not answered normally");
+                    require(wire.ends_with("\r\n\r\nplain"), "the response to an Upgrade request is incomplete");
+                    require(wire.find("Connection: close\r\n") != std::string::npos, "Upgrade kept the connection");
+                    // Without Upgrade the same route keeps the connection.
+                    auto plain = co_await pace::tcp::connect(listener.local_endpoint());
+                    co_await plain.write_all(pace::as_bytes("GET / HTTP/1.1\r\nHost: test\r\n\r\n"));
+                    std::string kept;
+                    co_await read_until(plain, kept, "\r\n\r\nplain");
+                    require(kept.find("Connection: keep-alive\r\n") != std::string::npos, "plain request closed");
+                    auto tunnel = co_await pace::tcp::connect(listener.local_endpoint());
+                    co_await tunnel.write_all(pace::as_bytes("CONNECT test:443 HTTP/1.1\r\nHost: test:443\r\n\r\n"));
+                    const auto refused = co_await read_to_end(tunnel);
+                    require(refused.starts_with("HTTP/1.1 501 "), "CONNECT on a buffered route was not refused");
+                    listener.close();
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("HTTP/1 sends 100 Continue before it reads the body of a request that expects it")
+{
+    pace::run(
+        []() -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            pace::http::router routes;
+            routes.post("/buffered", [](const request& incoming) { return response{.body = incoming.body}; });
+            routes.post(
+                "/streamed",
+                [](const request&, pace::http::body_reader& reader, pace::http::body_writer& writer) -> pace::task<void>
+                {
+                    std::string body;
+                    for (auto part = co_await reader.read(); !part.empty(); part = co_await reader.read())
+                    {
+                        body += part;
+                    }
+                    co_await writer.start({}, body.size());
+                    co_await writer.write(body);
+                }
+            );
+            routes.post(
+                "/refused",
+                [](const request&, pace::http::body_reader&, pace::http::body_writer& writer) -> pace::task<void>
+                {
+                    co_await writer.start({.status = 403}, 2);
+                    co_await writer.write("no");
+                }
+            );
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(5s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(pace::http1::serve(listener, routes));
+                    for (const std::string_view target : {"/buffered", "/streamed"})
+                    {
+                        // Like curl: send the head, wait for 100 Continue, then send the body.
+                        auto client = co_await pace::tcp::connect(listener.local_endpoint());
+                        co_await client.write_all(
+                            pace::as_bytes(
+                                "POST " + std::string(target)
+                                + " HTTP/1.1\r\nHost: test\r\nContent-Length: 5\r\nExpect: 100-continue\r\n\r\n"
+                            )
+                        );
+                        std::string wire;
+                        co_await read_until(client, wire, "\r\n\r\n");
+                        require(wire == "HTTP/1.1 100 Continue\r\n\r\n", "no 100 Continue before the body");
+                        co_await client.write_all(pace::as_bytes("hello"));
+                        wire.clear();
+                        co_await read_until(client, wire, "\r\n\r\nhello");
+                        require(wire.starts_with("HTTP/1.1 200 OK\r\n"), "the expected request was not served");
+                        require(wire.find("Connection: keep-alive\r\n") != std::string::npos, "Expect closed it");
+                    }
+                    {
+                        // A body that came with the head needs no interim response.
+                        auto client = co_await pace::tcp::connect(listener.local_endpoint());
+                        co_await client.write_all(
+                            pace::as_bytes(
+                                "POST /buffered HTTP/1.1\r\nHost: test\r\nContent-Length: 5\r\nExpect: 100-continue\r\n"
+                                "Connection: close\r\n\r\nhello"
+                            )
+                        );
+                        const auto wire = co_await read_to_end(client);
+                        require(
+                            wire.starts_with("HTTP/1.1 200 OK\r\n"),
+                            "a complete request was not answered directly"
+                        );
+                    }
+                    {
+                        // A handler that answers without reading the body sends no 100 Continue.
+                        auto client = co_await pace::tcp::connect(listener.local_endpoint());
+                        co_await client.write_all(
+                            pace::as_bytes(
+                                "POST /refused HTTP/1.1\r\nHost: test\r\nContent-Length: 5\r\nExpect: "
+                                "100-continue\r\n\r\n"
+                            )
+                        );
+                        const auto wire = co_await read_to_end(client);
+                        require(wire.starts_with("HTTP/1.1 403 "), "a refusal was preceded by 100 Continue");
+                    }
+                    {
+                        auto client = co_await pace::tcp::connect(listener.local_endpoint());
+                        co_await client.write_all(
+                            pace::as_bytes(
+                                "POST /buffered HTTP/1.1\r\nHost: test\r\nContent-Length: 5\r\nExpect: 200-ok\r\n\r\n"
+                            )
+                        );
+                        const auto wire = co_await read_to_end(client);
+                        require(wire.starts_with("HTTP/1.1 417 "), "an unknown expectation was not refused");
+                    }
+                    listener.close();
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("HTTP/1 responses carry one Content-Type and a Date")
+{
+    char stamp[29];
+    pace::http::date_field::format(784111777, stamp);
+    CHECK(std::string_view(stamp, sizeof stamp) == "Sun, 06 Nov 1994 08:49:37 GMT");
+    pace::http::date_field::format(951782400, stamp);
+    CHECK(std::string_view(stamp, sizeof stamp) == "Tue, 29 Feb 2000 00:00:00 GMT");
+    pace::http::date_field::format(0, stamp);
+    CHECK(std::string_view(stamp, sizeof stamp) == "Thu, 01 Jan 1970 00:00:00 GMT");
+    pace::run(
+        []() -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            pace::http::router routes;
+            routes.get("/default", [] { return response{.body = "{}"}; });
+            routes.get(
+                "/override",
+                []
+                {
+                    return response{
+                        .body = "{}",
+                        .headers = {{"content-type", "application/json"}, {"Content-Type", "text/html"}}
+                    };
+                }
+            );
+            routes.get(
+                "/dated",
+                []
+                {
+                    return response{
+                        .body = "{}",
+                        .headers =
+                            {{"Date", "Sun, 06 Nov 1994 08:49:37 GMT"}, {"date", "Mon, 07 Nov 1994 08:49:37 GMT"}}
+                    };
+                }
+            );
+            routes.get(
+                "/streamed",
+                [](const request&, pace::http::body_reader&, pace::http::body_writer& writer) -> pace::task<void>
+                {
+                    co_await writer.start({.headers = {{"Content-Type", "application/json"}}}, 2);
+                    co_await writer.write("{}");
+                }
+            );
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(5s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(pace::http1::serve(listener, routes));
+                    const auto fetch = [&](std::string_view target) -> pace::task<std::string>
+                    {
+                        auto client = co_await pace::tcp::connect(listener.local_endpoint());
+                        co_await client.write_all(
+                            pace::as_bytes(
+                                "GET " + std::string(target) + " HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n"
+                            )
+                        );
+                        co_return co_await read_to_end(client);
+                    };
+                    const auto plain = co_await fetch("/default");
+                    require(plain.starts_with("HTTP/1.1 200 OK\r\n"), "default response failed");
+                    require(occurrences(plain, "Content-Type: text/plain; charset=utf-8\r\n") == 1, "default type");
+                    const auto date = plain.find("\r\nDate: ");
+                    require(date != std::string::npos && occurrences(plain, "Date: ") == 1, "no single Date field");
+                    const auto value = plain.substr(date + 8, 29);
+                    require(
+                        value[3] == ',' && value.ends_with(" GMT") && plain.substr(date + 37, 2) == "\r\n",
+                        "Date is not an IMF-fixdate"
+                    );
+                    for (const std::string_view target : {"/override", "/streamed"})
+                    {
+                        const auto reply = co_await fetch(target);
+                        require(
+                            reply.starts_with("HTTP/1.1 200 OK\r\n"),
+                            "a Content-Type header field failed the response"
+                        );
+                        require(occurrences(reply, "ontent-") == 2, "more than one Content-Type was sent");
+                        require(reply.find("ype: application/json\r\n") != std::string::npos, "override lost");
+                        require(reply.find("text/") == std::string::npos, "the replaced Content-Type was sent");
+                    }
+                    const auto dated = co_await fetch("/dated");
+                    require(occurrences(dated, "Date: ") == 1, "a handler's Date was duplicated");
+                    require(dated.find("date: ") == std::string::npos, "a second Date of the handler was sent");
+                    require(dated.find("Date: Sun, 06 Nov 1994 08:49:37 GMT\r\n") != std::string::npos, "handler Date");
+                    listener.close();
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("http::router reserves pattern syntax in route paths and mount prefixes")
+{
+    pace::http::router routes;
+    const auto handle = [] { return response{}; };
+    // Braces anywhere, and ':' or '*' where a path segment starts.
+    for (const char* path : {"/users/{id}", "/a{b", "/a}b", "/users/:id", "/users/:id/posts", "/files/*", "/*", "/:x"})
+    {
+        CHECK_THROWS_AS(routes.get(path, handle), std::invalid_argument);
+        CHECK_THROWS_AS(routes.mount(path, handle), std::invalid_argument);
+    }
+    // ':' and '*' inside a segment are ordinary characters.
+    CHECK_NOTHROW(routes.get("/v1/items:batchGet", handle));
+    CHECK_NOTHROW(routes.get("/a*b/c:d", handle));
+    CHECK_NOTHROW(routes.mount("/files:v2", handle));
+    CHECK_NOTHROW(routes.get("/users/id", handle));
 }

@@ -91,6 +91,11 @@ struct server_options
     /// is complete with its head. A streaming handler's body_reader then fails with http::protocol_error.
     /// Empty: no limit.
     std::optional<std::chrono::milliseconds> request_timeout = std::chrono::minutes(5);
+    /// Longest time a response may make no progress because the peer does not read. A request stream that has
+    /// response data to send but got no flow-control credit for this long is reset (H3_REQUEST_CANCELLED). Streams
+    /// that take turns behind connection-level credit that keeps opening are not stalled. Expiry is found about a
+    /// quarter of the timeout late at most. Empty: no limit.
+    std::optional<std::chrono::milliseconds> send_timeout = std::chrono::seconds(60);
 };
 
 /// A client HTTP/3 session over an owned QUIC transport that negotiated ALPN "h3". HTTP Datagrams are available

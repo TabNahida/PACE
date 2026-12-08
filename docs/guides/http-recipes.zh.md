@@ -1,4 +1,4 @@
-<!-- source-hash: 4980c90dbead -->
+<!-- source-hash: 8770ef904ea2 -->
 # HTTP 配置与进阶用法
 
 [English](http-recipes.md) · [指南](README.zh.md) · [HTTP 服务端教程](../tutorial/03-http-server.zh.md)
@@ -140,7 +140,7 @@ options.admit = [](const pace::http1::request_head& head) {
     return pace::http1::admission::accept(head.target == "/import" ? 1024 * 1024 : 4096);
 };
 options.request_timeout = std::chrono::seconds(10);
-options.write_timeout = std::chrono::seconds(30);
+options.send_timeout = std::chrono::seconds(30);
 io.spawn(pace::http1::serve(listener, admitted_route, options));
 ```
 
@@ -168,10 +168,10 @@ pace::task<void> backup(pace::http::request, pace::http::body_reader&, pace::htt
 [路由参考](../reference/http/router.zh.md)。
 
 服务端默认带有有限期限：`header_timeout`（60 s）约束等待每个请求头的时间，因此也是 keep-alive
-连接的空闲上限；`request_timeout`（5 min）约束接收一个请求的时间。`write_timeout` 默认为空，
-以便长时间的流式响应正常工作。三者都是各自阶段的绝对期限：收到少量数据不会重新计时。设置的值必须为正数，
+连接的空闲上限；`request_timeout`（5 min）约束接收一个请求的时间。这两者都是各自阶段的绝对期限：
+收到少量数据不会重新计时。`send_timeout`（60 s）则不同：它约束响应写出因客户端不读取而毫无进展的时间，因此不会截断长时间的流式响应。设置的值必须为正数，
 空的 `std::optional` 表示不启用。它们不包括响应开始前的 handler 和 TLS 握手。超时直接关闭传输，
-不保证另发 408。在流式路由上，写入期限从 `body_writer::start` 一直覆盖到最后一次写入。准入回调是同步调用，
+不保证另发 408。在流式路由上，请求期限涵盖通过 `body_reader` 进行的读取。准入回调是同步调用，
 必须及时返回：期限无法抢占一个阻塞的应用回调。
 
 参考：[HTTP/1 模块](../reference/http1/README.zh.md) · [共享 HTTP 客户端](../reference/http/clients.zh.md)。

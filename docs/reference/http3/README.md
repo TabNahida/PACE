@@ -137,6 +137,7 @@ struct server_options
     limits bounds{};
     std::optional<std::chrono::milliseconds> idle_timeout = std::chrono::seconds(60);
     std::optional<std::chrono::milliseconds> request_timeout = std::chrono::minutes(5);
+    std::optional<std::chrono::milliseconds> send_timeout = std::chrono::seconds(60);
 };
 ```
 
@@ -153,6 +154,15 @@ connects directly. Both are borrowed and must outlive the call. A build without 
 - `request_timeout`: reset a request stream whose request has not completely arrived this long after the stream
   opened. A CONNECT request is complete with its head. A streaming handler's `body_reader` then fails with
   `http::protocol_error`.
+- `send_timeout`: the longest time a response may make no progress because the peer does not read, 60 s by
+  default. A request stream that has response data to send but got no flow-control credit for this long is
+  reset with `H3_REQUEST_CANCELLED`; other streams continue, and a connection left without streams ends by
+  `idle_timeout`. Streams that wait for connection-level credit are not stalled by themselves, since they share
+  it in turns: such a stream is reset only when nothing at all was written on the connection for this long. It
+  measures time without progress, not the duration of a response. The timer that checks it ticks a quarter of
+  the timeout apart and runs only while a stream waits for credit, so an idle open stream costs nothing and
+  expiry is found about a quarter of the timeout late at most. A peer that stops acknowledging or sends nothing
+  at all is closed by QUIC loss detection and the QUIC idle timeout.
 
 An empty timeout sets no limit. A set timeout must be positive; otherwise the call throws `std::invalid_argument`.
 
@@ -161,8 +171,9 @@ An empty timeout sets no limit. A set timeout must be positive; otherwise the ca
 The shared message types map to HTTP/3 as they do to [HTTP/2](../http2/README.md#types): received messages have
 version `"HTTP/3"`, `authority` and `target` supply `:authority` and `:path`, generated framing replaces
 `Content-Length` and `Host`, connection-specific fields are rejected, trailers are supported, and HEAD, 204, 205 and 304
-carry no message body. The Content-Type rule is the same: a response's Content-Type comes only from
-`response.content_type`, and a server rejects a response whose `headers` contain it. Unlike HTTP/2, the server
+carry no message body. The Content-Type and Date rules are the same: a server sends `response.content_type`, or
+the first Content-Type field of the response's `headers` in its place, and adds a `date` field unless `headers`
+already has one. Unlike HTTP/2, the server
 sets `request.early_data` when part of a request arrived as QUIC 0-RTT data, and answers 425 to an unsafe
 method. The server joins Cookie fields with `; ` before dispatch. QPACK preserves
 `header_field::never_index` on receive and honors it when sending. Use a streaming CONNECT route and `connection::open_tunnel()` to carry a tunnel.
@@ -251,7 +262,7 @@ QPACK places regular request fields in the header map passed to the handler and 
 The request owns its fields after the receive buffer is released. The server reuses a bounded number of stream
 table nodes and checks for final acknowledgements only after both directions have ended.
 For buffered responses with only generated fields, the server can reuse one encoded head per connection when
-the status, Content-Length and short Content-Type match. QUIC accepts framing and body bytes together, up to
+the status, Content-Length, short Content-Type and the second of the Date match. QUIC accepts framing and body bytes together, up to
 the available stream credit and packet space, and attaches FIN when it accepts the last byte.
 [HTTP/3 server measurements](../../performance/protocols.md#http3-server-throughput)
 
@@ -334,7 +345,7 @@ the time spent waiting for initial stream credit.
 | Condition | Exception |
 |:--|:--|
 | Invalid `limits` or `server_options`, connection without ALPN `h3`, empty authority, empty or oversized batch, invalid request or outgoing header, `CONNECT` in a batch, non-`https` URL | `std::invalid_argument` |
-| Outgoing headers over `max_header_bytes` or `max_header_fields`, an upload shorter than its `content_length`, a response with Content-Type in `headers` | `std::invalid_argument` |
+| Outgoing headers over `max_header_bytes` or `max_header_fields`, an upload shorter than its `content_length` | `std::invalid_argument` |
 | Peer refused an unprocessed request with `H3_REQUEST_REJECTED` or GOAWAY | `http::request_refused`, derived from `http::protocol_error` |
 | Peer protocol error, malformed message, reset or incomplete stream, excess peer streams | `http::protocol_error` |
 | Received data over a limit | `http::protocol_error` with `std::errc::message_size` |

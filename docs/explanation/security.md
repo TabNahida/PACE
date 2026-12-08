@@ -70,7 +70,7 @@ Defaults are finite; zero in a limit means "none allowed", not unlimited. The va
 
 | Area | Default bounds |
 |:--|:--|
-| HTTP/1 server | Head 16 KiB and 100 fields; body 1 MiB (a larger Content-Length is refused before reading); trailers 8 KiB and 32 fields; chunk-size line 1 KiB; 65536 chunks; 1000 requests per connection; `header_timeout` 60 s (also the keep-alive idle limit); `request_timeout` 5 min; no `write_timeout`, so long streamed responses work |
+| HTTP/1 server | Head 16 KiB and 100 fields; body 1 MiB (a larger Content-Length is refused before reading); trailers 8 KiB and 32 fields; chunk-size line 1 KiB; 65536 chunks; 1000 requests per connection; `header_timeout` 60 s (also the keep-alive idle limit); `request_timeout` 5 min; `send_timeout` 60 s without write progress, which does not cut off long streamed responses |
 | HTTP/2 | Decoded header 16 KiB and 100 fields; compressed field section 64 KiB in at most 16 HEADERS and CONTINUATION frames; HPACK table 4096 bytes; body 1 MiB, 8 MiB buffered per connection; 100 concurrent streams and handlers; per 1-second window at most 100 resets, 32 SETTINGS, 32 PINGs and 100 empty frames; 10 s to acknowledge SETTINGS; 256 KiB of queued output; idle 60 s; request 5 min |
 | HTTP/3 | Header 16 KiB and 100 fields; body 1 MiB, 32 MiB buffered per connection; 32 concurrent streams and handlers; QPACK table 4096 bytes, 16 blocked streams and 256 KiB blocked bytes; 100 resets per second; 64 KiB on control streams; idle 60 s; request 5 min |
 | HTTP clients | 8 informational responses at most; the same header and body limits as the servers; pooled connections idle out after 30 s |
@@ -182,8 +182,8 @@ Comparisons inside application callbacks, such as a SOCKS5 password check, are t
   application.
 - Rotate `tls::ticket_keys` (`rotate()`) and keep their lifetime short; share one ring between workers that serve the
   same name.
-- Keep `request_timeout`, `header_timeout` and the HTTP/2 and HTTP/3 abuse limits; set `write_timeout` where
-  responses are not meant to stream for long.
+- Keep `request_timeout`, `header_timeout`, `send_timeout` and the HTTP/2 and HTTP/3 abuse limits; give
+  `http::app` listeners a `max_connections` that fits the host's memory and descriptors.
 - Prefer encrypted DNS in the strict profile where the local network is not trusted.
 - Build release binaries with the pinned crypto provider and keep it updated.
 

@@ -1,4 +1,4 @@
-<!-- source-hash: c5d20d159190 -->
+<!-- source-hash: 05919289dd59 -->
 # 安全模型
 
 [English](security.md) · [设计说明](README.zh.md)
@@ -64,7 +64,7 @@ PACE 负责收发 TLS、QUIC、HTTP/1.1、HTTP/2、HTTP/3、WebSocket、DNS 和�
 
 | 范围 | 默认上限 |
 |:--|:--|
-| HTTP/1 服务器 | 头部 16 KiB、100 个字段；请求体 1 MiB（更大的 Content-Length 在读取前即被拒绝）；trailer 8 KiB、32 个字段；chunk 大小行 1 KiB；65536 个 chunk；每连接 1000 个请求；`header_timeout` 60 秒（同时是 keep-alive 的空闲上限）；`request_timeout` 5 分钟；默认没有 `write_timeout`，以便长时间流式响应 |
+| HTTP/1 服务器 | 头部 16 KiB、100 个字段；请求体 1 MiB（更大的 Content-Length 在读取前即被拒绝）；trailer 8 KiB、32 个字段；chunk 大小行 1 KiB；65536 个 chunk；每连接 1000 个请求；`header_timeout` 60 秒（同时是 keep-alive 的空闲上限）；`request_timeout` 5 分钟；`send_timeout` 为 60 秒没有写出进展，不会截断长时间的流式响应 |
 | HTTP/2 | 解码后头部 16 KiB、100 个字段；压缩字段块 64 KiB，最多 16 个 HEADERS 与 CONTINUATION 帧；HPACK 表 4096 字节；请求体 1 MiB，每连接缓冲 8 MiB；100 个并发流和处理函数；每 1 秒窗口内最多 100 次重置、32 个 SETTINGS、32 个 PING、100 个空帧；SETTINGS 须在 10 秒内确认；排队输出 256 KiB；空闲 60 秒；请求 5 分钟 |
 | HTTP/3 | 头部 16 KiB、100 个字段；请求体 1 MiB，每连接缓冲 32 MiB；32 个并发流和处理函数；QPACK 表 4096 字节、16 个被阻塞流、256 KiB 被阻塞字节；每秒 100 次重置；控制流 64 KiB；空闲 60 秒；请求 5 分钟 |
 | HTTP 客户端 | 最多 8 个信息性响应；头部与请求体限制与服务器相同；连接池中的连接空闲 30 秒后关闭 |
@@ -151,7 +151,7 @@ MAC、令牌和其他秘密值使用 `crypto::constant_time_equal`（提供者�
 - 只为幂等路由开启 0-RTT，在工作线程之间共享 `accept_early_data` 检查，并保留 425 规则。
 - 对可能收到伪造流量的 QUIC 监听器使用 `require_retry`，并在应用中限制接受的连接数。
 - 定期轮换 `tls::ticket_keys`（`rotate()`）并保持较短的有效期；为同一名称服务的工作线程共享一个票据环。
-- 保留 `request_timeout`、`header_timeout` 以及 HTTP/2 和 HTTP/3 的滥用限制；响应不需要长时间流式输出时设置 `write_timeout`。
+- 保留 `request_timeout`、`header_timeout`、`send_timeout` 以及 HTTP/2 和 HTTP/3 的滥用限制；为 `http::app` 的监听器设置与主机内存和描述符数量相称的 `max_connections`。
 - 本地网络不可信时，优先使用严格模式的加密 DNS。
 - 发布版本使用固定版本的密码学提供者构建，并及时更新。
 

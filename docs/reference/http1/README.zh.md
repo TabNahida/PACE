@@ -1,4 +1,4 @@
-<!-- source-hash: 0c0d4ef5c91f -->
+<!-- source-hash: e0b6cf72e1c8 -->
 # HTTP/1
 
 [English](README.md) · [参考](../README.zh.md)
@@ -20,7 +20,7 @@
 | [客户端](client.zh.md) | `connection`、`secure_connection`、`client_options`、一次性调用、URL 调用、HTTPS 重载 |
 | [应用](app.zh.md) | `http1::app`：用几行代码完成路由、挂载和代理的 HTTP/1 专用服务器；[`http::app`](../http/app.zh.md) 另外支持 HTTP/2、HTTP/3、TLS 监听器和站点 |
 
-客户端和缓冲式处理器交换的是完整消息。流式正文、服务器发送的信息性（1xx）响应、`CONNECT` 隧道和 `Upgrade` 只对服务器上的[流式处理器](server.zh.md#流式响应)开放。双方都不实现 `Expect: 100-continue` 和内容编码（压缩）。[WebSocket](../websocket/README.zh.md)、[HTTP/2](../http2/README.zh.md) 和 [HTTP/3](../http3/README.zh.md) 各有自己的模块；除了可能改用 HTTP/2 应答的 HTTPS URL 调用（见[客户端页面](client.zh.md)），本模块既不协商也不升级到这些协议。
+客户端和缓冲式处理器交换的是完整消息。流式正文、服务器发送的信息性（1xx）响应、`CONNECT` 隧道和 `Upgrade` 只对服务器上的[流式处理器](server.zh.md#流式响应)开放。服务器会应答 `Expect: 100-continue`；客户端不发送它，双方都不实现内容编码（压缩）。[WebSocket](../websocket/README.zh.md)、[HTTP/2](../http2/README.zh.md) 和 [HTTP/3](../http3/README.zh.md) 各有自己的模块；除了可能改用 HTTP/2 应答的 HTTPS URL 调用（见[客户端页面](client.zh.md)），本模块既不协商也不升级到这些协议。
 
 ## 概要
 
@@ -97,7 +97,7 @@ struct limits
 
 **收到的消息。** `method` 和 `target` 保持线路上的拼写。`version` 为 `HTTP/1.0` 或 `HTTP/1.1`。`body` 保存去除分帧后的载荷，不保留分块边界和分块扩展。trailer 存放在 `trailers` 中，从不并入 `headers`。重复字段保持独立。收到的响应中，`content_type` 是第一个 `Content-Type` 的值（或为空），`headers` 中不含 `Content-Type` 字段，`chunked` 表示它是否以分块方式到达，`version` 是服务器的版本，`close` 表示连接是否在它之后结束。收到的响应可能包含 `Content-Length` 等受管字段；若要把这个值作为服务器响应转发出去，需先删除这些字段。
 
-**写出的消息。** 字段名必须是 HTTP token，字段值不得包含 CR、LF、NUL 或除制表符以外的其他控制字符。`Content-Length`、`Transfer-Encoding`、`Connection` 和 `Trailer` 由 PACE 生成，不得出现在 `headers` 中。`response::content_type` 是响应 `Content-Type` 的唯一来源：`headers` 中含有 `Content-Type` 的响应会被服务器替换为 500；`content_type` 为空或状态码为 204 时不发送 `Content-Type`。请求不得携带 `Expect` 或 `Upgrade`，也不会发送 `CONNECT`：这套 API 无法完成这些握手。HTTP/1.1 请求需要恰好一个合法的 `Host` 字段；一次性调用和 URL 客户端会自动添加。
+**写出的消息。** 字段名必须是 HTTP token，字段值不得包含 CR、LF、NUL 或除制表符以外的其他控制字符。`Content-Length`、`Transfer-Encoding`、`Connection` 和 `Trailer` 由 PACE 生成，不得出现在 `headers` 中。响应的 `Content-Type` 来自 `response::content_type`；服务器响应的 `headers` 中若有 `Content-Type` 字段，则由它取代（有多个时取第一个），因此恰好发送一个；值为空或状态码为 204 时不发送。除非 `headers` 中已有 `Date`（有多个时只发送第一个），服务器会为每个最终响应添加 `Date` 字段；101 和 CONNECT 的 2xx 响应头按原样发送。请求不得携带 `Expect` 或 `Upgrade`，也不会发送 `CONNECT`：这套 API 无法完成这些握手。HTTP/1.1 请求需要恰好一个合法的 `Host` 字段；一次性调用和 URL 客户端会自动添加。
 
 - 请求的 `keep_alive` 生成 `Connection: keep-alive` 或 `Connection: close`。响应的 `close` 在该响应之后结束连接。
 - `chunked = false` 时以 Content-Length 发送正文。`chunked = true` 时正文作为一个数据块发送（空正文则没有数据块），随后是结尾分块和 `trailers`。分块只改变分帧方式，正文仍是一整块缓冲区。
@@ -109,7 +109,11 @@ struct limits
 
 **信息性响应。** 持久连接客户端可将 `response_head_handler` 传给 `request(outgoing, callback)`。在最终响应之前，
 每个 1xx 响应头都会调用该回调，总数受 `max_informational_responses` 限制。流式处理器可以通过
-`body_writer::inform()` 发送最多八个信息性响应头。101 由 Upgrade 路径处理。服务器对携带 `Expect` 的请求应答 417。
+`body_writer::inform()` 发送最多八个信息性响应头。101 由 Upgrade 路径处理。
+
+**Expect。** 对带有 `Expect: 100-continue` 的 HTTP/1.1 请求，服务器在开始读取尚未到达的正文时发送 `100 Continue`：缓冲式处理器运行之前，或流式处理器第一次通过 `body_reader` 读取时。被 `admit` 拒绝的请求，或流式处理器不读正文就应答的请求，直接得到最终响应而没有 `100 Continue`，随后连接关闭。该字段保留在 `request.headers` 中。HTTP/1.0 请求的 `100-continue` 被忽略，其他期望一律应答 417。
+
+**Upgrade。** 带 `Upgrade` 字段的请求到达缓冲式处理器时，服务器按没有该字段处理，用 HTTP/1.1 应答（[RFC 9110 第 7.8 节](https://www.rfc-editor.org/rfc/rfc9110#section-7.8)）：对明文服务器执行 `curl --http2` 会得到 HTTP/1.1 响应。不提供到 HTTP/2 的升级（`Upgrade: h2c`）。只有流式处理器可以用 101 响应头切换协议。凡是带 `Upgrade` 却没有切换协议的请求，无论由缓冲式还是流式处理器应答，响应都带 `Connection: close`，这样一遇到 Upgrade 请求就开始透传的前置代理身后不会再留下一个 HTTP 服务器。
 
 ## 函数
 
@@ -131,8 +135,8 @@ struct limits
 | 带 Transfer-Encoding 的 HTTP/1.0 请求 | 400 |
 | 输入结束时消息不完整 | 仍能应答时为 400 |
 | 单个 `chunked` 以外的传输编码 | 501 |
-| 缓冲式处理器收到 `CONNECT` 请求或 `Upgrade` 字段 | 501 |
-| `Expect` 字段，包括 `100-continue` | 417 |
+| 缓冲式处理器收到 `CONNECT` 请求 | 501 |
+| `100-continue` 以外的 `Expect` 字段 | 417 |
 | 正文或分块个数超限 | 413 |
 | 头部、trailer 或分块行的字节数或字段数超限 | 431 |
 | `HTTP/1.0`、`HTTP/1.1` 以外的版本 | 505 |

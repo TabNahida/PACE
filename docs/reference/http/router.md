@@ -71,7 +71,7 @@ that calls the router is a buffered handler instead. A default-constructed route
 | Member | Effect |
 |:--|:--|
 | `host(pattern, routes)` | Registers the route table `routes` for an exact authority or a wildcard such as `*.example.com`, with an optional port; see [virtual hosts](#virtual-hosts). Returns `*this` |
-| `add(method, path, function)` | Registers `function` for an exact method and path. Returns `*this` |
+| `add(method, path, function)` | Registers `function` for an exact method and path; see [reserved characters](#reserved-characters). Returns `*this` |
 | `get(path, function)` | `add("GET", path, function)` |
 | `post(path, function)` | `add("POST", path, function)` |
 | `mount(prefix, function)` | Registers `function` for every method and for every path under `prefix` |
@@ -84,6 +84,14 @@ streaming callable, a router, a service with `as_handler()`, or an `http::handle
 control character, `?`, `#` or `\`. Registering the same method and path twice throws. A mount prefix must start
 with `/` and contain no space, control character, `?`, `#` or `\`; trailing slashes are removed, so `/static/` and
 `/static` are the same prefix, and mounting the same prefix twice throws.
+
+<a id="reserved-characters"></a>
+**Reserved characters.** Route paths and mount prefixes reserve the syntax of path patterns (parameters and
+wildcards) that a later 1.x version may add: `{` and `}` anywhere, and `:` or `*` at the start of a path segment,
+as in `/users/{id}`, `/users/:id` and `/files/*`. `add`, `get`, `post` and `mount` throw `std::invalid_argument`
+for such a path or prefix, so that no literal route can change its meaning later. A `:` or `*` inside a segment
+is an ordinary character: `/v1/items:batchGet` is a valid route. A request whose path contains these characters
+is matched like any other, by a mount for example.
 
 **Matching.** The request target's query (from the first `?`) is ignored for matching, but the handler receives
 the target unchanged. Methods and paths compare case-sensitively and byte for byte; percent escapes are not
@@ -147,7 +155,7 @@ on the router directly to keep it streaming.
 
 | Situation | Result |
 |:--|:--|
-| Invalid method, path or prefix, duplicate route or duplicate mount | `add`/`get`/`post`/`mount` throw `std::invalid_argument`; the router is unchanged |
+| Invalid method, path or prefix (including one with [reserved](#reserved-characters) pattern syntax), duplicate route or duplicate mount | `add`/`get`/`post`/`mount` throw `std::invalid_argument`; the router is unchanged |
 | Callable with the wrong return type | Compile error |
 | Exception from the selected handler | Propagates out of the returned task. A server answers 500 if no response head has been sent |
 | No match | 404 or 405 response, not an exception |

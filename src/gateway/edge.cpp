@@ -267,6 +267,30 @@ struct gateway_dispatch
         const auto expires = pace::detail::proxy_policy::accept_deadline(socket, options.accept_timeout);
         (void)group.spawn(serve_one(std::move(socket), {}, expires));
     }
+
+    // serve_one for a connection that holds a place under a listener's connection cap until its task is destroyed.
+    task<void> serve_counted(tcp::stream stream, deadline expires, connection_slot) const
+    {
+        co_await serve_one(std::move(stream), {}, expires);
+    }
+
+    void spawn(task_group& group, tcp::stream&& socket, connection_cap* cap) const
+    {
+        if (!cap)
+        {
+            spawn(group, std::move(socket));
+            return;
+        }
+        connection_slot slot(*cap);
+        if (!slot)
+        {
+            // Over the limit: `socket` closes as it goes out of scope.
+            const auto refused = std::move(socket);
+            return;
+        }
+        const auto expires = pace::detail::proxy_policy::accept_deadline(socket, options.accept_timeout);
+        (void)group.spawn(serve_counted(std::move(socket), expires, std::move(slot)));
+    }
 };
 
 bool listener_stopped(const std::system_error& error)
@@ -304,7 +328,8 @@ task<void> serve_gateway_drained(
     tcp::listener& listener,
     handler handle,
     gateway_options options,
-    http::drain_signal& drain
+    http::drain_signal& drain,
+    connection_cap* cap
 )
 {
     const gateway_dispatch dispatch(std::move(handle), std::move(options), &drain);
@@ -323,7 +348,7 @@ task<void> serve_gateway_drained(
                 for (;;)
                 {
                     auto socket = co_await listener.accept();
-                    dispatch.spawn(group, std::move(socket));
+                    dispatch.spawn(group, std::move(socket), cap);
                 }
             }
             catch (const std::system_error& error)

@@ -1,4 +1,4 @@
-<!-- source-hash: d335a6bfc18a -->
+<!-- source-hash: 2dda5d71940f -->
 # 多协议服务器
 
 [English](app.md) · [HTTP](README.zh.md)
@@ -13,6 +13,9 @@
 | 头文件 | 包 config |
 |:--|:--|
 | `<pace/http/app.hpp>`，由 `<pace/gateway.hpp>` 包含 | `http1`（默认开启）；TLS、HTTP/2 和 HTTP/3 部分分别需要 `tls`、`http2`、`http3` |
+
+使用 `http::app` 时包含 `<pace/gateway.hpp>`；单独的 `<pace/http/app.hpp>` 和总头文件 `<pace/pace.hpp>` 也声明它。
+`<pace/http.hpp>` 和 `<pace/http1.hpp>` 不声明：它们只到路由器和 [`http1::app`](../http1/app.zh.md) 为止。
 
 这些名字位于命名空间 `pace::http`，由命名模块 `pace.gateway` 导出。应用建立在网关监听器（[`serve_gateway`](../gateway/README.zh.md#共用-tcp-监听器)）、
 HTTP/1、HTTP/2 与 HTTP/3 服务器及其 `server_options`、[路由器](router.zh.md)和[网关服务](../gateway/README.zh.md)之上，
@@ -163,17 +166,27 @@ struct listen_options
     pace::http1::server_options http1{};
     pace::http2::server_options http2{};                     // HTTP/2 builds
     std::optional<https_redirect_options> https_redirect{};
+    std::optional<std::size_t> max_connections{};
 };
 ```
 
 明文监听器：HTTP/1.1，在构建了 HTTP/2 时还在同一端口上提供先验知识方式的 HTTP/2（h2c）。
 在 1.0 中，构建了 HTTP/2 时明文监听器总是启用 h2c，没有关闭它的选项（以后可以兼容地增加开关）。不提供从 HTTP/1.1
-升级（`Upgrade: h2c`）的方式。
+升级（`Upgrade: h2c`）的方式：提出这种升级的请求（例如 `curl --http2` 发出的请求）会以 HTTP/1.1 应答，并带 `Connection: close`。
+
+**WebSocket。** 应用只通过扩展 CONNECT 提供 WebSocket（HTTP/2 上的 [RFC 8441](https://www.rfc-editor.org/rfc/rfc8441)、
+HTTP/3 上的 [RFC 9220](https://www.rfc-editor.org/rfc/rfc9220)），方法是注册一条运行
+[`websocket::accept_handler`](../websocket/README.zh.md#扩展-connect) 的 `CONNECT` 路由。它不能提供经典的 HTTP/1.1 Upgrade
+握手（`ws://`，或只会 HTTP/1.1 的客户端发起的 `wss://`）：WebSocket 流必须自己解析 Upgrade 请求，而路由运行时应用已经把它读走了。
+这样的请求得到该路由普通的 HTTP/1.1 应答（没有匹配的 `GET` 路由时为 404 或 405）。要提供经典 WebSocket，请用 websocket
+模块在单独的监听器上接受这些连接，与应用并行运行；见
+[在 HTTP 服务器旁提供 WebSocket](../websocket/README.zh.md#basic_streamstream-与-secure_stream)。
 
 | 字段 | 含义 |
 |:--|:--|
 | `tcp` | 套接字设置（[`tcp::listen_options`](../net/tcp.zh.md)）：backlog、仅 IPv6、套接字选项、受信任的 PROXY 协议。运行多个工作线程时，应用自己设置 `reuse_port` |
 | `accept_timeout` | 从接受连接，经过协议识别，到收到第一个请求头的时间；必须为正 |
+| `max_connections` | 该监听器同时打开的 TCP 连接数上限，跨所有工作线程计数。超出上限后接受的连接会被立即关闭，不作应答。为空（默认）：不限。设置的值必须非零 |
 | `http1`、`http2` | 各服务器的限制和超时（[HTTP/1](../http1/server.zh.md#server_options)、[HTTP/2](../http2/README.zh.md)） |
 | `https_redirect` | 设置后，每个请求都以重定向到 https 作答，而不是提供服务 |
 
@@ -201,6 +214,7 @@ struct tls_listen_options
     pace::http2::server_options http2{};                     // HTTP/2 builds
     pace::tls::config tls{};
     std::optional<http3_listen_options> http3{};             // HTTP/3 builds
+    std::optional<std::size_t> max_connections{};
 };
 ```
 
@@ -208,7 +222,7 @@ TLS 监听器：HTTP/1.1，在构建了 HTTP/2 时还有 HTTP/2，由 ALPN（`h2
 
 | 字段 | 含义 |
 |:--|:--|
-| `tcp`、`accept_timeout`、`http1`、`http2` | 与 `listen_options` 相同；`accept_timeout` 还约束 TLS 握手 |
+| `tcp`、`accept_timeout`、`http1`、`http2`、`max_connections` | 与 `listen_options` 相同；`accept_timeout` 还约束 TLS 握手，`max_connections` 不计入 HTTP/3 连接 |
 | `tls` | 所有站点共用的 TLS 设置：版本、密钥交换组、密码套件、会话票据、客户端认证、ECH 密钥、密钥日志。证书和 ALPN 由应用选择，因此 `identity`、`select_identity`、`server_names` 和 `alpn` 必须为空，`missing_sni` 和 `unknown_sni` 必须为 `use_default`。会被复制 |
 | `http3` | 设置后，还在与 TCP 端口号相同的 UDP 端口上通过 QUIC 提供 HTTP/3 |
 
@@ -327,7 +341,7 @@ HTTP/3 连接收到 GOAWAY 并完成已打开的流；保持连接（keep-alive�
 |:--|:--|
 | `site` 没有名字、名字无效、名字带端口或名字已属于另一个站点 | `site` 抛出 `std::invalid_argument` |
 | `certificate` 的路径为空或身份为空指针 | `certificate` 抛出 `std::invalid_argument` |
-| 没有监听器；工作线程数为零；排空超时、接受超时或服务器超时不为正；重定向端口为 0；`alt_svc_max_age` 为负 | `run` 或 `serve` 在绑定之前抛出 `std::invalid_argument` |
+| 没有监听器；工作线程数为零；排空超时、接受超时或服务器超时不为正；`max_connections` 为 0；重定向端口为 0；`alt_svc_max_age` 为负 | `run` 或 `serve` 在绑定之前抛出 `std::invalid_argument` |
 | TLS 监听器没有任何证书；`tls_listen_options::tls` 设置了身份、`select_identity`、`server_names`、ALPN 或 SNI 策略 | `run` 或 `serve` 在绑定之前抛出 `std::invalid_argument` |
 | 证书文件无法读取 | 绑定之前抛出带操作系统错误码的 `std::system_error` |
 | 无效的 PEM、不匹配的私钥、HTTP/3 无法使用的证书 | 绑定之前抛出 `std::invalid_argument` |
@@ -356,6 +370,7 @@ HTTP/3 连接收到 GOAWAY 并完成已打开的流；保持连接（keep-alive�
 | `workers` | 1 |
 | `drain_timeout` | 30 秒 |
 | `accept_timeout` | 5 秒 |
+| `max_connections` | 空（不限） |
 | 服务器限制与超时 | `http1`、`http2` 和 `http3::server_options` 的默认值 |
 | HTTP/3 | 关闭；用 `tls_listen_options::http3` 开启 |
 | `alt_svc_max_age` | 开启 HTTP/3 时为 24 小时 |

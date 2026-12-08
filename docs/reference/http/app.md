@@ -13,6 +13,10 @@ stops gracefully on `SIGINT` and `SIGTERM`; `serve` is the same server as a task
 |:--|:--|
 | `<pace/http/app.hpp>`, included by `<pace/gateway.hpp>` | `http1` (on by default); TLS, HTTP/2 and HTTP/3 parts with `tls`, `http2`, `http3` |
 
+Include `<pace/gateway.hpp>` to use `http::app`; `<pace/http/app.hpp>` alone and the umbrella `<pace/pace.hpp>`
+declare it too. `<pace/http.hpp>` and `<pace/http1.hpp>` do not: they stop at the router and at
+[`http1::app`](../http1/app.md).
+
 The names are in namespace `pace::http` and exported by the named module `pace.gateway`. The app builds on the
 gateway listener ([`serve_gateway`](../gateway/README.md#shared-tcp-listener)), the HTTP/1, HTTP/2 and HTTP/3
 servers and their `server_options`, the [router](router.md) and the [gateway services](../gateway/README.md); it adds
@@ -166,17 +170,30 @@ struct listen_options
     pace::http1::server_options http1{};
     pace::http2::server_options http2{};                     // HTTP/2 builds
     std::optional<https_redirect_options> https_redirect{};
+    std::optional<std::size_t> max_connections{};
 };
 ```
 
 A cleartext listener: HTTP/1.1 and, in builds with HTTP/2, HTTP/2 with prior knowledge (h2c) on the same port.
 In 1.0, h2c is always on for cleartext listeners in builds with HTTP/2; there is no option to turn it off (a
-switch can be added compatibly later). The upgrade from HTTP/1.1 (`Upgrade: h2c`) is not offered.
+switch can be added compatibly later). The upgrade from HTTP/1.1 (`Upgrade: h2c`) is not offered: a request that
+asks for it, such as the one `curl --http2` sends, is answered over HTTP/1.1, with `Connection: close`.
+
+**WebSocket.** An app serves WebSocket only over extended CONNECT
+([RFC 8441](https://www.rfc-editor.org/rfc/rfc8441) on HTTP/2, [RFC 9220](https://www.rfc-editor.org/rfc/rfc9220)
+on HTTP/3), with a `CONNECT` route that runs
+[`websocket::accept_handler`](../websocket/README.md#extended-connect). It cannot serve the classic HTTP/1.1
+Upgrade handshake (`ws://`, or `wss://` from a client that speaks only HTTP/1.1): a WebSocket stream must parse
+the Upgrade request itself, and the app has read it by the time a route runs. Such a request gets the route's
+ordinary HTTP/1.1 answer (404 or 405 without a matching `GET` route). To serve classic WebSocket, accept its
+connections on a listener of their own with the websocket module, next to the app; see
+[serving WebSocket next to an HTTP server](../websocket/README.md#basic_stream-stream-and-secure_stream).
 
 | Field | Meaning |
 |:--|:--|
 | `tcp` | Socket settings ([`tcp::listen_options`](../net/tcp.md)): backlog, IPv6-only, socket options, trusted PROXY protocol. The app sets `reuse_port` itself when it runs more than one worker |
 | `accept_timeout` | Time from accepting a connection through classification and its first request head; must be positive |
+| `max_connections` | The most TCP connections of this listener open at once, counted across the workers. A connection accepted beyond it is closed at once, without a response. Empty (the default): no limit. A set value must be nonzero |
 | `http1`, `http2` | The servers' limits and timeouts ([HTTP/1](../http1/server.md#server_options), [HTTP/2](../http2/README.md)) |
 | `https_redirect` | When set, every request is answered with a redirect to https instead of being served |
 
@@ -204,6 +221,7 @@ struct tls_listen_options
     pace::http2::server_options http2{};                     // HTTP/2 builds
     pace::tls::config tls{};
     std::optional<http3_listen_options> http3{};             // HTTP/3 builds
+    std::optional<std::size_t> max_connections{};
 };
 ```
 
@@ -211,7 +229,7 @@ A TLS listener: HTTP/1.1, and HTTP/2 in builds with HTTP/2, chosen by ALPN (`h2`
 
 | Field | Meaning |
 |:--|:--|
-| `tcp`, `accept_timeout`, `http1`, `http2` | As for `listen_options`; `accept_timeout` also bounds the TLS handshake |
+| `tcp`, `accept_timeout`, `http1`, `http2`, `max_connections` | As for `listen_options`; `accept_timeout` also bounds the TLS handshake, and `max_connections` does not count HTTP/3 connections |
 | `tls` | TLS settings shared by every site: versions, groups, ciphers, tickets, client authentication, ECH keys, key log. The app chooses certificates and ALPN, so `identity`, `select_identity`, `server_names` and `alpn` must stay empty and `missing_sni` and `unknown_sni` must stay `use_default`. Copied |
 | `http3` | When set, HTTP/3 over QUIC on the UDP port with the TCP port's number |
 
@@ -347,7 +365,7 @@ kernel's 4-tuple hashing does not do.
 |:--|:--|
 | `site` with no name, an invalid name, a name with a port or a name another site has | `std::invalid_argument` from `site` |
 | `certificate` with an empty path or a null identity | `std::invalid_argument` from `certificate` |
-| No listener; zero workers; a drain timeout, accept timeout or server timeout that is not positive; a redirect port of 0; a negative `alt_svc_max_age` | `std::invalid_argument` from `run` or `serve`, before binding |
+| No listener; zero workers; a drain timeout, accept timeout or server timeout that is not positive; a `max_connections` of 0; a redirect port of 0; a negative `alt_svc_max_age` | `std::invalid_argument` from `run` or `serve`, before binding |
 | A TLS listener without any certificate; `tls_listen_options::tls` with an identity, `select_identity`, `server_names`, ALPN or an SNI policy | `std::invalid_argument` from `run` or `serve`, before binding |
 | A certificate file that cannot be read | `std::system_error` with the operating system's code, before binding |
 | Invalid PEM, a key that does not match, a certificate HTTP/3 cannot use | `std::invalid_argument`, before binding |
@@ -378,6 +396,7 @@ The app owns its sites. `run` and `serve` take a snapshot of the routes, listene
 | `workers` | 1 |
 | `drain_timeout` | 30 s |
 | `accept_timeout` | 5 s |
+| `max_connections` | Empty (no limit) |
 | Server limits and timeouts | Those of `http1`, `http2` and `http3::server_options` |
 | HTTP/3 | Off; on with `tls_listen_options::http3` |
 | `alt_svc_max_age` | 24 hours when HTTP/3 is on |

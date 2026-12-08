@@ -424,12 +424,12 @@ void check_servers(
     {
         throw std::invalid_argument("http::app accept timeout must be positive");
     }
-    for (const auto timeout : {http1.header_timeout, http1.request_timeout, http1.write_timeout})
+    for (const auto timeout : {http1.header_timeout, http1.request_timeout, http1.send_timeout})
     {
         check_timeout(timeout, "http::app HTTP/1 timeouts must be positive");
     }
 #ifdef PACE_HAS_HTTP2
-    for (const auto timeout : {http2.idle_timeout, http2.request_timeout})
+    for (const auto timeout : {http2.idle_timeout, http2.request_timeout, http2.send_timeout})
     {
         check_timeout(timeout, "http::app HTTP/2 timeouts must be positive");
     }
@@ -442,6 +442,8 @@ struct listener_plan
     tcp::endpoint endpoint;
     pace::tcp::listen_options socket;
     gateway::gateway_options gateway;
+    // listen_options::max_connections; a limit of 0 is none.
+    gateway::connection_cap cap;
     std::optional<https_redirect_options> redirect;
     bool secure = false;
     handler handle;
@@ -772,9 +774,15 @@ task<void> serve_listeners(app_instance& self, worker& target)
         {
             for (std::size_t index = 0; index < self.plans.size(); ++index)
             {
-                const auto& plan = *self.plans[index];
+                auto& plan = *self.plans[index];
                 (void)group.spawn(
-                    gateway::serve_gateway_drained(target.listeners[index], plan.handle, plan.gateway, target.drain)
+                    gateway::serve_gateway_drained(
+                        target.listeners[index],
+                        plan.handle,
+                        plan.gateway,
+                        target.drain,
+                        plan.cap.limit ? &plan.cap : nullptr
+                    )
                 );
 #ifdef PACE_HAS_HTTP3
                 if (target.quic_listeners[index])
@@ -1008,6 +1016,11 @@ std::shared_ptr<app_instance> detail::app_state::start(
             }
             plan->socket = options.tcp;
             plan->redirect = options.https_redirect;
+            if (options.max_connections == 0)
+            {
+                throw std::invalid_argument("http::app max_connections must be nonzero");
+            }
+            plan->cap.limit = options.max_connections.value_or(0);
             plan->gateway.accept_timeout = options.accept_timeout;
             plan->gateway.http1 = options.http1;
 #ifdef PACE_HAS_HTTP2
@@ -1037,6 +1050,11 @@ std::shared_ptr<app_instance> detail::app_state::start(
             }
             plan->secure = true;
             plan->socket = options.tcp;
+            if (options.max_connections == 0)
+            {
+                throw std::invalid_argument("http::app max_connections must be nonzero");
+            }
+            plan->cap.limit = options.max_connections.value_or(0);
             plan->gateway.accept_timeout = options.accept_timeout;
             plan->gateway.http1 = options.http1;
 #ifdef PACE_HAS_HTTP2

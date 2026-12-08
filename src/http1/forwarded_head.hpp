@@ -30,10 +30,16 @@ struct forwarded_head
     void begin()
     {
         bytes_.resize(prefix_space);
+        dated = false;
     }
 
     void append(std::string_view name, std::string_view value)
     {
+        if (name.size() == 4 && (name[0] | 0x20) == 'd' && (name[1] | 0x20) == 'a' && (name[2] | 0x20) == 't'
+            && (name[3] | 0x20) == 'e')
+        {
+            dated = true;
+        }
         bytes_.append(name).append(": ").append(value).append("\r\n");
     }
 
@@ -57,9 +63,11 @@ struct forwarded_head
 
     // The gateway sets this only after the entire upstream exchange succeeds.
     bool accepted = false;
+    // The forwarded fields carry a Date, so the server adds none.
+    bool dated = false;
 
 private:
-    static constexpr std::size_t prefix_space = 128;
+    static constexpr std::size_t prefix_space = 160;
     std::string& bytes_;
 };
 } // namespace pace::http1

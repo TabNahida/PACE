@@ -61,6 +61,33 @@
 - The reference describes 0-RTT single use as implemented: a ticket ring refuses a ticket's early data until a
   replay of its ClientHello would fail the age check, at most 20 s, not for the ticket's lifetime.
 
+- HTTP servers time out a peer that stops reading. `send_timeout` in `http1::`, `http2::` and
+  `http3::server_options` (60 s by default, empty for no limit) bounds the time a response makes no progress.
+  HTTP/1 closes a connection whose transport accepts nothing of a write (any byte counts over TCP, 64 KiB at a
+  time over TLS). HTTP/2 resets a stream whose own flow-control window stays closed while data waits, ends a
+  connection whose connection window stays closed with GOAWAY, and closes one whose transport takes no output.
+  HTTP/3 resets a request stream that gets no flow-control credit. Streams that take turns behind a shared
+  connection window, slow readers and long streamed responses are not affected. It replaces HTTP/1
+  `write_timeout`, which was an absolute budget and off by default: rename the member, and note that pauses
+  between a streaming handler's writes are no longer bounded by it.
+- `http::listen_options` and `http::tls_listen_options` gain `max_connections` as their last member: the most TCP
+  connections of a listener open at once, across workers. A connection accepted beyond it is closed. Empty (the
+  default) is no limit.
+- An HTTP/1 request with an `Upgrade` field that reaches a buffered route is answered over HTTP/1.1 instead of
+  with 501, so `curl --http2` against a cleartext server works. A response to an Upgrade request that does not
+  switch protocols carries `Connection: close`. `CONNECT` on a buffered route still gets 501.
+- The HTTP/1 server answers `Expect: 100-continue` with `100 Continue` when it starts to read a request body that
+  has not arrived, instead of 417. Other expectations still get 417.
+- `router::add`, `get`, `post` and `mount` reject path pattern syntax with `std::invalid_argument`: `{` and `}`
+  anywhere, and `:` or `*` at the start of a path segment. It is reserved for a later 1.x version; matching stays
+  exact, and `/v1/items:batchGet` stays a valid path.
+- A `Content-Type` field in the `headers` of a server response replaces `response::content_type` on HTTP/1,
+  HTTP/2 and HTTP/3 instead of failing the response with a 500. Exactly one Content-Type is sent.
+- HTTP/1, HTTP/2 and HTTP/3 servers add a `Date` field to every final response, formatted once per second and
+  thread, unless the handler set one (its first is sent). A forwarded response keeps the Date of its origin, and
+  HPACK sends `date` without adding it to the dynamic table.
+- The reference says that `http::app` serves WebSocket only over extended CONNECT and how to serve the classic
+  HTTP/1.1 Upgrade handshake next to it, and that `<pace/gateway.hpp>` is the header that declares `http::app`.
 - The documentation site moves to [pace.tab.homes](https://pace.tab.homes/). The install guides use `pace` from
   xmake's official repository by default; repo-xmake remains the source for pre-releases.
 - WebSocket streams do less work per message. `receive()` parses a frame from one transport read in a single

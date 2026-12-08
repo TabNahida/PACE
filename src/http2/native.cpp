@@ -93,6 +93,8 @@ struct session
     std::size_t preface_bytes = 0, queued_control_frames = 0;
     static constexpr std::uint64_t service_interval = std::uint64_t{64} * 1024;
     std::uint64_t data_bytes = 0, last_fair_service = 0;
+    // Set by choose_data: a stream has body data ready and no flow-control credit to send it.
+    bool credit_starved = false;
     std::uint32_t initial_receive_window = initial_window;
     std::uint32_t advertised_receive_window = initial_window;
     bool output_overflow = false;
@@ -1116,6 +1118,9 @@ struct session
             const auto& item = it->second;
             if (!item.pending_head.empty() || !writable(item))
             {
+                credit_starved = credit_starved
+                                 || (item.pending_head.empty() && !item.deferred
+                                     && (item.body.read_callback || !item.body.buffered.empty()));
                 continue;
             }
             if (give_turn && (waiting == streams.end() || item.last_service < waiting->second.last_service))
@@ -1268,6 +1273,7 @@ struct session
 
     void produce(output_batch* batch)
     {
+        credit_starved = false;
         while (!failed && !peer_goaway && queued.size() + gathered_bytes < batch_size && !local_requests.empty()
                && active_local < peer_concurrency)
         {
@@ -1535,6 +1541,16 @@ int terminate_session(session* state, std::uint32_t error)
 bool output_blocked(const session* state)
 {
     return state->output_overflow;
+}
+
+std::uint64_t sent_data_bytes(const session* state)
+{
+    return state->data_bytes;
+}
+
+bool credit_starved(const session* state)
+{
+    return state->credit_starved;
 }
 
 int set_connection_receive_window(session* state, std::uint32_t size)

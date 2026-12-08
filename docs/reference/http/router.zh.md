@@ -1,4 +1,4 @@
-<!-- source-hash: 784ca33c3a9e -->
+<!-- source-hash: ea094b0b036e -->
 # HTTP 路由
 
 [English](router.md) · [HTTP](README.zh.md)
@@ -65,7 +65,7 @@ public:
 | 成员 | 作用 |
 |:--|:--|
 | `host(pattern, routes)` | 为精确的 authority 或 `*.example.com` 这样的通配模式（可带端口）注册路由表 `routes`，见[虚拟主机](#虚拟主机)。返回 `*this` |
-| `add(method, path, function)` | 为精确的方法和路径注册 `function`，返回 `*this` |
+| `add(method, path, function)` | 为精确的方法和路径注册 `function`，见[保留字符](#reserved-characters)。返回 `*this` |
 | `get(path, function)` | `add("GET", path, function)` |
 | `post(path, function)` | `add("POST", path, function)` |
 | `mount(prefix, function)` | 为 `prefix` 之下的所有路径、所有方法注册 `function` |
@@ -74,6 +74,9 @@ public:
 `function` 经由 [`make_handler`](#make_handler) 适配，要求相同：缓冲式或流式可调用对象、路由器、带 `as_handler()` 的服务，或 `http::handler`。
 
 **注册规则。** `method` 必须是非空的 HTTP token；`path` 必须以 `/` 开头，且不含空格、控制字符、`?`、`#` 或 `\`。同一方法和路径重复注册会抛出异常。挂载前缀必须以 `/` 开头，且不含空格、控制字符、`?`、`#` 或 `\`；末尾的斜杠会被去掉，所以 `/static/` 与 `/static` 是同一个前缀，重复挂载同一前缀会抛出异常。
+
+<a id="reserved-characters"></a>
+**保留字符。** 路由路径和挂载前缀保留了 1.x 后续版本可能加入的路径模式（参数和通配符）的语法：任意位置的 `{` 和 `}`，以及位于路径段开头的 `:` 或 `*`，例如 `/users/{id}`、`/users/:id` 和 `/files/*`。遇到这样的路径或前缀，`add`、`get`、`post` 和 `mount` 抛出 `std::invalid_argument`，这样已有的字面路由以后不会改变含义。路径段内部的 `:` 或 `*` 是普通字符：`/v1/items:batchGet` 是合法路由。路径中含有这些字符的请求照常匹配，例如由挂载处理。
 
 **匹配。** 匹配时忽略请求目标中的查询串（从第一个 `?` 开始），但处理器收到的目标保持原样。方法和路径逐字节、区分大小写地比较；百分号转义不会被解码，因此 `/%68ello` 不匹配 `/hello`。对于一个请求：
 
@@ -115,7 +118,7 @@ template <class Function>
 
 | 情况 | 结果 |
 |:--|:--|
-| 方法、路径或前缀无效，路由或挂载重复 | `add`/`get`/`post`/`mount` 抛出 `std::invalid_argument`；路由器保持不变 |
+| 方法、路径或前缀无效（包括含有[保留](#reserved-characters)的模式语法），路由或挂载重复 | `add`/`get`/`post`/`mount` 抛出 `std::invalid_argument`；路由器保持不变 |
 | 可调用对象的返回类型不对 | 编译错误 |
 | 所选处理器抛出异常 | 从返回的 task 中传播出去。尚未发送响应头时，服务器应答 500 |
 | 没有匹配 | 404 或 405 响应，而不是异常 |

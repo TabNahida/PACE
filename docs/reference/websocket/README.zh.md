@@ -1,4 +1,4 @@
-<!-- source-hash: 3c0ad18cb178 -->
+<!-- source-hash: 848c0b3cd739 -->
 # WebSocket
 
 [English](README.md) · [参考](../README.zh.md)
@@ -199,6 +199,12 @@ using secure_stream = basic_stream<tls::stream>; // with tls = true
 （[`tunneled_stream`](#tunneled_streamtunnel_transport-与-tunneled_handler)），它没有 `handshake()` 和 `accept()`，
 因为 HTTP 交换本身就是它的开启握手。在从传输层读取任何 HTTP 字节之前
 就把它交给 WebSocket：流自行解析 Upgrade，包括与头部一起到达的帧字节。不支持从 HTTP 服务端已解析的请求转换。
+
+**在 HTTP 服务器旁提供 WebSocket。** 由于这条规则，[`http::app`](../http/app.zh.md)、`http1::app` 或 `router` 的路由
+无法接受经典的 HTTP/1.1 Upgrade 握手：路由运行之前服务器已经读走了请求。这些服务器只能以 HTTP/2 和 HTTP/3 上的扩展 CONNECT
+承载 WebSocket，通过 [`accept_handler`](#扩展-connect) 实现。要服务经典的 `ws://` 或 `wss://` 客户端，请为 WebSocket
+单独准备一个监听器，使用另一个端口或地址：接受每个 `tcp::stream`（`wss` 需先完成 TLS 握手），再交给 `websocket::accept`，
+做法与[概要](#概要)相同。这个接受循环可以作为 task 运行在同时运行 `app.serve()` 的上下文上。
 
 - `basic_stream(transport, mode, bounds)` 接管 `transport` 并校验 `bounds`。
 - `handshake(host, target, protocols)` 执行客户端 Upgrade。`host` 是 `Host` 的值，与传输层连接的数字地址无关；

@@ -196,8 +196,8 @@ struct response
 |:--|:--|
 | `status` | Status code. A server response must be in `[200, 599]` |
 | `body` | The complete body |
-| `content_type` | The only source of a response's `Content-Type`; see below |
-| `headers` | Other header fields. Framing fields (`Content-Length`, `Transfer-Encoding`, `Connection`, `Trailer`) and `Content-Type` are managed by the protocol and must not be added |
+| `content_type` | A response's `Content-Type`; see below |
+| `headers` | Other header fields. Framing fields (`Content-Length`, `Transfer-Encoding`, `Connection`, `Trailer`) are managed by the protocol and must not be added. A `Content-Type` or `Date` here replaces the one the server would send; see below |
 | `close` | HTTP/1 only. On a server response, `true` closes the connection after it. On a received response, `true` means the connection cannot be reused |
 | `version` | On a received response, the peer's version (`HTTP/1.0`, `HTTP/1.1`, `HTTP/2`, `HTTP/3`). Empty by default, meaning "not received". Ignored on a server response: the HTTP/1 server always writes an `HTTP/1.1` status line |
 | `trailers` | Trailer fields. HTTP/1 sends them only with `chunked = true` |
@@ -208,9 +208,13 @@ struct response
 
 **Content-Type.** `content_type` is sent as the `Content-Type` field; an empty string sends none, and no server
 sends one on a 204 response. Every client delivers a received `Content-Type` in `content_type` (empty when the
-peer sent none) and never in `headers`. Every server rejects a response whose `headers` contain `Content-Type`:
-the handler's response fails with `std::invalid_argument` and the client gets a 500. The default suits `text`;
-`html` and `json` set their own.
+peer sent none) and never in `headers`. A `Content-Type` field in the `headers` of a response a server sends
+replaces `content_type`, on HTTP/1, HTTP/2 and HTTP/3 alike: the server sends exactly one `Content-Type`, the first
+such field (none if its value is empty). The default suits `text`; `html` and `json` set their own.
+
+**Date.** Every server adds a `Date` field ([RFC 9110 section 6.6.1](https://www.rfc-editor.org/rfc/rfc9110#section-6.6.1))
+to each final response, formatted once per second and thread. A `Date` field in `headers` is sent instead (the first one, if there are several). The
+responses that open a tunnel (101, CONNECT 2xx) and informational responses carry none.
 
 Fields marked "HTTP/1 only" are ignored by HTTP/2 and HTTP/3, which have no connection-level framing per message.
 The rules each protocol applies when it writes and reads these fields are on its own page.
@@ -519,7 +523,7 @@ The message types and helpers on this page throw nothing beyond `std::bad_alloc`
 | Transport failure, cancellation | `std::system_error` |
 | Calling an empty `handler` | `std::logic_error`, from the returned task |
 | A `body_writer` call the server cannot honour | `std::logic_error`, from the returned task |
-| A server response with `Content-Type` in `headers`, or an invalid `content_type` | `std::invalid_argument` inside the server, which answers 500 |
+| A server response with an invalid `content_type` or a framing field in `headers` | `std::invalid_argument` inside the server, which answers 500 |
 | `datagram_tunnel::send` over `max_payload_size()` | `std::system_error` with `std::errc::message_size` |
 | `datagram_tunnel::send` after the tunnel ended | `std::system_error` with `std::errc::connection_aborted` |
 

@@ -30,6 +30,9 @@ struct stream_state
     std::uint16_t authority_default_port = 0;
     std::string_view::size_type authority_index = std::string_view::npos;
     std::chrono::steady_clock::time_point opened{};
+    // The send timeout: when the stream was first seen waiting for flow-control credit, and the DATA sent by then.
+    std::chrono::steady_clock::time_point stalled{};
+    std::uint64_t stalled_service = 0;
     bool wire_closed = false;
     bool incoming_complete = false, trailer_block = false, final_status = false, replied = false, resetting = false;
 };
@@ -249,6 +252,10 @@ void take_output(session* state, output_batch& output);
 void check_timeout(session* state, std::chrono::steady_clock::time_point now);
 int terminate_session(session* state, std::uint32_t error);
 bool output_blocked(const session* state);
+// Total DATA payload bytes sent.
+std::uint64_t sent_data_bytes(const session* state);
+// At the last take_output, some stream had body data ready that flow control did not let it send.
+bool credit_starved(const session* state);
 int set_connection_receive_window(session* state, std::uint32_t size);
 int consume_connection(session* state, std::size_t size);
 int consume_stream(session* state, std::int32_t id, std::size_t size);

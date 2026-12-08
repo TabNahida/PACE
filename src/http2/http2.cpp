@@ -2,6 +2,7 @@
 #include <pace/net/relay.hpp>
 #include <pace/runtime/ascii.hpp>
 #include <pace/runtime/task_group.hpp>
+#include "http/date.hpp"
 #include "http/dispatch.hpp"
 #include "http/serve_group.hpp"
 #include "http/url.hpp"
@@ -540,6 +541,7 @@ void add_headers(fields& target, const fields& source, const limits& bounds, fie
     {
         throw std::invalid_argument("HTTP/2 outbound header limit");
     }
+    bool dated = false;
     for (const auto& item : source)
     {
         auto name = ascii::to_lower(item.name);
@@ -549,11 +551,13 @@ void add_headers(fields& target, const fields& source, const limits& bounds, fie
         {
             throw std::invalid_argument("invalid HTTP/2 header");
         }
-        if (kind == field_kind::response && name == "content-type")
-        {
-            throw std::invalid_argument("an HTTP response sets Content-Type through response::content_type");
-        }
+        // The caller sends these itself; a response's Content-Type field replaces response::content_type there.
         if (!trailers && (name == "content-length" || name == "host" || name == "content-type"))
+        {
+            continue;
+        }
+        // A response carries one Date: the handler's first.
+        if (kind == field_kind::response && name == "date" && std::exchange(dated, true))
         {
             continue;
         }
@@ -609,10 +613,12 @@ struct response_head
     std::optional<std::uint64_t> length;
     fields headers;
     hpack_encoding encoding;
+    // The Date value in `headers`; it changes every second.
+    std::string date;
 
-    bool matches(unsigned code, std::optional<std::uint64_t> size, std::string_view type) const
+    bool matches(unsigned code, std::optional<std::uint64_t> size, std::string_view type, std::string_view now) const
     {
-        if (status != code || length != size)
+        if (status != code || length != size || date != now)
         {
             return false;
         }
@@ -629,7 +635,7 @@ struct session
     http::http_dispatch* dispatch = nullptr;
     io_context::timer_handle first_head_timer;
     // Server timeouts (server_options).
-    std::optional<std::chrono::milliseconds> idle_timeout, request_timeout;
+    std::optional<std::chrono::milliseconds> idle_timeout, request_timeout, send_timeout;
     // Only exchanges still delivering input or finishing a handler after wire retirement live here.
     std::map<int32_t, stream_state> lingering;
     std::size_t application_streams = 0;
@@ -1204,6 +1210,24 @@ struct session
         return wire::output_blocked(native);
     }
 
+    static bool has_response_data(const wire::stream& stream)
+    {
+        return !stream.resetting && (!stream.body.buffered.empty() || (stream.flow && !stream.flow->output.empty()));
+    }
+
+    // The stream has response data to send and its own flow-control window is closed. A stream that waits for the
+    // connection window is not stalled by itself: the streams of a connection share that window in turns.
+    static bool awaits_credit(const wire::stream& stream)
+    {
+        return has_response_data(stream) && stream.send_window <= 0;
+    }
+
+    // Response data waits for the connection's flow-control window.
+    bool awaits_connection_credit() const
+    {
+        return wire::get_remote_window_size(native) <= 0 && wire::credit_starved(native);
+    }
+
     static std::ptrdiff_t provide(
         wire::session* native,
         int32_t id,
@@ -1429,28 +1453,56 @@ struct session
         {
             length = 0;
         }
-        const std::string_view type = result.status == 204 ? std::string_view{} : result.content_type;
-        const bool cacheable = result.headers.empty() && type.size() <= 128;
+        std::string_view type = result.content_type;
+        // A tunnel is not a message of this server; a handler's own Date is sent as it is.
+        bool dated = tunnel;
+        bool type_overridden = false;
+        for (const auto& field : result.headers)
+        {
+            if (field.name.size() == 4 && ascii::iequals(field.name, "date"))
+            {
+                dated = true;
+            }
+            else if (field.name.size() == 12 && ascii::iequals(field.name, "content-type") && !type_overridden)
+            {
+                // A Content-Type among the header fields replaces response::content_type; only the first is sent.
+                type = field.value;
+                type_overridden = true;
+            }
+        }
+        if (result.status == 204)
+        {
+            type = {};
+        }
+        const bool cacheable = result.headers.empty() && type.size() <= 128 && !tunnel;
+        const auto date = dated ? std::string_view{} : http::date_field::value();
         fields temporary;
         auto& headers = cacheable ? cached_head.headers : temporary;
-        if (!cacheable || !cached_head.matches(result.status, length, type))
+        if (!cacheable || !cached_head.matches(result.status, length, type, date))
         {
             headers.clear();
-            headers.reserve(3 + result.headers.size());
+            headers.reserve(4 + result.headers.size());
             headers.push_back({":status", std::to_string(result.status)});
             if (length)
             {
                 headers.push_back({"content-length", std::to_string(*length)});
             }
+            if (!date.empty())
+            {
+                headers.push_back({"date", std::string(date)});
+            }
             if (!type.empty())
             {
-                headers.push_back({"content-type", std::move(result.content_type)});
+                headers.push_back(
+                    {"content-type", type_overridden ? std::string(type) : std::move(result.content_type)}
+                );
             }
             add_headers(headers, result.headers, bounds, field_kind::response);
             if (cacheable)
             {
                 cached_head.status = result.status;
                 cached_head.length = length;
+                cached_head.date = date;
                 cached_head.encoding = {};
             }
         }
@@ -1581,6 +1633,8 @@ struct pump
     Driver::read_buffer input{};
     decltype(Driver::output)& output;
     std::size_t offset = 0;
+    // Output bytes the transport has taken.
+    std::uint64_t written = 0;
     bool eof = false;
     bool timeout = false;
     io_context::timer_handle settings_timer;
@@ -1650,6 +1704,7 @@ struct pump
         {
             const auto count = driver.write(offset);
             offset += count;
+            written += count;
             progress = count != 0;
         }
         progress = driver.progress() || progress;
@@ -2083,6 +2138,16 @@ task<void> drive_server(
     bool timeouts_due = true;
     bool was_idle = false;
     auto scanned = state.accepted;
+    // The send timeout: a timer ticking a quarter of it apart compares what was sent. It is armed only while
+    // output waits for the transport or response data waits for flow-control credit, so neither a response that
+    // leaves at once nor an idle open stream arms it.
+    io_context::timer_handle send_timer;
+    bool send_armed = false;
+    bool send_due = false;
+    std::chrono::steady_clock::time_point output_stalled{};
+    std::uint64_t output_written = 0;
+    std::chrono::steady_clock::time_point window_stalled{};
+    std::uint64_t window_sent = 0;
     dispatch.wake = [&]
     {
         if (waiting && !wake)
@@ -2228,6 +2293,79 @@ task<void> drive_server(
                 }
             }
         }
+        if (std::exchange(send_due, false) && state.send_timeout)
+        {
+            send_armed = false;
+            const auto now = std::chrono::steady_clock::now();
+            if (pending.offset < pending.output.size() || !driver.drained())
+            {
+                if (output_stalled == std::chrono::steady_clock::time_point{} || pending.written != output_written)
+                {
+                    output_stalled = now;
+                    output_written = pending.written;
+                }
+                else if (now - output_stalled >= *state.send_timeout)
+                {
+                    // The peer takes nothing, so neither a reset nor GOAWAY would reach it.
+                    throw std::system_error(std::make_error_code(std::errc::timed_out), "HTTP/2 send timeout expired");
+                }
+            }
+            else
+            {
+                output_stalled = {};
+            }
+            // The connection window: closed, with data waiting, and nothing sent since. Every stream is stuck
+            // behind it, so the connection ends: GOAWAY, and the streams that wait are reset.
+            if (!state.awaits_connection_credit())
+            {
+                window_stalled = {};
+            }
+            else if (
+                window_stalled == std::chrono::steady_clock::time_point{}
+                || wire::sent_data_bytes(state.native) != window_sent
+            )
+            {
+                window_stalled = now;
+                window_sent = wire::sent_data_bytes(state.native);
+            }
+            else if (now - window_stalled >= *state.send_timeout)
+            {
+                window_stalled = {};
+                for (auto& [id, stream] : state.streams())
+                {
+                    if (session::has_response_data(stream))
+                    {
+                        state.reset(id, stream, wire::cancel);
+                    }
+                }
+                if (!state.goaway)
+                {
+                    check(wire::terminate_session(state.native, wire::no_error));
+                    state.goaway = true;
+                }
+                progress = true;
+            }
+            for (auto& [id, stream] : state.streams())
+            {
+                if (!session::awaits_credit(stream))
+                {
+                    stream.stalled = {};
+                }
+                else if (
+                    stream.stalled == std::chrono::steady_clock::time_point{}
+                    || stream.last_service != stream.stalled_service
+                )
+                {
+                    stream.stalled = now;
+                    stream.stalled_service = stream.last_service;
+                }
+                else if (now - stream.stalled >= *state.send_timeout)
+                {
+                    state.reset(id, stream, wire::cancel);
+                    progress = true;
+                }
+            }
+        }
         if (drain_due && !state.goaway)
         {
             check(wire::terminate_session(state.native, wire::no_error));
@@ -2289,6 +2427,19 @@ task<void> drive_server(
         {
             break;
         }
+        if (!progress && state.send_timeout && !send_armed
+            && (pending.offset < pending.output.size() || !driver.drained() || wire::credit_starved(state.native)))
+        {
+            send_armed = true;
+            send_timer = dispatch.io.call_after(
+                std::max(*state.send_timeout / 4, std::chrono::milliseconds(1)),
+                [&]
+                {
+                    send_due = true;
+                    dispatch.wake();
+                }
+            );
+        }
         if (progress)
         {
             co_await dispatch.io.yield();
@@ -2338,7 +2489,7 @@ task<void> drive_server(
 
 void validate_server_options(const server_options& options)
 {
-    for (const auto& timeout : {options.idle_timeout, options.request_timeout})
+    for (const auto& timeout : {options.idle_timeout, options.request_timeout, options.send_timeout})
     {
         if (timeout && timeout->count() <= 0)
         {
@@ -2362,6 +2513,7 @@ task<void> serve_impl(
     session state(true, bounds);
     state.idle_timeout = options.idle_timeout;
     state.request_timeout = options.request_timeout;
+    state.send_timeout = options.send_timeout;
     auto dispatch = std::make_shared<pace::http::http_dispatch>(
         transport.context(),
         std::move(handle),

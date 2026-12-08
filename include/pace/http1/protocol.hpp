@@ -141,10 +141,11 @@ struct server_options
     /// enforced during reads from body_reader, with the same absolute deadline as the head, until a tunnel is
     /// accepted. Expiry closes the connection. Empty: no limit.
     std::optional<std::chrono::milliseconds> request_timeout = std::chrono::minutes(5);
-    /// Absolute budget for writing one response. On streaming routes it runs from body_writer::start through the
-    /// final write, including time between writes; it is off by default so that long streamed responses work.
-    /// Expiry closes the connection. Empty: no limit.
-    std::optional<std::chrono::milliseconds> write_timeout{};
+    /// Longest time a response write may make no progress because the client does not read. Over TCP every byte the
+    /// socket accepts is progress; over TLS and other transports, 64 KiB of the response must be accepted in each
+    /// such period. It runs only while a write is in flight, so neither a slow handler nor the pauses of a streamed
+    /// response count. Expiry closes the connection, about a quarter of the timeout late at most. Empty: no limit.
+    std::optional<std::chrono::milliseconds> send_timeout = std::chrono::seconds(60);
 };
 
 /// Serves HTTP/1.0 and HTTP/1.1 requests on one connection, one at a time, until it closes. Owns the stream and

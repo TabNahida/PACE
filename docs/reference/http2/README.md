@@ -129,6 +129,7 @@ struct server_options
     limits bounds{};
     std::optional<std::chrono::milliseconds> idle_timeout = std::chrono::seconds(60);
     std::optional<std::chrono::milliseconds> request_timeout = std::chrono::minutes(5);
+    std::optional<std::chrono::milliseconds> send_timeout = std::chrono::seconds(60);
 };
 ```
 
@@ -143,6 +144,16 @@ Every `serve` and `serve_connection` takes a `server_options` as its last argume
 - `request_timeout`: reset a request stream whose request has not completely arrived this long after the stream
   opened. A CONNECT request is complete with its head. A streaming handler's `body_reader` then fails with
   `http::protocol_error`.
+- `send_timeout`: the longest time a response may make no progress because the peer does not read, 60 s by
+  default. A stream that has response data to send while its own flow-control window stays closed for this long
+  is reset with `RST_STREAM` (`CANCEL`); other streams continue, and a connection left without streams ends by
+  `idle_timeout`. Streams that wait for the connection window are not stalled by themselves, since they share it
+  in turns: only when the connection window stays closed for this long while data waits does the server send
+  GOAWAY and reset the waiting streams. A connection whose transport took none of the queued output for this
+  long is closed, and `serve_connection` throws `std::system_error` with `std::errc::timed_out`. It measures
+  time without progress, not the duration of a response. The timer that checks it ticks a quarter of the timeout
+  apart and runs only while output or response data is waiting, so an idle open stream costs nothing and expiry
+  is found about a quarter of the timeout late at most.
 
 An empty timeout sets no limit. A set timeout must be positive; otherwise the call throws `std::invalid_argument`.
 
@@ -215,9 +226,11 @@ reader remains usable until the upload ends.
   start with `/`. Only `OPTIONS` may use `*`. Extended CONNECT supplies `:protocol` through
   `request.connect_protocol`.
 - `Content-Length` and `Host` fields in `headers` are replaced by generated framing and the authority. A request's
-  `Content-Type` travels in `headers`. A response's Content-Type comes only from `response.content_type`: a
-  received response carries it there and not in `headers`, and a server rejects a response whose `headers`
-  contain Content-Type (the stream gets a 500). Servers send no Content-Type on a 204 response.
+  `Content-Type` travels in `headers`. A received response carries its Content-Type in `response.content_type`
+  and not in `headers`. A server sends `response.content_type`, or the first Content-Type field of the
+  response's `headers` in its place, and none on a 204 response. A server adds a `date` field to every final
+  response unless `headers` already has one (only the first is sent), as a literal that is not added to the HPACK
+  dynamic table; the accepting response of a CONNECT is sent as given.
 - Connection-specific fields (`Connection`, `Keep-Alive`, `Proxy-Connection`, `Transfer-Encoding`, `Upgrade`) and a
   `TE` other than `trailers` are rejected. `TE: trailers` is permitted only in request headers.
 - The server joins received Cookie fields with `; ` before dispatch.
@@ -327,7 +340,7 @@ URL clients; see [URL clients](../http/clients.md). The blocking forms run on a 
 | Condition | Exception |
 |:--|:--|
 | Invalid `limits` or `server_options`, empty authority, empty or oversized batch, invalid request or outgoing header, `CONNECT` in a batch | `std::invalid_argument` |
-| Outgoing headers over `max_header_bytes` or `max_header_fields`, an upload shorter than its `content_length`, a response with Content-Type in `headers` | `std::invalid_argument` |
+| Outgoing headers over `max_header_bytes` or `max_header_fields`, an upload shorter than its `content_length` | `std::invalid_argument` |
 | TLS transport without ALPN `h2` | `std::invalid_argument` |
 | Peer refused an unprocessed request with `REFUSED_STREAM`, or GOAWAY retired the connection before the request was sent | `http::request_refused`, derived from `http::protocol_error` |
 | Peer protocol error, reset or incomplete stream, received headers, trailers or buffered body over the limits | `http::protocol_error` |

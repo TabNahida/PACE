@@ -1,4 +1,4 @@
-<!-- source-hash: d4e53c2c515e -->
+<!-- source-hash: d19422645289 -->
 # HTTP/3
 
 [English](README.md) · [参考](../README.zh.md)
@@ -132,6 +132,7 @@ struct server_options
     limits bounds{};
     std::optional<std::chrono::milliseconds> idle_timeout = std::chrono::seconds(60);
     std::optional<std::chrono::milliseconds> request_timeout = std::chrono::minutes(5);
+    std::optional<std::chrono::milliseconds> send_timeout = std::chrono::seconds(60);
 };
 ```
 
@@ -145,6 +146,11 @@ struct server_options
 - `idle_timeout`：连接持续这么久没有打开的请求流后，发送 GOAWAY 平稳关闭。监听器的 QUIC 空闲超时仍然适用。
 - `request_timeout`：流打开这么久后请求仍未完整到达时，重置该请求流。CONNECT 请求收到请求头即算完整。
   流式处理器的 `body_reader` 随后以 `http::protocol_error` 失败。
+- `send_timeout`：因对端不读取而使响应毫无进展的最长时间，默认 60 秒。有响应数据待发、却在这么久内得不到流量控制额度的请求流，
+  会以 `H3_REQUEST_CANCELLED` 重置；其他流继续工作，不再有流的连接由 `idle_timeout` 结束。等待连接级额度的流本身不算停滞，
+  因为各流轮流共用它：只有整个连接在这么久内没有写出任何数据时，这样的流才会被重置。它衡量的是没有进展的时间，而不是响应的持续时间。
+  检查它的定时器以超时的四分之一为间隔，只在有流等待额度时运行，因此空闲的打开流没有任何开销，到期最多大约晚四分之一个超时被发现。
+  不再确认或完全不发送任何数据的对端由 QUIC 丢包检测和 QUIC 空闲超时关闭。
 
 超时为空表示不限制。设置的超时必须大于零，否则调用抛出 `std::invalid_argument`。
 
@@ -152,8 +158,9 @@ struct server_options
 
 共用消息类型到 HTTP/3 的映射与 [HTTP/2](../http2/README.zh.md#类型) 相同：收到的消息 version 为 `"HTTP/3"`，
 `authority` 和 `target` 提供 `:authority` 和 `:path`，生成的帧信息取代 `Content-Length` 和 `Host`，连接专用
-字段会被拒绝，支持 trailers，HEAD 以及 204、205、304 不带消息体。Content-Type 规则也相同：
-响应的 Content-Type 只来自 `response.content_type`，服务端拒绝 `headers` 含 Content-Type 的响应。与 HTTP/2 不同，
+字段会被拒绝，支持 trailers，HEAD 以及 204、205、304 不带消息体。Content-Type 和 Date 规则也相同：
+服务端发送 `response.content_type`，响应的 `headers` 中若有 Content-Type 字段则以第一个取代它；除非 `headers` 中已有
+`date`，还会添加 `date` 字段。与 HTTP/2 不同，
 请求的部分内容以 QUIC 0-RTT 数据到达时，服务端会设置 `request.early_data`，并对不安全的方法返回 425。CONNECT 隧道使用流式路由和 `connection::open_tunnel()`。
 
 服务端在分派请求前用 `; ` 拼接 Cookie 字段。QPACK 接收时保留 `header_field::never_index`，发送时遵循该标记。
@@ -231,7 +238,7 @@ task<void> serve(transport_listener& listener, http::handler handle, server_opti
 服务端解码 QPACK 时将普通请求字段写入传给处理函数的头字段表，伪字段单独解码。接收缓冲区释放后，
 请求仍持有这些字段。服务端复用有限数量的流表节点，仅在流的两个方向都结束后检查最终确认。
 对于只含协议自动生成字段的缓冲响应，每条服务端连接可复用一个已编码的响应头，条件是状态码、Content-Length
-和较短的 Content-Type 均相同。QUIC 按可用的流额度和包空间一起接收帧头与正文，并在接收最后一个字节时附上 FIN。
+较短的 Content-Type 以及 Date 所在的秒均相同。QUIC 按可用的流额度和包空间一起接收帧头与正文，并在接收最后一个字节时附上 FIN。
 [HTTP/3 服务端测量](../../performance/protocols.zh.md#http3-服务端吞吐量)
 
 ### 一次请求后的应用裸流
@@ -304,7 +311,7 @@ QUIC 的 TLS 能应用相同配置时继承 TCP 的信任策略，否则连接�
 | 情况 | 异常 |
 |:--|:--|
 | 无效的 `limits` 或 `server_options`、连接未协商 ALPN `h3`、空 authority、批量为空或过大、无效请求或发出的头部、批量中的 `CONNECT`、非 `https` URL | `std::invalid_argument` |
-| 发出的头部超出 `max_header_bytes` 或 `max_header_fields`、上传短于其 `content_length`、`headers` 含 Content-Type 的响应 | `std::invalid_argument` |
+| 发出的头部超出 `max_header_bytes` 或 `max_header_fields`、上传短于其 `content_length` | `std::invalid_argument` |
 | 对端通过 `H3_REQUEST_REJECTED` 或 GOAWAY 拒绝了尚未处理的请求 | `http::request_refused`，派生自 `http::protocol_error` |
 | 对端协议错误、格式错误的消息、流被重置或不完整、对端打开过多的流 | `http::protocol_error` |
 | 收到的数据超出上限 | `http::protocol_error`，`std::errc::message_size` |

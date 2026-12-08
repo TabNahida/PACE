@@ -1,4 +1,4 @@
-<!-- source-hash: 7503b347b2ed -->
+<!-- source-hash: 7fd00e3beef4 -->
 # 3. 构建 HTTP 服务器
 
 [English](03-http-server.md) · [学习路线](README.zh.md) · [上一章：HTTP 请求](02-http-client.zh.md)
@@ -146,8 +146,8 @@ int main()
 
 `listen` 的第二个参数是 `http::listen_options`，其中的 `http1` 成员是 `http1::server_options`，保存 HTTP/1 的限制和期限。
 默认期限都是有限的：`header_timeout`（60 秒）限制等待每个请求头的时间，因此也会关闭空闲的 keep-alive 连接；
-`request_timeout`（5 分钟）限制接收一个请求的时间，包括路由通过 `body_reader` 读取正文。`write_timeout`
-默认为空，因此服务器发送事件等长时间响应不会被截断；需要限制整个响应的时长时再设置它。把某个期限设为
+`request_timeout`（5 分钟）限制接收一个请求的时间，包括路由通过 `body_reader` 读取正文。`send_timeout`
+（60 秒）会关闭客户端不再读取响应的连接；它衡量的是写出没有进展的时间，因此服务器发送事件等长时间响应不会被截断。把某个期限设为
 `std::nullopt` 即可禁用。
 [监听器选项](../reference/http/app.zh.md#listen_options)、[HTTP/1 服务器选项](../reference/http1/server.zh.md#server_options)
 

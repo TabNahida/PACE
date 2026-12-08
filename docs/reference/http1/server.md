@@ -53,7 +53,7 @@ pace::task<void> run_server(pace::tcp::listener& listener)
     };
     options.header_timeout = std::chrono::seconds(10);
     options.request_timeout = std::chrono::seconds(15);
-    options.write_timeout = std::chrono::seconds(30);
+    options.send_timeout = std::chrono::seconds(30);
     co_await pace::http1::serve(listener, upload, options);
 }
 ```
@@ -95,7 +95,7 @@ struct server_options
     std::function<admission(const request_head&)> admit{};
     std::optional<std::chrono::milliseconds> header_timeout = std::chrono::seconds(60);
     std::optional<std::chrono::milliseconds> request_timeout = std::chrono::minutes(5);
-    std::optional<std::chrono::milliseconds> write_timeout{};
+    std::optional<std::chrono::milliseconds> send_timeout = std::chrono::seconds(60);
 };
 ```
 
@@ -105,7 +105,7 @@ struct server_options
 | `admit` | Called for every request after its head has been validated and before its body is read. Empty means accept everything with `bounds.max_body_bytes` |
 | `header_timeout` | Wait for each request head, including the idle time before it; 60 s by default, empty for no limit |
 | `request_timeout` | Absolute budget for receiving one request; 5 min by default, empty for no limit |
-| `write_timeout` | Absolute budget for writing one response; empty (no limit) by default |
+| `send_timeout` | Longest time a response write may make no progress because the client does not read; 60 s by default, empty for no limit |
 
 A timeout that is set must be positive; otherwise `serve` and `serve_connection` throw `std::invalid_argument`.
 
@@ -126,14 +126,22 @@ whenever it reads through `body_reader`, until it accepts a tunnel. The timer is
 the route resumes reading after the deadline, the next read fails. When nothing of a next request has arrived,
 expiry ends the connection quietly, like the header timeout.
 
-**Write timeout.** Starts before writing the response head and covers the writes. For a streaming route it covers
-the entire interval from `body_writer::start` through the final write, including pauses between writes; it is off
-by default so that long streamed responses work. Error replies and admission rejections use it too. Graceful
-close has its own bound.
+**Send timeout.** Bounds the time a response write makes no progress because the client does not read, like
+nginx's `send_timeout`. It is not a budget for the whole response: it runs only while a write is in flight, so
+a large download to a slow client continues as long as the client keeps reading. Over TCP every byte the socket
+accepts counts as progress. Over TLS (and proxy streams) progress is seen per 64 KiB of the response, which is
+also the most a TLS write seals and sends at a time, so there the client must take 64 KiB in each period. The
+time a handler takes and the pauses between the writes of a streamed response (server-sent events, for example)
+do not count. Buffered responses, streamed writes, error replies and admission rejections use it. A write
+registers with one timer per `io_context`, which ticks a quarter of the shortest send timeout apart while any
+response write on that context is in flight: a response that the transport takes at once reads no clock and arms
+no timer of its own, and the connection closes about a quarter of the timeout late at most. Graceful close has
+its own bound.
 
-Expiry closes the connection and cancels pending I/O. Write expiry also cancels the streaming handler’s
-cancellable waits. A partly written response remains incomplete. Handler work
-before the response starts can have its own deadline via `with_deadline`. TCP accept and TLS handshake are outside
+Expiry closes the connection and cancels pending I/O. On send expiry, the pending `body_writer` write of a
+streaming handler fails with `std::system_error`. A partly written response remains incomplete. Handler work
+before the response starts, and between the writes of a streamed response, can have its own deadline via
+`with_deadline`. TCP accept and TLS handshake are outside
 these budgets. PACE checks expiry after a synchronous `admit` callback returns.
 
 With unread request input, a streaming error response (status 400 or above) or a response whose head has
@@ -333,11 +341,11 @@ connections in a `with_task_group` ([structured concurrency](../runtime/structur
 | Handler throws (including an empty `http::handler`) | 500 `Internal Server Error\n`, then close |
 | Buffered handler or `admit` throws `std::system_error` with `operation_canceled` | No reply; the exception propagates from `serve_connection` |
 | `admit` throws anything else | 500, then close |
-| Invalid response metadata (status outside 200–599, managed or invalid fields, `Content-Type` in `headers`, trailers without `chunked`, a streaming head with a body) | 500, then close, instead of the response |
+| Invalid response metadata (status outside 200–599, managed or invalid fields, trailers without `chunked`, a streaming head with a body) | 500, then close, instead of the response |
 | Streaming handler throws after `start`, writes more than the declared length, or returns before writing it | Connection closed; no second response is written after a partial one |
 | Streaming handler throws `std::system_error` (a transport error of its reads or writes, for example), except a bad request body reported by `body_reader` | No reply; the exception propagates from `serve_connection` |
 | Peer closes or resets the connection between requests, or it stays idle past `header_timeout` | Connection closed; `serve_connection` returns normally |
-| Header, request or write timeout expires during a request or a response | Connection closed, no reply; `std::system_error` from `serve_connection` (`std::errc::timed_out` for a partly received head) |
+| Header, request or send timeout expires during a request or a response | Connection closed, no reply; `std::system_error` from `serve_connection` (`std::errc::timed_out` for a partly received head and for a send timeout) |
 | Transport or TLS error during a request, cancellation | `std::system_error` from `serve_connection` |
 | TLS stream negotiated an ALPN protocol other than `http/1.1` | `std::invalid_argument` from `serve_connection` |
 | Any error of one connection under `serve` | Ends only that connection |
@@ -371,7 +379,7 @@ thread.
 | `limits` | See the [HTTP/1 page](README.md#limits-and-defaults) |
 | `server_options::header_timeout` | 60 s |
 | `server_options::request_timeout` | 5 min |
-| `server_options::write_timeout` | Empty (no limit) |
+| `server_options::send_timeout` | 60 s |
 | `server_options::admit` | Empty: every request accepted with `bounds.max_body_bytes` |
 | Socket read size | 8 KiB |
 | Graceful close after the last response | Up to 100 ms and 64 KiB of discarded input |

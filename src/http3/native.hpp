@@ -100,6 +100,8 @@ struct response_head
     unsigned status = 0;
     std::optional<std::uint64_t> length;
     std::string content_type;
+    // The Date value, an IMF-fixdate; all zero sends none.
+    std::array<char, 29> date{};
 
     bool operator==(const response_head&) const = default;
     http::header_map fields() const;

@@ -1,4 +1,4 @@
-<!-- source-hash: 6f54e1e04aa7 -->
+<!-- source-hash: 43aef95c195c -->
 # HTTP/1 服务器
 
 [English](server.md) · [HTTP/1](README.zh.md)
@@ -47,7 +47,7 @@ pace::task<void> run_server(pace::tcp::listener& listener)
     };
     options.header_timeout = std::chrono::seconds(10);
     options.request_timeout = std::chrono::seconds(15);
-    options.write_timeout = std::chrono::seconds(30);
+    options.send_timeout = std::chrono::seconds(30);
     co_await pace::http1::serve(listener, upload, options);
 }
 ```
@@ -81,7 +81,7 @@ struct server_options
     std::function<admission(const request_head&)> admit{};
     std::optional<std::chrono::milliseconds> header_timeout = std::chrono::seconds(60);
     std::optional<std::chrono::milliseconds> request_timeout = std::chrono::minutes(5);
-    std::optional<std::chrono::milliseconds> write_timeout{};
+    std::optional<std::chrono::milliseconds> send_timeout = std::chrono::seconds(60);
 };
 ```
 
@@ -91,7 +91,7 @@ struct server_options
 | `admit` | 对每个请求在其头部校验通过之后、读取正文之前调用。为空表示全部接受，正文上限为 `bounds.max_body_bytes` |
 | `header_timeout` | 等待每个请求头的时间，包括请求到来之前的空闲时间；默认 60 秒，为空表示不限 |
 | `request_timeout` | 接收一个请求的绝对预算；默认 5 分钟，为空表示不限 |
-| `write_timeout` | 写出一个响应的绝对预算；默认为空（不限） |
+| `send_timeout` | 因客户端不读取而使响应写出毫无进展的最长时间；默认 60 秒，为空表示不限 |
 
 设置了的超时必须为正，否则 `serve` 和 `serve_connection` 抛出 `std::invalid_argument`。
 
@@ -105,9 +105,9 @@ struct server_options
 
 **请求超时。** 与请求头超时同时开始，涵盖等待请求、读取请求头、准入以及接收正文和尾字段。流式路由通过 `body_reader` 读取时沿用同一个绝对截止时间，直到接受隧道为止；两次读取之间取消计时器。如果处理器超过截止时间才继续读，下一次读取会失败。下一个请求还没有任何字节到达时，到期会像请求头超时一样安静地结束连接。
 
-**写出超时。** 在写出响应头之前开始，涵盖写出操作。对于流式路由，从 `body_writer::start` 到最后一次写出的整个过程都受它约束，包括两次写出之间的间隔；它默认关闭，以便长时间的流式响应能够正常工作。错误应答和准入拒绝也受它约束。优雅关闭有独立的上限。
+**发送超时。** 限制响应写出因客户端不读取而毫无进展的时间，与 nginx 的 `send_timeout` 相同。它不是整个响应的预算：只在写出进行期间计时，因此只要客户端持续读取，向慢速客户端发送大文件就不会被中断。在 TCP 上，套接字接收的每个字节都算作进展。在 TLS（以及代理流）上，进展以每 64 KiB 响应数据为单位观察，这也是一次 TLS 写出加密并发送的上限，因此客户端在每个周期内必须接收 64 KiB。处理器耗费的时间以及流式响应（例如 server-sent events）两次写出之间的间隔都不计入。缓冲式响应、流式写出、错误应答和准入拒绝都受它约束。写出会登记到每个 `io_context` 一个的定时器上，只要该上下文上有响应写出在进行，它就按最短发送超时的四分之一为间隔计时：能被传输层立即接收的响应既不读时钟也不单独设定时器，连接最多大约晚四分之一个超时关闭。优雅关闭有独立的上限。
 
-到期时，服务器关闭连接并取消挂起的 I/O。写出到期也会取消流式处理器中可取消的等待。已写出一部分的响应保持不完整。处理器在开始响应前的工作可用 `with_deadline` 单独限制。TCP accept 和 TLS 握手不在这些预算之内。同步回调 `admit` 返回后，PACE 会检查是否到期。
+到期时，服务器关闭连接并取消挂起的 I/O。发送超时到期时，流式处理器中挂起的 `body_writer` 写出以 `std::system_error` 失败。已写出一部分的响应保持不完整。处理器在开始响应前以及流式响应两次写出之间的工作可用 `with_deadline` 单独限制。TCP accept 和 TLS 握手不在这些预算之内。同步回调 `admit` 返回后，PACE 会检查是否到期。
 
 请求正文尚未读完时，流式错误应答（状态码 400 及以上）或响应头设置了 `close = true` 的应答会发送 `Connection: close`。如果处理器在已经开始发送持久连接的响应后停止读取，服务器会在响应完成后关闭连接。完整应答写出后若上传仍未结束，服务器会先半关闭写端，最多等待对端关闭 100 ms，并在此期间最多丢弃 64 KiB 的额外输入。
 
@@ -256,11 +256,11 @@ task<void> serve(
 | 处理器抛出异常（包括空的 `http::handler`） | 500 `Internal Server Error\n`，然后关闭 |
 | 缓冲式处理器或 `admit` 抛出错误码为 `operation_canceled` 的 `std::system_error` | 不应答；异常从 `serve_connection` 传播出来 |
 | `admit` 抛出其他异常 | 500，然后关闭 |
-| 响应元数据无效（状态码不在 200–599、受管或无效字段、`headers` 中含 `Content-Type`、不带 `chunked` 的 trailer、流式响应头带正文） | 以 500 代替该响应，然后关闭 |
+| 响应元数据无效（状态码不在 200–599、受管或无效字段、不带 `chunked` 的 trailer、流式响应头带正文） | 以 500 代替该响应，然后关闭 |
 | 流式处理器在 `start` 之后抛出异常、写入超过声明的长度，或在写满之前返回 | 关闭连接；在部分响应之后不会再写第二个响应 |
 | 流式处理器抛出 `std::system_error`（例如其读写中的传输错误），`body_reader` 报告的请求正文错误除外 | 不应答；异常从 `serve_connection` 传播出来 |
 | 对端在两个请求之间关闭或重置连接，或连接空闲超过 `header_timeout` | 关闭连接；`serve_connection` 正常返回 |
-| 请求头、请求或写出超时在请求或响应期间到期 | 关闭连接，不应答；`serve_connection` 抛出 `std::system_error`（部分请求头超时时错误码为 `std::errc::timed_out`） |
+| 请求头、请求或发送超时在请求或响应期间到期 | 关闭连接，不应答；`serve_connection` 抛出 `std::system_error`（部分请求头超时和发送超时的错误码为 `std::errc::timed_out`） |
 | 请求期间的传输或 TLS 错误、取消 | `serve_connection` 抛出 `std::system_error` |
 | TLS 流协商出 `http/1.1` 以外的 ALPN 协议 | `serve_connection` 抛出 `std::invalid_argument` |
 | `serve` 下某条连接的任何错误 | 只结束这条连接 |
@@ -288,7 +288,7 @@ task<void> serve(
 | `limits` | 见 [HTTP/1 页面](README.zh.md#限制与默认值) |
 | `server_options::header_timeout` | 60 秒 |
 | `server_options::request_timeout` | 5 分钟 |
-| `server_options::write_timeout` | 空（不限） |
+| `server_options::send_timeout` | 60 秒 |
 | `server_options::admit` | 空：所有请求都以 `bounds.max_body_bytes` 接受 |
 | 套接字读取大小 | 8 KiB |
 | 最后一个响应之后的优雅关闭 | 最多 100 ms，最多丢弃 64 KiB 输入 |

@@ -61,7 +61,10 @@ struct listen_options
     pace::http2::server_options http2{};
 #endif
     /// Answer every request with a redirect to https instead of serving the sites. Empty: serve the sites.
-    std::optional<https_redirect_options> https_redirect{};
+    std::optional<https_redirect_options> https_redirect{}; /// The most TCP connections of this listener open at once,
+                                                            /// counted across the workers; a connection accepted
+    /// beyond it is closed at once. Empty: no limit. A set value must be nonzero.
+    std::optional<std::size_t> max_connections{};
 };
 
 #ifdef PACE_HAS_HTTP3
@@ -101,7 +104,10 @@ struct tls_listen_options
     /// Also serve HTTP/3 over QUIC on the UDP port with the same number. Empty: TCP only. Absent from builds without
     /// HTTP/3.
     std::optional<http3_listen_options> http3{};
-#endif
+#endif /// The most TCP connections of this listener (HTTP/3 connections are not counted) open at once, counted across
+       /// the workers; a connection accepted
+    /// beyond it is closed at once. Empty: no limit. A set value must be nonzero.
+    std::optional<std::size_t> max_connections{};
 };
 #endif
 

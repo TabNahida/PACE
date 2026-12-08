@@ -890,6 +890,10 @@ http::header_map response_head::fields() const
     {
         result.push_back({"content-length", std::to_string(*length)});
     }
+    if (date.front() != 0)
+    {
+        result.push_back({"date", std::string(date.data(), date.size())});
+    }
     if (!content_type.empty())
     {
         result.push_back({"content-type", content_type});

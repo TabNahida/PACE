@@ -494,7 +494,8 @@ std::string hpack::encode(const http::header_map& fields)
             write_integer(result, exact_index, 7, 128);
             continue;
         }
-        const bool index = !secret && field_size(field) <= capacity_;
+        // A Date changes every second: indexing it would evict the entries that repeat.
+        const bool index = !secret && field_size(field) <= capacity_ && field.name != "date";
         write_integer(result, name_index, index ? 6 : 4, secret ? 16 : index ? 64 : 0);
         if (name_index == 0)
         {

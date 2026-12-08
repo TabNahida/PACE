@@ -157,7 +157,7 @@ options.admit = [](const pace::http1::request_head& head) {
     return pace::http1::admission::accept(head.target == "/import" ? 1024 * 1024 : 4096);
 };
 options.request_timeout = std::chrono::seconds(10);
-options.write_timeout = std::chrono::seconds(30);
+options.send_timeout = std::chrono::seconds(30);
 io.spawn(pace::http1::serve(listener, admitted_route, options));
 ```
 
@@ -192,13 +192,14 @@ The server stops the handler on disconnect, cancellation or write expiry. The
 
 Servers have finite defaults: `header_timeout` (60 s) bounds the wait for each
 request head, so it is also the idle limit of a keep-alive connection, and
-`request_timeout` (5 min) bounds receiving one request. `write_timeout` is empty by
-default so that long streamed responses work. All three are absolute budgets for
-their phase; receiving a few bytes does not restart them. A set timeout must be
+`request_timeout` (5 min) bounds receiving one request. Those two are absolute budgets
+for their phase; receiving a few bytes does not restart them. `send_timeout` (60 s)
+is different: it bounds the time a response write makes no progress because the client
+does not read, so it does not cut off long streamed responses. A set timeout must be
 positive, and an empty `std::optional` disables it. They exclude the handler before
 the response starts and the TLS handshake. Expiry closes the transport without a
-guaranteed 408. On a streaming route the write budget runs from `body_writer::start`
-through the final write. Admission calls are synchronous and must return promptly:
+guaranteed 408. On a streaming route the request budget covers the reads from
+`body_reader`. Admission calls are synchronous and must return promptly:
 a deadline cannot preempt a blocked application callback.
 
 Reference: [HTTP/1 module](../reference/http1/README.md) · [shared HTTP clients](../reference/http/clients.md).

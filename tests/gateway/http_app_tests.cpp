@@ -301,6 +301,65 @@ TEST_CASE("http::app serves HTTP/1.1 and h2c on a cleartext listener and selects
     );
 }
 
+TEST_CASE("http::app closes connections beyond a listener's max_connections and answers an h2c Upgrade")
+{
+    {
+        h::app app;
+        app.listen({"127.0.0.1", 0}, {.max_connections = 0});
+        CHECK_THROWS_AS(app.run(), std::invalid_argument);
+        h::app send;
+        send.listen({"127.0.0.1", 0}, {.http1 = {.send_timeout = 0ms}});
+        CHECK_THROWS_AS(send.run(), std::invalid_argument);
+    }
+    h::app app;
+    app.get("/", [] { return h::text("default"); });
+    app.listen({"127.0.0.1", 0}, {.max_connections = 2});
+    with_server(
+        app,
+        [](io_context& io, std::span<const tcp::endpoint> bound) -> task<void>
+        {
+            h1::connection first(co_await tcp::connect(bound[0]));
+            h1::connection second(co_await tcp::connect(bound[0]));
+            require((co_await first.request(get("a.example"))).body == "default", "first connection");
+            require((co_await second.request(get("a.example"))).body == "default", "second connection");
+            // The third is accepted by the kernel and closed by the app without an answer.
+            bool refused = false;
+            try
+            {
+                refused = (co_await raw_exchange(bound[0], "GET / HTTP/1.1\r\nHost: a.example\r\n\r\n")).empty();
+            }
+            catch (const std::system_error&)
+            {
+                refused = true;
+            }
+            require(refused, "a connection over max_connections was served");
+            require((co_await first.request(get("a.example"))).body == "default", "an open connection suffered");
+            // A closed connection frees its place.
+            second.close();
+            std::string reply;
+            for (unsigned attempt = 0; attempt < 200 && reply.empty(); ++attempt)
+            {
+                co_await io.sleep_for(5ms);
+                try
+                {
+                    // What curl --http2 sends to a cleartext server: answered over HTTP/1.1.
+                    reply = co_await raw_exchange(
+                        bound[0],
+                        "GET / HTTP/1.1\r\nHost: a.example\r\nConnection: Upgrade, HTTP2-Settings, close\r\n"
+                        "Upgrade: h2c\r\nHTTP2-Settings: AAMAAABkAAQAoAAAAAIAAAAA\r\n\r\n"
+                    );
+                }
+                catch (const std::system_error&)
+                {
+                    reply.clear();
+                }
+            }
+            require(reply.starts_with("HTTP/1.1 200 OK\r\n"), "no place was freed, or the Upgrade was refused");
+            require(reply.find("\r\nDate: ") != std::string::npos, "http::app response without Date");
+        }
+    );
+}
+
 TEST_CASE("http::app redirects a cleartext listener to https")
 {
     h::app app;

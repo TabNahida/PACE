@@ -3738,3 +3738,282 @@ TEST_CASE("HTTP/2 starts a buffered task factory with a live request and contain
         }
     );
 }
+
+TEST_CASE("HTTP/2 send timeout resets a stream whose peer opens no flow-control window")
+{
+    pace::run(
+        [](pace::io_context&) -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            const auto handle = pace::http::make_handler([] { return pace::http::text("held"); });
+            bool returned = false;
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(10s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    auto server = group.spawn(
+                        [&]() -> pace::task<void>
+                        {
+                            co_await pace::http2::serve_connection(
+                                co_await listener.accept(),
+                                handle,
+                                {.idle_timeout = 100ms, .request_timeout = 100ms, .send_timeout = 200ms}
+                            );
+                            returned = true;
+                        }
+                    );
+                    auto peer = co_await pace::tcp::connect(listener.local_endpoint());
+                    // SETTINGS_INITIAL_WINDOW_SIZE = 0, one complete GET, and then nothing: the response body can
+                    // never be sent, and neither the idle nor the request timeout applies to the stream.
+                    const auto bytes = std::string(preface) + frame(4, 0, 0, std::string("\0\x04\0\0\0\0", 6))
+                                       + frame(4, 1, 0) + frame(1, 5, 1, basic_request);
+                    co_await peer.write_all(pace::as_bytes(bytes));
+                    const auto started = std::chrono::steady_clock::now();
+                    bool head = false;
+                    bool reset = false;
+                    bool goaway = false;
+                    while (!goaway)
+                    {
+                        const auto reply = co_await next_frame(peer);
+                        require(reply.type != 0, "DATA was sent without a flow-control window");
+                        head = head || (reply.type == 1 && reply.id == 1);
+                        if (reply.type == 3)
+                        {
+                            require(reply.id == 1 && reply.payload == std::string({0, 0, 0, 8}), "not CANCEL");
+                            require(std::chrono::steady_clock::now() - started >= 200ms, "reset before the timeout");
+                            reset = true;
+                        }
+                        // With its only stream reset the connection is idle, and idle_timeout ends it.
+                        goaway = reply.type == 7;
+                    }
+                    require(head, "the response head was not sent");
+                    require(reset, "a stream without flow-control credit outlived send_timeout");
+                    co_await std::move(server);
+                    require(returned, "the stalled connection was not closed");
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("HTTP/2 send timeout closes a connection whose peer stops reading the transport")
+{
+    pace::run(
+        [](pace::io_context&) -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            const auto handle = pace::http::make_handler(
+                [] { return pace::http::response{.body = std::string(std::size_t{64} * 1024 * 1024, 'x')}; }
+            );
+            std::errc result{};
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(10s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    auto server = group.spawn(
+                        [&]() -> pace::task<void>
+                        {
+                            try
+                            {
+                                co_await pace::http2::serve_connection(
+                                    co_await listener.accept(),
+                                    handle,
+                                    {.idle_timeout = std::nullopt, .send_timeout = 200ms}
+                                );
+                            }
+                            catch (const std::system_error& error)
+                            {
+                                result = static_cast<std::errc>(error.code().value());
+                            }
+                        }
+                    );
+                    auto peer = co_await pace::tcp::connect(listener.local_endpoint());
+                    // Every window is open, but the peer never reads the socket.
+                    const auto bytes = std::string(preface) + frame(4, 0, 0, std::string("\0\x04\x7f\xff\xff\xff", 6))
+                                       + frame(4, 1, 0) + frame(8, 0, 0, std::string("\x7f\xff\0\0", 4))
+                                       + frame(1, 5, 1, basic_request);
+                    co_await peer.write_all(pace::as_bytes(bytes));
+                    co_await std::move(server);
+                    require(result == std::errc::timed_out, "a peer that reads nothing outlived send_timeout");
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("HTTP/2 responses carry one Content-Type and a Date")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            pace::tcp::listener listener(io, {"127.0.0.1", 0});
+            auto handler = [](const pace::http::request& request)
+            {
+                if (request.target == "/override")
+                {
+                    return pace::http::response{.body = "{}", .headers = {{"Content-Type", "application/json"}}};
+                }
+                if (request.target == "/dated")
+                {
+                    return pace::http::response{
+                        .body = "{}",
+                        .headers =
+                            {{"Date", "Sun, 06 Nov 1994 08:49:37 GMT"}, {"date", "Mon, 07 Nov 1994 08:49:37 GMT"}}
+                    };
+                }
+                return pace::http::response{.body = "{}"};
+            };
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(10s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    auto server = group.spawn(
+                        [&]() -> pace::task<void>
+                        { co_await pace::http2::serve_connection(co_await listener.accept(), handler); }
+                    );
+                    pace::http2::connection client(co_await pace::tcp::connect(listener.local_endpoint()), "localhost");
+                    // The second and third use the head cached for the connection.
+                    for (int i = 0; i < 3; ++i)
+                    {
+                        const auto plain = co_await client.request({.method = "GET", .target = "/"});
+                        const auto date = plain.header("date");
+                        CHECK(plain.status == 200);
+                        CHECK(plain.content_type == "text/plain; charset=utf-8");
+                        CHECK(date.size() == 29);
+                        CHECK(date.ends_with(" GMT"));
+                    }
+                    const auto typed = co_await client.request({.method = "GET", .target = "/override"});
+                    CHECK(typed.status == 200);
+                    CHECK(typed.content_type == "application/json");
+                    CHECK(typed.header("date").size() == 29);
+                    const auto dated = co_await client.request({.method = "GET", .target = "/dated"});
+                    CHECK(dated.header("date") == "Sun, 06 Nov 1994 08:49:37 GMT");
+                    CHECK(std::ranges::count_if(dated.headers, [](const auto& f) { return f.name == "date"; }) == 1);
+                    client.close();
+                    co_await std::move(server);
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("HTTP/2 send timeout leaves streams that share a slowly opened connection window alone")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            const auto handle = pace::http::make_handler(
+                [] { return pace::http::response{.body = std::string(std::size_t{128} * 1024, 'x')}; }
+            );
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(20s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(
+                        [&]() -> pace::task<void>
+                        {
+                            try
+                            {
+                                co_await pace::http2::serve_connection(
+                                    co_await listener.accept(),
+                                    handle,
+                                    {.idle_timeout = std::nullopt, .send_timeout = 200ms}
+                                );
+                            }
+                            catch (const std::exception&) // NOLINT(bugprone-empty-catch): the peer just leaves
+                            {
+                            }
+                        }
+                    );
+                    auto peer = co_await pace::tcp::connect(listener.local_endpoint());
+                    // Twenty streams with wide-open stream windows behind the default 65535-byte connection window,
+                    // which the peer reopens one frame at a time: every stream gets a turn far less often than the
+                    // send timeout, but the connection never stops moving.
+                    constexpr unsigned streams = 20;
+                    auto bytes = std::string(preface) + frame(4, 0, 0, std::string("\0\x04\x7f\xff\xff\xff", 6))
+                                 + frame(4, 1, 0);
+                    for (unsigned index = 0; index < streams; ++index)
+                    {
+                        bytes += frame(1, 5, 1 + 2 * index, basic_request);
+                    }
+                    co_await peer.write_all(pace::as_bytes(bytes));
+                    std::size_t granted = 65535;
+                    std::size_t received = 0;
+                    for (unsigned round = 0; round < 50; ++round)
+                    {
+                        while (received < granted)
+                        {
+                            const auto reply = co_await next_frame(peer);
+                            require(reply.type != 3, "a stream waiting for the shared connection window was reset");
+                            require(reply.type != 7, "a connection that keeps moving was closed");
+                            if (reply.type == 0)
+                            {
+                                received += reply.payload.size();
+                            }
+                        }
+                        co_await io.sleep_for(40ms);
+                        co_await peer.write_all(pace::as_bytes(frame(8, 0, 0, std::string("\0\0\x40\0", 4))));
+                        granted += 16384;
+                    }
+                    peer.close();
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("HTTP/2 send timeout ends a connection whose peer never reopens the connection window")
+{
+    pace::run(
+        [](pace::io_context&) -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            const auto handle = pace::http::make_handler(
+                [] { return pace::http::response{.body = std::string(std::size_t{1024} * 1024, 'x')}; }
+            );
+            bool returned = false;
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(10s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    auto server = group.spawn(
+                        [&]() -> pace::task<void>
+                        {
+                            co_await pace::http2::serve_connection(
+                                co_await listener.accept(),
+                                handle,
+                                {.idle_timeout = std::nullopt, .send_timeout = 200ms}
+                            );
+                            returned = true;
+                        }
+                    );
+                    auto peer = co_await pace::tcp::connect(listener.local_endpoint());
+                    const auto bytes = std::string(preface) + frame(4, 0, 0, std::string("\0\x04\x7f\xff\xff\xff", 6))
+                                       + frame(4, 1, 0) + frame(1, 5, 1, basic_request);
+                    co_await peer.write_all(pace::as_bytes(bytes));
+                    const auto started = std::chrono::steady_clock::now();
+                    std::size_t received = 0;
+                    bool reset = false;
+                    bool goaway = false;
+                    while (!reset || !goaway)
+                    {
+                        const auto reply = co_await next_frame(peer);
+                        received += reply.type == 0 ? reply.payload.size() : 0;
+                        if (reply.type == 3)
+                        {
+                            require(reply.id == 1 && reply.payload == std::string({0, 0, 0, 8}), "not CANCEL");
+                            reset = true;
+                        }
+                        goaway = goaway || reply.type == 7;
+                    }
+                    require(received == 65535, "DATA beyond the connection window");
+                    require(std::chrono::steady_clock::now() - started >= 200ms, "ended before the timeout");
+                    co_await std::move(server);
+                    require(returned, "the connection without window was not closed");
+                }
+            );
+        }
+    );
+}

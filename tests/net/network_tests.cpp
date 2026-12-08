@@ -1227,9 +1227,9 @@ pace::task<void> http_protocol(pace::io_context& context)
         invalid_case{"GET / HTTP/1.1\r\nHost : example.test\r\n\r\n", 400},
         invalid_case{"GET / HTTP/1.1\r\nHost: example.test\nbad: value\r\n\r\n", 400},
         invalid_case{"POST / HTTP/1.1\r\nHost: example.test\r\nContent-Length: 33\r\n\r\n", 413},
-        invalid_case{"POST / HTTP/1.1\r\nHost: example.test\r\nExpect: 100-continue\r\n\r\n", 417},
+        invalid_case{"POST / HTTP/1.1\r\nHost: example.test\r\nExpect: 200-ok\r\n\r\n", 417},
         invalid_case{"HEAD / HTTP/1.1\r\nHost: example.test\r\nContent-Length: 0\r\nContent-Length: 0\r\n\r\n", 400},
-        invalid_case{"HEAD / HTTP/1.1\r\nHost: example.test\r\nExpect: 100-continue\r\n\r\n", 417},
+        invalid_case{"HEAD / HTTP/1.1\r\nHost: example.test\r\nExpect: 100-continue, other\r\n\r\n", 417},
         invalid_case{"GET / HTTP/1.1\r\nHost: example.test\r\nX-Large: " + std::string(256, 'x') + "\r\n\r\n", 431},
         invalid_case{"HEAD / HTTP/1.1\r\nHost: example.test\r\nX-Large: " + std::string(256, 'x') + "\r\n\r\n", 431}
     };

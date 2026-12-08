@@ -81,7 +81,9 @@ struct response
     std::string body{};
     /// Sent as Content-Type (empty sends none); on a received response, the peer's Content-Type or empty.
     std::string content_type = "text/plain; charset=utf-8";
-    /// Other header fields. Framing fields and Content-Type are managed by the protocol and must not be added.
+    /// Other header fields. Framing fields are managed by the protocol and must not be added. On a response a server
+    /// sends, a Content-Type here replaces `content_type` (the first one, if there are several), and a Date replaces
+    /// the one the server adds.
     header_map headers{};
     /// HTTP/1 only: close the connection after this response; on a received one, the connection is not reusable.
     bool close = false;

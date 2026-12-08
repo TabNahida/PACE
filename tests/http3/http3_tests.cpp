@@ -2774,3 +2774,135 @@ TEST_CASE("HTTP/3 handlers own decoded request fields and preserve forwarding me
     test.io.run();
     CHECK(complete);
 }
+
+TEST_CASE("HTTP/3 send timeout resets a request stream whose peer stops reading the response")
+{
+    fixture test(certificates());
+    const auto handle = pace::http::make_handler(
+        [](const pace::http::request& request)
+        {
+            return pace::http::response{
+                .body = request.target == "/large" ? std::string(std::size_t{32} * 1024 * 1024, 'x') : "ok"
+            };
+        }
+    );
+    bool stalled_failed = false;
+    bool served_after = false;
+    auto run = [&]() -> pace::task<void>
+    {
+        co_await pace::with_task_group(
+            {.deadline = pace::deadline::after(15s)},
+            [&](pace::task_group& group) -> pace::task<void>
+            {
+                (void)group.spawn(
+                    [&]() -> pace::task<void>
+                    {
+                        co_await pace::http3::serve_connection(
+                            co_await test.listener->accept(),
+                            handle,
+                            {.idle_timeout = std::nullopt, .send_timeout = 300ms}
+                        );
+                    }
+                );
+                pace::http3::connection client(
+                    co_await pace::quic::connect(test.client, test.listener->local_endpoint(), "localhost"),
+                    "localhost"
+                );
+                try
+                {
+                    // The response is far larger than the stream's flow-control window, and nothing reads it for
+                    // several send timeouts. Reading it afterwards finds the stream reset, not the rest of the body.
+                    std::size_t received = 0;
+                    (void)co_await client.request(
+                        {.method = "GET", .target = "/large"},
+                        {.receive = [&](const pace::http::response&,
+                                        pace::http::body_reader& reader) -> pace::task<void>
+                         {
+                             co_await test.io.sleep_for(1500ms);
+                             for (auto part = co_await reader.read(); !part.empty(); part = co_await reader.read())
+                             {
+                                 received += part.size();
+                             }
+                         }}
+                    );
+                    stalled_failed = received < std::size_t{32} * 1024 * 1024;
+                }
+                catch (const std::exception&)
+                {
+                    stalled_failed = true;
+                }
+                // Only the stalled stream ended; the connection still serves.
+                const auto next = co_await client.request({.method = "GET", .target = "/"});
+                served_after = next.body == "ok" && next.header("date").size() == 29;
+                client.close();
+                group.cancel();
+            }
+        );
+        test.io.stop();
+    };
+    test.io.spawn(run());
+    test.io.run();
+    CHECK(stalled_failed);
+    CHECK(served_after);
+}
+
+TEST_CASE("HTTP/3 responses carry one Content-Type and a Date")
+{
+    fixture test(certificates());
+    const auto handle = pace::http::make_handler(
+        [](const pace::http::request& request)
+        {
+            if (request.target == "/override")
+            {
+                return pace::http::response{.body = "{}", .headers = {{"Content-Type", "application/json"}}};
+            }
+            if (request.target == "/dated")
+            {
+                return pace::http::response{
+                    .body = "{}",
+                    .headers = {{"Date", "Sun, 06 Nov 1994 08:49:37 GMT"}, {"date", "Mon, 07 Nov 1994 08:49:37 GMT"}}
+                };
+            }
+            return pace::http::response{.body = "{}"};
+        }
+    );
+    bool complete = false;
+    auto run = [&]() -> pace::task<void>
+    {
+        co_await pace::with_task_group(
+            {.deadline = pace::deadline::after(10s)},
+            [&](pace::task_group& group) -> pace::task<void>
+            {
+                (void)group.spawn(pace::http3::serve(*test.listener, handle));
+                pace::http3::connection client(
+                    co_await pace::quic::connect(test.client, test.listener->local_endpoint(), "localhost"),
+                    "localhost"
+                );
+                // The second and third use the head cached for the connection.
+                for (int i = 0; i < 3; ++i)
+                {
+                    const auto plain = co_await client.request({.method = "GET", .target = "/"});
+                    const auto date = plain.header("date");
+                    CHECK(plain.status == 200);
+                    CHECK(plain.content_type == "text/plain; charset=utf-8");
+                    CHECK(date.size() == 29);
+                    CHECK(date.ends_with(" GMT"));
+                }
+                const auto typed = co_await client.request({.method = "GET", .target = "/override"});
+                CHECK(typed.status == 200);
+                CHECK(typed.content_type == "application/json");
+                CHECK(typed.header("date").size() == 29);
+                const auto dated = co_await client.request({.method = "GET", .target = "/dated"});
+                CHECK(dated.header("date") == "Sun, 06 Nov 1994 08:49:37 GMT");
+                CHECK(std::ranges::count_if(dated.headers, [](const auto& f) { return f.name == "date"; }) == 1);
+                client.close();
+                complete = true;
+                group.cancel();
+            }
+        );
+        test.io.stop();
+    };
+    test.io.spawn(run());
+    test.io.run();
+    CHECK(complete);
+}

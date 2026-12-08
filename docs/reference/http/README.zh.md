@@ -1,4 +1,4 @@
-<!-- source-hash: 4746a68bf2bd -->
+<!-- source-hash: f5238f7b8b27 -->
 # HTTP 消息与处理器
 
 [English](README.md) · [参考](../README.zh.md)
@@ -177,8 +177,8 @@ struct response
 |:--|:--|
 | `status` | 状态码。服务器响应必须在 `[200, 599]` 内 |
 | `body` | 完整正文 |
-| `content_type` | 响应 `Content-Type` 的唯一来源，见下文 |
-| `headers` | 其他头部字段。分帧字段（`Content-Length`、`Transfer-Encoding`、`Connection`、`Trailer`）和 `Content-Type` 由协议管理，不得加入 |
+| `content_type` | 响应的 `Content-Type`，见下文 |
+| `headers` | 其他头部字段。分帧字段（`Content-Length`、`Transfer-Encoding`、`Connection`、`Trailer`）由协议管理，不得加入。这里的 `Content-Type` 或 `Date` 会取代服务器本来要发送的那个，见下文 |
 | `close` | 仅 HTTP/1。服务器响应中为 `true` 表示发送后关闭连接；收到的响应中为 `true` 表示连接不能复用 |
 | `version` | 收到的响应中为对端版本（`HTTP/1.0`、`HTTP/1.1`、`HTTP/2`、`HTTP/3`）。默认为空，表示“不是收到的”。服务器响应忽略此字段：HTTP/1 服务器总是写出 `HTTP/1.1` 状态行 |
 | `trailers` | trailer 字段。HTTP/1 只在 `chunked = true` 时发送 |
@@ -187,7 +187,9 @@ struct response
 
 `header(name)` 的行为与 `request` 相同。
 
-**Content-Type。** `content_type` 作为 `Content-Type` 字段发送；空字符串表示不发送，任何服务器都不会在 204 响应上发送它。所有客户端都把收到的 `Content-Type` 放在 `content_type` 中（对端没有发送时为空），而不会放进 `headers`。所有服务器都拒绝 `headers` 中含有 `Content-Type` 的响应：处理器的响应以 `std::invalid_argument` 失败，客户端收到 500。默认值适合 `text`；`html` 和 `json` 会设置各自的值。
+**Content-Type。** `content_type` 作为 `Content-Type` 字段发送；空字符串表示不发送，任何服务器都不会在 204 响应上发送它。所有客户端都把收到的 `Content-Type` 放在 `content_type` 中（对端没有发送时为空），而不会放进 `headers`。服务器发送的响应若在 `headers` 中带有 `Content-Type` 字段，它会取代 `content_type`，HTTP/1、HTTP/2 和 HTTP/3 都是如此：服务器恰好发送一个 `Content-Type`，即第一个这样的字段（其值为空则不发送）。默认值适合 `text`；`html` 和 `json` 会设置各自的值。
+
+**Date。** 所有服务器都为每个最终响应添加 `Date` 字段（[RFC 9110 第 6.6.1 节](https://www.rfc-editor.org/rfc/rfc9110#section-6.6.1)），每个线程每秒格式化一次。`headers` 中若有 `Date` 字段，则发送它（有多个时取第一个）。建立隧道的响应（101、CONNECT 的 2xx）和信息性响应不带 `Date`。
 
 标为“仅 HTTP/1”的字段会被 HTTP/2 和 HTTP/3 忽略，因为它们没有逐消息的连接级分帧。各协议写出和读取这些字段时的规则见各自的页面。
 
@@ -444,7 +446,7 @@ inline response json(std::string body, unsigned status = 200);
 | 传输层失败、取消 | `std::system_error` |
 | 调用空的 `handler` | `std::logic_error`，来自返回的 task |
 | 服务器无法执行的 `body_writer` 调用 | `std::logic_error`，来自返回的 task |
-| 服务器响应的 `headers` 中有 `Content-Type`，或 `content_type` 无效 | 服务器内部的 `std::invalid_argument`，服务器应答 500 |
+| 服务器响应的 `content_type` 无效，或 `headers` 中有分帧字段 | 服务器内部的 `std::invalid_argument`，服务器应答 500 |
 | `datagram_tunnel::send` 超过 `max_payload_size()` | 带 `std::errc::message_size` 的 `std::system_error` |
 | 隧道结束后调用 `datagram_tunnel::send` | 带 `std::errc::connection_aborted` 的 `std::system_error` |
 

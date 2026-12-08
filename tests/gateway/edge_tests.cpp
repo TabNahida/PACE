@@ -1,6 +1,7 @@
 #include <pace/pace.hpp>
 #include <pace/runtime/operation.hpp>
 #include <pace/runtime/task_group.hpp>
+#include "gateway/drained.hpp"
 #include "http/url.hpp"
 #include "support/pace_test.hpp"
 
@@ -1721,3 +1722,35 @@ TEST_CASE("proxied HTTP/1 retires idle EOF and retries an idempotent exchange on
     );
 }
 #endif
+
+namespace
+{
+pace::task<void> hold_slot(pace::gateway::connection_slot)
+{
+    co_return;
+}
+} // namespace
+
+TEST_CASE("a connection slot returns its place when its task is destroyed, started or not")
+{
+    pace::gateway::connection_cap cap;
+    cap.limit = 2;
+    {
+        pace::gateway::connection_slot first(cap);
+        pace::gateway::connection_slot second(cap);
+        const pace::gateway::connection_slot third(cap);
+        CHECK(first);
+        CHECK(second);
+        CHECK(!third);
+        CHECK(cap.open.load() == 2);
+        // A task that never runs still owns the slot it was given.
+        {
+            const auto unstarted = hold_slot(std::move(first));
+            CHECK(cap.open.load() == 2);
+        }
+        CHECK(cap.open.load() == 1);
+        auto moved = std::move(second);
+        CHECK(cap.open.load() == 1);
+    }
+    CHECK(cap.open.load() == 0);
+}

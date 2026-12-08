@@ -208,6 +208,14 @@ and negotiated no ALPN or `http/1.1`, or a proxy stream; or over an extended CON
 transport to the WebSocket before reading any HTTP bytes from it: the stream parses the Upgrade itself, including
 frame bytes that arrive with the headers. There is no conversion from a request already parsed by an HTTP server.
 
+**Serving WebSocket next to an HTTP server.** Because of that rule, a route of
+[`http::app`](../http/app.md), `http1::app` or a `router` cannot accept the classic HTTP/1.1 Upgrade handshake:
+the server has read the request before the route runs. Those servers carry WebSocket only as extended CONNECT
+on HTTP/2 and HTTP/3, through [`accept_handler`](#extended-connect). To serve classic `ws://` or `wss://`
+clients, give WebSocket a listener of its own, on another port or address: accept each `tcp::stream` (for `wss`,
+complete the TLS handshake first) and pass it to `websocket::accept`, as the [synopsis](#synopsis) does. That
+accept loop can run as a task on the context that also runs `app.serve()`.
+
 - `basic_stream(transport, mode, bounds)` takes ownership of `transport` and validates `bounds`.
 - `handshake(host, target, protocols)` performs the client Upgrade. `host` is the `Host` value, independent of the
   numeric address the transport is connected to; `target` is an origin-form path and query starting with `/`,

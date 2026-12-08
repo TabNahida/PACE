@@ -6,6 +6,7 @@
 #include <pace/runtime/ascii.hpp>
 #include "gateway/listener.hpp"
 #include "http/body_writer.hpp"
+#include "http/date.hpp"
 #include "http/hop_fields.hpp"
 #include "http/multiplex_fields.hpp"
 #include "http/proxy_route.hpp"
@@ -24,12 +25,19 @@
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <charconv>
+#include <climits>
 #include <iterator>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <system_error>
 #include <utility>
+#if !defined(_WIN32)
+#include <sys/socket.h>
+#include <sys/uio.h>
+#endif
 
 namespace pace::http1
 {
@@ -177,6 +185,11 @@ struct framing
     bool chunked = false;
     bool keep_alive = false;
     bool close_named = false, keep_alive_named = false;
+    // The request carries Expect: 100-continue (RFC 9110 section 10.1.1).
+    bool expect_continue = false;
+    // The request carries an Upgrade field. A response that does not switch protocols closes the connection, so
+    // that an intermediary which tunnels after any Upgrade request has nothing left to forward on it.
+    bool upgrade = false;
     std::vector<std::string> connection_fields;
 
     [[nodiscard]] bool nominates(std::string_view name) const
@@ -403,13 +416,25 @@ framing parse_framing(
                 }
             );
         }
-        else if (name.size() == 7 && iequals(name, "trailer"))
+        else if (name.size() == 7)
         {
-            visit_tokens(value, [&](std::string_view token) { declared_trailers.emplace_back(token); });
+            if (iequals(name, "trailer"))
+            {
+                visit_tokens(value, [&](std::string_view token) { declared_trailers.emplace_back(token); });
+            }
+            else if (request_message && iequals(name, "upgrade"))
+            {
+                result.upgrade = true;
+            }
         }
         else if (request_message && name.size() == 6 && iequals(name, "expect"))
         {
-            throw parse_failure{417};
+            // 100-continue is the only expectation defined; an HTTP/1.0 request cannot use it and is served as usual.
+            if (!iequals(value, "100-continue"))
+            {
+                throw parse_failure{417};
+            }
+            result.expect_continue = version == "HTTP/1.1";
         }
     }
     if (request_message && version == "HTTP/1.1" && !host)
@@ -1092,7 +1117,8 @@ std::string_view encode_response(
     bool http10 = false,
     std::optional<std::uint64_t> streamed_length = {},
     bool open_length = false,
-    bool separate_body = false
+    bool separate_body = false,
+    bool date = true
 )
 {
     if (result.status < 200 || result.status > 599)
@@ -1116,7 +1142,7 @@ std::string_view encode_response(
     const bool chunked = (result.chunked || open_length) && !no_body && !http10;
     const auto declared = trailer_declaration(result.trailers);
     output.clear();
-    std::size_t capacity = 192 + result.content_type.size();
+    std::size_t capacity = 232 + result.content_type.size();
     for (const auto& field : result.headers)
     {
         capacity += field.name.size() + field.value.size() + 4;
@@ -1147,21 +1173,50 @@ std::string_view encode_response(
                                 : streamed_length.value_or(result.body.size());
         output.append("Content-Length: ").append(std::to_string(length)).append("\r\n");
     }
+    const auto type_begin = output.size();
     if (!result.content_type.empty() && result.status != 204)
     {
         output.append("Content-Type: ").append(result.content_type).append("\r\n");
     }
+    auto type_size = output.size() - type_begin;
+    bool type_overridden = false;
+    bool handler_dated = false;
     output += keep_alive ? "Connection: keep-alive\r\n" : "Connection: close\r\n";
     for (const auto& field : result.headers)
     {
         validate_output_field(field);
-        if (managed_field(field.name) || iequals(field.name, "content-type"))
+        const std::string_view name = field.name;
+        if (name.size() == 12 && iequals(name, "content-type"))
         {
-            throw std::invalid_argument(
-                "HTTP framing fields are managed by PACE; a response sets Content-Type through response::content_type"
-            );
+            // A Content-Type among the header fields replaces response::content_type; only the first is sent.
+            if (std::exchange(type_overridden, true))
+            {
+                continue;
+            }
+            output.erase(type_begin, std::exchange(type_size, 0));
+            if (field.value.empty() || result.status == 204)
+            {
+                continue;
+            }
         }
-        output.append(field.name).append(": ").append(field.value).append("\r\n");
+        else if (name.size() == 4 && iequals(name, "date"))
+        {
+            // A handler's Date replaces the server's; only the first is sent.
+            if (std::exchange(handler_dated, true))
+            {
+                continue;
+            }
+            date = false;
+        }
+        else if (managed_field(name))
+        {
+            throw std::invalid_argument("HTTP framing fields are managed by PACE");
+        }
+        output.append(name).append(": ").append(field.value).append("\r\n");
+    }
+    if (date)
+    {
+        output += http::date_field::line();
     }
     output += "\r\n";
     if (!open_length && !streamed_length && !head_request && !no_body)
@@ -1562,9 +1617,321 @@ private:
     io_context::timer_handle timer_;
 };
 
+class send_stall;
+
+// One timer per context watches the response writes in flight on it. It is armed when a write starts while it is
+// not, and stops once it finds none, so a busy context arms it about once per period, whatever its request rate.
+struct stall_ticker
+{
+    explicit stall_ticker(io_context& context) noexcept
+        : io(context)
+    {
+    }
+
+    static std::shared_ptr<stall_ticker> of(io_context& io)
+    {
+        static const std::shared_ptr<const int> key = std::make_shared<int>(0);
+        if (auto* found = static_cast<stall_ticker*>(io.find_local_state(key.get())))
+        {
+            return found->self.lock();
+        }
+        auto created = std::make_shared<stall_ticker>(io);
+        created->self = created;
+        (void)io.local_state(key, [&created]() -> std::shared_ptr<void> { return created; });
+        return created;
+    }
+
+    void arm()
+    {
+        armed = true;
+        timer = io.call_after(period, [this] { fire(); });
+    }
+
+    void fire();
+
+    io_context& io;
+    std::weak_ptr<stall_ticker> self;
+    send_stall* writers = nullptr;
+    // A quarter of the shortest send timeout seen on the context.
+    std::chrono::milliseconds period = std::chrono::milliseconds::max();
+    bool armed = false;
+    io_context::timer_handle timer;
+};
+
+// The send timeout of a connection: closes it when a response write makes no progress for the limit. A write
+// links itself to the context's ticker while it is in flight and counts its steps; the ticker compares the counts.
+// A response that the transport takes at once therefore reads no clock and arms no timer of its own.
+class send_stall
+{
+public:
+    send_stall() = default;
+    send_stall(const send_stall&) = delete;
+    send_stall& operator=(const send_stall&) = delete;
+
+    ~send_stall()
+    {
+        unlink();
+    }
+
+    template <class Transport>
+    void watch(Transport& stream, std::optional<std::chrono::milliseconds> limit)
+    {
+        if (!limit)
+        {
+            return;
+        }
+        target_ = &stream;
+        close_ = [](void* target) { static_cast<Transport*>(target)->close(); };
+        limit_ = *limit;
+        ticker_ = stall_ticker::of(stream.context());
+        const auto period = std::max(*limit / 4, std::chrono::milliseconds(1));
+        if (period < ticker_->period)
+        {
+            ticker_->period = period;
+            if (ticker_->armed)
+            {
+                ticker_->arm();
+            }
+        }
+    }
+
+    /// A write starts.
+    void begin()
+    {
+        if (!ticker_ || linked_)
+        {
+            return;
+        }
+        ++steps_;
+        linked_ = true;
+        previous_ = nullptr;
+        next_ = ticker_->writers;
+        if (next_)
+        {
+            next_->previous_ = this;
+        }
+        ticker_->writers = this;
+        if (!ticker_->armed)
+        {
+            ticker_->arm();
+        }
+    }
+
+    /// The transport took part of the write.
+    void progress() noexcept
+    {
+        ++steps_;
+    }
+
+    /// The write ended or failed; throws if the timeout closed the connection meanwhile, which replaces the error
+    /// of the closed transport.
+    void end()
+    {
+        unlink();
+        check();
+    }
+
+    void check() const
+    {
+        if (expired_)
+        {
+            throw std::system_error(std::make_error_code(std::errc::timed_out), "HTTP send timeout expired");
+        }
+    }
+
+    /// Bytes of one write on a transport that reports no partial progress: what a reader must take in each
+    /// timeout period there. TLS seals and sends at most this much at a time anyway.
+    static constexpr std::size_t step = std::size_t{64} * 1024;
+
+private:
+    friend struct stall_ticker;
+
+    void unlink() noexcept
+    {
+        if (!std::exchange(linked_, false))
+        {
+            return;
+        }
+        if (previous_)
+        {
+            previous_->next_ = next_;
+        }
+        else
+        {
+            ticker_->writers = next_;
+        }
+        if (next_)
+        {
+            next_->previous_ = previous_;
+        }
+    }
+
+    void (*close_)(void*) = nullptr;
+    void* target_ = nullptr;
+    std::shared_ptr<stall_ticker> ticker_;
+    send_stall* previous_ = nullptr;
+    send_stall* next_ = nullptr;
+    std::chrono::milliseconds limit_{};
+    std::chrono::steady_clock::time_point since_{};
+    std::uint64_t steps_ = 0, seen_ = 0;
+    bool linked_ = false, expired_ = false;
+};
+
+void stall_ticker::fire()
+{
+    armed = false;
+    const auto now = std::chrono::steady_clock::now();
+    for (auto* writer = writers; writer; writer = writer->next_)
+    {
+        if (writer->expired_)
+        {
+            continue;
+        }
+        if (writer->steps_ != writer->seen_)
+        {
+            writer->seen_ = writer->steps_;
+            writer->since_ = now;
+        }
+        else if (now - writer->since_ >= writer->limit_)
+        {
+            // The pending write fails and unlinks the writer when its coroutine resumes, never inside close().
+            writer->expired_ = true;
+            writer->close_(writer->target_);
+        }
+    }
+    if (writers)
+    {
+        arm();
+    }
+}
+
+// What `socket` takes of `first` and then `second` without waiting; 0 when it would block.
+std::size_t send_now(tcp::stream& socket, std::string_view first, std::string_view second)
+{
+    for (;;)
+    {
+#ifdef _WIN32
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init): filled below.
+        std::array<WSABUF, 2> buffers;
+        DWORD parts = 0;
+        for (const auto part : {first, second})
+        {
+            if (!part.empty())
+            {
+                // Socket send APIs borrow read-only storage.
+                buffers[parts++] = {
+                    static_cast<ULONG>(std::min<std::size_t>(part.size(), INT_MAX)),
+                    const_cast<char*>(part.data())
+                };
+            }
+        }
+        DWORD sent = 0;
+        if (::WSASend(socket.native_handle(), buffers.data(), parts, &sent, 0, nullptr, nullptr) == 0)
+        {
+            return sent;
+        }
+        const auto error = WSAGetLastError();
+        if (error == WSAEWOULDBLOCK)
+        {
+            return 0;
+        }
+        if (error != WSAEINTR)
+        {
+            throw std::system_error(error, std::system_category(), "HTTP/1 TCP write");
+        }
+#else
+        // Socket send APIs borrow read-only storage.
+        std::array<iovec, 2> buffers{
+            iovec{const_cast<char*>(first.data()), first.size()},
+            iovec{const_cast<char*>(second.data()), second.size()}
+        };
+        msghdr message{};
+        message.msg_iov = buffers.data();
+        message.msg_iovlen = 2;
+        int flags = 0;
+#if defined(MSG_NOSIGNAL)
+        flags = MSG_NOSIGNAL;
+#endif
+        const auto count = ::sendmsg(socket.native_handle(), &message, flags);
+        if (count >= 0)
+        {
+            return static_cast<std::size_t>(count);
+        }
+        if (errno == EAGAIN || errno == EWOULDBLOCK)
+        {
+            return 0;
+        }
+        if (errno != EINTR)
+        {
+            throw std::system_error(errno, std::generic_category(), "HTTP/1 TCP write");
+        }
+#endif
+    }
+}
+
+// Writes a response too large for one write so that the send timeout sees its progress. On TCP every byte the
+// socket takes counts, with as few sends as the socket allows; other transports report no partial progress and
+// are written one step at a time.
+template <class Transport>
+task<void> write_watched(Transport& stream, std::string_view head, std::string_view body, send_stall& stall)
+{
+    if constexpr (std::is_same_v<Transport, tcp::stream>)
+    {
+        // Yield to the other connections after this much went out without a wait, like tcp::stream::write_all.
+        constexpr std::size_t quantum = std::size_t{1024} * 1024;
+        auto budget = quantum;
+        while (!head.empty() || !body.empty())
+        {
+            if (!stream.is_open())
+            {
+                throw std::system_error(std::make_error_code(std::errc::bad_file_descriptor), "HTTP/1 TCP write");
+            }
+            auto count = send_now(stream, head, body);
+            if (count == 0)
+            {
+                co_await stream.context().wait_writable(stream.native_handle());
+                budget = quantum;
+                continue;
+            }
+            stall.progress();
+            budget -= std::min(budget, count);
+            const auto leading = std::min(count, head.size());
+            head.remove_prefix(leading);
+            body.remove_prefix(count - leading);
+            if (budget == 0 && (!head.empty() || !body.empty()))
+            {
+                co_await stream.context().yield();
+                budget = quantum;
+            }
+        }
+    }
+    else
+    {
+        while (head.size() > send_stall::step)
+        {
+            co_await stream.write_all(pace::as_bytes(head.substr(0, send_stall::step)));
+            head.remove_prefix(send_stall::step);
+            stall.progress();
+        }
+        const auto first = send_stall::step - head.size();
+        if (!head.empty() || !body.empty())
+        {
+            co_await write_parts(stream, head, body.substr(0, first));
+        }
+        body.remove_prefix(std::min(first, body.size()));
+        while (!body.empty())
+        {
+            stall.progress();
+            const auto part = body.substr(0, send_stall::step);
+            co_await stream.write_all(pace::as_bytes(part));
+            body.remove_prefix(part.size());
+        }
+    }
+}
+
 void validate_options(const server_options& options)
 {
-    for (const auto& timeout : {options.header_timeout, options.request_timeout, options.write_timeout})
+    for (const auto& timeout : {options.header_timeout, options.request_timeout, options.send_timeout})
     {
         if (timeout && timeout->count() <= 0)
         {
@@ -1580,14 +1947,10 @@ task<bool> write_response(
     bool& keep_alive,
     bool head_request,
     bool http10,
-    const server_options& options,
-    phase_deadline& deadline,
+    send_stall& stall,
     forwarded_head* forwarded = nullptr
 )
 {
-    // The connection's write deadline: restarting it every response keeps its timer armed instead of arming one
-    // per response.
-    deadline.start(stream, options.write_timeout);
     response_buffer encoded;
     std::string_view body;
     try
@@ -1600,7 +1963,9 @@ task<bool> write_response(
             http10,
             {},
             false,
-            gather_response<Transport>
+            gather_response<Transport>,
+            // A forwarded response keeps the Date of its origin.
+            !forwarded || !forwarded->accepted || !forwarded->dated
         );
     }
     catch (const std::invalid_argument&)
@@ -1616,13 +1981,27 @@ task<bool> write_response(
     {
         // Let the other ready connections consume input before sealing and sending this response.
         co_await stream.context().yield();
-        deadline.check();
     }
 #endif
-    co_await write_parts(stream, head, body);
+    stall.begin();
+    try
+    {
+        if (head.size() + body.size() <= send_stall::step)
+        {
+            co_await write_parts(stream, head, body);
+        }
+        else
+        {
+            co_await write_watched(stream, head, body, stall);
+        }
+    }
+    catch (const std::system_error&)
+    {
+        stall.end();
+        throw;
+    }
     http::response_body_buffer::release(outgoing.body);
-    deadline.check();
-    deadline.pause();
+    stall.end();
     co_return true;
 }
 
@@ -1708,6 +2087,8 @@ task<void> close_after_response(Transport& stream, bool unread_body)
     }
 }
 
+inline constexpr std::string_view continue_response = "HTTP/1.1 100 Continue\r\n\r\n";
+
 // Pull at most one transport read per call, including when a peer pauses mid-chunk.
 template <class Transport>
 struct request_body_cursor
@@ -1718,6 +2099,9 @@ struct request_body_cursor
     limits bounds;
     phase_deadline& deadline;
     std::size_t remaining = 0, total = 0, chunks = 0;
+    // Set while the request expects 100 Continue and no response has started: the first read that needs the
+    // transport announces it.
+    const bool* announce = nullptr;
     bool eof = false, read_cancelled = false;
     header_map trailers{};
     std::exception_ptr failure{};
@@ -1740,6 +2124,11 @@ struct request_body_cursor
         try
         {
             deadline.resume();
+            if (const auto* responding = std::exchange(announce, nullptr);
+                responding && !*responding && pending.empty())
+            {
+                co_await stream.write_all(pace::as_bytes(continue_response));
+            }
             auto data = co_await next_chunk();
             deadline.check();
             deadline.pause();
@@ -1890,7 +2279,7 @@ task<bool> serve_stream(
     bool keep_alive,
     bool& committed,
     phase_deadline& read_deadline,
-    std::optional<std::chrono::milliseconds> write_timeout,
+    send_stall& stall,
     const drain_signal* drain
 )
 {
@@ -1907,6 +2296,10 @@ task<bool> serve_stream(
     }
     read_deadline.pause();
     request_body_cursor<Transport> cursor{stream, pending, incoming.frame, input_bounds, read_deadline, length};
+    if (incoming.frame.expect_continue)
+    {
+        cursor.announce = &committed;
+    }
     bool body_read = false;
     std::optional<raw_connection<Transport>> raw;
     auto reader = http::detail::body_access::reader(
@@ -1940,14 +2333,6 @@ task<bool> serve_stream(
     const bool http10 = incoming.message.version == "HTTP/1.0";
     std::optional<std::size_t> remaining;
     bool fixed_length = false;
-    std::optional<cancellation_source> write_stop;
-    if (write_timeout)
-    {
-        auto parent = co_await this_task::cancellation();
-        write_stop.emplace(parent.expires());
-        write_stop->link(std::move(parent));
-    }
-    phase_deadline write_deadline;
     bool suppress = false;
     bool chunked = false;
     bool finished = false;
@@ -1963,10 +2348,9 @@ task<bool> serve_stream(
         {
             throw std::invalid_argument("streamed response body limit");
         }
-        write_deadline.start(stream, write_timeout, write_stop ? &*write_stop : nullptr);
         const bool rejects_input = metadata.status >= 400 && !cursor.finished();
-        keep_alive =
-            keep_alive && !metadata.close && !rejects_input && (bytes || !http10) && !(drain && drain->requested());
+        keep_alive = keep_alive && !metadata.close && !rejects_input && (bytes || !http10)
+                     && !(drain && drain->requested()) && !incoming.frame.upgrade;
         chunked = !bytes && !http10;
         auto body = buffered && !gather_response<Transport> ? take_large_response_body(metadata.body) : std::string{};
         const auto encoded_length = buffered && body.empty() ? std::nullopt : bytes;
@@ -1984,22 +2368,31 @@ task<bool> serve_stream(
         fixed_length = bytes.has_value();
         remaining = bytes ? bytes : bounds.max_streamed_body_bytes;
         suppress = head || metadata.status == 204 || metadata.status == 205 || metadata.status == 304;
-        write_deadline.check();
         committed = true;
+        stall.begin();
         try
         {
-            co_await write_parts(stream, encoded.bytes, tail);
-            if (!body.empty() && !suppress)
+            if (encoded.bytes.size() + tail.size() <= send_stall::step)
             {
-                co_await stream.write_all(pace::as_bytes(body));
+                co_await write_parts(stream, encoded.bytes, tail);
             }
-            write_deadline.check();
+            else
+            {
+                co_await write_watched(stream, encoded.bytes, tail, stall);
+            }
+            if (!suppress && !body.empty())
+            {
+                stall.progress();
+                co_await write_watched(stream, body, {}, stall);
+            }
         }
         catch (...)
         {
             stream.close();
+            stall.end();
             throw;
         }
+        stall.end();
         if (buffered)
         {
             remaining = 0;
@@ -2013,7 +2406,6 @@ task<bool> serve_stream(
             {
                 throw std::logic_error("invalid streamed response length");
             }
-            write_deadline.check();
             if (remaining)
             {
                 *remaining -= bytes.size();
@@ -2022,22 +2414,39 @@ task<bool> serve_stream(
             {
                 co_return;
             }
-            if (chunked)
+            stall.begin();
+            try
             {
-                while (!bytes.empty())
+                if (chunked)
                 {
-                    const auto n = std::min<std::size_t>(bytes.size(), 16384);
-                    std::string framed;
-                    append_chunk(framed, bytes.substr(0, n));
-                    co_await stream.write_all(pace::as_bytes(framed));
-                    bytes.remove_prefix(n);
+                    while (!bytes.empty())
+                    {
+                        const auto n = std::min<std::size_t>(bytes.size(), 16384);
+                        std::string framed;
+                        append_chunk(framed, bytes.substr(0, n));
+                        co_await stream.write_all(pace::as_bytes(framed));
+                        bytes.remove_prefix(n);
+                        stall.progress();
+                    }
+                }
+                else
+                {
+                    if (bytes.size() <= send_stall::step)
+                    {
+                        co_await stream.write_all(pace::as_bytes(bytes));
+                    }
+                    else
+                    {
+                        co_await write_watched(stream, bytes, {}, stall);
+                    }
                 }
             }
-            else
+            catch (const std::system_error&)
             {
-                co_await stream.write_all(pace::as_bytes(bytes));
+                stall.end();
+                throw;
             }
-            write_deadline.check();
+            stall.end();
         },
         [&](std::optional<response> metadata) -> task<tunnel>
         {
@@ -2048,11 +2457,18 @@ task<bool> serve_stream(
             if (metadata)
             {
                 const auto encoded = encode_switch(*metadata, connect);
-                write_deadline.start(stream, write_timeout, write_stop ? &*write_stop : nullptr);
                 committed = true;
-                co_await pace::write(stream, encoded);
-                write_deadline.check();
-                write_deadline.pause();
+                stall.begin();
+                try
+                {
+                    co_await pace::write(stream, encoded);
+                }
+                catch (const std::system_error&)
+                {
+                    stall.end();
+                    throw;
+                }
+                stall.end();
             }
             raw.emplace(stream, pending);
             committed = true;
@@ -2080,13 +2496,14 @@ task<bool> serve_stream(
             return write_informational(stream, metadata, informational, http10);
         }
     );
-    auto work = handle(std::move(incoming.message), reader, writer);
-    if (write_stop)
+    co_await handle(std::move(incoming.message), reader, writer);
+    if (raw)
     {
-        work = task_access::bind(std::move(work), write_stop->token());
+        co_return false;
     }
-    co_await std::move(work);
-    if (raw || !stream.is_open())
+    // A handler may have swallowed the failure of a write that the send timeout ended.
+    stall.check();
+    if (!stream.is_open())
     {
         co_return false;
     }
@@ -2098,14 +2515,21 @@ task<bool> serve_stream(
     {
         throw std::logic_error("incomplete streamed response");
     }
-    write_deadline.check();
     if (chunked && !suppress)
     {
         auto end = encode_chunks({}, trailers);
-        co_await stream.write_all(pace::as_bytes(end));
-        write_deadline.check();
+        stall.begin();
+        try
+        {
+            co_await stream.write_all(pace::as_bytes(end));
+        }
+        catch (const std::system_error&)
+        {
+            stall.end();
+            throw;
+        }
+        stall.end();
     }
-    write_deadline.pause();
     if (!keep_alive || !cursor.finished())
     {
         co_await close_after_response(stream, !cursor.finished());
@@ -2121,8 +2545,7 @@ task<bool> forward_bodyless(
     parsed_request& incoming,
     response& reply,
     bool keep_alive,
-    const server_options& options,
-    phase_deadline& write_wait,
+    send_stall& stall,
     const drain_signal* drain,
     bool& committed,
     socket_deadline& socket_wait,
@@ -2143,7 +2566,7 @@ task<bool> forward_bodyless(
     if (reply.trailers.empty())
     {
         reply.chunked = false;
-        auto writing = write_response(stream, reply, keep_alive, head, false, options, write_wait, &outgoing_head);
+        auto writing = write_response(stream, reply, keep_alive, head, false, stall, &outgoing_head);
         if constexpr (std::is_same_v<Transport, tcp::stream>)
         {
             co_await socket_wait.run(stream, std::move(writing));
@@ -2160,23 +2583,44 @@ task<bool> forward_bodyless(
         auto trailers = std::exchange(reply.trailers, {});
         reply.chunked = false;
         response_buffer encoded;
-        encode_response(encoded.bytes, reply, keep_alive, head, false, {}, true);
-        co_await stream.write_all(pace::as_bytes(outgoing_head.finish(encoded.bytes)));
-        if (!head && reply.status != 204 && reply.status != 205 && reply.status != 304)
+        encode_response(
+            encoded.bytes,
+            reply,
+            keep_alive,
+            head,
+            false,
+            {},
+            true,
+            false,
+            !outgoing_head.accepted || !outgoing_head.dated
+        );
+        stall.begin();
+        try
         {
-            std::string_view remaining = body;
-            while (!remaining.empty())
+            co_await stream.write_all(pace::as_bytes(outgoing_head.finish(encoded.bytes)));
+            if (!head && reply.status != 204 && reply.status != 205 && reply.status != 304)
             {
-                const auto chunk = remaining.substr(0, 16384);
-                encoded.bytes.clear();
-                append_chunk(encoded.bytes, chunk);
-                co_await stream.write_all(pace::as_bytes(encoded.bytes));
-                remaining.remove_prefix(chunk.size());
+                std::string_view remaining = body;
+                while (!remaining.empty())
+                {
+                    stall.progress();
+                    const auto chunk = remaining.substr(0, 16384);
+                    encoded.bytes.clear();
+                    append_chunk(encoded.bytes, chunk);
+                    co_await stream.write_all(pace::as_bytes(encoded.bytes));
+                    remaining.remove_prefix(chunk.size());
+                }
+                (void)trailer_declaration(trailers);
+                auto end = encode_chunks({}, trailers);
+                co_await stream.write_all(pace::as_bytes(end));
             }
-            (void)trailer_declaration(trailers);
-            auto end = encode_chunks({}, trailers);
-            co_await stream.write_all(pace::as_bytes(end));
         }
+        catch (const std::system_error&)
+        {
+            stall.end();
+            throw;
+        }
+        stall.end();
     }
     if (!keep_alive)
     {
@@ -2239,7 +2683,8 @@ task<void> process_connection(
     // Per-connection deadlines: the request (head, admission and body) and the wait for each head.
     phase_deadline deadline;
     phase_deadline head_wait;
-    phase_deadline write_wait;
+    send_stall stall;
+    stall.watch(stream, options.send_timeout);
     // A graceful stop closes a kept-alive connection while it waits for its next request with nothing of one
     // received. The first request of a new connection may already be on its way; the first-head deadline bounds it.
     bool idle = false;
@@ -2411,8 +2856,7 @@ task<void> process_connection(
                         {
                             if (gather_body<Transport> && !http10 && !message.chunked
                                 && !incoming.frame.length.value_or(0) && message.method != "CONNECT"
-                                && message.header("Upgrade").empty() && !options.write_timeout
-                                && !bounds.max_streamed_body_bytes)
+                                && message.header("Upgrade").empty() && !bounds.max_streamed_body_bytes)
                             {
                                 if (const auto* proxy = route->template target<http::proxy_route>())
                                 {
@@ -2424,8 +2868,7 @@ task<void> process_connection(
                                             incoming,
                                             outgoing,
                                             message.keep_alive && count + 1 < bounds.max_requests_per_connection,
-                                            options,
-                                            write_wait,
+                                            stall,
                                             drain,
                                             committed,
                                             *socket_wait,
@@ -2452,7 +2895,7 @@ task<void> process_connection(
                                     message.keep_alive && count + 1 < bounds.max_requests_per_connection,
                                     committed,
                                     deadline,
-                                    options.write_timeout,
+                                    stall,
                                     drain
                                 ))
                             {
@@ -2482,16 +2925,18 @@ task<void> process_connection(
                         }
                     }
                 }
-                if (message.method == "CONNECT" || !message.header("Upgrade").empty()
-                    || std::ranges::any_of(
-                        incoming.frame.connection_fields,
-                        [](const auto& field) { return iequals(field, "upgrade"); }
-                    ))
+                // A buffered route does not switch protocols: CONNECT is refused, and an Upgrade request is answered
+                // over HTTP/1.1 as if it had not asked (RFC 9110 section 7.8), on a connection that then closes.
+                if (message.method == "CONNECT")
                 {
                     throw parse_failure{501};
                 }
                 if (!consume_buffered_body(pending, incoming.frame, selected_bounds, message.body))
                 {
+                    if (incoming.frame.expect_continue && pending.empty())
+                    {
+                        co_await stream.write_all(pace::as_bytes(continue_response));
+                    }
                     co_await read_body(
                         stream,
                         pending,
@@ -2518,7 +2963,8 @@ task<void> process_connection(
         }
         else if (!rejected)
         {
-            keep_alive = incoming.message.keep_alive && count + 1 < bounds.max_requests_per_connection;
+            keep_alive = incoming.message.keep_alive && count + 1 < bounds.max_requests_per_connection
+                         && !incoming.frame.upgrade;
             try
             {
                 // This connection keeps `handle` and the request alive until the response is back.
@@ -2543,7 +2989,7 @@ task<void> process_connection(
                 keep_alive = false;
             }
         }
-        if (!co_await write_response(stream, outgoing, keep_alive, head_request, http10, options, write_wait))
+        if (!co_await write_response(stream, outgoing, keep_alive, head_request, http10, stall))
         {
             co_return;
         }
