@@ -1,6 +1,17 @@
 # Changelog
 
-## Unreleased
+## 1.0.0 — 2026-12-08
+
+PACE 1.0.0 freezes the source API that 1.0.0-rc.1 introduced: code written against it keeps compiling in every
+1.x release. Since rc.1, a whole-project audit closed its findings before the freeze. Servers now time out
+clients that stop reading (`send_timeout` on HTTP/1.1, HTTP/2 and HTTP/3) and can cap their connections. The
+reverse proxy refuses ambiguous paths and survives origins that close pooled connections. A server that asks for
+client certificates must say which ones it trusts, and `load_verify_file` trusts only the file it loads.
+Certificate names match subject alternative names only. Raw descriptors survive close and reuse on epoll and
+kqueue. QUIC hardens multipath, closing state, tokens and send errors. WebSocket messages cost less to receive
+and send. The documentation moves to [pace.tab.homes](https://pace.tab.homes/), and `pace` installs from xmake's
+official repository. Changes that need work when upgrading from a 1.0 pre-release are marked **Breaking** below
+and listed in the [migration guide](docs/migration/0.6-to-1.0.md#since-100-beta3-the-api-freeze).
 
 - The reverse proxy answers 400 for a path with a `.` or `..` segment (also spelled `%2e`, or followed by a
   `;parameter`), an encoded slash, backslash or NUL (`%2f`, `%5c`, `%00`), a raw backslash, a `%u` escape or
