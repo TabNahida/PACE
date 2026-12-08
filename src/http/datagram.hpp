@@ -160,9 +160,20 @@ struct datagram_access
         capsule_parser::type_filter accepts,
         std::function<void(std::uint64_t, std::string)> observer
     );
-    // Until observe() installs an observer, keep every capsule other than DATAGRAM (at most 8) for it: the session
-    // that will read them starts after the connection may already have read some.
-    static void hold_capsules(detail::datagram_inbox& inbox);
+    // Until observe() installs an observer, keep the capsules `accepts` selects (at most 8; more fail the tunnel) for
+    // it: the session that will read them starts after the connection may already have read some.
+    static void hold_capsules(detail::datagram_inbox& inbox, capsule_parser::type_filter accepts);
+    // What receive_any() found: a datagram, the end of the tunnel (`ended`), or neither when an observed capsule
+    // arrived first.
+    struct received
+    {
+        std::optional<std::vector<std::byte>> datagram;
+        bool ended = false;
+    };
+
+    // receive() that also returns after an observed capsule on the Capsule Protocol path, so that a caller waiting
+    // for configuration capsules is not held until the next datagram.
+    static task<received> receive_any(datagram_tunnel& tunnel);
     // Writes one capsule reliably, after a DATAGRAM capsule that is being written.
     static task<void> send_capsule(datagram_tunnel& tunnel, std::uint64_t type, std::string_view value);
     // Ends the sending direction of the tunnel's stream.

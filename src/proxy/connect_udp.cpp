@@ -126,10 +126,10 @@ std::optional<address> decode_target(std::string_view encoded, std::string_view 
 
 } // namespace
 
-bool has_connect_udp_upgrade(const http::header_map& headers)
+bool has_upgrade_token(const http::header_map& headers, std::string_view token)
 {
     const auto* upgrade = headers.find("Upgrade");
-    if (upgrade == headers.end() || !ascii::iequals(upgrade->value, "connect-udp")
+    if (upgrade == headers.end() || !ascii::iequals(upgrade->value, token)
         || std::find_if(
                upgrade + 1,
                headers.end(),

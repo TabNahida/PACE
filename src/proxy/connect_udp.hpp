@@ -6,7 +6,13 @@
 
 namespace pace::proxy
 {
-bool has_connect_udp_upgrade(const http::header_map& headers);
+// Whether an HTTP/1.1 head upgrades to `token`: one Upgrade field with exactly that token, and Connection: upgrade.
+bool has_upgrade_token(const http::header_map& headers, std::string_view token);
+
+inline bool has_connect_udp_upgrade(const http::header_map& headers)
+{
+    return has_upgrade_token(headers, "connect-udp");
+}
 
 inline constexpr std::size_t udp_payload_limit = 65507;
 

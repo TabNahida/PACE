@@ -34,6 +34,13 @@ inline constexpr std::uint64_t requirements_not_met = 0x212c0d48;
 inline constexpr std::size_t stream_backlog = 64;
 inline constexpr std::size_t early_stream_limit = 16;
 
+// The capsules a session reads from its CONNECT stream: DATAGRAM, WT_CLOSE_SESSION, WT_DRAIN_SESSION and the
+// flow-control capsules (sections 5 and 6).
+inline bool session_capsule(std::uint64_t type) noexcept
+{
+    return type == 0 || type == 0x2843 || type == 0x78ae || (type >= 0x190b4d3d && type <= 0x190b4d44);
+}
+
 // The upgrade token of draft 15 and later, and the one of the earlier drafts that servers still accept.
 inline bool is_protocol(std::string_view token) noexcept
 {

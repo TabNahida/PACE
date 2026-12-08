@@ -1,6 +1,7 @@
 #pragma once
 
 #include "http/capsule.hpp"
+#include "http3/webtransport.hpp"
 
 #include <cstdint>
 #include <optional>
@@ -31,11 +32,7 @@ inline constexpr std::uint64_t first_application_error = 0x52e4a40fa8db;
 inline constexpr std::uint64_t last_application_error = 0x52e5ac983162;
 
 // The capsule types a session reads; DATAGRAM is handled by the tunnel.
-inline bool session_capsule(std::uint64_t type) noexcept
-{
-    return type == http::datagram_capsule || type == close_session || type == drain_session
-           || (type >= max_data && type <= streams_blocked_uni);
-}
+using http3::webtransport_wire::session_capsule;
 
 // The HTTP/3 code for application code `code`, skipping the reserved code points 0x1f * N + 0x21 (section 4.4).
 inline constexpr std::uint64_t to_http3_error(std::uint32_t code) noexcept

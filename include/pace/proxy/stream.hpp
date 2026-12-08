@@ -61,6 +61,7 @@ public:
 private:
     friend class chain;
     friend class udp_association;
+    friend struct datagram_route;
     friend struct detail::stream_access;
     friend struct pace::relay_access;
     template <byte_stream Transport>

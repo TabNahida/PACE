@@ -13,6 +13,8 @@ struct datagram_tunnel::state
     std::shared_ptr<detail::datagram_inbox> inbox;
     capsule_parser parser;
     std::function<void(std::uint64_t, std::string)> on_capsule;
+    // An observed capsule arrived since receive_any() last looked, which returns then (`interruptible`).
+    bool capsule_seen = false, interruptible = false;
     std::deque<std::vector<std::byte>> pending;
     // Received datagrams discarded because 16 were already pending (HTTP Datagrams are unreliable).
     std::uint64_t dropped = 0;
@@ -41,6 +43,11 @@ struct datagram_tunnel::state
 
 namespace
 {
+// Ends a receive_any() that found an observed capsule before a datagram.
+struct capsule_arrived : std::exception
+{
+};
+
 class pending_operation
 {
 public:
@@ -174,7 +181,7 @@ task<std::optional<std::vector<std::byte>>> datagram_tunnel::receive()
         co_return std::nullopt;
     }
     std::array<char, 2048> buffer{};
-    while (state_->pending.empty())
+    while (state_->pending.empty() && !(state_->interruptible && state_->capsule_seen))
     {
         const auto count = co_await state_->stream.read_some(as_writable_bytes(std::span(buffer)));
         if (!count)
@@ -202,6 +209,7 @@ task<std::optional<std::vector<std::byte>>> datagram_tunnel::receive()
                         if (state_->on_capsule)
                         {
                             state_->on_capsule(type, std::move(bytes));
+                            state_->capsule_seen = true;
                         }
                     }
                     else if (state_->pending.size() < 16)
@@ -222,9 +230,40 @@ task<std::optional<std::vector<std::byte>>> datagram_tunnel::receive()
             throw;
         }
     }
+    if (state_->pending.empty())
+    {
+        // receive_any(): an observed capsule arrived first.
+        throw capsule_arrived{};
+    }
     auto value = std::move(state_->pending.front());
     state_->pending.pop_front();
     co_return value;
+}
+
+task<datagram_access::received> datagram_access::receive_any(datagram_tunnel& tunnel)
+{
+    auto* state = tunnel.state_.get();
+    if (!state || state->inbox)
+    {
+        auto datagram = co_await tunnel.receive();
+        const bool ended = !datagram;
+        co_return received{std::move(datagram), ended};
+    }
+    state->capsule_seen = false;
+    state->interruptible = true;
+    try
+    {
+        auto datagram = co_await tunnel.receive();
+        state->interruptible = false;
+        const bool ended = !datagram;
+        co_return received{std::move(datagram), ended};
+    }
+    catch (const capsule_arrived&)
+    {
+        state->interruptible = false;
+        state->capsule_seen = false;
+    }
+    co_return received{};
 }
 
 void datagram_tunnel::close() noexcept
@@ -317,9 +356,9 @@ void datagram_access::observe(
     }
 }
 
-void datagram_access::hold_capsules(detail::datagram_inbox& inbox)
+void datagram_access::hold_capsules(detail::datagram_inbox& inbox, capsule_parser::type_filter accepts)
 {
-    inbox.parser.accept([](std::uint64_t) { return true; });
+    inbox.parser.accept(accepts);
     inbox.on_capsule = [&inbox](std::uint64_t type, std::string value)
     {
         if (inbox.held_capsules.size() == 8)

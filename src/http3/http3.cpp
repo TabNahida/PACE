@@ -322,7 +322,7 @@ struct session
             bridge->draining = true;
         }
         inbox.session_bridge = bridge;
-        http::datagram_access::hold_capsules(inbox);
+        http::datagram_access::hold_capsules(inbox, webtransport_wire::session_capsule);
         const auto session = static_cast<std::uint64_t>(id);
         for (auto it = early_streams.begin(); it != early_streams.end();)
         {
@@ -2942,6 +2942,15 @@ struct connection::impl : http::pool_connection
         if (datagrams)
         {
             job->flow->datagrams = std::make_shared<http::detail::datagram_inbox>(self->io);
+            if (job->outgoing.connect_protocol == "connect-ip")
+            {
+                // ADDRESS_ASSIGN and ROUTE_ADVERTISEMENT follow the response at once (RFC 9484 section 4.7): keep
+                // them for the tunnel, which observes capsules only after open_datagrams returns.
+                http::datagram_access::hold_capsules(
+                    *job->flow->datagrams,
+                    [](std::uint64_t type) { return type >= 1 && type <= 3; }
+                );
+            }
         }
         self->jobs.push_back(job);
         ++self->issued;

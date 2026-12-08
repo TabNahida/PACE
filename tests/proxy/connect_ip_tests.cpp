@@ -1,0 +1,540 @@
+#include <pace/pace.hpp>
+#include "proxy/ip_wire.hpp"
+#include "support/connect_udp.hpp"
+#include "support/pace_test.hpp"
+
+#include <array>
+#include <string>
+#include <vector>
+
+namespace
+{
+using namespace pace;
+using namespace std::chrono_literals;
+using pace::test::require;
+using pace::test::connect_udp::quic_configs;
+
+std::array<std::uint8_t, 16> v4(std::uint8_t a, std::uint8_t b, std::uint8_t c, std::uint8_t d)
+{
+    return {a, b, c, d};
+}
+
+proxy::ip_prefix prefix(std::string_view text)
+{
+    auto parsed = proxy::ip_prefix::parse(text);
+    require(parsed.has_value(), std::string(text));
+    return *parsed;
+}
+
+// An IPv4 packet of `protocol` with a valid header checksum and `payload` after the header.
+std::vector<std::byte> ipv4_packet(
+    const std::array<std::uint8_t, 16>& source,
+    const std::array<std::uint8_t, 16>& destination,
+    std::uint8_t protocol = 17,
+    std::string_view payload = "12345678data"
+)
+{
+    std::vector<std::uint8_t> bytes(20 + payload.size());
+    bytes[0] = 0x45;
+    bytes[2] = static_cast<std::uint8_t>(bytes.size() >> 8);
+    bytes[3] = static_cast<std::uint8_t>(bytes.size());
+    bytes[8] = 64;
+    bytes[9] = protocol;
+    std::copy_n(source.begin(), 4, bytes.begin() + 12);
+    std::copy_n(destination.begin(), 4, bytes.begin() + 16);
+    const auto sum = proxy::ip_wire::checksum_finish(proxy::ip_wire::checksum_add(0, std::span(bytes).first(20)));
+    bytes[10] = static_cast<std::uint8_t>(sum >> 8);
+    bytes[11] = static_cast<std::uint8_t>(sum);
+    std::copy(payload.begin(), payload.end(), bytes.begin() + 20);
+    std::vector<std::byte> packet(bytes.size());
+    std::copy_n(reinterpret_cast<const std::byte*>(bytes.data()), bytes.size(), packet.data());
+    return packet;
+}
+
+std::vector<std::byte> ipv6_packet(
+    const std::array<std::uint8_t, 16>& source,
+    const std::array<std::uint8_t, 16>& destination,
+    std::vector<std::uint8_t> extensions,
+    std::uint8_t first_header,
+    std::string_view payload = "payload!"
+)
+{
+    std::vector<std::uint8_t> bytes(40);
+    bytes[0] = 0x60;
+    const auto length = extensions.size() + payload.size();
+    bytes[4] = static_cast<std::uint8_t>(length >> 8);
+    bytes[5] = static_cast<std::uint8_t>(length);
+    bytes[6] = first_header;
+    bytes[7] = 64;
+    std::copy(source.begin(), source.end(), bytes.begin() + 8);
+    std::copy(destination.begin(), destination.end(), bytes.begin() + 24);
+    bytes.insert(bytes.end(), extensions.begin(), extensions.end());
+    bytes.insert(bytes.end(), payload.begin(), payload.end());
+    std::vector<std::byte> packet(bytes.size());
+    std::copy_n(reinterpret_cast<const std::byte*>(bytes.data()), bytes.size(), packet.data());
+    return packet;
+}
+
+// The same packet with source and destination exchanged and the checksum recomputed.
+std::vector<std::byte> reflect(std::vector<std::byte> packet)
+{
+    auto* bytes = reinterpret_cast<std::uint8_t*>(packet.data());
+    std::swap_ranges(bytes + 12, bytes + 16, bytes + 16);
+    bytes[10] = bytes[11] = 0;
+    const auto sum = proxy::ip_wire::checksum_finish(proxy::ip_wire::checksum_add(0, std::span(bytes, 20)));
+    bytes[10] = static_cast<std::uint8_t>(sum >> 8);
+    bytes[11] = static_cast<std::uint8_t>(sum);
+    return packet;
+}
+} // namespace
+
+TEST_CASE("CONNECT-IP capsules round-trip and reject malformed values")
+{
+    namespace wire = proxy::ip_wire;
+    const std::vector<proxy::ip_assignment> assigned{{0, prefix("192.0.2.2")}, {7, prefix("2001:db8::/64")}};
+    CHECK(wire::parse_assign(wire::encode_assign(assigned)) == assigned);
+    CHECK(wire::parse_assign("") == std::vector<proxy::ip_assignment>{});
+    const std::vector<proxy::ip_address_request> requested{{1, prefix("0.0.0.0/32")}, {2, prefix("::/64")}};
+    CHECK(wire::parse_request(wire::encode_request(requested)) == requested);
+    std::vector<proxy::ip_route> routes{
+        proxy::ip_route::from_prefix(prefix("198.51.100.0/24")),
+        proxy::ip_route::from_prefix(prefix("203.0.113.0/24"), 17),
+        proxy::ip_route::from_prefix(prefix("2001:db8:1::/48"))
+    };
+    CHECK(wire::parse_routes(wire::encode_routes(routes)) == routes);
+    CHECK(routes[0].end == v4(198, 51, 100, 255));
+
+    // Malformed entries: a version other than 4 or 6, a prefix longer than the address, host bits, truncation.
+    auto bad_version = wire::encode_assign({{0, prefix("192.0.2.2")}});
+    bad_version[1] = 5;
+    CHECK_FALSE(wire::parse_assign(bad_version));
+    auto long_prefix = wire::encode_assign({{0, prefix("192.0.2.2")}});
+    long_prefix.back() = 33;
+    CHECK_FALSE(wire::parse_assign(long_prefix));
+    proxy::ip_prefix host_bits = prefix("192.0.2.0/24");
+    host_bits.address[3] = 1;
+    CHECK_FALSE(wire::parse_assign(wire::encode_assign({{0, host_bits}})));
+    CHECK_FALSE(wire::parse_assign(wire::encode_assign(assigned).substr(0, 5)));
+    // An ADDRESS_REQUEST needs one entry, nonzero IDs, each once.
+    CHECK_FALSE(wire::parse_request(""));
+    CHECK_FALSE(wire::parse_request(wire::encode_request({{0, prefix("0.0.0.0/32")}})));
+    CHECK_FALSE(wire::parse_request(wire::encode_request({{3, prefix("0.0.0.0/32")}, {3, prefix("::/128")}})));
+    // Routes: start after end, out of order, overlapping for one protocol, or all-protocol overlapping specific.
+    auto reversed = proxy::ip_route::from_prefix(prefix("198.51.100.0/24"));
+    std::swap(reversed.start, reversed.end);
+    CHECK_FALSE(wire::parse_routes(wire::encode_routes({reversed})));
+    CHECK_FALSE(wire::parse_routes(wire::encode_routes({routes[2], routes[0]})));
+    CHECK_FALSE(wire::parse_routes(wire::encode_routes(
+        {proxy::ip_route::from_prefix(prefix("198.51.100.0/24")), proxy::ip_route::from_prefix(prefix("198.51.100.128/25"))}
+    )));
+    CHECK_FALSE(wire::parse_routes(wire::encode_routes(
+        {proxy::ip_route::from_prefix(prefix("198.51.100.0/24")), proxy::ip_route::from_prefix(prefix("198.51.100.7"), 6)}
+    )));
+    CHECK(wire::parse_routes(wire::encode_routes(
+        {proxy::ip_route::from_prefix(prefix("198.51.100.0/25")), proxy::ip_route::from_prefix(prefix("198.51.100.128/25"), 6)}
+    )));
+    CHECK_FALSE(wire::parse_routes(wire::encode_routes(routes).substr(1)));
+}
+
+TEST_CASE("CONNECT-IP prefixes and URI templates")
+{
+    const auto parsed = prefix("2001:db8::/32");
+    CHECK(parsed.version == 6);
+    CHECK(parsed.length == 32);
+    CHECK(parsed.to_string() == "2001:db8::/32");
+    CHECK(prefix("192.0.2.1").to_string() == "192.0.2.1/32");
+    CHECK_FALSE(proxy::ip_prefix::parse("192.0.2.1/24"));
+    CHECK_FALSE(proxy::ip_prefix::parse("192.0.2.0/33"));
+    CHECK_FALSE(proxy::ip_prefix::parse("192.0.2.0/"));
+    CHECK_FALSE(proxy::ip_prefix::parse("example.com"));
+    const std::array<std::uint8_t, 4> inside{198, 51, 100, 77};
+    const std::array<std::uint8_t, 4> outside{198, 51, 101, 77};
+    CHECK(prefix("198.51.100.0/24").contains(inside));
+    CHECK_FALSE(prefix("198.51.100.0/24").contains(outside));
+    CHECK(prefix("198.51.100.64/26").contains(inside));
+    CHECK(prefix("0.0.0.0/0").contains(outside));
+
+    const proxy::connect_ip_template uri;
+    CHECK(uri.expand({}) == "/.well-known/masque/ip/*/*/");
+    CHECK(uri.expand({"2001:db8::/32", 17}) == "/.well-known/masque/ip/2001%3Adb8%3A%3A%2F32/17/");
+    CHECK(uri.parse("/.well-known/masque/ip/2001%3adb8%3A%3A%2f32/17/") == proxy::ip_scope{"2001:db8::/32", 17});
+    CHECK(uri.parse("/.well-known/masque/ip/example.com/*/") == proxy::ip_scope{"example.com", {}});
+    CHECK(uri.parse("/.well-known/masque/ip/192.0.2.7/6/") == proxy::ip_scope{"192.0.2.7", 6});
+    CHECK_FALSE(uri.parse("/.well-known/masque/ip/192.0.2.7%2F24/*/")); // host bits
+    CHECK_FALSE(uri.parse("/.well-known/masque/ip/*/256/"));
+    CHECK_FALSE(uri.parse("/.well-known/masque/ip/*/-1/"));
+    CHECK_FALSE(uri.parse("/.well-known/masque/ip/fe80%3A%3A1%2525eth0/*/")); // a zone identifier
+    CHECK_FALSE(uri.parse("/.well-known/masque/ip/a/b/c/"));
+    CHECK_FALSE(uri.parse("/.well-known/masque/udp/*/*/"));
+    CHECK_THROWS_AS(uri.expand({"bad name!", {}}), std::invalid_argument);
+
+    const proxy::connect_ip_template query("/vpn?t={target}&p={ipproto}");
+    CHECK(query.expand({"192.0.2.0/24", 1}) == "/vpn?t=192.0.2.0%2F24&p=1");
+    CHECK(query.parse("/vpn?t=192.0.2.0%2F24&p=1") == proxy::ip_scope{"192.0.2.0/24", 1});
+    const proxy::connect_ip_template fixed("/vpn");
+    CHECK(fixed.parse("/vpn") == proxy::ip_scope{});
+    CHECK_THROWS_AS(fixed.expand({"192.0.2.1", {}}), std::invalid_argument);
+    CHECK_THROWS_AS(proxy::connect_ip_template("/ip/{target}{ipproto}"), std::invalid_argument);
+    CHECK_THROWS_AS(proxy::connect_ip_template("/ip/{target}/{other}"), std::invalid_argument);
+    CHECK_THROWS_AS(proxy::connect_ip_template("relative"), std::invalid_argument);
+}
+
+TEST_CASE("CONNECT-IP reads IP headers and builds ICMP errors")
+{
+    namespace wire = proxy::ip_wire;
+    const auto packet = ipv4_packet(v4(192, 0, 2, 2), v4(198, 51, 100, 7));
+    const auto info = wire::parse_packet(packet);
+    REQUIRE(info);
+    CHECK(info->version == 4);
+    CHECK(info->protocol == 17);
+    CHECK(info->source == v4(192, 0, 2, 2));
+    CHECK_FALSE(info->icmp_error);
+    auto corrupt = packet;
+    corrupt[10] ^= std::byte{1};
+    CHECK_FALSE(wire::parse_packet(corrupt));
+    auto longer = packet;
+    longer.push_back(std::byte{0});
+    CHECK_FALSE(wire::parse_packet(longer));
+    CHECK_FALSE(wire::parse_packet(std::span(packet).first(19)));
+    CHECK_FALSE(wire::parse_packet({}));
+
+    std::array<std::uint8_t, 16> a{0x20, 0x01, 0x0d, 0xb8};
+    std::array<std::uint8_t, 16> b = a;
+    a[15] = 1;
+    b[15] = 2;
+    // Hop-by-hop options, then a first fragment, then UDP.
+    const auto v6 = ipv6_packet(a, b, {44, 0, 0, 0, 0, 0, 0, 0, 17, 0, 0, 1, 0, 0, 0, 1}, 0);
+    const auto info6 = wire::parse_packet(v6);
+    REQUIRE(info6);
+    CHECK(info6->protocol == 17);
+    CHECK_FALSE(info6->later_fragment);
+    // A later fragment: its upper-layer header is elsewhere.
+    const auto later = wire::parse_packet(ipv6_packet(a, b, {17, 0, 0, 8, 0, 0, 0, 1}, 44));
+    REQUIRE(later);
+    CHECK(later->later_fragment);
+    CHECK_FALSE(wire::parse_packet(ipv6_packet(a, b, {17, 9}, 0))); // truncated extension header
+    const auto icmp6 = wire::parse_packet(ipv6_packet(a, b, {}, 58, std::string("\x01\x00\x00\x00", 4)));
+    REQUIRE(icmp6);
+    CHECK(icmp6->icmp_error);
+
+    // A Destination Unreachable about `packet`, which parses and carries valid checksums.
+    const auto error = wire::icmp_error(*info, packet, v4(198, 51, 100, 7), 13);
+    const auto error_info = wire::parse_packet(error);
+    REQUIRE(error_info);
+    CHECK(error_info->protocol == 1);
+    CHECK(error_info->icmp_error);
+    CHECK(error_info->destination == v4(192, 0, 2, 2));
+    const std::span bytes(reinterpret_cast<const std::uint8_t*>(error.data()), error.size());
+    CHECK(bytes[20] == 3);
+    CHECK(bytes[21] == 13);
+    CHECK(wire::checksum_finish(wire::checksum_add(0, bytes.subspan(20))) == 0);
+    const auto too_big = wire::icmp_error(*info6, v6, b, 0, 1280);
+    const std::span big(reinterpret_cast<const std::uint8_t*>(too_big.data()), too_big.size());
+    CHECK(big[40] == 2);
+    CHECK(wire::parse_packet(too_big));
+    std::uint32_t sum = wire::checksum_add(0, big.subspan(8, 32));
+    sum += static_cast<std::uint32_t>(big.size() - 40) + 58;
+    CHECK(wire::checksum_finish(wire::checksum_add(sum, big.subspan(40))) == 0);
+}
+
+namespace
+{
+// The proxy side of the end-to-end tests: assign 192.0.2.2 and 2001:db8::2, advertise 198.51.100.0/24 and
+// 2001:db8:1::/48, then answer every packet with its source and destination exchanged.
+proxy::connect_ip_options reflector(std::string& user)
+{
+    proxy::connect_ip_options options;
+    options.max_sessions = 1;
+    options.authenticate = [](const http::request& req) -> std::optional<std::string>
+    {
+        if (req.header("Proxy-Authorization") == "Basic dTpw")
+        {
+            return "alice";
+        }
+        return {};
+    };
+    options.authorize = [](const proxy::ip_access_request& request)
+    { return request.user == "alice" && request.scope.target != "192.0.2.99"; };
+    options.handle = [&user](proxy::ip_tunnel& tunnel) -> task<void>
+    {
+        user = tunnel.user();
+        co_await tunnel.assign({{0, prefix("192.0.2.2")}, {0, prefix("2001:db8::2")}});
+        co_await tunnel.advertise(
+            {proxy::ip_route::from_prefix(prefix("2001:db8:1::/48")),
+             proxy::ip_route::from_prefix(prefix("198.51.100.0/24"))}
+        );
+        while (auto packet = co_await tunnel.receive())
+        {
+            const auto result = co_await tunnel.send(reflect(std::move(*packet)));
+            require(result == proxy::ip_send_result::sent, "the proxy could not answer");
+        }
+    };
+    return options;
+}
+
+task<void> exercise_ip(proxy::chain& route, const std::string& user)
+{
+    auto tunnel = co_await route.connect_ip({"198.51.100.0/24", 17});
+    while (tunnel.local_addresses().empty() || tunnel.routes().empty())
+    {
+        co_await tunnel.wait_for_configuration();
+    }
+    require(tunnel.local_addresses().size() == 2, "assigned addresses");
+    require(tunnel.routes().size() == 2 && tunnel.routes()[0].version == 4, "advertised routes in order");
+    require(tunnel.max_packet_size() >= 1280, "tunnel MTU");
+
+    const auto packet = ipv4_packet(v4(192, 0, 2, 2), v4(198, 51, 100, 7));
+    require(co_await tunnel.send(packet) == proxy::ip_send_result::sent, "send a packet");
+    const auto answer = co_await tunnel.receive();
+    require(answer && *answer == reflect(packet), "the proxy reflected the packet");
+    require(user == "alice", "authenticated identity");
+
+    // This end refuses what it may not send: an unassigned source, no route, or outside the scope.
+    require(
+        co_await tunnel.send(ipv4_packet(v4(192, 0, 2, 3), v4(198, 51, 100, 7))) == proxy::ip_send_result::rejected,
+        "unassigned source"
+    );
+    require(
+        co_await tunnel.send(ipv4_packet(v4(192, 0, 2, 2), v4(203, 0, 113, 1))) == proxy::ip_send_result::rejected,
+        "no route"
+    );
+    require(
+        co_await tunnel.send(ipv4_packet(v4(192, 0, 2, 2), v4(198, 51, 100, 7), 6)) == proxy::ip_send_result::rejected,
+        "protocol outside the scope"
+    );
+    std::vector<std::byte> garbage(40, std::byte{0x45});
+    require(co_await tunnel.send(garbage) == proxy::ip_send_result::rejected, "malformed packet");
+    // Over QUIC DATAGRAM frames the path MTU limits packets; capsules carry any IPv4 packet.
+    if (tunnel.max_packet_size() < 65000)
+    {
+        const std::string big(tunnel.max_packet_size(), 'x');
+        require(
+            co_await tunnel.send(ipv4_packet(v4(192, 0, 2, 2), v4(198, 51, 100, 7), 17, big))
+                == proxy::ip_send_result::too_big,
+            "oversized packet"
+        );
+    }
+    // ICMP is allowed whatever the scope's protocol.
+    const std::string echo_request("\x08\x00\xf7\xff\x00\x00\x00\x00", 8);
+    require(
+        co_await tunnel.send(ipv4_packet(v4(192, 0, 2, 2), v4(198, 51, 100, 9), 1, echo_request))
+            == proxy::ip_send_result::sent,
+        "ICMP inside the scope"
+    );
+    require((co_await tunnel.receive()).has_value(), "ICMP reflected");
+
+    // Policy: the scope's target is refused, the tunnel limit (1) is reached.
+    for (const auto& [scope, status] : std::vector<std::pair<proxy::ip_scope, std::string>>{
+             {{"192.0.2.99", {}}, "403"},
+             {{"*", {}}, "503"},
+         })
+    {
+        try
+        {
+            (void)co_await route.connect_ip(scope);
+            throw test::failure("CONNECT-IP succeeded instead of returning " + status);
+        }
+        catch (const std::system_error& error)
+        {
+            require(std::string_view(error.what()).find(status) != std::string_view::npos, error.what());
+        }
+    }
+    tunnel.close();
+}
+
+template <class Serve>
+void run_over(std::string_view alpn, Serve serve)
+{
+    pace::run(
+        [&](io_context& io) -> task<void>
+        {
+            auto listener = tcp::listen(io, {"127.0.0.1", 0});
+            const auto certs = test::certificates();
+            tls::config security,
+                trust{.trust = std::make_shared<pace::crypto::trust_store>(pace::crypto::trust_roots::none)};
+            pace::tls::use_certificate_chain(
+                security,
+                (certs / "localhost.pem").string(),
+                (certs / "localhost-key.pem").string()
+            );
+            security.alpn = {std::string(alpn)};
+            pace::tls::load_verify_file(trust, (certs / "ca.pem").string());
+            proxy::chain route({"https://u:p@127.0.0.1:" + std::to_string(listener.local_endpoint().port)});
+            route.trust = &trust;
+            std::string user;
+            http::router routes;
+            routes.mount("/.well-known/masque/ip", proxy::connect_ip(reflector(user)));
+            co_await with_task_group(
+                {.deadline = deadline::after(10s)},
+                [&](task_group& group) -> task<void>
+                {
+                    (void)group.spawn([&] { return serve(listener, security, routes); });
+                    co_await exercise_ip(route, user);
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
+} // namespace
+
+#ifdef PACE_HAS_HTTP1
+TEST_CASE("CONNECT-IP over HTTP/1.1 carries packets in capsules")
+{
+    run_over(
+        "http/1.1",
+        [](tcp::listener& listener, const tls::config& security, const http::router& routes)
+        { return http1::serve(listener, security, routes); }
+    );
+}
+#endif
+
+#if defined(PACE_HAS_HTTP2)
+TEST_CASE("CONNECT-IP over HTTP/2 carries packets in capsules")
+{
+    run_over(
+        "h2",
+        [](tcp::listener& listener, const tls::config& security, const http::router& routes)
+        { return http2::serve(listener, security, routes); }
+    );
+}
+#endif
+
+#ifdef PACE_HAS_HTTP3
+TEST_CASE("CONNECT-IP over HTTP/3 carries packets in QUIC DATAGRAM frames")
+{
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            quic_configs config;
+            quic::listener listener(io, {"127.0.0.1", 0}, config.server);
+            proxy::chain route({"masque://u:p@127.0.0.1:" + std::to_string(listener.local_endpoint().port)});
+            route.quic_trust = &config.client;
+            std::string user;
+            http::router routes;
+            routes.mount("/.well-known/masque/ip", proxy::connect_ip(reflector(user)));
+            co_await with_task_group(
+                {.deadline = deadline::after(10s)},
+                [&](task_group& group) -> task<void>
+                {
+                    (void)group.spawn([&] { return http3::serve(listener, routes); });
+                    co_await exercise_ip(route, user);
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("CONNECT-IP proxies drop invalid packets with ICMP, deny by default and reset malformed capsules")
+{
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            quic_configs config;
+            quic::listener listener(io, {"127.0.0.1", 0}, config.server);
+            http::router routes;
+            std::uint64_t rejected = 0;
+            proxy::connect_ip_options open;
+            open.uri = proxy::connect_ip_template("/open/{target}/{ipproto}/");
+            open.authorize = [](const proxy::ip_access_request&) { return true; };
+            open.handle = [&rejected](proxy::ip_tunnel& tunnel) -> task<void>
+            {
+                co_await tunnel.assign({{0, prefix("192.0.2.2")}});
+                co_await tunnel.advertise({proxy::ip_route::from_prefix(prefix("198.51.100.0/24"))});
+                while (co_await tunnel.receive())
+                {
+                    rejected = tunnel.rejected_incoming();
+                }
+            };
+            routes.mount("/open", proxy::connect_ip(std::move(open)));
+            proxy::connect_ip_options closed;
+            closed.uri = proxy::connect_ip_template("/closed/{target}/{ipproto}/");
+            closed.handle = [](proxy::ip_tunnel&) -> task<void> { co_return; };
+            routes.mount("/closed", proxy::connect_ip(std::move(closed)));
+            CHECK_THROWS_AS(proxy::connect_ip({}), std::invalid_argument);
+
+            co_await with_task_group(
+                {.deadline = deadline::after(10s)},
+                [&](task_group& group) -> task<void>
+                {
+                    (void)group.spawn([&] { return http3::serve(listener, routes); });
+                    auto transport = co_await quic::connect(io, config.client, listener.local_endpoint(), "localhost");
+                    http3::connection client(std::move(transport), "localhost");
+                    const auto request = [](std::string target)
+                    { return http::request{.method = "CONNECT", .target = std::move(target), .connect_protocol = "connect-ip"}; };
+
+                    // Without authenticate or authorize every request is refused.
+                    CHECK_THROWS_AS(co_await client.open_datagrams(request("/closed/*/*/")), std::system_error);
+                    // An invalid scope is a malformed request.
+                    CHECK_THROWS_AS(co_await client.open_datagrams(request("/open/*/300/")), std::system_error);
+
+                    // A raw tunnel sends packets the proxy must refuse; it answers with ICMP.
+                    auto raw = co_await client.open_datagrams(request("/open/198.51.100.0%2F25/17/"));
+                    const auto send = [&](std::vector<std::byte> packet) -> task<void>
+                    {
+                        packet.insert(packet.begin(), std::byte{0});
+                        require(co_await raw.send(packet), "raw send");
+                    };
+                    const auto icmp_code = [&]() -> task<int>
+                    {
+                        auto reply = co_await raw.receive();
+                        require(reply && reply->size() > 22 && (*reply)[0] == std::byte{0}, "ICMP datagram");
+                        const auto info = proxy::ip_wire::parse_packet(std::span(*reply).subspan(1));
+                        require(info && info->protocol == 1 && info->icmp_error, "ICMP error packet");
+                        co_return static_cast<int>((*reply)[22]);
+                    };
+                    co_await send(ipv4_packet(v4(203, 0, 113, 9), v4(198, 51, 100, 7)));
+                    CHECK(co_await icmp_code() == 13); // source not assigned
+                    co_await send(ipv4_packet(v4(192, 0, 2, 2), v4(192, 0, 2, 200)));
+                    CHECK(co_await icmp_code() == 0); // no route
+                    co_await send(ipv4_packet(v4(192, 0, 2, 2), v4(198, 51, 100, 200)));
+                    CHECK(co_await icmp_code() == 13); // outside the scope's target
+                    co_await send(ipv4_packet(v4(192, 0, 2, 2), v4(198, 51, 100, 7), 6));
+                    CHECK(co_await icmp_code() == 13); // outside the scope's protocol
+                    // No ICMP answers an ICMP error, a malformed packet, or another context.
+                    co_await send(proxy::ip_wire::icmp_error(
+                        *proxy::ip_wire::parse_packet(ipv4_packet(v4(198, 51, 100, 7), v4(192, 0, 2, 3))),
+                        ipv4_packet(v4(198, 51, 100, 7), v4(192, 0, 2, 3)),
+                        v4(203, 0, 113, 1),
+                        0
+                    ));
+                    co_await send(std::vector<std::byte>(30, std::byte{0x45}));
+                    std::vector<std::byte> other_context{std::byte{2}, std::byte{0x45}};
+                    require(co_await raw.send(other_context), "context 2");
+                    // A valid packet still goes through; the proxy's handler drops nothing else.
+                    co_await send(ipv4_packet(v4(192, 0, 2, 2), v4(198, 51, 100, 7)));
+                    while (rejected < 6)
+                    {
+                        co_await io.sleep_for(5ms);
+                    }
+                    CHECK(rejected == 6);
+                    raw.close();
+
+                    // An ADDRESS_REQUEST without entries resets the stream (RFC 9484 section 4.7.2).
+                    auto bytes = co_await client.open_tunnel(request("/open/*/*/"));
+                    std::string capsule;
+                    http::append_varint(capsule, proxy::ip_wire::address_request);
+                    http::append_varint(capsule, 0);
+                    co_await bytes.write_all(as_bytes(capsule));
+                    std::array<std::byte, 256> buffer{};
+                    bool failed = false;
+                    try
+                    {
+                        while (co_await bytes.read_some(buffer))
+                        {
+                        }
+                    }
+                    catch (const std::exception&)
+                    {
+                        failed = true;
+                    }
+                    CHECK(failed);
+                    co_await client.close_gracefully();
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
+#endif

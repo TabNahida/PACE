@@ -104,7 +104,7 @@ public:
                     phase_ = phase::length;
                     continue;
                 }
-                collect_ = accepts_(type_);
+                collect_ = accepts_(type_) || (extra_ && extra_(type_));
                 if (collect_ && value > capsule_payload_limit)
                 {
                     throw capsule_error("HTTP capsule exceeds the payload limit");
@@ -144,11 +144,10 @@ public:
         return phase_ == phase::type && !used_;
     }
 
-    // Collect the capsule types `accepts` selects from the next capsule on; DATAGRAM is always one of them for
-    // datagram tunnels.
-    void accept(type_filter accepts) noexcept
+    // Also collect the capsule types `extra` selects, from the next capsule on.
+    void accept(type_filter extra) noexcept
     {
-        accepts_ = accepts;
+        extra_ = extra;
     }
 
 private:
@@ -158,6 +157,7 @@ private:
     }
 
     type_filter accepts_;
+    type_filter extra_ = nullptr;
     bool collect_ = false;
     enum class phase
     {

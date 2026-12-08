@@ -2,6 +2,7 @@
 #ifdef PACE_HAS_PROXY
 #include <pace/net/client_options.hpp>
 #include <pace/proxy/client.hpp>
+#include <pace/proxy/ip.hpp>
 #ifdef PACE_HAS_HTTP3
 #include <pace/quic/connection.hpp>
 #endif
@@ -63,6 +64,10 @@ public:
     /// Opens a target-bound CONNECT-UDP session for a final https:// or masque:// hop, or an ordinary SOCKS UDP
     /// association.
     task<udp_association> associate(address destination, client_options options = {}) const;
+    /// Opens a CONNECT-IP tunnel (RFC 9484) for `scope` through a final https:// or masque:// hop, as associate()
+    /// opens CONNECT-UDP. Answer statuses other than 2xx throw std::system_error(proxy::reply::denied); a proxy whose
+    /// QUIC path cannot carry 1280-byte packets throws std::system_error(message_size).
+    task<ip_tunnel> connect_ip(ip_scope scope = {}, client_options options = {}) const;
     /// Optional CONNECT-UDP URI template path and query, validated when a CONNECT-UDP session opens. Empty uses the
     /// well-known path.
     std::string connect_udp_path{};
@@ -78,9 +83,13 @@ public:
     const tls::config* trust = nullptr;
     /// Bounds of each SOCKS hop's handshake, and of HTTP CONNECT exchanges (request_timeout).
     handshake_options handshake{};
+    /// Optional CONNECT-IP URI template path and query (connect_ip_template), validated when a tunnel opens. Empty
+    /// uses the well-known path.
+    std::string connect_ip_path{};
 
 private:
     friend struct http_forward;
+    friend struct datagram_route;
     using client_authenticator = std::function<task<std::string>(stream&, handshake_options, command)>;
 
     struct hop
@@ -92,10 +101,11 @@ private:
     };
 
     void append_hop(std::string_view url, client_authenticator auth);
-    static task<http::datagram_tunnel> upgrade_udp(
+    static task<http::datagram_tunnel> upgrade_datagrams(
         stream transport,
         const std::string& authority,
-        const http::request& request
+        const http::request& request,
+        std::string_view protocol
     );
     static task<void> http_connect(stream& conn, const address& dest, const std::optional<credentials>& login);
     std::vector<hop> hops_;
