@@ -14,3 +14,6 @@ tests/fuzz/corpus/http_connect/* binary
 
 # PROXY protocol seeds contain wire bytes, including literal CRLF.
 tests/fuzz/corpus/proxy_protocol/* binary
+
+# Release archives and package downloads leave out the archived measurements; the repository keeps them.
+benchmarks/results/** export-ignore

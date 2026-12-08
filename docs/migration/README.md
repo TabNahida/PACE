@@ -7,4 +7,4 @@ What changes when you upgrade, and how to update your code. Every release's chan
 
 | Upgrade | Guide |
 |:--|:--|
-| 0.6 → 1.0 | [0.6 to 1.0](0.6-to-1.0.md) — written as 1.0 develops; each pre-release adds its section |
+| 0.6 → 1.0 | [0.6 to 1.0](0.6-to-1.0.md) — every change that needs work, grouped by the pre-release that introduced it |

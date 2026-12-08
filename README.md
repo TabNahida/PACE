@@ -96,23 +96,26 @@ on the calling thread and stops gracefully on Ctrl+C. Both programs need only th
 Enable only what you use. Every module has its own umbrella header and is a config of the `pace` package, the
 way Boost's libraries are; `<pace/pace.hpp>` brings in every enabled module.
 
-| Module | Header | Builds on | Package config | Implementation today |
+| Module | Header | Builds on | Package config | Implementation |
 |:--|:--|:--|:--|:--|
 | [Runtime](docs/reference/runtime/README.md) | `<pace/runtime.hpp>` | — | always | PACE: tasks, timers, epoll / kqueue / IOCP / io_uring reactors |
 | [Networking](docs/reference/net/README.md) | `<pace/net.hpp>` | runtime | always | PACE: TCP, UDP |
-| [TLS](docs/reference/tls/README.md) | `<pace/tls.hpp>` | net | `tls = true` | PACE, OpenSSL or AWS-LC libcrypto |
+| [Crypto](docs/reference/crypto/README.md) | `<pace/crypto.hpp>` | — | with TLS | OpenSSL or AWS-LC libcrypto: primitives, X.509 |
+| [TLS](docs/reference/tls/README.md) | `<pace/tls.hpp>` | net, crypto | `tls = true` | PACE |
 | [DNS](docs/reference/dns/README.md) | `<pace/dns.hpp>` | net | `dns = true` | PACE |
 | [QUIC](docs/reference/quic/README.md) | `<pace/quic.hpp>` | net, PACE TLS | `quic = true` | PACE |
-| [HTTP](docs/reference/http/README.md) | `<pace/http.hpp>` | runtime | with any HTTP | PACE: messages, routing |
+| [HTTP](docs/reference/http/README.md) | `<pace/http.hpp>` | net | with any HTTP | PACE: messages, routing |
 | [HTTP/1.1](docs/reference/http1/README.md) | `<pace/http1.hpp>` | net, http | `http1`, default on | PACE |
 | [HTTP/2](docs/reference/http2/README.md) | `<pace/http2.hpp>` | net, http | `http2 = true` | PACE |
 | [HTTP/3](docs/reference/http3/README.md) | `<pace/http3.hpp>` | quic, http | `http3 = true` | PACE |
 | [WebSocket](docs/reference/websocket/README.md) | `<pace/websocket.hpp>` | net | `websocket`, default on | PACE |
+| [HTTP client](docs/reference/http/clients.md) | `<pace/http_client.hpp>` | the enabled HTTP modules | `http_client`, default on | PACE: URL calls, per-origin pooling, h2/h3 upgrade |
+| [Proxy](docs/reference/proxy/README.md) | `<pace/proxy.hpp>` | net, dns | `proxy = true` | PACE: SOCKS5 client and server, HTTP CONNECT, CONNECT-UDP |
 | [Gateway](docs/reference/gateway/README.md) | `<pace/gateway.hpp>` | http1 | with HTTP/1.1 | PACE: multi-protocol server `http::app`, static files, reverse proxy, cache, balancing |
 
-**On the way to 1.0:** TLS 1.2/1.3, QUIC, HTTP/2, HTTP/3 and DNS are implemented in PACE. TLS uses OpenSSL or AWS-LC for
-cryptographic primitives and X.509. TCP and QUIC share `tls::config`. The API of each module is documented as it is today and
-updated as each rewrite lands. QUIC and HTTP/3 use PACE's own QUIC implementation on every platform. See
+TLS 1.2/1.3, QUIC, HTTP/2, HTTP/3 and DNS are implemented in PACE; OpenSSL or AWS-LC provides only the
+cryptographic primitives and X.509 verification. TCP and QUIC share `tls::config`. QUIC and HTTP/3 use PACE's own
+QUIC implementation on every platform. The public API is stable across 1.x. See
 [platform support](docs/reference/platform-support.md).
 
 ## Install

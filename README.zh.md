@@ -1,4 +1,4 @@
-<!-- source-hash: c399409a8e64 -->
+<!-- source-hash: 89044742b910 -->
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/banner-dark.svg">
@@ -95,22 +95,25 @@ int main()
 只启用需要的部分。每个模块都有自己的伞头，并且是 `pace` 包的一个 config，和 Boost 各个库的用法一样；
 `<pace/pace.hpp>` 包含所有已启用的模块。
 
-| 模块 | 头文件 | 依赖 | 包 config | 当前实现 |
+| 模块 | 头文件 | 依赖 | 包 config | 实现 |
 |:--|:--|:--|:--|:--|
 | [运行时](docs/reference/runtime/README.zh.md) | `<pace/runtime.hpp>` | — | 始终 | PACE：任务、定时器、epoll / kqueue / IOCP / io_uring 反应器 |
 | [网络](docs/reference/net/README.zh.md) | `<pace/net.hpp>` | runtime | 始终 | PACE：TCP、UDP |
-| [TLS](docs/reference/tls/README.zh.md) | `<pace/tls.hpp>` | net | `tls = true` | PACE、OpenSSL 或 AWS-LC 的 libcrypto |
+| [密码学](docs/reference/crypto/README.zh.md) | `<pace/crypto.hpp>` | — | 随 TLS | OpenSSL 或 AWS-LC 的 libcrypto：密码学原语、X.509 |
+| [TLS](docs/reference/tls/README.zh.md) | `<pace/tls.hpp>` | net、crypto | `tls = true` | PACE |
 | [DNS](docs/reference/dns/README.zh.md) | `<pace/dns.hpp>` | net | `dns = true` | PACE |
 | [QUIC](docs/reference/quic/README.zh.md) | `<pace/quic.hpp>` | net、PACE TLS | `quic = true` | PACE 自研 |
-| [HTTP](docs/reference/http/README.zh.md) | `<pace/http.hpp>` | runtime | 启用任一 HTTP 时 | PACE：消息、路由 |
+| [HTTP](docs/reference/http/README.zh.md) | `<pace/http.hpp>` | net | 启用任一 HTTP 时 | PACE：消息、路由 |
 | [HTTP/1.1](docs/reference/http1/README.zh.md) | `<pace/http1.hpp>` | net、http | `http1`，默认开启 | PACE |
 | [HTTP/2](docs/reference/http2/README.zh.md) | `<pace/http2.hpp>` | net、http | `http2 = true` | PACE 自研 |
 | [HTTP/3](docs/reference/http3/README.zh.md) | `<pace/http3.hpp>` | quic、http | `http3 = true` | PACE 自研 |
 | [WebSocket](docs/reference/websocket/README.zh.md) | `<pace/websocket.hpp>` | net | `websocket`，默认开启 | PACE |
+| [HTTP 客户端](docs/reference/http/clients.zh.md) | `<pace/http_client.hpp>` | 已启用的 HTTP 模块 | `http_client`，默认开启 | PACE：URL 调用、按源站复用连接、升级到 h2/h3 |
+| [代理](docs/reference/proxy/README.zh.md) | `<pace/proxy.hpp>` | net、dns | `proxy = true` | PACE：SOCKS5 客户端与服务端、HTTP CONNECT、CONNECT-UDP |
 | [网关](docs/reference/gateway/README.zh.md) | `<pace/gateway.hpp>` | http1 | 随 HTTP/1.1 | PACE：多协议服务器 `http::app`、静态文件、反向代理、缓存、负载均衡 |
 
-**迈向 1.0：** TLS 1.2/1.3、QUIC、HTTP/2、HTTP/3 和 DNS 已由 PACE 实现。TLS 使用 OpenSSL 或 AWS-LC 提供的密码学原语和 X.509。
-TCP 和 QUIC 共用 `tls::config`。各模块的 API 按当前状态记录，每完成一项重写就同步更新。QUIC 与 HTTP/3 在所有平台上都使用 PACE 自研的 QUIC 实现，详见
+TLS 1.2/1.3、QUIC、HTTP/2、HTTP/3 和 DNS 都由 PACE 实现；OpenSSL 或 AWS-LC 只提供密码学原语和 X.509 验证。
+TCP 和 QUIC 共用 `tls::config`。QUIC 与 HTTP/3 在所有平台上都使用 PACE 自研的 QUIC 实现。公开 API 在 1.x 中保持稳定，详见
 [平台支持](docs/reference/platform-support.zh.md)。
 
 ## 安装

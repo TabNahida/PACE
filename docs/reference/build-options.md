@@ -46,7 +46,7 @@ gets every release first and also serves the pre-releases; add it with
 [package workflow](../../.github/workflows/package.yml) installs every commit through its `packages/p/pace/xmake.lua`
 recipe on Linux, macOS and Windows, and links a consumer for Android and iOS. A cross build selects the
 platform as usual, for example `xmake f -p android --ndk=<path> --ndk_sdkver=30` or `xmake f -p iphoneos`; the
-recipe supports Android and iOS for releases after 1.0.0-beta.1.
+recipe supports Android and iOS from 1.0.0-beta.3 on.
 
 The rest of this page covers building PACE from a source checkout: working on PACE, its tests, examples and
 benchmarks.
@@ -97,6 +97,10 @@ third-party library; each optional module adds only its own packages.
 | `--quic=y/n` | `n` | QUIC (`pace_quic`), enables PACE TLS |
 | `--http2=y/n` | `n` | HTTP/2 (`pace_http2`); HTTPS needs `--tls=y` as well |
 | `--http3=y/n` | `n` | HTTP/3 (`pace_http3`), enables QUIC |
+| `--proxy=y/n` | `n` | SOCKS5 server and outbound proxy chains (`pace_proxy`), enables DNS |
+| `--socks5_gssapi=y/n` | `n` | Kerberos GSS-API or SSPI authentication for SOCKS5, enables the proxy |
+| `--crypto=openssl/aws-lc` | `openssl` | Cryptography provider for PACE TLS (`pace_crypto`) |
+| `--certificate_compression=none/<codecs>` | `none` | TLS 1.3 certificate compression codecs, comma-separated in the server's order of preference: `zlib`, `brotli`, `zstd` |
 | `--cxxstandard=cxx20/cxx23/cxxlatest` | `cxx20` | C++ language standard |
 | `--modules=y/n` | `n` | Build the C++ named modules (`pace_module`) |
 | `--sanitizers=y/n` | `n` | AddressSanitizer and UndefinedBehaviorSanitizer |
@@ -130,6 +134,7 @@ xmake fetches these pinned versions the first time an option needs them, which c
 |:--|:--|:--|
 | OpenSSL, AWS-LC | 3.5.7, 5.12.0 | Crypto and X.509 for PACE TLS, selected by `crypto` |
 | liburing | 2.12 | `--uring` on Linux |
+| zlib, Brotli, Zstandard | 1.3.2, 1.2.1, 1.5.7 | The codecs named in `--certificate_compression` |
 | doctest | 2.5.3 | `--tests` (test executables only) |
 | Asio, libuv | 1.34.2, 1.52.1 | `--benchmarks` (comparison benchmarks only) |
 
@@ -144,16 +149,18 @@ These are the targets of a source build. Package users link `add_packages("pace"
 |:--|:--|:--|:--|:--|
 | `pace_runtime` | static | Tasks, `io_context`, timers, cancellation, structured concurrency, workers | — | liburing with `--uring` |
 | `pace_net` | static | TCP, UDP, addresses, stream helpers | `pace_runtime` | — |
-| `pace_http` | header-only | HTTP messages and router | `pace_runtime` | — |
+| `pace_http` | static | HTTP messages and router | `pace_net` | — |
 | `pace_crypto` | static | Crypto and X.509 | — | OpenSSL or AWS-LC libcrypto |
 | `pace_tls` | static | TLS records, handshakes and streams | `pace_net`, `pace_crypto` | — |
 | `pace_dns` | static | DNS resolver | `pace_net` | — |
 | `pace_dns_encrypted` | static | DoT, DoH and DoQ clients | `pace_dns`, `pace_tls`, and the enabled HTTP/2 + TLS, HTTP/3 or QUIC transport | — |
 | `pace_quic` | static | QUIC | `pace_net`, `pace_tls` | — |
-| `pace_http1` | static | HTTP/1, `http1::app`, gateway | `pace_net`, `pace_http`, and `pace_tls`, `pace_dns` when enabled | — |
+| `pace_http1` | static | HTTP/1, `http1::app`, gateway | `pace_net`, `pace_http`, and `pace_proxy`, `pace_tls`, `pace_dns`, `pace_http2`, `pace_http3` when enabled | — |
 | `pace_http2` | static | HTTP/2 | `pace_net`, `pace_http`, and `pace_tls`, `pace_dns` when enabled | — |
 | `pace_http3` | static | HTTP/3 | `pace_net`, `pace_http`, `pace_quic`, and `pace_dns` when enabled | — |
-| `pace_websocket` | static | WebSocket | `pace_net`, and `pace_tls`, `pace_http2` when enabled | — |
+| `pace_proxy` | static | SOCKS5, HTTP CONNECT, CONNECT-UDP, outbound proxy chains, and the proxy-aware HTTP/2 and HTTP/3 URL adapters | `pace_net`, `pace_dns`, `pace_http`, and `pace_tls`, `pace_http2`, `pace_http3` when enabled | — |
+| `pace_http_client` | static | Unified URL client and per-origin pooling | `pace_net`, `pace_http`, and the enabled HTTP, DNS, TLS and proxy modules | — |
+| `pace_websocket` | static | WebSocket | `pace_net`, and `pace_proxy`, `pace_tls`, `pace_http2`, `pace_http3` when enabled | — |
 | `pace` | header-only | Every enabled module, and `<pace/pace.hpp>` | all of the above that are enabled | — |
 | `pace_module` | static | C++ named modules (with `--modules=y`) | `pace` | — |
 
@@ -219,8 +226,8 @@ Unset `XMAKE_CONFIGDIR` to return to the default configuration.
 ## C++ named modules
 
 `--modules=y` builds `pace_module`, which provides one named module per library module: `pace.runtime`,
-`pace.net`, `pace.http`, `pace.http1`, `pace.gateway`, `pace.tls`, `pace.dns`, `pace.quic`, `pace.http2`,
-`pace.http3`, `pace.websocket`, and `pace` for all of them. Each module exports only its own names, so a program
+`pace.net`, `pace.crypto`, `pace.tls`, `pace.dns`, `pace.quic`, `pace.http`, `pace.http1`, `pace.http2`,
+`pace.http3`, `pace.http_client`, `pace.websocket`, `pace.proxy`, `pace.gateway`, and `pace` for all of them. Each module exports only its own names, so a program
 that uses TCP imports both:
 
 ```cpp
