@@ -18,6 +18,10 @@
 #include "tls/configuration.hpp"
 #endif
 
+#if !defined(_WIN32)
+#include <sys/socket.h>
+#endif
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -709,9 +713,10 @@ void bind_listeners(
         {
             // HTTP/3 takes the UDP port with the TCP port's number. A port the system picked may be taken for
             // UDP: pick another pair.
-            // Only where the kernel spreads a UDP port's datagrams across its sockets does a group spread the load
-            // without one worker's socket receiving every datagram first.
-#if defined(__linux__) || defined(__FreeBSD__)
+            // Where each worker binds a socket of its own, spreading pays even when one socket receives every
+            // datagram (macOS). With one socket for all (no SO_REUSEPORT), its worker sends everything and the group
+            // loses to one worker on larger responses.
+#if defined(SO_REUSEPORT) || defined(SO_REUSEPORT_LB)
             constexpr auto automatic = http3_workers::every;
 #else
             constexpr auto automatic = http3_workers::first;

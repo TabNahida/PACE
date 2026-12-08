@@ -1,4 +1,4 @@
-<!-- source-hash: f8a12f094799 -->
+<!-- source-hash: 7df21d7ef216 -->
 # 多协议服务器
 
 [English](app.md) · [HTTP](README.zh.md)
@@ -255,7 +255,7 @@ enum class http3_workers { automatic, first, every };
 | `server` | HTTP/3 的限制和超时（[HTTP/3](../http3/README.zh.md)） |
 | `transport` | 监听器的 QUIC 设置（[QUIC](../quic/README.zh.md)） |
 | `alt_svc_max_age` | TCP 监听器在其 HTTP/1 与 HTTP/2 响应上添加 `Alt-Svc: h3=":<port>"; ma=<seconds>`（处理器自己设置了 `Alt-Svc` 时除外），让客户端发现 HTTP/3。为空：不添加 `Alt-Svc`。不能为负 |
-| `workers` | `run` 的哪些工作线程提供 HTTP/3：`every` 经 QUIC 监听器组由每个工作线程提供；`first` 与 PACE 1.0 一样只在第一个工作线程上用一个 UDP 套接字提供；`automatic`（默认）在 Linux 和 FreeBSD 上为 `every`，其他系统上为 `first`。见[工作线程与 HTTP/3](#工作线程与-http3) |
+| `workers` | `run` 的哪些工作线程提供 HTTP/3：`every` 经 QUIC 监听器组由每个工作线程提供；`first` 与 PACE 1.0 一样只在第一个工作线程上用一个 UDP 套接字提供；`automatic`（默认）在每个工作线程都能绑定自己套接字的系统（`SO_REUSEPORT`：Linux、macOS、各 BSD）上为 `every`，其他系统（Windows）上为 `first`。见[工作线程与 HTTP/3](#工作线程与-http3) |
 
 HTTP/3 响应不带 `Alt-Svc`。端口为 0 时，应用选一个空闲 TCP 端口，并在相同端口号上绑定 UDP。
 
@@ -345,20 +345,28 @@ HTTP/3 连接收到 GOAWAY 并完成已打开的流；保持连接（keep-alive�
 `workers` 大于一时，每个工作线程为每个 TCP 监听器以 `SO_REUSEPORT`（FreeBSD 上为 `SO_REUSEPORT_LB`）绑定自己的套接字，
 由内核把连接分散到它们上面；没有 `SO_REUSEPORT` 的系统（Windows）上，多个工作线程的 `run` 会抛出异常。
 
-在 Linux 和 FreeBSD 上，除非 `http3_listen_options::workers` 另有指定，HTTP/3 也在每个工作线程上运行：每个 HTTP/3
+除非 `http3_listen_options::workers` 另有指定，HTTP/3 也在每个工作线程上运行：每个 HTTP/3
 端口是跨工作线程的 [`quic::listener_group`](../quic/README.zh.md#监听器组)。内核按地址对 UDP 做哈希，而客户端的 NAT
 重新绑定或迁移时地址会变，所以监听器组改为按连接 ID 路由：每个工作线程签发的连接 ID 标明它自己，每个数据报都会到达
 拥有其连接的工作线程。在 Linux 上，进程有权限加载 eBPF 程序（CAP_BPF 或 CAP_SYS_ADMIN）时由内核完成这一步；否则由
 收到数据报的工作线程转交给拥有者。新连接分散到各工作线程。
 
-其他系统（macOS、其他 BSD）上，一个 UDP 端口的所有数据报都由一个套接字接收，除非 `workers` 为 `every`，HTTP/3 留在
-第一个工作线程上。为 `every` 时，该套接字所属的工作线程在进程内把每个数据报转交给其拥有者。在 12 核 Apple M6 上，
-用同一台机器上的 PACE HTTP/3 压测客户端（32 个连接、每个 8 条流；其他任务使负载均值接近 10）测得：四个工作线程对
-64 字节和 4 KiB 响应体每秒分别应答 448,000 和 116,000 个请求，一个工作线程为 198,000 和 69,000。在 Linux 上
-（Xeon E5-2683 v4，服务器绑定一个或四个 CPU，eBPF 不可用，数据报经进程内转交），四个工作线程为 485,000 和
-264,000，一个工作线程为 135,000 和 85,000。`serve` 只有一个工作线程和一个 UDP 套接字。
+macOS 和 FreeBSD 以外的 BSD 上，一个 UDP 端口的所有数据报都由一个套接字接收，由它所属的工作线程转交给拥有者；
+如下面的测量所示，分散到各工作线程仍然更快。没有 `SO_REUSEPORT` 的系统（Windows）上，监听器组只能共用一个套接字，
+其所属工作线程还要替所有工作线程发送，在较大的响应上不如一个工作线程：那里 `automatic` 让 HTTP/3 留在第一个工作线程上。
+`serve` 只有一个工作线程和一个 UDP 套接字。
 
-**自 1.0 起的行为变化**（Linux 和 FreeBSD）：1.0 中 HTTP/3 只在第一个工作线程上运行。把
+| 主机 | 服务器 | 64 字节响应体 | 4 KiB 响应体 |
+|:--|:--|--:|--:|
+| Linux，Xeon E5-2683 v4，服务器绑定到自己的 CPU，eBPF 不可用 | 1 个工作线程 | 135,000 | 85,000 |
+| | 4 个工作线程，各有套接字 | 485,000 | 264,000 |
+| | 4 个工作线程，共用一个套接字（`single_socket`） | 311,000 | 68,000 |
+| macOS，12 核 Apple M6，负载均值接近 10 | 1 个工作线程 | 198,000 | 69,000 |
+| | 4 个工作线程，各有套接字 | 448,000 | 116,000 |
+
+每秒 HTTP/3 请求数：PACE 的 HTTP/3 压测客户端与服务器在同一台主机上，32 个连接、每个 8 条流，取三次 5 秒运行的中位数。
+
+**自 1.0 起的行为变化**：1.0 中 HTTP/3 只在第一个工作线程上运行。把
 `http3_listen_options::workers` 设为 `http3_workers::first` 可保留这一行为：第一个工作线程上的一个 UDP 套接字，所有
 HTTP/3 处理器都在该线程上运行。
 
@@ -401,7 +409,7 @@ HTTP/3 处理器都在该线程上运行。
 | 服务器限制与超时 | `http1`、`http2` 和 `http3::server_options` 的默认值 |
 | HTTP/3 | 关闭；用 `tls_listen_options::http3` 开启 |
 | `alt_svc_max_age` | 开启 HTTP/3 时为 24 小时 |
-| HTTP/3 工作线程（`http3_listen_options::workers`） | `automatic`：Linux 和 FreeBSD 上为 `run` 的每个工作线程，其他系统上为第一个 |
+| HTTP/3 工作线程（`http3_listen_options::workers`） | `automatic`：有 `SO_REUSEPORT` 时为 `run` 的每个工作线程，否则为第一个 |
 | HTTPS 重定向 | 关闭 |
 | TLS 监听器上的 ALPN | `h2`、`http/1.1`（没有 HTTP/2 时只有 `http/1.1`）；QUIC 上为 `h3` |
 

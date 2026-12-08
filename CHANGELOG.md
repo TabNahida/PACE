@@ -140,11 +140,11 @@
   on the first worker receives and sends for all, and stays open until the last worker closes. The workers share
   Retry, NEW_TOKEN and stateless reset keys. `listener_group_options` selects kernel routing and single-socket mode;
   `forwarded_datagrams()` and `dropped_datagrams()` count the traffic between workers.
-- **Behaviour change on Linux and FreeBSD:** `http::app::run` with several workers serves HTTP/3 on every worker
-  through a `quic::listener_group`; 1.0 served it on the first worker only. The new
-  `http3_listen_options::workers` (`http3_workers::automatic`, `first`, `every`) chooses: `automatic`, the default,
-  spreads only where the kernel spreads a UDP port's datagrams across sockets (Linux, FreeBSD) and keeps the first
-  worker elsewhere; `first` keeps the 1.0 behaviour everywhere.
+- **Behaviour change:** `http::app::run` with several workers serves HTTP/3 on every worker through a
+  `quic::listener_group`; 1.0 served it on the first worker only. The new `http3_listen_options::workers`
+  (`http3_workers::automatic`, `first`, `every`) chooses: `automatic`, the default, spreads wherever each worker can
+  bind its own socket (`SO_REUSEPORT`: Linux, macOS, the BSDs) and keeps the first worker where the group would share
+  one socket (Windows); `first` keeps the 1.0 behaviour everywhere.
 
 ## 1.0.0 — 2026-12-08
 

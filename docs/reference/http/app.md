@@ -262,7 +262,7 @@ HTTP/3 builds only.
 | `server` | HTTP/3 limits and timeouts ([HTTP/3](../http3/README.md)) |
 | `transport` | QUIC settings of the listener ([QUIC](../quic/README.md)) |
 | `alt_svc_max_age` | The TCP listener adds `Alt-Svc: h3=":<port>"; ma=<seconds>` to its HTTP/1 and HTTP/2 responses, unless the handler set `Alt-Svc` itself, so clients find HTTP/3. Empty: no `Alt-Svc`. Must not be negative |
-| `workers` | Which workers of `run` serve HTTP/3: `every`, through a QUIC listener group; `first`, from one UDP socket, as PACE 1.0 did; `automatic` (the default), `every` on Linux and FreeBSD and `first` elsewhere. See [Workers and HTTP/3](#workers-and-http3) |
+| `workers` | Which workers of `run` serve HTTP/3: `every`, through a QUIC listener group; `first`, from one UDP socket, as PACE 1.0 did; `automatic` (the default), `every` where each worker can bind its own socket (`SO_REUSEPORT`: Linux, macOS, the BSDs) and `first` elsewhere (Windows). See [Workers and HTTP/3](#workers-and-http3) |
 
 HTTP/3 responses carry no `Alt-Svc`. With port 0, the app picks a free TCP port and binds UDP on the same number.
 
@@ -368,23 +368,30 @@ With `workers` greater than one, every worker binds its own socket for each TCP 
 (`SO_REUSEPORT_LB` on FreeBSD), and the kernel spreads connections across them; where `SO_REUSEPORT` does not
 exist (Windows), `run` with several workers throws.
 
-On Linux and FreeBSD HTTP/3 runs on every worker too, unless `http3_listen_options::workers` says otherwise: each
-HTTP/3 port is a [`quic::listener_group`](../quic/README.md#listener-groups) across the workers. The kernel hashes
-UDP by addresses, which change when a client's NAT rebinds or the client migrates, so the group routes by
+HTTP/3 runs on every worker too, unless `http3_listen_options::workers` says otherwise: each HTTP/3 port is a
+[`quic::listener_group`](../quic/README.md#listener-groups) across the workers. The kernel hashes UDP by addresses, which change when a client's NAT rebinds or the client migrates, so the group routes by
 connection ID instead: each worker issues connection IDs that name it, and every datagram reaches the worker that
 owns its connection. On Linux an eBPF program does this in the kernel when the process may load it (CAP_BPF or
 CAP_SYS_ADMIN); otherwise the worker that receives a datagram hands it to the owner. New connections spread across
 the workers.
 
-Elsewhere (macOS, the other BSDs) one socket of a UDP port receives every datagram, and HTTP/3 stays on the first
-worker unless `workers` is `every`. With `every`, that socket's worker forwards each datagram to its owner in the
-process. On a 12-core Apple M6 with a PACE HTTP/3 load client on the same machine (32 connections of 8 streams;
-other work kept the load average near 10), four workers answered 448,000 requests a second for 64-byte bodies and
-116,000 for 4 KiB bodies, against 198,000 and 69,000 for one worker. On Linux (Xeon E5-2683 v4, server pinned to
-one or four CPUs, eBPF unavailable so datagrams were forwarded), four workers answered 485,000 and 264,000 against
-135,000 and 85,000. `serve` runs one worker and one UDP socket.
+On macOS and the BSDs other than FreeBSD one socket of a UDP port receives every datagram, and its worker forwards
+each to its owner; spreading still pays, as the measurements below show. Where `SO_REUSEPORT` does not exist
+(Windows) the group would share one socket, whose worker also sends for all, and that loses to one worker on larger
+responses: there `automatic` keeps HTTP/3 on the first worker. `serve` runs one worker and one UDP socket.
 
-**Behaviour change since 1.0** on Linux and FreeBSD, where 1.0 ran HTTP/3 on the first worker only. Set
+| Host | Server | 64-byte bodies | 4 KiB bodies |
+|:--|:--|--:|--:|
+| Linux, Xeon E5-2683 v4, server pinned to its CPUs, eBPF unavailable | 1 worker | 135,000 | 85,000 |
+| | 4 workers, a socket each | 485,000 | 264,000 |
+| | 4 workers, one socket (`single_socket`) | 311,000 | 68,000 |
+| macOS, 12-core Apple M6, load average near 10 | 1 worker | 198,000 | 69,000 |
+| | 4 workers, a socket each | 448,000 | 116,000 |
+
+HTTP/3 requests a second, PACE's HTTP/3 load client on the same host with 32 connections of 8 streams, median of
+three 5-second runs.
+
+**Behaviour change since 1.0**, where HTTP/3 ran on the first worker only. Set
 `http3_listen_options::workers` to `http3_workers::first` to keep that: one UDP socket on the first worker, which then
 runs every HTTP/3 handler.
 
@@ -429,7 +436,7 @@ The app owns its sites. `run` and `serve` take a snapshot of the routes, listene
 | Server limits and timeouts | Those of `http1`, `http2` and `http3::server_options` |
 | HTTP/3 | Off; on with `tls_listen_options::http3` |
 | `alt_svc_max_age` | 24 hours when HTTP/3 is on |
-| HTTP/3 workers (`http3_listen_options::workers`) | `automatic`: every worker of `run` on Linux and FreeBSD, the first elsewhere |
+| HTTP/3 workers (`http3_listen_options::workers`) | `automatic`: every worker of `run` where `SO_REUSEPORT` exists, the first elsewhere |
 | HTTPS redirect | Off |
 | ALPN on TLS listeners | `h2`, `http/1.1` (only `http/1.1` without HTTP/2); `h3` over QUIC |
 

@@ -71,8 +71,8 @@ struct listen_options
 /// Which workers of app::run serve a listener's HTTP/3 port. Absent from builds without HTTP/3.
 enum class http3_workers
 {
-    /// `every` where the kernel spreads a UDP port's datagrams across its sockets by address (Linux, FreeBSD),
-    /// else `first`.
+    /// `every` where each worker can bind its own socket to the port (SO_REUSEPORT: Linux, macOS, the BSDs), else
+    /// `first`.
     automatic,
     /// The first worker only, from one UDP socket, as in PACE 1.0.
     first,

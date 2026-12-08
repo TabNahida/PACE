@@ -1040,11 +1040,8 @@ TEST_CASE("http::app serves HTTP/3 on a TLS listener's port and advertises it wi
 TEST_CASE("http::app::run serves HTTP/3 on the workers http3_listen_options::workers names")
 {
     const auto root = test::certificates();
-#if defined(__linux__) || defined(__FreeBSD__)
+    // Every platform this test runs on has SO_REUSEPORT.
     constexpr bool spread_by_default = true;
-#else
-    constexpr bool spread_by_default = false;
-#endif
     for (const auto workers : {h::http3_workers::every, h::http3_workers::first, h::http3_workers::automatic})
     {
         CAPTURE(static_cast<int>(workers));
