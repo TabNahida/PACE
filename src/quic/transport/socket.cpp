@@ -1931,4 +1931,11 @@ void connection_state::fail(const std::exception_ptr& exception)
         stop();
     }
 }
+
+// The engine tests call these from another translation unit; an optimised build inlines the implicit instantiation
+// away.
+template void engine::receive<
+    false>(const socket_binding&, const udp::endpoint&, bytes, unsigned, const udp::packet_info*);
+template void engine::receive<
+    true>(const socket_binding&, const udp::endpoint&, bytes, unsigned, const udp::packet_info*);
 } // namespace pace::quic::detail

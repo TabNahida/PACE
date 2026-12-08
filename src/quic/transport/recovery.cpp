@@ -1630,6 +1630,14 @@ void connection_state::timeout()
     events.notify();
 }
 
+template void connection_state::send_pending_pto<false>(std::uint32_t);
+template void connection_state::send_pending_pto<true>(std::uint32_t);
+template void connection_state::detect_loss<false>(packet_space&, stamp, std::uint32_t);
+template void connection_state::detect_loss<true>(packet_space&, stamp, std::uint32_t);
+template void connection_state::flush<false>();
+template void connection_state::flush<true>();
+template void connection_state::timeout<false>();
+template void connection_state::timeout<true>();
 template void connection_state::ack<false>(kind, const wire::frame&, bool, std::uint32_t);
 template void connection_state::ack<true>(kind, const wire::frame&, bool, std::uint32_t);
 } // namespace pace::quic::detail

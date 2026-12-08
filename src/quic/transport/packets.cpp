@@ -1492,6 +1492,10 @@ template bool connection_state::send_packet<
     false>(kind, bytes, item, const path_view*, bytes, packet_probe, stamp, std::optional<std::uint32_t>);
 template bool connection_state::send_packet<
     true>(kind, bytes, item, const path_view*, bytes, packet_probe, stamp, std::optional<std::uint32_t>);
+template void connection_state::frames<false>(kind, wire::plaintext, std::size_t, path_view);
+template void connection_state::frames<true>(kind, wire::plaintext, std::size_t, path_view);
+template void connection_state::handle<false>(kind, const wire::frame&, buffer*);
+template void connection_state::handle<true>(kind, const wire::frame&, buffer*);
 template void connection_state::receive<false>(const wire::header&, bytes, path_view);
 template void connection_state::receive<true>(const wire::header&, bytes, path_view);
 } // namespace pace::quic::detail

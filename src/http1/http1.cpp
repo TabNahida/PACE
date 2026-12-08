@@ -27,7 +27,6 @@
 #include <array>
 #include <cerrno>
 #include <charconv>
-#include <climits>
 #include <iterator>
 #include <memory>
 #include <optional>
@@ -1811,18 +1810,21 @@ std::size_t send_now(tcp::stream& socket, std::string_view first, std::string_vi
     for (;;)
     {
 #ifdef _WIN32
+        // Winsock takes a non-blocking send of any size whole while the send buffer has room, and buffers all of
+        // it: a response sent in one call would be accepted at once, whatever the peer reads, and never be seen to
+        // stall. One step at a time leaves the rest to wait for the peer, and each step the socket takes is
+        // progress.
         // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init): filled below.
         std::array<WSABUF, 2> buffers;
         DWORD parts = 0;
+        auto room = send_stall::step;
         for (const auto part : {first, second})
         {
-            if (!part.empty())
+            if (const auto size = std::min(part.size(), room); size != 0)
             {
                 // Socket send APIs borrow read-only storage.
-                buffers[parts++] = {
-                    static_cast<ULONG>(std::min<std::size_t>(part.size(), INT_MAX)),
-                    const_cast<char*>(part.data())
-                };
+                buffers[parts++] = {static_cast<ULONG>(size), const_cast<char*>(part.data())};
+                room -= size;
             }
         }
         DWORD sent = 0;

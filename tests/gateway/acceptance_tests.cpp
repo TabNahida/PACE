@@ -1609,7 +1609,8 @@ TEST_CASE("Gateway waits for HTTP/3 stream credit rather than fall back to a coo
                     start(group, [&] { return http3::serve(origin, upstream); });
                     start(group, [&] { return g::serve_gateway(edge, gateway); });
                     http2::connection client(co_await tcp::connect(edge.local_endpoint()), "gateway");
-                    const auto refused = co_await with_deadline(deadline::after(2s), client.request(get()));
+                    // Windows retries a refused loopback connection for about two seconds before it reports it.
+                    const auto refused = co_await with_deadline(deadline::after(10s), client.request(get()));
                     require(refused.status == 502, "the dead upstream failed the first request");
                     // The tunnel takes the healthy session's only stream.
                     auto open = client.open_tunnel(extended_connect());

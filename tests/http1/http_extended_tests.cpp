@@ -3012,7 +3012,11 @@ TEST_CASE("HTTP/1 responses carry one Content-Type and a Date")
                 "/streamed",
                 [](const request&, pace::http::body_reader&, pace::http::body_writer& writer) -> pace::task<void>
                 {
-                    co_await writer.start({.headers = {{"Content-Type", "application/json"}}}, 2);
+                    // Built before the co_await: GCC 13 to 15 fail with an internal compiler error on a braced
+                    // header list inside the awaited call.
+                    response head;
+                    head.headers.push_back({"Content-Type", "application/json"});
+                    co_await writer.start(std::move(head), 2);
                     co_await writer.write("{}");
                 }
             );
