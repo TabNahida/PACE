@@ -369,9 +369,11 @@ public:
     [[nodiscard]] bool post_handshake_auth_available() const noexcept;
     /// Server only: asks the client for a certificate after the handshake (RFC 8446 section 4.6.2), for example
     /// after reading a request that needs one, and waits for the answer. Returns true when the client sent a
-    /// certificate that verified under the configured verification policy, false when it declined;
-    /// peer_certificates() and peer_verified() then describe that answer. Application data that arrives before the
-    /// answer, up to 1 MiB, stays readable afterwards. Requires no other read; a write may overlap. A certificate
+    /// certificate that the configured verification policy accepted (under insecure_skip_verify any certificate,
+    /// while peer_verified() stays false), false when it declined; peer_certificates() and peer_verified() then
+    /// describe that answer. Application records that arrive before the answer, up to 1 MiB, stay readable
+    /// afterwards, record by record for read_record(); detach() refuses until they are read, as it does any
+    /// decrypted plaintext. Requires no other read; a write may overlap. A certificate
     /// that fails verification, or no certificate under client_authentication::require, sends an alert and throws
     /// std::system_error(protocol_error), as does more application data before the answer. Failure and
     /// cancellation close the stream.

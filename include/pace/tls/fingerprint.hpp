@@ -36,7 +36,8 @@ enum class extension_type : std::uint16_t
     early_data = 42,
     supported_versions = 43,
     psk_key_exchange_modes = 45,
-    /// Sent, empty, only when config::post_handshake_auth is set.
+    /// Sent with `data` as given. With config::post_handshake_auth it must be empty; without it, the client declines
+    /// every post-handshake CertificateRequest with an empty Certificate.
     post_handshake_auth = 49,
     signature_algorithms_cert = 50,
     key_share = 51,

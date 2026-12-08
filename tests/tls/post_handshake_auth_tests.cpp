@@ -376,7 +376,8 @@ TEST_CASE("only a TCP client with post_handshake_auth offers the extension")
     cc.alpn = {"h3"};
     CHECK_FALSE(offers_post_handshake_auth(handshake13::client(cc, "localhost", {}).start().data));
 
-    // A ClientHello template positions the extension, and sends it only when the configuration enables it.
+    // A ClientHello template positions the extension. With the flag it must be empty; without it, the template's
+    // entry is sent as given, as in 1.0, and the client declines every request.
     auto layout = *fingerprints::firefox();
     // This build may not decode the codecs the browser offers.
     std::erase_if(
@@ -391,10 +392,53 @@ TEST_CASE("only a TCP client with post_handshake_auth offers the extension")
     cc.fingerprint = std::make_shared<client_hello_template>(layout);
     CHECK(offers_post_handshake_auth(handshake13::client(cc, "localhost").start().data));
     cc.post_handshake_auth = false;
-    CHECK_FALSE(offers_post_handshake_auth(handshake13::client(cc, "localhost").start().data));
+    CHECK(offers_post_handshake_auth(handshake13::client(cc, "localhost").start().data));
     layout.extensions.front().data = pace::test::bytes_of(0);
     cc.fingerprint = std::make_shared<client_hello_template>(layout);
+    CHECK(offers_post_handshake_auth(handshake13::client(cc, "localhost").start().data));
+    cc.post_handshake_auth = true;
     CHECK_THROWS_AS((void)handshake13::client(cc, "localhost"), std::invalid_argument);
+}
+
+TEST_CASE("a template that lists post_handshake_auth without the flag declines every request")
+{
+    auto layout = *fingerprints::firefox();
+    std::erase_if(
+        layout.extensions,
+        [](const auto& entry) { return entry.type == extension_type::compress_certificate; }
+    );
+    layout.extensions.insert(layout.extensions.begin(), {.type = extension_type::post_handshake_auth});
+    auto cc = client_config();
+    cc.alpn = {"h2", "http/1.1"};
+    cc.post_handshake_auth = false;
+    cc.fingerprint = std::make_shared<client_hello_template>(layout);
+    unsigned selections = 0;
+    cc.select_client_identity = [&](const auto&)
+    {
+        ++selections;
+        return client_identity();
+    };
+    auto sc = server_config();
+    sc.alpn = {"http/1.1"};
+    connected_pair pair(cc, sc);
+    REQUIRE(pair.server.post_handshake_auth_available());
+    const auto answer = pair.client.receive(pair.server.request_client_certificate()).outbound;
+    CHECK(pair.server.receive(answer).outbound.empty());
+    CHECK_FALSE(pair.server.client_certificate_pending());
+    CHECK(pair.server.peer_certificates().empty());
+    CHECK(selections == 0);
+}
+
+TEST_CASE("under insecure_skip_verify a certificate is accepted but not reported as verified")
+{
+    auto sc = server_config();
+    sc.trust.reset();
+    sc.insecure_skip_verify = true;
+    connected_pair pair(client_config(), sc);
+    (void)pair.server.receive(pair.client.receive(pair.server.request_client_certificate()).outbound);
+    CHECK(pair.server.peer_certificates() == client_identity()->chain());
+    CHECK_FALSE(pair.server.peer_verified());
+    // The stream returns true here: the policy accepted the certificate. See the stream test below.
 }
 
 TEST_CASE("a server rejects malformed or forged post-handshake authentication answers")
@@ -516,6 +560,53 @@ TEST_CASE("a client answers post-handshake CertificateRequests only when it offe
         CHECK(answer.size() > 3 * (5 + 16));
         CHECK(pair.client.connected());
     }
+}
+
+TEST_CASE("records that arrive during a stream's request stay records for read_record and block detach")
+{
+    pace::io_context io;
+    auto listener = pace::tcp::listen(io, {"127.0.0.1", 0});
+    auto server = [&]() -> pace::task<void>
+    {
+        auto sc = server_config();
+        sc.trust.reset();
+        sc.insecure_skip_verify = true;
+        stream secure(co_await listener.accept(), std::move(sc));
+        co_await secure.handshake();
+        // The client wrote "one" and "two" as two records before it read the request.
+        pace::test::require(co_await secure.request_client_certificate(), "accepted under insecure_skip_verify");
+        pace::test::require(!secure.peer_verified(), "not verified under insecure_skip_verify");
+        bool refused = false;
+        try
+        {
+            (void)co_await secure.detach();
+        }
+        catch (const std::logic_error&)
+        {
+            refused = true;
+        }
+        pace::test::require(refused, "detach with held records");
+        auto first = co_await secure.read_record();
+        auto second = co_await secure.read_record();
+        pace::test::require(first && pace::as_string_view(*first) == "one", "first held record");
+        pace::test::require(second && pace::as_string_view(*second) == "two", "second held record");
+        co_await pace::write(secure, "ok");
+        auto [socket, unread] = co_await secure.detach();
+        pace::test::require(unread.empty(), "nothing left after the held records");
+        socket.close();
+    };
+    auto client = [&]() -> pace::task<void>
+    {
+        auto secure = co_await pace::tls::connect(io, client_config(), listener.local_endpoint(), "localhost");
+        co_await pace::write(secure, "one");
+        co_await pace::write(secure, "two");
+        auto reply = co_await pace::read_exact(secure, 2);
+        pace::test::require(pace::as_string_view(reply) == "ok", "reply after the held records");
+        io.stop();
+    };
+    io.spawn(server());
+    io.spawn(client());
+    io.run();
 }
 
 TEST_CASE("a TLS stream server requests a client certificate after reading a request")

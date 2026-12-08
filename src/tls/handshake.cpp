@@ -372,6 +372,9 @@ struct handshake13::implementation
     buffer cookie, first_hello_identity;
     // SHA-256 of each PSK identity in the first ClientHello. The second may only drop some (RFC 8446 section 4.1.2).
     std::vector<buffer> first_psks;
+    // Whether the first ClientHello's first PSK is this server's ticket for a cipher suite with the retry's hash,
+    // which the second ClientHello must keep (RFC 8446 section 4.1.2 lets it drop only incompatible PSKs).
+    bool first_psk_required = false;
 
     bool retained_psks(const psk_offer& offer) const
     {
@@ -445,12 +448,15 @@ struct handshake13::implementation
             {
                 throw std::invalid_argument("TLS fingerprint has no server_name slot for the client SNI");
             }
-            if (configuration.fingerprint && configuration.post_handshake_auth
-                && !template_entry(*configuration.fingerprint, extension_type::post_handshake_auth))
+            const auto* slot = configuration.fingerprint
+                                   ? template_entry(*configuration.fingerprint, extension_type::post_handshake_auth)
+                                   : nullptr;
+            if (configuration.fingerprint && configuration.post_handshake_auth && (!slot || !slot->data.empty()))
             {
-                throw std::invalid_argument("TLS fingerprint has no post_handshake_auth slot");
+                throw std::invalid_argument("TLS fingerprint needs an empty post_handshake_auth slot");
             }
-            post_handshake_offered = configuration.post_handshake_auth && !quic_parameters;
+            // A template that lists the extension sends it as 1.0 did; without the flag the client declines.
+            post_handshake_offered = (configuration.post_handshake_auth || slot) && !quic_parameters;
         }
         if (client && !configuration.ech_configs.empty())
         {
@@ -897,6 +903,32 @@ struct handshake13::implementation
             }
         }
         record(message);
+    }
+
+    // Whether the first PSK opens as this server's TLS 1.3 ticket for a suite with the negotiated suite's hash.
+    bool compatible_first_psk(const psk_offer& offer, bool dhe) const
+    {
+        if (!configuration.tickets || !dhe || offer.entries.empty())
+        {
+            return false;
+        }
+        auto contents = detail::ticket_keys_access::open(*configuration.tickets, offer.entries.front().identity);
+        if (!contents)
+        {
+            return false;
+        }
+        cleanse clean(*contents);
+        reader t(*contents);
+        if (t.integer(1) != 13)
+        {
+            return false;
+        }
+        t.take(32);
+        const auto id = t.integer(2);
+        return std::ranges::any_of(
+            std::array{cipher::aes_128_gcm, cipher::aes_256_gcm, cipher::chacha20_poly1305},
+            [&](cipher c) { return suite_id(c) == id && suite_hash(c) == algorithm(); }
+        );
     }
 
     void choose_psk(const psk_offer& offer, bytes message, bool dhe)
@@ -1372,10 +1404,7 @@ struct handshake13::implementation
                     out.emplace_back(type, buffer{});
                     break;
                 case extension_type::post_handshake_auth:
-                    if (post_handshake_offered)
-                    {
-                        out.emplace_back(type, buffer{});
-                    }
+                    out.emplace_back(type, entry.data);
                     break;
                 case extension_type::renegotiation_info:
                     out.emplace_back(type, buffer_of(0));
@@ -1916,6 +1945,18 @@ struct handshake13::implementation
         {
             reject("inconsistent second ClientHello", wire::alert_description::illegal_parameter);
         }
+        if (retried && first_psk_required
+            && std::ranges::none_of(
+                offer.entries,
+                [&](const auto& entry) { return equal(digest(hash::sha256, entry.identity), first_psks.front()); }
+            ))
+        {
+            if (offer.entries.empty())
+            {
+                reject("second ClientHello without the compatible PSK", wire::alert_description::missing_extension);
+            }
+            reject("second ClientHello dropped a compatible PSK", wire::alert_description::illegal_parameter);
+        }
         if (retried && !cookie_echoed)
         {
             reject("second ClientHello without the retry cookie", wire::alert_description::missing_extension);
@@ -1939,6 +1980,7 @@ struct handshake13::implementation
             {
                 first_psks.push_back(digest(hash::sha256, entry.identity));
             }
+            first_psk_required = compatible_first_psk(offer, dhe);
             record(message);
             retry_transcript();
             auto hrr = buffer_of(3, 3);
@@ -2054,6 +2096,12 @@ struct handshake13::implementation
         if (saw_ech && !ech_inner && !configuration.decryption_keys.empty())
         {
             extension(ext, 0xfe0d, ech_config_list(configuration.decryption_keys));
+        }
+        if (!received_sni.empty() && !resumed)
+        {
+            // RFC 6066 section 3: the server name the certificate was chosen for, acknowledged with an empty
+            // extension. A resumed handshake chooses no certificate and sends none, as in TLS 1.2.
+            extension(ext, 0, {});
         }
         if (!selected_alpn.empty())
         {
@@ -2491,10 +2539,11 @@ struct handshake13::implementation
     void send_client_certificate(
         flight& output,
         const certificate_request_fields& request,
-        encryption_level level = encryption_level::handshake
+        encryption_level level = encryption_level::handshake,
+        bool decline = false
     )
     {
-        auto selected = choose_client_certificate(configuration, request.view(), signatures);
+        auto selected = decline ? std::nullopt : choose_client_certificate(configuration, request.view(), signatures);
         buffer chain;
         if (selected)
         {
@@ -2572,7 +2621,8 @@ struct handshake13::implementation
         start_post_handshake_transcript();
         record(message);
         flight output;
-        send_client_certificate(output, request, encryption_level::application);
+        // Offered by a ClientHello template only: decline with an empty Certificate.
+        send_client_certificate(output, request, encryption_level::application, !configuration.post_handshake_auth);
         output.push_back(emit(encryption_level::application, 20, finished(client_secret)));
         running_hash.reset();
         return output;

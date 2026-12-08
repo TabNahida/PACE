@@ -174,7 +174,8 @@ struct config
     ///
     /// A client offers it in its ClientHello and answers a server's later CertificateRequest with
     /// select_client_identity or identity, or with an empty Certificate when neither yields a compatible one. With
-    /// a ClientHello template, the template needs an extension_type::post_handshake_auth slot. A server may call
+    /// a ClientHello template, the template needs an empty extension_type::post_handshake_auth slot; a template that
+    /// lists one without this flag sends it and declines every request. A server may call
     /// session::request_client_certificate or stream::request_client_certificate when the client offered it, and
     /// verifies the client's certificate under the verification policy of this configuration (trust, a pin,
     /// verify_peer or insecure_skip_verify). That policy must be set, as for client_auth, or creating the server

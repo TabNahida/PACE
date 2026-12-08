@@ -1,4 +1,4 @@
-<!-- source-hash: 79de5b20ea9f -->
+<!-- source-hash: 28b330263e90 -->
 # TLS（`pace/tls.hpp`）
 
 [English](README.md) · [参考](../README.zh.md)
@@ -142,8 +142,9 @@ TLS 1.3 服务端可以在握手之后再请求客户端证书（RFC 8446 §4.6.
 
 - **客户端。** ClientHello 带上 `post_handshake_auth` 扩展。之后到达的 CertificateRequest 在客户端读取时应答，
   证书与握手中一样来自 `select_client_identity` 或 `identity`；两者都给不出兼容证书时发送空 Certificate。
-  没有提供该扩展的客户端收到这种请求时以 `unexpected_message` 失败。使用 ClientHello 模板时，模板需要一个
-  `extension_type::post_handshake_auth` 位置，否则创建客户端会抛出 `std::invalid_argument`。
+  没有提供该扩展的客户端收到这种请求时以 `unexpected_message` 失败。使用 ClientHello 模板时，模板需要一个空的
+  `extension_type::post_handshake_auth` 位置，否则创建客户端会抛出 `std::invalid_argument`。未设置该开关而模板列出了
+  这个位置时，与 1.0 一样原样发送，客户端对每个请求都以空 Certificate 应答。
 - **服务端。** 服务端按其验证策略（`trust`、pin、`verify_peer` 或 `insecure_skip_verify`）验证客户端证书，
   这项策略必须像 `client_auth` 一样设置，否则创建服务端会抛出 `std::invalid_argument`。与 `client_auth` 不同，
   这个开关不会在握手中请求证书，也不禁用会话恢复票据。恢复的连接一开始没有客户端证书。
@@ -163,7 +164,7 @@ const bool authenticated = secure.post_handshake_auth_available() && co_await se
 | 成员 | 作用 |
 |:--|:--|
 | `stream::post_handshake_auth_available()`、`session::post_handshake_auth_available()` | 仅服务端：TLS 1.3 握手完成、客户端提供了该扩展、设置了 `post_handshake_auth`、协议不是 `h2`、没有未完成的请求且双方都未发送 `close_notify` 时为 true |
-| `stream::request_client_certificate(policy = client_authentication::request)` | 发送 CertificateRequest 并等待应答。客户端发来证书并通过验证时返回 true，拒绝时返回 false |
+| `stream::request_client_certificate(policy = client_authentication::request)` | 发送 CertificateRequest 并等待应答。客户端发来的证书被验证策略接受时返回 true，拒绝时返回 false。使用 `insecure_skip_verify` 时接受任何证书，`peer_verified()` 仍为 false |
 | `session::request_client_certificate(policy = client_authentication::request)` | 返回要发送的 CertificateRequest 记录；之后持续调用 `receive`，直到 `client_certificate_pending()` 为 false |
 | `session::client_certificate_pending()` | 请求是否仍在等待客户端的 Finished |
 
@@ -173,7 +174,8 @@ const bool authenticated = secure.post_handshake_auth_available() && co_await se
 `client_authentication::none` 抛出 `std::invalid_argument`，在不可用时调用会抛出 `std::logic_error`。
 
 `stream::request_client_certificate` 占用读方向，因此不能同时有其他读操作；写操作可以重叠。客户端在应答之前
-发送的应用数据（最多 1 MiB）之后仍可读取；超过时调用以 `protocol_error` 失败。失败和取消都会关闭流。
+发送的应用记录（最多 1 MiB）之后仍可读取：`read_some` 返回其字节，`read_record()` 逐条返回这些记录。在读完之前
+`detach()` 抛出 `std::logic_error`，与其他已解密的明文一样。超过 1 MiB 时调用以 `protocol_error` 失败。失败和取消都会关闭流。
 客户端可以无限期地拖延应答，请用截止时间或取消来限制等待。
 
 握手后认证只适用于基于 TCP 的 TLS 1.3。QUIC 忽略该开关（RFC 9001 §4.4 禁止这一交换），TLS 1.2 没有这种消息。
@@ -289,7 +291,7 @@ add_requires("pace", {configs = {tls = true, certificate_compression = "zlib,bro
 | `type` | 内容 |
 |:--|:--|
 | `server_name`、`extended_master_secret`、`renegotiation_info`、`ec_point_formats`、`status_request`、`signed_certificate_timestamp`、`session_ticket`、`padding`、`encrypted_client_hello`、`early_data`、`pre_shared_key` | 由 PACE 写入；各字段留空 |
-| `post_handshake_auth` | 各字段留空；只在设置了 `config.post_handshake_auth` 时发送 |
+| `post_handshake_auth` | `data`，原样发送；设置了 `config.post_handshake_auth` 时必须为空，未设置时客户端拒绝每个请求 |
 | `supported_groups`、`signature_algorithms`、`signature_algorithms_cert`、`delegated_credentials`、`supported_versions`、`psk_key_exchange_modes`、`compress_certificate` | 按线上顺序填写 `values` |
 | `key_share` | `values`：带 key share 的组；`grease` 加入一字节的 GREASE share |
 | `record_size_limit` | `record_size_limit`：限制值；为 0 时使用 `config.record_size_limit` |

@@ -35,7 +35,8 @@
   configured policy; `session::request_client_certificate()` and `client_certificate_pending()` do the same for
   the sans-I/O session, and `post_handshake_auth_available()` reports whether the client offered it. Over TCP only,
   never on HTTP/2 (RFC 8740) or QUIC (RFC 9001). `tls::extension_type::post_handshake_auth` places the extension in
-  a ClientHello template; a template that listed code point 49 itself now sends it only with the flag set.
+  a ClientHello template. A template that lists code point 49 without the flag still sends it as given, and the
+  client now answers a server's request with an empty Certificate instead of failing.
 - The native TLS interop job runs the negative BoGo families (downgrade and version negotiation, unexpected and
   malformed messages, client authentication, signatures, key shares, renegotiation refusal, OCSP, ECH decoding and
   outer extensions, PSK binders, resumption and 0-RTT) and more tlsfuzzer scripts, including TLS 1.3
@@ -52,7 +53,11 @@
   Finished or EndOfEarlyData of the wrong length and an empty PSK binder list are `decode_error`, and a protected
   record whose plaintext can only exceed the limit is `record_overflow` (it was `bad_record_mac`). A repeated
   extension is `decode_error` whatever its first copy says. TLS 1.2 refuses renegotiation with `no_renegotiation`
-  instead of `unexpected_message`.
+  instead of `unexpected_message`, and rejects an alert level other than warning or fatal with `illegal_parameter`.
+- A TLS server acknowledges the client's server name with an empty `server_name` extension in full handshakes
+  (RFC 6066 §3). A second ClientHello after a HelloRetryRequest must keep the first one's PSK when it is a ticket
+  of this server for a cipher suite with the retry's hash (RFC 8446 §4.1.2): dropping it is `illegal_parameter`,
+  and dropping `pre_shared_key` altogether `missing_extension`.
 - An ECH server answers a ClientHelloInner with bad padding, a bad `ech_outer_extensions` list, no inner ECH
   extension or no TLS 1.3 with `illegal_parameter`, and a second ClientHello without ECH after accepting it with
   `missing_extension` (RFC 9849); a client rejects `retry_configs` after acceptance with `unsupported_extension`.

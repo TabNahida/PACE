@@ -100,7 +100,6 @@ void check_entry(config& configuration, const client_hello_template& layout, con
         case extension_type::early_data:
         case extension_type::pre_shared_key:
         case extension_type::encrypted_client_hello:
-        case extension_type::post_handshake_auth:
             check_values(entry, false, false, false);
             break;
         case extension_type::supported_groups:

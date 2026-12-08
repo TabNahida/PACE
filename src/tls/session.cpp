@@ -733,6 +733,11 @@ struct session::implementation
                 {
                     reject("malformed TLS alert");
                 }
+                if (tls12 && payload[0] != std::byte{1} && payload[0] != std::byte{2})
+                {
+                    // TLS 1.2 alerts are warning (1) or fatal (2); TLS 1.3 ignores the level (RFC 8446 section 6).
+                    reject("invalid TLS alert level", wire::alert_description::illegal_parameter);
+                }
                 if (payload[1] != std::byte{0} || !connected())
                 {
                     peer_fatal = true;

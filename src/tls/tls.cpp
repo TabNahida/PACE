@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <deque>
 
 namespace pace::tls
 {
@@ -60,6 +61,23 @@ struct stream::implementation
     std::optional<channel<bool>> output_ready;
     // `prefix` holds ciphertext read from the transport but not yet given to the session, from `prefix_offset`.
     std::vector<std::byte> prefix, pending, early;
+    // Application records that arrived while request_client_certificate() waited, in order, not yet read.
+    std::deque<std::vector<std::byte>> held;
+
+    // Makes the oldest held record the readable plaintext; false when none is left.
+    bool take_held()
+    {
+        if (held.empty())
+        {
+            return false;
+        }
+        recycle_record_buffer(pending);
+        pending = std::move(held.front());
+        held.pop_front();
+        readable = pending;
+        return true;
+    }
+
     // Only one receive and one application write can be active. Control records have their own storage.
     static constexpr std::size_t wire_record = 5 + 16640;
     std::unique_ptr<std::byte[]> input_buffer;
@@ -646,8 +664,15 @@ task<bool> stream::request_client_certificate(client_authentication policy)
         throw std::logic_error("only a TLS server requests client certificates");
     }
     const auto request = current.protocol().request_client_certificate(policy);
-    std::vector<std::byte> held(current.readable.begin(), current.readable.end());
+    // Plaintext a read_some left unread stays first; each record that arrives meanwhile is kept whole, so that
+    // read_record() still returns record by record.
+    std::vector<std::byte> unread(current.readable.begin(), current.readable.end());
     current.readable = {};
+    std::size_t held = 0;
+    for (const auto& record : current.held)
+    {
+        held += record.size();
+    }
     try
     {
         co_await current.send(request);
@@ -657,12 +682,16 @@ task<bool> stream::request_client_certificate(client_authentication policy)
             {
                 wire::reject("TLS peer closed before answering a certificate request");
             }
-            (void)co_await current.receive(nullptr, nullptr, nullptr, true);
-            if (current.readable.size() > held_limit - held.size())
+            if (!co_await current.receive(nullptr, nullptr, nullptr, true))
+            {
+                continue;
+            }
+            if (current.readable.size() > held_limit - held)
             {
                 wire::reject("TLS client sent too much data before its certificate");
             }
-            held.insert(held.end(), current.readable.begin(), current.readable.end());
+            held += current.readable.size();
+            current.held.emplace_back(current.readable.begin(), current.readable.end());
             current.readable = {};
         }
     }
@@ -672,8 +701,10 @@ task<bool> stream::request_client_certificate(client_authentication policy)
         throw;
     }
     recycle_record_buffer(current.pending);
-    current.pending = std::move(held);
+    current.pending = std::move(unread);
     current.readable = current.pending;
+    // A certificate the configured policy accepted; under insecure_skip_verify that is any certificate, while
+    // peer_verified() stays false.
     co_return !current.protocol().peer_certificates().empty();
 }
 
@@ -754,7 +785,7 @@ task<std::vector<std::byte>> stream::detach_records()
     auto& current = state();
     implementation::operation op(current, current.in_handshake);
     current.check(true);
-    if (!current.readable.empty())
+    if (!current.readable.empty() || !current.held.empty())
     {
         throw std::logic_error("TLS detach would discard decrypted application data");
     }
@@ -979,7 +1010,7 @@ task<std::span<const std::byte>> stream::read_view(std::size_t limit, bool relay
     bool waiting_for_input = false;
     try
     {
-        while (current.readable.empty() && !current.protocol().peer_closed())
+        while (current.readable.empty() && !current.take_held() && !current.protocol().peer_closed())
         {
             (void)co_await current.receive(&waiting_for_input, nullptr, nullptr, false, limit);
         }
@@ -1011,6 +1042,12 @@ task<std::optional<std::vector<std::byte>>> stream::read_record()
     if (!current.readable.empty())
     {
         throw std::logic_error("TLS record read with unread read_some plaintext");
+    }
+    if (!current.held.empty())
+    {
+        auto record = std::move(current.held.front());
+        current.held.pop_front();
+        co_return record;
     }
     bool waiting_for_input = false;
     try

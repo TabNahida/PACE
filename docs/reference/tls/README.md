@@ -159,8 +159,10 @@ request reaches a protected path. Both sides opt in with `config::post_handshake
 - **Client.** The ClientHello offers the `post_handshake_auth` extension. A CertificateRequest that arrives later is
   answered while the client reads, with `select_client_identity` or `identity` as during the handshake, or with an
   empty Certificate when neither yields a compatible certificate. A client that did not offer the extension fails
-  on such a request with `unexpected_message`. A ClientHello template needs an `extension_type::post_handshake_auth`
-  slot; creating the client throws `std::invalid_argument` without one.
+  on such a request with `unexpected_message`. A ClientHello template needs an empty
+  `extension_type::post_handshake_auth` slot; creating the client throws `std::invalid_argument` without one. A
+  template that lists the slot while the flag is off sends it as given, as in 1.0, and the client answers every
+  request with an empty Certificate.
 - **Server.** The server verifies the client's certificate under its verification policy (`trust`, a pin,
   `verify_peer` or `insecure_skip_verify`), which must be set as for `client_auth`; otherwise creating the server
   throws `std::invalid_argument`. Unlike `client_auth`, the flag does not ask during the handshake and leaves
@@ -181,7 +183,7 @@ const bool authenticated = secure.post_handshake_auth_available() && co_await se
 | Member | Effect |
 |:--|:--|
 | `stream::post_handshake_auth_available()`, `session::post_handshake_auth_available()` | Server only: true after a TLS 1.3 handshake whose client offered the extension, with `post_handshake_auth` set, a protocol other than `h2`, no request pending and no `close_notify` in either direction |
-| `stream::request_client_certificate(policy = client_authentication::request)` | Sends a CertificateRequest and waits for the answer. Returns true when the client sent a certificate that verified, false when it declined |
+| `stream::request_client_certificate(policy = client_authentication::request)` | Sends a CertificateRequest and waits for the answer. Returns true when the client sent a certificate that the verification policy accepted, false when it declined. Under `insecure_skip_verify` any certificate is accepted and `peer_verified()` stays false |
 | `session::request_client_certificate(policy = client_authentication::request)` | The CertificateRequest records to send; keep calling `receive` until `client_certificate_pending()` is false |
 | `session::client_certificate_pending()` | Whether a request still awaits the client's Finished |
 
@@ -192,8 +194,9 @@ an earlier certificate. A certificate that fails verification fails the connecti
 `std::invalid_argument`, and a call while the exchange is unavailable throws `std::logic_error`.
 
 `stream::request_client_certificate` takes the read direction, so no other read may be pending; a write may overlap.
-Application data that the client sends before its answer, up to 1 MiB, stays readable afterwards; more fails the
-call with `protocol_error`. Failure and cancellation close the stream. A client may take as long as it likes to
+Application records that the client sends before its answer, up to 1 MiB, stay readable afterwards: `read_some`
+returns their bytes and `read_record()` returns them record by record. `detach()` throws `std::logic_error` until
+they are read, as it does for any decrypted plaintext. More than 1 MiB fails the call with `protocol_error`. Failure and cancellation close the stream. A client may take as long as it likes to
 answer, so bound the wait with a deadline or cancellation.
 
 Post-handshake authentication is TLS 1.3 over TCP only. QUIC ignores the flag (RFC 9001 §4.4 forbids the
@@ -321,7 +324,7 @@ goes. What an extension carries depends on its `type`:
 | `type` | Content |
 |:--|:--|
 | `server_name`, `extended_master_secret`, `renegotiation_info`, `ec_point_formats`, `status_request`, `signed_certificate_timestamp`, `session_ticket`, `padding`, `encrypted_client_hello`, `early_data`, `pre_shared_key` | Written by PACE; leave the fields empty |
-| `post_handshake_auth` | Leave the fields empty; sent only when `config.post_handshake_auth` is set |
+| `post_handshake_auth` | `data`, sent as given; it must be empty when `config.post_handshake_auth` is set, and without the flag the client declines every request |
 | `supported_groups`, `signature_algorithms`, `signature_algorithms_cert`, `delegated_credentials`, `supported_versions`, `psk_key_exchange_modes`, `compress_certificate` | `values` in wire order |
 | `key_share` | `values`: the groups that get a key share; `grease` adds a one-byte GREASE share |
 | `record_size_limit` | `record_size_limit`: the limit, or 0 to use `config.record_size_limit` |

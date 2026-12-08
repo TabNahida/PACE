@@ -753,7 +753,8 @@ TEST_CASE("a server requires psk_key_exchange_modes with a PSK and the first hel
         );
     }
 
-    // RFC 8446 section 4.1.2: the second ClientHello may drop PSKs, but not offer different ones.
+    // RFC 8446 section 4.1.2: the second ClientHello may drop only PSKs incompatible with the retry's cipher suite,
+    // and may not offer different ones.
     auto retry = [&](const std::function<void(parsed_hello&)>& edit)
     {
         auto retried = sc;
@@ -771,7 +772,7 @@ TEST_CASE("a server requires psk_key_exchange_modes with a PSK and the first hel
         return alert_of([&] { (void)server.receive(second[0].level, hello.message()); });
     };
     CHECK_FALSE(retry([](parsed_hello&) {}).has_value());
-    CHECK_FALSE(retry([](parsed_hello& hello) { hello.extensions.pop_back(); }).has_value());
+    CHECK(retry([](parsed_hello& hello) { hello.extensions.pop_back(); }) == alert_description::missing_extension);
     CHECK(
         retry(
             [](parsed_hello& hello)
@@ -2028,4 +2029,53 @@ TEST_CASE("a TLS 1.3 server stops skipping rejected early data at the second Cli
     buffer garbage = pace::test::bytes_of(23, 3, 3, 0, 48);
     garbage.resize(5 + 48, std::byte{0x5a});
     CHECK(alert_of([&] { (void)server.receive(garbage); }) == alert_description::bad_record_mac);
+}
+
+TEST_CASE("TLS servers acknowledge SNI and TLS 1.2 rejects an unknown alert level")
+{
+    // RFC 6066 section 3: an empty server_name extension, in EncryptedExtensions for TLS 1.3 and in the ServerHello
+    // of a full TLS 1.2 handshake.
+    {
+        auto client = handshake13::client(client_config(), "localhost");
+        auto server = handshake13::server(server_config());
+        const auto hello = client.start();
+        const auto flight = server.receive(hello.level, hello.data);
+        bool acknowledged = false;
+        (void)edited_extensions(
+            flight.at(1).data,
+            [&](auto& list)
+            {
+                acknowledged =
+                    std::ranges::any_of(list, [](const auto& e) { return e.first == 0 && e.second.empty(); });
+            }
+        );
+        CHECK(acknowledged);
+    }
+    {
+        auto cc = client_config();
+        auto sc = server_config();
+        cc.version = sc.version = protocol_version::tls12;
+        auto client = session::client(cc, "localhost");
+        auto server = session::server(sc);
+        const plaintext_flight answer(server.receive(client.start()).outbound);
+        parsed_server_hello hello(answer.messages.at(0));
+        const auto* ack = hello.find(0);
+        REQUIRE(ack != nullptr);
+        CHECK(ack->empty());
+    }
+    // TLS 1.2 alert levels are warning (1) and fatal (2).
+    {
+        connected_pair12 pair;
+        CHECK(
+            alert_of(
+                [&]
+                {
+                    (void)pair.server.receive(
+                        pair.from_client->seal(content_type::alert, pace::test::bytes_of(0x42, 0))
+                    );
+                }
+            )
+            == alert_description::illegal_parameter
+        );
+    }
 }

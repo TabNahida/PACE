@@ -605,6 +605,11 @@ struct handshake12::implementation
         {
             extension(ext, 5, {});
         }
+        if (!sni.empty() && !resumed)
+        {
+            // RFC 6066 section 3: acknowledge the server name the certificate was chosen for, except on resumption.
+            extension(ext, 0, {});
+        }
         auto body = buffer_of(3, 3);
         random_bytes(server_random);
         if (configuration.version == protocol_version::automatic)
