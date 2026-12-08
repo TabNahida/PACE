@@ -49,8 +49,10 @@ private:
 
 /// The key ring that seals and opens a server's session tickets. Share one ring (through config::tickets) across
 /// the connections of one resumption domain; it is safe to use from several threads. Rotation keeps the previous
-/// key for decryption. The ring also remembers which tickets were already used for early data, so a ticket is
-/// accepted for 0-RTT at most once per ring.
+/// key for decryption. The ring also remembers each ticket whose early data it accepted for as long as a replay of
+/// that ClientHello could pass the ticket age check (at most 20 s), and refuses the ticket's early data until then:
+/// a ClientHello's early data is accepted once per ring, and a ticket carries early data again only in a new
+/// ClientHello after that window. While the ring holds 65,536 such tickets it refuses early data.
 class ticket_keys
 {
 public:

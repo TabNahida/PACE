@@ -45,6 +45,13 @@ private:
 };
 
 using clock = std::chrono::steady_clock;
+
+// Seals per key. Nonces are the key's random prefix and a 64-bit counter, so they never repeat; what bounds a key is
+// AES-GCM's confidentiality advantage, about (blocks encrypted)^2 / 2^129. A ticket is under 128 bytes, 8 blocks
+// with its tag, so 2^36 tickets keep it below 2^-50. RFC 8446 section 5.5 derives its 2^24.5 records from the same
+// bound for 2^10-block records; applied to tickets that count rotated a busy server's key before its tickets
+// expired. A ring reaches 2^36 only above 110,000 tickets per second sustained over the longest lifetime, 7 days.
+constexpr auto ticket_seal_limit = std::uint64_t{1} << 36U;
 } // namespace
 
 session_ticket::session_ticket(std::unique_ptr<detail::ticket_state> state) noexcept
@@ -145,8 +152,9 @@ buffer ticket_keys::seal(bytes contents)
         throw std::length_error("TLS ticket too large");
     }
     std::scoped_lock lock(impl_->mutex);
-    if (clock::now() - impl_->current->created >= impl_->lifetime
-        || impl_->current->counter >= (std::uint64_t{1} << 24))
+    // A key seals for one ticket lifetime, so that with the previous key every ticket opens for its whole life.
+    // Rotating on a count as well ends that early for tickets two keys back, so the count is only a backstop.
+    if (clock::now() - impl_->current->created >= impl_->lifetime || impl_->current->counter >= ticket_seal_limit)
     {
         impl_->rotate();
     }
@@ -184,6 +192,12 @@ std::optional<buffer> ticket_keys::open(bytes ticket) const
         }
     }
     return {};
+}
+
+void detail::ticket_keys_access::skip_seals(ticket_keys& keys, std::uint64_t seals)
+{
+    const std::scoped_lock lock(keys.impl_->mutex);
+    keys.impl_->current->counter += seals;
 }
 
 bool ticket_keys::use_once(bytes ticket, clock::time_point expires)

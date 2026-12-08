@@ -25,6 +25,7 @@
 #include <sys/ioctl.h>
 #endif
 #include <sys/socket.h>
+#include <unistd.h>
 #endif
 
 #ifdef PACE_TEST_LIBSSL
@@ -2165,6 +2166,100 @@ TEST_CASE("Split ECH skips a resuming client's early records on HelloRetryReques
             );
         }
     );
+}
+
+TEST_CASE("serve_ech_frontend bounds the ClientHello exchange by its hello_timeout")
+{
+    std::array<std::byte, 32> key{};
+    random_bytes(key);
+    const ech_keys keys{std::make_shared<ech_key>(7, "public.example", 64, key)};
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            pace::tcp::listener front(io, {"127.0.0.1", 0});
+            auto route = [&](const ech_route&) -> pace::task<pace::tcp::stream>
+            {
+                pace::test::require(false, "route called without a ClientHello");
+                co_return co_await pace::tcp::connect(front.local_endpoint());
+            };
+            // A client that connects and sends nothing.
+            auto silent = co_await pace::tcp::connect(front.local_endpoint());
+            auto accepted = co_await front.accept();
+            const auto started = std::chrono::steady_clock::now();
+            std::error_code failure;
+            try
+            {
+                (void)co_await serve_ech_frontend(std::move(accepted), keys, route, {}, std::chrono::milliseconds(100));
+            }
+            catch (const std::system_error& error)
+            {
+                failure = error.code();
+            }
+            const auto elapsed = std::chrono::steady_clock::now() - started;
+            pace::test::require(failure == std::errc::timed_out, "ECH frontend hello timeout");
+            // Well short of the 5 s default.
+            pace::test::require(elapsed >= std::chrono::milliseconds(90), "ECH frontend timed out early");
+            pace::test::require(elapsed < std::chrono::seconds(3), "ECH frontend ignored hello_timeout");
+            // A timeout that is not positive is a caller error, reported before anything is read.
+            for (const auto timeout : {std::chrono::milliseconds(0), std::chrono::milliseconds(-1)})
+            {
+                auto again = co_await pace::tcp::connect(front.local_endpoint());
+                auto peer = co_await front.accept();
+                bool invalid = false;
+                try
+                {
+                    (void)co_await serve_ech_frontend(std::move(peer), keys, route, {}, timeout);
+                }
+                catch (const std::invalid_argument&)
+                {
+                    invalid = true;
+                }
+                pace::test::require(invalid, "ECH frontend accepted a non-positive hello_timeout");
+            }
+        }
+    );
+}
+
+TEST_CASE("a PEM key file larger than its read buffer loads whole")
+{
+    // The reader sizes its buffer from the file, so a private key is not left behind in reallocated storage; a
+    // file of several read chunks must still arrive complete.
+    std::ifstream in(pace::test::certificates() / "localhost-key.pem", std::ios::binary);
+    REQUIRE(in.good());
+    const std::string key{std::istreambuf_iterator<char>(in), {}};
+    const auto path =
+        std::filesystem::temp_directory_path()
+        / ("pace-large-key-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".pem");
+    for (const std::size_t padding :
+         {std::size_t{0}, std::size_t{4096} - key.size(), std::size_t{4096}, std::size_t{20000}})
+    {
+        CAPTURE(padding);
+        {
+            std::ofstream out(path, std::ios::binary | std::ios::trunc);
+            out << key << std::string(padding, '\n');
+            REQUIRE(out.good());
+        }
+        const auto loaded = credentials::from_pem_files(pace::test::certificates() / "localhost.pem", path);
+        CHECK(loaded->chain() == certificates_from_pem(fixture("localhost.pem")));
+    }
+#ifndef _WIN32
+    // A file that exists and cannot be opened reports the reason the open failed.
+    if (::geteuid() != 0)
+    {
+        std::filesystem::permissions(path, std::filesystem::perms::none);
+        std::error_code failure;
+        try
+        {
+            (void)credentials::from_pem_files(pace::test::certificates() / "localhost.pem", path);
+        }
+        catch (const std::system_error& error)
+        {
+            failure = error.code();
+        }
+        CHECK(failure == std::errc::permission_denied);
+    }
+#endif
+    std::filesystem::remove(path);
 }
 
 TEST_CASE("TLS HKDF labels agree with the provider across output and label boundaries")

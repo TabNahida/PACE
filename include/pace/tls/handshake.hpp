@@ -136,11 +136,16 @@ struct config
     std::shared_ptr<ticket_keys> tickets{};
     std::shared_ptr<const session_ticket> resume{};
     std::function<void(std::shared_ptr<const session_ticket>)> on_ticket{};
-    // Zero disables early data. Both endpoints must opt in. A shared ring enforces single use locally.
+    // Zero disables early data. Both endpoints must opt in. The ticket ring refuses a ticket's early data again
+    // while a replay of its ClientHello could still pass the ticket age check (at most 20 s).
     std::uint32_t max_early_data = 0;
-    // Optional additional atomic replay check (for example, a shared cache across workers).
-    // Receives SHA-256(ticket) and its expiration after local single-use validation.
-    std::function<bool(std::span<const std::byte>, std::chrono::steady_clock::time_point)> accept_early_data{};
+    // Optional additional replay check against a store kept outside the ring, such as a cache that several workers
+    // or processes share. Called after the ring accepted the early data, with SHA-256 of the
+    // ticket (32 bytes, borrowed for the call) and the wall-clock time until which a replay could still pass the
+    // age check. Atomically record the digest until that time and return true, or return false, when it is already
+    // recorded or cannot be, to refuse the early data; the handshake then continues without it. An exception
+    // fails the handshake.
+    std::function<bool(std::span<const std::byte>, std::chrono::system_clock::time_point)> accept_early_data{};
     std::vector<std::byte> ech_configs{};
     ech_keys decryption_keys{};
     // Enable only for a trusted connection carrying reconstructed ClientHelloInner from a frontend.
@@ -169,11 +174,14 @@ struct config
 
 /// Add a retained virtual host. Exact DNS names win over the longest matching wildcard suffix.
 void add_server_name(config& configuration, std::string_view name, const config& selected);
-/// Extend the configured trust store (platform roots when it is null) with the PEM certificates in a file.
+/// Replace `configuration.trust` with a store that holds its roots and the PEM certificates in a file. When `trust`
+/// is null the new store holds only the file's certificates, not the system roots: a server that loads the CA of
+/// its clients trusts that CA alone. To add a CA to the system roots, set `trust` to
+/// crypto::trust_store::system_default() first, or use its with_roots_from_pem_file.
 /// Throws std::system_error with the operating system's code for an unreadable file, std::invalid_argument for
 /// invalid PEM or an empty path.
 void load_verify_file(config& configuration, const std::filesystem::path& path);
-/// Extend the configured trust store with PEM certificates. Throws std::invalid_argument for invalid PEM.
+/// As load_verify_file, for PEM certificates in memory. Throws std::invalid_argument for invalid PEM.
 void load_verify_pem(config& configuration, std::string_view pem);
 /// Load a PEM chain and its matching private key; errors as for load_verify_file.
 void use_certificate_chain(config& configuration, const std::filesystem::path& chain, const std::filesystem::path& key);

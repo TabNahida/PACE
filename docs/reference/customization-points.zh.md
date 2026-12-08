@@ -1,4 +1,4 @@
-<!-- source-hash: 27806dfaca49 -->
+<!-- source-hash: 6ca76c4a5f7b -->
 # 定制点
 
 [English](customization-points.md) · [参考](README.zh.md)
@@ -235,7 +235,7 @@ pace::http::router make_routes()
 | `verify_peer` | `bool(const crypto::certificate_chain&)` | 代替 CA 验证；叶证书在前 |
 | `select_client_identity` | `std::shared_ptr<const crypto::credentials>(const tls::client_certificate_request&)` | 客户端，服务器请求证书时 |
 | `on_ticket` | `void(std::shared_ptr<const tls::session_ticket>)` | 客户端，每张恢复票据 |
-| `accept_early_data` | `bool(std::span<const std::byte>, std::chrono::steady_clock::time_point)` | 服务端，每次 0-RTT 尝试 |
+| `accept_early_data` | `bool(std::span<const std::byte> ticket_digest, std::chrono::system_clock::time_point replay_until)` | 服务端，每次 0-RTT 尝试 |
 | `on_client_hello` | `tls::client_hello_action(const tls::client_hello&)` | TCP 服务端，在握手写出任何字节之前 |
 | `finalize_client_hello` | `void(tls::client_hello_builder&)` | TCP 客户端，每个 ClientHello |
 | `key_log` | `void(std::string_view)` | 每个密钥一行 NSS 密钥日志 |

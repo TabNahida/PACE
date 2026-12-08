@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <climits>
 #include <cstdlib>
 #include <cstring>
@@ -43,7 +44,15 @@
 #include <windows.h>
 
 #include <wincrypt.h>
-#elif defined(__ANDROID__)
+#endif
+
+#ifdef _WIN32
+#include <fcntl.h>
+
+#include <io.h>
+#include <share.h>
+#else
+#include <fcntl.h>
 #include <unistd.h>
 #endif
 
@@ -758,6 +767,58 @@ bool missing_anchor(int error)
 }
 #endif
 
+// Host names match subjectAltName dNSName entries only (RFC 9110 section 4.3.4, RFC 9525 section 6.3): the
+// subject's common name is never consulted, which both providers do by default for a certificate without DNS
+// names, and a wildcard stands for one whole left-most label.
+constexpr unsigned host_flags =
+    unsigned{X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS} | unsigned{X509_CHECK_FLAG_NEVER_CHECK_SUBJECT};
+
+// A name a certificate can be verified for. OpenSSL and AWS-LC read a reference name with a leading dot as "any
+// subdomain of it". PACE rejects such a name, so a peer name always names one host.
+bool verifiable_name(std::string_view name) noexcept
+{
+    return !name.empty() && name.front() != '.' && name.find('\0') == std::string_view::npos;
+}
+
+// An open file, read without a user-space buffer.
+struct file_descriptor
+{
+    int value = -1;
+
+    file_descriptor() = default;
+    file_descriptor(const file_descriptor&) = delete;
+    file_descriptor& operator=(const file_descriptor&) = delete;
+
+    ~file_descriptor()
+    {
+        if (value >= 0)
+        {
+#ifdef _WIN32
+            _close(value);
+#else
+            ::close(value);
+#endif
+        }
+    }
+
+    // The bytes read into `into`, 0 at the end of the file or -1 with errno set.
+    std::ptrdiff_t read(std::span<char> into) const noexcept
+    {
+#ifdef _WIN32
+        return _read(value, into.data(), static_cast<unsigned>(into.size()));
+#else
+        for (;;)
+        {
+            const auto count = ::read(value, into.data(), into.size());
+            if (count >= 0 || errno != EINTR)
+            {
+                return count;
+            }
+        }
+#endif
+    }
+};
+
 // An unreadable file reports the operating system's reason, as std::system_error.
 buffer read_pem_file(const std::filesystem::path& path)
 {
@@ -767,25 +828,59 @@ buffer read_pem_file(const std::filesystem::path& path)
     {
         status = std::make_error_code(std::errc::is_a_directory);
     }
-    std::ifstream file;
+    // The file may hold a private key, so it is read with the operating system's own calls: a stream would keep a
+    // copy in a buffer that it frees without wiping.
+    file_descriptor file;
     if (!status)
     {
-        file.open(path, std::ios::binary);
-        if (!file)
+#ifdef _WIN32
+        if (_wsopen_s(&file.value, path.c_str(), _O_RDONLY | _O_BINARY, _SH_DENYNO, 0) != 0)
         {
-            status = std::make_error_code(std::errc::permission_denied);
+            file.value = -1;
+        }
+#else
+        file.value = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+#endif
+        if (file.value < 0)
+        {
+            status = std::error_code(errno, std::generic_category());
         }
     }
     if (status)
     {
         throw std::system_error(status, "PEM file " + path.string());
     }
+    // Reserve the file's size so that reading does not reallocate, and wipe the old storage when a file that grew,
+    // or has no size, makes the buffer grow anyway.
     buffer output;
+    std::error_code unsized;
+    const auto expected = std::filesystem::file_size(path, unsized);
     std::array<char, 4096> chunk{};
     const cleanse wipe(std::as_writable_bytes(std::span(chunk)));
-    while (file.read(chunk.data(), chunk.size()) || file.gcount() > 0)
+    output.reserve(unsized || expected > output.max_size() - 1 ? chunk.size() : static_cast<std::size_t>(expected) + 1);
+    for (;;)
     {
-        detail::append(output, detail::text({chunk.data(), static_cast<std::size_t>(file.gcount())}));
+        const auto count = file.read(chunk);
+        if (count < 0)
+        {
+            const std::error_code failure(errno, std::generic_category());
+            erase(output);
+            throw std::system_error(failure, "PEM file " + path.string());
+        }
+        if (count == 0)
+        {
+            break;
+        }
+        const auto part = detail::text({chunk.data(), static_cast<std::size_t>(count)});
+        if (output.capacity() - output.size() < part.size())
+        {
+            buffer grown;
+            grown.reserve(std::max(output.capacity() * 2, output.size() + part.size()));
+            grown.assign(output.begin(), output.end());
+            erase(output);
+            output = std::move(grown);
+        }
+        detail::append(output, part);
     }
     return output;
 }
@@ -1091,7 +1186,7 @@ bool provider_access::accepts_chain_signatures(const credentials& identity, std:
 
 bool matches_identity(bytes certificate, std::string_view name)
 {
-    if (name.empty() || name.find('\0') != std::string_view::npos)
+    if (!verifiable_name(name))
     {
         return false;
     }
@@ -1100,6 +1195,10 @@ bool matches_identity(bytes certificate, std::string_view name)
 
 bool provider_access::matches_identity(X509* leaf, std::string_view name)
 {
+    if (!verifiable_name(name))
+    {
+        return false;
+    }
     std::string host(name);
     auto* ip = a2i_IPADDRESS(host.c_str());
     if (ip)
@@ -1107,7 +1206,7 @@ bool provider_access::matches_identity(X509* leaf, std::string_view name)
         ASN1_OCTET_STRING_free(ip);
         return X509_check_ip_asc(leaf, host.c_str(), 0) == 1;
     }
-    return X509_check_host(leaf, host.data(), host.size(), X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS, nullptr) == 1;
+    return X509_check_host(leaf, host.data(), host.size(), host_flags, nullptr) == 1;
 }
 
 std::array<std::byte, 32> spki_sha256(bytes certificate)
@@ -1466,7 +1565,7 @@ void provider_access::verify_server(
     detail::verification_period* validity
 )
 {
-    if (peer_name.empty() || peer_name.find('\0') != std::string_view::npos)
+    if (!verifiable_name(peer_name))
     {
         throw std::invalid_argument("invalid certificate verification name");
     }
@@ -1502,7 +1601,7 @@ void provider_access::verify_chain(
         if (X509_VERIFY_PARAM_set1_ip_asc(params, name.c_str()) != 1)
         {
             ERR_clear_error();
-            X509_VERIFY_PARAM_set_hostflags(params, X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS);
+            X509_VERIFY_PARAM_set_hostflags(params, host_flags);
             check(X509_VERIFY_PARAM_set1_host(params, name.c_str(), name.size()) == 1);
         }
     }
@@ -1538,6 +1637,11 @@ void provider_access::verify_chain(
 std::uint64_t provider_access::trust_version(const trust_store& trust) noexcept
 {
     return trust.impl_->version.load(std::memory_order_acquire);
+}
+
+bool provider_access::uses_system_roots(const trust_store& trust) noexcept
+{
+    return trust.impl_->platform || !trust.impl_->system.empty();
 }
 
 void provider_access::verify_current(X509* leaf)

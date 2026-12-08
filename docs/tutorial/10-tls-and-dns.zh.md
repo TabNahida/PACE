@@ -1,4 +1,4 @@
-<!-- source-hash: 78313357306d -->
+<!-- source-hash: 234c19b80206 -->
 # 10. TLS 与 DNS
 
 [English](10-tls-and-dns.md) · [学习路线](README.zh.md) · [上一章：有序关闭](09-graceful-shutdown.zh.md)
@@ -62,7 +62,7 @@ server_config.alpn = {"pace-demo"};
 client_config.alpn = {"pace-demo"};
 ```
 
-这些路径相对于 PACE 源码目录。`xmake run` 在构建目录中启动程序，所以请在 `hello` 目录下用 `xmake run -w <PACE 源码目录> <target>` 运行，或者改用绝对路径。部署时请使用你自己的证书链、私钥和信任根。不要为了让示例连通而关闭校验。在构造流之前完成配置，流会复制这份配置。异步调用借用配置时，请确保配置在调用结束之前一直有效。
+`load_verify_file` 让客户端只信任这个 CA；没有任何信任设置的配置则用系统信任根验证。这些路径相对于 PACE 源码目录。`xmake run` 在构建目录中启动程序，所以请在 `hello` 目录下用 `xmake run -w <PACE 源码目录> <target>` 运行，或者改用绝对路径。部署时请使用你自己的证书链、私钥和信任根。不要为了让示例连通而关闭校验。在构造流之前完成配置，流会复制这份配置。异步调用借用配置时，请确保配置在调用结束之前一直有效。
 
 ## 升级 TCP 连接任务
 
@@ -88,7 +88,7 @@ co_await connection.close_gracefully();
 两个调用都只在握手成功后返回。`pace::read_exact` 和 `pace::write` 在 TLS 流上的用法与 TCP 相同；这里的问候语恰好 25 字节。端点可以是 `127.0.0.1`，而证书按 `localhost` 校验。对于真实主机，把你解析时用的主机名保留为对端名。TLS 用经过认证的关闭通知结束一个流：裸的 TCP 流结束并不代表 TLS 消息成功结束。
 
 如需允许持有证书的客户端认证，设置 `server_config.client_auth = pace::tls::client_authentication::request`，
-并加载签发客户端证书的 CA。
+并把签发客户端证书的 CA 放入 `server_config.trust`；请求证书却没有配置验证方式的服务端会抛出 `std::invalid_argument`。
 客户端可设置 `client_config.identity`，也可调用 `use_certificate_chain(client_config, chain, key)`。
 接受 TLS 流后，先检查 `connection.peer_verified()`，再开放需要客户端身份的操作。
 [客户端证书](../reference/tls/README.zh.md#客户端证书)

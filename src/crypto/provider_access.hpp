@@ -95,6 +95,8 @@ struct provider_access
     /// Rejects a leaf outside its notBefore..notAfter period at the current time.
     static void verify_current(X509* leaf);
     static std::uint64_t trust_version(const trust_store& trust) noexcept;
+    /// Whether the store trusts the platform's roots, loaded into it or evaluated by the platform.
+    static bool uses_system_roots(const trust_store& trust) noexcept;
     static bool matches_identity(X509* leaf, std::string_view name);
     static std::array<std::byte, 32> spki_sha256(X509* leaf);
     static void verify_presented_ocsp(

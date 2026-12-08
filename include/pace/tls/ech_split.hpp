@@ -227,11 +227,18 @@ task<relay_result> ech_split_access::serve(
 /// The frontend never terminates TLS. A backend that receives ClientHelloInner must set
 /// tls::config::ech_backend for connections from this frontend only. Both streams belong to the running context.
 /// `route` is called once with a const ech_route& and must return a task (or other awaitable) yielding a connected
-/// byte stream. The ClientHello exchange, including the route call, is bounded by 5 seconds as a server policy
-/// against slow clients; the enclosing boundary's deadline and cancellation apply too. A malformed ClientHello or
-/// backend reply throws std::system_error(protocol_error).
+/// byte stream. The ClientHello exchange, including the route call, is bounded by `hello_timeout`, 5 seconds by
+/// default, as a server policy against slow clients; the enclosing boundary's deadline and cancellation apply too.
+/// A malformed ClientHello or backend reply throws std::system_error(protocol_error), and a `hello_timeout` that is
+/// not positive throws std::invalid_argument.
 template <byte_stream Client, class Route>
-task<relay_result> serve_ech_frontend(Client client, ech_keys keys, Route route, relay_options options = {})
+task<relay_result> serve_ech_frontend(
+    Client client,
+    ech_keys keys,
+    Route route,
+    relay_options options = {},
+    std::chrono::milliseconds hello_timeout = std::chrono::seconds(5)
+)
 {
     constexpr bool route_takes_ech_route = std::invocable<Route&, const ech_route&>;
     static_assert(
@@ -245,13 +252,17 @@ task<relay_result> serve_ech_frontend(Client client, ech_keys keys, Route route,
     }
     else
     {
+        if (hello_timeout.count() <= 0)
+        {
+            throw std::invalid_argument("ECH frontend hello timeout must be positive");
+        }
         return ech_split_access::serve(
             std::move(client),
             std::move(keys),
             std::move(route),
             std::move(options),
             {},
-            deadline::after(std::chrono::seconds(5))
+            deadline::after(hello_timeout)
         );
     }
 }

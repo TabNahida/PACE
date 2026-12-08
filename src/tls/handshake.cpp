@@ -367,7 +367,7 @@ struct handshake13::implementation
         validate_record_limit(configuration.record_size_limit);
         if (!client)
         {
-            validate_server_names(configuration);
+            validate_server(configuration);
         }
         if (quic_parameters && configuration.record_size_limit)
         {
@@ -381,7 +381,7 @@ struct handshake13::implementation
         }
         if (client
             && ((peer_name.empty() && peer_name_required(configuration)) || peer_name.size() > 253
-                || peer_name.find('\0') != std::string::npos))
+                || peer_name.starts_with('.') || peer_name.find('\0') != std::string::npos))
         {
             throw std::invalid_argument("TLS client requires a peer identity");
         }
@@ -421,7 +421,7 @@ struct handshake13::implementation
     {
         if (client_side || requests_client_certificate(configuration))
         {
-            prepare_verification(configuration);
+            prepare_verification(configuration, !client_side);
         }
         if (!client_side && requests_client_certificate(configuration))
         {
@@ -884,18 +884,19 @@ struct handshake13::implementation
         if (early_offered && !retried && limit && server_early_data_limit() && horizon.count() > 0)
         {
             const auto start = std::chrono::steady_clock::now();
-            auto expires = start + std::chrono::milliseconds(lifetime_ms - age);
             // RFC 8446 sections 8.2 and 8.3: a replay of this ClientHello fails the age check within the horizon,
             // at most 20 s, so remembering the ticket until then keeps its early data single-use while the set
             // holds only recent tickets.
-            early_accepted = detail::ticket_keys_access::use_once(
-                *configuration.tickets,
-                entry.identity,
-                std::min(expires, start + horizon)
-            );
+            const auto replayable = std::min(std::chrono::milliseconds(lifetime_ms - age), horizon);
+            early_accepted =
+                detail::ticket_keys_access::use_once(*configuration.tickets, entry.identity, start + replayable);
             if (early_accepted && configuration.accept_early_data)
             {
-                early_accepted = configuration.accept_early_data(digest(hash::sha256, entry.identity), expires);
+                // The same horizon on the wall clock, which a cache outside this process can share.
+                early_accepted = configuration.accept_early_data(
+                    digest(hash::sha256, entry.identity),
+                    std::chrono::system_clock::now() + replayable
+                );
             }
             if (early_accepted)
             {

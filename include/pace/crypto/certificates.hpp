@@ -64,8 +64,10 @@ private:
 };
 
 /// Whether the DER `certificate` is valid for `name`: a DNS name, matched against the subject alternative names
-/// with a whole leftmost wildcard label, or an IPv4 or IPv6 literal, matched against the IP addresses. An empty or
-/// unparsable `certificate` throws std::invalid_argument, as in spki_sha256 and verify_signature.
+/// with a whole leftmost wildcard label, or an IPv4 or IPv6 literal, matched against the IP addresses. The
+/// subject's common name is never consulted. A `name` that is empty, starts with a dot or contains a NUL matches
+/// no certificate. An empty or unparsable `certificate` throws std::invalid_argument, as in spki_sha256 and
+/// verify_signature.
 [[nodiscard]] bool matches_identity(std::span<const std::byte> certificate, std::string_view name);
 /// SHA-256 of the DER SubjectPublicKeyInfo of `certificate`: the value tls::config::spki_pin expects.
 [[nodiscard]] std::array<std::byte, 32> spki_sha256(std::span<const std::byte> certificate);
@@ -103,8 +105,10 @@ public:
     /// Returns an independent store including the PEM certificates in the file. Throws std::system_error with the
     /// operating system's code for an unreadable file and std::invalid_argument for invalid PEM.
     [[nodiscard]] std::shared_ptr<const trust_store> with_roots_from_pem_file(const std::filesystem::path& path) const;
-    /// Verifies a chain presented by a server for `peer_name`. Throws std::system_error(protocol_error) for an
-    /// untrusted or invalid chain, an identity mismatch or an invalid stapled OCSP response.
+    /// Verifies a chain presented by a server for `peer_name`, matched as by matches_identity. Throws
+    /// std::system_error(protocol_error) for an untrusted or invalid chain, an identity mismatch or an invalid
+    /// stapled OCSP response, and std::invalid_argument for a `peer_name` that is empty, starts with a dot or
+    /// contains a NUL.
     void verify_server(
         const certificate_chain& chain,
         std::string_view peer_name,

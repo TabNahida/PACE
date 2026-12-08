@@ -202,7 +202,7 @@ struct session::implementation
         validate_record_limit(configuration.record_size_limit);
         if (!client)
         {
-            validate_server_names(configuration);
+            validate_server(configuration);
         }
         if (!client && (configuration.version == protocol_version::automatic || !configuration.server_names.empty()))
         {

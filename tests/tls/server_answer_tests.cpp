@@ -5,15 +5,19 @@
 #include <pace/tls/session.hpp>
 #include "crypto/hex.hpp"
 #include "support/pace_test.hpp"
+#include "tls/authentication.hpp"
 #include "tls/handshake_fields.hpp"
 #include "tls/record.hpp"
 
 #include <algorithm>
 #include <array>
 #include <ctime>
+#include <fstream>
 #include <functional>
+#include <iterator>
 #include <memory>
 #include <optional>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -26,6 +30,14 @@
 namespace
 {
 using namespace pace::crypto;
+
+std::string read_fixture(const char* name)
+{
+    std::ifstream in(pace::test::certificates() / name, std::ios::binary);
+    REQUIRE(in.good());
+    return {std::istreambuf_iterator<char>(in), {}};
+}
+
 using bytes = std::span<const std::byte>;
 using buffer = std::vector<std::byte>;
 using namespace pace::tls;
@@ -639,4 +651,348 @@ TEST_CASE("pins and verify_peer require a leaf within its validity period")
             CHECK(client.connected() == valid);
         }
     }
+}
+
+namespace
+{
+struct identity_options
+{
+    const char* common_name = "PACE identity test";
+    std::vector<std::string> dns{};
+    bool loopback_address = false; // An iPAddress subjectAltName for 127.0.0.1.
+    bool client = false;           // clientAuth instead of serverAuth.
+};
+
+// A self-signed serverAuth certificate, valid from an hour ago, that a trust_store can anchor directly.
+certificate_ptr make_identity(EVP_PKEY* key, const identity_options& options)
+{
+    certificate_ptr result(X509_new(), X509_free);
+    auto* leaf = result.get();
+    std::time_t not_before = std::time(nullptr) - 3600;
+    REQUIRE(X509_set_version(leaf, 2) == 1);
+    REQUIRE(ASN1_INTEGER_set(X509_get_serialNumber(leaf), 11) == 1);
+    REQUIRE(X509_time_adj_ex(X509_getm_notBefore(leaf), 0, 0, &not_before));
+    REQUIRE(X509_time_adj_ex(X509_getm_notAfter(leaf), 30, 0, &not_before));
+    const auto* subject = reinterpret_cast<const unsigned char*>(options.common_name);
+    REQUIRE(X509_NAME_add_entry_by_txt(X509_get_subject_name(leaf), "CN", MBSTRING_ASC, subject, -1, -1, 0) == 1);
+    REQUIRE(X509_set_issuer_name(leaf, X509_get_subject_name(leaf)) == 1);
+    REQUIRE(X509_set_pubkey(leaf, key) == 1);
+    if (!options.dns.empty() || options.loopback_address)
+    {
+        auto* names = sk_GENERAL_NAME_new_null();
+        for (const auto& name : options.dns)
+        {
+            auto* entry = GENERAL_NAME_new();
+            auto* text = ASN1_IA5STRING_new();
+            REQUIRE(ASN1_STRING_set(text, name.data(), static_cast<int>(name.size())) == 1);
+            GENERAL_NAME_set0_value(entry, GEN_DNS, text);
+            REQUIRE(sk_GENERAL_NAME_push(names, entry) > 0);
+        }
+        if (options.loopback_address)
+        {
+            auto* entry = GENERAL_NAME_new();
+            auto* address = ASN1_OCTET_STRING_new();
+            constexpr std::array<unsigned char, 4> loopback{127, 0, 0, 1};
+            REQUIRE(ASN1_OCTET_STRING_set(address, loopback.data(), loopback.size()) == 1);
+            GENERAL_NAME_set0_value(entry, GEN_IPADD, address);
+            REQUIRE(sk_GENERAL_NAME_push(names, entry) > 0);
+        }
+        REQUIRE(X509_add1_ext_i2d(leaf, NID_subject_alt_name, names, 0, X509V3_ADD_DEFAULT) == 1);
+        GENERAL_NAMES_free(names);
+    }
+    auto* purposes = sk_ASN1_OBJECT_new_null();
+    const int purpose = options.client ? NID_client_auth : NID_server_auth;
+    REQUIRE(sk_ASN1_OBJECT_push(purposes, OBJ_nid2obj(purpose)) > 0);
+    REQUIRE(X509_add1_ext_i2d(leaf, NID_ext_key_usage, purposes, 0, X509V3_ADD_DEFAULT) == 1);
+    sk_ASN1_OBJECT_free(purposes); // OBJ_nid2obj returns static objects.
+    REQUIRE(X509_sign(leaf, key, EVP_sha256()) > 0);
+    return result;
+}
+
+// What each way of checking a server's name says about `name`: matches_identity, CA verification against a store
+// that anchors the certificate, and a client whose verify_peer callback replaces the chain check.
+struct identity_check
+{
+    key_ptr key = generate_key(EVP_PKEY_EC);
+    certificate_ptr certificate;
+    buffer encoded;
+    trust_store trust{trust_roots::none};
+
+    explicit identity_check(const identity_options& options)
+        : certificate(make_identity(key.get(), options))
+        , encoded(certificate_der(certificate.get()))
+    {
+        trust.add_root(encoded);
+    }
+
+    [[nodiscard]] bool matches(std::string_view name) const
+    {
+        const bool matched = matches_identity(encoded, name);
+        bool verified = true;
+        try
+        {
+            trust.verify_server({encoded}, name);
+        }
+        catch (const std::invalid_argument&)
+        {
+            verified = false;
+        }
+        catch (const std::system_error&)
+        {
+            verified = false;
+        }
+        CHECK(verified == matched);
+        return matched;
+    }
+};
+} // namespace
+
+TEST_CASE("a server name matches subjectAltName entries only, never the subject's common name")
+{
+    // RFC 9525 section 6.3. OpenSSL and AWS-LC fall back to the common name of a certificate without DNS names
+    // unless told not to.
+    {
+        const identity_check anchored({.common_name = "cn.example"});
+        // The certificate itself is trusted: only its name fails.
+        CHECK_FALSE(anchored.matches("cn.example"));
+        CHECK_FALSE(anchored.matches("CN.EXAMPLE"));
+    }
+    {
+        const identity_check anchored({.common_name = "cn.example", .dns = {"san.example"}});
+        CHECK(anchored.matches("san.example"));
+        CHECK(anchored.matches("SAN.Example"));
+        CHECK_FALSE(anchored.matches("cn.example"));
+    }
+    {
+        // An address needs an iPAddress entry; a common name or a dNSName that spells it does not count.
+        const identity_check by_name({.common_name = "127.0.0.1", .dns = {"127.0.0.1"}});
+        CHECK_FALSE(by_name.matches("127.0.0.1"));
+        const identity_check by_address({.common_name = "cn.example", .loopback_address = true});
+        CHECK(by_address.matches("127.0.0.1"));
+        CHECK_FALSE(by_address.matches("127.0.0.2"));
+        CHECK_FALSE(by_address.matches("cn.example"));
+    }
+    // A client that replaces the chain check with a callback or a pin still checks the name the same way.
+    for (const bool named : {false, true})
+    {
+        CAPTURE(named);
+        const auto key = generate_key(EVP_PKEY_EC);
+        const auto leaf = make_identity(
+            key.get(),
+            {.common_name = "cn.example",
+             .dns = named ? std::vector<std::string>{"cn.example"} : std::vector<std::string>{}}
+        );
+        config server_settings;
+        server_settings.identity =
+            std::make_shared<const credentials>(certificate_chain{certificate_der(leaf.get())}, private_der(key.get()));
+        config client_side;
+        client_side.verify_peer = [](const certificate_chain&) { return true; };
+        auto client = handshake13::client(client_side, "cn.example");
+        auto server = handshake13::server(server_settings);
+        const auto hello = client.start();
+        const auto alert = alert_of(
+            [&]
+            {
+                for (const auto& message : server.receive(hello.level, hello.data))
+                {
+                    (void)client.receive(message.level, message.data);
+                }
+            }
+        );
+        CHECK(alert == (named ? std::nullopt : std::optional{alert_description::bad_certificate}));
+        CHECK(client.connected() == named);
+    }
+}
+
+TEST_CASE("a peer name names one host: a leading dot or an empty name matches no certificate")
+{
+    const identity_check anchored({.dns = {"www.example.com", "*.wild.example"}});
+    CHECK(anchored.matches("www.example.com"));
+    // OpenSSL and AWS-LC read a reference name with a leading dot as "any subdomain of it".
+    for (const std::string_view name :
+         {".example.com", ".com", ".www.example.com", ".wild.example", ".a.wild.example", ".", ""})
+    {
+        CAPTURE(name);
+        CHECK_FALSE(matches_identity(anchored.encoded, name));
+        CHECK_THROWS_AS(anchored.trust.verify_server({anchored.encoded}, name), std::invalid_argument);
+    }
+    CHECK_FALSE(matches_identity(anchored.encoded, std::string_view("www.example.com\0.evil.example", 29)));
+    // A client refuses such a peer name when it is created, under any verification policy.
+    for (const auto version : {protocol_version::automatic, protocol_version::tls12, protocol_version::tls13})
+    {
+        config ca;
+        ca.version = version;
+        ca.trust = std::make_shared<trust_store>(trust_roots::none);
+        auto pinned = ca;
+        pinned.spki_pin = spki_sha256(anchored.encoded);
+        auto unverified = ca;
+        unverified.insecure_skip_verify = true;
+        for (const auto* settings : {&ca, &pinned, &unverified})
+        {
+            CHECK_THROWS_AS((void)session::client(*settings, ".example.com"), std::invalid_argument);
+            CHECK_NOTHROW((void)session::client(*settings, "www.example.com"));
+        }
+    }
+}
+
+TEST_CASE("a wildcard stands for exactly one whole leftmost label")
+{
+    {
+        const identity_check anchored({.dns = {"*.example.com"}});
+        CHECK(anchored.matches("a.example.com"));
+        CHECK(anchored.matches("A.Example.COM"));
+        CHECK_FALSE(anchored.matches("example.com"));
+        CHECK_FALSE(anchored.matches("a.b.example.com"));
+        CHECK_FALSE(anchored.matches("a.example.org"));
+        CHECK_FALSE(anchored.matches("*.example.com.evil.example"));
+    }
+    // Partial labels, a wildcard outside the leftmost label and a wildcard for a top-level domain match nothing.
+    for (const auto& [pattern, name] : {
+             std::pair{"w*.example.com", "www.example.com"},
+             std::pair{"*w.example.com", "www.example.com"},
+             std::pair{"w*w.example.com", "www.example.com"},
+             std::pair{"www.*.example.com", "www.a.example.com"},
+             std::pair{"*.*.example.com", "a.b.example.com"},
+             std::pair{"*.com", "example.com"},
+             std::pair{"*", "localhost"},
+             std::pair{"*.", "example."},
+         })
+    {
+        CAPTURE(pattern);
+        const identity_check anchored({.dns = {pattern}});
+        CHECK_FALSE(anchored.matches(name));
+    }
+    // An exact name still matches next to them, and a wildcard never covers an address.
+    const identity_check mixed({.dns = {"*.example.com", "exact.example.net", "*.0.0.1"}});
+    CHECK(mixed.matches("exact.example.net"));
+    CHECK(mixed.matches("b.example.com"));
+    CHECK_FALSE(mixed.matches("127.0.0.1"));
+}
+
+TEST_CASE("a delegated credential must not name an rsa_pss_rsae scheme for its key")
+{
+    // RFC 9345 section 4: the credential's RSA key may not be an rsaEncryption key, which rules these schemes out
+    // even when a client's delegated_credentials extension lists them.
+    const server_pki pki;
+    const auto rsa = generate_key(EVP_PKEY_RSA);
+    const std::array supported{
+        signature_scheme::ecdsa_p256_sha256,
+        signature_scheme::rsa_pss_rsae_sha256,
+        signature_scheme::rsa_pss_rsae_sha384
+    };
+    const std::array<std::uint16_t, 4> offered{0x0403, 0x0804, 0x0805, 0x0806};
+    auto verify = [&](std::uint16_t scheme, EVP_PKEY* key)
+    {
+        const auto credential =
+            make_credential(pki.leaf.get(), pki.key.get(), key, {.valid_time = 3600 + 86400, .scheme = scheme});
+        return alert_of(
+            [&]
+            {
+                (void)verify_delegated_credential(
+                    credential,
+                    pki.leaf.get(),
+                    certificate_der(pki.leaf.get()),
+                    offered,
+                    offered,
+                    supported,
+                    std::chrono::system_clock::now()
+                );
+            }
+        );
+    };
+    const auto ec = generate_key(EVP_PKEY_EC);
+    CHECK_FALSE(verify(0x0403, ec.get()).has_value());
+    for (const std::uint16_t scheme : {0x0804, 0x0805, 0x0806})
+    {
+        CAPTURE(scheme);
+        CHECK(verify(scheme, rsa.get()) == alert_description::illegal_parameter);
+    }
+}
+
+TEST_CASE("load_verify_file on a configuration without a trust store trusts only the file's certificates")
+{
+    const auto certs = pace::test::certificates();
+    // The CA of a server's clients must not come with the system roots, which issue certificates to anyone.
+    {
+        config loaded;
+        load_verify_file(loaded, certs / "client-ca.pem");
+        REQUIRE(loaded.trust);
+        CHECK_FALSE(provider_access::uses_system_roots(*loaded.trust));
+        std::ifstream in(certs / "client-ca.pem", std::ios::binary);
+        const std::string pem{std::istreambuf_iterator<char>(in), {}};
+        config from_memory;
+        load_verify_pem(from_memory, pem);
+        REQUIRE(from_memory.trust);
+        CHECK_FALSE(provider_access::uses_system_roots(*from_memory.trust));
+        // Loading extends a store the configuration already has, whatever it holds.
+        load_verify_file(loaded, certs / "ca.pem");
+        CHECK_FALSE(provider_access::uses_system_roots(*loaded.trust));
+        CHECK_NOTHROW(loaded.trust->verify_server(certificates_from_pem(read_fixture("localhost.pem")), "localhost"));
+    }
+    // A client certificate from another root, as any public CA's would be, against a server that loaded its own.
+    const auto outside_key = generate_key(EVP_PKEY_EC);
+    const auto outside = make_identity(outside_key.get(), {.common_name = "Some public root", .client = true});
+    const auto outside_identity = std::make_shared<const credentials>(
+        certificate_chain{certificate_der(outside.get())},
+        private_der(outside_key.get())
+    );
+    const auto issued_identity =
+        credentials::from_pem_files(certs / "client-ecdsa.pem", certs / "client-ecdsa-key.pem");
+    const server_pki pki;
+    auto connects = [&](const config& server_settings, std::shared_ptr<const credentials> identity)
+    {
+        config client_side;
+        client_side.verify_peer = [](const certificate_chain&) { return true; };
+        client_side.identity = std::move(identity);
+        auto client = session::client(client_side, "localhost");
+        auto server = session::server(server_settings);
+        try
+        {
+            auto flight = client.start();
+            for (int i = 0; i < 6 && !flight.empty(); ++i)
+            {
+                flight = client.receive(server.receive(flight).outbound).outbound;
+            }
+        }
+        catch (const std::system_error&)
+        {
+            return false;
+        }
+        return server.connected() && server.peer_verified();
+    };
+    for (const auto version : {protocol_version::tls12, protocol_version::tls13})
+    {
+        CAPTURE(static_cast<int>(version));
+        auto sc = pki.settings();
+        sc.version = version;
+        sc.client_auth = client_authentication::require;
+        load_verify_file(sc, certs / "client-ca.pem");
+        CHECK(connects(sc, issued_identity));
+        CHECK_FALSE(connects(sc, outside_identity));
+        // The same certificate is accepted once its root is trusted: only the trust store kept it out.
+        auto trusting = sc;
+        auto roots = std::make_shared<trust_store>(trust_roots::none);
+        roots->add_root(certificate_der(outside.get()));
+        trusting.trust = std::move(roots);
+        CHECK(connects(trusting, outside_identity));
+    }
+}
+
+TEST_CASE("the system roots are added to a private CA only when the configuration asks for them")
+{
+    const auto certs = pace::test::certificates();
+    config extended;
+    try
+    {
+        extended.trust = trust_store::system_default();
+    }
+    catch (const std::system_error&)
+    {
+        return; // No platform roots on this machine.
+    }
+    load_verify_file(extended, certs / "ca.pem");
+    CHECK(provider_access::uses_system_roots(*extended.trust));
+    CHECK_NOTHROW(extended.trust->verify_server(certificates_from_pem(read_fixture("localhost.pem")), "localhost"));
+    const auto direct = trust_store::system_default()->with_roots_from_pem_file(certs / "ca.pem");
+    CHECK(provider_access::uses_system_roots(*direct));
 }

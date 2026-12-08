@@ -16,6 +16,7 @@
 #ifdef PACE_HAS_TLS
 #include <pace/tls/ech_split.hpp>
 #include "http/host_pattern.hpp"
+#include "tls/configuration.hpp"
 #endif
 
 namespace pace::gateway
@@ -139,6 +140,11 @@ struct gateway_dispatch
         if (options.ech)
         {
             routes.emplace(*options.ech);
+        }
+        if (options.tls)
+        {
+            // At startup: a connection's handshake would only fail, one connection at a time.
+            tls::validate_server(*options.tls);
         }
 #endif
     }

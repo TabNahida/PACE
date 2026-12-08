@@ -3,6 +3,7 @@
 #include <pace/tls/handshake.hpp>
 #ifdef PACE_HAS_TLS
 #include "crypto/provider_access.hpp"
+#include "tls/configuration.hpp"
 #include "tls/handshake_fields.hpp"
 
 #include <algorithm>
@@ -235,7 +236,8 @@ inline bool requests_client_certificate(const config& cfg) noexcept
     return cfg.client_auth != client_authentication::none;
 }
 
-inline void prepare_verification(config& cfg)
+// `server` is true for a server that requests client certificates, false for a client.
+inline void prepare_verification(config& cfg, bool server)
 {
     const int policies = static_cast<int>(cfg.insecure_skip_verify) + static_cast<int>(cfg.certificate_pin.has_value())
                          + static_cast<int>(cfg.spki_pin.has_value())
@@ -248,7 +250,12 @@ inline void prepare_verification(config& cfg)
     {
         throw std::invalid_argument("OCSP requires TLS peer verification");
     }
-    if (!policies && !cfg.trust)
+    if (server)
+    {
+        // A server names the issuers of its clients itself: the public roots would admit any certificate they issued.
+        validate_client_authentication(cfg);
+    }
+    else if (!policies && !cfg.trust)
     {
         // Shared read-only roots. Function-local initialization synchronizes concurrent first use
         // and retries if loading the system store throws. Custom trust stores remain independent.
@@ -415,6 +422,12 @@ inline delegated_credential verify_delegated_credential(
     if (!wire::contains(delegation, scheme) || !wire::contains(signatures, algorithm))
     {
         wire::reject("TLS delegated credential uses an unoffered scheme", alert_description::illegal_parameter);
+    }
+    // RFC 9345 section 4: a credential's RSA key must not be an rsaEncryption key, so the rsa_pss_rsae schemes
+    // (0x0804 to 0x0806) are not allowed as its algorithm. The certificate may still sign the credential with one.
+    if (scheme >= 0x0804 && scheme <= 0x0806)
+    {
+        wire::reject("TLS delegated credential uses an rsa_pss_rsae scheme", alert_description::illegal_parameter);
     }
     auto pace_verifies = [&](std::uint16_t code)
     { return std::ranges::any_of(supported, [code](auto s) { return static_cast<std::uint16_t>(s) == code; }); };

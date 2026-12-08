@@ -665,6 +665,37 @@ TEST_CASE("http::app rejects misconfiguration before binding")
         require(invalid(app), "the app owns SNI selection");
     }
     {
+        // Asking clients for certificates without a way to verify them fails when the app starts, with or without
+        // HTTP/3, not one silently dropped connection at a time.
+        h::app app;
+        app.certificate(root / "localhost.pem", root / "localhost-key.pem");
+        tls::config base;
+        base.client_auth = tls::client_authentication::require;
+        app.listen_tls({"127.0.0.1", 0}, {.tls = base});
+        require(invalid(app), "client authentication without a verification policy");
+    }
+    {
+        tls::config server;
+        tls::use_certificate_chain(server, root / "localhost.pem", root / "localhost-key.pem");
+        server.client_auth = tls::client_authentication::request;
+        bool thrown = false;
+        pace::run(
+            [&](io_context& io) -> task<void>
+            {
+                tcp::listener listener(io, {"127.0.0.1", 0});
+                try
+                {
+                    co_await g::serve_gateway(listener, h::handler{}, {.tls = &server});
+                }
+                catch (const std::invalid_argument&)
+                {
+                    thrown = true;
+                }
+            }
+        );
+        require(thrown, "serve_gateway with client authentication and no verification policy");
+    }
+    {
         h::app app;
         CHECK_THROWS_AS(app.certificate(nullptr), std::invalid_argument);
         app.certificate(root / "missing.pem", root / "missing-key.pem");

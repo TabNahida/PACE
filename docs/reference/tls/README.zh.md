@@ -1,4 +1,4 @@
-<!-- source-hash: 701dee38cbb8 -->
+<!-- source-hash: f06a09aedf81 -->
 # TLS（`pace/tls.hpp`）
 
 [English](README.md) · [参考](../README.zh.md)
@@ -38,15 +38,20 @@ auto connection = co_await pace::tls::connect(endpoint, "api.example.com", {.tls
 - **信任根。** 客户端验证证书链和预期的 DNS 名称或 IP 地址。`trust` 为空时使用首次访问时加载的共享系统信任根，
   其来源见[平台信任根](#平台信任根)。
   若只信任应用提供的根证书，将 `trust` 初始化为 `std::make_shared<pace::crypto::trust_store>(pace::crypto::trust_roots::none)`。
-  `load_verify_file(config, path)`（路径为 `std::filesystem::path`）和 `load_verify_pem(config, pem)` 扩充当前信任库，
-  `trust` 为空时保留系统信任根。调用返回后即可释放 PEM 输入。文件不可读时抛出带有操作系统错误码的
+  `load_verify_file(config, path)`（路径为 `std::filesystem::path`）和 `load_verify_pem(config, pem)` 扩充当前信任库。
+  `trust` 为空时，结果只包含加载的证书，不包含系统信任根，与 OpenSSL 的 `SSL_CTX_load_verify_locations` 一致。
+  要在系统信任根之外再信任私有 CA，需要明确写出：
+  `config.trust = pace::crypto::trust_store::system_default()->with_roots_from_pem_file(path)`，或者在加载之前把
+  `trust` 设为 `system_default()`。调用返回后即可释放 PEM 输入。文件不可读时抛出带有操作系统错误码的
   `std::system_error`；空路径以及空的、无效的或混有其他内容的 PEM 会抛出 `std::invalid_argument`。
 - **验证。** `certificate_pin`、`spki_pin`、`verify_peer` 和 `insecure_skip_verify` 至多设置一项；都不设置时按
   `trust` 验证 CA 证书链。设置了两项时，创建流、session 或握手对象会抛出 `std::invalid_argument`。
   pin 的值是叶证书 DER 或其 DER SubjectPublicKeyInfo 的 SHA-256 摘要；
   `crypto::spki_sha256(certificate)` 计算 `spki_pin` 的值。
   `verify_peer` 接收对端提供的 DER 证书链，叶证书在前。回调返回 false 或抛出异常时拒绝握手。
-  提供了 DNS 名称或 IP 地址时，pin 与回调模式也会核对名称；两种模式还要求叶证书处于有效期内。只依赖 pin 或回调时，
+  提供了 DNS 名称或 IP 地址时，pin 与回调模式也会核对名称；两种模式还要求叶证书处于有效期内。
+  名称只与证书的使用者备用名称匹配，从不使用使用者的通用名称（CN）；通配符只代表最左侧的一个完整标签。
+  以点开头的对端名称在创建客户端时抛出 `std::invalid_argument`，与验证策略无关。只依赖 pin 或回调时，
   传入空的对端名称并设置 `allow_empty_peer_name = true`；未设置时，空的对端名称与 CA 验证时一样抛出
   `std::invalid_argument`。
   `insecure_skip_verify = true` 关闭证书和名称验证。
@@ -55,7 +60,8 @@ auto connection = co_await pace::tls::connect(endpoint, "api.example.com", {.tls
 - **OCSP。** 设置 `request_ocsp` 后，客户端请求服务端附带 OCSP 响应，并在收到时验证。
   使用 pin 或回调验证时，服务端如附带响应，须在证书链中提供叶证书的签发者。
   响应显示证书已吊销、响应已过期或响应认证失败时，握手失败。OCSP 要求启用对端验证。检查与浏览器一样是软失败：
-  服务端不附带响应时仍接受握手，也不强制证书的 TLS Feature（must-staple）扩展，因此持有已吊销证书及其私钥的
+  服务端不附带响应时仍接受握手（包括确认了 `status_request` 却省略 CertificateStatus 的 TLS 1.2 服务端，
+  RFC 6066 §8），也不强制证书的 TLS Feature（must-staple）扩展，因此持有已吊销证书及其私钥的
   攻击者只需省略响应，`request_ocsp` 无法阻止。
 - **身份凭据。** `use_certificate_chain(config, chain, key)` 加载叶证书在前的 PEM 证书链及匹配的未加密私钥，
   两者均以 `std::filesystem::path` 给出。文件不可读时抛出带有操作系统错误码的 `std::system_error`；路径为空、
@@ -92,7 +98,7 @@ auto connection = co_await pace::tls::connect(endpoint, "api.example.com", {.tls
 | Android | 系统 CA 存储中去掉用户停用的证书，再加上用户安装的 CA 证书 |
 
 在 **iOS**（以及 tvOS、visionOS 和 Mac Catalyst）上，Security 框架的公开 API 无法列出系统信任锚。PACE 先用信任库中
-添加的根（例如 `load_verify_file` 加载的根）验证证书链。这些根都无法锚定证书链时，PACE 将证书链交给
+添加的根（例如 `with_roots_from_pem_file` 加载的根）验证证书链。这些根都无法锚定证书链时，PACE 将证书链交给
 `SecTrustEvaluateWithError`，使用针对对端名称的 SSL 策略，并禁止联网获取，因此握手不会等待吊销信息或中间证书的下载。
 在平台返回的路径上，PACE 随后像对待自身信任根一样检查对端名称、密钥与签名强度以及附带的 OCSP 响应。
 `trust_store(trust_roots::none)` 从不咨询平台。
@@ -101,7 +107,7 @@ auto connection = co_await pace::tls::connect(endpoint, "api.example.com", {.tls
 `/system/etc/security/cacerts`，并去掉 `/data/misc/user/<user>/cacerts-removed` 中的证书（用户在设置中停用的系统 CA），
 其中 `<user>` 是进程所属的 Android 用户。与 Android 对目标 API 级别 24 及以上应用的默认行为一致，用户安装的 CA 不受信任。
 `SSL_CERT_FILE` 和 `SSL_CERT_DIR` 会覆盖这一查找。PACE 不读取应用的网络安全配置（Network Security Configuration）；
-需要信任用户 CA 的应用可用 `load_verify_file` 或 `with_roots` 自行加入。
+需要信任用户 CA 的应用可用 `with_roots` 或 `with_roots_from_pem_file` 把它们加入系统信任库。
 
 找不到任何平台信任根时，首次使用系统信任库会抛出带 `std::errc::no_such_file_or_directory` 的 `std::system_error`。
 
@@ -119,7 +125,12 @@ auto connection = co_await pace::tls::connect(endpoint, "api.example.com", {.tls
 | `request` | 请求证书，并接受发送空 Certificate 的客户端 |
 | `require` | 请求证书，客户端未提供证书时握手失败 |
 
-用 `trust`、pin 或 `verify_peer` 认证证书链，PACE 同时核验客户端对私钥的持有证明。`request` 和 `require`
+用 `trust`、pin 或 `verify_peer` 认证证书链。服务端从不回退到系统信任根，否则任何公共 CA 签发的证书都能通过：
+设置了 `request` 或 `require`，却没有设置 `trust`、`certificate_pin`、`spki_pin`、`verify_peer` 和
+`insecure_skip_verify` 中的任何一项时，创建流、session、握手对象或 QUIC 监听器握手会抛出
+`std::invalid_argument`，监听器的配置和每个虚拟主机的配置都会检查。`trust` 应只包含签发客户端证书的 CA：
+对 `trust` 为空的配置调用 `load_verify_file(server, "client-ca.pem")` 即可，`trust_store(trust_roots::none)` 加 `add_root` 也可以。
+PACE 同时核验客户端对私钥的持有证明。`request` 和 `require`
 都禁用会话恢复票据，并在初始握手中完成客户端认证。
 握手后，`stream`、`session` 和 `handshake13` 的 `peer_verified()` 报告客户端是否已认证，
 `peer_certificates()` 返回其证书链。
@@ -460,9 +471,21 @@ TLS 1.2 AES-GCM 每个发送密钥最多保护 ⌊2^24.5⌋ 条记录，包括�
 同一会话恢复域的服务端连接共享一个 `ticket_keys` 实例。客户端通过 `on_ticket` 缓存票据，再通过 `resume`
 传入适用的票据。双方都设置 `max_early_data` 才能使用 0-RTT。字节流上的 TLS 服务端只为 `http/1.1` 通告和
 接受早期数据。串行读写的流传输禁用早期数据。QUIC 使用自己的应用策略。服务端检查票据作用域、有效期和单次使用，
-也可通过 `accept_early_data` 原子地查询共享的防重放缓存。单次使用由 ±10 秒的票据年龄检查和最近使用票据的记录共同
+也可通过 `accept_early_data` 原子地查询密钥环之外的防重放存储。单次使用由 ±10 秒的票据年龄检查和最近使用票据的记录共同
 保证（RFC 8446 §8.2–8.3）：票据只记录到其 ClientHello 的重放无法通过年龄检查为止，最长 20 秒，此后客户端可以再次
 用同一票据发送早期数据。记录最多容纳 65,536 个票据；记录已满时服务端拒绝早期数据，代价只是失去 0-RTT。
+
+密钥环接受早期数据之后才调用 `accept_early_data`，参数是票据的 SHA-256（32 字节，仅在调用期间有效）和一个
+`std::chrono::system_clock::time_point`：该重放窗口在挂钟时间上的终点，最多 20 秒之后，而不是票据的过期时间。
+回调应原子地把摘要记录到该时刻并返回 true；摘要已有记录或无法记录时返回 false，握手继续但不接受早期数据。
+回调抛出异常时握手失败。
+
+```cpp
+server.accept_early_data = [&store](std::span<const std::byte> ticket_digest,
+                                    std::chrono::system_clock::time_point replay_until) {
+    return store.insert_if_absent(ticket_digest, replay_until); // one atomic operation
+};
+```
 
 同一对端名称和验证策略下，票据、证书链和 OCSP 响应均有效期间可复用已认证的证书链。
 PACE 每条连接都会重新执行 `verify_peer`。缓存证书验证失败时，客户端会放弃 PSK，继续完整握手。
@@ -492,7 +515,11 @@ OPTIONS 使用 0-RTT，直连请求收到 425 后会用 1-RTT 重试一次。HTT
 每代密钥分别复用 AES-GCM 加密和解密上下文来处理票据。
 `ticket_keys(ttl)` 设置票据有效期，默认一小时；`ttl` 必须为正且不超过七天，否则构造函数抛出
 `std::invalid_argument`。`rotate()` 启用新密钥，用上一个密钥加密的票据在下次轮换之前仍可解密。`lifetime()` 返回构造时
-给出的 `ttl`。密钥环还会记录哪些票据已用于早期数据，因此在同一个密钥环中，每张票据至多被接受一次 0-RTT。
+给出的 `ttl`。当前密钥用满一个票据有效期后，密钥环自动启用新密钥，因此加上上一个密钥，每张票据在整个有效期内都能解密；
+一个密钥加密 2^36 张票据后也会被替换，这使 AES-GCM 保持在其机密性界限之内，而只有连续七天每秒签发超过 110,000 张
+票据的密钥环才会达到这个数量。密钥环还会记住每张已被接受早期数据的票据，直到其 ClientHello 的重放无法再通过票据年龄
+检查为止（最长 20 秒），在此之前拒绝该票据的早期数据：同一个 ClientHello 的早期数据在一个密钥环中只被接受一次，
+同一票据只有在该窗口之后的新 ClientHello 中才能再次携带早期数据。
 
 ```cpp
 server.tickets = std::make_shared<pace::tls::ticket_keys>(std::chrono::hours(12));
@@ -511,13 +538,14 @@ client.resume = cache.find("api.example.com");
 以 `retry_configs()` 作为 `ech_configs` 在新连接上重试一次，不使用会话恢复和早期数据。自行管理传输的应用也照此处理：
 用新配置重试一次。
 
-分离模式下，`serve_ech_frontend(client, keys, route, options)` 解密 `client` 上的 ClientHello，把 ClientHelloInner
+分离模式下，`serve_ech_frontend(client, keys, route, options, hello_timeout)` 解密 `client` 上的 ClientHello，把 ClientHelloInner
 转发给由 `route` 选择的后端，然后按 `options` 原样转发两个方向的数据，并返回 `relay_result`。前端从不终结 TLS。
 `Route` 必须能以 `const ech_route&` 调用；它只调用一次，返回 task 或其他可等待对象，产出一个已连接的字节流。
 解密成功时 `ech_route::server_name` 是内层名称，否则是外层名称；`ech_route::ech_accepted` 表示后端是否收到
 ClientHelloInner。解密失败时，后端看到原始 ClientHello；后端在此以公开名称提供服务，客户端就能收到重试配置。
 收到 HelloRetryRequest 后继续使用同一个 ECH 解密上下文。作为防范慢速客户端的服务端策略，ClientHello 交换
-（包括 route 调用）限时 5 秒；外层边界的截止时间和取消同样生效。ClientHello 或后端应答格式错误时抛出
+（包括 route 调用）受 `hello_timeout` 限制，类型为 `std::chrono::milliseconds`，默认 5 秒；超时时抛出
+`std::system_error(std::errc::timed_out)`，非正值抛出 `std::invalid_argument`。外层边界的截止时间和取消同样生效。ClientHello 或后端应答格式错误时抛出
 `std::system_error(std::errc::protocol_error)`。两个流都属于当前运行的上下文。只有信任前端的后端才能启用
 `ech_backend`，且只用于来自该前端的连接。
 

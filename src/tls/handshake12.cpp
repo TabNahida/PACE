@@ -136,12 +136,12 @@ struct handshake12::implementation
         if (client)
         {
             if ((peer_name.empty() && peer_name_required(configuration)) || peer_name.size() > 253
-                || peer_name.find('\0') != std::string::npos)
+                || peer_name.starts_with('.') || peer_name.find('\0') != std::string::npos)
             {
                 throw std::invalid_argument("TLS client requires a peer identity");
             }
             sni = client_sni(configuration, peer_name);
-            prepare_verification(configuration);
+            prepare_verification(configuration, false);
         }
         else if (!configuration.identity && !configuration.select_identity && configuration.server_names.empty())
         {
@@ -149,7 +149,7 @@ struct handshake12::implementation
         }
         else if (requests_client_certificate(configuration))
         {
-            prepare_verification(configuration);
+            prepare_verification(configuration, true);
             configuration.tickets.reset();
         }
         for (const auto& name : configuration.alpn)
@@ -498,7 +498,7 @@ struct handshake12::implementation
             next.record_size_limit = configuration.record_size_limit;
             if (requests_client_certificate(next))
             {
-                prepare_verification(next);
+                prepare_verification(next, true);
                 next.tickets.reset();
             }
             configuration = std::move(next);
@@ -1021,8 +1021,14 @@ struct handshake12::implementation
             authentication.authenticate(configuration, chain, peer_name, peer_ocsp, peer_leaf.get());
             state = step::server_key;
         }
-        else if (state == step::server_key && type == 12)
+        else if ((state == step::server_key || state == step::certificate_status) && type == 12)
         {
+            if (state == step::certificate_status)
+            {
+                // RFC 6066 section 8: a server that acknowledged status_request may still omit CertificateStatus.
+                // The chain is then verified as when no staple was offered (request_ocsp is soft-fail).
+                authentication.authenticate(configuration, chain, peer_name, {}, peer_leaf.get());
+            }
             server_key(in, body);
         }
         else if (state == step::server_done && type == 13 && !client_request)

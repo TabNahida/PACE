@@ -40,8 +40,11 @@ auto connection = co_await pace::tls::connect(endpoint, "api.example.com", {.tls
   platform roots, loaded on first use; [Platform roots](#platform-roots) lists where they come from. To trust only
   application roots, initialize `trust` with
   `std::make_shared<pace::crypto::trust_store>(pace::crypto::trust_roots::none)`. `load_verify_file(config, path)`
-  (a `std::filesystem::path`) and `load_verify_pem(config, pem)` extend the configured store, including platform
-  roots when `trust` is empty. The PEM input can be released after the call. An unreadable file throws
+  (a `std::filesystem::path`) and `load_verify_pem(config, pem)` extend the configured store. When `trust` is
+  empty the result holds only the loaded certificates, not the platform roots, as with OpenSSL's
+  `SSL_CTX_load_verify_locations`. To trust a private CA in addition to the platform roots, say so:
+  `config.trust = pace::crypto::trust_store::system_default()->with_roots_from_pem_file(path)`, or set `trust` to
+  `system_default()` before loading. The PEM input can be released after the call. An unreadable file throws
   `std::system_error` with the operating system's code; an empty path and empty, invalid or mixed-content PEM throw
   `std::invalid_argument`.
 - **Verification.** Set at most one of `certificate_pin`, `spki_pin`, `verify_peer` and `insecure_skip_verify`;
@@ -50,6 +53,9 @@ auto connection = co_await pace::tls::connect(endpoint, "api.example.com", {.tls
   SubjectPublicKeyInfo; `crypto::spki_sha256(certificate)` computes the `spki_pin` value.
   `verify_peer` receives the peer-supplied DER chain, leaf first. Returning false or throwing rejects the peer.
   Pins and callbacks still check any supplied DNS name or IP address, and the leaf certificate's validity period.
+  A name is matched against the certificate's subject alternative names only, never the subject's common name,
+  and a wildcard stands for one whole leftmost label. A peer name that starts with a dot throws
+  `std::invalid_argument` when the client is created, under every policy.
   To rely on one of these policies alone, pass an empty peer name and set `allow_empty_peer_name = true`; without
   it, an empty peer name throws `std::invalid_argument` as it does under CA verification.
   `insecure_skip_verify = true` disables certificate and name checks.
@@ -59,7 +65,8 @@ auto connection = co_await pace::tls::connect(endpoint, "api.example.com", {.tls
 - **OCSP.** Set `request_ocsp` to ask the server for a staple and validate it when received. With a pin
   or callback the server must send the leaf issuer with the chain if it staples a response. A revoked,
   stale or unauthenticated staple fails the handshake. OCSP requires peer verification. Checking is soft-fail,
-  as in browsers: a server that sends no staple is accepted, and the TLS Feature (must-staple) certificate
+  as in browsers: a server that sends no staple is accepted, including a TLS 1.2 server that acknowledges
+  `status_request` and then omits CertificateStatus (RFC 6066 §8), and the TLS Feature (must-staple) certificate
   extension is not enforced, so `request_ocsp` does not stop an attacker who holds a revoked certificate and its key
   from omitting the staple.
 - **Identity.** `use_certificate_chain(config, chain, key)` installs a leaf-first PEM chain and matching
@@ -101,7 +108,7 @@ auto connection = co_await pace::tls::connect(endpoint, "api.example.com", {.tls
 | Android | The system CA store without the certificates the user disabled, plus the CA certificates the user installed |
 
 On **iOS** (and tvOS, visionOS and Mac Catalyst) the public Security framework API cannot list the system
-anchors. PACE first verifies the chain against the roots added to the store, such as those from `load_verify_file`.
+anchors. PACE first verifies the chain against the roots added to the store, such as those from `with_roots_from_pem_file`.
 When none of them anchors the chain, PACE passes the chain to `SecTrustEvaluateWithError` with the SSL policy for
 the peer name, with network fetching disabled so a handshake never waits for a revocation or intermediate
 download. On the path the platform returns, PACE then checks the peer name, key and signature strength and any
@@ -112,7 +119,7 @@ On **Android**, PACE reads `/apex/com.android.conscrypt/cacerts` (Android 14 and
 disabled in Settings), where `<user>` is the Android user of the process. As Android does by default for
 applications targeting API level 24 and later, CAs the user installed are not trusted. `SSL_CERT_FILE` and
 `SSL_CERT_DIR` override this search. PACE does not read the application's Network Security Configuration; an
-application that trusts user CAs adds them with `load_verify_file` or `with_roots`.
+application that trusts user CAs adds them to the system store with `with_roots` or `with_roots_from_pem_file`.
 
 When no platform roots are found, the first use of the system store throws `std::system_error` with
 `std::errc::no_such_file_or_directory`.
@@ -132,7 +139,13 @@ A server chooses with `client_auth`, a `tls::client_authentication`:
 | `request` | Ask for a certificate and accept a client that sends an empty Certificate |
 | `require` | Ask for a certificate and fail the handshake unless the client presents one |
 
-Configure `trust`, a pin or `verify_peer` to authenticate the chain. PACE also verifies the client's proof of
+Configure `trust`, a pin or `verify_peer` to authenticate the chain. A server never falls back to the system roots,
+which would admit any certificate a public CA issued: with `request` or `require` and none of `trust`,
+`certificate_pin`, `spki_pin`, `verify_peer` and `insecure_skip_verify`, creating the stream, session, handshake or
+QUIC listener handshake throws `std::invalid_argument`, for the listener's configuration and for each virtual
+host. Give `trust` a store that holds only the CAs that issue your clients: `load_verify_file(server, "client-ca.pem")`
+on a configuration whose `trust` is empty does that, as does `trust_store(trust_roots::none)` with `add_root`.
+PACE also verifies the client's proof of
 private-key possession. `request` and `require` disable resumption tickets and perform client authentication in the
 initial handshake.
 After the handshake, `peer_verified()` reports whether the client authenticated, and
@@ -518,11 +531,24 @@ Share a `ticket_keys` instance across server connections in one resumption domai
 `on_ticket` and pass the applicable ticket through `resume`. Both endpoints set `max_early_data` for 0-RTT. A TLS
 server on a byte stream advertises and accepts early data only for `http/1.1`. A stream transport with serialized
 I/O disables early data. QUIC applies its own application policy. The server enforces ticket scope, age and single
-use, and may use `accept_early_data` to atomically check a shared replay cache. Single use combines the ±10 s ticket
+use, and may use `accept_early_data` to atomically check a replay store outside the ring. Single use combines the ±10 s ticket
 age check with a record of recently used tickets (RFC 8446 §8.2–8.3): a ticket is remembered only until a replay of
 its ClientHello would fail the age check, at most 20 s, so a client may present the same ticket's early data again
 after that. The record holds up to 65,536 tickets; while it is full the server refuses early data, which costs only
 the 0-RTT round trip.
+
+`accept_early_data` is called after the ring accepted the early data, with the SHA-256 of the ticket (32 bytes,
+borrowed for the call) and a `std::chrono::system_clock::time_point`: the wall-clock end of that replay window, at
+most 20 s away, not the ticket's expiry. Record the digest until that time, atomically, and return true; return
+false when it is already recorded, or cannot be, and the handshake continues without early data. An exception
+fails the handshake.
+
+```cpp
+server.accept_early_data = [&store](std::span<const std::byte> ticket_digest,
+                                    std::chrono::system_clock::time_point replay_until) {
+    return store.insert_if_absent(ticket_digest, replay_until); // one atomic operation
+};
+```
 
 Resumption reuses an authenticated chain while the ticket, chain validity and OCSP freshness remain current
 under the same name and verification policy. PACE reruns `verify_peer` on each connection. If the cached
@@ -556,8 +582,13 @@ safe to use from several threads. Each generation reuses its AES-GCM contexts fo
 `ticket_keys(ttl)` sets the ticket lifetime, one hour by default; it must be
 positive and at most seven days, otherwise the constructor throws `std::invalid_argument`. `rotate()` starts a new
 key, and tickets sealed with the previous key still open until the next rotation. `lifetime()` returns the `ttl`
-given at construction. The ring also remembers which tickets were used for early data, so a ticket is accepted for
-0-RTT at most once per ring.
+given at construction. The ring starts a new key by itself once the current one is a lifetime old, so with the
+previous key every ticket opens for its whole lifetime; a key is also replaced after 2^36 tickets, which keeps
+AES-GCM within its confidentiality bound and which no ring reaches below 110,000 tickets per second sustained for
+seven days. The ring also remembers each ticket whose early data it accepted for as long as a replay of that
+ClientHello could pass the ticket age check, at most 20 s, and refuses the ticket's early data until then: a
+ClientHello's early data is accepted once per ring, and the same ticket carries early data again only in a new
+ClientHello after that window.
 
 ```cpp
 server.tickets = std::make_shared<pace::tls::ticket_keys>(std::chrono::hours(12));
@@ -577,15 +608,17 @@ ECH and sends retry configurations authenticated under its public name, the clie
 fresh connection with `retry_configs()` as `ech_configs`, without resumption or early data. An application that
 manages its own transport does the same: retry once with the new configurations.
 
-In split mode, `serve_ech_frontend(client, keys, route, options)` decrypts the ClientHello on `client`, forwards the
+In split mode, `serve_ech_frontend(client, keys, route, options, hello_timeout)` decrypts the ClientHello on `client`, forwards the
 ClientHelloInner to a backend chosen by `route`, and then relays both directions unchanged with `options`, returning
 the `relay_result`. The frontend never terminates TLS. `Route` must be invocable with `const ech_route&`; it is
 called once and returns a task or other awaitable yielding a connected byte stream. `ech_route::server_name` is the
 inner name after a successful decryption and the outer name otherwise, and `ech_route::ech_accepted` reports
 whether the backend receives ClientHelloInner. If decryption fails, the backend sees the original ClientHello; a
 backend that serves the public name there lets the client receive retry configurations. A HelloRetryRequest keeps
-the same ECH decryption context. The ClientHello exchange, including the route call, is bounded by 5 seconds as a
-server policy against slow clients; the enclosing boundary's deadline and cancellation apply too. A malformed
+the same ECH decryption context. The ClientHello exchange, including the route call, is bounded by `hello_timeout`, a
+`std::chrono::milliseconds` that defaults to 5 seconds, as a server policy against slow clients; when it runs out
+the call throws `std::system_error(std::errc::timed_out)`, and a value that is not positive throws
+`std::invalid_argument`. The enclosing boundary's deadline and cancellation apply too. A malformed
 ClientHello or backend reply throws `std::system_error(std::errc::protocol_error)`. Both streams belong to the
 running context. Enable `ech_backend` only on backends that trust their frontend, for connections from it.
 

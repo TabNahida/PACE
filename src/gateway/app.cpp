@@ -11,6 +11,9 @@
 #ifdef PACE_HAS_HTTP3
 #include "http3/serve.hpp"
 #endif
+#ifdef PACE_HAS_TLS
+#include "tls/configuration.hpp"
+#endif
 
 #include <algorithm>
 #include <array>
@@ -1054,6 +1057,7 @@ std::shared_ptr<app_instance> detail::app_state::start(
 #else
             plan->tls->alpn = {"http/1.1"};
 #endif
+            tls::validate_server(*plan->tls);
             plan->gateway.tls = plan->tls.get();
 #ifdef PACE_HAS_HTTP3
             if (options.http3)

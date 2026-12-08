@@ -30,6 +30,37 @@
   failed the BIND with `reply::denied`.
 - A SOCKS5 server resolves CONNECT host names through one resolver for all its connections instead of a new one
   for each request.
+- **Breaking:** a TLS or QUIC server whose `client_auth` is `request` or `require` must set `trust`, a pin,
+  `verify_peer` or `insecure_skip_verify`. Without one it used to verify client certificates against the system
+  roots, admitting any certificate a public CA issued; creating the stream, session or handshake now throws
+  `std::invalid_argument`, for the listener's configuration and for each virtual host.
+- **Breaking:** `tls::load_verify_file` and `load_verify_pem` on a configuration whose `trust` is empty produce a
+  store with only the loaded certificates. They used to add them to the system roots, so a server that loaded the
+  CA of its clients also accepted any client certificate a public CA issued. To trust a private CA in addition to
+  the system roots, use `crypto::trust_store::system_default()->with_roots_from_pem_file(path)`, or set `trust` to
+  `system_default()` before loading.
+- **Breaking:** `tls::config::accept_early_data` is `bool(std::span<const std::byte>,
+  std::chrono::system_clock::time_point)`. The time is the wall-clock end of the ticket's replay window, at most
+  20 s away, which a store outside the process can use; it was a `steady_clock` time holding the ticket's expiry.
+- **Breaking:** certificate names match subject alternative names only, with OpenSSL and with AWS-LC. A
+  certificate without DNS names no longer matches by its subject's common name, and a peer name with a leading
+  dot no longer matches every subdomain. `crypto::matches_identity` returns false for such a name,
+  `trust_store::verify_server` throws `std::invalid_argument`, and so does creating a TLS client with one.
+- A `tls::ticket_keys` ring replaces a key after 2^36 tickets instead of 2^24. On a busy server the old count
+  rotated the key twice within a ticket lifetime, so tickets stopped resuming before they expired.
+- A TLS 1.2 client accepts a server that acknowledges `status_request` and sends no CertificateStatus, as RFC 6066
+  allows; it used to fail the handshake with `unexpected_message`.
+- `tls::serve_ech_frontend` takes a `hello_timeout` after its relay options, 5 seconds by default; a value that
+  is not positive throws `std::invalid_argument`.
+- A TLS client rejects a delegated credential whose algorithm is an `rsa_pss_rsae` scheme (RFC 9345 §4).
+- Reading a PEM private key file no longer leaves copies of the key behind: the file is read without a stream
+  buffer, into storage that is sized up front and wiped if it has to grow. An unreadable file reports the
+  operating system's error for the failed open instead of always `permission_denied`.
+- `http::app` and `gateway::serve_gateway` reject a TLS configuration that asks for client certificates without a
+  verification policy when they start, instead of dropping each connection.
+- The reference describes 0-RTT single use as implemented: a ticket ring refuses a ticket's early data until a
+  replay of its ClientHello would fail the age check, at most 20 s, not for the ticket's lifetime.
+
 - The documentation site moves to [pace.tab.homes](https://pace.tab.homes/). The install guides use `pace` from
   xmake's official repository by default; repo-xmake remains the source for pre-releases.
 - WebSocket streams do less work per message. `receive()` parses a frame from one transport read in a single

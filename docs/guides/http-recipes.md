@@ -63,7 +63,7 @@ configuration and the peer name to verify:
 
 ```cpp
 pace::tls::config trust; // Platform trust roots and peer verification.
-pace::tls::load_verify_file(trust, "my-ca.pem"); // Optional private CA or explicit CA bundle.
+pace::tls::load_verify_file(trust, "my-ca.pem"); // Optional: trust only this private CA or CA bundle instead.
 auto response = co_await pace::http1::async_get(io, trust, {"127.0.0.1", 8443},
                                        "localhost", "/health");
 ```

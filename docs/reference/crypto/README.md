@@ -219,7 +219,8 @@ bool verify_signature(std::span<const std::byte> certificate, signature_scheme s
 `std::invalid_argument` for anything else, for a block that does not parse or for no certificate. `matches_identity`
 reports whether a DER certificate is valid for `name`: a DNS name is matched against the subject alternative names,
 where a wildcard covers a whole leftmost label only (`*.example.com`, not `w*.example.com`); an IPv4 or IPv6 literal is
-matched against the IP addresses. `spki_sha256` returns the SHA-256 of the certificate's DER SubjectPublicKeyInfo, the
+matched against the IP addresses. The subject's common name is never consulted, with either provider, and a `name`
+that is empty, starts with a dot or contains a NUL matches no certificate. `spki_sha256` returns the SHA-256 of the certificate's DER SubjectPublicKeyInfo, the
 value `tls::config::spki_pin` expects. `verify_signature` checks a signature with the certificate's public key and
 returns `false` for a bad signature or a key that does not fit the scheme. A `certificate` argument must hold one DER
 certificate: an empty or unparsable one throws `std::invalid_argument`, and so does a certificate whose public key does
@@ -295,7 +296,8 @@ does.
 
 `verify_server` verifies a chain a server presented, leaf first, for `peer_name` (a DNS name or an IP literal), and
 an optional stapled OCSP response. An untrusted or invalid chain, a name mismatch or an invalid OCSP response throws
-`std::system_error(protocol_error)` with the reason in the message. The TLS module calls it during handshakes.
+`std::system_error(protocol_error)` with the reason in the message. The name is matched as by `matches_identity`; a
+`peer_name` that is empty, starts with a dot or contains a NUL throws `std::invalid_argument`. The TLS module calls it during handshakes.
 
 `trust_store` is not copyable or movable; share it as `std::shared_ptr<const trust_store>`. Its `const` members may
 be used from several threads at once.

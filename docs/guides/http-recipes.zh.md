@@ -1,4 +1,4 @@
-<!-- source-hash: f59c16e96d75 -->
+<!-- source-hash: 4980c90dbead -->
 # HTTP 配置与进阶用法
 
 [English](http-recipes.md) · [指南](README.zh.md) · [HTTP 服务端教程](../tutorial/03-http-server.zh.md)
@@ -57,7 +57,7 @@ router（`<pace/http/router.hpp>`，包含在 `<pace/http.hpp>` 中）同时也�
 
 ```cpp
 pace::tls::config trust; // 使用系统信任根验证对端。
-pace::tls::load_verify_file(trust, "my-ca.pem"); // 可选：私有 CA 或显式 CA 文件。
+pace::tls::load_verify_file(trust, "my-ca.pem"); // 可选：改为只信任这个私有 CA 或 CA 文件。
 auto response = co_await pace::http1::async_get(io, trust, {"127.0.0.1", 8443},
                                        "localhost", "/health");
 ```

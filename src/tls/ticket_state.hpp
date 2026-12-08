@@ -79,6 +79,9 @@ struct ticket_keys_access
     {
         return keys.use_once(ticket, expires);
     }
+
+    // For tests: counts `seals` more tickets against the current key without sealing them.
+    static void skip_seals(ticket_keys& keys, std::uint64_t seals);
 };
 } // namespace pace::tls::detail
 #endif

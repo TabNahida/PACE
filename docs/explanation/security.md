@@ -95,7 +95,9 @@ cancellation.
   client still checks the name and the leaf's validity period under a certificate or SPKI pin or a `verify_peer`
   callback; an empty peer name there needs `allow_empty_peer_name`.
 - **Certificate policy.** RSA and DSA keys need 2048 bits, EC keys 224 bits, and signatures at least 112 bits of
-  security, so SHA-1 signatures fail; trust anchors are exempt. Partial wildcards are not matched.
+  security, so SHA-1 signatures fail; trust anchors are exempt. Names match subject alternative names only, never the common name; partial wildcards
+  and peer names with a leading dot are not matched. A server that requests client certificates must configure how
+  to verify them; it never uses the system roots by default.
 - **Versions and algorithms.** `protocol_version::automatic` negotiates TLS 1.3 or 1.2; QUIC uses TLS 1.3 only.
   TLS 1.3 offers AES-128-GCM, AES-256-GCM and ChaCha20-Poly1305 and the groups X25519MLKEM768, X25519, P-256 and
   P-384. TLS 1.2 is limited to ECDHE with AEAD suites and requires Extended Master Secret; renegotiation and
@@ -108,9 +110,10 @@ cancellation.
 
 ### Replay and 0-RTT
 
-Early data is off: both endpoints must set `tls::config::max_early_data`. A server then accepts a ticket for early
-data at most once per ticket ring (and refuses early data when the ring is full); `accept_early_data` adds a shared
-check across workers. The HTTP/1 and HTTP/3 servers answer 425 Too Early to an early request, or one carrying
+Early data is off: both endpoints must set `tls::config::max_early_data`. A server then accepts the early
+data of a ClientHello at most once per ticket ring: the ring remembers the ticket until a replay would fail the
+ticket age check, at most 20 s (and refuses early data when the ring is full). `accept_early_data` adds a check
+against a store outside the ring. The HTTP/1 and HTTP/3 servers answer 425 Too Early to an early request, or one carrying
 `Early-Data: 1`, unless its method is GET, HEAD or OPTIONS, and mark the requests they pass on with
 `request::early_data`. HTTP/2 servers never accept early data. DoQ sends no early data unless `allow_early_data` is
 set. Handlers must still treat early GET requests as replayable.
@@ -166,12 +169,15 @@ Comparisons inside application callbacks, such as a SOCKS5 password check, are t
 
 ## Secure configuration
 
-- Keep certificate verification on. To trust a private CA, add it with `trust_store::with_roots_from_pem_file` or a
-  pin instead of disabling verification.
+- Keep certificate verification on. To trust a private CA, load it with `tls::load_verify_file` (that CA alone) or
+  `trust_store::system_default()->with_roots_from_pem_file` (in addition to the system roots), or use a pin,
+  instead of disabling verification.
+- For mutual TLS, load only the CA that issues your clients. A server never uses the system roots unless its
+  `trust` was built from them explicitly.
 - Give every SOCKS5 or CONNECT-UDP server authentication or an `authorize` callback, and decide private,
   loopback and link-local destinations there.
 - Enable PROXY protocol only behind a load balancer, with `trusted_sources` limited to it.
-- Enable 0-RTT only for idempotent routes, share an `accept_early_data` check across workers, and keep the 425 rule.
+- Enable 0-RTT only for idempotent routes, add an `accept_early_data` check when servers of one name do not share a ticket ring, and keep the 425 rule.
 - Use `require_retry` on QUIC listeners exposed to spoofed traffic, and bound accepted connections in the
   application.
 - Rotate `tls::ticket_keys` (`rotate()`) and keep their lifetime short; share one ring between workers that serve the

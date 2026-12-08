@@ -243,7 +243,7 @@ callable with a compatible signature fits; a wrong signature fails to convert at
 | `verify_peer` | `bool(const crypto::certificate_chain&)` | instead of CA verification; leaf first |
 | `select_client_identity` | `std::shared_ptr<const crypto::credentials>(const tls::client_certificate_request&)` | client, when the server asks for a certificate |
 | `on_ticket` | `void(std::shared_ptr<const tls::session_ticket>)` | client, per resumption ticket |
-| `accept_early_data` | `bool(std::span<const std::byte>, std::chrono::steady_clock::time_point)` | server, per 0-RTT attempt |
+| `accept_early_data` | `bool(std::span<const std::byte> ticket_digest, std::chrono::system_clock::time_point replay_until)` | server, per 0-RTT attempt |
 | `on_client_hello` | `tls::client_hello_action(const tls::client_hello&)` | TCP server, before the handshake writes |
 | `finalize_client_hello` | `void(tls::client_hello_builder&)` | TCP client, per ClientHello |
 | `key_log` | `void(std::string_view)` | per secret, NSS key log line |

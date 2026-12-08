@@ -1,4 +1,4 @@
-<!-- source-hash: fb543a26ba2b -->
+<!-- source-hash: 342a939c485a -->
 # 密码学
 
 [English](README.md) · [参考](../README.zh.md)
@@ -201,7 +201,8 @@ bool verify_signature(std::span<const std::byte> certificate, signature_scheme s
 
 `certificates_from_pem` 把只由 CERTIFICATE 块组成的文本解析为 DER 证书；含有其他内容、某个块无法解析或没有证书时抛出
 `std::invalid_argument`。`matches_identity` 判断 DER 证书是否对 `name` 有效：DNS 名称与使用者备用名称匹配，通配符只能
-覆盖最左侧的整个标签（`*.example.com` 可以，`w*.example.com` 不行）；IPv4 或 IPv6 字面量与 IP 地址匹配。`spki_sha256`
+覆盖最左侧的整个标签（`*.example.com` 可以，`w*.example.com` 不行）；IPv4 或 IPv6 字面量与 IP 地址匹配。
+两种密码学提供方都从不使用使用者的通用名称（CN）；`name` 为空、以点开头或含有 NUL 时不匹配任何证书。`spki_sha256`
 返回证书 DER SubjectPublicKeyInfo 的 SHA-256，即 `tls::config::spki_pin` 需要的值。`verify_signature` 用证书公钥验证签名，
 签名错误或密钥与方案不符时返回 `false`。`certificate` 参数必须是一张 DER 证书：为空或无法解析时抛出
 `std::invalid_argument`；`verify_signature` 遇到公钥无法解码的证书时也抛出它。
@@ -270,6 +271,7 @@ public:
 
 `verify_server` 验证服务端提供的证书链（叶证书在前）对 `peer_name`（DNS 名称或 IP 字面量）是否有效，并可验证装订的
 OCSP 响应。证书链不受信任或无效、名称不匹配或 OCSP 响应无效时，抛出 `std::system_error(protocol_error)`，原因写在消息中。
+名称的匹配方式与 `matches_identity` 相同；`peer_name` 为空、以点开头或含有 NUL 时抛出 `std::invalid_argument`。
 TLS 模块在握手中调用它。
 
 `trust_store` 不可复制也不可移动；以 `std::shared_ptr<const trust_store>` 共享它。它的 `const` 成员可以在多个线程中同时使用。

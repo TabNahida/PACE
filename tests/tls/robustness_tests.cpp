@@ -4,6 +4,8 @@
 #include "crypto/hex.hpp"
 #include "support/pace_test.hpp"
 #include "tls/certificate_compression.hpp"
+#include "tls/ech_client.hpp"
+#include "tls/handshake12.hpp"
 #include "tls/handshake_fields.hpp"
 #include "tls/record.hpp"
 #include "tls/resumption.hpp"
@@ -911,4 +913,636 @@ TEST_CASE("request_ocsp is soft-fail: a server without a staple is accepted")
         CHECK(pair.client.connected());
         CHECK(pair.client.peer_verified());
     }
+}
+
+TEST_CASE("a server that asks for client certificates must say how to verify them")
+{
+    // Without a policy a client falls back to the system roots. A server must not: they would admit any
+    // certificate a public CA issued.
+    const auto pin = spki_sha256(certificates_from_pem(fixture("client-ecdsa.pem")).front());
+    const std::vector<std::function<void(config&)>> policies{
+        [](config& c) { c.trust = std::make_shared<trust_store>(trust_roots::none); },
+        [&](config& c) { c.spki_pin = pin; },
+        [&](config& c) { c.certificate_pin = pin; },
+        [](config& c) { c.verify_peer = [](const certificate_chain&) { return true; }; },
+        [](config& c) { c.insecure_skip_verify = true; },
+    };
+    for (const auto version : {protocol_version::automatic, protocol_version::tls12, protocol_version::tls13})
+    {
+        for (const auto mode : {client_authentication::request, client_authentication::require})
+        {
+            CAPTURE(static_cast<int>(version));
+            CAPTURE(static_cast<int>(mode));
+            auto sc = server_config();
+            sc.version = version;
+            CHECK_NOTHROW((void)session::server(sc)); // No client authentication, no policy needed.
+            sc.client_auth = mode;
+            CHECK_THROWS_AS((void)session::server(sc), std::invalid_argument);
+            if (version != protocol_version::tls12)
+            {
+                CHECK_THROWS_AS((void)handshake13::server(sc), std::invalid_argument);
+                // QUIC servers too.
+                CHECK_THROWS_AS((void)handshake13::server(sc, pace::test::bytes_of(1, 0)), std::invalid_argument);
+            }
+            else
+            {
+                CHECK_THROWS_AS(handshake12(sc, false, {}), std::invalid_argument);
+            }
+            // A virtual host is checked when the listener's session is created, not when a client names it.
+            auto listener = server_config();
+            listener.version = version;
+            add_server_name(listener, "a.example", sc);
+            CHECK_THROWS_AS((void)session::server(listener), std::invalid_argument);
+            if (version != protocol_version::tls12)
+            {
+                CHECK_THROWS_AS((void)handshake13::server(listener), std::invalid_argument);
+            }
+            for (const auto& policy : policies)
+            {
+                auto valid = sc;
+                policy(valid);
+                CHECK_NOTHROW((void)session::server(valid));
+                auto hosts = server_config();
+                hosts.version = version;
+                add_server_name(hosts, "a.example", valid);
+                CHECK_NOTHROW((void)session::server(hosts));
+            }
+        }
+    }
+}
+
+namespace
+{
+// Handshake messages, each with its header, from the plaintext handshake records at the front of `records`,
+// and the records after them.
+struct plaintext_flight
+{
+    std::vector<buffer> messages;
+    buffer rest;
+
+    explicit plaintext_flight(bytes records)
+    {
+        buffer stream;
+        while (records.size() >= 5 && records[0] == std::byte{22})
+        {
+            const auto size = (pace::test::octet(records[3]) << 8) | pace::test::octet(records[4]);
+            REQUIRE(records.size() >= 5 + size);
+            wire::append(stream, records.subspan(5, size));
+            records = records.subspan(5 + size);
+        }
+        rest = wire::copy(records);
+        for (bytes left = stream; !left.empty();)
+        {
+            REQUIRE(left.size() >= 4);
+            const auto size =
+                4
+                + ((pace::test::octet(left[1]) << 16) | (pace::test::octet(left[2]) << 8) | pace::test::octet(left[3]));
+            REQUIRE(left.size() >= size);
+            messages.push_back(wire::copy(left.first(size)));
+            left = left.subspan(size);
+        }
+    }
+
+    // The messages as TLS 1.2 plaintext records, without those of type `dropped`.
+    [[nodiscard]] buffer records(int dropped = -1) const
+    {
+        buffer result;
+        for (const auto& message : messages)
+        {
+            if (pace::test::octet(message[0]) != static_cast<unsigned>(dropped))
+            {
+                wire::append(result, pace::test::bytes_of(22, 3, 3));
+                wire::vector(result, 2, message);
+            }
+        }
+        return result;
+    }
+
+    [[nodiscard]] buffer* find(unsigned type)
+    {
+        for (auto& message : messages)
+        {
+            if (pace::test::octet(message[0]) == type)
+            {
+                return &message;
+            }
+        }
+        return nullptr;
+    }
+};
+
+// A TLS 1.2 client and server that completed the handshake, and write epochs for forged records in both
+// directions, derived from the client's key log (RFC 5246 section 6.3).
+struct connected_pair12
+{
+    session client, server;
+    std::optional<record_protection> from_client, from_server;
+
+    explicit connected_pair12(config cc = client_config(), config sc = server_config())
+        : client(start(cc, sc))
+        , server(session::server(sc))
+    {
+        const auto hello = client.start();
+        const auto answer = server.receive(hello).outbound;
+        // ServerHello: header, version, random, session ID, cipher suite.
+        const plaintext_flight server_flight(answer);
+        wire::reader in(server_flight.messages.at(0));
+        (void)in.take(4 + 2);
+        const auto server_random = wire::copy(in.take(32));
+        (void)in.vector(1);
+        const auto suite = in.integer(2);
+        auto flight = client.receive(answer).outbound;
+        for (int i = 0; i < 5 && !flight.empty(); ++i)
+        {
+            flight = client.receive(server.receive(flight).outbound).outbound;
+        }
+        REQUIRE(client.connected());
+        REQUIRE(server.connected());
+        const bool chacha = suite == 0xcca8 || suite == 0xcca9;
+        const bool aes256 = suite == 0xc02c || suite == 0xc030;
+        const auto algorithm =
+            chacha ? cipher::chacha20_poly1305 : (aes256 ? cipher::aes_256_gcm : cipher::aes_128_gcm);
+        const std::size_t key = algorithm == cipher::aes_128_gcm ? 16 : 32;
+        const std::size_t iv = chacha ? 12 : 4;
+        auto seed = server_random;
+        wire::append(seed, client_random_);
+        const auto block =
+            tls12_prf(aes256 ? hash::sha384 : hash::sha256, master_, "key expansion", seed, 2 * (key + iv));
+        const bytes keys = block;
+        from_client.emplace(
+            record_protection::tls12(algorithm, direction::encrypt, keys.first(key), keys.subspan(2 * key, iv))
+        );
+        from_server.emplace(
+            record_protection::tls12(algorithm, direction::encrypt, keys.subspan(key, key), keys.last(iv))
+        );
+        // Each side already sent its Finished at sequence number 0.
+        (void)from_client->seal(content_type::handshake, pace::test::bytes_of(0));
+        (void)from_server->seal(content_type::handshake, pace::test::bytes_of(0));
+    }
+
+private:
+    buffer client_random_, master_;
+
+    session start(config& cc, config& sc)
+    {
+        cc.version = sc.version = protocol_version::tls12;
+        cc.key_log = [this](std::string_view line)
+        {
+            if (line.starts_with("CLIENT_RANDOM "))
+            {
+                const auto space = line.rfind(' ');
+                client_random_ = pace::test::hex(line.substr(14, space - 14));
+                master_ = pace::test::hex(line.substr(space + 1));
+            }
+        };
+        return session::client(cc, "localhost");
+    }
+};
+} // namespace
+
+TEST_CASE("a TLS 1.2 client accepts a server that acknowledged status_request and sends no CertificateStatus")
+{
+    // RFC 6066 section 8: the server "MAY" send CertificateStatus after it returned the extension.
+    auto trust = std::make_shared<trust_store>(trust_roots::none);
+    trust->add_root(certificates_from_pem(fixture("ocsp-ca.pem")).front());
+    const auto key = fixture("localhost-key.pem");
+    const auto staple_file = fixture("ocsp-good.der");
+    for (const bool request_ocsp : {true, false})
+    {
+        for (const bool omit : {false, true})
+        {
+            CAPTURE(request_ocsp);
+            CAPTURE(omit);
+            config cc;
+            cc.trust = trust;
+            cc.request_ocsp = request_ocsp;
+            cc.version = protocol_version::tls12;
+            config sc;
+            sc.identity = std::make_shared<credentials>(
+                certificates_from_pem(fixture("ocsp-localhost-chain.pem")),
+                wire::text(key)
+            );
+            sc.ocsp_staple = wire::copy(wire::text(staple_file));
+            sc.version = protocol_version::tls12;
+            auto client = session::client(cc, "localhost");
+            auto server = session::server(sc);
+            plaintext_flight flight(server.receive(client.start()).outbound);
+            // The server acknowledges and staples only when the client asked.
+            REQUIRE((flight.find(22) != nullptr) == request_ocsp);
+            if (!request_ocsp && omit)
+            {
+                continue;
+            }
+            // Without its CertificateStatus the flight still verifies: a missing staple is soft-fail.
+            session_output reply;
+            const auto alert = alert_of([&] { reply = client.receive(flight.records(omit ? 22 : -1)); });
+            CHECK_FALSE(alert.has_value());
+            CHECK_FALSE(reply.outbound.empty()); // ClientKeyExchange, ChangeCipherSpec and Finished.
+        }
+    }
+    // The ServerKeyExchange is still required after the certificate, with or without a status.
+    config cc;
+    cc.trust = trust;
+    cc.request_ocsp = true;
+    cc.version = protocol_version::tls12;
+    config sc;
+    sc.identity =
+        std::make_shared<credentials>(certificates_from_pem(fixture("ocsp-localhost-chain.pem")), wire::text(key));
+    sc.ocsp_staple = wire::copy(wire::text(staple_file));
+    sc.version = protocol_version::tls12;
+    auto client = session::client(cc, "localhost");
+    auto server = session::server(sc);
+    plaintext_flight flight(server.receive(client.start()).outbound);
+    std::erase_if(flight.messages, [](const buffer& m) { return m[0] == std::byte{22} || m[0] == std::byte{12}; });
+    CHECK(alert_of([&] { (void)client.receive(flight.records()); }) == alert_description::unexpected_message);
+}
+
+TEST_CASE("TLS 1.2 ServerHellos carry the downgrade sentinel, and a client that allows TLS 1.3 rejects it")
+{
+    const auto sentinel = wire::text("DOWNGRD");
+    auto server_random = [](plaintext_flight& flight) { return std::span(*flight.find(2)).subspan(4 + 2, 32); };
+    // RFC 8446 section 4.1.3: a server that could negotiate TLS 1.3 marks the TLS 1.2 ServerHello it sends.
+    for (const auto version : {protocol_version::automatic, protocol_version::tls12})
+    {
+        auto cc = client_config();
+        cc.version = protocol_version::tls12;
+        auto sc = server_config();
+        sc.version = version;
+        auto client = session::client(cc, "localhost");
+        auto server = session::server(sc);
+        plaintext_flight flight(server.receive(client.start()).outbound);
+        const auto suffix = server_random(flight).last(8);
+        const bool marked = std::ranges::equal(suffix.first(7), sentinel) && suffix.back() == std::byte{1};
+        CHECK(marked == (version == protocol_version::automatic));
+        // A client that offered only TLS 1.2 was not downgraded.
+        CHECK_FALSE(alert_of([&] { (void)client.receive(flight.records()); }).has_value());
+    }
+    // An attacker removes supported_versions from the ClientHello of a client that allows TLS 1.3. The server
+    // answers with TLS 1.2 and the sentinel, which the Finished messages would also protect.
+    {
+        auto client = session::client(client_config(), "localhost");
+        auto server = session::server(server_config());
+        plaintext_flight offer(client.start());
+        parsed_hello hello(offer.messages.at(0));
+        REQUIRE(std::erase_if(hello.extensions, [](const auto& e) { return e.first == 43; }) == 1);
+        offer.messages[0] = hello.message();
+        const auto answer = server.receive(offer.records()).outbound;
+        CHECK(alert_of([&] { (void)client.receive(answer); }) == alert_description::illegal_parameter);
+    }
+    // Both sentinel values, from a server that itself only speaks TLS 1.2.
+    for (const int last : {0, 1, 2})
+    {
+        CAPTURE(last);
+        auto sc = server_config();
+        sc.version = protocol_version::tls12;
+        auto client = session::client(client_config(), "localhost");
+        auto server = session::server(sc);
+        plaintext_flight flight(server.receive(client.start()).outbound);
+        auto suffix = server_random(flight).last(8);
+        std::ranges::copy(sentinel, suffix.begin());
+        suffix.back() = static_cast<std::byte>(last);
+        const auto alert = alert_of([&] { (void)client.receive(flight.records()); });
+        // With another last byte the random is no sentinel; the edit then fails the ServerKeyExchange signature.
+        CHECK(alert == (last == 2 ? alert_description::decrypt_error : alert_description::illegal_parameter));
+    }
+}
+
+TEST_CASE("a TLS 1.2 server rejects a client certificate without CertificateVerify, and an early ChangeCipherSpec")
+{
+    const auto ccs = pace::test::bytes_of(20, 3, 3, 0, 1, 1);
+    auto cc = client_config();
+    auto sc = server_config();
+    cc.version = sc.version = protocol_version::tls12;
+    const auto key = fixture("client-ecdsa-key.pem");
+    const auto chain = certificates_from_pem(fixture("client-ecdsa.pem") + fixture("client-ca.pem"));
+    cc.identity = std::make_shared<credentials>(chain, wire::text(key));
+    auto trust = std::make_shared<trust_store>(trust_roots::none);
+    trust->add_root(chain.back());
+    sc.trust = std::move(trust);
+    sc.client_auth = client_authentication::require;
+    for (const bool drop_verify : {false, true})
+    {
+        CAPTURE(drop_verify);
+        auto client = session::client(cc, "localhost");
+        auto server = session::server(sc);
+        const auto answer = server.receive(client.start()).outbound;
+        plaintext_flight flight(client.receive(answer).outbound);
+        // Certificate, ClientKeyExchange and CertificateVerify, then ChangeCipherSpec and Finished.
+        REQUIRE(flight.messages.size() == 3);
+        REQUIRE(flight.find(15) != nullptr);
+        REQUIRE(std::ranges::equal(bytes(flight.rest).first(ccs.size()), ccs));
+        if (!drop_verify)
+        {
+            (void)server.receive(flight.records());
+            (void)server.receive(flight.rest);
+            CHECK(server.connected());
+            CHECK(server.peer_certificates() == chain);
+            continue;
+        }
+        // The certificate is not proven: the server must not move on to the client's Finished.
+        (void)server.receive(flight.records(15));
+        CHECK(alert_of([&] { (void)server.receive(flight.rest); }) == alert_description::unexpected_message);
+        CHECK_FALSE(server.connected());
+    }
+    // ChangeCipherSpec before the key exchange (CVE-2014-0224), on either side.
+    {
+        auto plain = server_config();
+        plain.version = protocol_version::tls12;
+        auto client = session::client(cc, "localhost");
+        auto server = session::server(plain);
+        const auto answer = server.receive(client.start()).outbound;
+        CHECK(alert_of([&] { (void)server.receive(ccs); }) == alert_description::unexpected_message);
+        plaintext_flight flight(answer);
+        const auto hello = pace::test::octet(flight.messages.at(0)[0]);
+        std::erase_if(flight.messages, [&](const buffer& m) { return pace::test::octet(m[0]) != hello; });
+        (void)client.receive(flight.records());
+        CHECK(alert_of([&] { (void)client.receive(ccs); }) == alert_description::unexpected_message);
+    }
+}
+
+TEST_CASE("TLS rejects a HelloRequest or a ClientHello after the handshake")
+{
+    const auto hello_request = wire::framed(0, {});
+    // TLS 1.2 renegotiation, which PACE does not implement in either role.
+    {
+        auto offer = session::client(client_config(), "localhost");
+        const auto client_hello = plaintext_flight(offer.start()).messages.at(0);
+        connected_pair12 pair;
+        const auto ping = pace::test::bytes_of(1, 2, 3);
+        CHECK(pair.server.receive(pair.from_client->seal(content_type::application, ping)).application == ping);
+        CHECK(
+            alert_of([&] { (void)pair.server.receive(pair.from_client->seal(content_type::handshake, client_hello)); })
+            == alert_description::unexpected_message
+        );
+        CHECK(
+            alert_of([&] { (void)pair.client.receive(pair.from_server->seal(content_type::handshake, hello_request)); })
+            == alert_description::unexpected_message
+        );
+    }
+    // TLS 1.3 has neither message after the handshake (RFC 8446 section 4.6).
+    {
+        buffer server_secret;
+        auto sc = server_config();
+        sc.key_log = [&](std::string_view line)
+        {
+            if (line.starts_with("SERVER_TRAFFIC_SECRET_0 "))
+            {
+                server_secret = pace::test::hex(line.substr(line.rfind(' ') + 1));
+            }
+        };
+        auto offer = session::client(client_config(), "localhost");
+        auto client_hello = plaintext_flight(offer.start()).messages.at(0);
+        connected_pair pair(client_config(), sc);
+        REQUIRE_FALSE(server_secret.empty());
+        client_hello.push_back(std::byte{22});
+        auto request = hello_request;
+        request.push_back(std::byte{22});
+        CHECK(
+            alert_of([&] { (void)pair.server.receive(raw_record(pair.client_secret, 0, client_hello)); })
+            == alert_description::unexpected_message
+        );
+        CHECK(
+            alert_of([&] { (void)pair.client.receive(raw_record(server_secret, 0, request)); })
+            == alert_description::unexpected_message
+        );
+    }
+}
+
+TEST_CASE("accept_early_data gets the ticket's digest and the wall-clock end of its replay window")
+{
+    using std::chrono::system_clock;
+    auto cc = client_config();
+    auto sc = server_config();
+    cc.alpn = sc.alpn = {"http/1.1"};
+    sc.tickets = std::make_shared<ticket_keys>(std::chrono::hours(1));
+    sc.max_early_data = cc.max_early_data = 1024;
+    cc.on_ticket = [&](auto next) { cc.resume = std::move(next); };
+    std::vector<std::pair<buffer, system_clock::time_point>> calls;
+    bool accept = false;
+    sc.accept_early_data = [&](bytes id, system_clock::time_point until)
+    {
+        calls.emplace_back(wire::copy(id), until);
+        return accept;
+    };
+    const auto early = pace::test::bytes_of(1, 2, 3);
+    buffer flight;
+    for (const bool accepted : {false, true})
+    {
+        CAPTURE(accepted);
+        cc.resume.reset();
+        {
+            connected_pair seed(cc, sc);
+            (void)seed.client.receive(seed.server.write(pace::test::bytes_of(1)));
+        }
+        REQUIRE(cc.resume);
+        accept = accepted;
+        auto client = session::client(cc, "localhost");
+        flight = client.start();
+        // The first identity of the ClientHello's pre_shared_key extension is the ticket.
+        parsed_hello hello(plaintext_flight(flight).messages.at(0));
+        REQUIRE(hello.find(41) != nullptr);
+        wire::reader offer(*hello.find(41));
+        wire::reader identities(offer.vector(2));
+        const auto ticket = identities.vector(2);
+        wire::append(flight, client.write_early(early));
+        const auto before = system_clock::now();
+        auto server = session::server(sc);
+        const auto output = server.receive(flight);
+        // A refusal costs only the early data: the handshake continues.
+        CHECK_FALSE(output.outbound.empty());
+        CHECK(server.early_data_accepted() == accepted);
+        CHECK(output.early_data == (accepted ? early : buffer{}));
+        REQUIRE(calls.size() == (accepted ? 2 : 1));
+        CHECK(calls.back().first == digest(hash::sha256, ticket));
+        // Not the ticket's expiry an hour from now: a replay fails the age check within 20 s (RFC 8446 section 8.3).
+        CHECK(calls.back().second > before);
+        CHECK(calls.back().second <= system_clock::now() + std::chrono::seconds(20));
+    }
+    CHECK(calls[0].first != calls[1].first);
+    // The ring itself refuses a replay of the accepted ClientHello, without asking the hook again.
+    auto replayed = session::server(sc);
+    (void)replayed.receive(flight);
+    CHECK_FALSE(replayed.early_data_accepted());
+    CHECK(calls.size() == 2);
+}
+
+TEST_CASE("a ticket key seals far more than 2^24 tickets, so a busy ring's tickets open for their lifetime")
+{
+    using access = pace::tls::detail::ticket_keys_access;
+    ticket_keys keys(std::chrono::hours(1));
+    const auto contents = pace::test::bytes_of(1, 2, 3);
+    const auto first = access::seal(keys, contents);
+    // The first four bytes of a ticket name its key.
+    auto same_key = [&](bytes ticket) { return std::ranges::equal(ticket.first(4), bytes(first).first(4)); };
+    // Two rotations retire a key, so a key that 2^24 seals used up cost a busy server its tickets early.
+    for (int i = 0; i < 4; ++i)
+    {
+        access::skip_seals(keys, std::uint64_t{1} << 24);
+        CHECK(same_key(access::seal(keys, contents)));
+    }
+    CHECK(access::open(keys, first) == contents);
+    // The count that does rotate keeps AES-GCM within its confidentiality bound for PACE's tickets.
+    access::skip_seals(keys, (std::uint64_t{1} << 36) - (std::uint64_t{1} << 26) - 6);
+    CHECK(same_key(access::seal(keys, contents)));
+    CHECK_FALSE(same_key(access::seal(keys, contents)));
+    CHECK(access::open(keys, first) == contents);
+    keys.rotate();
+    CHECK_FALSE(access::open(keys, first));
+}
+
+namespace
+{
+// A ClientHelloOuter for `keys.front()` whose ClientHelloInner carries `inner` and whose own extensions are `outer`
+// followed by the ECH extension. `plain` supplies every other field of both hellos.
+buffer sealed_hello(
+    const ech_keys& keys,
+    const parsed_hello& plain,
+    std::vector<std::pair<std::uint16_t, buffer>> inner,
+    std::vector<std::pair<std::uint16_t, buffer>> outer
+)
+{
+    auto parameters = select_ech(ech_config_list(keys));
+    REQUIRE(parameters);
+    ech_client sealer(std::move(*parameters));
+    auto inner_hello = plain;
+    inner_hello.extensions = std::move(inner);
+    auto layout = [&](bytes value, bytes)
+    {
+        auto outer_hello = plain;
+        outer_hello.extensions = outer;
+        outer_hello.extensions.emplace_back(0xfe0d, wire::copy(value));
+        const auto message = outer_hello.message();
+        return buffer(message.begin() + 4, message.end());
+    };
+    return wire::framed(1, sealer.seal(bytes(inner_hello.message()).subspan(4), 15, layout));
+}
+} // namespace
+
+TEST_CASE("an ECH server rebuilds a ClientHelloInner that refers to the outer hello's extensions")
+{
+    // RFC 9849 section 5.1: ech_outer_extensions (0xfd00) stands for extensions copied from ClientHelloOuter, in
+    // its order. PACE's own client never sends it, so the hellos are built here, for a known key.
+    std::array<std::byte, 32> secret{};
+    secret[0] = std::byte{1};
+    const ech_keys keys{std::make_shared<ech_key>(7, "public.example", 0, secret)};
+    auto cc = client_config();
+    cc.groups = {named_group::x25519};
+    auto source = handshake13::client(cc, "private.example");
+    const parsed_hello plain(source.start().data);
+    // The inner hello keeps its server name and replaces these four, wherever the first of them was.
+    const std::array<std::uint16_t, 4> shared{10, 13, 43, 51};
+    using extension_list = std::vector<std::pair<std::uint16_t, buffer>>;
+    extension_list outer{{0, pace::test::bytes_of(0, 17, 0, 0, 14)}};
+    wire::append(outer.back().second, wire::text("public.example"));
+    extension_list inner;
+    extension_list rebuilt;
+    buffer references;
+    for (const auto& [type, value] : plain.extensions)
+    {
+        if (type == 0xfe0d)
+        {
+            continue; // The GREASE ECH extension of a hello without ECH.
+        }
+        if (!wire::contains(shared, type))
+        {
+            inner.emplace_back(type, value);
+            continue;
+        }
+        if (references.empty())
+        {
+            inner.emplace_back(0xfd00, buffer{});
+        }
+        wire::integer(references, 2, type);
+        outer.emplace_back(type, value);
+    }
+    REQUIRE(references.size() == 2 * shared.size());
+    inner.emplace_back(0xfe0d, pace::test::bytes_of(1));
+    for (const auto& [type, value] : inner)
+    {
+        if (type == 0xfd00)
+        {
+            rebuilt.insert(rebuilt.end(), outer.begin() + 1, outer.end());
+        }
+        else
+        {
+            rebuilt.emplace_back(type, value);
+        }
+    }
+    auto with_references = [&](bytes list)
+    {
+        auto result = inner;
+        auto& value = std::ranges::find(result, 0xfd00, &std::pair<std::uint16_t, buffer>::first)->second;
+        value.clear();
+        wire::vector(value, 1, list);
+        return result;
+    };
+    const auto hello = sealed_hello(keys, plain, with_references(references), outer);
+    auto expected = plain;
+    expected.extensions = rebuilt;
+    {
+        ech_frontend frontend(keys);
+        const auto opened = frontend.open(hello);
+        REQUIRE(opened);
+        CHECK(*opened == expected.message());
+    }
+    // A server handshake continues with the rebuilt hello: it selects credentials for the inner name.
+    {
+        auto sc = server_config();
+        sc.decryption_keys = keys;
+        std::string selected;
+        buffer seen;
+        sc.select_identity = [&, identity = sc.identity](std::string_view name, bytes message)
+        {
+            selected = name;
+            seen = wire::copy(message);
+            return identity;
+        };
+        auto server = handshake13::server(sc);
+        const auto flight = server.receive(encryption_level::initial, hello);
+        REQUIRE_FALSE(flight.empty());
+        CHECK(flight.front().data.front() == std::byte{2});
+        CHECK_FALSE(server.hello_retried());
+        CHECK(selected == "private.example");
+        CHECK(seen == expected.message());
+    }
+    // What a reference list may not do. Each hello decrypts; the reconstruction rejects it.
+    auto rejected = [&](const extension_list& inner_list, const extension_list& outer_list)
+    {
+        ech_frontend frontend(keys);
+        const auto sealed = sealed_hello(keys, plain, inner_list, outer_list);
+        return alert_of([&] { (void)frontend.open(sealed); }).has_value();
+    };
+    CHECK_FALSE(rejected(with_references(references), outer));
+    CHECK(rejected(with_references({}), outer)); // An empty list.
+    buffer reversed;
+    for (std::size_t i = references.size(); i > 0; i -= 2)
+    {
+        wire::append(reversed, bytes(references).subspan(i - 2, 2));
+    }
+    CHECK(rejected(with_references(reversed), outer)); // Not in the outer hello's order.
+    auto twice = references;
+    wire::append(twice, bytes(references).last(2));
+    CHECK(rejected(with_references(twice), outer));                            // The same extension twice.
+    CHECK(rejected(with_references(pace::test::bytes_of(0xfe, 0x0d)), outer)); // The ECH extension itself.
+    CHECK(rejected(with_references(pace::test::bytes_of(0xfd, 0x00)), outer)); // ech_outer_extensions itself.
+    CHECK(rejected(with_references(pace::test::bytes_of(0x7a, 0x7a)), outer)); // Not in the outer hello.
+    auto odd = references;
+    odd.pop_back();
+    CHECK(rejected(with_references(odd), outer)); // Half a reference.
+    // An extension both present in the inner hello and copied from the outer one.
+    auto duplicated = with_references(references);
+    duplicated.insert(duplicated.begin(), outer.at(1));
+    CHECK(rejected(duplicated, outer));
+    // Without supported_versions the rebuilt hello does not offer TLS 1.3.
+    auto old = outer;
+    std::erase_if(old, [](const auto& e) { return e.first == 43; });
+    buffer fewer;
+    for (const auto& [type, value] : old)
+    {
+        if (type != 0)
+        {
+            wire::integer(fewer, 2, type);
+        }
+    }
+    CHECK(rejected(with_references(fewer), old));
 }

@@ -52,9 +52,12 @@ std::string dns_name(std::string_view value)
     return result;
 }
 
-const crypto::trust_store& roots(const config& configuration)
+// The store load_verify_file and load_verify_pem extend. Without a configured store that is an empty one, never the
+// system roots: a caller who names its CAs, such as a server naming the issuers of its clients, trusts only those.
+std::shared_ptr<const crypto::trust_store> base_roots(const config& configuration)
 {
-    return configuration.trust ? *configuration.trust : *crypto::trust_store::system_default();
+    return configuration.trust ? configuration.trust
+                               : std::make_shared<const crypto::trust_store>(crypto::trust_roots::none);
 }
 } // namespace
 
@@ -76,8 +79,21 @@ void add_server_name(config& configuration, std::string_view name, const config&
     }
 }
 
-void validate_server_names(const config& configuration)
+void validate_client_authentication(const config& configuration)
 {
+    if (configuration.client_auth != client_authentication::none && !configuration.trust
+        && !configuration.certificate_pin && !configuration.spki_pin && !configuration.verify_peer
+        && !configuration.insecure_skip_verify)
+    {
+        throw std::invalid_argument(
+            "TLS client authentication requires a trust store, a pin, verify_peer or insecure_skip_verify"
+        );
+    }
+}
+
+void validate_server(const config& configuration)
+{
+    validate_client_authentication(configuration);
     for (const auto& [key, host] : configuration.server_names)
     {
         // add_server_name stores lower-case DNS names, wildcards as "*." plus a name, without a trailing dot.
@@ -92,6 +108,7 @@ void validate_server_names(const config& configuration)
         {
             throw std::invalid_argument("TLS server_names must be filled with tls::add_server_name");
         }
+        validate_client_authentication(*host);
     }
 }
 
@@ -184,12 +201,12 @@ void load_verify_file(config& configuration, const std::filesystem::path& path)
     {
         throw std::invalid_argument("TLS PEM path must not be empty");
     }
-    configuration.trust = roots(configuration).with_roots_from_pem_file(path);
+    configuration.trust = base_roots(configuration)->with_roots_from_pem_file(path);
 }
 
 void load_verify_pem(config& configuration, std::string_view pem)
 {
-    configuration.trust = roots(configuration).with_roots(crypto::certificates_from_pem(pem));
+    configuration.trust = base_roots(configuration)->with_roots(crypto::certificates_from_pem(pem));
 }
 
 void use_certificate_chain(config& configuration, const std::filesystem::path& chain, const std::filesystem::path& key)

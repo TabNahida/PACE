@@ -69,7 +69,8 @@ server_config.alpn = {"pace-demo"};
 client_config.alpn = {"pace-demo"};
 ```
 
-These paths are relative to the PACE checkout. `xmake run` starts a program in its build directory, so run it with
+`load_verify_file` makes the client trust that CA and nothing else; a configuration left without trust settings
+verifies against the system roots. These paths are relative to the PACE checkout. `xmake run` starts a program in its build directory, so run it with
 `xmake run -w <PACE checkout> <target>` from the `hello` directory, or use absolute paths. In
 deployment, use your own certificate chain, key and trust roots. Do not turn verification off to make the example
 connect. Configure the settings before constructing the stream. The stream copies them. If an asynchronous call borrows
@@ -102,8 +103,9 @@ on TCP; the greeting here is exactly 25 bytes. The endpoint can be `127.0.0.1` w
 authenticated close notification: a bare TCP end of stream is not a successful end of a TLS message.
 
 To let clients authenticate when they have a certificate, set
-`server_config.client_auth = pace::tls::client_authentication::request` and load the CA that issued the client
-certificates. A client can set `client_config.identity` or use `use_certificate_chain(client_config, chain, key)`.
+`server_config.client_auth = pace::tls::client_authentication::request` and put the CA that issued the client
+certificates into `server_config.trust`; a server that asks for certificates without a way to verify them throws
+`std::invalid_argument`. A client can set `client_config.identity` or use `use_certificate_chain(client_config, chain, key)`.
 After accepting the TLS stream, check `connection.peer_verified()` before granting access that requires a client
 identity.
 [Client certificates](../reference/tls/README.md#client-certificates)
