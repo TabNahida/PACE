@@ -257,14 +257,19 @@ struct session
     {
         std::uint64_t session;
         detail::webtransport_bridge::arrival stream;
+        std::chrono::steady_clock::time_point arrived = std::chrono::steady_clock::now();
     };
+
+    // How long a stream waits for the CONNECT of its session (webtransport-go waits as long).
+    static constexpr auto early_stream_age = std::chrono::seconds(5);
 
     std::map<std::uint64_t, std::shared_ptr<detail::webtransport_bridge>> webtransport_sessions;
     std::vector<webtransport_stream> webtransport_arrivals;
     std::vector<early_stream> early_streams;
     std::vector<wire::stream_id> awaiting_settings;
-    // One past the highest client-initiated bidirectional stream ID the server has seen.
-    std::uint64_t peer_bidi_end = 0;
+    // One past the highest client-initiated bidirectional stream ID the server has seen, and how many such streams
+    // the client may open in all (QUIC MAX_STREAMS).
+    std::uint64_t peer_bidi_end = 0, peer_bidi_limit = 0;
 
     session(bool is_server, limits value, bool enable_datagrams, bool enable_webtransport = false)
         : bounds(validate_limits(value))
@@ -345,7 +350,7 @@ struct session
         if (const auto found = webtransport_sessions.find(static_cast<std::uint64_t>(id));
             found != webtransport_sessions.end())
         {
-            found->second->close();
+            found->second->detach();
             webtransport_sessions.erase(found);
         }
     }
@@ -383,8 +388,9 @@ struct session
             found->second->offer(std::move(stream));
             return;
         }
-        // A session whose CONNECT has not been read yet (section 4.6): buffer a bounded number of its streams.
-        const bool unseen = server
+        // A session whose CONNECT has not been read yet (section 4.6): buffer a bounded number of its streams. A
+        // session ID beyond the client's QUIC stream limit names a CONNECT that can never arrive.
+        const bool unseen = server && arrival.session / 4 < peer_bidi_limit
                             && (arrival.session >= peer_bidi_end
                                 || (transports.contains(static_cast<wire::stream_id>(arrival.session))
                                     && !streams.contains(static_cast<wire::stream_id>(arrival.session))));
@@ -407,10 +413,11 @@ struct session
     {
         std::erase_if(
             early_streams,
-            [this](early_stream& early)
+            [this, now = std::chrono::steady_clock::now()](early_stream& early)
             {
                 const auto id = static_cast<wire::stream_id>(early.session);
-                if (early.session >= peer_bidi_end || (transports.contains(id) && !streams.contains(id)))
+                if (now - early.arrived < early_stream_age
+                    && (early.session >= peer_bidi_end || (transports.contains(id) && !streams.contains(id))))
                 {
                     return false;
                 }
@@ -1609,9 +1616,12 @@ struct session
             }
             peer_bidi_end = std::max(peer_bidi_end, static_cast<std::uint64_t>(id) + 4);
             engine.open_request(id);
-            if (draining || peer_request_transports >= bounds.max_concurrent_streams + extra_request_streams)
+            // While WebTransport sessions run, their streams keep arriving after GOAWAY (draft 17 section 4.7): take
+            // the stream, and let its WT_STREAM signal or on_request decide.
+            const bool refuse = draining && webtransport_sessions.empty();
+            if (refuse || peer_request_transports >= bounds.max_concurrent_streams + extra_request_streams)
             {
-                if (!draining)
+                if (!refuse)
                 {
                     charge_reset();
                 }
@@ -1626,7 +1636,8 @@ struct session
         }
         if (server)
         {
-            engine.peer_bidi_limit(quic::detail::driver::peer_bidi_limit(connection));
+            peer_bidi_limit = quic::detail::driver::peer_bidi_limit(connection);
+            engine.peer_bidi_limit(peer_bidi_limit);
         }
         // A partial QUIC read initializes the scratch prefix before the frame decoder uses it.
         // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init)
@@ -1656,7 +1667,7 @@ struct session
                 transport.stopped = true;
                 consider_retirement(current);
                 engine.stop_output(id);
-                webtransport_sessions.at(static_cast<std::uint64_t>(id))->output_stopped = true;
+                webtransport_sessions.at(static_cast<std::uint64_t>(id))->stop_output();
                 if (auto found = streams.find(id); found != streams.end() && found->second.flow)
                 {
                     found->second.flow->release_output();
@@ -2371,7 +2382,10 @@ task<bool> run_server(
                     std::vector<wire::stream_id> expired;
                     for (const auto& [id, stream] : state.streams)
                     {
-                        if (stream.incoming_complete || stream.connect_request || state.resets.contains(id))
+                        // A CONNECT is complete with its head, unless it still waits for the client's SETTINGS.
+                        if (stream.incoming_complete || state.resets.contains(id)
+                            || (stream.connect_request
+                                && std::ranges::find(state.awaiting_settings, id) == state.awaiting_settings.end()))
                         {
                             continue;
                         }

@@ -87,8 +87,8 @@ struct webtransport_bridge
     std::function<std::optional<quic::stream>(quic::stream_type)> try_open;
     // Waits for transport progress on the connection.
     std::function<task<void>()> wait_events;
-    // Called when the connection starts to go away (GOAWAY sent or received).
-    std::function<void()> on_draining;
+    // Called once when the peer sends STOP_SENDING on the CONNECT stream (the session's end, draft 17 section 6).
+    std::function<void()> on_output_stopped;
 
     [[nodiscard]] bool attached() const noexcept
     {
@@ -129,11 +129,18 @@ struct webtransport_bridge
         }
     }
 
-    void drain()
+    // The connection is going away (GOAWAY sent or received).
+    void drain() noexcept
     {
-        if (!std::exchange(draining, true) && on_draining)
+        draining = true;
+    }
+
+    // The peer stopped reading the CONNECT stream: nothing more is written to it, and the session ends.
+    void stop_output()
+    {
+        if (!std::exchange(output_stopped, true) && on_output_stopped)
         {
-            on_draining();
+            on_output_stopped();
         }
     }
 
@@ -154,7 +161,7 @@ struct webtransport_bridge
     {
         try_open = {};
         wait_events = {};
-        on_draining = {};
+        on_output_stopped = {};
         close();
     }
 };

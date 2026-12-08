@@ -663,10 +663,11 @@ struct engine_state
         return datagrams_enabled && peer_datagrams;
     }
 
-    // Before bind(): offer WebTransport and accept its streams.
+    // Before bind(): offer WebTransport and accept its streams. WebTransport needs HTTP Datagrams, so a connection
+    // without QUIC DATAGRAM frames does not offer it.
     void enable_webtransport() noexcept
     {
-        webtransport_local = true;
+        webtransport_local = datagrams_enabled;
     }
 
     // Whether WebTransport sessions may start: offered here and, on a client, by the server's SETTINGS.

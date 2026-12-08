@@ -1,4 +1,4 @@
-<!-- source-hash: 1511096c4036 -->
+<!-- source-hash: eda471142660 -->
 # CONNECT-IP
 
 [English](connect-ip.md) · [代理参考](README.zh.md) · [TUN 设备](../../guides/tun-devices.zh.md)

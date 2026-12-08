@@ -86,7 +86,8 @@
 - CONNECT-IP (RFC 9484) in the proxy module: `proxy::chain::connect_ip` opens an `ip_tunnel` through an
   `https://` (HTTP/2, HTTP/1.1) or `masque://` (HTTP/3) proxy, and the `proxy::connect_ip` handler serves tunnels
   to an application callback. Tunnels exchange `ADDRESS_ASSIGN`, `ADDRESS_REQUEST` and `ROUTE_ADVERTISEMENT`,
-  check every packet against assignments, routes and the request's scope, answer refused packets with ICMP, and
+  check every packet against assignments, routes and the request's scope (on the proxy, the client's own routes and
+  assignments count only when `approve_client_routes` or `approve_client_addresses` approves them), answer refused packets with ICMP, and
   need a 1280-byte MTU over QUIC. Servers deny requests without `authenticate` or `authorize`. `proxy::chain` gains
   `connect_ip_path`.
 - HTTP/3 reads a stream that a WebTransport peer opened before acting on a `STOP_SENDING` for it, and HTTP Datagram

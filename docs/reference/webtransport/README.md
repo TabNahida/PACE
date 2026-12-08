@@ -86,9 +86,9 @@ int main()
 
 An HTTP/3 server offers WebTransport when its `http3::server_options::webtransport` is set (on `http::app`, set it in
 `http3_listen_options::server`). It then sends `SETTINGS_WT_ENABLED` (both code points) beside
-`SETTINGS_ENABLE_CONNECT_PROTOCOL` and, when the QUIC connection negotiated DATAGRAM frames, `SETTINGS_H3_DATAGRAM`;
-recognises WebTransport streams the client opens; and holds WebTransport requests until the client's SETTINGS have
-arrived (section 3.1).
+`SETTINGS_ENABLE_CONNECT_PROTOCOL` and `SETTINGS_H3_DATAGRAM`; recognises WebTransport streams the client opens; and
+holds WebTransport requests until the client's SETTINGS have arrived (section 3.1), for at most `request_timeout`. A
+connection that did not negotiate QUIC DATAGRAM frames does not offer WebTransport.
 
 `accept_handler(handle, options)` returns an `http::handler` for a `CONNECT` route; `handle` is a `session_handler`,
 `std::function<task<void>(session&)>`. For each request it checks, in order:
@@ -118,8 +118,9 @@ It then selects the first of `options.protocols` that the client offers in `WT-A
 
 Without WebTransport flow control (see [Not implemented](#not-implemented)) a connection carries one session at a
 time (draft 17 section 4.1): a second WebTransport CONNECT on the same connection is refused with
-`H3_REQUEST_REJECTED`. Other requests on the connection are served as usual. A server's graceful shutdown (GOAWAY)
-does not end running sessions; `session::draining()` reports it so that the application can close them.
+`H3_REQUEST_REJECTED`. Other requests on the connection are served as usual. A server's graceful shutdown (GOAWAY,
+also sent once the connection reaches `max_requests_per_connection`) does not end running sessions, which keep
+opening streams; `session::draining()` reports it so that the application can close them.
 
 ## Sessions
 
@@ -143,8 +144,10 @@ boundary), when the CONNECT stream ends (code 0, empty message) or is reset, or 
 false). Its streams are then reset with `WT_SESSION_GONE`, and `accept_stream()`, `open_stream()` and
 `send_datagram()` throw `std::system_error(connection_aborted)`. Anything the peer sends on the CONNECT stream after
 `WT_CLOSE_SESSION`, a malformed `WT_CLOSE_SESSION` and the HTTP/2-only capsules `WT_MAX_STREAM_DATA` and
-`WT_STREAM_DATA_BLOCKED` reset the CONNECT stream with `H3_MESSAGE_ERROR`. A `STOP_SENDING` on the CONNECT stream only
-stops this side's output; the capsules and FIN that follow still close the session in order. On a client,
+`WT_STREAM_DATA_BLOCKED` reset the CONNECT stream with `H3_MESSAGE_ERROR`. A `STOP_SENDING` on the CONNECT stream ends
+the session too: this side stops writing to it and waits up to `close_timeout` (1 s on a client) for the
+`WT_CLOSE_SESSION` or FIN the peer may have sent first, which then gives the reason; otherwise the session ends with
+`clean` false and the CONNECT stream is reset. On a client,
 `closed()` also waits until the session's connection has closed.
 
 ## Streams
@@ -157,8 +160,9 @@ bits; PACE maps them into HTTP/3's `WT_APPLICATION_ERROR` range (skipping the re
 stream resets it with code 0; after `finish_write()` the data still reaches the peer.
 
 Up to 64 streams the peer opened wait for `accept_stream()`; later ones are reset with `WT_BUFFERED_STREAM_REJECTED`.
-Streams that arrive before their session's CONNECT (16 per connection) are buffered and reset with
-`WT_BUFFERED_STREAM_REJECTED` beyond that; a stream for a session that has ended is reset with `WT_SESSION_GONE`. A
+Streams that arrive before their session's CONNECT (16 per connection, for at most 5 s) are buffered and reset with
+`WT_BUFFERED_STREAM_REJECTED` beyond that; a stream for a session that has ended, or whose session ID lies beyond the
+client's QUIC stream limit, is reset with `WT_SESSION_GONE`. A
 session ID that is not a client-initiated bidirectional stream closes the connection with `H3_ID_ERROR`.
 
 ## Client

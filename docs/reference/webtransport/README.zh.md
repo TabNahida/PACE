@@ -1,4 +1,4 @@
-<!-- source-hash: 3ccab75f2dc2 -->
+<!-- source-hash: 5b3d56dcec68 -->
 # WebTransport
 
 [English](README.md) · [参考](../README.zh.md)
@@ -84,8 +84,8 @@ int main()
 
 当 `http3::server_options::webtransport` 为真时，HTTP/3 服务器提供 WebTransport（在 `http::app` 上设置
 `http3_listen_options::server` 中的这个字段）。此时它在 `SETTINGS_ENABLE_CONNECT_PROTOCOL` 之外发送 `SETTINGS_WT_ENABLED`
-（两个码点），并在 QUIC 连接协商了 DATAGRAM 帧时发送 `SETTINGS_H3_DATAGRAM`；识别客户端打开的 WebTransport 流；在客户端的
-SETTINGS 到达之前暂不处理 WebTransport 请求（第 3.1 节）。
+（两个码点）和 `SETTINGS_H3_DATAGRAM`；识别客户端打开的 WebTransport 流；在客户端的 SETTINGS 到达之前暂不处理 WebTransport
+请求（第 3.1 节），最多等待 `request_timeout`。没有协商 QUIC DATAGRAM 帧的连接不提供 WebTransport。
 
 `accept_handler(handle, options)` 返回用于 `CONNECT` 路由的 `http::handler`；`handle` 是 `session_handler`，即
 `std::function<task<void>(session&)>`。对每个请求，它依次检查：
@@ -113,8 +113,8 @@ SETTINGS 到达之前暂不处理 WebTransport 请求（第 3.1 节）。
 | `close_timeout` | 1 秒 | 关闭后等待客户端结束 CONNECT 流的时间 |
 
 没有 WebTransport 流量控制（见[未实现的部分](#未实现的部分)）时，一条连接同一时间只承载一个会话（draft 17 第 4.1 节）：同一连接上
-的第二个 WebTransport CONNECT 以 `H3_REQUEST_REJECTED` 拒绝。连接上的其他请求照常处理。服务器的优雅关闭（GOAWAY）不会结束
-正在运行的会话；`session::draining()` 会报告这一点，以便应用关闭会话。
+的第二个 WebTransport CONNECT 以 `H3_REQUEST_REJECTED` 拒绝。连接上的其他请求照常处理。服务器的优雅关闭（GOAWAY，连接达到
+`max_requests_per_connection` 时也会发送）不会结束正在运行的会话，会话仍可打开流；`session::draining()` 会报告这一点，以便应用关闭会话。
 
 ## 会话
 
@@ -136,8 +136,8 @@ SETTINGS 到达之前暂不处理 WebTransport 请求（第 3.1 节）。
 （`clean` 为假）时，会话结束。此后会话的流以 `WT_SESSION_GONE` 重置，`accept_stream()`、`open_stream()` 和
 `send_datagram()` 抛出 `std::system_error(connection_aborted)`。对端在 `WT_CLOSE_SESSION` 之后在 CONNECT 流上发送的任何内容、
 格式错误的 `WT_CLOSE_SESSION`，以及只属于 HTTP/2 的 `WT_MAX_STREAM_DATA`、`WT_STREAM_DATA_BLOCKED` 胶囊，都会以
-`H3_MESSAGE_ERROR` 重置 CONNECT 流。CONNECT 流上的 `STOP_SENDING` 只停止本端的输出，之后到达的胶囊和 FIN 仍会有序地关闭
-会话。在客户端，`closed()` 还会等待会话所在的连接关闭。
+`H3_MESSAGE_ERROR` 重置 CONNECT 流。CONNECT 流上的 `STOP_SENDING` 同样结束会话：本端停止向其写入，并最多等待 `close_timeout`（客户端为 1 秒），让对端可能先发出的
+`WT_CLOSE_SESSION` 或 FIN 给出原因；否则会话以 `clean` 为假结束，CONNECT 流被重置。在客户端，`closed()` 还会等待会话所在的连接关闭。
 
 ## 流
 
@@ -148,7 +148,8 @@ SETTINGS 到达之前暂不处理 WebTransport 请求（第 3.1 节）。
 会以代码 0 重置它；`finish_write()` 之后，已写的数据仍会送达对端。
 
 对端打开的流最多 64 条等待 `accept_stream()`，更多的以 `WT_BUFFERED_STREAM_REJECTED` 重置。在其会话的 CONNECT 之前到达的
-流会被缓冲（每条连接 16 条），超出部分以 `WT_BUFFERED_STREAM_REJECTED` 重置；属于已结束会话的流以 `WT_SESSION_GONE` 重置。
+流会被缓冲（每条连接 16 条，最多 5 秒），超出部分以 `WT_BUFFERED_STREAM_REJECTED` 重置；属于已结束会话的流，或会话 ID 超出客户端
+QUIC 流数上限的流，以 `WT_SESSION_GONE` 重置。
 会话 ID 不是客户端发起的双向流时，以 `H3_ID_ERROR` 关闭连接。
 
 ## 客户端

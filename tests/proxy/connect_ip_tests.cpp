@@ -812,9 +812,14 @@ TEST_CASE("CONNECT-IP proxies ignore a client's own assignments and routes unles
                     http3::connection client(std::move(transport), "localhost");
                     // The client claims every IPv4 address for itself and for the proxy, and a route to everything.
                     proxy::ip_route everything{.version = 4, .start = v4(0, 0, 0, 0), .end = v4(255, 255, 255, 255)};
-                    const auto claims =
-                        capsule_bytes(proxy::ip_wire::address_assign, proxy::ip_wire::encode_assign({{0, prefix("0.0.0.0/0")}}))
-                        + capsule_bytes(proxy::ip_wire::route_advertisement, proxy::ip_wire::encode_routes({everything}));
+                    const auto claims = capsule_bytes(
+                                            proxy::ip_wire::address_assign,
+                                            proxy::ip_wire::encode_assign({{0, prefix("0.0.0.0/0")}})
+                                        )
+                                        + capsule_bytes(
+                                            proxy::ip_wire::route_advertisement,
+                                            proxy::ip_wire::encode_routes({everything})
+                                        );
                     const auto spoofed = ipv4_packet(v4(203, 0, 113, 9), v4(198, 51, 100, 7));
                     const auto unrouted = ipv4_packet(v4(192, 0, 2, 2), v4(10, 1, 2, 3));
                     const auto valid = ipv4_packet(v4(192, 0, 2, 2), v4(198, 51, 100, 7));

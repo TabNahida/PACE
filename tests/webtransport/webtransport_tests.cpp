@@ -5,6 +5,7 @@
 #include <pace/webtransport.hpp>
 #include "http3/frame.hpp"
 #include "http3/native.hpp"
+#include "quic/driver.hpp"
 #include "support/pace_test.hpp"
 #include "webtransport/capsule.hpp"
 #include "webtransport/fields.hpp"
@@ -372,6 +373,19 @@ TEST_CASE("HTTP/3 engine advertises WebTransport and hands its streams over")
     strict.bind({2, 6, 10});
     CHECK(connection_error_for(strict, 3, wire_bytes({0, 4, 5, 0xa0, 0xb8, 0x93, 0x3b, 2})) == settings_error);
 
+    // Without QUIC DATAGRAM frames WebTransport is not offered.
+    engine<wt_events> no_datagrams(true, {}, calls, false);
+    no_datagrams.enable_webtransport();
+    no_datagrams.bind({3, 7, 11});
+    CHECK_FALSE(no_datagrams.webtransport());
+    std::string plain_settings;
+    for (auto output = no_datagrams.write(); output.id >= 0; output = no_datagrams.write())
+    {
+        plain_settings.append(output.chunks[0]);
+        no_datagrams.advance(output.id, output.chunks[0].size() + output.chunks[1].size());
+    }
+    CHECK(plain_settings.find(wire_bytes({0xa0, 0xb8, 0x93, 0x3b})) == std::string::npos);
+
     // Without WebTransport a unidirectional stream of type 0x54 is ignored.
     engine<wt_events> plain(true, {}, calls);
     plain.bind({3, 7, 11});
@@ -689,6 +703,206 @@ TEST_CASE("WebTransport drain capsules reach the peer and the session stays usab
             auto stream = co_await session.accept_stream();
             CHECK(co_await read_all(stream) == "still here");
             CHECK(server_saw_drain);
+            co_await session.close();
+        }
+    );
+}
+
+TEST_CASE("WebTransport sessions keep opening streams after the server starts to drain")
+{
+    fixture test;
+    pace::http::router routes;
+    routes.add("CONNECT", "/echo", wt::accept_handler(echo_session));
+    pace::http3::server_options settings;
+    settings.webtransport = true;
+    // The CONNECT is the connection's last request: the server sends GOAWAY right away.
+    settings.bounds.max_requests_per_connection = 1;
+    test.io.spawn(pace::http3::serve(*test.listener, std::move(routes), settings));
+    test.run(
+        [&]() -> pace::task<void>
+        {
+            auto session = co_await wt::connect(test.io, test.url("/echo"), test.options());
+            while (!session.draining())
+            {
+                co_await test.io.sleep_for(5ms);
+            }
+            for (int round = 0; round < 3; ++round)
+            {
+                auto stream = co_await session.open_stream();
+                co_await stream.write_all(bytes_of("after GOAWAY"));
+                stream.finish_write();
+                CHECK(co_await read_all(stream) == "after GOAWAY");
+            }
+            co_await session.close();
+        }
+    );
+}
+
+namespace
+{
+std::string raw_bytes(std::initializer_list<unsigned> values)
+{
+    std::string result;
+    for (const auto value : values)
+    {
+        result.push_back(static_cast<char>(value));
+    }
+    return result;
+}
+
+// A raw HTTP/3 server that accepts one WebTransport CONNECT with 200, optionally sends `capsules` on it, and then
+// sends STOP_SENDING on the CONNECT stream. It keeps the connection open while the client reacts.
+pace::task<void> stop_sending_server(fixture& test, std::string capsules, bool& done)
+{
+    auto connection = co_await test.listener->accept();
+    std::vector<pace::quic::stream> controls;
+    for (const auto type : {0U, 2U, 3U})
+    {
+        controls.push_back(co_await connection.open_stream(pace::quic::stream_type::unidirectional));
+        auto wire = raw_bytes({type});
+        if (type == 0)
+        {
+            // ENABLE_CONNECT_PROTOCOL, H3_DATAGRAM and SETTINGS_WT_ENABLED (draft 17).
+            pace::http3::wire::append_frame(wire, 4, raw_bytes({8, 1, 0x33, 1, 0xa0, 0xb8, 0x93, 0x3b, 1}));
+        }
+        co_await controls.back().write_all(pace::as_bytes(wire));
+    }
+    std::vector<pace::quic::stream> incoming;
+    auto stream = co_await connection.accept_stream();
+    while (stream.is_unidirectional())
+    {
+        incoming.push_back(std::move(stream));
+        stream = co_await connection.accept_stream();
+    }
+    std::string response;
+    pace::http3::wire::append_frame(response, 1, raw_bytes({0, 0, 0xd9})); // QPACK static ":status: 200"
+    if (!capsules.empty())
+    {
+        pace::http3::wire::append_frame(response, 0, capsules);
+    }
+    co_await stream.write_all(pace::as_bytes(response));
+    co_await test.io.sleep_for(50ms);
+    (void)pace::quic::detail::driver::stop_read(stream, wt::wire::to_http3_error(0));
+    while (!done)
+    {
+        co_await test.io.sleep_for(10ms);
+    }
+}
+} // namespace
+
+TEST_CASE("STOP_SENDING on the CONNECT stream ends a WebTransport session")
+{
+    for (const bool with_close : {false, true})
+    {
+        fixture test;
+        bool done = false;
+        std::string capsules;
+        if (with_close)
+        {
+            const auto value = wt::wire::encode_close(5, "stopped");
+            pace::http::append_varint(capsules, wt::wire::close_session);
+            pace::http::append_varint(capsules, value.size());
+            capsules += value;
+        }
+        test.io.spawn(stop_sending_server(test, capsules, done));
+        test.run(
+            [&]() -> pace::task<void>
+            {
+                auto transport =
+                    co_await pace::quic::connect(test.io, test.client, test.listener->local_endpoint(), "localhost");
+                auto session = co_await wt::connect(std::move(transport), "localhost", "/wt");
+                // The session may already have ended when the capsule came with the response.
+                std::optional<wt::stream> stream;
+                if (!with_close)
+                {
+                    stream.emplace(co_await session.open_stream());
+                }
+                const auto start = std::chrono::steady_clock::now();
+                const auto how = co_await session.closed();
+                done = true;
+                CHECK_FALSE(session.is_open());
+                CHECK(std::chrono::steady_clock::now() - start < 4s);
+                if (with_close)
+                {
+                    // The capsule sent before STOP_SENDING still gives the reason.
+                    CHECK(how.code == 5);
+                    CHECK(how.message == "stopped");
+                }
+                else
+                {
+                    CHECK_FALSE(how.clean);
+                }
+                if (stream)
+                {
+                    // The session's streams are reset when it ends.
+                    std::array<std::byte, 8> buffer{};
+                    CHECK_THROWS_AS(co_await stream->read_some(buffer), std::system_error);
+                }
+            }
+        );
+    }
+}
+
+TEST_CASE("A WebTransport stream reset during a write still reaches the peer's session")
+{
+    fixture test;
+    pace::http::router routes;
+    std::optional<std::uint32_t> code;
+    routes.add(
+        "CONNECT",
+        "/reset",
+        wt::accept_handler(
+            [&](wt::session& session) -> pace::task<void>
+            {
+                auto stream = co_await session.accept_stream();
+                std::array<std::byte, 4096> buffer{};
+                try
+                {
+                    while (co_await stream.read_some(buffer))
+                    {
+                    }
+                }
+                catch (const std::system_error&)
+                {
+                }
+                code = stream.peer_reset();
+                (void)co_await session.closed();
+            }
+        )
+    );
+    test.serve(std::move(routes));
+    test.run(
+        [&]() -> pace::task<void>
+        {
+            auto session = co_await wt::connect(test.io, test.url("/reset"), test.options());
+            auto stream = std::make_shared<wt::stream>(co_await session.open_stream());
+            // A write larger than the stream's flow-control window is still in progress when the reset comes.
+            const std::string large(std::size_t{4} * 1024 * 1024, 'x');
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(
+                        [stream, &large]() -> pace::task<void>
+                        {
+                            try
+                            {
+                                co_await stream->write_all(bytes_of(large));
+                            }
+                            catch (const std::system_error&)
+                            {
+                            }
+                        }
+                    );
+                    co_await test.io.yield();
+                    stream->reset(9);
+                    co_return;
+                }
+            );
+            while (!code)
+            {
+                co_await test.io.sleep_for(5ms);
+            }
+            CHECK(code == 9U);
             co_await session.close();
         }
     );

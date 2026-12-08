@@ -1,4 +1,4 @@
-<!-- source-hash: dd2c7d1cd52b -->
+<!-- source-hash: 52c72c0c2f6f -->
 # 安全模型
 
 [English](security.md) · [设计说明](README.zh.md)

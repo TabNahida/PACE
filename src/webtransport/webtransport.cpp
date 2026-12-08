@@ -81,12 +81,18 @@ struct stream::state : std::enable_shared_from_this<stream::state>
     // always, so this stands for the header itself.
     [[nodiscard]] bool header_acknowledged() const
     {
-        return written - quic::detail::driver::pending_write_bytes(transport) >= header_size;
+        // `written` counts exactly the bytes QUIC queued (stream::write_all queues through try_write), so the
+        // difference is the acknowledged prefix.
+        const auto pending = quic::detail::driver::pending_write_bytes(transport);
+        return pending <= written && written - pending >= header_size;
     }
 
     // Resets the stream. Draft 17 section 4.4 wants RESET_STREAM_AT with a reliable size that covers the header, so
     // that the peer learns which session a reset stream belonged to; PACE's QUIC has only RESET_STREAM, so a stream
     // whose header may still be unacknowledged is reset (both directions) once it is acknowledged.
+    // TODO(RESET_STREAM_AT): once QUIC implements draft-ietf-quic-reliable-stream-reset and negotiates its
+    // reset_stream_at transport parameter, send RESET_STREAM_AT with a reliable size of header_size here instead of
+    // waiting, and advertise the parameter so that clients that require it (webtransport-go) accept PACE servers.
     void abandon(std::uint64_t code, bool keep_header = true) noexcept
     {
         read_done = write_done = true;
@@ -211,8 +217,17 @@ task<void> stream::write_all(std::span<const std::byte> bytes)
     {
         throw std::logic_error("WebTransport stream cannot be written");
     }
-    co_await current->transport.write_all(bytes);
-    current->written += bytes.size();
+    // Queue piece by piece so that `written` is exactly what QUIC has queued, which header_acknowledged() needs.
+    while (!bytes.empty())
+    {
+        const auto count = quic::detail::driver::try_write(current->transport, bytes);
+        current->written += count;
+        bytes = bytes.subspan(count);
+        if (!count)
+        {
+            co_await quic::detail::driver::wait_events(current->transport);
+        }
+    }
 }
 
 task<void> stream::shutdown_write()
@@ -315,6 +330,10 @@ struct session::state : std::enable_shared_from_this<session::state>
     channel<bool> events, ended_signal, finished_signal, released_signal;
     close_info reason;
     bool ended = false, peer_closed = false, peer_draining = false, write_finished = false, connect_done = false;
+    // The peer sent STOP_SENDING on the CONNECT stream; the pump has started to end the session.
+    bool output_stopped = false, stop_handled = false;
+    // How long the pump waits for the peer's capsules and FIN after its STOP_SENDING.
+    std::chrono::milliseconds close_timeout{1000};
 
     // The CONNECT stream and the session's datagrams.
     http::datagram_tunnel& connect_stream()
@@ -331,6 +350,18 @@ struct session::state : std::enable_shared_from_this<session::state>
     {
         inbox = &incoming;
         const std::weak_ptr<state> self = shared_from_this();
+        if (bridge)
+        {
+            output_stopped = bridge->output_stopped;
+            bridge->on_output_stopped = [self]
+            {
+                if (const auto current = self.lock())
+                {
+                    current->output_stopped = true;
+                    (void)current->events.try_send(true);
+                }
+            };
+        }
         incoming.on_finish = [self]
         {
             if (const auto current = self.lock())
@@ -510,6 +541,27 @@ struct session::state : std::enable_shared_from_this<session::state>
     {
         while (!self->ended)
         {
+            if (self->output_stopped && !std::exchange(self->stop_handled, true))
+            {
+                // The peer sent STOP_SENDING on the CONNECT stream, which ends the session (draft 17 section 6).
+                // A WT_CLOSE_SESSION or FIN it sent first still gives the reason; wait for them, briefly.
+                try
+                {
+                    co_await with_deadline(deadline::after(self->close_timeout), wait_ended(*self));
+                }
+                catch (const std::system_error&)
+                {
+                    if (!self->ended)
+                    {
+                        self->terminate({0, {}, false});
+                        if (self->tunnel)
+                        {
+                            self->tunnel->close();
+                        }
+                    }
+                }
+                continue;
+            }
             if (!co_await self->events.receive())
             {
                 break;
@@ -531,6 +583,17 @@ struct session::state : std::enable_shared_from_this<session::state>
             }
         }
         self->released_signal.close();
+    }
+
+    static task<void> wait_ended(state& self)
+    {
+        while (!self.ended)
+        {
+            if (!co_await self.events.receive())
+            {
+                break;
+            }
+        }
     }
 
     static task<void> wait_connect_done(state& self)
@@ -615,7 +678,7 @@ task<stream> session::open_stream(quic::stream_type type)
     std::optional<quic::stream> opened;
     for (;;)
     {
-        if (current->ended || !current->bridge || !current->bridge->attached())
+        if (current->ended || !current->bridge || current->bridge->closed || !current->bridge->attached())
         {
             session_ended();
         }
@@ -889,6 +952,7 @@ task<void> serve(std::shared_ptr<server_state> server, http::request incoming, h
     auto current = std::make_shared<session_access::state>(this_context(), true, bridge->session);
     current->bridge = bridge;
     current->protocol = selected;
+    current->close_timeout = options.close_timeout;
     current->install(*inbox);
     http::response head{};
     head.status = 200;
