@@ -56,6 +56,7 @@ using ::pace::http::app;
 export namespace pace::http
 {
 using ::pace::http::http3_listen_options;
+using ::pace::http::http3_workers;
 } // namespace pace::http
 #endif
 

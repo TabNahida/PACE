@@ -27,6 +27,46 @@ namespace
 {
 constexpr std::size_t max_workers = 256;
 
+// A long header packet whose destination connection ID the client chose: a v1 or v2 Initial or 0-RTT packet, or a
+// packet of a version this server does not know, which a Version Negotiation answers.
+bool client_chosen(bytes datagram)
+{
+    if (datagram.size() < 6 || (as_uint(datagram.front()) & 0x80U) == 0)
+    {
+        return false;
+    }
+    std::uint32_t number = 0;
+    for (const auto octet : datagram.subspan(1, 4))
+    {
+        number = (number << 8) | as_uint(octet);
+    }
+    const auto type = (as_uint(datagram.front()) >> 4) & 3U;
+    if (number == static_cast<std::uint32_t>(version::v1))
+    {
+        return type <= 1;
+    }
+    if (number == static_cast<std::uint32_t>(version::v2))
+    {
+        return type == 1 || type == 2;
+    }
+    return number != 0;
+}
+
+// FNV-1a of the destination connection ID of a long header packet.
+std::uint64_t long_header_hash(bytes datagram)
+{
+    std::uint64_t hash = 0xcbf29ce484222325;
+    if (datagram.size() >= 6)
+    {
+        const auto id = datagram.subspan(6);
+        for (const auto octet : id.first(std::min<std::size_t>(as_uint(datagram[5]), id.size())))
+        {
+            hash = (hash ^ as_uint(octet)) * 0x100000001b3;
+        }
+    }
+    return hash;
+}
+
 class bpf_assembler
 {
 public:
@@ -418,7 +458,30 @@ void worker_group::attach(std::size_t index, const std::shared_ptr<engine>& owne
     auto& target = *members[index];
     target.io = &owner->io;
     target.owner = owner;
+    if (socket_for(index) == group_socket::unbound)
+    {
+        const std::scoped_lock lock(linger_mutex);
+        ++open_relays;
+    }
     target.state.store(member::phase::open, std::memory_order_release);
+}
+
+bool worker_group::linger(const std::shared_ptr<engine>& first)
+{
+    const std::scoped_lock lock(linger_mutex);
+    if (!single_socket || open_relays == 0)
+    {
+        return false;
+    }
+    keeper = first;
+    first_lingers.store(true, std::memory_order_release);
+    return true;
+}
+
+bool worker_group::accepts(std::size_t index) const noexcept
+{
+    return members[index]->state.load(std::memory_order_acquire) == member::phase::open
+           && (index != 0 || !first_lingers.load(std::memory_order_acquire));
 }
 
 void worker_group::set_diagnostic(std::string text)
@@ -471,11 +534,46 @@ void worker_group::start()
 void worker_group::close(std::size_t index) noexcept
 {
     auto& target = *members[index];
-    target.state.store(member::phase::closed, std::memory_order_release);
-    const std::scoped_lock lock(target.mutex);
-    target.inbox.clear();
-    target.outbox.clear();
-    target.probes.clear();
+    const auto previous = target.state.exchange(member::phase::closed, std::memory_order_acq_rel);
+    std::vector<outbound> unsent;
+    {
+        const std::scoped_lock lock(target.mutex);
+        target.inbox.clear();
+        pending_relays.fetch_sub(target.outbox.size(), std::memory_order_relaxed);
+        unsent.swap(target.outbox);
+        target.outcomes.clear();
+        target.probes.clear();
+    }
+    // The relay workers' packets the first worker's socket will not send now.
+    for (auto& packet : unsent)
+    {
+        dropped.fetch_add(1, std::memory_order_relaxed);
+        settle(std::move(packet), output_result::failed);
+    }
+    if (previous != member::phase::open || socket_for(index) != group_socket::unbound)
+    {
+        return;
+    }
+    std::shared_ptr<engine> first;
+    {
+        const std::scoped_lock lock(linger_mutex);
+        if (--open_relays == 0)
+        {
+            first = std::move(keeper);
+        }
+    }
+    if (first)
+    {
+        // The last relay worker is gone: the first worker's socket closes on its own context.
+        try
+        {
+            first->io.post([first] { first->close(); });
+        }
+        catch (...)
+        {
+            first->close(); // Its context has stopped.
+        }
+    }
 }
 
 std::optional<std::size_t> worker_group::owner_of(bytes datagram) const noexcept
@@ -504,69 +602,120 @@ std::optional<std::size_t> worker_group::owner_of(bytes datagram) const noexcept
 
 bool worker_group::route(std::size_t self, bytes datagram, const udp::endpoint& peer, const udp::packet_info& info)
 {
-    auto target = owner_of(datagram);
-    if (!target && spread && datagram.size() >= 6 && (as_uint(datagram.front()) & 0x80U) != 0)
+    // Where the kernel spreads datagrams by address, a client's first packets stay where they arrive: every later one
+    // arrives there too until the connection's own connection IDs take over. A client may choose an ID that names
+    // another worker. Where one socket receives everything, they spread by the hash of that ID instead.
+    const bool first_packet = client_chosen(datagram);
+    std::optional<std::size_t> target;
+    if (!first_packet || spread)
     {
-        // A client's first Initial or 0-RTT packet: its connection ID is the client's choice. Every packet that
-        // carries it goes to the same worker, whatever the client's port.
-        const auto id = datagram.subspan(6);
-        if (const std::size_t length = as_uint(datagram[5]); id.size() >= length)
-        {
-            std::uint64_t hash = 0xcbf29ce484222325; // FNV-1a
-            for (const auto octet : id.first(length))
-            {
-                hash = (hash ^ as_uint(octet)) * 0x100000001b3;
-            }
-            target = static_cast<std::size_t>(hash % members.size());
-        }
+        target = owner_of(datagram);
     }
-    if (!target || *target == self)
+    if (!target && first_packet && spread)
+    {
+        target = static_cast<std::size_t>(long_header_hash(datagram) % members.size());
+    }
+    if (target && *target != self && accepts(*target))
+    {
+        return forward(*target, datagram, peer, info);
+    }
+    // A worker that closed has forgotten its connections: the receiving worker answers, with a stateless reset.
+    if (accepts(self) || (as_uint(datagram.front()) & 0x80U) == 0)
     {
         return false;
     }
-    auto& owner = *members[*target];
-    // A worker whose socket closed has forgotten its connections: answer here, with a stateless reset.
-    if (owner.state.load(std::memory_order_acquire) != member::phase::open)
+    // The single socket's first worker lingers for the relay workers and takes no new connection.
+    const auto hash = long_header_hash(datagram);
+    for (std::size_t step = 0; step < members.size(); ++step)
     {
-        return false;
-    }
-    forwarded.fetch_add(1, std::memory_order_relaxed);
-    {
-        const std::scoped_lock lock(owner.mutex);
-        if (owner.inbox.size() >= queue_limit)
+        const auto candidate = static_cast<std::size_t>((hash + step) % members.size());
+        if (candidate != self && accepts(candidate))
         {
-            return true; // Lost, as on a full socket buffer.
+            return forward(candidate, datagram, peer, info);
         }
-        owner.inbox.push_back({buffer(datagram.begin(), datagram.end()), peer, info});
-        if (std::exchange(owner.scheduled, true))
+    }
+    dropped.fetch_add(1, std::memory_order_relaxed);
+    return true;
+}
+
+bool worker_group::forward(std::size_t index, bytes datagram, const udp::endpoint& peer, const udp::packet_info& info)
+{
+    auto& target = *members[index];
+    {
+        const std::scoped_lock lock(target.mutex);
+        if (target.inbox.size() >= queue_limit)
+        {
+            dropped.fetch_add(1, std::memory_order_relaxed); // As on a full socket buffer.
+            return true;
+        }
+        target.inbox.push_back({buffer(datagram.begin(), datagram.end()), peer, info});
+        forwarded.fetch_add(1, std::memory_order_relaxed);
+        if (std::exchange(target.scheduled, true))
         {
             return true;
         }
     }
-    schedule(*target, owner);
+    schedule(index, target);
     return true;
 }
 
-void worker_group::relay(outbound packet)
+bool worker_group::relay(outbound packet)
 {
     auto& first = *members.front();
     if (first.state.load(std::memory_order_acquire) != member::phase::open)
     {
-        return;
+        dropped.fetch_add(1, std::memory_order_relaxed);
+        return false;
     }
+    members[packet.worker]->relayed.fetch_add(1, std::memory_order_acq_rel);
     {
         const std::scoped_lock lock(first.mutex);
-        if (first.outbox.size() >= queue_limit)
-        {
-            return;
-        }
         first.outbox.push_back(std::move(packet));
+        pending_relays.fetch_add(1, std::memory_order_relaxed);
         if (std::exchange(first.scheduled, true))
         {
-            return;
+            return true;
         }
     }
     schedule(0, first);
+    return true;
+}
+
+std::vector<worker_group::outbound> worker_group::take_relayed(std::size_t most)
+{
+    auto& first = *members.front();
+    std::vector<outbound> batch;
+    const std::scoped_lock lock(first.mutex);
+    if (first.outbox.size() <= most)
+    {
+        batch.swap(first.outbox);
+    }
+    else
+    {
+        const auto end = first.outbox.begin() + static_cast<std::ptrdiff_t>(most);
+        batch.assign(std::make_move_iterator(first.outbox.begin()), std::make_move_iterator(end));
+        first.outbox.erase(first.outbox.begin(), end);
+    }
+    pending_relays.fetch_sub(batch.size(), std::memory_order_relaxed);
+    return batch;
+}
+
+void worker_group::settle(outbound packet, output_result result)
+{
+    auto& from = *members[packet.worker];
+    {
+        const std::scoped_lock lock(from.mutex);
+        if (from.state.load(std::memory_order_acquire) != member::phase::open)
+        {
+            return;
+        }
+        from.outcomes.push_back({std::move(packet.connection), packet.path_id, packet.quic, result});
+        if (std::exchange(from.scheduled, true))
+        {
+            return;
+        }
+    }
+    schedule(packet.worker, from);
 }
 
 void worker_group::probe_reset(std::size_t self, bytes token, const udp::endpoint& peer)
@@ -622,7 +771,12 @@ void worker_group::schedule(std::size_t index, member& target)
         // The worker's context has stopped: nothing will receive or send there again.
         const std::scoped_lock lock(target.mutex);
         target.inbox.clear();
-        target.outbox.clear();
+        if (!target.outbox.empty())
+        {
+            pending_relays.fetch_sub(target.outbox.size(), std::memory_order_relaxed);
+            target.outbox.clear();
+        }
+        target.outcomes.clear();
         target.probes.clear();
         target.scheduled = false;
     }
@@ -632,16 +786,47 @@ void worker_group::drain(std::size_t index)
 {
     auto& target = *members[index];
     std::vector<inbound> input;
-    std::vector<outbound> output;
+    std::vector<outcome> settled;
     std::vector<reset_probe> resets;
     {
         const std::scoped_lock lock(target.mutex);
         input.swap(target.inbox);
-        output.swap(target.outbox);
+        settled.swap(target.outcomes);
         resets.swap(target.probes);
         target.scheduled = false;
     }
     const auto owner = target.owner.lock();
+    if (!settled.empty())
+    {
+        for (auto& packet : settled)
+        {
+            auto c = packet.connection.lock();
+            if (!c || !packet.quic)
+            {
+                continue;
+            }
+            try
+            {
+                c->output_finished(*packet.quic, packet.path_id, packet.result);
+            }
+            catch (...)
+            {
+                try
+                {
+                    c->fail(std::current_exception());
+                }
+                catch (...)
+                {
+                    c->stop();
+                }
+            }
+        }
+        target.relayed.fetch_sub(settled.size(), std::memory_order_acq_rel);
+        if (owner)
+        {
+            owner->sent.notify();
+        }
+    }
     if (!owner)
     {
         return;
@@ -662,23 +847,9 @@ void worker_group::drain(std::size_t index)
         }
         (void)owner->handle_reset(probe.token, probe.peer);
     }
-    for (auto& packet : output)
+    if (index == 0 && owner->open && pending_relays.load(std::memory_order_relaxed) != 0)
     {
-        if (!owner->open)
-        {
-            return;
-        }
-        // The first worker's transform applies, as to everything its socket sends.
-        (void)owner->send(
-            std::move(packet.peer),
-            std::move(packet.payload),
-            nullptr,
-            false,
-            packet.ect0,
-            {},
-            0,
-            packet.source ? &*packet.source : nullptr
-        );
+        owner->transmit(*owner->port);
     }
 }
 } // namespace pace::quic::detail
@@ -718,6 +889,11 @@ std::uint64_t listener_group_base::forwarded_datagrams() const noexcept
     return state_->forwarded.load(std::memory_order_relaxed);
 }
 
+std::uint64_t listener_group_base::dropped_datagrams() const noexcept
+{
+    return state_->dropped.load(std::memory_order_relaxed);
+}
+
 detail::group_socket listener_group_base::socket_mode(std::size_t index) const noexcept
 {
     return state_->socket_for(index);
@@ -726,6 +902,20 @@ detail::group_socket listener_group_base::socket_mode(std::size_t index) const n
 detail::group_member listener_group_base::member(std::size_t index) const
 {
     return {state_, index};
+}
+
+udp::endpoint listener_group_base::reserve(io_context& io, udp::endpoint local) const
+{
+    if (state_->socket_for(0) != detail::group_socket::reuse_port)
+    {
+        return local;
+    }
+    // A socket of the same user that already holds the port with SO_REUSEPORT would join the group, receive part of
+    // its datagrams and could replace its eBPF program. A bind without SO_REUSEPORT fails while any socket holds it.
+    udp::socket probe(io, std::move(local));
+    auto bound = probe.local_endpoint();
+    probe.close();
+    return bound;
 }
 
 void listener_group_base::start()

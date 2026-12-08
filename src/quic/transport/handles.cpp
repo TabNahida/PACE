@@ -576,12 +576,12 @@ listener_base::~listener_base()
 
 void listener_base::close() noexcept
 {
-    state_->close();
+    state_->close_listener();
 }
 
 bool listener_base::is_open() const noexcept
 {
-    return state_->live();
+    return state_->live() && !state_->lingering;
 }
 
 io_context& listener_base::context() const noexcept
@@ -601,6 +601,10 @@ task<connection_base> listener_base::accept_connection()
     for (;;)
     {
         state->check();
+        if (state->lingering)
+        {
+            throw std::system_error(std::make_error_code(std::errc::operation_canceled));
+        }
         // Only completed handshakes are queued; skip a connection that closed while it waited.
         while (!state->pending.empty())
         {

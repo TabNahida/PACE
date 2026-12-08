@@ -709,7 +709,15 @@ void bind_listeners(
         {
             // HTTP/3 takes the UDP port with the TCP port's number. A port the system picked may be taken for
             // UDP: pick another pair.
-            const bool spread = pool && count > 1 && !plan.http3->single_worker;
+            // Only where the kernel spreads a UDP port's datagrams across its sockets does a group spread the load
+            // without one worker's socket receiving every datagram first.
+#if defined(__linux__) || defined(__FreeBSD__)
+            constexpr auto automatic = http3_workers::every;
+#else
+            constexpr auto automatic = http3_workers::first;
+#endif
+            const auto chosen = plan.http3->workers == http3_workers::automatic ? automatic : plan.http3->workers;
+            const bool spread = pool && count > 1 && chosen == http3_workers::every;
             for (int attempt = 0;; ++attempt)
             {
                 const auto bound = first.listeners.back().local_endpoint();

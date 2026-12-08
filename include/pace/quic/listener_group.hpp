@@ -25,11 +25,12 @@ enum class worker_routing
 struct listener_group_options
 {
     /// Linux: load the eBPF program that steers datagrams to their worker's socket in the kernel. Loading needs
-    /// CAP_BPF and CAP_NET_ADMIN (or CAP_SYS_ADMIN), or unprivileged BPF; when it fails, or with false, datagrams
-    /// are forwarded in the process and routing_diagnostic() says why.
+    /// CAP_BPF (Linux 5.8 and later) or CAP_SYS_ADMIN; when it fails, or with false, datagrams are forwarded in the
+    /// process and routing_diagnostic() says why.
     bool kernel_routing = true;
     /// Bind one UDP socket, on the first worker, that receives the datagrams of every worker and sends theirs. Always
-    /// the case where SO_REUSEPORT does not exist (Windows).
+    /// the case where SO_REUSEPORT does not exist (Windows). When the first worker's listener closes before the
+    /// others, the socket stays open for them until the last one closes.
     bool single_socket = false;
 };
 
@@ -53,6 +54,9 @@ public:
     [[nodiscard]] std::string routing_diagnostic() const;
     /// The datagrams one worker received and handed to another since construction. Thread-safe.
     [[nodiscard]] std::uint64_t forwarded_datagrams() const noexcept;
+    /// The datagrams lost between workers since construction: a worker's forwarding queue was full, or a worker's
+    /// packet found the first worker's socket closed. Thread-safe.
+    [[nodiscard]] std::uint64_t dropped_datagrams() const noexcept;
 
 private:
     template <class>
@@ -60,6 +64,9 @@ private:
     listener_group_base(std::size_t workers, const listener_group_options& options, bool quic_lb);
     [[nodiscard]] detail::group_socket socket_mode(std::size_t index) const noexcept;
     [[nodiscard]] detail::group_member member(std::size_t index) const;
+    // Before the workers share `local` with SO_REUSEPORT: binds it once without, so that a port another socket holds
+    // fails with address_in_use, and returns the bound address.
+    [[nodiscard]] udp::endpoint reserve(io_context& io, udp::endpoint local) const;
     void start();
     std::shared_ptr<detail::worker_group> state_;
 };
@@ -78,8 +85,8 @@ class basic_listener_group : public listener_group_base
 
 public:
     /// Binds `local` on every worker of `workers` and starts receiving. Construct and destroy the group, which closes
-    /// every listener, while the runtime is not running. Copies both configurations. Throws std::invalid_argument for more than 256 workers and
-    /// for connection IDs longer than 19 bytes, std::system_error when a bind fails.
+    /// every listener, while the runtime is not running. Copies both configurations. Throws std::invalid_argument for
+    /// more than 256 workers and for connection IDs longer than 19 bytes, std::system_error when a bind fails.
     basic_listener_group(
         runtime& workers,
         udp::endpoint local,

@@ -44,6 +44,9 @@ struct engine
     std::shared_ptr<worker_group> group;
     std::size_t worker{};
     bool relay{};
+    // The first worker of a single-socket group whose listener closed while relay workers were open: its socket
+    // serves them until the last one closes; its own connections and accept() have ended.
+    bool lingering{};
 
     engine(io_context&, udp::endpoint, std::shared_ptr<configuration>, policy_factory);
     engine(io_context&, udp::endpoint, std::shared_ptr<configuration>, policy_factory, group_member);
@@ -77,6 +80,8 @@ struct engine
     // A datagram another worker of the group received for a connection of this one.
     void receive_forwarded(bytes payload, const udp::endpoint& peer, const udp::packet_info& info);
     void close() override;
+    // listener_base::close(): close(), or linger for the relay workers.
+    void close_listener();
     // Assembles a connection's output and, where it pays, writes it at once.
     void flush(connection_state&);
 

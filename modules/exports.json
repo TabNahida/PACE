@@ -645,6 +645,10 @@
           "requires": "PACE_HAS_HTTP3"
         },
         {
+          "name": "pace::http::http3_workers",
+          "requires": "PACE_HAS_HTTP3"
+        },
+        {
           "name": "pace::http::https_redirect_options",
           "requires": null
         },

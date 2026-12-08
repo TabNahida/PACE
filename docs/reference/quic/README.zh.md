@@ -389,29 +389,41 @@ void run(const pace::tls::config& tls)
 内核按地址对 UDP 数据报做哈希，而客户端的 NAT 重新绑定、客户端迁移以及多路径的每条路径都会改变地址，所以监听器组
 改为按连接 ID 路由。每个工作线程签发的连接 ID 以它的序号结尾：即连接 ID 策略给出的 ID 再追加一个八位组，因此策略的
 ID 最多 19 个八位组。目标连接 ID 以某个工作线程序号结尾的数据报都会到达该工作线程。客户端的第一个 Initial 包和 0-RTT
-包带的是客户端自选的连接 ID：它们留在收到它们的工作线程；若内核不会把一个端口的数据报分散到多个套接字上，则交给该连接 ID
-的哈希所选的工作线程，使每次重传都到达同一个工作线程。
+包带的是客户端自选的连接 ID。在内核按地址把一个端口的数据报分散到其各套接字上的系统（Linux、FreeBSD）上，它们留在
+收到它们的套接字所属的工作线程，该地址之后的每个包也都到达这里，即使客户端选的 ID 恰好以另一个工作线程的序号结尾。
+在由一个套接字接收所有数据报的系统上，它们交给该八位组所指的工作线程或该连接 ID 的哈希所选的工作线程，使每次重传都
+到达同一个工作线程。
 
 - **Linux。** 每个工作线程以 `SO_REUSEPORT` 把自己的套接字绑定到该端口并从它发送，所以回复保持客户端所用的地址。
   挂在这些套接字上的 eBPF 程序（`SO_ATTACH_REUSEPORT_EBPF`）从 `BPF_MAP_TYPE_REUSEPORT_SOCKARRAY` 中选出拥有者的
   套接字；其他数据报仍由内核哈希分配。PACE 自行汇编该程序，用 `bpf()` 系统调用加载，不依赖 libbpf。加载需要
-  CAP_BPF 与 CAP_NET_ADMIN（或 CAP_SYS_ADMIN），或者允许非特权 BPF（`/proc/sys/kernel/unprivileged_bpf_disabled`
-  为 0）。加载失败时，`routing()` 报告 `worker_routing::forwarding`，`routing_diagnostic()` 给出失败的调用及错误。
+  CAP_BPF（Linux 5.8 起）或 CAP_SYS_ADMIN；非特权 BPF 不包括这类程序和映射。加载失败时，`routing()` 报告
+  `worker_routing::forwarding`，`routing_diagnostic()` 给出失败的调用及错误。
 - **转交。** 没有 eBPF 程序时，收到其他工作线程连接的数据报的工作线程在进程内通过队列转交，并唤醒对方的 context。
   `forwarded_datagrams()` 统计这些数据报。FreeBSD 用 `SO_REUSEPORT_LB` 绑定。macOS 上端口的所有数据报都由同一个
   套接字收到，其他工作线程经由它接收。
 - **单套接字。** 没有 `SO_REUSEPORT` 的系统（Windows）上，以及设置了 `listener_group_options::single_socket` 时，
-  只有第一个工作线程绑定套接字。它接收所有数据报，并替所有工作线程发送数据包，对它们都应用自己的包变换。
+  只有第一个工作线程绑定套接字。它接收所有数据报，并替所有工作线程发送数据包，对它们都应用自己的包变换。它会告诉
+  各工作线程其数据包的结果，因此对路径来说过大的数据报会计入该工作线程的路径 MTU 探测；一个工作线程有 1,024 个
+  尚未结算的数据包时暂停转交。若第一个工作线程的监听器先于其他工作线程关闭，它自己的连接和 `accept()` 照常结束
+  （`is_open()` 变为 false），但套接字保持打开，新连接交给其他工作线程，直到最后一个工作线程关闭：各工作线程可以按
+  任意顺序排空。
 
 各工作线程共享 Retry 与 NEW_TOKEN 令牌的密钥，因此一个工作线程签发的令牌在其他工作线程也有效；它们还共享无状态
 重置令牌的密钥。发往监听器已关闭的工作线程的数据报，由收到它的工作线程以客户端会接受的无状态重置作答。来自客户端的
-无状态重置不带服务器的连接 ID，由每个工作线程核对，整个组每秒最多 1,024 次。
+无状态重置不带服务器的连接 ID，由每个工作线程核对，整个组每秒最多 1,024 次。路径外的同形垃圾包也会消耗这一额度，
+因此在这类流量下，客户端的重置可能得不到核对，其连接改由空闲超时结束。`dropped_datagrams()` 统计在工作线程之间
+丢失的数据报。
 
 工作线程序号所在的最后一个八位组在线上可见：观察者能看出连接由哪个工作线程服务，并能凭这几个比特关联迁移前后的
 连接 ID。使用 `cid::quic_lb` 签发器时，这个八位组作为服务端自用八位组跟在 QUIC-LB 连接 ID 之后，并计入编码的长度，
 所以外部负载均衡器仍能解出服务器 ID；照常调用 `rotate` 即可。签发器的各副本在工作线程之间共享状态。
 
 监听器组中的监听器不能 `set_preferred_address`（`std::logic_error`）：端口属于每个工作线程。
+
+在各工作线程共用端口之前，监听器组先不带 `SO_REUSEPORT` 绑定一次该端口，因此已被其他套接字占用的端口会以
+`address_in_use` 失败，而不会被共用。之后同一用户的进程仍可带 `SO_REUSEPORT` 绑定该端口：它会收到部分数据报，
+并可能替换 eBPF 程序。端口不能与他人共用的服务器应使用自己专属的用户运行，与使用 `reuse_port` 的 TCP 监听器相同。
 
 ### qlog
 
@@ -997,6 +1009,7 @@ public:
     worker_routing routing() const noexcept;
     std::string routing_diagnostic() const;
     std::uint64_t forwarded_datagrams() const noexcept;
+    std::uint64_t dropped_datagrams() const noexcept;
 };
 ```
 
@@ -1007,7 +1020,8 @@ public:
 - `routing()` 报告数据报如何到达其工作线程；`routing_diagnostic()` 说明内核为何不做路由（例如
   `eBPF socket selection unavailable, datagrams are forwarded in the process: bpf(BPF_MAP_CREATE): Operation not
   permitted`），由内核路由时为空字符串。
-- `forwarded_datagrams()` 统计一个工作线程收到后转交给另一个工作线程的数据报。
+- `forwarded_datagrams()` 统计一个工作线程收到后转交给另一个工作线程的数据报，`dropped_datagrams()` 统计在工作
+  线程之间丢失的数据报：某工作线程的转交队列已满，或中继工作线程的数据包遇到单套接字已关闭。
 
 ### `basic_listener_group` 与 `listener_group`
 
@@ -1348,6 +1362,7 @@ task<connection> connect(tls::config settings, udp::endpoint peer, std::string e
 | 通告的 `min_ack_delay` / `max_ack_delay` | 1 ms / 25 ms |
 | 监听器组的工作线程 | 1 至 256 个；其连接 ID 为策略的 ID 加一个八位组 |
 | 监听器组中为一个工作线程排队的数据报 | 4,096 个 |
+| 单套接字监听器组中一个中继工作线程尚未结算的转交数据包 | 1,024 个 |
 | 监听器组各工作线程核对的来自客户端的无状态重置 | 每秒 1,024 次 |
 
 每流和每连接的流控窗口初值分别是 256 KiB 和 4 MiB，最大可增至 1 MiB 和 16 MiB（`transport_options::initial_max_stream_data`、

@@ -55,13 +55,27 @@ struct worker_group : std::enable_shared_from_this<worker_group>
         udp::endpoint peer;
     };
 
-    // A packet a relay worker hands to the first worker's socket.
+    // A packet a relay worker hands to the first worker's socket, with what its connection needs to settle it once the
+    // socket has taken it or refused it.
     struct outbound
     {
         buffer payload;
         udp::endpoint peer;
         bool ect0{};
         std::optional<udp::packet_info> source;
+        std::size_t worker{};
+        std::weak_ptr<connection_state> connection;
+        std::uint32_t path_id{};
+        std::optional<queued_packet> quic;
+    };
+
+    // What became of a relayed packet, for its worker.
+    struct outcome
+    {
+        std::weak_ptr<connection_state> connection;
+        std::uint32_t path_id{};
+        std::optional<queued_packet> quic;
+        output_result result{};
     };
 
     struct member
@@ -79,9 +93,14 @@ struct worker_group : std::enable_shared_from_this<worker_group>
         std::atomic<phase> state{phase::starting};
         std::mutex mutex;
         std::vector<inbound> inbox;
+        // The first worker's: packets the relay workers hand to its socket.
         std::vector<outbound> outbox;
+        // A relay worker's: what became of its relayed packets.
+        std::vector<outcome> outcomes;
         std::vector<reset_probe> probes;
         bool scheduled{};
+        // A relay worker's packets the first worker has not settled yet.
+        std::atomic<std::size_t> relayed{0};
     };
 
     // Each of these queues holds at most this many datagrams; beyond it a datagram is lost, as on a full socket.
@@ -89,6 +108,8 @@ struct worker_group : std::enable_shared_from_this<worker_group>
     // Every unmatched short header packet may be a stateless reset, but checking costs each other worker a wake-up:
     // at most this many are checked per second, across the group.
     static constexpr unsigned probe_limit = 1024;
+    // A relay worker stops handing packets to the first worker's socket while this many are unsettled.
+    static constexpr std::size_t relay_limit = 1024;
 
     std::vector<std::unique_ptr<member>> members;
     bool single_socket{}, quic_lb{}, kernel_requested{};
@@ -101,7 +122,15 @@ struct worker_group : std::enable_shared_from_this<worker_group>
     std::atomic<worker_routing> routing{worker_routing::forwarding};
     std::mutex diagnostic_mutex;
     std::string diagnostic;
-    std::atomic<std::uint64_t> forwarded{0};
+    std::atomic<std::uint64_t> forwarded{0}, dropped{0};
+    // Relayed packets waiting in the first worker's outbox.
+    std::atomic<std::size_t> pending_relays{0};
+    // Single socket: the first worker's listener closed while relay workers were open. Its engine keeps the socket for
+    // them (`keeper`) and takes no new connection; the last relay worker to close releases it.
+    std::mutex linger_mutex;
+    std::shared_ptr<engine> keeper;
+    std::size_t open_relays{};
+    std::atomic<bool> first_lingers{false};
     std::atomic<std::int64_t> probe_second{0};
     std::atomic<unsigned> probes{0};
     // Shared so that a token or a stateless reset one worker issued is valid at every other.
@@ -120,17 +149,31 @@ struct worker_group : std::enable_shared_from_this<worker_group>
     void start();
     // The worker's socket closed: its datagrams are answered by the worker that receives them.
     void close(std::size_t index) noexcept;
+    // The first worker's listener closes: true if its engine must keep the socket for the relay workers still open.
+    bool linger(const std::shared_ptr<engine>& first);
 
     // The worker named by the destination connection ID of `datagram`, if it names one.
     [[nodiscard]] std::optional<std::size_t> owner_of(bytes datagram) const noexcept;
     // Hands a datagram worker `self` received to the worker it belongs to; false if `self` handles it.
     bool route(std::size_t self, bytes datagram, const udp::endpoint& peer, const udp::packet_info& info);
-    // A relay worker's packet, sent from the first worker's socket.
-    void relay(outbound packet);
+    // A relay worker's packet, for the first worker's socket; false if that socket is gone.
+    bool relay(outbound packet);
+
+    // Whether relay worker `index` has as many unsettled packets as it may.
+    [[nodiscard]] bool relay_full(std::size_t index) const noexcept
+    {
+        return members[index]->relayed.load(std::memory_order_acquire) >= relay_limit;
+    }
+
+    // The first worker's writer takes relayed packets and reports what became of each.
+    std::vector<outbound> take_relayed(std::size_t most);
+    void settle(outbound packet, output_result result);
     // Asks the other workers whether `token` resets one of their connections with `peer`.
     void probe_reset(std::size_t self, bytes token, const udp::endpoint& peer);
 
 private:
+    [[nodiscard]] bool accepts(std::size_t index) const noexcept;
+    bool forward(std::size_t index, bytes datagram, const udp::endpoint& peer, const udp::packet_info& info);
     void schedule(std::size_t index, member& target);
     void drain(std::size_t index);
     void set_diagnostic(std::string text);

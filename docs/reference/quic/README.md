@@ -461,29 +461,36 @@ The kernel hashes UDP datagrams by their addresses, and a client's addresses cha
 migrates and on each multipath path, so a group routes by connection ID instead. Each worker issues connection IDs
 that end with its index: the connection ID policy's ID with one octet appended, so IDs of a policy may have at most
 19 octets. Every datagram whose destination connection ID ends with a worker's index reaches that worker. A client's
-first Initial and 0-RTT packets carry a connection ID the client chose: they stay with the worker that receives them,
-or, where the kernel does not spread datagrams across the sockets of a port, go to the worker a hash of that
-connection ID picks, so every retransmission reaches the same worker.
+first Initial and 0-RTT packets carry a connection ID the client chose. Where the kernel spreads a port's datagrams across its sockets by address (Linux,
+FreeBSD), they stay with the worker whose socket receives them, as every later packet from that address does, even
+when the client's choice happens to end with another worker's index. Where one socket receives every datagram, they
+go to the worker that octet names or a hash of the connection ID picks, so every retransmission reaches the same
+worker.
 
 - **Linux.** Every worker binds its own socket to the port with `SO_REUSEPORT`, and sends from it, so replies keep
   the address the client used. An eBPF program attached to the sockets (`SO_ATTACH_REUSEPORT_EBPF`) selects the
   owning worker's socket from a `BPF_MAP_TYPE_REUSEPORT_SOCKARRAY`; other datagrams keep the kernel's hash. PACE
-  assembles the program and loads it with the `bpf()` system call, without libbpf. Loading needs CAP_BPF and
-  CAP_NET_ADMIN (or CAP_SYS_ADMIN), or unprivileged BPF
-  (`/proc/sys/kernel/unprivileged_bpf_disabled` at 0). When it fails, `routing()` reports
-  `worker_routing::forwarding` and `routing_diagnostic()` the failed call and its error.
+  assembles the program and loads it with the `bpf()` system call, without libbpf. Loading needs CAP_BPF (Linux 5.8
+  and later) or CAP_SYS_ADMIN; unprivileged BPF does not cover these program and map types. When it fails,
+  `routing()` reports `worker_routing::forwarding` and `routing_diagnostic()` the failed call and its error.
 - **Forwarding.** Without the eBPF program the worker that receives a datagram of another worker's connection hands
   it over in the process, through a queue and a wake-up of that worker's context. `forwarded_datagrams()` counts
   them. FreeBSD binds with `SO_REUSEPORT_LB`. On macOS one socket of the port receives every datagram, so the other
   workers receive through it.
 - **One socket.** Where `SO_REUSEPORT` does not exist (Windows), and with `listener_group_options::single_socket`,
   only the first worker binds a socket. It receives every datagram and sends the packets of every worker, applying
-  its packet transform to all of them.
+  its packet transform to all of them. It tells each worker what became of its packets, so a datagram too large for
+  the path counts against that worker's path MTU search; a worker stops handing packets over while 1,024 are
+  unsettled. If the first worker's listener closes before the others, its own connections and `accept()` end as
+  usual (`is_open()` turns false), but the socket stays open, and new connections go to the other workers, until
+  the last of them closes: the workers can drain in any order.
 
 The workers share the keys of Retry and NEW_TOKEN tokens, so a token one worker issued validates at any other, and
 the key of stateless reset tokens. A datagram for a worker whose listener has closed is answered by the worker that
 receives it, with a stateless reset its client accepts. A stateless reset from a client, which carries no
-connection ID of the server, is checked by every worker, at most 1,024 times a second for the group.
+connection ID of the server, is checked by every worker, at most 1,024 times a second for the group. Off-path
+junk of the same shape draws from that budget too, so under such traffic a client's reset may go unchecked and its
+connection end by idle timeout instead. `dropped_datagrams()` counts the datagrams lost between workers.
 
 A worker's last connection-ID octet is visible on the wire: an observer can tell which worker serves a connection,
 and links its connection IDs across a migration by those few bits. With a `cid::quic_lb` issuer the octet follows
@@ -491,6 +498,11 @@ the QUIC-LB connection ID as a server-use octet, counted in an encoded length, s
 decodes the server ID; `rotate` it as usual. Copies of the issuer share its state across the workers.
 
 A group's listener cannot `set_preferred_address` (`std::logic_error`): the port belongs to every worker.
+
+Before the workers share the port, the group binds it once without `SO_REUSEPORT`, so a port another socket already
+holds fails with `address_in_use` instead of being shared. A process of the same user can still bind the port
+with `SO_REUSEPORT` afterwards: it then receives part of the datagrams and may replace the eBPF program. Run
+servers that must not share their ports under users of their own, as for TCP listeners with `reuse_port`.
 
 ### qlog
 
@@ -1120,6 +1132,7 @@ public:
     worker_routing routing() const noexcept;
     std::string routing_diagnostic() const;
     std::uint64_t forwarded_datagrams() const noexcept;
+    std::uint64_t dropped_datagrams() const noexcept;
 };
 ```
 
@@ -1130,7 +1143,9 @@ The policy-independent part of a listener group. Not copyable or movable. Every 
 - `routing()` reports how datagrams reach their worker; `routing_diagnostic()` why the kernel does not route them
   (for example `eBPF socket selection unavailable, datagrams are forwarded in the process: bpf(BPF_MAP_CREATE):
   Operation not permitted`), or an empty string when it does.
-- `forwarded_datagrams()` counts the datagrams one worker received and handed to another.
+- `forwarded_datagrams()` counts the datagrams one worker received and handed to another, and
+  `dropped_datagrams()` those lost between workers: a worker's forwarding queue was full, or a relay worker's packet
+  found the single socket closed.
 
 ### `basic_listener_group` and `listener_group`
 
@@ -1515,6 +1530,7 @@ once and moves its data to the others.
 | Advertised `min_ack_delay` / `max_ack_delay` | 1 ms / 25 ms |
 | Workers of a listener group | 1 to 256; its connection IDs are the policy's plus one octet |
 | Datagrams queued for one worker of a listener group | 4,096 |
+| Packets a relay worker of a single-socket group hands over unsettled | 1,024 |
 | Stateless resets from clients checked across a listener group's workers | 1,024 per second |
 
 The stream and connection flow-control windows start at 256 KiB and 4 MiB and can grow to 1 MiB and 16 MiB

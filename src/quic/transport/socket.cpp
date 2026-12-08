@@ -453,6 +453,48 @@ bool protect_ready(engine& owner, local_port& output)
     }
 }
 
+// The first worker of a single-socket group sends what its relay workers handed over, one datagram at a time, and
+// tells each worker what became of its packets.
+task<void> send_relayed(engine& owner, const port_ref& socket)
+{
+    const auto& binding = engine::binding(*socket);
+    for (auto& packet : owner.group->take_relayed(64))
+    {
+        auto result = output_result::sent;
+        // The first worker's transform applies, as to everything its socket sends; a datagram it drops is as lost.
+        if (!owner.open)
+        {
+            result = output_result::failed;
+        }
+        else if (!socket->transformed || owner.encode(*socket, packet.payload))
+        {
+            try
+            {
+                (void)co_await binding.send(
+                    binding.state.get(),
+                    packet.payload,
+                    packet.peer,
+                    packet.ect0,
+                    packet.source ? &*packet.source : nullptr,
+                    {}
+                );
+            }
+            catch (const std::system_error& error)
+            {
+                result = message_too_large(error.code()) ? output_result::too_large
+                         : error.code() == std::errc::operation_canceled || error.code() == std::errc::timed_out
+                             ? output_result::interrupted
+                             : output_result::failed;
+            }
+            catch (...)
+            {
+                result = output_result::failed;
+            }
+        }
+        owner.group->settle(std::move(packet), result);
+    }
+}
+
 task<void> send_packets(std::shared_ptr<engine> owner, port_ref socket)
 {
     auto& output = *socket;
@@ -464,8 +506,31 @@ task<void> send_packets(std::shared_ptr<engine> owner, port_ref socket)
     {
         try
         {
-            while (owner->open && !output.packets.empty())
+            const auto relays = [&]
             {
+                return owner->group && owner->group->single_socket && owner->worker == 0 && socket == owner->port
+                       && owner->group->pending_relays.load(std::memory_order_relaxed) != 0;
+            };
+            while (owner->open && (!output.packets.empty() || relays()))
+            {
+                if (relays())
+                {
+                    co_await send_relayed(*owner, socket);
+                    if (output.packets.empty())
+                    {
+                        continue;
+                    }
+                }
+                if (owner->relay && owner->group->relay_full(owner->worker))
+                {
+                    // The first worker's socket has as many of this worker's packets as it may hold.
+                    if (owner->io.stopped())
+                    {
+                        break;
+                    }
+                    co_await owner->sent.wait();
+                    continue;
+                }
                 if (!protect_ready(*owner, output))
                 {
                     continue;
@@ -497,19 +562,27 @@ task<void> send_packets(std::shared_ptr<engine> owner, port_ref socket)
                 output.available();
                 if (owner->relay)
                 {
-                    // The first worker's socket sends it; this worker cannot tell whether it left.
+                    // The first worker's socket sends it, and the packet settles when that worker says what became
+                    // of it.
                     const bool valid = owner->live(packet, output, true);
-                    if (valid)
+                    const auto payload = packet.payload();
+                    if (!valid)
                     {
-                        const auto payload = packet.payload();
-                        owner->group->relay(
-                            {buffer(payload.begin(), payload.end()),
-                             std::move(packet.peer),
-                             packet.ect0,
-                             std::move(packet.source)}
-                        );
+                        endpoint::finish(packet, output_result::invalidated);
                     }
-                    endpoint::finish(packet, valid ? output_result::sent : output_result::invalidated);
+                    else if (!owner->group->relay(
+                                 {.payload = buffer(payload.begin(), payload.end()),
+                                  .peer = packet.peer,
+                                  .ect0 = packet.ect0,
+                                  .source = packet.source,
+                                  .worker = owner->worker,
+                                  .connection = packet.connection,
+                                  .path_id = packet.path_id,
+                                  .quic = packet.quic}
+                             ))
+                    {
+                        endpoint::finish(packet, output_result::failed);
+                    }
                     output.recycle(packet.data);
                     ++output.finished;
                     owner->sent.notify();
@@ -737,8 +810,8 @@ port_ref engine::open_port(udp::endpoint local, unsigned interface_index)
 {
     if (group)
     {
-        const group_member member{group, worker};
-        return bind(io, policies, std::move(local), interface_index, &member);
+        // Its connection IDs and routing belong to the group's one port.
+        throw std::logic_error("a QUIC listener group's worker opens no other UDP port");
     }
     return bind(io, policies, std::move(local), interface_index);
 }
@@ -809,6 +882,26 @@ void engine::receive_forwarded(bytes payload, const udp::endpoint& peer, const u
     {
         receive<false>(port, peer, payload, info.ecn.value_or(0), arrival);
     }
+}
+
+void engine::close_listener()
+{
+    if (!open || lingering)
+    {
+        return;
+    }
+    if (group && worker == 0 && group->linger(std::static_pointer_cast<engine>(shared_from_this())))
+    {
+        // The relay workers still receive and send through this socket. This worker's connections and accept() end
+        // as on close(); the socket closes when the last relay worker does.
+        lingering = true;
+        terminal_timer.cancel();
+        terminal_deadline = never;
+        stop_connections();
+        events.notify();
+        return;
+    }
+    close();
 }
 
 void engine::close()

@@ -1037,12 +1037,17 @@ TEST_CASE("http::app serves HTTP/3 on a TLS listener's port and advertises it wi
 #endif
 
 #if defined(PACE_HAS_HTTP3) && !defined(_WIN32)
-TEST_CASE("http::app::run serves HTTP/3 on every worker unless single_worker keeps it on the first")
+TEST_CASE("http::app::run serves HTTP/3 on the workers http3_listen_options::workers names")
 {
     const auto root = test::certificates();
-    for (const bool single : {false, true})
+#if defined(__linux__) || defined(__FreeBSD__)
+    constexpr bool spread_by_default = true;
+#else
+    constexpr bool spread_by_default = false;
+#endif
+    for (const auto workers : {h::http3_workers::every, h::http3_workers::first, h::http3_workers::automatic})
     {
-        CAPTURE(single);
+        CAPTURE(static_cast<int>(workers));
         h::app app;
         app.certificate(root / "localhost.pem", root / "localhost-key.pem");
         std::mutex mutex;
@@ -1056,7 +1061,7 @@ TEST_CASE("http::app::run serves HTTP/3 on every worker unless single_worker kee
                 return h::text("ok");
             }
         );
-        app.listen_tls({"127.0.0.1", 0}, {.http3 = h::http3_listen_options{.single_worker = single}});
+        app.listen_tls({"127.0.0.1", 0}, {.http3 = h::http3_listen_options{.workers = workers}});
         running_app server(app, {.workers = 3});
         const udp::endpoint endpoint{"127.0.0.1", server.endpoints().front().port};
         pace::run(
@@ -1072,13 +1077,15 @@ TEST_CASE("http::app::run serves HTTP/3 on every worker unless single_worker kee
         );
         app.stop();
         server.join();
-        if (single)
+        const bool spread =
+            workers == h::http3_workers::every || (workers == h::http3_workers::automatic && spread_by_default);
+        if (spread)
         {
-            CHECK(threads.size() == 1);
+            CHECK(threads.size() >= 2);
         }
         else
         {
-            CHECK(threads.size() >= 2);
+            CHECK(threads.size() == 1);
         }
     }
 }

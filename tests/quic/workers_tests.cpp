@@ -174,8 +174,24 @@ private:
             {
                 auto request = co_await connection.accept_stream();
                 std::array<std::byte, 64> buffer{};
-                while (co_await request.read_some(buffer) != 0)
+                std::string text;
+                for (;;)
                 {
+                    const auto count = co_await request.read_some(buffer);
+                    if (count == 0)
+                    {
+                        break;
+                    }
+                    text.append(pace::as_string_view(std::span(buffer).first(count)));
+                }
+                if (text == "bulk")
+                {
+                    // Four MiB before the answer: more packets than a relay worker may hand over at once.
+                    const std::string block(64 * 1024, 'x');
+                    for (int i = 0; i < 64; ++i)
+                    {
+                        co_await request.write_all(pace::as_bytes(block));
+                    }
                 }
                 const auto reply = std::to_string(worker) + " " + std::to_string(connection.remote_endpoint().port);
                 co_await request.write_all(pace::as_bytes(reply));
@@ -216,11 +232,11 @@ struct answer
     std::uint16_t port{};
 };
 
-// One request on a new stream: which worker answered, and the client port it saw.
-pace::task<answer> ask(quic::connection_base& client)
+// One request on a new stream: which worker answered, and the client port it saw. `bulk` asks for 4 MiB first.
+pace::task<answer> ask(quic::connection_base& client, bool bulk = false)
 {
     auto request = co_await client.open_stream();
-    co_await request.write_all(pace::as_bytes("?"));
+    co_await request.write_all(pace::as_bytes(bulk ? "bulk" : "?"));
     request.finish_write();
     std::string reply;
     std::array<std::byte, 64> buffer{};
@@ -233,9 +249,17 @@ pace::task<answer> ask(quic::connection_base& client)
         }
         reply.append(pace::as_string_view(std::span(buffer).first(count)));
     }
+    if (bulk)
+    {
+        require(reply.size() > 4 * 1024 * 1024 && reply.find_first_not_of('x') == 4 * 1024 * 1024, "4 MiB arrived");
+        reply.erase(0, 4 * 1024 * 1024);
+    }
     const auto space = reply.find(' ');
     require(space != std::string::npos, "a reply names the worker and the port");
-    co_return answer{std::stoul(reply.substr(0, space)), static_cast<std::uint16_t>(std::stoul(reply.substr(space + 1)))};
+    co_return answer{
+        std::stoul(reply.substr(0, space)),
+        static_cast<std::uint16_t>(std::stoul(reply.substr(space + 1)))
+    };
 }
 
 template <class Policies = quic::default_policies>
@@ -309,10 +333,12 @@ TEST_CASE("a QUIC listener group spreads connections across its workers")
             std::vector<quic::connection> clients;
             for (int i = 0; i < 16; ++i)
             {
-                clients.push_back(co_await pace::with_deadline(
-                    pace::deadline::after(10s),
-                    quic::connect(io, client_tls(), server.endpoint(), "localhost")
-                ));
+                clients.push_back(
+                    co_await pace::with_deadline(
+                        pace::deadline::after(10s),
+                        quic::connect(io, client_tls(), server.endpoint(), "localhost")
+                    )
+                );
                 const auto reply = co_await pace::with_deadline(pace::deadline::after(10s), ask(clients.back()));
                 require(reply.port == clients.back().local_endpoint().port, "the worker saw the client's port");
                 answered.insert(reply.worker);
@@ -432,10 +458,12 @@ TEST_CASE("a listener group answers for a worker that closed with a stateless re
                 std::optional<std::size_t> owner;
                 for (int i = 0; i < 32 && !owner; ++i)
                 {
-                    clients.push_back(co_await pace::with_deadline(
-                        pace::deadline::after(10s),
-                        quic::connect(io, client_tls(), server.endpoint(), "localhost")
-                    ));
+                    clients.push_back(
+                        co_await pace::with_deadline(
+                            pace::deadline::after(10s),
+                            quic::connect(io, client_tls(), server.endpoint(), "localhost")
+                        )
+                    );
                     // Worker 0 holds the only socket of a single-socket group.
                     if (const auto reply = co_await ask(clients.back()); reply.worker != 0)
                     {
@@ -556,10 +584,7 @@ TEST_CASE("a listener group routes the QUIC-LB connection IDs of its issuer acro
                     const auto id = issued();
                     require(id.size() == config.cid_size() + 1, "the client addressed a routable connection ID");
                     require(config.decode(id) == server_id, "an external load balancer decodes the server ID");
-                    require(
-                        std::to_integer<std::size_t>(id.back()) == reply.worker,
-                        "the last octet names the worker"
-                    );
+                    require(std::to_integer<std::size_t>(id.back()) == reply.worker, "the last octet names the worker");
                     require(
                         (std::to_integer<unsigned>(id.front()) & 31U) + 1 == id.size(),
                         "the first octet encodes the whole length"
@@ -587,10 +612,12 @@ TEST_CASE("a listener group routes the QUIC-LB connection IDs of its issuer acro
 TEST_CASE("a listener group rejects what it cannot serve")
 {
     pace::runtime workers(2);
+
     struct long_ids : quic::default_policies
     {
         using connection_id = quic::cid::quic_lb;
     };
+
     const quic::cid::lb_config twenty(quic::cid::lb_options{.server_id_size = 4, .nonce_size = 15});
     REQUIRE(twenty.cid_size() == 20);
     CHECK_THROWS_AS(
@@ -625,13 +652,17 @@ TEST_CASE("a listener group rejects what it cannot serve")
 #endif
 }
 
-TEST_CASE("the other workers of a listener group check a stateless reset the receiving worker cannot match")
+namespace
+{
+// The engines of a two-worker group on one context, without listeners.
+std::vector<std::shared_ptr<quic::detail::engine>> group_engines(
+    pace::io_context& io,
+    const std::shared_ptr<quic::detail::worker_group>& group
+)
 {
     namespace detail = quic::detail;
-    pace::io_context io;
-    auto group = std::make_shared<detail::worker_group>(2, quic::listener_group_options{.kernel_routing = false}, false);
     std::vector<std::shared_ptr<detail::engine>> workers;
-    for (std::size_t index = 0; index < 2; ++index)
+    for (std::size_t index = 0; index < group->members.size(); ++index)
     {
         auto engine = std::make_shared<detail::engine>(
             io,
@@ -648,6 +679,63 @@ TEST_CASE("the other workers of a listener group check a stateless reset the rec
         group->attach(index, engine);
         workers.push_back(std::move(engine));
     }
+    return workers;
+}
+
+// A long header packet of `version` and `type` whose destination connection ID has `length` octets, the last `last`.
+std::vector<std::byte> long_packet(std::uint32_t version, unsigned type, std::size_t length, std::byte last)
+{
+    std::vector<std::byte> datagram(1200);
+    datagram[0] = static_cast<std::byte>(0xc0U | (type << 4));
+    for (int i = 0; i < 4; ++i)
+    {
+        datagram[1 + i] = static_cast<std::byte>(version >> (24 - 8 * i));
+    }
+    datagram[5] = static_cast<std::byte>(length);
+    datagram[5 + length] = last;
+    return datagram;
+}
+} // namespace
+
+TEST_CASE("where the kernel spreads by address, a client's first packets stay with the worker that receives them")
+{
+    namespace detail = quic::detail;
+    pace::io_context io;
+    auto group =
+        std::make_shared<detail::worker_group>(2, quic::listener_group_options{.kernel_routing = false}, false);
+    const auto workers = group_engines(io, group);
+    const auto length = group->cid_length;
+    const pace::udp::endpoint peer{"127.0.0.1", 9};
+    // A client-chosen connection ID of the group's length whose last octet names the second worker.
+    const auto v1_initial = long_packet(1, 0, length, std::byte{1});
+    const auto v1_early = long_packet(1, 1, length, std::byte{1});
+    const auto v2_initial = long_packet(0x6b3343cf, 1, length, std::byte{1});
+    const auto handshake = long_packet(1, 2, length, std::byte{1});
+    group->spread = false;
+    CHECK_FALSE(group->route(0, v1_initial, peer, {}));
+    CHECK_FALSE(group->route(0, v1_early, peer, {}));
+    CHECK_FALSE(group->route(0, v2_initial, peer, {}));
+    CHECK(group->forwarded == 0);
+    // A Handshake packet carries a connection ID the server issued.
+    CHECK(group->route(0, handshake, peer, {}));
+    CHECK(group->forwarded == 1);
+    // Where one socket receives every datagram, they go to the worker their connection ID names.
+    group->spread = true;
+    CHECK(group->route(0, v1_initial, peer, {}));
+    CHECK(group->forwarded == 2);
+    for (const auto& engine : workers)
+    {
+        engine->close();
+    }
+}
+
+TEST_CASE("the other workers of a listener group check a stateless reset the receiving worker cannot match")
+{
+    namespace detail = quic::detail;
+    pace::io_context io;
+    auto group =
+        std::make_shared<detail::worker_group>(2, quic::listener_group_options{.kernel_routing = false}, false);
+    auto workers = group_engines(io, group);
     // A connection of the second worker knows its peer's reset token.
     const pace::udp::endpoint peer{"127.0.0.1", 9};
     auto connection = workers[1]->make_connection(workers[1]);
@@ -682,7 +770,10 @@ namespace
 {
 // Runs the steering program on one datagram, as the kernel would for its UDP socket lookup: the context's data starts
 // at the UDP header. Returns the socket slot the program selected, if it selected one.
-std::optional<std::uint32_t> steer(const std::vector<quic::detail::bpf_instruction>& program, std::span<const std::byte> datagram)
+std::optional<std::uint32_t> steer(
+    const std::vector<quic::detail::bpf_instruction>& program,
+    std::span<const std::byte> datagram
+)
 {
     std::vector<std::byte> packet(8);
     packet.insert(packet.end(), datagram.begin(), datagram.end());
@@ -709,73 +800,74 @@ std::optional<std::uint32_t> steer(const std::vector<quic::detail::bpf_instructi
         };
         switch (in.code)
         {
-        case 0xb7:
-            r[in.dst] = immediate;
-            break;
-        case 0xbf:
-            r[in.dst] = r[in.src];
-            break;
-        case 0x07:
-            r[in.dst] += immediate;
-            break;
-        case 0x57:
-            r[in.dst] &= immediate;
-            break;
-        case 0x71:
-            r[in.dst] = std::to_integer<std::uint64_t>(memory(r[in.src] + static_cast<std::uint64_t>(in.offset), 1)[0]);
-            break;
-        case 0x63:
-        {
-            const auto value = static_cast<std::uint32_t>(r[in.src]);
-            std::memcpy(memory(r[in.dst] + static_cast<std::uint64_t>(in.offset), 4).data(), &value, 4);
-            break;
-        }
-        case 0x18:
-            require(in.src == 1 && pc + 1 < program.size(), "a map reference");
-            r[in.dst] = 0;
-            ++pc;
-            break;
-        case 0x15:
-            jump(r[in.dst] == immediate);
-            break;
-        case 0x55:
-            jump(r[in.dst] != immediate);
-            break;
-        case 0x35:
-            jump(r[in.dst] >= immediate);
-            break;
-        case 0x85:
-            if (in.immediate == 26) // bpf_skb_load_bytes(ctx, offset, to, length)
+            case 0xb7:
+                r[in.dst] = immediate;
+                break;
+            case 0xbf:
+                r[in.dst] = r[in.src];
+                break;
+            case 0x07:
+                r[in.dst] += immediate;
+                break;
+            case 0x57:
+                r[in.dst] &= immediate;
+                break;
+            case 0x71:
+                r[in.dst] =
+                    std::to_integer<std::uint64_t>(memory(r[in.src] + static_cast<std::uint64_t>(in.offset), 1)[0]);
+                break;
+            case 0x63:
             {
-                require(r[1] == 0, "the context");
-                if (r[2] + r[4] > packet.size())
+                const auto value = static_cast<std::uint32_t>(r[in.src]);
+                std::memcpy(memory(r[in.dst] + static_cast<std::uint64_t>(in.offset), 4).data(), &value, 4);
+                break;
+            }
+            case 0x18:
+                require(in.src == 1 && pc + 1 < program.size(), "a map reference");
+                r[in.dst] = 0;
+                ++pc;
+                break;
+            case 0x15:
+                jump(r[in.dst] == immediate);
+                break;
+            case 0x55:
+                jump(r[in.dst] != immediate);
+                break;
+            case 0x35:
+                jump(r[in.dst] >= immediate);
+                break;
+            case 0x85:
+                if (in.immediate == 26) // bpf_skb_load_bytes(ctx, offset, to, length)
                 {
-                    r[0] = static_cast<std::uint64_t>(-14); // -EFAULT
+                    require(r[1] == 0, "the context");
+                    if (r[2] + r[4] > packet.size())
+                    {
+                        r[0] = static_cast<std::uint64_t>(-14); // -EFAULT
+                    }
+                    else
+                    {
+                        std::ranges::copy(std::span(packet).subspan(r[2], r[4]), memory(r[3], r[4]).begin());
+                        r[0] = 0;
+                    }
                 }
                 else
                 {
-                    std::ranges::copy(std::span(packet).subspan(r[2], r[4]), memory(r[3], r[4]).begin());
+                    require(in.immediate == 82 && r[1] == 0 && r[4] == 0, "bpf_sk_select_reuseport(ctx, map, key, 0)");
+                    std::uint32_t key{};
+                    std::memcpy(&key, memory(r[3], 4).data(), 4);
+                    selected = key;
                     r[0] = 0;
                 }
-            }
-            else
-            {
-                require(in.immediate == 82 && r[1] == 0 && r[4] == 0, "bpf_sk_select_reuseport(ctx, map, key, 0)");
-                std::uint32_t key{};
-                std::memcpy(&key, memory(r[3], 4).data(), 4);
-                selected = key;
-                r[0] = 0;
-            }
-            for (unsigned clobbered = 1; clobbered <= 5; ++clobbered)
-            {
-                r[clobbered] = 0xdead;
-            }
-            break;
-        case 0x95:
-            require(r[0] == 1, "SK_PASS");
-            return selected;
-        default:
-            require(false, "a known opcode");
+                for (unsigned clobbered = 1; clobbered <= 5; ++clobbered)
+                {
+                    r[clobbered] = 0xdead;
+                }
+                break;
+            case 0x95:
+                require(r[0] == 1, "SK_PASS");
+                return selected;
+            default:
+                require(false, "a known opcode");
         }
         require(r[10] == frame, "r10 stays read-only");
     }
@@ -796,7 +888,8 @@ TEST_CASE("the eBPF steering program picks the worker the connection ID names, a
             for (const auto& instruction : program)
             {
                 // No back edge: kernels before 5.3 reject one.
-                const bool jump = (instruction.code & 0x07) == 0x05 && instruction.code != 0x85 && instruction.code != 0x95;
+                const bool jump =
+                    (instruction.code & 0x07) == 0x05 && instruction.code != 0x85 && instruction.code != 0x95;
                 CHECK((!jump || instruction.offset >= 0));
             }
             quic::detail::worker_group group(workers, {}, false);
@@ -830,4 +923,122 @@ TEST_CASE("the eBPF steering program picks the worker the connection ID names, a
             }
         }
     }
+}
+
+TEST_CASE("a single-socket listener group drains its workers in any order")
+{
+    for (const bool first_closes_first : {true, false})
+    {
+        CAPTURE(first_closes_first);
+        constexpr std::size_t workers = 3;
+        group_server server(workers, make_group({}, {.single_socket = true}));
+        const auto endpoint = server.endpoint();
+        pace::run(
+            [&](pace::io_context& io) -> pace::task<void>
+            {
+                std::vector<quic::connection> clients;
+                std::optional<std::size_t> relay;
+                for (int i = 0; i < 32 && !relay; ++i)
+                {
+                    clients.push_back(
+                        co_await pace::with_deadline(
+                            pace::deadline::after(10s),
+                            quic::connect(io, client_tls(), endpoint, "localhost")
+                        )
+                    );
+                    if (const auto reply = co_await ask(clients.back()); reply.worker != 0)
+                    {
+                        relay = reply.worker;
+                    }
+                }
+                require(relay.has_value(), "a client reached a relay worker");
+                auto& client = clients.back();
+                if (first_closes_first)
+                {
+                    // The first worker's socket stays for the relay workers' connections.
+                    server.on_worker(0, [](quic::listener& listener) { listener.close(); });
+                    bool open = true;
+                    server.on_worker(0, [&](quic::listener& listener) { open = listener.is_open(); });
+                    require(!open, "the first worker's listener reports closed");
+                    const auto reply = co_await pace::with_deadline(pace::deadline::after(10s), ask(client));
+                    require(reply.worker == *relay, "the relay worker still serves its connection");
+                    // New connections go to the workers that still accept.
+                    for (int i = 0; i < 6; ++i)
+                    {
+                        quic::connection late(io, client_tls());
+                        co_await pace::with_deadline(pace::deadline::after(10s), late.connect(endpoint, "localhost"));
+                        const auto answer = co_await pace::with_deadline(pace::deadline::after(10s), ask(late));
+                        require(answer.worker != 0, "a relay worker took the new connection");
+                        late.close();
+                    }
+                    for (std::size_t index = 1; index < workers; ++index)
+                    {
+                        server.on_worker(index, [](quic::listener& listener) { listener.close(); });
+                    }
+                }
+                else
+                {
+                    for (std::size_t index = 1; index < workers; ++index)
+                    {
+                        server.on_worker(index, [](quic::listener& listener) { listener.close(); });
+                    }
+                    server.on_worker(0, [](quic::listener& listener) { listener.close(); });
+                }
+                // Once every worker has closed, the port is free.
+                bool released = false;
+                for (int attempt = 0; attempt < 100 && !released; ++attempt)
+                {
+                    try
+                    {
+                        pace::udp::socket probe(io, endpoint);
+                        released = true;
+                    }
+                    catch (const std::system_error&) // NOLINT(bugprone-empty-catch): still bound; try again
+                    {
+                    }
+                    if (!released)
+                    {
+                        co_await io.sleep_for(10ms);
+                    }
+                }
+                require(released, "the single socket closed after the last worker");
+                for (auto& other : clients)
+                {
+                    other.close();
+                }
+            }
+        );
+    }
+}
+
+TEST_CASE("a relay worker of a single-socket listener group sends a bulk response through the first worker's socket")
+{
+    constexpr std::size_t workers = 3;
+    group_server server(workers, make_group({}, {.single_socket = true}));
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            std::vector<quic::connection> clients;
+            for (int i = 0; i < 32; ++i)
+            {
+                clients.push_back(
+                    co_await pace::with_deadline(
+                        pace::deadline::after(10s),
+                        quic::connect(io, client_tls(), server.endpoint(), "localhost")
+                    )
+                );
+                if ((co_await ask(clients.back())).worker != 0)
+                {
+                    break;
+                }
+            }
+            const auto reply = co_await pace::with_deadline(pace::deadline::after(30s), ask(clients.back(), true));
+            require(reply.worker != 0, "a relay worker sent it");
+            for (auto& client : clients)
+            {
+                client.close();
+            }
+        }
+    );
+    CHECK(server.group().dropped_datagrams() == 0);
 }

@@ -747,6 +747,7 @@ void basic_listener_group<P>::open(
         "a QUIC listener group binds its own PACE UDP sockets: packet_io must be io::udp_socket"
     );
     listeners_.reserve(size());
+    local = reserve(workers.context(0), std::move(local));
     for (std::size_t index = 0; index < size(); ++index)
     {
         if (index == 1)

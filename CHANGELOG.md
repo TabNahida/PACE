@@ -134,14 +134,17 @@
 - `quic::basic_listener_group` (`quic::listener_group`) serves one UDP port from every worker of a `runtime`:
   `group[i]` is worker i's listener. Each worker issues connection IDs that end with its index, and each datagram
   reaches the worker that owns its connection, also after NAT rebinding, migration or on a new multipath path. On
-  Linux an eBPF program, loaded with raw `bpf()` calls when the process has CAP_BPF and CAP_NET_ADMIN, steers
+  Linux an eBPF program, loaded with raw `bpf()` calls when the process has CAP_BPF or CAP_SYS_ADMIN, steers
   datagrams to the owning worker's `SO_REUSEPORT` socket; otherwise, and on other systems, the receiving worker
   forwards them in the process, and `routing_diagnostic()` says why. Without `SO_REUSEPORT` (Windows) one socket
-  on the first worker receives and sends for all. The workers share Retry, NEW_TOKEN and stateless reset keys.
-  `listener_group_options` selects kernel routing and single-socket mode.
-- **Behaviour change:** `http::app::run` with several workers serves HTTP/3 on every worker through a
-  `quic::listener_group`; 1.0 served it on the first worker only. Set the new
-  `http3_listen_options::single_worker` to keep the 1.0 behaviour.
+  on the first worker receives and sends for all, and stays open until the last worker closes. The workers share
+  Retry, NEW_TOKEN and stateless reset keys. `listener_group_options` selects kernel routing and single-socket mode;
+  `forwarded_datagrams()` and `dropped_datagrams()` count the traffic between workers.
+- **Behaviour change on Linux and FreeBSD:** `http::app::run` with several workers serves HTTP/3 on every worker
+  through a `quic::listener_group`; 1.0 served it on the first worker only. The new
+  `http3_listen_options::workers` (`http3_workers::automatic`, `first`, `every`) chooses: `automatic`, the default,
+  spreads only where the kernel spreads a UDP port's datagrams across sockets (Linux, FreeBSD) and keeps the first
+  worker elsewhere; `first` keeps the 1.0 behaviour everywhere.
 
 ## 1.0.0 — 2026-12-08
 

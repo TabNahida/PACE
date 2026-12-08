@@ -68,6 +68,18 @@ struct listen_options
 };
 
 #ifdef PACE_HAS_HTTP3
+/// Which workers of app::run serve a listener's HTTP/3 port. Absent from builds without HTTP/3.
+enum class http3_workers
+{
+    /// `every` where the kernel spreads a UDP port's datagrams across its sockets by address (Linux, FreeBSD),
+    /// else `first`.
+    automatic,
+    /// The first worker only, from one UDP socket, as in PACE 1.0.
+    first,
+    /// Every worker, through a quic::listener_group.
+    every
+};
+
 /// HTTP/3 on the UDP port with the number of a TLS listener's TCP port. Absent from builds without HTTP/3.
 struct http3_listen_options
 {
@@ -78,9 +90,9 @@ struct http3_listen_options
     /// The `ma` (max age) of the `Alt-Svc: h3=":<port>"` field the TCP listener adds to its HTTP/1 and HTTP/2
     /// responses, unless a handler set Alt-Svc itself. Empty: no Alt-Svc field. Must not be negative.
     std::optional<std::chrono::seconds> alt_svc_max_age = std::chrono::hours(24);
-    /// Serve HTTP/3 on app::run's first worker only, from one UDP socket, as PACE 1.0 did. False: every worker serves
-    /// HTTP/3 through a quic::listener_group, which brings each datagram to the worker that owns its connection.
-    bool single_worker = false;
+    /// Which workers of app::run serve HTTP/3. With `every`, a quic::listener_group brings each datagram to the worker
+    /// that owns its connection.
+    http3_workers workers = http3_workers::automatic;
 };
 #endif
 
@@ -118,8 +130,7 @@ struct tls_listen_options
 struct run_options
 {
     /// Worker threads, each with its own io_context and its own TCP listeners (SO_REUSEPORT when more than one).
-    /// HTTP/3 runs on every worker through a quic::listener_group, unless http3_listen_options::single_worker keeps
-    /// it on the first. Must be nonzero.
+    /// http3_listen_options::workers chooses which of them serve HTTP/3. Must be nonzero.
     std::size_t workers = 1;
     /// After a stop request, how long in-flight requests may take before the remaining connections are closed.
     /// Empty: wait for them. A set value must be positive.
