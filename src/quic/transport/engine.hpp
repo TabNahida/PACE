@@ -39,8 +39,14 @@ struct engine
     io_context::timer_handle terminal_timer;
     stamp terminal_deadline = never;
     bool accepting{}, started{};
+    // The listener group this engine serves one worker of, and the worker's index. A relay worker has no socket of its
+    // own: the group's first worker receives its datagrams and sends its packets.
+    std::shared_ptr<worker_group> group;
+    std::size_t worker{};
+    bool relay{};
 
     engine(io_context&, udp::endpoint, std::shared_ptr<configuration>, policy_factory);
+    engine(io_context&, udp::endpoint, std::shared_ptr<configuration>, policy_factory, group_member);
     engine(const engine&) = delete;
     engine& operator=(const engine&) = delete;
     ~engine() override;
@@ -58,10 +64,18 @@ struct engine
 
     // Binds a socket with the policies and gives the core its port.
     port_ref open_port(udp::endpoint local, unsigned interface_index = 0);
-    static port_ref bind(io_context&, policy_factory&, udp::endpoint local, unsigned interface_index);
+    static port_ref bind(
+        io_context&,
+        policy_factory&,
+        udp::endpoint local,
+        unsigned interface_index,
+        const group_member* member = nullptr
+    );
     void start();
     void listen_on(const port_ref&);
     void inject(std::span<const std::byte>, udp::endpoint, const udp::packet_info&);
+    // A datagram another worker of the group received for a connection of this one.
+    void receive_forwarded(bytes payload, const udp::endpoint& peer, const udp::packet_info& info);
     void close() override;
     // Assembles a connection's output and, where it pays, writes it at once.
     void flush(connection_state&);
@@ -85,6 +99,7 @@ struct engine
         const udp::endpoint& peer,
         const udp::packet_info*
     ) override;
+    void unmatched_reset(bytes token, const udp::endpoint& peer) override;
 };
 
 inline engine& engine_of(connection_state& c)

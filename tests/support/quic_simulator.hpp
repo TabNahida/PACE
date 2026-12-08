@@ -237,6 +237,10 @@ public:
         return std::nullopt;
     }
 
+    void unmatched_reset(core::bytes, const udp::endpoint&) override
+    {
+    }
+
 private:
     friend class quic_network;
     quic_network& network_;

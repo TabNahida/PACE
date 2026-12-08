@@ -24,6 +24,25 @@ struct token_store;
 struct engine;
 struct connection_state;
 struct stream_state;
+struct worker_group;
+
+// How the socket of one worker of a listener group is opened.
+enum class group_socket : unsigned char
+{
+    // An ordinary bind: a listener of its own, or the one socket of a single-socket group.
+    none,
+    // Bound with SO_REUSEPORT, sharing the port with the other workers.
+    reuse_port,
+    // Not bound: the worker sends and receives through the first worker's socket.
+    unbound
+};
+
+// A listener's place in a listener group.
+struct group_member
+{
+    std::shared_ptr<worker_group> group;
+    std::size_t index{};
+};
 } // namespace detail
 
 /// Direction of a stream opened with `connection::open_stream()`.
@@ -429,6 +448,14 @@ private:
     friend class basic_listener;
     friend struct detail::driver;
     listener_base(io_context&, udp::endpoint, const tls::config&, const transport_options&, detail::policy_factory);
+    listener_base(
+        io_context&,
+        udp::endpoint,
+        const tls::config&,
+        const transport_options&,
+        detail::policy_factory,
+        detail::group_member
+    );
     void receive_external(std::span<const std::byte>, udp::endpoint, const udp::packet_info&);
     task<connection_base> accept_connection();
     std::shared_ptr<detail::engine> state_;
@@ -529,6 +556,18 @@ public:
     /// bounded by transport_options::handshake_timeout from its first packet; one that fails or expires never reaches
     /// accept().
     task<basic_connection<Policies>> accept();
+
+private:
+    template <class>
+    friend class basic_listener_group;
+    basic_listener(
+        io_context&,
+        udp::endpoint,
+        const tls::config&,
+        const transport_options&,
+        detail::policy_factory,
+        detail::group_member
+    );
 };
 extern template class basic_connection<default_policies>;
 extern template class basic_listener<default_policies>;

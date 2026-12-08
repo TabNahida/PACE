@@ -1,5 +1,8 @@
 #include <pace/gateway/services.hpp>
 #include <pace/http/app.hpp>
+#ifdef PACE_HAS_HTTP3
+#include <pace/quic/listener_group.hpp>
+#endif
 #include <pace/runtime/operation.hpp>
 #include <pace/runtime/runtime.hpp>
 #include <pace/runtime/signal.hpp>
@@ -466,7 +469,9 @@ struct worker
     io_context::timer_handle drain_timer;
     std::vector<tcp::listener> listeners;
 #ifdef PACE_HAS_HTTP3
-    std::vector<std::unique_ptr<quic::listener>> quic_listeners;
+    // The HTTP/3 listener of each plan: this worker's own, or its share of the plan's listener group.
+    std::vector<quic::listener*> quic_listeners;
+    std::vector<std::unique_ptr<quic::listener>> owned_quic_listeners;
 #endif
 };
 
@@ -480,6 +485,10 @@ struct app_instance : std::enable_shared_from_this<app_instance>
 #endif
     std::vector<std::unique_ptr<listener_plan>> plans;
     std::vector<std::unique_ptr<worker>> workers;
+#ifdef PACE_HAS_HTTP3
+    // Per plan, the listener group that serves HTTP/3 on every worker, if any.
+    std::vector<std::unique_ptr<quic::listener_group>> quic_groups;
+#endif
     std::vector<tcp::endpoint> endpoints;
     std::optional<std::chrono::milliseconds> drain_timeout;
     std::atomic<bool> stopping{false};
@@ -646,6 +655,9 @@ public:
     ~listener_release()
     {
         instance_.workers.clear();
+#ifdef PACE_HAS_HTTP3
+        instance_.quic_groups.clear();
+#endif
     }
 
 private:
@@ -660,9 +672,19 @@ std::string alt_svc_value(std::uint16_t port, std::chrono::seconds max_age)
 #endif
 
 // Binds every listener: plan by plan on the first worker (resolving port 0 and the HTTP/3 port), then the others.
-void bind_listeners(app_instance& self, const std::function<io_context&(std::size_t)>& context, std::size_t count)
+// With a runtime of several workers, HTTP/3 listeners are listener groups across them.
+void bind_listeners(
+    app_instance& self,
+    const std::function<io_context&(std::size_t)>& context,
+    std::size_t count,
+    runtime* pool = nullptr
+)
 {
     self.workers.clear();
+#ifdef PACE_HAS_HTTP3
+    self.quic_groups.clear();
+    self.quic_groups.resize(self.plans.size());
+#endif
     for (std::size_t index = 0; index < count; ++index)
     {
         auto entry = std::make_unique<worker>();
@@ -670,6 +692,7 @@ void bind_listeners(app_instance& self, const std::function<io_context&(std::siz
         entry->listeners.reserve(self.plans.size());
 #ifdef PACE_HAS_HTTP3
         entry->quic_listeners.resize(self.plans.size());
+        entry->owned_quic_listeners.resize(self.plans.size());
 #endif
         self.workers.push_back(std::move(entry));
     }
@@ -686,17 +709,27 @@ void bind_listeners(app_instance& self, const std::function<io_context&(std::siz
         {
             // HTTP/3 takes the UDP port with the TCP port's number. A port the system picked may be taken for
             // UDP: pick another pair.
+            const bool spread = pool && count > 1 && !plan.http3->single_worker;
             for (int attempt = 0;; ++attempt)
             {
                 const auto bound = first.listeners.back().local_endpoint();
+                const udp::endpoint address{bound.address, bound.port, bound.family, bound.scope_id};
                 try
                 {
-                    first.quic_listeners[plan_index] = std::make_unique<quic::listener>(
-                        *first.io,
-                        udp::endpoint{bound.address, bound.port, bound.family, bound.scope_id},
-                        *plan.quic_tls,
-                        plan.http3->transport
-                    );
+                    if (spread)
+                    {
+                        self.quic_groups[plan_index] = std::make_unique<quic::listener_group>(
+                            *pool,
+                            address,
+                            *plan.quic_tls,
+                            plan.http3->transport
+                        );
+                    }
+                    else
+                    {
+                        first.owned_quic_listeners[plan_index] =
+                            std::make_unique<quic::listener>(*first.io, address, *plan.quic_tls, plan.http3->transport);
+                    }
                     break;
                 }
                 catch (const std::system_error& error)
@@ -708,6 +741,17 @@ void bind_listeners(app_instance& self, const std::function<io_context&(std::siz
                 }
                 first.listeners.pop_back();
                 first.listeners.emplace_back(*first.io, plan.endpoint, socket);
+            }
+            if (auto& group = self.quic_groups[plan_index])
+            {
+                for (std::size_t index = 0; index < count; ++index)
+                {
+                    self.workers[index]->quic_listeners[plan_index] = &(*group)[index];
+                }
+            }
+            else
+            {
+                first.quic_listeners[plan_index] = first.owned_quic_listeners[plan_index].get();
             }
         }
 #endif
@@ -1311,7 +1355,12 @@ void app::run(run_options options) const
     auto self = state_->start(*default_site_, options.drain_timeout);
     runtime pool(options.workers);
     const listener_release release(*self);
-    bind_listeners(*self, [&pool](std::size_t index) -> io_context& { return pool.context(index); }, options.workers);
+    bind_listeners(
+        *self,
+        [&pool](std::size_t index) -> io_context& { return pool.context(index); },
+        options.workers,
+        &pool
+    );
     self->pool = &pool;
 #ifdef PACE_HAS_TLS
     signal_set signals(pool.context(0), {process_signal::interrupt, process_signal::terminate, process_signal::hangup});

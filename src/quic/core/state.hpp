@@ -787,6 +787,10 @@ public:
         const udp::endpoint& peer,
         const udp::packet_info*
     ) = 0;
+
+    // A short header packet from `peer` matched no connection and none of their reset tokens. It may still be a
+    // stateless reset, ending in `token`, for a connection of another endpoint that shares the port.
+    virtual void unmatched_reset(bytes token, const udp::endpoint& peer) = 0;
 };
 
 // A QUIC endpoint without its I/O: the connection ID routes to its connections, the closing state of finished ones,
@@ -828,6 +832,9 @@ struct endpoint : std::enable_shared_from_this<endpoint>
     static constexpr std::chrono::seconds retry_token_lifetime{30};
     static constexpr std::chrono::hours new_token_lifetime{2};
     tls::ticket_keys tokens{retry_token_lifetime}, new_tokens{new_token_lifetime};
+    // The keys in use: these, or the ones the workers of a listener group share.
+    tls::ticket_keys* retry_keys = &tokens;
+    tls::ticket_keys* new_token_keys = &new_tokens;
     std::array<std::byte, 32> reset_key{};
     std::size_t cid_length{};
     bool open = true;

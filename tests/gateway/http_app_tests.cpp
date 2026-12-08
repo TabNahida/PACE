@@ -1036,6 +1036,54 @@ TEST_CASE("http::app serves HTTP/3 on a TLS listener's port and advertises it wi
 }
 #endif
 
+#if defined(PACE_HAS_HTTP3) && !defined(_WIN32)
+TEST_CASE("http::app::run serves HTTP/3 on every worker unless single_worker keeps it on the first")
+{
+    const auto root = test::certificates();
+    for (const bool single : {false, true})
+    {
+        CAPTURE(single);
+        h::app app;
+        app.certificate(root / "localhost.pem", root / "localhost-key.pem");
+        std::mutex mutex;
+        std::set<std::thread::id> threads;
+        app.get(
+            "/",
+            [&]
+            {
+                const std::scoped_lock lock(mutex);
+                threads.insert(std::this_thread::get_id());
+                return h::text("ok");
+            }
+        );
+        app.listen_tls({"127.0.0.1", 0}, {.http3 = h::http3_listen_options{.single_worker = single}});
+        running_app server(app, {.workers = 3});
+        const udp::endpoint endpoint{"127.0.0.1", server.endpoints().front().port};
+        pace::run(
+            [&](io_context& io) -> task<void>
+            {
+                for (int i = 0; i < 16; ++i)
+                {
+                    auto connection = co_await quic::connect(io, client_config({"h3"}), endpoint, "localhost");
+                    const auto reply = co_await http3::async_get(std::move(connection), "localhost", "/");
+                    require(reply.body == "ok" && reply.version == "HTTP/3", "a worker answered over HTTP/3");
+                }
+            }
+        );
+        app.stop();
+        server.join();
+        if (single)
+        {
+            CHECK(threads.size() == 1);
+        }
+        else
+        {
+            CHECK(threads.size() >= 2);
+        }
+    }
+}
+#endif
+
 #ifdef PACE_HAS_WEBSOCKET
 TEST_CASE("http::app serves one WebSocket route over the HTTP/1.1 Upgrade and extended CONNECT")
 {

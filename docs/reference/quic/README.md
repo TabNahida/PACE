@@ -9,7 +9,7 @@ peer verification by default.
 
 | Header | Package config |
 |:--|:--|
-| `<pace/quic.hpp>` (content in `<pace/quic/connection.hpp>`: connections, listeners, streams and their options; `<pace/quic/policies.hpp>` and `<pace/quic/congestion.hpp>`: [policies](#policies); `<pace/quic/load_balancer.hpp>`; `<pace/quic/qlog.hpp>`: [qlog](#qlog)) | `quic = true` (also enabled by `http3 = true`) |
+| `<pace/quic.hpp>` (content in `<pace/quic/connection.hpp>`: connections, listeners, streams and their options; `<pace/quic/listener_group.hpp>`: [listener groups](#listener-groups); `<pace/quic/policies.hpp>` and `<pace/quic/congestion.hpp>`: [policies](#policies); `<pace/quic/load_balancer.hpp>`; `<pace/quic/qlog.hpp>`: [qlog](#qlog)) | `quic = true` (also enabled by `http3 = true`) |
 | `<pace/quic/custom_policies.hpp>` | `quic = true`; needed only for a policy set other than `default_policies` |
 
 PACE implements QUIC v1 and v2 over its UDP sockets and accepts numeric IPv4 and IPv6 endpoints.
@@ -426,6 +426,71 @@ peer's own `max_ack_delay`, and an immediate one after a reordering of three pac
 threshold. It updates the request at most once per round trip, and its probe timeouts carry IMMEDIATE_ACK. The
 option is off by default: fewer ACKs cost the receiver and the reverse path less, but the sender's congestion
 controller and loss detection see coarser feedback.
+### Listener groups
+
+A `basic_listener` serves its port from one `io_context`. A `basic_listener_group` serves one UDP port from every
+worker of a [`runtime`](../runtime/README.md): `group[i]` is the listener of worker i, used only on
+`workers.context(i)`, where it accepts the connections that worker owns.
+
+```cpp
+#include <pace/quic.hpp>
+#include <pace/runtime.hpp>
+
+pace::task<void> serve(pace::quic::listener& listener)
+{
+    for (;;)
+    {
+        auto connection = co_await listener.accept();
+        // ... serve the connection on this worker ...
+    }
+}
+
+void run(const pace::tls::config& tls)
+{
+    pace::runtime workers(4);
+    pace::quic::listener_group group(workers, {"0.0.0.0", 4433}, tls);
+    for (std::size_t i = 0; i < group.size(); ++i)
+    {
+        workers.context(i).spawn(serve(group[i]));
+    }
+    workers.run();
+}
+```
+
+The kernel hashes UDP datagrams by their addresses, and a client's addresses change when its NAT rebinds, when it
+migrates and on each multipath path, so a group routes by connection ID instead. Each worker issues connection IDs
+that end with its index: the connection ID policy's ID with one octet appended, so IDs of a policy may have at most
+19 octets. Every datagram whose destination connection ID ends with a worker's index reaches that worker. A client's
+first Initial and 0-RTT packets carry a connection ID the client chose: they stay with the worker that receives them,
+or, where the kernel does not spread datagrams across the sockets of a port, go to the worker a hash of that
+connection ID picks, so every retransmission reaches the same worker.
+
+- **Linux.** Every worker binds its own socket to the port with `SO_REUSEPORT`, and sends from it, so replies keep
+  the address the client used. An eBPF program attached to the sockets (`SO_ATTACH_REUSEPORT_EBPF`) selects the
+  owning worker's socket from a `BPF_MAP_TYPE_REUSEPORT_SOCKARRAY`; other datagrams keep the kernel's hash. PACE
+  assembles the program and loads it with the `bpf()` system call, without libbpf. Loading needs CAP_BPF and
+  CAP_NET_ADMIN (or CAP_SYS_ADMIN), or unprivileged BPF
+  (`/proc/sys/kernel/unprivileged_bpf_disabled` at 0). When it fails, `routing()` reports
+  `worker_routing::forwarding` and `routing_diagnostic()` the failed call and its error.
+- **Forwarding.** Without the eBPF program the worker that receives a datagram of another worker's connection hands
+  it over in the process, through a queue and a wake-up of that worker's context. `forwarded_datagrams()` counts
+  them. FreeBSD binds with `SO_REUSEPORT_LB`. On macOS one socket of the port receives every datagram, so the other
+  workers receive through it.
+- **One socket.** Where `SO_REUSEPORT` does not exist (Windows), and with `listener_group_options::single_socket`,
+  only the first worker binds a socket. It receives every datagram and sends the packets of every worker, applying
+  its packet transform to all of them.
+
+The workers share the keys of Retry and NEW_TOKEN tokens, so a token one worker issued validates at any other, and
+the key of stateless reset tokens. A datagram for a worker whose listener has closed is answered by the worker that
+receives it, with a stateless reset its client accepts. A stateless reset from a client, which carries no
+connection ID of the server, is checked by every worker, at most 1,024 times a second for the group.
+
+A worker's last connection-ID octet is visible on the wire: an observer can tell which worker serves a connection,
+and links its connection IDs across a migration by those few bits. With a `cid::quic_lb` issuer the octet follows
+the QUIC-LB connection ID as a server-use octet, counted in an encoded length, so an external load balancer still
+decodes the server ID; `rotate` it as usual. Copies of the issuer share its state across the workers.
+
+A group's listener cannot `set_preferred_address` (`std::logic_error`): the port belongs to every worker.
 
 ### qlog
 
@@ -1020,6 +1085,82 @@ A listener whose accepted connections use `Policies`. The other members are thos
 - An exception from the connection ID issuer or the packet transform while the listener handles a datagram drops
   that datagram. The listener keeps running.
 
+### `listener_group_options` and `worker_routing`
+
+```cpp
+enum class worker_routing { kernel, forwarding };
+
+struct listener_group_options
+{
+    bool kernel_routing = true;
+    bool single_socket = false;
+};
+```
+
+| Field | Default | Meaning |
+|:--|:--|:--|
+| `kernel_routing` | `true` | Linux: load the eBPF program that steers datagrams to their worker's socket. False: forward in the process |
+| `single_socket` | `false` | Bind one socket, on the first worker, which receives and sends for every worker. Always the case without `SO_REUSEPORT` (Windows) |
+
+`worker_routing::kernel`: the eBPF program steers datagrams (a datagram it cannot place is still forwarded).
+`worker_routing::forwarding`: the receiving worker hands datagrams to their owner.
+
+### `listener_group_base`
+
+```cpp
+class listener_group_base
+{
+public:
+    ~listener_group_base();
+    listener_group_base(const listener_group_base&) = delete;
+    listener_group_base& operator=(const listener_group_base&) = delete;
+
+    std::size_t size() const noexcept;
+    udp::endpoint local_endpoint() const;
+    worker_routing routing() const noexcept;
+    std::string routing_diagnostic() const;
+    std::uint64_t forwarded_datagrams() const noexcept;
+};
+```
+
+The policy-independent part of a listener group. Not copyable or movable. Every member is thread-safe.
+
+- `size()` is the number of workers, one listener each.
+- `local_endpoint()` returns the bound address, with the port the system chose for port 0.
+- `routing()` reports how datagrams reach their worker; `routing_diagnostic()` why the kernel does not route them
+  (for example `eBPF socket selection unavailable, datagrams are forwarded in the process: bpf(BPF_MAP_CREATE):
+  Operation not permitted`), or an empty string when it does.
+- `forwarded_datagrams()` counts the datagrams one worker received and handed to another.
+
+### `basic_listener_group` and `listener_group`
+
+```cpp
+template <class Policies = default_policies>
+class basic_listener_group : public listener_group_base
+{
+public:
+    basic_listener_group(runtime& workers, udp::endpoint local, const tls::config& config,
+                         const transport_options& options = {}, const listener_group_options& group = {});
+    basic_listener_group(runtime& workers, udp::endpoint local, const tls::config& config,
+                         typename Policies::connection_id issuer, const transport_options& options = {},
+                         const listener_group_options& group = {});
+
+    basic_listener<Policies>& operator[](std::size_t worker);
+};
+
+using listener_group = basic_listener_group<>;
+```
+
+- The constructors bind `local` on every worker of `workers` (the first worker resolves port 0) and start
+  receiving; see [Listener groups](#listener-groups). Each copies both configurations; every worker copies
+  `issuer`. Construct and destroy a group while the runtime is not running, before `run()` and after it returns;
+  destroying it closes every listener.
+  `Policies::packet_io` must be `io::udp_socket` (a compile-time error otherwise). They throw
+  `std::invalid_argument` for more than 256 workers or connection IDs longer than 19 octets, and `std::system_error`
+  when a bind fails.
+- `operator[](worker)` returns the listener of worker `worker`, a `basic_listener<Policies>` with every member of
+  one, to use on `workers.context(worker)` only. It throws `std::out_of_range` for `worker >= size()`.
+
 ### Statistics
 
 ```cpp
@@ -1254,7 +1395,7 @@ The stream helpers of [`<pace/net/stream_io.hpp>`](../net/README.md#functions) (
 | Condition | Exception |
 |:--|:--|
 | Invalid argument: malformed or oversized ALPN, empty or NUL-containing name, port 0, stream type, an invalid `transport_options` value (when the connection or listener is created), an unknown, validating or abandoned path ID, an invalid port-hopping schedule or QUIC-LB configuration | `std::invalid_argument` |
-| Overlapping operation of the same kind, call from another context, operation before the handshake, wrong stream direction, write after FIN, migration on a server, a second preferred address | `std::logic_error` |
+| Overlapping operation of the same kind, call from another context, operation before the handshake, wrong stream direction, write after FIN, migration on a server, a second preferred address, a preferred address on a listener group's listener | `std::logic_error` |
 | Handshake timeout, path validation that gave up after three probe timeouts, enclosing deadline | `std::system_error` with `std::errc::timed_out` |
 | Connection, listener or context closed or stopped; cancellation | `std::system_error` with `std::errc::operation_canceled` |
 | Peer closed the connection, idle timeout | `std::system_error` with `std::errc::connection_aborted` |
@@ -1324,6 +1465,9 @@ once and moves its data to the others.
   while the UDP writer rechecks the window for a queued packet, that connection fails and its stream waiters
   wake with the connection error. The writer continues serving other connections on the socket.
   A `token_cache` may be shared across contexts.
+- The listeners of a listener group run on their own workers. A datagram for another worker's connection crosses
+  threads only through that worker's queue, at most 4,096 datagrams deep; beyond it datagrams are lost, as on a full
+  socket buffer.
 
 ## Lifetime and ownership
 
@@ -1369,6 +1513,9 @@ once and moves its data to the others.
 | Retry after a failed UDP send | 1 ms, doubling to 128 ms |
 | Initial stream limits (`initial_max_streams_bidi`, `_uni`) | 64 and 64 |
 | Advertised `min_ack_delay` / `max_ack_delay` | 1 ms / 25 ms |
+| Workers of a listener group | 1 to 256; its connection IDs are the policy's plus one octet |
+| Datagrams queued for one worker of a listener group | 4,096 |
+| Stateless resets from clients checked across a listener group's workers | 1,024 per second |
 
 The stream and connection flow-control windows start at 256 KiB and 4 MiB and can grow to 1 MiB and 16 MiB
 (`transport_options::initial_max_stream_data`, `initial_max_data`, `max_stream_data_window`, `max_data_window`).

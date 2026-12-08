@@ -3,11 +3,17 @@
 // default_policies; <pace/quic.hpp> provides the default ones.
 #ifdef PACE_HAS_QUIC
 #include <pace/quic/connection.hpp>
+#include <pace/quic/listener_group.hpp>
+#include <pace/quic/load_balancer.hpp>
 
 #include <stdexcept>
 
 namespace pace::quic::detail
 {
+// Opens the UDP socket of one worker of a listener group: bound with SO_REUSEPORT (SO_REUSEPORT_LB on FreeBSD), or
+// not bound at all.
+udp::socket open_group_socket(io_context&, const udp::endpoint& local, const udp::bind_options&, group_socket);
+
 struct engine_access
 {
     template <class P>
@@ -19,8 +25,14 @@ struct engine_access
     template <class P>
     using external_port = std::conditional_t<injected_io<P>, std::optional<io::injected>, std::nullptr_t>;
 
+    // `group` opens the first socket of a listener group's worker; later sockets are ordinary.
     template <class P, class MakeCid, class MakeTransform>
-    static policy_factory factory(MakeCid make_cid, external_port<P> external, MakeTransform make_transform)
+    static policy_factory factory(
+        MakeCid make_cid,
+        external_port<P> external,
+        MakeTransform make_transform,
+        group_socket group = group_socket::none
+    )
     {
         static_assert(check_policies<P>());
         if constexpr (!policy_set<P>)
@@ -30,12 +42,17 @@ struct engine_access
         }
         else
         {
-            return make_factory<P>(std::move(make_cid), std::move(external), std::move(make_transform));
+            return make_factory<P>(std::move(make_cid), std::move(external), std::move(make_transform), group);
         }
     }
 
     template <class P, class MakeCid, class MakeTransform>
-    static policy_factory make_factory(MakeCid make_cid, external_port<P> external, MakeTransform make_transform)
+    static policy_factory make_factory(
+        MakeCid make_cid,
+        external_port<P> external,
+        MakeTransform make_transform,
+        group_socket group
+    )
     {
         using controller = P::congestion_control;
         // MSVC 19.38 requires typename before P:: in a member declaration, which clang-tidy reports as redundant;
@@ -87,7 +104,8 @@ struct engine_access
                 const udp::endpoint& local,
                 bool& enabled,
                 external_port<P>& external,
-                unsigned interface_index
+                unsigned interface_index,
+                [[maybe_unused]] group_socket group
             )
             {
                 if constexpr (std::is_same_v<packet_io, quic::io::injected>)
@@ -110,17 +128,21 @@ struct engine_access
                         try
                         {
                             enabled = true;
-                            return packet_io(
-                                io,
-                                local,
-                                udp::bind_options{
-                                    .packet_info = true,
-                                    .socket = {
-                                        .interface_index =
-                                            interface_index ? std::optional<unsigned>(interface_index) : std::nullopt
-                                    }
+                            const udp::bind_options options{
+                                .packet_info = true,
+                                .socket = {
+                                    .interface_index =
+                                        interface_index ? std::optional<unsigned>(interface_index) : std::nullopt
                                 }
-                            );
+                            };
+                            if constexpr (std::is_same_v<packet_io, udp::socket>)
+                            {
+                                if (group != group_socket::none)
+                                {
+                                    return open_group_socket(io, local, options, group);
+                                }
+                            }
+                            return packet_io(io, local, options);
                         }
                         catch (const std::system_error& e)
                         {
@@ -129,6 +151,13 @@ struct engine_access
                                 throw;
                             }
                             enabled = false;
+                        }
+                    }
+                    if constexpr (std::is_same_v<packet_io, udp::socket>)
+                    {
+                        if (group != group_socket::none)
+                        {
+                            return open_group_socket(io, local, udp::bind_options{}, group);
                         }
                     }
                     if (interface_index)
@@ -256,9 +285,10 @@ struct engine_access
                 const MakeCid& make,
                 external_port<P>& external,
                 const MakeTransform& make_transform,
-                unsigned interface_index
+                unsigned interface_index,
+                group_socket group
             )
-                : socket(bind(io, local, read_info, external, interface_index))
+                : socket(bind(io, local, read_info, external, interface_index, group))
                 , transform(make_transform())
                 , cid(make())
             {
@@ -365,11 +395,18 @@ struct engine_access
             },
             [make_cid = std::move(make_cid),
              make_transform = std::move(make_transform),
-             external = std::move(
-                 external
-             )](io_context& io, const udp::endpoint& local, unsigned interface_index) mutable -> socket_binding
+             external = std::move(external),
+             group](io_context& io, const udp::endpoint& local, unsigned interface_index) mutable -> socket_binding
             {
-                auto socket = std::make_shared<port>(io, local, make_cid, external, make_transform, interface_index);
+                auto socket = std::make_shared<port>(
+                    io,
+                    local,
+                    make_cid,
+                    external,
+                    make_transform,
+                    interface_index,
+                    std::exchange(group, group_socket::none)
+                );
                 decltype(socket_binding::receive) receive = nullptr;
                 if constexpr (!std::is_same_v<packet_io, quic::io::injected>)
                 {
@@ -642,9 +679,104 @@ basic_listener<P>::basic_listener(
 }
 
 template <class P>
+basic_listener<P>::basic_listener(
+    io_context& io,
+    udp::endpoint local,
+    const tls::config& cfg,
+    const transport_options& options,
+    detail::policy_factory factory,
+    detail::group_member member
+)
+    : listener_base(io, std::move(local), cfg, options, std::move(factory), std::move(member))
+{
+}
+
+template <class P>
 task<basic_connection<P>> basic_listener<P>::accept()
 {
     return detail::accept_native<P>(listener_base::accept_connection());
+}
+
+template <class P>
+basic_listener_group<P>::basic_listener_group(
+    runtime& workers,
+    udp::endpoint local,
+    const tls::config& config,
+    const transport_options& options,
+    const listener_group_options& group
+)
+    : listener_group_base(
+          workers.size(),
+          group,
+          std::is_same_v<typename detail::connection_id_of<P>::type, cid::quic_lb>
+      )
+{
+    open(workers, std::move(local), config, [] { return typename detail::connection_id_of<P>::type{}; }, options);
+}
+
+template <class P>
+basic_listener_group<P>::basic_listener_group(
+    runtime& workers,
+    udp::endpoint local,
+    const tls::config& config,
+    detail::connection_id_of<P>::type issuer,
+    const transport_options& options,
+    const listener_group_options& group
+)
+    : listener_group_base(
+          workers.size(),
+          group,
+          std::is_same_v<typename detail::connection_id_of<P>::type, cid::quic_lb>
+      )
+{
+    open(workers, std::move(local), config, [issuer = std::move(issuer)] { return issuer; }, options);
+}
+
+template <class P>
+template <class MakeCid>
+void basic_listener_group<P>::open(
+    runtime& workers,
+    udp::endpoint local,
+    const tls::config& config,
+    MakeCid make_cid,
+    const transport_options& options
+)
+{
+    static_assert(
+        std::is_same_v<typename P::packet_io, io::udp_socket>,
+        "a QUIC listener group binds its own PACE UDP sockets: packet_io must be io::udp_socket"
+    );
+    listeners_.reserve(size());
+    for (std::size_t index = 0; index < size(); ++index)
+    {
+        if (index == 1)
+        {
+            // The first worker resolves port 0; the others bind the port it chose.
+            local = listeners_.front()->local_endpoint();
+        }
+        listeners_.push_back(
+            std::unique_ptr<basic_listener<P>>(new basic_listener<P>(
+                workers.context(index),
+                local,
+                config,
+                options,
+                detail::engine_access::factory<P>(
+                    make_cid,
+                    {},
+                    [] { return typename detail::transform_of<P>::type{}; },
+                    socket_mode(index)
+                ),
+                member(index)
+            ))
+        );
+    }
+    start();
+}
+
+template <class P>
+basic_listener<P>& basic_listener_group<P>::operator[](std::size_t worker)
+{
+    return *listeners_.at(worker);
 }
 } // namespace pace::quic
 #endif

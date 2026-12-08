@@ -249,6 +249,7 @@ struct http3_listen_options
     pace::http3::server_options server{};
     pace::quic::transport_options transport{};
     std::optional<std::chrono::seconds> alt_svc_max_age = std::chrono::hours(24);
+    bool single_worker = false;
 };
 ```
 
@@ -259,6 +260,7 @@ HTTP/3 builds only.
 | `server` | HTTP/3 limits and timeouts ([HTTP/3](../http3/README.md)) |
 | `transport` | QUIC settings of the listener ([QUIC](../quic/README.md)) |
 | `alt_svc_max_age` | The TCP listener adds `Alt-Svc: h3=":<port>"; ma=<seconds>` to its HTTP/1 and HTTP/2 responses, unless the handler set `Alt-Svc` itself, so clients find HTTP/3. Empty: no `Alt-Svc`. Must not be negative |
+| `single_worker` | Serve HTTP/3 on the first worker of `run` only, from one UDP socket, as PACE 1.0 did. False (the default): every worker serves it; see [Workers and HTTP/3](#workers-and-http3) |
 
 HTTP/3 responses carry no `Alt-Svc`. With port 0, the app picks a free TCP port and binds UDP on the same number.
 
@@ -276,7 +278,7 @@ struct run_options
 
 | Field | Meaning |
 |:--|:--|
-| `workers` | Worker threads, each with its own `io_context` and its own TCP listeners; must be nonzero |
+| `workers` | Worker threads, each with its own `io_context`, its own TCP listeners and its share of each HTTP/3 port; must be nonzero |
 | `drain_timeout` | After a stop request, how long requests in flight may take before the remaining connections are closed. Empty: wait for them. A set value must be positive |
 | `on_listening` | Called once with the bound endpoints, in `listen` order, after binding and before serving (a port of 0 is resolved). Connections made from it wait in the listen backlog |
 | `on_reload` | Called on the first worker after each reload that `SIGHUP` started: a null pointer on success, else the error. It must not block; an exception it throws is ignored |
@@ -362,10 +364,18 @@ a TLS 1.3 handshake (ECDSA, RSA-PSS or Ed25519 keys), when serving starts and at
 
 With `workers` greater than one, every worker binds its own socket for each TCP listener with `SO_REUSEPORT`
 (`SO_REUSEPORT_LB` on FreeBSD), and the kernel spreads connections across them; where `SO_REUSEPORT` does not
-exist (Windows), `run` with several workers throws. HTTP/3 runs on the first worker only: one UDP socket, so every
-datagram of a QUIC connection reaches the worker that owns it even after the client's address changes (NAT
-rebinding, connection migration). Spreading one UDP port across workers needs routing by connection ID, which the
-kernel's 4-tuple hashing does not do.
+exist (Windows), `run` with several workers throws.
+
+HTTP/3 runs on every worker too: each HTTP/3 port is a [`quic::listener_group`](../quic/README.md#listener-groups)
+across the workers. The kernel hashes UDP by addresses, which change when a client's NAT rebinds or the client
+migrates, so the group routes by connection ID instead: each worker issues connection IDs that name it, and every
+datagram reaches the worker that owns its connection. On Linux an eBPF program does this in the kernel when the
+process may load it (CAP_BPF and CAP_NET_ADMIN); otherwise the worker that receives a datagram hands it to the
+owner. New connections spread across the workers. `serve` runs one worker and one UDP socket.
+
+**Behaviour change since 1.0**, where HTTP/3 ran on the first worker only. Set
+`http3_listen_options::single_worker` to keep that: one UDP socket on the first worker, which then runs every HTTP/3
+handler.
 
 ## Errors
 
@@ -408,6 +418,7 @@ The app owns its sites. `run` and `serve` take a snapshot of the routes, listene
 | Server limits and timeouts | Those of `http1`, `http2` and `http3::server_options` |
 | HTTP/3 | Off; on with `tls_listen_options::http3` |
 | `alt_svc_max_age` | 24 hours when HTTP/3 is on |
+| HTTP/3 workers | Every worker of `run`; the first only with `single_worker` |
 | HTTPS redirect | Off |
 | ALPN on TLS listeners | `h2`, `http/1.1` (only `http/1.1` without HTTP/2); `h3` over QUIC |
 

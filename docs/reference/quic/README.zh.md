@@ -9,7 +9,7 @@
 
 | 头文件 | 包 config |
 |:--|:--|
-| `<pace/quic.hpp>`（内容在 `<pace/quic/connection.hpp>`：连接、监听器、流及其选项；`<pace/quic/policies.hpp>` 和 `<pace/quic/congestion.hpp>`：[策略](#策略)；`<pace/quic/load_balancer.hpp>`；`<pace/quic/qlog.hpp>`：[qlog](#qlog)） | `quic = true`（`http3 = true` 也会启用） |
+| `<pace/quic.hpp>`（内容在 `<pace/quic/connection.hpp>`：连接、监听器、流及其选项；`<pace/quic/listener_group.hpp>`：[监听器组](#监听器组)；`<pace/quic/policies.hpp>` 和 `<pace/quic/congestion.hpp>`：[策略](#策略)；`<pace/quic/load_balancer.hpp>`；`<pace/quic/qlog.hpp>`：[qlog](#qlog)） | `quic = true`（`http3 = true` 也会启用） |
 | `<pace/quic/custom_policies.hpp>` | `quic = true`；仅在使用 `default_policies` 以外的策略集时需要 |
 
 PACE 在 UDP 套接字上实现 QUIC v1 和 v2，接受数字 IPv4 和 IPv6 端点。启用 QUIC 会自动构建 PACE TLS 1.3，
@@ -355,6 +355,63 @@ PACE 按 [draft-ietf-quic-ack-frequency-14](https://www.ietf.org/archive/id/draf
 确认一次，每个往返至少四次，但不晚于对端自己的 `max_ack_delay`；乱序达到三个包（丢包检测的包数阈值）时立即确认。
 它每个往返至多更新一次请求，探测超时包携带 IMMEDIATE_ACK。该选项默认关闭：减少 ACK 能降低接收端和反向路径的开销，
 但发送端的拥塞控制和丢包检测得到的反馈更粗。
+### 监听器组
+
+`basic_listener` 在一个 `io_context` 上服务它的端口。`basic_listener_group` 则由 [`runtime`](../runtime/README.zh.md)
+的每个工作线程共同服务一个 UDP 端口：`group[i]` 是工作线程 i 的监听器，只在 `workers.context(i)` 上使用，在那里
+接受该工作线程拥有的连接。
+
+```cpp
+#include <pace/quic.hpp>
+#include <pace/runtime.hpp>
+
+pace::task<void> serve(pace::quic::listener& listener)
+{
+    for (;;)
+    {
+        auto connection = co_await listener.accept();
+        // ……在本工作线程上服务这个连接……
+    }
+}
+
+void run(const pace::tls::config& tls)
+{
+    pace::runtime workers(4);
+    pace::quic::listener_group group(workers, {"0.0.0.0", 4433}, tls);
+    for (std::size_t i = 0; i < group.size(); ++i)
+    {
+        workers.context(i).spawn(serve(group[i]));
+    }
+    workers.run();
+}
+```
+
+内核按地址对 UDP 数据报做哈希，而客户端的 NAT 重新绑定、客户端迁移以及多路径的每条路径都会改变地址，所以监听器组
+改为按连接 ID 路由。每个工作线程签发的连接 ID 以它的序号结尾：即连接 ID 策略给出的 ID 再追加一个八位组，因此策略的
+ID 最多 19 个八位组。目标连接 ID 以某个工作线程序号结尾的数据报都会到达该工作线程。客户端的第一个 Initial 包和 0-RTT
+包带的是客户端自选的连接 ID：它们留在收到它们的工作线程；若内核不会把一个端口的数据报分散到多个套接字上，则交给该连接 ID
+的哈希所选的工作线程，使每次重传都到达同一个工作线程。
+
+- **Linux。** 每个工作线程以 `SO_REUSEPORT` 把自己的套接字绑定到该端口并从它发送，所以回复保持客户端所用的地址。
+  挂在这些套接字上的 eBPF 程序（`SO_ATTACH_REUSEPORT_EBPF`）从 `BPF_MAP_TYPE_REUSEPORT_SOCKARRAY` 中选出拥有者的
+  套接字；其他数据报仍由内核哈希分配。PACE 自行汇编该程序，用 `bpf()` 系统调用加载，不依赖 libbpf。加载需要
+  CAP_BPF 与 CAP_NET_ADMIN（或 CAP_SYS_ADMIN），或者允许非特权 BPF（`/proc/sys/kernel/unprivileged_bpf_disabled`
+  为 0）。加载失败时，`routing()` 报告 `worker_routing::forwarding`，`routing_diagnostic()` 给出失败的调用及错误。
+- **转交。** 没有 eBPF 程序时，收到其他工作线程连接的数据报的工作线程在进程内通过队列转交，并唤醒对方的 context。
+  `forwarded_datagrams()` 统计这些数据报。FreeBSD 用 `SO_REUSEPORT_LB` 绑定。macOS 上端口的所有数据报都由同一个
+  套接字收到，其他工作线程经由它接收。
+- **单套接字。** 没有 `SO_REUSEPORT` 的系统（Windows）上，以及设置了 `listener_group_options::single_socket` 时，
+  只有第一个工作线程绑定套接字。它接收所有数据报，并替所有工作线程发送数据包，对它们都应用自己的包变换。
+
+各工作线程共享 Retry 与 NEW_TOKEN 令牌的密钥，因此一个工作线程签发的令牌在其他工作线程也有效；它们还共享无状态
+重置令牌的密钥。发往监听器已关闭的工作线程的数据报，由收到它的工作线程以客户端会接受的无状态重置作答。来自客户端的
+无状态重置不带服务器的连接 ID，由每个工作线程核对，整个组每秒最多 1,024 次。
+
+工作线程序号所在的最后一个八位组在线上可见：观察者能看出连接由哪个工作线程服务，并能凭这几个比特关联迁移前后的
+连接 ID。使用 `cid::quic_lb` 签发器时，这个八位组作为服务端自用八位组跟在 QUIC-LB 连接 ID 之后，并计入编码的长度，
+所以外部负载均衡器仍能解出服务器 ID；照常调用 `rotate` 即可。签发器的各副本在工作线程之间共享状态。
+
+监听器组中的监听器不能 `set_preferred_address`（`std::logic_error`）：端口属于每个工作线程。
 
 ### qlog
 
@@ -905,6 +962,79 @@ using listener = basic_listener<>;
   时间内把它占满，期间关闭的连接退回到无状态重置。
 - 监听器处理数据报时，连接 ID 签发器或包变换抛出的异常只会丢弃该数据报。监听器继续运行。
 
+### `listener_group_options` 与 `worker_routing`
+
+```cpp
+enum class worker_routing { kernel, forwarding };
+
+struct listener_group_options
+{
+    bool kernel_routing = true;
+    bool single_socket = false;
+};
+```
+
+| 字段 | 默认值 | 含义 |
+|:--|:--|:--|
+| `kernel_routing` | `true` | Linux：加载把数据报引到其工作线程套接字的 eBPF 程序。为 false 时在进程内转交 |
+| `single_socket` | `false` | 只在第一个工作线程上绑定一个套接字，由它替所有工作线程收发。没有 `SO_REUSEPORT` 时（Windows）总是如此 |
+
+`worker_routing::kernel`：由 eBPF 程序引导数据报（它无法定位的数据报仍会转交）。
+`worker_routing::forwarding`：由收到数据报的工作线程转交给拥有者。
+
+### `listener_group_base`
+
+```cpp
+class listener_group_base
+{
+public:
+    ~listener_group_base();
+    listener_group_base(const listener_group_base&) = delete;
+    listener_group_base& operator=(const listener_group_base&) = delete;
+
+    std::size_t size() const noexcept;
+    udp::endpoint local_endpoint() const;
+    worker_routing routing() const noexcept;
+    std::string routing_diagnostic() const;
+    std::uint64_t forwarded_datagrams() const noexcept;
+};
+```
+
+监听器组中与策略无关的部分。不可复制或移动。所有成员都是线程安全的。
+
+- `size()` 是工作线程数，每个工作线程一个监听器。
+- `local_endpoint()` 返回绑定的地址；端口为 0 时返回系统选定的端口。
+- `routing()` 报告数据报如何到达其工作线程；`routing_diagnostic()` 说明内核为何不做路由（例如
+  `eBPF socket selection unavailable, datagrams are forwarded in the process: bpf(BPF_MAP_CREATE): Operation not
+  permitted`），由内核路由时为空字符串。
+- `forwarded_datagrams()` 统计一个工作线程收到后转交给另一个工作线程的数据报。
+
+### `basic_listener_group` 与 `listener_group`
+
+```cpp
+template <class Policies = default_policies>
+class basic_listener_group : public listener_group_base
+{
+public:
+    basic_listener_group(runtime& workers, udp::endpoint local, const tls::config& config,
+                         const transport_options& options = {}, const listener_group_options& group = {});
+    basic_listener_group(runtime& workers, udp::endpoint local, const tls::config& config,
+                         typename Policies::connection_id issuer, const transport_options& options = {},
+                         const listener_group_options& group = {});
+
+    basic_listener<Policies>& operator[](std::size_t worker);
+};
+
+using listener_group = basic_listener_group<>;
+```
+
+- 构造函数在 `workers` 的每个工作线程上绑定 `local`（由第一个工作线程解析端口 0）并开始接收；见[监听器组](#监听器组)。
+  两份配置都会复制；每个工作线程复制一份 `issuer`。应在 runtime 未运行时构造和销毁监听器组：`run()` 之前，以及它
+  返回之后；销毁监听器组会关闭所有监听器。`Policies::packet_io` 必须是 `io::udp_socket`（否则编译失败）。工作线程多于 256 个或连接 ID 长于 19 个
+  八位组时抛出 `std::invalid_argument`，绑定失败时抛出 `std::system_error`。
+- `operator[](worker)` 返回工作线程 `worker` 的监听器，即一个具备全部成员的 `basic_listener<Policies>`，只能在
+  `workers.context(worker)` 上使用。`worker >= size()` 时抛出 `std::out_of_range`。
+
 ### 统计
 
 ```cpp
@@ -1118,7 +1248,7 @@ task<connection> connect(tls::config settings, udp::endpoint peer, std::string e
 | 情况 | 异常 |
 |:--|:--|
 | 无效参数：非法的 ALPN 标识符或过大的 ALPN 列表、空的或含 NUL 的名称、端口 0、流类型、无效的 `transport_options` 值（创建连接或监听器时）、未知、验证中或已放弃的路径 ID、无效的端口跳变计划或 QUIC-LB 配置 | `std::invalid_argument` |
-| 同类操作重叠、从其他 context 调用、握手前操作、流方向错误、FIN 之后写入、在服务端迁移、第二次设置首选地址 | `std::logic_error` |
+| 同类操作重叠、从其他 context 调用、握手前操作、流方向错误、FIN 之后写入、在服务端迁移、第二次设置首选地址、为监听器组中的监听器设置首选地址 | `std::logic_error` |
 | 握手超时、路径验证在三次探测超时后放弃、外层截止时间到达 | `std::system_error`，`std::errc::timed_out` |
 | 连接、监听器或 context 已关闭或停止；取消 | `std::system_error`，`std::errc::operation_canceled` |
 | 对端关闭连接、空闲超时 | `std::system_error`，`std::errc::connection_aborted` |
@@ -1173,6 +1303,8 @@ task<connection> connect(tls::config settings, udp::endpoint peer, std::string e
 - 策略钩子（拥塞控制器、路径策略、调度器、跟踪器、包变换、连接 ID 签发器）和 qlog 写入函数都在所属 context 上同步执行。
   UDP 写入前会为排队的数据包复查拥塞窗口。此时若拥塞控制器抛出标准异常，对应连接会失败，等待流操作的协程被唤醒后会收到连接错误。
   同一套接字仍可为其他连接发送数据。`token_cache` 可以跨 context 共享。
+- 监听器组的各监听器在各自的工作线程上运行。属于另一个工作线程连接的数据报只经由该工作线程的队列跨线程传递，队列最多
+  4,096 个数据报；超出时数据报丢失，如同套接字缓冲区已满。
 
 ## 生命周期与所有权
 
@@ -1214,6 +1346,9 @@ task<connection> connect(tls::config settings, udp::endpoint peer, std::string e
 | UDP 发送失败后的重试 | 1 ms，逐次加倍至 128 ms |
 | 初始流数量上限（`initial_max_streams_bidi`、`_uni`） | 64 和 64 |
 | 通告的 `min_ack_delay` / `max_ack_delay` | 1 ms / 25 ms |
+| 监听器组的工作线程 | 1 至 256 个；其连接 ID 为策略的 ID 加一个八位组 |
+| 监听器组中为一个工作线程排队的数据报 | 4,096 个 |
+| 监听器组各工作线程核对的来自客户端的无状态重置 | 每秒 1,024 次 |
 
 每流和每连接的流控窗口初值分别是 256 KiB 和 4 MiB，最大可增至 1 MiB 和 16 MiB（`transport_options::initial_max_stream_data`、
 `initial_max_data`、`max_stream_data_window`、`max_data_window`）。相邻的未读流分片合并到大小有限的块中，

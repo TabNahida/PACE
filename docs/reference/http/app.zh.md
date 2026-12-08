@@ -1,4 +1,4 @@
-<!-- source-hash: 21517cda4459 -->
+<!-- source-hash: d5de7e042502 -->
 # 多协议服务器
 
 [English](app.md) · [HTTP](README.zh.md)
@@ -242,6 +242,7 @@ struct http3_listen_options
     pace::http3::server_options server{};
     pace::quic::transport_options transport{};
     std::optional<std::chrono::seconds> alt_svc_max_age = std::chrono::hours(24);
+    bool single_worker = false;
 };
 ```
 
@@ -252,6 +253,7 @@ struct http3_listen_options
 | `server` | HTTP/3 的限制和超时（[HTTP/3](../http3/README.zh.md)） |
 | `transport` | 监听器的 QUIC 设置（[QUIC](../quic/README.zh.md)） |
 | `alt_svc_max_age` | TCP 监听器在其 HTTP/1 与 HTTP/2 响应上添加 `Alt-Svc: h3=":<port>"; ma=<seconds>`（处理器自己设置了 `Alt-Svc` 时除外），让客户端发现 HTTP/3。为空：不添加 `Alt-Svc`。不能为负 |
+| `single_worker` | 与 PACE 1.0 一样，只在 `run` 的第一个工作线程上用一个 UDP 套接字提供 HTTP/3。为 false（默认）时每个工作线程都提供；见[工作线程与 HTTP/3](#工作线程与-http3) |
 
 HTTP/3 响应不带 `Alt-Svc`。端口为 0 时，应用选一个空闲 TCP 端口，并在相同端口号上绑定 UDP。
 
@@ -269,7 +271,7 @@ struct run_options
 
 | 字段 | 含义 |
 |:--|:--|
-| `workers` | 工作线程数，每个线程有自己的 `io_context` 和自己的 TCP 监听器；不能为零 |
+| `workers` | 工作线程数，每个线程有自己的 `io_context`、自己的 TCP 监听器，并分担每个 HTTP/3 端口；不能为零 |
 | `drain_timeout` | 请求停止之后，正在处理的请求最多还能占用多久，之后关闭剩余的连接。为空：一直等它们完成。设置的值必须为正 |
 | `on_listening` | 绑定完成后、开始服务前调用一次，参数是按 `listen` 顺序排列的已绑定端点（端口 0 已解析）。在其中发起的连接会在监听队列中等待 |
 | `on_reload` | 每次由 `SIGHUP` 触发的重新加载结束后，在第一个工作线程上调用：成功时参数为空指针，否则为错误。它不能阻塞；它抛出的异常会被忽略 |
@@ -339,9 +341,15 @@ HTTP/3 连接收到 GOAWAY 并完成已打开的流；保持连接（keep-alive�
 ## 工作线程与 HTTP/3
 
 `workers` 大于一时，每个工作线程为每个 TCP 监听器以 `SO_REUSEPORT`（FreeBSD 上为 `SO_REUSEPORT_LB`）绑定自己的套接字，
-由内核把连接分散到它们上面；没有 `SO_REUSEPORT` 的系统（Windows）上，多个工作线程的 `run` 会抛出异常。HTTP/3 只在第一个
-工作线程上运行：一个 UDP 套接字，因此即使客户端地址改变（NAT 重新绑定、连接迁移），QUIC 连接的每个数据报也都会到达拥有该
-连接的工作线程。把一个 UDP 端口分散到多个工作线程需要按连接 ID 路由，而内核的四元组哈希做不到这一点。
+由内核把连接分散到它们上面；没有 `SO_REUSEPORT` 的系统（Windows）上，多个工作线程的 `run` 会抛出异常。
+
+HTTP/3 也在每个工作线程上运行：每个 HTTP/3 端口是跨工作线程的 [`quic::listener_group`](../quic/README.zh.md#监听器组)。
+内核按地址对 UDP 做哈希，而客户端的 NAT 重新绑定或迁移时地址会变，所以监听器组改为按连接 ID 路由：每个工作线程签发的连接 ID
+标明它自己，每个数据报都会到达拥有其连接的工作线程。在 Linux 上，进程有权限加载 eBPF 程序（CAP_BPF 与 CAP_NET_ADMIN）时
+由内核完成这一步；否则由收到数据报的工作线程转交给拥有者。新连接分散到各工作线程。`serve` 只有一个工作线程和一个 UDP 套接字。
+
+**自 1.0 起的行为变化**：1.0 中 HTTP/3 只在第一个工作线程上运行。设置 `http3_listen_options::single_worker` 可保留
+这一行为：第一个工作线程上的一个 UDP 套接字，所有 HTTP/3 处理器都在该线程上运行。
 
 ## 错误
 
@@ -382,6 +390,7 @@ HTTP/3 连接收到 GOAWAY 并完成已打开的流；保持连接（keep-alive�
 | 服务器限制与超时 | `http1`、`http2` 和 `http3::server_options` 的默认值 |
 | HTTP/3 | 关闭；用 `tls_listen_options::http3` 开启 |
 | `alt_svc_max_age` | 开启 HTTP/3 时为 24 小时 |
+| HTTP/3 工作线程 | `run` 的每个工作线程；`single_worker` 时只有第一个 |
 | HTTPS 重定向 | 关闭 |
 | TLS 监听器上的 ALPN | `h2`、`http/1.1`（没有 HTTP/2 时只有 `http/1.1`）；QUIC 上为 `h3` |
 

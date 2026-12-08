@@ -682,7 +682,7 @@ buffer endpoint::new_token(const udp::endpoint& peer, std::uint32_t version)
     auto contents = buffer_of(1);
     wire::append(contents, address_token(bound, version));
     wire::integer(contents, 8, seconds_now());
-    return tls::detail::ticket_keys_access::seal(new_tokens, contents);
+    return tls::detail::ticket_keys_access::seal(*new_token_keys, contents);
 }
 
 buffer endpoint::register_reset(bytes token, const std::shared_ptr<connection_state>& c)
@@ -949,6 +949,10 @@ void endpoint::dispatch(
         {
             return;
         }
+        if (!c && h.type == kind::application && packet.size() >= 21)
+        {
+            host->unmatched_reset(packet.last(16), peer);
+        }
         if (!c && config->mode == role::server)
         {
             // The preferred port accepts packets for an already issued CID only.
@@ -989,9 +993,9 @@ void endpoint::dispatch(
                 // interface scope and version and permits the client's ephemeral port to change.
                 // Each kind has its own key ring and lifetime: a Retry token returns within the handshake, a NEW_TOKEN
                 // on a later connection.
-                const auto retry_plain = tls::detail::ticket_keys_access::open(tokens, h.token);
+                const auto retry_plain = tls::detail::ticket_keys_access::open(*retry_keys, h.token);
                 const auto plain =
-                    retry_plain ? retry_plain : tls::detail::ticket_keys_access::open(new_tokens, h.token);
+                    retry_plain ? retry_plain : tls::detail::ticket_keys_access::open(*new_token_keys, h.token);
                 if (plain && !plain->empty() && (plain->front() == std::byte{0}) == retry_plain.has_value())
                 {
                     wire::reader r{*plain};
@@ -1070,7 +1074,7 @@ void endpoint::dispatch(
                 }
                 // The expiry is host time. tls::ticket_keys itself still reads std::chrono::steady_clock to rotate its
                 // keys and to purge used tokens, so a host's clock must stay close to the steady clock.
-                validated = tls::detail::ticket_keys_access::use_once(new_tokens, h.token, *new_token_expires);
+                validated = tls::detail::ticket_keys_access::use_once(*new_token_keys, h.token, *new_token_expires);
             }
             auto source = handshake_source_of(peer);
             const auto admission = admit(source, validated);
@@ -1088,7 +1092,7 @@ void endpoint::dispatch(
                 wire::vector(contents, id);
                 wire::append(contents, scid);
                 auto response = wire::prefix(kind::retry, h.version, h.source, scid);
-                wire::append(response, tls::detail::ticket_keys_access::seal(tokens, contents));
+                wire::append(response, tls::detail::ticket_keys_access::seal(*retry_keys, contents));
                 wire::append(response, wire::retry_tag(h.version, id, response));
                 send(peer, std::move(response), nullptr, false, false, {}, 0, arrival);
                 return;

@@ -25,7 +25,7 @@ udp::endpoint listener_base::set_preferred_address(udp::endpoint local)
 {
     auto& e = *state_;
     e.check();
-    if (e.preferred_port || !engine::binding(*e.port).receive)
+    if (e.preferred_port || !engine::binding(*e.port).receive || e.group)
     {
         throw std::logic_error("preferred UDP port unavailable");
     }

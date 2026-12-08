@@ -3,6 +3,7 @@
 #include "net/socket_address.hpp"
 #include "quic/driver.hpp"
 #include "quic/transport/engine.hpp"
+#include "quic/transport/workers.hpp"
 
 namespace pace::quic::detail
 {
@@ -547,6 +548,24 @@ listener_base::listener_base(
     // Reject unusable TLS settings here: a connection started by an Initial has nobody to tell.
     (void)tls::handshake13::server(config->settings, std::vector<std::byte>{std::byte{0}});
     state_ = std::make_shared<engine>(io, std::move(local), std::move(config), std::move(factory));
+    state_->start();
+}
+
+listener_base::listener_base(
+    io_context& io,
+    udp::endpoint local,
+    const tls::config& cfg,
+    const transport_options& options,
+    policy_factory factory,
+    group_member member
+)
+{
+    auto config = std::make_shared<configuration>(cfg, role::server, options);
+    (void)tls::handshake13::server(config->settings, std::vector<std::byte>{std::byte{0}});
+    auto group = member.group;
+    const auto index = member.index;
+    state_ = std::make_shared<engine>(io, std::move(local), std::move(config), std::move(factory), std::move(member));
+    group->attach(index, state_);
     state_->start();
 }
 

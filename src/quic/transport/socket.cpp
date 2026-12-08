@@ -3,6 +3,7 @@
 #include <winsock2.h>
 #endif
 #include "quic/transport/engine.hpp"
+#include "quic/transport/workers.hpp"
 
 namespace pace::quic::detail
 {
@@ -13,6 +14,40 @@ bool unspecified(const udp::endpoint& local)
 {
     return local.address == "0.0.0.0" || local.address == "::";
 }
+
+// The connection IDs of a listener group's worker: the policy's, with the worker's index appended as their last
+// octet (a server-use octet in QUIC-LB terms), which an external load balancer decoding the policy's IDs ignores.
+struct worker_issuer
+{
+    std::shared_ptr<void> policy;
+    std::vector<std::byte> (*issue)(void*){};
+    bool (*marks)(void*){};
+    std::byte worker{};
+    bool quic_lb{};
+
+    static std::vector<std::byte> cid(void* p)
+    {
+        const auto& self = *static_cast<const worker_issuer*>(p);
+        auto id = self.issue(self.policy.get());
+        if (id.empty() || id.size() >= 20)
+        {
+            throw std::invalid_argument("a QUIC listener group needs connection IDs of 1 to 19 bytes");
+        }
+        // A QUIC-LB connection ID that encodes its length in its first octet counts the appended one.
+        if (self.quic_lb && (as_uint(id.front()) & 31U) + 1 == id.size())
+        {
+            id.front() = (id.front() & std::byte{0xe0}) | static_cast<std::byte>(id.size());
+        }
+        id.push_back(self.worker);
+        return id;
+    }
+
+    static bool can_mark(void* p)
+    {
+        const auto& self = *static_cast<const worker_issuer*>(p);
+        return self.marks(self.policy.get());
+    }
+};
 
 template <bool tracing>
 task<void> receive_packets(std::weak_ptr<engine> weak, port_ref port)
@@ -43,6 +78,10 @@ task<void> receive_packets(std::weak_ptr<engine> weak, port_ref port)
                     return; // A throwing transform costs this datagram, not the socket's receive loop.
                 }
                 payload = transformed;
+            }
+            if (owner.group && owner.group->route(owner.worker, payload, peer, info))
+            {
+                return;
             }
             owner.receive<tracing>(
                 port,
@@ -456,6 +495,26 @@ task<void> send_packets(std::shared_ptr<engine> owner, port_ref socket)
                 output.jumbo_slots -= packet.extra_slots;
                 output.packets.pop_front();
                 output.available();
+                if (owner->relay)
+                {
+                    // The first worker's socket sends it; this worker cannot tell whether it left.
+                    const bool valid = owner->live(packet, output, true);
+                    if (valid)
+                    {
+                        const auto payload = packet.payload();
+                        owner->group->relay(
+                            {buffer(payload.begin(), payload.end()),
+                             std::move(packet.peer),
+                             packet.ect0,
+                             std::move(packet.source)}
+                        );
+                    }
+                    endpoint::finish(packet, valid ? output_result::sent : output_result::invalidated);
+                    output.recycle(packet.data);
+                    ++output.finished;
+                    owner->sent.notify();
+                    continue;
+                }
                 try
                 {
                     const output_submission submission{*owner, output, packet};
@@ -592,18 +651,49 @@ connection_io::~connection_io()
     timer.cancel();
 }
 
-port_ref engine::bind(io_context& io, policy_factory& factory, udp::endpoint local, unsigned interface_index)
+port_ref engine::bind(
+    io_context& io,
+    policy_factory& factory,
+    udp::endpoint local,
+    unsigned interface_index,
+    const group_member* member
+)
 {
-    auto binding = std::make_shared<socket_binding>(factory.socket(io, std::move(local), interface_index));
+    auto binding = std::make_shared<socket_binding>(factory.socket(io, local, interface_index));
     auto port = std::make_shared<local_port>();
-    // Read once: the core never asks the socket again (documented for custom packet_io types).
-    port->local = binding->local(binding->state.get());
+    const bool relay = member && member->group->socket_for(member->index) == group_socket::unbound;
+    if (relay)
+    {
+        // No bound socket: the first worker's socket receives for this worker, sends for it and applies the packet
+        // transform both ways.
+        binding->native_udp = nullptr;
+        binding->encode = nullptr;
+        binding->decode = nullptr;
+        port->local = std::move(local);
+    }
+    else
+    {
+        // Read once: the core never asks the socket again (documented for custom packet_io types).
+        port->local = binding->local(binding->state.get());
+    }
     port->can_probe_mtu = binding->can_probe_mtu;
     port->batched = binding->native_udp != nullptr;
     port->transformed = binding->encode != nullptr;
     port->policy = binding->state;
     port->issue_cid = binding->cid;
     port->marks_ecn = binding->can_mark;
+    if (member)
+    {
+        port->policy = std::make_shared<worker_issuer>(worker_issuer{
+            .policy = binding->state,
+            .issue = binding->cid,
+            .marks = binding->can_mark,
+            .worker = static_cast<std::byte>(member->index),
+            .quic_lb = member->group->quic_lb,
+        });
+        port->issue_cid = &worker_issuer::cid;
+        port->marks_ecn = &worker_issuer::can_mark;
+    }
     port->io = std::move(binding);
     return port;
 }
@@ -617,6 +707,27 @@ engine::engine(io_context& io_context, udp::endpoint local, std::shared_ptr<conf
 {
 }
 
+engine::engine(
+    io_context& io_context,
+    udp::endpoint local,
+    std::shared_ptr<configuration> cfg,
+    policy_factory factory,
+    group_member member
+)
+    : endpoint(*this, bind(io_context, factory, std::move(local), 0, &member), std::move(cfg), factory.path)
+    , io(io_context)
+    , policies(std::move(factory))
+    , events(io)
+    , sent(io)
+    , group(std::move(member.group))
+    , worker(member.index)
+{
+    relay = group->socket_for(worker) == group_socket::unbound;
+    retry_keys = &group->retry_keys;
+    new_token_keys = &group->new_token_keys;
+    reset_key = group->reset_key;
+}
+
 engine::~engine()
 {
     close();
@@ -624,6 +735,11 @@ engine::~engine()
 
 port_ref engine::open_port(udp::endpoint local, unsigned interface_index)
 {
+    if (group)
+    {
+        const group_member member{group, worker};
+        return bind(io, policies, std::move(local), interface_index, &member);
+    }
     return bind(io, policies, std::move(local), interface_index);
 }
 
@@ -667,7 +783,7 @@ void engine::inject(std::span<const std::byte> payload, udp::endpoint peer, cons
 
 void engine::listen_on(const port_ref& socket)
 {
-    if (!binding(*socket).receive)
+    if (!binding(*socket).receive || (relay && socket == port))
     {
         return;
     }
@@ -682,11 +798,28 @@ void engine::listen_on(const port_ref& socket)
     }
 }
 
+void engine::receive_forwarded(bytes payload, const udp::endpoint& peer, const udp::packet_info& info)
+{
+    const auto* arrival = unspecified(port->local) && !info.local_address.empty() ? &info : nullptr;
+    if (config->log_destination)
+    {
+        receive<true>(port, peer, payload, info.ecn.value_or(0), arrival);
+    }
+    else
+    {
+        receive<false>(port, peer, payload, info.ecn.value_or(0), arrival);
+    }
+}
+
 void engine::close()
 {
     if (!std::exchange(open, false))
     {
         return;
+    }
+    if (group)
+    {
+        group->close(worker);
     }
     const auto close_binding = [](const port_ref& socket)
     {
@@ -886,6 +1019,14 @@ void engine::release(const port_ref& socket)
     {
         const auto& s = binding(*socket);
         s.close(s.state.get());
+    }
+}
+
+void engine::unmatched_reset(bytes token, const udp::endpoint& peer)
+{
+    if (group)
+    {
+        group->probe_reset(worker, token, peer);
     }
 }
 

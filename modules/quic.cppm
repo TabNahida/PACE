@@ -17,6 +17,7 @@ export namespace pace::quic
 {
 using ::pace::quic::basic_connection;
 using ::pace::quic::basic_listener;
+using ::pace::quic::basic_listener_group;
 } // namespace pace::quic
 #endif
 
@@ -73,6 +74,9 @@ export namespace pace::quic
 using ::pace::quic::listen;
 using ::pace::quic::listener;
 using ::pace::quic::listener_base;
+using ::pace::quic::listener_group;
+using ::pace::quic::listener_group_base;
+using ::pace::quic::listener_group_options;
 using ::pace::quic::packet_tracer;
 } // namespace pace::quic
 #endif
@@ -133,5 +137,6 @@ export namespace pace::quic
 using ::pace::quic::transport_options;
 using ::pace::quic::transport_statistics;
 using ::pace::quic::version;
+using ::pace::quic::worker_routing;
 } // namespace pace::quic
 #endif

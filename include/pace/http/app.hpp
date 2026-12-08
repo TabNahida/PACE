@@ -78,6 +78,9 @@ struct http3_listen_options
     /// The `ma` (max age) of the `Alt-Svc: h3=":<port>"` field the TCP listener adds to its HTTP/1 and HTTP/2
     /// responses, unless a handler set Alt-Svc itself. Empty: no Alt-Svc field. Must not be negative.
     std::optional<std::chrono::seconds> alt_svc_max_age = std::chrono::hours(24);
+    /// Serve HTTP/3 on app::run's first worker only, from one UDP socket, as PACE 1.0 did. False: every worker serves
+    /// HTTP/3 through a quic::listener_group, which brings each datagram to the worker that owns its connection.
+    bool single_worker = false;
 };
 #endif
 
@@ -115,7 +118,8 @@ struct tls_listen_options
 struct run_options
 {
     /// Worker threads, each with its own io_context and its own TCP listeners (SO_REUSEPORT when more than one).
-    /// HTTP/3 runs on the first worker only. Must be nonzero.
+    /// HTTP/3 runs on every worker through a quic::listener_group, unless http3_listen_options::single_worker keeps
+    /// it on the first. Must be nonzero.
     std::size_t workers = 1;
     /// After a stop request, how long in-flight requests may take before the remaining connections are closed.
     /// Empty: wait for them. A set value must be positive.

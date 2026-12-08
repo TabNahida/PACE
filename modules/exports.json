@@ -1045,6 +1045,10 @@
           "requires": null
         },
         {
+          "name": "pace::quic::basic_listener_group",
+          "requires": null
+        },
+        {
           "name": "pace::quic::cc::bbr_v1",
           "requires": null
         },
@@ -1149,6 +1153,18 @@
           "requires": null
         },
         {
+          "name": "pace::quic::listener_group",
+          "requires": null
+        },
+        {
+          "name": "pace::quic::listener_group_base",
+          "requires": null
+        },
+        {
+          "name": "pace::quic::listener_group_options",
+          "requires": null
+        },
+        {
           "name": "pace::quic::packet_tracer",
           "requires": null
         },
@@ -1218,6 +1234,10 @@
         },
         {
           "name": "pace::quic::version",
+          "requires": null
+        },
+        {
+          "name": "pace::quic::worker_routing",
           "requires": null
         }
       ]
