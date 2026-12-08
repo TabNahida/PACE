@@ -215,12 +215,20 @@ bool io_context::arm(io_awaiter& operation, std::coroutine_handle<> handle)
     {
         state.writer = &operation;
     }
+    ++p.waiting;
+    // Only a socket PACE closes itself is known to be released before its number can be reused. A wait from the
+    // public wait_* functions asks the backend every time, and so does the first owned wait that follows one.
+    const bool force = !operation.owned || state.unverified;
+    state.unverified = !operation.owned;
     try
     {
-        p.update(state, token);
+        p.update(state, token, force);
     }
     catch (...)
     {
+        --p.waiting;
+        // Nothing is known about the registration after a failed update: the next wait asks the backend again.
+        state.unverified = true;
         if (read)
         {
             state.reader = nullptr;
@@ -275,7 +283,7 @@ void io_context::cancel(native_socket_type fd) noexcept
         return;
     }
     auto& state = *p.find_descriptor(it->second);
-    p.poller.remove(fd);
+    p.poller.remove(fd, state.interests ? poll_registration::present : poll_registration::absent);
     p.finish(state, state.reader, cancelled());
     p.finish(state, state.writer, cancelled());
     p.erase_descriptor(it->second);

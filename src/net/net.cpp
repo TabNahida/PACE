@@ -14,6 +14,7 @@
 #include "net/socket_ops.hpp"
 #include "net/socket_result.hpp"
 #include "net/tcp_options.hpp"
+#include "runtime/owned_wait.hpp"
 #include "runtime/profiling.hpp"
 #include "runtime/socket_io.hpp"
 
@@ -160,6 +161,43 @@ task<std::size_t> fast_open_send(stream& client, const net::socket_address& peer
 }
 #endif
 
+// A peer can reset the connection between accept and the first option set on it. macOS and the BSDs then fail
+// setsockopt and fcntl with EINVAL; other systems report the reset itself. The connection is already gone, so the
+// accept loop drops it like a connection that was aborted while still queued.
+bool peer_gone(const std::system_error& error) noexcept
+{
+    const auto code = error.code().value();
+#if defined(_WIN32)
+    return code == WSAECONNRESET || code == WSAECONNABORTED || code == WSAENOTCONN || code == WSAEINVAL;
+#else
+    return code == EINVAL || code == ECONNRESET || code == ECONNABORTED || code == ENOTCONN;
+#endif
+}
+
+// Configures a socket that accept just returned. Returns false, with the socket closed, when the peer is gone.
+bool configure_accepted(native_socket_type fd)
+{
+    try
+    {
+        net::configure_stream(fd);
+    }
+    catch (const std::system_error& error)
+    {
+        close_socket(fd);
+        if (peer_gone(error))
+        {
+            return false;
+        }
+        throw;
+    }
+    catch (...)
+    {
+        close_socket(fd);
+        throw;
+    }
+    return true;
+}
+
 native_socket_type accept_socket(native_socket_type listener)
 {
 #if defined(__linux__)
@@ -170,17 +208,15 @@ native_socket_type accept_socket(native_socket_type listener)
     }
 #endif
     const auto fd = ::accept(listener, nullptr, nullptr);
-    if (fd != invalid_socket)
+    if (fd != invalid_socket && !configure_accepted(fd))
     {
-        try
-        {
-            net::configure_stream(fd);
-        }
-        catch (...)
-        {
-            close_socket(fd);
-            throw;
-        }
+        // Reported as an aborted connection, which the accept loop retries.
+#if defined(_WIN32)
+        ::WSASetLastError(WSAECONNABORTED);
+#else
+        errno = ECONNABORTED;
+#endif
+        return invalid_socket;
     }
     return fd;
 }
@@ -209,7 +245,8 @@ bool is_listener(native_socket_type fd)
 bool retry_accept(int error) noexcept
 {
 #if defined(_WIN32)
-    return error == WSAECONNRESET || error == WSAECONNABORTED;
+    // WSAENOTCONN: the completion backend could not update the context of a connection that was already reset.
+    return error == WSAECONNRESET || error == WSAECONNABORTED || error == WSAENOTCONN;
 #else
     const bool aborted = error == ECONNABORTED || error == EPROTO;
 #if defined(__linux__)
@@ -1031,7 +1068,7 @@ task<void> stream::close_gracefully(std::chrono::milliseconds linger, std::size_
             }
             try
             {
-                co_await context_->wait_readable(fd_);
+                co_await owned_wait(context_->wait_readable(fd_));
             }
             catch (const std::system_error&)
             {
@@ -1282,14 +1319,9 @@ task<result_access::value<with_result, stream>> listener::accept_impl()
             {
                 accepted = completion.value;
 #if defined(_WIN32)
-                try
+                if (!configure_accepted(accepted))
                 {
-                    net::configure_stream(accepted);
-                }
-                catch (...)
-                {
-                    close_socket(accepted);
-                    throw;
+                    continue; // The peer reset the connection before it could be configured.
                 }
 #endif
             }

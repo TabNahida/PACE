@@ -1,4 +1,4 @@
-<!-- source-hash: dec0856de358 -->
+<!-- source-hash: 95df5affc15f -->
 # `pace::io_context`
 
 [English](io-context.md) · [运行时](README.zh.md)
@@ -139,7 +139,7 @@ context 既不能复制，也不能移动。
 | 成员 | 行为 |
 |:--|:--|
 | `cancel(fd)` | 注销该描述符上挂起的等待，并以 `operation_canceled` 恢复它们。未知描述符不做任何事。它不关闭描述符，也不停止 context，之后仍可再次等待该描述符。 |
-| `release_socket(fd)` | 先 `cancel(fd)`，再丢弃后端对它的注册。自行关闭等待过的原始描述符前立即调用它。在 macOS 和 FreeBSD 上，如果沿用旧的 kqueue 注册，对复用编号的新描述符的等待可能一直无法完成。 |
+| `release_socket(fd)` | 先 `cancel(fd)`，再丢弃后端对它的注册。它接受任何等待过的描述符，不限于 socket。自行关闭原始描述符前立即调用它；见[关闭等待过的描述符](#关闭等待过的描述符)。 |
 
 两者都是 `noexcept`，因为它们用于关闭和析构路径；它们必须在 context 的线程上运行，或在没有线程运行它时
 （`run()` 之前或返回之后）调用。在其他线程上，用 `post` 投递一个调用它们的回调。PACE 自己的 socket 类型会自动完成
@@ -238,6 +238,24 @@ io_awaiter wait_ready(native_socket_type fd) noexcept;
 `wait_ready` 挂起到任一方向可以推进，即使两个方向同时就绪也只恢复一次。它们不传输字节，也不返回就绪掩码：
 等待结束后重试非阻塞操作。它们不拥有描述符，描述符必须保持打开、身份不变，直到等待结束。
 PACE 的 TCP 和 UDP 类型会替你完成这个循环。
+
+#### 关闭等待过的描述符
+
+关闭一个等待过的描述符之前，立即调用 `release_socket(fd)`。它以 `operation_canceled` 结束挂起的等待，移除后端的注册，
+并丢弃 context 对该编号的记录。
+
+没有调用它就关闭描述符，不会破坏之后的等待。`wait_readable`、`wait_writable` 和 `wait_ready` 每次调用都向后端注册，
+所以编号被复用之后（无论是被你还是被 PACE 的 socket 复用），下一次等待会注册新的描述符。在 epoll 和 kqueue 上是这样
+（那里的注册在等待结束后仍然保留），在其他后端上也是这样（它们每次等待都注册）。第三方库关闭描述符之后再调用
+`release_socket(fd)`，同样会重置 context 的记录。有两件事仍然由你负责：
+
+- 不要在描述符上还有挂起的等待时关闭它。内核会悄悄丢弃注册，这次等待永远不会完成；先用 `release_socket` 或 `cancel`
+  结束它。
+- 副本（来自 `dup`，或子进程继承的那一份）会让内核的注册在你关闭自己的编号之后继续存在。只有关闭之前的
+  `release_socket` 能移除它。
+
+每次等待都注册，在 epoll 和 kqueue 上多一次系统调用。PACE 自己的 socket 没有这个开销：它们总是先释放再关闭，
+所以反应器复用它们的注册。
 
 在 POSIX 上描述符不必是 socket：管道、终端、TUN 设备以及 Linux 的 `eventfd` 一族在每个后端上都可用。在 Windows 上
 就绪等待只接受 Winsock socket，`wait_handle` 用来等待内核对象。这两者以及可等待的进程信号见

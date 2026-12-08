@@ -95,14 +95,14 @@ poller::poller(bool persistent, io_backend selected)
 
 poller::~poller() = default;
 
-void poller::update(native_socket_type fd, bool readable, bool writable, std::uint64_t token)
+void poller::update(native_socket_type fd, bool readable, bool writable, std::uint64_t token, poll_registration known)
 {
-    impl_->backend->update(fd, readable, writable, token);
+    impl_->backend->update_known(fd, readable, writable, token, known);
 }
 
-void poller::remove(native_socket_type fd) noexcept
+void poller::remove(native_socket_type fd, poll_registration known) noexcept
 {
-    impl_->backend->remove(fd);
+    impl_->backend->remove_known(fd, known);
 }
 
 void poller::forget(native_socket_type fd) noexcept

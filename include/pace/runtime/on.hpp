@@ -85,7 +85,7 @@ struct on_access
         }
     };
 
-    /// Suspends the caller until the work has finished.
+    /// Suspends the caller until the work has finished, or until the caller's context is destroyed.
     template <class T>
     struct wait
     {
@@ -201,10 +201,13 @@ task<operation_result<Factory>> call_on(io_context& target, Factory factory)
 /// Runs the factory's task on `target` and resumes the caller on its own context with the result or exception.
 /// The factory (taking io_context& or nothing) is moved to and invoked on `target`, owned until the work finishes,
 /// and destroyed there before the caller resumes. The work runs under a token linked to the caller's, with the
-/// caller's deadline; the caller's cancellation, deadline and context stop cancel it, and the caller always waits
-/// for it to finish. On the caller's own context the factory's task is simply awaited. Throws
-/// std::system_error(operation_canceled) if `target` is stopped (the work never runs) or is destroyed before the
-/// work finished, and otherwise what the work threw. Call on a running context.
+/// caller's deadline; the caller's cancellation, deadline and context stop cancel it. After a cancellation or a
+/// deadline the caller still waits for the work to finish. When the caller's own context stops, it does not: that
+/// context drains without waiting for `target`, so the caller's frame can be destroyed while the cancelled work is
+/// still ending. Work that can outlive its caller this way must own its data. On the caller's own context the
+/// factory's task is simply awaited. Throws std::system_error(operation_canceled) if `target` is stopped (the
+/// work never runs) or is destroyed before the work finished, and otherwise what the work threw. Call on a
+/// running context.
 template <class Factory>
 requires(std::is_invocable_v<Factory&, io_context&> || std::is_invocable_v<Factory&>)
 auto on(io_context& target, Factory factory)

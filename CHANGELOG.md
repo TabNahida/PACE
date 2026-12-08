@@ -50,9 +50,23 @@
   repeated reads and writes.
 - On macOS and FreeBSD the reactor reuses kqueue filters when a coroutine waits again on the same socket
   direction. This removes a registration syscall from repeated short TCP reads.
-- On macOS and FreeBSD, call `io_context::release_socket(fd)` immediately before closing a raw descriptor
-  you have awaited. Reusing its number with a cached kqueue registration can leave a later wait parked indefinitely.
+- `io_context::wait_readable`, `wait_writable` and `wait_ready` register with epoll or kqueue on every wait. A raw
+  descriptor that was closed without `io_context::release_socket(fd)` and whose number was reused is awaited
+  correctly, where a wait on the reused number could stay parked indefinitely. PACE's own sockets keep the cached
+  registration. Calling `release_socket(fd)` before the close remains the documented way to end pending waits and
+  drop the context's record of the descriptor; calling it after a third-party close resets the record as well.
   The reactor restores read readiness after kqueue rejects a write filter on the same descriptor.
+- A context inherited across `fork()` rejects `run()` in the child with `std::errc::operation_not_permitted` on
+  epoll and kqueue, as it already did on io_uring. Releasing a socket, stopping or destroying the inherited context
+  in the child no longer removes the parent's epoll registrations, and on kqueue no longer closes an unrelated
+  descriptor that took the queue's number.
+- A loop that runs only tasks skips the poll again once its readiness waits have finished; it used to poll on
+  every turn after the first raw wait. epoll registers a new descriptor with a single control call, and its batch
+  size no longer grows when registered descriptors are closed without `release_socket`.
+- The `on()` reference states when the caller does not wait for the work: when the caller's own context stops.
+- `tcp::listener::accept()` drops a connection whose peer reset it before the accepted socket could be configured
+  and keeps accepting. On macOS and FreeBSD such a peer made `accept()` throw `EINVAL`, which ended the caller's
+  accept loop.
 - The epoll reactor keeps drained sockets subscribed across waits on other sockets, reducing registration calls
   in the reverse proxy.
 - Persistent epoll waits rotate ready sockets through smaller batches to share service more evenly across active peers.

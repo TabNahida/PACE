@@ -140,7 +140,7 @@ per-context services such as connection pools, not per-request data. The runtime
 | Member | Behaviour |
 |:--|:--|
 | `cancel(fd)` | Unregisters the descriptor's pending waits and resumes them with `operation_canceled`. Does nothing for an unknown descriptor. It does not close the descriptor or stop the context, and the descriptor can be awaited again. |
-| `release_socket(fd)` | `cancel(fd)` and then drops the backend's registration for it. Call it immediately before closing a raw descriptor you awaited. On macOS and FreeBSD, a stale kqueue registration can otherwise leave a wait on the reused number parked indefinitely. |
+| `release_socket(fd)` | `cancel(fd)` and then drops the backend's registration for it. It accepts any descriptor you awaited, not only sockets. Call it immediately before closing a raw descriptor; see [closing an awaited descriptor](#closing-an-awaited-descriptor). |
 
 Both are `noexcept`, because they are meant for close and destructor paths, and must run on the context's thread, or
 while no thread is running it (before `run()` or after it returns). From another thread, `post` a callback that
@@ -244,6 +244,25 @@ io_awaiter wait_ready(native_socket_type fd) noexcept;
 both become ready together. They transfer no bytes and report no readiness mask: retry the nonblocking operation
 after the wait. They do not own the descriptor, which must stay open, with the same identity, until the wait ends.
 PACE's TCP and UDP types run this loop for you.
+
+#### Closing an awaited descriptor
+
+Call `release_socket(fd)` immediately before you close a descriptor you awaited. It ends the pending waits with
+`operation_canceled`, removes the backend's registration and drops what the context remembers about the number.
+
+A descriptor closed without it does not break later waits. `wait_readable`, `wait_writable` and `wait_ready`
+register with the backend on every call, so when the number is reused, by you or by a PACE socket, the next wait
+registers the new descriptor. This holds on epoll and kqueue, where a registration outlives the wait, and on the
+other backends, which register per wait. Calling `release_socket(fd)` after a third-party library closed the
+descriptor also resets the context's record. Two things remain yours:
+
+- Never close a descriptor while a wait on it is pending. The kernel drops the registration silently and the wait
+  never completes; `release_socket` or `cancel` ends it first.
+- A duplicate (from `dup` or an inherited copy in a child process) keeps the kernel's registration alive after you
+  close your number. Only `release_socket` before the close removes it.
+
+The per-wait registration costs one system call on epoll and kqueue. PACE's own sockets avoid it: they always
+release before closing, so the reactor reuses their registrations.
 
 On POSIX the descriptor need not be a socket: pipes, terminals, TUN devices and Linux's `eventfd` family work on
 every backend. On Windows readiness waits take Winsock sockets only, and `wait_handle` waits for kernel objects. See

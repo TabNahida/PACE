@@ -18,14 +18,15 @@
 #include <vector>
 #ifndef _WIN32
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <sys/socket.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #if defined(__linux__) && defined(PACE_HAS_IO_URING)
 #include <liburing.h>
 #include <sys/mman.h>
-#include <sys/wait.h>
-#include <unistd.h>
 #endif
 #endif
 #if defined(__linux__) && defined(PACE_HAS_IO_URING)
@@ -225,6 +226,72 @@ TEST_CASE("persistent epoll shares a burst between dispatch turns")
             drain(sockets[event.token].native_handle());
         }
     }
+    for (auto& socket : sockets)
+    {
+        poller.forget(socket.native_handle());
+    }
+    CHECK(poller.wait(events, 0) == 0);
+}
+
+TEST_CASE("epoll repairs a registration its caller guessed wrong")
+{
+    pace::io_context io;
+    pace::poller poller(true, pace::io_backend::epoll);
+    pace::udp::socket sender(io, {"127.0.0.1", 0});
+    pace::udp::socket socket(io, {"127.0.0.1", 0});
+    std::array<pace::poll_event, 16> events{};
+    // The caller believes a registration exists; the kernel has none.
+    poller.update(socket.native_handle(), true, false, 1, pace::poll_registration::present);
+    // The caller believes there is none; the kernel has one.
+    poller.update(socket.native_handle(), true, false, 2, pace::poll_registration::absent);
+    notify(sender.native_handle(), socket);
+    REQUIRE(poller.wait(events, 1000) == 1);
+    CHECK(events[0].token == 2);
+    drain(socket.native_handle());
+    poller.remove(socket.native_handle(), pace::poll_registration::present);
+    CHECK(poller.wait(events, 0) == 0);
+}
+
+TEST_CASE("persistent epoll keeps its batch size when registered descriptors are closed")
+{
+    pace::io_context io;
+    pace::poller poller(true, pace::io_backend::epoll);
+    // The kernel drops each of these registrations at close. The caller's record of them reaches the poller on
+    // removal, or when the number is registered again.
+    for (unsigned round = 0; round < 64; ++round)
+    {
+        const int fd = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+        REQUIRE(fd >= 0);
+        poller.update(fd, true, false, 1000 + round, pace::poll_registration::absent);
+        REQUIRE(::close(fd) == 0);
+        if (round % 2)
+        {
+            poller.remove(fd, pace::poll_registration::present);
+            continue;
+        }
+        const int next = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+        REQUIRE(next >= 0);
+        if (next != fd)
+        {
+            REQUIRE(::dup2(next, fd) == fd);
+            REQUIRE(::close(next) == 0);
+        }
+        poller.update(fd, true, false, 2000 + round, pace::poll_registration::present);
+        poller.remove(fd, pace::poll_registration::present);
+        REQUIRE(::close(fd) == 0);
+    }
+
+    pace::udp::socket sender(io, {"127.0.0.1", 0});
+    std::vector<pace::udp::socket> sockets;
+    for (unsigned i = 0; i < 4; ++i)
+    {
+        sockets.emplace_back(io, pace::udp::endpoint{"127.0.0.1", 0});
+        poller.update(sockets.back().native_handle(), true, false, i, pace::poll_registration::absent);
+        notify(sender.native_handle(), sockets.back());
+    }
+    // Four registrations remain, so a wait takes two of the four ready sockets.
+    std::array<pace::poll_event, 16> events{};
+    CHECK(poller.wait(events, 100) == 2);
     for (auto& socket : sockets)
     {
         poller.forget(socket.native_handle());
@@ -821,6 +888,144 @@ TEST_CASE("a child cannot drive its parent's io_uring context")
     };
     io.spawn(work());
     io.run();
+    CHECK(ran);
+}
+#endif
+
+#ifndef _WIN32
+TEST_CASE("a fork child that releases a socket leaves the parent's registration alone")
+{
+    using namespace pace;
+    io_context io;
+    std::array<int, 2> ends{-1, -1};
+    REQUIRE(::pipe(ends.data()) == 0);
+    REQUIRE(::fcntl(ends[0], F_SETFL, ::fcntl(ends[0], F_GETFL) | O_NONBLOCK) == 0);
+    bool resumed = false;
+    int child_status = -1;
+    const auto reader = [&]() -> task<void>
+    {
+        co_await io.wait_readable(ends[0]);
+        resumed = true;
+        io.stop();
+    };
+    const auto parent = [&]() -> task<void>
+    {
+        // The reader is parked by now: it was spawned first.
+        const auto child = ::fork();
+        if (child == 0)
+        {
+            // What a child does on its way to exec or exit: sockets close, the context is told to stop.
+            io.release_socket(ends[0]);
+            io.stop();
+            ::_exit(0);
+        }
+        require(child > 0, "fork");
+        require(::waitpid(child, &child_status, 0) == child, "waitpid");
+        require(::write(ends[1], "x", 1) == 1, "pipe write");
+        co_return;
+    };
+    io.spawn(reader());
+    io.spawn(parent());
+    auto timeout = io.call_after(std::chrono::seconds(5), [&] { io.stop(); });
+    io.run();
+    io.release_socket(ends[0]);
+    ::close(ends[0]);
+    ::close(ends[1]);
+    CHECK(WIFEXITED(child_status));
+    CHECK(WEXITSTATUS(child_status) == 0);
+    CHECK(resumed);
+}
+
+TEST_CASE("a fork child can neither run nor damage its parent's context")
+{
+    using namespace pace;
+    // The descriptors the context opens are the numbers that were free before and are in use after.
+    constexpr int scanned = 256;
+    const auto open_numbers = []
+    {
+        std::set<int> numbers;
+        for (int fd = 0; fd < scanned; ++fd)
+        {
+            if (::fcntl(fd, F_GETFD) != -1)
+            {
+                numbers.insert(fd);
+            }
+        }
+        return numbers;
+    };
+    const auto before = open_numbers();
+    auto io = std::make_unique<io_context>();
+    if (io->backend() == io_backend::io_uring)
+    {
+        return; // Covered by the io_uring tests.
+    }
+    std::vector<int> owned;
+    for (const int fd : open_numbers())
+    {
+        if (!before.contains(fd))
+        {
+            owned.push_back(fd);
+        }
+    }
+    REQUIRE_FALSE(owned.empty());
+    const auto child = ::fork();
+    REQUIRE(child >= 0);
+    if (child == 0)
+    {
+        try
+        {
+            io->run();
+            ::_exit(2);
+        }
+        catch (const std::system_error& error)
+        {
+            if (error.code() != std::errc::operation_not_permitted)
+            {
+                ::_exit(1);
+            }
+        }
+        catch (...)
+        {
+            ::_exit(1);
+        }
+        // A kqueue is not inherited, so its number is free here. Whatever takes it must survive the context.
+        const int null = ::open("/dev/null", O_RDONLY);
+        std::vector<int> reused;
+        for (const int fd : owned)
+        {
+            if (fd != null && ::fcntl(fd, F_GETFD) == -1)
+            {
+                if (::dup2(null, fd) != fd)
+                {
+                    ::_exit(3);
+                }
+                reused.push_back(fd);
+            }
+        }
+        io->stop();
+        io.reset();
+        for (const int fd : reused)
+        {
+            if (::fcntl(fd, F_GETFD) == -1)
+            {
+                ::_exit(4);
+            }
+        }
+        ::_exit(0);
+    }
+    int status = 0;
+    REQUIRE(::waitpid(child, &status, 0) == child);
+    REQUIRE(WIFEXITED(status));
+    CHECK(WEXITSTATUS(status) == 0);
+    bool ran = false;
+    const auto work = [&]() -> task<void>
+    {
+        ran = true;
+        io->stop();
+        co_return;
+    };
+    io->spawn(work());
+    io->run();
     CHECK(ran);
 }
 #endif

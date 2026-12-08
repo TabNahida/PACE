@@ -4,6 +4,7 @@
 #include "http/pool.hpp"
 #include "http/url.hpp"
 #include "net/socket_ops.hpp"
+#include "runtime/owned_wait.hpp"
 #ifdef PACE_HAS_HTTP1
 #include "http1/client_access.hpp"
 #endif
@@ -104,7 +105,7 @@ task<void> wait_idle(pool_connection& pool, native_socket_type socket)
     pool.wake = [&io = pool.io, socket] { io.cancel(socket); };
     try
     {
-        co_await pool.io.wait_readable(socket);
+        co_await owned_wait(pool.io.wait_readable(socket));
     }
     catch (const std::system_error& error)
     {

@@ -137,10 +137,13 @@ A context registers a socket on its first wait and keeps that registration until
 released. When you own a raw socket:
 
 - `io_context::cancel(fd)` interrupts its waits and leaves it open; it can be awaited again.
-- `io_context::release_socket(fd)` must be called immediately before you close it. It cancels the waits and drops
-  the backend's registration, so a later socket that reuses the descriptor number cannot be confused with the old
-  one. On macOS and FreeBSD, kqueue keeps filters after a wait completes. Without this call, the reactor can
-  reuse a stale registration and wait indefinitely on the new descriptor.
+- `io_context::release_socket(fd)` belongs immediately before you close it. It cancels the waits and drops the
+  backend's registration and the context's record of the number. epoll and kqueue both keep a registration after a
+  wait completes, and the kernel removes it when the descriptor is closed. A wait from `wait_readable`,
+  `wait_writable` or `wait_ready` therefore registers again every time, so a descriptor closed without this call,
+  and a new one that reuses its number, are still awaited correctly. Calling `release_socket(fd)` after a
+  third-party close resets the record too. See
+  [closing an awaited descriptor](io-context.md#closing-an-awaited-descriptor) for what the call still guards.
 
 PACE sockets cancel their operations on close. For completion I/O, a coroutine resumes after the terminal
 kernel completion, and close keeps the native socket alive until all of its completions have drained.
@@ -153,12 +156,17 @@ Stopping the context drains outstanding socket operations, including when `run()
 If io_uring reports lost completion entries, `run()` reports a fatal ring error. The context retains outstanding
 requests and their storage because their terminal completions can no longer be observed.
 
-Create a fresh context in the child after `fork()`. An inherited io_uring context rejects `run()` with
-`std::errc::operation_not_permitted`.
+Create a fresh context in the child after `fork()`. An inherited context rejects `run()` with
+`std::errc::operation_not_permitted` on epoll, kqueue and io_uring. The child shares the parent's epoll instance
+and ring, and has no copy of a kqueue, so the inherited context leaves the poller alone there: releasing a socket,
+`stop()` and the destructor change neither the parent's registrations nor a descriptor that reused the queue's
+number. A child that only closes its copies and calls `exec` or `_exit` needs nothing else.
 
-Each ring uses a private memory page that Linux clears in the child at fork. Ownership checks on submissions,
-wakeups and teardown read this marker. If the kernel or process policy prevents setting up the page, the ring
-checks the process ID with `getpid()`.
+On Linux each poller uses a private memory page that the kernel clears in the child at fork. Ownership checks on
+registrations, waits, submissions, wakeups and teardown read this marker. If the kernel or process policy prevents
+setting up the page, the check compares the process ID from `getpid()`. macOS and FreeBSD compare a fork count
+that a `pthread_atfork` handler advances in the child, so a child created without running those handlers is not
+detected.
 
 ## Limits and defaults
 

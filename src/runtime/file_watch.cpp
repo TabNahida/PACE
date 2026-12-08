@@ -1,5 +1,6 @@
 #include <pace/runtime/file_watch.hpp>
 #include <pace/runtime/io_context.hpp>
+#include "runtime/owned_wait.hpp"
 
 #include <array>
 #include <cerrno>
@@ -403,7 +404,7 @@ struct file_watch::implementation
 #ifdef _WIN32
             co_await watch.io.wait_handle(watch.request.hEvent);
 #else
-            co_await watch.io.wait_readable(watch.queue);
+            co_await owned_wait(watch.io.wait_readable(watch.queue));
 #endif
             if (!watch.closed)
             {

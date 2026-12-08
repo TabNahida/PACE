@@ -8,10 +8,14 @@
 #include <stdexcept>
 
 #if defined(__linux__)
+#include "runtime/process_owner.hpp"
+
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
 #include <unistd.h>
 #elif defined(__APPLE__) || defined(__FreeBSD__)
+#include "runtime/process_owner.hpp"
+
 #include <unordered_map>
 
 #include <fcntl.h>
@@ -39,6 +43,13 @@ public:
     ~native_poller() override;
     void update(native_socket_type, bool, bool, std::uint64_t) override;
     void remove(native_socket_type) noexcept override;
+#if defined(__linux__)
+    void update_known(native_socket_type, bool, bool, std::uint64_t, poll_registration) override;
+    void remove_known(native_socket_type, poll_registration) noexcept override;
+#endif
+#ifndef _WIN32
+    void check_process() const override;
+#endif
     std::size_t wait(std::span<poll_event>, int) override;
     void wake() noexcept override;
 
@@ -78,7 +89,10 @@ struct native_poller::implementation
 {
     int queue = -1;
     int notification = -1;
+    // Registrations the reactor counts on, used to size a batch. The kernel drops one without notice when its
+    // descriptor is closed; the reactor's record of the descriptor (poll_registration) keeps this in step.
     std::size_t subscriptions = 0;
+    process_owner owner;
 
     implementation()
     {
@@ -118,14 +132,26 @@ struct native_poller::implementation
 
 void native_poller::update(native_socket_type fd, bool readable, bool writable, std::uint64_t token)
 {
+    update_known(fd, readable, writable, token, poll_registration::unknown);
+}
+
+void native_poller::update_known(
+    native_socket_type fd,
+    bool readable,
+    bool writable,
+    std::uint64_t token,
+    poll_registration known
+)
+{
     profiling::scope timing(profiling::stage::poller_update);
     if (token == wake_token)
     {
         throw std::invalid_argument("poller token UINT64_MAX is reserved");
     }
+    check_process();
     if (!readable && !writable)
     {
-        remove(fd);
+        remove_known(fd, known);
         return;
     }
     epoll_event event{};
@@ -139,24 +165,46 @@ void native_poller::update(native_socket_type fd, bool readable, bool writable, 
         event.events |= EPOLLOUT;
     }
     event.data.u64 = token;
-    if (::epoll_ctl(impl_->queue, EPOLL_CTL_MOD, fd, &event) == 0)
+    // Start with the operation the caller's record predicts and fall back to the other one, so a record that the
+    // kernel no longer matches (a descriptor closed and its number reused) repairs itself.
+    const bool add_first = known == poll_registration::absent;
+    if (::epoll_ctl(impl_->queue, add_first ? EPOLL_CTL_ADD : EPOLL_CTL_MOD, fd, &event) == 0)
     {
+        if (add_first)
+        {
+            ++impl_->subscriptions;
+        }
         return;
     }
-    if (errno != ENOENT)
+    if (errno != (add_first ? EEXIST : ENOENT))
     {
-        fail("epoll_ctl modify");
+        fail(add_first ? "epoll_ctl add" : "epoll_ctl modify");
     }
-    if (::epoll_ctl(impl_->queue, EPOLL_CTL_ADD, fd, &event) < 0)
+    if (::epoll_ctl(impl_->queue, add_first ? EPOLL_CTL_MOD : EPOLL_CTL_ADD, fd, &event) < 0)
     {
-        fail("epoll_ctl add");
+        fail(add_first ? "epoll_ctl modify" : "epoll_ctl add");
     }
-    ++impl_->subscriptions;
+    // Adding back a registration the caller still counts replaces the one the kernel dropped.
+    if (known == poll_registration::unknown)
+    {
+        ++impl_->subscriptions;
+    }
 }
 
 void native_poller::remove(native_socket_type fd) noexcept
 {
-    if (::epoll_ctl(impl_->queue, EPOLL_CTL_DEL, fd, nullptr) == 0)
+    remove_known(fd, poll_registration::unknown);
+}
+
+void native_poller::remove_known(native_socket_type fd, poll_registration known) noexcept
+{
+    if (!impl_->owner.current())
+    {
+        return;
+    }
+    // A failed removal of a registration the caller counts means the kernel dropped it at close.
+    const bool removed = ::epoll_ctl(impl_->queue, EPOLL_CTL_DEL, fd, nullptr) == 0;
+    if ((removed || known == poll_registration::present) && impl_->subscriptions)
     {
         --impl_->subscriptions;
     }
@@ -168,6 +216,7 @@ std::size_t native_poller::wait(std::span<poll_event> output, int timeout_ms)
     {
         return 0;
     }
+    check_process();
     // epoll_wait initializes every returned entry; only [0, count) is read.
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init): epoll_wait fills the entries it returns
     std::array<epoll_event, max_batch> events;
@@ -211,6 +260,10 @@ std::size_t native_poller::wait(std::span<poll_event> output, int timeout_ms)
 
 void native_poller::wake() noexcept
 {
+    if (!impl_->owner.current())
+    {
+        return;
+    }
     const std::uint64_t value = 1;
     while (::write(impl_->notification, &value, sizeof(value)) < 0 && errno == EINTR)
     {
@@ -222,6 +275,7 @@ void native_poller::wake() noexcept
 struct native_poller::implementation
 {
     int queue = -1;
+    process_owner owner;
 
     struct interest
     {
@@ -260,7 +314,11 @@ struct native_poller::implementation
 
     ~implementation()
     {
-        ::close(queue);
+        // A kqueue is not inherited: in a fork child this number is free or names something else.
+        if (owner.current())
+        {
+            ::close(queue);
+        }
     }
 
     void erase(native_socket_type fd, short filter) noexcept
@@ -281,6 +339,7 @@ void native_poller::update(native_socket_type fd, bool readable, bool writable, 
     {
         throw std::invalid_argument("poller token UINT64_MAX is reserved");
     }
+    check_process();
     if (!readable && !writable)
     {
         remove(fd);
@@ -344,6 +403,10 @@ void native_poller::update(native_socket_type fd, bool readable, bool writable, 
 
 void native_poller::remove(native_socket_type fd) noexcept
 {
+    if (!impl_->owner.current())
+    {
+        return;
+    }
     const auto entry = impl_->interests.find(fd);
     if (entry == impl_->interests.end())
     {
@@ -366,6 +429,7 @@ std::size_t native_poller::wait(std::span<poll_event> output, int timeout_ms)
     {
         return 0;
     }
+    check_process();
     // kevent initializes every returned entry; unused capacity is never read.
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init): kevent fills the entries it returns
     std::array<struct kevent, max_batch> events;
@@ -468,6 +532,10 @@ std::size_t native_poller::wait(std::span<poll_event> output, int timeout_ms)
 
 void native_poller::wake() noexcept
 {
+    if (!impl_->owner.current())
+    {
+        return;
+    }
     struct kevent event{};
     EV_SET(&event, 0, EVFILT_USER, 0, NOTE_TRIGGER, 0, nullptr);
     while (::kevent(impl_->queue, &event, 1, nullptr, 0, nullptr) < 0 && errno == EINTR)
@@ -683,6 +751,21 @@ void native_poller::wake() noexcept
     ::send(impl_->notifier, &byte, 1, 0);
 }
 
+#endif
+
+#ifndef _WIN32
+// A fork child shares the parent's epoll instance and has no copy of its kqueue. Either way the child must leave
+// the poller alone: removing a registration or closing the queue's number would act on something it does not own.
+void native_poller::check_process() const
+{
+    if (!impl_->owner.current())
+    {
+        throw std::system_error(
+            std::make_error_code(std::errc::operation_not_permitted),
+            "io_context inherited across fork; create a context in the child"
+        );
+    }
+}
 #endif
 
 native_poller::native_poller(bool persistent)

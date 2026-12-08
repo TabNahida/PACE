@@ -12,6 +12,7 @@
 #include "net/tcp_options.hpp"
 #include "net/udp_batch.hpp"
 #include "net/udp_message.hpp"
+#include "runtime/owned_wait.hpp"
 #include "runtime/reactor_signal.hpp"
 #include "runtime/socket_io.hpp"
 
@@ -815,7 +816,7 @@ task<std::size_t> socket::send_batch(std::span<const outgoing_datagram> messages
         {
             throw std::system_error(socket_error_code(error), "UDP send_batch");
         }
-        co_await context_->wait_writable(fd_);
+        co_await owned_wait(context_->wait_writable(fd_));
     }
 }
 
@@ -904,7 +905,7 @@ task<std::size_t> socket::receive_batch(std::span<incoming_datagram> messages)
         {
             throw std::system_error(socket_error_code(error), "UDP receive_batch");
         }
-        co_await context_->wait_readable(fd_);
+        co_await owned_wait(context_->wait_readable(fd_));
     }
 }
 
@@ -960,7 +961,7 @@ task<void> batch_access::wait_readable(socket& port)
 {
     check(*port.context_, port.fd_, true);
     net::pending_operation guard(port.receiving_, "another UDP operation is pending in this direction");
-    co_await port.context_->wait_readable(port.fd_);
+    co_await owned_wait(port.context_->wait_readable(port.fd_));
 }
 
 receive_batch::receive_batch(std::span<batch_input> inputs)

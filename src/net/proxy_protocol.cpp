@@ -3,6 +3,7 @@
 #include "net/socket_address.hpp"
 #include "net/socket_ops.hpp"
 #include "net/socket_result.hpp"
+#include "runtime/owned_wait.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -396,7 +397,7 @@ task<std::size_t> receive_header_bytes(tcp::stream& stream, std::span<char> buff
         {
             throw std::system_error(socket_error_code(error), "read TCP PROXY header");
         }
-        co_await io.wait_readable(stream.native_handle());
+        co_await owned_wait(io.wait_readable(stream.native_handle()));
     }
 }
 

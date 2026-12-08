@@ -17,7 +17,7 @@ void io_context::implementation::cancel_all(bool running_on_owner)
         {
             continue;
         }
-        poller.remove(state.fd);
+        poller.remove(state.fd, state.interests ? poll_registration::present : poll_registration::absent);
         if (running_on_owner)
         {
             finish(state, state.reader, cancelled());
@@ -26,7 +26,7 @@ void io_context::implementation::cancel_all(bool running_on_owner)
     }
     descriptors.clear();
     free_descriptors.clear();
-    descriptor_count = 0;
+    waiting = 0;
     tokens.clear();
 #ifdef _WIN32
     while (!handle_waits.empty())

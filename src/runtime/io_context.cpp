@@ -637,9 +637,10 @@ void io_context::run_loop()
         }
         local_turns = 0;
         p.poll_after_yield = false;
-        // Task-only loops have no descriptor readiness to collect. Inbox and
-        // timers are still checked on every bounded dispatch turn above.
-        if (timeout == 0 && !p.descriptor_count && p.socket_operations.empty())
+        // Task-only loops have no descriptor readiness to collect: nothing waits on a descriptor, whether or not
+        // an earlier wait left one registered. Inbox and timers are still checked on every bounded dispatch turn
+        // above.
+        if (timeout == 0 && !p.waiting && p.socket_operations.empty())
         {
             continue;
         }

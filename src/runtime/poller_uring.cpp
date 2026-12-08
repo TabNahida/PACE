@@ -2,6 +2,7 @@
 
 #include <system_error>
 #if defined(__linux__) && defined(PACE_HAS_IO_URING)
+#include "runtime/process_owner.hpp"
 #include "runtime/socket_io.hpp"
 #include "runtime/uring_operations.hpp"
 #include "runtime/uring_receive.hpp"
@@ -50,55 +51,10 @@ void checked(int result, const char* op)
     }
 }
 
-// A private byte is zeroed by the kernel in every fork child, including before child
-// atfork handlers run. A fresh ring gets its own byte, even inside that child.
-class ring_owner
-{
-    const pid_t process_ = ::getpid();
-    unsigned char* marker_ = nullptr;
-
-public:
-    ring_owner() noexcept
-    {
-#ifdef MADV_WIPEONFORK
-        auto* page = ::mmap(nullptr, 1, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        if (page != MAP_FAILED)
-        {
-            if (::madvise(page, 1, MADV_WIPEONFORK) == 0)
-            {
-                marker_ = static_cast<unsigned char*>(page);
-                *marker_ = 1;
-            }
-            else
-            {
-                ::munmap(page, 1);
-            }
-        }
-#endif
-    }
-
-    ring_owner(const ring_owner&) = delete;
-    ring_owner& operator=(const ring_owner&) = delete;
-
-    ~ring_owner()
-    {
-        if (marker_)
-        {
-            ::munmap(marker_, 1);
-        }
-    }
-
-    [[nodiscard]] bool current() const noexcept
-    {
-        // The kernel changes this byte without a C++ store.
-        return marker_ ? *static_cast<const volatile unsigned char*>(marker_) != 0 : ::getpid() == process_;
-    }
-};
-
 class uring_poller final : public poller_backend
 {
     io_uring ring_{};
-    ring_owner owner_;
+    process_owner owner_;
     int notification_ = -1;
     int failure_ = 0;
     bool wake_needs_arm_ = true;

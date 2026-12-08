@@ -1,4 +1,4 @@
-<!-- source-hash: 80570e313be3 -->
+<!-- source-hash: 2e9b0258f3ab -->
 # 句柄与信号
 
 [English](handles-and-signals.md) · [运行时](README.zh.md)
@@ -198,7 +198,7 @@ io_awaiter wait_ready(native_socket_type fd) noexcept;
 
 被拒绝的描述符会让 `co_await` 抛出带内核错误码的 `std::system_error`。请自行把描述符设为非阻塞（`O_NONBLOCK`）：就绪等待
 不会修改它，唤醒之后的阻塞 `read` 仍可能阻塞。TUN 描述符每次 `read` 返回一个数据包；再次等待之前要一直读到 `EAGAIN`。
-关闭一个等待过的描述符之前，调用 `io.release_socket(fd)`（名字是历史原因：它接受任何描述符）。
+关闭一个等待过的描述符之前，调用 `io.release_socket(fd)`。它接受任何等待过的描述符，不限于 socket。
 [TUN 指南](../../guides/tun-devices.zh.md)给出了完整的读写循环。
 
 在 Windows 上，就绪等待只接受 Winsock socket；其他对象请用 `wait_handle`。
@@ -293,7 +293,7 @@ DWORD WINAPI service_control(DWORD control, DWORD, LPVOID, LPVOID)
 ## 生命周期与所有权
 
 - 就绪等待借用描述符，`wait_handle` 借用句柄；两者都必须保持打开直到等待结束。关闭一个等待过的描述符之前调用
-  `release_socket(fd)`。
+  `release_socket(fd)`；如果没有调用就关闭，编号被复用后，对它的等待仍会注册新的描述符。
 - `signal_set` 拥有自己的订阅。只在它上面没有挂起等待时销毁它，除非等待它的协程本身正在被销毁。它可以比上下文活得更久，
   但之后不能再在它上面等待。
 - 上下文从第一次信号等待起保留自己的信号通知对象（一个管道或一个事件），直到上下文被销毁。

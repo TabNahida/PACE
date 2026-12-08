@@ -9,10 +9,12 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <string>
 #include <string_view>
 #include <system_error>
 #include <thread>
+#include <utility>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -110,6 +112,275 @@ struct pipe_pair
         set_nonblocking(ends[1]);
     }
 };
+
+// A nonblocking pipe whose ends the test closes itself, with or without telling the context.
+struct raw_pipe
+{
+    std::array<int, 2> ends{-1, -1};
+
+    raw_pipe()
+    {
+        require(::pipe(ends.data()) == 0, "pipe");
+        set_nonblocking(ends[0]);
+        set_nonblocking(ends[1]);
+    }
+
+    raw_pipe(const raw_pipe&) = delete;
+    raw_pipe& operator=(const raw_pipe&) = delete;
+
+    // Makes `number` (closed, or never open) name the read end. If the pipe already landed on it, the test owns
+    // that number from now on.
+    void read_end_on(int number)
+    {
+        if (ends[0] == number)
+        {
+            ends[0] = -1;
+            return;
+        }
+        require(::dup2(ends[0], number) == number, "reuse the descriptor number");
+    }
+
+    ~raw_pipe()
+    {
+        for (const int end : ends)
+        {
+            if (end >= 0)
+            {
+                ::close(end);
+            }
+        }
+    }
+};
+
+// Waits for one byte on `fd` and reads it. A wait that the reactor never registered ends at the deadline instead.
+pace::task<char> read_byte(pace::io_context& io, int fd)
+{
+    co_return co_await pace::with_deadline(
+        pace::deadline::after(5s),
+        [&]() -> pace::task<char>
+        {
+            co_await io.wait_readable(fd);
+            char byte = 0;
+            require(::read(fd, &byte, 1) == 1, "read after readiness");
+            co_return byte;
+        }
+    );
+}
+
+// The descriptor behind a number changes while the context still remembers the number: the earlier wait left a
+// registration that the kernel dropped when the descriptor was closed.
+pace::task<void> reused_descriptor_number(bool release)
+{
+    auto& io = pace::this_context();
+    int number = -1;
+    {
+        raw_pipe first;
+        number = first.ends[0];
+        require(::write(first.ends[1], "a", 1) == 1, "first pipe write");
+        require(co_await read_byte(io, number) == 'a', "first pipe byte");
+        if (release)
+        {
+            io.release_socket(number);
+        }
+        ::close(std::exchange(first.ends[0], -1));
+    }
+    for (const char expected : {'b', 'c', 'd'})
+    {
+        raw_pipe next;
+        // The new pipe goes on the old number whatever the allocator would have chosen.
+        next.read_end_on(number);
+        co_await pace::with_task_group(
+            [&](pace::task_group& group) -> pace::task<void>
+            {
+                auto reader = group.spawn(read_byte(io, number));
+                // The reader parks first: nothing is readable until this write.
+                co_await io.sleep_for(20ms);
+                require(::write(next.ends[1], &expected, 1) == 1, "next pipe write");
+                require(co_await std::move(reader) == expected, "byte from the pipe that reused the number");
+            }
+        );
+        if (expected == 'b')
+        {
+            // The same close as the first one, now after a wait that had to repair the registration.
+            if (release)
+            {
+                io.release_socket(number);
+            }
+            ::close(number);
+        }
+        else
+        {
+            // release_socket after a third-party close also resets what the context remembers.
+            ::close(number);
+            io.release_socket(number);
+        }
+    }
+}
+
+#if defined(__linux__)
+// A wait whose registration fails leaves nothing registered, whatever the context recorded before. epoll rejects
+// a regular file, which stands in for any failed add; the next wait on the number must ask the backend again.
+pace::task<void> failed_registration_is_not_trusted()
+{
+    auto& io = pace::this_context();
+    if (io.backend() != pace::io_backend::epoll)
+    {
+        co_return;
+    }
+    const auto owned_wait = [&](int fd) { return pace::io_context::io_awaiter{io, fd, false, {}, {}, false, true}; };
+    raw_pipe first;
+    const int number = first.ends[0];
+    require(::write(first.ends[1], "a", 1) == 1, "first pipe write");
+    co_await io.wait_readable(number);
+    ::close(std::exchange(first.ends[0], -1));
+
+    const int file = ::open("/proc/self/exe", O_RDONLY);
+    require(file >= 0, "open a regular file");
+    if (file != number)
+    {
+        require(::dup2(file, number) == number, "put a regular file on the number");
+        ::close(file);
+    }
+    bool rejected = false;
+    try
+    {
+        // A wait as PACE's own sockets make it. It has to register, because the wait before it was a public one.
+        co_await owned_wait(number);
+    }
+    catch (const std::system_error& error)
+    {
+        rejected = error.code() == std::errc::operation_not_permitted;
+    }
+    require(rejected, "epoll rejects a regular file");
+
+    raw_pipe next;
+    next.read_end_on(number);
+    co_await pace::with_task_group(
+        [&](pace::task_group& group) -> pace::task<void>
+        {
+            auto reader = group.spawn(
+                [&]() -> pace::task<void>
+                {
+                    co_await pace::with_deadline(
+                        pace::deadline::after(5s),
+                        [&]() -> pace::task<void> { co_await owned_wait(number); }
+                    );
+                }
+            );
+            co_await io.sleep_for(20ms);
+            require(::write(next.ends[1], "b", 1) == 1, "next pipe write");
+            co_await std::move(reader);
+        }
+    );
+    io.release_socket(number);
+    ::close(number);
+}
+#endif
+
+std::chrono::nanoseconds thread_cpu_time()
+{
+    timespec now{};
+    require(::clock_gettime(CLOCK_THREAD_CPUTIME_ID, &now) == 0, "thread CPU clock");
+    return std::chrono::seconds(now.tv_sec) + std::chrono::nanoseconds(now.tv_nsec);
+}
+
+// A level-triggered backend keeps reporting a hangup nobody reads. The reactor must drop that interest on the first
+// report instead of waking for it forever.
+pace::task<void> unread_hangup_leaves_the_loop_idle()
+{
+    auto& io = pace::this_context();
+    std::array<int, 2> pair{-1, -1};
+    require(::socketpair(AF_UNIX, SOCK_STREAM, 0, pair.data()) == 0, "socketpair");
+    owned_fd local(io, pair[0]);
+    owned_fd peer(io, pair[1]);
+    set_nonblocking(local.fd);
+    require(::write(peer.fd, "x", 1) == 1, "peer write");
+    co_await io.wait_readable(local.fd);
+    // The peer goes away and the byte stays unread: the descriptor is readable and hung up from now on.
+    ::close(std::exchange(peer.fd, -1));
+    const auto before = thread_cpu_time();
+    co_await io.sleep_for(300ms);
+    const auto spent = thread_cpu_time() - before;
+    INFO("CPU time while idle: " << std::chrono::duration_cast<std::chrono::milliseconds>(spent).count() << " ms");
+    require(spent < 150ms, "the loop spun on readiness that nobody awaited");
+    // The descriptor is still usable: a new wait sees the pending byte and the end of stream.
+    co_await io.wait_readable(local.fd);
+    char byte = 0;
+    require(::read(local.fd, &byte, 1) == 1 && byte == 'x', "unread byte");
+    co_await io.wait_readable(local.fd);
+    require(::read(local.fd, &byte, 1) == 0, "end of stream");
+}
+
+// Readiness is queued by the poll, then the token's cancellation is dispatched, and only then the coroutine resumes.
+// The cancellation finds the wait already completed: it must not queue the coroutine a second time, and the wait
+// reports the token's error.
+pace::task<void> cancellation_after_queued_readiness()
+{
+    auto& io = pace::this_context();
+    raw_pipe pipe;
+    pace::cancellation_source source;
+    unsigned resumed = 0;
+    std::error_code wait_error;
+    bool waiting = false;
+    co_await pace::with_task_group(
+        [&](pace::task_group& group) -> pace::task<void>
+        {
+            auto reader = group.spawn(
+                [&]() -> pace::task<std::error_code>
+                {
+                    // The boundary reports the cancellation by throwing, whatever the wait itself returned.
+                    try
+                    {
+                        co_await pace::with_cancellation(
+                            source.token(),
+                            [&]() -> pace::task<void>
+                            {
+                                waiting = true;
+                                try
+                                {
+                                    co_await io.wait_readable(pipe.ends[0]);
+                                }
+                                catch (const std::system_error& error)
+                                {
+                                    ++resumed;
+                                    wait_error = error.code();
+                                    throw;
+                                }
+                                ++resumed;
+                            }
+                        );
+                    }
+                    catch (const std::system_error& error)
+                    {
+                        co_return error.code();
+                    }
+                    co_return std::error_code{};
+                }
+            );
+            while (!waiting)
+            {
+                co_await io.yield();
+            }
+            // Both happen before the next poll. The yield makes that poll run in this turn, so it queues the
+            // reader; the cancellation callback is dispatched at the start of the following turn, before the
+            // reader resumes.
+            require(::write(pipe.ends[1], "r", 1) == 1, "pipe write");
+            source.request_cancellation();
+            co_await io.yield();
+            require(co_await std::move(reader) == std::errc::operation_canceled, "the task ends cancelled");
+            require(wait_error == std::errc::operation_canceled, "the wait reports the cancellation");
+            // Further turns would resume a doubly queued frame.
+            for (int turn = 0; turn < 4; ++turn)
+            {
+                co_await io.yield();
+            }
+            require(resumed == 1, "the wait resumed exactly once");
+        }
+    );
+    // The byte is still there and the descriptor's state is intact.
+    require(co_await read_byte(io, pipe.ends[0]) == 'r', "byte left by the cancelled wait");
+    io.release_socket(pipe.ends[0]);
+}
 
 pace::task<void> pipe_readiness()
 {
@@ -590,6 +861,35 @@ void configure_point_to_point(const std::string& name)
 TEST_CASE("pipes wake readiness waits for data, space, cancellation and end of stream")
 {
     pace::run(pipe_readiness);
+}
+
+TEST_CASE("a descriptor number reused after a close is awaited again")
+{
+    SUBCASE("closed without release_socket")
+    {
+        pace::run([] { return reused_descriptor_number(false); });
+    }
+    SUBCASE("released before the close")
+    {
+        pace::run([] { return reused_descriptor_number(true); });
+    }
+}
+
+#if defined(__linux__)
+TEST_CASE("a wait after a failed registration registers again")
+{
+    pace::run(failed_registration_is_not_trusted);
+}
+#endif
+
+TEST_CASE("readiness that nobody awaits does not keep the loop awake")
+{
+    pace::run(unread_hangup_leaves_the_loop_idle);
+}
+
+TEST_CASE("a cancellation dispatched after readiness was queued resumes the wait once")
+{
+    pace::run(cancellation_after_queued_readiness);
 }
 
 TEST_CASE("a pseudo-terminal is awaited like a socket in both directions")

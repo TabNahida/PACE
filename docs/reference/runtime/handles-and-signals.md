@@ -207,7 +207,7 @@ readiness, and you perform the nonblocking `read` or `write` afterwards.
 A rejected descriptor makes the `co_await` throw `std::system_error` with the kernel's code. Put the descriptor in
 nonblocking mode (`O_NONBLOCK`) yourself: a readiness wait does not change it, and a blocking `read` after a wake-up
 can still block. A TUN descriptor returns one packet per `read`; read until `EAGAIN` before waiting again. Before
-closing a descriptor you awaited, call `io.release_socket(fd)` (the name is historical: it accepts any descriptor).
+closing a descriptor you awaited, call `io.release_socket(fd)`. It accepts any awaited descriptor, not only sockets.
 The [TUN guide](../../guides/tun-devices.md) shows a complete read/write loop.
 
 On Windows, readiness waits accept only Winsock sockets; use `wait_handle` for everything else.
@@ -308,7 +308,8 @@ argument-dependent lookup: `to_string(signal)`.
 ## Lifetime and ownership
 
 - Readiness waits borrow the descriptor and `wait_handle` borrows the handle; both must stay open until the wait
-  ends. Call `release_socket(fd)` before closing an awaited descriptor.
+  ends. Call `release_socket(fd)` before closing an awaited descriptor; a wait on a number that was closed without
+  it and reused still registers the new descriptor.
 - A `signal_set` owns its subscription. Destroy it only while no wait is pending on it, unless the waiting
   coroutine itself is being destroyed. It may outlive its context, but must not be waited on afterwards.
 - The context keeps its signal notifier (a pipe or an event) from the first signal wait until it is destroyed.

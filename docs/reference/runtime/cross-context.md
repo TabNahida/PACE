@@ -219,8 +219,12 @@ the work finishes and destroyed there before the caller resumes, like a [`task_g
 child. The `task` overload moves an already-created task's frame to `target`; what the task borrowed stays borrowed.
 
 The work runs under a token linked to the caller's, with the caller's deadline. The caller's cancellation, its
-deadline and its context's `stop()` all cancel the work, and the caller always waits for the work to finish: an
-`on()` never abandons running work. Awaited on `target` itself, `on()` simply awaits the factory's task.
+deadline and its context's `stop()` all cancel the work. After a cancellation or a deadline the caller still waits
+for the work to finish: a running caller never abandons its work. A caller whose own context stops is the
+exception. Its context finishes draining without waiting for another context, so the caller's frame can be
+destroyed while the cancelled work is still ending on `target`; see
+[Lifetime and ownership](#lifetime-and-ownership). Awaited on `target` itself, `on()` simply awaits the factory's
+task.
 
 `on()` returns a lazy task: nothing is sent to `target` until it is awaited. Await it on a running context.
 
@@ -267,7 +271,9 @@ suspend only themselves.
 - **`on()` work should own its data.** The caller waits for the work, so borrowing from the caller's frame is safe
   while the caller's context runs. If the caller's context stops, the work is cancelled, but the caller can be
   destroyed with its context before the work has finished: capture by value, or keep shared data alive with the
-  target.
+  target. The workers of one [`runtime`](runtime.md) stop and are joined together, and their contexts are
+  destroyed only after every worker has returned. Standalone contexts with separate lifetimes have no such
+  ordering: there, work sent with `on()` must not borrow from a caller whose context can stop first.
 - **A snapshot reference ends at the next suspension.** `get()` returns a reference to the context's cache, which
   the next refresh replaces between turns; copy the `shared_ptr` to keep a value across a `co_await`.
 - **`snapshot` and `channel` keep only a handle to each context**, never the context itself; a context they refer to

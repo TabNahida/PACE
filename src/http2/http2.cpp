@@ -8,6 +8,7 @@
 #include "http2/pool.hpp"
 #include "http2/serve.hpp"
 #include "net/proxy_protocol.hpp"
+#include "runtime/owned_wait.hpp"
 #ifdef PACE_HAS_HTTP2
 #include "http2/native.hpp"
 
@@ -1688,15 +1689,15 @@ task<void> wait_driver(
         }
         else if (!output_only && driver.either_wait())
         {
-            co_await io.wait_ready(driver.native_handle());
+            co_await owned_wait(io.wait_ready(driver.native_handle()));
         }
         else if (output_only || driver.write_wait())
         {
-            co_await io.wait_writable(driver.native_handle());
+            co_await owned_wait(io.wait_writable(driver.native_handle()));
         }
         else
         {
-            co_await io.wait_readable(driver.native_handle());
+            co_await owned_wait(io.wait_readable(driver.native_handle()));
         }
     }
     catch (const std::system_error& error)

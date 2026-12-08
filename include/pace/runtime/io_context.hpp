@@ -70,8 +70,9 @@ public:
     [[nodiscard]] bool stopped() const noexcept;
     /// The context running on the calling thread, or nullptr.
     [[nodiscard]] static io_context* current() noexcept;
-    /// cancel(fd), then drops the backend registration. Call immediately before closing a raw socket or any other
-    /// awaited descriptor yourself.
+    /// cancel(fd), then drops the backend registration and the context's record of the number. Accepts any awaited
+    /// descriptor, not only sockets. Call immediately before closing one yourself. A descriptor closed without it
+    /// is still awaited correctly once its number is reused: wait_* register with the backend on every call.
     /// Must run on the owning thread, or while no thread runs the context. Like cancel(), terminates if memory for
     /// queuing the resumed waits cannot be allocated.
     void release_socket(native_socket_type fd) noexcept;
@@ -155,6 +156,10 @@ public:
         std::error_code error;
         std::coroutine_handle<> continuation;
         bool either = false;
+        /// Set only by PACE, for a socket it closes itself: the wait may reuse the registration the reactor recorded
+        /// for the descriptor. A wait from wait_* leaves it false and registers with the backend every time, so a
+        /// descriptor that was closed and whose number was reused is picked up again.
+        bool owned = false;
         cancellation_token token{};
         cancellation_handle registration{};
         bool await_ready() noexcept;

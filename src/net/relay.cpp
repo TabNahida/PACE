@@ -2,6 +2,7 @@
 
 #if defined(__linux__)
 #include "net/socket_ops.hpp"
+#include "runtime/owned_wait.hpp"
 
 #include <cerrno>
 #include <csignal>
@@ -160,7 +161,7 @@ task<bool> detail::relay_splice(
                 {
                     throw std::system_error(error, std::generic_category(), "splice from TCP");
                 }
-                co_await state.io.wait_readable(from.native_handle());
+                co_await owned_wait(state.io.wait_readable(from.native_handle()));
                 continue;
             }
             state.progress();
@@ -188,7 +189,7 @@ task<bool> detail::relay_splice(
                 {
                     throw std::system_error(write_error, std::generic_category(), "splice to TCP");
                 }
-                co_await state.io.wait_writable(to.native_handle());
+                co_await owned_wait(state.io.wait_writable(to.native_handle()));
             }
             if (pending)
             {

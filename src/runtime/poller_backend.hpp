@@ -9,6 +9,23 @@ struct poller_backend
     virtual void update(native_socket_type, bool, bool, std::uint64_t) = 0;
     virtual void remove(native_socket_type) noexcept = 0;
 
+    // The reactor's entry points. A backend that keeps its own record of registrations ignores the hint.
+    virtual void update_known(
+        native_socket_type fd,
+        bool readable,
+        bool writable,
+        std::uint64_t token,
+        poll_registration
+    )
+    {
+        update(fd, readable, writable, token);
+    }
+
+    virtual void remove_known(native_socket_type fd, poll_registration) noexcept
+    {
+        remove(fd);
+    }
+
     virtual void forget(native_socket_type fd) noexcept
     {
         remove(fd);

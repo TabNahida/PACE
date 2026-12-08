@@ -15,6 +15,7 @@
 // to keep the default action from running, and one path on every POSIX system is the path that is tested.
 #include <pace/runtime/signal.hpp>
 #include <pace/runtime/this_context.hpp>
+#include "runtime/owned_wait.hpp"
 
 #include <array>
 #include <atomic>
@@ -432,7 +433,7 @@ struct signal_access
 #ifdef _WIN32
                 co_await owner.io.wait_handle(owner.event);
 #else
-                co_await owner.io.wait_readable(owner.read_end);
+                co_await owned_wait(owner.io.wait_readable(owner.read_end));
                 owner.drain();
 #endif
                 owner.dispatch();

@@ -1,4 +1,4 @@
-<!-- source-hash: 3621b0ef25e4 -->
+<!-- source-hash: d7d29e63fa8d -->
 # 跨 context 通信
 
 [English](cross-context.md) · [运行时](README.zh.md)
@@ -214,8 +214,10 @@ auto on(io_context& target, task<T> work);      // task<T>
 task 借用的东西仍然是借用的。
 
 工作在一个与调用方 token 相链接的 token 下运行，截止时间与调用方相同。调用方的取消、截止时间以及它所在 context
-的 `stop()` 都会取消这项工作，而调用方总是等待工作结束：`on()` 从不丢下仍在运行的工作。在 `target` 自己上等待时，
-`on()` 只是直接等待工厂返回的 task。
+的 `stop()` 都会取消这项工作。取消或截止时间到达之后，调用方仍然等待工作结束：仍在运行的调用方从不丢下它的工作。
+调用方自己的 context 停止时是例外：该 context 完成排空时不会等待别的 context，所以被取消的工作还在 `target` 上收尾时，
+调用方的帧就可能已被销毁；见[生命周期与所有权](#生命周期与所有权)。在 `target` 自己上等待时，`on()` 只是直接等待
+工厂返回的 task。
 
 `on()` 返回惰性 task：在被等待之前，不会向 `target` 发送任何东西。请在正在运行的 context 上等待它。
 
@@ -258,7 +260,9 @@ task 借用的东西仍然是借用的。
   到达之前就完成了排空或被销毁，就会和该 context 其他挂起的帧一起被销毁，不再恢复。channel 或远端工作之后不会再碰它。
 - **`on()` 的工作应拥有自己的数据。** 调用方会等待工作，所以在调用方的 context 运行期间，从调用方的帧借用是安全的。
   如果调用方的 context 停止，工作会被取消，但调用方可能在工作结束之前就随它的 context 一起被销毁：请按值捕获，
-  或让共享数据随 target 一起存活。
+  或让共享数据随 target 一起存活。同一个 [`runtime`](runtime.zh.md) 的工作线程一起停止并被 join，它们的 context
+  要等所有工作线程都返回之后才销毁。生命周期各自独立的 context 没有这样的顺序：在那里，用 `on()` 发出的工作不能
+  借用可能先停止的调用方 context 中的数据。
 - **snapshot 引用在下一次挂起时失效。** `get()` 返回指向该 context 缓存的引用，下一次刷新会在两轮之间替换它；
   要跨 `co_await` 持有值，就复制这个 `shared_ptr`。
 - **`snapshot` 和 `channel` 只保存每个 context 的句柄**，从不保存 context 本身；它们引用的 context 可以先被销毁。

@@ -12,6 +12,7 @@
 #ifndef _WIN32
 #include <net/if.h>
 #include <netinet/tcp.h>
+#include <unistd.h>
 #else
 #include <windows.h>
 #endif
@@ -1723,6 +1724,77 @@ pace::task<void> tcp_results(pace::io_context& io)
     require(!invalid && invalid.error() == std::errc::invalid_argument, "invalid TCP address result");
 }
 
+#ifndef _WIN32
+// The application awaits a raw descriptor and closes it without release_socket; a socket PACE owns then lands on the
+// same number. Its first wait must register again instead of trusting what the earlier wait left behind.
+pace::task<void> owned_socket_on_reused_number(pace::io_context& io)
+{
+    const auto local = pace::net::parse_socket_address("127.0.0.1", 0);
+    pace::udp::socket sender(io);
+    const auto raw = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    require(raw >= 0 && ::bind(raw, local.data(), local.length) == 0, "raw UDP bind");
+    pace::net::socket_address bound;
+    require(::getsockname(raw, bound.data(), &bound.length) == 0, "raw UDP address");
+    require(::sendto(sender.native_handle(), "a", 1, 0, bound.data(), bound.length) == 1, "raw UDP send");
+    co_await io.wait_readable(raw);
+    char byte = 0;
+    require(::recv(raw, &byte, 1, 0) == 1 && byte == 'a', "raw UDP receive");
+    ::close(raw);
+
+    const auto next = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    require(next >= 0 && ::bind(next, local.data(), local.length) == 0, "second UDP bind");
+    if (next != raw)
+    {
+        require(::dup2(next, raw) == raw, "reuse the descriptor number");
+        ::close(next);
+    }
+    auto receiver = pace::udp::socket::adopt(io, raw);
+    co_await pace::with_task_group(
+        [&](pace::task_group& group) -> pace::task<void>
+        {
+            auto reader = group.spawn([&] { return receiver.receive(); });
+            // The receive parks first: the datagram is sent only afterwards.
+            co_await io.sleep_for(20ms);
+            co_await sender.send(pace::as_bytes("b"), receiver.local_endpoint());
+            require(pace::as_string_view((co_await std::move(reader)).data) == "b", "datagram on the reused number");
+        }
+    );
+}
+
+// Peers that connect and reset at once must not end the accept loop: the listener drops them and returns the next
+// usable connection. On macOS a reset connection is still accepted and then rejects its first socket option.
+pace::task<void> accept_survives_reset_peers(pace::io_context& io)
+{
+    pace::tcp::listener listener(io, {"127.0.0.1", 0});
+    const auto target = pace::net::parse_socket_address("127.0.0.1", listener.local_endpoint().port);
+    for (int peer = 0; peer < 16; ++peer)
+    {
+        const auto fd = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        require(fd >= 0, "raw TCP socket");
+        // The listener's backlog completes the handshake without an accept.
+        require(::connect(fd, target.data(), target.length) == 0, "raw TCP connect");
+        const linger reset{.l_onoff = 1, .l_linger = 0};
+        require(::setsockopt(fd, SOL_SOCKET, SO_LINGER, &reset, sizeof(reset)) == 0, "SO_LINGER 0");
+        ::close(fd);
+    }
+    pace::tcp::stream client(io);
+    co_await client.connect(listener.local_endpoint());
+    co_await pace::write(client, "live");
+    // Linux hands reset connections to accept as well; they fail on the first read.
+    for (int attempt = 0; attempt < 32; ++attempt)
+    {
+        auto server = co_await listener.accept();
+        std::array<char, 4> buffer{};
+        auto received = co_await server.read_some(pace::as_result, pace::as_writable_bytes(buffer));
+        if (received && received.value() == buffer.size() && std::string_view(buffer.data(), buffer.size()) == "live")
+        {
+            co_return;
+        }
+    }
+    FAIL("the live connection was never accepted");
+}
+#endif
+
 using test_body = pace::task<void> (*)(pace::io_context&);
 
 pace::task<void> run_body(pace::io_context& context, test_body body, bool& completed)
@@ -2016,6 +2088,18 @@ TEST_CASE("native TCP and UDP adoption and pre-connect socket configuration")
 {
     run_test(adopt_and_configure);
 }
+
+#ifndef _WIN32
+TEST_CASE("a PACE socket on a number the application closed without release_socket still waits")
+{
+    run_test(owned_socket_on_reused_number);
+}
+
+TEST_CASE("accept drops peers that reset before the socket is configured")
+{
+    run_test(accept_survives_reset_peers);
+}
+#endif
 
 TEST_CASE("pre-connect hook can abort without initiating a connection")
 {

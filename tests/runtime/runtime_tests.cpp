@@ -2096,6 +2096,30 @@ TEST_CASE("kqueue retains and replaces level-triggered filters")
 }
 #endif
 
+TEST_CASE("a task-only loop skips the poll again once its descriptor waits have finished")
+{
+    // Effective with --profiling=y; otherwise the counters stay at zero.
+    pace::io_context io;
+    datagram_pair input;
+    auto service = [&]() -> pace::task<void>
+    {
+        input.send();
+        co_await io.wait_readable(input.sockets[0]);
+        // The descriptor stays known to the context, and registered, after the wait.
+        const auto index = static_cast<std::size_t>(pace::profiling::stage::poll_nonblocking);
+        const auto before = pace::profiling::snapshot()[index].calls;
+        for (int turn = 0; turn < 32; ++turn)
+        {
+            co_await io.yield();
+        }
+        CHECK(pace::profiling::snapshot()[index].calls == before);
+        io.stop();
+    };
+    io.spawn(service());
+    io.run();
+    io.release_socket(input.sockets[0]);
+}
+
 TEST_CASE("a short local continuation chain after socket readiness avoids empty polls")
 {
     pace::io_context io;

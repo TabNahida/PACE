@@ -386,13 +386,17 @@ struct io_context::implementation
         native_socket_type fd = invalid_socket;
         unsigned interests = 0;
         std::uint64_t token = 0;
+        // The last wait came from the public wait_* functions, so the descriptor may since have been closed and its
+        // number reused without release_socket: `interests` no longer proves what the backend holds.
+        bool unverified = false;
     };
 
     // Dense reusable slots: event dispatch is a checked array lookup instead
     // of a second node-based hash lookup. Generations reject stale OS events.
     std::vector<fd_state> descriptors;
     std::vector<std::uint32_t> free_descriptors;
-    std::size_t descriptor_count = 0;
+    // Suspended readiness waits. Zero means a poll could deliver nothing that anyone awaits.
+    std::size_t waiting = 0;
     std::unordered_map<native_socket_type, std::uint64_t> tokens;
 
     // Cancellation can remove any sleeper, including thousands at once. Keep
@@ -532,7 +536,6 @@ struct io_context::implementation
         const auto generation = (state.token >> 32) + 1;
         state.fd = fd;
         state.token = (generation << 32) | index;
-        ++descriptor_count;
         return state.token;
     }
 
@@ -546,7 +549,6 @@ struct io_context::implementation
             {
                 free_descriptors.push_back(static_cast<std::uint32_t>(token));
             }
-            --descriptor_count;
         }
     }
 
@@ -558,6 +560,7 @@ struct io_context::implementation
         }
         operation->error = error;
         ready.push_back(operation->continuation);
+        --waiting;
         // wait_ready owns both slots. Clear both before another direction from
         // the same event (or cancel_all) can enqueue the continuation again.
         if (state.reader == operation)
@@ -574,10 +577,12 @@ struct io_context::implementation
     // shutdown notification it makes slowed the yield hot path by about 20% (Apple M-series, clang, kqueue).
     void cancel_all(bool running_on_owner);
 
-    void update(fd_state& state, std::uint64_t token)
+    // `force` skips the interest cache: the backend is asked again even when the recorded interests already match.
+    // The native pollers then repair a registration the kernel dropped when the descriptor was closed.
+    void update(fd_state& state, std::uint64_t token, bool force = false)
     {
         const unsigned interests = (state.reader ? 1U : 0U) | (state.writer ? 2U : 0U);
-        if (persistent_interests)
+        if (persistent_interests && !force)
         {
             if (interests == state.interests)
             {
@@ -586,7 +591,13 @@ struct io_context::implementation
         }
         try
         {
-            poller.update(state.fd, state.reader != nullptr, state.writer != nullptr, token);
+            poller.update(
+                state.fd,
+                state.reader != nullptr,
+                state.writer != nullptr,
+                token,
+                state.interests ? poll_registration::present : poll_registration::absent
+            );
         }
         catch (...)
         {
