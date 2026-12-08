@@ -12,7 +12,9 @@ namespace
 using namespace pace;
 using namespace std::chrono_literals;
 using pace::test::require;
+#ifdef PACE_HAS_HTTP3
 using pace::test::connect_udp::quic_configs;
+#endif
 
 std::array<std::uint8_t, 16> v4(std::uint8_t a, std::uint8_t b, std::uint8_t c, std::uint8_t d)
 {

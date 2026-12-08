@@ -42,7 +42,7 @@ struct fixture
 
     [[nodiscard]] std::string url(std::string_view path) const
     {
-        return "https://localhost:" + std::to_string(listener->local_endpoint().port) + std::string(path);
+        return "https://127.0.0.1:" + std::to_string(listener->local_endpoint().port) + std::string(path);
     }
 
     [[nodiscard]] wt::client_options options() const
@@ -555,7 +555,7 @@ TEST_CASE("WebTransport servers enforce Origin, authorization and the session li
 
             auto same = test.options();
             same.headers.push_back(
-                {"Origin", "https://localhost:" + std::to_string(test.listener->local_endpoint().port)}
+                {"Origin", "https://127.0.0.1:" + std::to_string(test.listener->local_endpoint().port)}
             );
             auto first = co_await wt::connect(test.io, test.url("/limited"), same);
             CHECK(first.is_open());
@@ -584,7 +584,7 @@ TEST_CASE("WebTransport needs a server that offers it")
         {
             CHECK_THROWS_AS(co_await wt::connect(test.io, test.url("/wt"), test.options()), pace::http::protocol_error);
             CHECK_THROWS_AS(
-                co_await wt::connect(test.io, "http://localhost/wt", test.options()),
+                co_await wt::connect(test.io, "http://127.0.0.1/wt", test.options()),
                 std::invalid_argument
             );
         }
