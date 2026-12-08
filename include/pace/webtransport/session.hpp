@@ -131,8 +131,8 @@ public:
     task<void> drain();
     /// Whether the peer asked to wind down: it sent WT_DRAIN_SESSION, or its HTTP/3 connection is going away (GOAWAY).
     [[nodiscard]] bool draining() const noexcept;
-    /// Waits until the session has ended and returns how. Throws std::system_error(operation_canceled) when the call
-    /// is cancelled first.
+    /// Waits until the session has ended and returns how; on a client, also until its connection has closed. Throws
+    /// std::system_error(operation_canceled) when the call is cancelled first.
     task<close_info> closed();
     /// False once the session has ended (closed by either side, or its stream or connection failed).
     [[nodiscard]] bool is_open() const noexcept;
