@@ -25,6 +25,7 @@ struct engine;
 struct connection_state;
 struct stream_state;
 struct worker_group;
+struct group_access;
 
 // How the socket of one worker of a listener group is opened.
 enum class group_socket : unsigned char

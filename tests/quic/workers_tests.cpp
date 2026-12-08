@@ -2,6 +2,7 @@
 #include <pace/quic/listener_group.hpp>
 #include <pace/runtime.hpp>
 #include <pace/runtime/operation.hpp>
+#include "quic/driver.hpp"
 #include "quic/transport/workers.hpp"
 #include "support/pace_test.hpp"
 
@@ -1015,6 +1016,9 @@ TEST_CASE("a relay worker of a single-socket listener group sends a bulk respons
 {
     constexpr std::size_t workers = 3;
     group_server server(workers, make_group({}, {.single_socket = true}));
+    // A small limit, so that the relay worker waits for the first worker's socket as for one that would block.
+    auto& shared = quic::detail::group_access::state(server.group());
+    shared.relay_limit = 4;
     pace::run(
         [&](pace::io_context& io) -> pace::task<void>
         {
@@ -1041,4 +1045,31 @@ TEST_CASE("a relay worker of a single-socket listener group sends a bulk respons
         }
     );
     CHECK(server.group().dropped_datagrams() == 0);
+    CHECK(shared.relay_waits > 0);
+}
+
+TEST_CASE("every worker of a listener group applies the group's transport options")
+{
+    const quic::transport_options transport{.initial_max_streams_bidi = 3, .request_ack_frequency = true};
+    group_server server(4, make_group(transport, {.kernel_routing = false}));
+    std::set<std::size_t> answered;
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            for (int i = 0; i < 12; ++i)
+            {
+                auto client = co_await pace::with_deadline(
+                    pace::deadline::after(10s),
+                    quic::connect(io, client_tls(), server.endpoint(), "localhost")
+                );
+                require(
+                    quic::detail::driver::outgoing_bidi_credit(client) == 3,
+                    "the worker advertised the group's limit"
+                );
+                answered.insert((co_await pace::with_deadline(pace::deadline::after(10s), ask(client))).worker);
+                client.close();
+            }
+        }
+    );
+    CHECK(answered.size() >= 2);
 }

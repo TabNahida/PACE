@@ -109,7 +109,9 @@ struct worker_group : std::enable_shared_from_this<worker_group>
     // at most this many are checked per second, across the group.
     static constexpr unsigned probe_limit = 1024;
     // A relay worker stops handing packets to the first worker's socket while this many are unsettled.
-    static constexpr std::size_t relay_limit = 1024;
+    std::atomic<std::size_t> relay_limit{1024};
+    // Times a relay worker found that limit reached.
+    std::atomic<std::uint64_t> relay_waits{0};
 
     std::vector<std::unique_ptr<member>> members;
     bool single_socket{}, quic_lb{}, kernel_requested{};
@@ -162,7 +164,7 @@ struct worker_group : std::enable_shared_from_this<worker_group>
     // Whether relay worker `index` has as many unsettled packets as it may.
     [[nodiscard]] bool relay_full(std::size_t index) const noexcept
     {
-        return members[index]->relayed.load(std::memory_order_acquire) >= relay_limit;
+        return members[index]->relayed.load(std::memory_order_acquire) >= relay_limit.load(std::memory_order_relaxed);
     }
 
     // The first worker's writer takes relayed packets and reports what became of each.
@@ -177,5 +179,14 @@ private:
     void schedule(std::size_t index, member& target);
     void drain(std::size_t index);
     void set_diagnostic(std::string text);
+};
+
+// For tests: a group's shared state.
+struct group_access
+{
+    static worker_group& state(listener_group_base& group)
+    {
+        return *group.state_;
+    }
 };
 } // namespace pace::quic::detail

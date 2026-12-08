@@ -502,6 +502,8 @@ task<void> send_packets(std::shared_ptr<engine> owner, port_ref socket)
     const auto mode = udp::batch_access::mode();
     std::size_t sent_since_yield = 0;
 #endif
+    // A relay worker's packet at the head of the queue was deferred while the first worker's socket was full.
+    bool head_deferred = false;
     for (;;)
     {
         try
@@ -521,18 +523,46 @@ task<void> send_packets(std::shared_ptr<engine> owner, port_ref socket)
                         continue;
                     }
                 }
+                if (!protect_ready(*owner, output))
+                {
+                    head_deferred = false; // The head failed and left.
+                    continue;
+                }
                 if (owner->relay && owner->group->relay_full(owner->worker))
                 {
-                    // The first worker's socket has as many of this worker's packets as it may hold.
+                    // The first worker's socket holds as many of this worker's packets as it may: to this worker it
+                    // is a socket that would block. As there, the packet at the head is checked and deferred, which
+                    // starts its path's stall bookkeeping; it is checked again when it leaves.
                     if (owner->io.stopped())
                     {
                         break;
                     }
+                    if (!head_deferred)
+                    {
+                        auto& head = output.packets.front();
+                        if (!owner->live(head, output, true))
+                        {
+                            auto packet = std::move(output.packets.front());
+                            output.jumbo_slots -= packet.extra_slots;
+                            output.packets.pop_front();
+                            output.available();
+                            endpoint::finish(packet, output_result::invalidated);
+                            output.recycle(packet.data);
+                            ++output.finished;
+                            owner->sent.notify();
+                            continue;
+                        }
+                        if (const auto& quic = head.quic)
+                        {
+                            if (auto c = head.connection.lock())
+                            {
+                                c->output_deferred(*quic, head.path_id);
+                            }
+                        }
+                        head_deferred = true;
+                        owner->group->relay_waits.fetch_add(1, std::memory_order_relaxed);
+                    }
                     co_await owner->sent.wait();
-                    continue;
-                }
-                if (!protect_ready(*owner, output))
-                {
                     continue;
                 }
 #if defined(__linux__)
@@ -560,6 +590,7 @@ task<void> send_packets(std::shared_ptr<engine> owner, port_ref socket)
                 output.jumbo_slots -= packet.extra_slots;
                 output.packets.pop_front();
                 output.available();
+                head_deferred = false;
                 if (owner->relay)
                 {
                     // The first worker's socket sends it, and the packet settles when that worker says what became
