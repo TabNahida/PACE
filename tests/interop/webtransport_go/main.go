@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"time"
 
 	"github.com/quic-go/quic-go"
@@ -24,6 +25,8 @@ import (
 
 func serve(session *webtransport.Session) error {
 	ctx := session.Context()
+	// A client stream reset with code 77 (RESET_STREAM_AT keeps its header) must reach this session.
+	var resetSeen atomic.Bool
 	go func() {
 		for {
 			str, err := session.AcceptStream(ctx)
@@ -31,7 +34,12 @@ func serve(session *webtransport.Session) error {
 				return
 			}
 			go func() {
-				data, _ := io.ReadAll(str)
+				data, err := io.ReadAll(str)
+				var reset *webtransport.StreamError
+				if errors.As(err, &reset) {
+					resetSeen.Store(reset.ErrorCode == 77)
+					return
+				}
 				str.Write(data)
 				str.Close()
 			}()
@@ -81,6 +89,9 @@ func serve(session *webtransport.Session) error {
 	var closed *webtransport.SessionError
 	if !errors.As(err, &closed) || closed.ErrorCode != 42 || closed.Message != "done" {
 		return fmt.Errorf("unexpected session end: %v", err)
+	}
+	if !resetSeen.Load() {
+		return errors.New("the client's stream reset with code 77 did not arrive")
 	}
 	return nil
 }
@@ -203,6 +214,13 @@ func client(certs, address string) error {
 	}
 	pushed.Write([]byte("reply"))
 	pushed.Close()
+	// A stream reset by the client: the server must still see its session and code.
+	doomed, err := session.OpenStreamSync(ctx)
+	if err != nil {
+		return err
+	}
+	doomed.Write([]byte("reset me"))
+	doomed.CancelWrite(77)
 	time.Sleep(200 * time.Millisecond)
 	if err := session.CloseWithError(42, "done"); err != nil {
 		return err

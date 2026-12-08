@@ -83,6 +83,8 @@ struct webtransport_bridge
     bool established = false, closed = false, draining = false;
     // The peer sent STOP_SENDING on the CONNECT stream: nothing more is written to it.
     bool output_stopped = false;
+    // The peer advertised reset_stream_at, so streams are reset with RESET_STREAM_AT (draft 17 section 4.4).
+    bool reliable_reset = false;
     // Opens a stream on the connection without waiting; empty while the peer's stream limit is reached.
     std::function<std::optional<quic::stream>(quic::stream_type)> try_open;
     // Waits for transport progress on the connection.

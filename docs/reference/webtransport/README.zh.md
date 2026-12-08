@@ -1,4 +1,4 @@
-<!-- source-hash: 5b3d56dcec68 -->
+<!-- source-hash: 9e091d55daa3 -->
 # WebTransport
 
 [English](README.md) · [参考](../README.zh.md)
@@ -96,6 +96,7 @@ int main()
 | `:protocol` 为 `webtransport-h3`（或 `webtransport`）的扩展 CONNECT，没有内容 | 400 |
 | 服务器提供 WebTransport（`server_options::webtransport`） | 501 |
 | 客户端启用了 HTTP Datagram（`SETTINGS_H3_DATAGRAM`） | 400 |
+| 客户端发送了 `reset_stream_at` 传输参数（缺少它时其会话是格式错误的，第 3.1 节） | 400 |
 | 有 `Origin` 时：`check_origin`，默认要求 `https://` 加请求自身的 authority | 403 |
 | 设置了 `authorize` 时由它决定 | 403 |
 | 该处理器及其所有副本中运行的会话少于 `max_sessions` | 429 |
@@ -147,6 +148,11 @@ int main()
 `WT_APPLICATION_ERROR` 区间（跳过保留码点 `0x1f * N + 0x21`）并反向映射，区间之外的代码使 `peer_reset()` 为空。销毁未结束的流
 会以代码 0 重置它；`finish_write()` 之后，已写的数据仍会送达对端。
 
+`reset(code)` 按第 4.4 节的要求发送 RESET_STREAM_AT（draft-ietf-quic-reliable-stream-reset），其 Reliable Size 覆盖流头：即使
+流头丢失后重传，对端也总能知道该流属于哪个会话，而流头之后写入的数据可能被丢弃。收到的重置若恰好在流头之后结束流，读取时报告为
+重置而不是流结束。会话要求对端提供 `reset_stream_at` 传输参数，PACE 的 QUIC 总是发送它；万一缺少，重置会等到流头被确认后再发送
+RESET_STREAM。
+
 对端打开的流最多 64 条等待 `accept_stream()`，更多的以 `WT_BUFFERED_STREAM_REJECTED` 重置。在其会话的 CONNECT 之前到达的
 流会被缓冲（每条连接 16 条，最多 5 秒），超出部分以 `WT_BUFFERED_STREAM_REJECTED` 重置；属于已结束会话的流，或会话 ID 超出客户端
 QUIC 流数上限的流，以 `WT_SESSION_GONE` 重置。
@@ -166,7 +172,8 @@ QUIC 连接，等待服务器的 SETTINGS 后发送 CONNECT。`connect(transport
 | `protocols` | 放在 `WT-Available-Protocols` 中提供；`WT-Protocol` 不在此列表中时调用失败 |
 | `headers` | 额外的请求字段，例如 `Origin` 或 `Authorization` |
 
-服务器没有发送 `SETTINGS_WT_ENABLED` 或 `SETTINGS_H3_DATAGRAM` 时，调用以 `http::protocol_error` 失败；状态码不是 2xx 时，
+服务器没有发送 `SETTINGS_WT_ENABLED`、`SETTINGS_H3_DATAGRAM` 或 `reset_stream_at` 传输参数时，调用以
+`http::protocol_error` 失败；状态码不是 2xx 时，
 以消息中包含该状态码的 `std::system_error(permission_denied)` 失败。
 
 ## 未实现的部分
@@ -175,11 +182,10 @@ QUIC 连接，等待服务器的 SETTINGS 后发送 CONNECT。`connect(transport
 |:--|:--|
 | 基于 HTTP/2 的 WebTransport（[draft-ietf-webtrans-http2](https://datatracker.ietf.org/doc/draft-ietf-webtrans-http2/)） | 它在一条 HTTP/2 流内以 `WT_STREAM` 胶囊复用多条流，自带强制的逐流和会话级流量控制（`WT_MAX_STREAM_DATA`、`WT_MAX_DATA`、`WT_MAX_STREAMS`）与重置：这是与 QUIC 并列的第二套流传输，不是现有扩展 CONNECT 和胶囊支持的延伸。以后的版本可以在同样的 `session` 和 `stream` 类型之下加入它。 |
 | WebTransport 流量控制和每条连接多个会话 | 只有连接池化才需要（draft 17 第 5 节）；PACE 不发送 `SETTINGS_WT_INITIAL_*`，所以流量控制保持关闭、相关胶囊被忽略，一条连接只承载一个会话。 |
-| `RESET_STREAM_AT` | PACE 的 QUIC 没有实现可靠流重置扩展及其 `reset_stream_at` 传输参数。因此 `stream::reset()` 在流头被确认后才使用 `RESET_STREAM`，使对端仍能知道该流属于哪个会话；流头之后写入的数据可能丢失，与任何重置相同。要求该传输参数的客户端（webtransport-go 的客户端）会拒绝 PACE 服务器。 |
 | 会话被接受之前缓冲数据报 | draft 17 为 SHOULD；PACE 丢弃它们，这是 RFC 9297 对任何数据报都允许的。 |
 
 ## 互通
 
 `tests/interop/webtransport_peers.py` 在 PACE 与实现 draft 16 的 [webtransport-go](https://github.com/quic-go/webtransport-go)
-v0.14.0 之间运行一个会话（协议协商、两个方向上的两种流、数据报、关闭代码和消息）。CI 中运行 PACE 客户端对其服务端。它的客户端
-要求 `reset_stream_at` 传输参数；去掉该检查后，它对 PACE 服务端同样通过（`--go-client`）。
+v0.14.0 之间运行一个会话（协议协商、两个方向上的两种流、数据报、使用 RESET_STREAM_AT 的流重置、关闭代码和消息），PACE 分别作为
+客户端和服务端。

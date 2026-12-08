@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """Run a WebTransport session between PACE and webtransport-go (tests/interop/webtransport_go).
 
-The PACE client always runs against the webtransport-go server. webtransport-go's client refuses servers that do
-not offer the reset_stream_at transport parameter, which PACE's QUIC does not implement yet, so the other direction
-runs only with --go-client and a webtransport-go build that skips that check.
+Both directions run: each client checks protocol negotiation, both stream kinds, datagrams, a stream reset with
+RESET_STREAM_AT (code 77) and the close code and message.
 """
 import argparse
 import selectors
@@ -35,11 +34,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("pace", type=Path)
     parser.add_argument("go", type=Path)
-    parser.add_argument("--go-client", action="store_true", help="also run the webtransport-go client")
     args = parser.parse_args()
     run(args.go.resolve(), args.pace.resolve())
-    if args.go_client:
-        run(args.pace.resolve(), args.go.resolve())
+    run(args.pace.resolve(), args.go.resolve())
 
 
 if __name__ == "__main__":

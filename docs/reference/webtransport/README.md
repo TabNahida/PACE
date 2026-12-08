@@ -99,6 +99,7 @@ connection that did not negotiate QUIC DATAGRAM frames does not offer WebTranspo
 | Extended CONNECT with `:protocol` `webtransport-h3` (or `webtransport`), no content | 400 |
 | The server offers WebTransport (`server_options::webtransport`) | 501 |
 | The client enabled HTTP Datagrams (`SETTINGS_H3_DATAGRAM`) | 400 |
+| The client sent the `reset_stream_at` transport parameter (without it its sessions are malformed, section 3.1) | 400 |
 | `Origin`, when present: `check_origin`, or by default `https://` with the request's own authority | 403 |
 | `authorize`, when set | 403 |
 | Fewer than `max_sessions` sessions run in every copy of the handler | 429 |
@@ -159,6 +160,13 @@ bits; PACE maps them into HTTP/3's `WT_APPLICATION_ERROR` range (skipping the re
 `0x1f * N + 0x21`) and back, and `peer_reset()` is empty for a code outside that range. Destroying an unfinished
 stream resets it with code 0; after `finish_write()` the data still reaches the peer.
 
+`reset(code)` sends RESET_STREAM_AT (draft-ietf-quic-reliable-stream-reset) with a Reliable Size that covers the
+stream header, as section 4.4 requires: the peer always learns which session the stream belonged to, also when the
+header is lost and retransmitted, while data written after the header may be discarded. A received reset that ends a
+stream right after its header reads as a reset, not as its end. Sessions require the `reset_stream_at` transport
+parameter from the peer, which PACE's QUIC always sends; should it be missing anyway, a reset waits until the header
+has been acknowledged and then sends RESET_STREAM.
+
 Up to 64 streams the peer opened wait for `accept_stream()`; later ones are reset with `WT_BUFFERED_STREAM_REJECTED`.
 Streams that arrive before their session's CONNECT (16 per connection, for at most 5 s) are buffered and reset with
 `WT_BUFFERED_STREAM_REJECTED` beyond that; a stream for a session that has ended, or whose session ID lies beyond the
@@ -180,7 +188,8 @@ connection and closes it when it ends.
 | `protocols` | Offered in `WT-Available-Protocols`; a `WT-Protocol` outside this list fails the call |
 | `headers` | Extra request fields, such as `Origin` or `Authorization` |
 
-A server without `SETTINGS_WT_ENABLED` or `SETTINGS_H3_DATAGRAM` fails the call with `http::protocol_error`; a status
+A server without `SETTINGS_WT_ENABLED`, `SETTINGS_H3_DATAGRAM` or the `reset_stream_at` transport parameter fails the
+call with `http::protocol_error`; a status
 other than 2xx with `std::system_error(permission_denied)` whose message names the status.
 
 ## Not implemented
@@ -189,13 +198,11 @@ other than 2xx with `std::system_error(permission_denied)` whose message names t
 |:--|:--|
 | WebTransport over HTTP/2 ([draft-ietf-webtrans-http2](https://datatracker.ietf.org/doc/draft-ietf-webtrans-http2/)) | It multiplexes streams inside one HTTP/2 stream as `WT_STREAM` capsules, with its own per-stream and session flow control (`WT_MAX_STREAM_DATA`, `WT_MAX_DATA`, `WT_MAX_STREAMS`) and resets, all mandatory: a second stream transport beside QUIC, not an extension of the existing extended CONNECT and capsule support. A later release can add it behind the same `session` and `stream` types. |
 | WebTransport flow control and several sessions per connection | Needed only for pooling (draft 17 section 5); PACE sends no `SETTINGS_WT_INITIAL_*`, so flow control stays disabled and its capsules are ignored, and a connection carries one session. |
-| `RESET_STREAM_AT` | PACE's QUIC does not implement the reliable stream reset extension or its `reset_stream_at` transport parameter. `stream::reset()` therefore uses `RESET_STREAM` once the stream header has been acknowledged, so that the peer still learns which session the stream belonged to; data written after the header can be lost, as with any reset. Clients that require the transport parameter (webtransport-go's) refuse PACE servers. |
 | Buffering datagrams before a session is accepted | Draft 17 says SHOULD; PACE drops them, as RFC 9297 allows for any datagram. |
 
 ## Interoperability
 
 `tests/interop/webtransport_peers.py` runs a session (protocol negotiation, both stream kinds in both directions,
-datagrams, close code and message) between PACE and [webtransport-go](https://github.com/quic-go/webtransport-go)
-v0.14.0, which implements draft 16. The PACE client runs against its server in CI. Its client requires the
-`reset_stream_at` transport parameter; with that check removed it also passes against the PACE server
-(`--go-client`).
+datagrams, a stream reset with RESET_STREAM_AT, close code and message) between PACE and
+[webtransport-go](https://github.com/quic-go/webtransport-go) v0.14.0, which implements draft 16, with PACE as the
+client and as the server.

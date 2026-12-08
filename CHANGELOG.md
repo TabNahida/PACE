@@ -93,8 +93,9 @@
   `webtransport::session` and `stream`, `accept_handler` for a `CONNECT` route of an HTTP/3 server that sets the new
   `http3::server_options::webtransport`, and `connect` for clients. Sessions carry bidirectional and unidirectional
   streams and datagrams, negotiate application protocols, check `Origin`, and close with `WT_CLOSE_SESSION` and
-  `WT_DRAIN_SESSION`; stream reset codes map to the `WT_APPLICATION_ERROR` range. WebTransport over HTTP/2 and
-  WebTransport flow control are not implemented.
+  `WT_DRAIN_SESSION`; stream reset codes map to the `WT_APPLICATION_ERROR` range, and resets use RESET_STREAM_AT
+  so that the stream header stays reliable. Sessions require the peer's `reset_stream_at` transport parameter.
+  WebTransport over HTTP/2 and WebTransport flow control are not implemented.
 - CONNECT-IP (RFC 9484) in the proxy module: `proxy::chain::connect_ip` opens an `ip_tunnel` through an
   `https://` (HTTP/2, HTTP/1.1) or `masque://` (HTTP/3) proxy, and the `proxy::connect_ip` handler serves tunnels
   to an application callback. Tunnels exchange `ADDRESS_ASSIGN`, `ADDRESS_REQUEST` and `ROUTE_ADVERTISEMENT`,

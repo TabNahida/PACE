@@ -326,6 +326,7 @@ struct session
         {
             bridge->draining = true;
         }
+        bridge->reliable_reset = datagram_transport->reset_stream_at_supported();
         inbox.session_bridge = bridge;
         http::datagram_access::hold_capsules(inbox, webtransport_wire::session_capsule);
         const auto session = static_cast<std::uint64_t>(id);
@@ -2643,10 +2644,11 @@ static task<void> drive_pool_impl(
                             );
                             continue;
                         }
-                        // A WebTransport session needs the server's SETTINGS_WT_ENABLED and HTTP Datagrams (draft
-                        // 17 section 3.1).
+                        // A WebTransport session needs the server's SETTINGS_WT_ENABLED, HTTP Datagrams and the
+                        // reset_stream_at transport parameter (draft 17 section 3.1).
                         if (webtransport && webtransport_wire::is_protocol(job->outgoing.connect_protocol)
-                            && (!state.engine.webtransport() || !state.engine.datagrams()))
+                            && (!state.engine.webtransport() || !state.engine.datagrams()
+                                || !transport.reset_stream_at_supported()))
                         {
                             job->fail(
                                 std::make_exception_ptr(http::protocol_error("HTTP/3 peer did not enable WebTransport"))

@@ -39,6 +39,7 @@ task<std::string> read_all(wt::stream& stream)
 
 task<void> serve_session(wt::session& session)
 {
+    bool reset_seen = false;
     co_await with_task_group(
         [&](task_group& group) -> task<void>
         {
@@ -66,9 +67,19 @@ task<void> serve_session(wt::session& session)
                             co_return; // the session ended
                         }
                         (void)group.spawn(
-                            [&session, incoming]() -> task<void>
+                            [&session, incoming, &reset_seen]() -> task<void>
                             {
-                                const auto text = co_await read_all(*incoming);
+                                std::string text;
+                                try
+                                {
+                                    text = co_await read_all(*incoming);
+                                }
+                                catch (const std::system_error&)
+                                {
+                                    // A client stream reset with code 77 must reach this session.
+                                    reset_seen = reset_seen || incoming->peer_reset() == 77U;
+                                    co_return;
+                                }
                                 if (incoming->is_unidirectional())
                                 {
                                     auto reply = co_await session.open_stream(quic::stream_type::unidirectional);
@@ -94,6 +105,7 @@ task<void> serve_session(wt::session& session)
                 how.code == 42 && how.message == "done",
                 "session close: code " + std::to_string(how.code) + ", message \"" + how.message + "\""
             );
+            check(reset_seen, "the client's stream reset with code 77 did not arrive");
             group.cancel();
         }
     );
@@ -226,6 +238,10 @@ int run_client(const std::filesystem::path& certs, const std::string& address)
             check(!pushed->is_unidirectional() && co_await read_all(*pushed) == "from server", "server stream");
             co_await pushed->write_all(as_bytes("reply"));
             pushed->finish_write();
+            // A stream reset by the client: the server must still see its session and code.
+            auto doomed = co_await session.open_stream();
+            co_await doomed.write_all(as_bytes("reset me"));
+            doomed.reset(77);
             co_await io.sleep_for(200ms);
             co_await session.close(42, "done");
             (void)co_await with_deadline(deadline::after(2s), session.closed());

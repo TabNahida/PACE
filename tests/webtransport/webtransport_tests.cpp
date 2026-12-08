@@ -907,3 +907,152 @@ TEST_CASE("A WebTransport stream reset during a write still reaches the peer's s
         }
     );
 }
+
+namespace
+{
+// A UDP relay between a QUIC client and the fixture's listener that can drop everything the client sends.
+struct lossy_relay
+{
+    pace::udp::socket front, back;
+    pace::udp::endpoint server;
+    std::optional<pace::udp::endpoint> client;
+    bool drop = false;
+
+    lossy_relay(pace::io_context& io, pace::udp::endpoint target)
+        : front(pace::udp::bind(io, {"127.0.0.1", 0}))
+        , back(pace::udp::bind(io, {"127.0.0.1", 0}))
+        , server(std::move(target))
+    {
+    }
+
+    pace::task<void> upstream()
+    {
+        for (;;)
+        {
+            auto packet = co_await front.receive();
+            client = packet.sender;
+            if (!drop)
+            {
+                (void)co_await back.send(packet.data, server);
+            }
+        }
+    }
+
+    pace::task<void> downstream()
+    {
+        for (;;)
+        {
+            auto packet = co_await back.receive();
+            if (client)
+            {
+                (void)co_await front.send(packet.data, *client);
+            }
+        }
+    }
+};
+} // namespace
+
+TEST_CASE("A WebTransport stream reset while its header is lost still reaches the session with its code")
+{
+    fixture test;
+    pace::http::router routes;
+    std::optional<std::uint32_t> code;
+    std::string received;
+    routes.add(
+        "CONNECT",
+        "/reset",
+        wt::accept_handler(
+            [&](wt::session& session) -> pace::task<void>
+            {
+                auto stream = co_await session.accept_stream();
+                std::array<std::byte, 64> buffer{};
+                try
+                {
+                    while (const auto count = co_await stream.read_some(buffer))
+                    {
+                        received += pace::as_string_view(std::span(buffer).first(count));
+                    }
+                }
+                catch (const std::system_error&)
+                {
+                }
+                code = stream.peer_reset();
+                (void)co_await session.closed();
+            }
+        )
+    );
+    test.serve(std::move(routes));
+    lossy_relay relay(test.io, test.listener->local_endpoint());
+    test.io.spawn(relay.upstream());
+    test.io.spawn(relay.downstream());
+    test.run(
+        [&]() -> pace::task<void>
+        {
+            const auto url = "https://127.0.0.1:" + std::to_string(relay.front.local_endpoint().port) + "/reset";
+            auto session = co_await wt::connect(test.io, url, test.options());
+            // The stream header, the data and the first reset are all lost; the reset keeps the header reliable.
+            relay.drop = true;
+            auto stream = co_await session.open_stream();
+            co_await stream.write_all(bytes_of("lost data"));
+            stream.reset(7);
+            co_await test.io.sleep_for(100ms);
+            relay.drop = false;
+            while (!code)
+            {
+                co_await test.io.sleep_for(5ms);
+            }
+            CHECK(code == 7U);
+            // Only the header was reliable: the data written after it is not delivered.
+            CHECK(received.empty());
+            co_await session.close();
+        }
+    );
+}
+
+TEST_CASE("A WebTransport stream reset right after its header reads as a reset, not as its end")
+{
+    fixture test;
+    pace::http::router routes;
+    std::optional<std::uint32_t> code;
+    bool threw = false;
+    routes.add(
+        "CONNECT",
+        "/reset",
+        wt::accept_handler(
+            [&](wt::session& session) -> pace::task<void>
+            {
+                auto stream = co_await session.accept_stream();
+                std::array<std::byte, 64> buffer{};
+                try
+                {
+                    while (co_await stream.read_some(buffer))
+                    {
+                    }
+                }
+                catch (const std::system_error&)
+                {
+                    threw = true;
+                }
+                code = stream.peer_reset();
+                (void)co_await session.closed();
+            }
+        )
+    );
+    test.serve(std::move(routes));
+    test.run(
+        [&]() -> pace::task<void>
+        {
+            auto session = co_await wt::connect(test.io, test.url("/reset"), test.options());
+            // Nothing follows the header: the reset's final size equals its Reliable Size.
+            auto stream = co_await session.open_stream(pace::quic::stream_type::unidirectional);
+            stream.reset(11);
+            while (!code)
+            {
+                co_await test.io.sleep_for(5ms);
+            }
+            CHECK(threw);
+            CHECK(code == 11U);
+            co_await session.close();
+        }
+    );
+}

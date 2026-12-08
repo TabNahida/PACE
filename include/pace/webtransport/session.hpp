@@ -67,9 +67,10 @@ public:
     task<void> shutdown_write();
     /// Ends the sending direction in order (QUIC FIN); the receiving direction stays usable.
     void finish_write();
-    /// Abandons the stream with application error code `code`: RESET_STREAM for the sending direction and
-    /// STOP_SENDING for the receiving one, each with the code mapped into HTTP/3's WT_APPLICATION_ERROR range.
-    /// Unacknowledged data is discarded. Does nothing on a moved-from or already reset stream.
+    /// Abandons the stream with application error code `code`: RESET_STREAM_AT for the sending direction, which still
+    /// delivers the stream header so that the peer knows the session, and STOP_SENDING for the receiving one, each with
+    /// the code mapped into HTTP/3's WT_APPLICATION_ERROR range. Data after the header that the peer has not
+    /// acknowledged is discarded. Does nothing on a moved-from or already reset stream.
     void reset(std::uint32_t code = 0) noexcept;
     /// Asks the peer to stop sending (STOP_SENDING with `code`); later reads fail.
     void stop_sending(std::uint32_t code = 0);

@@ -41,13 +41,16 @@ struct stream::state : std::enable_shared_from_this<stream::state>
     bool read_done = false, write_done = false;
     // The header of a stream this side opened, and every byte written on it so far.
     std::uint64_t header_size = 0, written = 0;
+    // The peer advertised reset_stream_at.
+    bool reliable_reset = false;
 
-    state(quic::stream value, std::string bytes, bool fin, std::uint64_t header = 0)
+    state(quic::stream value, std::string bytes, bool fin, std::uint64_t header = 0, bool reliable = false)
         : transport(std::move(value))
         , prefix(std::move(bytes))
         , prefix_fin(fin)
         , header_size(header)
         , written(header)
+        , reliable_reset(reliable)
     {
         if (transport.is_unidirectional())
         {
@@ -64,7 +67,10 @@ struct stream::state : std::enable_shared_from_this<stream::state>
         {
             if (!write_done)
             {
-                transport.reset(wire::to_http3_error(0));
+                if (!reset_reliably(wire::to_http3_error(0), !read_done))
+                {
+                    transport.reset(wire::to_http3_error(0));
+                }
             }
             else if (!read_done)
             {
@@ -87,15 +93,18 @@ struct stream::state : std::enable_shared_from_this<stream::state>
         return pending <= written && written - pending >= header_size;
     }
 
-    // Resets the stream. Draft 17 section 4.4 wants RESET_STREAM_AT with a reliable size that covers the header, so
-    // that the peer learns which session a reset stream belonged to; PACE's QUIC has only RESET_STREAM, so a stream
-    // whose header may still be unacknowledged is reset (both directions) once it is acknowledged.
-    // TODO(RESET_STREAM_AT): once QUIC implements draft-ietf-quic-reliable-stream-reset and negotiates its
-    // reset_stream_at transport parameter, send RESET_STREAM_AT with a reliable size of header_size here instead of
-    // waiting, and advertise the parameter so that clients that require it (webtransport-go) accept PACE servers.
+    // Resets the stream. Draft 17 section 4.4 resets with RESET_STREAM_AT and a Reliable Size that covers the header,
+    // so that the peer learns which session a reset stream belonged to, and stops the receiving direction. Should
+    // the peer lack reset_stream_at (sessions require it, so only a defensive path), a stream whose header may still
+    // be unacknowledged is reset with RESET_STREAM once it is acknowledged.
     void abandon(std::uint64_t code, bool keep_header = true) noexcept
     {
+        const bool reading = !read_done;
         read_done = write_done = true;
+        if (reset_reliably(code, reading))
+        {
+            return;
+        }
         try
         {
             if (keep_header && header_size && transport.is_local() && !header_acknowledged())
@@ -108,6 +117,29 @@ struct stream::state : std::enable_shared_from_this<stream::state>
         {
         }
         transport.reset(code);
+    }
+
+    // RESET_STREAM_AT keeping the header of a stream this side opened, and STOP_SENDING for a receiving direction
+    // still in use; false when that is not possible and a plain reset is needed.
+    bool reset_reliably(std::uint64_t code, bool reading) noexcept
+    {
+        if (!header_size || !transport.is_local() || !reliable_reset)
+        {
+            return false;
+        }
+        try
+        {
+            transport.reset_at(code, header_size);
+            if (reading && !transport.is_unidirectional())
+            {
+                (void)quic::detail::driver::stop_read(transport, code);
+            }
+            return true;
+        }
+        catch (const std::exception&)
+        {
+            return false;
+        }
     }
 
     static task<void> reset_after_header(std::shared_ptr<state> self, std::uint64_t code)
@@ -199,6 +231,11 @@ task<std::size_t> stream::read_some(std::span<std::byte> buffer)
     }
     if (current->prefix_fin)
     {
+        // A RESET_STREAM_AT whose Reliable Size HTTP/3 already read also ends the stream there: a reset, not FIN.
+        if (current->transport.peer_reset())
+        {
+            throw std::system_error(std::make_error_code(std::errc::operation_canceled), "WebTransport stream reset");
+        }
         current->read_done = true;
         co_return 0;
     }
@@ -487,7 +524,13 @@ struct session::state : std::enable_shared_from_this<session::state>
 
     stream adopt(quic::stream transport, std::string prefix, bool fin, std::uint64_t header = 0)
     {
-        auto created = std::make_shared<stream_access::state>(std::move(transport), std::move(prefix), fin, header);
+        auto created = std::make_shared<stream_access::state>(
+            std::move(transport),
+            std::move(prefix),
+            fin,
+            header,
+            bridge && bridge->reliable_reset
+        );
         std::erase_if(streams, [](const auto& weak) { return weak.expired(); });
         streams.push_back(created);
         return stream_access::make(std::move(created));
@@ -914,6 +957,11 @@ task<void> serve(std::shared_ptr<server_state> server, http::request incoming, h
     }
     // The client must have enabled HTTP Datagrams (section 3.1).
     if (!inbox->quic_limit || !inbox->quic_limit())
+    {
+        co_return co_await reject(writer, 400);
+    }
+    // Without the client's reset_stream_at transport parameter its sessions are malformed (section 3.1).
+    if (!std::static_pointer_cast<bridge_type>(inbox->session_bridge)->reliable_reset)
     {
         co_return co_await reject(writer, 400);
     }
