@@ -1,3 +1,4 @@
+#include <pace/runtime/operation.hpp>
 #include <pace/websocket/stream.hpp>
 #include "support/pace_test.hpp"
 #include "support/relay_exchange.hpp"
@@ -5,6 +6,7 @@
 #include <array>
 #include <chrono>
 #include <filesystem>
+#include <thread>
 
 using namespace std::chrono_literals;
 namespace ws = pace::websocket;
@@ -1079,6 +1081,132 @@ void echo_exchange()
     io.spawn(echo_client(listener.local_endpoint(), done));
     io.run();
     require(done.count == 2, "echo exchange incomplete");
+}
+
+// A server keeps no recycled storage of a binary echo; the next one is whole in its read-ahead and followed by one
+// byte of the frame after it, which must survive the read-ahead's replacement by that storage.
+pace::task<void> adopted_server(pace::tcp::listener& listener, completion& done)
+{
+    ws::stream socket(co_await listener.accept(), ws::role::server);
+    co_await socket.accept();
+    while (auto value = co_await socket.receive())
+    {
+        co_await socket.send(std::move(*value));
+    }
+    done.finish();
+}
+
+pace::task<void> adopted_raw_client(pace::io_context& io, pace::tcp::endpoint endpoint, completion& done)
+{
+    pace::tcp::stream socket(io);
+    co_await socket.connect(std::move(endpoint));
+    co_await socket.write_all(pace::as_bytes(request));
+    std::string pending;
+    (void)co_await read_head(socket, pending);
+    // Copied out of the initial read-ahead into storage of the read-ahead's size, which the echo leaves as a spare.
+    const auto first = boundary_payload(6000);
+    co_await socket.write_all(pace::as_bytes(frame(2, first)));
+    auto echoed = co_await read_frame(socket, pending, false);
+    require(echoed.first == 0x82 && echoed.second == first, "first binary echo changed");
+    // Adopted, with the first byte of the next frame's header carried into the spare that replaces the read-ahead.
+    const auto second = boundary_payload(6001);
+    const auto next = frame(1, "after the adopted frame");
+    co_await socket.write_all(pace::as_bytes(frame(2, second) + next.substr(0, 1)));
+    echoed = co_await read_frame(socket, pending, false);
+    require(echoed.first == 0x82 && echoed.second == second, "adopted binary echo changed");
+    co_await io.sleep_for(5ms);
+    co_await socket.write_all(pace::as_bytes(std::string_view(next).substr(1)));
+    echoed = co_await read_frame(socket, pending, false);
+    require(echoed.first == 0x81 && echoed.second == "after the adopted frame", "frame after the adopted one lost");
+    co_await socket.write_all(pace::as_bytes(frame(8, std::string("\x03\xE8", 2))));
+    require((co_await read_frame(socket, pending, false)).first == 0x88, "close reply missing after adoption");
+    socket.close();
+    done.finish();
+}
+
+TEST_CASE("an adopted frame hands the bytes after it to the recycled read-ahead")
+{
+    pace::io_context io;
+    pace::tcp::listener listener(io, {"127.0.0.1", 0});
+    completion done{io};
+    io.spawn(adopted_server(listener, done));
+    io.spawn(adopted_raw_client(io, listener.local_endpoint(), done));
+    io.run();
+    require(done.count == 2, "adoption exchange incomplete");
+}
+
+// Fragments arrive faster than the server reads them, so its reads need no readiness wait; the deadline must still
+// end the receive.
+pace::task<void> flooding_client(pace::tcp::endpoint endpoint)
+{
+    pace::tcp::stream socket(pace::this_context());
+    co_await socket.connect(std::move(endpoint));
+    co_await socket.write_all(pace::as_bytes(request));
+    std::string pending;
+    (void)co_await read_head(socket, pending);
+    co_await socket.write_all(pace::as_bytes(frame(2, std::string(1024, 'a'), false)));
+    std::string burst;
+    for (int i = 0; i < 64; ++i)
+    {
+        burst += frame(0, std::string(1024, 'b'), false);
+    }
+    try
+    {
+        for (;;)
+        {
+            co_await socket.write_all(pace::as_bytes(burst));
+        }
+    }
+    catch (const std::system_error&) // NOLINT(bugprone-empty-catch): the server closes the connection
+    {
+    }
+    pace::this_context().stop();
+}
+
+pace::task<void> deadline_server(pace::tcp::listener& listener, std::error_code& outcome)
+{
+    ws::stream socket(
+        co_await listener.accept(),
+        ws::role::server,
+        {.max_frame_bytes = 1024, .max_message_bytes = std::size_t{256} * 1024 * 1024, .max_fragments = 1u << 20}
+    );
+    co_await socket.accept();
+    try
+    {
+        (void)co_await pace::with_deadline(pace::deadline::after(50ms), socket.receive());
+    }
+    catch (const ws::protocol_error& error)
+    {
+        outcome = std::make_error_code(std::errc::protocol_error);
+    }
+    catch (const std::system_error& error)
+    {
+        outcome = error.code();
+    }
+    socket.close();
+    listener.context().stop();
+}
+
+TEST_CASE("a deadline ends a receive while fragments keep arriving")
+{
+    pace::io_context io;
+    pace::tcp::listener listener(io, {"127.0.0.1", 0});
+    std::error_code outcome;
+    io.spawn(deadline_server(listener, outcome));
+    std::thread writer(
+        [endpoint = listener.local_endpoint()]
+        {
+            pace::io_context client;
+            client.spawn(flooding_client(endpoint));
+            client.run();
+        }
+    );
+    io.run();
+    writer.join();
+    require(
+        outcome == std::errc::timed_out || outcome == std::errc::operation_canceled,
+        "receive outlived its deadline while data kept arriving"
+    );
 }
 
 TEST_CASE("echoed messages of every size keep their bytes while their storage is reused")

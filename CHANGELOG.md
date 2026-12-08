@@ -77,11 +77,13 @@
 - WebSocket messages cost less to receive and send. A message that `send()` has written lends its storage to the
   next `receive()`, so an echo loop no longer allocates; an unfragmented binary frame of at least 4 KiB that is
   whole in the read-ahead (and fills at least half of it) becomes the received message's storage, unmasked as it
-  moves, instead of being copied out; masking uses 16-byte vector operations (SSE2, NEON); and frame headers are
-  checked outside the receive coroutine. Over TCP a stream reads and writes the socket from its own coroutine frame
-  instead of awaiting `tcp::stream::read_some` and `write_all`, which it still uses with io_uring and for the rest
-  of a frame that one send does not take. A stream keeps at most one spare buffer per message type, no larger than
-  its read-ahead (68 KiB at most). On Linux (epoll, one server thread) echo of 64-byte messages uses 15–20% fewer
+  moves, when such a spare can take the read-ahead's place, instead of being copied out; masking uses 16-byte
+  vector operations (SSE2, NEON); and frame headers are checked outside the receive coroutine. Over TCP a stream
+  reads and writes the socket from its own coroutine frame instead of awaiting `tcp::stream::read_some` and
+  `write_all`, which it still uses with io_uring and for the rest of a frame that one send does not take; it checks
+  the task's cancellation and deadline before each read and frame as before. A stream keeps at most one spare
+  buffer per message type, no larger than its read-ahead's wanted size (68 KiB at most), and drops spares above
+  8 KiB when the read-ahead shrinks back to that size. On Linux (epoll, one server thread) echo of 64-byte messages uses 15–20% fewer
   user cycles and 23–25% fewer instructions per message (about 2,250 cycles instead of 2,800 over 8 connections),
   echo of 16 KiB messages a third fewer of each, and round trips per second rise 1–3%.
 - Completion backends (io_uring, IOCP) track submitted socket operations in a per-descriptor list instead of a

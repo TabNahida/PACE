@@ -362,6 +362,30 @@ struct direct_write
 };
 #endif
 
+// The awaiting task's cancellation token, by reference into its promise; never suspends. The direct reads and
+// writes check it before each operation, as awaiting tcp::stream's own tasks does.
+struct current_token
+{
+    const cancellation_token* token = nullptr;
+
+    bool await_ready() const noexcept
+    {
+        return false;
+    }
+
+    template <class P>
+    bool await_suspend(std::coroutine_handle<P> waiting) noexcept
+    {
+        token = &waiting.promise().cancellation;
+        return false;
+    }
+
+    const cancellation_token& await_resume() const noexcept
+    {
+        return *token;
+    }
+};
+
 [[noreturn]] void invalid(const char* text, std::uint16_t code = 1002)
 {
     throw protocol_error(code, text);
@@ -785,7 +809,8 @@ struct basic_stream<Transport>::implementation
     // Read-ahead, allocated by the first read: a frame that fits is parsed from one read, header and payload.
     // A data frame that does not fit raises input_wanted, so the frames after it arrive in one read each; a
     // run of small data frames lowers it again. Payloads beyond the buffer are read into the message directly.
-    // Its size is its capacity.
+    // Its size is its capacity. It is a std::vector so that it can become a received message (adopt_input), which
+    // means that a reallocation, made only when input_wanted changes, zero-fills it.
     std::vector<std::byte> input;
     std::size_t input_wanted = initial_input, input_begin = 0, input_end = 0;
     unsigned small_frames = 0;
@@ -794,7 +819,8 @@ struct basic_stream<Transport>::implementation
     bool input_ready = true;
     std::array<char, largest_frame_header> frame_header{};
     // Storage of a message that send() has written, which the next receive() of that type fills instead of
-    // allocating: an echo loop then reuses one buffer. Kept only up to the read-ahead's wanted size.
+    // allocating: an echo loop then reuses one buffer. Kept only up to the read-ahead's wanted size, and released
+    // when that size shrinks back to initial_input.
     std::string spare_text;
     std::vector<std::byte> spare_binary;
     std::optional<std::uint16_t> close_code;
@@ -1245,10 +1271,21 @@ struct basic_stream<Transport>::implementation
             {
                 input_wanted = initial_input;
                 small_frames = 0;
+                // Spares follow the read-ahead back to its initial size.
+                if (spare_text.capacity() > initial_input)
+                {
+                    std::string().swap(spare_text);
+                }
+                if (spare_binary.capacity() > initial_input)
+                {
+                    std::vector<std::byte>().swap(spare_binary);
+                }
             }
-            // The message keeps the buffer's capacity, so only a payload that fills at least half of it is adopted.
-            if (frame.opcode == 2 && frame.final && size >= adopt_payload && size >= input.size() / 2
-                && buffered() >= size)
+            // The message keeps the buffer's capacity, so only a payload that fills at least half of it is adopted,
+            // and only when a spare can replace the buffer without allocating.
+            const bool adoptable =
+                frame.opcode == 2 && frame.final && size >= adopt_payload && size >= input.size() / 2;
+            if (adoptable && buffered() >= size && spare_binary.capacity() >= input.size())
             {
                 ready = size;
                 return adopt_input(frame, result);
@@ -1259,7 +1296,14 @@ struct basic_stream<Transport>::implementation
             }
             else if (frame.opcode == 2)
             {
-                result.payload.template emplace<std::vector<std::byte>>(std::exchange(spare_binary, {})).clear();
+                auto& data = result.payload.template emplace<std::vector<std::byte>>(std::exchange(spare_binary, {}));
+                data.clear();
+                // A message that could have been adopted gets the read-ahead's capacity, so that once sent it can
+                // replace the read-ahead.
+                if (adoptable)
+                {
+                    data.reserve(input.size());
+                }
             }
         }
         ready = std::min(size, buffered());
@@ -1277,12 +1321,16 @@ struct basic_stream<Transport>::implementation
     }
 
     // Makes the read-ahead, which holds the whole payload of the unfragmented binary `frame`, the storage of
-    // `result`: the payload moves to the buffer's front (unmasked on the way), and the spare message buffer (or a
-    // new one) becomes the read-ahead with the bytes that followed the frame. Saves copying the payload out of the
-    // read-ahead; for an echo the two buffers alternate without allocating.
+    // `result`: the payload moves to the buffer's front (unmasked on the way), and the spare message buffer, at
+    // least as large, becomes the read-ahead with the bytes that followed the frame. Saves copying the payload out
+    // of the read-ahead; for an echo the two buffers alternate without allocating.
     char* adopt_input(frame_info& frame, message& result)
     {
         const auto size = frame.size;
+        // The spare has the capacity, so this fills only past its old size (the previous message's payload) and
+        // does not allocate.
+        auto next = std::exchange(spare_binary, {});
+        next.resize(input.size());
         auto* const data = input_data();
         if (frame.masked)
         {
@@ -1295,15 +1343,6 @@ struct basic_stream<Transport>::implementation
         }
         // The payload moved toward the front, so the bytes after it are intact.
         const auto rest = input_end - input_begin - size;
-        auto next = std::exchange(spare_binary, {});
-        if (next.capacity() < input.size())
-        {
-            next = std::vector<std::byte>(input.size());
-        }
-        else
-        {
-            next.resize(input.size());
-        }
         if (rest != 0)
         {
             std::memcpy(next.data(), data + input_begin + size, rest);
@@ -1350,6 +1389,7 @@ struct basic_stream<Transport>::implementation
         }
         std::exception_ptr failure;
         std::uint16_t code = 0;
+        const auto& cancellation = co_await current_token{};
         try
         {
             message result;
@@ -1362,6 +1402,7 @@ struct basic_stream<Transport>::implementation
                 {
                     while (buffered() < need)
                     {
+                        cancellation.throw_if_cancelled();
                         received(co_await read_input(wire, read_space()));
                     }
                 }
@@ -1382,6 +1423,7 @@ struct basic_stream<Transport>::implementation
                         // A large remainder is read into the payload directly. A read through the buffer also takes
                         // what follows this frame, and a short one shows the transport that its input is drained.
                         const bool direct = size - offset >= std::max(input.size(), input_wanted);
+                        cancellation.throw_if_cancelled();
                         const auto count = co_await read_input(
                             wire,
                             direct ? as_writable_bytes(std::span<char>(payload + offset, size - offset)) : read_space()
@@ -1796,10 +1838,12 @@ task<void> basic_stream<T>::send(message value, std::size_t fragment_bytes)
         {
             throw std::invalid_argument("outgoing WebSocket fragment limit exceeded");
         }
+        const auto& cancellation = co_await current_token{};
         std::size_t offset = 0;
         do
         {
             const auto count = std::min(chunk, data.size() - offset);
+            cancellation.throw_if_cancelled();
             co_await p
                 .frame(offset == 0 ? (text ? 1 : 2) : 0, data.substr(offset, count), offset + count == data.size());
             offset += count;
