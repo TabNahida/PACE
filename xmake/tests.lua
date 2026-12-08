@@ -243,10 +243,23 @@ if has_config("tests") and has_config("http3") and not is_plat("windows") then
 end
 
 
+if has_config("tests") and has_config("http3") and has_config("webtransport") then
+    target("pace_webtransport_peer")
+        set_kind("binary")
+        add_files(path.join(pace_root, "tests/interop/webtransport_peer.cpp"))
+        add_deps("pace")
+    target_end()
+end
+
 if has_config("tests") and has_config("http3") and (has_config("proxy") or has_config("socks5_gssapi")) then
     target("pace_masque_peer")
         set_kind("binary")
         add_files(path.join(pace_root, "tests/interop/masque_peer.cpp"))
         add_deps("pace_proxy")
+    target_end()
+    target("pace_connect_ip_peer")
+        set_kind("binary")
+        add_files(path.join(pace_root, "tests/interop/connect_ip_peer.cpp"))
+        add_deps("pace")
     target_end()
 end

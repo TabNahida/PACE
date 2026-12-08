@@ -283,6 +283,7 @@ struct session::state : std::enable_shared_from_this<session::state>
         , events(context, 1)
         , ended_signal(context, 1)
         , finished_signal(context, 1)
+        , released_signal(context, 1)
     {
     }
 
@@ -309,8 +310,9 @@ struct session::state : std::enable_shared_from_this<session::state>
     // A client's connection, which the session owns.
     std::shared_ptr<http3::connection> connection;
     std::vector<std::weak_ptr<stream_access::state>> streams;
-    // Wakes the pump; closed() waits on ended_signal, the server's close on finished_signal.
-    channel<bool> events, ended_signal, finished_signal;
+    // Wakes the pump; closed() waits on ended_signal (and on a client, released_signal, closed when the pump has
+    // closed the connection); waiting for the peer's end of the CONNECT stream uses finished_signal.
+    channel<bool> events, ended_signal, finished_signal, released_signal;
     close_info reason;
     bool ended = false, peer_closed = false, peer_draining = false, write_finished = false, connect_done = false;
 
@@ -452,9 +454,15 @@ struct session::state : std::enable_shared_from_this<session::state>
     }
 
     // Ends this side of the CONNECT stream after the session ended.
+    // Whether the peer still reads the CONNECT stream.
+    [[nodiscard]] bool writable() const noexcept
+    {
+        return tunnel && !(bridge && bridge->output_stopped);
+    }
+
     task<void> finish_write()
     {
-        if (std::exchange(write_finished, true) || !tunnel)
+        if (std::exchange(write_finished, true) || !writable())
         {
             co_return;
         }
@@ -476,7 +484,10 @@ struct session::state : std::enable_shared_from_this<session::state>
         auto value = wire::encode_close(code, message);
         try
         {
-            co_await http::datagram_access::send_capsule(*tunnel, wire::close_session, value);
+            if (writable())
+            {
+                co_await http::datagram_access::send_capsule(*tunnel, wire::close_session, value);
+            }
         }
         catch (const std::system_error&) // NOLINT(bugprone-empty-catch): the session ends either way
         {
@@ -499,13 +510,27 @@ struct session::state : std::enable_shared_from_this<session::state>
         co_await self->finish_write();
         if (self->connection)
         {
+            // A client owns its connection: let the peer end the CONNECT stream, then close in order.
             try
             {
+                co_await with_deadline(deadline::after(std::chrono::seconds(1)), wait_connect_done(*self));
                 co_await with_deadline(deadline::after(std::chrono::seconds(1)), self->connection->close_gracefully());
             }
             catch (const std::exception&)
             {
                 self->connection->close();
+            }
+        }
+        self->released_signal.close();
+    }
+
+    static task<void> wait_connect_done(state& self)
+    {
+        while (!self.connect_done)
+        {
+            if (!co_await self.finished_signal.receive())
+            {
+                break;
             }
         }
     }
@@ -645,7 +670,10 @@ task<void> session::drain()
     {
         session_ended();
     }
-    co_await http::datagram_access::send_capsule(*current->tunnel, wire::drain_session, {});
+    if (current->writable())
+    {
+        co_await http::datagram_access::send_capsule(*current->tunnel, wire::drain_session, {});
+    }
 }
 
 bool session::draining() const noexcept
@@ -659,6 +687,13 @@ task<close_info> session::closed()
     while (!current->ended)
     {
         (void)co_await current->ended_signal.receive();
+    }
+    if (!current->server)
+    {
+        // A client session is done once its connection has closed.
+        while (co_await current->released_signal.receive())
+        {
+        }
     }
     co_return current->reason;
 }
@@ -749,13 +784,7 @@ task<void> reject(http::body_writer& writer, unsigned status)
 // Waits for the client to end its side of the CONNECT stream after this side closed the session.
 task<void> await_client_end(session_access::state& current)
 {
-    while (!current.connect_done)
-    {
-        if (!co_await current.finished_signal.receive())
-        {
-            break;
-        }
-    }
+    return session_access::state::wait_connect_done(current);
 }
 
 task<void> run_session(const server_state& server, session_access::state& current, session& accepted)

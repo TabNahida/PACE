@@ -1648,7 +1648,22 @@ struct session
             const bool unidentified = engine.webtransport() && !transport.stream.is_unidirectional()
                                       && !transport.stream.is_local() && !streams.contains(id) && input_state.readable
                                       && !transport.read_fin;
-            if (reset_code || (stop_code && !transport.stopped && !unidentified))
+            if (stop_code && !reset_code && !transport.stopped
+                && webtransport_sessions.contains(static_cast<std::uint64_t>(id)))
+            {
+                // On a WebTransport CONNECT stream STOP_SENDING only ends this side's output (draft 17 section 6):
+                // the capsules and FIN the peer still sends close the session in order.
+                transport.stopped = true;
+                consider_retirement(current);
+                engine.stop_output(id);
+                webtransport_sessions.at(static_cast<std::uint64_t>(id))->output_stopped = true;
+                if (auto found = streams.find(id); found != streams.end() && found->second.flow)
+                {
+                    found->second.flow->release_output();
+                }
+                progress = true;
+            }
+            else if (reset_code || (stop_code && !transport.stopped && !unidentified))
             {
                 engine.peer_reset(id);
                 const auto code = reset_code.value_or(stop_code.value_or(wire::request_cancelled));
@@ -2987,7 +3002,12 @@ struct connection::impl : http::pool_connection
         }
         if (datagrams)
         {
-            http::datagram_access::validate(*head, job->outgoing.connect_protocol != "connect-udp");
+            // CONNECT-UDP and WebTransport imply the Capsule Protocol; other upgrade tokens must say so.
+            const auto& protocol = job->outgoing.connect_protocol;
+            http::datagram_access::validate(
+                *head,
+                protocol != "connect-udp" && !webtransport_wire::is_protocol(protocol)
+            );
         }
         if (forwarded)
         {
@@ -3033,8 +3053,6 @@ struct connection::impl : http::pool_connection
         {
             co_return std::pair{std::move(head), std::optional<http::datagram_tunnel>{}};
         }
-        // WebTransport implies the Capsule Protocol; servers need not send Capsule-Protocol.
-        http::datagram_access::validate(head);
         co_return std::pair{std::move(head), std::optional{http::datagram_access::bind(std::move(*opened.first), opened.second)}};
     }
 

@@ -32,6 +32,8 @@
     {"name": "nghttp3", "version": "1.18.0", "source": "https://github.com/ngtcp2/nghttp3", "suite": ["curl-h3"], "phase": "P8", "notes": "Built independently for the curl peer."},
     {"name": "curl HTTP/3", "version": "8.17.0", "source": "https://curl.se/download/", "suite": ["curl-h3"], "phase": "P8"},
     {"name": "nginx QUIC", "version": "1.28.0", "source": "nginx Docker image", "suite": ["pace_quic_interop_endpoint"], "phase": "P8"},
-    {"name": "masque-go", "version": "v0.6.0", "source": "https://github.com/quic-go/masque-go", "suite": ["masque_peers.py"], "phase": "P8"}
+    {"name": "masque-go", "version": "v0.6.0", "source": "https://github.com/quic-go/masque-go", "suite": ["masque_peers.py"], "phase": "P8"},
+    {"name": "connect-ip-go", "version": "v0.8.0", "source": "https://github.com/quic-go/connect-ip-go", "suite": ["connect_ip_peers.py"], "phase": "1.1"},
+    {"name": "webtransport-go", "version": "v0.14.0", "source": "https://github.com/quic-go/webtransport-go", "suite": ["webtransport_peers.py"], "phase": "1.1", "notes": "Implements draft 16; PACE offers draft 17 and the compatible draft 15/16 setting. Its client requires the reset_stream_at transport parameter, so only the PACE client runs against it by default."}
   ]
 }

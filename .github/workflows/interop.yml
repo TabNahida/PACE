@@ -224,7 +224,10 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version: '1.26.0'
-          cache-dependency-path: tests/interop/masque_go/go.sum
+          cache-dependency-path: |
+            tests/interop/masque_go/go.sum
+            tests/interop/webtransport_go/go.sum
+            tests/interop/connect_ip_go/go.sum
       - name: Install pinned h3spec and build PACE HTTP/3 endpoints
         run: |
           mkdir -p "$RUNNER_TEMP/bin"
@@ -235,6 +238,8 @@ jobs:
           xmake f -P . -c -m release --http3=y --proxy=y --tests=y --examples=n -o build/h3-interop -y
           xmake build -P . -y pace_interop_server
           xmake build -P . -y pace_masque_peer
+          xmake build -P . -y pace_connect_ip_peer
+          xmake build -P . -y pace_webtransport_peer
           xmake build -P . -y pace_quic_interop_endpoint
       - name: Run all HTTP/3 h3spec cases with no skips
         run: python3 tests/interop/run_interop.py --build-dir build/h3-interop --suites h3spec --require h3spec
@@ -242,6 +247,14 @@ jobs:
         run: |
           (cd tests/interop/masque_go && go build -mod=readonly -o "$GITHUB_WORKSPACE/build/masque_go" .)
           python3 tests/interop/masque_peers.py build/h3-interop/linux/x86_64/release/pace_masque_peer build/masque_go
+      - name: Exchange CONNECT-IP packets with connect-ip-go in both directions
+        run: |
+          (cd tests/interop/connect_ip_go && go build -mod=readonly -o "$GITHUB_WORKSPACE/build/connect_ip_go" .)
+          python3 tests/interop/connect_ip_peers.py build/h3-interop/linux/x86_64/release/pace_connect_ip_peer build/connect_ip_go
+      - name: Run a WebTransport session from PACE against webtransport-go
+        run: |
+          (cd tests/interop/webtransport_go && go build -mod=readonly -o "$GITHUB_WORKSPACE/build/webtransport_go" .)
+          python3 tests/interop/webtransport_peers.py build/h3-interop/linux/x86_64/release/pace_webtransport_peer build/webtransport_go
       - uses: actions/checkout@v4
         with:
           repository: ngtcp2/nghttp3
