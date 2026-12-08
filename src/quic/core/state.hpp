@@ -1262,9 +1262,6 @@ struct connection_state
     void on_frame(frame_context&, const wire::paths_blocked_frame&);
     template <bool tracing>
     void on_frame(frame_context&, const wire::path_cids_blocked_frame&);
-    // One frame outside a packet, with no path.
-    template <bool tracing>
-    void handle(kind, const wire::frame&);
     template <bool tracing>
     bool send_packet(
         kind,

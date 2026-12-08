@@ -670,6 +670,7 @@ void endpoint::retain_terminal(const connection_state& c, buffer response)
     {
         ids.push_back(cid);
     }
+    auto expiry = terminal_expiry.end();
     try
     {
         for (const auto& id : ids)
@@ -678,7 +679,7 @@ void endpoint::retain_terminal(const connection_state& c, buffer response)
         }
         const auto expires = t->expires;
         const bool earliest = terminal_expiry.empty() || expires < terminal_expiry.begin()->first;
-        terminal_expiry.emplace(expires, std::pair{ids, t});
+        expiry = terminal_expiry.emplace(expires, std::pair{ids, t});
         if (earliest)
         {
             host->arm_endpoint(expires);
@@ -686,7 +687,11 @@ void endpoint::retain_terminal(const connection_state& c, buffer response)
     }
     catch (...)
     {
-        // No timer would ever remove the routes already entered.
+        // No timer would ever remove the routes already entered, and the route is not counted.
+        if (expiry != terminal_expiry.end())
+        {
+            terminal_expiry.erase(expiry);
+        }
         forget_terminal(ids, t);
         throw;
     }
@@ -964,6 +969,8 @@ void endpoint::dispatch(
                 {
                     return;
                 }
+                // The expiry is host time. tls::ticket_keys itself still reads std::chrono::steady_clock to rotate its
+                // keys and to purge used tokens, so a host's clock must stay close to the steady clock.
                 validated = tls::detail::ticket_keys_access::use_once(new_tokens, h.token, *new_token_expires);
             }
             auto source = handshake_source_of(peer);

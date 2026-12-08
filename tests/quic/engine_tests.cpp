@@ -512,6 +512,50 @@ TEST_CASE("endpoint-configured transforms frame UDP traffic before and after reb
     );
 }
 
+TEST_CASE("a client that closes and drops its connection answers the peer from its closing state")
+{
+    settings config;
+    // Without closing state the server would wait for this idle timeout and see no CONNECTION_CLOSE.
+    config.server_transport.idle_timeout = 3s;
+    auto left = std::make_shared<framing_counts>(), right = std::make_shared<framing_counts>();
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            quic::basic_listener<framed_policy> server(
+                io,
+                {"127.0.0.1", 0},
+                config.server,
+                quic::cid::random{},
+                framed_packets{0x21, right},
+                config.server_transport
+            );
+            std::optional<quic::basic_connection<framed_policy>> client;
+            client.emplace(io, config.client, framed_packets{0x21, left});
+            co_await client->connect(server.local_endpoint(), "localhost");
+            auto peer = co_await server.accept();
+            // The client's CONNECTION_CLOSE is lost in transit, and the application releases the connection.
+            left->drop_next = true;
+            client->close(7);
+            client.reset();
+            // The server's next packet reaches the closing client, which answers with its CONNECTION_CLOSE again. The
+            // closing state answers at most once a millisecond at first.
+            co_await io.sleep_for(5ms);
+            peer.send_datagram(pace::as_bytes("still there?"));
+            bool closed = false;
+            try
+            {
+                (void)co_await peer.receive_datagram();
+            }
+            catch (const std::system_error&)
+            {
+                closed = true;
+            }
+            CHECK(closed);
+            CHECK(peer.peer_application_error() == 7);
+        }
+    );
+}
+
 TEST_CASE("native DATAGRAM negotiates directional limits and preserves message boundaries under loss")
 {
     settings config;
@@ -2168,7 +2212,8 @@ TEST_CASE("QUIC PTO rebuilds a bundle after STOP_SENDING abandons one stream")
     auto& s = c.space(kind::application);
     REQUIRE(s.sent.size() == 1);
     REQUIRE(s.sent.at(0).content->parts.size() == 2);
-    c.handle<false>(kind::application, quic::wire::stop_sending_frame{.stream_id = 0});
+    frame_context context{kind::application};
+    c.on_frame<false>(context, quic::wire::stop_sending_frame{.stream_id = 0});
     REQUIRE(stopped->send_reset);
     REQUIRE(first->done);
     test.controller().window = c.flight;

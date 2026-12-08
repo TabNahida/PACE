@@ -346,6 +346,8 @@ public:
 
 private:
     friend class quic_node;
+    // Starts at the steady clock: Retry and NEW_TOKEN keys (tls::ticket_keys) read the real steady clock to rotate and
+    // to forget used tokens, so virtual time must start close to it.
     stamp now_ = core::clock::now();
     std::mt19937_64 random_;
     std::uint64_t order_{};

@@ -1,4 +1,4 @@
-<!-- source-hash: c8d47435c081 -->
+<!-- source-hash: 4d33d469e614 -->
 # QUIC
 
 [English](README.md) · [参考](../README.zh.md)
@@ -955,6 +955,7 @@ UDP 载荷；返回 false 会丢弃该包。连接或监听器的每个套接字
 `io::udp_socket` 即 `udp::socket`，由连接或监听器绑定并持有。其他套接字类型满足 `datagram_port` 的条件是：可由
 `io_context&` 和本地 `udp::endpoint` 构造，并提供返回 `task<udp::datagram>` 的 `receive_from(std::span<std::byte>)`、
 返回 `task<std::size_t>` 的 `send_to(std::span<const std::byte>, udp::endpoint)`、`local_endpoint()` 和 `close()`。
+`local_endpoint()` 只在构造后立即读取一次，因此届时就必须返回绑定的地址。
 
 ```cpp
 namespace pace::quic::io

@@ -569,15 +569,8 @@ void connection_state::on_frame(frame_context&, const wire::path_cids_blocked_fr
     path_cids_blocked(frame);
 }
 
-template <bool tracing>
-void connection_state::handle(kind level, const wire::frame& frame)
-{
-    frame_context context{level};
-    std::visit([&](const auto& typed) { receive_frame<tracing>(context, typed); }, frame);
-}
-
+// The engine tests hand a STOP_SENDING frame to the connection directly.
+template void connection_state::on_frame<false>(frame_context&, const wire::stop_sending_frame&);
 template void connection_state::frames<false>(kind, wire::plaintext, std::size_t, path_view);
 template void connection_state::frames<true>(kind, wire::plaintext, std::size_t, path_view);
-template void connection_state::handle<false>(kind, const wire::frame&);
-template void connection_state::handle<true>(kind, const wire::frame&);
 } // namespace pace::quic::detail

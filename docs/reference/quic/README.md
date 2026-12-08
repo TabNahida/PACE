@@ -1073,7 +1073,8 @@ listener holds its own copy.
 `io::udp_socket` is `udp::socket`, a socket the connection or listener binds and owns. Another socket type satisfies
 `datagram_port` when it can be constructed from an `io_context&` and a local `udp::endpoint` and has
 `receive_from(std::span<std::byte>)` returning `task<udp::datagram>`, `send_to(std::span<const std::byte>,
-udp::endpoint)` returning `task<std::size_t>`, `local_endpoint()` and `close()`.
+udp::endpoint)` returning `task<std::size_t>`, `local_endpoint()` and `close()`. `local_endpoint()` is read once,
+right after construction, so it must report the bound address by then.
 
 ```cpp
 namespace pace::quic::io

@@ -595,6 +595,7 @@ port_ref engine::bind(io_context& io, policy_factory& factory, udp::endpoint loc
 {
     auto binding = std::make_shared<socket_binding>(factory.socket(io, std::move(local), interface_index));
     auto port = std::make_shared<local_port>();
+    // Read once: the core never asks the socket again (documented for custom packet_io types).
     port->local = binding->local(binding->state.get());
     port->can_probe_mtu = binding->can_probe_mtu;
     port->batched = binding->native_udp != nullptr;
@@ -848,11 +849,14 @@ void engine::arm_endpoint(stamp deadline)
     }
     terminal_timer.cancel();
     terminal_deadline = deadline;
+    // The alarm holds the engine, as each closing route's timer did: a client whose application dropped the
+    // connection keeps its socket and closing state for three probe timeouts, to repeat a lost CONNECTION_CLOSE.
+    // close() cancels it.
     terminal_timer = io.call_at(
         deadline,
-        [weak = weak_from_this()]
+        [self = std::static_pointer_cast<engine>(shared_from_this())]
         {
-            if (auto self = std::static_pointer_cast<engine>(weak.lock()); self && self->open)
+            if (self->open)
             {
                 self->terminal_deadline = never;
                 self->on_timer();
