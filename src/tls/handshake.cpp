@@ -287,6 +287,25 @@ std::size_t uniform(std::size_t bound)
         }
     }
 }
+
+// A server's pending post-handshake client authentication. It lives outside handshake13::implementation: Clang
+// with libstdc++ decides whether a class nested in the one that declares std::optional of it is default
+// constructible before its default member initializers are parsed, and then refuses optional::emplace().
+struct post_handshake_exchange
+{
+    enum class step
+    {
+        certificate,
+        certificate_verify,
+        finished
+    };
+
+    buffer context;
+    bool required = false;
+    step next = step::certificate;
+    crypto::certificate_chain chain;
+    crypto::detail::parsed_certificate leaf{nullptr, X509_free};
+};
 } // namespace
 
 struct handshake13::implementation
@@ -351,22 +370,6 @@ struct handshake13::implementation
     // Post-handshake client authentication over TCP (RFC 8446 section 4.6.2). `post_handshake_offered` records the
     // client's post_handshake_auth extension, sent or received. When both sides enable it, `post_handshake_base`
     // keeps the transcript hash through the client Finished, the base of every later exchange.
-    struct post_handshake_exchange
-    {
-        enum class step
-        {
-            certificate,
-            certificate_verify,
-            finished
-        };
-
-        buffer context;
-        bool required = false;
-        step next = step::certificate;
-        crypto::certificate_chain chain;
-        crypto::detail::parsed_certificate leaf{nullptr, X509_free};
-    };
-
     bool post_handshake_offered = false;
     std::optional<post_handshake_exchange> post_handshake;
     std::uint64_t post_handshake_requests = 0;
@@ -3069,9 +3072,8 @@ std::size_t handshake13::peer_message_limit(unsigned type) const noexcept
     // client sends comes near the ClientHello cap, and a client that has not authenticated may make it buffer no
     // more.
     const auto& exchange = impl_->post_handshake;
-    const bool requested =
-        impl_->state == phase::client_certificate
-        || (exchange && exchange->next == implementation::post_handshake_exchange::step::certificate);
+    const bool requested = impl_->state == phase::client_certificate
+                           || (exchange && exchange->next == post_handshake_exchange::step::certificate);
     return type == 11 && requested ? wire::handshake_size_limit : wire::hello_size_limit;
 }
 
@@ -3180,8 +3182,7 @@ bool handshake13::client_certificate_pending() const noexcept
 
 bool handshake13::client_certificate_answer_started() const noexcept
 {
-    return impl_ && impl_->post_handshake
-           && impl_->post_handshake->next != implementation::post_handshake_exchange::step::certificate;
+    return impl_ && impl_->post_handshake && impl_->post_handshake->next != post_handshake_exchange::step::certificate;
 }
 
 bool handshake13::peer_verified() const noexcept
