@@ -81,14 +81,21 @@ TLSFUZZER = (
     ("native_https", "test-tls13-empty-alert.py", [], {}),
     ("native_https", "test-tls13-finished.py", [], {
         f"padding - cipher TLS_AES_{bits}_GCM_SHA{sha}, pad_byte 0, pad_left 0, pad_right {size}":
-            "PACE rejects a handshake message over its 2 MiB limit when the header arrives, while tlsfuzzer is "
-            "still sending 16 MiB, and tlsfuzzer's broken-pipe handling then misreads the close"
-        for bits, sha, size in ((128, 256, 2**24 - 1 - 32), (256, 384, 2**24 - 1 - 48))
+            "PACE refuses a client Finished over its 128 KiB limit with decode_error when the header arrives and "
+            "closes at once (RFC 8446 section 6), while tlsfuzzer is still sending the rest; tlsfuzzer's "
+            "broken-pipe handling then skips the expected alert and reads it as unexpected"
+        for bits, sha in ((128, 256), (256, 384))
+        for size in (0x20000, 0x30000, 2**24 - 1 - sha // 8)
     }),
     ("native_https", "test-tls13-finished-plaintext.py", [], {}),
     ("native_https", "test-tls13-invalid-ciphers.py", [], {}),
     ("native_https", "test-tls13-keyshare-omitted.py", [], {}),
-    ("native_https", "test-tls13-keyupdate.py", ["--coalescing"], {}),
+    ("native_https", "test-tls13-keyupdate.py", ["--coalescing"], {
+        "app data split, conversation with KeyUpdate msg":
+            "PACE answers update_requested before its next application data record, as RFC 8446 section 4.6.3 "
+            "requires, and the HTTP server writes nothing until the rest of the request, which the probe holds "
+            "back until it sees the answer",
+    }),
     ("native_https", "test-tls13-legacy-version.py", [], {}),
     ("native_https", "test-tls13-nociphers.py", [], {}),
     ("native_https", "test-tls13-pkcs-signature.py", [], {}),
