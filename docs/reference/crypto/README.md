@@ -62,6 +62,11 @@ while different objects are independent. Every context type (`hash_context`, `hm
 `ike_key_exchange`, `hpke`) is move-only. A moved-from context may only be destroyed or assigned to; any other call
 throws `std::logic_error`. `hash_context` and `hmac_context` accept any number of `update(bytes)` calls, including
 empty input. `finish()` returns the result and consumes the context. A provider update failure also consumes it.
+`hash_context::finish(output)` instead writes the digest to `output`, which must hold exactly the digest size
+(`std::invalid_argument` otherwise), and restarts the context for the next message, and `reset()` discards the input
+so far: one context then hashes message after message, a packet transform's per-datagram hash for example, without
+allocating a result or a new state. `digest(hash, message, output)` is the one-shot form; it computes BLAKE2 (on
+AWS-LC) and BLAKE3 on the stack.
 
 Outputs that act as keys (HMAC, HKDF, the TLS 1.2 PRF, PBKDF2, BLAKE3 key derivation, HPKE exports and key exchange
 secrets) are `secret_buffer`. MAC tags meant for the wire (`blake2s_mac_128`, `blake2s_mac_256`,
@@ -72,8 +77,8 @@ value is `[[nodiscard]]`, so an ignored verification result or a forgotten `fini
 
 | Operation | API |
 |:--|:--|
-| Digest size and one-shot digest | `hash_size(hash)` (32 for SHA-256 and the 256-bit hashes, 48 for SHA-384, 64 for SHA-512), `digest(hash, message)` |
-| Incremental digest | `hash_context(hash)` |
+| Digest size and one-shot digest | `hash_size(hash)` (32 for SHA-256 and the 256-bit hashes, 48 for SHA-384, 64 for SHA-512), `digest(hash, message)`, `digest(hash, message, output)` into caller storage |
+| Incremental digest | `hash_context(hash)`; `finish()`, or `finish(output)` and `reset()` to reuse the context |
 | HMAC | `hmac(hash, key, message)`, `hmac_context(hash, key)` |
 | Constant-time HMAC verification | `verify_hmac(hash, key, message, tag, expected_tag_size)` |
 | RFC 5869 derivation | `hkdf_extract(hash, salt, input)`, `hkdf_expand(hash, secret, info, size)` |

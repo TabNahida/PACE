@@ -25,6 +25,8 @@
   the handoff passes the mutex, or the signal, on; the context's stop and the destruction of the mutex or event
   resume waiters with `operation_canceled`. The SOCKS5 server's UDP association orders its sends with an
   `async_mutex`.
+- `crypto::digest(hash, message, output)` writes a digest into caller storage, and `hash_context::finish(output)` and
+  `reset()` reuse one context for message after message, so a per-packet hash allocates neither a result nor a state.
 - The SOCKS5 server comes apart for inbounds that route sessions themselves. `proxy::accept_request(tcp::stream,
   pre_read, auth, options)` (and an `any_stream` overload) negotiates and authenticates, reads the command within the
   handshake bounds and returns a `proxy::server_request`: the control stream, the command, the target exactly as sent,

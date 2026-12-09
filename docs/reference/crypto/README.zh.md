@@ -1,4 +1,4 @@
-<!-- source-hash: 5cfe27c7185a -->
+<!-- source-hash: f74949349041 -->
 # 密码学
 
 [English](README.md) · [参考](../README.zh.md)
@@ -57,7 +57,10 @@ QUIC 和 HTTP/3 也会启用它。`crypto = "openssl"`（OpenSSL 3.5）、`crypt
 （`hash_context`、`hmac_context`、`aead`、`xchacha20_poly1305`、`aes_block`、`aes_cbc`、`legacy::aes_cfb128`、
 `header_protection`、`key_exchange`、`ike_key_exchange`、`hpke`）都只能移动。被移走的上下文只能销毁或被赋值；
 其他调用会抛出 `std::logic_error`。`hash_context` 和 `hmac_context` 可多次调用 `update(bytes)`，也可以传入空输入。
-`finish()` 返回结果并消耗上下文。提供方的更新操作失败后，上下文也会失效。
+`finish()` 返回结果并消耗上下文。提供方的更新操作失败后，上下文也会失效。`hash_context::finish(output)` 则把摘要写入
+`output`（其长度必须恰好等于摘要长度，否则抛出 `std::invalid_argument`），并为下一条消息重新开始上下文；`reset()` 丢弃
+此前的输入。这样一个上下文可以逐条哈希消息，例如包变换对每个数据报计算的哈希，而无需分配结果或新的状态。
+`digest(hash, message, output)` 是对应的单次形式；它在栈上计算 BLAKE2（使用 AWS-LC 时）和 BLAKE3。
 
 用作密钥的输出（HMAC、HKDF、TLS 1.2 PRF、PBKDF2、BLAKE3 密钥派生、HPKE 导出以及密钥交换得到的共享密钥）是
 `secret_buffer`。在线路上传输的 MAC 标签（`blake2s_mac_128`、`blake2s_mac_256`、`legacy::hmac_sha1`）和摘要是普通的
@@ -67,8 +70,8 @@ QUIC 和 HTTP/3 也会启用它。`crypto = "openssl"`（OpenSSL 3.5）、`crypt
 
 | 操作 | API |
 |:--|:--|
-| 摘要长度和单次摘要 | `hash_size(hash)`（SHA-256 及其他 256 位哈希为 32，SHA-384 为 48，SHA-512 为 64）、`digest(hash, message)` |
-| 增量摘要 | `hash_context(hash)` |
+| 摘要长度和单次摘要 | `hash_size(hash)`（SHA-256 及其他 256 位哈希为 32，SHA-384 为 48，SHA-512 为 64）、`digest(hash, message)`、写入调用者存储的 `digest(hash, message, output)` |
+| 增量摘要 | `hash_context(hash)`；`finish()`，或用 `finish(output)` 和 `reset()` 重复使用上下文 |
 | HMAC | `hmac(hash, key, message)`、`hmac_context(hash, key)` |
 | 常量时间 HMAC 验证 | `verify_hmac(hash, key, message, tag, expected_tag_size)` |
 | RFC 5869 派生 | `hkdf_extract(hash, salt, input)`、`hkdf_expand(hash, secret, info, size)` |

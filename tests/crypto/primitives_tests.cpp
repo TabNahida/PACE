@@ -5,6 +5,7 @@
 #include "support/pace_test.hpp"
 
 #include <algorithm>
+#include <array>
 #include <climits>
 #include <concepts>
 #include <fstream>
@@ -97,6 +98,51 @@ TEST_CASE("SHA-512, legacy hashes and incremental digest and HMAC contexts")
     CHECK(std::ranges::equal(legacy::sha1(abc), expected_sha1));
     CHECK(std::ranges::equal(legacy::md5(abc), expected_md5));
     CHECK(std::ranges::equal(legacy::hmac_sha1(key, message), expected_hmac_sha1));
+}
+
+TEST_CASE("digests written to caller storage and reused hash contexts match the allocating digest")
+{
+    // A packet transform such as Salamander hashes a key and a per-packet salt for every datagram.
+    const auto key = as_bytes("password");
+    const auto first = sequence(8), second = sequence(1200);
+    for (const auto algorithm :
+         {hash::sha256, hash::sha384, hash::sha512, hash::blake2s_256, hash::blake2b_256, hash::blake3})
+    {
+        CAPTURE(static_cast<int>(algorithm));
+        const auto size = hash_size(algorithm);
+        std::array<std::byte, 64> storage{};
+        const auto output = std::span(storage).first(size);
+        digest(algorithm, second, output);
+        CHECK(std::ranges::equal(output, digest(algorithm, second)));
+        CHECK_THROWS_AS(digest(algorithm, second, std::span(storage).first(size - 1)), std::invalid_argument);
+
+        hash_context context(algorithm);
+        for (const auto* message : {&first, &second, &first})
+        {
+            context.update(key);
+            context.update(*message);
+            context.finish(output);
+            buffer joined(key.begin(), key.end());
+            joined.insert(joined.end(), message->begin(), message->end());
+            CHECK(std::ranges::equal(output, digest(algorithm, joined)));
+        }
+        context.update(second);
+        context.reset();
+        context.update(first);
+        context.finish(output);
+        CHECK(std::ranges::equal(output, digest(algorithm, first)));
+        CHECK_THROWS_AS(context.finish(std::span(storage).first(size + 1)), std::invalid_argument);
+        // The context survives a rejected output and still finishes the ordinary way.
+        context.update(first);
+        CHECK(context.finish() == digest(algorithm, first));
+        CHECK_THROWS_AS(context.reset(), std::logic_error);
+        CHECK_THROWS_AS(context.finish(output), std::logic_error);
+    }
+    auto sha1 = legacy::sha1_context();
+    std::array<std::byte, 20> sha1_output{};
+    sha1.update(as_bytes("abc"));
+    sha1.finish(sha1_output);
+    CHECK(std::ranges::equal(sha1_output, hex("a9993e364706816aba3e25717850c26c9cd0d89d")));
 }
 
 TEST_CASE("HKDF expands SHA-1, SHA-512 and BLAKE hashes and PBKDF2 preserves embedded zeroes")

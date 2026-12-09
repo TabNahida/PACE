@@ -136,6 +136,9 @@ enum class direction
 [[nodiscard]] std::size_t hash_size(hash algorithm);
 [[nodiscard]] std::size_t key_size(cipher algorithm);
 [[nodiscard]] std::vector<std::byte> digest(hash algorithm, std::span<const std::byte> message);
+/// One-shot digest written to `output`, which must hold exactly hash_size(algorithm) bytes (else
+/// std::invalid_argument). Returns no vector; BLAKE2 and BLAKE3 run on the stack.
+void digest(hash algorithm, std::span<const std::byte> message, std::span<std::byte> output);
 [[nodiscard]] secret_buffer hmac(hash algorithm, std::span<const std::byte> key, std::span<const std::byte> message);
 [[nodiscard]] secret_buffer hkdf_extract(
     hash algorithm,
@@ -181,6 +184,12 @@ public:
 
     void update(std::span<const std::byte> input);
     [[nodiscard]] std::vector<std::byte> finish();
+    /// Writes the digest of the input so far to `output`, which must hold exactly the digest size (else
+    /// std::invalid_argument), and restarts the context for a new message. Unlike finish(), it does not consume the
+    /// context, so one context hashes message after message without allocating a result or a new state.
+    void finish(std::span<std::byte> output);
+    /// Discards the input so far and restarts the context for a new message; also revives a consumed context.
+    void reset();
 
 private:
     enum class legacy_hash

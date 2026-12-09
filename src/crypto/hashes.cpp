@@ -202,22 +202,82 @@ struct hash_context::implementation
         );
     }
 
-    void init_evp(const EVP_MD* algorithm, [[maybe_unused]] bool variable_size = false)
+    void init_evp(const EVP_MD* algorithm, bool variable_size = false)
     {
-        auto& ctx = state.emplace<openssl::digest_ptr>(openssl::new_digest());
+        evp = algorithm;
+        variable = variable_size;
+        state.emplace<openssl::digest_ptr>(openssl::new_digest());
+        start_evp();
+    }
+
+    // Initializes the EVP context, again after a digest: it keeps its allocation.
+    void start_evp()
+    {
+        auto& ctx = std::get<openssl::digest_ptr>(state);
 #ifndef OPENSSL_IS_AWSLC
-        if (variable_size)
+        if (variable)
         {
             const OSSL_PARAM params[] = {
                 OSSL_PARAM_construct_size_t(OSSL_DIGEST_PARAM_SIZE, &size),
                 OSSL_PARAM_construct_end()
             };
-            check(EVP_DigestInit_ex2(ctx.get(), algorithm, params));
+            check(EVP_DigestInit_ex2(ctx.get(), evp, params));
             return;
         }
 #endif
-        check(EVP_DigestInit_ex(ctx.get(), algorithm, nullptr));
+        check(EVP_DigestInit_ex(ctx.get(), evp, nullptr));
     }
+
+    // Restarts the state for a new message.
+    void restart()
+    {
+        if (std::holds_alternative<openssl::digest_ptr>(state))
+        {
+            start_evp();
+            return;
+        }
+#ifdef OPENSSL_IS_AWSLC
+        if (auto* b2s = std::get_if<blake2s_state>(&state))
+        {
+            check(blake2s_init(b2s, size) == 0);
+            return;
+        }
+        if (auto* b2b = std::get_if<BLAKE2B_CTX>(&state))
+        {
+            BLAKE2B256_Init(b2b);
+            return;
+        }
+#endif
+        blake3_hasher_init(&std::get<blake3_hasher>(state));
+    }
+
+    // Writes the digest to `output`, which holds `size` bytes.
+    void finalize(std::byte* output)
+    {
+        if (auto* ctx = std::get_if<openssl::digest_ptr>(&state))
+        {
+            unsigned int written{};
+            check(EVP_DigestFinal_ex(ctx->get(), raw(output), &written));
+            check(written == size);
+            return;
+        }
+#ifdef OPENSSL_IS_AWSLC
+        if (auto* b2s = std::get_if<blake2s_state>(&state))
+        {
+            check(blake2s_final(b2s, output, size) == 0);
+            return;
+        }
+        if (auto* b2b = std::get_if<BLAKE2B_CTX>(&state))
+        {
+            BLAKE2B256_Final(raw(output), b2b);
+            return;
+        }
+#endif
+        blake3_hasher_finalize(&std::get<blake3_hasher>(state), raw(output), size);
+    }
+
+    const EVP_MD* evp = nullptr;
+    bool variable = false;
 };
 
 hash_context::hash_context(hash algorithm)
@@ -272,28 +332,31 @@ Output hash_context::finish_as()
     require_initialized(impl_ != nullptr);
     auto state = std::move(impl_);
     Output output(state->size);
-    if (auto* ctx = std::get_if<openssl::digest_ptr>(&state->state))
-    {
-        unsigned int written{};
-        check(EVP_DigestFinal_ex(ctx->get(), raw(output.data()), &written));
-        check(written == state->size);
-        return output;
-    }
-#ifdef OPENSSL_IS_AWSLC
-    if (auto* b2s = std::get_if<blake2s_state>(&state->state))
-    {
-        check(blake2s_final(b2s, output.data(), output.size()) == 0);
-    }
-    else if (auto* b2b = std::get_if<BLAKE2B_CTX>(&state->state))
-    {
-        BLAKE2B256_Final(raw(output.data()), b2b);
-    }
-    else
-#endif
-    {
-        blake3_hasher_finalize(&std::get<blake3_hasher>(state->state), raw(output.data()), output.size());
-    }
+    state->finalize(output.data());
     return output;
+}
+
+void hash_context::finish(std::span<std::byte> output)
+{
+    require_initialized(impl_ != nullptr);
+    if (output.size() != impl_->size)
+    {
+        throw std::invalid_argument("digest output size differs from the hash size");
+    }
+    update_context(
+        impl_,
+        [&](implementation& state)
+        {
+            state.finalize(output.data());
+            state.restart();
+        }
+    );
+}
+
+void hash_context::reset()
+{
+    require_initialized(impl_ != nullptr);
+    update_context(impl_, [](implementation& state) { state.restart(); });
 }
 
 buffer hash_context::finish()
@@ -401,6 +464,61 @@ buffer digest(hash algorithm, bytes message)
     hash_context context(algorithm);
     context.update(message);
     return context.finish();
+}
+
+void digest(hash algorithm, bytes message, std::span<std::byte> output)
+{
+    if (output.size() != hash_size(algorithm))
+    {
+        throw std::invalid_argument("digest output size differs from the hash size");
+    }
+    if (is_sha2(algorithm))
+    {
+        unsigned int size{};
+        check(
+            EVP_Digest(data(message), message.size(), raw(output.data()), &size, openssl::sha_md(algorithm), nullptr)
+        );
+        return;
+    }
+    switch (algorithm)
+    {
+        case hash::blake3:
+        {
+            blake3_hasher state{};
+            const cleanse guard({reinterpret_cast<std::byte*>(&state), sizeof(state)});
+            blake3_hasher_init(&state);
+            blake3_hasher_update(&state, data(message), message.size());
+            blake3_hasher_finalize(&state, raw(output.data()), output.size());
+            return;
+        }
+#ifdef OPENSSL_IS_AWSLC
+        case hash::blake2s_256:
+        {
+            blake2s_state state{};
+            const cleanse guard({reinterpret_cast<std::byte*>(&state), sizeof(state)});
+            check(blake2s_init(&state, output.size()) == 0);
+            check(blake2s_update(&state, data(message), message.size()) == 0);
+            check(blake2s_final(&state, output.data(), output.size()) == 0);
+            return;
+        }
+        case hash::blake2b_256:
+        {
+            BLAKE2B_CTX state{};
+            const cleanse guard({reinterpret_cast<std::byte*>(&state), sizeof(state)});
+            BLAKE2B256_Init(&state);
+            BLAKE2B256_Update(&state, data(message), message.size());
+            BLAKE2B256_Final(raw(output.data()), &state);
+            return;
+        }
+#endif
+        default:
+        {
+            hash_context context(algorithm);
+            context.update(message);
+            context.finish(output);
+            return;
+        }
+    }
 }
 
 secret_buffer hmac(hash algorithm, bytes key, bytes message)
