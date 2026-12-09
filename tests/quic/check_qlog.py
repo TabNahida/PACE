@@ -27,6 +27,23 @@ def schema_rules(directory):
         "[* $QuicFrame]", "[* any]")
 
 
+def merge_group_plugs(rules):
+    """Join the plugs of each group socket into one group of optional fields.
+
+    Two schemas that extend one event each add a plug, such as ACK Frequency's min_ack_delay and multipath's
+    initial_max_path_id for parameters_set. A record that uses both schemas carries both fields, which main-schema
+    section 8.2 allows, but pycddl matches all occurrences of `* $$socket` against one plug and rejects the other's
+    field. One plug with every field is what the main schema says the combination is equivalent to.
+    """
+    plug = re.compile(r"^\$\$([\w-]+) //= \(([^()]*)\)\n?", re.MULTILINE)
+    fields = {}
+    for name, group in plug.findall(rules):
+        fields.setdefault(name, []).append(group.strip())
+    rules = plug.sub("", rules)
+    merged = ("$$" + name + " //= (" + ",\n    ".join(groups) + ")" for name, groups in fields.items())
+    return rules + "\n" + "\n".join(merged) + "\n"
+
+
 def check_path_counters(events):
     """Reconstruct protected packet counts from this endpoint's trace, including handshake packets on path 0."""
     fields = ("packets_sent", "packets_received", "packets_lost", "bytes_sent", "bytes_received")
@@ -59,6 +76,8 @@ def check_path_counters(events):
 
 
 def validate(paths, rules, multipath=False, failover=False, path_limits=False):
+    rules = merge_group_plugs(rules)
+
     @functools.lru_cache(None)
     def validator(name):
         return Schema("record = " + name + "\n" + rules)
