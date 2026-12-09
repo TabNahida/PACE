@@ -177,6 +177,11 @@
 - HPACK sizes Huffman-decoded names and values to what they hold, so decoded fields take the memory the header
   limits count rather than up to twice that. QPACK, which shares the decoder, does the same for the entries its
   encoder stream inserts.
+- **Behaviour change:** a QUIC connection closes when its peer keeps it alive but never acknowledges a packet that
+  carries one frame (STREAM or CRYPTO data, or a control frame): once the frame has been declared lost 16 times,
+  over at least the idle timeout (30 s when it is shorter or empty) since its first loss, the connection closes with
+  NO_ERROR and its operations fail with `std::errc::timed_out`. Before, such a frame was retransmitted for as long
+  as the connection lived. A lossy path retransmits a frame within a round trip or two and does not reach the limit.
 
 ## 1.0.0 — 2026-12-08
 

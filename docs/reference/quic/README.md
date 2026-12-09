@@ -747,7 +747,12 @@ Coroutine members take no timeout parameter. Three limits apply:
   probe, for stream data, stream credit or a datagram) is bounded only by the enclosing boundary. Wrap the call in
   `with_deadline` or run it under `with_options`; expiry throws `std::errc::timed_out`.
 
-The idle timeout closes a connection whose peer stays silent; its pending operations then fail.
+The idle timeout closes a connection whose peer stays silent; its pending operations then fail. A peer that keeps
+the connection alive but never acknowledges a packet that carries a given frame (STREAM data, CRYPTO data or a
+control frame) cannot keep that frame in retransmission for good: once the frame has been declared lost 16 times,
+over at least the idle timeout (30 s when it is shorter or empty) since its first loss, the connection closes with
+NO_ERROR and its operations fail with `std::errc::timed_out`. On a lossy path loss detection retransmits a frame
+within a round trip or two, so it is all but never lost that often over that long.
 
 ```cpp
 using namespace std::chrono_literals;
@@ -1411,7 +1416,7 @@ The stream helpers of [`<pace/net/stream_io.hpp>`](../net/README.md#functions) (
 |:--|:--|
 | Invalid argument: malformed or oversized ALPN, empty or NUL-containing name, port 0, stream type, an invalid `transport_options` value (when the connection or listener is created), an unknown, validating or abandoned path ID, an invalid port-hopping schedule or QUIC-LB configuration | `std::invalid_argument` |
 | Overlapping operation of the same kind, call from another context, operation before the handshake, wrong stream direction, write after FIN, migration on a server, a second preferred address, a preferred address on a listener group's listener | `std::logic_error` |
-| Handshake timeout, path validation that gave up after three probe timeouts, enclosing deadline | `std::system_error` with `std::errc::timed_out` |
+| Handshake timeout, path validation that gave up after three probe timeouts, a frame the peer never acknowledged (see [Timeouts](#timeouts)), enclosing deadline | `std::system_error` with `std::errc::timed_out` |
 | Connection, listener or context closed or stopped; cancellation | `std::system_error` with `std::errc::operation_canceled` |
 | Peer closed the connection, idle timeout | `std::system_error` with `std::errc::connection_aborted` |
 | TLS or QUIC failure: untrusted or mismatched certificate, no common ALPN, a protocol violation, or a path that cannot carry a 1,200-byte datagram | `std::system_error` with `std::errc::protocol_error` |
@@ -1526,6 +1531,7 @@ once and moves its data to the others.
 | Connection IDs issued to the peer | Its `active_connection_id_limit`, at most 4; each retired one is replaced |
 | Closing connections a listener keeps state for | 4,096, each for three probe timeouts; then stateless resets |
 | Retry after a failed UDP send | 1 ms, doubling to 128 ms |
+| Losses of one frame before the connection closes | 16, over at least the idle timeout (at least 30 s) |
 | Initial stream limits (`initial_max_streams_bidi`, `_uni`) | 64 and 64 |
 | Advertised `min_ack_delay` / `max_ack_delay` | 1 ms / 25 ms |
 | Workers of a listener group | 1 to 256; its connection IDs are the policy's plus one octet |

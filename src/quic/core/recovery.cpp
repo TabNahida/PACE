@@ -335,6 +335,30 @@ micros connection_state::pto(bool app, std::uint32_t id) const
            + (app && confirmed ? micros(remote.ack_delay * 1000) : micros::zero());
 }
 
+micros connection_state::retransmission_period() const
+{
+    // As long as the idle timeout would wait for a silent peer (whose value can exceed a year), and at least the 30 s
+    // default of the idle timeout.
+    constexpr std::uint64_t year = std::uint64_t{366} * 24 * 3600 * 1000;
+    auto idle = local.idle ? local.idle : remote.idle;
+    if (remote.idle)
+    {
+        idle = std::min(idle, remote.idle);
+    }
+    return std::max(
+        {micros(std::chrono::seconds(30)), micros(std::chrono::milliseconds(std::min(idle, year))), 3 * pto(true)}
+    );
+}
+
+bool connection_state::retransmitted(transmission& frame, stamp now) const
+{
+    if (!frame.losses++)
+    {
+        frame.first_loss = now;
+    }
+    return frame.losses >= retransmission_limit && now - frame.first_loss >= retransmission_period();
+}
+
 namespace
 {
 bool can_retransmit(const item& content)
@@ -352,19 +376,24 @@ bool can_retransmit(const item& content)
     return true;
 }
 
-void retransmit(packet_space& s, const item& content)
+constexpr auto uncounted = [](const item&) {};
+
+// Requeues the frames of `content` that still need delivery, and calls `count` with each.
+template <class Count = decltype(uncounted)>
+void retransmit(packet_space& s, const item& content, const Count& count = uncounted)
 {
     if (content && !content->parts.empty())
     {
         // Requeue the parts in their original order, each on its own merits.
         for (const auto& part : std::views::reverse(content->parts))
         {
-            retransmit(s, part);
+            retransmit(s, part, count);
         }
         return;
     }
     if (can_retransmit(content))
     {
+        count(content);
         content->queued = true;
         s.pending.push_front(content);
     }
@@ -933,6 +962,7 @@ void connection_state::detect_loss(packet_space& s, stamp now, std::uint32_t id)
     }
     const auto delay = std::max(micros(1000), std::max(transport.latest, transport.srtt) * 9 / 8);
     const bool has_pending = !s.awaiting_send.empty() && s.awaiting_send.front() <= *s.largest_ack;
+    bool expired = false;
     for (auto it = s.sent.begin(); it != s.sent.end() && it->first <= *s.largest_ack;)
     {
         const auto pending = has_pending ? std::ranges::lower_bound(s.awaiting_send, it->first) : s.awaiting_send.end();
@@ -1015,8 +1045,16 @@ void connection_state::detect_loss(packet_space& s, stamp now, std::uint32_t id)
                 log->metrics(*this, id, p.time);
             }
         }
-        retransmit(id ? spaces[2] : s, p.content);
+        retransmit(
+            id ? spaces[2] : s,
+            p.content,
+            [&](const item& frame) { expired = retransmitted(*frame, now) || expired; }
+        );
         it = s.sent.erase(it);
+    }
+    if (expired)
+    {
+        throw unacknowledged_frame();
     }
 }
 

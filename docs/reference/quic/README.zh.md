@@ -1,4 +1,4 @@
-<!-- source-hash: 18b24c1e5094 -->
+<!-- source-hash: a351b26ad60d -->
 # QUIC
 
 [English](README.md) · [参考](../README.zh.md)
@@ -653,7 +653,10 @@ HTTP/3 接受完整的 `quic::transport_options`（`http::client_options::http3_
 - 其余等待（`accept()` 等待对端，探测前等待握手确认、连接 ID 或路径 ID，等待流数据、流额度或数据报）只受外层边界
   限制。可用 `with_deadline` 包装调用，或在 `with_options` 中运行；到期时抛出 `std::errc::timed_out`。
 
-对端一直无响应时，空闲超时会关闭连接，其上挂起的操作随之失败。
+对端一直无响应时，空闲超时会关闭连接，其上挂起的操作随之失败。对端若一直让连接保持存活，却从不确认携带某个帧
+（STREAM 数据、CRYPTO 数据或控制帧）的包，也无法让这个帧无限重传：该帧被判定丢失 16 次、且距其第一次丢失已过空闲超时
+（空闲超时更短或为空时按 30 秒计）后，连接以 NO_ERROR 关闭，其上的操作以 `std::errc::timed_out` 失败。在有丢包的路径上，
+丢包检测会在一两个往返内重传帧，几乎不可能在这么长时间里丢失这么多次。
 
 ```cpp
 using namespace std::chrono_literals;
@@ -1263,7 +1266,7 @@ task<connection> connect(tls::config settings, udp::endpoint peer, std::string e
 |:--|:--|
 | 无效参数：非法的 ALPN 标识符或过大的 ALPN 列表、空的或含 NUL 的名称、端口 0、流类型、无效的 `transport_options` 值（创建连接或监听器时）、未知、验证中或已放弃的路径 ID、无效的端口跳变计划或 QUIC-LB 配置 | `std::invalid_argument` |
 | 同类操作重叠、从其他 context 调用、握手前操作、流方向错误、FIN 之后写入、在服务端迁移、第二次设置首选地址、为监听器组中的监听器设置首选地址 | `std::logic_error` |
-| 握手超时、路径验证在三次探测超时后放弃、外层截止时间到达 | `std::system_error`，`std::errc::timed_out` |
+| 握手超时、路径验证在三次探测超时后放弃、对端始终不确认某个帧（见[超时](#超时)）、外层截止时间到达 | `std::system_error`，`std::errc::timed_out` |
 | 连接、监听器或 context 已关闭或停止；取消 | `std::system_error`，`std::errc::operation_canceled` |
 | 对端关闭连接、空闲超时 | `std::system_error`，`std::errc::connection_aborted` |
 | TLS 或 QUIC 失败：证书不受信或不匹配、没有共同 ALPN、协议违规，或路径无法承载 1,200 字节的数据报 | `std::system_error`，`std::errc::protocol_error` |
@@ -1358,6 +1361,7 @@ task<connection> connect(tls::config settings, udp::endpoint peer, std::string e
 | 向对端签发的连接 ID | 对端的 `active_connection_id_limit`，最多 4 个；每个被退役的都会补发 |
 | 监听器为其保留状态的关闭中连接 | 4,096 个，各保留三个探测超时；之后改用无状态重置 |
 | UDP 发送失败后的重试 | 1 ms，逐次加倍至 128 ms |
+| 连接关闭前同一帧的丢失次数 | 16 次，且历时至少一个空闲超时（至少 30 秒） |
 | 初始流数量上限（`initial_max_streams_bidi`、`_uni`） | 64 和 64 |
 | 通告的 `min_ack_delay` / `max_ack_delay` | 1 ms / 25 ms |
 | 监听器组的工作线程 | 1 至 256 个；其连接 ID 为策略的 ID 加一个八位组 |

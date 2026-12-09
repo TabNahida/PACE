@@ -1460,3 +1460,140 @@ TEST_CASE("QUIC persistent congestion spans a packet number space discarded in b
     CHECK(cc.window(cc.controller) == 2 * quic::cc::cubic::mss);
     CHECK(c.history.packets.empty());
 }
+
+namespace
+{
+// Whether `d` is a 1-RTT datagram from `client` that carries the byte at `offset` of `stream`, read with the server's
+// keys. Connection IDs are 12 bytes long in the simulator.
+bool carries(
+    core::connection_state& server,
+    const core::connection_state& client,
+    const datagram& d,
+    std::uint64_t stream,
+    std::uint64_t offset
+)
+{
+    auto& keys = server.key(kind::application).rx;
+    if (d.bytes.empty() || (pace::crypto::detail::as_uint(d.bytes.front()) & 0x80) != 0 || !keys)
+    {
+        return false;
+    }
+    const auto plain = keys->open(d.bytes, 1 + 12, client.spaces[2].next);
+    if (!plain)
+    {
+        return false;
+    }
+    wire::reader frames{plain->payload};
+    while (!frames.rest.empty())
+    {
+        const auto frame = wire::read_frame(frames, kind::application);
+        if (const auto* data = std::get_if<wire::stream_frame>(&frame);
+            data && data->stream_id == stream && data->offset <= offset && offset < data->offset + data->data.size())
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Runs `test` for up to `limit` or until `done` holds, and returns whether it did. Every `interval` each side writes
+// `chunk` bytes on a stream of its own, which the other reads.
+template <class Predicate>
+bool chatter(pair& test, std::size_t chunk, microseconds interval, microseconds limit, Predicate done)
+{
+    struct direction
+    {
+        std::shared_ptr<core::connection_state> from, to;
+        std::shared_ptr<core::stream_state> out, in{};
+        std::size_t written = 0;
+        buffer received{};
+    };
+
+    std::array<direction, 2> directions{
+        direction{test.client, test.server, open_stream(test.client)},
+        direction{test.server, test.client, open_stream(test.server)}
+    };
+    const auto end = test.net.now() + limit;
+    while (test.net.now() < end)
+    {
+        for (auto& d : directions)
+        {
+            REQUIRE(d.out);
+            if (d.from->open)
+            {
+                d.written += write_some(*d.out, pattern(chunk, static_cast<unsigned>(d.written)), 0, false);
+            }
+        }
+        const bool finished = test.net.run_until(
+            [&]
+            {
+                for (auto& d : directions)
+                {
+                    d.in = d.in ? d.in : accept_stream(d.to);
+                    if (d.in && d.to->open)
+                    {
+                        read_all(*d.in, d.received);
+                    }
+                }
+                return done();
+            },
+            interval
+        );
+        if (finished)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+} // namespace
+
+TEST_CASE("a QUIC sender closes the connection when its peer never acknowledges one range of stream data")
+{
+    // The client's window stays open, so that it sends more than the lost frame and the server acknowledges that.
+    adjustable_window::window = std::uint64_t{1} << 20;
+    quic_node::options open_window;
+    open_window.make_path = pace::quic::detail::engine_access::factory<adjustable_policies>().path;
+    pair test(1, {}, {}, {}, open_window);
+    REQUIRE(test.handshake());
+    auto stuck = open_stream(test.client);
+    REQUIRE(stuck);
+    const auto data = pattern(4000, 9);
+    REQUIRE(write_some(*stuck, data, 0, false) == data.size());
+    const auto id = stuck->data->id;
+    // The server acknowledges every packet the client sends, except each one that carries byte 2000 of the stream: as
+    // if it dropped them. A stream each way keeps packets coming and going: the idle timer never expires.
+    test.net.between(client_address, server_address).drop = [&](const datagram& d)
+    { return carries(*test.server, *test.client, d, id, 2000); };
+    const auto start = test.net.now();
+    REQUIRE(chatter(test, 500, 100ms, 5min, [&] { return !test.client->open; }));
+    const auto elapsed = test.net.now() - start;
+    // Sixteen losses of the frame, over as long as the idle timeout (30 s by default).
+    CHECK(elapsed >= 30s);
+    CHECK(elapsed < 40s);
+    try
+    {
+        std::rethrow_exception(test.client->failure);
+    }
+    catch (const std::system_error& e)
+    {
+        CHECK(e.code() == std::errc::timed_out);
+    }
+    // The server hears a CONNECTION_CLOSE with NO_ERROR.
+    REQUIRE(test.net.run_until([&] { return !test.server->open; }, 1s));
+    CHECK(test.server->peer_transport_error == 0U);
+}
+
+TEST_CASE("a lossy QUIC path that delivers every frame eventually keeps its connection")
+{
+    pair test(5);
+    test.net.defaults.loss = 0.15;
+    test.net.defaults.delay = 40ms;
+    test.net.defaults.jitter = 10ms;
+    REQUIRE(test.handshake(30s));
+    // A minute of a steady stream across 15% loss: some frames are lost several times over, none for good.
+    CHECK_FALSE(chatter(test, 1000, 20ms, 60s, [] { return false; }));
+    CHECK(test.client->open);
+    CHECK(test.server->open);
+    CHECK(test.client->traffic.packets_lost > 100);
+}

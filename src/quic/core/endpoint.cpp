@@ -1466,6 +1466,10 @@ void connection_state::fail(const std::exception_ptr& exception)
     {
         code = 0x100 + static_cast<unsigned>(e.description);
     }
+    catch (const unacknowledged_frame&)
+    {
+        code = 0; // NO_ERROR: the peer broke no rule, it only never acknowledged the frame.
+    }
     catch (const std::exception& e)
     {
         failure = std::make_exception_ptr(std::system_error(std::make_error_code(std::errc::protocol_error), e.what()));

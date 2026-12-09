@@ -20,6 +20,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <system_error>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -250,6 +251,10 @@ struct transmission
     // A bundle carries several queued frames in one packet. Its parts are acknowledged and
     // retransmitted individually. Only a rebuilt PTO probe materializes the concatenation.
     std::vector<std::shared_ptr<transmission>> parts{};
+    // How often this frame was declared lost, and when first: each time the peer acknowledged later packets but no
+    // copy of it (connection_state::retransmitted).
+    stamp first_loss{};
+    unsigned losses{};
 
     std::size_t frame_size() const
     {
@@ -289,6 +294,16 @@ struct transmission
 };
 
 using item = std::shared_ptr<transmission>;
+
+// Closes a connection whose peer acknowledged no copy of a frame (connection_state::retransmitted): with NO_ERROR on
+// the wire, and std::errc::timed_out for its operations, much as an idle timeout would if the peer had gone silent.
+struct unacknowledged_frame : std::system_error
+{
+    unacknowledged_frame()
+        : std::system_error(std::make_error_code(std::errc::timed_out), "QUIC peer acknowledged no copy of a frame")
+    {
+    }
+};
 
 struct sent_packet
 {
@@ -1245,6 +1260,15 @@ struct connection_state
     receive_window window{std::uint64_t{4} * 1024 * 1024, std::uint64_t{4} * 1024 * 1024};
     // idle_since starts with the connection.
     stamp idle_since{}, expiry = never, armed_expiry = never;
+    // A frame declared lost this many times, over at least retransmission_period() since its first loss, closes the
+    // connection: the peer keeps acknowledging the packets around it but never one that carries it. On a lossy path
+    // a frame lost that often in a row is improbable, and over that long all but impossible, as loss detection
+    // retransmits it within a round trip or two.
+    static constexpr unsigned retransmission_limit = 16;
+    micros retransmission_period() const;
+    // Counts a loss of `frame`; true once it is past the limit. The caller throws unacknowledged_frame when it is done
+    // with the packets it declared lost.
+    bool retransmitted(transmission& frame, stamp now) const;
     // Retry invalidates writes but only version negotiation restarts packet numbering.
     std::uint64_t send_generation{}, send_space_generation{};
     stamp send_retry_at = never;
