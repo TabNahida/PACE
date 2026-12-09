@@ -467,12 +467,12 @@ void connection_state::release(stream_buffer& s)
     s.released = true;
     const bool uni = (s.id & 2) != 0;
     const bool ours = (s.id & 1) == server();
-    if (!s.finish && !s.send_reset && (!uni || ours))
+    if (!s.finish && !s.send_reset && !s.parked && (!uni || ours))
     {
         // RFC 9000, Section 3.3: no STREAM frame follows RESET_STREAM, not even a retransmission.
         reset_sending(s, 0, 0);
     }
-    if (!s.final_size && !s.reset && !s.read_stopped && (!uni || !ours))
+    if (!s.final_size && !s.reset && !s.read_stopped && !s.parked && (!uni || !ours))
     {
         enqueue(kind::application, wire::encode(wire::stop_sending_frame{s.id, 0}));
     }

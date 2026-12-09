@@ -10,10 +10,14 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
+#include <system_error>
+#include <utility>
 #include <vector>
 
 namespace
@@ -87,13 +91,8 @@ pace::task<void> answer_application_stream(pace::quic::connection_base& transpor
     co_await s.write_all(pace::as_bytes("ok"));
     s.finish_write();
     // Closing would discard what has not left yet: serve until the client closes the connection.
-    try
-    {
-        (void)co_await transport.accept_stream();
-    }
-    catch (const std::system_error&) // NOLINT(bugprone-empty-catch): the client closed the connection
-    {
-    }
+    auto closed = co_await pace::as_result(transport.accept_stream());
+    require(!closed, "the client closes the connection");
 }
 
 pace::task<void> open_application_stream(pace::quic::connection_base& transport)
@@ -111,6 +110,77 @@ std::string text(const std::vector<std::byte>& bytes)
 {
     return std::string(pace::as_string_view(bytes));
 }
+
+// GET https://localhost/ as a raw HEADERS frame: static :method GET, :scheme https, :path /, a literal :authority.
+std::string raw_get()
+{
+    std::string get{'\x01', '\x10', '\x00', '\x00', '\xd1', '\xd7', '\xc1', '\x50', '\x09'};
+    get += "localhost";
+    return get;
+}
+
+// Opens a request stream that carries raw_get(), without HTTP/3's control streams: the server answers requests
+// before the client's SETTINGS.
+pace::task<pace::quic::stream> send_raw_get(pace::quic::connection_base& connection)
+{
+    auto stream = co_await connection.open_stream();
+    const auto get = raw_get();
+    co_await stream.write_all(pace::as_bytes(get));
+    stream.finish_write();
+    co_return stream;
+}
+
+// Reads `stream` to its end.
+pace::task<std::string> read_to_end(pace::quic::stream& stream)
+{
+    std::string data;
+    std::array<std::byte, 4096> buffer{};
+    for (;;)
+    {
+        const auto size = co_await stream.read_some(buffer);
+        if (size == 0)
+        {
+            co_return data;
+        }
+        data.append(pace::as_string_view(std::span<const std::byte>(buffer).first(size)));
+    }
+}
+
+pace::task<void> nap(std::chrono::milliseconds duration)
+{
+    co_await pace::this_context().sleep_for(duration);
+}
+
+using handoff_result = std::pair<pace::http::response, std::optional<pace::http3::handed_off_connection>>;
+
+// exchange_for_handoff of POST /auth with the right password, on a borrowed or an owned connection.
+pace::task<handoff_result> authenticate(pace::quic::connection& connection)
+{
+    std::string authority = "localhost";
+    auto auth = request("POST", "/auth", "secret");
+    co_return co_await pace::http3::exchange_for_handoff(connection, std::move(authority), std::move(auth));
+}
+
+pace::task<handoff_result> authenticate_owned(pace::quic::connection connection)
+{
+    std::string authority = "localhost";
+    auto auth = request("POST", "/auth", "secret");
+    co_return co_await pace::http3::exchange_for_handoff(std::move(connection), std::move(authority), std::move(auth));
+}
+
+// serve_until_handoff (or serve_for_handoff) of an owned connection with `handle`.
+pace::task<std::optional<pace::http3::handed_off_connection>> serve_switch(
+    pace::quic::connection connection,
+    pace::http::handler handle,
+    bool until = true
+)
+{
+    if (until)
+    {
+        co_return co_await pace::http3::serve_until_handoff(std::move(connection), std::move(handle));
+    }
+    co_return co_await pace::http3::serve_for_handoff(std::move(connection), std::move(handle));
+}
 } // namespace
 
 TEST_CASE("serve_until_handoff answers ordinary requests and hands the connection off on a marked 2xx response")
@@ -127,7 +197,7 @@ TEST_CASE("serve_until_handoff answers ordinary requests and hands the connectio
     };
     auto serve_one = [&](pace::quic::connection connection) -> pace::task<void>
     {
-        auto handed = co_await pace::http3::serve_until_handoff(std::move(connection), masquerade);
+        auto handed = co_await serve_switch(std::move(connection), masquerade);
         if (handed)
         {
             ++handed_off;
@@ -140,20 +210,23 @@ TEST_CASE("serve_until_handoff answers ordinary requests and hands the connectio
     {
         for (int i = 0; i < 2; ++i)
         {
-            test.io.spawn(serve_one(co_await test.listener->accept()));
+            auto connection = co_await test.listener->accept();
+            test.io.spawn(serve_one(std::move(connection)));
         }
     };
     // A browser: several requests on one connection, a failed authentication and a marked 404 among them.
     auto browser = [&]() -> pace::task<void>
     {
         pace::quic::connection c(test.io, test.client);
-        co_await c.connect(test.listener->local_endpoint(), "localhost");
+        const auto target = test.listener->local_endpoint();
+        co_await c.connect(target, "localhost");
         std::vector<pace::http::request> batch;
         batch.push_back(request("GET", "/"));
         batch.push_back(request("POST", "/auth", "wrong"));
         batch.push_back(request("GET", "/marked-404"));
         batch.push_back(request("GET", "/index.html"));
-        auto replies = co_await pace::http3::async_exchange(std::move(c), "localhost", std::move(batch));
+        std::string authority = "localhost";
+        auto replies = co_await pace::http3::async_exchange(std::move(c), std::move(authority), std::move(batch));
         require(replies.size() == 4, "all requests answered");
         require(replies[0].status == 200 && replies[0].body == "masquerade /", "ordinary 2xx");
         require(replies[1].status == 404 && replies[1].body == "not found", "failed authentication");
@@ -165,12 +238,9 @@ TEST_CASE("serve_until_handoff answers ordinary requests and hands the connectio
     auto client = [&]() -> pace::task<void>
     {
         pace::quic::connection c(test.io, test.client);
-        co_await c.connect(test.listener->local_endpoint(), "localhost");
-        auto [response, handed] = co_await pace::http3::exchange_for_handoff(
-            std::move(c),
-            "localhost",
-            request("POST", "/auth", "secret")
-        );
+        const auto target = test.listener->local_endpoint();
+        co_await c.connect(target, "localhost");
+        auto [response, handed] = co_await authenticate_owned(std::move(c));
         require(response.status == 233 && handed.has_value(), "authenticated switch");
         co_await open_application_stream(handed->transport());
         authenticated = true;
@@ -203,14 +273,11 @@ TEST_CASE("serve_until_handoff cancels the requests still in progress at the swi
         if (r.target == "/")
         {
             (void)slow_started.try_send(true);
-            try
+            auto slept = co_await pace::as_result(nap(30s));
+            slow_cancelled = !slept && slept.error() == std::errc::operation_canceled;
+            if (!slept)
             {
-                co_await pace::this_context().sleep_for(30s);
-            }
-            catch (const std::system_error& error)
-            {
-                slow_cancelled = error.code() == std::errc::operation_canceled;
-                throw;
+                throw std::system_error(slept.error());
             }
             co_return pace::http::response{.status = 200, .body = "late"};
         }
@@ -220,7 +287,8 @@ TEST_CASE("serve_until_handoff cancels the requests still in progress at the swi
     };
     auto server = [&]() -> pace::task<void>
     {
-        auto handed = co_await pace::http3::serve_until_handoff(co_await test.listener->accept(), handler);
+        auto connection = co_await test.listener->accept();
+        auto handed = co_await serve_switch(std::move(connection), handler);
         require(handed.has_value(), "switched with a request in progress");
         co_await answer_application_stream(handed->transport());
         server_done = true;
@@ -229,30 +297,13 @@ TEST_CASE("serve_until_handoff cancels the requests still in progress at the swi
     auto client = [&]() -> pace::task<void>
     {
         pace::quic::connection c(test.io, test.client);
-        co_await c.connect(test.listener->local_endpoint(), "localhost");
-        // GET https://localhost/ as a raw HEADERS frame on stream 0: static :method GET, :scheme https, :path /,
-        // and a literal :authority.
-        auto slow = co_await c.open_stream();
-        std::string get{'\x01', '\x10', '\x00', '\x00', '\xd1', '\xd7', '\xc1', '\x50', '\x09'};
-        get += "localhost";
-        co_await slow.write_all(pace::as_bytes(get));
-        slow.finish_write();
-        auto [response, handed] =
-            co_await pace::http3::exchange_for_handoff(c, "localhost", request("POST", "/auth", "secret"));
+        const auto target = test.listener->local_endpoint();
+        co_await c.connect(target, "localhost");
+        auto slow = co_await send_raw_get(c);
+        auto [response, handed] = co_await authenticate(c);
         require(response.status == 233 && handed.has_value(), "client switch");
-        std::array<std::byte, 64> buffer{};
-        bool reset = false;
-        try
-        {
-            while (co_await slow.read_some(buffer) != 0)
-            {
-            }
-        }
-        catch (const std::system_error&)
-        {
-            reset = true;
-        }
-        require(reset && slow.peer_reset() == 0x10c, "request in progress reset with H3_REQUEST_CANCELLED");
+        auto read = co_await pace::as_result(read_to_end(slow));
+        require(!read && slow.peer_reset() == 0x10c, "request in progress reset with H3_REQUEST_CANCELLED");
         co_await open_application_stream(handed->transport());
         client_done = true;
         finish();
@@ -263,6 +314,186 @@ TEST_CASE("serve_until_handoff cancels the requests still in progress at the swi
     CHECK(server_done);
     CHECK(client_done);
     CHECK(slow_cancelled);
+}
+
+TEST_CASE("serve_until_handoff delivers a response completed in the same batch as the marked one")
+{
+    fixture test;
+    pace::channel<bool> started(test.io, 2), ordinary_go(test.io, 1), switch_go(test.io, 1);
+    bool server_done = false, client_done = false;
+    auto finish = [&]
+    {
+        if (server_done && client_done)
+        {
+            test.io.stop();
+        }
+    };
+    auto handler = [&](pace::http::request r) -> pace::task<pace::http::response>
+    {
+        (void)started.try_send(true);
+        if (r.target == "/")
+        {
+            (void)co_await ordinary_go.receive();
+            co_return pace::http::response{.status = 200, .body = "ordinary"};
+        }
+        (void)co_await switch_go.receive();
+        co_return pace::http::response{.status = 233, .content_type = {}, .handoff = true};
+    };
+    // Both handlers finish in one turn, the marked one first, before the server reads their results.
+    auto trigger = [&]() -> pace::task<void>
+    {
+        (void)co_await started.receive();
+        (void)co_await started.receive();
+        (void)switch_go.try_send(true);
+        (void)ordinary_go.try_send(true);
+    };
+    auto server = [&]() -> pace::task<void>
+    {
+        auto connection = co_await test.listener->accept();
+        auto handed = co_await serve_switch(std::move(connection), handler);
+        require(handed.has_value(), "switch");
+        co_await answer_application_stream(handed->transport());
+        server_done = true;
+        finish();
+    };
+    auto client = [&]() -> pace::task<void>
+    {
+        pace::quic::connection c(test.io, test.client);
+        const auto target = test.listener->local_endpoint();
+        co_await c.connect(target, "localhost");
+        auto ordinary = co_await send_raw_get(c);
+        auto [response, handed] = co_await authenticate(c);
+        require(response.status == 233 && handed.has_value(), "client switch");
+        auto read = co_await pace::as_result(read_to_end(ordinary));
+        require(read && read.value().find("ordinary") != std::string::npos, "response of the same batch delivered");
+        co_await open_application_stream(handed->transport());
+        client_done = true;
+        finish();
+    };
+    test.io.spawn(trigger());
+    test.io.spawn(server());
+    test.io.spawn(client());
+    test.io.run();
+    CHECK(server_done);
+    CHECK(client_done);
+}
+
+TEST_CASE("a peer that resets a response still delivered at the switch does not fail the handoff")
+{
+    fixture test;
+    pace::channel<bool> large_sent(test.io, 1);
+    bool server_done = false, client_done = false;
+    auto finish = [&]
+    {
+        if (server_done && client_done)
+        {
+            test.io.stop();
+        }
+    };
+    auto handler = [&](pace::http::request r) -> pace::task<pace::http::response>
+    {
+        if (r.target == "/")
+        {
+            (void)large_sent.try_send(true);
+            // Far more than the stream's flow-control window: still being delivered at the switch.
+            co_return pace::http::response{.status = 200, .body = std::string(std::size_t{8} << 20, 'x')};
+        }
+        (void)co_await large_sent.receive();
+        co_return pace::http::response{.status = 233, .content_type = {}, .handoff = true};
+    };
+    auto server = [&]() -> pace::task<void>
+    {
+        auto connection = co_await test.listener->accept();
+        auto handed = co_await serve_switch(std::move(connection), handler);
+        require(handed.has_value(), "switch after the peer reset the other response");
+        co_await answer_application_stream(handed->transport());
+        server_done = true;
+        finish();
+    };
+    auto client = [&]() -> pace::task<void>
+    {
+        pace::quic::connection c(test.io, test.client);
+        const auto target = test.listener->local_endpoint();
+        co_await c.connect(target, "localhost");
+        auto large = co_await send_raw_get(c);
+        auto [response, handed] = co_await authenticate(c);
+        require(response.status == 233 && handed.has_value(), "client switch");
+        // RESET_STREAM and STOP_SENDING for the response the server is still sending.
+        large.close();
+        co_await open_application_stream(handed->transport());
+        client_done = true;
+        finish();
+    };
+    test.io.spawn(server());
+    test.io.spawn(client());
+    test.io.run();
+    CHECK(server_done);
+    CHECK(client_done);
+}
+
+TEST_CASE("a switching response that the peer stops before acknowledging it hands nothing off")
+{
+    for (const bool until : {false, true})
+    {
+        CAPTURE(until);
+        fixture test;
+        bool server_done = false, client_done = false;
+        auto finish = [&]
+        {
+            if (server_done && client_done)
+            {
+                test.io.stop();
+            }
+        };
+        auto handler = [](pace::http::request) -> pace::task<pace::http::response>
+        {
+            // Larger than the stream's flow-control window, so it waits for the client.
+            co_return pace::http::response{
+                .status = 200,
+                .body = std::string(std::size_t{8} << 20, 'x'),
+                .handoff = true
+            };
+        };
+        auto server = [&]() -> pace::task<void>
+        {
+            auto connection = co_await test.listener->accept();
+            auto handed = co_await serve_switch(std::move(connection), handler, until);
+            require(!handed.has_value(), "no switch for a stopped response");
+            server_done = true;
+            finish();
+        };
+        auto client = [&]() -> pace::task<void>
+        {
+            pace::quic::connection c(test.io, test.client);
+            const auto target = test.listener->local_endpoint();
+            co_await c.connect(target, "localhost");
+            auto stream = co_await send_raw_get(c);
+            std::array<std::byte, 1024> buffer{};
+            (void)co_await stream.read_some(buffer);
+            // RESET_STREAM and STOP_SENDING before the response is complete.
+            stream.close();
+            // The server closes the connection; its HTTP/3 streams arrive first, and stay open (released, they would
+            // be stopped).
+            std::vector<pace::quic::stream> critical;
+            for (;;)
+            {
+                auto opened = co_await pace::as_result(c.accept_stream());
+                if (!opened)
+                {
+                    break;
+                }
+                require(opened.value().is_unidirectional(), "only HTTP/3's own streams");
+                critical.push_back(std::move(opened).value());
+            }
+            client_done = true;
+            finish();
+        };
+        test.io.spawn(server());
+        test.io.spawn(client());
+        test.io.run();
+        CHECK(server_done);
+        CHECK(client_done);
+    }
 }
 
 TEST_CASE("QUIC DATAGRAMs sent right after an HTTP/3 switch reach the handed-off connection")
@@ -283,8 +514,7 @@ TEST_CASE("QUIC DATAGRAMs sent right after an HTTP/3 switch reach the handed-off
         auto server = [&]() -> pace::task<void>
         {
             auto connection = co_await test.listener->accept();
-            auto handed = until ? co_await pace::http3::serve_until_handoff(std::move(connection), masquerade)
-                                : co_await pace::http3::serve_for_handoff(std::move(connection), masquerade);
+            auto handed = co_await serve_switch(std::move(connection), masquerade, until);
             require(handed.has_value(), "server switch");
             auto& transport = handed->transport();
             // The server's first datagram leaves at once, while the client may still finish its exchange.
@@ -302,12 +532,9 @@ TEST_CASE("QUIC DATAGRAMs sent right after an HTTP/3 switch reach the handed-off
         auto client = [&]() -> pace::task<void>
         {
             pace::quic::connection c(test.io, test.client);
-            co_await c.connect(test.listener->local_endpoint(), "localhost");
-            auto [response, handed] = co_await pace::http3::exchange_for_handoff(
-                std::move(c),
-                "localhost",
-                request("POST", "/auth", "secret")
-            );
+            const auto target = test.listener->local_endpoint();
+            co_await c.connect(target, "localhost");
+            auto [response, handed] = co_await authenticate_owned(std::move(c));
             require(response.status == 233 && handed.has_value(), "client switch");
             auto& transport = handed->transport();
             // Sent together with the acknowledgement the server waits for before it returns the connection.
@@ -315,7 +542,8 @@ TEST_CASE("QUIC DATAGRAMs sent right after an HTTP/3 switch reach the handed-off
             {
                 transport.send_datagram(pace::as_bytes(std::string_view(payload)));
             }
-            require(text(co_await transport.receive_datagram()) == "from server", "server datagram after the switch");
+            const auto received = co_await transport.receive_datagram();
+            require(text(received) == "from server", "server datagram after the switch");
             (void)client_received.try_send(true);
             client_done = true;
             finish();
@@ -335,6 +563,19 @@ struct injected_policies : pace::quic::default_policies
 {
     using packet_io = pace::quic::io::injected;
 };
+
+pace::task<handoff_result> authenticate_injected(pace::quic::basic_connection<injected_policies>& connection)
+{
+    std::string authority = "localhost";
+    auto auth = request("POST", "/auth", "secret");
+    co_return co_await pace::http3::exchange_for_handoff(connection, std::move(authority), std::move(auth));
+}
+
+pace::task<std::optional<pace::http3::handed_off_connection>> serve_borrowed(pace::quic::connection& connection)
+{
+    pace::http::handler handle = masquerade;
+    co_return co_await pace::http3::serve_until_handoff(connection, std::move(handle));
+}
 } // namespace
 
 TEST_CASE("HTTP/3 handoff calls borrow a typed QUIC connection: inject() during the exchange, congestion() after")
@@ -364,16 +605,14 @@ TEST_CASE("HTTP/3 handoff calls borrow a typed QUIC connection: inject() during 
     auto pump = [&]() -> pace::task<void>
     {
         std::vector<std::byte> buffer(65536);
-        try
+        for (;;)
         {
-            for (;;)
+            auto received = co_await port.receive_from(pace::as_result, buffer);
+            if (!received)
             {
-                const auto received = co_await port.receive_from(buffer);
-                client_connection.inject(std::span(buffer).first(received.size), received.sender);
+                break; // The socket closed at the end of the test.
             }
-        }
-        catch (const std::system_error&) // NOLINT(bugprone-empty-catch): the socket closed at the end of the test
-        {
+            client_connection.inject(std::span(buffer).first(received.value().size), received.value().sender);
         }
         pump_done = true;
         finish();
@@ -381,7 +620,7 @@ TEST_CASE("HTTP/3 handoff calls borrow a typed QUIC connection: inject() during 
     auto server = [&]() -> pace::task<void>
     {
         auto connection = co_await test.listener->accept();
-        auto handed = co_await pace::http3::serve_until_handoff(connection, masquerade);
+        auto handed = co_await serve_borrowed(connection);
         require(handed.has_value(), "server switch");
         require(&handed->transport() == &static_cast<pace::quic::connection_base&>(connection), "server borrows");
         // The controller is reachable after the exchange, for example to select one from the negotiated bandwidth.
@@ -392,18 +631,18 @@ TEST_CASE("HTTP/3 handoff calls borrow a typed QUIC connection: inject() during 
     };
     auto client = [&]() -> pace::task<void>
     {
-        co_await client_connection.connect(test.listener->local_endpoint(), "localhost");
-        auto [response, handed] = co_await pace::http3::exchange_for_handoff(
-            client_connection,
-            "localhost",
-            request("POST", "/auth", "secret")
-        );
+        const auto target = test.listener->local_endpoint();
+        co_await client_connection.connect(target, "localhost");
+        auto [response, handed] = co_await authenticate_injected(client_connection);
         require(response.status == 233 && handed.has_value(), "client switch");
         require(
             &handed->transport() == &static_cast<pace::quic::connection_base&>(client_connection),
             "client borrows"
         );
         require(client_connection.congestion().congestion_window() > 0, "client congestion controller");
+        // The HTTP/3 streams stay open without the handed_off_connection: the borrowed connection stays usable.
+        handed.reset();
+        co_await nap(50ms);
         co_await open_application_stream(client_connection);
         client_done = true;
         finish();
@@ -417,6 +656,21 @@ TEST_CASE("HTTP/3 handoff calls borrow a typed QUIC connection: inject() during 
     CHECK(client_done);
 }
 
+namespace
+{
+pace::task<void> serve_borrowed_connection(pace::quic::connection& connection)
+{
+    pace::http::handler handle = masquerade;
+    co_await pace::http3::serve_connection(connection, std::move(handle));
+}
+
+pace::task<pace::http::response> get(pace::quic::connection connection, std::string target)
+{
+    std::string authority = "localhost";
+    co_return co_await pace::http3::async_get(std::move(connection), std::move(authority), std::move(target));
+}
+} // namespace
+
 TEST_CASE("serve_connection serves a borrowed typed QUIC connection")
 {
     fixture test;
@@ -424,7 +678,7 @@ TEST_CASE("serve_connection serves a borrowed typed QUIC connection")
     auto server = [&]() -> pace::task<void>
     {
         auto connection = co_await test.listener->accept();
-        co_await pace::http3::serve_connection(connection, masquerade);
+        co_await serve_borrowed_connection(connection);
         require(!connection.is_open(), "the peer ended the borrowed connection");
         served = true;
         if (fetched)
@@ -435,8 +689,10 @@ TEST_CASE("serve_connection serves a borrowed typed QUIC connection")
     auto client = [&]() -> pace::task<void>
     {
         pace::quic::connection c(test.io, test.client);
-        co_await c.connect(test.listener->local_endpoint(), "localhost");
-        auto reply = co_await pace::http3::async_get(std::move(c), "localhost", "/page");
+        const auto target = test.listener->local_endpoint();
+        co_await c.connect(target, "localhost");
+        std::string page = "/page";
+        auto reply = co_await get(std::move(c), std::move(page));
         require(reply.status == 200 && reply.body == "masquerade /page", "borrowed serve_connection");
         fetched = true;
         if (served)
@@ -450,6 +706,33 @@ TEST_CASE("serve_connection serves a borrowed typed QUIC connection")
     CHECK(served);
     CHECK(fetched);
 }
+
+namespace
+{
+pace::task<bool> rejects_webtransport(pace::quic::connection& connection)
+{
+    pace::http3::server_options options;
+    options.webtransport = true;
+    pace::http::handler handle = masquerade;
+    try
+    {
+        (void)co_await pace::http3::serve_until_handoff(connection, std::move(handle), options);
+    }
+    catch (const std::invalid_argument&)
+    {
+        co_return true;
+    }
+    co_return false;
+}
+
+pace::task<std::error_code> serve_with_deadline(pace::quic::connection connection)
+{
+    const auto deadline = pace::deadline::after(50ms);
+    auto served =
+        co_await pace::as_result(pace::with_deadline(deadline, serve_switch(std::move(connection), masquerade)));
+    co_return served ? std::error_code{} : served.error();
+}
+} // namespace
 
 TEST_CASE("serve_until_handoff rejects WebTransport and ends with the connection or its deadline")
 {
@@ -466,40 +749,27 @@ TEST_CASE("serve_until_handoff rejects WebTransport and ends with the connection
     auto server = [&]() -> pace::task<void>
     {
         auto first = co_await test.listener->accept();
-        try
-        {
-            (void)co_await pace::http3::serve_until_handoff(first, masquerade, {.webtransport = true});
-        }
-        catch (const std::invalid_argument&)
-        {
-            rejected = true;
-        }
+        rejected = co_await rejects_webtransport(first);
         // Without a switch the call ends with the connection: nullopt.
-        ended = !(co_await pace::http3::serve_until_handoff(std::move(first), masquerade)).has_value();
+        auto rest = co_await serve_switch(std::move(first), masquerade);
+        ended = !rest.has_value();
         auto second = co_await test.listener->accept();
-        try
-        {
-            (void)co_await pace::with_deadline(
-                pace::deadline::after(50ms),
-                pace::http3::serve_until_handoff(std::move(second), masquerade)
-            );
-        }
-        catch (const std::system_error& error)
-        {
-            timed_out = error.code() == std::errc::timed_out;
-        }
+        const auto error = co_await serve_with_deadline(std::move(second));
+        timed_out = error == std::errc::timed_out;
         finish();
     };
     auto client = [&]() -> pace::task<void>
     {
+        const auto target = test.listener->local_endpoint();
         {
             pace::quic::connection c(test.io, test.client);
-            co_await c.connect(test.listener->local_endpoint(), "localhost");
-            auto reply = co_await pace::http3::async_get(std::move(c), "localhost", "/");
+            co_await c.connect(target, "localhost");
+            std::string root = "/";
+            auto reply = co_await get(std::move(c), std::move(root));
             require(reply.status == 200, "ordinary request");
         }
         pace::quic::connection idle(test.io, test.client);
-        co_await idle.connect(test.listener->local_endpoint(), "localhost");
+        co_await idle.connect(target, "localhost");
         co_await test.io.sleep_for(500ms);
         idle.close();
         finish();

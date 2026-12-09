@@ -293,6 +293,13 @@ Keep the handoff object alive throughout the application exchange. It owns the H
 already accepted and the original QUIC transport. After the response the client uses
 `handoff->transport().open_stream()` and the server accepts the new bidirectional stream. The
 application owns subsequent framing and any peer unidirectional streams arriving after the switch.
+Destroying the handoff object leaves HTTP/3's control and QPACK streams open without resetting them, since a peer
+closes the connection when one of them ends (`H3_CLOSED_CRITICAL_STREAM`); data that arrives on them later is
+discarded.
+
+A server switches only once the switching response has been acknowledged. If the peer resets or stops that request
+stream first, or `send_timeout` resets it, the server closes the connection and returns `std::nullopt`; the peer's
+resets and STOP_SENDINGs are still observed while the server waits, although nothing else is read.
 
 QUIC DATAGRAMs belong to the application across the switch. These calls carry no tunnel, so they never read
 DATAGRAMs as HTTP Datagrams: a DATAGRAM the peer sends right after the response, while the call still waits for
@@ -324,10 +331,13 @@ if (handoff)
 ```
 
 At the switch the server stops reading from the connection. Request streams the client opens later, and QUIC
-DATAGRAMs not read yet, stay in the connection's queues for the application; DATAGRAMs before the switch are HTTP
-Datagrams only when both ends sent `SETTINGS_H3_DATAGRAM`, and otherwise stay queued too. Requests still in progress
-at the switch are cancelled with their handlers, and their streams reset with `H3_REQUEST_CANCELLED`, as are request
+DATAGRAMs not read yet, stay in the connection's queues for the application. Before the switch, DATAGRAMs are HTTP
+Datagrams once both ends sent `SETTINGS_H3_DATAGRAM`; they wait in the queue for the peer's SETTINGS, and are dropped
+when those SETTINGS do not offer HTTP Datagrams. The switch takes effect once the batch of handler results that holds
+the marked response has been processed: responses completed in the same batch are ordinary ones. Requests still in
+progress then are cancelled with their handlers, and their streams reset with `H3_REQUEST_CANCELLED`, as are request
 streams whose head has not arrived; responses that are already complete are still delivered before the call returns.
+The call also waits for the cancelled handlers to return, so a handler that ignores cancellation delays it.
 No GOAWAY is sent: the HTTP/3 control and QPACK streams stay open with the `handed_off_connection`. The call returns
 `std::nullopt` when the connection ends without a switch, because the peer closed it or it stayed idle past
 `idle_timeout` (closed after GOAWAY). Errors and cancellation propagate as from `serve_connection`. WebTransport is
@@ -358,8 +368,10 @@ caller keeps the connection's type: it can feed a connection on an `io::injected
 exchange runs, since the handshake and the response arrive that way, and reach `congestion()` afterwards, for
 example to select a controller from a bandwidth the HTTP exchange negotiated. The returned `handed_off_connection`
 then refers to the caller's connection (`&handoff->transport() == &connection`) and keeps only the HTTP/3 streams.
-The connection must outlive the call and the `handed_off_connection`, and must not be moved meanwhile. The calls
-otherwise behave as the owning ones; a failed exchange still closes the connection.
+The connection must outlive the call and the `handed_off_connection`, and must not be moved meanwhile:
+`handoff->transport()` refers to it and dangles once it moves. The `handed_off_connection` may be destroyed before
+the connection, which stays usable (the HTTP/3 streams it held stay open). The calls otherwise behave as the owning
+ones; a failed exchange still closes the connection.
 
 ### URL client
 

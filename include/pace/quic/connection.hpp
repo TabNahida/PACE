@@ -196,10 +196,10 @@ struct transport_options
 
     // Keep-alive (added in 1.1).
     /// Once the handshake completes, send a PING whenever nothing has arrived from the peer for this long, so that an
-    /// idle connection stays open and NAT bindings on the path stay fresh. A PING that goes unanswered is followed by
-    /// no other until a packet arrives; probe timeouts retransmit it, and the idle timeout still closes a connection
-    /// whose peer has gone. With an idle timeout (the shorter of both ends'), PINGs are sent at least every half of
-    /// it. Empty: no keep-alive. Must be positive and at most a year.
+    /// idle connection stays open and the NAT binding of its active path stays fresh. A PING that goes unanswered is
+    /// followed by no other until a packet arrives; probe timeouts retransmit it, and the idle timeout still closes a
+    /// connection whose peer has gone. With an idle timeout (the shorter of both ends'), PINGs are sent at least every
+    /// half of it. Empty: no keep-alive. Must be positive and at most a year.
     std::optional<std::chrono::milliseconds> keep_alive{};
 };
 
@@ -353,7 +353,9 @@ public:
     connection_base& operator=(const connection_base&) = delete;
     /// Performs the QUIC/TLS 1.3 handshake with `peer` (a numeric address) and verifies that the certificate
     /// matches `expected_name` (a DNS name, sent as SNI, or an IP address). transport_options::handshake_timeout and
-    /// the enclosing boundary bound it. Throws std::invalid_argument for an empty name or port 0,
+    /// the enclosing boundary bound it. An empty name is accepted only where tls::config allows it: under
+    /// insecure_skip_verify, or with allow_empty_peer_name and a pin or verify_peer. Throws std::invalid_argument for
+    /// another empty name or port 0,
     /// std::system_error(timed_out) at the handshake timeout, std::system_error(protocol_error) on a TLS/QUIC
     /// failure. A failed connect closes the connection.
     task<void> connect(udp::endpoint peer, std::string expected_name);
@@ -447,6 +449,8 @@ public:
     /// on it, and a connection answers from the socket its client's packets arrive on, including after the client
     /// moves to another of the listener's ports (connection_base::hop_ports). Returns the bound address, with the
     /// port the system chose for port 0. May be called any number of times; the sockets close with the listener.
+    /// Each port costs a descriptor and a receive loop with its buffers (64 KiB; about 576 KiB with Linux batched
+    /// receives): forward a large port range to one port with the firewall instead.
     /// Throws std::logic_error on a listener with an injected port or one of a listener group, and std::system_error
     /// when the bind fails.
     udp::endpoint add_port(udp::endpoint local);

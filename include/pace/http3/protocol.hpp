@@ -141,17 +141,19 @@ namespace detail
 struct handoff_access;
 } // namespace detail
 
-/// Owns the negotiated QUIC connection, or refers to the one a borrowing call was given, and keeps HTTP/3's critical
-/// streams open during the application protocol. New client-initiated bidirectional streams use application framing.
+/// Owns the negotiated QUIC connection, or refers to the one a borrowing call was given, and holds HTTP/3's control
+/// and QPACK streams. New client-initiated bidirectional streams use application framing. Destroying it, or assigning
+/// to it, leaves those streams open without resetting them (a peer closes the connection when a critical stream
+/// ends), so a borrowed connection stays usable after the object is gone.
 class handed_off_connection
 {
 public:
     handed_off_connection(handed_off_connection&&) noexcept = default;
-    handed_off_connection& operator=(handed_off_connection&&) noexcept = default;
-    ~handed_off_connection() = default;
+    handed_off_connection& operator=(handed_off_connection&&) noexcept;
+    ~handed_off_connection();
 
-    /// The QUIC connection, for opening and accepting application streams while this object lives. After a
-    /// borrowing call, the caller's connection.
+    /// The QUIC connection, for opening and accepting application streams. After a borrowing call, a reference to
+    /// the caller's connection: it dangles once that connection is moved or destroyed.
     [[nodiscard]] transport_connection& transport() noexcept
     {
         // NOLINTNEXTLINE(bugprone-unchecked-optional-access): without a borrowed connection it owns one
@@ -209,7 +211,8 @@ task<std::pair<http::response, std::optional<handed_off_connection>>> exchange_f
 
 /// exchange_for_handoff() on a borrowed connection, which keeps its type: the caller can feed it with inject() while
 /// the exchange runs and reach congestion() afterwards. `transport` must outlive the call and the returned
-/// handed_off_connection, and must not be moved meanwhile. A non-2xx response still closes it.
+/// handed_off_connection, and must not be moved meanwhile: handed_off_connection::transport() refers to it. The
+/// handed_off_connection may be destroyed first; the connection stays usable. A non-2xx response still closes it.
 template <class Policies>
 task<std::pair<http::response, std::optional<handed_off_connection>>> exchange_for_handoff(
     quic::basic_connection<Policies>& transport,
@@ -222,7 +225,8 @@ task<std::pair<http::response, std::optional<handed_off_connection>>> exchange_f
 }
 
 /// Serve one request. After a 2xx response has been acknowledged, return the connection
-/// to the application. A non-2xx response closes the connection and returns nullopt. QUIC DATAGRAMs are left in the
+/// to the application. A non-2xx response closes the connection and returns nullopt, and so does a response whose
+/// stream the peer resets or stops, or send_timeout resets, before acknowledging it. QUIC DATAGRAMs are left in the
 /// connection's queue for the application.
 task<std::optional<handed_off_connection>> serve_for_handoff(
     transport_connection transport,
@@ -243,13 +247,16 @@ task<std::optional<handed_off_connection>> serve_for_handoff(
 
 /// Serves `transport` like serve_connection(), with any number of concurrent requests and the usual handler
 /// semantics, until a buffered handler returns a 2xx response with http::response::handoff set; unmarked 2xx
-/// responses are ordinary. Once that response has been acknowledged, returns the connection to the application.
-/// At the switch the server stops reading: request streams the client opens later, and QUIC DATAGRAMs that have not
+/// responses are ordinary. Once that response has been acknowledged, returns the connection to the application;
+/// if its stream is reset or stopped first, the connection is closed and the call returns nullopt. The switch takes
+/// effect after the batch of handler results that holds the marked response. Then the server stops reading, except
+/// for the peer's resets and STOP_SENDINGs: request streams the client opens later, and QUIC DATAGRAMs that have not
 /// been read yet, stay in the connection's queues for the application. Requests that are still in progress are
 /// cancelled, their handlers too, and their streams reset with H3_REQUEST_CANCELLED; responses already complete
-/// are still delivered before the call returns. No GOAWAY is sent. Returns nullopt when the connection ends without
-/// a switch: the peer closed it, or it stayed idle past idle_timeout (then it is closed with GOAWAY first). Errors
-/// propagate as from serve_connection(). Throws std::invalid_argument when options.webtransport is set.
+/// are still delivered before the call returns, which also waits for the cancelled handlers. No GOAWAY is sent. Returns
+/// nullopt when the connection ends without a switch: the peer closed it, or it stayed idle past idle_timeout (then it
+/// is closed with GOAWAY first). Errors propagate as from serve_connection(). Throws std::invalid_argument when
+/// options.webtransport is set.
 task<std::optional<handed_off_connection>> serve_until_handoff(
     transport_connection transport,
     http::handler handle,

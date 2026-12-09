@@ -1,4 +1,4 @@
-<!-- source-hash: d72972cb0a7e -->
+<!-- source-hash: 957e0f15b8ea -->
 # HTTP/3
 
 [English](README.md) · [参考](../README.zh.md)
@@ -261,6 +261,11 @@ task<std::optional<handed_off_connection>> serve_until_handoff(transport_connect
 
 在后续应用交换期间保留交接对象，它持有已经接收的 HTTP/3 流和原 QUIC 连接。收到响应后，客户端使用
 `handoff->transport().open_stream()`，服务端接受新的双向流。应用负责该流的帧格式，以及切换后才到达的对端单向流。
+销毁交接对象时，HTTP/3 的控制流和 QPACK 流保持打开而不被重置，因为其中任何一个结束时对端都会关闭连接
+（`H3_CLOSED_CRITICAL_STREAM`）；之后在这些流上到达的数据会被丢弃。
+
+服务端只在切换响应得到确认后才切换。如果对端先重置或停止了该请求流，或者 `send_timeout` 重置了它，服务端关闭连接并返回
+`std::nullopt`；服务端等待期间虽然不再读取其他内容，仍会观察对端的重置和 STOP_SENDING。
 
 QUIC DATAGRAM 在切换前后都归应用所有。这些调用不承载隧道，因此从不把 DATAGRAM 当作 HTTP Datagram 读取：对端在响应之后立即发送、
 而调用仍在等待确认或等待其流结束时到达的 DATAGRAM，会留在连接的队列中，供 `handoff->transport().receive_datagram()` 读取。
@@ -287,9 +292,11 @@ if (handoff)
 }
 ```
 
-切换时服务端停止从连接读取。客户端之后打开的请求流以及尚未读取的 QUIC DATAGRAM 都留在连接的队列中，交给应用；切换之前，只有
-双方都发送了 `SETTINGS_H3_DATAGRAM` 时 DATAGRAM 才是 HTTP Datagram，否则同样留在队列中。切换时仍在进行的请求连同其处理器
-一起取消，其流以 `H3_REQUEST_CANCELLED` 重置，头部尚未到达的请求流也一样；已经完整的响应会在调用返回之前送达。不发送
+切换时服务端停止从连接读取。客户端之后打开的请求流以及尚未读取的 QUIC DATAGRAM 都留在连接的队列中，交给应用。切换之前，
+双方都发送了 `SETTINGS_H3_DATAGRAM` 后 DATAGRAM 才是 HTTP Datagram；它们在队列中等待对端的 SETTINGS，若 SETTINGS 未提供
+HTTP Datagram 则被丢弃。切换在包含被标记响应的那一批处理器结果处理完之后生效：同一批中完成的响应都是普通响应。此时仍在
+进行的请求连同其处理器一起取消，其流以 `H3_REQUEST_CANCELLED` 重置，头部尚未到达的请求流也一样；已经完整的响应会在调用
+返回之前送达。调用还会等待被取消的处理器返回，因此忽略取消的处理器会推迟调用返回。不发送
 GOAWAY：HTTP/3 控制流和 QPACK 流随 `handed_off_connection` 保持打开。连接在没有切换的情况下结束时（对端关闭，或空闲超过
 `idle_timeout` 后先发 GOAWAY 再关闭），调用返回 `std::nullopt`。错误和取消的传播方式与 `serve_connection` 相同。不提供
 WebTransport：设置 `options.webtransport` 会抛出 `std::invalid_argument`。切换之后，客户端发起的双向流只属于应用；之后
@@ -315,8 +322,9 @@ task<void> serve_connection(quic::basic_connection<Policies>& transport, http::h
 以左值传入 `quic::basic_connection<Policies>` 时，调用借用该连接而不是把它移入调用，调用者因此保留连接的类型：交换进行期间
 可以用 `inject()` 喂入 `io::injected` 端口上的连接（握手和响应都经此到达），之后还能访问 `congestion()`，例如根据 HTTP 交换
 协商出的带宽选择控制器。此时返回的 `handed_off_connection` 引用调用者的连接（`&handoff->transport() == &connection`），
-只持有 HTTP/3 流。连接必须比调用和 `handed_off_connection` 都活得更久，期间不得移动。其余行为与拥有连接的版本相同；交换失败
-时仍会关闭连接。
+只持有 HTTP/3 流。连接必须比调用和 `handed_off_connection` 都活得更久，期间不得移动：`handoff->transport()` 引用该连接，
+连接移动后即成为悬空引用。`handed_off_connection` 可以先于连接销毁，连接仍可使用（它持有的 HTTP/3 流保持打开）。其余行为
+与拥有连接的版本相同；交换失败时仍会关闭连接。
 
 ### URL 客户端
 

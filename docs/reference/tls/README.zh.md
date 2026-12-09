@@ -1,4 +1,4 @@
-<!-- source-hash: ddfeead59d54 -->
+<!-- source-hash: 797f52573808 -->
 # TLS（`pace/tls.hpp`）
 
 [English](README.md) · [参考](../README.zh.md)
@@ -56,7 +56,8 @@ auto connection = co_await pace::tls::connect(endpoint, "api.example.com", {.tls
   以点开头的对端名称在创建客户端时抛出 `std::invalid_argument`，与验证策略无关。只依赖 pin 或回调时，
   传入空的对端名称并设置 `allow_empty_peer_name = true`；未设置时，空的对端名称与 CA 验证时一样抛出
   `std::invalid_argument`。
-  `insecure_skip_verify = true` 关闭证书和名称验证。
+  `insecure_skip_verify = true` 关闭证书和名称验证，也接受空的对端名称。
+  [QUIC 的 `connect()`](../quic/README.zh.md#connection_base) 对空名称遵循同样的规则。
   两种密码学提供方均要求证书签名至少达到 112 位安全强度，RSA、DSA 和 DH 密钥至少为 2048 位，
   EC 密钥至少为 224 位。签名强度要求豁免信任锚的自签名，适用于服务端、客户端和 OCSP 响应签名者的证书链。
 - **OCSP。** 设置 `request_ocsp` 后，客户端请求服务端附带 OCSP 响应，并在收到时验证。

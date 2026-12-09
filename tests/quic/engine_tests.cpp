@@ -7623,7 +7623,8 @@ TEST_CASE("a QUIC listener runs new handshakes on every port added with add_port
             REQUIRE(second.port != first.port);
             REQUIRE(third.port != second.port);
             CHECK(server.local_endpoint().port == first.port);
-            for (const auto& target : {first, second, third, second})
+            const std::array<pace::udp::endpoint, 4> targets{first, second, third, second};
+            for (const auto& target : targets)
             {
                 CAPTURE(target.port);
                 quic::connection client(io, config.client, config.client_transport);
@@ -7692,6 +7693,24 @@ TEST_CASE("add_port is refused on an injected listener")
     );
 }
 
+namespace
+{
+// Connects `client` without a peer name; the error, or none.
+pace::task<std::optional<std::string>> connect_without_name(quic::connection& client, pace::udp::endpoint target)
+{
+    const std::string no_name;
+    try
+    {
+        co_await client.connect(std::move(target), no_name);
+    }
+    catch (const std::exception& error)
+    {
+        co_return std::string(error.what()) + (dynamic_cast<const std::invalid_argument*>(&error) ? " (invalid)" : "");
+    }
+    co_return std::nullopt;
+}
+} // namespace
+
 TEST_CASE("a pinned QUIC client connects without a peer name when the TLS configuration allows it")
 {
     settings config;
@@ -7704,45 +7723,76 @@ TEST_CASE("a pinned QUIC client connects without a peer name when the TLS config
         {
             quic::listener server(io, {"127.0.0.1", 0}, config.server, config.server_transport);
             const auto target = server.local_endpoint();
-            const std::string no_name;
             auto pinned = config.client;
             pinned.spki_pin = pin;
-            bool required = false;
-            try
             {
                 // Without allow_empty_peer_name the name is required, as under CA verification.
                 quic::connection client(io, pinned, config.client_transport);
-                co_await client.connect(target, no_name);
+                const auto refused = co_await connect_without_name(client, target);
+                CHECK((refused && refused->ends_with("(invalid)")));
             }
-            catch (const std::invalid_argument&)
-            {
-                required = true;
-            }
-            CHECK(required);
             pinned.allow_empty_peer_name = true;
             {
                 quic::connection client(io, pinned, config.client_transport);
-                co_await client.connect(target, no_name);
+                const auto failed = co_await connect_without_name(client, target);
+                CHECK_FALSE(failed);
                 auto peer = co_await server.accept();
                 CHECK(client.is_open());
                 CHECK(peer.is_open());
                 client.close();
             }
-            bool rejected = false;
-            try
             {
                 // The pin still applies.
                 auto wrong = pinned;
                 wrong.spki_pin->front() ^= std::byte{1};
                 quic::connection client(io, wrong, config.client_transport);
-                co_await client.connect(target, no_name);
+                const auto rejected = co_await connect_without_name(client, target);
+                CHECK((rejected && !rejected->ends_with("(invalid)")));
             }
-            catch (const std::system_error&)
             {
-                rejected = true;
+                // insecure_skip_verify accepts an empty name too, as TLS does.
+                auto unverified = config.client;
+                unverified.insecure_skip_verify = true;
+                quic::connection client(io, unverified, config.client_transport);
+                const auto failed = co_await connect_without_name(client, target);
+                CHECK_FALSE(failed);
+                auto peer = co_await server.accept();
+                client.close();
             }
-            CHECK(rejected);
             server.close();
+        }
+    );
+}
+
+TEST_CASE("a parked QUIC stream stays open for its peer and discards what arrives on it")
+{
+    settings config;
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            quic::listener server(io, {"127.0.0.1", 0}, config.server, config.server_transport);
+            const auto target = server.local_endpoint();
+            quic::connection client(io, config.client, config.client_transport);
+            co_await client.connect(target, "localhost");
+            auto peer = co_await server.accept();
+            auto stream = co_await client.open_stream();
+            co_await stream.write_all(pace::as_bytes("a"));
+            auto other = co_await peer.accept_stream();
+            CHECK(pace::as_string_view(co_await pace::read_exact(other, 1)) == "a");
+            // As HTTP/3's critical streams after a handoff: released without RESET_STREAM or STOP_SENDING.
+            quic::detail::driver::park(stream);
+            CHECK(stream.id() == 0);
+            const std::string block(64 * 1024, 'b');
+            for (int i = 0; i < 16; ++i)
+            {
+                co_await other.write_all(pace::as_bytes(block));
+            }
+            co_await io.sleep_for(100ms);
+            CHECK_FALSE(other.peer_stop());
+            CHECK_FALSE(other.peer_reset());
+            CHECK(peer.is_open());
+            CHECK(client.is_open());
+            client.close();
         }
     );
 }

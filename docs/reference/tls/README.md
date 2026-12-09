@@ -61,7 +61,8 @@ auto connection = co_await pace::tls::connect(endpoint, "api.example.com", {.tls
   `std::invalid_argument` when the client is created, under every policy.
   To rely on one of these policies alone, pass an empty peer name and set `allow_empty_peer_name = true`; without
   it, an empty peer name throws `std::invalid_argument` as it does under CA verification.
-  `insecure_skip_verify = true` disables certificate and name checks.
+  `insecure_skip_verify = true` disables certificate and name checks, and accepts an empty peer name too.
+  [QUIC's `connect()`](../quic/README.md#connection_base) follows the same rules for an empty name.
   Both providers require certificate signatures with at least 112 bits of security and keys of at least
   2048 bits for RSA, DSA and DH, or 224 bits for EC. The signature policy exempts trust anchor self-signatures
   and applies to server, client and OCSP responder chains.

@@ -148,6 +148,11 @@ struct driver
 
     static void wake(connection_base&);
 
+    // Releases the handle without ending the stream: no RESET_STREAM or STOP_SENDING, and what arrives on it later is
+    // discarded. For streams that must stay open as long as the connection, as HTTP/3's critical streams after a
+    // handoff do, whoever holds the connection.
+    static void park(stream&) noexcept;
+
     // close() only queues the CONNECTION_CLOSE. If the context stops before its socket writer runs, it never leaves
     // and the peer waits for its idle timeout. A one-shot call that owns its connection, and so may be the last work
     // on its context, therefore awaits one of these before it completes.

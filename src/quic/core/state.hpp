@@ -236,6 +236,8 @@ struct stream_buffer
     std::optional<std::uint64_t> final_size, blocked_at, peer_reset, peer_stop;
     bool finish{}, fin_acked{}, reset{}, send_reset{}, receive_reset{}, read_stopped{}, early{}, released{},
         announced{};
+    // Released without ending it (driver::park): no RESET_STREAM or STOP_SENDING, later input is discarded.
+    bool parked{};
 };
 
 struct transmission

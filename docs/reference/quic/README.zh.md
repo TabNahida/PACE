@@ -1,4 +1,4 @@
-<!-- source-hash: 7e384c706531 -->
+<!-- source-hash: d19b5c0c6598 -->
 # QUIC
 
 [English](README.md) · [参考](../README.zh.md)
@@ -148,6 +148,8 @@ auto bound = connection.local_endpoint();
 移到另一个端口时，按普通迁移验证，之后服务端从新端口回复。`add_port` 返回绑定的地址（端口为 0 时为系统选定的端口），
 可以绑定通配地址，可调用任意次；这些套接字随监听器一起关闭。在使用注入端口的监听器或监听器组中的监听器上调用时
 抛出 `std::logic_error`（组的端口属于每个工作线程，可改为每个端口使用一个组），绑定失败时抛出 `std::system_error`。
+每个端口占用一个套接字描述符和一个带 64 KiB 缓冲区的接收循环，在 Linux 上使用批量接收时约 576 KiB：端口范围达到数百
+或数千个时，应改用防火墙把整个范围转发到一个端口（DNAT）。
 
 当服务端观察到客户端 UDP 地址变化时，会自动验证新路径，包括 NAT 更换外部端口的情况。
 服务端可在监听前在传输选项中设置 `active_migration = false`。此时客户端调用 `rebind`、`hop_ports`，
@@ -643,7 +645,7 @@ struct transport_options
 | `initial_max_streams_uni` | `std::uint64_t` | 64 | 对端起初可打开的单向流数量（`initial_max_streams_uni`），规则同上。至多 2^60 |
 | `min_ack_delay` | `std::optional<std::chrono::microseconds>` | 1 ms | 通告的 `min_ack_delay`：对端据此可以要求本端更频繁或更稀疏地确认。空：不通告，对端发来 ACK_FREQUENCY 或 IMMEDIATE_ACK 即为 `PROTOCOL_VIOLATION`。须为正且至多 25 ms |
 | `request_ack_frequency` | `bool` | `false` | 拥塞窗口能容纳较多包时，请通告了 `min_ack_delay` 的对端降低确认频率，见[确认频率](#确认频率) |
-| `keep_alive` | `std::optional<std::chrono::milliseconds>` | 空：不保活 | 握手完成后，只要这么久没有收到对端的任何数据包就发送 PING，使空闲连接保持打开、NAT 映射保持新鲜。未得到回应的 PING 之后，直到收到数据包前不再发送新的 PING（由探测超时重传），因此对端消失时空闲超时仍会关闭连接。设置了空闲超时（取两端中较短者）时，PING 至少每半个空闲超时发送一次。须为正且至多一年 |
+| `keep_alive` | `std::optional<std::chrono::milliseconds>` | 空：不保活 | 握手完成后，只要这么久没有收到对端的任何数据包就发送 PING，使空闲连接保持打开、其活动路径的 NAT 映射保持新鲜（多路径的其他路径不发送）。未得到回应的 PING 之后，直到收到数据包前不再发送新的 PING（由探测超时重传），因此对端消失时空闲超时仍会关闭连接。设置了空闲超时（取两端中较短者）时，PING 至少每半个空闲超时发送一次。须为正且至多一年 |
 
 ```cpp
 using namespace std::chrono_literals;
@@ -780,7 +782,8 @@ public:
 - `connect(peer, expected_name)` 与 `peer` 完成握手，并按 `expected_name` 验证服务端证书；该名称与
   网络地址无关。DNS 名称同时作为 SNI 发送，并须匹配证书的 DNS 主题备用名称；IPv4 或 IPv6 字面量须匹配 IP
   主题备用名称。含 NUL 的名称和端口 0 会被拒绝；空名称同样被拒绝，除非 TLS 配置设置了
-  `allow_empty_peer_name` 并配有证书固定或 `verify_peer`，此时由它们单独认证服务端。`transport_options::handshake_timeout` 和外层边界限制握手时长。
+  `allow_empty_peer_name` 并配有证书固定或 `verify_peer`（此时由它们单独认证服务端），或设置了
+  `insecure_skip_verify`，与 [TLS](../tls/README.zh.md) 相同。`transport_options::handshake_timeout` 和外层边界限制握手时长。
   `connect()` 失败后连接即被关闭。
 - `connect_early(peer, expected_name, request)` 和 `connect_early_batch(peer, expected_name, requests, end)` 像
   `connect()` 一样建立连接，并在 0-RTT 中发送可安全重放的请求，见[传输](#传输)。

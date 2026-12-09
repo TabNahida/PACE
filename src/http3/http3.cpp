@@ -231,6 +231,10 @@ struct session
     bool draining = false, goaway_queued = false, handoff = false, peer_goaway = false;
     // Whether QUIC DATAGRAMs are read as HTTP Datagrams; a handoff leaves them to the application.
     bool read_datagrams = true;
+    // A handoff: the stream of the response that switches, and whether it retired with all of it acknowledged (rather
+    // than by a reset).
+    std::optional<wire::stream_id> switch_stream;
+    bool switch_delivered = false;
     // Server timeouts (server_options).
     std::optional<std::chrono::milliseconds> idle_timeout, request_timeout, send_timeout;
     std::shared_ptr<const http::connection_info> connection_info;
@@ -542,10 +546,24 @@ struct session
     bool receive_datagrams(std::vector<std::vector<std::byte>>* deferred = nullptr)
     {
         // A QUIC DATAGRAM is an HTTP Datagram only once both ends have negotiated them (SETTINGS_H3_DATAGRAM). Until
-        // then, and for a handoff, they stay in the connection's queue.
-        if (!read_datagrams || !engine.datagrams())
+        // the peer's SETTINGS arrive, and for a handoff, they stay in the connection's queue; SETTINGS without
+        // H3_DATAGRAM drop them, so that they do not stay pinned there.
+        if (!read_datagrams)
         {
             return false;
+        }
+        if (!engine.datagrams())
+        {
+            bool dropped = false;
+            for (unsigned batch = 0; engine.settings_received() && batch < 64; ++batch)
+            {
+                if (!quic::detail::driver::try_receive_datagram(*datagram_transport))
+                {
+                    break;
+                }
+                dropped = true;
+            }
+            return dropped;
         }
         bool progress = false;
         for (unsigned batch = 0; batch < 64; ++batch)
@@ -1945,6 +1963,36 @@ struct session
                );
     }
 
+    // While a handoff waits for the acknowledgement of its response, without reading: the peer's RESET_STREAM and
+    // STOP_SENDING on the request streams that remain end them, as receive() would, so that their output stops.
+    bool inspect_peer_ends()
+    {
+        std::vector<wire::stream_id> ended;
+        for (const auto& [id, transport] : transports)
+        {
+            if (transport.stream.is_unidirectional())
+            {
+                continue;
+            }
+            const auto input = quic::detail::driver::inspect_input(transport.stream);
+            auto reset_code = input.reset;
+            if (transport.stopped_input && reset_code == wire::no_error)
+            {
+                reset_code.reset();
+            }
+            if (reset_code || (input.stop && !transport.stopped))
+            {
+                ended.push_back(id);
+            }
+        }
+        for (const auto id : ended)
+        {
+            engine.peer_reset(id);
+            reset(id, wire::request_cancelled, "HTTP/3 peer reset the stream", true);
+        }
+        return !ended.empty();
+    }
+
     std::vector<quic::stream> take_streams()
     {
         std::vector<quic::stream> retained;
@@ -1989,6 +2037,7 @@ struct session
                     {
                         found->second.job->complete(std::move(found->second.response));
                     }
+                    switch_delivered = switch_delivered || switch_stream == id;
                     streams.erase(found);
                     close_webtransport(id);
                 }
@@ -2276,7 +2325,8 @@ task<bool> run_server(
     bool lingering = false;
     // serve_until_handoff: a handler marked its response as the switch, and the stream that carries it.
     bool switching = false;
-    wire::stream_id switched = -1;
+    // The marked response arrived in this batch; the other requests are reset after it.
+    bool switch_pending = false;
     // The connection passes to the application: the loop ended at the handoff, not by a failure or its end.
     bool handed_off = false;
     auto dispatch = std::make_shared<pace::http::http_dispatch>(
@@ -2336,10 +2386,13 @@ task<bool> run_server(
         for (;;)
         {
             // Once the handoff request is dispatched, or a handler has marked the switch, leave subsequent incoming
-            // streams and datagrams in QUIC's queues, even while the response is awaiting ACK.
-            bool progress = (!handoff || !dispatched) && !switching && state.receive(transport);
-            if (switching)
+            // streams and datagrams in QUIC's queues, even while the response is awaiting ACK. Only the peer's
+            // resets and STOP_SENDINGs of the streams that remain are still observed.
+            const bool quiet = (handoff && dispatched) || switching;
+            bool progress = !quiet && state.receive(transport);
+            if (quiet)
             {
+                progress = state.inspect_peer_ends() || progress;
                 progress = state.process_resets() || progress;
             }
             if (start_ready_handlers(state, *dispatch))
@@ -2394,11 +2447,13 @@ task<bool> run_server(
                     const bool marked = until_handoff && !switching && accepted && result.response.handoff
                                         && !stream.flow && !result.error && !stream.connect_request;
                     state.respond(result.id, result.response);
-                    if (marked && state.streams.contains(result.id) && !state.resets.contains(result.id))
+                    if ((handoff || marked) && state.streams.contains(result.id) && !state.resets.contains(result.id))
                     {
-                        switching = true;
-                        switched = result.id;
-                        reset_for_switch(state, switched);
+                        state.switch_stream = result.id;
+                        // The rest of this batch completes first: a response finished with the marked one is
+                        // delivered, not reset.
+                        switching = marked;
+                        switch_pending = marked;
                     }
                 }
                 if (stream.flow && stream.flow->finished && !stream.tunnel && !stream.incoming_complete
@@ -2438,6 +2493,12 @@ task<bool> run_server(
                         state.engine.resume(id);
                     }
                 }
+                progress = true;
+            }
+            if (std::exchange(switch_pending, false))
+            {
+                // NOLINTNEXTLINE(bugprone-unchecked-optional-access): set with switch_pending
+                reset_for_switch(state, *state.switch_stream);
                 progress = true;
             }
             const bool idle = state.idle_timeout && !state.draining && state.streams.empty() && !dispatch->active;
@@ -2520,6 +2581,11 @@ task<bool> run_server(
             }
             progress = state.flush() || progress;
             progress = state.retire_streams() || progress;
+            if (switching && !state.switch_delivered && !state.streams.contains(state.switch_stream.value_or(-1)))
+            {
+                // The peer reset or stopped the marked response's stream, or the send timeout did: no switch.
+                break;
+            }
             if (switching && state.streams.empty())
             {
                 // The marked response and those still delivered at the switch have been acknowledged.
@@ -2533,7 +2599,8 @@ task<bool> run_server(
             }
             if (handoff && dispatched && state.streams.empty())
             {
-                handed_off = accepted;
+                // Only an acknowledged response switches; a reset stream does not.
+                handed_off = accepted && state.switch_delivered;
                 if (!accepted)
                 {
                     // The response is queued, but its FIN may still need a retransmission that
@@ -3436,6 +3503,30 @@ handed_off_connection::handed_off_connection(transport_connection* borrowed, std
     : borrowed_(borrowed)
     , retained_(std::move(retained))
 {
+}
+
+handed_off_connection& handed_off_connection::operator=(handed_off_connection&& other) noexcept
+{
+    if (this != &other)
+    {
+        for (auto& stream : retained_)
+        {
+            pace::quic::detail::driver::park(stream);
+        }
+        transport_ = std::move(other.transport_);
+        borrowed_ = std::exchange(other.borrowed_, nullptr);
+        retained_ = std::move(other.retained_);
+    }
+    return *this;
+}
+
+handed_off_connection::~handed_off_connection()
+{
+    // HTTP/3's critical streams stay open as long as the connection does: a reset one would close it.
+    for (auto& stream : retained_)
+    {
+        pace::quic::detail::driver::park(stream);
+    }
 }
 
 namespace detail

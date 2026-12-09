@@ -41,6 +41,15 @@ stream::stream(std::shared_ptr<stream_state> state)
 {
 }
 
+void detail::driver::park(stream& s) noexcept
+{
+    if (s.state_)
+    {
+        s.state_->data->parked = true;
+        s.state_.reset();
+    }
+}
+
 stream::stream(stream&&) noexcept = default;
 stream& stream::operator=(stream&&) noexcept = default;
 stream::~stream() = default;

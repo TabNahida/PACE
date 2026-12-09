@@ -178,7 +178,9 @@ another of the ports with `hop_ports()` or `migrate()` is validated as an ordina
 server answers from the new port. `add_port` returns the bound address (with the port the system chose for port 0),
 may bind a wildcard address, and can be called any number of times; the sockets close with the listener. It throws
 `std::logic_error` on a listener with an injected port and on one of a listener group, whose port belongs to every
-worker (give each port its own group instead), and `std::system_error` when the bind fails.
+worker (give each port its own group instead), and `std::system_error` when the bind fails. Each port costs a
+socket descriptor and a receive loop with a 64 KiB buffer, about 576 KiB on Linux with batched receives: for a range
+of hundreds or thousands of ports, forward the range to one port with the firewall (DNAT) instead.
 
 Servers automatically validate changes to a client's observed UDP address, including NAT port
 changes. A server can set `active_migration = false` in its transport options before listening. Clients then
@@ -739,7 +741,7 @@ An aggregate: set the fields with designated initializers, in this order, or ass
 | `initial_max_streams_uni` | `std::uint64_t` | 64 | Unidirectional streams the peer may open at first (`initial_max_streams_uni`), as above. At most 2^60 |
 | `min_ack_delay` | `std::optional<std::chrono::microseconds>` | 1 ms | Advertised `min_ack_delay`: the peer may then ask this endpoint to acknowledge more or less often. Empty: not advertised, and ACK_FREQUENCY or IMMEDIATE_ACK from the peer is a `PROTOCOL_VIOLATION`. Positive and at most 25 ms |
 | `request_ack_frequency` | `bool` | `false` | Ask a peer that advertised `min_ack_delay` to acknowledge less often while the congestion window holds many packets; see [Acknowledgement frequency](#acknowledgement-frequency) |
-| `keep_alive` | `std::optional<std::chrono::milliseconds>` | empty: no keep-alive | Once the handshake completes, send a PING whenever nothing has arrived from the peer for this long, so that an idle connection stays open and NAT bindings stay fresh. An unanswered PING is followed by no other until a packet arrives (probe timeouts retransmit it), so the idle timeout still closes a connection whose peer has gone. With an idle timeout (the shorter of both ends'), PINGs go at least every half of it. Positive and at most a year |
+| `keep_alive` | `std::optional<std::chrono::milliseconds>` | empty: no keep-alive | Once the handshake completes, send a PING whenever nothing has arrived from the peer for this long, so that an idle connection stays open and the NAT binding of its active path stays fresh (other multipath paths get none). An unanswered PING is followed by no other until a packet arrives (probe timeouts retransmit it), so the idle timeout still closes a connection whose peer has gone. With an idle timeout (the shorter of both ends'), PINGs go at least every half of it. Positive and at most a year |
 
 ```cpp
 using namespace std::chrono_literals;
@@ -888,7 +890,8 @@ so code that does not depend on the policies can take a `connection_base&`. It i
   against `expected_name`, which is independent of the network address. A DNS name is also sent as SNI and must
   match a DNS subject alternative name; an IPv4 or IPv6 literal must match an IP subject alternative name. A name
   containing NUL and port 0 are rejected, and so is an empty name unless the TLS configuration sets
-  `allow_empty_peer_name` with a pin or `verify_peer`, which then authenticates the server alone. `transport_options::handshake_timeout` and the
+  `allow_empty_peer_name` with a pin or `verify_peer`, which then authenticates the server alone, or
+  `insecure_skip_verify`, as for [TLS](../tls/README.md). `transport_options::handshake_timeout` and the
   enclosing boundary bound the handshake. A connection whose `connect()` failed is closed.
 - `connect_early(peer, expected_name, request)` and `connect_early_batch(peer, expected_name, requests, end)` connect
   like `connect()` and send replay-safe requests in 0-RTT; see [Transport](#transport).
