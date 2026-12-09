@@ -1,4 +1,4 @@
-<!-- source-hash: 52c72c0c2f6f -->
+<!-- source-hash: ceb3744bd30c -->
 # 安全模型
 
 [English](security.md) · [设计说明](README.zh.md)
@@ -51,7 +51,7 @@ PACE 负责收发 TLS、QUIC、HTTP/1.1、HTTP/2、HTTP/3、WebSocket、DNS 和�
   解码后大小和被阻塞的流。
 - WebSocket 要求客户端帧加掩码、禁止服务器帧加掩码，校验文本的 UTF-8 和关闭码，并拒绝未协商的保留位与扩展。
 - TLS 拒绝压缩、重新协商、意外的握手后消息以及不带 Extended Master Secret 的 TLS 1.2；ClientHello 或 ServerHello
-  上限为 128 KiB，其他握手消息上限为 2 MiB。
+  上限为 128 KiB，在它之前不接受其他握手消息，其他握手消息上限为 2 MiB。
 - QUIC 丢弃小于 1200 字节的数据报中的客户端 Initial，执行 RFC 9000 的连接 ID 与帧规则，限制 CRYPTO 与乱序 STREAM 数据的
   重组，并检查 Retry 完整性标签。
 - DNS 拒绝超过 65535 字节的消息、压缩指针环以及格式错误的 SVCB 和 HTTPS 参数。

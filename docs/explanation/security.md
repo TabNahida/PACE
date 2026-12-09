@@ -57,7 +57,8 @@ not allow instead of guessing. Examples:
 - WebSocket requires masking from clients and forbids it from servers, validates UTF-8 text and close codes, and
   rejects reserved bits and extensions that were not negotiated.
 - TLS rejects compression, renegotiation, unexpected post-handshake messages and TLS 1.2 without Extended Master
-  Secret; a ClientHello or ServerHello is capped at 128 KiB and other handshake messages at 2 MiB.
+  Secret; a ClientHello or ServerHello is capped at 128 KiB, no other handshake message is taken before it, and other
+  handshake messages are capped at 2 MiB.
 - QUIC drops client Initials in datagrams under 1200 bytes, enforces connection ID and frame rules from RFC 9000,
   bounds CRYPTO and out-of-order STREAM reassembly, and checks Retry integrity tags.
 - DNS rejects messages over 65535 bytes, compression loops and malformed SVCB and HTTPS parameters.

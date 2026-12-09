@@ -215,6 +215,54 @@ TEST_CASE("TLS caps a ClientHello and a ServerHello at 128 KiB on the session an
     }
 }
 
+TEST_CASE("TLS refuses any message but the peer's hello as soon as its type arrives, before buffering the body")
+{
+    // A Certificate header that claims almost 2 MiB, within the limit for authenticated peers, and a few body bytes.
+    const auto certificate = pace::test::bytes_of(11, 0x1f, 0xff, 0xf0, 0, 0, 0, 0);
+    const auto record = [](std::uint8_t minor, bytes fragment)
+    {
+        auto result = pace::test::bytes_of(22, 3, minor);
+        wire::vector(result, 2, fragment);
+        return result;
+    };
+    // The type byte alone is enough, before the length completes the header.
+    for (const auto& fragment : {certificate, buffer(certificate.begin(), certificate.begin() + 1)})
+    {
+        CAPTURE(fragment.size());
+        for (const auto version : {protocol_version::automatic, protocol_version::tls12, protocol_version::tls13})
+        {
+            CAPTURE(static_cast<int>(version));
+            auto sc = server_config();
+            sc.version = version;
+            auto server = session::server(sc);
+            CHECK(
+                alert_of([&] { (void)server.receive(record(1, fragment)); }) == alert_description::unexpected_message
+            );
+            auto cc = client_config();
+            cc.version = version;
+            auto client = session::client(cc, "localhost");
+            (void)client.start();
+            CHECK(
+                alert_of([&] { (void)client.receive(record(3, fragment)); }) == alert_description::unexpected_message
+            );
+        }
+    }
+    // After a HelloRetryRequest, each side again waits for a hello.
+    auto sc = server_config();
+    sc.groups = {named_group::p256};
+    auto cc = client_config();
+    cc.groups = {named_group::x25519, named_group::p256}; // A share for X25519 only.
+    auto client = session::client(cc, "localhost");
+    auto server = session::server(sc);
+    const auto first = client.start();
+    const auto retry = server.receive(first).outbound;
+    REQUIRE(server.hello_retried());
+    CHECK(alert_of([&] { (void)server.receive(record(3, certificate)); }) == alert_description::unexpected_message);
+    REQUIRE_FALSE(client.receive(retry).outbound.empty());
+    REQUIRE(client.hello_retried());
+    CHECK(alert_of([&] { (void)client.receive(record(3, certificate)); }) == alert_description::unexpected_message);
+}
+
 TEST_CASE("a TLS server decrypts an ECH ClientHello once and still opens the second one after HRR")
 {
     std::array<std::byte, 32> secret{};

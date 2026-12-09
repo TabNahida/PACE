@@ -154,6 +154,9 @@
   (`http3_workers::automatic`, `first`, `every`) chooses: `automatic`, the default, spreads wherever each worker can
   bind its own socket (`SO_REUSEPORT`: Linux, macOS, the BSDs) and keeps the first worker where the group would share
   one socket (Windows); `first` keeps the 1.0 behaviour everywhere.
+- A TLS session refuses any handshake message but the peer's hello (a ClientHello on a server, a ServerHello on a
+  client, and again after a HelloRetryRequest) with `unexpected_message` as soon as its type arrives, so a peer that
+  has not authenticated can make it buffer at most the 128 KiB hello limit, not the 2 MiB handshake message limit.
 
 ## 1.0.0 — 2026-12-08
 

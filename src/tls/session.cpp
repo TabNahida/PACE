@@ -183,6 +183,9 @@ struct session::implementation
 
     std::size_t discard_remaining = 0;
     bool trial = false, sent_ccs = false, saw_hello = false;
+    // The handshake type of the hello this side waits for, ClientHello (1) or ServerHello (2), or 0 once it came.
+    // Nothing is authenticated before it, so it is the only message accepted, under the hello size cap.
+    unsigned awaited_hello = 0;
 
     void compatibility_ccs(buffer& output)
     {
@@ -209,6 +212,7 @@ struct session::implementation
         if (!client)
         {
             validate_server(configuration);
+            awaited_hello = 1;
         }
         if (!client && (configuration.version == protocol_version::automatic || !configuration.server_names.empty()))
         {
@@ -400,11 +404,25 @@ struct session::implementation
     {
         append(partial_handshake, payload);
         bytes pending = partial_handshake;
-        while (pending.size() >= 4)
+        while (!pending.empty())
         {
+            const auto type = as_uint(pending.front());
+            // Refuse any other message before the peer's hello as soon as its type arrives, so that an
+            // unauthenticated peer cannot make us buffer more than a hello's worth.
+            if (awaited_hello && type != awaited_hello)
+            {
+                reject(
+                    client_side ? "expected TLS ServerHello" : "expected TLS ClientHello",
+                    alert_description::unexpected_message
+                );
+            }
+            if (pending.size() < 4)
+            {
+                break;
+            }
             const std::size_t size = 4 + (std::size_t{as_uint(pending[1])} << 16)
                                      + (std::size_t{as_uint(pending[2])} << 8) + as_uint(pending[3]);
-            if (size > wire::handshake_message_limit(as_uint(pending[0])))
+            if (size > wire::handshake_message_limit(type))
             {
                 reject("TLS handshake message too large");
             }
@@ -414,17 +432,13 @@ struct session::implementation
             }
             const auto message = pending.first(size);
             pending = pending.subspan(size);
-            const auto type = as_uint(message.front());
+            awaited_hello = 0;
             if (type == 1)
             {
                 saw_hello = true;
             }
             if (listener)
             {
-                if (type != 1)
-                {
-                    reject("expected TLS ClientHello", alert_description::unexpected_message);
-                }
                 negotiate_server(std::move(*listener), message);
                 listener.reset();
             }
@@ -523,8 +537,14 @@ struct session::implementation
             {
                 level = encryption_level::early_data;
             }
-            const bool second_hello = type == 1 && !client_side && tls13().hello_retried();
+            const bool retried = tls13().hello_retried();
+            const bool second_hello = type == 1 && !client_side && retried;
             auto flight = tls13().receive(level, message);
+            if (!retried && tls13().hello_retried())
+            {
+                // After a HelloRetryRequest the peer owes this side another hello.
+                awaited_hello = client_side ? 2 : 1;
+            }
             if (early_read && type == 5)
             {
                 early_read.reset();
@@ -946,6 +966,7 @@ buffer session::start()
         }
     }
     impl_->saw_hello = true;
+    impl_->awaited_hello = 2;
     return result;
 }
 
