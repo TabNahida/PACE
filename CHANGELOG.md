@@ -47,6 +47,21 @@
   `matches` compares against an account in constant time, for Basic credentials in `Authorization` and
   `Proxy-Authorization`. WebSocket keys, DoH GET queries and the proxy
   client's Basic proxy authorization use the same encoder; what they send is unchanged.
+- `http1::serve_proxy` (`<pace/http1/forward_proxy.hpp>`), a ready-made HTTP forward-proxy server that connects
+  nothing itself: it reads each request with the HTTP/1 server's limits and timeouts, checks Basic
+  `Proxy-Authorization` with `proxy_server_options::verify` (a plain function or a coroutine; 407 with
+  `Proxy-Authenticate` otherwise), and hands the first CONNECT or absolute-form request to the application as an
+  `http1::proxy_request`: the target as sent (`proxy_target`, port defaulted from the scheme), the user, the owned
+  client connection, the request head, and for a forwarded request `forwarded_head`, the head in origin form with
+  Host first, the hop-by-hop fields removed and `Connection: close` (or `Connection: Upgrade`), with the body
+  following unchanged. CONNECT's 200 is sent before the handler runs, or by the handler through
+  `proxy_request::answer` (`defer_connect_answer`), which also lets it report 502 or 504; `into_stream()` gives
+  the session as one `any_stream` that replays the forwarded head first. Origin-form and `https://` requests get
+  400 unless `forward_origin_form` or `forward_https` is set. A `pre_read` overload serves a mixed SOCKS and HTTP
+  port, and a `tls::stream` overload a proxy reached over https://. The HTTP/1 server now sends the reason phrase
+  "Proxy Authentication Required" with 407, and a connection it closes after refusing a request with an unread
+  body no longer fails `serve_connection` with `operation_canceled` when the client keeps it open past the 100 ms
+  grace period.
 - `pace::any_stream` (`<pace/net/any_stream.hpp>`) holds any `byte_stream` as one owning, move-only type and is a
   `byte_stream` itself, so an API can take a stream from another layer (a proxy tunnel, a TLS stream, an application
   stream) without becoming a template. Each operation forwards the wrapped stream's task through one virtual call,

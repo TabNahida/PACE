@@ -4,12 +4,12 @@
 
 ## Overview
 
-HTTP/1.0 and HTTP/1.1 over TCP and TLS: a server, a persistent client, one-shot and URL clients, and the small
-`http1::app`. Content-Length and chunked framing, trailers, keep-alive and strict framing validation are built in.
+HTTP/1.0 and HTTP/1.1 over TCP and TLS: a server, a persistent client, one-shot and URL clients, a forward-proxy
+server and the small `http1::app`. Content-Length and chunked framing, trailers, keep-alive and strict framing validation are built in.
 
 | Header | Package config |
 |:--|:--|
-| `<pace/http1.hpp>` (content in `<pace/http1/protocol.hpp>` and `<pace/http1/app.hpp>`) | `http1` (on by default) |
+| `<pace/http1.hpp>` (content in `<pace/http1/protocol.hpp>`, `<pace/http1/forward_proxy.hpp>` and `<pace/http1/app.hpp>`) | `http1` (on by default) |
 
 The named module is `pace.http1`. The names are in namespace `pace::http1`, like `pace::http2` and
 `pace::http3`; the protocol-independent [messages and router](../http/README.md) that the module uses stay in
@@ -21,6 +21,7 @@ need `dns = true`. The library `pace_http1` also contains the [gateway services]
 |:--|:--|
 | This page | How HTTP/1 writes and reads messages, `limits`, framing rules and errors shared by server and client |
 | [Server](server.md) | `serve`, `serve_connection`, `server_options`, admission, streaming responses, timeouts |
+| [Forward proxy](forward-proxy.md) | `serve_proxy`: an HTTP forward-proxy server (CONNECT and absolute-form requests, Basic proxy authentication) that hands each session to the application |
 | [Client](client.md) | `connection`, `secure_connection`, `client_options`, one-shot calls, URL calls, HTTPS overloads |
 | [Application](app.md) | `http1::app`: an HTTP/1-only server with routes, mounts and proxies in a few lines; [`http::app`](../http/app.md) adds HTTP/2, HTTP/3, TLS listeners and sites |
 
@@ -171,7 +172,7 @@ behind it.
 
 ## Functions
 
-The functions of this module are documented on its pages: [`serve`, `serve_connection`](server.md);
+The functions of this module are documented on its pages: [`serve`, `serve_connection`](server.md); [`serve_proxy`](forward-proxy.md);
 [`async_get`, `async_fetch`, `async_post`, `get`, `post`, `fetch`](client.md); [`app`](app.md).
 
 ## Errors
@@ -244,7 +245,7 @@ Server and client options have their own defaults, listed on the [server](server
 ## See also
 
 - [HTTP messages](../http/README.md), [routing](../http/router.md), [URL clients across protocols](../http/clients.md)
-- [Gateway services](../gateway/README.md)
+- [Forward-proxy server](forward-proxy.md), [gateway services](../gateway/README.md)
 - [TLS](../tls/README.md), [TCP](../net/tcp.md)
 - Tutorial: [HTTP client](../../tutorial/02-http-client.md), [HTTP server](../../tutorial/03-http-server.md);
   guide: [HTTP recipes](../../guides/http-recipes.md)

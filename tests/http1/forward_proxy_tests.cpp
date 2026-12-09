@@ -1,6 +1,9 @@
 // The HTTP/1 server's forward-proxy building blocks: the request-target form, owned tunnels and Basic credentials.
 #include <pace/http.hpp>
 #include <pace/http1.hpp>
+#ifdef PACE_HAS_PROXY
+#include <pace/proxy.hpp>
+#endif
 #include <pace/runtime.hpp>
 #ifdef PACE_HAS_TLS
 #include <pace/tls.hpp>
@@ -534,3 +537,708 @@ TEST_CASE("A forward proxy answers 407 to missing or wrong Proxy-Authorization")
         }
     );
 }
+
+// http1::serve_proxy: the forward-proxy server that hands each session to the application.
+namespace
+{
+using namespace pace;
+using test::require;
+namespace h = pace::http;
+namespace h1 = pace::http1;
+
+// Reads one response whose body has a Content-Length (or none), and returns head and body.
+template <class Stream>
+task<std::string> read_response(Stream& socket)
+{
+    auto text = co_await read_head(socket);
+    const auto field = text.find("Content-Length: ");
+    if (field != std::string::npos)
+    {
+        const auto length = std::stoul(text.substr(field + 16, text.find("\r\n", field) - field - 16));
+        text += as_string_view(co_await read_exact(socket, length));
+    }
+    co_return text;
+}
+
+// Serves the next connection on `listener` with serve_proxy while `exchange` talks on `client`, and returns the
+// session the handler kept. The handler only stores the session and returns.
+template <class Exchange>
+task<std::optional<h1::proxy_request>> converse(
+    tcp::listener& listener,
+    tcp::stream& client,
+    h1::proxy_server_options options,
+    Exchange exchange,
+    std::string pre_read = {}
+)
+{
+    auto server = co_await listener.accept();
+    std::optional<h1::proxy_request> session;
+    h1::proxy_handler keep = [&session](h1::proxy_request incoming) -> task<void>
+    {
+        session.emplace(std::move(incoming));
+        co_return;
+    };
+    co_await with_task_group(
+        [&](task_group& group) -> task<void>
+        {
+            auto serving =
+                pre_read.empty()
+                    ? h1::serve_proxy(std::move(server), std::move(keep), std::move(options))
+                    : h1::serve_proxy(std::move(server), std::move(keep), std::move(options), as_bytes(pre_read));
+            (void)group.spawn(std::move(serving));
+            co_await exchange(client);
+        }
+    );
+    co_return session;
+}
+
+// Sends `wire` and lets the proxy hand the session over.
+task<std::optional<h1::proxy_request>> proxy_once(
+    tcp::listener& listener,
+    tcp::stream& client,
+    std::string wire,
+    h1::proxy_server_options options = {}
+)
+{
+    auto sending = [&wire](tcp::stream& socket) { return write(socket, wire); };
+    co_return co_await converse(listener, client, std::move(options), sending);
+}
+
+TEST_CASE("serve_proxy hands over CONNECT sessions with the target as sent")
+{
+    run(
+        [](io_context& io) -> task<void>
+        {
+            tcp::listener listener(io, {"127.0.0.1", 0});
+            const std::array<std::pair<std::string, h1::proxy_target>, 3> cases{{
+                {"example.com:443", {"example.com", 443}},
+                {"[2001:db8::1]:443", {"2001:db8::1", 443}},
+                {"192.0.2.1:8443", {"192.0.2.1", 8443}},
+            }};
+            for (const auto& [authority, expected] : cases)
+            {
+                auto client = co_await tcp::connect(listener.local_endpoint());
+                // The client's first tunnel bytes follow the head before the 200: they belong to the session.
+                auto wire = "CONNECT " + authority + " HTTP/1.1\r\nHost: " + authority + "\r\n\r\nearly";
+                auto session = co_await proxy_once(listener, client, std::move(wire));
+                require(session.has_value(), "no CONNECT session");
+                require(session->type == h1::proxy_request::kind::connect, "CONNECT kind");
+                require(session->target == expected, "CONNECT target as sent: " + authority);
+                require(session->answered && session->forwarded_head.empty() && session->user.empty(), "CONNECT");
+                require(
+                    session->head.method == "CONNECT" && session->head.form == h::target_form::authority
+                        && session->head.target == authority && session->head.connection,
+                    "CONNECT head"
+                );
+                require(
+                    co_await read_head(client) == "HTTP/1.1 200 Connection Established\r\n\r\n",
+                    "CONNECT answered with 200"
+                );
+                // serve_proxy and the handler have returned; the session is still usable.
+                co_await exercise(client, session->connection, "early");
+            }
+        }
+    );
+}
+
+TEST_CASE("serve_proxy forwards an absolute-form request in origin form without hop-by-hop fields")
+{
+    run(
+        [](io_context& io) -> task<void>
+        {
+            tcp::listener listener(io, {"127.0.0.1", 0});
+            auto client = co_await tcp::connect(listener.local_endpoint());
+            auto session = co_await proxy_once(
+                listener,
+                client,
+                "GET http://example.com:8080/p?q HTTP/1.1\r\nHost: other.example\r\nProxy-Connection: keep-alive\r\n"
+                "Connection: keep-alive, X-Hop\r\nX-Hop: 1\r\nKeep-Alive: timeout=5\r\nTE: trailers\r\n"
+                "Proxy-Authorization: Basic dXNlcjpwYXNz\r\nAccept: */*\r\nUpgrade: h2c\r\nx-hop: 2\r\n"
+                "Cookie: a=b\r\nCookie: c=d\r\n\r\n"
+            );
+            require(session.has_value(), "no forward session");
+            require(session->type == h1::proxy_request::kind::forward, "forward kind");
+            require(session->target == h1::proxy_target{"example.com", 8080}, "forward target");
+            require(!session->answered, "a forward request is answered by its origin");
+            require(
+                session->head.form == h::target_form::absolute && session->head.target_scheme == "http"
+                    && session->head.target_authority == "example.com:8080",
+                "the target form is reported as absolute"
+            );
+            // An Upgrade that Connection does not name is dropped like any hop-by-hop field.
+            require(
+                session->forwarded_head
+                    == "GET /p?q HTTP/1.1\r\nHost: example.com:8080\r\nAccept: */*\r\nCookie: a=b\r\nCookie: c=d\r\n"
+                       "Connection: close\r\n\r\n",
+                "forwarded head: " + session->forwarded_head
+            );
+            const auto head = session->forwarded_head;
+            // The stream replays the head, then carries the connection both ways.
+            auto stream = session->into_stream();
+            require(session->forwarded_head.empty(), "into_stream moves the head out");
+            require(as_string_view(co_await read_exact(stream, head.size())) == head, "replayed head");
+            co_await write(client, "more");
+            require(as_string_view(co_await read_exact(stream, 4)) == "more", "client bytes after the head");
+            co_await write(stream, "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
+            co_await stream.shutdown_write();
+            require(
+                co_await read_to_end(client) == "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n",
+                "the origin's answer reaches the client unchanged"
+            );
+        }
+    );
+}
+
+TEST_CASE("serve_proxy forwards request bodies as received")
+{
+    run(
+        [](io_context& io) -> task<void>
+        {
+            tcp::listener listener(io, {"127.0.0.1", 0});
+            struct body_case
+            {
+                std::string fields;
+                std::string body;
+                std::string forwarded_fields;
+            };
+            const std::array<body_case, 3> cases{{
+                {"Content-Length: 4\r\n", "body", "Content-Length: 4\r\n"},
+                {"Transfer-Encoding: chunked\r\nTrailer: X-Sum\r\n",
+                 "4\r\nbody\r\n2;x=y\r\n!!\r\n0\r\nX-Sum: 6\r\n\r\n",
+                 "Transfer-Encoding: chunked\r\nTrailer: X-Sum\r\n"},
+                // HTTP/1.0 keeps its version, so the origin answers without chunked coding.
+                {"Content-Length: 2\r\nExpect: 100-continue\r\n",
+                 "hi",
+                 "Content-Length: 2\r\nExpect: 100-continue\r\n"},
+            }};
+            for (const auto& item : cases)
+            {
+                const bool http10 = item.fields.find("Expect") != std::string::npos;
+                const std::string version = http10 ? "HTTP/1.0" : "HTTP/1.1";
+                auto client = co_await tcp::connect(listener.local_endpoint());
+                auto wire = "POST http://example.com/upload " + version + "\r\nHost: example.com\r\n" + item.fields
+                            + "\r\n" + item.body;
+                auto session = co_await proxy_once(listener, client, std::move(wire));
+                require(session.has_value(), "no forward session");
+                require(session->target == h1::proxy_target{"example.com", 80}, "default port 80");
+                const auto expected = "POST /upload " + version + "\r\nHost: example.com\r\n" + item.forwarded_fields
+                                      + "Connection: close\r\n\r\n";
+                require(session->forwarded_head == expected, "forwarded head: " + session->forwarded_head);
+                auto stream = session->into_stream();
+                const auto received = co_await read_exact(stream, expected.size() + item.body.size());
+                require(as_string_view(received) == expected + item.body, "the body follows unchanged");
+            }
+        }
+    );
+}
+
+TEST_CASE("serve_proxy keeps an upgrade request's Upgrade field")
+{
+    run(
+        [](io_context& io) -> task<void>
+        {
+            tcp::listener listener(io, {"127.0.0.1", 0});
+            auto client = co_await tcp::connect(listener.local_endpoint());
+            auto session = co_await proxy_once(
+                listener,
+                client,
+                "GET http://example.com/ws HTTP/1.1\r\nHost: example.com\r\nConnection: keep-alive, Upgrade\r\n"
+                "Upgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+            );
+            require(session.has_value(), "no upgrade session");
+            require(
+                session->forwarded_head
+                    == "GET /ws HTTP/1.1\r\nHost: example.com\r\nUpgrade: websocket\r\nSec-WebSocket-Key: "
+                       "dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nConnection: Upgrade\r\n\r\n",
+                "forwarded upgrade head: " + session->forwarded_head
+            );
+        }
+    );
+}
+
+TEST_CASE("serve_proxy refuses requests that are not proxy requests")
+{
+    run(
+        [](io_context& io) -> task<void>
+        {
+            tcp::listener listener(io, {"127.0.0.1", 0});
+            // Refusals keep the connection, so one connection carries them all and then a proxy request.
+            auto client = co_await tcp::connect(listener.local_endpoint());
+            auto session = co_await converse(
+                listener,
+                client,
+                {},
+                [](tcp::stream& socket) -> task<void>
+                {
+                    const std::array<std::string, 3> refused{
+                        "GET /p HTTP/1.1\r\nHost: example.com\r\n\r\n",
+                        "OPTIONS * HTTP/1.1\r\nHost: example.com\r\n\r\n",
+                        "GET https://example.com/ HTTP/1.1\r\nHost: example.com\r\n\r\n",
+                    };
+                    for (const auto& wire : refused)
+                    {
+                        co_await write(socket, wire);
+                        const auto reply = co_await read_response(socket);
+                        require(reply.starts_with("HTTP/1.1 400 Bad Request\r\n"), wire + reply);
+                        require(reply.find("Connection: close") == std::string::npos, "refusal kept the connection");
+                    }
+                    co_await write(socket, "GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\n\r\n");
+                }
+            );
+            require(session && session->head.form == h::target_form::absolute, "the proxy request after refusals");
+
+            // Opted in: origin form goes to its Host (port from the connection), https:// targets to port 443.
+            h1::proxy_server_options open;
+            open.forward_origin_form = true;
+            open.forward_https = true;
+            client = co_await tcp::connect(listener.local_endpoint());
+            session = co_await proxy_once(listener, client, "GET /p HTTP/1.1\r\nHost: Example.com\r\n\r\n", open);
+            require(
+                session && session->type == h1::proxy_request::kind::forward
+                    && session->head.form == h::target_form::origin
+                    && session->target == h1::proxy_target{"Example.com", 80}
+                    && session->forwarded_head == "GET /p HTTP/1.1\r\nHost: Example.com\r\nConnection: close\r\n\r\n",
+                "origin-form request forwarded to its Host"
+            );
+            client = co_await tcp::connect(listener.local_endpoint());
+            session =
+                co_await proxy_once(listener, client, "GET https://example.com/ HTTP/1.1\r\nHost: x\r\n\r\n", open);
+            require(
+                session && session->target == h1::proxy_target{"example.com", 443}
+                    && session->head.target_scheme == "https",
+                "https:// target forwarded with port 443"
+            );
+            client = co_await tcp::connect(listener.local_endpoint());
+            session =
+                co_await proxy_once(listener, client, "OPTIONS * HTTP/1.1\r\nHost: [2001:db8::2]:81\r\n\r\n", open);
+            require(
+                session && session->target == h1::proxy_target{"2001:db8::2", 81}
+                    && session->forwarded_head.starts_with("OPTIONS * HTTP/1.1\r\nHost: [2001:db8::2]:81\r\n"),
+                "asterisk-form request forwarded to its Host"
+            );
+            // The server's own validation still applies: a malformed request ends the connection.
+            client = co_await tcp::connect(listener.local_endpoint());
+            session = co_await converse(
+                listener,
+                client,
+                open,
+                [](tcp::stream& socket) -> task<void>
+                {
+                    co_await write(socket, "GET http://user@example.com/ HTTP/1.1\r\nHost: x\r\n\r\n");
+                    require((co_await read_to_end(socket)).starts_with("HTTP/1.1 400"), "userinfo refused");
+                }
+            );
+            require(!session, "a malformed request was handed over");
+        }
+    );
+}
+
+TEST_CASE("serve_proxy answers 407 until the account check accepts")
+{
+    run(
+        [](io_context& io) -> task<void>
+        {
+            tcp::listener listener(io, {"127.0.0.1", 0});
+            std::vector<std::string> checked;
+            h1::proxy_server_options options;
+            options.realm = "edge";
+            options.verify = [&checked](const h1::proxy_login& login)
+            {
+                checked.push_back(login.credentials.username);
+                require(login.connection && login.connection->peer, "the check sees the client");
+                return login.credentials.matches("user", "pass");
+            };
+            auto client = co_await tcp::connect(listener.local_endpoint());
+            auto session = co_await converse(
+                listener,
+                client,
+                options,
+                [](tcp::stream& socket) -> task<void>
+                {
+                    const std::array<std::string, 4> fields{
+                        "",
+                        "Proxy-Authorization: Basic dXNlcjp3cm9uZw==\r\n",
+                        "Proxy-Authorization: Basic !!\r\n",
+                        "Proxy-Authorization: Bearer dXNlcjpwYXNz\r\n",
+                    };
+                    for (const auto& field : fields)
+                    {
+                        auto wire = "CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n" + field + "\r\n";
+                        co_await write(socket, std::move(wire));
+                        const auto reply = co_await read_response(socket);
+                        require(
+                            reply.starts_with("HTTP/1.1 407 Proxy Authentication Required\r\n")
+                                && reply.find("Proxy-Authenticate: Basic realm=\"edge\"\r\n") != std::string::npos,
+                            "not challenged: " + reply
+                        );
+                    }
+                    // The client retries on the same connection.
+                    auto wire = "CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\nProxy-Authorization: "
+                                + h::basic_authorization("user", "pass") + "\r\n\r\n";
+                    co_await write(socket, std::move(wire));
+                }
+            );
+            require(session && session->user == "user", "authenticated session");
+            // Only well-formed Basic credentials reach the check.
+            require(checked == std::vector<std::string>{"user", "user"}, "account checks");
+
+            // A coroutine check; a refused request with a body closes the connection after the 407.
+            options.verify = [](const h1::proxy_login& login) -> task<bool>
+            {
+                co_await this_context().sleep_for(std::chrono::milliseconds(1));
+                co_return login.credentials.matches("admin", "secret");
+            };
+            client = co_await tcp::connect(listener.local_endpoint());
+            session = co_await converse(
+                listener,
+                client,
+                options,
+                [](tcp::stream& socket) -> task<void>
+                {
+                    auto wire = "POST http://example.com/ HTTP/1.1\r\nHost: example.com\r\nProxy-Authorization: "
+                                + h::basic_authorization("admin", "wrong") + "\r\nContent-Length: 3\r\n\r\nabc";
+                    co_await write(socket, std::move(wire));
+                    require((co_await read_to_end(socket)).starts_with("HTTP/1.1 407"), "refused upload");
+                }
+            );
+            require(!session, "refused upload handed over");
+            client = co_await tcp::connect(listener.local_endpoint());
+            auto wire = "GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\nProxy-Authorization: "
+                        + h::basic_authorization("admin", "secret") + "\r\n\r\n";
+            session = co_await proxy_once(listener, client, std::move(wire), options);
+            require(session && session->user == "admin", "coroutine check accepted");
+            require(
+                session->forwarded_head.find("Proxy-Authorization") == std::string::npos
+                    && !session->head.header("Proxy-Authorization").empty(),
+                "credentials are not forwarded"
+            );
+        }
+    );
+}
+
+TEST_CASE("serve_proxy defers the CONNECT answer to the application")
+{
+    run(
+        [](io_context& io) -> task<void>
+        {
+            tcp::listener listener(io, {"127.0.0.1", 0});
+            h1::proxy_server_options deferred;
+            deferred.defer_connect_answer = true;
+            const std::string wire = "CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n";
+
+            // The outbound failed: 502 reaches the client, and the connection ends.
+            auto client = co_await tcp::connect(listener.local_endpoint());
+            auto session = co_await proxy_once(listener, client, wire, deferred);
+            require(session && !session->answered, "a deferred CONNECT is not answered");
+            h::response failed{.status = 502, .body = "upstream refused\n"};
+            failed.headers.push_back({"Proxy-Status", "edge; error=connection_refused"});
+            co_await session->answer(std::move(failed));
+            require(session->answered && !session->connection.is_open(), "a failure answer ends the session");
+            require(
+                co_await read_to_end(client)
+                    == "HTTP/1.1 502 Bad Gateway\r\nProxy-Status: edge; error=connection_refused\r\nContent-Type: "
+                       "text/plain; charset=utf-8\r\nContent-Length: 17\r\nConnection: close\r\n\r\nupstream refused\n",
+                "502 answer"
+            );
+            bool refused = false;
+            try
+            {
+                co_await session->answer({.status = 504});
+            }
+            catch (const std::logic_error&)
+            {
+                refused = true;
+            }
+            require(refused, "a second answer");
+
+            // The outbound connected: 200, then the tunnel.
+            client = co_await tcp::connect(listener.local_endpoint());
+            session = co_await proxy_once(listener, client, wire, deferred);
+            require(session && !session->answered, "a deferred CONNECT is not answered");
+            for (const auto status : {199U, 600U})
+            {
+                refused = false;
+                try
+                {
+                    co_await session->answer({.status = status});
+                }
+                catch (const std::invalid_argument&)
+                {
+                    refused = true;
+                }
+                require(refused, "an answer status outside 200 to 599");
+            }
+            refused = false;
+            try
+            {
+                co_await session->answer({.status = 200, .body = "x"});
+            }
+            catch (const std::invalid_argument&)
+            {
+                refused = true;
+            }
+            require(refused && !session->answered, "a 2xx CONNECT answer with a body");
+            co_await session->answer({.status = 200});
+            require(session->answered, "answered");
+            require(co_await read_head(client) == "HTTP/1.1 200 Connection Established\r\n\r\n", "deferred 200 answer");
+            auto stream = session->into_stream();
+            co_await write(client, "ping");
+            require(as_string_view(co_await read_exact(stream, 4)) == "ping", "client to tunnel");
+            co_await write(stream, "pong");
+            require(as_string_view(co_await read_exact(client, 4)) == "pong", "tunnel to client");
+
+            // An immediate answer cannot be repeated; a forward request can be answered by the proxy instead.
+            client = co_await tcp::connect(listener.local_endpoint());
+            session = co_await proxy_once(listener, client, wire);
+            refused = false;
+            try
+            {
+                co_await session->answer({.status = 200});
+            }
+            catch (const std::logic_error&)
+            {
+                refused = true;
+            }
+            require(refused, "an answer after the immediate 200");
+            client = co_await tcp::connect(listener.local_endpoint());
+            session = co_await proxy_once(listener, client, "GET http://blocked.example/ HTTP/1.1\r\nHost: x\r\n\r\n");
+            h::response blocked{.status = 403, .body = "blocked\n", .content_type = "text/html"};
+            co_await session->answer(std::move(blocked));
+            const auto reply = co_await read_to_end(client);
+            require(
+                reply.starts_with("HTTP/1.1 403 Forbidden\r\nContent-Type: text/html\r\n")
+                    && reply.ends_with("Connection: close\r\n\r\nblocked\n"),
+                "forward request answered by the proxy: " + reply
+            );
+        }
+    );
+}
+
+TEST_CASE("serve_proxy replays pre-read bytes and checks its options")
+{
+    run(
+        [](io_context& io) -> task<void>
+        {
+            tcp::listener listener(io, {"127.0.0.1", 0});
+            // A mixed port peeked the first byte.
+            auto client = co_await tcp::connect(listener.local_endpoint());
+            auto session = co_await converse(
+                listener,
+                client,
+                {},
+                [](tcp::stream& socket) { return write(socket, "ONNECT example.com:443 HTTP/1.1\r\nHost: x\r\n\r\n"); },
+                "C"
+            );
+            require(session && session->target == h1::proxy_target{"example.com", 443}, "pre-read CONNECT");
+
+            // Invalid options fail the task before anything is read.
+            const std::array<std::string, 3> realms{"a\"b", "a\\b", "a\nb"};
+            for (const auto& realm : realms)
+            {
+                client = co_await tcp::connect(listener.local_endpoint());
+                auto server = co_await listener.accept();
+                h1::proxy_server_options options;
+                options.realm = realm;
+                auto serving = h1::serve_proxy(
+                    std::move(server),
+                    [](h1::proxy_request) -> task<void> { co_return; },
+                    std::move(options)
+                );
+                bool refused = false;
+                try
+                {
+                    co_await std::move(serving);
+                }
+                catch (const std::invalid_argument&)
+                {
+                    refused = true;
+                }
+                require(refused, "invalid realm");
+            }
+            client = co_await tcp::connect(listener.local_endpoint());
+            auto server = co_await listener.accept();
+            auto serving = h1::serve_proxy(std::move(server), h1::proxy_handler{});
+            bool refused = false;
+            try
+            {
+                co_await std::move(serving);
+            }
+            catch (const std::invalid_argument&)
+            {
+                refused = true;
+            }
+            require(refused, "empty handler");
+        }
+    );
+}
+
+TEST_CASE("serve_proxy ends quietly when the client leaves before a request")
+{
+    run(
+        [](io_context& io) -> task<void>
+        {
+            tcp::listener listener(io, {"127.0.0.1", 0});
+            auto client = co_await tcp::connect(listener.local_endpoint());
+            auto session = co_await converse(
+                listener,
+                client,
+                {},
+                [](tcp::stream& socket) -> task<void>
+                {
+                    socket.close();
+                    co_return;
+                }
+            );
+            require(!session, "a session without a request");
+        }
+    );
+}
+
+TEST_CASE("serve_proxy reads heads within the HTTP/1 server's limits and timeouts")
+{
+    run(
+        [](io_context& io) -> task<void>
+        {
+            tcp::listener listener(io, {"127.0.0.1", 0});
+            h1::proxy_server_options options;
+            options.server.header_timeout = std::chrono::milliseconds(50);
+            options.server.bounds.max_header_bytes = 256;
+            // An idle connection closes when header_timeout passes.
+            auto client = co_await tcp::connect(listener.local_endpoint());
+            auto session = co_await converse(
+                listener,
+                client,
+                options,
+                [](tcp::stream& socket) -> task<void>
+                { require(co_await read_to_end(socket) == "", "idle connection closed"); }
+            );
+            require(!session, "a session from an idle connection");
+            // A head over max_header_bytes gets 431.
+            client = co_await tcp::connect(listener.local_endpoint());
+            session = co_await converse(
+                listener,
+                client,
+                options,
+                [](tcp::stream& socket) -> task<void>
+                {
+                    auto wire = "GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\nX-Fill: "
+                                + std::string(300, 'x') + "\r\n\r\n";
+                    co_await write(socket, std::move(wire));
+                    require((co_await read_to_end(socket)).starts_with("HTTP/1.1 431"), "oversized head");
+                }
+            );
+            require(!session, "a session from an oversized head");
+            // A head that stops halfway fails the call with timed_out.
+            client = co_await tcp::connect(listener.local_endpoint());
+            auto server = co_await listener.accept();
+            co_await write(client, "CONNECT example.com:443 HTTP/1.1\r\n");
+            auto serving =
+                h1::serve_proxy(std::move(server), [](h1::proxy_request) -> task<void> { co_return; }, options);
+            bool expired = false;
+            try
+            {
+                co_await std::move(serving);
+            }
+            catch (const std::system_error& error)
+            {
+                expired = error.code() == std::errc::timed_out;
+            }
+            require(expired, "a partial head times out");
+        }
+    );
+}
+
+#ifdef PACE_HAS_PROXY
+task<void> relay_session(any_stream client, tcp::stream upstream)
+{
+    (void)co_await relay(client, upstream);
+}
+
+TEST_CASE("PACE's proxy chain and HTTP/1 client reach an origin through serve_proxy")
+{
+    run(
+        [](io_context& io) -> task<void>
+        {
+            tcp::listener origin_listener(io, {"127.0.0.1", 0});
+            tcp::listener proxy_listener(io, {"127.0.0.1", 0});
+            const auto origin_port = origin_listener.local_endpoint().port;
+            const auto origin = "127.0.0.1:" + std::to_string(origin_port);
+            h::router routes;
+            routes.add("GET", "/hello", [](h::request incoming) { return h::text("hello " + incoming.target); });
+            routes.add("POST", "/echo", [](h::request incoming) { return h::text(incoming.body); });
+            h1::proxy_server_options options;
+            options.verify = [](const h1::proxy_login& login) { return login.credentials.matches("user", "p@ss"); };
+            std::vector<std::string> sessions;
+            co_await with_task_group(
+                [&](task_group& group) -> task<void>
+                {
+                    (void)group.spawn(h1::serve(origin_listener, routes));
+                    // The application's router: it connects the target itself and relays in a task of its own.
+                    h1::proxy_handler route = [&group, &sessions](h1::proxy_request session) -> task<void>
+                    {
+                        const bool connect = session.type == h1::proxy_request::kind::connect;
+                        sessions.push_back(
+                            std::string(connect ? "connect " : "forward ") + session.target.host + ":"
+                            + std::to_string(session.target.port) + " " + session.user
+                        );
+                        const tcp::endpoint target{session.target.host, session.target.port};
+                        auto upstream = co_await tcp::connect(target);
+                        (void)group.spawn(relay_session(session.into_stream(), std::move(upstream)));
+                    };
+                    (void)group.spawn(
+                        [&]() -> task<void>
+                        {
+                            for (;;)
+                            {
+                                auto socket = co_await proxy_listener.accept();
+                                (void)group.spawn(h1::serve_proxy(std::move(socket), route, options));
+                            }
+                        }
+                    );
+                    const auto proxy = "127.0.0.1:" + std::to_string(proxy_listener.local_endpoint().port);
+                    const proxy::chain via({"http://user:p%40ss@" + proxy});
+
+                    // CONNECT through the chain, then HTTP/1 over the tunnel.
+                    const proxy::address destination{"127.0.0.1", origin_port};
+                    auto tunnel = co_await via.connect(destination);
+                    h1::basic_connection<proxy::stream> connection(std::move(tunnel));
+                    h::request hello{.method = "GET", .target = "/hello"};
+                    hello.headers.push_back({"Host", origin});
+                    auto answer = co_await connection.request(std::move(hello));
+                    require(answer.status == 200 && answer.body == "hello /hello", "GET through CONNECT");
+                    connection.close();
+
+                    // The HTTP/1 client forwards an absolute-form request through the same chain.
+                    h::request echo{.method = "POST", .body = "ping"};
+                    auto url = "http://" + origin + "/echo";
+                    answer = co_await h1::async_fetch(io, url, std::move(echo), {}, {.proxy = &via});
+                    require(answer.status == 200 && answer.body == "ping", "POST forwarded");
+
+                    // Wrong credentials: CONNECT fails, and a forwarded request gets the proxy's 407.
+                    const proxy::chain wrong({"http://user:nope@" + proxy});
+                    bool refused = false;
+                    try
+                    {
+                        (void)co_await wrong.connect(destination);
+                    }
+                    catch (const std::system_error&)
+                    {
+                        refused = true;
+                    }
+                    require(refused, "CONNECT with wrong credentials");
+                    url = "http://" + origin + "/hello";
+                    answer = co_await h1::async_get(io, url, {}, {.proxy = &wrong});
+                    require(answer.status == 407, "forward request with wrong credentials");
+                    group.cancel();
+                }
+            );
+            const std::vector<std::string> expected{
+                "connect 127.0.0.1:" + std::to_string(origin_port) + " user",
+                "forward 127.0.0.1:" + std::to_string(origin_port) + " user",
+            };
+            require(sessions == expected, "sessions handed over");
+        }
+    );
+}
+#endif
+} // namespace

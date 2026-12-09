@@ -327,7 +327,8 @@ traffic in either direction (`relay.idle_timeout`; an empty optional disables it
 On Linux, unthrottled TCP relays use splice by default once buffered input has been delivered and both endpoints
 are plain TCP. TLS or GSS-protected streams use copying. Set `relay.splice = false` to use copying for all streams.
 `handoff` receives non-SOCKS TCP connections with the consumed first byte as an owned
-`std::vector<std::byte>`. Pass the socket and those bytes to the four-argument HTTP/1 `serve_connection` overload. Negotiation starts before the first byte. The request phase
+`std::vector<std::byte>`. Pass the socket and those bytes to the four-argument HTTP/1 `serve_connection` overload, or to
+[`http1::serve_proxy`](../http1/forward-proxy.md) for a mixed SOCKS and HTTP proxy port. Negotiation starts before the first byte. The request phase
 covers reading the command, setup (including any DNS lookup) and writing the reply. BIND uses its separate
 accept timeout after the first reply. Frame limits apply to reads and writes.
 

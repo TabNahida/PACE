@@ -1,4 +1,4 @@
-<!-- source-hash: a046919c9f50 -->
+<!-- source-hash: 7fe8dd28e74b -->
 # 参考
 
 [English](README.md) · [文档](../README.zh.md)
@@ -16,7 +16,7 @@
 | DNS | `<pace/dns.hpp>` | `dns = true` | [DNS](dns/README.zh.md) |
 | QUIC | `<pace/quic.hpp>` | `quic = true` | [QUIC](quic/README.zh.md) |
 | HTTP | `<pace/http.hpp>` | 始终包含 | [概览](http/README.zh.md) · [路由](http/router.zh.md) · [URL 客户端](http/clients.zh.md) |
-| HTTP/1.1 | `<pace/http1.hpp>` | `http1`（默认开启） | [概览](http1/README.zh.md) · [服务端](http1/server.zh.md) · [客户端](http1/client.zh.md) · [`http1::app`](http1/app.zh.md) |
+| HTTP/1.1 | `<pace/http1.hpp>` | `http1`（默认开启） | [概览](http1/README.zh.md) · [服务端](http1/server.zh.md) · [客户端](http1/client.zh.md) · [正向代理](http1/forward-proxy.zh.md) · [`http1::app`](http1/app.zh.md) |
 | HTTP/2 | `<pace/http2.hpp>` | `http2 = true` | [HTTP/2](http2/README.zh.md) |
 | HTTP/3 | `<pace/http3.hpp>` | `http3 = true` | [HTTP/3](http3/README.zh.md) |
 | WebSocket | `<pace/websocket.hpp>` | `websocket`（默认开启） | [WebSocket](websocket/README.zh.md) |

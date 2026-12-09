@@ -1,15 +1,15 @@
-<!-- source-hash: 5324b51af641 -->
+<!-- source-hash: b5f775fae0eb -->
 # HTTP/1
 
 [English](README.md) · [参考](../README.zh.md)
 
 ## 概述
 
-基于 TCP 和 TLS 的 HTTP/1.0 与 HTTP/1.1：服务器、持久连接客户端、一次性调用与 URL 客户端，以及小巧的 `http1::app`。内置 Content-Length 与 chunked 分帧、trailer、keep-alive 和严格的分帧校验。
+基于 TCP 和 TLS 的 HTTP/1.0 与 HTTP/1.1：服务器、持久连接客户端、一次性调用与 URL 客户端、正向代理服务器，以及小巧的 `http1::app`。内置 Content-Length 与 chunked 分帧、trailer、keep-alive 和严格的分帧校验。
 
 | 头文件 | 包 config |
 |:--|:--|
-| `<pace/http1.hpp>`（内容在 `<pace/http1/protocol.hpp>` 和 `<pace/http1/app.hpp>`） | `http1`（默认开启） |
+| `<pace/http1.hpp>`（内容在 `<pace/http1/protocol.hpp>`、`<pace/http1/forward_proxy.hpp>` 和 `<pace/http1/app.hpp>`） | `http1`（默认开启） |
 
 具名模块为 `pace.http1`。名字位于命名空间 `pace::http1`，与 `pace::http2`、`pace::http3` 一样；本模块使用的、与协议无关的[消息和路由器](../http/README.zh.md)仍在 `pace::http` 中。构建同时启用 `tls = true`（`PACE_HAS_TLS`）时才有 HTTPS 重载；URL 中使用主机名需要 `dns = true`。库 `pace_http1` 还包含[网关服务](../gateway/README.zh.md)，由 `<pace/gateway.hpp>` 声明；`<pace/http1.hpp>` 不包含它们。
 
@@ -17,6 +17,7 @@
 |:--|:--|
 | 本页 | HTTP/1 如何写出和读取消息、`limits`，以及服务器和客户端共用的分帧规则与错误 |
 | [服务器](server.zh.md) | `serve`、`serve_connection`、`server_options`、准入、流式响应、超时 |
+| [正向代理](forward-proxy.zh.md) | `serve_proxy`：把每个会话交给应用的 HTTP 正向代理服务器（CONNECT 与绝对形式请求、Basic 代理认证） |
 | [客户端](client.zh.md) | `connection`、`secure_connection`、`client_options`、一次性调用、URL 调用、HTTPS 重载 |
 | [应用](app.zh.md) | `http1::app`：用几行代码完成路由、挂载和代理的 HTTP/1 专用服务器；[`http::app`](../http/app.zh.md) 另外支持 HTTP/2、HTTP/3、TLS 监听器和站点 |
 
@@ -117,7 +118,7 @@ struct limits
 
 ## 函数
 
-本模块的函数在各分页中说明：[`serve`、`serve_connection`](server.zh.md)；[`async_get`、`async_fetch`、`async_post`、`get`、`post`、`fetch`](client.zh.md)；[`app`](app.zh.md)。
+本模块的函数在各分页中说明：[`serve`、`serve_connection`](server.zh.md)；[`serve_proxy`](forward-proxy.zh.md)；[`async_get`、`async_fetch`、`async_post`、`get`、`post`、`fetch`](client.zh.md)；[`app`](app.zh.md)。
 
 ## 错误
 
@@ -174,7 +175,7 @@ struct limits
 ## 参见
 
 - [HTTP 消息](../http/README.zh.md)、[路由](../http/router.zh.md)、[跨协议的 URL 客户端](../http/clients.zh.md)
-- [网关服务](../gateway/README.zh.md)
+- [正向代理服务器](forward-proxy.zh.md)、[网关服务](../gateway/README.zh.md)
 - [TLS](../tls/README.zh.md)、[TCP](../net/tcp.zh.md)
 - 教程：[HTTP 客户端](../../tutorial/02-http-client.zh.md)、[HTTP 服务器](../../tutorial/03-http-server.zh.md)；指南：[HTTP 实用做法](../../guides/http-recipes.zh.md)
 - [RFC 9112](https://www.rfc-editor.org/rfc/rfc9112.html)，HTTP/1.1 消息语法

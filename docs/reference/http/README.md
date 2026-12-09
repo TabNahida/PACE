@@ -685,6 +685,8 @@ int main()
 }
 ```
 
+[`http1::serve_proxy`](../http1/forward-proxy.md) checks `Proxy-Authorization` this way for a whole forward proxy.
+
 The routing functions `make_handler` and `router` are on the [routing page](router.md).
 
 ## Errors

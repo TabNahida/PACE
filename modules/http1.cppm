@@ -28,6 +28,12 @@ using ::pace::http1::fetch;
 using ::pace::http1::get;
 using ::pace::http1::limits;
 using ::pace::http1::post;
+using ::pace::http1::proxy_account_check;
+using ::pace::http1::proxy_handler;
+using ::pace::http1::proxy_login;
+using ::pace::http1::proxy_request;
+using ::pace::http1::proxy_server_options;
+using ::pace::http1::proxy_target;
 using ::pace::http1::request_head;
 } // namespace pace::http1
 #endif
@@ -44,6 +50,7 @@ export namespace pace::http1
 {
 using ::pace::http1::serve;
 using ::pace::http1::serve_connection;
+using ::pace::http1::serve_proxy;
 using ::pace::http1::server_options;
 } // namespace pace::http1
 #endif

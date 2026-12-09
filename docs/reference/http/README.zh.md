@@ -1,4 +1,4 @@
-<!-- source-hash: 1cedddb2df04 -->
+<!-- source-hash: 27ff8c56005a -->
 # HTTP 消息与处理器
 
 [English](README.md) · [参考](../README.zh.md)
@@ -568,6 +568,8 @@ int main()
     return pace::http::basic_authorization("user", "secret") == "Basic dXNlcjpzZWNyZXQ=" ? 0 : 1;
 }
 ```
+
+[`http1::serve_proxy`](../http1/forward-proxy.zh.md) 以同样的方式为整个正向代理检查 `Proxy-Authorization`。
 
 路由函数 `make_handler` 与 `router` 见[路由页](router.zh.md)。
 

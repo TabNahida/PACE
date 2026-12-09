@@ -164,6 +164,7 @@ nav:
       - HTTP/1.1:
           - reference/http1/README.md
           - reference/http1/server.md
+          - reference/http1/forward-proxy.md
           - reference/http1/client.md
           - reference/http1/app.md
       - reference/http2/README.md

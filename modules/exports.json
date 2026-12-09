@@ -604,6 +604,30 @@
           "requires": null
         },
         {
+          "name": "pace::http1::proxy_account_check",
+          "requires": null
+        },
+        {
+          "name": "pace::http1::proxy_handler",
+          "requires": null
+        },
+        {
+          "name": "pace::http1::proxy_login",
+          "requires": null
+        },
+        {
+          "name": "pace::http1::proxy_request",
+          "requires": null
+        },
+        {
+          "name": "pace::http1::proxy_server_options",
+          "requires": null
+        },
+        {
+          "name": "pace::http1::proxy_target",
+          "requires": null
+        },
+        {
           "name": "pace::http1::request_head",
           "requires": null
         },
@@ -617,6 +641,10 @@
         },
         {
           "name": "pace::http1::serve_connection",
+          "requires": null
+        },
+        {
+          "name": "pace::http1::serve_proxy",
           "requires": null
         },
         {
