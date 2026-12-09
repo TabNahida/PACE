@@ -4,7 +4,15 @@
 
 QUIC adds authenticated, reliable streams on top of UDP. HTTP/3 then adds HTTP framing and QPACK header compression
 on those streams. Build one layer at a time: raw UDP datagrams are not QUIC, and arbitrary bytes on a QUIC stream are
-not HTTP/3 messages.
+not HTTP/3 messages. QUIC takes the place that TCP and TLS hold together under HTTP/1.1 and HTTP/2:
+
+```mermaid
+flowchart BT
+    tcp["TCP: one byte stream"] --> tls["TLS: authentication<br/>and encryption"]
+    tls --> h12["HTTP/1.1 or HTTP/2"]
+    udp["UDP datagrams"] --> quic["QUIC: many streams,<br/>secured by a TLS 1.3 handshake"]
+    quic --> h3["HTTP/3: a stream per request,<br/>plus control and QPACK streams"]
+```
 
 Both modules are optional. `http3 = true` turns on QUIC, which builds PACE TLS 1.3 automatically.
 

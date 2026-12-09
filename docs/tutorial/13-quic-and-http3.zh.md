@@ -1,9 +1,17 @@
-<!-- source-hash: aae81f842f8f -->
+<!-- source-hash: 5a09240f328f -->
 # 13. QUIC 与 HTTP/3
 
 [English](13-quic-and-http3.md) · [学习路线](README.zh.md) · [上一章：HTTP/2](12-http2.zh.md)
 
-QUIC 在 UDP 之上提供经过认证的可靠流。HTTP/3 再在这些流上加入 HTTP 分帧和 QPACK 头部压缩。请一层一层地构建：原始 UDP 数据报不是 QUIC，QUIC 流上的任意字节也不是 HTTP/3 消息。
+QUIC 在 UDP 之上提供经过认证的可靠流。HTTP/3 再在这些流上加入 HTTP 分帧和 QPACK 头部压缩。请一层一层地构建：原始 UDP 数据报不是 QUIC，QUIC 流上的任意字节也不是 HTTP/3 消息。在 HTTP/1.1 和 HTTP/2 之下由 TCP 与 TLS 共同承担的角色，在这里由 QUIC 承担：
+
+```mermaid
+flowchart BT
+    tcp["TCP：一条字节流"] --> tls["TLS：认证与加密"]
+    tls --> h12["HTTP/1.1 或 HTTP/2"]
+    udp["UDP 数据报"] --> quic["QUIC：多条流，<br/>由 TLS 1.3 握手保护"]
+    quic --> h3["HTTP/3：每个请求一条流，<br/>另有控制流和 QPACK 流"]
+```
 
 这两个模块均可选。`http3 = true` 会同时启用 QUIC，启用 QUIC 时会自动构建 PACE TLS 1.3。
 

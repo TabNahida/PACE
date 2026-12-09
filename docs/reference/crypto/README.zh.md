@@ -1,4 +1,4 @@
-<!-- source-hash: 2d246f0ec9c4 -->
+<!-- source-hash: c529a3edb2bf -->
 # 密码学
 
 [English](README.md) · [参考](../README.zh.md)
@@ -18,6 +18,17 @@ QUIC 和 HTTP/3 也会启用它。`crypto = "openssl"`（OpenSSL 3.5）、`crypt
 | `<pace/crypto/ed25519.hpp>` | `ed25519_public`、`ed25519_sign`、`ed25519_verify` |
 
 头文件中同样声明的 `crypto::provider_access` 是 TLS 和 QUIC 模块的实现支持，不属于 API。
+
+## 提供方
+
+`crypto` 包 config（源码构建中为 `--crypto=`）选择所有原语、所有 X.509 操作以及 PACE TLS 握手背后的库。构建第一次
+需要时，xmake 会获取固定的版本。
+
+| `crypto` | 库 | 适用场景 |
+|:--|:--|:--|
+| `"openssl"`（默认） | OpenSSL 3.5.7，长期支持版本 | 没有特别理由选择其他库时 |
+| `"openssl4"` | OpenSSL 4.0.3 | 应用已经链接 OpenSSL 4，PACE 必须使用同一份 libcrypto。CI 只在 Linux 和 macOS 上测试它；在 Windows ARM64 上构建会拒绝它 |
+| `"aws-lc"` | AWS-LC 5.12.0 | 在意握手的 CPU 开销时：在[横向对比](../../performance/comparisons.zh.md)中，使用 X25519 和 ECDSA 证书的完整 TLS 1.3 握手在 AWS-LC 上耗费服务器 298 µs CPU，在 OpenSSL 上为 417 µs。此时 BLAKE2s 来自[内置](#内置第三方代码)的参考实现 |
 
 ## 类型和所有权
 

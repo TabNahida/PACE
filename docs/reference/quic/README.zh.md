@@ -1,4 +1,4 @@
-<!-- source-hash: d790e4092c29 -->
+<!-- source-hash: cbbe01ba70f5 -->
 # QUIC
 
 [English](README.md) · [参考](../README.zh.md)
@@ -393,6 +393,20 @@ ID 最多 19 个八位组。目标连接 ID 以某个工作线程序号结尾的
 收到它们的套接字所属的工作线程，该地址之后的每个包也都到达这里，即使客户端选的 ID 恰好以另一个工作线程的序号结尾。
 在由一个套接字接收所有数据报的系统上，它们交给该八位组所指的工作线程或该连接 ID 的哈希所选的工作线程，使每次重传都
 到达同一个工作线程。
+
+服务器的连接 ID 投入使用之后，数据报按下面的方式到达它的工作线程：
+
+```mermaid
+flowchart TD
+    dgram["目标连接 ID 以工作线程 k<br/>的八位组结尾的数据报"] --> ebpf{"Linux 且已加载<br/>eBPF 程序？"}
+    ebpf -->|是| own["内核把它交给<br/>工作线程 k 的套接字"]
+    ebpf -->|否| arrive["它到达某个工作线程的套接字：<br/>按地址哈希，或唯一的那个套接字"]
+    arrive --> same{"那是工作线程 k 吗？"}
+    same -->|是| handle["由工作线程 k 处理"]
+    same -->|否| forward["经队列交给工作线程 k，<br/>并唤醒它的上下文"]
+    own --> handle
+    forward --> handle
+```
 
 - **Linux。** 每个工作线程以 `SO_REUSEPORT` 把自己的套接字绑定到该端口并从它发送，所以回复保持客户端所用的地址。
   挂在这些套接字上的 eBPF 程序（`SO_ATTACH_REUSEPORT_EBPF`）从 `BPF_MAP_TYPE_REUSEPORT_SOCKARRAY` 中选出拥有者的

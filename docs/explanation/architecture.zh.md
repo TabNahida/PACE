@@ -1,4 +1,4 @@
-<!-- source-hash: 1ebd43d63f4c -->
+<!-- source-hash: 31c953963f68 -->
 # 架构与执行契约
 
 [English](architecture.md) · [原理阐释](README.zh.md)
@@ -26,10 +26,38 @@ flowchart BT
 | 0，核心 | runtime | `<pace/runtime.hpp>` | `pace_runtime` | 始终包含 |
 | 1，核心 | net | `<pace/net.hpp>` | `pace_net` | 始终包含 |
 | 2，可选 | tls、dns、quic | `<pace/tls.hpp>`、`<pace/dns.hpp>`、`<pace/quic.hpp>` | `pace_tls`、`pace_dns`、`pace_quic` | `tls = true`、`dns = true`、`quic = true` |
-| 3 | http | `<pace/http.hpp>` | `pace_http`（仅头文件） | 始终包含 |
+| 3 | http | `<pace/http.hpp>` | `pace_http` | 始终包含 |
 | 3，默认开启 | http1、gateway | `<pace/http1.hpp>`、`<pace/gateway.hpp>` | `pace_http1` | `http1`（默认开启） |
 | 3，可选 | http2、http3 | `<pace/http2.hpp>`、`<pace/http3.hpp>` | `pace_http2`、`pace_http3` | `http2 = true`、`http3 = true` |
 | 3，默认开启 | websocket | `<pace/websocket.hpp>` | `pace_websocket` | `websocket`（默认开启） |
+
+各模块目标之间的链接关系如下。实线箭头指向总会链接的模块；虚线箭头指向构建启用时才链接的模块。能由其他箭头推出的
+链接没有画出；可选链接中只画出让 `http::app` 和统一客户端支持多个 HTTP 版本的那些。全部链接见
+[构建选项](../reference/build-options.zh.md#目标)。
+
+```mermaid
+flowchart TD
+    client["http_client"] --> http
+    client -.-> http1
+    client -.-> http2
+    client -.-> http3
+    ws["websocket"] --> http
+    wt["webtransport"] --> http3
+    http1["http1 + gateway"] --> http
+    http1 -.-> http2
+    http1 -.-> http3
+    http2 --> http
+    http3 --> http
+    http3 --> quic
+    proxy --> http
+    proxy --> dns
+    quic --> tls
+    tls --> crypto
+    tls --> net
+    dns --> net
+    http --> net
+    net --> runtime
+```
 
 所有模块的布局相同。公开头文件位于 `include/pace/<module>/`，另有一个总头文件 `<pace/<module>.hpp>` 包含全部
 内容；实现只从 `src/<module>/` 编译；模块的 xmake 目标只安装自己的头文件，只链接自己依赖的模块，因此

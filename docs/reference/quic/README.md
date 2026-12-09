@@ -467,6 +467,20 @@ when the client's choice happens to end with another worker's index. Where one s
 go to the worker that octet names or a hash of the connection ID picks, so every retransmission reaches the same
 worker.
 
+Once the server's connection IDs are in use, a datagram reaches its worker like this:
+
+```mermaid
+flowchart TD
+    dgram["datagram whose destination connection ID<br/>ends with worker k's octet"] --> ebpf{"Linux, with the<br/>eBPF program loaded?"}
+    ebpf -->|yes| own["the kernel delivers it<br/>to worker k's socket"]
+    ebpf -->|no| arrive["it arrives at some worker's socket:<br/>by address hash, or the one socket"]
+    arrive --> same{"is that worker k?"}
+    same -->|yes| handle["worker k handles it"]
+    same -->|no| forward["handed to worker k through a queue<br/>and a wake-up of its context"]
+    own --> handle
+    forward --> handle
+```
+
 - **Linux.** Every worker binds its own socket to the port with `SO_REUSEPORT`, and sends from it, so replies keep
   the address the client used. An eBPF program attached to the sockets (`SO_ATTACH_REUSEPORT_EBPF`) selects the
   owning worker's socket from a `BPF_MAP_TYPE_REUSEPORT_SOCKARRAY`; other datagrams keep the kernel's hash. PACE

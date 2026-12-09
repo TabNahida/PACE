@@ -26,10 +26,39 @@ flowchart BT
 | 0, core | runtime | `<pace/runtime.hpp>` | `pace_runtime` | always included |
 | 1, core | net | `<pace/net.hpp>` | `pace_net` | always included |
 | 2, optional | tls, dns, quic | `<pace/tls.hpp>`, `<pace/dns.hpp>`, `<pace/quic.hpp>` | `pace_tls`, `pace_dns`, `pace_quic` | `tls = true`, `dns = true`, `quic = true` |
-| 3 | http | `<pace/http.hpp>` | `pace_http` (header-only) | always included |
+| 3 | http | `<pace/http.hpp>` | `pace_http` | always included |
 | 3, default on | http1, gateway | `<pace/http1.hpp>`, `<pace/gateway.hpp>` | `pace_http1` | `http1` (on by default) |
 | 3, optional | http2, http3 | `<pace/http2.hpp>`, `<pace/http3.hpp>` | `pace_http2`, `pace_http3` | `http2 = true`, `http3 = true` |
 | 3, default on | websocket | `<pace/websocket.hpp>` | `pace_websocket` | `websocket` (on by default) |
+
+The module targets link one another like this. A solid arrow points to a module that is always linked; a dashed
+arrow, to one that is linked when the build enables it. Links that follow from others are left out, and of the
+optional ones only those that let `http::app` and the unified client serve several HTTP versions are drawn;
+[build options](../reference/build-options.md#targets) lists every link.
+
+```mermaid
+flowchart TD
+    client["http_client"] --> http
+    client -.-> http1
+    client -.-> http2
+    client -.-> http3
+    ws["websocket"] --> http
+    wt["webtransport"] --> http3
+    http1["http1 + gateway"] --> http
+    http1 -.-> http2
+    http1 -.-> http3
+    http2 --> http
+    http3 --> http
+    http3 --> quic
+    proxy --> http
+    proxy --> dns
+    quic --> tls
+    tls --> crypto
+    tls --> net
+    dns --> net
+    http --> net
+    net --> runtime
+```
 
 Every module follows the same layout. Its public headers are under `include/pace/<module>/`, with one
 umbrella header `<pace/<module>.hpp>` that includes them all; its implementation is compiled only from

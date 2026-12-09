@@ -18,6 +18,17 @@
 `crypto::provider_access`, which the headers also declare, is implementation support for the TLS and QUIC modules
 and not part of the API.
 
+## Providers
+
+The `crypto` package config (`--crypto=` in a source build) chooses the library behind every primitive, every X.509
+operation and the PACE TLS handshakes. xmake fetches the pinned version the first time a build needs it.
+
+| `crypto` | Library | Choose it when |
+|:--|:--|:--|
+| `"openssl"` (default) | OpenSSL 3.5.7, a long-term support release | You have no reason to pick another |
+| `"openssl4"` | OpenSSL 4.0.3 | Your application already links OpenSSL 4 and PACE must use the same libcrypto. CI tests it on Linux and macOS only; the build refuses it on Windows ARM64 |
+| `"aws-lc"` | AWS-LC 5.12.0 | Handshake CPU matters: in the [comparisons](../../performance/comparisons.md), a full TLS 1.3 handshake with X25519 and an ECDSA certificate cost the server 298 µs of CPU on AWS-LC against 417 µs on OpenSSL. BLAKE2s then comes from the [vendored](#vendored-code) reference code |
+
 ## Types and ownership
 
 Binary data is `std::byte`, as in the rest of PACE. Inputs are `std::span<const std::byte>` (fixed-size keys,
