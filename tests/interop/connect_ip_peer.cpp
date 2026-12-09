@@ -96,8 +96,11 @@ int run_server(const std::filesystem::path& certs)
             { return request.peer.address == "127.0.0.1"; };
             options.handle = [&](proxy::ip_tunnel& tunnel) -> task<void>
             {
-                co_await tunnel.assign({{0, prefix("192.0.2.2")}});
-                co_await tunnel.advertise({proxy::ip_route::from_prefix(prefix("198.51.100.0/24"))});
+                // Built before the co_await: a braced temporary would live across it, which MSVC rejects (C4737).
+                std::vector<proxy::ip_assignment> addresses{{0, prefix("192.0.2.2")}};
+                std::vector<proxy::ip_route> advertised{proxy::ip_route::from_prefix(prefix("198.51.100.0/24"))};
+                co_await tunnel.assign(std::move(addresses));
+                co_await tunnel.advertise(std::move(advertised));
                 while (auto received = co_await tunnel.receive())
                 {
                     // send() takes a span: a temporary vector would also live across its co_await.
