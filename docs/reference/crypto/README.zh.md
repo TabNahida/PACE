@@ -1,4 +1,4 @@
-<!-- source-hash: f74949349041 -->
+<!-- source-hash: bdf2e3577420 -->
 # 密码学
 
 [English](README.md) · [参考](../README.zh.md)
@@ -16,6 +16,7 @@ QUIC 和 HTTP/3 也会启用它。`crypto = "openssl"`（OpenSSL 3.5）、`crypt
 | `<pace/crypto/hpke.hpp>` | `hpke` |
 | `<pace/crypto/certificates.hpp>` | `credentials`、`trust_store`、`trust_roots`、`certificate_chain`、`certificates_from_pem`、`matches_identity`、`spki_sha256`、`verify_signature`、`signature_scheme` |
 | `<pace/crypto/ed25519.hpp>` | `ed25519_public`、`ed25519_sign`、`ed25519_verify` |
+| `<pace/crypto/mldsa.hpp>` | `mldsa65_public`、`mldsa65_sign`、`mldsa65_verify` |
 
 头文件中同样声明的 `crypto::provider_access` 是 TLS 和 QUIC 模块的实现支持，不属于 API。
 
@@ -311,6 +312,28 @@ TLS 的 `key_exchange` API 使用自己的 `named_group` 枚举和编码。它�
 `ed25519_sign(seed, message)` 返回 64 字节的独立签名。
 `ed25519_verify(public_key, message, signature)` 要求使用规范编码的 32 字节素数阶公钥，并拒绝单位元。
 这些操作采用 RFC 8032 规定的纯 Ed25519。
+
+## ML-DSA-65
+
+ML-DSA-65 是 FIPS 204 规定的后量子签名，例如 REALITY 可选的 `mldsa65Seed` 服务端证明就使用它。私钥就是 32 字节的
+密钥生成种子（ξ），与 Go `crypto/mldsa` 的 `NewPrivateKey(mldsa.MLDSA65(), seed)` 接受的种子相同。
+
+| API | 结果 |
+|:--|:--|
+| `std::vector<std::byte> mldsa65_public(std::span<const std::byte, 32> seed)` | 1952 字节的编码公钥 |
+| `std::vector<std::byte> mldsa65_sign(seed, message, context = {})` | 3309 字节的签名 |
+| `bool mldsa65_verify(public_key, message, signature, context = {})` | `signature` 对 `message` 和 `context` 是否有效 |
+
+`mldsa65_sign` 以纯（非预哈希）模式直接对 `message` 签名，并采用确定性变体：每次签名的随机数为 32 个零字节，
+因此相同的种子、消息和上下文总是得到相同的签名，与 Go 的 `SignDeterministic(message, &mldsa.Options{Context: ...})`
+返回的签名逐字节相同。上下文字符串用于区分同一密钥的不同用途，验证时必须再次传入；它最多 255 字节，更长的上下文会使
+`mldsa65_sign` 抛出 `std::length_error`。公钥不是 1952 字节、签名不是 3309 字节、上下文超过 255 字节或签名验证失败时，
+`mldsa65_verify` 返回 `false`。提供方失败时抛出 `std::runtime_error`。
+
+三个提供方的计算结果相同。OpenSSL 通过 `OSSL_PKEY_PARAM_ML_DSA_SEED` 导入种子，并通过
+`OSSL_SIGNATURE_PARAM_DETERMINISTIC` 签名。AWS-LC 的 EVP 接口只能用新生成的随机数对 ML-DSA 签名，因此使用 AWS-LC
+时，PACE 通过 AWS-LC 的 ML-DSA 模块导出的 FIPS 204 内部签名函数（`ml_dsa_65_sign_internal`）签名，传入纯模式的消息
+前缀和零随机数；导入密钥和验证使用它的 EVP 接口。
 
 ## 旧协议互操作
 

@@ -735,6 +735,127 @@ TEST_CASE("RFC 8032 Ed25519 seed, public key and detached signature")
     }
 }
 
+TEST_CASE("ML-DSA-65 keys, deterministic signatures and contexts match Go's crypto/mldsa")
+{
+    // Expected values from Go 1.27 crypto/mldsa: NewPrivateKey(MLDSA65(), seed), PublicKey().Bytes() and
+    // SignDeterministic(message, &Options{Context: ...}), compared through their SHA-256.
+    buffer seed(32);
+    buffer message(64);
+    for (std::size_t i = 0; i < seed.size(); ++i)
+    {
+        seed[i] = static_cast<std::byte>(i);
+    }
+    for (std::size_t i = 0; i < message.size(); ++i)
+    {
+        message[i] = static_cast<std::byte>(0xa0 + i);
+    }
+    const auto key = bytes(seed).first<32>();
+    const auto context = as_bytes("PACE ML-DSA test");
+    const auto public_key = mldsa65_public(key);
+    REQUIRE(public_key.size() == 1952);
+    CHECK(digest(hash::sha256, public_key) == hex("d666806e11cee19a7c989f7445f90dd419cf4d2d51db8c0fdb4c0f0a542238c9"));
+    const auto plain = mldsa65_sign(key, message);
+    REQUIRE(plain.size() == 3309);
+    CHECK(digest(hash::sha256, plain) == hex("12485c99767f65f94065201bc5f553fbd3793cd0cfdfaa8781805a9054c4bc19"));
+    const auto bound = mldsa65_sign(key, message, context);
+    REQUIRE(bound.size() == 3309);
+    CHECK(digest(hash::sha256, bound) == hex("6a319974970ff498f840ee7447be3b788f5d664afbaf3089967937e6b72bc029"));
+    CHECK(mldsa65_sign(key, message) == plain);
+
+    CHECK(mldsa65_verify(public_key, message, plain));
+    CHECK(mldsa65_verify(public_key, message, plain, {}));
+    CHECK(mldsa65_verify(public_key, message, bound, context));
+    // A context is part of what is signed.
+    CHECK_FALSE(mldsa65_verify(public_key, message, plain, context));
+    CHECK_FALSE(mldsa65_verify(public_key, message, bound));
+    CHECK_FALSE(mldsa65_verify(public_key, message, bound, context.first(context.size() - 1)));
+
+    auto changed = message;
+    changed.back() ^= std::byte{1};
+    CHECK_FALSE(mldsa65_verify(public_key, changed, plain));
+    CHECK_FALSE(mldsa65_verify(public_key, {}, plain));
+    auto forged = plain;
+    forged[100] ^= std::byte{0x10};
+    CHECK_FALSE(mldsa65_verify(public_key, message, forged));
+    auto other_seed = seed;
+    other_seed[0] ^= std::byte{1};
+    const auto other_key = mldsa65_public(bytes(other_seed).first<32>());
+    CHECK(other_key != public_key);
+    CHECK_FALSE(mldsa65_verify(other_key, message, plain));
+    CHECK(mldsa65_verify(other_key, message, mldsa65_sign(bytes(other_seed).first<32>(), message)));
+
+    // Malformed sizes are rejected, not thrown.
+    CHECK_FALSE(mldsa65_verify(bytes(public_key).first(1951), message, plain));
+    auto long_key = public_key;
+    long_key.push_back(std::byte{0});
+    CHECK_FALSE(mldsa65_verify(long_key, message, plain));
+    CHECK_FALSE(mldsa65_verify({}, message, plain));
+    CHECK_FALSE(mldsa65_verify(public_key, message, bytes(plain).first(3308)));
+    auto long_signature = plain;
+    long_signature.push_back(std::byte{0});
+    CHECK_FALSE(mldsa65_verify(public_key, message, long_signature));
+    CHECK_FALSE(mldsa65_verify(public_key, message, {}));
+
+    // Contexts up to 255 bytes; a longer one is an error when signing and a failure when verifying.
+    const buffer longest(255, std::byte{0x5a});
+    const auto longest_signature = mldsa65_sign(key, {}, longest);
+    CHECK(mldsa65_verify(public_key, {}, longest_signature, longest));
+    CHECK_FALSE(mldsa65_verify(public_key, {}, longest_signature, bytes(longest).first(254)));
+    const buffer too_long(256, std::byte{0x5a});
+    CHECK_THROWS_AS((void)mldsa65_sign(key, message, too_long), std::length_error);
+    CHECK_FALSE(mldsa65_verify(public_key, {}, longest_signature, too_long));
+    // The failures above leave nothing in the provider's error queue for later operations.
+    CHECK(mldsa65_verify(public_key, message, plain));
+}
+
+TEST_CASE("NIST ACVP ML-DSA-65 key generation and deterministic signatures")
+{
+    std::ifstream cases(pace::test::test_root() / "crypto" / "acvp_mldsa65_vectors.txt");
+    REQUIRE(cases.good());
+    std::map<std::string, unsigned> counts;
+    std::string line;
+    while (std::getline(cases, line))
+    {
+        if (line.empty() || line.starts_with('#'))
+        {
+            continue;
+        }
+        std::istringstream row(line);
+        std::string kind, id;
+        REQUIRE(static_cast<bool>(row >> kind >> id));
+        INFO(kind << " tcId " << id);
+        auto field = [&]
+        {
+            std::string value;
+            REQUIRE(static_cast<bool>(row >> value));
+            return value == "-" ? buffer{} : hex(value);
+        };
+        if (kind == "keygen")
+        {
+            const auto seed = field();
+            const auto public_hash = field();
+            REQUIRE(seed.size() == 32);
+            CHECK(digest(hash::sha256, mldsa65_public(bytes(seed).first<32>())) == public_hash);
+        }
+        else
+        {
+            REQUIRE(kind == "verify");
+            const auto public_key = field();
+            const auto message = field();
+            const auto context = field();
+            const auto signature = field();
+            CHECK(mldsa65_verify(public_key, message, signature, context));
+            CHECK_FALSE(mldsa65_verify(public_key, message, signature, as_bytes("other")));
+            auto changed = signature;
+            changed[changed.size() / 2] ^= std::byte{1};
+            CHECK_FALSE(mldsa65_verify(public_key, message, changed, context));
+        }
+        ++counts[kind];
+    }
+    CHECK(counts["keygen"] == 25);
+    CHECK(counts["verify"] == 4);
+}
+
 #if !defined(OPENSSL_IS_AWSLC) && !defined(OPENSSL_NO_SECURE_MEMORY)
 TEST_CASE("MODP keeps its private exponent in the OpenSSL secure heap")
 {

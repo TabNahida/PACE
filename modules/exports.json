@@ -1764,6 +1764,18 @@
           "requires": null
         },
         {
+          "name": "pace::crypto::mldsa65_public",
+          "requires": null
+        },
+        {
+          "name": "pace::crypto::mldsa65_sign",
+          "requires": null
+        },
+        {
+          "name": "pace::crypto::mldsa65_verify",
+          "requires": null
+        },
+        {
           "name": "pace::crypto::named_group",
           "requires": null
         },

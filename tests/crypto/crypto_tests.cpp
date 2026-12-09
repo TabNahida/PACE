@@ -2,6 +2,7 @@
 #include <pace/crypto/ed25519.hpp>
 #include <pace/crypto/hpke.hpp>
 #include <pace/crypto/key_exchange.hpp>
+#include <pace/crypto/mldsa.hpp>
 #include <pace/crypto/primitives.hpp>
 #include "crypto/hex.hpp"
 #include "crypto/ike_vectors.hpp"
@@ -610,13 +611,15 @@ TEST_CASE("Platform trust evaluation anchors chains its added roots do not, and 
 }
 #endif
 
-TEST_CASE("Wycheproof X25519, ECDH, signatures, HMAC and HKDF")
+TEST_CASE("Wycheproof X25519, ECDH, signatures, HMAC, HKDF and ML-DSA-65")
 {
     using namespace pace::crypto;
     std::ifstream cases(pace::test::test_root() / "crypto" / "wycheproof_vectors.txt");
     REQUIRE(cases.good());
     std::map<std::string, unsigned> counts;
     buffer spki;
+    buffer mldsa_seed;
+    buffer mldsa_public_key;
     std::string line;
     while (std::getline(cases, line))
     {
@@ -636,6 +639,20 @@ TEST_CASE("Wycheproof X25519, ECDH, signatures, HMAC and HKDF")
         if (kind == "spki")
         {
             spki = field();
+            continue;
+        }
+        if (kind == "mldsa65seed")
+        {
+            mldsa_seed = field();
+            const auto public_hash = field();
+            REQUIRE(mldsa_seed.size() == 32);
+            mldsa_public_key = mldsa65_public(bytes(mldsa_seed).first<32>());
+            CHECK(digest(hash::sha256, mldsa_public_key) == public_hash);
+            continue;
+        }
+        if (kind == "mldsa65public")
+        {
+            mldsa_public_key = field();
             continue;
         }
         std::string id, verdict;
@@ -715,6 +732,30 @@ TEST_CASE("Wycheproof X25519, ECDH, signatures, HMAC and HKDF")
                 CHECK_THROWS((void)hkdf_expand(algorithm, hkdf_extract(algorithm, salt, input), info, size));
             }
         }
+        else if (kind == "mldsa65sign")
+        {
+            const auto message = field();
+            const auto context = field();
+            const auto signature_hash = field();
+            const auto seed = bytes(mldsa_seed).first<32>();
+            if (valid)
+            {
+                const auto signature = mldsa65_sign(seed, message, context);
+                CHECK(digest(hash::sha256, signature) == signature_hash);
+                CHECK(mldsa65_verify(mldsa_public_key, message, signature, context));
+            }
+            else
+            {
+                CHECK_THROWS_AS((void)mldsa65_sign(seed, message, context), std::length_error);
+            }
+        }
+        else if (kind == "mldsa65verify")
+        {
+            const auto message = field();
+            const auto context = field();
+            const auto signature = field();
+            CHECK(mldsa65_verify(mldsa_public_key, message, signature, context) == valid);
+        }
         else
         {
             auto message = field();
@@ -735,6 +776,8 @@ TEST_CASE("Wycheproof X25519, ECDH, signatures, HMAC and HKDF")
         ++counts[kind];
     }
     CHECK(counts["ed25519raw"] == 30);
+    CHECK(counts["mldsa65sign"] == 84);
+    CHECK(counts["mldsa65verify"] == 37);
     for (const char* kind :
          {"x25519",
           "ecdh256",
@@ -748,7 +791,9 @@ TEST_CASE("Wycheproof X25519, ECDH, signatures, HMAC and HKDF")
           "hmac256",
           "hmac384",
           "hkdf256",
-          "hkdf384"})
+          "hkdf384",
+          "mldsa65sign",
+          "mldsa65verify"})
     {
         CAPTURE(kind);
         CHECK(counts[kind] > 0);

@@ -9,14 +9,22 @@ PACE interfaces cannot express are left out: ECDH public keys that are not a nam
 an uncompressed point (TLS carries raw uncompressed points), and "acceptable" results, whose
 outcome Wycheproof leaves to the implementation. PACE explicitly rejects all-zero X25519 secrets
 and raw Ed25519 public keys outside the prime-order subgroup.
+
+ML-DSA-65 signing cases follow an "mldsa65seed" line (seed, SHA-256 of the public key) and carry the
+SHA-256 of the deterministic signature; cases that sign mu, use a random rnd or a seed of the wrong
+length are left out. Verification cases follow an "mldsa65public" line; the bulk arithmetic cases
+(MLDSA_BULK) are left out to keep the file small.
 """
 
+import hashlib
 import json
 import pathlib
 import sys
 
 COMMIT = "65ca494727a52944c204441c860b039e6786b99b"
 CURVES = {"secp256r1": "06082a8648ce3d030107", "secp384r1": "06052b81040022"}
+# ML-DSA verification cases that come in bulk and exercise the provider's arithmetic, not PACE's use of it.
+MLDSA_BULK = {"ManySteps", "BoundaryCondition", "InfinityNormViolation"}
 
 
 def der_items(data, offset=0):
@@ -116,6 +124,29 @@ def main(source, output):
                 f"{kind} {t['tcId']} {t['result']} {field(t['ikm'])} {field(t['salt'])} {field(t['info'])} "
                 f"{t['size']} {field(t['okm'])}"
             )
+    current = None
+    for group, t in cases("mldsa_65_sign_seed_test"):
+        # PACE signs deterministically from a 32-byte seed and the message itself (not mu).
+        if len(group["privateSeed"]) != 64 or "msg" not in t or "Randomized" in t["flags"]:
+            continue
+        if group["privateSeed"] != current:
+            current = group["privateSeed"]
+            public_hash = hashlib.sha256(bytes.fromhex(group["publicKey"])).hexdigest()
+            lines.append(f"mldsa65seed {current} {public_hash}")  # The key for the signing cases that follow.
+        signature_hash = hashlib.sha256(bytes.fromhex(t["sig"])).hexdigest() if t["sig"] else "-"
+        lines.append(
+            f"mldsa65sign {t['tcId']} {t['result']} {field(t['msg'])} {field(t.get('ctx', ''))} {signature_hash}"
+        )
+    current = None
+    for group, t in cases("mldsa_65_verify_test"):
+        if MLDSA_BULK.intersection(t["flags"]):
+            continue
+        if group["publicKey"] != current:
+            current = group["publicKey"]
+            lines.append(f"mldsa65public {current}")  # The key for the verification cases that follow.
+        lines.append(
+            f"mldsa65verify {t['tcId']} {t['result']} {field(t['msg'])} {field(t.get('ctx', ''))} {field(t['sig'])}"
+        )
     pathlib.Path(output).write_text("\n".join(lines) + "\n")
 
 

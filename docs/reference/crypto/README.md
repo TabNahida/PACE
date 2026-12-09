@@ -14,6 +14,7 @@
 | `<pace/crypto/hpke.hpp>` | `hpke` |
 | `<pace/crypto/certificates.hpp>` | `credentials`, `trust_store`, `trust_roots`, `certificate_chain`, `certificates_from_pem`, `matches_identity`, `spki_sha256`, `verify_signature`, `signature_scheme` |
 | `<pace/crypto/ed25519.hpp>` | `ed25519_public`, `ed25519_sign`, `ed25519_verify` |
+| `<pace/crypto/mldsa.hpp>` | `mldsa65_public`, `mldsa65_sign`, `mldsa65_verify` |
 
 `crypto::provider_access`, which the headers also declare, is implementation support for the TLS and QUIC modules
 and not part of the API.
@@ -340,6 +341,32 @@ client's ClientHello hook reads its ephemeral keys through `tls::client_hello_bu
 `ed25519_sign(seed, message)` returns a 64-byte detached signature.
 `ed25519_verify(public_key, message, signature)` requires a canonically encoded 32-byte public
 key of prime order and rejects the identity. These operations use pure Ed25519 as defined in RFC 8032.
+
+## ML-DSA-65
+
+ML-DSA-65 is the post-quantum signature of FIPS 204, used for example by REALITY's optional `mldsa65Seed` server
+proof. A private key is its 32-byte key generation seed (ξ), the same seed that Go's `crypto/mldsa`
+`NewPrivateKey(mldsa.MLDSA65(), seed)` takes.
+
+| API | Result |
+|:--|:--|
+| `std::vector<std::byte> mldsa65_public(std::span<const std::byte, 32> seed)` | The 1952-byte encoded public key |
+| `std::vector<std::byte> mldsa65_sign(seed, message, context = {})` | A 3309-byte signature |
+| `bool mldsa65_verify(public_key, message, signature, context = {})` | Whether `signature` is valid for `message` and `context` |
+
+`mldsa65_sign` signs `message` itself in pure (not pre-hash) mode with the deterministic variant: the per-signature
+randomness is 32 zero bytes, so the same seed, message and context always give the same signature, byte for byte
+the one Go's `SignDeterministic(message, &mldsa.Options{Context: ...})` returns. The context string separates uses
+of one key and must be passed again to verify; it is at most 255 bytes, and a longer one makes `mldsa65_sign` throw
+`std::length_error`. `mldsa65_verify` returns `false` for a public key that is not 1952 bytes, a signature that is
+not 3309 bytes, a context longer than 255 bytes or a signature that does not verify. A provider failure throws
+`std::runtime_error`.
+
+All three providers compute the same results. OpenSSL imports the seed with `OSSL_PKEY_PARAM_ML_DSA_SEED` and signs
+with `OSSL_SIGNATURE_PARAM_DETERMINISTIC`. AWS-LC's EVP interface signs ML-DSA only with fresh randomness, so with
+AWS-LC PACE signs through the FIPS 204 internal signing function that AWS-LC's ML-DSA module exports
+(`ml_dsa_65_sign_internal`), with the pure-mode message prefix and zero randomness; key import and verification use
+its EVP interface.
 
 ## Legacy interoperability
 
