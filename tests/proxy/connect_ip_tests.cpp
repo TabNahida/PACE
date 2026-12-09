@@ -284,7 +284,10 @@ proxy::connect_ip_options reflector(std::string& user)
         );
         while (auto packet = co_await tunnel.receive())
         {
-            const auto result = co_await tunnel.send(reflect(std::move(*packet)));
+            // A local, not a temporary across the co_await: MSVC cannot tail-call a symmetric transfer (C4737) while
+            // a temporary waits for its destructor.
+            const auto answer = reflect(std::move(*packet));
+            const auto result = co_await tunnel.send(answer);
             require(result == proxy::ip_send_result::sent, "the proxy could not answer");
         }
     };
@@ -676,7 +679,8 @@ TEST_CASE("CONNECT-IP moves packets between a tunnel and an application TUN devi
                     CHECK(co_await tunnel.send(outbound) == proxy::ip_send_result::sent);
                     CHECK(co_await tun.to_kernel.receive() == outbound);
                     (void)tun.from_kernel.try_send(reflect(outbound));
-                    CHECK(co_await tunnel.receive() == reflect(outbound));
+                    const auto reflected = reflect(outbound);
+                    CHECK(co_await tunnel.receive() == reflected);
                     tunnel.close();
                     group.cancel();
                 }

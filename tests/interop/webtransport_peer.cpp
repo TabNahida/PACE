@@ -11,6 +11,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 
 namespace
 {
@@ -18,11 +19,13 @@ using namespace pace;
 using namespace std::chrono_literals;
 namespace wt = webtransport;
 
-void check(bool value, const std::string& what)
+// Takes a view, not a std::string: a temporary string for a literal argument would live across the co_await of a
+// `check(co_await ..., "...")`, and MSVC then fails to compile the symmetric transfer's tail call (C4737).
+void check(bool value, std::string_view what)
 {
     if (!value)
     {
-        throw std::runtime_error(what);
+        throw std::runtime_error(std::string(what));
     }
 }
 

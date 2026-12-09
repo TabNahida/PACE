@@ -8,6 +8,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace
@@ -15,11 +16,13 @@ namespace
 using namespace pace;
 using namespace std::chrono_literals;
 
-void check(bool value, const std::string& what)
+// Takes a view, not a std::string: a temporary string for a literal argument would live across the co_await of a
+// `check(co_await ..., "...")`, and MSVC then fails to compile the symmetric transfer's tail call (C4737).
+void check(bool value, std::string_view what)
 {
     if (!value)
     {
-        throw std::runtime_error(what);
+        throw std::runtime_error(std::string(what));
     }
 }
 
@@ -97,10 +100,9 @@ int run_server(const std::filesystem::path& certs)
                 co_await tunnel.advertise({proxy::ip_route::from_prefix(prefix("198.51.100.0/24"))});
                 while (auto received = co_await tunnel.receive())
                 {
-                    check(
-                        co_await tunnel.send(reflect(std::move(*received))) == proxy::ip_send_result::sent,
-                        "reflect"
-                    );
+                    // send() takes a span: a temporary vector would also live across its co_await.
+                    const auto answer = reflect(std::move(*received));
+                    check(co_await tunnel.send(answer) == proxy::ip_send_result::sent, "reflect");
                     passed = true;
                 }
             };
