@@ -5406,7 +5406,10 @@ pace::task<bool> ping(quic::stream& out, quic::stream& in, std::string_view ther
     const auto forward = co_await pace::read_exact(in, there.size());
     co_await in.write_all(pace::as_bytes(back));
     const auto backward = co_await pace::read_exact(out, back.size());
-    co_return pace::as_string_view(forward) == there&& pace::as_string_view(backward) == back;
+    const bool forward_intact = pace::as_string_view(forward) == there;
+    const bool backward_intact = pace::as_string_view(backward) == back;
+    const bool intact = forward_intact && backward_intact;
+    co_return intact;
 }
 
 // A DATAGRAM from `from` that reaches `to`; datagrams are unreliable, so a few attempts.

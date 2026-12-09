@@ -217,6 +217,13 @@ timer carry on.
 calls `switch_route` from a new socket on the current local address to the next port of the current server address.
 Its schedule is checked as for `hop_ports`, and a negative `linger` throws `std::invalid_argument` as well.
 
+Each lingering route keeps the server's connection ID it used until it closes, and a PACE client lets the server
+issue four (active_connection_id_limit): the one in use, a spare for the next switch, and two for lingering routes.
+When a switch leaves no spare, the routes that hold the oldest lingering connection ID close early, so that it
+retires and the server issues another in time for the next switch; a switch that still finds none keeps the current
+connection ID, which links the two routes. Keep `linger` at most about twice the hop `interval` for every route to
+linger its full time.
+
 A new local socket alone is ordinary RFC 9000 migration: probing first is optional (section 9.1), and the server
 validates the client's new address itself, as a PACE server does. A new server port is outside RFC 9000, which is
 why this is an explicit choice: it works only with a server that takes the client's packets on that port and follows

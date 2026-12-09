@@ -485,6 +485,27 @@ void connection_state::switch_route(port_ref socket, const udp::endpoint& remote
     used_peer_id = std::max(used_peer_id, p->cid);
     candidate = std::move(p);
     activate_path(linger_until);
+    // Each lingering route keeps the connection ID it used until it closes, out of the few this client lets the
+    // server issue (active_connection_id_limit). When no spare one is left for the next switch, the routes that hold
+    // the oldest such ID close early: it retires, and the server issues another in its place.
+    if (!destination.empty() && peer_ids.upper_bound(used_peer_id) == peer_ids.end())
+    {
+        const auto oldest = std::ranges::find_if(
+            owner->lingering_routes,
+            [&](const auto& route) { return route.connection.lock().get() == this && route.cid != current_id; }
+        );
+        if (oldest != owner->lingering_routes.end())
+        {
+            const auto cid = oldest->cid;
+            for (auto& route : owner->lingering_routes)
+            {
+                if (route.connection.lock().get() == this && route.cid == cid)
+                {
+                    route.deadline = now();
+                }
+            }
+        }
+    }
     owner->close_lingering();
 }
 } // namespace pace::quic::detail

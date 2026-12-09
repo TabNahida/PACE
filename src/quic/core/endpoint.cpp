@@ -377,8 +377,13 @@ void endpoint::close_lingering(const connection_state* stopped)
     for (auto& route : closed)
     {
         // The connection ID the route used retires with it, unless the connection uses it still (no spare one was
-        // left at the switch) or has stopped.
-        if (auto c = route.connection.lock(); c && c.get() != stopped && c->open && route.cid != c->current_id)
+        // left at the switch), another of its routes still lingers with it, or the connection has stopped.
+        auto c = route.connection.lock();
+        const bool shared = std::ranges::any_of(
+            lingering_routes,
+            [&](const auto& other) { return other.cid == route.cid && other.connection.lock() == c; }
+        );
+        if (c && c.get() != stopped && c->open && route.cid != c->current_id && !shared)
         {
             c->retire_peer_id(route.cid);
             c->schedule();

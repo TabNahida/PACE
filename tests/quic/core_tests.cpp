@@ -544,6 +544,62 @@ TEST_CASE("a lingering QUIC route takes packets only from the server address it 
     CHECK(test.client_node->lingering(*old, server_address) == nullptr);
 }
 
+TEST_CASE("fast QUIC route switches with a long linger keep using fresh connection IDs")
+{
+    pair test;
+    REQUIRE(test.handshake());
+    auto& c = *test.client;
+    REQUIRE(test.net.run_until([&] { return c.peer_ids.upper_bound(c.used_peer_id) != c.peer_ids.end(); }));
+    std::set<std::uint64_t> used{c.current_id};
+    for (unsigned hop = 0; hop < 10; ++hop)
+    {
+        INFO("hop " << hop);
+        auto socket = test.client_node->open_port({client_address.address, static_cast<std::uint16_t>(50001 + hop)});
+        // A linger far longer than the interval: the lingering routes would hold every connection ID the client
+        // allows the server to issue.
+        c.switch_route(socket, server_address, test.net.now() + 10s);
+        c.refresh();
+        CHECK(used.insert(c.current_id).second);
+        CHECK(c.peer_ids.size() <= c.local.cid_limit);
+        test.net.run_for(60ms);
+    }
+    REQUIRE(transfer(test.net, test.client, test.server, 20'000));
+    REQUIRE(transfer(test.net, test.server, test.client, 20'000));
+}
+
+TEST_CASE("a connection ID two lingering QUIC routes share retires only with the last of them")
+{
+    pair test;
+    REQUIRE(test.handshake());
+    auto& c = *test.client;
+    REQUIRE(test.net.run_until([&] { return c.peer_ids.upper_bound(c.used_peer_id) != c.peer_ids.end(); }));
+    const auto shared = c.current_id;
+    const auto used = c.used_peer_id;
+    // No spare connection ID for the first two switches: the routes they leave both hold the current one.
+    c.used_peer_id = c.peer_ids.rbegin()->first;
+    c.switch_route(
+        test.client_node->open_port({client_address.address, 50001}),
+        server_address,
+        test.net.now() + 100ms
+    );
+    c.switch_route(test.client_node->open_port({client_address.address, 50002}), server_address, test.net.now() + 1s);
+    REQUIRE(c.current_id == shared);
+    // A spare one for the third: the route it leaves holds the shared ID too, and the connection moves on.
+    c.used_peer_id = used;
+    c.switch_route(test.client_node->open_port({client_address.address, 50003}), server_address, test.net.now() + 1s);
+    c.refresh();
+    REQUIRE(c.current_id != shared);
+    REQUIRE(test.client_node->lingering_routes.size() == 3);
+    // The first route closes; the others still answer with the shared ID.
+    test.net.run_for(200ms);
+    CHECK(test.client_node->lingering_routes.size() == 2);
+    CHECK(c.peer_ids.contains(shared));
+    test.net.run_for(1s);
+    CHECK(test.client_node->lingering_routes.empty());
+    CHECK_FALSE(c.peer_ids.contains(shared));
+    REQUIRE(transfer(test.net, test.client, test.server, 20'000));
+}
+
 TEST_CASE("a closing QUIC client ends the routes it left at once")
 {
     pair test;
