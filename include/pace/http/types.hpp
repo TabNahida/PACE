@@ -118,6 +118,10 @@ struct response
     bool chunked = false;
     /// Content-Length of the selected representation in a response to HEAD or a 304 response.
     std::optional<std::uint64_t> representation_length{};
+    /// HTTP/3 only, under http3::serve_until_handoff(): a 2xx response with this set, returned by a buffered handler,
+    /// switches the connection to the application protocol once it has been acknowledged. Ignored on other statuses,
+    /// by the other servers and on a received response.
+    bool handoff = false;
 
     /// The first header whose name matches ignoring ASCII case, or an empty view. Borrows from this response.
     [[nodiscard]] std::string_view header(std::string_view name) const noexcept

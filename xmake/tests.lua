@@ -110,7 +110,7 @@ if has_config("tests") then
                 add_files(path.join(pace_root, "tests/http2/native_tests.cpp"))
             end
             if name == "http3" then
-                add_files(path.join(pace_root, "tests/http3/native_tests.cpp"))
+                add_files(path.join(pace_root, "tests/http3/native_tests.cpp"), path.join(pace_root, "tests/http3/handoff_tests.cpp"))
             end
             if name == "quic" then
                 -- MSVC ARM64 exceeds the standard COFF section limit in engine_tests.cpp.

@@ -1,4 +1,4 @@
-<!-- source-hash: 27ff8c56005a -->
+<!-- source-hash: 42e96859cc4b -->
 # HTTP 消息与处理器
 
 [English](README.md) · [参考](../README.zh.md)
@@ -193,6 +193,7 @@ struct response
     header_map trailers{};
     bool chunked = false;
     std::optional<std::uint64_t> representation_length{};
+    bool handoff = false;
 
     [[nodiscard]] std::string_view header(std::string_view name) const noexcept;
 };
@@ -209,6 +210,7 @@ struct response
 | `trailers` | trailer 字段。HTTP/1 只在 `chunked = true` 时发送 |
 | `chunked` | 仅 HTTP/1：以 chunked 传输编码发送正文；收到的响应中表示它是否以分块方式到达 |
 | `representation_length` | 用于 `HEAD` 的应答或 304 响应：`body` 为空时要声明的所选表示的 `Content-Length`。供反向代理使用；携带正文的响应忽略它 |
+| `handoff` | 仅 HTTP/3，用于 [`http3::serve_until_handoff`](../http3/README.zh.md#一次请求后的应用裸流)：缓冲处理器返回的 2xx 响应设置它时，连接在该响应得到确认后切换到应用协议。其他状态、其他服务器和收到的响应都忽略它 |
 
 `header(name)` 的行为与 `request` 相同。
 

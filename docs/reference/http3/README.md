@@ -147,7 +147,8 @@ connection; null uses `quic::transport_options{}`. `proxy` routes the connection
 connects directly. Both are borrowed and must outlive the call. A build without the proxy module throws
 `std::system_error` with `std::errc::not_supported` when `proxy` is set.
 
-`serve`, `serve_connection` and `serve_for_handoff` take a `server_options` as their last argument:
+`serve`, `serve_connection`, `serve_for_handoff` and `serve_until_handoff` take a `server_options` as their last
+argument:
 
 - `bounds`: the receive limits of each connection.
 - `idle_timeout`: close a connection gracefully with GOAWAY once it has had no open request stream for this
@@ -272,6 +273,15 @@ the available stream credit and packet space, and attaches FIN when it accepts t
 
 ### Application streams after one request
 
+```cpp
+task<std::pair<http::response, std::optional<handed_off_connection>>> exchange_for_handoff(
+    transport_connection transport, std::string authority, http::request outgoing, limits bounds = {});
+task<std::optional<handed_off_connection>> serve_for_handoff(transport_connection transport, http::handler handle,
+                                                             server_options options = {});
+task<std::optional<handed_off_connection>> serve_until_handoff(transport_connection transport, http::handler handle,
+                                                               server_options options = {});
+```
+
 When both peers agree to switch protocols after one successful HTTP/3 request, use
 `exchange_for_handoff` (which takes `limits`) on the client and `serve_for_handoff` (which takes
 `server_options`) on the server. The client receives
@@ -283,6 +293,73 @@ Keep the handoff object alive throughout the application exchange. It owns the H
 already accepted and the original QUIC transport. After the response the client uses
 `handoff->transport().open_stream()` and the server accepts the new bidirectional stream. The
 application owns subsequent framing and any peer unidirectional streams arriving after the switch.
+
+QUIC DATAGRAMs belong to the application across the switch. These calls carry no tunnel, so they never read
+DATAGRAMs as HTTP Datagrams: a DATAGRAM the peer sends right after the response, while the call still waits for
+the acknowledgement or for the end of its stream, stays in the connection's queue for
+`handoff->transport().receive_datagram()`.
+
+`serve_until_handoff` serves a connection that both browsers and the application protocol's clients reach, as a
+protocol that authenticates over HTTP/3 and hides behind an ordinary web site does (Hysteria 2). It serves like
+`serve_connection`: any number of concurrent requests, streaming handlers and CONNECT tunnels, the usual timeouts.
+A buffered handler switches the connection by returning a 2xx response with `http::response::handoff` set;
+unmarked 2xx responses, and marked responses with another status, are ordinary responses. Once the marked response
+has been acknowledged, the call returns the connection:
+
+```cpp
+auto handoff = co_await pace::http3::serve_until_handoff(
+    std::move(connection),
+    [](pace::http::request request) -> pace::task<pace::http::response>
+    {
+        if (request.method == "POST" && request.target == "/auth" && authenticated(request))
+        {
+            co_return pace::http::response{.status = 233, .content_type = {}, .handoff = true};
+        }
+        co_return co_await masquerade(std::move(request)); // an ordinary web site
+    });
+if (handoff)
+{
+    // Application streams and DATAGRAMs on handoff->transport().
+}
+```
+
+At the switch the server stops reading from the connection. Request streams the client opens later, and QUIC
+DATAGRAMs not read yet, stay in the connection's queues for the application; DATAGRAMs before the switch are HTTP
+Datagrams only when both ends sent `SETTINGS_H3_DATAGRAM`, and otherwise stay queued too. Requests still in progress
+at the switch are cancelled with their handlers, and their streams reset with `H3_REQUEST_CANCELLED`, as are request
+streams whose head has not arrived; responses that are already complete are still delivered before the call returns.
+No GOAWAY is sent: the HTTP/3 control and QPACK streams stay open with the `handed_off_connection`. The call returns
+`std::nullopt` when the connection ends without a switch, because the peer closed it or it stayed idle past
+`idle_timeout` (closed after GOAWAY). Errors and cancellation propagate as from `serve_connection`. WebTransport is
+not offered: `options.webtransport` throws `std::invalid_argument`. After the switch, client-initiated bidirectional
+streams belong to the application alone; HTTP/3 requests and application streams do not share the connection
+afterwards (a hook that claims streams by their first frame type, as quic-go's stream hijacker does, is not
+provided).
+
+#### Borrowing a typed connection
+
+```cpp
+template <class Policies>
+task<std::pair<http::response, std::optional<handed_off_connection>>> exchange_for_handoff(
+    quic::basic_connection<Policies>& transport, std::string authority, http::request outgoing, limits bounds = {});
+template <class Policies>
+task<std::optional<handed_off_connection>> serve_for_handoff(quic::basic_connection<Policies>& transport,
+                                                             http::handler handle, server_options options = {});
+template <class Policies>
+task<std::optional<handed_off_connection>> serve_until_handoff(quic::basic_connection<Policies>& transport,
+                                                               http::handler handle, server_options options = {});
+template <class Policies>
+task<void> serve_connection(quic::basic_connection<Policies>& transport, http::handler handle,
+                            server_options options = {});
+```
+
+Passing a `quic::basic_connection<Policies>` as an lvalue borrows it instead of moving it into the call, so the
+caller keeps the connection's type: it can feed a connection on an `io::injected` port with `inject()` while the
+exchange runs, since the handshake and the response arrive that way, and reach `congestion()` afterwards, for
+example to select a controller from a bandwidth the HTTP exchange negotiated. The returned `handed_off_connection`
+then refers to the caller's connection (`&handoff->transport() == &connection`) and keeps only the HTTP/3 streams.
+The connection must outlive the call and the `handed_off_connection`, and must not be moved meanwhile. The calls
+otherwise behave as the owning ones; a failed exchange still closes the connection.
 
 ### URL client
 

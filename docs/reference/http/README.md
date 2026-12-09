@@ -223,6 +223,7 @@ struct response
     header_map trailers{};
     bool chunked = false;
     std::optional<std::uint64_t> representation_length{};
+    bool handoff = false;
 
     [[nodiscard]] std::string_view header(std::string_view name) const noexcept;
 };
@@ -239,6 +240,7 @@ struct response
 | `trailers` | Trailer fields. HTTP/1 sends them only with `chunked = true` |
 | `chunked` | HTTP/1 only: send the body with chunked transfer coding; on a received response, whether it arrived chunked |
 | `representation_length` | For a reply to `HEAD` or a 304 response: the `Content-Length` of the selected representation to announce while `body` is empty. Used by the reverse proxy; ignored for responses that carry a body |
+| `handoff` | HTTP/3 only, under [`http3::serve_until_handoff`](../http3/README.md#application-streams-after-one-request): on a 2xx response from a buffered handler, switch the connection to the application protocol once the response has been acknowledged. Ignored on other statuses, by the other servers and on a received response |
 
 `header(name)` behaves as on `request`.
 

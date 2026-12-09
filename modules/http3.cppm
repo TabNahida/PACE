@@ -30,6 +30,7 @@ using ::pace::http3::post;
 using ::pace::http3::serve;
 using ::pace::http3::serve_connection;
 using ::pace::http3::serve_for_handoff;
+using ::pace::http3::serve_until_handoff;
 using ::pace::http3::server_options;
 using ::pace::http3::transport_connection;
 using ::pace::http3::transport_listener;

@@ -1489,6 +1489,10 @@
           "requires": null
         },
         {
+          "name": "pace::http3::serve_until_handoff",
+          "requires": null
+        },
+        {
           "name": "pace::http3::server_options",
           "requires": null
         },

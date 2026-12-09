@@ -1,4 +1,4 @@
-<!-- source-hash: 3ab0ffaaff05 -->
+<!-- source-hash: d72972cb0a7e -->
 # HTTP/3
 
 [English](README.md) · [参考](../README.zh.md)
@@ -141,7 +141,7 @@ struct server_options
 `quic::transport_options{}`。`proxy` 让连接经由代理链建立，为空时直接连接。两者都是借用的，必须比调用活得更久。
 构建未包含代理模块时，设置 `proxy` 会抛出 `std::errc::not_supported` 的 `std::system_error`。
 
-`serve`、`serve_connection` 和 `serve_for_handoff` 的最后一个参数都是 `server_options`：
+`serve`、`serve_connection`、`serve_for_handoff` 和 `serve_until_handoff` 的最后一个参数都是 `server_options`：
 
 - `bounds`：每条连接的接收上限。
 - `idle_timeout`：连接持续这么久没有打开的请求流后，发送 GOAWAY 平稳关闭。监听器的 QUIC 空闲超时仍然适用。
@@ -246,12 +246,77 @@ task<void> serve(transport_listener& listener, http::handler handle, server_opti
 
 ### 一次请求后的应用裸流
 
+```cpp
+task<std::pair<http::response, std::optional<handed_off_connection>>> exchange_for_handoff(
+    transport_connection transport, std::string authority, http::request outgoing, limits bounds = {});
+task<std::optional<handed_off_connection>> serve_for_handoff(transport_connection transport, http::handler handle,
+                                                             server_options options = {});
+task<std::optional<handed_off_connection>> serve_until_handoff(transport_connection transport, http::handler handle,
+                                                               server_options options = {});
+```
+
 双方约定完成一次 HTTP/3 请求后切换协议时，客户端使用 `exchange_for_handoff`（接受 `limits`），服务端使用
 `serve_for_handoff`（接受 `server_options`）。客户端得到 HTTP 响应和可选的 `handed_off_connection`。服务端在对端确认响应后取得交接对象。
 只有 2xx 响应允许交接。其他状态（含不安全早期请求的 425）会结束交换。
 
 在后续应用交换期间保留交接对象，它持有已经接收的 HTTP/3 流和原 QUIC 连接。收到响应后，客户端使用
 `handoff->transport().open_stream()`，服务端接受新的双向流。应用负责该流的帧格式，以及切换后才到达的对端单向流。
+
+QUIC DATAGRAM 在切换前后都归应用所有。这些调用不承载隧道，因此从不把 DATAGRAM 当作 HTTP Datagram 读取：对端在响应之后立即发送、
+而调用仍在等待确认或等待其流结束时到达的 DATAGRAM，会留在连接的队列中，供 `handoff->transport().receive_datagram()` 读取。
+
+`serve_until_handoff` 服务同时面向浏览器和应用协议客户端的连接，适用于通过 HTTP/3 认证、并伪装成普通网站的协议（如
+Hysteria 2）。它的服务方式与 `serve_connection` 相同：任意数量的并发请求、流式处理器和 CONNECT 隧道，以及通常的超时。
+缓冲处理器返回设置了 `http::response::handoff` 的 2xx 响应即可切换连接；未标记的 2xx 响应以及标记了但状态不是 2xx 的响应
+都是普通响应。被标记的响应得到确认后，调用返回该连接：
+
+```cpp
+auto handoff = co_await pace::http3::serve_until_handoff(
+    std::move(connection),
+    [](pace::http::request request) -> pace::task<pace::http::response>
+    {
+        if (request.method == "POST" && request.target == "/auth" && authenticated(request))
+        {
+            co_return pace::http::response{.status = 233, .content_type = {}, .handoff = true};
+        }
+        co_return co_await masquerade(std::move(request)); // 普通网站
+    });
+if (handoff)
+{
+    // 在 handoff->transport() 上使用应用流和 DATAGRAM。
+}
+```
+
+切换时服务端停止从连接读取。客户端之后打开的请求流以及尚未读取的 QUIC DATAGRAM 都留在连接的队列中，交给应用；切换之前，只有
+双方都发送了 `SETTINGS_H3_DATAGRAM` 时 DATAGRAM 才是 HTTP Datagram，否则同样留在队列中。切换时仍在进行的请求连同其处理器
+一起取消，其流以 `H3_REQUEST_CANCELLED` 重置，头部尚未到达的请求流也一样；已经完整的响应会在调用返回之前送达。不发送
+GOAWAY：HTTP/3 控制流和 QPACK 流随 `handed_off_connection` 保持打开。连接在没有切换的情况下结束时（对端关闭，或空闲超过
+`idle_timeout` 后先发 GOAWAY 再关闭），调用返回 `std::nullopt`。错误和取消的传播方式与 `serve_connection` 相同。不提供
+WebTransport：设置 `options.webtransport` 会抛出 `std::invalid_argument`。切换之后，客户端发起的双向流只属于应用；之后
+HTTP/3 请求和应用流不再共用该连接（没有像 quic-go 的流劫持器那样按首个帧类型认领流的钩子）。
+
+#### 借用带类型的连接
+
+```cpp
+template <class Policies>
+task<std::pair<http::response, std::optional<handed_off_connection>>> exchange_for_handoff(
+    quic::basic_connection<Policies>& transport, std::string authority, http::request outgoing, limits bounds = {});
+template <class Policies>
+task<std::optional<handed_off_connection>> serve_for_handoff(quic::basic_connection<Policies>& transport,
+                                                             http::handler handle, server_options options = {});
+template <class Policies>
+task<std::optional<handed_off_connection>> serve_until_handoff(quic::basic_connection<Policies>& transport,
+                                                               http::handler handle, server_options options = {});
+template <class Policies>
+task<void> serve_connection(quic::basic_connection<Policies>& transport, http::handler handle,
+                            server_options options = {});
+```
+
+以左值传入 `quic::basic_connection<Policies>` 时，调用借用该连接而不是把它移入调用，调用者因此保留连接的类型：交换进行期间
+可以用 `inject()` 喂入 `io::injected` 端口上的连接（握手和响应都经此到达），之后还能访问 `congestion()`，例如根据 HTTP 交换
+协商出的带宽选择控制器。此时返回的 `handed_off_connection` 引用调用者的连接（`&handoff->transport() == &connection`），
+只持有 HTTP/3 流。连接必须比调用和 `handed_off_connection` 都活得更久，期间不得移动。其余行为与拥有连接的版本相同；交换失败
+时仍会关闭连接。
 
 ### URL 客户端
 

@@ -136,8 +136,13 @@ private:
     std::shared_ptr<impl> state_;
 };
 
-/// Owns the negotiated QUIC connection and keeps HTTP/3's critical streams open during
-/// the application protocol. New client-initiated bidirectional streams use application framing.
+namespace detail
+{
+struct handoff_access;
+} // namespace detail
+
+/// Owns the negotiated QUIC connection, or refers to the one a borrowing call was given, and keeps HTTP/3's critical
+/// streams open during the application protocol. New client-initiated bidirectional streams use application framing.
 class handed_off_connection
 {
 public:
@@ -145,51 +150,122 @@ public:
     handed_off_connection& operator=(handed_off_connection&&) noexcept = default;
     ~handed_off_connection() = default;
 
-    /// The QUIC connection, for opening and accepting application streams while this object lives.
+    /// The QUIC connection, for opening and accepting application streams while this object lives. After a
+    /// borrowing call, the caller's connection.
     [[nodiscard]] transport_connection& transport() noexcept
     {
-        return transport_;
+        // NOLINTNEXTLINE(bugprone-unchecked-optional-access): without a borrowed connection it owns one
+        return borrowed_ ? *borrowed_ : *transport_;
     }
 
     /// The QUIC connection.
     [[nodiscard]] const transport_connection& transport() const noexcept
     {
-        return transport_;
+        // NOLINTNEXTLINE(bugprone-unchecked-optional-access): without a borrowed connection it owns one
+        return borrowed_ ? *borrowed_ : *transport_;
     }
 
 private:
-    transport_connection transport_;
+    std::optional<transport_connection> transport_;
+    transport_connection* borrowed_ = nullptr;
     std::vector<quic::stream> retained_;
     handed_off_connection(transport_connection, std::vector<quic::stream>);
-    friend task<std::pair<http::response, std::optional<handed_off_connection>>> exchange_for_handoff(
-        transport_connection,
-        std::string,
-        http::request,
-        limits
-    );
-    friend task<std::optional<handed_off_connection>> serve_for_handoff(
-        transport_connection,
-        http::handler,
-        server_options
-    );
+    handed_off_connection(transport_connection*, std::vector<quic::stream>);
+    friend struct detail::handoff_access;
 };
+
+namespace detail
+{
+// The borrowing implementations behind the basic_connection<Policies>& overloads.
+task<std::pair<http::response, std::optional<handed_off_connection>>> exchange_for_handoff(
+    transport_connection& transport,
+    std::string authority,
+    http::request outgoing,
+    limits bounds
+);
+task<std::optional<handed_off_connection>> serve_for_handoff(
+    transport_connection& transport,
+    http::handler handle,
+    server_options options
+);
+task<std::optional<handed_off_connection>> serve_until_handoff(
+    transport_connection& transport,
+    http::handler handle,
+    server_options options
+);
+task<void> serve_connection(transport_connection& transport, http::handler handle, server_options options);
+} // namespace detail
 
 /// Perform one HTTP/3 request on a fresh connection. A 2xx response returns the same
 /// connection for application streams. Other responses are returned with an empty handoff.
-/// Both peers must agree on the switch. The client opens application streams after this returns.
+/// Both peers must agree on the switch. The client opens application streams after this returns. QUIC DATAGRAMs
+/// that arrive meanwhile are left in the connection's queue for the application.
 task<std::pair<http::response, std::optional<handed_off_connection>>> exchange_for_handoff(
     transport_connection transport,
     std::string authority,
     http::request outgoing,
     limits bounds = {}
 );
+
+/// exchange_for_handoff() on a borrowed connection, which keeps its type: the caller can feed it with inject() while
+/// the exchange runs and reach congestion() afterwards. `transport` must outlive the call and the returned
+/// handed_off_connection, and must not be moved meanwhile. A non-2xx response still closes it.
+template <class Policies>
+task<std::pair<http::response, std::optional<handed_off_connection>>> exchange_for_handoff(
+    quic::basic_connection<Policies>& transport,
+    std::string authority,
+    http::request outgoing,
+    limits bounds = {}
+)
+{
+    return detail::exchange_for_handoff(transport, std::move(authority), std::move(outgoing), bounds);
+}
+
 /// Serve one request. After a 2xx response has been acknowledged, return the connection
-/// to the application. A non-2xx response closes the connection and returns nullopt.
+/// to the application. A non-2xx response closes the connection and returns nullopt. QUIC DATAGRAMs are left in the
+/// connection's queue for the application.
 task<std::optional<handed_off_connection>> serve_for_handoff(
     transport_connection transport,
     http::handler handle,
     server_options options = {}
 );
+
+/// serve_for_handoff() on a borrowed connection; see exchange_for_handoff(quic::basic_connection<Policies>&, ...).
+template <class Policies>
+task<std::optional<handed_off_connection>> serve_for_handoff(
+    quic::basic_connection<Policies>& transport,
+    http::handler handle,
+    server_options options = {}
+)
+{
+    return detail::serve_for_handoff(transport, std::move(handle), options);
+}
+
+/// Serves `transport` like serve_connection(), with any number of concurrent requests and the usual handler
+/// semantics, until a buffered handler returns a 2xx response with http::response::handoff set; unmarked 2xx
+/// responses are ordinary. Once that response has been acknowledged, returns the connection to the application.
+/// At the switch the server stops reading: request streams the client opens later, and QUIC DATAGRAMs that have not
+/// been read yet, stay in the connection's queues for the application. Requests that are still in progress are
+/// cancelled, their handlers too, and their streams reset with H3_REQUEST_CANCELLED; responses already complete
+/// are still delivered before the call returns. No GOAWAY is sent. Returns nullopt when the connection ends without
+/// a switch: the peer closed it, or it stayed idle past idle_timeout (then it is closed with GOAWAY first). Errors
+/// propagate as from serve_connection(). Throws std::invalid_argument when options.webtransport is set.
+task<std::optional<handed_off_connection>> serve_until_handoff(
+    transport_connection transport,
+    http::handler handle,
+    server_options options = {}
+);
+
+/// serve_until_handoff() on a borrowed connection; see exchange_for_handoff(quic::basic_connection<Policies>&, ...).
+template <class Policies>
+task<std::optional<handed_off_connection>> serve_until_handoff(
+    quic::basic_connection<Policies>& transport,
+    http::handler handle,
+    server_options options = {}
+)
+{
+    return detail::serve_until_handoff(transport, std::move(handle), options);
+}
 
 /// Sends `requests` as one batch of request streams over an established QUIC connection that negotiated ALPN
 /// "h3" and returns the responses in request order. Owns `transport` and closes it after the batch. Bodies are
@@ -205,6 +281,19 @@ task<std::vector<http::response>> async_exchange(
 /// finishes or it fails. A handler exception becomes a 500 response; returns when the peer ends the connection or it
 /// stays idle past idle_timeout. Transport and peer protocol errors and cancellation propagate.
 task<void> serve_connection(transport_connection transport, http::handler handle, server_options options = {});
+
+/// serve_connection() on a borrowed connection, which keeps its type; `transport` must outlive the call and must not
+/// be moved meanwhile.
+template <class Policies>
+task<void> serve_connection(
+    quic::basic_connection<Policies>& transport,
+    http::handler handle,
+    server_options options = {}
+)
+{
+    return detail::serve_connection(transport, std::move(handle), options);
+}
+
 /// Accepts connections on `listener` and serves each one until the listener is closed or the call is cancelled.
 /// The listener's server context needs a certificate and ALPN {"h3"}. A failed handshake or connection ends
 /// only itself. Returns after cancelling and joining every accepted connection; an expired deadline on the call

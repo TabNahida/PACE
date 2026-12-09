@@ -229,6 +229,8 @@ struct session
     std::size_t reset_count = 0;
     wire::stream_id highest_accepted = -4;
     bool draining = false, goaway_queued = false, handoff = false, peer_goaway = false;
+    // Whether QUIC DATAGRAMs are read as HTTP Datagrams; a handoff leaves them to the application.
+    bool read_datagrams = true;
     // Server timeouts (server_options).
     std::optional<std::chrono::milliseconds> idle_timeout, request_timeout, send_timeout;
     std::shared_ptr<const http::connection_info> connection_info;
@@ -539,6 +541,12 @@ struct session
     // whose stream cannot take it yet. Last, after the stream input, which may have opened that stream.
     bool receive_datagrams(std::vector<std::vector<std::byte>>* deferred = nullptr)
     {
+        // A QUIC DATAGRAM is an HTTP Datagram only once both ends have negotiated them (SETTINGS_H3_DATAGRAM). Until
+        // then, and for a handoff, they stay in the connection's queue.
+        if (!read_datagrams || !engine.datagrams())
+        {
+            return false;
+        }
         bool progress = false;
         for (unsigned batch = 0; batch < 64; ++batch)
         {
@@ -2214,18 +2222,63 @@ bool start_ready_handlers(session& state, http::http_dispatch& dispatch)
     return dispatched;
 }
 
+// How run_server serves a connection: until it ends; for serve_for_handoff, one request whose 2xx response hands
+// the connection off; or for serve_until_handoff, until a handler marks a 2xx response as the switch.
+enum class server_mode
+{
+    serve,
+    handoff,
+    until_handoff
+};
+
+// The switch of serve_until_handoff: request streams other than `switched` are reset and their handlers cancelled,
+// except those whose complete response only waits for delivery, which needs no further input. Request streams whose
+// head has not arrived are reset too, so that only HTTP/3's own streams pass to the application.
+void reset_for_switch(session& state, wire::stream_id switched)
+{
+    std::vector<wire::stream_id> cancelled;
+    for (const auto& [id, stream] : state.streams)
+    {
+        const bool delivering = stream.replied && stream.incoming_complete && !stream.tunnel
+                                && (!stream.flow || stream.flow->finished) && !state.resets.contains(id);
+        if (id != switched && !delivering)
+        {
+            cancelled.push_back(id);
+        }
+    }
+    for (const auto& [id, transport] : state.transports)
+    {
+        // Client-initiated bidirectional streams have the two low bits clear.
+        if (id != switched && (id & 3) == 0 && !state.streams.contains(id))
+        {
+            cancelled.push_back(id);
+        }
+    }
+    for (const auto id : cancelled)
+    {
+        state.reset(id, wire::request_cancelled, "HTTP/3 connection switched to its application protocol");
+    }
+}
+
 task<bool> run_server(
     session& state,
     transport_connection& transport,
     http::handler handle,
-    bool handoff,
+    server_mode mode,
     http::drain_signal* drain = nullptr
 )
 {
     require_h3(transport);
+    const bool handoff = mode == server_mode::handoff;
+    const bool until_handoff = mode == server_mode::until_handoff;
     bool dispatched = false;
     bool accepted = false;
     bool lingering = false;
+    // serve_until_handoff: a handler marked its response as the switch, and the stream that carries it.
+    bool switching = false;
+    wire::stream_id switched = -1;
+    // The connection passes to the application: the loop ended at the handoff, not by a failure or its end.
+    bool handed_off = false;
     auto dispatch = std::make_shared<pace::http::http_dispatch>(
         transport.context(),
         std::move(handle),
@@ -2282,9 +2335,13 @@ task<bool> run_server(
         co_await state.initialize(transport);
         for (;;)
         {
-            // Once the handoff request is dispatched, leave subsequent incoming
-            // streams in QUIC's accept queue, even while the response is awaiting ACK.
-            bool progress = (!handoff || !dispatched) && state.receive(transport);
+            // Once the handoff request is dispatched, or a handler has marked the switch, leave subsequent incoming
+            // streams and datagrams in QUIC's queues, even while the response is awaiting ACK.
+            bool progress = (!handoff || !dispatched) && !switching && state.receive(transport);
+            if (switching)
+            {
+                progress = state.process_resets() || progress;
+            }
             if (start_ready_handlers(state, *dispatch))
             {
                 dispatched = true;
@@ -2334,7 +2391,15 @@ task<bool> run_server(
                         stream.flow->discard_response();
                     }
                     accepted = result.response.status >= 200 && result.response.status < 300;
+                    const bool marked = until_handoff && !switching && accepted && result.response.handoff
+                                        && !stream.flow && !result.error && !stream.connect_request;
                     state.respond(result.id, result.response);
+                    if (marked && state.streams.contains(result.id) && !state.resets.contains(result.id))
+                    {
+                        switching = true;
+                        switched = result.id;
+                        reset_for_switch(state, switched);
+                    }
                 }
                 if (stream.flow && stream.flow->finished && !stream.tunnel && !stream.incoming_complete
                     && !state.resets.contains(result.id))
@@ -2455,6 +2520,12 @@ task<bool> run_server(
             }
             progress = state.flush() || progress;
             progress = state.retire_streams() || progress;
+            if (switching && state.streams.empty())
+            {
+                // The marked response and those still delivered at the switch have been acknowledged.
+                handed_off = true;
+                break;
+            }
             if (state.draining && state.drained())
             {
                 transport.close(wire::no_error);
@@ -2462,6 +2533,7 @@ task<bool> run_server(
             }
             if (handoff && dispatched && state.streams.empty())
             {
+                handed_off = accepted;
                 if (!accepted)
                 {
                     // The response is queued, but its FIN may still need a retransmission that
@@ -2524,7 +2596,10 @@ task<bool> run_server(
         transport.close(wire::internal_error);
         failure = std::current_exception();
     }
-    state.receive_last_datagrams();
+    if (!handed_off)
+    {
+        state.receive_last_datagrams();
+    }
     dispatch->close();
     co_await dispatch->drain();
     // The server may also be the last work on its context: let a CONNECTION_CLOSE queued above leave first.
@@ -2543,7 +2618,7 @@ task<bool> run_server(
     {
         std::rethrow_exception(failure);
     }
-    co_return accepted;
+    co_return handed_off;
 }
 } // namespace
 
@@ -3357,6 +3432,28 @@ handed_off_connection::handed_off_connection(transport_connection connection, st
 {
 }
 
+handed_off_connection::handed_off_connection(transport_connection* borrowed, std::vector<quic::stream> retained)
+    : borrowed_(borrowed)
+    , retained_(std::move(retained))
+{
+}
+
+namespace detail
+{
+struct handoff_access
+{
+    static handed_off_connection own(transport_connection transport, std::vector<quic::stream> retained)
+    {
+        return {std::move(transport), std::move(retained)};
+    }
+
+    static handed_off_connection borrow(transport_connection& transport, std::vector<quic::stream> retained)
+    {
+        return {&transport, std::move(retained)};
+    }
+};
+} // namespace detail
+
 task<http::response> exchange_proxied(
     transport_connection& transport,
     const std::string& authority,
@@ -3388,6 +3485,76 @@ task<std::vector<http::response>> async_exchange(
     co_return co_await run_client(state, transport, std::move(authority), std::move(requests), false);
 }
 
+namespace
+{
+// The exchange of exchange_for_handoff; `transport` stays the caller's, and a 2xx response leaves it open.
+task<std::pair<http::response, std::vector<quic::stream>>> exchange_switch(
+    transport_connection& transport,
+    std::string authority,
+    http::request outgoing,
+    limits bounds
+)
+{
+    session state(false, bounds, datagrams_negotiated(transport));
+    // The request is not a tunnel, so no QUIC DATAGRAM is an HTTP Datagram: those the server sends right after its
+    // response are the application's.
+    state.read_datagrams = false;
+    std::vector<http::request> requests;
+    requests.push_back(std::move(outgoing));
+    auto replies = co_await run_client(state, transport, std::move(authority), std::move(requests), true);
+    auto& response = replies.front();
+    std::vector<quic::stream> retained;
+    if (response.status >= 200 && response.status < 300)
+    {
+        retained = state.take_streams();
+    }
+    else
+    {
+        co_await pace::quic::detail::driver::close_flushed(transport, wire::no_error);
+    }
+    co_return std::make_pair(std::move(response), std::move(retained));
+}
+
+// The serving of serve_for_handoff (server_mode::handoff) and serve_until_handoff: whether the connection passes to
+// the application, with the streams it keeps. Otherwise the connection is closed.
+task<std::optional<std::vector<quic::stream>>> serve_switch(
+    transport_connection& transport,
+    http::handler handle,
+    server_options options,
+    server_mode mode
+)
+{
+    validate_server_options(options);
+    auto bounds = options.bounds;
+    if (mode == server_mode::handoff)
+    {
+        bounds.max_requests_per_connection = std::min<std::size_t>(bounds.max_requests_per_connection, 1);
+    }
+    else if (options.webtransport)
+    {
+        throw std::invalid_argument("HTTP/3 serve_until_handoff does not offer WebTransport");
+    }
+    session state(true, bounds, datagrams_negotiated(transport), options.webtransport);
+    if (mode == server_mode::handoff)
+    {
+        // The one request is not a tunnel: QUIC DATAGRAMs are the application's.
+        state.read_datagrams = false;
+    }
+    else
+    {
+        state.idle_timeout = options.idle_timeout;
+    }
+    state.request_timeout = options.request_timeout;
+    state.send_timeout = options.send_timeout;
+    if (co_await run_server(state, transport, std::move(handle), mode))
+    {
+        co_return state.take_streams();
+    }
+    co_await pace::quic::detail::driver::close_flushed(transport, wire::no_error);
+    co_return std::nullopt;
+}
+} // namespace
+
 task<std::pair<http::response, std::optional<handed_off_connection>>> exchange_for_handoff(
     transport_connection transport,
     std::string authority,
@@ -3395,19 +3562,27 @@ task<std::pair<http::response, std::optional<handed_off_connection>>> exchange_f
     limits bounds
 )
 {
-    session state(false, bounds, datagrams_negotiated(transport));
-    std::vector<http::request> requests;
-    requests.push_back(std::move(outgoing));
-    auto replies = co_await run_client(state, transport, std::move(authority), std::move(requests), true);
-    auto& response = replies.front();
+    auto [response, retained] = co_await exchange_switch(transport, std::move(authority), std::move(outgoing), bounds);
     std::optional<handed_off_connection> next;
     if (response.status >= 200 && response.status < 300)
     {
-        next = handed_off_connection(std::move(transport), state.take_streams());
+        next = detail::handoff_access::own(std::move(transport), std::move(retained));
     }
-    else
+    co_return std::make_pair(std::move(response), std::move(next));
+}
+
+task<std::pair<http::response, std::optional<handed_off_connection>>> detail::exchange_for_handoff(
+    transport_connection& transport,
+    std::string authority,
+    http::request outgoing,
+    limits bounds
+)
+{
+    auto [response, retained] = co_await exchange_switch(transport, std::move(authority), std::move(outgoing), bounds);
+    std::optional<handed_off_connection> next;
+    if (response.status >= 200 && response.status < 300)
     {
-        co_await pace::quic::detail::driver::close_flushed(transport, wire::no_error);
+        next = handoff_access::borrow(transport, std::move(retained));
     }
     co_return std::make_pair(std::move(response), std::move(next));
 }
@@ -3419,17 +3594,32 @@ task<void> serve_drainable_connection(
     http::drain_signal* drain
 )
 {
+    co_await serve_drainable_borrowed(transport, std::move(handle), options, drain);
+}
+
+task<void> serve_drainable_borrowed(
+    transport_connection& transport,
+    http::handler handle,
+    server_options options,
+    http::drain_signal* drain
+)
+{
     validate_server_options(options);
     session state(true, options.bounds, datagrams_negotiated(transport), options.webtransport);
     state.idle_timeout = options.idle_timeout;
     state.request_timeout = options.request_timeout;
     state.send_timeout = options.send_timeout;
-    co_await run_server(state, transport, std::move(handle), false, drain);
+    co_await run_server(state, transport, std::move(handle), server_mode::serve, drain);
 }
 
 task<void> serve_connection(transport_connection transport, http::handler handle, server_options options)
 {
     return serve_drainable_connection(std::move(transport), std::move(handle), options, nullptr);
+}
+
+task<void> detail::serve_connection(transport_connection& transport, http::handler handle, server_options options)
+{
+    return serve_drainable_borrowed(transport, std::move(handle), options, nullptr);
 }
 
 task<std::optional<handed_off_connection>> serve_for_handoff(
@@ -3438,18 +3628,54 @@ task<std::optional<handed_off_connection>> serve_for_handoff(
     server_options options
 )
 {
-    validate_server_options(options);
-    auto bounds = options.bounds;
-    bounds.max_requests_per_connection = std::min<std::size_t>(bounds.max_requests_per_connection, 1);
-    session state(true, bounds, datagrams_negotiated(transport), options.webtransport);
-    state.request_timeout = options.request_timeout;
-    state.send_timeout = options.send_timeout;
-    if (co_await run_server(state, transport, std::move(handle), true))
+    auto retained = co_await serve_switch(transport, std::move(handle), options, server_mode::handoff);
+    if (!retained)
     {
-        co_return handed_off_connection(std::move(transport), state.take_streams());
+        co_return std::nullopt;
     }
-    co_await pace::quic::detail::driver::close_flushed(transport, wire::no_error);
-    co_return std::nullopt;
+    co_return detail::handoff_access::own(std::move(transport), std::move(*retained));
+}
+
+task<std::optional<handed_off_connection>> detail::serve_for_handoff(
+    transport_connection& transport,
+    http::handler handle,
+    server_options options
+)
+{
+    auto retained = co_await serve_switch(transport, std::move(handle), options, server_mode::handoff);
+    if (!retained)
+    {
+        co_return std::nullopt;
+    }
+    co_return handoff_access::borrow(transport, std::move(*retained));
+}
+
+task<std::optional<handed_off_connection>> serve_until_handoff(
+    transport_connection transport,
+    http::handler handle,
+    server_options options
+)
+{
+    auto retained = co_await serve_switch(transport, std::move(handle), options, server_mode::until_handoff);
+    if (!retained)
+    {
+        co_return std::nullopt;
+    }
+    co_return detail::handoff_access::own(std::move(transport), std::move(*retained));
+}
+
+task<std::optional<handed_off_connection>> detail::serve_until_handoff(
+    transport_connection& transport,
+    http::handler handle,
+    server_options options
+)
+{
+    auto retained = co_await serve_switch(transport, std::move(handle), options, server_mode::until_handoff);
+    if (!retained)
+    {
+        co_return std::nullopt;
+    }
+    co_return handoff_access::borrow(transport, std::move(*retained));
 }
 
 task<void> serve(transport_listener& listener, http::handler handle, server_options options)

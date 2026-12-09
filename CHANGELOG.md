@@ -25,6 +25,19 @@
   the handoff passes the mutex, or the signal, on; the context's stop and the destruction of the mutex or event
   resume waiters with `operation_canceled`. The SOCKS5 server's UDP association orders its sends with an
   `async_mutex`.
+- HTTP/3 serves an "authenticate, then switch" protocol such as Hysteria 2 behind an ordinary web site.
+  `http3::serve_until_handoff(transport, handler, options)` serves a connection like `serve_connection()` (concurrent
+  requests, streaming handlers, tunnels, timeouts) until a buffered handler returns a 2xx response with the new
+  `http::response::handoff` set, and returns the connection once that response has been acknowledged; unmarked 2xx
+  responses are ordinary, and a connection that ends without a switch returns `std::nullopt`. At the switch requests
+  still in progress are cancelled and reset with `H3_REQUEST_CANCELLED`, and later client streams stay in QUIC's
+  queue for the application. `exchange_for_handoff`, `serve_for_handoff`, `serve_until_handoff` and
+  `serve_connection` gain overloads that borrow a `quic::basic_connection<Policies>&`, so the caller keeps the typed
+  connection: it feeds an `io::injected` connection with `inject()` during the exchange and reaches `congestion()`
+  afterwards; the `handed_off_connection` then refers to it. Fixed: QUIC DATAGRAMs that arrived while a handoff
+  completed (the peer's first ones after the switch) were read as HTTP Datagrams and lost; the handoff calls now leave
+  DATAGRAMs in the connection's queue, and HTTP/3 reads DATAGRAMs as HTTP Datagrams only once both ends have sent
+  `SETTINGS_H3_DATAGRAM`.
 - QUIC: `transport_options::keep_alive` sends a PING when nothing has arrived from the peer for that long (at least
   every half of the idle timeout), keeping idle connections and their NAT bindings open; the idle timeout still closes
   a connection whose peer has gone. `listener_base::add_port(local)` binds further UDP sockets that feed the same
