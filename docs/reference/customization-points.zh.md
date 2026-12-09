@@ -1,4 +1,4 @@
-<!-- source-hash: a446eae01329 -->
+<!-- source-hash: a43d77b891dd -->
 # 定制点
 
 [English](customization-points.md) · [参考](README.zh.md)
@@ -47,8 +47,8 @@
   `pace::read_exact`、`pace::relay` 的两个流以及 `tls::stream` 的构造函数都接受 `byte_stream`。编译器报告该类型缺少的
   第一项要求，例如 ``because 'stream.shutdown_write()' would be invalid``。
 - **封闭集合。** 有些类模板只为 PACE 自己的类型而存在，不是定制点：`http1::basic_connection`（基于 `tcp::stream`、
-  `tls::stream` 或 `proxy::stream`）和 `websocket::basic_stream`（这三种以及 HTTP/2、HTTP/3 隧道）。使用其他传输时，
-  `static_assert` 会说明这一点，而不是留到链接时报错。同样，加密解析器的上游 `dns::transport` 是不透明的：只有
+  `tls::stream`、`proxy::stream` 或可容纳其他任意字节流的 `pace::any_stream`）和 `websocket::basic_stream`（前三种
+  以及 HTTP/2、HTTP/3 隧道）。使用其他传输时，`static_assert` 会说明这一点，而不是留到链接时报错。同样，加密解析器的上游 `dns::transport` 是不透明的：只有
   `dns::dns_over_tls`、`dns_over_https` 和 `dns_over_quic` 能创建它。
 
 `tests/compile_fail/` 为每条消息准备了一个误用示例；CI 中 `scripts/check_compile_fail.py` 用 GCC 和 Clang 编译每个

@@ -1,11 +1,11 @@
-<!-- source-hash: 0c1c21551fd5 -->
+<!-- source-hash: 5ff446465837 -->
 # HTTP/1 客户端
 
 [English](client.md) · [HTTP/1](README.zh.md)
 
 ## 概述
 
-发送 HTTP/1 请求有三种方式：持久连接 `connection`（TLS 上为 `secure_connection`），在你打开的连接上依次发送请求；向数字端点发起的一次性调用；以及 URL 调用，可以在协程中使用（`async_get`、`async_post`、`async_fetch`），也可以作为直接阻塞调用（`get`、`post`、`fetch`）。
+发送 HTTP/1 请求有三种方式：持久连接 `connection`（TLS 上为 `secure_connection`，在你持有的任意流上为 `basic_connection<any_stream>`），在你打开的连接上依次发送请求；向数字端点发起的一次性调用；以及 URL 调用，可以在协程中使用（`async_get`、`async_post`、`async_fetch`），也可以作为直接阻塞调用（`get`、`post`、`fetch`）。
 
 | 头文件 | 包 config |
 |:--|:--|
@@ -72,13 +72,15 @@ public:
 
 using connection = basic_connection<tcp::stream>;
 using secure_connection = basic_connection<tls::stream>;  // with PACE_HAS_TLS
+// Also instantiated: basic_connection<pace::any_stream>, and basic_connection<proxy::stream> with PACE_HAS_PROXY.
 ```
 
-一条持久的 HTTP/1 连接：同一时刻一次交换，运行在流所属的 context 上。只提供这两种实例化。连接不可复制；只能在没有交换进行时移动，被移动后的连接只能销毁、被赋值，或调用 `is_open()` 和 `close()`。
+一条持久的 HTTP/1 连接：同一时刻一次交换，运行在流所属的 context 上。只提供上面这些实例化；其他任意字节流通过
+`basic_connection<any_stream>` 使用。连接不可复制；只能在没有交换进行时移动，被移动后的连接只能销毁、被赋值，或调用 `is_open()` 和 `close()`。
 
 | 成员 | 作用 |
 |:--|:--|
-| 构造函数 | 接管一个已连接的 `tcp::stream`，或一个已完成握手的 `tls::stream`。使用 `options` 中的关闭字段。`options` 无效时抛出 `std::invalid_argument` |
+| 构造函数 | 接管一条已连接的流：`tcp::stream`、已完成握手的 `tls::stream`、`proxy::stream` 或 `any_stream`。使用 `options` 中的关闭字段。`options` 无效时抛出 `std::invalid_argument` |
 | `request(outgoing)` | 校验并写出 `outgoing`，返回一个完整的最终响应 |
 | `request(outgoing, informational)` | 同上，并在最终响应之前为每个 1xx 响应头调用 `informational` |
 | `transport()` | 所拥有的流，供没有交换进行时做配置。不要直接读写它 |
@@ -86,13 +88,37 @@ using secure_connection = basic_connection<tls::stream>;  // with PACE_HAS_TLS
 | `close()` | 立即关闭流；可重复调用。请在所属 context 上调用 |
 
 `request` 按 [HTTP/1 页面](README.zh.md)描述的规则发送请求。HTTP/1.1 请求必须带有自己的 `Host`。使用支持 ALPN 的
-`tls::stream` 时，协商结果必须是 `http/1.1` 或为空。基于 TCP 和 `tls::stream` 的持久连接在上传请求正文的
+`tls::stream`（直接使用或包在 `any_stream` 中）时，协商结果必须是 `http/1.1` 或为空。持久连接在上传请求正文的
 同时读取响应。如果最终响应先收齐，就停止上传、返回该响应并停用连接。每条连接同时处理一次交换。
 
 当响应头和完整的 Content-Length 正文在一次读取中到达时，客户端直接从收到的字节中复制正文。
 以 Content-Length 或分块编码界定的响应在请求已发完、双方都允许保持连接且解析器未读到多余字节时可以复用。
 读到响应之后的多余字节会关闭连接，并设置 `response::close`。没有分帧的响应会一直读到服务器关闭连接。
 常规的响应后关闭行为由 `client_options` 控制。交换失败时立即关闭连接。
+
+`basic_connection<any_stream>` 在应用已经持有的流上运行同一个客户端：代理隧道、用户态 TCP 协议栈或其他协议层给出的流，
+任何 [`byte_stream`](../net/README.zh.md#byte_stream) 都可以。把流移入 [`pace::any_stream`](../net/transports.zh.md#any_stream)
+（它可以隐式转换）。对于 `https`，先在这条流上运行客户端 `tls::stream`，再包装它；其 ALPN 按上文检查。若 `any_stream`
+所包装的流报告 `supports_concurrent_io()` 为假，则先发完整个请求再读取响应，因此不读正文就提前应答的服务器可能使这种上传
+停滞。结束连接的响应会用流的 `close_gracefully` 关闭它；被包装的类型没有该成员时，改为发送 FIN 并有界地排空输入。
+
+```cpp
+// Sends one GET through `stream`, for example a tunnel that another proxy returned.
+pace::task<unsigned> probe(pace::any_stream stream, bool https, const pace::tls::config& trust)
+{
+    if (https)
+    {
+        pace::tls::stream secure(std::move(stream), trust, pace::tls::role::client);
+        co_await secure.handshake("www.gstatic.com");
+        stream = std::move(secure);
+    }
+    pace::http1::basic_connection<pace::any_stream> client(std::move(stream));
+    pace::http::request get{.method = "GET", .target = "/generate_204", .headers = {{"Host", "www.gstatic.com"}}};
+    get.keep_alive = false;
+    const auto reply = co_await client.request(std::move(get));
+    co_return reply.status;
+}
+```
 
 ### `client_close_policy`, `client_options`
 

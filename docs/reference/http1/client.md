@@ -4,8 +4,9 @@
 
 ## Overview
 
-Three ways to send HTTP/1 requests: a persistent `connection` (or `secure_connection` over TLS) that sends requests
-one after another on a connection you opened; one-shot calls to a numeric endpoint; and URL calls, in a coroutine
+Three ways to send HTTP/1 requests: a persistent `connection` (or `secure_connection` over TLS, or
+`basic_connection<any_stream>` over any stream you hold) that sends requests one after another on a connection you
+opened; one-shot calls to a numeric endpoint; and URL calls, in a coroutine
 (`async_get`, `async_post`, `async_fetch`) or as a direct blocking call (`get`, `post`, `fetch`).
 
 | Header | Package config |
@@ -81,15 +82,16 @@ public:
 
 using connection = basic_connection<tcp::stream>;
 using secure_connection = basic_connection<tls::stream>;  // with PACE_HAS_TLS
+// Also instantiated: basic_connection<pace::any_stream>, and basic_connection<proxy::stream> with PACE_HAS_PROXY.
 ```
 
-A persistent HTTP/1 connection: one exchange at a time, on the stream's context. Only these two instantiations
-exist. A connection is not copyable. It can be moved only while no exchange runs; a moved-from connection may be
+A persistent HTTP/1 connection: one exchange at a time, on the stream's context. Only the instantiations above
+exist; any other byte stream runs through `basic_connection<any_stream>`. A connection is not copyable. It can be moved only while no exchange runs; a moved-from connection may be
 destroyed, assigned to, or asked `is_open()` and `close()`.
 
 | Member | Effect |
 |:--|:--|
-| Constructor | Takes ownership of a connected `tcp::stream`, or of a `tls::stream` whose handshake has completed. Uses the close fields of `options`. Throws `std::invalid_argument` if `options` is invalid |
+| Constructor | Takes ownership of a connected stream: a `tcp::stream`, a `tls::stream` whose handshake has completed, a `proxy::stream` or an `any_stream`. Uses the close fields of `options`. Throws `std::invalid_argument` if `options` is invalid |
 | `request(outgoing)` | Validates `outgoing`, writes it and returns one complete final response |
 | `request(outgoing, informational)` | The same, and calls `informational` for each 1xx head before the final response |
 | `transport()` | The owned stream, for configuration while no exchange runs. Do not read or write it directly |
@@ -97,16 +99,43 @@ destroyed, assigned to, or asked `is_open()` and `close()`.
 | `close()` | Closes the stream at once; idempotent. Call it on the owning context |
 
 `request` writes the request as described on the [HTTP/1 page](README.md#how-http1-uses-request-and-response).
-An HTTP/1.1 request must carry its own `Host`. With an ALPN-capable `tls::stream`, the negotiated protocol must be
-`http/1.1` or none. The persistent connections over TCP and `tls::stream` read the response while uploading a
-request body. If the final response completes first, they stop uploading, return the response and retire the
-connection. Each connection handles one exchange at a time.
+An HTTP/1.1 request must carry its own `Host`. With an ALPN-capable `tls::stream` (directly or inside an
+`any_stream`), the negotiated protocol must be `http/1.1` or none. The persistent connections read the response
+while uploading a request body. If the final response completes first, they stop uploading, return the response and
+retire the connection. Each connection handles one exchange at a time.
 
 When a complete Content-Length body arrives with the head, the client copies the body directly from those
 received bytes into the response. A Content-Length or chunked response allows reuse when the full request was
 sent, both sides allow persistence and the parser has no surplus bytes after the response. Surplus received bytes close the connection and set
 `response::close`. A response with no framing is read until the server closes. `client_options` controls ordinary
 close after a complete response. A failed exchange closes the connection immediately.
+
+`basic_connection<any_stream>` runs the same client over a stream the application already holds: a proxy tunnel,
+a stream from a userspace TCP stack or from another protocol layer, anything that is a
+[`byte_stream`](../net/README.md#byte_stream). Move the stream into a [`pace::any_stream`](../net/transports.md#any_stream)
+(it converts implicitly). For `https`, run a client `tls::stream` over the stream first and wrap that; its ALPN is
+checked as above. An `any_stream` whose wrapped stream reports `supports_concurrent_io()` false gets the whole
+request before the response is read, so a server that answers early without reading the body can stall such an
+upload. A response that ends the connection closes the stream with its `close_gracefully`, or with a FIN and a
+bounded drain when the wrapped type has none.
+
+```cpp
+// Sends one GET through `stream`, for example a tunnel that another proxy returned.
+pace::task<unsigned> probe(pace::any_stream stream, bool https, const pace::tls::config& trust)
+{
+    if (https)
+    {
+        pace::tls::stream secure(std::move(stream), trust, pace::tls::role::client);
+        co_await secure.handshake("www.gstatic.com");
+        stream = std::move(secure);
+    }
+    pace::http1::basic_connection<pace::any_stream> client(std::move(stream));
+    pace::http::request get{.method = "GET", .target = "/generate_204", .headers = {{"Host", "www.gstatic.com"}}};
+    get.keep_alive = false;
+    const auto reply = co_await client.request(std::move(get));
+    co_return reply.status;
+}
+```
 
 ### `client_close_policy`, `client_options`
 

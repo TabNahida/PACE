@@ -98,6 +98,7 @@ if has_config("tests") then
             end
             if name == "http_extended" then
                 add_files(path.join(pace_root, "tests/http1/forward_proxy_tests.cpp"))
+                add_files(path.join(pace_root, "tests/http1/any_stream_client_tests.cpp"))
             end
             if name == "http2" then
                 add_files(path.join(pace_root, "tests/http2/native_tests.cpp"))

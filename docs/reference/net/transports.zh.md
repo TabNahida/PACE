@@ -1,4 +1,4 @@
-<!-- source-hash: d079088f1e29 -->
+<!-- source-hash: 0fee0edae8e7 -->
 # 类型擦除的传输层（`any_stream`、`any_datagram_transport`）
 
 [English](transports.md) · [网络](README.zh.md)
@@ -21,6 +21,8 @@
 
 - `any_stream` 本身满足 `byte_stream`，所以凡是接受字节流的地方都接受它：`pace::write`、`pace::read_exact`、
   `pace::relay`，以及把任意流变成 TLS 流的 [`tls::stream` 通用构造函数](../tls/README.zh.md#自定义传输层)。
+- [`http1::basic_connection<any_stream>`](../http1/client.zh.md#basic_connection-connection-secure_connection) 在任意流上
+  运行 HTTP/1 客户端交换：`http` 直接走这条流，`https` 走建立在它之上的 `tls::stream`。
 - `any_datagram_transport<Peer>` 用 `Peer` 表示对端：数值 UDP 对端用 `udp::endpoint`（`udp::socket` 本身就是
   `datagram_transport<udp::socket, udp::endpoint>`）；对端可能是主机名时用协议自己的地址类型，例如 SOCKS5 目标地址
   （`proxy::address`）。

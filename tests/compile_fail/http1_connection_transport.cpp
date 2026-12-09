@@ -1,5 +1,5 @@
 // An HTTP/1 client connection over a transport PACE does not build it for.
-// expect: http1::basic_connection: the transport must be tcp::stream, tls::stream or proxy::stream
+// expect: http1::basic_connection: the transport must be tcp::stream, tls::stream, proxy::stream or any_stream
 #include <pace/http1.hpp>
 
 struct pipe_end

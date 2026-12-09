@@ -50,9 +50,9 @@ deep inside PACE's templates. Three mechanisms produce it:
   `tls::stream` constructor take a `byte_stream`. The compiler reports the first requirement the type misses, for
   example ``because 'stream.shutdown_write()' would be invalid``.
 - **Closed sets.** Some class templates exist only for PACE's own types and are not customization points:
-  `http1::basic_connection` (over `tcp::stream`, `tls::stream` or `proxy::stream`) and `websocket::basic_stream`
-  (those three and the HTTP/2 and HTTP/3 tunnel). Another transport fails with a `static_assert` that says so,
-  instead of a link error. Likewise `dns::transport`, the upstream of an encrypted resolver, is opaque: only
+  `http1::basic_connection` (over `tcp::stream`, `tls::stream`, `proxy::stream` or `pace::any_stream`, which takes
+  any other byte stream) and `websocket::basic_stream` (the first three and the HTTP/2 and HTTP/3 tunnel). Another
+  transport fails with a `static_assert` that says so, instead of a link error. Likewise `dns::transport`, the upstream of an encrypted resolver, is opaque: only
   `dns::dns_over_tls`, `dns_over_https` and `dns_over_quic` make one.
 
 `tests/compile_fail/` holds one misuse per message; `scripts/check_compile_fail.py` compiles each with GCC and

@@ -22,6 +22,9 @@ What takes them:
 - `any_stream` satisfies `byte_stream` itself, so everything that takes a byte stream takes it: `pace::write`,
   `pace::read_exact`, `pace::relay` and the generic [`tls::stream` constructor](../tls/README.md#custom-transports),
   which turns any stream into a TLS stream.
+- [`http1::basic_connection<any_stream>`](../http1/client.md#basic_connection-connection-secure_connection) runs
+  HTTP/1 client exchanges over any stream: plain `http` over the stream itself, `https` over a `tls::stream` built
+  on it.
 - `any_datagram_transport<Peer>` names the far end with `Peer`: `udp::endpoint` for numeric UDP peers (a
   `udp::socket` is a `datagram_transport<udp::socket, udp::endpoint>` as it is), or a protocol's own address type
   where a peer can be a host name, such as a SOCKS5 destination (`proxy::address`).

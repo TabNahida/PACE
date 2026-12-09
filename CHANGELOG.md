@@ -31,6 +31,11 @@
   (`send_to(bytes, peer)`, `receive_from(buffer)` reporting a `received_datagram<Peer>`, `close()`, `context()`),
   with `Peer` naming the far end: `udp::endpoint`, which `udp::socket` already models, or a protocol's own address
   type.
+- `http1::basic_connection<any_stream>` is instantiated, so the persistent HTTP/1 client runs over any byte stream
+  the application holds: plain `http` over the stream itself, and `https` over a client `tls::stream` built on it
+  (the generic `tls::stream` constructor) and then wrapped. The ALPN check of `tls::stream` applies through the
+  wrapper, and a wrapped stream that reports `supports_concurrent_io()` false gets the whole request body before
+  the response is read. The `static_assert` for other transports now points to `any_stream`.
 - The `crypto` option gains `openssl4`, which builds PACE TLS against OpenSSL 4.0.3 from xmake-repo's `openssl4`
   recipe, for applications that already link OpenSSL 4. `openssl` stays on OpenSSL 3.5.7, the long-term support
   release. It is refused on Windows ARM64, where that recipe lacks the stack-probe correction. With OpenSSL 4 the

@@ -3096,6 +3096,15 @@ void check_http_protocol(const proxy::stream&)
 void check_http_protocol(const tcp::stream&)
 {
 }
+
+void check_http_protocol(const any_stream& stream)
+{
+    const auto protocol = stream.selected_protocol();
+    if (!protocol.empty() && protocol != "http/1.1")
+    {
+        throw std::invalid_argument("HTTP/1.1 transport negotiated another ALPN protocol");
+    }
+}
 #ifdef PACE_HAS_TLS
 void check_http_protocol(const tls::stream& stream)
 {
@@ -3274,6 +3283,12 @@ task<void> client_access::send_impl(
     }
     // Validation precedes any bytes or busy state; callers may repair local input.
     bool uploaded = outgoing.body.empty() && !outgoing.chunked;
+    // A transport that cannot overlap a read and a write gets the whole request before the response is read.
+    bool sequential = false;
+    if constexpr (std::is_same_v<Transport, any_stream>)
+    {
+        sequential = !client.stream_.supports_concurrent_io();
+    }
     std::string encoded;
     // A reusable connection has no unread response bytes. Lend its storage to the encoder
     // without exposing a partially encoded invalid request to the next exchange.
@@ -3302,9 +3317,11 @@ task<void> client_access::send_impl(
     try
     {
         check_http_protocol(client.stream_);
-        if (uploaded)
+        if (uploaded || sequential)
         {
+            // Only TCP sends a separate body view, and TCP is never sequential.
             co_await client.stream_.write_all(pace::as_bytes(encoded));
+            uploaded = true;
             if (encoded.capacity() <= max_coalesced_response_body)
             {
                 // Return the receive buffer without retaining extra space for a large request head.
@@ -3424,6 +3441,15 @@ task<response> request_upgrade(
 template class basic_connection<tcp::stream>;
 template task<void> client_access::send_impl(
     basic_connection<tcp::stream>&,
+    const http::request&,
+    response&,
+    bool*,
+    const response_head_handler&,
+    forwarded_head*
+);
+template class basic_connection<any_stream>;
+template task<void> client_access::send_impl(
+    basic_connection<any_stream>&,
     const http::request&,
     response&,
     bool*,

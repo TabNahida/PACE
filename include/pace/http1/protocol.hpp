@@ -3,6 +3,7 @@
 #include <pace/http/datagram.hpp>
 #include <pace/http/router.hpp>
 #include <pace/http/url_calls.hpp>
+#include <pace/net/any_stream.hpp>
 #include <pace/net/tcp.hpp>
 #include <pace/runtime/blocking.hpp>
 #ifdef PACE_HAS_TLS
@@ -183,20 +184,21 @@ inline constexpr bool connection_transport = std::is_same_v<Transport, tcp::stre
 #ifdef PACE_HAS_PROXY
                                              || std::is_same_v<Transport, proxy::stream>
 #endif
-    ;
+                                             || std::is_same_v<Transport, any_stream>;
 } // namespace detail
 
 /// A persistent HTTP/1 client connection: one exchange at a time, on the stream's context. The connection, its stream
-/// and that context must stay alive and unmoved until request() completes. Only the tcp::stream, tls::stream and
-/// proxy::stream instantiations exist; another transport is rejected at compile time. Move only while idle; a
-/// moved-from connection may be destroyed, assigned to, or asked is_open() and close().
+/// and that context must stay alive and unmoved until request() completes. Only the tcp::stream, tls::stream,
+/// proxy::stream and any_stream instantiations exist; another transport is rejected at compile time, and any other
+/// byte_stream runs through basic_connection<any_stream>. Move only while idle; a moved-from connection may be
+/// destroyed, assigned to, or asked is_open() and close().
 template <class Transport>
 class basic_connection
 {
     static_assert(
         detail::connection_transport<Transport>,
-        "http1::basic_connection: the transport must be tcp::stream, tls::stream or proxy::stream (the "
-        "instantiations PACE builds); it is not a customization point"
+        "http1::basic_connection: the transport must be tcp::stream, tls::stream, proxy::stream or any_stream (the "
+        "instantiations PACE builds); wrap another byte_stream in pace::any_stream"
     );
 
 public:
@@ -250,6 +252,10 @@ private:
 /// A persistent HTTP/1 client over TCP.
 using connection = basic_connection<tcp::stream>;
 extern template class basic_connection<tcp::stream>;
+/// A persistent HTTP/1 client over any byte stream the application holds, wrapped in an any_stream: a proxy tunnel,
+/// a stream from another protocol layer, or a tls::stream over one of those for https. When the stream reports
+/// supports_concurrent_io() false, a request body is sent completely before the response is read.
+extern template class basic_connection<any_stream>;
 
 /// Connects to a numeric endpoint, sends `outgoing` with keep_alive forced off, returns the response and closes.
 /// A missing Host is set from the endpoint. No DNS, redirects or retries. `io` must outlive the task.
