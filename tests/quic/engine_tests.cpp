@@ -6108,11 +6108,12 @@ TEST_CASE("native endpoint bounds CRYPTO reassembly per encryption level")
         }
         return false;
     };
-    // A ClientHello may not exceed 128 KiB, as for TLS over TCP; certificate chains at Handshake may reach 2 MiB.
+    // A ClientHello may not exceed 128 KiB, as for TLS over TCP. Nor may what a client sends at Handshake, unless the
+    // server asked for a certificate (the core tests check that).
     CHECK(rejected(kind::initial, 128 * 1024));
     CHECK_FALSE(rejected(kind::initial, 128 * 1024 - 1));
-    CHECK_FALSE(rejected(kind::handshake, 1024 * 1024));
-    CHECK(rejected(kind::handshake, 2 * 1024 * 1024));
+    CHECK_FALSE(rejected(kind::handshake, 128 * 1024 - 1));
+    CHECK(rejected(kind::handshake, 128 * 1024));
     CHECK(rejected(kind::application, 128 * 1024));
     // A message whose header announces more than the level accepts fails at once.
     const std::array<std::byte, 4> large_hello{std::byte{1}, std::byte{2}, std::byte{0}, std::byte{0}};

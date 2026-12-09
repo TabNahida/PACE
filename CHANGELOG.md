@@ -183,6 +183,8 @@
   over at least the idle timeout (30 s when it is shorter or empty) since its first loss, the connection closes with
   NO_ERROR and its operations fail with `std::errc::timed_out`. Before, such a frame was retransmitted for as long
   as the connection lived. A lossy path retransmits a frame within a round trip or two and does not reach the limit.
+- A QUIC server takes the TLS caps on client handshake messages at the Handshake level too: a client it did not ask
+  for a certificate may send messages of up to 128 KiB there, not 2 MiB.
 
 ## 1.0.0 — 2026-12-08
 

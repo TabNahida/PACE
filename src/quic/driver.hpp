@@ -7,6 +7,12 @@ namespace pace::quic::detail
 // Internal transport operations for multiplexed application protocols.
 struct driver
 {
+    // The largest TLS handshake message, header included, to buffer from the peer when it starts with `type`.
+    static std::size_t peer_message_limit(const tls::handshake13& engine, unsigned type) noexcept
+    {
+        return engine.peer_message_limit(type);
+    }
+
     static task<connection> dial(
         io_context& io,
         const tls::config& settings,

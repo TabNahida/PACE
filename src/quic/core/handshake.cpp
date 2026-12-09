@@ -1,4 +1,5 @@
 #include "quic/core/state.hpp"
+#include "quic/driver.hpp"
 #include "tls/ticket_state.hpp"
 
 #include <string>
@@ -389,11 +390,25 @@ void connection_state::receive_crypto(kind level, const wire::crypto_frame& f)
     // CRYPTO data buffered per encryption level, and the largest TLS message accepted there (RFC 9000, Section 7.5
     // asks for a limit of at least 4096 bytes). The Initial level carries only a ClientHello or ServerHello, before
     // the client's address is validated: 128 KiB, the ClientHello limit of tls::inspect_client_hello and of common
-    // TLS stacks. The Handshake level carries certificate chains: 2 MiB, the TLS message limit. 1-RTT carries
-    // NewSessionTicket only: 128 KiB, above the largest ticket (64 KiB plus extensions).
+    // TLS stacks. The Handshake level carries certificate chains: 2 MiB, the TLS message limit; a server takes one
+    // from a client only when it asked for it, and 128 KiB of anything else, as TLS over TCP does
+    // (tls::handshake13's peer_message_limit). 1-RTT carries NewSessionTicket only: 128 KiB, above the largest
+    // ticket (64 KiB plus extensions).
     constexpr std::size_t hello_limit = std::size_t{128} * 1024;
     constexpr std::size_t message_limit = std::size_t{2} * 1024 * 1024;
-    const auto limit = level == kind::handshake ? message_limit : hello_limit;
+    const auto message_limit_of = [&](unsigned type)
+    {
+        if (level != kind::handshake)
+        {
+            return hello_limit;
+        }
+        if (!server())
+        {
+            return message_limit;
+        }
+        return tls ? driver::peer_message_limit(*tls, type) : hello_limit;
+    };
+    const auto limit = message_limit_of(11);
     if (f.offset + f.data.size() > state.fragments.next + limit)
     {
         throw wire::error(0xd, "QUIC CRYPTO buffer exceeded");
@@ -417,7 +432,7 @@ void connection_state::receive_crypto(kind level, const wire::crypto_frame& f)
     {
         const auto* p = state.messages.data() + used;
         const auto size = 4 + (std::size_t{as_uint(p[1])} << 16) + (std::size_t{as_uint(p[2])} << 8) + as_uint(p[3]);
-        if (size > limit)
+        if (size > message_limit_of(as_uint(p[0])))
         {
             throw wire::error(0xd, "oversized QUIC TLS message");
         }

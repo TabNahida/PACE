@@ -1634,3 +1634,37 @@ TEST_CASE("a QUIC STREAM frame split for a smaller MTU keeps its loss count")
     }
     CHECK(parts == 3);
 }
+
+TEST_CASE("a QUIC server buffers a large client Certificate at the Handshake level only when it asked for one")
+{
+    for (const auto mode : {pace::tls::client_authentication::none, pace::tls::client_authentication::request})
+    {
+        const bool requested = mode != pace::tls::client_authentication::none;
+        INFO("requested " << requested);
+        auto server_tls = keys().server;
+        server_tls.client_auth = mode;
+        server_tls.trust = keys().client.trust; // Client certificates verify under the test CA.
+        quic_network net;
+        auto server_node = net.add(server_address, role::server, server_tls);
+        auto client_node = net.add(client_address, role::client, keys().client);
+        const auto keyed = [&]
+        { return !server_node->handshakes.empty() && server_node->handshakes.front()->key(kind::handshake).rx; };
+        // The client's own Handshake flight never arrives: the server waits for it at the Handshake level.
+        net.between(client_address, server_address).drop = [&](const datagram&) { return keyed(); };
+        auto client = client_node->connect(server_address, "localhost");
+        REQUIRE(net.run_until([&] { return keyed() && client->key(kind::handshake).rx; }));
+        auto& c = *server_node->handshakes.front();
+        // A Certificate header that claims 200 KiB, above the 128 KiB hello limit.
+        const std::array<std::byte, 4> header{std::byte{11}, std::byte{0x03}, std::byte{0x20}, std::byte{0}};
+        std::uint64_t error = 0;
+        try
+        {
+            c.receive_crypto(kind::handshake, wire::crypto_frame{0, header});
+        }
+        catch (const wire::error& e)
+        {
+            error = e.code;
+        }
+        CHECK(error == (requested ? 0U : 0xdU));
+    }
+}

@@ -60,7 +60,8 @@ not allow instead of guessing. Examples:
   Secret. Until the peer's hello arrives, any other handshake message is refused as soon as its type does, and a
   ClientHello or ServerHello is capped at 128 KiB. A server buffers a message above that only for a client
   Certificate it asked for, in the handshake or after it, up to 2 MiB; every other message from a client is capped at
-  128 KiB. A client takes up to 2 MiB for each of the server's other handshake messages.
+  128 KiB. A client takes up to 2 MiB for each of the server's other handshake messages. The same caps apply to
+  TLS in QUIC, at the Handshake level.
 - QUIC drops client Initials in datagrams under 1200 bytes, enforces connection ID and frame rules from RFC 9000,
   bounds CRYPTO and out-of-order STREAM reassembly, and checks Retry integrity tags.
 - DNS rejects messages over 65535 bytes, compression loops and malformed SVCB and HTTPS parameters.
@@ -79,7 +80,7 @@ Defaults are finite; zero in a limit means "none allowed", not unlimited. The va
 | HTTP/3 | Header 16 KiB and 100 fields; body 1 MiB, 32 MiB buffered per connection; 32 concurrent streams and handlers; QPACK table 4096 bytes, 16 blocked streams and 256 KiB blocked bytes; 100 resets per second; 64 KiB on control streams; idle 60 s; request 5 min |
 | HTTP clients | 8 informational responses at most; the same header and body limits as the servers; pooled connections idle out after 30 s |
 | WebSocket | Upgrade head 16 KiB; frame 64 KiB; message 1 MiB; 1024 fragments per message; 1024 control frames per `receive()` |
-| QUIC | Handshake 10 s; idle 30 s (the peer's shorter value wins); 64 bidirectional and 64 unidirectional streams; 256 KiB stream and 4 MiB connection windows (autotuned up to four times); 4 active connection IDs; 256 handshakes in progress and 256 completed connections waiting for `accept()` per listener, with a Retry once 64 handshakes come from unvalidated addresses; CRYPTO data 128 KiB at the Initial and 1-RTT levels and 2 MiB at Handshake; 8192 out-of-order STREAM fragments per connection; 32 unacknowledged connection ID retirements per path; 128 queued outgoing datagrams |
+| QUIC | Handshake 10 s; idle 30 s (the peer's shorter value wins); 64 bidirectional and 64 unidirectional streams; 256 KiB stream and 4 MiB connection windows (autotuned up to four times); 4 active connection IDs; 256 handshakes in progress and 256 completed connections waiting for `accept()` per listener, with a Retry once 64 handshakes come from unvalidated addresses; CRYPTO data 128 KiB at the Initial and 1-RTT levels and 2 MiB at Handshake (on a server, 128 KiB unless it asked for a client certificate); 8192 out-of-order STREAM fragments per connection; 32 unacknowledged connection ID retirements per path; 128 queued outgoing datagrams |
 | TLS | ClientHello, ServerHello and every other client handshake message 128 KiB, except a client Certificate the server asked for; other handshake messages and the transcript 2 MiB; 16 KiB record plaintext; 32 empty records, compatibility ChangeCipherSpec records or KeyUpdates in a row; Brotli-compressed certificates decoded within twice their declared size, rounded up to a power of two, plus 3 MiB; a single-use record of 65536 early-data tickets, each kept for at most 20 s |
 | SOCKS5 server | 256 connections; handshake 30 s; greeting 257, authentication 65539 and request 262 bytes; relay idle 5 min; BIND 60 s; UDP idle 120 s |
 | CONNECT-UDP (MASQUE) server | 256 sessions (503 beyond); setup 30 s; idle 120 s |
