@@ -111,7 +111,8 @@ client ends the stream, or after `idle_timeout` without packets in either direct
 | `approve_client_addresses` | empty (never) | `bool(const std::vector<ip_assignment>&)`: whether addresses the client assigns to the proxy count |
 
 This handler gives the client one address, routes a prefix through the proxy and moves packets to and from a TUN
-device that the application owns (here a type with `read()` and `write()`):
+device that the application owns (here a type with `read()` and `write()`). The address and route lists are built
+as locals: MSVC fails with C4737 when a braced list is built inside a `co_await` expression of a coroutine lambda.
 
 <!-- snippet: connect-ip-tun -->
 ```cpp
@@ -128,8 +129,10 @@ options.authenticate = [](const http::request& request) -> std::optional<std::st
 options.handle = [&tun](proxy::ip_tunnel& tunnel) -> task<void>
 {
     // Give the client one address and route a prefix through this proxy.
-    co_await tunnel.assign({{0, *proxy::ip_prefix::parse("192.0.2.2")}});
-    co_await tunnel.advertise({proxy::ip_route::from_prefix(*proxy::ip_prefix::parse("198.51.100.0/24"))});
+    std::vector<proxy::ip_assignment> addresses{{0, *proxy::ip_prefix::parse("192.0.2.2")}};
+    std::vector<proxy::ip_route> advertised{proxy::ip_route::from_prefix(*proxy::ip_prefix::parse("198.51.100.0/24"))};
+    co_await tunnel.assign(std::move(addresses));
+    co_await tunnel.advertise(std::move(advertised));
     // Move packets between the tunnel and the TUN device until either side ends.
     co_await with_task_group(
         [&](task_group& group) -> task<void>

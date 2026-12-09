@@ -1,4 +1,4 @@
-<!-- source-hash: eda471142660 -->
+<!-- source-hash: faf36c208248 -->
 # CONNECT-IP
 
 [English](connect-ip.md) · [代理参考](README.zh.md) · [TUN 设备](../../guides/tun-devices.zh.md)
@@ -103,7 +103,8 @@ QUIC 连接无法承载时，代理关闭隧道。在 HTTP/2 和 HTTP/1.1 上，
 | `approve_client_addresses` | 空（从不） | `bool(const std::vector<ip_assignment>&)`：客户端分配给代理的地址是否参与检查 |
 
 下面的处理器给客户端一个地址，把一个前缀路由到代理，并在隧道与应用拥有的 TUN 设备（这里是一个带 `read()` 和 `write()` 的类型）
-之间搬运数据包：
+之间搬运数据包。地址和路由列表先放进局部变量：在协程 lambda 里，如果在 `co_await` 表达式内用花括号构造列表，MSVC
+会报 C4737。
 
 <!-- snippet: connect-ip-tun -->
 ```cpp
@@ -120,8 +121,10 @@ options.authenticate = [](const http::request& request) -> std::optional<std::st
 options.handle = [&tun](proxy::ip_tunnel& tunnel) -> task<void>
 {
     // Give the client one address and route a prefix through this proxy.
-    co_await tunnel.assign({{0, *proxy::ip_prefix::parse("192.0.2.2")}});
-    co_await tunnel.advertise({proxy::ip_route::from_prefix(*proxy::ip_prefix::parse("198.51.100.0/24"))});
+    std::vector<proxy::ip_assignment> addresses{{0, *proxy::ip_prefix::parse("192.0.2.2")}};
+    std::vector<proxy::ip_route> advertised{proxy::ip_route::from_prefix(*proxy::ip_prefix::parse("198.51.100.0/24"))};
+    co_await tunnel.assign(std::move(addresses));
+    co_await tunnel.advertise(std::move(advertised));
     // Move packets between the tunnel and the TUN device until either side ends.
     co_await with_task_group(
         [&](task_group& group) -> task<void>

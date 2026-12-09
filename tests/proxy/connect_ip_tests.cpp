@@ -277,11 +277,14 @@ proxy::connect_ip_options reflector(std::string& user)
     options.handle = [&user](proxy::ip_tunnel& tunnel) -> task<void>
     {
         user = tunnel.user();
-        co_await tunnel.assign({{0, prefix("192.0.2.2")}, {0, prefix("2001:db8::2")}});
-        co_await tunnel.advertise(
-            {proxy::ip_route::from_prefix(prefix("2001:db8:1::/48")),
-             proxy::ip_route::from_prefix(prefix("198.51.100.0/24"))}
-        );
+        // Locals, not braced temporaries of the co_await expressions: MSVC rejects those in coroutine lambdas (C4737).
+        std::vector<proxy::ip_assignment> addresses{{0, prefix("192.0.2.2")}, {0, prefix("2001:db8::2")}};
+        std::vector<proxy::ip_route> advertised{
+            proxy::ip_route::from_prefix(prefix("2001:db8:1::/48")),
+            proxy::ip_route::from_prefix(prefix("198.51.100.0/24"))
+        };
+        co_await tunnel.assign(std::move(addresses));
+        co_await tunnel.advertise(std::move(advertised));
         while (auto packet = co_await tunnel.receive())
         {
             // A local, not a temporary across the co_await: MSVC cannot tail-call a symmetric transfer (C4737) while
@@ -463,8 +466,10 @@ TEST_CASE("CONNECT-IP proxies drop invalid packets with ICMP, deny by default an
             open.authorize = [](const proxy::ip_access_request&) { return true; };
             open.handle = [&rejected](proxy::ip_tunnel& tunnel) -> task<void>
             {
-                co_await tunnel.assign({{0, prefix("192.0.2.2")}});
-                co_await tunnel.advertise({proxy::ip_route::from_prefix(prefix("198.51.100.0/24"))});
+                std::vector<proxy::ip_assignment> addresses{{0, prefix("192.0.2.2")}};
+                std::vector<proxy::ip_route> advertised{proxy::ip_route::from_prefix(prefix("198.51.100.0/24"))};
+                co_await tunnel.assign(std::move(addresses));
+                co_await tunnel.advertise(std::move(advertised));
                 while (co_await tunnel.receive())
                 {
                     rejected = tunnel.rejected_incoming();
@@ -618,8 +623,12 @@ proxy::connect_ip_options tun_proxy(tun_device& tun)
     options.handle = [&tun](proxy::ip_tunnel& tunnel) -> task<void>
     {
         // Give the client one address and route a prefix through this proxy.
-        co_await tunnel.assign({{0, *proxy::ip_prefix::parse("192.0.2.2")}});
-        co_await tunnel.advertise({proxy::ip_route::from_prefix(*proxy::ip_prefix::parse("198.51.100.0/24"))});
+        std::vector<proxy::ip_assignment> addresses{{0, *proxy::ip_prefix::parse("192.0.2.2")}};
+        std::vector<proxy::ip_route> advertised{
+            proxy::ip_route::from_prefix(*proxy::ip_prefix::parse("198.51.100.0/24"))
+        };
+        co_await tunnel.assign(std::move(addresses));
+        co_await tunnel.advertise(std::move(advertised));
         // Move packets between the tunnel and the TUN device until either side ends.
         co_await with_task_group(
             [&](task_group& group) -> task<void>
@@ -706,7 +715,8 @@ TEST_CASE("CONNECT-IP proxies answer 502 for unresolvable targets and end idle t
             idle.handle = [&resolved](proxy::ip_tunnel& tunnel) -> task<void>
             {
                 resolved = tunnel.scope().target == "localhost";
-                co_await tunnel.assign({{0, prefix("192.0.2.2")}});
+                std::vector<proxy::ip_assignment> addresses{{0, prefix("192.0.2.2")}};
+                co_await tunnel.assign(std::move(addresses));
                 while (co_await tunnel.receive())
                 {
                 }
@@ -787,8 +797,10 @@ proxy::connect_ip_options spoof_proxy(std::string path, spoof_result& result, bo
     }
     options.handle = [&result](proxy::ip_tunnel& tunnel) -> task<void>
     {
-        co_await tunnel.assign({{0, prefix("192.0.2.2")}});
-        co_await tunnel.advertise({proxy::ip_route::from_prefix(prefix("198.51.100.0/24"))});
+        std::vector<proxy::ip_assignment> addresses{{0, prefix("192.0.2.2")}};
+        std::vector<proxy::ip_route> advertised{proxy::ip_route::from_prefix(prefix("198.51.100.0/24"))};
+        co_await tunnel.assign(std::move(addresses));
+        co_await tunnel.advertise(std::move(advertised));
         while (co_await tunnel.receive())
         {
             ++result.accepted;
