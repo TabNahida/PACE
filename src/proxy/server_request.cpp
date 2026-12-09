@@ -62,6 +62,10 @@ task<void> answer_failure(stream& control, std::exception_ptr failure, std::chro
     try
     {
         co_await with_deadline(deadline::after(timeout), pace::write(control, std::move(wire)));
+        // The client may have sent more than was read (a request with an unknown address type cannot be framed).
+        // Closing with unread input resets the connection on Windows, and the client can lose the reply: send FIN and
+        // discard input for a short linger before closing.
+        co_await control.close_gracefully();
     }
     catch (...) // NOLINT(bugprone-empty-catch): the original failure is what the caller reports
     {
