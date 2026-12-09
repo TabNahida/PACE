@@ -1,4 +1,4 @@
-<!-- source-hash: 90d76dcf7def -->
+<!-- source-hash: 6a14af7a70a5 -->
 # 安全模型
 
 [English](security.md) · [设计说明](README.zh.md)
@@ -26,7 +26,7 @@ PACE 负责收发 TLS、QUIC、HTTP/1.1、HTTP/2、HTTP/3、WebSocket、DNS 和�
 | 请求中的 `Forwarded` 和 `X-Forwarded-*` 字段 | 仅限反向代理的 `trusted_proxies` | 反向代理会移除它们，或替换为自己看到的客户端信息；只有来自 `trusted_proxies` 中对端的字段才会被追加 |
 | 本地配置：选项结构体、证书与密钥文件、`/etc/resolv.conf`、`/etc/hosts`、代理环境变量 | 是，但解析时保持防御 | 非法值在创建对象时抛出 `std::invalid_argument`；文件常被共享或自动生成，因此与对端输入同样谨慎地解析 |
 | 应用回调与处理函数（`authorize`、`verify_peer`、`select_identity`、路由） | 是 | PACE 以校验过的输入调用它们；它们作出的决定就是应用的策略 |
-| 密码学提供者（OpenSSL 3 或 AWS-LC）、操作系统和工具链 | 是 | PACE 依赖它们提供密码学原语、证书路径构建、随机数和套接字语义 |
+| 密码学提供者（OpenSSL 3.5、OpenSSL 4 或 AWS-LC）、操作系统和工具链 | 是 | PACE 依赖它们提供密码学原语、证书路径构建、随机数和套接字语义 |
 
 ## 攻击者
 

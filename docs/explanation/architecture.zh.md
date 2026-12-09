@@ -1,4 +1,4 @@
-<!-- source-hash: 31c953963f68 -->
+<!-- source-hash: e7300d4e48c0 -->
 # 架构与执行契约
 
 [English](architecture.md) · [原理阐释](README.zh.md)
@@ -13,8 +13,8 @@ PACE 把协程运行时、socket、基础协议扩展和应用协议分成四层
 flowchart BT
     R["第 0 层 · PACE 运行时<br/>事件循环 · I/O 后端 · 执行 · 定时器 · 线程"]
     N["第 1 层 · PACE 网络<br/>TCP socket · UDP socket · socket API"]
-    E["第 2 层 · 可选扩展<br/>TLS / SSL · DNS 解析 · QUIC"]
-    A["第 3 层 · 可选应用协议<br/>HTTP/1.1 · HTTP/2 · HTTP/3 · WebSocket"]
+    E["第 2 层 · 可选扩展<br/>密码学 · TLS · DNS 解析 · QUIC"]
+    A["第 3 层 · 可选应用协议<br/>HTTP/1.1 · HTTP/2 · HTTP/3 · WebSocket · WebTransport · 代理"]
     R --> N
     N --> E
     N --> A
@@ -25,11 +25,16 @@ flowchart BT
 |---|---|---|---|---|
 | 0，核心 | runtime | `<pace/runtime.hpp>` | `pace_runtime` | 始终包含 |
 | 1，核心 | net | `<pace/net.hpp>` | `pace_net` | 始终包含 |
+| 2，可选 | crypto | `<pace/crypto.hpp>` | `pace_crypto` | 随 TLS 启用；`crypto` 选择 OpenSSL 3.5、OpenSSL 4 或 AWS-LC |
 | 2，可选 | tls、dns、quic | `<pace/tls.hpp>`、`<pace/dns.hpp>`、`<pace/quic.hpp>` | `pace_tls`、`pace_dns`、`pace_quic` | `tls = true`、`dns = true`、`quic = true` |
+| 2，可选 | dns_encrypted（DoT、DoH、DoQ） | `<pace/dns.hpp>` | `pace_dns_encrypted` | `dns = true` 且 `tls = true` |
 | 3 | http | `<pace/http.hpp>` | `pace_http` | 始终包含 |
 | 3，默认开启 | http1、gateway | `<pace/http1.hpp>`、`<pace/gateway.hpp>` | `pace_http1` | `http1`（默认开启） |
 | 3，可选 | http2、http3 | `<pace/http2.hpp>`、`<pace/http3.hpp>` | `pace_http2`、`pace_http3` | `http2 = true`、`http3 = true` |
+| 3，默认开启 | http_client | `<pace/http_client.hpp>` | `pace_http_client` | `http_client`（默认开启） |
 | 3，默认开启 | websocket | `<pace/websocket.hpp>` | `pace_websocket` | `websocket`（默认开启） |
+| 3，可选 | webtransport | `<pace/webtransport.hpp>` | `pace_webtransport` | `webtransport`（默认开启），需 `http3 = true` |
+| 3，可选 | proxy | `<pace/proxy.hpp>` | `pace_proxy` | `proxy = true` |
 
 各模块目标之间的链接关系如下。实线箭头指向总会链接的模块；虚线箭头指向构建启用时才链接的模块。能由其他箭头推出的
 链接没有画出；可选链接中只画出让 `http::app` 和统一客户端支持多个 HTTP 版本的那些。全部链接见
@@ -62,19 +67,22 @@ flowchart TD
 所有模块的布局相同。公开头文件位于 `include/pace/<module>/`，另有一个总头文件 `<pace/<module>.hpp>` 包含全部
 内容；实现只从 `src/<module>/` 编译；模块的 xmake 目标只安装自己的头文件，只链接自己依赖的模块，因此
 `xmake build pace_tls` 只构建运行时、网络和 TLS。只供实现使用的头文件放在实现旁边的 `src/<module>/` 中，
-既不安装，也不属于 API；公开头文件中没有 `detail` 命名空间或目录。`<pace/pace.hpp>` 包含本次构建启用的全部
+既不安装，也不属于 API。公开头文件必须为实现声明的内容放在所属模块的 `detail` 命名空间中，同样不属于 API；不存在 `detail`
+目录。`<pace/pace.hpp>` 包含本次构建启用的全部
 模块，仅头文件的目标 `pace` 链接全部模块并安装 `<pace/pace.hpp>`。它不会生成一个整体的 `libpace.a`：`pace` 包为每个启用的模块安装一个静态库，
 `add_packages("pace")` 按依赖顺序链接它们。应用用包 config 选择模块，从不写这些目标的名字；只需要一部分功能的使用者
 可以关闭默认模块，例如用 `{http1 = false, websocket = false}` 只保留运行时和网络，并包含 `<pace/net.hpp>`。
 
-`pace_http` 包含 HTTP/1、HTTP/2 和 HTTP/3 共用的部分：`<pace/http/types.hpp>` 中的消息类型，以及
-`<pace/http/router.hpp>` 中的 router 和 handler 适配器。因此 HTTP/2 和 HTTP/3 不依赖 HTTP/1 解析器。
+`pace_http` 包含 HTTP/1、HTTP/2 和 HTTP/3 共用的部分：`<pace/http/types.hpp>` 中的消息类型、`<pace/http/body.hpp>`
+中的流式 body 与隧道，以及 `<pace/http/router.hpp>` 中的 router 和 handler 适配器。因此 HTTP/2 和 HTTP/3 不依赖 HTTP/1 解析器。
 HTTP/1 模块（`<pace/http1.hpp>`，命名空间 `pace::http1`）包含 HTTP/1 的客户端和服务端、HTTP/1 的 URL 调用 `fetch`/`get`/`post`
 及其 `async_*` 形式，以及小巧的 `http1::app`。网关服务（`<pace/gateway.hpp>`，命名空间 `pace::gateway`：静态文件、反向代理、响应缓存）
-目前编译在 `pace_http1` 中，因为 `http1::app` 的 `mount()` 和 `proxy()` 会调用它们，而反向代理使用 HTTP/1 客户端。
+和多协议服务器 `http::app`（`<pace/http/app.hpp>`）目前编译在 `pace_http1` 中，因为两种 app 的 `mount()` 和 `proxy()`
+会调用这些服务，而反向代理使用 HTTP/1 客户端。统一客户端（`<pace/http_client.hpp>`）是 `pace_http_client`，它链接已启用的各个
+HTTP 版本。
 
-HTTP/1 和 WebSocket 默认开启，可以关闭。HTTP/2、HTTP/3 和 QUIC 由 PACE 实现。QUIC 使用 PACE TLS 1.3，
-HTTP/3 依赖 QUIC 和共享 HTTP 类型。TCP 上的 TLS 流也由 PACE 实现，所选密码学提供方负责密码学原语和 X.509。参见
+HTTP/1、统一客户端和 WebSocket 默认开启，可以关闭。HTTP/2、HTTP/3 和 QUIC 由 PACE 实现。QUIC 使用 PACE TLS 1.3，
+HTTP/3 依赖 QUIC 和共享 HTTP 类型。TCP 上的 TLS 流也由 PACE 实现，所选密码学提供方（OpenSSL 3.5、OpenSSL 4 或 AWS-LC）只负责密码学原语和 X.509。参见
 [平台矩阵](../reference/platform-support.zh.md)和[构建选项](../reference/build-options.zh.md)。
 核心网络层不依赖任何上层协议。缓冲区所有权通过 span、视图和持有数据的消息 body 明确表达；没有单独的缓冲区
 分配器模块。
@@ -246,17 +254,17 @@ HTTP/1 模块支持客户端和服务端、Content-Length 与 chunked 分帧、t
 流式发送，并带有背压。验证和响应语义见 [HTTP/1 参考](../reference/http1/README.zh.md)。
 
 [UDP](../reference/net/udp.zh.md) 保留数据报边界，并报告来源地址和截断情况。[TLS](../reference/tls/README.zh.md)
-使用可选的 OpenSSL，提供证书链和主机名验证、SNI 与 ALPN。一个 TLS stream 总共只允许一个未完成的异步操作，
-读和写也算在一起。OpenSSL 通过一个构建在 PACE 自身传输之上的自定义 BIO 读写，从不直接接触 socket；这样能保持
-Windows 句柄宽度，并在支持的平台上抑制 SIGPIPE。
+是 PACE 自己实现的 TLS 1.2 和 1.3，包括记录层和握手，提供证书链和主机名验证、SNI 与 ALPN；密码学提供方只负责原语和
+X.509。TLS stream 运行在 TCP 或任何其他字节流之上，自身从不接触 socket。握手完成后，在全双工传输上可以同时进行一次读和
+一次写。
 
-[HTTP/2](../reference/http2/README.zh.md) 默认使用 PACE 的引擎处理分帧、HPACK 和流控。
+[HTTP/2](../reference/http2/README.zh.md) 由 PACE 自己的引擎处理分帧、HPACK 和流控。
 客户端在一条连接上复用多个请求，支持双向流式正文。一个 driver 持有会话和传输，服务端 handler
-在配置的上限内并发运行。[WebSocket](../reference/websocket/README.zh.md) 在升级后的 HTTP/1 传输和
-HTTP/2 扩展 CONNECT 流上使用相同的帧编解码器。
+在配置的上限内并发运行。[WebSocket](../reference/websocket/README.zh.md) 在升级后的 HTTP/1 传输以及
+HTTP/2 和 HTTP/3 的扩展 CONNECT 流上使用相同的帧编解码器。
 
-[DNS](../reference/dns/README.zh.md) 使用反应器套接字和定时器。它解析 A/AAAA 和 CNAME 记录，
-不需要阻塞的网络查询线程。
+[DNS](../reference/dns/README.zh.md) 使用反应器套接字和定时器。它解析地址和各类记录（CNAME、TXT、MX、SRV、
+HTTPS/SVCB 等），不需要阻塞的网络查询线程；启用 TLS 后还可以通过 DoT、DoH 和 DoQ 查询。
 [QUIC](../reference/quic/README.zh.md) 在 UDP 上提供双向流和单向流。连接使用 PACE TLS 1.3 认证。[HTTP/3](../reference/http3/README.zh.md) 在这些流之上处理 HTTP 分帧
 和 QPACK，handler 的并发模型与 HTTP/2 相同。这些协议都是可选的，并已针对本地对端测试。
 
@@ -267,8 +275,9 @@ socket、定时器、协程或时钟。引擎负责 socket、包变换、带 GSO
 每种帧一个类型，新增帧类型只需加一个类型和它的处理函数。测试让两个核心通过模拟网络直接对接，使用虚拟时钟，并模拟丢包、乱序、
 重复和延迟；核心属于内部实现，没有公开 API。
 
-CONNECT 隧道、流式接收 HTTP 请求 body 和异步文件操作都没有对外提供。HTTP/2 和 HTTP/3 仍缓冲 body；HTTP/1 通过
-应用持有的 source 提供已知长度的流式响应。头部和 body 的限额约束单条消息的解析，一般并不约束连接的生命周期。
+HTTP/1、HTTP/2 和 HTTP/3 服务端都能运行流式路由：通过 `http::body_reader` 读取请求 body，通过 `http::body_writer`
+写出响应；`body_writer::accept_tunnel()` 把 CONNECT 或升级请求变成隧道。HTTP/2 和 HTTP/3 客户端连接用
+`http::request_stream` 进行流式交换。缓冲式 handler 和统一客户端仍处理完整的 body。异步文件操作没有对外提供。头部和 body 的限额约束单条消息的解析，一般并不约束连接的生命周期。
 各协议的参考页说明各自的期限、所有权和并发限制。
 
 ## 测量与验证

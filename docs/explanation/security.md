@@ -29,7 +29,7 @@ report a vulnerability, follow [SECURITY.md](https://github.com/TabNahida/PACE/b
 | `Forwarded` and `X-Forwarded-*` request fields | Only from a reverse proxy's `trusted_proxies` | A reverse proxy removes them, or replaces them with its own view of the client; it extends them only for a peer in `trusted_proxies` |
 | Local configuration: options structs, certificate and key files, `/etc/resolv.conf`, `/etc/hosts`, proxy environment variables | Yes, but parsed defensively | Invalid values throw `std::invalid_argument` when the object is created; files are parsed with the same care as peer input because they are often shared or generated |
 | Application callbacks and handlers (`authorize`, `verify_peer`, `select_identity`, routes) | Yes | PACE calls them with validated inputs; what they decide is the application's policy |
-| The crypto provider (OpenSSL 3 or AWS-LC), the operating system and the toolchain | Yes | PACE relies on them for primitives, certificate path building, randomness and socket semantics |
+| The crypto provider (OpenSSL 3.5, OpenSSL 4 or AWS-LC), the operating system and the toolchain | Yes | PACE relies on them for primitives, certificate path building, randomness and socket semantics |
 
 ## Attackers
 

@@ -1,10 +1,10 @@
-<!-- source-hash: 84b037f9a217 -->
+<!-- source-hash: 431e92023ec0 -->
 # PACE 文档
 
 [English](README.md) · [项目主页](../README.zh.md)
 
-PACE 是一个 C++20 协程网络库：由反应器和任务构成的运行时，TCP 与 UDP，TLS、DNS、QUIC、HTTP/1.1、HTTP/2、HTTP/3
-以及 WebSocket。文档按你想做的事情来组织。
+PACE 是一个 C++20 协程网络库：由反应器和任务构成的运行时，TCP 与 UDP，TLS、DNS、QUIC、HTTP/1.1、HTTP/2、HTTP/3、
+WebSocket 和 WebTransport，以及代理和 HTTP 网关。文档按你想做的事情来组织。
 
 ## 我想……
 
@@ -26,12 +26,16 @@ PACE 是一个 C++20 协程网络库：由反应器和任务构成的运行时�
 |:--|:--|:--|:--|
 | 运行时 | `<pace/runtime.hpp>` | [运行时](reference/runtime/README.zh.md) | [任务与定时器](tutorial/04-tasks-and-timers.zh.md)、[结构化并发](tutorial/07-structured-concurrency.zh.md)、[工作线程](tutorial/08-workers-and-threads.zh.md)、[关闭](tutorial/09-graceful-shutdown.zh.md) |
 | 网络 | `<pace/net.hpp>` | [TCP 与 UDP](reference/net/README.zh.md) | [TCP](tutorial/05-tcp.zh.md)、[UDP](tutorial/06-udp.zh.md) |
+| 密码学 | `<pace/crypto.hpp>` | [密码学](reference/crypto/README.zh.md) | |
 | TLS、DNS | `<pace/tls.hpp>`、`<pace/dns.hpp>` | [TLS](reference/tls/README.zh.md)、[DNS](reference/dns/README.zh.md) | [TLS 与 DNS](tutorial/10-tls-and-dns.zh.md) |
 | QUIC | `<pace/quic.hpp>` | [QUIC](reference/quic/README.zh.md) | [QUIC 与 HTTP/3](tutorial/13-quic-and-http3.zh.md) |
 | HTTP | `<pace/http.hpp>` | [HTTP](reference/http/README.zh.md) | [客户端](tutorial/02-http-client.zh.md)、[服务端](tutorial/03-http-server.zh.md) |
 | HTTP/1.1、HTTP/2、HTTP/3 | `<pace/http1.hpp>`、`<pace/http2.hpp>`、`<pace/http3.hpp>` | [HTTP/1.1](reference/http1/README.zh.md)、[HTTP/2](reference/http2/README.zh.md)、[HTTP/3](reference/http3/README.zh.md) | [HTTP/2](tutorial/12-http2.zh.md)、[HTTP/3](tutorial/13-quic-and-http3.zh.md) |
+| HTTP 客户端 | `<pace/http_client.hpp>` | [URL 客户端](reference/http/clients.zh.md) | [客户端](tutorial/02-http-client.zh.md) |
 | WebSocket | `<pace/websocket.hpp>` | [WebSocket](reference/websocket/README.zh.md) | [WebSocket](tutorial/11-websocket.zh.md) |
-| 网关 | `<pace/gateway.hpp>` | [网关](reference/gateway/README.zh.md) | [静态文件与代理](tutorial/14-gateway.zh.md) |
+| WebTransport | `<pace/webtransport.hpp>` | [WebTransport](reference/webtransport/README.zh.md) | [WebTransport](tutorial/17-webtransport.zh.md) |
+| 代理 | `<pace/proxy.hpp>` | [代理](reference/proxy/README.zh.md) | [SOCKS5](tutorial/15-socks5.zh.md) |
+| 网关、`http::app` | `<pace/gateway.hpp>` | [网关](reference/gateway/README.zh.md)、[多协议服务器](reference/http/app.zh.md) | [服务端](tutorial/03-http-server.zh.md)、[静态文件与代理](tutorial/14-gateway.zh.md)、[边缘网关](tutorial/16-edge-gateway.zh.md) |
 
 [构建选项](reference/build-options.zh.md) · [平台支持](reference/platform-support.zh.md) ·
 [错误](reference/errors.zh.md)

@@ -13,8 +13,8 @@ work, and which ownership and threading rules follow from that design. The
 flowchart BT
     R["Layer 0 · PACE Runtime<br/>Event loop · I/O backend · execution · timers · threading"]
     N["Layer 1 · PACE Networking<br/>TCP socket · UDP socket · socket API"]
-    E["Layer 2 · Optional extensions<br/>TLS / SSL · DNS resolver · QUIC"]
-    A["Layer 3 · Optional application protocols<br/>HTTP/1.1 · HTTP/2 · HTTP/3 · WebSocket"]
+    E["Layer 2 · Optional extensions<br/>Crypto · TLS · DNS resolver · QUIC"]
+    A["Layer 3 · Optional application protocols<br/>HTTP/1.1 · HTTP/2 · HTTP/3 · WebSocket · WebTransport · proxies"]
     R --> N
     N --> E
     N --> A
@@ -25,11 +25,16 @@ flowchart BT
 |---|---|---|---|---|
 | 0, core | runtime | `<pace/runtime.hpp>` | `pace_runtime` | always included |
 | 1, core | net | `<pace/net.hpp>` | `pace_net` | always included |
+| 2, optional | crypto | `<pace/crypto.hpp>` | `pace_crypto` | with TLS; `crypto` chooses OpenSSL 3.5, OpenSSL 4 or AWS-LC |
 | 2, optional | tls, dns, quic | `<pace/tls.hpp>`, `<pace/dns.hpp>`, `<pace/quic.hpp>` | `pace_tls`, `pace_dns`, `pace_quic` | `tls = true`, `dns = true`, `quic = true` |
+| 2, optional | dns_encrypted (DoT, DoH, DoQ) | `<pace/dns.hpp>` | `pace_dns_encrypted` | `dns = true` with `tls = true` |
 | 3 | http | `<pace/http.hpp>` | `pace_http` | always included |
 | 3, default on | http1, gateway | `<pace/http1.hpp>`, `<pace/gateway.hpp>` | `pace_http1` | `http1` (on by default) |
 | 3, optional | http2, http3 | `<pace/http2.hpp>`, `<pace/http3.hpp>` | `pace_http2`, `pace_http3` | `http2 = true`, `http3 = true` |
+| 3, default on | http_client | `<pace/http_client.hpp>` | `pace_http_client` | `http_client` (on by default) |
 | 3, default on | websocket | `<pace/websocket.hpp>` | `pace_websocket` | `websocket` (on by default) |
+| 3, optional | webtransport | `<pace/webtransport.hpp>` | `pace_webtransport` | `webtransport` (on by default) with `http3 = true` |
+| 3, optional | proxy | `<pace/proxy.hpp>` | `pace_proxy` | `proxy = true` |
 
 The module targets link one another like this. A solid arrow points to a module that is always linked; a dashed
 arrow, to one that is linked when the build enables it. Links that follow from others are left out, and of the
@@ -64,24 +69,26 @@ Every module follows the same layout. Its public headers are under `include/pace
 umbrella header `<pace/<module>.hpp>` that includes them all; its implementation is compiled only from
 `src/<module>/`; its xmake target installs only its own headers and links only the modules it depends on, so
 `xmake build pace_tls` builds the runtime, networking and TLS and nothing else. Headers used only by the
-implementation live next to it in `src/<module>/`; they are not installed and not part of the API, and there is
-no `detail` namespace or directory in the public headers. `<pace/pace.hpp>` includes every module enabled in the
+implementation live next to it in `src/<module>/`; they are not installed and not part of the API. What a public
+header has to declare for its implementation is in a `detail` namespace of its module, which is not part of the API
+either; there is no `detail` directory. `<pace/pace.hpp>` includes every module enabled in the
 build, and the header-only target `pace` links all of them and installs `<pace/pace.hpp>`. It does not produce one monolithic `libpace.a`:
 the `pace` package installs one static library per enabled module, and `add_packages("pace")` links them in
 dependency order. Applications choose modules with the package configs and never name these targets; a narrow
 consumer turns the default modules off, for example `{http1 = false, websocket = false}` for the runtime and
 networking alone, and includes `<pace/net.hpp>`.
 
-`pace_http` holds what HTTP/1, HTTP/2 and HTTP/3 share: the messages in `<pace/http/types.hpp>` and the router
-and handler adapters in `<pace/http/router.hpp>`. HTTP/2 and HTTP/3 therefore do not depend on the HTTP/1
+`pace_http` holds what HTTP/1, HTTP/2 and HTTP/3 share: the messages in `<pace/http/types.hpp>`, the streaming
+bodies and tunnels in `<pace/http/body.hpp>`, and the router and handler adapters in `<pace/http/router.hpp>`. HTTP/2 and HTTP/3 therefore do not depend on the HTTP/1
 parser. The HTTP/1 module (`<pace/http1.hpp>`, namespace `pace::http1`) holds the HTTP/1 clients and servers, the
 HTTP/1 URL calls `fetch`/`get`/`post` and their `async_*` forms, and the small `http1::app`. The gateway services
-(`<pace/gateway.hpp>`, namespace `pace::gateway`: static files, reverse proxy, response cache) are compiled into
-`pace_http1` for now, because `http1::app`'s `mount()` and `proxy()` call them and the proxy uses the HTTP/1
-client.
+(`<pace/gateway.hpp>`, namespace `pace::gateway`: static files, reverse proxy, response cache) and the
+multi-protocol server `http::app` (`<pace/http/app.hpp>`) are compiled into `pace_http1` for now, because the apps'
+`mount()` and `proxy()` call them and the proxy uses the HTTP/1 client. The unified client (`<pace/http_client.hpp>`)
+is `pace_http_client`, which links the enabled HTTP versions.
 
-HTTP/1 and WebSocket are on by default. PACE implements HTTP/2, HTTP/3, and QUIC in optional modules.
-QUIC uses PACE TLS 1.3. HTTP/3 depends on QUIC and the shared HTTP types. TCP uses the same TLS engine. OpenSSL or AWS-LC supplies cryptography and X.509. See the [platform matrix](../reference/platform-support.md) and [build options](../reference/build-options.md).
+HTTP/1, the unified client and WebSocket are on by default. PACE implements HTTP/2, HTTP/3, and QUIC in optional modules.
+QUIC uses PACE TLS 1.3. HTTP/3 depends on QUIC and the shared HTTP types. TCP uses the same TLS engine. OpenSSL 3.5, OpenSSL 4 or AWS-LC supplies only cryptography and X.509. See the [platform matrix](../reference/platform-support.md) and [build options](../reference/build-options.md).
 Core networking has no upward protocol dependencies. Buffer ownership stays explicit through spans, views and
 owning message bodies; there is no separate buffer allocator module.
 
@@ -214,15 +221,16 @@ The multithreaded echo and HTTP examples create one listener per worker on the s
 
 The HTTP/1 module supports clients and servers, Content-Length and chunked framing, trailers, and sequential persistent connections. Default limits are 16 KiB of request headers, 1 MiB of request body, and 1,000 requests per connection; field counts, trailers and chunk metadata have separate bounds. Framing headers are generated by the library. The basic API buffers bodies; opt-in request-head admission chooses per-request body limits before upload, and owned response sources stream through bounded buffers with backpressure. See the [HTTP/1 reference](../reference/http1/README.md) for validation and response semantics.
 
-[UDP](../reference/net/udp.md) preserves datagram boundaries and reports source addresses and truncation. [TLS](../reference/tls/README.md) uses optional OpenSSL with certificate-chain and hostname verification, SNI and ALPN. A TLS stream permits one outstanding asynchronous operation in total, including read versus write. OpenSSL reads and writes through a custom BIO over PACE's own transport, so it never touches the socket directly; this keeps Windows handle width intact and suppresses SIGPIPE on supported platforms.
+[UDP](../reference/net/udp.md) preserves datagram boundaries and reports source addresses and truncation. [TLS](../reference/tls/README.md) is PACE's own implementation of TLS 1.2 and 1.3, records and handshakes, with certificate-chain and hostname verification, SNI and ALPN; the crypto provider supplies only primitives and X.509. A TLS stream runs over TCP or any other byte stream, never touching a socket itself. After the handshake, one read and one write may overlap on a full-duplex transport.
 
-[HTTP/2](../reference/http2/README.md) defaults to PACE's engine for framing, HPACK and flow control.
+[HTTP/2](../reference/http2/README.md) is PACE's own engine for framing, HPACK and flow control.
 A client connection multiplexes requests and streams bodies in both directions. One driver owns the session
 and transport while server handlers run concurrently within the configured limit. [WebSocket](../reference/websocket/README.md)
-uses the same frame codec over an upgraded HTTP/1 transport and an HTTP/2 extended CONNECT stream.
+uses the same frame codec over an upgraded HTTP/1 transport and over HTTP/2 and HTTP/3 extended CONNECT streams.
 
 [DNS](../reference/dns/README.md) uses reactor sockets and timers. It resolves
-A/AAAA and CNAME records without a blocking network lookup thread.
+addresses and typed records (CNAME, TXT, MX, SRV, HTTPS/SVCB and more) without a blocking network lookup thread, and
+with TLS also over DoT, DoH and DoQ.
 [QUIC](../reference/quic/README.md) exposes bidirectional and unidirectional streams over UDP.
 PACE TLS 1.3 authenticates the connection. [HTTP/3](../reference/http3/README.md)
 implements HTTP framing and QPACK over those streams, with the same handler concurrency model as HTTP/2.
@@ -238,9 +246,10 @@ connection IDs run in the core. QUIC frames are typed, one type per frame, so a 
 handler. Tests run two cores against each other over a simulated network with a virtual clock, loss, reordering,
 duplication and delay; the core is internal and has no public API.
 
-CONNECT tunneling, streaming incoming HTTP bodies and asynchronous file operations
-are not exposed. HTTP/2 and HTTP/3 retain buffered bodies; HTTP/1 offers known-length
-streaming responses through application-owned sources. Header/body limits bound individual message parsing;
+HTTP/1, HTTP/2 and HTTP/3 servers run streaming routes, which read the request body through `http::body_reader` and
+write the response through `http::body_writer`; `body_writer::accept_tunnel()` turns a CONNECT or upgrade request
+into a tunnel. HTTP/2 and HTTP/3 client connections stream with `http::request_stream`. Buffered handlers and the
+unified client keep whole bodies. Asynchronous file operations are not exposed. Header/body limits bound individual message parsing;
 they do not generally bound connection lifetimes. Each protocol reference states
 its deadlines, ownership and concurrency limits.
 

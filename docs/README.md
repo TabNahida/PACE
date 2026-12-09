@@ -3,7 +3,8 @@
 [简体中文](README.zh.md) · [Project](../README.md)
 
 PACE is a C++20 coroutine networking library: a runtime of reactors and tasks, TCP and UDP, TLS, DNS, QUIC,
-HTTP/1.1, HTTP/2, HTTP/3 and WebSocket. The documentation is organized by what you want to do.
+HTTP/1.1, HTTP/2, HTTP/3, WebSocket and WebTransport, proxies and an HTTP gateway. The documentation is organized by
+what you want to do.
 
 ## I want to…
 
@@ -25,12 +26,16 @@ HTTP/1.1, HTTP/2, HTTP/3 and WebSocket. The documentation is organized by what y
 |:--|:--|:--|:--|
 | Runtime | `<pace/runtime.hpp>` | [runtime](reference/runtime/README.md) | [tasks and timers](tutorial/04-tasks-and-timers.md), [structured concurrency](tutorial/07-structured-concurrency.md), [workers](tutorial/08-workers-and-threads.md), [shutdown](tutorial/09-graceful-shutdown.md) |
 | Networking | `<pace/net.hpp>` | [TCP and UDP](reference/net/README.md) | [TCP](tutorial/05-tcp.md), [UDP](tutorial/06-udp.md) |
+| Crypto | `<pace/crypto.hpp>` | [crypto](reference/crypto/README.md) | |
 | TLS, DNS | `<pace/tls.hpp>`, `<pace/dns.hpp>` | [TLS](reference/tls/README.md), [DNS](reference/dns/README.md) | [TLS and DNS](tutorial/10-tls-and-dns.md) |
 | QUIC | `<pace/quic.hpp>` | [QUIC](reference/quic/README.md) | [QUIC and HTTP/3](tutorial/13-quic-and-http3.md) |
 | HTTP | `<pace/http.hpp>` | [HTTP](reference/http/README.md) | [client](tutorial/02-http-client.md), [server](tutorial/03-http-server.md) |
 | HTTP/1.1, HTTP/2, HTTP/3 | `<pace/http1.hpp>`, `<pace/http2.hpp>`, `<pace/http3.hpp>` | [HTTP/1.1](reference/http1/README.md), [HTTP/2](reference/http2/README.md), [HTTP/3](reference/http3/README.md) | [HTTP/2](tutorial/12-http2.md), [HTTP/3](tutorial/13-quic-and-http3.md) |
+| HTTP client | `<pace/http_client.hpp>` | [URL clients](reference/http/clients.md) | [client](tutorial/02-http-client.md) |
 | WebSocket | `<pace/websocket.hpp>` | [WebSocket](reference/websocket/README.md) | [WebSocket](tutorial/11-websocket.md) |
-| Gateway | `<pace/gateway.hpp>` | [gateway](reference/gateway/README.md) | [files and proxies](tutorial/14-gateway.md) |
+| WebTransport | `<pace/webtransport.hpp>` | [WebTransport](reference/webtransport/README.md) | [WebTransport](tutorial/17-webtransport.md) |
+| Proxy | `<pace/proxy.hpp>` | [proxy](reference/proxy/README.md) | [SOCKS5](tutorial/15-socks5.md) |
+| Gateway, `http::app` | `<pace/gateway.hpp>` | [gateway](reference/gateway/README.md), [multi-protocol server](reference/http/app.md) | [server](tutorial/03-http-server.md), [files and proxies](tutorial/14-gateway.md), [edge gateway](tutorial/16-edge-gateway.md) |
 
 [Build options](reference/build-options.md) · [Platform support](reference/platform-support.md) ·
 [Errors](reference/errors.md)
