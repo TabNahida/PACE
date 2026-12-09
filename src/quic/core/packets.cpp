@@ -582,6 +582,10 @@ bool connection_state::send_packet(
         };
         r.flight += size;
         s.last_sent = now;
+        if (sent_while_active < active_since)
+        {
+            sent_while_active = now;
+        }
         if (!on_candidate)
         {
             binding.sent(binding.controller, cc::sample{now, now, size, r.flight});

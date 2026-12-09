@@ -1668,3 +1668,72 @@ TEST_CASE("a QUIC server buffers a large client Certificate at the Handshake lev
         CHECK(error == (requested ? 0U : 0xdU));
     }
 }
+
+TEST_CASE("a QUIC connection closes when its peer keeps sending but acknowledges nothing")
+{
+    struct restore
+    {
+        std::uint64_t window = adjustable_window::window;
+
+        ~restore()
+        {
+            adjustable_window::window = window;
+        }
+    } restore_window;
+
+    adjustable_window::window = std::uint64_t{1} << 20;
+    // Neither end has an idle timeout, and the server's window stays open, so that it keeps sending without ACKs.
+    quic::transport_options patient;
+    patient.idle_timeout.reset();
+    quic_node::options open_window;
+    open_window.make_path = pace::quic::detail::engine_access::factory<adjustable_policies>().path;
+    pair test(1, patient, patient, open_window, {});
+    REQUIRE(test.handshake());
+    test.net.run_for(1s);
+    // From now on nothing the client sends arrives, and the server acknowledges none of it.
+    test.net.between(client_address, server_address).drop = [](const datagram&) { return true; };
+    const auto start = test.net.now();
+    REQUIRE(chatter(test, 500, 100ms, 10min, [&] { return !test.client->open; }));
+    // Ten probe timeouts in a row, which take longer than the 30 s that the period needs at least.
+    const auto elapsed = test.net.now() - start;
+    CHECK(elapsed >= 30s);
+    CHECK(elapsed < 3min);
+    try
+    {
+        std::rethrow_exception(test.client->failure);
+    }
+    catch (const std::system_error& e)
+    {
+        CHECK(e.code() == std::errc::timed_out);
+    }
+}
+
+TEST_CASE("a QUIC connection whose peer goes quiet with data outstanding waits for it without an idle timeout")
+{
+    quic::transport_options patient;
+    patient.idle_timeout.reset();
+    pair test(1, patient, patient);
+    REQUIRE(test.handshake());
+    // An outage: nothing arrives either way, for longer than the ack bound, while the client has data outstanding.
+    test.net.defaults.loss = 1;
+    auto out = open_stream(test.client);
+    REQUIRE(out);
+    const auto data = pattern(20'000, 3);
+    REQUIRE(write_some(*out, data, 0, true) == data.size());
+    test.net.run_for(2min);
+    CHECK(test.client->open);
+    CHECK(test.server->open);
+    // The path comes back and the transfer completes.
+    test.net.defaults.loss = 0;
+    std::shared_ptr<core::stream_state> in;
+    buffer received;
+    REQUIRE(test.net.run_until(
+        [&]
+        {
+            in = in ? in : accept_stream(test.server);
+            return in && read_all(*in, received);
+        },
+        10min
+    ));
+    CHECK(received == data);
+}

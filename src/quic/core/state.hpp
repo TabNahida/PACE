@@ -1304,6 +1304,16 @@ struct connection_state
     stamp previous_expiry = never, early_expiry = never;
     std::uint64_t authentication_failures{};
     stamp idle_deadline() const;
+    // When to close a connection whose peer kept sending packets of its own but acknowledged none of ours, through
+    // unanswered_probe_limit probe timeouts in a row and for retransmission_period(): from the latest of the oldest
+    // packet outstanding, the first ack-eliciting packet sent while the peer was active and the last newly
+    // acknowledged one. Never while nothing is outstanding or the writer waits, nor once the peer has gone quiet:
+    // that is the idle timeout's case, or an outage the application chose to wait out without one.
+    stamp ack_deadline() const;
+    static constexpr unsigned unanswered_probe_limit = 10;
+    // When the peer's last packet was processed; since when it has sent packets without a pause of half the
+    // retransmission_period(); the first ack-eliciting packet sent since then; when one was last newly acknowledged.
+    stamp last_received{}, active_since{}, sent_while_active{}, last_acknowledged{};
     stamp validation_deadline() const;
     // A server bounds each handshake from its first Initial (transport_options::handshake_timeout).
     stamp handshake_deadline = never;

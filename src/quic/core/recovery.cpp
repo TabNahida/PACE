@@ -1079,6 +1079,7 @@ void connection_state::acknowledge_sent(
     auto& transport = recovery_for(id);
     const auto& binding = controller_for(id);
     const auto& p = it->second;
+    last_acknowledged = now;
     transport.flight -= p.size;
     transport.backoff = 0;
     transport.pending_pto.reset();
@@ -1588,6 +1589,43 @@ stamp connection_state::idle_deadline() const
     return idle_since + std::max(std::chrono::duration_cast<micros>(std::chrono::milliseconds(timeout)), 3 * longest);
 }
 
+stamp connection_state::ack_deadline() const
+{
+    // The oldest ack-eliciting packet that awaits an acknowledgment, on a path whose writer is not waiting (its packets
+    // have not all left, and those that wait are restamped when they do) and that ran unanswered_probe_limit probe
+    // timeouts in a row. A loss would have ended the run: it needs an ACK. On a lossy path one round of probes, and
+    // the ACKs they draw, all go missing at the loss rate squared or more, and the period passes in a few rounds.
+    auto oldest = never;
+    const auto consider = [&](const packet_space& s, const path_recovery& r)
+    {
+        if (!s.sent.empty() && r.stalled_since == never && r.backoff >= unanswered_probe_limit)
+        {
+            oldest = std::min(oldest, s.sent.begin()->second.time);
+        }
+    };
+    consider(spaces[0], *this);
+    consider(spaces[1], *this);
+    if (!zero_abandoned)
+    {
+        consider(spaces[2], *this);
+    }
+    for (const auto& [id, p] : paths)
+    {
+        if (p.validation.validated)
+        {
+            consider(p.packets, p.recovery);
+        }
+    }
+    if (oldest == never || sent_while_active == stamp{} || sent_while_active < active_since)
+    {
+        return never;
+    }
+    const auto period = retransmission_period();
+    const auto deadline = std::max({oldest, sent_while_active, last_acknowledged}) + period;
+    // The peer must still be sending: after a pause it starts a new run (active_since).
+    return last_received >= deadline - period / 2 ? deadline : never;
+}
+
 stamp connection_state::validation_deadline() const
 {
     if (pending_pto || (!key(kind::initial).tx && !key(kind::handshake).tx) || server() || confirmed || peer_validated
@@ -1612,6 +1650,7 @@ void connection_state::refresh()
     auto now = this->now();
     auto when = std::min(
         {idle_deadline(),
+         ack_deadline(),
          validation_deadline(),
          connected ? never : handshake_deadline,
          ecn_deadline,
@@ -1792,6 +1831,10 @@ void connection_state::timeout()
         }
         stop();
         return;
+    }
+    if (now >= ack_deadline())
+    {
+        throw unacknowledged("QUIC peer acknowledged nothing");
     }
     if (!connected && now >= handshake_deadline)
     {
