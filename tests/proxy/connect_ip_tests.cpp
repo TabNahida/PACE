@@ -76,18 +76,6 @@ std::vector<std::byte> ipv6_packet(
     std::copy_n(reinterpret_cast<const std::byte*>(bytes.data()), bytes.size(), packet.data());
     return packet;
 }
-
-// The same packet with source and destination exchanged and the checksum recomputed.
-std::vector<std::byte> reflect(std::vector<std::byte> packet)
-{
-    auto* bytes = reinterpret_cast<std::uint8_t*>(packet.data());
-    std::swap_ranges(bytes + 12, bytes + 16, bytes + 16);
-    bytes[10] = bytes[11] = 0;
-    const auto sum = proxy::ip_wire::checksum_finish(proxy::ip_wire::checksum_add(0, std::span(bytes, 20)));
-    bytes[10] = static_cast<std::uint8_t>(sum >> 8);
-    bytes[11] = static_cast<std::uint8_t>(sum);
-    return packet;
-}
 } // namespace
 
 TEST_CASE("CONNECT-IP capsules round-trip and reject malformed values")
@@ -254,8 +242,22 @@ TEST_CASE("CONNECT-IP reads IP headers and builds ICMP errors")
     CHECK(wire::checksum_finish(wire::checksum_add(sum, big.subspan(40))) == 0);
 }
 
+// The end-to-end tests run over TLS: CONNECT-IP over HTTP/1.1 and HTTP/2 with https, and HTTP/3.
+#ifdef PACE_HAS_TLS
 namespace
 {
+// The same packet with source and destination exchanged and the checksum recomputed.
+std::vector<std::byte> reflect(std::vector<std::byte> packet)
+{
+    auto* bytes = reinterpret_cast<std::uint8_t*>(packet.data());
+    std::swap_ranges(bytes + 12, bytes + 16, bytes + 16);
+    bytes[10] = bytes[11] = 0;
+    const auto sum = proxy::ip_wire::checksum_finish(proxy::ip_wire::checksum_add(0, std::span(bytes, 20)));
+    bytes[10] = static_cast<std::uint8_t>(sum >> 8);
+    bytes[11] = static_cast<std::uint8_t>(sum);
+    return packet;
+}
+
 // The proxy side of the end-to-end tests: assign 192.0.2.2 and 2001:db8::2, advertise 198.51.100.0/24 and
 // 2001:db8:1::/48, then answer every packet with its source and destination exchanged.
 proxy::connect_ip_options reflector(std::string& user)
@@ -416,6 +418,7 @@ TEST_CASE("CONNECT-IP over HTTP/2 carries packets in capsules")
     );
 }
 #endif
+#endif // PACE_HAS_TLS
 
 #ifdef PACE_HAS_HTTP3
 TEST_CASE("CONNECT-IP over HTTP/3 carries packets in QUIC DATAGRAM frames")
