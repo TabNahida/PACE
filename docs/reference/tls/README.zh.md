@@ -1,4 +1,4 @@
-<!-- source-hash: 0c43067bc9c1 -->
+<!-- source-hash: ddfeead59d54 -->
 # TLS（`pace/tls.hpp`）
 
 [English](README.md) · [参考](../README.zh.md)
@@ -468,10 +468,14 @@ public:
   `std::invalid_argument`。模板选择的组或密码套件与 PACE 的选择不同时，PACE 应答客户端该组的 share，并使用该
   密码套件及其哈希。HelloRetryRequest 之后，组和密码套件必须保持重试时的选择；使用 PSK 时，密码套件必须保持接受
   PSK 时的那个。服务端接受了 ECH 时，random 的最后八个字节仍承载 ECH 接受确认（RFC 9849），在钩子返回后写入。
+  模板的 random 会原样发送，因此应使用站点对本次 ClientHello 的应答，切勿使用固定模板，否则每条连接都会重复同一个
+  服务端 random。
 - **CertificateVerify 签名方案。** `force_signature_scheme(scheme)` 即使客户端的 signature_algorithms 中没有
   `scheme`，也用它签署 CertificateVerify。该方案必须是 TLS 1.3 CertificateVerify 使用的方案（Ed25519、ECDSA P-256
   或 P-384、RSA-PSS）且凭据支持，否则抛出 `std::invalid_argument`。设置了钩子时，只有钩子没有强制方案，才会拒绝
-  没有提供凭据所支持方案的客户端。会话恢复的握手不发送 CertificateVerify，此时调用不起作用。
+  没有提供凭据所支持方案的客户端；此时的拒绝发生在密钥交换和钩子之后，因此 key share 同样无效的客户端会以
+  `illegal_parameter` 而非 `handshake_failure` 失败。完全不发送 signature_algorithms 的客户端按 RFC 8446 的要求在
+  钩子之前就被拒绝。会话恢复的握手不发送 CertificateVerify，此时调用不起作用。
 - **记录布局。** `flight()` 按顺序列出加密的首个 flight：EncryptedExtensions；完整握手时接着是可能的
   CertificateRequest、Certificate（或 CompressedCertificate）和 CertificateVerify；最后是 Finished。除
   CertificateVerify 给出其签名可能的最大长度外，其余大小都是精确值：ECDSA 签名长度会相差几个字节，由填充吸收。
@@ -490,7 +494,8 @@ public:
 
 握手的其余部分不变。会话票据、0-RTT、客户端证书（CertificateRequest 属于 flight）、握手后认证、KeyUpdate 和
 告警的行为与没有钩子时相同。借来的站点从不接受本服务端的 PSK，因此来自站点的模板会使恢复握手失败：REALITY 式
-服务端不设置 `tickets`。
+服务端不设置 `tickets`。保留票据并让模板选择密码套件的服务端会为模板的套件签发票据；只有当 PACE 自己的优先顺序为
+下一个 ClientHello 选出相同的套件时，才会接受这样的票据。
 
 REALITY 式服务端在 `on_client_hello` 中认证客户端（例如用 [finalize_client_hello](#定稿-clienthello) 密封在
 会话 ID 中的令牌），把 ClientHello 转发给借来的站点，然后选择一个用站点的 ServerHello 和记录大小应答的配置：
@@ -528,10 +533,11 @@ server.on_client_hello = [&](const pace::tls::client_hello& hello) {
 - `unoffered_signature_schemes` 列出 ClientHello 未提供、但仍接受服务端使用的 TLS 1.3 CertificateVerify 签名方案，
   例如缺少 Ed25519 的浏览器模板遇到 REALITY 服务端时设为 `{crypto::signature_scheme::ed25519}`。Go 的 crypto/tls
   和 uTLS 无条件接受这样的方案；PACE 需要显式启用。签名仍用证书的密钥验证，委托凭据仍决定其方案。TLS 1.3
-  CertificateVerify 不能使用的方案（PKCS #1）在创建客户端时抛出 `std::invalid_argument`。TLS 1.2 忽略该列表。
+  CertificateVerify 不能使用的方案（PKCS #1）在创建客户端时抛出 `std::invalid_argument`，与 `version` 无关。TLS 1.2
+  忽略该列表。
 - `verify_validity_period = false` 让 pin 或 `verify_peer` 接受不在有效期内的证书，例如 notBefore 和 notAfter
-  都是 0001-01-01 的 REALITY 证书。只跳过这一项检查：名称、密钥和签名强度、pin 或回调、OCSP 响应以及
-  CertificateVerify 签名照常检查；会话恢复此时也不受证书有效期限制（以这种方式验证的票据不会被检查有效期的配置
+  都是 0001-01-01 的 REALITY 证书。只跳过这一项检查：名称、密钥和签名强度、pin 或回调、OCSP 响应（设置
+  `request_ocsp` 时包括响应签发者的有效期）以及 CertificateVerify 签名照常检查；会话恢复此时也不受证书有效期限制（以这种方式验证的票据不会被检查有效期的配置
   复用）。CA 证书链验证始终检查有效期，因此在没有 pin、`verify_peer` 或 `insecure_skip_verify` 时设为 `false`，
   创建客户端或验证客户端证书的服务端时抛出 `std::invalid_argument`。服务端用 pin 或 `verify_peer` 验证客户端
   证书时，该选项同样适用。

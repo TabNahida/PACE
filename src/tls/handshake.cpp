@@ -453,14 +453,6 @@ struct handshake13::implementation
         {
             throw std::invalid_argument("finalize_server_hello applies to TLS over TCP, not QUIC");
         }
-        if (client
-            && !std::ranges::all_of(
-                configuration.unoffered_signature_schemes,
-                [](signature_scheme scheme) { return contains(signatures, scheme); }
-            ))
-        {
-            throw std::invalid_argument("unoffered_signature_schemes lists a scheme TLS 1.3 cannot verify");
-        }
         if (client)
         {
             prepare_fingerprint(configuration, false);

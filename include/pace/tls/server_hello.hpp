@@ -64,11 +64,12 @@ public:
     /// Send `server_hello`, a complete ServerHello handshake message with its four-byte header such as another
     /// server's answer to this ClientHello, instead of PACE's own. PACE keeps its random, legacy_session_id,
     /// cipher suite and extension order, writes its own key share into the key_share extension and uses it in the
-    /// transcript. Throws std::invalid_argument unless it selects TLS 1.3 with a cipher suite and group that this
-    /// server is configured for and the client offered, echoes the client's legacy_session_id, carries a key share
-    /// of the length this server's share for that group has, and has no extension but supported_versions, key_share
-    /// and, exactly when the server accepted a PSK, pre_shared_key selecting identity 0. After a HelloRetryRequest
-    /// the cipher suite and group must be the retry's; with a PSK, the cipher suite must be the server's choice.
+    /// transcript. The random is sent as given: never reuse one template across connections. Throws
+    /// std::invalid_argument unless it selects TLS 1.3 with a cipher suite and group that this server is configured
+    /// for and the client offered, echoes the client's legacy_session_id, carries a key share of the length this
+    /// server's share for that group has, and has no extension but supported_versions, key_share and, exactly when the
+    /// server accepted a PSK, pre_shared_key selecting identity 0. After a HelloRetryRequest the cipher suite and group
+    /// must be the retry's; with a PSK, the cipher suite must be the server's choice.
     void use_template(std::span<const std::byte> server_hello);
     /// Sign CertificateVerify with `scheme` even when the client's signature_algorithms does not offer it. Throws
     /// std::invalid_argument for a scheme TLS 1.3 CertificateVerify cannot use or the credentials do not support.

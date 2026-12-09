@@ -526,12 +526,17 @@ public:
   another group or cipher suite than PACE chose, PACE answers the client's share for that group and uses that
   suite and its hash. After a HelloRetryRequest the group and the suite must stay the retry's, and with a PSK the
   suite must stay the one the PSK was accepted for. When the server accepted ECH, the last eight bytes of the
-  random still carry the ECH acceptance confirmation (RFC 9849), written after the hook returns.
+  random still carry the ECH acceptance confirmation (RFC 9849), written after the hook returns. The template's
+  random is sent as it is, so use the site's answer to this ClientHello, never a fixed template that would repeat
+  one server random on every connection.
 - **The CertificateVerify scheme.** `force_signature_scheme(scheme)` signs CertificateVerify with `scheme` even if
   the client's signature_algorithms lacks it. The scheme must be one TLS 1.3 CertificateVerify uses (Ed25519,
   ECDSA P-256 or P-384, RSA-PSS) and one the credentials support, or it throws `std::invalid_argument`. With the
-  hook set, a client that offers no scheme the credentials support is refused only if the hook does not force one.
-  A resumed handshake sends no CertificateVerify, so the call then has no effect.
+  hook set, a client that offers no scheme the credentials support is refused only if the hook does not force one;
+  that refusal then comes after the key exchange and the hook, so a client whose key share is also invalid fails
+  with `illegal_parameter` instead of `handshake_failure`. A client that sends no signature_algorithms at all is
+  refused before the hook, as RFC 8446 requires. A resumed handshake sends no CertificateVerify, so the call then
+  has no effect.
 - **The record layout.** `flight()` lists the encrypted first flight in order: EncryptedExtensions, then for a full
   handshake any CertificateRequest, the Certificate (or CompressedCertificate) and CertificateVerify, and Finished.
   Sizes are exact except for CertificateVerify, which is the largest its signature can be: an ECDSA signature
@@ -553,7 +558,8 @@ public:
 The rest of the handshake is unchanged. Session tickets, 0-RTT, client certificates (the CertificateRequest is part
 of the flight), post-handshake authentication, KeyUpdate and alerts work as without the hook. A borrowed site never
 accepts this server's PSK, so a template from one fails a resumed handshake: REALITY-style servers leave `tickets`
-unset.
+unset. A server that keeps tickets and lets templates choose the cipher suite issues tickets for the template's
+suite; PACE accepts such a ticket only when its own preference picks the same suite for the next ClientHello.
 
 A REALITY-style server authenticates the client in `on_client_hello` (for example from the session ID token that
 [finalize_client_hello](#finalizing-the-clienthello) sealed), forwards the ClientHello to the borrowed site, and
@@ -594,11 +600,11 @@ Two client options accept what such a server sends, without `insecure_skip_verif
   Ed25519 meets a REALITY server. Go's crypto/tls and uTLS accept such a scheme anyway; PACE requires this opt-in.
   The signature is still verified with the certificate's key, and a delegated credential still dictates its scheme.
   A scheme TLS 1.3 CertificateVerify cannot use (PKCS #1) throws `std::invalid_argument` when the client is
-  created. TLS 1.2 ignores the list.
+  created, whatever its `version`. TLS 1.2 ignores the list.
 - `verify_validity_period = false` lets a pin or `verify_peer` accept certificates outside their validity period,
   such as a REALITY certificate whose notBefore and notAfter are both 0001-01-01. Only that check is skipped:
-  names, key and signature strength, the pin or callback, OCSP staples and the CertificateVerify signature are
-  still checked, and resumption is then not bounded by the certificates' validity (a ticket verified this way is
+  names, key and signature strength, the pin or callback, OCSP staples (including the validity of the staple's
+  issuer, with `request_ocsp`) and the CertificateVerify signature are still checked, and resumption is then not bounded by the certificates' validity (a ticket verified this way is
   not reused by a configuration that checks validity). CA chain verification always checks validity, so
   `false` without a pin, `verify_peer` or `insecure_skip_verify` throws `std::invalid_argument` when a client is
   created, or a server that verifies client certificates. The option applies the same way to a server verifying

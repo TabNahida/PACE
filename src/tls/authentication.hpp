@@ -5,6 +5,7 @@
 #include "crypto/provider_access.hpp"
 #include "tls/configuration.hpp"
 #include "tls/handshake_fields.hpp"
+#include "tls/server_hello_draft.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -258,6 +259,14 @@ inline void prepare_verification(config& cfg, bool server)
     {
         // CA chain verification always checks validity: only a pin or callback can accept an expired certificate.
         throw std::invalid_argument("verify_validity_period = false requires a pin or verify_peer");
+    }
+    if (!server
+        && !std::ranges::all_of(
+            cfg.unoffered_signature_schemes,
+            [](crypto::signature_scheme scheme) { return wire::contains(detail::tls13_signatures, scheme); }
+        ))
+    {
+        throw std::invalid_argument("unoffered_signature_schemes lists a scheme TLS 1.3 cannot verify");
     }
     if (server)
     {

@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <optional>
 #include <stdexcept>
 
 namespace pace::tls
@@ -283,14 +284,25 @@ void server_hello_builder::use_template(std::span<const std::byte> server_hello)
                           : "TLS ServerHello template accepts a PSK this server did not select"
         );
     }
+    // Build everything first and change the draft only with operations that cannot throw.
+    std::optional<crypto::exchange_result> agreement;
     if (group != draft.group)
     {
-        draft.agreement =
+        agreement =
             wire::with_peer_share([&] { return crypto::key_exchange::accept(group, draft.client_shares->at(group)); });
-        draft.group = group;
+    }
+    const auto& share = agreement ? agreement->share : draft.agreement.share;
+    if (share.size() != fields.share_size)
+    {
+        invalid("TLS ServerHello template key share has the wrong length for its group");
     }
     buffer message(server_hello.begin(), server_hello.end());
-    std::ranges::copy(draft.agreement.share, message.begin() + static_cast<std::ptrdiff_t>(fields.share_offset));
+    std::ranges::copy(share, message.begin() + static_cast<std::ptrdiff_t>(fields.share_offset));
+    if (agreement)
+    {
+        draft.agreement = std::move(*agreement);
+        draft.group = group;
+    }
     draft.message = std::move(message);
     draft.suite = *suite;
 }

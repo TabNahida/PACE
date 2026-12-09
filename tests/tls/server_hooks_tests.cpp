@@ -493,6 +493,10 @@ TEST_CASE("a PACE client refuses an unoffered scheme or a zero-time certificate 
     // Only schemes TLS 1.3 CertificateVerify can use may be accepted unoffered.
     cc.unoffered_signature_schemes = {signature_scheme::rsa_pkcs1_sha256};
     CHECK_THROWS_AS((void)session::client(cc, ""), std::invalid_argument);
+    auto tls12 = client_config();
+    tls12.version = protocol_version::tls12;
+    tls12.unoffered_signature_schemes = {signature_scheme::rsa_pkcs1_sha256};
+    CHECK_THROWS_AS((void)session::client(tls12, "localhost"), std::invalid_argument);
 }
 
 TEST_CASE("a finalize_server_hello hook that changes nothing sends the same records")
