@@ -427,6 +427,20 @@ TEST_CASE("CONNECT-IP over HTTP/2 carries packets in capsules")
 #endif // PACE_HAS_TLS
 
 #ifdef PACE_HAS_HTTP3
+namespace
+{
+// Reads until the stream ends or fails. A named coroutine rather than a try block around a co_await inside a coroutine
+// lambda, which MSVC cannot compile with a symmetric transfer (C4737).
+template <class Stream>
+task<void> read_to_end(Stream& stream)
+{
+    std::array<std::byte, 256> buffer{};
+    while (co_await stream.read_some(buffer))
+    {
+    }
+}
+} // namespace
+
 TEST_CASE("CONNECT-IP over HTTP/3 carries packets in QUIC DATAGRAM frames")
 {
     pace::run(
@@ -487,7 +501,9 @@ TEST_CASE("CONNECT-IP proxies drop invalid packets with ICMP, deny by default an
                 [&](task_group& group) -> task<void>
                 {
                     (void)group.spawn([&] { return http3::serve(listener, routes); });
-                    auto transport = co_await quic::connect(io, config.client, listener.local_endpoint(), "localhost");
+                    const std::string host = "localhost";
+                    const auto server = listener.local_endpoint();
+                    auto transport = co_await quic::connect(io, config.client, server, host);
                     http3::connection client(std::move(transport), "localhost");
                     const auto request = [](std::string target)
                     {
@@ -501,11 +517,14 @@ TEST_CASE("CONNECT-IP proxies drop invalid packets with ICMP, deny by default an
                     // Each request, packet and capsule is a local, not a temporary of its co_await expression: MSVC
                     // cannot tail-call a symmetric transfer (C4737) while a temporary waits for its destructor.
                     // Without authenticate or authorize every request is refused.
+                    // Failures come back through as_result: no co_await inside a try block either.
                     auto refused = request("/closed/*/*/");
-                    CHECK_THROWS_AS(co_await client.open_datagrams(std::move(refused)), std::system_error);
+                    const auto refused_result = co_await as_result(client.open_datagrams(std::move(refused)));
+                    CHECK_FALSE(refused_result);
                     // An invalid scope is a malformed request.
                     auto malformed = request("/open/*/300/");
-                    CHECK_THROWS_AS(co_await client.open_datagrams(std::move(malformed)), std::system_error);
+                    const auto malformed_result = co_await as_result(client.open_datagrams(std::move(malformed)));
+                    CHECK_FALSE(malformed_result);
 
                     // A raw tunnel sends packets the proxy must refuse; it answers with ICMP.
                     auto raw_request = request("/open/198.51.100.0%2F25/17/");
@@ -565,19 +584,8 @@ TEST_CASE("CONNECT-IP proxies drop invalid packets with ICMP, deny by default an
                     http::append_varint(capsule, proxy::ip_wire::address_request);
                     http::append_varint(capsule, 0);
                     co_await bytes.write_all(as_bytes(capsule));
-                    std::array<std::byte, 256> buffer{};
-                    bool failed = false;
-                    try
-                    {
-                        while (co_await bytes.read_some(buffer))
-                        {
-                        }
-                    }
-                    catch (const std::exception&)
-                    {
-                        failed = true;
-                    }
-                    CHECK(failed);
+                    const auto drained = co_await as_result(read_to_end(bytes));
+                    CHECK_FALSE(drained);
                     co_await client.close_gracefully();
                     group.cancel();
                 }
