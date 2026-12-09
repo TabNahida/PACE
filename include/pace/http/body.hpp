@@ -199,6 +199,7 @@ public:
 
 private:
     friend struct pace::relay_access;
+    using relay_socket_opt_in = relay_access::socket_opt_in;
 
     template <byte_stream Stream>
     explicit tunnel(Stream& stream)

@@ -477,6 +477,35 @@ TEST_CASE("any_stream ends the drain of a stream that ignores task cancellation 
     );
 }
 
+TEST_CASE("an any_stream and a tunnel over it offer the TCP socket they wrap for splicing")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            auto [socket, peer] = co_await connect_pair(io);
+            const auto fd = socket.native_handle();
+            pace::any_stream wrapped(std::move(socket));
+            auto* direct = pace::relay_access::forwarded_socket(wrapped, true);
+            require(direct && direct->native_handle() == fd, "any_stream over tcp::stream offers its socket");
+#if defined(__linux__)
+            require(pace::relay_access::splice_socket(wrapped, true) == direct, "splice socket of an any_stream");
+#endif
+#ifdef PACE_HAS_HTTP1
+            auto tunnel = pace::http::tunnel::own(std::move(wrapped));
+            require(pace::relay_access::forwarded_socket(tunnel, false) == direct, "a tunnel over it does too");
+#if defined(__linux__)
+            require(pace::relay_access::splice_socket(tunnel, true) == direct, "splice socket through two layers");
+#endif
+            tunnel.close();
+#endif
+            // Application types cannot opt in, and the bare stream wrapped in an any_stream offers nothing.
+            auto [other, other_peer] = co_await connect_pair(io);
+            pace::any_stream opaque = bare_stream(std::move(other));
+            require(pace::relay_access::forwarded_socket(opaque, true) == nullptr, "no socket for an application type");
+        }
+    );
+}
+
 TEST_CASE("pace::relay copies between two any_streams")
 {
     pace::run(

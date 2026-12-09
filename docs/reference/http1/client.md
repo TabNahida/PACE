@@ -103,9 +103,8 @@ An HTTP/1.1 request must carry its own `Host`. With an ALPN-capable `tls::stream
 `any_stream`), the negotiated protocol must be `http/1.1` or none. The persistent connections read the response
 while uploading a request body. If the final response completes first, they stop uploading, return the response and
 retire the connection. A stream that reports `supports_concurrent_io()` false (a `tls::stream` over such a
-transport, a `proxy::stream` whose tunnel serializes I/O, an `any_stream` around one of those) gets the whole request
-before the response is read instead, so a server that answers early without reading the body can stall such an
-upload. Each connection handles one exchange at a time.
+transport, an `any_stream` around one) gets the whole request before the response is read instead, so a server that
+answers early without reading the body can stall such an upload. Each connection handles one exchange at a time.
 
 When a complete Content-Length body arrives with the head, the client copies the body directly from those
 received bytes into the response. A Content-Length or chunked response allows reuse when the full request was

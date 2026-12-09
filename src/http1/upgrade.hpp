@@ -31,6 +31,7 @@ class raw_connection
     friend class http::tunnel;
     template <class>
     friend class owned_connection;
+    using relay_socket_opt_in = relay_access::socket_opt_in;
 
     tcp::stream* relay_socket(bool reading) noexcept
     {
@@ -110,6 +111,7 @@ class owned_connection
     std::unique_ptr<state> state_;
     friend struct pace::relay_access;
     friend class http::tunnel;
+    using relay_socket_opt_in = relay_access::socket_opt_in;
 
     tcp::stream* relay_socket(bool reading) noexcept
     {

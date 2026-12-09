@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -332,6 +333,63 @@ TEST_CASE("an HTTP/1 exchange ends on an early response or a deadline even if th
                 timed_out = error.code() == std::errc::timed_out;
             }
             require(timed_out && !waiting.is_open(), "a deadline ends an exchange over a deaf stream");
+        }
+    );
+}
+
+// The tunnels the HTTP/1 server hands out offer their TCP socket to pace::relay's splice, borrowed or owned.
+TEST_CASE("HTTP/1 server tunnels expose the socket under them for splicing")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            pace::tcp::listener listener(io, {"127.0.0.1", 0});
+            for (const auto ownership : {pace::http::tunnel_ownership::borrowed, pace::http::tunnel_ownership::owned})
+            {
+                auto client = co_await pace::tcp::connect(listener.local_endpoint());
+                auto server = co_await listener.accept();
+                const auto fd = server.native_handle();
+                co_await pace::write(
+                    client,
+                    std::string("CONNECT example.com:443 HTTP/1.1\r\nHost: example.com\r\n\r\n")
+                );
+                bool borrowed_spliceable = false;
+                std::optional<pace::http::tunnel> kept;
+                pace::http::handler handle = [&](pace::http::request,
+                                                 pace::http::body_reader&,
+                                                 pace::http::body_writer& writer) -> pace::task<void>
+                {
+                    auto tunnel = co_await writer.accept_tunnel({.status = 200}, ownership);
+                    if (ownership == pace::http::tunnel_ownership::borrowed)
+                    {
+                        auto* reading = pace::relay_access::forwarded_socket(tunnel, true);
+                        auto* writing = pace::relay_access::forwarded_socket(tunnel, false);
+                        borrowed_spliceable = reading && writing && reading->native_handle() == fd;
+#if defined(__linux__)
+                        borrowed_spliceable = borrowed_spliceable && pace::relay_access::splice_socket(tunnel, true);
+#endif
+                    }
+                    else
+                    {
+                        kept.emplace(std::move(tunnel));
+                    }
+                };
+                co_await pace::http1::serve_connection(std::move(server), std::move(handle));
+                if (ownership == pace::http::tunnel_ownership::borrowed)
+                {
+                    require(borrowed_spliceable, "a borrowed CONNECT tunnel offers its socket");
+                }
+                else
+                {
+                    require(kept.has_value(), "the handler kept the owned tunnel");
+                    auto* reading = pace::relay_access::forwarded_socket(*kept, true);
+                    require(reading && reading->native_handle() == fd, "an owned CONNECT tunnel offers its socket");
+#if defined(__linux__)
+                    require(pace::relay_access::splice_socket(*kept, false) == reading, "owned tunnel splice socket");
+#endif
+                    kept->close();
+                }
+            }
         }
     );
 }

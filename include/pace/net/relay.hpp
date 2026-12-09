@@ -14,21 +14,6 @@ namespace pace::tls
 class stream;
 } // namespace pace::tls
 
-namespace pace::http
-{
-class tunnel;
-} // namespace pace::http
-
-namespace pace::proxy
-{
-class stream;
-} // namespace pace::proxy
-
-namespace pace
-{
-class any_stream;
-} // namespace pace
-
 namespace pace
 {
 /// Unset durations disable the respective limit; a set duration must be positive (std::invalid_argument).
@@ -158,14 +143,19 @@ struct relay_access
         }
     }
 
-    /// PACE's own wrappers that name the TCP socket under them with a private relay_socket(bool). Only these are
-    /// trusted: splicing bypasses a stream's own read_some and write_all.
+    /// The opt-in of PACE's own wrappers that name the TCP socket under them with a private
+    /// `tcp::stream* relay_socket(bool) noexcept`: they declare, privately and next to a friendship with relay_access,
+    /// `using relay_socket_opt_in = relay_access::socket_opt_in;`. Not for application types: splicing bypasses a
+    /// stream's own read_some and write_all.
+    struct socket_opt_in
+    {
+    };
+
     template <class Stream>
-    static constexpr bool forwards_socket =
-        (std::same_as<Stream, any_stream> || std::same_as<Stream, http::tunnel> || std::same_as<Stream, proxy::stream>)
-        && requires(Stream& stream, bool reading) {
-               { stream.relay_socket(reading) } noexcept -> std::same_as<tcp::stream*>;
-           };
+    static constexpr bool forwards_socket = requires(Stream& stream, bool reading) {
+        requires std::same_as<typename Stream::relay_socket_opt_in, socket_opt_in>;
+        { stream.relay_socket(reading) } noexcept -> std::same_as<tcp::stream*>;
+    };
 
     /// The TCP socket under `stream` that a relay may splice, or null.
     template <class Stream>

@@ -1,4 +1,4 @@
-<!-- source-hash: d12c8da5c66f -->
+<!-- source-hash: 3010f61ee696 -->
 # HTTP/1 客户端
 
 [English](client.md) · [HTTP/1](README.zh.md)
@@ -90,8 +90,8 @@ using secure_connection = basic_connection<tls::stream>;  // with PACE_HAS_TLS
 `request` 按 [HTTP/1 页面](README.zh.md)描述的规则发送请求。HTTP/1.1 请求必须带有自己的 `Host`。使用支持 ALPN 的
 `tls::stream`（直接使用或包在 `any_stream` 中）时，协商结果必须是 `http/1.1` 或为空。持久连接在上传请求正文的
 同时读取响应。如果最终响应先收齐，就停止上传、返回该响应并停用连接。报告 `supports_concurrent_io()` 为假的流
-（基于这类传输的 `tls::stream`、隧道串行化 I/O 的 `proxy::stream`、包装二者之一的 `any_stream`）则先发完整个请求
-再读取响应，因此不读正文就提前应答的服务器可能使这种上传停滞。每条连接同时处理一次交换。
+（基于这类传输的 `tls::stream`、包装它的 `any_stream`）则先发完整个请求再读取响应，因此不读正文就提前应答的服务器
+可能使这种上传停滞。每条连接同时处理一次交换。
 
 当响应头和完整的 Content-Length 正文在一次读取中到达时，客户端直接从收到的字节中复制正文。
 以 Content-Length 或分块编码界定的响应在请求已发完、双方都允许保持连接且解析器未读到多余字节时可以复用。

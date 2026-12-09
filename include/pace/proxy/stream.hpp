@@ -28,8 +28,8 @@ struct stream_access;
 } // namespace detail
 
 /// A connected SOCKS or HTTP CONNECT tunnel, or a server's side of an accepted SOCKS connection. Satisfies
-/// pace::byte_stream: one reader and one writer may be outstanding on a plain TCP tunnel; TLS and HTTP/2 tunnels
-/// serialize operations. Move only while idle. A moved-from stream may only be destroyed, assigned to, or asked
+/// pace::byte_stream: one reader and one writer may be outstanding at once, through every layer (TLS, HTTP/2 and
+/// HTTP/3 tunnels included). Move only while idle. A moved-from stream may only be destroyed, assigned to, or asked
 /// is_open(), close() and context().
 class stream
 {
@@ -50,7 +50,7 @@ public:
     /// Abortive and idempotent; never flushes.
     void close() noexcept;
     [[nodiscard]] bool is_open() const noexcept;
-    /// True when a reader and a writer may be outstanding at once (a plain TCP tunnel).
+    /// True when a reader and a writer may be outstanding at once; every stream PACE builds allows it.
     [[nodiscard]] bool supports_concurrent_io() const noexcept;
     [[nodiscard]] io_context& context() const noexcept;
     /// The ALPN protocol of the outermost TLS layer, or empty.
@@ -69,6 +69,7 @@ private:
     friend struct datagram_route;
     friend struct detail::stream_access;
     friend struct pace::relay_access;
+    using relay_socket_opt_in = relay_access::socket_opt_in;
     friend struct pace::detail::interruptible_access;
     template <byte_stream Transport>
     friend class pace::tls::detail::transport_model;
