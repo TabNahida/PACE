@@ -168,6 +168,9 @@
   that handshake and advertises the remainder; with less than a second left the server issues none (a TLS 1.2 server
   does not promise one). Before, every resumption issued a ticket with the full lifetime, so a client could resume
   forever.
+- QUIC no longer counts the packets of a discarded Initial or Handshake space, or rejected 0-RTT packets, as
+  acknowledged when it looks for persistent congestion (RFC 9002 §6.4 and §7.6.2): a run of losses across the end of
+  the handshake is found.
 
 ## 1.0.0 — 2026-12-08
 

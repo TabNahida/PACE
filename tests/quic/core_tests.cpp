@@ -1431,3 +1431,32 @@ TEST_CASE("two QUIC RESET_STREAM frames with different codes keep the first one"
     CHECK(in->data->peer_reset == 1U);
     CHECK(test.server->open);
 }
+
+TEST_CASE("QUIC persistent congestion spans a packet number space discarded in between")
+{
+    pair test;
+    REQUIRE(test.handshake());
+    auto& c = *test.client;
+    REQUIRE(test.net.run_until([&] { return c.history.packets.empty(); }));
+    const auto& cc = c.controller_for(0);
+    const auto before = cc.window(cc.controller);
+    REQUIRE(before > 2 * quic::cc::cubic::mss);
+    // A 1-RTT packet, a Handshake packet and another 1-RTT packet, a second apart: far longer than the persistent
+    // congestion period. Both 1-RTT packets are lost, and the Handshake one is discarded with its space.
+    const auto start = test.net.now();
+    core::sent_packet first, discarded, last;
+    first.time = start;
+    first.send_order = c.history.sent(first.time);
+    discarded.time = start + 1s;
+    discarded.send_order = c.history.sent(discarded.time);
+    last.time = start + 2s;
+    last.send_order = c.history.sent(last.time);
+    c.space(kind::handshake).sent[0] = discarded;
+    c.discard(kind::handshake);
+    CHECK(cc.window(cc.controller) == before);
+    // A discarded packet was not acknowledged (RFC 9002, Sections 6.4 and 7.6.2): it does not break the run.
+    c.resolve(first, core::loss_history::outcome::lost, start + 3s);
+    c.resolve(last, core::loss_history::outcome::lost, start + 3s);
+    CHECK(cc.window(cc.controller) == 2 * quic::cc::cubic::mss);
+    CHECK(c.history.packets.empty());
+}

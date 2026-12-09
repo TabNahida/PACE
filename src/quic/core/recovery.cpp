@@ -292,10 +292,12 @@ item connection_state::enqueue(
 void connection_state::discard(kind level)
 {
     auto& s = space(level);
+    // The packets leave bytes in flight, neither acknowledged nor lost (RFC 9002, Section 6.4): they neither start nor
+    // break a run of losses that establishes persistent congestion (Section 7.6.2).
     for (const auto& [n, p] : s.sent)
     {
         flight -= p.size;
-        resolve(p, loss_history::outcome::acknowledged, now());
+        resolve(p, loss_history::outcome::rejected, now());
     }
     if (log && !s.sent.empty())
     {
