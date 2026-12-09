@@ -535,6 +535,11 @@ TEST_CASE("a client that closes and drops its connection answers the peer from i
             client.emplace(io, config.client, framed_packets{0x21, left});
             co_await client->connect(server.local_endpoint(), "localhost");
             auto peer = co_await server.accept();
+            // The closing state lasts three probe timeouts. Until the client has the server's HANDSHAKE_DONE, which
+            // leaves before this datagram, they do not count the server's max_ack_delay: on loopback they last a few
+            // milliseconds, and a loaded machine let them pass before the server's packet came.
+            peer.send_datagram(pace::as_bytes("confirmed?"));
+            (void)co_await client->receive_datagram();
             // The client's CONNECTION_CLOSE is lost in transit, and the application releases the connection.
             left->drop_next = true;
             client->close(7);
