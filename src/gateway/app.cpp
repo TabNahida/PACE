@@ -747,7 +747,11 @@ void bind_listeners(
                 }
                 catch (const std::system_error& error)
                 {
-                    if (plan.endpoint.port != 0 || attempt == 7 || error.code() != std::errc::address_in_use)
+                    // Windows refuses ports in its excluded ranges (Hyper-V, WinNAT) with an access error, not
+                    // address_in_use: the TCP port the system picked may be reserved for UDP.
+                    const bool taken =
+                        error.code() == std::errc::address_in_use || error.code() == std::errc::permission_denied;
+                    if (plan.endpoint.port != 0 || attempt == 7 || !taken)
                     {
                         throw;
                     }
