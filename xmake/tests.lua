@@ -6,6 +6,8 @@ option("libssl_test_peers", {default = true, showmenu = true,
 
 -- Paths stay anchored to PACE when included by another project.
 local pace_root = path.directory(os.scriptdir())
+-- The xmake package that provides libcrypto for the selected crypto option.
+local crypto_package = ({["aws-lc"] = "aws-lc", openssl4 = "openssl4"})[get_config("crypto")] or "openssl3"
 -- doctest is a test-only dependency; the libraries never link it.
 if has_config("tests") then add_requires("doctest 2.5.3") end
 
@@ -130,7 +132,7 @@ if has_config("tests") then
             end
             if name == "native" and has_config("libssl_test_peers") then
                 add_defines("PACE_TEST_LIBSSL")
-                add_packages(get_config("crypto") == "aws-lc" and "aws-lc" or "openssl3")
+                add_packages(crypto_package)
             end
             use_doctest()
             add_deps("pace")
@@ -160,7 +162,7 @@ if has_config("tests") then
         target("pace_openssl_diagnostic")
             set_kind("binary")
             add_files(path.join(pace_root, "tests/tls/openssl_diagnostic.cpp"))
-            add_packages("openssl3")
+            add_packages(crypto_package)
             if is_plat("windows", "mingw") then
                 add_syslinks("dbghelp")
             end

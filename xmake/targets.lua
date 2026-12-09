@@ -76,7 +76,7 @@ module("net", {files = "src/net/*.cpp", deps = {"runtime"}})
 module("http", {files = "src/http/*.cpp", deps = {"net"}})
 if tls_enabled then
     local aws = get_config("crypto") == "aws-lc"
-    local provider = aws and "aws-lc" or "openssl3"
+    local provider = aws and "aws-lc" or get_config("crypto") == "openssl4" and "openssl4" or "openssl3"
     module("crypto", {files = "src/crypto/*.cpp", feature = "CRYPTO",
                       frameworks = when(is_plat("macosx", "iphoneos"), "Security", "CoreFoundation"),
                       syslinks = when(is_plat("windows", "mingw"), "crypt32")})

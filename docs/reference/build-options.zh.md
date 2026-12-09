@@ -1,4 +1,4 @@
-<!-- source-hash: c13431e3745d -->
+<!-- source-hash: d52554b379bc -->
 # 构建选项
 
 [English](build-options.md) · [参考](README.zh.md)
@@ -31,7 +31,7 @@ target("app")
 | `quic` | `false` | QUIC，启用 PACE TLS |
 | `http2` | `false` | HTTP/2 |
 | `http3` | `false` | HTTP/3；会启用 QUIC |
-| `crypto` | `"openssl"` | `"openssl"` 或 `"aws-lc"` |
+| `crypto` | `"openssl"` | `"openssl"`（OpenSSL 3.5）、`"openssl4"`（OpenSSL 4.0，1.1.0 起）或 `"aws-lc"` |
 | `certificate_compression` | `"none"` | TLS 1.3 证书压缩编解码器：`"zlib"`、`"brotli"` 和 `"zstd"`，以逗号分隔，按服务端偏好排序，例如 `"brotli,zlib"` |
 | `uring` | `false` | Linux io_uring 套接字后端 |
 | `modules` | `false` | C++ 命名模块 |
@@ -97,7 +97,7 @@ xmake test -v
 | `--http3=y/n` | `n` | HTTP/3（`pace_http3`）；会启用 QUIC |
 | `--proxy=y/n` | `n` | SOCKS5 服务端和出站代理链（`pace_proxy`）；会启用 DNS |
 | `--socks5_gssapi=y/n` | `n` | SOCKS5 的 Kerberos GSS-API 或 SSPI 认证；会启用代理 |
-| `--crypto=openssl/aws-lc` | `openssl` | PACE TLS 使用的密码学提供方（`pace_crypto`） |
+| `--crypto=openssl/openssl4/aws-lc` | `openssl` | PACE TLS 使用的密码学提供方（`pace_crypto`） |
 | `--certificate_compression=none/<codecs>` | `none` | TLS 1.3 证书压缩算法，按服务端偏好顺序用逗号分隔：`zlib`、`brotli`、`zstd` |
 | `--cxxstandard=cxx20/cxx23/cxxlatest` | `cxx20` | C++ 语言标准 |
 | `--modules=y/n` | `n` | 构建 C++ 命名模块（`pace_module`） |
@@ -130,13 +130,15 @@ xmake f -c -m release --tls=y --dns=y --quic=y --http2=y --http3=y -y
 
 | 包 | 版本 | 使用者 |
 |:--|:--|:--|
-| OpenSSL、AWS-LC | 3.5.7、5.12.0 | 提供 PACE TLS 的密码学原语和 X.509，由 `crypto` 选择 |
+| OpenSSL、AWS-LC | 3.5.7（`openssl4` 为 4.0.3）、5.12.0 | 提供 PACE TLS 的密码学原语和 X.509，由 `crypto` 选择 |
 | liburing | 2.12 | Linux 上的 `--uring` |
 | zlib、Brotli、Zstandard | 1.3.2、1.2.1、1.5.7 | `--certificate_compression` 中列出的压缩算法 |
 | doctest | 2.5.3 | `--tests`（仅测试程序） |
 | Asio、libuv | 1.34.2、1.52.1 | `--benchmarks`（仅对比基准测试） |
 
 在 Windows ARM64 上，xmake-repo 的 `openssl3` 包定义以修正后的栈探测编译选项构建 OpenSSL。参见 [Windows ARM64 OpenSSL](../contributing/windows-arm64-openssl.zh.md)。
+
+`openssl` 仍使用 OpenSSL 3.5 长期支持版本。`openssl4` 面向已经链接 OpenSSL 4、需要 PACE 共用同一个 libcrypto 的应用；CI 只在 Linux 和 macOS 上测试它。Windows ARM64 上构建会拒绝它，因为 `openssl4` 包定义没有那项栈探测修正。
 
 ## 目标
 

@@ -16,6 +16,13 @@ if has_config("uring") and is_plat("linux") then add_requires("liburing 2.12") e
 if tls_enabled then
     if get_config("crypto") == "aws-lc" then
         add_requires("aws-lc v5.12.0", {system = false})
+    elseif get_config("crypto") == "openssl4" then
+        -- The openssl4 recipe lacks the Windows ARM64 stack-probe correction of openssl3 (see below).
+        if is_plat("windows") and is_arch("arm64") then
+            raise("crypto=openssl4 is not supported on Windows ARM64; use openssl or aws-lc")
+        end
+        -- xmake-repo's openssl4 recipe keeps OpenSSL's -O3 itself.
+        add_requires("openssl4 4.0.3")
     else
         -- xmake-repo's openssl3 builds Windows ARM64 with /Gs4096 instead of /Gs0, which miscompiled function
         -- prologues there (docs/contributing/windows-arm64-openssl.md, xmake-io/xmake-repo#11401).

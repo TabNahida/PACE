@@ -18,6 +18,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -136,6 +137,16 @@ struct leaf_options
     bool key_usage = true;
 };
 
+// A name with one CN entry. OpenSSL 4 returns the names inside a certificate as const, so they are built apart.
+std::unique_ptr<X509_NAME, decltype(&X509_NAME_free)> common_name(const char* value)
+{
+    std::unique_ptr<X509_NAME, decltype(&X509_NAME_free)> name(X509_NAME_new(), X509_NAME_free);
+    REQUIRE(name);
+    const auto* bytes = reinterpret_cast<const unsigned char*>(value);
+    REQUIRE(X509_NAME_add_entry_by_txt(name.get(), "CN", MBSTRING_ASC, bytes, -1, -1, 0) == 1);
+    return name;
+}
+
 // A localhost serverAuth leaf valid for 30 days from `not_before`, signed by a throwaway issuer key.
 certificate_ptr make_leaf(EVP_PKEY* key, std::time_t not_before, leaf_options options)
 {
@@ -145,10 +156,8 @@ certificate_ptr make_leaf(EVP_PKEY* key, std::time_t not_before, leaf_options op
     REQUIRE(ASN1_INTEGER_set(X509_get_serialNumber(leaf), 7) == 1);
     REQUIRE(X509_time_adj_ex(X509_getm_notBefore(leaf), 0, 0, &not_before));
     REQUIRE(X509_time_adj_ex(X509_getm_notAfter(leaf), 30, 0, &not_before));
-    const auto* subject = reinterpret_cast<const unsigned char*>("localhost");
-    const auto* issuer = reinterpret_cast<const unsigned char*>("PACE delegation test issuer");
-    REQUIRE(X509_NAME_add_entry_by_txt(X509_get_subject_name(leaf), "CN", MBSTRING_ASC, subject, -1, -1, 0) == 1);
-    REQUIRE(X509_NAME_add_entry_by_txt(X509_get_issuer_name(leaf), "CN", MBSTRING_ASC, issuer, -1, -1, 0) == 1);
+    REQUIRE(X509_set_subject_name(leaf, common_name("localhost").get()) == 1);
+    REQUIRE(X509_set_issuer_name(leaf, common_name("PACE delegation test issuer").get()) == 1);
     REQUIRE(X509_set_pubkey(leaf, key) == 1);
 
     auto* names = sk_GENERAL_NAME_new_null();
@@ -673,9 +682,9 @@ certificate_ptr make_identity(EVP_PKEY* key, const identity_options& options)
     REQUIRE(ASN1_INTEGER_set(X509_get_serialNumber(leaf), 11) == 1);
     REQUIRE(X509_time_adj_ex(X509_getm_notBefore(leaf), 0, 0, &not_before));
     REQUIRE(X509_time_adj_ex(X509_getm_notAfter(leaf), 30, 0, &not_before));
-    const auto* subject = reinterpret_cast<const unsigned char*>(options.common_name);
-    REQUIRE(X509_NAME_add_entry_by_txt(X509_get_subject_name(leaf), "CN", MBSTRING_ASC, subject, -1, -1, 0) == 1);
-    REQUIRE(X509_set_issuer_name(leaf, X509_get_subject_name(leaf)) == 1);
+    const auto subject = common_name(options.common_name);
+    REQUIRE(X509_set_subject_name(leaf, subject.get()) == 1);
+    REQUIRE(X509_set_issuer_name(leaf, subject.get()) == 1);
     REQUIRE(X509_set_pubkey(leaf, key) == 1);
     if (!options.dns.empty() || options.loopback_address)
     {
@@ -832,6 +841,39 @@ TEST_CASE("a peer name names one host: a leading dot or an empty name matches no
             CHECK_THROWS_AS((void)session::client(*settings, ".example.com"), std::invalid_argument);
             CHECK_NOTHROW((void)session::client(*settings, "www.example.com"));
         }
+    }
+}
+
+TEST_CASE("a single-character label names a host with every provider")
+{
+    // OpenSSL 4 refuses such a name in the verification parameters but matches it on the certificate.
+    const identity_check single({.dns = {"a"}});
+    CHECK(single.matches("a"));
+    CHECK_FALSE(single.matches("b"));
+    const identity_check nested({.dns = {"a.b.example"}});
+    CHECK(nested.matches("a.b.example"));
+    CHECK_FALSE(nested.matches("b.b.example"));
+}
+
+TEST_CASE("a reference name with a wildcard names no certificate, even one with the same pattern")
+{
+    const identity_check literal({.dns = {"*.example.com"}});
+    CHECK_FALSE(literal.matches("*.example.com"));
+}
+
+TEST_CASE("the validity check rejects a certificate time that is not in RFC 5280 form")
+{
+    // The check that a pin or verify_peer callback relies on when it replaces chain verification.
+    const auto key = generate_key(EVP_PKEY_EC);
+    const auto good = make_identity(key.get(), {.dns = {"localhost"}});
+    CHECK_NOTHROW(pace::crypto::provider_access::verify_current(good.get()));
+    for (const char* malformed : {"ZZZZZZZZZZZZZ", "200101000000+0100"})
+    {
+        CAPTURE(malformed);
+        const auto bad = make_identity(key.get(), {.dns = {"localhost"}});
+        const auto length = static_cast<int>(std::string_view(malformed).size());
+        REQUIRE(ASN1_STRING_set(X509_getm_notBefore(bad.get()), malformed, length) == 1);
+        CHECK_THROWS(pace::crypto::provider_access::verify_current(bad.get()));
     }
 }
 

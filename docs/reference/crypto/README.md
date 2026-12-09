@@ -3,8 +3,8 @@
 [简体中文](README.zh.md) · [Reference](../README.md)
 
 `<pace/crypto.hpp>` exposes synchronous cryptographic primitives in `pace::crypto`. Enable `tls = true` in the
-`pace` package to use the module. QUIC and HTTP/3 also enable it. Both `crypto = "openssl"` and
-`crypto = "aws-lc"` provide the same API. With named modules, use `import pace.crypto;`.
+`pace` package to use the module. QUIC and HTTP/3 also enable it. `crypto = "openssl"` (OpenSSL 3.5),
+`crypto = "openssl4"` (OpenSSL 4.0) and `crypto = "aws-lc"` provide the same API. With named modules, use `import pace.crypto;`.
 
 | Header | Contents |
 |:--|:--|

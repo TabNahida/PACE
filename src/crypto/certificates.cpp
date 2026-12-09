@@ -82,6 +82,21 @@ void check(bool ok)
     }
 }
 
+// Whether the current time lies inside the certificate's validity period. Both checks reject a time that is not in
+// RFC 5280 form. OpenSSL 4.0 deprecates X509_cmp_current_time, and AWS-LC lacks X509_check_certificate_times.
+bool currently_valid(const X509* certificate)
+{
+#if defined(OPENSSL_IS_AWSLC) || OPENSSL_VERSION_MAJOR < 4
+    return X509_cmp_current_time(X509_get0_notBefore(certificate)) < 0
+           && X509_cmp_current_time(X509_get0_notAfter(certificate)) > 0;
+#else
+    int error = 0;
+    const bool valid = X509_check_certificate_times(nullptr, certificate, &error) == 1;
+    ERR_clear_error();
+    return valid;
+#endif
+}
+
 template <auto parse, auto release>
 auto decode(bytes input)
 {
@@ -774,10 +789,12 @@ constexpr unsigned host_flags =
     unsigned{X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS} | unsigned{X509_CHECK_FLAG_NEVER_CHECK_SUBJECT};
 
 // A name a certificate can be verified for. OpenSSL and AWS-LC read a reference name with a leading dot as "any
-// subdomain of it". PACE rejects such a name, so a peer name always names one host.
+// subdomain of it", and OpenSSL 3 matches a reference name with `*` literally against the same pattern in a
+// certificate. PACE rejects both, so a peer name always names one host with every provider.
 bool verifiable_name(std::string_view name) noexcept
 {
-    return !name.empty() && name.front() != '.' && name.find('\0') == std::string_view::npos;
+    return !name.empty() && name.front() != '.' && name.find('\0') == std::string_view::npos
+           && name.find('*') == std::string_view::npos;
 }
 
 // An open file, read without a user-space buffer.
@@ -1595,6 +1612,10 @@ void provider_access::verify_chain(
 #ifndef OPENSSL_IS_AWSLC
     X509_VERIFY_PARAM_set_auth_level(params, 2);
 #endif
+    // OpenSSL 4 refuses some host names in the verification parameters that its own X509_check_host still matches,
+    // such as a one-character label or a trailing dot. The chain is then verified without a name, and the name is
+    // checked on the leaf afterwards, as on the platform path.
+    bool match_leaf = false;
     if (!peer_name.empty())
     {
         auto name = std::string(peer_name);
@@ -1602,7 +1623,8 @@ void provider_access::verify_chain(
         {
             ERR_clear_error();
             X509_VERIFY_PARAM_set_hostflags(params, host_flags);
-            check(X509_VERIFY_PARAM_set1_host(params, name.c_str(), name.size()) == 1);
+            match_leaf = X509_VERIFY_PARAM_set1_host(params, name.c_str(), name.size()) != 1;
+            ERR_clear_error();
         }
     }
     const int verified = X509_verify_cert(ctx.get());
@@ -1629,6 +1651,7 @@ void provider_access::verify_chain(
     }
 #endif
     require_certificate(verified == 1, X509_verify_cert_error_string(error));
+    require_certificate(!match_leaf || matches_identity(leaf, peer_name), "certificate does not match the peer name");
     accept_path(X509_STORE_CTX_get0_chain(ctx.get()), leaf, stapled_ocsp, validity);
     ctx.reset();
     recycle_intermediates(std::move(untrusted), chain);
@@ -1646,10 +1669,7 @@ bool provider_access::uses_system_roots(const trust_store& trust) noexcept
 
 void provider_access::verify_current(X509* leaf)
 {
-    require_certificate(
-        X509_cmp_current_time(X509_get0_notBefore(leaf)) < 0 && X509_cmp_current_time(X509_get0_notAfter(leaf)) > 0,
-        "expired or not yet valid X.509 certificate"
-    );
+    require_certificate(currently_valid(leaf), "expired or not yet valid X.509 certificate");
 }
 
 void provider_access::verify_presented_strength(
@@ -1697,11 +1717,7 @@ void provider_access::verify_presented_ocsp(
                 strong_certificate(leaf, false) && strong_certificate(issuer.get(), true),
                 "weak OCSP issuer key or leaf signature"
             );
-            require_certificate(
-                X509_cmp_current_time(X509_get0_notBefore(issuer.get())) < 0
-                    && X509_cmp_current_time(X509_get0_notAfter(issuer.get())) > 0,
-                "OCSP issuer is outside its validity period"
-            );
+            require_certificate(currently_valid(issuer.get()), "OCSP issuer is outside its validity period");
             verify_ocsp(leaf, issuer.get(), staple, validity);
             return;
         }

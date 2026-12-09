@@ -1,10 +1,11 @@
-<!-- source-hash: 342a939c485a -->
+<!-- source-hash: 2d246f0ec9c4 -->
 # 密码学
 
 [English](README.md) · [参考](../README.zh.md)
 
 `<pace/crypto.hpp>` 在 `pace::crypto` 中提供同步密码学原语。在 `pace` 包中设置 `tls = true` 即可使用此模块。
-QUIC 和 HTTP/3 也会启用它。`crypto = "openssl"` 和 `crypto = "aws-lc"` 提供相同的 API。使用具名模块时，
+QUIC 和 HTTP/3 也会启用它。`crypto = "openssl"`（OpenSSL 3.5）、`crypto = "openssl4"`（OpenSSL 4.0）和
+`crypto = "aws-lc"` 提供相同的 API。使用具名模块时，
 写作 `import pace.crypto;`。
 
 | 头文件 | 内容 |

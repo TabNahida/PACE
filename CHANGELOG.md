@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- The `crypto` option gains `openssl4`, which builds PACE TLS against OpenSSL 4.0.3 from xmake-repo's `openssl4`
+  recipe, for applications that already link OpenSSL 4. `openssl` stays on OpenSSL 3.5.7, the long-term support
+  release. It is refused on Windows ARM64, where that recipe lacks the stack-probe correction. With OpenSSL 4 the
+  validity check behind pins and `verify_peer` uses `X509_check_certificate_times` instead of the deprecated
+  `X509_cmp_current_time`, and a peer name that OpenSSL 4 refuses in the verification parameters, such as a
+  one-character label, is verified against the leaf after the chain.
+- A peer name containing `*` is now rejected as a verification name with every provider, like one with a leading dot.
+  OpenSSL 3 used to match it literally against the same pattern in a certificate.
 - `websocket::accept_handler` also serves the RFC 6455 HTTP/1.1 Upgrade: registered on a `GET` route of
   `http::app`, `http1::app` or a `router`, it validates `Sec-WebSocket-Key`, the version and the `Upgrade` and
   `Connection` tokens, answers 101 with `Sec-WebSocket-Accept` and runs the same `tunneled_handler` on the

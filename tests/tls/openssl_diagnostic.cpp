@@ -420,7 +420,11 @@ void handshake(const std::filesystem::path& fixtures, int version = 0, const cha
     stage("SSL_new begin");
     session server(SSL_new(config.server.get()), SSL_free), client(SSL_new(config.client.get()), SSL_free);
     require(server && client, "TLS sessions");
+#if OPENSSL_VERSION_MAJOR >= 4
+    require(SSL_set1_dnsname(client.get(), "localhost") == 1, "TLS hostname verification");
+#else
     require(SSL_set1_host(client.get(), "localhost") == 1, "TLS hostname verification");
+#endif
     BIO* client_bio = nullptr;
     BIO* server_bio = nullptr;
     require(BIO_new_bio_pair(&client_bio, 65536, &server_bio, 65536) == 1, "memory BIO pair");

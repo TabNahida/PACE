@@ -1,4 +1,4 @@
-<!-- source-hash: c60b5de9a008 -->
+<!-- source-hash: d753b3916b9b -->
 # 持续集成与架构覆盖
 
 [English](ci.md) · [参与贡献](README.zh.md)
@@ -159,7 +159,7 @@ HTTPS、h2c 和 h2 的 curl，`openssl s_client`，以及 h2spec 2.6.0。h2spec 
 
 ### TLS 一致性
 
-`interop.yml` 的 `native-tls` 任务分别以 OpenSSL 和 AWS-LC 运行 `tests/interop/native_tls.py`：
+`interop.yml` 的 `native-tls` 任务分别以 OpenSSL 3.5、OpenSSL 4.0 和 AWS-LC 运行 `tests/interop/native_tls.py`：
 
 - **BoGo。** 固定版本的 BoringSSL runner 驱动 `pace_bogo_shim`，运行正向握手和负面用例族：降级、版本协商与最低版本，
   意外、畸形与带尾随数据的消息，客户端认证与证书验证，无效签名与密钥份额，拒绝重协商，OCSP stapling，ECH（含解码

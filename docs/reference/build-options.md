@@ -31,7 +31,7 @@ target("app")
 | `quic` | `false` | QUIC, enables PACE TLS |
 | `http2` | `false` | HTTP/2 |
 | `http3` | `false` | HTTP/3, enables QUIC |
-| `crypto` | `"openssl"` | `"openssl"` or `"aws-lc"` |
+| `crypto` | `"openssl"` | `"openssl"` (OpenSSL 3.5), `"openssl4"` (OpenSSL 4.0, from 1.1.0) or `"aws-lc"` |
 | `certificate_compression` | `"none"` | TLS 1.3 certificate compression codecs: `"zlib"`, `"brotli"` and `"zstd"`, separated by commas in the server's order of preference, for example `"brotli,zlib"` |
 | `uring` | `false` | Linux io_uring socket backend |
 | `modules` | `false` | C++ named modules |
@@ -101,7 +101,7 @@ third-party library; each optional module adds only its own packages.
 | `--http3=y/n` | `n` | HTTP/3 (`pace_http3`), enables QUIC |
 | `--proxy=y/n` | `n` | SOCKS5 server and outbound proxy chains (`pace_proxy`), enables DNS |
 | `--socks5_gssapi=y/n` | `n` | Kerberos GSS-API or SSPI authentication for SOCKS5, enables the proxy |
-| `--crypto=openssl/aws-lc` | `openssl` | Cryptography provider for PACE TLS (`pace_crypto`) |
+| `--crypto=openssl/openssl4/aws-lc` | `openssl` | Cryptography provider for PACE TLS (`pace_crypto`) |
 | `--certificate_compression=none/<codecs>` | `none` | TLS 1.3 certificate compression codecs, comma-separated in the server's order of preference: `zlib`, `brotli`, `zstd` |
 | `--cxxstandard=cxx20/cxx23/cxxlatest` | `cxx20` | C++ language standard |
 | `--modules=y/n` | `n` | Build the C++ named modules (`pace_module`) |
@@ -134,7 +134,7 @@ xmake fetches these pinned versions the first time an option needs them, which c
 
 | Package | Version | Needed by |
 |:--|:--|:--|
-| OpenSSL, AWS-LC | 3.5.7, 5.12.0 | Crypto and X.509 for PACE TLS, selected by `crypto` |
+| OpenSSL, AWS-LC | 3.5.7 (4.0.3 with `openssl4`), 5.12.0 | Crypto and X.509 for PACE TLS, selected by `crypto` |
 | liburing | 2.12 | `--uring` on Linux |
 | zlib, Brotli, Zstandard | 1.3.2, 1.2.1, 1.5.7 | The codecs named in `--certificate_compression` |
 | doctest | 2.5.3 | `--tests` (test executables only) |
@@ -142,6 +142,10 @@ xmake fetches these pinned versions the first time an option needs them, which c
 
 On Windows ARM64, xmake-repo's `openssl3` recipe builds OpenSSL with corrected stack-probe flags. See
 [Windows ARM64 OpenSSL](../contributing/windows-arm64-openssl.md).
+
+`openssl` stays on the OpenSSL 3.5 long-term support release. `openssl4` is for applications that already link
+OpenSSL 4 and need PACE to use the same libcrypto; CI tests it on Linux and macOS only. The build refuses it on
+Windows ARM64, where the `openssl4` recipe does not carry the stack-probe correction.
 
 ## Targets
 

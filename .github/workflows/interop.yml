@@ -337,6 +337,7 @@ jobs:
       matrix:
         include:
           - {crypto: openssl, codec: zlib}
+          - {crypto: openssl4, codec: zlib}
           # Every codec, so that every fingerprint preset runs; the server prefers zstd.
           - {crypto: aws-lc, codec: "zstd,brotli,zlib"}
     steps:
@@ -395,7 +396,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        crypto: [openssl, aws-lc]
+        crypto: [openssl, openssl4, aws-lc]
     steps:
       - uses: actions/checkout@v4
       - uses: xmake-io/github-action-setup-xmake@v1

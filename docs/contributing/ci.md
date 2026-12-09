@@ -177,7 +177,7 @@ h2load and nghttpx.
 
 ### TLS conformance
 
-The `native-tls` job of `interop.yml` runs `tests/interop/native_tls.py` once with OpenSSL and once with AWS-LC:
+The `native-tls` job of `interop.yml` runs `tests/interop/native_tls.py` once each with OpenSSL 3.5, OpenSSL 4.0 and AWS-LC:
 
 - **BoGo.** The pinned BoringSSL runner drives `pace_bogo_shim` through the positive handshakes and the negative
   families: downgrade, version negotiation and minimum versions, unexpected, malformed and trailing messages,
