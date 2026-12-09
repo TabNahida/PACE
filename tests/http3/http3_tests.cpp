@@ -1469,6 +1469,7 @@ TEST_CASE("HTTP/3 extended CONNECT carries a byte stream and closes its write si
         [](pace::http::request req, pace::http::body_reader&, pace::http::body_writer& writer) -> pace::task<void>
         {
             require(req.connect_protocol == "example", "missing extended CONNECT protocol");
+            require(req.form == pace::http::target_form::origin, "extended CONNECT has an origin-form path");
             auto tunnel = co_await writer.accept_tunnel(pace::http::response{});
             std::array<std::byte, 32> input;
             while (const auto count = co_await tunnel.read_some(input))
@@ -2588,8 +2589,12 @@ TEST_CASE("HTTP/3 rejects outgoing trailers on a successful CONNECT")
     routes.add(
         "CONNECT",
         "/",
-        [](pace::http::request, pace::http::body_reader&, pace::http::body_writer& output) -> pace::task<void>
+        [](pace::http::request req, pace::http::body_reader&, pace::http::body_writer& output) -> pace::task<void>
         {
+            require(
+                req.form == pace::http::target_form::authority && req.target == "localhost:443",
+                "HTTP/3 CONNECT target form"
+            );
             co_await output.start(pace::http::response{});
             pace::http::header_map trailers{{"x-unexpected", "yes"}};
             co_await output.finish(std::move(trailers));
@@ -2748,6 +2753,7 @@ TEST_CASE("HTTP/3 handlers own decoded request fields and preserve forwarding me
         co_await test.io.yield();
         CHECK(request.method == "GET");
         CHECK(request.target == target);
+        CHECK(request.form == pace::http::target_form::origin);
         REQUIRE(request.connection);
         CHECK(request.connection->authority_default_port == 80);
         REQUIRE(request.headers.size() == 3);

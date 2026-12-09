@@ -920,6 +920,11 @@ struct session
                     return;
                 }
                 state.request.target = state.request.headers[state.authority_index].value;
+                state.request.form = http::target_form::authority;
+            }
+            else if (state.request.target == "*")
+            {
+                state.request.form = http::target_form::asterisk;
             }
             first_head_timer.cancel();
             http::join_cookie_fields(state.request.headers);

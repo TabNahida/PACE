@@ -3460,6 +3460,58 @@ TEST_CASE("established HTTP/2 tunnels can exceed the streamed body limit in both
     );
 }
 
+TEST_CASE("HTTP/2 CONNECT reports the authority form")
+{
+    using namespace pace;
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            tcp::listener listener(io, {"127.0.0.1", 0});
+            http::router routes;
+            routes.add(
+                "CONNECT",
+                "/",
+                [&](http::request req, http::body_reader&, http::body_writer& writer) -> task<void>
+                {
+                    require(
+                        req.form == http::target_form::authority && req.target == "host.example:80"
+                            && req.target_scheme.empty() && req.target_authority.empty(),
+                        "HTTP/2 CONNECT target form"
+                    );
+                    auto tunnel = co_await writer.accept_tunnel();
+                    const auto bytes = co_await pace::read_exact(tunnel, 4);
+                    co_await write(tunnel, bytes);
+                    co_await tunnel.shutdown_write();
+                }
+            );
+            routes.get(
+                "/",
+                [](http::request req) { return http::text(req.form == http::target_form::origin ? "origin" : "?"); }
+            );
+            co_await with_task_group(
+                [&](task_group& group) -> task<void>
+                {
+                    (void)group.spawn(http2::serve(listener, routes));
+                    http2::connection client(co_await tcp::connect(listener.local_endpoint()), "host.example:80");
+                    require(
+                        (co_await client.request({.method = "GET", .target = "/", .body = {}})).body == "origin",
+                        "HTTP/2 origin form"
+                    );
+                    auto tunnel = co_await client.open_tunnel({.method = "CONNECT", .target = {}, .body = {}});
+                    co_await write(tunnel, "ping");
+                    co_await tunnel.shutdown_write();
+                    require(
+                        pace::as_string_view(co_await pace::read_exact(tunnel, 4)) == "ping",
+                        "borrowed HTTP/2 tunnel"
+                    );
+                    co_await client.close_gracefully();
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
+
 TEST_CASE("HTTP/2 request reset frees a buffered handler slot")
 {
     pace::run(

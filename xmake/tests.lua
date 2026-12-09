@@ -95,6 +95,9 @@ if has_config("tests") then
                 add_files(path.join(pace_root, "tests/gateway/edge_tests.cpp"), path.join(pace_root, "tests/gateway/acceptance_tests.cpp"))
                 add_includedirs(path.join(pace_root, "src"))
             end
+            if name == "http_extended" then
+                add_files(path.join(pace_root, "tests/http1/forward_proxy_tests.cpp"))
+            end
             if name == "http2" then
                 add_files(path.join(pace_root, "tests/http2/native_tests.cpp"))
             end

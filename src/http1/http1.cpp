@@ -952,9 +952,17 @@ task<bool> read_request_head(
     {
         throw parse_failure{505};
     }
-    if (result.method == "CONNECT" && !http_url::valid_connect_authority(result.target))
+    if (result.method == "CONNECT")
     {
-        throw parse_failure{400};
+        if (!http_url::valid_connect_authority(result.target))
+        {
+            throw parse_failure{400};
+        }
+        result.form = http::target_form::authority;
+    }
+    else if (result.target == "*")
+    {
+        result.form = http::target_form::asterisk;
     }
     parse_fields(result.headers, head.substr(line_end + 2), bounds.max_header_fields);
     received->consume(pending);
@@ -970,8 +978,11 @@ task<bool> read_request_head(
             }
             auto url = http_url::parse_url(result.target);
             result.headers.erase_if([](const auto& field) { return iequals(field.name, "host"); });
-            result.headers.push_back({"Host", std::move(url.authority)});
+            result.headers.push_back({"Host", url.authority});
             result.target = std::move(url.target);
+            result.form = http::target_form::absolute;
+            result.target_scheme = url.secure ? "https" : "http";
+            result.target_authority = std::move(url.authority);
             incoming.authority_default_port = url.secure ? 443 : 80;
         }
         catch (const std::invalid_argument&)
@@ -2828,7 +2839,8 @@ task<void> process_connection(
                             incoming.frame.length,
                             message.chunked,
                             message.keep_alive,
-                            message.connection.get()
+                            message.connection.get(),
+                            message.form
                         }
                     );
                 }

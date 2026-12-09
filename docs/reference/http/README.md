@@ -10,7 +10,7 @@ version.
 
 | Header | Package config |
 |:--|:--|
-| `<pace/http.hpp>` (content in `<pace/http/types.hpp>`: `request`, `response`, `scheme`, `connection_info`, `protocol_error`, `request_refused`; `<pace/http/header_map.hpp>`: `header_map`, `header_field`; `<pace/http/body.hpp>` and `<pace/http/datagram.hpp>`: `body_reader`, `body_writer`, `request_stream`, `tunnel`, `datagram_tunnel`; `<pace/http/router.hpp>`: `handler`, `router`) | always included |
+| `<pace/http.hpp>` (content in `<pace/http/types.hpp>`: `request`, `response`, `scheme`, `target_form`, `connection_info`, `protocol_error`, `request_refused`; `<pace/http/header_map.hpp>`: `header_map`, `header_field`; `<pace/http/body.hpp>` and `<pace/http/datagram.hpp>`: `body_reader`, `body_writer`, `request_stream`, `tunnel`, `datagram_tunnel`; `<pace/http/router.hpp>`: `handler`, `router`) | always included |
 
 The named module is `pace.http`. Everything is in namespace `pace::http`, which holds only names that mean the
 same thing for every HTTP version; implementation support that a header must declare is in `pace::http::detail`
@@ -27,7 +27,7 @@ Pages of this module:
 
 | Page | Contents |
 |:--|:--|
-| This page | Messages (`request`, `response`, `header_map`, `connection_info`, `scheme`), `text`/`html`/`json`, `protocol_error`, `handler`, `body_reader`/`body_writer`, `request_stream`, `tunnel`, `datagram_tunnel` |
+| This page | Messages (`request`, `response`, `header_map`, `connection_info`, `scheme`, `target_form`), `text`/`html`/`json`, `protocol_error`, `handler`, `body_reader`/`body_writer`, `request_stream`, `tunnel`, `datagram_tunnel` |
 | [Routing](router.md) | `make_handler`, `router`: handler adaptation and exact routing |
 | [URL clients](clients.md) | The unified client: `client`, `pool_options` and the URL calls `http::get`/`post`/`fetch` and `async_get`/`async_post`/`async_fetch` (`<pace/http_client.hpp>`) |
 | [Multi-protocol server](app.md) | `app`, `site` and their options: listeners for HTTP/1.1, HTTP/2 and HTTP/3, virtual hosts, certificates, graceful stop (`<pace/http/app.hpp>`, module `pace.gateway`) |
@@ -134,6 +134,26 @@ enum class scheme { http, https };
 The URI scheme a connection serves: `http`, or `https` over TLS. `http2::connection` takes one when it runs over
 an `http::tunnel`, to set the `:scheme` of its requests.
 
+### `target_form`
+
+```cpp
+enum class target_form { origin, absolute, authority, asterisk };
+```
+
+The form a received request-target arrived in (RFC 9112 section 3.2), reported in `request::form` and, on HTTP/1,
+in `http1::request_head::form`:
+
+| Value | Target | Sent by |
+|:--|:--|:--|
+| `origin` | `/path?query` | a client talking to the origin server |
+| `absolute` | `http://example.com:8080/path?query` | an HTTP/1 client talking to a forward proxy |
+| `authority` | `example.com:443` | `CONNECT` without a protocol |
+| `asterisk` | `*` | a server-wide `OPTIONS` |
+
+Only HTTP/1 has the absolute form. HTTP/2 and HTTP/3 carry the scheme and authority of every request in
+`:scheme` and `:authority`, whatever the client's intent, so their servers report `authority` for a CONNECT
+without `:protocol`, `asterisk` for the path `*`, and `origin` for everything else, extended CONNECT included.
+
 ### `request`
 
 ```cpp
@@ -150,6 +170,9 @@ struct request
     bool early_data = false;
     std::string connect_protocol{};
     std::shared_ptr<const connection_info> connection{};
+    target_form form = target_form::origin;
+    std::string target_scheme{};
+    std::string target_authority{};
 
     [[nodiscard]] std::string_view header(std::string_view name) const noexcept;
 };
@@ -168,6 +191,15 @@ struct request
 | `early_data` | Some bytes of this received request arrived as TLS early data (0-RTT), which an attacker can replay; servers answer 425 to unsafe methods. Set by the HTTP/1 and HTTP/3 servers. Always `false` on HTTP/2, whose servers do not accept early data |
 | `connect_protocol` | Protocol token of an HTTP/2 or HTTP/3 extended CONNECT (`websocket`, `connect-udp`, …). Ordinary requests leave it empty |
 | `connection` | The [`connection_info`](#connection_info) of the connection the request arrived on, when the server supplies it; null on requests a client builds |
+| `form` | The [`target_form`](#target_form) the server received the target in; `origin` on requests a client builds, and clients ignore it |
+| `target_scheme` | Absolute form only: the target's scheme in lower case, `http` or `https`; empty otherwise |
+| `target_authority` | Absolute form only: the target's authority as received (`Example.COM:8080`), which the server also put in `Host`; empty otherwise |
+
+An HTTP/1 server turns an absolute-form target into `target` in origin form and a `Host` field holding its
+authority, replacing any `Host` the client sent, so routing and handlers work as for an origin-form request.
+`form`, `target_scheme` and `target_authority` keep what it received: a forward proxy tells
+`GET http://example.com/ HTTP/1.1` from `GET / HTTP/1.1` with `Host: example.com` by `form`, and finds the
+destination in `target_authority` (and the target of a CONNECT in `target`).
 
 `header(name)` returns the value of the first field in `headers` whose name equals `name` ignoring ASCII case,
 or an empty view when there is none, so a missing field and an empty one look the same. The view points into
@@ -557,6 +589,7 @@ A connection's `open_tunnel()` requires the connection to stay open until the tu
 | `response::content_type` | `text/plain; charset=utf-8` |
 | `response::version` | empty (not received) |
 | `request::keep_alive` | `true` |
+| `request::form` | `target_form::origin` |
 | `request::chunked`, `request::early_data`, `response::chunked`, `response::close` | `false` |
 | Informational heads per exchange (`body_writer::inform`) | 8 |
 | Received datagrams waiting for `datagram_tunnel::receive()` | 16 |

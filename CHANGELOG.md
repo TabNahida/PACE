@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `http::request` reports the form its target arrived in: `form` (`http::target_form`: `origin`, `absolute`,
+  `authority`, `asterisk`), and for an absolute-form HTTP/1 target the scheme and the authority as received in
+  `target_scheme` and `target_authority`. The HTTP/1 server still turns `GET http://host/path` into `/path` plus
+  `Host`, so a forward proxy can now tell it from an origin-form request with the same `Host`;
+  `http1::request_head::form` gives admission the same answer. HTTP/2 and HTTP/3 report `authority` for CONNECT
+  without `:protocol`, `asterisk` for `*` and `origin` otherwise.
 - The `crypto` option gains `openssl4`, which builds PACE TLS against OpenSSL 4.0.3 from xmake-repo's `openssl4`
   recipe, for applications that already link OpenSSL 4. `openssl` stays on OpenSSL 3.5.7, the long-term support
   release. It is refused on Windows ARM64, where that recipe lacks the stack-probe correction. With OpenSSL 4 the

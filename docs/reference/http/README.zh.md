@@ -1,4 +1,4 @@
-<!-- source-hash: f5238f7b8b27 -->
+<!-- source-hash: 905b34bf85ea -->
 # HTTP 消息与处理器
 
 [English](README.md) · [参考](../README.zh.md)
@@ -9,7 +9,7 @@ HTTP 中与协议版本无关的部分：HTTP/1、HTTP/2 和 HTTP/3 共用的请
 
 | 头文件 | 包 config |
 |:--|:--|
-| `<pace/http.hpp>`（内容在 `<pace/http/types.hpp>`：`request`、`response`、`scheme`、`connection_info`、`protocol_error`、`request_refused`；`<pace/http/header_map.hpp>`：`header_map`、`header_field`；`<pace/http/body.hpp>` 和 `<pace/http/datagram.hpp>`：`body_reader`、`body_writer`、`request_stream`、`tunnel`、`datagram_tunnel`；`<pace/http/router.hpp>`：`handler`、`router`） | 始终包含 |
+| `<pace/http.hpp>`（内容在 `<pace/http/types.hpp>`：`request`、`response`、`scheme`、`target_form`、`connection_info`、`protocol_error`、`request_refused`；`<pace/http/header_map.hpp>`：`header_map`、`header_field`；`<pace/http/body.hpp>` 和 `<pace/http/datagram.hpp>`：`body_reader`、`body_writer`、`request_stream`、`tunnel`、`datagram_tunnel`；`<pace/http/router.hpp>`：`handler`、`router`） | 始终包含 |
 
 具名模块为 `pace.http`。所有名字都在命名空间 `pace::http` 中，这里只放对每个 HTTP 版本含义都相同的名字；头文件必须声明的实现辅助位于 `pace::http::detail`，不属于 API。本模块不含网络代码，各协议模块在这些类型之上、在各自的命名空间中提供服务器和客户端：
 
@@ -23,7 +23,7 @@ HTTP 中与协议版本无关的部分：HTTP/1、HTTP/2 和 HTTP/3 共用的请
 
 | 页面 | 内容 |
 |:--|:--|
-| 本页 | 消息（`request`、`response`、`header_map`、`connection_info`、`scheme`）、`text`/`html`/`json`、`protocol_error`、`handler`、`body_reader`/`body_writer`、`request_stream`、`tunnel`、`datagram_tunnel` |
+| 本页 | 消息（`request`、`response`、`header_map`、`connection_info`、`scheme`、`target_form`）、`text`/`html`/`json`、`protocol_error`、`handler`、`body_reader`/`body_writer`、`request_stream`、`tunnel`、`datagram_tunnel` |
 | [路由](router.zh.md) | `make_handler`、`router`：处理器适配与精确路由 |
 | [URL 客户端](clients.zh.md) | 统一客户端：`client`、`pool_options` 以及 URL 调用 `http::get`/`post`/`fetch` 与 `async_get`/`async_post`/`async_fetch`（`<pace/http_client.hpp>`） |
 | [多协议服务器](app.zh.md) | `app`、`site` 及其选项：HTTP/1.1、HTTP/2 与 HTTP/3 监听器，虚拟主机，证书，优雅停止（`<pace/http/app.hpp>`，模块 `pace.gateway`） |
@@ -117,6 +117,23 @@ enum class scheme { http, https };
 
 连接服务的 URI scheme：`http`，或基于 TLS 的 `https`。`http2::connection` 运行在 `http::tunnel` 之上时需要传入它，用来设置请求的 `:scheme`。
 
+### `target_form`
+
+```cpp
+enum class target_form { origin, absolute, authority, asterisk };
+```
+
+收到的请求目标所用的形式（RFC 9112 第 3.2 节），记录在 `request::form` 中；HTTP/1 上也记录在 `http1::request_head::form` 中：
+
+| 值 | 目标 | 发送方 |
+|:--|:--|:--|
+| `origin` | `/path?query` | 直接访问源服务器的客户端 |
+| `absolute` | `http://example.com:8080/path?query` | 通过正向代理访问的 HTTP/1 客户端 |
+| `authority` | `example.com:443` | 不带协议的 `CONNECT` |
+| `asterisk` | `*` | 针对整个服务器的 `OPTIONS` |
+
+只有 HTTP/1 有 absolute 形式。HTTP/2 和 HTTP/3 无论客户端意图如何，每个请求都用 `:scheme` 和 `:authority` 携带 scheme 和 authority，因此它们的服务器对不带 `:protocol` 的 CONNECT 报告 `authority`，对路径 `*` 报告 `asterisk`，其余（包括扩展 CONNECT）一律报告 `origin`。
+
 ### `request`
 
 ```cpp
@@ -133,6 +150,9 @@ struct request
     bool early_data = false;
     std::string connect_protocol{};
     std::shared_ptr<const connection_info> connection{};
+    target_form form = target_form::origin;
+    std::string target_scheme{};
+    std::string target_authority{};
 
     [[nodiscard]] std::string_view header(std::string_view name) const noexcept;
 };
@@ -151,6 +171,11 @@ struct request
 | `early_data` | 收到的这个请求有部分字节作为 TLS early data（0-RTT）到达，攻击者可以重放它；服务器对不安全的方法应答 425。由 HTTP/1 和 HTTP/3 服务器设置。HTTP/2 上恒为 `false`，因为其服务器不接受 early data |
 | `connect_protocol` | HTTP/2 或 HTTP/3 扩展 CONNECT 的协议名（`websocket`、`connect-udp` 等）。常规请求将其留空 |
 | `connection` | 请求所在连接的 [`connection_info`](#connection_info)，由服务器提供时才有；客户端构造的请求中为空指针 |
+| `form` | 服务器收到目标时所用的 [`target_form`](#target_form)；客户端构造的请求中为 `origin`，客户端忽略它 |
+| `target_scheme` | 仅 absolute 形式：目标的 scheme，小写的 `http` 或 `https`；其他情况为空 |
+| `target_authority` | 仅 absolute 形式：按收到原样保存的目标 authority（`Example.COM:8080`），服务器也把它放进了 `Host`；其他情况为空 |
+
+HTTP/1 服务器把 absolute 形式的目标转换为 origin 形式的 `target`，加上存放其 authority 的 `Host` 字段，并替换客户端发来的 `Host`，因此路由和处理器的工作方式与 origin 形式的请求相同。`form`、`target_scheme` 和 `target_authority` 保留收到的内容：正向代理可以凭 `form` 区分 `GET http://example.com/ HTTP/1.1` 与带 `Host: example.com` 的 `GET / HTTP/1.1`，并从 `target_authority` 得到目的地（CONNECT 的目的地在 `target` 中）。
 
 `header(name)` 返回 `headers` 中第一个名字与 `name` 在忽略 ASCII 大小写时相等的字段值，没有时返回空视图，因此缺失的字段与空值字段无法区分。该视图指向请求内部，请求被修改或销毁前应先复制。不查找 trailer。
 
@@ -472,6 +497,7 @@ inline response json(std::string body, unsigned status = 200);
 | `response::content_type` | `text/plain; charset=utf-8` |
 | `response::version` | 空（不是收到的） |
 | `request::keep_alive` | `true` |
+| `request::form` | `target_form::origin` |
 | `request::chunked`、`request::early_data`、`response::chunked`、`response::close` | `false` |
 | 每次交换的信息性响应头（`body_writer::inform`） | 8 |
 | 等待 `datagram_tunnel::receive()` 的接收数据报 | 16 |

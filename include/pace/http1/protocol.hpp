@@ -102,6 +102,8 @@ struct request_head
     const http::connection_info* connection = nullptr;
     /// The first header whose name matches ignoring ASCII case, or an empty view.
     [[nodiscard]] std::string_view header(std::string_view name) const noexcept;
+    /// The form the request-target arrived in; an absolute-form target is already `target` in origin form plus Host.
+    http::target_form form = http::target_form::origin;
 };
 
 /// The decision of server_options::admit for one request.

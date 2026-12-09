@@ -1,4 +1,4 @@
-<!-- source-hash: 43aef95c195c -->
+<!-- source-hash: 3a5a025fde08 -->
 # HTTP/1 服务器
 
 [English](server.md) · [HTTP/1](README.zh.md)
@@ -125,13 +125,16 @@ struct request_head
     bool keep_alive = true;
     const http::connection_info* connection = nullptr;
     [[nodiscard]] std::string_view header(std::string_view name) const noexcept;
+    http::target_form form = http::target_form::origin;
 };
 ```
 
 传给 `admit` 的、已经过校验的请求头。请求行、头部字段和分帧已经通过 [HTTP/1 页面](README.zh.md#错误)中的检查；格式错误的输入永远不会进入准入。`content_length` 是声明的长度，chunked 请求或没有长度的请求为空。`connection` 借用该请求的传输信息（对端和本地地址、TLS 服务器名、PROXY 头）。`header(name)` 返回第一个名字在忽略 ASCII 大小写时匹配的字段值，没有则返回空视图。所有视图、span 和 `connection` 只在 `admit` 调用期间有效，需要保留的内容请复制。此时还没有消费任何正文字节，但解析器最后读到的数据块（最多 8 KiB）可能已经包含部分正文或流水线中的后续字节。如果 TLS 数据块包含完整的请求头，解析器会直接读取已认证的明文，并保留请求头之后的字节。写入缓冲式 HTTPS 响应之前，服务器会让出执行机会，使其他已就绪的连接能先读取请求。对于响应头与正文分开存放的缓冲式响应，TLS 直接将两者依次复制到记录中。
 
-对于绝对形式的 HTTP 请求目标，准入回调和处理器收到的目标是 URI 的路径和查询串，`Host` 取自 URI 的 authority。
-服务端根据 URI 的 scheme 确定默认端口。
+对于绝对形式的 HTTP 请求目标，准入回调和处理器收到的目标是 URI 的路径和查询串，`Host` 取自 URI 的 authority，
+并替换客户端发来的 `Host` 字段。服务端根据 URI 的 scheme 确定默认端口。`form`（此处以及 `http::request` 中）说明目标以哪种
+[形式](../http/README.zh.md#target_form)到达，因此正向代理可以拒绝并非发给代理的 origin 形式请求；处理器的
+`request::target_scheme` 和 `target_authority` 按收到原样保留绝对形式的 scheme 和 authority。
 
 ### `admission`
 

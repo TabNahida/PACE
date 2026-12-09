@@ -733,6 +733,14 @@ struct session
         state.connect_request = method == "CONNECT";
         state.request.method = std::move(method);
         state.request.target = regular_connect ? std::string(authority) : std::move(path);
+        if (regular_connect)
+        {
+            state.request.form = http::target_form::authority;
+        }
+        else if (state.request.target == "*")
+        {
+            state.request.form = http::target_form::asterisk;
+        }
         state.request.connect_protocol = std::move(protocol);
         state.request.version = "HTTP/3";
         state.request.connection = connection_info;

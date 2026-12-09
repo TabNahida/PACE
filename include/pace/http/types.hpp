@@ -37,6 +37,19 @@ struct connection_info
     std::shared_ptr<const proxy_protocol::header> proxy_header{};
 };
 
+/// The form of a received request-target (RFC 9112 section 3.2).
+enum class target_form
+{
+    /// A path and optional query, such as "/a?b".
+    origin,
+    /// An absolute URI, such as "http://example.com/a?b", which a client sends to a forward proxy. HTTP/1 only.
+    absolute,
+    /// "host:port", the target of a CONNECT without a protocol.
+    authority,
+    /// "*", the target of a server-wide OPTIONS.
+    asterisk
+};
+
 /// A complete, owned HTTP request, shared by HTTP/1, HTTP/2 and HTTP/3.
 struct request
 {
@@ -64,6 +77,13 @@ struct request
     std::string connect_protocol{};
     /// Downstream transport information, if supplied by the server.
     std::shared_ptr<const connection_info> connection{};
+    /// Servers only: the form the request-target arrived in. An HTTP/1 server turns an absolute-form target into
+    /// `target` in origin form plus Host, and reports `absolute` here. Clients ignore it.
+    target_form form = target_form::origin;
+    /// Absolute form only: the target's scheme in lower case ("http" or "https"); empty otherwise.
+    std::string target_scheme{};
+    /// Absolute form only: the target's authority as received, also sent as Host; empty otherwise.
+    std::string target_authority{};
 
     /// The first header whose name matches ignoring ASCII case, or an empty view. Borrows from this request.
     [[nodiscard]] std::string_view header(std::string_view name) const noexcept

@@ -164,6 +164,7 @@ struct request_head
     bool keep_alive = true;
     const http::connection_info* connection = nullptr;
     [[nodiscard]] std::string_view header(std::string_view name) const noexcept;
+    http::target_form form = http::target_form::origin;
 };
 ```
 
@@ -179,7 +180,11 @@ The server yields its turn before writing a buffered HTTPS response so other rea
 For a buffered response with a separate body, TLS copies the head and body directly into the same sequence of records.
 
 For an absolute-form HTTP request target, admission and handlers receive the URI path and query as the target
-and the URI authority as `Host`. The server uses the URI scheme to choose the default authority port.
+and the URI authority as `Host`, replacing any `Host` field the client sent. The server uses the URI scheme to
+choose the default authority port. `form` (here and in `http::request`) says which
+[form](../http/README.md#target_form) the target arrived in, so a forward proxy can refuse an origin-form request,
+which is not addressed to a proxy; the handler's `request::target_scheme` and `target_authority` keep the
+absolute form's scheme and authority as received.
 
 ### `admission`
 
