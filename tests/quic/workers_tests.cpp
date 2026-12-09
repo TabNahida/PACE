@@ -393,7 +393,13 @@ TEST_CASE("a listener group forwards datagrams in the process when the kernel do
 {
     group_server server(4, make_group({}, {.kernel_routing = false}));
     CHECK(server.group().routing() == quic::worker_routing::forwarding);
-    CHECK(server.group().routing_diagnostic().find("disabled") != std::string::npos);
+    // The diagnostic names the first reason: without SO_REUSEPORT (Windows) the group always has one socket.
+    const auto diagnostic = server.group().routing_diagnostic();
+#if defined(_WIN32)
+    CHECK(diagnostic.find("one socket") != std::string::npos);
+#else
+    CHECK(diagnostic.find("disabled") != std::string::npos);
+#endif
     CHECK(migrate_clients(server, 8).size() >= 2);
     // Eight clients on two ports each: some datagram reached a socket of another worker.
     CHECK(server.group().forwarded_datagrams() > 0);
