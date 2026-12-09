@@ -439,6 +439,96 @@ task<void> read_to_end(Stream& stream)
     {
     }
 }
+
+http::request connect_ip_request(std::string target)
+{
+    return http::request{.method = "CONNECT", .target = std::move(target), .connect_protocol = "connect-ip"};
+}
+
+// Sends a packet in context 0 of a CONNECT-IP datagram stream.
+template <class Datagrams>
+task<void> send_packet(Datagrams& raw, std::vector<std::byte> packet)
+{
+    packet.insert(packet.begin(), std::byte{0});
+    require(co_await raw.send(packet), "raw send");
+}
+
+// The ICMP code of the next datagram, which must carry an ICMP error in context 0.
+template <class Datagrams>
+task<int> next_icmp_code(Datagrams& raw)
+{
+    auto reply = co_await raw.receive();
+    require(reply && reply->size() > 22 && (*reply)[0] == std::byte{0}, "ICMP datagram");
+    const auto info = proxy::ip_wire::parse_packet(std::span(*reply).subspan(1));
+    require(info && info->protocol == 1 && info->icmp_error, "ICMP error packet");
+    co_return static_cast<int>((*reply)[22]);
+}
+
+// Without authenticate or authorize every request is refused; an invalid scope is a malformed request. Failures come
+// back through as_result, and every request is a local: no co_await inside a try block or beside a temporary.
+task<void> check_refusals(http3::connection& client)
+{
+    auto refused = connect_ip_request("/closed/*/*/");
+    const auto refused_result = co_await as_result(client.open_datagrams(std::move(refused)));
+    CHECK_FALSE(refused_result);
+    auto malformed = connect_ip_request("/open/*/300/");
+    const auto malformed_result = co_await as_result(client.open_datagrams(std::move(malformed)));
+    CHECK_FALSE(malformed_result);
+}
+
+// A raw tunnel sends packets the proxy must refuse; it answers with ICMP.
+task<void> check_icmp(io_context& io, http3::connection& client, const std::uint64_t& rejected)
+{
+    auto raw_request = connect_ip_request("/open/198.51.100.0%2F25/17/");
+    auto raw = co_await client.open_datagrams(std::move(raw_request));
+    auto unassigned = ipv4_packet(v4(203, 0, 113, 9), v4(198, 51, 100, 7));
+    co_await send_packet(raw, std::move(unassigned));
+    const int source_code = co_await next_icmp_code(raw);
+    CHECK(source_code == 13); // source not assigned
+    auto unrouted = ipv4_packet(v4(192, 0, 2, 2), v4(192, 0, 2, 200));
+    co_await send_packet(raw, std::move(unrouted));
+    const int route_code = co_await next_icmp_code(raw);
+    CHECK(route_code == 0); // no route
+    auto other_target = ipv4_packet(v4(192, 0, 2, 2), v4(198, 51, 100, 200));
+    co_await send_packet(raw, std::move(other_target));
+    const int target_code = co_await next_icmp_code(raw);
+    CHECK(target_code == 13); // outside the scope's target
+    auto other_protocol = ipv4_packet(v4(192, 0, 2, 2), v4(198, 51, 100, 7), 6);
+    co_await send_packet(raw, std::move(other_protocol));
+    const int protocol_code = co_await next_icmp_code(raw);
+    CHECK(protocol_code == 13); // outside the scope's protocol
+    // No ICMP answers an ICMP error, a malformed packet, or another context.
+    const auto quoted = ipv4_packet(v4(198, 51, 100, 7), v4(192, 0, 2, 3));
+    auto icmp = proxy::ip_wire::icmp_error(*proxy::ip_wire::parse_packet(quoted), quoted, v4(203, 0, 113, 1), 0);
+    co_await send_packet(raw, std::move(icmp));
+    std::vector<std::byte> malformed_packet(30, std::byte{0x45});
+    co_await send_packet(raw, std::move(malformed_packet));
+    std::vector<std::byte> other_context{std::byte{2}, std::byte{0x45}};
+    const bool sent = co_await raw.send(other_context);
+    require(sent, "context 2");
+    // A valid packet still goes through; the proxy's handler drops nothing else.
+    auto valid = ipv4_packet(v4(192, 0, 2, 2), v4(198, 51, 100, 7));
+    co_await send_packet(raw, std::move(valid));
+    while (rejected < 6)
+    {
+        co_await io.sleep_for(5ms);
+    }
+    CHECK(rejected == 6);
+    raw.close();
+}
+
+// An ADDRESS_REQUEST without entries resets the stream (RFC 9484 section 4.7.2).
+task<void> check_capsule_reset(http3::connection& client)
+{
+    auto tunnel_request = connect_ip_request("/open/*/*/");
+    auto bytes = co_await client.open_tunnel(std::move(tunnel_request));
+    std::string capsule;
+    http::append_varint(capsule, proxy::ip_wire::address_request);
+    http::append_varint(capsule, 0);
+    co_await bytes.write_all(as_bytes(capsule));
+    const auto drained = co_await as_result(read_to_end(bytes));
+    CHECK_FALSE(drained);
+}
 } // namespace
 
 TEST_CASE("CONNECT-IP over HTTP/3 carries packets in QUIC DATAGRAM frames")
@@ -504,88 +594,12 @@ TEST_CASE("CONNECT-IP proxies drop invalid packets with ICMP, deny by default an
                     const std::string host = "localhost";
                     const auto server = listener.local_endpoint();
                     auto transport = co_await quic::connect(io, config.client, server, host);
-                    http3::connection client(std::move(transport), "localhost");
-                    const auto request = [](std::string target)
-                    {
-                        return http::request{
-                            .method = "CONNECT",
-                            .target = std::move(target),
-                            .connect_protocol = "connect-ip"
-                        };
-                    };
-
-                    // Each request, packet and capsule is a local, not a temporary of its co_await expression: MSVC
-                    // cannot tail-call a symmetric transfer (C4737) while a temporary waits for its destructor.
-                    // Without authenticate or authorize every request is refused.
-                    // Failures come back through as_result: no co_await inside a try block either.
-                    auto refused = request("/closed/*/*/");
-                    const auto refused_result = co_await as_result(client.open_datagrams(std::move(refused)));
-                    CHECK_FALSE(refused_result);
-                    // An invalid scope is a malformed request.
-                    auto malformed = request("/open/*/300/");
-                    const auto malformed_result = co_await as_result(client.open_datagrams(std::move(malformed)));
-                    CHECK_FALSE(malformed_result);
-
-                    // A raw tunnel sends packets the proxy must refuse; it answers with ICMP.
-                    auto raw_request = request("/open/198.51.100.0%2F25/17/");
-                    auto raw = co_await client.open_datagrams(std::move(raw_request));
-                    const auto send = [&](std::vector<std::byte> packet) -> task<void>
-                    {
-                        packet.insert(packet.begin(), std::byte{0});
-                        require(co_await raw.send(packet), "raw send");
-                    };
-                    const auto icmp_code = [&]() -> task<int>
-                    {
-                        auto reply = co_await raw.receive();
-                        require(reply && reply->size() > 22 && (*reply)[0] == std::byte{0}, "ICMP datagram");
-                        const auto info = proxy::ip_wire::parse_packet(std::span(*reply).subspan(1));
-                        require(info && info->protocol == 1 && info->icmp_error, "ICMP error packet");
-                        co_return static_cast<int>((*reply)[22]);
-                    };
-                    auto unassigned = ipv4_packet(v4(203, 0, 113, 9), v4(198, 51, 100, 7));
-                    co_await send(std::move(unassigned));
-                    CHECK(co_await icmp_code() == 13); // source not assigned
-                    auto unrouted = ipv4_packet(v4(192, 0, 2, 2), v4(192, 0, 2, 200));
-                    co_await send(std::move(unrouted));
-                    CHECK(co_await icmp_code() == 0); // no route
-                    auto other_target = ipv4_packet(v4(192, 0, 2, 2), v4(198, 51, 100, 200));
-                    co_await send(std::move(other_target));
-                    CHECK(co_await icmp_code() == 13); // outside the scope's target
-                    auto other_protocol = ipv4_packet(v4(192, 0, 2, 2), v4(198, 51, 100, 7), 6);
-                    co_await send(std::move(other_protocol));
-                    CHECK(co_await icmp_code() == 13); // outside the scope's protocol
-                    // No ICMP answers an ICMP error, a malformed packet, or another context.
-                    const auto quoted = ipv4_packet(v4(198, 51, 100, 7), v4(192, 0, 2, 3));
-                    auto icmp = proxy::ip_wire::icmp_error(
-                        *proxy::ip_wire::parse_packet(quoted),
-                        quoted,
-                        v4(203, 0, 113, 1),
-                        0
-                    );
-                    co_await send(std::move(icmp));
-                    std::vector<std::byte> malformed_packet(30, std::byte{0x45});
-                    co_await send(std::move(malformed_packet));
-                    std::vector<std::byte> other_context{std::byte{2}, std::byte{0x45}};
-                    require(co_await raw.send(other_context), "context 2");
-                    // A valid packet still goes through; the proxy's handler drops nothing else.
-                    auto valid = ipv4_packet(v4(192, 0, 2, 2), v4(198, 51, 100, 7));
-                    co_await send(std::move(valid));
-                    while (rejected < 6)
-                    {
-                        co_await io.sleep_for(5ms);
-                    }
-                    CHECK(rejected == 6);
-                    raw.close();
-
-                    // An ADDRESS_REQUEST without entries resets the stream (RFC 9484 section 4.7.2).
-                    auto tunnel_request = request("/open/*/*/");
-                    auto bytes = co_await client.open_tunnel(std::move(tunnel_request));
-                    std::string capsule;
-                    http::append_varint(capsule, proxy::ip_wire::address_request);
-                    http::append_varint(capsule, 0);
-                    co_await bytes.write_all(as_bytes(capsule));
-                    const auto drained = co_await as_result(read_to_end(bytes));
-                    CHECK_FALSE(drained);
+                    http3::connection client(std::move(transport), host);
+                    // The checks run in named coroutines: MSVC failed this lambda with C4737 (no tail call for a
+                    // symmetric transfer) while it held them all.
+                    co_await check_refusals(client);
+                    co_await check_icmp(io, client, rejected);
+                    co_await check_capsule_reset(client);
                     co_await client.close_gracefully();
                     group.cancel();
                 }
