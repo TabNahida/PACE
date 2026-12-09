@@ -24,12 +24,6 @@ static_assert(std::is_constructible_v<proxy::stream, any_stream>);
 static_assert(!std::is_constructible_v<proxy::stream, udp::socket>);
 static_assert(std::is_constructible_v<any_stream, proxy::stream&&>);
 
-std::vector<std::byte> bytes_of(std::string_view text)
-{
-    const auto bytes = pace::as_bytes(text);
-    return {bytes.begin(), bytes.end()};
-}
-
 std::string text_of(std::span<const std::byte> bytes)
 {
     return std::string(pace::as_string_view(bytes));
