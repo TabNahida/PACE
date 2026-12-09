@@ -648,6 +648,8 @@ bool connection_state::fit_application_frame(packet_space& s, const item& origin
         auto part =
             std::make_shared<transmission>(transmission{std::move(payload), original->stream, length, offset, fin});
         part->order = original->order;
+        part->losses = original->losses;
+        part->first_loss = original->first_loss;
         s.pending.push_front(std::move(part));
         end = begin;
     }

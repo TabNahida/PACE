@@ -244,6 +244,8 @@ struct transmission
     std::size_t bytes{};
     std::uint64_t offset{};
     bool fin{}, done{}, queued = true, unreliable{};
+    // How often this frame was declared lost, up to 255 (see first_loss).
+    std::uint8_t losses{};
     std::optional<std::uint64_t> latest_packet{};
     // connection_state::frames_queued when the frame was queued, which tells whether its stream may have been reset
     // since (connection_state::abandon_output).
@@ -251,10 +253,9 @@ struct transmission
     // A bundle carries several queued frames in one packet. Its parts are acknowledged and
     // retransmitted individually. Only a rebuilt PTO probe materializes the concatenation.
     std::vector<std::shared_ptr<transmission>> parts{};
-    // How often this frame was declared lost, and when first: each time the peer acknowledged later packets but no
-    // copy of it (connection_state::retransmitted).
+    // When this frame was first declared lost: each time the peer acknowledged later packets but no copy of it
+    // (connection_state::retransmitted). Parts split from it keep this and `losses`.
     stamp first_loss{};
-    unsigned losses{};
 
     std::size_t frame_size() const
     {
@@ -295,12 +296,13 @@ struct transmission
 
 using item = std::shared_ptr<transmission>;
 
-// Closes a connection whose peer acknowledged no copy of a frame (connection_state::retransmitted): with NO_ERROR on
-// the wire, and std::errc::timed_out for its operations, much as an idle timeout would if the peer had gone silent.
-struct unacknowledged_frame : std::system_error
+// Closes a connection whose peer keeps it alive but acknowledges no copy of a frame (connection_state::retransmitted),
+// or nothing at all (connection_state::ack_deadline): with NO_ERROR on the wire, and std::errc::timed_out for its
+// operations, as an idle timeout would if the peer had gone silent.
+struct unacknowledged : std::system_error
 {
-    unacknowledged_frame()
-        : std::system_error(std::make_error_code(std::errc::timed_out), "QUIC peer acknowledged no copy of a frame")
+    explicit unacknowledged(const char* reason)
+        : std::system_error(std::make_error_code(std::errc::timed_out), reason)
     {
     }
 };
@@ -1266,7 +1268,7 @@ struct connection_state
     // retransmits it within a round trip or two.
     static constexpr unsigned retransmission_limit = 16;
     micros retransmission_period() const;
-    // Counts a loss of `frame`; true once it is past the limit. The caller throws unacknowledged_frame when it is done
+    // Counts a loss of `frame`; true once it is past the limit. The caller throws unacknowledged when it is done
     // with the packets it declared lost.
     bool retransmitted(transmission& frame, stamp now) const;
     // Retry invalidates writes but only version negotiation restarts packet numbering.
@@ -1376,7 +1378,8 @@ struct connection_state
     void drain();
     /// Stops without a CONNECTION_CLOSE; pending and later operations report `reason`.
     void abort(const std::error_code& reason);
-    void close(std::uint64_t code, bool application);
+    // `trigger`: the qlog trigger of the close, when not the one `application` implies.
+    void close(std::uint64_t code, bool application, std::string_view trigger = {});
     void fail(const std::exception_ptr&);
     void schedule();
     template <bool tracing>

@@ -352,9 +352,13 @@ micros connection_state::retransmission_period() const
 
 bool connection_state::retransmitted(transmission& frame, stamp now) const
 {
-    if (!frame.losses++)
+    if (!frame.losses)
     {
         frame.first_loss = now;
+    }
+    if (frame.losses < std::numeric_limits<std::uint8_t>::max())
+    {
+        ++frame.losses;
     }
     return frame.losses >= retransmission_limit && now - frame.first_loss >= retransmission_period();
 }
@@ -1054,7 +1058,7 @@ void connection_state::detect_loss(packet_space& s, stamp now, std::uint32_t id)
     }
     if (expired)
     {
-        throw unacknowledged_frame();
+        throw unacknowledged("QUIC peer acknowledged no copy of a frame");
     }
 }
 

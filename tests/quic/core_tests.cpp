@@ -1551,6 +1551,16 @@ bool chatter(pair& test, std::size_t chunk, microseconds interval, microseconds 
 TEST_CASE("a QUIC sender closes the connection when its peer never acknowledges one range of stream data")
 {
     // The client's window stays open, so that it sends more than the lost frame and the server acknowledges that.
+    struct restore
+    {
+        std::uint64_t window = adjustable_window::window;
+
+        ~restore()
+        {
+            adjustable_window::window = window;
+        }
+    } restore_window;
+
     adjustable_window::window = std::uint64_t{1} << 20;
     quic_node::options open_window;
     open_window.make_path = pace::quic::detail::engine_access::factory<adjustable_policies>().path;
@@ -1596,4 +1606,31 @@ TEST_CASE("a lossy QUIC path that delivers every frame eventually keeps its conn
     CHECK(test.client->open);
     CHECK(test.server->open);
     CHECK(test.client->traffic.packets_lost > 100);
+}
+
+TEST_CASE("a QUIC STREAM frame split for a smaller MTU keeps its loss count")
+{
+    pair test;
+    REQUIRE(test.handshake());
+    auto& c = *test.client;
+    auto& s = c.spaces[2];
+    const auto data = pattern(3000, 5);
+    auto frame = std::make_shared<core::transmission>(
+        core::transmission{wire::encode(wire::stream_frame{0, 0, data, false}), {}, data.size(), 0, false}
+    );
+    frame->losses = 5;
+    frame->first_loss = test.net.now() - 10s;
+    s.pending.push_front(frame);
+    CHECK_FALSE(c.fit_application_frame(s, frame, core::base_mtu));
+    std::size_t parts = 0;
+    for (const auto& part : s.pending)
+    {
+        if (part->bytes && part != frame)
+        {
+            ++parts;
+            CHECK(part->losses == 5);
+            CHECK(part->first_loss == frame->first_loss);
+        }
+    }
+    CHECK(parts == 3);
 }

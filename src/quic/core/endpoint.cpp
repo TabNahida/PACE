@@ -1420,7 +1420,7 @@ void connection_state::abort(const std::error_code& reason)
     stop();
 }
 
-void connection_state::close(std::uint64_t code, bool application)
+void connection_state::close(std::uint64_t code, bool application, std::string_view trigger)
 {
     if (!open)
     {
@@ -1446,7 +1446,7 @@ void connection_state::close(std::uint64_t code, bool application)
             send_packet<false>(level, payload);
         }
     }
-    finish_log("local", application ? "application" : "error", code, application);
+    finish_log("local", !trigger.empty() ? trigger : application ? "application" : "error", code, application);
     drain();
 }
 
@@ -1454,6 +1454,7 @@ void connection_state::fail(const std::exception_ptr& exception)
 {
     failure = exception;
     std::uint64_t code = 1;
+    std::string_view trigger;
     try
     {
         std::rethrow_exception(exception);
@@ -1466,9 +1467,10 @@ void connection_state::fail(const std::exception_ptr& exception)
     {
         code = 0x100 + static_cast<unsigned>(e.description);
     }
-    catch (const unacknowledged_frame&)
+    catch (const unacknowledged&)
     {
-        code = 0; // NO_ERROR: the peer broke no rule, it only never acknowledged the frame.
+        code = 0; // NO_ERROR: the peer broke no rule, it only acknowledged nothing.
+        trigger = "unspecified";
     }
     catch (const std::exception& e)
     {
@@ -1476,7 +1478,7 @@ void connection_state::fail(const std::exception_ptr& exception)
     }
     try
     {
-        close(code, false);
+        close(code, false, trigger);
     }
     catch (...)
     {
