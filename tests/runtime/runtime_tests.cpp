@@ -2160,7 +2160,7 @@ TEST_CASE("a task-only loop skips the poll again once its descriptor waits have 
         input.send();
         co_await io.wait_readable(input.sockets[0]);
         // The descriptor stays known to the context, and registered, after the wait.
-        const auto index = static_cast<std::size_t>(pace::profiling::stage::poll_nonblocking);
+        constexpr auto index = static_cast<std::size_t>(pace::profiling::stage::poll_nonblocking);
         const auto before = pace::profiling::snapshot()[index].calls;
         for (int turn = 0; turn < 32; ++turn)
         {
@@ -2181,13 +2181,13 @@ TEST_CASE("a short local continuation chain after socket readiness avoids empty 
     auto service = [&]() -> pace::task<void>
     {
         co_await io.wait_readable(input.sockets[0]);
-        const auto index = static_cast<std::size_t>(pace::profiling::stage::poll_nonblocking);
+        constexpr auto index = static_cast<std::size_t>(pace::profiling::stage::poll_nonblocking);
         const auto before = pace::profiling::snapshot()[index].calls;
         io.post(
-            [&, before, index]
+            [&, before]
             {
                 io.post(
-                    [&, before, index]
+                    [&, before]
                     {
                         CHECK(pace::profiling::snapshot()[index].calls == before);
                         io.stop();
