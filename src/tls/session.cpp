@@ -200,6 +200,8 @@ struct session::implementation
     bool peer_fatal = false;
     bool update_requested = false;
     bool failed = false, peer_close = false, local_close = false, key_limit = false, detached = false;
+    // tls::stream left the record layer in this direction: the peer's records, or ours, are raw bytes now.
+    bool read_left = false, write_left = false;
 
     implementation(config configuration, bool client, std::string name)
         : local_limit(configuration.record_size_limit)
@@ -555,6 +557,13 @@ struct session::implementation
                     {
                         reject("too many TLS CertificateRequests", alert_description::unexpected_message);
                     }
+                    if (write_left)
+                    {
+                        reject(
+                            "TLS CertificateRequest after leaving TLS for writing",
+                            alert_description::unexpected_message
+                        );
+                    }
                     // Answer a post-handshake CertificateRequest, unless close_notify already ended our side.
                     auto answer = tls13().receive_post_handshake(message, write.secret());
                     if (!local_close)
@@ -594,7 +603,7 @@ struct session::implementation
                         reject("too many TLS KeyUpdates", wire::alert_description::unexpected_message);
                     }
                     read.update();
-                    if (message[4] != std::byte{0} && !local_close)
+                    if (message[4] != std::byte{0} && !local_close && !write_left)
                     {
                         update_requested = true;
                     }
@@ -890,7 +899,8 @@ struct session::implementation
     void fail(buffer prefix, alert_description description) noexcept
     {
         failed = true;
-        if (peer_fatal)
+        // No alert after leaving TLS for writing: the peer reads raw bytes from this side.
+        if (peer_fatal || write_left)
         {
             return;
         }
@@ -1060,6 +1070,10 @@ session_output session::receive_record(bytes ciphertext)
 session_output session::receive_input(bytes ciphertext, bool single_record, buffer&& storage, record_input* direct)
 {
     impl_->usable();
+    if (impl_->read_left)
+    {
+        throw std::logic_error("TLS session left reading");
+    }
     storage.clear();
     session_output result{.application = std::move(storage)};
     try
@@ -1113,7 +1127,7 @@ void session::write_into(bytes& head, std::span<const std::string_view>& tail, s
     {
         throw record_key_exhausted();
     }
-    if (!connected() || impl_->local_close)
+    if (!connected() || impl_->local_close || impl_->write_left)
     {
         throw std::logic_error("TLS session not writable");
     }
@@ -1273,7 +1287,7 @@ bool session::resumed() const noexcept
 
 buffer session::key_update(bool request)
 {
-    if (!connected() || impl_->local_close)
+    if (!connected() || impl_->local_close || impl_->write_left)
     {
         throw std::logic_error("TLS session not writable");
     }
@@ -1308,8 +1322,9 @@ buffer session::close_notify()
     {
         throw std::logic_error("TLS handshake incomplete");
     }
-    if (impl_->local_close)
+    if (impl_->local_close || impl_->write_left)
     {
+        impl_->local_close = true;
         return {};
     }
     impl_->local_close = true;
@@ -1326,7 +1341,7 @@ detached_session session::detach()
     detached_session result;
     try
     {
-        if (std::exchange(impl_->update_requested, false) && !impl_->local_close)
+        if (std::exchange(impl_->update_requested, false) && !impl_->local_close && !impl_->write_left)
         {
             result.outbound = impl_->update(false);
         }
@@ -1339,6 +1354,52 @@ detached_session session::detach()
     result.unread = std::exchange(impl_->partial_record, {});
     impl_->detached = impl_->failed = true;
     return result;
+}
+
+buffer session::leave_read()
+{
+    impl_->usable();
+    if (!connected())
+    {
+        throw std::logic_error("TLS handshake incomplete");
+    }
+    if (impl_->tls12)
+    {
+        throw std::system_error(
+            std::make_error_code(std::errc::operation_not_supported),
+            "leaving TLS one direction at a time requires TLS 1.3"
+        );
+    }
+    if (impl_->read_left)
+    {
+        throw std::logic_error("TLS session already left reading");
+    }
+    impl_->read_left = true;
+    buffer().swap(impl_->partial_handshake);
+    return std::exchange(impl_->partial_record, {});
+}
+
+void session::leave_write()
+{
+    impl_->usable();
+    if (!connected())
+    {
+        throw std::logic_error("TLS handshake incomplete");
+    }
+    if (impl_->tls12)
+    {
+        throw std::system_error(
+            std::make_error_code(std::errc::operation_not_supported),
+            "leaving TLS one direction at a time requires TLS 1.3"
+        );
+    }
+    if (impl_->write_left || impl_->local_close)
+    {
+        throw std::logic_error("TLS session not writable");
+    }
+    // A KeyUpdate response is owed only before our next application record, and none follows.
+    impl_->write_left = true;
+    impl_->update_requested = false;
 }
 
 bool session::connected() const noexcept
@@ -1389,7 +1450,8 @@ const crypto::certificate_chain& session::peer_certificates() const noexcept
 bool session::post_handshake_auth_available() const noexcept
 {
     return impl_ && !impl_->tls12 && impl_->engine && !impl_->failed && !impl_->detached && !impl_->local_close
-           && !impl_->peer_close && impl_->tls13().post_handshake_auth_available();
+           && !impl_->peer_close && !impl_->read_left && !impl_->write_left
+           && impl_->tls13().post_handshake_auth_available();
 }
 
 buffer session::request_client_certificate(client_authentication policy)
@@ -1399,7 +1461,8 @@ buffer session::request_client_certificate(client_authentication policy)
     {
         throw std::invalid_argument("a TLS client certificate request needs request or require");
     }
-    if (impl_->tls12 || !impl_->engine || impl_->local_close || impl_->peer_close)
+    if (impl_->tls12 || !impl_->engine || impl_->local_close || impl_->peer_close || impl_->read_left
+        || impl_->write_left)
     {
         throw std::logic_error("TLS post-handshake authentication is unavailable on this connection");
     }

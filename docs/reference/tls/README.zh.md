@@ -1,4 +1,4 @@
-<!-- source-hash: 797f52573808 -->
+<!-- source-hash: 2d2095793083 -->
 # TLS（`pace/tls.hpp`）
 
 [English](README.md) · [参考](../README.zh.md)
@@ -608,6 +608,61 @@ while ((record = co_await secure.read_record()) && !is_switch(*record))
 }
 auto [socket, unread] = co_await secure.detach();
 ```
+
+### 逐个方向离开 TLS
+
+XTLS Vision 分别切换两个方向：读方向在对端位于某条记录末尾的 "direct" 命令之后改读原始字节，而写方向可能还要
+再发送一条加密记录，之后才改写原始字节。服务端通常先切换读方向。基于 TCP 或自定义传输的 TLS 1.3 流用以下四个
+调用完成切换：
+
+```cpp
+task<std::vector<std::byte>> leave_read();
+task<std::size_t> read_raw(std::span<std::byte> buffer);
+task<void> leave_write();
+task<void> write_raw(std::span<const std::byte> data);
+```
+
+`leave_read()` 要求握手已完成、没有其他读操作，且没有尚未读取的已解密明文。与 `detach()` 一样，从对端可能切换
+的位置起用 `read_record()` 读取。它不写入任何数据，并按线上顺序返回已从传输读取但 TLS 尚未处理的全部字节，即
+对端原始字节的开头部分。先使用这些字节，再调用 `read_raw()`；后者像传输自己的 `read_some` 一样读取传输，流结束
+时返回 0。在 TCP 上，等待输入时被取消的 `read_raw()` 可以重试而不丢失数据。
+
+`leave_write()` 要求握手已完成、没有其他写操作，且尚未发送 `close_notify`。它不写入任何数据，之后
+`write_raw()` 把每个字节直接写入传输，排在读操作已排队的记录之后。此后流不再发送任何 TLS 记录：
+`shutdown_write()` 改为半关闭传输（TCP FIN），不再发送 `close_notify`；之后 `write_raw()` 抛出
+`std::system_error(std::errc::broken_pipe)`。
+
+尚未离开的方向照常工作，即使另一方向已在传输原始字节：一次读和一次写仍可重叠，任一方向的切换也可以在另一方向
+有操作进行时发生。对端请求的 KeyUpdate 照常在下一条加密记录之前回应。写方向离开后不再回应：该回应只需在下一条
+应用记录之前发送，因此之后到达的请求型 KeyUpdate 照常处理但不回应，`leave_write()` 时尚未发送的回应被丢弃。
+`leave_write()` 之后到达的握手后 CertificateRequest 无法回应，读操作以 `std::errc::protocol_error` 失败，且不
+发送告警。`leave_read()` 之后，对端的 KeyUpdate、NewSessionTicket 或 `close_notify` 都会成为原始字节：调用方的
+协议必须在对端切换的位置切换。`request_client_certificate()` 要求两个方向都仍在 TLS 中。
+
+`leave_read()` 之后的 TLS 读和 `leave_write()` 之后的 TLS 写抛出 `std::logic_error`；切换前的原始 I/O、重复
+切换，以及该方向有操作进行时切换，同样如此。TLS 1.2 抛出
+`std::system_error(std::errc::operation_not_supported)`，流仍可使用；QUIC 流不适用。`close()` 同样不发送
+`close_notify`。任一方向切换后，`close_gracefully(linger)` 仅在写方向仍在加密时发送 `close_notify`，不等待对端
+的 `close_notify`，并在逗留时间内优雅关闭传输：TCP 传输按 `tcp::stream::close_gracefully` 的方式（FIN，然后
+丢弃输入直到 EOF），自定义传输通过它自己的 `close_gracefully`。任一方向切换后 `detach()` 仍然可用；
+`leave_read()` 之后，其 `unread` 为空。
+
+```cpp
+// 服务端：客户端的 "direct" 命令结束了切换其上行方向的那条记录。
+std::optional<std::vector<std::byte>> record;
+while ((record = co_await secure.read_record()) && !ends_with_direct(*record))
+{
+    forward(*record);
+}
+auto raw = co_await secure.leave_read();   // 客户端的第一批原始字节
+// ……稍后，下行方向的最后一条加密记录，然后是原始字节。
+co_await secure.write_all(direct_block);
+co_await secure.leave_write();
+co_await secure.write_raw(payload);
+```
+
+PACE 不提供导出记录层状态（密码套件、流量密钥和序列号）的替代方案：在流之外继续记录层会把密钥交到调用方手中，
+并重复实现 KeyUpdate、填充和告警处理；而上述两个切换调用让密钥始终留在 PACE 内部。
 
 ## 函数
 

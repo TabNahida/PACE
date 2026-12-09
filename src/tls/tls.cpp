@@ -88,6 +88,25 @@ struct stream::implementation
     std::size_t prefix_offset = 0;
     bool in_handshake = false, reading = false, writing = false, relayed = false;
     bool handed_off = false, local_closed = false, output_busy = false, fatal_output = false, key_limit = false;
+    // leave_read() and leave_write(): the direction carries raw transport bytes. `raw_closed`: shutdown_write() sent
+    // the transport's FIN after leave_write().
+    bool read_left = false, write_left = false, raw_closed = false;
+
+    void require_tls_read() const
+    {
+        if (read_left)
+        {
+            throw std::logic_error("TLS reading was left; use read_raw()");
+        }
+    }
+
+    void require_tls_write() const
+    {
+        if (write_left)
+        {
+            throw std::logic_error("TLS writing was left; use write_raw()");
+        }
+    }
 
     implementation(tcp::stream wire, config settings, std::span<const std::byte> pre_read, role side)
         : socket(std::move(wire))
@@ -211,10 +230,11 @@ struct stream::implementation
     }
 
     // Seal and enqueue on the owning reactor. The gate preserves record order when
-    // a read generates handshake records or an alert while a write is suspended.
-    task<void> send(std::span<const std::byte> data)
+    // a read generates handshake records or an alert while a write is suspended. With `half_close`, sends the
+    // transport's FIN in that order instead (after leave_write()).
+    task<void> send(std::span<const std::byte> data, bool half_close = false)
     {
-        if (data.empty())
+        if (data.empty() && !half_close)
         {
             co_return;
         }
@@ -234,7 +254,14 @@ struct stream::implementation
         output_busy = true;
         try
         {
-            co_await write_all(data);
+            if (half_close)
+            {
+                co_await (socket ? socket->shutdown_write() : transport->shutdown_write());
+            }
+            else
+            {
+                co_await write_all(data);
+            }
         }
         catch (...)
         {
@@ -659,6 +686,7 @@ task<bool> stream::request_client_certificate(client_authentication policy)
     auto& current = state();
     implementation::operation op(current, current.reading);
     current.check(true);
+    current.require_tls_read();
     if (current.mode != role::server)
     {
         throw std::logic_error("only a TLS server requests client certificates");
@@ -797,6 +825,81 @@ task<std::vector<std::byte>> stream::detach_records()
     unread.insert(unread.end(), rest.begin(), rest.end());
     current.clear_prefix();
     co_return unread;
+}
+
+task<std::vector<std::byte>> stream::leave_read()
+{
+    auto& current = state();
+    implementation::operation op(current, current.reading);
+    current.check(true);
+    current.require_tls_read();
+    if (!current.readable.empty() || !current.held.empty())
+    {
+        throw std::logic_error("leaving TLS reads would discard decrypted application data");
+    }
+    // At a record boundary only the session's partial record and the bytes after it are unprocessed.
+    auto unread = current.protocol().leave_read();
+    const auto rest = current.unread_prefix();
+    unread.insert(unread.end(), rest.begin(), rest.end());
+    current.clear_prefix();
+    current.read_left = true;
+    recycle_record_buffer(current.pending);
+    current.input_buffer.reset();
+    current.input_capacity = 0;
+    co_return unread;
+}
+
+task<std::size_t> stream::read_raw(std::span<std::byte> buffer)
+{
+    auto& current = state();
+    implementation::operation op(current, current.reading);
+    current.check();
+    if (!current.read_left)
+    {
+        throw std::logic_error("TLS read_raw() requires leave_read()");
+    }
+    if (buffer.empty())
+    {
+        co_return 0;
+    }
+    if (current.socket)
+    {
+        // Cancellation while parked leaves the input on the socket, as for TLS reads.
+        co_return co_await current.socket->read_interruptible(buffer);
+    }
+    bool waiting_for_input = false;
+    co_return co_await current.transport->read_some(buffer, &waiting_for_input);
+}
+
+task<void> stream::leave_write()
+{
+    auto& current = state();
+    implementation::operation op(current, current.writing);
+    current.check(true);
+    current.require_tls_write();
+    if (current.local_closed)
+    {
+        throw std::logic_error("TLS write direction already closed");
+    }
+    current.protocol().leave_write();
+    current.write_left = true;
+    co_return;
+}
+
+task<void> stream::write_raw(std::span<const std::byte> data)
+{
+    auto& current = state();
+    implementation::operation op(current, current.writing);
+    current.check();
+    if (!current.write_left)
+    {
+        throw std::logic_error("TLS write_raw() requires leave_write()");
+    }
+    if (current.raw_closed && !data.empty())
+    {
+        throw std::system_error(std::make_error_code(std::errc::broken_pipe), "TLS raw write after shutdown_write");
+    }
+    co_await current.send(data);
 }
 
 tcp::stream stream::release_detached_tcp()
@@ -1003,6 +1106,7 @@ task<std::span<const std::byte>> stream::read_view(std::size_t limit, bool relay
     auto& current = state();
     implementation::operation op(current, current.reading, relayed);
     current.check(true);
+    current.require_tls_read();
     if (!limit)
     {
         co_return std::span<const std::byte>{};
@@ -1039,6 +1143,7 @@ task<std::optional<std::vector<std::byte>>> stream::read_record()
     auto& current = state();
     implementation::operation op(current, current.reading);
     current.check(true);
+    current.require_tls_read();
     if (!current.readable.empty())
     {
         throw std::logic_error("TLS record read with unread read_some plaintext");
@@ -1088,6 +1193,7 @@ task<void> stream::write_impl(std::span<const std::byte> data, bool relayed, std
     auto& current = state();
     implementation::operation op(current, current.writing, relayed);
     current.check(true);
+    current.require_tls_write();
     if (current.key_limit)
     {
         throw record_key_exhausted();
@@ -1151,6 +1257,15 @@ task<void> stream::shutdown_write_impl(bool relayed)
     current.check(true);
     try
     {
+        if (current.write_left)
+        {
+            // No close_notify after leaving TLS: the peer reads raw bytes, so end them with the transport's FIN.
+            if (!std::exchange(current.raw_closed, true))
+            {
+                co_await current.send({}, true);
+            }
+            co_return;
+        }
         current.local_closed = true;
         const auto alert = current.protocol().close_notify();
         co_await current.send(alert);
@@ -1189,9 +1304,30 @@ task<void> stream::close_gracefully(std::chrono::milliseconds linger)
                 close();
             }
         );
+        // After leaving TLS in either direction, no close_notify exchange: the write side sends one only while it
+        // still encrypts, and nothing waits for the peer's, since one of the two directions carries raw bytes.
+        const bool left = current.read_left || current.write_left;
         auto alert = current.protocol().close_notify();
         current.local_closed = true;
-        if (linger > std::chrono::milliseconds::zero() && current.duplex() && !alert.empty())
+        if (left)
+        {
+            co_await current.send(alert);
+            const auto remaining = std::max(
+                std::chrono::ceil<std::chrono::milliseconds>(expires - std::chrono::steady_clock::now()),
+                std::chrono::milliseconds::zero()
+            );
+            // A transport whose FIN shutdown_write() already sent just closes below.
+            if (current.socket && !current.raw_closed)
+            {
+                // As a TCP stream closes gracefully: FIN, then discard the peer's input until EOF or the linger.
+                co_await current.socket->close_gracefully(remaining);
+            }
+            else if (!current.raw_closed)
+            {
+                co_await current.transport->shutdown(remaining);
+            }
+        }
+        else if (linger > std::chrono::milliseconds::zero() && current.duplex() && !alert.empty())
         {
             co_await with_task_group(
                 [&](task_group& group) -> task<void>
@@ -1209,7 +1345,7 @@ task<void> stream::close_gracefully(std::chrono::milliseconds linger)
                 co_await current.drain_close_notify();
             }
         }
-        if (current.transport && !timed_out)
+        if (current.transport && !timed_out && !left)
         {
             const auto remaining = std::max(
                 std::chrono::ceil<std::chrono::milliseconds>(expires - std::chrono::steady_clock::now()),

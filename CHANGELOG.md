@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- A TLS 1.3 `tls::stream` leaves TLS one direction at a time, as XTLS Vision does (#56). `leave_read()` stops reading
+  TLS at the record boundary that `read_record()` reached and returns the transport bytes read but not processed;
+  `read_raw(buffer)` then reads the transport. `leave_write()` stops encrypting; `write_raw(data)` then writes to the
+  transport. Each requires no other operation in its own direction, writes nothing, and leaves the other direction
+  in TLS, KeyUpdate included, until it switches too. After `leave_write()` the stream sends no TLS record:
+  `shutdown_write()` sends the transport's FIN, `close_gracefully()` and `close()` no `close_notify`, a requested
+  KeyUpdate goes unanswered and a CertificateRequest fails the read. `close_gracefully()` waits for no
+  `close_notify` after either switch, and `detach()` still works. TLS 1.2 throws
+  `std::system_error(operation_not_supported)`. The record state (suite, secrets, sequence numbers) is not exported.
 - ML-DSA-65 (FIPS 204) signatures in `pace::crypto` (`<pace/crypto/mldsa.hpp>`, #57), for REALITY's optional
   post-quantum server proof. `mldsa65_public(seed)` returns the 1952-byte public key of a 32-byte key generation
   seed, `mldsa65_sign(seed, message, context = {})` a 3309-byte deterministic signature (pure mode, zero randomness,

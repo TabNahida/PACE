@@ -686,6 +686,66 @@ while ((record = co_await secure.read_record()) && !is_switch(*record))
 auto [socket, unread] = co_await secure.detach();
 ```
 
+### Leaving TLS one direction at a time
+
+XTLS Vision switches each direction on its own: the reader goes raw after the peer's "direct" command at the end of
+a record, while the writer may still send one more encrypted record before it, too, writes raw. On a server the read
+side usually switches first. A TLS 1.3 stream over TCP or a custom transport does this with four calls:
+
+```cpp
+task<std::vector<std::byte>> leave_read();
+task<std::size_t> read_raw(std::span<std::byte> buffer);
+task<void> leave_write();
+task<void> write_raw(std::span<const std::byte> data);
+```
+
+`leave_read()` requires a completed handshake, no other read and no decrypted plaintext still unread. As for
+`detach()`, read with `read_record()` from the point where the peer may switch. It writes nothing and returns every
+byte read from the transport that TLS has not processed, in wire order: the start of the peer's raw bytes. Use them
+before `read_raw()`, which reads the transport as its own `read_some` does and returns 0 at end of stream. Over TCP,
+a `read_raw()` cancelled while it waits can be retried without losing data.
+
+`leave_write()` requires a completed handshake, no other write and no `close_notify` sent. It writes nothing, and
+`write_raw()` then writes every byte straight to the transport, after any record a read already queued. After it
+the stream never sends a TLS record again: `shutdown_write()` half-closes the transport (TCP FIN) instead of
+sending `close_notify`, after which `write_raw()` throws `std::system_error(std::errc::broken_pipe)`.
+
+Until it is left, a direction works as before, also while the other one carries raw bytes: one read and one write
+can still overlap, and either switch can happen while the other direction has an operation in flight. A KeyUpdate
+the peer requested is answered before the next encrypted record, as usual. Once the write side has left, no answer
+is sent: it is only owed before another application record, so a requested KeyUpdate that arrives later is
+processed without one, and one owed at `leave_write()` is dropped. A post-handshake CertificateRequest that arrives
+after `leave_write()` cannot be answered and fails the read with `std::errc::protocol_error`, without an alert.
+After `leave_read()` the peer's KeyUpdate, NewSessionTicket or `close_notify` would be raw bytes: the caller's
+protocol must switch where the peer does. `request_client_certificate()` needs both directions in TLS.
+
+TLS reads after `leave_read()` and TLS writes after `leave_write()` throw `std::logic_error`, as do raw I/O before
+the switch, a second switch, or a switch while an operation in that direction is pending. TLS 1.2 throws
+`std::system_error(std::errc::operation_not_supported)` and leaves the stream usable; QUIC streams do not apply.
+`close()` sends no `close_notify` either. After either switch, `close_gracefully(linger)` sends `close_notify` only
+if the write side still encrypts, waits for no `close_notify` from the peer, and closes the transport gracefully
+within the linger: a TCP transport as `tcp::stream::close_gracefully` does (FIN, then discard input until EOF), a
+custom one through its own `close_gracefully`. `detach()` also works after either switch; after `leave_read()` its
+`unread` is empty.
+
+```cpp
+// Server: the client's "direct" command ends the record that switches its upload.
+std::optional<std::vector<std::byte>> record;
+while ((record = co_await secure.read_record()) && !ends_with_direct(*record))
+{
+    forward(*record);
+}
+auto raw = co_await secure.leave_read();   // the client's first raw bytes
+// ...later, the last encrypted record of the download, then raw bytes.
+co_await secure.write_all(direct_block);
+co_await secure.leave_write();
+co_await secure.write_raw(payload);
+```
+
+PACE does not export the record state instead (cipher suite, traffic secrets and sequence numbers): continuing the
+record layer outside the stream would put secrets in the caller's hands and duplicate its KeyUpdate, padding and
+alert handling, while the two switches above keep the keys inside PACE.
+
 ## Functions
 
 ```cpp

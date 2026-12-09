@@ -91,6 +91,13 @@ public:
 private:
     friend class stream;
     [[nodiscard]] bool early_data_offered() const noexcept;
+    // Leave the record layer one direction at a time (tls::stream::leave_read() and leave_write()). TLS 1.3 only:
+    // TLS 1.2 throws std::system_error(operation_not_supported). leave_read() returns the buffered ciphertext; later
+    // receives throw std::logic_error. After leave_write() the session produces no record: writes throw
+    // std::logic_error, close_notify() returns nothing, a requested KeyUpdate is not answered and a post-handshake
+    // CertificateRequest, which could not be answered, fails the session without an alert.
+    [[nodiscard]] std::vector<std::byte> leave_read();
+    void leave_write();
 
     struct record_input
     {

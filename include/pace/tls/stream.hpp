@@ -41,6 +41,7 @@ public:
     virtual bool supports_concurrent_io() const noexcept = 0;
     virtual task<std::size_t> read_some(std::span<std::byte>, bool* waiting_for_input) = 0;
     virtual task<void> write_all(std::span<const std::byte>) = 0;
+    virtual task<void> shutdown_write() = 0;
     virtual task<void> shutdown(std::chrono::milliseconds) = 0;
     virtual void close() noexcept = 0;
 };
@@ -119,6 +120,11 @@ public:
     task<void> write_all(std::span<const std::byte> bytes) override
     {
         return transport_.write_all(bytes);
+    }
+
+    task<void> shutdown_write() override
+    {
+        return transport_.shutdown_write();
     }
 
     task<void> shutdown(std::chrono::milliseconds timeout) override
@@ -312,20 +318,25 @@ public:
     task<void> write_all(std::span<const std::byte> data);
     /// Sends close_notify and leaves the connection open for reading: the peer reads end of stream, and read_some
     /// keeps returning its data until its own close_notify. Writing afterwards fails. Requires a completed
-    /// handshake and an idle write direction; throws std::system_error(protocol_error) on a TLS failure.
+    /// handshake and an idle write direction; throws std::system_error(protocol_error) on a TLS failure. After
+    /// leave_write() it half-closes the transport instead (TCP FIN), and write_raw() then throws
+    /// std::system_error(broken_pipe).
     task<void> shutdown_write();
 
     /// Exchange close_notify cooperatively, waiting at most `linger` for the peer's, then close; closes on
     /// cancellation and errors too. Reaching the linger closes normally, without promising peer receipt; a zero
     /// linger sends close_notify without waiting, and a negative one throws std::invalid_argument before anything is
     /// sent. Requires a completed handshake and no other active operation. A generic transport with
-    /// close_gracefully(std::chrono::milliseconds) is closed that way with the linger left.
+    /// close_gracefully(std::chrono::milliseconds) is closed that way with the linger left. After leave_read() or
+    /// leave_write(), it sends close_notify only while the write direction still encrypts, waits for none, and closes
+    /// the transport gracefully within the linger (a TCP transport as tcp::stream::close_gracefully does).
     task<void> close_gracefully(std::chrono::milliseconds linger = std::chrono::milliseconds(100));
 
     /// Leaves TLS at a record boundary without close_notify. Requires a completed handshake, no other operation and
     /// no unread decrypted plaintext. Writes nothing (a KeyUpdate response the peer requested is not sent: no
     /// application record follows), then returns the transport and the bytes read from it that TLS has not
-    /// processed. The stream becomes moved-from.
+    /// processed. The stream becomes moved-from. After leave_read() or leave_write() it also works; after leave_read()
+    /// `unread` is empty, since leave_read() returned those bytes.
     /// Transport must match the type passed at construction.
     template <byte_stream Transport = tcp::stream>
     task<detached_transport<Transport>> detach()
@@ -351,6 +362,25 @@ public:
             co_return detached_transport<Transport>{model.release(), std::move(unread)};
         }
     }
+
+    /// Leaves TLS for reading at a record boundary, while the write direction keeps encrypting: for protocols such as
+    /// XTLS Vision that switch one direction at a time. Requires a completed TLS 1.3 handshake, no other read and no
+    /// unread decrypted plaintext (use read_record() from where the peer may switch). Writes nothing and returns every
+    /// byte read from the transport that TLS has not processed, in wire order; later reads use read_raw(), and TLS
+    /// reads throw std::logic_error. TLS 1.2 throws std::system_error(operation_not_supported).
+    task<std::vector<std::byte>> leave_read();
+    /// After leave_read(): reads transport bytes, as the transport's read_some does; 0 means end of stream. A read
+    /// cancelled while it waits for input leaves the stream usable.
+    task<std::size_t> read_raw(std::span<std::byte> buffer);
+    /// Stops encrypting at a record boundary, while the read direction keeps decrypting. Requires a completed TLS 1.3
+    /// handshake, no other write and no close_notify sent. Writes nothing (not even a KeyUpdate response the peer
+    /// requested); later writes use write_raw() and TLS writes throw std::logic_error. Afterwards the stream never
+    /// sends a TLS record: shutdown_write() half-closes the transport, close_gracefully() sends no close_notify, and
+    /// a post-handshake CertificateRequest fails the read. TLS 1.2 throws std::system_error(operation_not_supported).
+    task<void> leave_write();
+    /// After leave_write(): writes every byte straight to the transport, in order after any record already queued.
+    /// Failure closes the stream.
+    task<void> write_raw(std::span<const std::byte> data);
 
     /// Closes or resets the transport immediately, cancelling waits, without close_notify. Keep the object alive
     /// until suspended operations finish.
