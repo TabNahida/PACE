@@ -362,11 +362,21 @@ of one key and must be passed again to verify; it is at most 255 bytes, and a lo
 not 3309 bytes, a context longer than 255 bytes or a signature that does not verify. A provider failure throws
 `std::runtime_error`.
 
+Each `mldsa65_sign` call derives the key from the seed again, adding the cost of a key generation to every
+signature; the API keeps no key object. Signing is deterministic only. FIPS 204 recommends its hedged variant (fresh randomness
+mixed in) where fault attacks on the signer are a concern, because a deterministic signer that is made to fault
+while signing the same message twice can leak its key; use these functions where an interoperable deterministic
+signature is required, as with REALITY.
+
 All three providers compute the same results. OpenSSL imports the seed with `OSSL_PKEY_PARAM_ML_DSA_SEED` and signs
-with `OSSL_SIGNATURE_PARAM_DETERMINISTIC`. AWS-LC's EVP interface signs ML-DSA only with fresh randomness, so with
-AWS-LC PACE signs through the FIPS 204 internal signing function that AWS-LC's ML-DSA module exports
-(`ml_dsa_65_sign_internal`), with the pure-mode message prefix and zero randomness; key import and verification use
-its EVP interface.
+with `OSSL_SIGNATURE_PARAM_DETERMINISTIC`; if the provider that implements ML-DSA-65 cannot take that parameter, or
+the context string, signing (and verifying with a context) throws `std::system_error(operation_not_supported)`
+instead of silently signing with randomness or without the context. AWS-LC's EVP interface signs ML-DSA only with
+fresh randomness, so with AWS-LC `mldsa65_sign` reads the expanded private key from the EVP key and signs through
+the FIPS 204 internal signing function that AWS-LC's ML-DSA module exports but does not declare in its installed
+headers (`ml_dsa_65_sign_internal`), with the pure-mode message prefix and zero randomness. PACE checks AWS-LC's API
+version when it builds and refuses one whose declaration it has not checked. `mldsa65_public` and `mldsa65_verify`
+use only the EVP interface.
 
 ## Legacy interoperability
 

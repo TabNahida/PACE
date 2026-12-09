@@ -777,7 +777,7 @@ TEST_CASE("Wycheproof X25519, ECDH, signatures, HMAC, HKDF and ML-DSA-65")
     }
     CHECK(counts["ed25519raw"] == 30);
     CHECK(counts["mldsa65sign"] == 84);
-    CHECK(counts["mldsa65verify"] == 37);
+    CHECK(counts["mldsa65verify"] == 46);
     for (const char* kind :
          {"x25519",
           "ecdh256",

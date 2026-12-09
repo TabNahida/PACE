@@ -6,7 +6,10 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <initializer_list>
 #include <stdexcept>
+#include <string>
+#include <system_error>
 
 #include <openssl/err.h>
 #include <openssl/evp.h>
@@ -16,11 +19,14 @@
 
 #ifdef OPENSSL_IS_AWSLC
 // AWS-LC's EVP interface signs ML-DSA only with fresh randomness. Its ML-DSA module exports the FIPS 204
-// internal functions (crypto/fipsmodule/ml_dsa/ml_dsa.h, not installed); deterministic signing is
-// ML-DSA.Sign_internal with rnd = 0^32 and the pure-mode prefix 0 || |ctx| || ctx (FIPS 204 algorithm 2).
+// internal signing function, declared in crypto/fipsmodule/ml_dsa/ml_dsa.h (not installed); deterministic signing
+// is ML-DSA.Sign_internal with rnd = 0^32 and the pure-mode prefix 0 || |ctx| || ctx (FIPS 204 algorithm 2).
+// The declaration below matches lines 133-137 of that header in AWS-LC 5.12.0 (API version 37).
+#if AWSLC_API_VERSION != 37
+#error "New AWS-LC API version: recheck ml_dsa_65_sign_internal against crypto/fipsmodule/ml_dsa/ml_dsa.h"
+#endif
 extern "C"
 {
-    OPENSSL_EXPORT int ml_dsa_65_keypair_internal(uint8_t* public_key, uint8_t* private_key, const uint8_t* seed);
     OPENSSL_EXPORT int ml_dsa_65_sign_internal(
         const uint8_t* private_key,
         uint8_t* sig,
@@ -83,6 +89,26 @@ key_ptr seed_key(std::span<const std::byte, 32> seed)
     return owned(key);
 #endif
 }
+
+#ifndef OPENSSL_IS_AWSLC
+// Providers ignore parameters they do not know. Refuse one that cannot take these rather than sign with fresh
+// randomness or sign and verify without the context.
+void require_settable(EVP_PKEY_CTX* ctx, std::initializer_list<const char*> names)
+{
+    const OSSL_PARAM* settable = EVP_PKEY_CTX_settable_params(ctx);
+    for (const char* name : names)
+    {
+        if (settable == nullptr || OSSL_PARAM_locate_const(settable, name) == nullptr)
+        {
+            ERR_clear_error();
+            throw std::system_error(
+                std::make_error_code(std::errc::operation_not_supported),
+                std::string("the ML-DSA-65 provider does not support the parameter ") + name
+            );
+        }
+    }
+}
+#endif
 } // namespace
 
 std::vector<std::byte> mldsa65_public(std::span<const std::byte, 32> seed)
@@ -104,10 +130,15 @@ std::vector<std::byte> mldsa65_sign(std::span<const std::byte, 32> seed, bytes m
     buffer output(signature_size);
     std::size_t size = 0;
 #ifdef OPENSSL_IS_AWSLC
-    std::array<std::byte, public_key_size> public_key{};
+    // The raw private key of an AWS-LC ML-DSA key is the expanded FIPS 204 encoding.
     std::array<std::byte, private_key_size> private_key{};
     const cleanse wipe(private_key);
-    openssl::check(ml_dsa_65_keypair_internal(raw(public_key.data()), raw(private_key.data()), raw(seed.data())));
+    {
+        const auto key = seed_key(seed);
+        auto private_size = private_key.size();
+        openssl::check(EVP_PKEY_get_raw_private_key(key.get(), raw(private_key.data()), &private_size));
+        openssl::check(private_size == private_key_size);
+    }
     std::array<std::byte, 2 + max_context_size> prefix{};
     prefix[1] = static_cast<std::byte>(context.size());
     std::ranges::copy(context, prefix.begin() + 2);
@@ -135,7 +166,9 @@ std::vector<std::byte> mldsa65_sign(std::span<const std::byte, 32> seed, bytes m
         ),
         OSSL_PARAM_construct_end()
     };
-    openssl::check(EVP_DigestSignInit_ex(ctx.get(), nullptr, nullptr, nullptr, nullptr, key.get(), params));
+    EVP_PKEY_CTX* key_ctx = nullptr;
+    openssl::check(EVP_DigestSignInit_ex(ctx.get(), &key_ctx, nullptr, nullptr, nullptr, key.get(), params));
+    require_settable(key_ctx, {OSSL_SIGNATURE_PARAM_DETERMINISTIC, OSSL_SIGNATURE_PARAM_CONTEXT_STRING});
     size = output.size();
     openssl::check(EVP_DigestSign(ctx.get(), raw(output.data()), &size, openssl::data(message), message.size()));
 #endif
@@ -169,7 +202,12 @@ bool mldsa65_verify(bytes public_key, bytes message, bytes signature, bytes cont
         ),
         OSSL_PARAM_construct_end()
     };
-    openssl::check(EVP_DigestVerifyInit_ex(ctx.get(), nullptr, nullptr, nullptr, nullptr, key.get(), params));
+    EVP_PKEY_CTX* key_ctx = nullptr;
+    openssl::check(EVP_DigestVerifyInit_ex(ctx.get(), &key_ctx, nullptr, nullptr, nullptr, key.get(), params));
+    if (!context.empty())
+    {
+        require_settable(key_ctx, {OSSL_SIGNATURE_PARAM_CONTEXT_STRING});
+    }
 #endif
     const bool valid =
         EVP_DigestVerify(ctx.get(), raw(signature.data()), signature.size(), openssl::data(message), message.size())

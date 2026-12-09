@@ -15,6 +15,7 @@
 #include <utility>
 
 #include <openssl/crypto.h>
+#include <openssl/err.h>
 
 #ifdef __APPLE__
 #include <sys/mman.h>
@@ -751,6 +752,7 @@ TEST_CASE("ML-DSA-65 keys, deterministic signatures and contexts match Go's cryp
     }
     const auto key = bytes(seed).first<32>();
     const auto context = as_bytes("PACE ML-DSA test");
+    ERR_clear_error();
     const auto public_key = mldsa65_public(key);
     REQUIRE(public_key.size() == 1952);
     CHECK(digest(hash::sha256, public_key) == hex("d666806e11cee19a7c989f7445f90dd419cf4d2d51db8c0fdb4c0f0a542238c9"));
@@ -805,6 +807,7 @@ TEST_CASE("ML-DSA-65 keys, deterministic signatures and contexts match Go's cryp
     CHECK_THROWS_AS((void)mldsa65_sign(key, message, too_long), std::length_error);
     CHECK_FALSE(mldsa65_verify(public_key, {}, longest_signature, too_long));
     // The failures above leave nothing in the provider's error queue for later operations.
+    CHECK(ERR_peek_error() == 0);
     CHECK(mldsa65_verify(public_key, message, plain));
 }
 

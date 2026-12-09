@@ -1,4 +1,4 @@
-<!-- source-hash: bdf2e3577420 -->
+<!-- source-hash: c563d75791e8 -->
 # 密码学
 
 [English](README.md) · [参考](../README.zh.md)
@@ -330,10 +330,17 @@ ML-DSA-65 是 FIPS 204 规定的后量子签名，例如 REALITY 可选的 `mlds
 `mldsa65_sign` 抛出 `std::length_error`。公钥不是 1952 字节、签名不是 3309 字节、上下文超过 255 字节或签名验证失败时，
 `mldsa65_verify` 返回 `false`。提供方失败时抛出 `std::runtime_error`。
 
+每次调用 `mldsa65_sign` 都会从种子重新推导密钥，每次签名都额外付出一次密钥生成的开销；API 不保留密钥对象。签名只有确定性变体。在签名方可能
+遭受故障攻击的场景中，FIPS 204 推荐使用混入新随机数的对冲（hedged）变体，因为确定性签名方若在对同一消息两次签名时被诱发
+故障，可能泄露密钥；请在需要可互操作的确定性签名时（例如 REALITY）使用这些函数。
+
 三个提供方的计算结果相同。OpenSSL 通过 `OSSL_PKEY_PARAM_ML_DSA_SEED` 导入种子，并通过
-`OSSL_SIGNATURE_PARAM_DETERMINISTIC` 签名。AWS-LC 的 EVP 接口只能用新生成的随机数对 ML-DSA 签名，因此使用 AWS-LC
-时，PACE 通过 AWS-LC 的 ML-DSA 模块导出的 FIPS 204 内部签名函数（`ml_dsa_65_sign_internal`）签名，传入纯模式的消息
-前缀和零随机数；导入密钥和验证使用它的 EVP 接口。
+`OSSL_SIGNATURE_PARAM_DETERMINISTIC` 签名；如果实现 ML-DSA-65 的提供方不接受该参数或上下文字符串，签名（以及带上下文的
+验证）会抛出 `std::system_error(operation_not_supported)`，而不会悄悄地使用随机数签名或忽略上下文。AWS-LC 的 EVP 接口
+只能用新生成的随机数对 ML-DSA 签名，因此使用 AWS-LC 时，`mldsa65_sign` 从 EVP 密钥读取展开后的私钥，再通过 AWS-LC 的
+ML-DSA 模块导出但未在安装的头文件中声明的 FIPS 204 内部签名函数（`ml_dsa_65_sign_internal`）签名，传入纯模式的消息前缀和
+零随机数。PACE 在构建时检查 AWS-LC 的 API 版本，拒绝尚未核对过该声明的版本。`mldsa65_public` 和 `mldsa65_verify` 只使用
+EVP 接口。
 
 ## 旧协议互操作
 

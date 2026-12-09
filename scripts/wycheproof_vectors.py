@@ -12,8 +12,8 @@ and raw Ed25519 public keys outside the prime-order subgroup.
 
 ML-DSA-65 signing cases follow an "mldsa65seed" line (seed, SHA-256 of the public key) and carry the
 SHA-256 of the deterministic signature; cases that sign mu, use a random rnd or a seed of the wrong
-length are left out. Verification cases follow an "mldsa65public" line; the bulk arithmetic cases
-(MLDSA_BULK) are left out to keep the file small.
+length are left out. Verification cases follow an "mldsa65public" line; of the bulk arithmetic cases
+(MLDSA_BULK) only the first few of each flag are kept, to keep the file small.
 """
 
 import hashlib
@@ -23,8 +23,10 @@ import sys
 
 COMMIT = "65ca494727a52944c204441c860b039e6786b99b"
 CURVES = {"secp256r1": "06082a8648ce3d030107", "secp384r1": "06052b81040022"}
-# ML-DSA verification cases that come in bulk and exercise the provider's arithmetic, not PACE's use of it.
+# ML-DSA verification cases that come in bulk and exercise the provider's arithmetic, not PACE's use of it;
+# only the first MLDSA_BULK_KEPT of each such flag are kept.
 MLDSA_BULK = {"ManySteps", "BoundaryCondition", "InfinityNormViolation"}
+MLDSA_BULK_KEPT = 3
 
 
 def der_items(data, offset=0):
@@ -138,9 +140,13 @@ def main(source, output):
             f"mldsa65sign {t['tcId']} {t['result']} {field(t['msg'])} {field(t.get('ctx', ''))} {signature_hash}"
         )
     current = None
+    kept = {flag: 0 for flag in MLDSA_BULK}
     for group, t in cases("mldsa_65_verify_test"):
-        if MLDSA_BULK.intersection(t["flags"]):
+        bulk = MLDSA_BULK.intersection(t["flags"])
+        if any(kept[flag] >= MLDSA_BULK_KEPT for flag in bulk):
             continue
+        for flag in bulk:
+            kept[flag] += 1
         if group["publicKey"] != current:
             current = group["publicKey"]
             lines.append(f"mldsa65public {current}")  # The key for the verification cases that follow.
