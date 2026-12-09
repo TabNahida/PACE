@@ -63,12 +63,15 @@ struct sync_access
     /// Queues `handle` on `owner` when its thread runs here; otherwise nothing runs the context now, and the
     /// suspended frame is destroyed with it. Terminates if the ready queue cannot grow.
     static void wake(io_context& owner, std::coroutine_handle<> handle) noexcept;
+    /// Whether this thread may use an object of `owner`: it runs `owner`, or no thread does.
+    static bool on_owner(const io_context& owner) noexcept;
 };
 
 /// A FIFO mutex for coroutines on one io_context. lock() completes with the mutex held; unlock() hands it to the
 /// oldest waiter, whose resumption is queued on the context, never run inline. A waiter cancelled while queued
 /// leaves the queue and throws its token's error; waiters throw operation_canceled once the context stops. Use it
-/// on the owning context's thread only (or while no thread runs the context); it is not thread-safe.
+/// on the owning context's thread only (or while no thread runs the context); it is not thread-safe, and a call from
+/// another thread while the context runs is undefined (a waiter it should wake may never resume).
 class async_mutex
 {
 public:
@@ -175,7 +178,7 @@ private:
 
 /// The awaiter of async_mutex::lock(): await once, immediately, on the owning context. Opaque: only co_await on it
 /// is supported.
-class [[nodiscard]] async_mutex::lock_awaiter : public sync_access::waiter
+class [[nodiscard]] async_mutex::lock_awaiter : private sync_access::waiter
 {
 public:
     explicit lock_awaiter(async_mutex& mutex) noexcept
@@ -254,7 +257,8 @@ inline async_mutex::scoped_lock_awaiter async_mutex::scoped_lock() noexcept
 /// An auto-reset event for one waiting coroutine on one io_context. set() wakes the waiter, through the context's
 /// queue and never inline, or is remembered until the next wait() consumes it. A wait cancelled before it is woken
 /// throws its token's error; it throws operation_canceled once the context stops. Use it on the owning context's
-/// thread only (or while no thread runs the context); it is not thread-safe.
+/// thread only (or while no thread runs the context); it is not thread-safe, and a call from another thread while the
+/// context runs is undefined (the waiter may never resume).
 class async_event
 {
 public:
@@ -272,8 +276,9 @@ public:
     async_event& operator=(const async_event&) = delete;
 
     /// co_await: completes once the event is set, consuming the signal. Throws std::logic_error off the owning
-    /// context or while another wait is pending, operation_canceled once it stopped, and, if it must wait, the
-    /// token's error when cancelled before it runs again; a signal that woke it by then is kept for the next wait.
+    /// context or while another wait is pending (one that set() woke counts until it runs), operation_canceled once
+    /// it stopped, and, if it must wait, the token's error when cancelled before it runs again; a signal that woke it
+    /// by then is kept for the next wait.
     [[nodiscard]] wait_awaiter wait() noexcept;
     /// Wakes the waiter, or sets the event for the next wait(); setting a set event changes nothing.
     void set() noexcept;
@@ -295,7 +300,7 @@ private:
 
 /// The awaiter of async_event::wait(): await once, immediately, on the owning context. Opaque: only co_await on it
 /// is supported.
-class [[nodiscard]] async_event::wait_awaiter : public sync_access::waiter
+class [[nodiscard]] async_event::wait_awaiter : private sync_access::waiter
 {
 public:
     explicit wait_awaiter(async_event& event) noexcept

@@ -162,7 +162,7 @@ event.wait();`), so a stale signal costs one extra check and a missed one cannot
 | Member | Behaviour |
 |:--|:--|
 | `async_event(owner)` | An event that is not set. Allocates nothing. |
-| `co_await wait()` | Completes at once, without suspending, if the event is set, and clears it. Otherwise it suspends until `set()`. Throws `std::logic_error` on a thread that does not run `owner` or while another `wait()` is pending, `operation_canceled` once `owner` stopped (even for a set event), and, for a task that waits, the task token's error when it is cancelled first. |
+| `co_await wait()` | Completes at once, without suspending, if the event is set, and clears it. Otherwise it suspends until `set()`. Throws `std::logic_error` on a thread that does not run `owner` or while another `wait()` is pending (one that `set()` woke counts until it runs), `operation_canceled` once `owner` stopped (even for a set event), and, for a task that waits, the task token's error when it is cancelled first. |
 | `set()` | Wakes the pending `wait()`, whose resumption is queued on `owner` and never runs inside `set()`, or sets the event for the next `wait()`. Setting a set event changes nothing: two sets before a wait are one signal. |
 | `~async_event()` | Resumes a pending waiter with `operation_canceled`, one that `set()` already woke but that has not run yet included. |
 
@@ -217,7 +217,7 @@ private:
 
 | Error | When |
 |:--|:--|
-| `std::logic_error` | `lock()`, `scoped_lock()` or `wait()` awaited on a thread that does not run the owner; a second `wait()` while one is pending |
+| `std::logic_error` | `lock()`, `scoped_lock()` or `wait()` awaited on a thread that does not run the owner; a second `wait()` while one is pending or woken but not yet running |
 | `std::system_error`, `operation_canceled` | The owner stopped (a wait in progress, or one started afterwards); a waiting task's token was cancelled; the mutex or event was destroyed while the task waited |
 | `std::system_error`, `timed_out` | A waiting task's deadline passed |
 
@@ -233,16 +233,19 @@ context's ready queue cannot grow to queue a waiter's resumption.
 | `try_lock()`, `unlock()`, `set()`, `guard` members, destructors | the owner's thread, or any thread while no thread runs the owner |
 
 Neither type is thread-safe: they have no internal lock, and the owner's single thread is what makes them correct.
-Debug builds assert that the non-awaiting members run on the owner's thread or on a thread that runs no context.
+A call from another thread while the owner runs is undefined: among other things, the resumption of the waiter it
+should wake is dropped, and that task never runs again. Debug builds assert that the non-awaiting members run on
+the owner's thread or while no thread runs the owner.
 To wake a task from another thread, send it a value through a [`channel`](cross-context.md#channel), or
 [`post`](io-context.md) a callback to the owner that calls `set()`.
 
 ## Lifetime and ownership
 
-- **Waiters live in their own frames.** The queue links the awaiters in the waiting coroutines' frames; waiting
-  allocates nothing for the mutex or the event. A task whose token can be cancelled registers with the owner's
-  `on_cancel` while it waits, as every runtime wait does, and each mutex or event that ever had a waiter keeps one
-  registration that the owner's stop triggers.
+- **Waiters live in their own frames.** The queue links the awaiters in the waiting coroutines' frames; the queue
+  itself allocates nothing. A task whose token can be cancelled (every `task_group` child, every task under a
+  deadline) registers with the owner's `on_cancel` while it waits, as every runtime wait does, and that
+  registration allocates; it also delivers the owner's stop. For waiters without such a token, a mutex or event
+  registers once, the first time one waits, and keeps that registration for the owner's stop until it is destroyed.
 - **The object must outlive its users.** A task that holds the mutex, or a guard, must not outlive it. Destroying a
   mutex or an event with waiters is allowed: they resume with `operation_canceled`.
 - **A context that is destroyed takes its waiters with it.** A frame destroyed while it waits (its context is torn

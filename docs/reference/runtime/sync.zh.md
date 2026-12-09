@@ -1,4 +1,4 @@
-<!-- source-hash: c0282d58ab3a -->
+<!-- source-hash: af2f219b4d90 -->
 # 同步
 
 [English](sync.md) · [运行时](README.zh.md)
@@ -158,7 +158,7 @@ public:
 | 成员 | 行为 |
 |:--|:--|
 | `async_event(owner)` | 一个未置位的事件。不分配内存。 |
-| `co_await wait()` | 若事件已置位，立即完成（不挂起）并清除它。否则挂起直到 `set()`。在不运行 `owner` 的线程上或已有另一个 `wait()` 挂起时抛出 `std::logic_error`；`owner` 停止后抛出 `operation_canceled`（事件已置位也一样）；对于需要等待的 task，若它先被取消，则抛出 task token 的错误。 |
+| `co_await wait()` | 若事件已置位，立即完成（不挂起）并清除它。否则挂起直到 `set()`。在不运行 `owner` 的线程上或已有另一个 `wait()` 挂起（已被 `set()` 唤醒但尚未运行的也算）时抛出 `std::logic_error`；`owner` 停止后抛出 `operation_canceled`（事件已置位也一样）；对于需要等待的 task，若它先被取消，则抛出 task token 的错误。 |
 | `set()` | 唤醒挂起的 `wait()`，其恢复排入 `owner` 的队列，绝不在 `set()` 内部运行；或者为下一次 `wait()` 置位事件。对已置位的事件再次置位不改变任何东西：等待之前的两次置位只算一个信号。 |
 | `~async_event()` | 以 `operation_canceled` 恢复挂起的等待者，包括已被 `set()` 唤醒但尚未运行的那个。 |
 
@@ -212,7 +212,7 @@ private:
 
 | 错误 | 时机 |
 |:--|:--|
-| `std::logic_error` | 在不运行 owner 的线程上 await `lock()`、`scoped_lock()` 或 `wait()`；已有一个 `wait()` 挂起时再次 `wait()` |
+| `std::logic_error` | 在不运行 owner 的线程上 await `lock()`、`scoped_lock()` 或 `wait()`；已有一个 `wait()` 挂起、或已被唤醒但尚未运行时再次 `wait()` |
 | `std::system_error`，`operation_canceled` | owner 已停止（进行中的等待，或之后开始的等待）；等待中的 task 的 token 被取消；task 等待期间互斥锁或事件被销毁 |
 | `std::system_error`，`timed_out` | 等待中的 task 的截止时间已过 |
 
@@ -227,15 +227,17 @@ private:
 | `co_await lock()`、`co_await scoped_lock()`、`co_await wait()` | owner 线程上的协程 |
 | `try_lock()`、`unlock()`、`set()`、`guard` 的成员、析构函数 | owner 的线程；或在没有线程运行 owner 时的任意线程 |
 
-两种类型都不是线程安全的：它们没有内部锁，正确性来自 owner 的单一线程。调试构建会断言非等待成员运行在 owner 的线程
-或不运行任何 context 的线程上。要从另一个线程唤醒 task，请通过 [`channel`](cross-context.zh.md#channel) 给它发送一个值，
+两种类型都不是线程安全的：它们没有内部锁，正确性来自 owner 的单一线程。在 owner 运行期间从另一个线程调用是未定义
+行为：其后果之一是本应唤醒的等待者的恢复被丢弃，该 task 再也不会运行。调试构建会断言非等待成员运行在 owner 的线程上，
+或运行在没有线程运行 owner 的时候。要从另一个线程唤醒 task，请通过 [`channel`](cross-context.zh.md#channel) 给它发送一个值，
 或向 owner [`post`](io-context.zh.md) 一个调用 `set()` 的回调。
 
 ## 生命周期与所有权
 
-- **等待者位于它们自己的帧中。** 队列链接的是等待协程帧中的 awaiter；等待不会为互斥锁或事件分配内存。token 可被
-  取消的 task 在等待期间向 owner 的 `on_cancel` 注册，与每个运行时等待相同；每个曾经有过等待者的互斥锁或事件会保留
-  一个由 owner 停止触发的注册。
+- **等待者位于它们自己的帧中。** 队列链接的是等待协程帧中的 awaiter；队列本身不分配内存。token 可被取消的 task
+  （每个 `task_group` 子任务、每个带截止时间的 task）在等待期间向 owner 的 `on_cancel` 注册，与每个运行时等待相同，
+  这次注册会分配内存；它也传递 owner 的停止。对于没有这种 token 的等待者，互斥锁或事件在第一次有这样的等待者时注册
+  一次，并保留这个用于 owner 停止的注册，直到自身被销毁。
 - **对象要比它的使用者活得久。** 持有互斥锁的 task 或 guard 不能比互斥锁活得更久。销毁有等待者的互斥锁或事件是允许
   的：等待者以 `operation_canceled` 恢复。
 - **被销毁的 context 带走它的等待者。** 在等待中被销毁的帧（它的 context 被拆除而没有恢复它）会离开队列；已被交予

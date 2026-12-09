@@ -18,6 +18,7 @@ namespace pace
 {
 struct scheduler_access;
 struct remote_access;
+struct sync_access;
 class runtime;
 
 namespace detail
@@ -507,6 +508,7 @@ private:
     friend struct socket_completion_access;
     friend struct scheduler_access;
     friend struct remote_access;
+    friend struct sync_access;
     void run_loop();
     void cancel_wait(io_awaiter&, std::error_code);
     void cancel_wait(timer_awaiter&, std::error_code);

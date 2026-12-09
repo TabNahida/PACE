@@ -3,12 +3,16 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <coroutine>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <random>
 #include <span>
 #include <stdexcept>
 #include <system_error>
+#include <thread>
 #include <vector>
 
 using namespace std::chrono_literals;
@@ -264,12 +268,43 @@ TEST_CASE("async_mutex waiters cancelled while queued leave the queue")
             CHECK(mutex.try_lock());
             mutex.unlock();
 
-            // A token that is already cancelled fails a lock() that would wait, and takes a free mutex.
+            // A token cancelled inside the task, before lock(): a lock() that would wait fails without queuing...
             pace::cancellation_source cancelled;
-            cancelled.request_cancellation();
+            const auto cancelled_token = cancelled.token();
             REQUIRE(mutex.try_lock());
-            auto refused = pace::with_cancellation(cancelled.token(), [&]() -> task<void> { co_await mutex.lock(); });
+            bool passed = false;
+            auto refused = pace::with_cancellation(
+                cancelled_token,
+                [&]() -> task<void>
+                {
+                    cancelled.request_cancellation();
+                    co_await mutex.lock();
+                    passed = true;
+                }
+            );
             CHECK(co_await failure_of(std::move(refused)) == std::errc::operation_canceled);
+            CHECK_FALSE(passed);
+            mutex.unlock();
+            CHECK(mutex.try_lock()); // nothing was left queued
+            mutex.unlock();
+
+            // ...and a free mutex is still taken, like any operation that completes without suspending.
+            pace::cancellation_source later;
+            const auto later_token = later.token();
+            bool took = false;
+            auto free_take = pace::with_cancellation(
+                later_token,
+                [&]() -> task<void>
+                {
+                    later.request_cancellation();
+                    co_await mutex.lock();
+                    took = true;
+                    mutex.unlock();
+                }
+            );
+            (void)co_await failure_of(std::move(free_take));
+            CHECK(took);
+            CHECK(mutex.try_lock());
             mutex.unlock();
         }
     );
@@ -291,16 +326,16 @@ TEST_CASE("async_mutex passes the mutex on when its waiter is cancelled after th
                     (void)group.spawn(
                         [&]() -> task<void>
                         {
-                            first = co_await failure_of(
-                                pace::with_cancellation(
-                                    source.token(),
-                                    [&]() -> task<void>
-                                    {
-                                        co_await mutex.lock();
-                                        mutex.unlock();
-                                    }
-                                )
+                            const auto token = source.token();
+                            auto waiting = pace::with_cancellation(
+                                token,
+                                [&]() -> task<void>
+                                {
+                                    co_await mutex.lock();
+                                    mutex.unlock();
+                                }
                             );
+                            first = co_await failure_of(std::move(waiting));
                         }
                     );
                     (void)group.spawn(
@@ -428,18 +463,22 @@ task<void> record_lock(async_mutex& mutex, std::vector<std::error_code>& codes)
 
 task<void> record_lock_with_deadline(async_mutex& mutex, std::vector<std::error_code>& codes)
 {
-    codes.push_back(
-        co_await failure_of(
-            pace::with_deadline(
-                pace::deadline::after(1h),
-                [&]() -> task<void>
-                {
-                    co_await mutex.lock();
-                    mutex.unlock();
-                }
-            )
-        )
+    auto waiting = pace::with_deadline(
+        pace::deadline::after(1h),
+        [&]() -> task<void>
+        {
+            co_await mutex.lock();
+            mutex.unlock();
+        }
     );
+    codes.push_back(co_await failure_of(std::move(waiting)));
+}
+
+// A waiter whose token can be cancelled: the context's stop reaches it through that token's registration.
+task<void> record_wait_with_deadline(async_event& event, std::error_code& code)
+{
+    auto waiting = pace::with_deadline(pace::deadline::after(1h), [&]() -> task<void> { co_await event.wait(); });
+    code = co_await failure_of(std::move(waiting));
 }
 
 task<void> record_wait(async_event& event, std::error_code& code)
@@ -487,13 +526,24 @@ TEST_CASE("async_mutex and async_event waiters see operation_canceled once the c
     std::vector<std::error_code> waiters;
     std::vector<std::error_code> late;
     std::error_code waited;
+    // Only waiters with a cancellable token: no stop registration of the objects' own, their tokens' carry the stop.
+    async_mutex guarded(io);
+    async_event guarded_event(io);
+    std::vector<std::error_code> guarded_waiters;
+    std::error_code guarded_waited;
     io.spawn(hold_until_stopped(mutex));
     io.spawn(record_lock(mutex, waiters));
     io.spawn(record_lock_with_deadline(mutex, waiters));
     io.spawn(record_lock(mutex, waiters));
     io.spawn(record_wait(event, waited));
+    io.spawn(hold_until_stopped(guarded));
+    io.spawn(record_lock_with_deadline(guarded, guarded_waiters));
+    io.spawn(record_wait_with_deadline(guarded_event, guarded_waited));
     io.spawn(stop_then_lock(io, mutex, event, late));
     io.run();
+    REQUIRE(guarded_waiters.size() == 1);
+    CHECK(guarded_waiters[0] == std::errc::operation_canceled);
+    CHECK(guarded_waited == std::errc::operation_canceled);
     REQUIRE(waiters.size() == 3);
     for (const auto& code : waiters)
     {
@@ -650,9 +700,10 @@ TEST_CASE("async_event rejects a second waiter and survives cancelled waits")
                     (void)group.spawn(
                         [&]() -> task<void>
                         {
-                            late = co_await failure_of(
-                                pace::with_cancellation(source.token(), [&]() -> task<void> { co_await event.wait(); })
-                            );
+                            const auto token = source.token();
+                            auto waiting =
+                                pace::with_cancellation(token, [&]() -> task<void> { co_await event.wait(); });
+                            late = co_await failure_of(std::move(waiting));
                         }
                     );
                     co_await settle(io);
@@ -815,5 +866,180 @@ TEST_CASE("frames from many tasks leave one stream whole")
             }
         }
     );
+}
+
+// A coroutine without a PACE promise, whose frame the test owns: it has no token, and destroying it while it waits
+// is what a context's teardown does to a suspended frame.
+struct bare_coroutine
+{
+    struct promise_type
+    {
+        bare_coroutine get_return_object() noexcept
+        {
+            return {std::coroutine_handle<promise_type>::from_promise(*this)};
+        }
+
+        std::suspend_never initial_suspend() const noexcept
+        {
+            return {};
+        }
+
+        std::suspend_always final_suspend() const noexcept
+        {
+            return {};
+        }
+
+        void return_void() const noexcept
+        {
+        }
+
+        void unhandled_exception() const noexcept
+        {
+            std::terminate();
+        }
+    };
+
+    std::coroutine_handle<promise_type> handle;
+};
+
+bare_coroutine lock_and_count(async_mutex& mutex, int& stage)
+{
+    stage = 1;
+    co_await mutex.lock();
+    stage = 2;
+    mutex.unlock();
+}
+
+TEST_CASE("async_mutex waiter whose frame is destroyed while queued leaves the queue")
+{
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            async_mutex mutex(io);
+            int first = 0;
+            int second = 0;
+            REQUIRE(mutex.try_lock());
+            auto queued = lock_and_count(mutex, first);
+            auto next = lock_and_count(mutex, second);
+            CHECK(first == 1);
+            CHECK(second == 1);
+            queued.handle.destroy();
+            mutex.unlock(); // to `next`: the destroyed waiter is no longer in the queue
+            co_await settle(io);
+            CHECK(second == 2);
+            CHECK(mutex.try_lock());
+            mutex.unlock();
+            next.handle.destroy();
+        }
+    );
+}
+
+TEST_CASE("async_event counts a woken waiter that has not run yet as its one waiter")
+{
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            auto event = std::make_unique<async_event>(io);
+            bool rejected = false;
+            bool woke = false;
+            co_await pace::with_task_group(
+                [&](task_group& group) -> task<void>
+                {
+                    auto& borrowed = *event;
+                    (void)group.spawn(
+                        [&]() -> task<void>
+                        {
+                            co_await borrowed.wait();
+                            woke = true;
+                            event.reset(); // the woken waiter owns the event's end
+                        }
+                    );
+                    co_await settle(io);
+                    borrowed.set(); // woken, not yet running
+                    try
+                    {
+                        co_await borrowed.wait();
+                    }
+                    catch (const std::logic_error&)
+                    {
+                        rejected = true;
+                    }
+                }
+            );
+            CHECK(rejected);
+            CHECK(woke);
+            CHECK_FALSE(event);
+        }
+    );
+}
+
+TEST_CASE("async_mutex stays exclusive while other threads cancel its waiters")
+{
+    for (unsigned round = 0; round < 20; ++round)
+    {
+        pace::run(
+            [round](io_context& io) -> task<void>
+            {
+                async_mutex mutex(io);
+                constexpr std::size_t count = 64;
+                std::vector<pace::cancellation_source> sources(count);
+                std::atomic<bool> go{false};
+                int inside = 0;
+                int most = 0;
+                std::size_t finished = 0;
+                std::thread canceller(
+                    [&]
+                    {
+                        std::mt19937 random(round);
+                        while (!go.load())
+                        {
+                            std::this_thread::yield();
+                        }
+                        for (std::size_t i = 0; i < count; ++i)
+                        {
+                            std::this_thread::sleep_for(std::chrono::microseconds(random() % 50));
+                            sources[random() % count].request_cancellation();
+                        }
+                    }
+                );
+                co_await pace::with_task_group(
+                    [&](task_group& group) -> task<void>
+                    {
+                        for (std::size_t i = 0; i < count; ++i)
+                        {
+                            (void)group.spawn(
+                                [&, i]() -> task<void>
+                                {
+                                    const auto token = sources[i].token();
+                                    auto turns = pace::with_cancellation(
+                                        token,
+                                        [&]() -> task<void>
+                                        {
+                                            for (int k = 0; k < 20; ++k)
+                                            {
+                                                auto held = co_await mutex.scoped_lock();
+                                                most = std::max(most, ++inside);
+                                                co_await pace::shield([&]() -> task<void> { co_await io.yield(); });
+                                                --inside;
+                                            }
+                                        }
+                                    );
+                                    (void)co_await failure_of(std::move(turns));
+                                    ++finished;
+                                }
+                            );
+                        }
+                        go = true;
+                        co_return;
+                    }
+                );
+                canceller.join();
+                CHECK(most == 1);
+                CHECK(finished == count);
+                CHECK(mutex.try_lock());
+                mutex.unlock();
+            }
+        );
+    }
 }
 } // namespace

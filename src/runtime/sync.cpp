@@ -1,5 +1,6 @@
 // async_mutex and async_event: FIFO waiters in the awaiting frames, resumed through the context's ready queue.
 #include <pace/runtime/sync.hpp>
+#include "runtime/io_context_state.hpp"
 
 #include <cassert>
 #include <stdexcept>
@@ -25,15 +26,14 @@ std::error_code resume_error(const sync_access::waiter& entry, const io_context&
     }
     return owner.stopped() ? canceled() : std::error_code();
 }
-
-// The primitives are context-affine; the noexcept members check it in debug builds. No running context also
-// passes: the object may be set up before run() and torn down after it.
-[[maybe_unused]] bool on_owner(const io_context* owner) noexcept
-{
-    const auto* current = io_context::current();
-    return current == owner || current == nullptr;
-}
 } // namespace
+
+// The primitives are context-affine; the noexcept members check it in debug builds. A context that no thread runs
+// passes: the object may be set up before run() and torn down after it, on any thread.
+bool sync_access::on_owner(const io_context& owner) noexcept
+{
+    return io_context::current() == &owner || !owner.impl_->running.load(std::memory_order_acquire);
+}
 
 void sync_access::check(io_context& owner, const char* what)
 {
@@ -73,7 +73,7 @@ void sync_access::wake(io_context& owner, std::coroutine_handle<> handle) noexce
 
 async_mutex::~async_mutex()
 {
-    assert(on_owner(owner_));
+    assert(sync_access::on_owner(*owner_));
     if (handed_)
     {
         handed_->state = phase::finished;
@@ -88,7 +88,7 @@ async_mutex::~async_mutex()
 
 bool async_mutex::try_lock() noexcept
 {
-    assert(on_owner(owner_));
+    assert(sync_access::on_owner(*owner_));
     if (locked_)
     {
         return false;
@@ -99,7 +99,7 @@ bool async_mutex::try_lock() noexcept
 
 void async_mutex::unlock() noexcept
 {
-    assert(on_owner(owner_));
+    assert(sync_access::on_owner(*owner_));
     assert(locked_ && !handed_);
     if (!first_)
     {
@@ -123,9 +123,10 @@ bool async_mutex::acquire()
 
 bool async_mutex::suspend(sync_access::waiter& entry, std::coroutine_handle<> handle)
 {
-    if (!watching_)
+    if (!watching_ && !entry.token.can_be_cancelled())
     {
-        // One registration per mutex, not per wait: the context's stop wakes every waiter.
+        // A cancellable token's registration below also fires on stop. For waiters without one, one registration
+        // per mutex, not per wait: the context's stop wakes every waiter.
         stop_ = remote_access::on_cancel_or_stop(
             *owner_,
             {},
@@ -199,7 +200,7 @@ void async_mutex::unlink(sync_access::waiter& entry) noexcept
 
 async_event::~async_event()
 {
-    assert(on_owner(owner_));
+    assert(sync_access::on_owner(*owner_));
     if (handed_)
     {
         handed_->state = phase::finished;
@@ -214,7 +215,7 @@ async_event::~async_event()
 
 void async_event::set() noexcept
 {
-    assert(on_owner(owner_));
+    assert(sync_access::on_owner(*owner_));
     if (!waiting_)
     {
         set_ = true;
@@ -231,7 +232,8 @@ void async_event::set() noexcept
 bool async_event::consume()
 {
     sync_access::check(*owner_, "async_event is used on its owning io_context only");
-    if (waiting_)
+    // A waiter that set() woke is still the event's one waiter until it runs.
+    if (waiting_ || handed_)
     {
         throw std::logic_error("async_event already has a pending wait");
     }
@@ -240,7 +242,7 @@ bool async_event::consume()
 
 bool async_event::suspend(sync_access::waiter& entry, std::coroutine_handle<> handle)
 {
-    if (!watching_)
+    if (!watching_ && !entry.token.can_be_cancelled())
     {
         stop_ = remote_access::on_cancel_or_stop(
             *owner_,
