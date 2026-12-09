@@ -681,7 +681,7 @@ void bind_listeners(
     app_instance& self,
     const std::function<io_context&(std::size_t)>& context,
     std::size_t count,
-    runtime* pool = nullptr
+    [[maybe_unused]] runtime* pool = nullptr
 )
 {
     self.workers.clear();
