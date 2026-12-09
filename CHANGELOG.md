@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- The SOCKS5 server comes apart for inbounds that route sessions themselves. `proxy::accept_request(tcp::stream,
+  pre_read, auth, options)` (and an `any_stream` overload) negotiates and authenticates, reads the command within the
+  handshake bounds and returns a `proxy::server_request`: the control stream, the command, the target exactly as sent,
+  the authenticated user and the client's address (the trusted PROXY header's client included); nothing is connected.
+  Malformed requests, unknown commands and address types and timeouts are answered with their reply codes and thrown;
+  `pre_read` replays the bytes a shared port peeked. `proxy::send_reply(control, status, bound)` answers when the
+  application chooses, with `to_reply()` mapping an outbound's error. `proxy::server_udp_association::open(request,
+  udp_relay_options)` binds the relay, replies, and hands out the client's datagrams with their destinations
+  (sender-filtered, reassembled or fragment-dropping, GSS-unprotected) and `send_to(bytes, peer)` back to the client;
+  it ends with its control connection and is a `datagram_transport<server_udp_association, proxy::address>`.
+  `proxy::serve()` is now built on these pieces, with unchanged behaviour.
 - The SOCKS5 and HTTP CONNECT clients run over a transport the application holds, as an outbound that reaches its
   proxy through another one does: `proxy::open(any_stream, cmd, target, auth, options)` runs the same SOCKS5 handshake
   as `open(proxy, ...)` (methods, limits, timeouts, reply codes) over any stream, and `proxy::http_connect(any_stream,

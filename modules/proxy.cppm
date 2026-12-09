@@ -15,6 +15,7 @@ export module pace.proxy;
 #if defined(PACE_HAS_PROXY)
 export namespace pace::proxy
 {
+using ::pace::proxy::accept_request;
 using ::pace::proxy::access_decision;
 using ::pace::proxy::access_phase;
 using ::pace::proxy::access_request;
@@ -71,13 +72,17 @@ using ::pace::proxy::policy_callback;
 using ::pace::proxy::receive_reply;
 using ::pace::proxy::reply;
 using ::pace::proxy::role;
+using ::pace::proxy::send_reply;
 using ::pace::proxy::serve;
 using ::pace::proxy::server_options;
+using ::pace::proxy::server_request;
+using ::pace::proxy::server_udp_association;
 using ::pace::proxy::stream;
 using ::pace::proxy::to_reply;
 using ::pace::proxy::udp_association;
 using ::pace::proxy::udp_dns_transport;
 using ::pace::proxy::udp_path;
+using ::pace::proxy::udp_relay_options;
 } // namespace pace::proxy
 #endif
 

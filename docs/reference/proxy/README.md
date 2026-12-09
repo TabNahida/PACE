@@ -11,7 +11,7 @@ and `socks5_gssapi = true` for Kerberos. The named module is `pace.proxy`.
 | `<pace/proxy/chain.hpp>` | `chain`, `connect_options`, the proxied `tcp::connect` and `tls::connect` overloads |
 | `<pace/proxy/client.hpp>` | `connection`, `open`, `http_connect`, `udp_association`, `udp_path` ([over a caller's transport](#over-a-callers-transport)) |
 | `<pace/proxy/stream.hpp>` | `stream` |
-| `<pace/proxy/server.hpp>` | `serve`, `server_options`, `access_request`, `access_phase`, `access_decision`, `server_authenticator` |
+| `<pace/proxy/server.hpp>` | `serve`, `server_options`, `access_request`, `access_phase`, `access_decision`, `server_authenticator`; the [inbound pieces](#socks5-inbounds) `accept_request`, `server_request`, `send_reply`, `server_udp_association`, `udp_relay_options` |
 | `<pace/proxy/auth.hpp>` | `no_auth`, `password_method`, `authentication_policy`, `handshake_options` |
 | `<pace/proxy/gss.hpp>` | `gss_method`, `gss_protection`, with `socks5_gssapi = true` |
 | `<pace/proxy/policy_callback.hpp>` | `policy_callback` |
@@ -349,6 +349,122 @@ application byte. SOCKS5 commands, access checks, authentication policies and tr
 the same server as `proxy::serve()`. The SOCKS5 connection limit covers the whole shared listener. Pass the
 SOCKS5 options and authentication policy directly to `serve_gateway()`; it owns the protocol handoff.
 [Gateway reference](../gateway/README.md#shared-tcp-listener)
+
+## SOCKS5 inbounds
+
+`serve()` is a whole server: after authorization it connects, binds or opens UDP sockets and relays by itself. An
+inbound whose sessions go to the application's own router (direct, another proxy, a tunnel, a block rule) needs only
+the handshake, and then the pieces:
+
+```cpp
+// <pace/proxy/server.hpp>
+namespace pace::proxy
+{
+struct server_request
+{
+    stream control;          // the client connection; after a success reply to CONNECT, the tunnel's data
+    command cmd;
+    address target;          // as the client sent it: host name or IP literal, and port
+    std::string user;        // the authenticated identity, or empty
+    tcp::endpoint source;    // the socket peer, or the client of a trusted PROXY header
+};
+
+template <class Auth = authentication<no_auth>>
+task<server_request> accept_request(tcp::stream client, std::span<const std::byte> pre_read = {},
+                                    Auth auth = Auth(no_auth{}), handshake_options options = {});
+template <class Auth = authentication<no_auth>>
+task<server_request> accept_request(any_stream client, std::span<const std::byte> pre_read = {},
+                                    Auth auth = Auth(no_auth{}), handshake_options options = {});
+task<void> send_reply(stream& control, reply status, address bound = {});
+
+struct udp_relay_options
+{
+    std::optional<udp::endpoint> local{};             // empty: the control connection's local address, port 0
+    bool reassemble = true;                           // false drops every fragment
+    std::chrono::milliseconds setup_timeout{10000};   // a declared host name's lookup and the reply
+};
+
+class server_udp_association
+{
+public:
+    static task<server_udp_association> open(server_request& request, udp_relay_options options = {});
+    task<datagram> receive();
+    task<received_datagram<address>> receive_from(std::span<std::byte> buffer);
+    task<std::size_t> send_to(std::span<const std::byte> bytes, address peer);
+    [[nodiscard]] udp::endpoint local_endpoint() const;
+    [[nodiscard]] bool is_open() const noexcept;
+    [[nodiscard]] io_context& context() const noexcept;
+    void close() noexcept;
+};
+}
+```
+
+**The handshake.** `accept_request(client, pre_read, auth, options)` is the server side of `open()`: it negotiates
+the policy's method and authenticates within `negotiation_timeout` and `authentication_timeout`, then reads the command
+within `request_timeout`, each frame within its bound, and returns the request. Nothing is connected or bound. A
+client that offers no acceptable method gets 0xFF and a rejected password status 1; both throw
+`std::system_error(reply::denied)`. After authentication a malformed request, an unknown command, an unknown address
+type or a timeout is answered with its reply code (`failure`, `command_unsupported`, `address_unsupported`,
+`ttl_expired`) and thrown with it; a cancellation is not answered. `target` is the destination exactly as sent, a
+host name stays a host name, and `cmd` is any of the three commands: an inbound that serves only some answers the
+others with `send_reply(control, reply::command_unsupported)`. `source` is the socket peer with IPv4-mapped IPv6 in
+IPv4 form, or the client a trusted PROXY header reports: the header is read first when the listener expects one.
+`pre_read` is replayed before the stream's own input, so a shared port that peeked the version byte to tell SOCKS5
+from HTTP hands the connection over with it; it is copied when the handshake starts. The `any_stream` overload runs
+the same handshake over a transport an inbound holds (a tunnel, a TLS stream); there `source` is empty unless the
+stream holds a `tcp::stream`. Invalid options (as for `serve()`) throw `std::invalid_argument`.
+
+**The reply.** `send_reply(control, status, bound)` writes one reply. An inbound that sniffs the client's first bytes
+before choosing an outbound replies `reply::success` at once; one that connects first replies with the outcome,
+mapping the outbound's error with `to_reply()` (`connection_refused`, `host_unreachable`, `ttl_expired` for a
+timeout, `denied` for `operation_not_permitted`, `failure` for anything else). A failure reply leaves the connection
+open; close it after. BIND sends a second reply for the accepted peer the same way.
+
+<!-- snippet: socks5-inbound -->
+```cpp
+auto request = co_await proxy::accept_request(std::move(socket));
+if (request.cmd != proxy::command::connect)
+{
+    co_await proxy::send_reply(request.control, proxy::reply::command_unsupported);
+    co_return;
+}
+// The router picks an outbound from request.target, request.user and request.source; here a direct one.
+const tcp::endpoint destination{request.target.host, request.target.port};
+auto outbound = co_await as_result(tcp::connect(destination));
+if (!outbound)
+{
+    // connection_refused, host_unreachable, ttl_expired (a timeout) ...
+    co_await proxy::send_reply(request.control, proxy::to_reply(outbound.error()));
+    co_return;
+}
+const auto local = outbound.value().local_endpoint();
+const proxy::address bound{local.address, local.port};
+co_await proxy::send_reply(request.control, proxy::reply::success, bound);
+co_await relay(request.control, outbound.value());
+```
+
+**UDP ASSOCIATE.** `server_udp_association::open(request, options)` binds the relay socket (on the control
+connection's local address unless `options.local` says otherwise), sends the success reply with its address and
+takes over `request.control`. `request.cmd` must be `command::udp_associate` (`std::invalid_argument`). The client's
+declared address is resolved if it is a host name; a wildcard one means `request.source`, which over a non-TCP
+transport the caller sets first (with `options.local`). A failure before the reply is answered with its reply code
+and thrown, and the control connection stays in `request`.
+
+`receive()` returns each complete datagram the client sends, its `target` the destination as the client named it.
+Only the client is heard: datagrams from another address than the declared one (or `source`), from another port
+than a declared nonzero one, truncated or malformed packets are dropped, and the first datagram `receive()` returns
+fixes the client's endpoint. Fragments are reassembled (at most 127 within 5 seconds) or, with
+`reassemble = false`, dropped; GSS-API protection negotiated on the control connection is removed. `send_to(bytes,
+peer)` sends a datagram to the client as from `peer`, protected and, if it does not fit one packet, fragmented;
+concurrent sends are serialized, and before the client's first datagram it throws `std::errc::not_connected`.
+`receive_from(buffer)` copies a datagram into `buffer` and reports its destination as the sender, so with `send_to`,
+`close()` and `context()` the association is a `datagram_transport<server_udp_association, address>` whose peers are
+the destinations, ready for an `any_datagram_transport<address>` or a generic relay to an outbound's datagram path.
+
+The association ends when either end of the control connection closes: a pending or later `receive()` then throws
+`std::errc::operation_canceled` and `is_open()` is false. `close()`, or destroying the association, closes the relay
+socket and the control connection. A cancelled `receive()` leaves it usable. Idle expiry, destination policy and
+rate limits are the application's, as `serve()`'s are its own; `serve()` itself is built on these pieces.
 
 ## Wire format and errors
 

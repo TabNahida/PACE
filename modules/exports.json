@@ -1880,6 +1880,10 @@
       "feature": "PACE_HAS_PROXY",
       "exports": [
         {
+          "name": "pace::proxy::accept_request",
+          "requires": null
+        },
+        {
           "name": "pace::proxy::access_decision",
           "requires": null
         },
@@ -2056,11 +2060,23 @@
           "requires": null
         },
         {
+          "name": "pace::proxy::send_reply",
+          "requires": null
+        },
+        {
           "name": "pace::proxy::serve",
           "requires": null
         },
         {
           "name": "pace::proxy::server_options",
+          "requires": null
+        },
+        {
+          "name": "pace::proxy::server_request",
+          "requires": null
+        },
+        {
+          "name": "pace::proxy::server_udp_association",
           "requires": null
         },
         {
@@ -2081,6 +2097,10 @@
         },
         {
           "name": "pace::proxy::udp_path",
+          "requires": null
+        },
+        {
+          "name": "pace::proxy::udp_relay_options",
           "requires": null
         },
         {

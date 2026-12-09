@@ -6,8 +6,7 @@
 #include "net/edge_protocol.hpp"
 #include "net/proxy_protocol.hpp"
 #include "proxy/endpoints.hpp"
-#include "proxy/fragment_queue.hpp"
-#include "proxy/stream_access.hpp"
+#include "proxy/server_udp.hpp"
 
 #include <array>
 #include <map>
@@ -123,12 +122,6 @@ bool wildcard(const std::string& host)
     return host == "0.0.0.0" || host == "::";
 }
 
-bool same_sender(const std::optional<udp::endpoint>& expected, const udp::endpoint& actual)
-{
-    return expected && expected->address == actual.address && expected->port == actual.port
-           && expected->scope_id == actual.scope_id;
-}
-
 task<std::optional<tcp::stream>> wait_for_peer(stream& control, tcp::listener& listener)
 {
     std::optional<tcp::stream> peer;
@@ -231,47 +224,23 @@ task<std::optional<stream>> bind_target(
 
 struct udp_session
 {
-    stream& control;
+    server_udp_association& association;
     const server_options& options;
     rate_limiter& limiter;
     const access_request& req;
-    udp::socket incoming;
     std::array<std::optional<udp::socket>, 2> outgoing;
     std::array<std::set<std::pair<std::string, std::uint16_t>>, 2> contacted;
-    std::vector<std::string> sources;
-    std::optional<udp::endpoint> client;
-    std::optional<udp::endpoint> fragment_sender;
-    fragment_queue assembly;
-    channel<int> writable;
     std::chrono::steady_clock::time_point last = std::chrono::steady_clock::now();
     relay_result stats{};
-    unsigned interface_index;
-
-    udp_session(
-        stream& conn,
-        const server_options& config,
-        rate_limiter& limiter,
-        const access_request& request,
-        unsigned interface_index
-    )
-        : control(conn)
-        , options(config)
-        , limiter(limiter)
-        , req(request)
-        , incoming(conn.context(), {conn.local_endpoint().address, 0})
-        , writable(conn.context(), 1)
-        , interface_index(interface_index)
-    {
-        (void)writable.try_send(1);
-    }
+    unsigned interface_index = 0;
 
     task<void> reverse(unsigned family, udp::socket& socket)
     {
         for (;;)
         {
             auto packet = co_await socket.receive();
-            const auto peer = client;
-            if (packet.truncated || !peer || !contacted[family].contains({packet.sender.address, packet.sender.port}))
+            if (packet.truncated || !detail::server_udp_access::pinned(association)
+                || !contacted[family].contains({packet.sender.address, packet.sender.port}))
             {
                 continue;
             }
@@ -290,16 +259,7 @@ struct udp_session
                     continue;
                 }
             }
-            co_await writable.receive();
-            for (const auto& part : encode_udp(
-                     from_endpoint(packet.sender),
-                     packet.data,
-                     detail::stream_access::packet_capacity(control, 65507)
-                 ))
-            {
-                co_await incoming.send(detail::stream_access::protect_packet(control, part), *peer);
-            }
-            (void)writable.try_send(1);
+            (void)co_await association.send_to(packet.data, from_endpoint(packet.sender));
             stats.b_to_a += packet.data.size();
             last = std::chrono::steady_clock::now();
         }
@@ -313,12 +273,13 @@ struct udp_session
             return *slot;
         }
         auto& socket =
-            slot.emplace(control.context(), udp::endpoint{family ? "::" : "0.0.0.0", 0}, udp::bind_options{});
+            slot.emplace(association.context(), udp::endpoint{family ? "::" : "0.0.0.0", 0}, udp::bind_options{});
         (void)group.spawn(reverse(family, socket));
         return socket;
     }
 
-    task<void> send_packet(datagram data, task_group& group, const udp::endpoint& peer)
+    // Forwards one datagram; false when policy or the destination limit dropped it.
+    task<bool> send_packet(datagram data, task_group& group)
     {
         access_request route = req;
         route.phase = access_phase::datagram;
@@ -337,14 +298,14 @@ struct udp_session
         }
         if (hosts.empty())
         {
-            co_return;
+            co_return false;
         }
         const auto& host = hosts.front();
         const unsigned family = host.find(':') != std::string::npos ? 1 : 0;
         auto key = std::make_pair(host, route.target.port);
         if (contacted[family].size() >= 1024 && !contacted[family].contains(key))
         {
-            co_return;
+            co_return false;
         }
         if (limiter.enabled())
         {
@@ -357,55 +318,30 @@ struct udp_session
             {.interface_index = choice.socket.interface_index.value_or(interface_index)}
         );
         contacted[family].insert(std::move(key));
-        if (!client)
-        {
-            client = peer;
-        }
         stats.a_to_b += data.data.size();
         last = std::chrono::steady_clock::now();
+        co_return true;
     }
 
     task<void> forward(task_group& group)
     {
         for (;;)
         {
-            auto packet = co_await incoming.receive();
-            const auto source = normalize_host(packet.sender.address);
-            if (packet.truncated || (req.target.port && req.target.port != packet.sender.port)
-                || (client && !same_sender(client, packet.sender))
-                || std::find(sources.begin(), sources.end(), source) == sources.end())
+            auto received = co_await as_result(detail::server_udp_access::receive(association));
+            if (!received && received.error() == std::errc::operation_canceled && !association.is_open())
             {
-                continue;
+                // The control connection closed.
+                group.cancel();
+                co_return;
             }
+            auto packet = std::move(received).value();
             try
             {
-                auto plain = detail::stream_access::unprotect_packet(control, packet.data);
-                auto fragment = decode_udp(plain);
-                if (fragment.sequence == 0)
+                // Only a forwarded datagram fixes the client's endpoint: an orphan fragment or a denied datagram
+                // from another port of the client's address must not.
+                if (co_await send_packet(std::move(packet.data), group))
                 {
-                    if (same_sender(fragment_sender, packet.sender))
-                    {
-                        assembly = {};
-                    }
-                    co_await send_packet(
-                        {std::move(fragment.target), {fragment.data.begin(), fragment.data.end()}},
-                        group,
-                        packet.sender
-                    );
-                    continue;
-                }
-                if (!same_sender(fragment_sender, packet.sender))
-                {
-                    if ((fragment.sequence & 127U) != 1U)
-                    {
-                        continue;
-                    }
-                    assembly = {};
-                    fragment_sender = packet.sender;
-                }
-                if (auto data = assembly.push(control.context(), fragment))
-                {
-                    co_await send_packet(std::move(*data), group, packet.sender);
+                    detail::server_udp_access::pin(association, packet.sender);
                 }
             }
             catch (const std::system_error& error)
@@ -423,7 +359,7 @@ struct udp_session
         for (;;)
         {
             auto until = last + options.udp_idle_timeout;
-            co_await control.context().sleep_for(until - std::chrono::steady_clock::now());
+            co_await association.context().sleep_for(until - std::chrono::steady_clock::now());
             if (std::chrono::steady_clock::now() >= last + options.udp_idle_timeout)
             {
                 group.cancel();
@@ -432,10 +368,10 @@ struct udp_session
         }
     }
 
+    // Ends the session when the association ends, even while a datagram waits in the rate limiter.
     task<void> monitor(task_group& group)
     {
-        std::array<std::byte, 1> byte{};
-        (void)co_await control.read_some(byte);
+        co_await detail::server_udp_access::ended(association);
         group.cancel();
     }
 
@@ -444,9 +380,9 @@ struct udp_session
         co_await with_task_group(
             [&](task_group& group) -> task<void>
             {
-                (void)group.spawn(forward(group));
                 (void)group.spawn(idle(group));
-                co_await monitor(group);
+                (void)group.spawn(monitor(group));
+                co_await forward(group);
             }
         );
     }
@@ -509,49 +445,41 @@ task<void> serve_connection(
     relay_result totals{};
     std::error_code error;
     bool replied = false;
-    bool authenticated = false;
+    // Set once the request is read: read_request answers its own failures, and those after it are answered here.
+    std::optional<server_request> request;
     try
     {
         req.user = co_await with_deadline(expires, auth.negotiate(control, limits));
-        authenticated = true;
         const auto request_deadline = earlier(expires, deadline::after(limits.request_timeout));
-        auto request = decode_request(
-            co_await with_deadline(
-                request_deadline,
-                detail::read_frame(control, phase::request, limits.max_request_bytes)
-            )
-        );
-        req.cmd = request.cmd;
-        req.target = {normalize_host(std::move(request.target.host)), request.target.port};
+        auto reading = detail::read_request(std::move(control), req.user, limits, request_deadline);
+        auto accepted = co_await std::move(reading);
+        request.emplace(std::move(accepted));
+        req.cmd = request->cmd;
+        req.target = {normalize_host(request->target.host), request->target.port};
         if (std::ranges::find(options.allowed_commands, req.cmd) == options.allowed_commands.end())
         {
             throw std::system_error(make_error_code(reply::command_unsupported));
         }
         const auto declared_source = req.target;
         auto choice = co_await authorize(options, req);
+        auto& client = request->control;
         if (req.cmd == command::udp_associate)
         {
             // Authorization may deny setup, but cannot change which client endpoint was declared.
             req.target = declared_source;
-            udp_session session(control, options, limiter, req, choice.socket.interface_index.value_or(0));
-            session.sources = co_await with_deadline(
-                request_deadline,
-                resolve_addresses(wildcard(req.target.host) ? req.source.address : req.target.host)
-            );
-            for (auto& source : session.sources)
-            {
-                source = normalize_host(std::move(source));
-            }
-            co_await with_deadline(
-                request_deadline,
-                respond(
-                    control,
-                    limits.max_request_bytes,
-                    reply::success,
-                    from_endpoint(session.incoming.local_endpoint())
-                )
-            );
+            // The association answers its own setup failures.
             replied = true;
+            const udp_relay_options relay_options{.setup_timeout = limits.request_timeout};
+            auto opening =
+                detail::server_udp_access::open(*request, relay_options, request_deadline, limits.max_request_bytes);
+            auto association = co_await std::move(opening);
+            udp_session session{
+                .association = association,
+                .options = options,
+                .limiter = limiter,
+                .req = req,
+                .interface_index = choice.socket.interface_index.value_or(0)
+            };
             co_await session.run();
             totals = session.stats;
         }
@@ -560,7 +488,7 @@ task<void> serve_connection(
             std::optional<stream> remote;
             if (req.cmd == command::bind)
             {
-                remote = co_await bind_target(control, options, req, choice.socket, request_deadline);
+                remote = co_await bind_target(client, options, req, choice.socket, request_deadline);
             }
             else
             {
@@ -570,12 +498,12 @@ task<void> serve_connection(
                 if (const auto version = options.upstream_proxy_protocol)
                 {
                     const auto info =
-                        proxy_protocol::forward(*version, control.remote_endpoint(), *downstream, proxy_header.get());
+                        proxy_protocol::forward(*version, client.remote_endpoint(), *downstream, proxy_header.get());
                     co_await with_deadline(request_deadline, pace::write(*remote, proxy_protocol::encode(info)));
                 }
                 co_await with_deadline(
                     request_deadline,
-                    respond(control, limits.max_request_bytes, reply::success, from_endpoint(remote->local_endpoint()))
+                    respond(client, limits.max_request_bytes, reply::success, from_endpoint(remote->local_endpoint()))
                 );
             }
             replied = true;
@@ -583,11 +511,11 @@ task<void> serve_connection(
             {
                 if (limiter.enabled())
                 {
-                    totals = co_await relay(control, *remote, options.relay, observer{limiter, req});
+                    totals = co_await relay(client, *remote, options.relay, observer{limiter, req});
                 }
                 else
                 {
-                    totals = co_await relay(control, *remote, options.relay);
+                    totals = co_await relay(client, *remote, options.relay);
                 }
             }
         }
@@ -600,11 +528,11 @@ task<void> serve_connection(
     {
         error = make_error_code(reply::failure);
     }
-    if (error && authenticated && !replied && error != std::errc::operation_canceled)
+    if (error && request && !replied && error != std::errc::operation_canceled)
     {
         co_await with_deadline(
             deadline::after(options.handshake.request_timeout),
-            respond(control, limits.max_request_bytes, to_reply(error))
+            respond(request->control, limits.max_request_bytes, to_reply(error))
         );
     }
     if (options.report)

@@ -119,7 +119,7 @@ if has_config("tests") then
             end
             if name == "proxy" then
                 add_files(path.join(pace_root, "tests/proxy/connect_udp_tests.cpp"), path.join(pace_root, "tests/proxy/connect_ip_tests.cpp"),
-                          path.join(pace_root, "tests/proxy/transport_tests.cpp"))
+                          path.join(pace_root, "tests/proxy/transport_tests.cpp"), path.join(pace_root, "tests/proxy/server_tests.cpp"))
                 add_includedirs(path.join(pace_root, "src"))
             end
             if name == "native" then

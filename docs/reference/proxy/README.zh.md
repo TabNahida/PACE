@@ -1,4 +1,4 @@
-<!-- source-hash: 3f8f7b2bfa73 -->
+<!-- source-hash: e6ef9275b141 -->
 # SOCKS5 与出站代理链
 
 [English](README.md) · [参考手册](../README.zh.md) · [客户端与服务端教程](../../tutorial/15-socks5.zh.md)
@@ -12,7 +12,7 @@
 | `<pace/proxy/chain.hpp>` | `chain`、`connect_options`，以及经代理的 `tcp::connect` 和 `tls::connect` 重载 |
 | `<pace/proxy/client.hpp>` | `connection`、`open`、`http_connect`、`udp_association`、`udp_path`（[基于调用方的传输层](#基于调用方的传输层)） |
 | `<pace/proxy/stream.hpp>` | `stream` |
-| `<pace/proxy/server.hpp>` | `serve`、`server_options`、`access_request`、`access_phase`、`access_decision`、`server_authenticator` |
+| `<pace/proxy/server.hpp>` | `serve`、`server_options`、`access_request`、`access_phase`、`access_decision`、`server_authenticator`；[入站组件](#socks5-入站) `accept_request`、`server_request`、`send_reply`、`server_udp_association`、`udp_relay_options` |
 | `<pace/proxy/auth.hpp>` | `no_auth`、`password_method`、`authentication_policy`、`handshake_options` |
 | `<pace/proxy/gss.hpp>` | `gss_method`、`gss_protection`，需要 `socks5_gssapi = true` |
 | `<pace/proxy/policy_callback.hpp>` | `policy_callback` |
@@ -290,6 +290,113 @@ TLS 或 GSS 保护的流使用复制转发。设置 `relay.splice = false` 可�
 端口提供 HTTP/1.1、先验知识 HTTP/2 和 HTTPS。网关先解析必需的 PROXY 头部，再读取应用首字节。SOCKS5 的命令、
 访问检查、认证策略和可信客户端信息沿用 `proxy::serve()` 的实现。SOCKS5 连接上限适用于整个监听器。将
 SOCKS5 选项和认证策略直接交给 `serve_gateway()`，由它负责协议移交。[网关参考](../gateway/README.zh.md)
+
+## SOCKS5 入站
+
+`serve()` 是完整的服务端：授权之后它自己连接、绑定或打开 UDP 套接字并转发。会话交给应用自身路由器（直连、另一个代理、
+隧道、拦截规则）的入站只需要握手，然后是这些组件：
+
+```cpp
+// <pace/proxy/server.hpp>
+namespace pace::proxy
+{
+struct server_request
+{
+    stream control;          // 客户端连接；对 CONNECT 回复成功后承载隧道数据
+    command cmd;
+    address target;          // 客户端发送的原样：主机名或 IP 字面量，以及端口
+    std::string user;        // 认证得到的身份，或为空
+    tcp::endpoint source;    // 套接字对端，或受信任 PROXY 头部报告的客户端
+};
+
+template <class Auth = authentication<no_auth>>
+task<server_request> accept_request(tcp::stream client, std::span<const std::byte> pre_read = {},
+                                    Auth auth = Auth(no_auth{}), handshake_options options = {});
+template <class Auth = authentication<no_auth>>
+task<server_request> accept_request(any_stream client, std::span<const std::byte> pre_read = {},
+                                    Auth auth = Auth(no_auth{}), handshake_options options = {});
+task<void> send_reply(stream& control, reply status, address bound = {});
+
+struct udp_relay_options
+{
+    std::optional<udp::endpoint> local{};             // 为空：控制连接的本地地址，端口 0
+    bool reassemble = true;                           // false 丢弃所有分片
+    std::chrono::milliseconds setup_timeout{10000};   // 声明主机名的解析和回复
+};
+
+class server_udp_association
+{
+public:
+    static task<server_udp_association> open(server_request& request, udp_relay_options options = {});
+    task<datagram> receive();
+    task<received_datagram<address>> receive_from(std::span<std::byte> buffer);
+    task<std::size_t> send_to(std::span<const std::byte> bytes, address peer);
+    [[nodiscard]] udp::endpoint local_endpoint() const;
+    [[nodiscard]] bool is_open() const noexcept;
+    [[nodiscard]] io_context& context() const noexcept;
+    void close() noexcept;
+};
+}
+```
+
+**握手。** `accept_request(client, pre_read, auth, options)` 是 `open()` 的服务端对应：在 `negotiation_timeout` 和
+`authentication_timeout` 内协商策略的方法并认证，再在 `request_timeout` 内读取命令，每个帧都受其上限约束，然后返回请求。
+不连接也不绑定任何东西。没有提供可接受方法的客户端收到 0xFF，被拒绝的密码收到状态 1，两者都抛出
+`std::system_error(reply::denied)`。认证之后，格式错误的请求、未知命令、未知地址类型或超时会以对应的回复码
+（`failure`、`command_unsupported`、`address_unsupported`、`ttl_expired`）应答并以该码抛出；取消不作应答。`target`
+是客户端发送的原样目的地，主机名仍是主机名；`cmd` 可以是三种命令中的任何一种，只处理部分命令的入站用
+`send_reply(control, reply::command_unsupported)` 应答其余命令。`source` 是套接字对端（IPv4 映射的 IPv6 地址写成 IPv4
+形式），或受信任 PROXY 头部报告的客户端：监听器要求 PROXY 头部时先读取它。`pre_read` 会在流自身的输入之前重放，因此
+为区分 SOCKS5 和 HTTP 而窥探了版本字节的共用端口可以带着它移交连接；握手开始时复制它。`any_stream` 重载在入站持有的
+传输层（隧道、TLS 流）上运行同样的握手；此时除非该流包含 `tcp::stream`，否则 `source` 为空。无效选项（与 `serve()`
+相同）抛出 `std::invalid_argument`。
+
+**回复。** `send_reply(control, status, bound)` 写出一个回复。先嗅探客户端首批字节再选择出站的入站立即回复
+`reply::success`；先连接的入站则按结果回复，用 `to_reply()` 映射出站的错误（`connection_refused`、`host_unreachable`、
+超时为 `ttl_expired`、`operation_not_permitted` 为 `denied`，其余为 `failure`）。失败回复不会关闭连接，之后请自行关闭。
+BIND 以同样方式为接受的对端发送第二个回复。
+
+<!-- snippet: socks5-inbound -->
+```cpp
+auto request = co_await proxy::accept_request(std::move(socket));
+if (request.cmd != proxy::command::connect)
+{
+    co_await proxy::send_reply(request.control, proxy::reply::command_unsupported);
+    co_return;
+}
+// The router picks an outbound from request.target, request.user and request.source; here a direct one.
+const tcp::endpoint destination{request.target.host, request.target.port};
+auto outbound = co_await as_result(tcp::connect(destination));
+if (!outbound)
+{
+    // connection_refused, host_unreachable, ttl_expired (a timeout) ...
+    co_await proxy::send_reply(request.control, proxy::to_reply(outbound.error()));
+    co_return;
+}
+const auto local = outbound.value().local_endpoint();
+const proxy::address bound{local.address, local.port};
+co_await proxy::send_reply(request.control, proxy::reply::success, bound);
+co_await relay(request.control, outbound.value());
+```
+
+**UDP ASSOCIATE。** `server_udp_association::open(request, options)` 绑定中继套接字（除非 `options.local` 另行指定，
+否则绑定在控制连接的本地地址上），发送带有其地址的成功回复，并接管 `request.control`。`request.cmd` 必须是
+`command::udp_associate`（否则抛出 `std::invalid_argument`）。客户端声明的地址若是主机名则在此解析；通配地址表示
+`request.source`，在非 TCP 传输层上由调用方事先设置（并设置 `options.local`）。回复之前的失败会以其回复码应答并抛出，
+控制连接仍留在 `request` 中。
+
+`receive()` 返回客户端发送的每个完整数据报，其 `target` 是客户端指定的原样目的地。只接收来自客户端的数据报：来自声明
+地址（或 `source`）以外地址的、来自非零声明端口以外端口的数据报，以及被截断或格式错误的包都会丢弃，`receive()` 返回的
+第一个数据报确定客户端的端点。分片会被重组（5 秒内最多 127 个），设置 `reassemble = false` 时则丢弃；控制连接上协商的
+GSS-API 保护会被解除。`send_to(bytes, peer)` 以来自 `peer` 的身份向客户端发送数据报，加上保护，放不进一个包时分片；
+并发的发送按顺序进行，在客户端发出第一个数据报之前抛出 `std::errc::not_connected`。`receive_from(buffer)` 把数据报复制到
+`buffer` 并把其目的地报告为发送方，因此连同 `send_to`、`close()` 和 `context()`，关联是一个
+`datagram_transport<server_udp_association, address>`，其对端就是各个目的地，可直接放入
+`any_datagram_transport<address>`，或交给通往出站数据报路径的通用转发。
+
+控制连接的任一端关闭时关联结束：挂起的和之后的 `receive()` 抛出 `std::errc::operation_canceled`，`is_open()` 为 false。
+`close()` 或销毁关联会关闭中继套接字和控制连接。被取消的 `receive()` 不影响关联继续使用。空闲超时、目的地策略和速率
+限制由应用负责，正如 `serve()` 自己负责它们；`serve()` 本身就建立在这些组件之上。
 
 ## 线格式与错误
 
