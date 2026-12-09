@@ -1148,12 +1148,12 @@ TEST_CASE("a QUIC receiver with a reordering threshold acknowledges gaps the sen
     CHECK_FALSE(receive(3)); // 2 is missing: 3 - 2 < 3.
     CHECK_FALSE(receive(4));
     CHECK(receive(5)); // 5 - 2 >= 3: the sender may declare 2 lost.
-    s.sent_ack();
+    s.sent_ack({});
     CHECK(s.largest_reported == 5);
     CHECK_FALSE(receive(6));
     CHECK_FALSE(receive(7));
     CHECK(receive(2)); // 2 <= 5 - 3: the sender may have declared it lost already.
-    s.sent_ack();
+    s.sent_ack({});
     CHECK_FALSE(receive(9)); // 8 is missing, but above Largest Reported Missing by less than the threshold.
     CHECK_FALSE(receive(10));
     CHECK(receive(11));
@@ -1736,4 +1736,73 @@ TEST_CASE("a QUIC connection whose peer goes quiet with data outstanding waits f
         10min
     ));
     CHECK(received == data);
+}
+
+TEST_CASE("a QUIC receiver repeats its ACK in the packets it sends anyway until the peer has one")
+{
+    pair test;
+    REQUIRE(test.handshake());
+    test.net.run_for(1s);
+    auto& server = *test.server;
+    auto& received = server.spaces[2];
+    // The server's ACK for the client's PING is lost: nothing it sends reaches the client for a while.
+    auto& back = test.net.between(server_address, client_address);
+    back.drop = [](const datagram&) { return true; };
+    test.client->enqueue(kind::application, wire::encode(wire::ping_frame{}));
+    test.net.run_for(40ms);
+    REQUIRE(received.eliciting_through > received.ack_confirmed_through);
+    REQUIRE(received.ack_at == core::never);
+    // The server's next data carries the ACK again, although none is due.
+    back.drop = nullptr;
+    test.net.record = true;
+    auto reply = open_stream(test.server);
+    REQUIRE(reply);
+    const auto data = pattern(100, 1);
+    REQUIRE(write_some(*reply, data, 0, false) == data.size());
+    test.net.settle();
+    bool acknowledged = false;
+    for (const auto& d : test.net.sent)
+    {
+        auto& keys = test.client->key(kind::application).rx;
+        if (d.from.address != server_address.address || !keys)
+        {
+            continue;
+        }
+        const auto plain = keys->open(d.bytes, 1 + 12, server.spaces[2].next);
+        REQUIRE(plain);
+        wire::reader frames{plain->payload};
+        while (!frames.rest.empty())
+        {
+            const auto frame = wire::read_frame(frames, kind::application);
+            acknowledged = acknowledged || std::holds_alternative<wire::ack_frame>(frame);
+        }
+    }
+    CHECK(acknowledged);
+}
+
+TEST_CASE("very lossy QUIC paths without an idle timeout keep their connections for ten minutes")
+{
+    struct path
+    {
+        double loss;
+        microseconds delay;
+    };
+    for (const auto [loss, delay] : {path{0.4, 50ms}, path{0.6, 20ms}})
+    {
+        for (std::uint64_t seed = 1; seed <= 4; ++seed)
+        {
+            INFO("loss " << loss << " seed " << seed);
+            quic::transport_options patient;
+            patient.idle_timeout.reset();
+            pair test(seed, patient, patient);
+            REQUIRE(test.handshake());
+            test.net.defaults.loss = loss;
+            test.net.defaults.delay = delay;
+            test.net.defaults.jitter = 30ms;
+            // Data flows both ways all along, and a lost ACK once left a probe unanswered for many probe timeouts.
+            CHECK_FALSE(chatter(test, 1000, 20ms, 10min, [&] { return !test.client->open || !test.server->open; }));
+            CHECK(test.client->open);
+            CHECK(test.server->open);
+        }
+    }
 }

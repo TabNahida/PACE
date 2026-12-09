@@ -70,11 +70,6 @@ void connection_state::frames(kind level, wire::plaintext plain, std::size_t pac
     }
     // Only a packet processed successfully restarts the idle timer (RFC 9000, Section 10.1):
     // not a duplicate, nor one from a tuple that was not admitted.
-    if (const auto pause = now - last_received;
-        pause >= std::chrono::seconds(15) && pause > retransmission_period() / 2)
-    {
-        active_since = now;
-    }
     idle_since = last_received = now;
     idle_restart = true;
     if (route.path_id)
@@ -132,6 +127,7 @@ void connection_state::frames(kind level, wire::plaintext plain, std::size_t pac
     if (context.eliciting)
     {
         ++s.eliciting;
+        s.eliciting_through = std::max(s.eliciting_through, plain.number + 1);
         const bool immediate = level == kind::initial || level == kind::handshake
                                || acknowledge_now(s, plain.number, expected, route.ecn, context.immediate_ack);
         s.ack_at = std::min(s.ack_at, immediate ? now : now + ack_rate.max_delay);

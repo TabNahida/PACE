@@ -753,10 +753,15 @@ control frame) cannot keep that frame in retransmission for good: once the frame
 over at least the idle timeout (30 s when it is shorter or empty) since its first loss, the connection closes with
 NO_ERROR and its operations fail with `std::errc::timed_out`. On a lossy path loss detection retransmits a frame
 within a round trip or two, so it is all but never lost that often over that long. Nor can a peer that keeps
-sending packets of its own but acknowledges none of ours keep the connection: after ten probe timeouts in a row,
-and at least as long as the idle timeout (30 s at the least) without a new acknowledgment, the connection closes
-the same way. This needs the peer to have kept sending throughout; a peer that goes quiet is left to the idle
-timeout, or waited for when there is none.
+sending packets of its own but acknowledges none of ours keep the connection: it closes the same way after ten probe
+timeouts in a row that the peer followed with packets of its own but no acknowledgment, and at least the idle
+timeout (30 s at the least) without a new acknowledgment. The probe timeout doubles each time, so the ten take at
+least about 1,000 probe timeouts: a minute or so on a path with a 20 ms round trip, many minutes where round trips
+are long. A peer that goes quiet is left to the idle timeout, or waited for when there is none. A receiver repeats
+an ACK frame in the packets it sends anyway until the peer has acknowledged one that carried it, so a lost ACK
+does not leave the peer's probes unanswered. A peer that acknowledges only the oldest outstanding packet, one at a
+time, makes progress as a slow reader does and meets neither bound; an application send timeout (as HTTP/3's
+`send_timeout`) is the answer to that.
 
 ```cpp
 using namespace std::chrono_literals;
@@ -1536,7 +1541,7 @@ once and moves its data to the others.
 | Closing connections a listener keeps state for | 4,096, each for three probe timeouts; then stateless resets |
 | Retry after a failed UDP send | 1 ms, doubling to 128 ms |
 | Losses of one frame before the connection closes | 16, over at least the idle timeout (at least 30 s) |
-| Probe timeouts without an acknowledgment, from a peer that keeps sending, before the connection closes | 10 in a row, over at least the idle timeout (at least 30 s) |
+| Probe timeouts without an acknowledgment, from a peer that keeps sending, before the connection closes | 10 in a row (at least about 1,000 probe timeouts with the backoff), and at least the idle timeout (at least 30 s) without a new acknowledgment |
 | Initial stream limits (`initial_max_streams_bidi`, `_uni`) | 64 and 64 |
 | Advertised `min_ack_delay` / `max_ack_delay` | 1 ms / 25 ms |
 | Workers of a listener group | 1 to 256; its connection IDs are the policy's plus one octet |

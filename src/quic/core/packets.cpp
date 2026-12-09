@@ -230,8 +230,9 @@ bool connection_state::send_packet(
         }
     }
     else if (
-        content && !content->unreliable && level == kind::application && !probe && s.ack_at != never
-        && !s.received.empty() && stalled_since == never
+        content && !content->unreliable && level == kind::application && !probe
+        && (s.ack_at != never || s.repeat_ack(now(), std::max(micros(1000), r.srtt / 4))) && !s.received.empty()
+        && stalled_since == never
     )
     {
         // Not behind a blocked writer: an ACK-only packet would wait there too, but takes its ACK Delay as it leaves.
@@ -516,7 +517,7 @@ bool connection_state::send_packet(
     }
     if (includes_ack && accepted)
     {
-        s.sent_ack();
+        s.sent_ack(now());
     }
     const bool marked = accepted && marking;
     if (marked)
@@ -580,12 +581,12 @@ bool connection_state::send_packet(
             marked,
             filtered
         };
+        if (includes_ack)
+        {
+            inserted.ack_through = s.expected();
+        }
         r.flight += size;
         s.last_sent = now;
-        if (sent_while_active < active_since)
-        {
-            sent_while_active = now;
-        }
         if (!on_candidate)
         {
             binding.sent(binding.controller, cc::sample{now, now, size, r.flight});
@@ -748,7 +749,7 @@ void connection_state::receive(const wire::header& h, bytes packet, path_view ro
             }
             s.sent.clear();
         }
-        backoff = 0;
+        backoff = unanswered_probes = 0;
         next_send = {};
         initial_keys(destination);
         schedule();
@@ -817,7 +818,7 @@ void connection_state::receive(const wire::header& h, bytes packet, path_view ro
             level.messages.clear();
         }
         flight = 0;
-        backoff = 0;
+        backoff = unanswered_probes = 0;
         early_sent = false;
         early_stream_count = 0;
         streams.clear();

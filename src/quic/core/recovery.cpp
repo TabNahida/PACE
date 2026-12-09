@@ -149,8 +149,9 @@ bool packet_space::remember(std::uint64_t n, stamp now, unsigned ecn)
     return true;
 }
 
-void packet_space::sent_ack()
+void packet_space::sent_ack(stamp now)
 {
+    ack_sent = now;
     ack_at = never;
     eliciting = 0;
     if (!received.empty())
@@ -320,7 +321,7 @@ void connection_state::discard(kind level)
     if (level == kind::initial || level == kind::handshake)
     {
         // The next encryption level starts a fresh PTO timer (RFC 9002, Appendix A.11).
-        backoff = 0;
+        backoff = unanswered_probes = 0;
         if (pending_pto && pending_pto->level == level)
         {
             pending_pto.reset();
@@ -570,6 +571,14 @@ void connection_state::send_pending_pto(std::uint32_t id)
                         lost_large_packet(id, r.pmtu.current);
                     }
                 }
+                // The previous round counts as unanswered if the peer sent packets after it, yet acknowledged nothing:
+                // a peer that sends ACK frames with what it sends anyway (packet_space::repeat_ack) would have
+                // acknowledged that probe had it arrived.
+                if (r.backoff && last_received > r.last_probe_round)
+                {
+                    ++r.unanswered_probes;
+                }
+                r.last_probe_round = now();
                 ++r.backoff;
             }
         }
@@ -602,7 +611,7 @@ void connection_state::evacuate(std::uint32_t id)
     s.sent.clear();
     s.ack_at = s.loss_at = never;
     r.history = {};
-    r.backoff = 0;
+    r.backoff = r.unanswered_probes = 0;
     r.pmtu.packet_number.reset();
     if (log)
     {
@@ -621,7 +630,7 @@ void connection_state::restart_recovery()
         s.sent.clear();
         s.loss_at = never;
     }
-    flight = delivered = backoff = 0;
+    flight = delivered = backoff = unanswered_probes = 0;
     last_delivery = last_delivery_sent = now();
     next_send = {};
     history = {};
@@ -1080,6 +1089,8 @@ void connection_state::acknowledge_sent(
     const auto& binding = controller_for(id);
     const auto& p = it->second;
     last_acknowledged = now;
+    transport.unanswered_probes = 0;
+    s.ack_confirmed_through = std::max(s.ack_confirmed_through, p.ack_through);
     transport.flight -= p.size;
     transport.backoff = 0;
     transport.pending_pto.reset();
@@ -1427,7 +1438,7 @@ void connection_state::flush()
                     restamp ? std::optional<ack_delay_slot>(slot) : std::nullopt
                 ))
             {
-                s.sent_ack();
+                s.sent_ack(now);
             }
         };
         // Preserve application ACK priority when the socket has only one slot left.
@@ -1592,13 +1603,12 @@ stamp connection_state::idle_deadline() const
 stamp connection_state::ack_deadline() const
 {
     // The oldest ack-eliciting packet that awaits an acknowledgment, on a path whose writer is not waiting (its packets
-    // have not all left, and those that wait are restamped when they do) and that ran unanswered_probe_limit probe
-    // timeouts in a row. A loss would have ended the run: it needs an ACK. On a lossy path one round of probes, and
-    // the ACKs they draw, all go missing at the loss rate squared or more, and the period passes in a few rounds.
+    // have not all left, and those that wait are restamped when they do) and whose last unanswered_probe_limit probe
+    // timeouts each saw the peer send packets after the probe, but no new acknowledgment.
     auto oldest = never;
     const auto consider = [&](const packet_space& s, const path_recovery& r)
     {
-        if (!s.sent.empty() && r.stalled_since == never && r.backoff >= unanswered_probe_limit)
+        if (!s.sent.empty() && r.stalled_since == never && r.unanswered_probes >= unanswered_probe_limit)
         {
             oldest = std::min(oldest, s.sent.begin()->second.time);
         }
@@ -1616,14 +1626,13 @@ stamp connection_state::ack_deadline() const
             consider(p.packets, p.recovery);
         }
     }
-    if (oldest == never || sent_while_active == stamp{} || sent_while_active < active_since)
+    if (oldest == never)
     {
         return never;
     }
+    // The peer must still be sending: one that went quiet is the idle timeout's, or waited for without one.
     const auto period = retransmission_period();
-    const auto deadline = std::max({oldest, sent_while_active, last_acknowledged}) + period;
-    // The peer must still be sending: after a pause it starts a new run (active_since).
-    return last_received >= deadline - period / 2 ? deadline : never;
+    return now() - last_received < period / 2 ? std::max(oldest, last_acknowledged) + period : never;
 }
 
 stamp connection_state::validation_deadline() const

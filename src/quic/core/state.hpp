@@ -319,6 +319,9 @@ struct sent_packet
     std::uint64_t send_order{}, route_id{};
     bool ect0{}, filtered{};
     std::chrono::nanoseconds pacing_charge{};
+    // One past the largest number its piggybacked ACK frame acknowledged, or 0 without one: once this packet is
+    // acknowledged, the peer has that ACK (packet_space::ack_confirmed_through).
+    std::uint64_t ack_through{};
 };
 
 /// Track ack-eliciting sends across all packet number spaces after the first RTT sample.
@@ -370,8 +373,22 @@ struct packet_space
     std::uint64_t largest_reported{};
     bool reported{}, last_ce{};
     bool remember(std::uint64_t number, stamp now, unsigned ecn = 0);
-    // An ACK frame of this space left: the delayed-ACK state starts over.
-    void sent_ack();
+    // An ACK frame of this space left at `now`: the delayed-ACK state starts over.
+    void sent_ack(stamp now);
+    // One past the largest ack-eliciting number received, and one past the largest number an ACK frame of ours
+    // acknowledged that the peer is known to have (RFC 9000, Section 13.2.4); when an ACK frame of this space last
+    // left.
+    std::uint64_t eliciting_through{}, ack_confirmed_through{};
+    stamp ack_sent{};
+
+    // Whether an ack-eliciting packet that leaves now should carry an ACK frame although none is due: the peer may not
+    // have the last one, which went in a packet that nothing acknowledges, and the receiver sends an ACK only once
+    // when one is due. Repeated at most every `interval`.
+    bool repeat_ack(stamp now, micros interval) const
+    {
+        return eliciting_through > ack_confirmed_through && now - ack_sent >= interval;
+    }
+
     // Whether ack-eliciting packet `number`, already remembered, reveals reordering of at least `threshold` packets
     // that the last ACK sent has not reported (draft-ietf-quic-ack-frequency, Section 6.2).
     bool reordered(std::uint64_t number, std::uint64_t threshold) const;
@@ -557,6 +574,10 @@ struct path_recovery
     bool batch_blocked{};
     std::shared_ptr<local_port> output_blocked;
     unsigned backoff{};
+    // Probe timeouts in a row after which the peer sent packets but acknowledged nothing, and when the last one ran
+    // (connection_state::ack_deadline).
+    unsigned unanswered_probes{};
+    stamp last_probe_round{};
     std::unique_ptr<pto_round> pending_pto;
     bool backup{}, local_backup{};
     // Rounds of writer rejections on this path that followed one another at the retry cadence. Each doubles the
@@ -1304,16 +1325,15 @@ struct connection_state
     stamp previous_expiry = never, early_expiry = never;
     std::uint64_t authentication_failures{};
     stamp idle_deadline() const;
-    // When to close a connection whose peer kept sending packets of its own but acknowledged none of ours, through
-    // unanswered_probe_limit probe timeouts in a row and for retransmission_period(): from the latest of the oldest
-    // packet outstanding, the first ack-eliciting packet sent while the peer was active and the last newly
-    // acknowledged one. Never while nothing is outstanding or the writer waits, nor once the peer has gone quiet:
-    // that is the idle timeout's case, or an outage the application chose to wait out without one.
+    // When to close a connection whose peer keeps sending packets of its own but acknowledges none of ours: once a
+    // path has run unanswered_probe_limit probe timeouts that the peer answered with packets but no acknowledgment
+    // (path_recovery::unanswered_probes), and retransmission_period() has passed since the oldest packet outstanding
+    // or the last new acknowledgment. Never while nothing is outstanding or the writer waits, nor while the peer is
+    // quiet: that is the idle timeout's case, or an outage the application chose to wait out without one.
     stamp ack_deadline() const;
     static constexpr unsigned unanswered_probe_limit = 10;
-    // When the peer's last packet was processed; since when it has sent packets without a pause of half the
-    // retransmission_period(); the first ack-eliciting packet sent since then; when one was last newly acknowledged.
-    stamp last_received{}, active_since{}, sent_while_active{}, last_acknowledged{};
+    // When the peer's last packet was processed, and when one of ours was last newly acknowledged.
+    stamp last_received{}, last_acknowledged{};
     stamp validation_deadline() const;
     // A server bounds each handshake from its first Initial (transport_options::handshake_timeout).
     stamp handshake_deadline = never;

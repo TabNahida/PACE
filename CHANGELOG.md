@@ -184,8 +184,13 @@
   NO_ERROR and its operations fail with `std::errc::timed_out`. Before, such a frame was retransmitted for as long
   as the connection lived. A lossy path retransmits a frame within a round trip or two and does not reach the limit.
   Likewise a peer that keeps sending packets of its own but acknowledges none of ours closes the connection after
-  ten probe timeouts in a row and at least the same period without a new acknowledgment; a peer that goes quiet is
+  ten probe timeouts in a row that it answered with packets but no acknowledgment (at least about 1,000 probe
+  timeouts with the backoff), and at least the same period without a new acknowledgment; a peer that goes quiet is
   still left to the idle timeout. The close is recorded in qlog with the trigger `unspecified`.
+- A QUIC receiver repeats an ACK frame in the ack-eliciting packets it sends anyway, at most every quarter round
+  trip, until the peer has acknowledged a packet that carried one (RFC 9000 §13.2.4). Before, an ACK went out once
+  when it was due, and when it was lost the peer's probes could go unanswered for many probe timeouts while data
+  kept flowing the other way.
 - A QUIC server takes the TLS caps on client handshake messages at the Handshake level too: a client it did not ask
   for a certificate may send messages of up to 128 KiB there, not 2 MiB.
 
