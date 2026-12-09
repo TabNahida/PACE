@@ -110,6 +110,11 @@ int main()
     ) = &pace::http3::serve;
     steps += http3_serve != nullptr;
 #endif
+#ifdef PACE_HAS_WEBTRANSPORT
+    const pace::http::handler webtransport =
+        pace::webtransport::accept_handler([](pace::webtransport::session&) -> pace::task<void> { co_return; });
+    steps += static_cast<bool>(webtransport);
+#endif
 #ifdef PACE_PACKAGE_HAS_VERSION
     if (pace::version() != pace::header_version)
     {
