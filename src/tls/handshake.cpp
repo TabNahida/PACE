@@ -970,7 +970,7 @@ struct handshake13::implementation
         auto limit = t.integer(4);
         auto secret = t.vector(1);
         t.end();
-        auto now = ticket_time();
+        auto now = ticket_time(*configuration.tickets);
         auto lifetime_ms = static_cast<std::uint64_t>(configuration.tickets->lifetime().count()) * 1000;
         // A reissued ticket lives no longer than one lifetime from the full handshake that started its chain.
         if (now < issued || issued < authenticated || now - authenticated >= lifetime_ms
@@ -1021,7 +1021,7 @@ struct handshake13::implementation
     // A NewSessionTicket, or nothing when the ticket chain this connection resumed has less than a second left.
     std::optional<handshake_message> issue_ticket()
     {
-        const auto now = ticket_time();
+        const auto now = ticket_time(*configuration.tickets);
         const auto authenticated = resumed ? ticket_authenticated : now;
         const auto lifetime = ticket_lifetime_left(configuration.tickets->lifetime(), authenticated, now);
         if (!lifetime.count())

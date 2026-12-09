@@ -93,8 +93,10 @@ struct handshake12::implementation
     secret_buffer agreed, master;
     bool staple = false;
     bool resumed = false, ticket_requested = false, ticket_promised = false;
-    // On a server, the ticket_time() of the full handshake whose session this connection carries on.
+    // On a server, the ticket_time() of the full handshake whose session this connection carries on, and the lifetime
+    // of the ticket it issues.
     std::uint64_t authenticated = 0;
+    std::chrono::seconds ticket_lifetime{};
     // What the client's ClientHello offered. A fingerprint template may offer more than PACE negotiates.
     std::vector<std::uint16_t> offered_suites, offered_groups, offered_signatures;
     bool offered_status = false, offered_timestamps = false, offered_resumption = false;
@@ -257,18 +259,11 @@ struct handshake12::implementation
     {
         if (!resumed)
         {
-            authenticated = ticket_time();
+            authenticated = ticket_time(*configuration.tickets);
+            ticket_lifetime = configuration.tickets->lifetime();
         }
-        const auto lifetime = ticket_lifetime_left(configuration.tickets->lifetime(), authenticated, ticket_time());
         buffer body;
-        integer(body, 4, lifetime.count());
-        if (!lifetime.count())
-        {
-            // RFC 5077 section 3.3: a promised ticket that the server will not issue is empty.
-            vector(body, 2, {});
-            emit(out, 4, body);
-            return;
-        }
+        integer(body, 4, ticket_lifetime.count());
         auto claims = buffer_of(tls12_ticket_claims);
         append(claims, scope);
         integer(claims, 2, suite->id);
@@ -297,7 +292,7 @@ struct handshake12::implementation
         // reissued since.
         std::uint64_t since = std::uint64_t{t.integer(4)} << 32;
         since |= t.integer(4);
-        auto now = ticket_time();
+        auto now = ticket_time(*configuration.tickets);
         if (since > now || now - since >= static_cast<std::uint64_t>(configuration.tickets->lifetime().count()) * 1000)
         {
             return false;
@@ -613,8 +608,21 @@ struct handshake12::implementation
             {
                 resumed = restore(offered_ticket);
             }
-            ticket_promised = true;
-            extension(ext, 35, {});
+            // A resumed session's new ticket gets what is left of its chain; with less than a second left, the server
+            // promises none: an empty session_ticket extension announces a NewSessionTicket (RFC 5077 section 3.2).
+            if (resumed)
+            {
+                ticket_lifetime = ticket_lifetime_left(
+                    configuration.tickets->lifetime(),
+                    authenticated,
+                    ticket_time(*configuration.tickets)
+                );
+            }
+            ticket_promised = !resumed || ticket_lifetime.count() > 0;
+            if (ticket_promised)
+            {
+                extension(ext, 35, {});
+            }
         }
         if (staple && !resumed)
         {
@@ -641,7 +649,10 @@ struct handshake12::implementation
         if (resumed)
         {
             derive_keys();
-            issue_ticket(out);
+            if (ticket_promised)
+            {
+                issue_ticket(out);
+            }
             finish_flight(out);
             state = step::ccs;
             return;

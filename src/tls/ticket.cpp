@@ -3,6 +3,7 @@
 #include "tls/ticket_state.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <map>
 #include <mutex>
 #include <stdexcept>
@@ -102,6 +103,7 @@ struct ticket_keys::implementation
 {
     mutable std::mutex mutex;
     std::chrono::seconds lifetime;
+    std::atomic<std::uint64_t> fixed_clock{0}; // Milliseconds; see ticket_keys_access::fix_clock.
     std::unique_ptr<generation> current = std::make_unique<generation>(), previous;
 
     // Tickets that carried accepted early data, each until a replay of its ClientHello would fail the age check
@@ -198,6 +200,16 @@ void detail::ticket_keys_access::skip_seals(ticket_keys& keys, std::uint64_t sea
 {
     const std::scoped_lock lock(keys.impl_->mutex);
     keys.impl_->current->counter += seals;
+}
+
+std::uint64_t detail::ticket_keys_access::fixed_clock(const ticket_keys& keys) noexcept
+{
+    return keys.impl_->fixed_clock.load(std::memory_order_relaxed);
+}
+
+void detail::ticket_keys_access::fix_clock(ticket_keys& keys, std::chrono::milliseconds time) noexcept
+{
+    keys.impl_->fixed_clock.store(static_cast<std::uint64_t>(time.count()), std::memory_order_relaxed);
 }
 
 bool ticket_keys::use_once(bytes ticket, clock::time_point expires)

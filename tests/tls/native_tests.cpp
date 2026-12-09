@@ -19,7 +19,6 @@
 #include <fstream>
 #include <iterator>
 #include <map>
-#include <thread>
 
 #ifndef _WIN32
 #ifdef PACE_ENABLE_PROFILING
@@ -1278,80 +1277,62 @@ TEST_CASE("TLS 1.3 PSK, key rotation, opt-in early data, and single-use replay p
 TEST_CASE("reissued tickets end one ticket lifetime after the full handshake that started the chain")
 {
     using namespace std::chrono_literals;
-
-    // RFC 8446 section 4.6.1: resuming again and again does not put off the next full handshake.
-    struct chain
-    {
-        config cc, sc;
-        std::shared_ptr<const session_ticket> ticket;
-    };
-
-    std::array<chain, 2> chains;
+    using pace::tls::detail::ticket_keys_access;
+    // RFC 8446 section 4.6.1: resuming again and again does not put off the next full handshake. The ring's ticket
+    // clock is stopped and moved by hand, so no step depends on how long a handshake takes.
     for (auto version : {protocol_version::tls13, protocol_version::tls12})
     {
-        auto& entry = chains[version == protocol_version::tls12 ? 1 : 0];
-        entry.cc = client_config();
-        entry.sc = server_config();
-        entry.cc.version = entry.sc.version = version;
-        entry.sc.tickets = std::make_shared<ticket_keys>(3s);
-        entry.cc.on_ticket = [&entry](auto next) { entry.ticket = std::move(next); };
-    }
-    // Whether the server resumes `offered`, which the client offers even after its advertised lifetime.
-    const auto resume = [](chain& entry, const std::shared_ptr<const session_ticket>& offered)
-    {
-        auto copy = std::make_shared<session_ticket>(*offered);
-        pace::tls::detail::ticket_access::state(*copy).lifetime = 1h;
-        entry.cc.resume = std::move(copy);
-        entry.ticket.reset();
-        auto client = session::client(entry.cc, "localhost");
-        auto server = session::server(entry.sc);
-        connect_sessions(client, server);
-        REQUIRE(client.connected());
-        REQUIRE(server.connected());
-        CHECK(client.resumed() == server.resumed());
-        return server.resumed();
-    };
-    for (auto& entry : chains)
-    {
-        auto client = session::client(entry.cc, "localhost");
-        auto server = session::server(entry.sc);
-        connect_sessions(client, server);
-        REQUIRE(entry.ticket);
-        CHECK(entry.ticket->lifetime() == 3s);
-    }
-    const auto authenticated = std::chrono::steady_clock::now();
-    std::array<std::shared_ptr<const session_ticket>, 2> reissued;
-    std::this_thread::sleep_until(authenticated + 1s);
-    for (std::size_t i = 0; i < chains.size(); ++i)
-    {
-        CAPTURE(i);
-        auto& entry = chains[i];
-        CHECK(resume(entry, entry.ticket));
+        CAPTURE(static_cast<int>(version));
+        auto cc = client_config();
+        auto sc = server_config();
+        cc.version = sc.version = version;
+        auto keys = std::make_shared<ticket_keys>(60s);
+        sc.tickets = keys;
+        std::shared_ptr<const session_ticket> ticket;
+        cc.on_ticket = [&](auto next) { ticket = std::move(next); };
+        // Whether the server resumes `offered`, which the client offers whatever lifetime it advertised.
+        const auto connect = [&](const std::shared_ptr<const session_ticket>& offered)
+        {
+            if (offered)
+            {
+                auto copy = std::make_shared<session_ticket>(*offered);
+                pace::tls::detail::ticket_access::state(*copy).lifetime = 1h;
+                cc.resume = std::move(copy);
+            }
+            ticket.reset();
+            auto client = session::client(cc, "localhost");
+            auto server = session::server(sc);
+            connect_sessions(client, server);
+            REQUIRE(client.connected());
+            REQUIRE(server.connected());
+            CHECK(client.resumed() == server.resumed());
+            return server.resumed();
+        };
+        const auto start = 1000s;
+        ticket_keys_access::fix_clock(*keys, start);
+        CHECK_FALSE(connect(nullptr));
+        REQUIRE(ticket);
+        CHECK(ticket->lifetime() == 60s);
+        ticket_keys_access::fix_clock(*keys, start + 30500ms);
+        CHECK(connect(ticket));
         // The reissued ticket advertises the whole seconds left of the chain, not a fresh lifetime.
-        REQUIRE(entry.ticket);
-        CHECK(entry.ticket->lifetime() == 1s);
-        reissued[i] = entry.ticket;
-    }
-    // With less than a second left the server still resumes, but has no ticket worth issuing.
-    std::this_thread::sleep_until(authenticated + 2200ms);
-    for (std::size_t i = 0; i < chains.size(); ++i)
-    {
-        CAPTURE(i);
-        CHECK(resume(chains[i], reissued[i]));
-        CHECK_FALSE(chains[i].ticket);
-    }
-    // One lifetime after the full handshake, the ticket issued a second later no longer resumes.
-    std::this_thread::sleep_until(authenticated + 3100ms);
-    for (std::size_t i = 0; i < chains.size(); ++i)
-    {
-        CAPTURE(i);
-        CHECK_FALSE(resume(chains[i], reissued[i]));
-        CHECK(chains[i].ticket);
+        REQUIRE(ticket);
+        CHECK(ticket->lifetime() == 29s);
+        const auto reissued = ticket;
+        // With less than a second left the server still resumes, but issues no ticket.
+        ticket_keys_access::fix_clock(*keys, start + 59999ms);
+        CHECK(connect(reissued));
+        CHECK_FALSE(ticket);
+        // One lifetime after the full handshake, the ticket issued 30.5 s into it no longer resumes.
+        ticket_keys_access::fix_clock(*keys, start + 60s);
+        CHECK_FALSE(connect(reissued));
+        CHECK(ticket);
     }
 }
 
-TEST_CASE("a ticket sealed in an earlier claims layout falls back to a full handshake")
+TEST_CASE("a ticket sealed in the 1.0 claims layout falls back to a full handshake")
 {
+    using pace::tls::detail::ticket_keys_access;
     for (auto version : {protocol_version::tls13, protocol_version::tls12})
     {
         CAPTURE(static_cast<int>(version));
@@ -1367,17 +1348,26 @@ TEST_CASE("a ticket sealed in an earlier claims layout falls back to a full hand
             connect_sessions(client, server);
         }
         REQUIRE(ticket);
-        // The 1.0 layouts started with the protocol version, 12 or 13.
+        // Rewrite the genuine claims into the 1.0 layout: the protocol version first, and in TLS 1.3 no time of the
+        // full handshake after the time of issue. TLS 1.2 kept one time, so only its first octet differs.
+        const auto& identity = pace::tls::detail::ticket_access::state(*ticket).identity;
+        auto claims = ticket_keys_access::open(*sc.tickets, identity);
+        REQUIRE(claims);
+        const bool tls13 = version == protocol_version::tls13;
+        CHECK(pace::test::octet((*claims)[0]) == (tls13 ? 0x23u : 0x22u));
+        (*claims)[0] = std::byte{tls13 ? std::uint8_t{13} : std::uint8_t{12}};
+        if (tls13)
+        {
+            // Claims: layout, scope (32), cipher suite (2), time of issue (8), time of the full handshake (8).
+            const auto authenticated = claims->begin() + 1 + 32 + 2 + 8;
+            claims->erase(authenticated, authenticated + 8);
+        }
         auto old = std::make_shared<session_ticket>(*ticket);
-        buffer claims(128);
-        random_bytes(claims);
-        claims[0] = std::byte{version == protocol_version::tls12 ? std::uint8_t{12} : std::uint8_t{13}};
-        pace::tls::detail::ticket_access::state(*old).identity =
-            pace::tls::detail::ticket_keys_access::seal(*sc.tickets, claims);
+        pace::tls::detail::ticket_access::state(*old).identity = ticket_keys_access::seal(*sc.tickets, *claims);
         cc.resume = std::move(old);
         auto client = session::client(cc, "localhost");
         auto server = session::server(sc);
-        connect_sessions(client, server);
+        CHECK_NOTHROW(connect_sessions(client, server));
         CHECK(client.connected());
         CHECK(server.connected());
         CHECK_FALSE(server.resumed());

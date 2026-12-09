@@ -165,8 +165,9 @@
   GREASE ECH handles it as before.
 - **Behaviour change:** a TLS server bounds ticket chains by the full handshake that started them (RFC 8446
   §4.6.1). A ticket issued on a resumed connection lives only for what remains of the `ticket_keys` lifetime since
-  that handshake and advertises the remainder; with less than a second left the server issues none (TLS 1.2 sends an
-  empty ticket). Before, every resumption issued a ticket with the full lifetime, so a client could resume forever.
+  that handshake and advertises the remainder; with less than a second left the server issues none (a TLS 1.2 server
+  does not promise one). Before, every resumption issued a ticket with the full lifetime, so a client could resume
+  forever.
 
 ## 1.0.0 — 2026-12-08
 

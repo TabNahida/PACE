@@ -21,8 +21,13 @@ inline crypto::hash suite_hash(crypto::cipher suite)
     return suite == crypto::cipher::aes_256_gcm ? crypto::hash::sha384 : crypto::hash::sha256;
 }
 
-inline std::uint64_t ticket_time()
+// The clock that ticket claims use, in milliseconds: std::chrono::steady_clock, unless a test stopped the ring's.
+inline std::uint64_t ticket_time(const ticket_keys& keys)
 {
+    if (const auto fixed = detail::ticket_keys_access::fixed_clock(keys))
+    {
+        return fixed;
+    }
     return static_cast<std::uint64_t>(
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
             .count()

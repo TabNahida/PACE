@@ -82,6 +82,11 @@ struct ticket_keys_access
 
     // For tests: counts `seals` more tickets against the current key without sealing them.
     static void skip_seals(ticket_keys& keys, std::uint64_t seals);
+
+    // The time at which a test stopped the ring's ticket clock (ticket_time), in milliseconds, or 0 when it runs.
+    static std::uint64_t fixed_clock(const ticket_keys& keys) noexcept;
+    // For tests: stops the ring's ticket clock at `time` (positive), so that tickets age without waiting.
+    static void fix_clock(ticket_keys& keys, std::chrono::milliseconds time) noexcept;
 };
 } // namespace pace::tls::detail
 #endif
