@@ -1,4 +1,4 @@
-<!-- source-hash: 2d2095793083 -->
+<!-- source-hash: d582c528c0ab -->
 # TLS（`pace/tls.hpp`）
 
 [English](README.md) · [参考](../README.zh.md)
@@ -625,15 +625,17 @@ task<void> write_raw(std::span<const std::byte> data);
 `leave_read()` 要求握手已完成、没有其他读操作，且没有尚未读取的已解密明文。与 `detach()` 一样，从对端可能切换
 的位置起用 `read_record()` 读取。它不写入任何数据，并按线上顺序返回已从传输读取但 TLS 尚未处理的全部字节，即
 对端原始字节的开头部分。先使用这些字节，再调用 `read_raw()`；后者像传输自己的 `read_some` 一样读取传输，流结束
-时返回 0。在 TCP 上，等待输入时被取消的 `read_raw()` 可以重试而不丢失数据。
+时返回 0。与 TLS 读一样（见[错误与操作限制](#错误与操作限制)），在 TCP 或普通 SOCKS5 隧道上，等待输入时被取消的
+`read_raw()` 可以重试而不丢失数据；其他失败会关闭流。
 
 `leave_write()` 要求握手已完成、没有其他写操作，且尚未发送 `close_notify`。它不写入任何数据，之后
 `write_raw()` 把每个字节直接写入传输，排在读操作已排队的记录之后。此后流不再发送任何 TLS 记录：
 `shutdown_write()` 改为半关闭传输（TCP FIN），不再发送 `close_notify`；之后 `write_raw()` 抛出
 `std::system_error(std::errc::broken_pipe)`。
 
-尚未离开的方向照常工作，即使另一方向已在传输原始字节：一次读和一次写仍可重叠，任一方向的切换也可以在另一方向
-有操作进行时发生。对端请求的 KeyUpdate 照常在下一条加密记录之前回应。写方向离开后不再回应：该回应只需在下一条
+尚未离开的方向照常工作，即使另一方向已在传输原始字节。在 TCP 或其他支持并发 I/O 的传输上，一次读和一次写仍可
+重叠，任一方向的切换也可以在另一方向有操作进行时发生；在串行 I/O 的传输上，切换与其他操作一样，在另一方向忙碌时
+抛出 `std::logic_error`。对端请求的 KeyUpdate 照常在下一条加密记录之前回应。写方向离开后不再回应：该回应只需在下一条
 应用记录之前发送，因此之后到达的请求型 KeyUpdate 照常处理但不回应，`leave_write()` 时尚未发送的回应被丢弃。
 `leave_write()` 之后到达的握手后 CertificateRequest 无法回应，读操作以 `std::errc::protocol_error` 失败，且不
 发送告警。`leave_read()` 之后，对端的 KeyUpdate、NewSessionTicket 或 `close_notify` 都会成为原始字节：调用方的
@@ -644,7 +646,8 @@ task<void> write_raw(std::span<const std::byte> data);
 `std::system_error(std::errc::operation_not_supported)`，流仍可使用；QUIC 流不适用。`close()` 同样不发送
 `close_notify`。任一方向切换后，`close_gracefully(linger)` 仅在写方向仍在加密时发送 `close_notify`，不等待对端
 的 `close_notify`，并在逗留时间内优雅关闭传输：TCP 传输按 `tcp::stream::close_gracefully` 的方式（FIN，然后
-丢弃输入直到 EOF），自定义传输通过它自己的 `close_gracefully`。任一方向切换后 `detach()` 仍然可用；
+丢弃输入直到 EOF），自定义传输通过它自己的 `close_gracefully`。若 `shutdown_write()` 已发送 FIN，则在任何传输上
+都以同样方式丢弃输入直到 EOF，以免带着未读输入关闭时重置连接、丢失仍在排队发往对端的字节。任一方向切换后 `detach()` 仍然可用；
 `leave_read()` 之后，其 `unread` 为空。
 
 ```cpp

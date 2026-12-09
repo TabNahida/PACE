@@ -702,16 +702,19 @@ task<void> write_raw(std::span<const std::byte> data);
 `leave_read()` requires a completed handshake, no other read and no decrypted plaintext still unread. As for
 `detach()`, read with `read_record()` from the point where the peer may switch. It writes nothing and returns every
 byte read from the transport that TLS has not processed, in wire order: the start of the peer's raw bytes. Use them
-before `read_raw()`, which reads the transport as its own `read_some` does and returns 0 at end of stream. Over TCP,
-a `read_raw()` cancelled while it waits can be retried without losing data.
+before `read_raw()`, which reads the transport as its own `read_some` does and returns 0 at end of stream. As for
+TLS reads ([Errors and operation limits](#errors-and-operation-limits)), a `read_raw()` cancelled while it waits for
+input on TCP or a plain SOCKS5 tunnel can be retried without losing data; any other failure closes the stream.
 
 `leave_write()` requires a completed handshake, no other write and no `close_notify` sent. It writes nothing, and
 `write_raw()` then writes every byte straight to the transport, after any record a read already queued. After it
 the stream never sends a TLS record again: `shutdown_write()` half-closes the transport (TCP FIN) instead of
 sending `close_notify`, after which `write_raw()` throws `std::system_error(std::errc::broken_pipe)`.
 
-Until it is left, a direction works as before, also while the other one carries raw bytes: one read and one write
-can still overlap, and either switch can happen while the other direction has an operation in flight. A KeyUpdate
+Until it is left, a direction works as before, also while the other one carries raw bytes. On TCP or another
+transport that supports concurrent I/O, one read and one write can still overlap, and either switch can happen while
+the other direction has an operation in flight; on a transport with serialized I/O a switch, like any operation,
+throws `std::logic_error` while the other direction is busy. A KeyUpdate
 the peer requested is answered before the next encrypted record, as usual. Once the write side has left, no answer
 is sent: it is only owed before another application record, so a requested KeyUpdate that arrives later is
 processed without one, and one owed at `leave_write()` is dropped. A post-handshake CertificateRequest that arrives
@@ -725,7 +728,9 @@ the switch, a second switch, or a switch while an operation in that direction is
 `close()` sends no `close_notify` either. After either switch, `close_gracefully(linger)` sends `close_notify` only
 if the write side still encrypts, waits for no `close_notify` from the peer, and closes the transport gracefully
 within the linger: a TCP transport as `tcp::stream::close_gracefully` does (FIN, then discard input until EOF), a
-custom one through its own `close_gracefully`. `detach()` also works after either switch; after `leave_read()` its
+custom one through its own `close_gracefully`. When `shutdown_write()` already sent the FIN, it discards input until
+EOF the same way on either transport, so that closing with unread input does not reset the connection and lose bytes
+still queued for the peer. `detach()` also works after either switch; after `leave_read()` its
 `unread` is empty.
 
 ```cpp

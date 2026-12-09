@@ -256,7 +256,14 @@ struct stream::implementation
         {
             if (half_close)
             {
-                co_await (socket ? socket->shutdown_write() : transport->shutdown_write());
+                if (socket)
+                {
+                    co_await socket->shutdown_write();
+                }
+                else
+                {
+                    co_await transport->shutdown_write();
+                }
             }
             else
             {
@@ -550,6 +557,24 @@ struct stream::implementation
             }
         }
         co_return false;
+    }
+
+    // After the raw write side's FIN: discard input as tcp::stream::close_gracefully does, up to its default limit.
+    task<void> drain_raw_input()
+    {
+        constexpr std::size_t discard_limit = std::size_t{64} * 1024;
+        std::array<std::byte, 4096> discarded{};
+        for (std::size_t total = 0; total < discard_limit;)
+        {
+            check();
+            const auto count =
+                co_await read_some(std::span(discarded).first(std::min(discarded.size(), discard_limit - total)));
+            if (count == 0)
+            {
+                co_return;
+            }
+            total += count;
+        }
     }
 
     task<void> drain_close_notify()
@@ -862,13 +887,31 @@ task<std::size_t> stream::read_raw(std::span<std::byte> buffer)
     {
         co_return 0;
     }
-    if (current.socket)
-    {
-        // Cancellation while parked leaves the input on the socket, as for TLS reads.
-        co_return co_await current.socket->read_interruptible(buffer);
-    }
+    // As for TLS reads: a read cancelled while it waits for input on TCP, or on a transport whose cancelled reads
+    // keep their input, leaves the stream usable; any other failure closes it.
     bool waiting_for_input = false;
-    co_return co_await current.transport->read_some(buffer, &waiting_for_input);
+    try
+    {
+        if (current.socket)
+        {
+            waiting_for_input = true;
+            co_return co_await current.socket->read_interruptible(buffer);
+        }
+        co_return co_await current.transport->read_some(buffer, &waiting_for_input);
+    }
+    catch (const std::system_error& error)
+    {
+        if (!waiting_for_input || !is_open() || context().stopped() || error.code() != std::errc::operation_canceled)
+        {
+            close();
+        }
+        throw;
+    }
+    catch (...)
+    {
+        close();
+        throw;
+    }
 }
 
 task<void> stream::leave_write()
@@ -1316,13 +1359,22 @@ task<void> stream::close_gracefully(std::chrono::milliseconds linger)
                 std::chrono::ceil<std::chrono::milliseconds>(expires - std::chrono::steady_clock::now()),
                 std::chrono::milliseconds::zero()
             );
-            // A transport whose FIN shutdown_write() already sent just closes below.
-            if (current.socket && !current.raw_closed)
+            if (current.raw_closed)
+            {
+                // shutdown_write() already sent the FIN, and a second shutdown can fail (ENOTCONN on macOS). Discard
+                // the peer's input until EOF, the linger or the limit, so that closing with unread input does not
+                // reset the connection and drop the bytes still queued for the peer.
+                if (linger > std::chrono::milliseconds::zero())
+                {
+                    co_await current.drain_raw_input();
+                }
+            }
+            else if (current.socket)
             {
                 // As a TCP stream closes gracefully: FIN, then discard the peer's input until EOF or the linger.
                 co_await current.socket->close_gracefully(remaining);
             }
-            else if (!current.raw_closed)
+            else
             {
                 co_await current.transport->shutdown(remaining);
             }

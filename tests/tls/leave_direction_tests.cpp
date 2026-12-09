@@ -4,6 +4,7 @@
 #include <pace/runtime/operation.hpp>
 #include <pace/runtime/sync.hpp>
 #include <pace/runtime/task_group.hpp>
+#include <pace/runtime/this_context.hpp>
 #include <pace/tls/session.hpp>
 #include <pace/tls/stream.hpp>
 #include "support/pace_test.hpp"
@@ -319,6 +320,64 @@ pace::task<void> vision_exchange(Transport& client_wire, Transport& server_wire)
     CHECK_FALSE(server.is_open());
 }
 
+// After both switches the server sends a large final write, its FIN and closes gracefully while the client's raw
+// bytes are still unread: the close must drain them rather than reset the connection and lose queued bytes.
+template <class Transport>
+pace::task<void> close_with_unread_input(Transport& client_wire, Transport& server_wire)
+{
+    stream client(std::move(client_wire), client_config(), {}, role::client);
+    stream server(std::move(server_wire), server_config());
+    co_await handshake_pair(client, server);
+    co_await put(client, "direct-up");
+    co_await client.leave_write();
+    CHECK(co_await next_record(server) == "direct-up");
+    CHECK((co_await server.leave_read()).empty());
+    co_await put(server, "direct-down");
+    co_await server.leave_write();
+    CHECK(co_await next_record(client) == "direct-down");
+    CHECK((co_await client.leave_read()).empty());
+
+    const std::string unread(16 * 1024, 'u');
+    co_await put_raw(client, unread);
+    const std::string last(2 * 1024 * 1024, 'l');
+    std::size_t received = 0;
+    co_await pace::with_task_group(
+        [&](pace::task_group& group) -> pace::task<void>
+        {
+            (void)group.spawn(
+                [&]() -> pace::task<void>
+                {
+                    co_await put_raw(server, last);
+                    co_await server.shutdown_write();
+                    co_await server.close_gracefully(10s);
+                }
+            );
+            // Read late, so that the server closes while part of its final write is still queued.
+            co_await pace::this_context().sleep_for(100ms);
+            std::array<std::byte, 16384> input{};
+            for (;;)
+            {
+                const auto count = co_await client.read_raw(input);
+                if (count == 0)
+                {
+                    break;
+                }
+                pace::test::require(
+                    pace::as_string_view(std::span(input).first(count))
+                        == std::string_view(last).substr(received, count),
+                    "final raw bytes"
+                );
+                received += count;
+            }
+            co_await client.shutdown_write();
+            co_await group.join();
+        }
+    );
+    CHECK(received == last.size());
+    CHECK_FALSE(server.is_open());
+    co_await client.close_gracefully();
+}
+
 // A sans-I/O peer over a TCP socket, which shows the exact bytes a stream sends.
 struct session_peer
 {
@@ -417,6 +476,21 @@ TEST_CASE("TLS streams leave one direction at a time and carry raw bytes byte fo
             auto [generic, generic_accepted] = co_await tcp_pair(listener);
             plain_tcp generic_client{std::move(generic)}, generic_server{std::move(generic_accepted)};
             co_await vision_exchange(generic_client, generic_server);
+        }
+    );
+}
+
+TEST_CASE("a graceful close after the raw FIN drains unread input and delivers every queued byte")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            pace::tcp::listener listener(io, {"127.0.0.1", 0});
+            auto [socket, accepted] = co_await tcp_pair(listener);
+            co_await close_with_unread_input(socket, accepted);
+            auto [generic, generic_accepted] = co_await tcp_pair(listener);
+            plain_tcp generic_client{std::move(generic)}, generic_server{std::move(generic_accepted)};
+            co_await close_with_unread_input(generic_client, generic_server);
         }
     );
 }
@@ -687,10 +761,12 @@ TEST_CASE("leaving TLS requires a TLS 1.3 stream, idle directions and no unread 
             co_await other_client.leave_write();
             CHECK(co_await next_record(other_server) == "direct");
             CHECK((co_await other_server.leave_read()).empty());
-            const auto cancelled = co_await error_of(
-                [&] { return pace::with_deadline(pace::deadline::after(20ms), other_server.read_raw(scratch)); }
-            );
-            CHECK(cancelled == std::errc::timed_out);
+            pace::cancellation_source stop;
+            const auto timer = io.call_after(20ms, [&stop] { stop.request_cancellation(); });
+            const auto cancelled =
+                co_await error_of([&]
+                                  { return pace::with_cancellation(stop.token(), other_server.read_raw(scratch)); });
+            CHECK(cancelled == std::errc::operation_canceled);
             CHECK(other_server.is_open());
             co_await put_raw(other_client, "raw");
             CHECK(co_await raw_bytes(other_server, none, 3) == "raw");
@@ -699,6 +775,13 @@ TEST_CASE("leaving TLS requires a TLS 1.3 stream, idle directions and no unread 
             co_await other_server.shutdown_write();
             CHECK(co_await throws_logic_error([&] { return other_server.leave_write(); }));
             CHECK_FALSE((co_await other_client.read_record()).has_value());
+
+            // Any other read failure, here the deadline, closes the stream as a TLS read would.
+            const auto expired = co_await error_of(
+                [&] { return pace::with_deadline(pace::deadline::after(20ms), other_server.read_raw(scratch)); }
+            );
+            CHECK(expired == std::errc::timed_out);
+            CHECK_FALSE(other_server.is_open());
         }
     );
 }

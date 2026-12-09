@@ -9,7 +9,8 @@
   in TLS, KeyUpdate included, until it switches too. After `leave_write()` the stream sends no TLS record:
   `shutdown_write()` sends the transport's FIN, `close_gracefully()` and `close()` no `close_notify`, a requested
   KeyUpdate goes unanswered and a CertificateRequest fails the read. `close_gracefully()` waits for no
-  `close_notify` after either switch, and `detach()` still works. TLS 1.2 throws
+  `close_notify` after either switch and, after the raw FIN, discards input until EOF so that queued bytes still
+  reach the peer; `detach()` still works. TLS 1.2 throws
   `std::system_error(operation_not_supported)`. The record state (suite, secrets, sequence numbers) is not exported.
 - ML-DSA-65 (FIPS 204) signatures in `pace::crypto` (`<pace/crypto/mldsa.hpp>`, #57), for REALITY's optional
   post-quantum server proof. `mldsa65_public(seed)` returns the 1952-byte public key of a 32-byte key generation

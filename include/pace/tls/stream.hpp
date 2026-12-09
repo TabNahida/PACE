@@ -329,7 +329,8 @@ public:
     /// sent. Requires a completed handshake and no other active operation. A generic transport with
     /// close_gracefully(std::chrono::milliseconds) is closed that way with the linger left. After leave_read() or
     /// leave_write(), it sends close_notify only while the write direction still encrypts, waits for none, and closes
-    /// the transport gracefully within the linger (a TCP transport as tcp::stream::close_gracefully does).
+    /// the transport gracefully within the linger: a TCP transport as tcp::stream::close_gracefully does, a custom one
+    /// through its close_gracefully; after shutdown_write() sent the FIN, both discard input until EOF.
     task<void> close_gracefully(std::chrono::milliseconds linger = std::chrono::milliseconds(100));
 
     /// Leaves TLS at a record boundary without close_notify. Requires a completed handshake, no other operation and
@@ -369,8 +370,9 @@ public:
     /// byte read from the transport that TLS has not processed, in wire order; later reads use read_raw(), and TLS
     /// reads throw std::logic_error. TLS 1.2 throws std::system_error(operation_not_supported).
     task<std::vector<std::byte>> leave_read();
-    /// After leave_read(): reads transport bytes, as the transport's read_some does; 0 means end of stream. A read
-    /// cancelled while it waits for input leaves the stream usable.
+    /// After leave_read(): reads transport bytes, as the transport's read_some does; 0 means end of stream. As for TLS
+    /// reads, a read cancelled while it waits for input on TCP (or a transport with interruptible reads) leaves the
+    /// stream usable; any other failure closes it.
     task<std::size_t> read_raw(std::span<std::byte> buffer);
     /// Stops encrypting at a record boundary, while the read direction keeps decrypting. Requires a completed TLS 1.3
     /// handshake, no other write and no close_notify sent. Writes nothing (not even a KeyUpdate response the peer
