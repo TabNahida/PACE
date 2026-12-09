@@ -11,7 +11,7 @@ deadlines run on the reactor. Reading system configuration and the hosts file is
 | Header | Contents |
 |:--|:--|
 | `<pace/dns.hpp>` | Everything below |
-| `<pace/dns/resolver.hpp>` | `resolver`, `resolver_options`, `resolution`, `address`, `family`, `cache`, `transport`, `plaintext_transport`, `errc`, `resolve`, `async_resolve`, `default_servers`, `set_default_servers` |
+| `<pace/dns/resolver.hpp>` | `resolver`, `resolver_options`, `resolution`, `address`, `family`, `cache`, `transport`, `custom_transport`, `custom_dns_transport`, `plaintext_transport`, `errc`, `resolve`, `async_resolve`, `default_servers`, `set_default_servers` |
 | `<pace/dns/records.hpp>` | `record_type`, `record`, `answer`, `mail_exchange`, `service_location`, `service_binding`, `service_parameter` |
 | `<pace/dns/encrypted.hpp>` | `dns_over_tls`, `dns_over_https`, `dns_over_quic` and their options, in builds with PACE TLS |
 
@@ -38,13 +38,17 @@ default family is `family::any`, which
 queries IPv4 and IPv6 concurrently for the same search candidate. Once one family succeeds, the resolver
 waits up to 50 ms for the other, shortened to half the remaining lookup budget. If the grace period expires, a cacheable sibling query continues in the background.
 A successful `dns::resolution` has a `canonical_name` and at least one deduplicated
-numeric address, each a `dns::address` whose `type` is `family::ipv4` or `family::ipv6`. To connect, use `tcp::connect(hostname, port, client_options)`. It starts both DNS queries, gives
+numeric address, each a `dns::address` whose `type` is `family::ipv4` or `family::ipv6`. Its `ttl`
+(`std::chrono::seconds`) is the smallest TTL of the address records and of the CNAMEs that led to them, over both
+families for `family::any`, so that a caller can cache the result itself. On a cache hit it is the remaining
+lifetime, bounded like a record's TTL by the reader's cache cap. Numeric addresses, `localhost` names and hosts-file
+entries report zero. To connect, use `tcp::connect(hostname, port, client_options)`. It starts both DNS queries, gives
 IPv6 up to 50 ms to answer when IPv4 arrives first, then alternates available families and staggers pending TCP
 attempts by 250 ms. The first successful socket is returned after the losing attempts unwind.
 
 ### `resolver`
 
-An explicit resolver accepts concurrent `resolve` and `query` calls on its owning context. Call `cancel()` to cancel
+An explicit resolver accepts concurrent `resolve`, `query` and [`exchange`](#exchange) calls on its owning context. Call `cancel()` to cancel
 all active calls, or cancel an individual task through its inherited token. Destruction also cancels active calls.
 A detached cache refresh can finish after its resolver is destroyed. The context must outlive the tasks. Use `context()` to get the owner.
 Like `close()` on a socket, `cancel()` and the destructor must run on the owning context (or while it is not running);
@@ -84,6 +88,36 @@ Names ending in the label `localhost` resolve locally to `127.0.0.1` or `::1` fo
 Names ending in the label `onion` return NXDOMAIN locally. These rules also apply to CNAME targets.
 A trailing dot makes a name absolute. Use an address's reverse DNS owner name for PTR queries.
 
+### `exchange`
+
+```cpp
+task<std::vector<std::byte>> resolver::exchange(std::span<const std::byte> message);
+```
+
+Forwards a complete DNS query message, for example one that a DNS hijack received from a client, and returns the
+upstream's reply message. The query can ask for any type (NS, SOA, CAA, DS...) and carry any flags and EDNS
+options, including the DO bit; it must have opcode QUERY and exactly one question of class IN, otherwise
+`std::invalid_argument` is thrown. The message is copied before the call returns.
+
+The query goes to the configured servers through the configured upstream and transport, with the same tries,
+attempt timeout and opportunistic plaintext fallback as `query`. Each attempt replaces the message ID with a random
+one (zero over DoH and DoQ) and checks that the reply carries that ID and the same question, as `query` does. The
+query is otherwise sent as given: no case randomization and, over plaintext DNS, no change at all. Over DoT, DoH
+and DoQ, an OPT record that ends the message is extended with EDNS padding to a multiple of 128 bytes (unless it
+already has a padding option), and over DoH and DoQ its UDP payload size is raised to 65535, as for the resolver's
+own queries. A truncated UDP reply is retried over TCP; when TCP is not available (a `custom_dns_transport` without
+`open_stream`), the truncated reply is returned.
+
+The reply is returned byte for byte as it arrived, with the caller's ID put back. NOERROR and NXDOMAIN replies are
+returned at once. A reply with another RCODE (SERVFAIL, REFUSED, FORMERR...) moves on to the next server or try, as
+a lookup does, and the last such reply is returned if no server answers with NOERROR or NXDOMAIN, so the caller can
+relay the upstream's error. Only when no server returns a matching reply does `exchange` throw what the last attempt
+failed with: `dns::errc::bad_response` for a malformed reply or one over a stream that does not match the query,
+`std::errc::timed_out` (non-matching UDP datagrams are ignored, as for lookups) or another transport error.
+
+`exchange` neither reads nor fills the cache, does not share requests between calls, and does not apply the search
+list, the hosts file or the local answers for `localhost` and `onion` names.
+
 ### `resolver_options`
 
 `dns::resolver_options` is an aggregate; set it with designated initializers in this order. Invalid values throw
@@ -92,7 +126,7 @@ A trailing dot makes a name absolute. Use an address's reverse DNS owner name fo
 | Member | Behavior |
 |:--|:--|
 | `servers` | `std::vector<std::string>`, one numeric endpoint per element, e.g. `{"127.0.0.1:5353", "[::1]:5353"}`; never hostnames. An omitted port selects 53, or the encrypted upstream's port. Empty uses the [system configuration](#system-configuration). Explicit servers replace the whole system configuration: the platform's search list, `ndots` and attempt options are not read, so names are looked up exactly as given |
-| `upstream` | Optional encrypted transport (`dns_over_tls`, `dns_over_https`, `dns_over_quic`, `proxy::udp_dns_transport`). DoT and DoQ require numeric bootstrap addresses |
+| `upstream` | Optional upstream transport (`dns_over_tls`, `dns_over_https`, `dns_over_quic`, [`custom_dns_transport`](#custom-transports), `proxy::udp_dns_transport`). DoT, DoQ and custom transports require numeric server addresses |
 | `plaintext` | `plaintext_transport::udp_with_tcp_fallback` (default) or `plaintext_transport::tcp` for plaintext DNS |
 | `timeout` | Total lookup budget including retries, 5 s by default, in (0, 24 h] |
 | `tries` | `std::optional<unsigned>` attempts per server, 1–10. Empty: the platform's attempts with the default servers, otherwise 2 |
@@ -230,6 +264,72 @@ resolver can try plaintext DNS at the same numeric address
 on the separate `plaintext_port` (default 53). The encrypted setup uses half the attempt budget. Established
 exchanges and 0-RTT attempts keep using the encrypted transport's error path. Choose the strict profile when
 queries must stay encrypted and authenticated.
+
+## Custom transports
+
+```cpp
+struct custom_transport
+{
+    std::function<task<any_datagram_transport<udp::endpoint>>(const udp::endpoint& server)> open_datagram{};
+    std::function<task<any_stream>(const tcp::endpoint& server)> open_stream{};
+};
+
+std::shared_ptr<const transport> custom_dns_transport(custom_transport via);
+// and a `custom_transport via` member at the end of dot_options, doh_options and doq_options
+```
+
+A DNS server can be reached through an application's own outbound, such as a proxy protocol client, a VPN tunnel
+or a socket bound to one interface, instead of PACE's sockets. `dns::custom_transport` says how: `open_datagram`
+returns a datagram path to a server as a [`pace::any_datagram_transport<udp::endpoint>`](../net/transports.md), and
+`open_stream` returns a connected byte stream to it as a [`pace::any_stream`](../net/transports.md). A
+`udp::socket`, a `tcp::stream` and any type modelling `datagram_transport` or `byte_stream` convert to these.
+
+- **Plaintext DNS**: `resolver_options::upstream = dns::custom_dns_transport(via)` with numeric
+  `resolver_options::servers` (an omitted port selects 53). Each UDP query opens one path with `open_datagram`,
+  sends the query and waits for the reply from the server's address and port; other datagrams are ignored. A
+  truncated reply is retried over TCP through `open_stream`. `plaintext_transport::tcp`, or a `via` without
+  `open_datagram`, sends every query over `open_stream`. Each TCP query borrows a whole stream and never overlaps a
+  read with a write, so any stream will do; one idle stream per server is kept for later queries until
+  `tcp_idle_timeout`, and replaced if the peer closed it. Without `open_stream` a truncated reply fails a lookup
+  with `bad_response` (`exchange` returns it), and `plaintext_transport::tcp` throws `std::invalid_argument` from
+  the resolver constructor. `custom_dns_transport` throws `std::invalid_argument` when both functions are empty.
+- **DNS over TLS**: `dns_over_tls(name, config, {.via = via})` runs TLS, with the same authentication, over
+  streams from `via.open_stream`, which must be set (`std::invalid_argument` otherwise).
+- **DNS over HTTPS**: `dns_over_https(uri, config, {.via = via})` runs HTTP/2 over TLS over streams from
+  `via.open_stream`, which must be set and must return a stream that allows one read and one write at once
+  (`supports_concurrent_io()`; otherwise the connection fails with `std::errc::not_supported`). HTTP/3 is not used
+  and `prefer_http3` is ignored; a build without HTTP/2 throws `std::invalid_argument`. Supply numeric
+  `resolver_options::servers` to keep the bootstrap lookup of the HTTPS host off the system resolver.
+- **DNS over QUIC**: `dns_over_quic(name, config, {.via = via})` runs each QUIC connection over one path from
+  `via.open_datagram`, which must be set. PACE feeds the path's datagrams from the server into the connection and
+  sends the connection's packets through it, dropping packets when 64 are already waiting as a congested link
+  would. The path is closed when the connection ends, including after `tcp_idle_timeout`.
+- **Opportunistic fallback**: with `privacy_profile::opportunistic`, the plaintext fallback goes through the same
+  `via`, as `custom_dns_transport` does.
+
+Both functions run on the resolver's context, within the lookup's cancellation and deadline, and receive the
+numeric server endpoint. PACE closes what they return when it no longer needs it, and closes a path or stream that
+a query is waiting on when that query is cancelled or its deadline passes, so an application transport need not
+observe task cancellation. The cache keys entries by the `transport` object, so resolvers sharing one
+`custom_dns_transport` (or encrypted transport with `via`) share cached answers, and different routes to the same
+server do not.
+
+```cpp
+pace::dns::custom_transport via;
+via.open_datagram = [&](const pace::udp::endpoint& server) -> pace::task<pace::any_datagram_transport<pace::udp::endpoint>>
+{
+    co_return co_await outbound.associate_udp(server); // the application's outbound
+};
+via.open_stream = [&](const pace::tcp::endpoint& server) -> pace::task<pace::any_stream>
+{
+    co_return co_await outbound.connect(server);
+};
+pace::dns::resolver plain(io, {.servers = {"192.0.2.53"}, .upstream = pace::dns::custom_dns_transport(via)});
+pace::dns::resolver secure(
+    io,
+    {.servers = {"192.0.2.53"}, .upstream = pace::dns::dns_over_tls("resolver.example", {}, {.via = via})}
+);
+```
 
 ### `error_category`
 

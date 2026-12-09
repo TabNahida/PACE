@@ -2,7 +2,9 @@
 #include <pace/net/stream_io.hpp>
 #include <pace/runtime/operation.hpp>
 #include <pace/tls/stream.hpp>
+#include "dns/custom.hpp"
 #include "dns/transport.hpp"
+#include "dns_encrypted/profiles.hpp"
 #include "tls/wire.hpp"
 
 #include <algorithm>
@@ -37,16 +39,12 @@ task<std::string> framed_exchange(tls_stream& stream, const std::string& questio
     co_return std::string(as_string_view(co_await pace::read_exact(stream, size)));
 }
 
-task<tls_stream> handshake(const tcp::endpoint& peer, const tls::config& config, std::string name)
-{
-    return tls::connect(this_context(), config, peer, std::move(name));
-}
-
 struct dot_driver
 {
     std::string name;
     tls::config config;
     privacy_profile profile;
+    std::shared_ptr<const custom_transport> via;
 
     // Each active query borrows a whole connection, and one
     // idle connection per endpoint can be reused. Map entries remain valid for their timers and exchanges.
@@ -58,6 +56,35 @@ struct dot_driver
     };
 
     std::map<std::string, connection> connections;
+
+    task<tls_stream> handshake(const tcp::endpoint& peer, const tls::config& settings, std::string peer_name) const
+    {
+        if (via)
+        {
+            return connect_custom_tls(*via, peer, settings, std::move(peer_name));
+        }
+        return tls::connect(this_context(), settings, peer, std::move(peer_name));
+    }
+
+    // An application stream need not observe cancellation: close it when the query is cancelled or expires.
+    task<std::string> exchange(tls_stream& stream, const std::string& question) const
+    {
+        if (!via)
+        {
+            co_return co_await framed_exchange(stream, question);
+        }
+        const auto token = co_await this_task::cancellation();
+        try
+        {
+            const close_on_cancel guard(this_context(), token, [&stream] { stream.close(); });
+            co_return co_await framed_exchange(stream, question);
+        }
+        catch (const std::system_error&)
+        {
+            token.throw_if_cancelled();
+            throw;
+        }
+    }
 
     task<tls_stream> connect(const tcp::endpoint& peer)
     {
@@ -107,7 +134,7 @@ struct dot_driver
         {
             try
             {
-                packet = co_await framed_exchange(stream.value(), question);
+                packet = co_await exchange(stream.value(), question);
             }
             catch (const std::system_error& e)
             {
@@ -143,7 +170,7 @@ struct dot_driver
                     co_return std::nullopt;
                 }
             }
-            packet = co_await framed_exchange(stream.value(), question);
+            packet = co_await exchange(stream.value(), question);
         }
         auto msg = wire::decode_reply(packet, q, strict_case, false);
         if (!msg || (msg->flags & 0x0200))
@@ -169,6 +196,11 @@ struct dot_driver
 
 std::shared_ptr<const transport> dns_over_tls(std::string server_name, tls::config configuration, dot_options options)
 {
+    if ((options.via.open_datagram || options.via.open_stream) && !options.via.open_stream)
+    {
+        throw std::invalid_argument("DNS over TLS through a custom transport needs open_stream");
+    }
+    auto via = custom_route(options.via);
     const auto profile = options.profile;
     const auto plaintext_port = options.plaintext_port;
     if (profile != privacy_profile::strict && profile != privacy_profile::opportunistic)
@@ -195,8 +227,10 @@ std::shared_ptr<const transport> dns_over_tls(std::string server_name, tls::conf
     return std::make_shared<transport>(transport{
         853,
         profile == privacy_profile::opportunistic ? std::optional{plaintext_port} : std::nullopt,
-        [name = std::move(server_name), config = std::move(configuration), profile]
-        { return dot_driver{name, config, profile, {}}; }
+        [name = std::move(server_name), config = std::move(configuration), profile, via]
+        { return dot_driver{name, config, profile, via, {}}; },
+        {},
+        via
     });
 }
 } // namespace pace::dns

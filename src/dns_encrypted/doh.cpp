@@ -291,10 +291,31 @@ task<doh_session> dial(
     const tcp::endpoint& peer,
     const doh_endpoint& endpoint,
     tls::config config,
-    [[maybe_unused]] bool prefer_h3
+    [[maybe_unused]] bool prefer_h3,
+    [[maybe_unused]] const custom_transport* via
 )
 {
     doh_session session;
+#ifdef PACE_DOH_HTTP2
+    if (via)
+    {
+        config.alpn = {"h2"};
+        auto stream = co_await connect_custom_tls(*via, peer, std::move(config), endpoint.uri.host);
+        if (stream.selected_protocol() != "h2")
+        {
+            throw std::system_error(std::make_error_code(std::errc::protocol_error), "DoH requires ALPN h2");
+        }
+        if (!stream.supports_concurrent_io())
+        {
+            throw std::system_error(
+                std::make_error_code(std::errc::not_supported),
+                "DoH over HTTP/2 needs a stream that allows one read and one write at once"
+            );
+        }
+        session.h2.emplace(std::move(stream));
+        co_return session;
+    }
+#endif
 #if defined(PACE_HAS_HTTP3) && defined(PACE_DOH_HTTP2)
     if (prefer_h3 && !config.identity && config.version != tls::protocol_version::tls12)
     {
@@ -437,6 +458,7 @@ struct doh_driver
     doh_endpoint endpoint;
     tls::config config;
     doh_options options;
+    std::shared_ptr<const custom_transport> via;
     std::map<std::string, doh_slot> servers;
 
     task<std::shared_ptr<http::pool_connection>> connection(
@@ -451,11 +473,12 @@ struct doh_driver
         connection_gate guard(slot.connecting);
         if (!slot.pool || slot.pool->retired)
         {
-            auto retry = [&] { return dial(peer, endpoint, without_authentication(config), options.prefer_http3); };
+            auto retry = [&]
+            { return dial(peer, endpoint, without_authentication(config), options.prefer_http3, via.get()); };
             auto start = [&]
             {
                 return establish(
-                    dial(peer, endpoint, config, options.prefer_http3),
+                    dial(peer, endpoint, config, options.prefer_http3, via.get()),
                     retry,
                     !config.insecure_skip_verify,
                     fallback_deadline
@@ -583,6 +606,17 @@ std::shared_ptr<const transport> dns_over_https(
     doh_options options
 )
 {
+    if (options.via.open_datagram || options.via.open_stream)
+    {
+#ifdef PACE_DOH_HTTP2
+        if (!options.via.open_stream)
+        {
+            throw std::invalid_argument("DNS over HTTPS through a custom transport needs open_stream");
+        }
+#else
+        throw std::invalid_argument("DNS over HTTPS through a custom transport needs HTTP/2");
+#endif
+    }
     auto endpoint = parse_template(std::move(uri_template), options.method);
     const auto port = endpoint.uri.port;
     const auto fallback = fallback_port(options.profile, configuration, options.plaintext_port, port);
@@ -600,11 +634,14 @@ std::shared_ptr<const transport> dns_over_https(
 #endif
     auto bootstrap = std::make_shared<bootstrap_addresses>([uri = endpoint.uri] { return system_bootstrap(uri); });
     configuration.max_early_data = 0;
+    auto via = custom_route(options.via);
     return std::make_shared<transport>(transport{
         port,
         fallback,
-        [endpoint, config = std::move(configuration), options] { return doh_driver{endpoint, config, options, {}}; },
-        [bootstrap = std::move(bootstrap)] { return bootstrap->get(); }
+        [endpoint, config = std::move(configuration), options, via]
+        { return doh_driver{endpoint, config, options, via, {}}; },
+        [bootstrap = std::move(bootstrap)] { return bootstrap->get(); },
+        via
     });
 }
 } // namespace pace::dns

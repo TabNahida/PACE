@@ -444,6 +444,7 @@ question encode(std::string_view name, record_type type, bool randomize_case, bo
     if (edns)
     {
         q.packet.append("\x00\x00\x29\x04\xd0\x00\x00\x00\x00\x00\x00", 11); // EDNS0, UDP size 1232
+        q.opt_rdlength = q.packet.size() - 2;
     }
     return q;
 }
@@ -453,13 +454,24 @@ namespace
 std::string padded_packet(const question& q, bool keepalive)
 {
     auto packet = q.packet;
-    // Replace the empty OPT RDLENGTH, then append the transport's EDNS options.
-    packet.resize(packet.size() - 2);
+    const auto at = q.opt_rdlength;
+    if (at == 0)
+    {
+        return packet;
+    }
+    // Extend the RDATA of the final OPT record with the transport's EDNS options.
     constexpr std::size_t block_size = 128;
-    constexpr std::uint16_t option_size = 4;
-    const std::uint16_t options = keepalive ? 2 * option_size : option_size;
-    const auto padding = (block_size - (packet.size() + 2 + options) % block_size) % block_size;
-    append16(packet, static_cast<std::uint16_t>(options + padding));
+    constexpr std::size_t option_size = 4;
+    const auto options = keepalive ? 2 * option_size : option_size;
+    const auto padding = (block_size - (packet.size() + options) % block_size) % block_size;
+    if (packet.size() + options + padding > 65535)
+    {
+        return packet;
+    }
+    const auto rdlength = static_cast<unsigned char>(packet[at]) * 256u + static_cast<unsigned char>(packet[at + 1]);
+    const auto extended = static_cast<std::uint16_t>(rdlength + options + padding);
+    packet[at] = static_cast<char>(extended >> 8);
+    packet[at + 1] = static_cast<char>(extended);
     if (keepalive)
     {
         append16(packet, 11);
@@ -474,17 +486,21 @@ std::string padded_packet(const question& q, bool keepalive)
 
 std::string dot_packet(const question& q)
 {
-    return padded_packet(q, true);
+    // An application's message may carry its own keepalive option.
+    return padded_packet(q, !q.raw);
 }
 
 question encrypted_question(const question& q)
 {
-    question query{0, q.name, q.type, padded_packet(q, false), q.original_labels};
+    question query{0, q.name, q.type, padded_packet(q, false), q.original_labels, q.raw, q.opt_rdlength};
     query.packet[0] = query.packet[1] = 0;
-    // These transports accept full-size messages. Some peers still use the advertised
-    // UDP payload size to cap replies on encrypted transports.
-    const auto udp_size = q.packet.size() - 8;
-    query.packet[udp_size] = query.packet[udp_size + 1] = static_cast<char>(0xff);
+    if (q.opt_rdlength != 0)
+    {
+        // These transports accept full-size messages. Some peers still use the advertised
+        // UDP payload size to cap replies on encrypted transports.
+        const auto udp_size = q.opt_rdlength - 6;
+        query.packet[udp_size] = query.packet[udp_size + 1] = static_cast<char>(0xff);
+    }
     return query;
 }
 
@@ -830,7 +846,93 @@ std::optional<message> decode_reply(std::string_view packet, const question& exp
     {
         return {};
     }
+    if (expected.raw)
+    {
+        result.packet = std::string(packet);
+    }
     return result;
+}
+
+namespace
+{
+[[noreturn]] void invalid_query()
+{
+    throw std::invalid_argument("DNS exchange requires a query message with one IN question");
+}
+} // namespace
+
+question parse_query(std::string_view packet)
+{
+    if (packet.size() < 12 || packet.size() > 65535)
+    {
+        invalid_query();
+    }
+    std::vector<std::uint16_t> names(std::min<std::size_t>(packet.size(), 0x4000));
+    reader r{packet, names, 0, packet.size(), {}};
+    question q{0, {}, record_type::a, {}, {}};
+    try
+    {
+        q.id = r.u16();
+        const auto flags = r.u16();
+        if ((flags & 0x8000) || (flags & 0x7800) || r.u16() != 1)
+        {
+            invalid_query();
+        }
+        const unsigned counts[] = {r.u16(), r.u16(), r.u16()};
+        q.name = r.name();
+        q.type = static_cast<record_type>(r.u16());
+        if (r.u16() != 1)
+        {
+            invalid_query();
+        }
+        bool extension = false;
+        for (unsigned section = 0; section < 3; ++section)
+        {
+            for (unsigned i = 0; i < counts[section]; ++i)
+            {
+                const auto owner_start = r.pos;
+                (void)r.name();
+                const auto type = r.u16();
+                (void)r.u16();
+                (void)r.u32();
+                const auto rdlength = r.pos;
+                reader data{packet, names, r.pos + 2, 0, {}};
+                data.end = data.pos + r.u16();
+                r.take(data.end - data.pos);
+                q.opt_rdlength = 0;
+                if (type != 41)
+                {
+                    continue;
+                }
+                if (extension || section != 2 || packet[owner_start] != '\0')
+                {
+                    invalid_query();
+                }
+                extension = true;
+                bool padded = false;
+                while (data.pos < data.end)
+                {
+                    padded |= data.u16() == 12;
+                    data.take(data.u16());
+                }
+                if (!padded)
+                {
+                    q.opt_rdlength = rdlength;
+                }
+            }
+        }
+        if (r.pos != r.end)
+        {
+            invalid_query();
+        }
+    }
+    catch (const std::system_error&)
+    {
+        invalid_query();
+    }
+    q.packet = std::string(packet);
+    q.raw = true;
+    return q;
 }
 } // namespace wire
 } // namespace pace::dns

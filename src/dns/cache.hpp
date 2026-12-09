@@ -34,6 +34,7 @@ struct cache_entry
     std::chrono::steady_clock::time_point expires = std::chrono::steady_clock::time_point::max();
     std::chrono::steady_clock::time_point inserted{};
     std::string absent_name; // Terminal QNAME for an NXDOMAIN, including after a CNAME chain.
+    std::chrono::seconds alias_ttl = std::chrono::seconds::max(); // Smallest TTL of the CNAMEs followed.
 };
 
 struct flight_key

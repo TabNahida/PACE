@@ -42,6 +42,21 @@
   false now gets the whole request body before the response is read: `basic_connection<tls::stream>` over such a
   transport used to fail a request with a body with `operation_not_supported`. The `static_assert` for other
   transports now points to `any_stream`.
+- DNS queries can leave through the application's own outbound (a proxy protocol client, a tunnel, a socket bound to
+  an interface): `dns::custom_transport` holds `open_datagram`, returning an `any_datagram_transport<udp::endpoint>`
+  to a server, and `open_stream`, returning an `any_stream`. `dns::custom_dns_transport(via)` is a
+  `resolver_options::upstream` for plaintext DNS through it (UDP, retried over its stream when truncated, or TCP
+  only), and the new `via` member of `dot_options`, `doh_options` and `doq_options` runs DNS over TLS, DNS over HTTPS
+  (HTTP/2) and DNS over QUIC over the application's streams and datagram paths, opportunistic plaintext fallback
+  included. A stream or path that ignores task cancellation is closed when its query is cancelled or expires.
+  Port 53 is now accepted in `resolver_options::servers` with a plaintext upstream (`custom_dns_transport`,
+  `proxy::udp_dns_transport`), which used to throw `std::invalid_argument`.
+- `dns::resolver::exchange(message)` forwards a complete DNS query of any type, with its flags and EDNS options,
+  through the configured upstream, transport, tries and fallback, and returns the reply bytes as they arrived with
+  the query's ID, for a DNS hijack that relays client queries. NOERROR and NXDOMAIN return at once; other RCODEs try
+  the remaining servers and the last such reply is returned. It is not cached.
+- `dns::resolution::ttl`: the smallest TTL of the addresses and the CNAMEs leading to them, or the remaining
+  lifetime on a cache hit, so a caller with its own cache no longer needs `query()` per family.
 - The `crypto` option gains `openssl4`, which builds PACE TLS against OpenSSL 4.0.3 from xmake-repo's `openssl4`
   recipe, for applications that already link OpenSSL 4. `openssl` stays on OpenSSL 3.5.7, the long-term support
   release. It is refused on Windows ARM64, where that recipe lacks the stack-probe correction. With OpenSSL 4 the

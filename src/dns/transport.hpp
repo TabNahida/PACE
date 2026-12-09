@@ -1,4 +1,5 @@
 #pragma once
+#include <pace/dns/resolver.hpp>
 #include <pace/net/tcp.hpp>
 #include <pace/net/udp.hpp>
 #include "dns/wire.hpp"
@@ -6,6 +7,7 @@
 #include <chrono>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 
@@ -19,7 +21,8 @@ inline std::string endpoint_key(const tcp::endpoint& ep)
 }
 
 /// The encrypted module installs one context-affine driver per resolver. The immutable configuration
-/// also identifies the upstream's trust policy in the cache key.
+/// also identifies the upstream's trust policy and route in the cache key. Without `create`, the upstream is plaintext
+/// DNS through `via`.
 struct transport
 {
     // An empty result means the transport opted into plaintext fallback and could not establish TLS.
@@ -30,5 +33,7 @@ struct transport
     std::function<driver()> create;
     // Optional bootstrap, consulted only for an empty resolver_options::servers.
     std::function<task<std::vector<tcp::endpoint>>()> bootstrap{};
+    // The application's route for the driver's connections and for plaintext DNS, including the fallback.
+    std::shared_ptr<const custom_transport> via{};
 };
 } // namespace pace::dns

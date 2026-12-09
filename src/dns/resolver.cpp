@@ -5,6 +5,7 @@
 #include <pace/runtime/task_group.hpp>
 #include "dns/cache.hpp"
 #include "dns/configuration.hpp"
+#include "dns/custom.hpp"
 #include "dns/tcp_pipeline.hpp"
 #include "dns/transport.hpp"
 #include "net/socket_ops.hpp"
@@ -355,6 +356,7 @@ struct resolver::implementation : std::enable_shared_from_this<implementation>
     std::optional<system_config> explicit_config;
     std::list<std::shared_ptr<pending>> active;
     tcp_pipeline tcp_pool;
+    custom_streams custom_tcp;
     transport::driver encrypted;
     bool closed = false;
 
@@ -444,8 +446,15 @@ struct resolver::implementation : std::enable_shared_from_this<implementation>
         co_return std::move(*op->value);
     }
 
+    const custom_transport* via() const noexcept
+    {
+        return settings.upstream ? settings.upstream->via.get() : nullptr;
+    }
+
     task<wire::message> exchange(const tcp::endpoint& server, const wire::question& q)
     {
+        // An application's message is sent with its own name case.
+        const bool strict = settings.randomize_case && !q.raw;
         std::optional<tcp::endpoint> fallback;
         if (encrypted)
         {
@@ -453,8 +462,7 @@ struct resolver::implementation : std::enable_shared_from_this<implementation>
             const auto remaining = token.expires().time() - deadline::clock::now();
             const auto connect_deadline =
                 settings.upstream->fallback_port ? deadline::after(remaining / 2) : deadline{};
-            if (auto reply =
-                    co_await encrypted(server, q, settings.randomize_case, settings.tcp_idle_timeout, connect_deadline))
+            if (auto reply = co_await encrypted(server, q, strict, settings.tcp_idle_timeout, connect_deadline))
             {
                 co_return std::move(*reply);
             }
@@ -466,27 +474,48 @@ struct resolver::implementation : std::enable_shared_from_this<implementation>
             fallback.emplace(server).port = port.value();
         }
         const auto& peer = fallback ? fallback.value() : server;
-        auto msg = co_await plaintext(peer, q);
-        if (msg.rcode == 1 && !msg.extension)
+        auto msg = co_await plaintext(peer, q, strict);
+        if (!q.raw && msg.rcode == 1 && !msg.extension)
         {
             auto legacy = wire::encode(q.name, q.type, settings.randomize_case, false);
             legacy.original_labels = q.original_labels;
-            co_return co_await plaintext(peer, legacy);
+            co_return co_await plaintext(peer, legacy, strict);
         }
         co_return msg;
     }
 
-    task<wire::message> plaintext(const tcp::endpoint& server, const wire::question& q)
+    task<wire::message> plaintext(const tcp::endpoint& server, const wire::question& q, bool strict)
     {
+        if (const auto* custom = via())
+        {
+            if (settings.plaintext != plaintext_transport::tcp && custom->open_datagram)
+            {
+                auto msg = co_await custom_udp_query(*custom, server, q, strict);
+                if (!(msg.flags & 0x0200))
+                {
+                    co_return msg;
+                }
+                if (!custom->open_stream)
+                {
+                    // Without a stream, exchange() returns the truncated reply; a lookup cannot use it.
+                    if (q.raw)
+                    {
+                        co_return msg;
+                    }
+                    wire::malformed();
+                }
+            }
+            co_return co_await custom_tcp.exchange(*custom, server, q, strict, settings.tcp_idle_timeout);
+        }
         if (settings.plaintext != plaintext_transport::tcp)
         {
-            auto msg = co_await udp_query(server, q, settings.randomize_case);
+            auto msg = co_await udp_query(server, q, strict);
             if (!(msg.flags & 0x0200))
             {
                 co_return msg;
             }
         }
-        co_return co_await tcp_pool.exchange(server, q, settings.randomize_case, settings.tcp_idle_timeout);
+        co_return co_await tcp_pool.exchange(server, q, strict, settings.tcp_idle_timeout);
     }
 
     task<wire::message> ask(const system_config& config, const std::string& name, record_type type, std::size_t start)
@@ -585,6 +614,7 @@ struct resolver::implementation : std::enable_shared_from_this<implementation>
                     wire::malformed();
                 }
                 limit_ttl(alias->ttl);
+                out.alias_ttl = std::min(out.alias_ttl, alias->ttl);
                 followed = true;
             }
             auto negative = negative_ttl(msg, ascii::to_lower(name));
@@ -630,11 +660,13 @@ struct resolver::implementation : std::enable_shared_from_this<implementation>
         store->impl_->finish(*work);
     }
 
+    // `ttl` receives the smallest TTL of the answer's records and of the aliases leading to them.
     task<answer> query_name(
         const system_config& config,
         const std::string& name,
         record_type type,
-        const bool* grace_elapsed = nullptr
+        const bool* grace_elapsed = nullptr,
+        std::chrono::seconds* ttl = nullptr
     )
     {
         if (auto local = special_answer(name, type))
@@ -642,6 +674,10 @@ struct resolver::implementation : std::enable_shared_from_this<implementation>
             if (local->error)
             {
                 throw std::system_error(local->error, error_category(), name);
+            }
+            if (ttl)
+            {
+                *ttl = std::chrono::seconds{0};
             }
             co_return std::move(local->value);
         }
@@ -720,6 +756,15 @@ struct resolver::implementation : std::enable_shared_from_this<implementation>
         {
             throw std::system_error(entry->error, error_category(), name);
         }
+        if (ttl)
+        {
+            // On a cache hit the records are already bounded by the remaining lifetime, aliases included.
+            *ttl = entry->alias_ttl;
+            for (const auto& rr : entry->value.records)
+            {
+                *ttl = std::min(*ttl, rr.ttl);
+            }
+        }
         // Coalesced callers and cache hits can supply different spellings of the same name.
         if (settings.randomize_case && ascii::iequals(entry->value.canonical_name, name))
         {
@@ -759,6 +804,70 @@ struct resolver::implementation : std::enable_shared_from_this<implementation>
         throw std::system_error(error);
     }
 
+    task<std::vector<std::byte>> relay(std::string message)
+    {
+        const auto query = wire::parse_query(message);
+        std::optional<system_config> system;
+        if (needs_bootstrap())
+        {
+            co_await bootstrap_configuration(system);
+        }
+        const auto& config = configuration(system);
+        auto parent = co_await this_task::cancellation();
+        std::exception_ptr failure;
+        std::optional<std::string> last_reply;
+        for (unsigned attempt = 0; attempt < config.attempts; ++attempt)
+        {
+            for (const auto& server : config.servers)
+            {
+                parent.throw_if_cancelled();
+                auto question = query;
+                std::array<unsigned char, 2> id{};
+                random_bytes(id);
+                question.id = static_cast<std::uint16_t>(id[0] * 256 + id[1]);
+                question.packet[0] = static_cast<char>(id[0]);
+                question.packet[1] = static_cast<char>(id[1]);
+                try
+                {
+                    auto msg =
+                        co_await with_deadline(deadline::after(config.attempt_timeout), exchange(server, question));
+                    auto reply = std::move(msg.packet);
+                    if (reply.size() < 12)
+                    {
+                        throw std::logic_error("DNS transport dropped the reply of an exchange");
+                    }
+                    reply[0] = message[0];
+                    reply[1] = message[1];
+                    if (msg.rcode == 0 || msg.rcode == 3)
+                    {
+                        const auto bytes = as_bytes(reply);
+                        co_return std::vector<std::byte>(bytes.begin(), bytes.end());
+                    }
+                    // Another server may answer; otherwise the caller receives this reply.
+                    last_reply = std::move(reply);
+                }
+                catch (const std::system_error& e)
+                {
+                    if (io.stopped() || e.code() == std::errc::operation_canceled)
+                    {
+                        throw;
+                    }
+                    failure = std::current_exception();
+                }
+            }
+        }
+        if (last_reply)
+        {
+            const auto bytes = as_bytes(*last_reply);
+            co_return std::vector<std::byte>(bytes.begin(), bytes.end());
+        }
+        if (!failure)
+        {
+            throw std::system_error(std::make_error_code(std::errc::host_unreachable), "no DNS servers");
+        }
+        std::rethrow_exception(failure);
+    }
+
     task<resolution> addresses(std::string hostname, family requested)
     {
         if (requested != family::any && requested != family::ipv4 && requested != family::ipv6)
@@ -784,15 +893,18 @@ struct resolver::implementation : std::enable_shared_from_this<implementation>
                 co_return std::move(*local);
             }
             resolution resolved;
+            std::optional<std::chrono::seconds> shortest;
             bool grace_elapsed = false;
             auto one = [&](record_type type) -> task<void>
             {
                 try
                 {
+                    std::chrono::seconds ttl{};
                     auto response = address_records(
-                        co_await query_name(config, name, type, &grace_elapsed),
+                        co_await query_name(config, name, type, &grace_elapsed, &ttl),
                         type == record_type::a ? family::ipv4 : family::ipv6
                     );
+                    shortest = std::min(shortest.value_or(ttl), ttl);
                     resolved.canonical_name = std::move(response.canonical_name);
                     for (auto& addr : response.addresses)
                     {
@@ -854,6 +966,7 @@ struct resolver::implementation : std::enable_shared_from_this<implementation>
             }
             if (!resolved.addresses.empty())
             {
+                resolved.ttl = shortest.value_or(std::chrono::seconds{0});
                 co_return resolved;
             }
             if (!missing(last))
@@ -887,8 +1000,13 @@ resolver::resolver(io_context& io, resolver_options options)
     {
         throw std::invalid_argument("invalid DNS resolver options");
     }
+    if (const auto* custom = impl_->via(); custom && o.plaintext == plaintext_transport::tcp && !custom->open_stream
+                                           && (!o.upstream->create || o.upstream->fallback_port))
+    {
+        throw std::invalid_argument("plaintext DNS over TCP through a custom transport needs open_stream");
+    }
     initialize_sockets();
-    if (o.upstream)
+    if (o.upstream && o.upstream->create)
     {
         impl_->encrypted = o.upstream->create();
     }
@@ -970,5 +1088,16 @@ task<answer> resolver::query_impl(std::shared_ptr<implementation> state, std::st
 {
     co_return co_await state->submit<answer>([state, name = std::move(name), type]() mutable
                                              { return state->search(std::move(name), type); });
+}
+
+task<std::vector<std::byte>> resolver::exchange(std::span<const std::byte> message)
+{
+    return exchange_impl(impl_, std::string(as_string_view(message)));
+}
+
+task<std::vector<std::byte>> resolver::exchange_impl(std::shared_ptr<implementation> state, std::string message)
+{
+    co_return co_await state->submit<std::vector<std::byte>>([state, message = std::move(message)]() mutable
+                                                             { return state->relay(std::move(message)); });
 }
 } // namespace pace::dns

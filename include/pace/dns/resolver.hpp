@@ -4,13 +4,19 @@
 #include <pace/runtime/this_context.hpp>
 #ifdef PACE_HAS_DNS
 #include <pace/dns/records.hpp>
+#include <pace/net/any_stream.hpp>
+#include <pace/net/datagram_transport.hpp>
 #include <pace/net/tcp.hpp>
+#include <pace/net/udp.hpp>
 #include <pace/runtime/blocking.hpp>
 #include <pace/runtime/runtime.hpp>
 
 #include <chrono>
+#include <cstddef>
+#include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -44,10 +50,38 @@ struct resolution
     std::string canonical_name{};
     /// Resolved addresses.
     std::vector<address> addresses{};
+    /// The smallest TTL of the address records and of the CNAMEs leading to them, over both families for
+    /// family::any; on a cache hit, the remaining lifetime bounded by resolver_options::max_ttl. Zero for numeric
+    /// addresses, localhost and hosts-file entries.
+    std::chrono::seconds ttl{};
 };
 
-/// Immutable upstream configuration supplied by the encrypted DNS module.
+/// Immutable upstream configuration: dns_over_tls, dns_over_https, dns_over_quic, custom_dns_transport,
+/// proxy::udp_dns_transport.
 struct transport;
+
+/// How each query reaches a server, supplied by the application: an outbound such as a proxy protocol client, a
+/// tunnel or a socket bound to an interface, in place of PACE's own sockets. Both functions are called on the
+/// resolver's context, within the lookup's cancellation and deadline, with the numeric server endpoint. PACE closes
+/// what they return when it no longer needs it, and closes it at once when a query waiting on it is cancelled or
+/// expires, so it need not observe task cancellation.
+struct custom_transport
+{
+    /// Opens a datagram path to `server` for one UDP query (plaintext DNS) or one QUIC connection (DNS over QUIC).
+    /// Datagrams from other senders are ignored.
+    std::function<task<any_datagram_transport<udp::endpoint>>(const udp::endpoint& server)> open_datagram{};
+    /// Opens a connected byte stream to `server` for DNS over TCP, or for the TLS of DNS over TLS or HTTPS, which
+    /// PACE layers on top. An idle stream may be reused for later queries until the idle timeout.
+    std::function<task<any_stream>(const tcp::endpoint& server)> open_stream{};
+};
+
+/// Plaintext DNS whose UDP datagrams and TCP streams come from `via` instead of PACE's sockets: UDP through
+/// open_datagram, retried over TCP through open_stream when the reply is truncated, or TCP only with
+/// plaintext_transport::tcp or without open_datagram. Without open_stream a truncated reply fails a lookup with
+/// bad_response, and resolver::exchange() returns it as it is. Supply numeric resolver_options::servers; an omitted
+/// port selects 53. Throws std::invalid_argument when both functions are empty. For DNS over TLS, HTTPS or QUIC
+/// through an outbound, set dot_options::via, doh_options::via or doq_options::via instead.
+[[nodiscard]] std::shared_ptr<const transport> custom_dns_transport(custom_transport via);
 
 /// A cache shared by the workers of a runtime through immutable snapshots. Copies share one cache.
 class cache
@@ -78,8 +112,8 @@ struct resolver_options
     /// configuration: the platform's search list, ndots and attempt options are not read, so names are looked up
     /// exactly as given.
     std::vector<std::string> servers{};
-    /// Encrypted transport (dns_over_tls, dns_over_https, dns_over_quic, proxy::udp_dns_transport). Empty selects
-    /// plaintext DNS.
+    /// Upstream transport (dns_over_tls, dns_over_https, dns_over_quic, custom_dns_transport,
+    /// proxy::udp_dns_transport). Empty selects plaintext DNS over PACE's sockets.
     std::shared_ptr<const transport> upstream{};
     /// Plaintext DNS transport.
     plaintext_transport plaintext = plaintext_transport::udp_with_tcp_fallback;
@@ -150,6 +184,19 @@ public:
     task<resolution> resolve(std::string hostname, family requested = family::any);
     /// Queries IN records, following aliases. A terminal dot selects an absolute name.
     task<answer> query(std::string name, record_type type);
+    /// Forwards `message`, a complete DNS query (opcode QUERY, one IN question of any type, any flags and EDNS
+    /// options), through the configured servers, upstream, transport, tries and plaintext fallback, and returns the
+    /// matching reply as it arrived, except that it carries the query's ID. The message is copied before the call
+    /// returns and is sent as given apart from its ID; over DNS over TLS, HTTPS and QUIC an OPT record that ends it
+    /// also receives EDNS padding (unless it has a padding option), and over HTTPS and QUIC a 65535-byte UDP payload
+    /// size. A truncated UDP reply is retried over TCP when TCP is available. NOERROR and NXDOMAIN replies are
+    /// returned at once; a reply with another RCODE moves on to the remaining servers and tries, and the last such
+    /// reply is returned when no server answers better. Nothing is cached or shared between calls, and search lists,
+    /// hosts files, special-use names and randomize_case do not apply. Throws std::invalid_argument for a message that
+    /// is not such a query, otherwise the last attempt's failure: std::system_error in error_category()
+    /// (bad_response, also for a reply over a stream that does not match the query), timed_out (a UDP reply that does
+    /// not match is ignored) or operation_canceled; and std::logic_error for a call on another context.
+    task<std::vector<std::byte>> exchange(std::span<const std::byte> message);
     /// Cancels all active lookups, which then throw operation_canceled. Like close() on a socket it does not check
     /// its thread: calling it anywhere but on the owning context (or while that context is not running) is
     /// undefined behaviour.
@@ -168,6 +215,7 @@ private:
     std::shared_ptr<implementation> impl_;
     static task<answer> query_impl(std::shared_ptr<implementation> state, std::string name, record_type type);
     static task<resolution> resolve_impl(std::shared_ptr<implementation> state, std::string hostname, family requested);
+    static task<std::vector<std::byte>> exchange_impl(std::shared_ptr<implementation> state, std::string message);
 };
 
 /// One-shot lookup: hostname, configuration and resolver are owned by the task.

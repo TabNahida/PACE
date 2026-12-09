@@ -21,6 +21,9 @@ struct dot_options
     privacy_profile profile = privacy_profile::strict;
     /// Opportunistic only: plaintext DNS port at the same address when TLS cannot be established.
     std::uint16_t plaintext_port = 53;
+    /// Where the TCP streams come from: empty uses PACE's sockets; otherwise TLS runs over via.open_stream, which must
+    /// be set, and the opportunistic plaintext fallback uses `via` as custom_dns_transport does.
+    custom_transport via{};
 };
 
 /// DNS over TLS. Supply numeric bootstrap servers in resolver_options::servers. An omitted port selects 853.
@@ -46,6 +49,11 @@ struct doh_options
     std::uint16_t plaintext_port = 53;
     /// Race HTTP/3 against HTTP/2 when both are available. Reuse either protocol.
     bool prefer_http3 = true;
+    /// Where the TCP streams come from: empty uses PACE's sockets; otherwise HTTP/2 over TLS runs over
+    /// via.open_stream, which must be set and must return a stream that allows one read and one write at once.
+    /// HTTP/3 is not used then (prefer_http3 is ignored), and a build without HTTP/2 throws std::invalid_argument.
+    /// The opportunistic plaintext fallback uses `via` as custom_dns_transport does.
+    custom_transport via{};
 };
 
 /// DNS over HTTPS, authenticated against the template's HTTPS host.
@@ -64,6 +72,10 @@ struct doq_options
     std::uint16_t plaintext_port = 53;
     /// Permit standard replay-safe DNS queries in 0-RTT with a suitable native TLS ticket.
     bool allow_early_data = false;
+    /// Where the UDP datagrams come from: empty uses PACE's sockets; otherwise each QUIC connection runs over one
+    /// path from via.open_datagram, which must be set. The opportunistic plaintext fallback uses `via` as
+    /// custom_dns_transport does.
+    custom_transport via{};
 };
 
 /// DNS over QUIC. Supply numeric bootstrap servers in resolver_options::servers. An omitted port selects 853.

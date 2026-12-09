@@ -984,6 +984,14 @@
           "requires": null
         },
         {
+          "name": "pace::dns::custom_dns_transport",
+          "requires": null
+        },
+        {
+          "name": "pace::dns::custom_transport",
+          "requires": null
+        },
+        {
           "name": "pace::dns::default_servers",
           "requires": null
         },

@@ -1,6 +1,7 @@
 #pragma once
 #include <pace/dns/records.hpp>
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -16,6 +17,10 @@ struct question
     record_type type;
     std::string packet;
     std::string original_labels; // Unrandomized wire labels for names compressed against the question.
+    // An application's message for resolver::exchange: sent as given apart from its ID, and the reply's bytes kept.
+    bool raw = false;
+    // Offset of the RDLENGTH of an OPT record that ends the packet, where transports append EDNS options; 0 if none.
+    std::size_t opt_rdlength = 0;
 };
 
 struct message
@@ -44,6 +49,8 @@ struct message
     };
 
     std::vector<authority> negative;
+    // The reply as it arrived, for a raw question only.
+    std::string packet;
 };
 
 enum class special_domain
@@ -57,6 +64,8 @@ special_domain classify_name(std::string_view name);
 std::string normalize_name(std::string_view name);
 void validate_name(std::string_view name);
 question encode(std::string_view name, record_type type, bool randomize_case, bool edns = true);
+/// Validates an application's query (opcode QUERY, one IN question); throws std::invalid_argument otherwise.
+question parse_query(std::string_view packet);
 std::string dot_packet(const question& q);
 question encrypted_question(const question& q);
 bool matches(const message& msg, const question& q, bool strict);

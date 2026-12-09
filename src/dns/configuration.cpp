@@ -543,7 +543,9 @@ system_config configuration_for(const resolver_options& settings)
         config.servers = server_list(settings.servers, settings.upstream ? settings.upstream->default_port : 53);
         for (const auto& server : config.servers)
         {
-            if (settings.upstream && (server.port == 53 || settings.upstream->fallback_port == server.port))
+            // Upstreams on port 53 (custom_dns_transport, proxy::udp_dns_transport) are plaintext DNS themselves.
+            if (settings.upstream && settings.upstream->default_port != 53
+                && (server.port == 53 || settings.upstream->fallback_port == server.port))
             {
                 throw std::invalid_argument("encrypted DNS needs a separate port from plaintext DNS");
             }

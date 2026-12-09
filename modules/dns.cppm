@@ -19,6 +19,8 @@ using ::pace::dns::address;
 using ::pace::dns::answer;
 using ::pace::dns::async_resolve;
 using ::pace::dns::cache;
+using ::pace::dns::custom_dns_transport;
+using ::pace::dns::custom_transport;
 using ::pace::dns::default_servers;
 using ::pace::dns::errc;
 } // namespace pace::dns

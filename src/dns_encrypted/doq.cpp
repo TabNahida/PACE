@@ -1,13 +1,18 @@
 #include <pace/dns/encrypted.hpp>
 #include <pace/net/stream_io.hpp>
 #include <pace/quic.hpp>
+#include <pace/quic/custom_policies.hpp>
 #include <pace/runtime/channel.hpp>
 #include "dns/transport.hpp"
 #include "dns_encrypted/framing.hpp"
 #include "dns_encrypted/profiles.hpp"
 #include "quic/driver.hpp"
 
+#include <cstddef>
 #include <map>
+#include <memory>
+#include <span>
+#include <vector>
 
 namespace pace::dns
 {
@@ -23,7 +28,78 @@ bool replay_safe(record_type type)
     return value > 0 && value < 249;
 }
 
-task<void> reject_peer_streams(std::shared_ptr<quic::connection> connection)
+// The datagram path from custom_transport::open_datagram that carries one QUIC connection.
+struct packet_relay
+{
+    packet_relay(any_datagram_transport<udp::endpoint> transport, udp::endpoint target)
+        : path(std::move(transport))
+        , peer(std::move(target))
+        , output(path.context(), 64)
+    {
+    }
+
+    any_datagram_transport<udp::endpoint> path;
+    udp::endpoint peer;
+    channel<std::vector<std::byte>> output;
+};
+
+struct relayed_policies : quic::default_policies
+{
+    using packet_io = quic::io::injected;
+};
+
+using relayed_connection = quic::basic_connection<relayed_policies>;
+
+// Sends queued packets in order; once the queue is closed and empty, closes the path, which ends receive_packets.
+task<void> forward_packets(std::shared_ptr<packet_relay> relay)
+{
+    try
+    {
+        while (auto packet = co_await relay->output.receive())
+        {
+            try
+            {
+                co_await relay->path.send_to(*packet, relay->peer);
+            }
+            catch (const std::system_error&)
+            {
+                // A lost packet is QUIC's to recover; a closed path ends the relay.
+                if (!relay->path.is_open())
+                {
+                    throw;
+                }
+            }
+        }
+    }
+    catch (const std::system_error&) // NOLINT(bugprone-empty-catch): the path is closed below either way
+    {
+    }
+    relay->output.close();
+    relay->path.close();
+}
+
+task<void> receive_packets(std::shared_ptr<packet_relay> relay, std::shared_ptr<relayed_connection> connection)
+{
+    std::vector<std::byte> buffer(65535);
+    try
+    {
+        for (;;)
+        {
+            const auto packet = co_await relay->path.receive_from(buffer);
+            if (!packet.truncated && packet.sender.address == relay->peer.address
+                && packet.sender.port == relay->peer.port)
+            {
+                connection->inject(std::span<const std::byte>(buffer).first(packet.size), relay->peer);
+            }
+        }
+    }
+    catch (const std::system_error&) // NOLINT(bugprone-empty-catch): without its path the connection is closed
+    {
+    }
+    connection->close();
+}
+
+task<void> reject_peer_streams(std::shared_ptr<quic::connection_base> connection, std::shared_ptr<packet_relay> relay)
 {
     try
     {
@@ -34,6 +110,18 @@ task<void> reject_peer_streams(std::shared_ptr<quic::connection> connection)
     {
         // Ending the connection also ends the accept.
         connection->close();
+    }
+    if (relay)
+    {
+        try
+        {
+            // Let the connection queue its CONNECTION_CLOSE before the relay stops taking packets.
+            co_await this_context().yield();
+        }
+        catch (const std::system_error&) // NOLINT(bugprone-empty-catch): a stopping context closes the relay anyway
+        {
+        }
+        relay->output.close();
     }
 }
 
@@ -91,7 +179,7 @@ struct doq_slot
     }
 
     channel<int> opener;
-    std::shared_ptr<quic::connection> connection;
+    std::shared_ptr<quic::connection_base> connection;
     std::shared_ptr<const tls::session_ticket> ticket;
     io_context::timer_handle idle;
     std::size_t active = 0;
@@ -145,9 +233,43 @@ struct doq_driver
     std::string name;
     tls::config config;
     bool early;
+    std::shared_ptr<const custom_transport> via;
     std::map<std::string, std::shared_ptr<doq_slot>> servers;
 
-    task<std::shared_ptr<quic::connection>> connect(
+    // A QUIC connection over PACE's UDP socket, or over a path from via.open_datagram fed by a relay.
+    task<std::pair<std::shared_ptr<quic::connection_base>, std::shared_ptr<packet_relay>>> open(
+        const udp::endpoint& peer,
+        const tls::config& settings
+    ) const
+    {
+        auto& io = this_context();
+        if (!via)
+        {
+            std::shared_ptr<quic::connection_base> direct = std::make_shared<quic::connection>(io, settings);
+            co_return std::pair{std::move(direct), std::shared_ptr<packet_relay>()};
+        }
+        auto path = co_await via->open_datagram(peer);
+        auto relay = std::make_shared<packet_relay>(std::move(path), peer);
+        // A fixed placeholder: the relay, not a socket, owns the local side.
+        const udp::endpoint local{peer.family == address_family::ipv6 ? "::" : "0.0.0.0", 1, peer.family};
+        quic::io::injected port{
+            local,
+            [relay](std::span<const std::byte> data, const udp::endpoint&, const udp::packet_info&) -> task<std::size_t>
+            {
+                // Datagram semantics: with 64 packets already waiting for the path, drop this one as a congested
+                // link would; QUIC retransmits.
+                (void)relay->output.try_send(std::vector<std::byte>(data.begin(), data.end()));
+                co_return data.size();
+            }
+        };
+        auto connection = std::make_shared<relayed_connection>(io, settings, std::move(port));
+        io.spawn(forward_packets(relay));
+        io.spawn(receive_packets(relay, connection));
+        std::shared_ptr<quic::connection_base> relayed = std::move(connection);
+        co_return std::pair{std::move(relayed), std::move(relay)};
+    }
+
+    task<std::shared_ptr<quic::connection_base>> connect(
         const std::shared_ptr<doq_slot>& slot,
         const tcp::endpoint& endpoint,
         const std::string& frame,
@@ -176,28 +298,45 @@ struct doq_driver
             };
         }
         auto& io = this_context();
-        auto connection = std::make_shared<quic::connection>(io, settings);
-        const udp::endpoint peer{endpoint.address, endpoint.port, endpoint.family, endpoint.scope_id};
-        if (configure_early && safe && settings.max_early_data && settings.resume)
+        const auto peer = datagram_peer(endpoint);
+        auto [connection, relay] = co_await open(peer, settings);
+        std::exception_ptr failure;
+        try
         {
-            std::vector<std::vector<std::byte>> queries{{as_bytes(frame).begin(), as_bytes(frame).end()}};
-            auto streams =
-                co_await connection->connect_early_batch(peer, name, std::move(queries), quic::early_fin::finish);
-            if (!streams.empty())
+            if (configure_early && safe && settings.max_early_data && settings.resume)
             {
-                opened.emplace(std::move(streams.front()));
+                std::vector<std::vector<std::byte>> queries{{as_bytes(frame).begin(), as_bytes(frame).end()}};
+                auto streams =
+                    co_await connection->connect_early_batch(peer, name, std::move(queries), quic::early_fin::finish);
+                if (!streams.empty())
+                {
+                    opened.emplace(std::move(streams.front()));
+                }
+            }
+            else
+            {
+                co_await connection->connect(peer, name);
+            }
+            if (connection->selected_protocol() != "doq")
+            {
+                connection->close(doq_protocol_error);
+                throw std::system_error(std::make_error_code(std::errc::protocol_error), "DoQ requires ALPN doq");
             }
         }
-        else
+        catch (...)
         {
-            co_await connection->connect(peer, name);
+            failure = std::current_exception();
         }
-        if (connection->selected_protocol() != "doq")
+        if (failure)
         {
-            connection->close(doq_protocol_error);
-            throw std::system_error(std::make_error_code(std::errc::protocol_error), "DoQ requires ALPN doq");
+            connection->close();
+            if (relay)
+            {
+                relay->output.close();
+            }
+            std::rethrow_exception(failure);
         }
-        io.spawn(reject_peer_streams(connection));
+        io.spawn(reject_peer_streams(connection, relay));
         co_return connection;
     }
 
@@ -318,6 +457,10 @@ struct doq_driver
 
 std::shared_ptr<const transport> dns_over_quic(std::string server_name, tls::config configuration, doq_options options)
 {
+    if ((options.via.open_datagram || options.via.open_stream) && !options.via.open_datagram)
+    {
+        throw std::invalid_argument("DNS over QUIC through a custom transport needs open_datagram");
+    }
     if (server_name.empty() || server_name.size() > 253 || server_name.ends_with('.')
         || server_name.find('\0') != std::string::npos)
     {
@@ -330,11 +473,14 @@ std::shared_ptr<const transport> dns_over_quic(std::string server_name, tls::con
     {
         configuration.max_early_data = 0;
     }
+    auto via = custom_route(options.via);
     return std::make_shared<transport>(transport{
         port,
         fallback,
-        [name = std::move(server_name), config = std::move(configuration), early = options.allow_early_data]
-        { return doq_driver{name, config, early, {}}; }
+        [name = std::move(server_name), config = std::move(configuration), early = options.allow_early_data, via]
+        { return doq_driver{name, config, early, via, {}}; },
+        {},
+        via
     });
 }
 } // namespace pace::dns

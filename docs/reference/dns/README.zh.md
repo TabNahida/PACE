@@ -1,4 +1,4 @@
-<!-- source-hash: b74f64797c2b -->
+<!-- source-hash: 49304dfcb80d -->
 # DNS（`pace/dns.hpp`）
 
 [English](README.md) · [参考手册](../README.zh.md)
@@ -10,7 +10,7 @@
 | 头文件 | 内容 |
 |:--|:--|
 | `<pace/dns.hpp>` | 下列全部内容 |
-| `<pace/dns/resolver.hpp>` | `resolver`、`resolver_options`、`resolution`、`address`、`family`、`cache`、`transport`、`plaintext_transport`、`errc`、`resolve`、`async_resolve`、`default_servers`、`set_default_servers` |
+| `<pace/dns/resolver.hpp>` | `resolver`、`resolver_options`、`resolution`、`address`、`family`、`cache`、`transport`、`custom_transport`、`custom_dns_transport`、`plaintext_transport`、`errc`、`resolve`、`async_resolve`、`default_servers`、`set_default_servers` |
 | `<pace/dns/records.hpp>` | `record_type`、`record`、`answer`、`mail_exchange`、`service_location`、`service_binding`、`service_parameter` |
 | `<pace/dns/encrypted.hpp>` | `dns_over_tls`、`dns_over_https`、`dns_over_quic` 及其选项，仅在带 PACE TLS 的构建中提供 |
 
@@ -29,13 +29,13 @@ pace::task<void> lookup(pace::io_context& io)
 
 ### `resolve` 和 `async_resolve`
 
-`co_await dns::async_resolve(hostname, family, options)` 在当前上下文上做一次查询，也可用第一个参数显式指定上下文。任务持有查询参数。在普通线程上，阻塞形式 `dns::resolve(hostname, family, wait, options)` 在新建的上下文中、于 `blocking_options` 预算（默认 30 秒）内执行同样的查询；在运行中的上下文里调用会抛出 `std::logic_error`。默认的 `family::any` 会并发查询同一搜索候选名称的 IPv4 和 IPv6。一个地址族成功后，最多再等另一个地址族 50 ms，且不超过剩余查询时间的一半。等待期结束后，尚未完成且可缓存的查询继续在后台运行。成功返回的 `dns::resolution` 包含规范名 `canonical_name` 和至少一个去重后的数字地址，每个地址都是 `dns::address`，其 `type` 为 `family::ipv4` 或 `family::ipv6`。
+`co_await dns::async_resolve(hostname, family, options)` 在当前上下文上做一次查询，也可用第一个参数显式指定上下文。任务持有查询参数。在普通线程上，阻塞形式 `dns::resolve(hostname, family, wait, options)` 在新建的上下文中、于 `blocking_options` 预算（默认 30 秒）内执行同样的查询；在运行中的上下文里调用会抛出 `std::logic_error`。默认的 `family::any` 会并发查询同一搜索候选名称的 IPv4 和 IPv6。一个地址族成功后，最多再等另一个地址族 50 ms，且不超过剩余查询时间的一半。等待期结束后，尚未完成且可缓存的查询继续在后台运行。成功返回的 `dns::resolution` 包含规范名 `canonical_name` 和至少一个去重后的数字地址，每个地址都是 `dns::address`，其 `type` 为 `family::ipv4` 或 `family::ipv6`。其 `ttl`（`std::chrono::seconds`）是地址记录及通向它们的 CNAME 中最小的 TTL，`family::any` 时取两个地址族中的最小值，便于调用方自行缓存结果。命中缓存时为剩余寿命，与记录的 TTL 一样受读取方缓存上限约束。数字地址、`localhost` 名称和 hosts 条目报告 0。
 
 要建立连接，可直接调用 `tcp::connect(hostname, port, client_options)`。它并发解析两个地址族。如果 IPv4 先回答，最多等待 IPv6 50 ms；之后交替使用两个族的可用地址，前一连接仍在等待时，间隔 250 ms 启动下一次尝试。首个连接成功后取消其余尝试并返回套接字。
 
 ### `resolver`
 
-一个解析器可以在所属上下文并发执行多个 `resolve` 和 `query`。`cancel()` 或析构会取消当前所有查询。单个任务可通过继承的取消令牌取消。已脱离调用方的缓存刷新可在解析器析构后完成。`context()` 返回所属上下文，该上下文须比查询任务长寿。
+一个解析器可以在所属上下文并发执行多个 `resolve`、`query` 和 [`exchange`](#exchange)。`cancel()` 或析构会取消当前所有查询。单个任务可通过继承的取消令牌取消。已脱离调用方的缓存刷新可在解析器析构后完成。`context()` 返回所属上下文，该上下文须比查询任务长寿。
 与套接字的 `close()` 一样，`cancel()` 和析构须在所属上下文上执行（或在该上下文未运行时执行），它们不检查所在线程。解析器可以移动：移入的解析器接管查询，被移出的解析器只能析构、被赋值，或调用 `context()` 和 `cancel()`。给解析器赋值会先取消它自己的查询。
 
 ### `query`
@@ -58,6 +58,20 @@ pace::task<void> lookup(pace::io_context& io)
 
 地址和指定类型的查询会跟随 CNAME 链。直接查询 CNAME 会返回别名记录。末标签为 `localhost` 的地址查询在本地返回 `127.0.0.1` 或 `::1`，末标签为 `onion` 的名称在本地返回 NXDOMAIN。这些规则也适用于 CNAME 目标。以点结尾的名称按绝对名称处理。查询 PTR 时请传入反向 DNS 名称。
 
+### `exchange`
+
+```cpp
+task<std::vector<std::byte>> resolver::exchange(std::span<const std::byte> message);
+```
+
+转发一条完整的 DNS 查询报文（例如 DNS 劫持从客户端收到的报文），返回上游的应答报文。查询可以是任意类型（NS、SOA、CAA、DS……），可带任意标志和 EDNS 选项，包括 DO 位；但操作码必须是 QUERY，且恰好有一个 IN 类问题，否则抛出 `std::invalid_argument`。调用返回前会复制报文。
+
+查询经配置的上游和传输发往配置的服务器，重试次数、单次尝试超时和机会主义明文回退都与 `query` 相同。每次尝试把报文 ID 换成随机值（DoH 和 DoQ 上为 0），并像 `query` 一样检查应答带有该 ID 和相同的问题。除此之外报文按原样发送：不做大小写随机化，明文 DNS 上完全不改动。在 DoT、DoH 和 DoQ 上，位于报文末尾的 OPT 记录会加上 EDNS 填充，补齐到 128 字节的倍数（已有填充选项时除外）；在 DoH 和 DoQ 上，其 UDP 载荷大小还会像解析器自己的查询一样提高到 65535。被截断的 UDP 应答会改用 TCP 重试；没有 TCP 可用时（没有 `open_stream` 的 `custom_dns_transport`），直接返回截断的应答。
+
+应答按到达时的字节原样返回，只把 ID 换回调用方的 ID。NOERROR 和 NXDOMAIN 应答立即返回。其他 RCODE（SERVFAIL、REFUSED、FORMERR……）的应答会像普通查询一样继续尝试下一台服务器或下一次重试；若没有服务器给出 NOERROR 或 NXDOMAIN，就返回最后一条这样的应答，调用方可以把上游的错误转告客户端。只有没有任何服务器返回匹配的应答时，`exchange` 才抛出最后一次尝试的错误：应答格式错误或经流传输的应答与查询不符时为 `dns::errc::bad_response`，超时为 `std::errc::timed_out`（与普通查询一样，不匹配的 UDP 数据报会被忽略），或其他传输错误。
+
+`exchange` 不读写缓存，调用之间不合并请求，也不使用搜索列表、hosts 文件以及 `localhost`、`onion` 名称的本地应答。
+
 ### `resolver_options`
 
 `dns::resolver_options` 是聚合体，请按以下顺序用指定初始化器设置。无效值会让解析器构造函数抛出 `std::invalid_argument`。
@@ -65,7 +79,7 @@ pace::task<void> lookup(pace::io_context& io)
 | 成员 | 行为 |
 |:--|:--|
 | `servers` | `std::vector<std::string>`，每个元素一个数字端点，例如 `{"127.0.0.1:5353", "[::1]:5353"}`，不能是主机名。省略端口时使用 53，或加密上游的端口。为空时使用[系统配置](#系统配置)。显式服务器会替换整个系统配置：不读取平台的搜索列表、`ndots` 和尝试次数选项，名称按原样查询 |
-| `upstream` | 可选的加密传输（`dns_over_tls`、`dns_over_https`、`dns_over_quic`、`proxy::udp_dns_transport`）。DoT 和 DoQ 须指定数字引导地址 |
+| `upstream` | 可选的上游传输（`dns_over_tls`、`dns_over_https`、`dns_over_quic`、[`custom_dns_transport`](#自定义传输)、`proxy::udp_dns_transport`）。DoT、DoQ 和自定义传输须指定数字服务器地址 |
 | `plaintext` | 明文 DNS 的传输方式：`plaintext_transport::udp_with_tcp_fallback`（默认）或 `plaintext_transport::tcp` |
 | `timeout` | 包含重试的总期限，默认 5 秒，允许 (0, 24 小时] |
 | `tries` | `std::optional<unsigned>`，每服务器尝试次数，范围 1–10。为空时：使用默认服务器则沿用平台的尝试次数，否则为 2 |
@@ -170,6 +184,46 @@ HTTP/2 传输直接使用 `tls::config`，支持 ECH、TLS 版本与组选择、
 若无法建立加密连接，
 可向同一数字地址的独立 `plaintext_port`（默认 53）发送明文 DNS。连接建立阶段使用单次尝试的一半预算。
 已开始的加密查询与 0-RTT 尝试继续按加密传输的错误规则处理。需要加密和认证时请选择严格模式。
+
+## 自定义传输
+
+```cpp
+struct custom_transport
+{
+    std::function<task<any_datagram_transport<udp::endpoint>>(const udp::endpoint& server)> open_datagram{};
+    std::function<task<any_stream>(const tcp::endpoint& server)> open_stream{};
+};
+
+std::shared_ptr<const transport> custom_dns_transport(custom_transport via);
+// 另在 dot_options、doh_options 和 doq_options 末尾各有一个 `custom_transport via` 成员
+```
+
+DNS 服务器可以经应用自己的出站（如代理协议客户端、VPN 隧道或绑定到某个接口的套接字）访问，而不使用 PACE 的套接字。`dns::custom_transport` 描述访问方式：`open_datagram` 返回通往服务器的数据报路径 [`pace::any_datagram_transport<udp::endpoint>`](../net/transports.zh.md)，`open_stream` 返回已连接到服务器的字节流 [`pace::any_stream`](../net/transports.zh.md)。`udp::socket`、`tcp::stream` 以及任何满足 `datagram_transport` 或 `byte_stream` 的类型都能转换为它们。
+
+- **明文 DNS**：`resolver_options::upstream = dns::custom_dns_transport(via)`，并在 `resolver_options::servers` 中填数字地址（省略端口时为 53）。每个 UDP 查询用 `open_datagram` 打开一条路径，发送查询并等待来自服务器地址和端口的应答，其他数据报会被忽略。被截断的应答经 `open_stream` 改用 TCP 重试。`plaintext_transport::tcp` 或没有 `open_datagram` 的 `via` 让每个查询都走 `open_stream`。每个 TCP 查询独占一条流，读写从不重叠，因此任何流都可以；每台服务器保留一条空闲流供后续查询使用，直到 `tcp_idle_timeout`，对端关闭后会换新流。没有 `open_stream` 时，被截断的应答让普通查询以 `bad_response` 失败（`exchange` 则返回该应答），而 `plaintext_transport::tcp` 会让解析器构造函数抛出 `std::invalid_argument`。两个函数都为空时，`custom_dns_transport` 抛出 `std::invalid_argument`。
+- **DNS over TLS**：`dns_over_tls(name, config, {.via = via})` 在 `via.open_stream` 返回的流上运行 TLS，认证方式不变。`via.open_stream` 必须设置，否则抛出 `std::invalid_argument`。
+- **DNS over HTTPS**：`dns_over_https(uri, config, {.via = via})` 在 `via.open_stream` 返回的流上运行 TLS 上的 HTTP/2。`via.open_stream` 必须设置，且返回的流须允许同时进行一次读和一次写（`supports_concurrent_io()`，否则连接以 `std::errc::not_supported` 失败）。此时不使用 HTTP/3，`prefer_http3` 被忽略；不含 HTTP/2 的构建会抛出 `std::invalid_argument`。请在 `resolver_options::servers` 中填数字地址，以免经系统解析器引导 HTTPS 主机。
+- **DNS over QUIC**：`dns_over_quic(name, config, {.via = via})` 让每条 QUIC 连接运行在 `via.open_datagram` 返回的一条路径上，`via.open_datagram` 必须设置。PACE 把路径上来自服务器的数据报交给连接，并经路径发送连接的数据包；已有 64 个数据包等待发送时，会像拥塞链路一样丢弃新包。连接结束时（包括 `tcp_idle_timeout` 后）路径随之关闭。
+- **机会主义回退**：使用 `privacy_profile::opportunistic` 时，明文回退与 `custom_dns_transport` 一样经同一个 `via` 发送。
+
+两个函数都在解析器的上下文上、在查询的取消和截止时间范围内运行，参数是服务器的数字端点。PACE 不再需要时会关闭它们返回的对象；查询被取消或到达截止时间时，也会立即关闭该查询正在等待的路径或流，因此应用的传输无需响应任务取消。缓存按 `transport` 对象区分条目：共用同一个 `custom_dns_transport`（或带 `via` 的加密传输）的解析器共享缓存的应答，通往同一服务器的不同路径则互不共享。
+
+```cpp
+pace::dns::custom_transport via;
+via.open_datagram = [&](const pace::udp::endpoint& server) -> pace::task<pace::any_datagram_transport<pace::udp::endpoint>>
+{
+    co_return co_await outbound.associate_udp(server); // 应用自己的出站
+};
+via.open_stream = [&](const pace::tcp::endpoint& server) -> pace::task<pace::any_stream>
+{
+    co_return co_await outbound.connect(server);
+};
+pace::dns::resolver plain(io, {.servers = {"192.0.2.53"}, .upstream = pace::dns::custom_dns_transport(via)});
+pace::dns::resolver secure(
+    io,
+    {.servers = {"192.0.2.53"}, .upstream = pace::dns::dns_over_tls("resolver.example", {}, {.via = via})}
+);
+```
 
 ### `error_category`
 
