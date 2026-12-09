@@ -3,7 +3,9 @@
 #include <pace/net/relay.hpp>
 #include <pace/net/stream_io.hpp>
 #include <pace/net/tcp.hpp>
+#include <pace/runtime/cancellation.hpp>
 #include <pace/runtime/io_context.hpp>
+#include <pace/runtime/operation.hpp>
 #include <pace/runtime/task.hpp>
 
 #include <array>
@@ -21,9 +23,73 @@
 namespace pace
 {
 class any_stream;
+} // namespace pace
 
-namespace detail
+namespace pace::tls::detail
 {
+template <byte_stream Transport>
+class transport_model;
+} // namespace pace::tls::detail
+
+namespace pace::detail
+{
+// Reaches the private read_interruptible(span) of PACE's own streams (tcp::stream, proxy::stream): a read whose
+// cancellation leaves the stream usable, which tls::stream uses to park on transport input.
+struct interruptible_access
+{
+    template <class Stream>
+    static constexpr bool available = requires(Stream& stream, std::span<std::byte> buffer) {
+        { stream.read_interruptible(buffer) } -> std::same_as<task<std::size_t>>;
+    };
+
+    template <class Stream>
+    static task<std::size_t> read(Stream& stream, std::span<std::byte> buffer)
+    {
+        return stream.read_interruptible(buffer);
+    }
+};
+
+// The optional members any_stream forwards. A member with one of these names but another signature is a mistake
+// that would otherwise be ignored silently (a supports_concurrent_io() without noexcept would read as concurrent),
+// so the model rejects it at compile time.
+template <class Stream>
+concept stream_is_open = requires(const Stream& stream) {
+    { stream.is_open() } noexcept -> std::same_as<bool>;
+};
+template <class Stream>
+concept declares_is_open = requires { &Stream::is_open; } || requires(Stream& stream) { stream.is_open(); };
+
+template <class Stream>
+concept stream_concurrency = requires(const Stream& stream) {
+    { stream.supports_concurrent_io() } noexcept -> std::same_as<bool>;
+};
+template <class Stream>
+concept declares_concurrency =
+    requires { &Stream::supports_concurrent_io; } || requires(Stream& stream) { stream.supports_concurrent_io(); };
+
+template <class Stream>
+concept stream_protocol = requires(const Stream& stream) {
+    { stream.selected_protocol() } -> std::convertible_to<std::string>;
+};
+template <class Stream>
+concept declares_protocol =
+    requires { &Stream::selected_protocol; } || requires(Stream& stream) { stream.selected_protocol(); };
+
+template <class Stream>
+concept stream_graceful_close = requires(Stream& stream, std::chrono::milliseconds linger) {
+    { stream.close_gracefully(linger) } -> std::same_as<task<void>>;
+};
+template <class Stream>
+concept declares_graceful_close = requires {
+    &Stream::close_gracefully;
+} || requires(Stream& stream, std::chrono::milliseconds linger) { stream.close_gracefully(linger); };
+
+template <class Stream>
+concept valid_optional_members = (stream_is_open<Stream> || !declares_is_open<Stream>)
+                                 && (stream_concurrency<Stream> || !declares_concurrency<Stream>)
+                                 && (stream_protocol<Stream> || !declares_protocol<Stream>)
+                                 && (stream_graceful_close<Stream> || !declares_graceful_close<Stream>);
+
 // The interface behind any_stream; one model per wrapped type.
 class any_stream_base
 {
@@ -34,12 +100,14 @@ public:
     virtual ~any_stream_base() = default;
 
     virtual task<std::size_t> read_some(std::span<std::byte> buffer) = 0;
+    virtual task<std::size_t> read_interruptible(std::span<std::byte> buffer) = 0;
     virtual task<void> write_all(std::span<const std::byte> bytes) = 0;
     virtual task<void> shutdown_write() = 0;
     virtual task<void> close_gracefully(std::chrono::milliseconds linger) = 0;
     virtual void close() noexcept = 0;
     [[nodiscard]] virtual bool is_open() const noexcept = 0;
     [[nodiscard]] virtual bool supports_concurrent_io() const noexcept = 0;
+    [[nodiscard]] virtual bool interruptible_reads() const noexcept = 0;
     [[nodiscard]] virtual std::string selected_protocol() const = 0;
     virtual tcp::stream* relay_socket(bool reading) noexcept = 0;
 };
@@ -47,8 +115,12 @@ public:
 template <byte_stream Stream>
 class any_stream_model final : public any_stream_base
 {
+    // A QUIC or WebTransport stream: close() resets it and would discard the FIN it queued and unacknowledged data,
+    // while its destructor still delivers them.
+    static constexpr bool queues_fin = requires(Stream& stream) { stream.finish_write(); };
+
 public:
-    explicit any_stream_model(Stream stream)
+    explicit any_stream_model(Stream&& stream)
         : wrapped(std::move(stream))
     {
     }
@@ -59,6 +131,18 @@ public:
         return wrapped.read_some(buffer);
     }
 
+    task<std::size_t> read_interruptible(std::span<std::byte> buffer) override
+    {
+        if constexpr (interruptible_access::available<Stream>)
+        {
+            return interruptible_access::read(wrapped, buffer);
+        }
+        else
+        {
+            return wrapped.read_some(buffer);
+        }
+    }
+
     task<void> write_all(std::span<const std::byte> bytes) override
     {
         return wrapped.write_all(bytes);
@@ -66,6 +150,7 @@ public:
 
     task<void> shutdown_write() override
     {
+        write_shut_ = true;
         return wrapped.shutdown_write();
     }
 
@@ -79,9 +164,7 @@ public:
         {
             co_return;
         }
-        if constexpr (requires {
-                          { wrapped.close_gracefully(linger) } -> std::same_as<task<void>>;
-                      })
+        if constexpr (stream_graceful_close<Stream>)
         {
             try
             {
@@ -110,9 +193,7 @@ public:
 
     [[nodiscard]] bool is_open() const noexcept override
     {
-        if constexpr (requires {
-                          { wrapped.is_open() } noexcept -> std::same_as<bool>;
-                      })
+        if constexpr (stream_is_open<Stream>)
         {
             return open_ && wrapped.is_open();
         }
@@ -124,9 +205,7 @@ public:
 
     [[nodiscard]] bool supports_concurrent_io() const noexcept override
     {
-        if constexpr (requires {
-                          { wrapped.supports_concurrent_io() } noexcept -> std::same_as<bool>;
-                      })
+        if constexpr (stream_concurrency<Stream>)
         {
             return wrapped.supports_concurrent_io();
         }
@@ -136,11 +215,14 @@ public:
         }
     }
 
+    [[nodiscard]] bool interruptible_reads() const noexcept override
+    {
+        return interruptible_access::available<Stream>;
+    }
+
     [[nodiscard]] std::string selected_protocol() const override
     {
-        if constexpr (requires {
-                          { wrapped.selected_protocol() } -> std::convertible_to<std::string>;
-                      })
+        if constexpr (stream_protocol<Stream>)
         {
             return wrapped.selected_protocol();
         }
@@ -158,73 +240,112 @@ public:
     Stream wrapped;
 
 private:
-    // Half-closes, discards peer input until EOF, `linger` or 64 KiB, and closes; as tcp::stream::close_gracefully
-    // for a type without one. A stream that queues its FIN (QUIC) is left to its destructor after a clean EOF, since
-    // close() would reset what it still has to deliver.
+    // Half-closes (unless the caller already did), discards peer input until end of stream, `linger` or 64 KiB, and
+    // closes; as tcp::stream::close_gracefully, for a type without one. A stream that queues its FIN is never closed
+    // after the shutdown: it is left to its destructor, and its drain is ended through task cancellation.
     task<void> drain_and_close(std::chrono::milliseconds linger)
     {
         auto& io = wrapped.context();
+        const auto caller = co_await this_task::cancellation();
+        cancellation_source drain;
         bool expired = false;
+        io_context::timer_handle timer;
+        io_context::cancellation_handle cancelled;
         try
         {
-            co_await wrapped.shutdown_write();
-            if (linger.count() == 0)
+            if (linger.count() > 0)
             {
-                close();
-                co_return;
-            }
-            // Custom streams need not observe task tokens; the timer and the caller's cancellation close them.
-            const auto timer = io.call_after(
-                linger,
-                [this, &expired]
-                {
-                    expired = true;
-                    wrapped.close();
-                }
-            );
-            const auto token = co_await this_task::cancellation();
-            const auto cancelled = io.on_cancel(token, [this](std::error_code) { wrapped.close(); });
-            std::array<std::byte, 4096> discard{};
-            std::size_t discarded = 0;
-            while (discarded < std::size_t{64} * 1024)
-            {
-                const auto count = co_await wrapped.read_some(discard);
-                if (!count)
-                {
-                    if constexpr (requires { wrapped.finish_write(); })
+                timer = io.call_after(
+                    linger,
+                    [this, &expired, &drain]
                     {
-                        open_ = false;
-                        co_return;
+                        expired = true;
+                        drain.request_cancellation();
+                        if constexpr (queues_fin)
+                        {
+                            (void)this; // ended through `drain` only
+                        }
+                        else
+                        {
+                            close();
+                        }
                     }
-                    break;
-                }
-                discarded += count;
+                );
+            }
+            if constexpr (!queues_fin)
+            {
+                // Streams need not observe task tokens: the caller's cancellation closes this one.
+                cancelled = io.on_cancel(caller, [this](std::error_code) { close(); });
+            }
+            if (!std::exchange(write_shut_, true))
+            {
+                co_await wrapped.shutdown_write();
+            }
+            if (linger.count() > 0)
+            {
+                co_await with_cancellation(drain.token(), discard_input());
             }
         }
         catch (const std::system_error&)
         {
             if (!expired)
             {
-                close();
+                release();
+                // A stream closed by the caller's cancellation reports operation_canceled; report the caller's reason.
+                if (const auto reason = caller.error())
+                {
+                    throw std::system_error(reason);
+                }
                 throw;
             }
         }
         catch (...)
         {
-            close();
+            release();
             throw;
         }
-        close();
+        release();
+    }
+
+    task<void> discard_input()
+    {
+        std::array<std::byte, 4096> discard{};
+        std::size_t discarded = 0;
+        while (discarded < std::size_t{64} * 1024)
+        {
+            const auto count = co_await wrapped.read_some(discard);
+            if (!count)
+            {
+                co_return;
+            }
+            discarded += count;
+        }
+    }
+
+    // Ends this model's use of the stream: a stream that queues its FIN is left to its destructor, others close.
+    void release() noexcept
+    {
+        if constexpr (queues_fin)
+        {
+            open_ = false;
+        }
+        else
+        {
+            close();
+        }
     }
 
     bool open_ = true;
+    bool write_shut_ = false;
 };
 
 template <class Stream>
-inline constexpr bool erasable_stream =
-    byte_stream<Stream> && std::move_constructible<Stream> && !std::same_as<Stream, any_stream>;
-} // namespace detail
+concept erasable_stream = byte_stream<Stream> && std::move_constructible<Stream> && !std::is_const_v<Stream>
+                          && !std::is_reference_v<Stream> && !std::same_as<Stream, any_stream>;
+} // namespace pace::detail
 
+namespace pace
+{
 /// An owning, move-only byte stream that holds any pace::byte_stream: a TCP, TLS, QUIC or proxy stream, an
 /// http::tunnel, or an application type. It satisfies byte_stream itself and forwards each operation to the wrapped
 /// stream with one virtual call and no allocation of its own, so it keeps that stream's contract: one read and one
@@ -235,13 +356,37 @@ inline constexpr bool erasable_stream =
 class any_stream
 {
 public:
-    /// Takes ownership of `stream`, which must be connected (a TLS stream after its handshake). Allocates once.
+    /// Takes ownership of `stream`, an rvalue (move a named stream in; a copyable stream is never copied), which must
+    /// be connected (a TLS stream after its handshake). Allocates once.
     template <class Stream>
     requires detail::erasable_stream<Stream>
-    any_stream(Stream stream) // NOLINT(google-explicit-constructor): converts like std::function
+    any_stream(Stream&& stream) // NOLINT(google-explicit-constructor,bugprone-forwarding-reference-overload)
         : io_(&stream.context())
-        , stream_(std::make_unique<detail::any_stream_model<Stream>>(std::move(stream)))
     {
+        // One message per mistaken optional member, and no model built from it.
+        static_assert(
+            detail::stream_is_open<Stream> || !detail::declares_is_open<Stream>,
+            "pace::any_stream: an optional is_open() must be `bool is_open() const noexcept`"
+        );
+        static_assert(
+            detail::stream_concurrency<Stream> || !detail::declares_concurrency<Stream>,
+            "pace::any_stream: an optional supports_concurrent_io() must be "
+            "`bool supports_concurrent_io() const noexcept`"
+        );
+        static_assert(
+            detail::stream_protocol<Stream> || !detail::declares_protocol<Stream>,
+            "pace::any_stream: an optional selected_protocol() must be const and return the ALPN protocol ID as a "
+            "std::string"
+        );
+        static_assert(
+            detail::stream_graceful_close<Stream> || !detail::declares_graceful_close<Stream>,
+            "pace::any_stream: an optional close_gracefully must be "
+            "`task<void> close_gracefully(std::chrono::milliseconds)`"
+        );
+        if constexpr (detail::valid_optional_members<Stream>)
+        {
+            stream_ = std::make_unique<detail::any_stream_model<Stream>>(std::forward<Stream>(stream));
+        }
     }
 
     any_stream(any_stream&& other) noexcept
@@ -283,10 +428,12 @@ public:
         return stream_->shutdown_write();
     }
 
-    /// The wrapped stream's close_gracefully(linger) when it has one; otherwise shutdown_write(), then discard input
-    /// until end of stream, `linger` or 64 KiB, then close(). A zero linger closes right after the shutdown; a
-    /// negative one throws std::invalid_argument before anything is sent. Errors and cancellation close the stream
-    /// and propagate. Requires no other outstanding operation. Does nothing on a closed stream.
+    /// The wrapped stream's close_gracefully(linger) when it has one; otherwise shutdown_write() (unless it was already
+    /// called), then discard input until end of stream, `linger` or 64 KiB, then close(). A zero linger closes right
+    /// after the shutdown; a negative one throws std::invalid_argument before anything is sent. Errors and
+    /// cancellation close the stream and propagate. A stream with finish_write() (QUIC, WebTransport) is never closed
+    /// after its shutdown, since close() resets it: it is left to its destructor, which delivers what it queued.
+    /// Requires no other outstanding operation. Does nothing on a closed stream.
     task<void> close_gracefully(std::chrono::milliseconds linger = std::chrono::milliseconds(100))
     {
         require_stream();
@@ -315,7 +462,8 @@ public:
         return stream_ && stream_->supports_concurrent_io();
     }
 
-    /// The wrapped stream's selected_protocol() (ALPN of a tls::stream or proxy::stream), else empty.
+    /// The ALPN protocol ID the wrapped stream negotiated, from its selected_protocol() (a tls::stream or
+    /// proxy::stream has one), else empty.
     [[nodiscard]] std::string selected_protocol() const
     {
         return stream_ ? stream_->selected_protocol() : std::string{};
@@ -351,6 +499,21 @@ public:
 
 private:
     friend struct pace::relay_access;
+    template <byte_stream Transport>
+    friend class pace::tls::detail::transport_model;
+
+    // For tls::stream over an any_stream: a read whose cancellation leaves the wrapped stream usable, when the
+    // wrapped stream has one (interruptible_reads()).
+    task<std::size_t> read_interruptible(std::span<std::byte> buffer)
+    {
+        require_stream();
+        return stream_->read_interruptible(buffer);
+    }
+
+    [[nodiscard]] bool interruptible_reads() const noexcept
+    {
+        return stream_ && stream_->interruptible_reads();
+    }
 
     void require_stream() const
     {

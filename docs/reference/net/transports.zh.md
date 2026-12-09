@@ -1,4 +1,4 @@
-<!-- source-hash: 0fee0edae8e7 -->
+<!-- source-hash: 585a7da5ff0b -->
 # 类型擦除的传输层（`any_stream`、`any_datagram_transport`）
 
 [English](transports.md) · [网络](README.zh.md)
@@ -89,8 +89,9 @@ class any_stream
 {
 public:
     template <class Stream>
-    requires byte_stream<Stream> && std::move_constructible<Stream> && (!std::same_as<Stream, any_stream>)
-    any_stream(Stream stream);
+    requires byte_stream<Stream> && std::move_constructible<Stream> && (!std::is_reference_v<Stream>)
+             && (!std::is_const_v<Stream>) && (!std::same_as<Stream, any_stream>)
+    any_stream(Stream&& stream);
     any_stream(any_stream&&) noexcept;
     any_stream& operator=(any_stream&&) noexcept;
     any_stream(const any_stream&) = delete;
@@ -118,17 +119,17 @@ public:
 
 一个拥有所有权的字节流，持有任意 `byte_stream`：`tcp::stream`、`tls::stream`、`quic::stream`、`proxy::stream`、
 `http::tunnel` 或应用类型。构造函数是隐式的，与 `std::function` 的一样，所以接受 `any_stream` 的函数可以接受任何移入
-的流。它本身是 `byte_stream`；无法再把一个 `any_stream` 包进另一个（此时用的是移动构造函数）。
+的流。它只接受右值：具名的流必须移入，可复制的流类型也不会被意外复制。它本身是 `byte_stream`；无法再把一个 `any_stream` 包进另一个（此时用的是移动构造函数）。
 
 | 成员 | 作用 |
 |:--|:--|
 | 构造函数 | 接管一条已连接的流（TLS 流需已完成握手），并在堆上分配一次 |
 | `read_some`、`write_all`、`shutdown_write` | 转发给被包装的流，沿用其契约与限制 |
-| `close_gracefully(linger)` | 被包装的流有 `close_gracefully(linger)` 时调用它；否则先 `shutdown_write()`，再丢弃输入直到流结束、`linger` 到期或满 64 KiB，然后 `close()` |
+| `close_gracefully(linger)` | 被包装的流有 `close_gracefully(linger)` 时调用它；否则先 `shutdown_write()`（已调用过则跳过），再丢弃输入直到流结束、`linger` 到期或满 64 KiB，然后 `close()`；带 `finish_write()` 的流除外（见下文） |
 | `close()` | 立即关闭被包装的流；挂起的操作以 `std::errc::operation_canceled` 结束。幂等 |
 | `is_open()` | `close()`、`close_gracefully()` 或移动之后为假；被包装的流有 `is_open()` 且返回假时也为假 |
 | `supports_concurrent_io()` | 被包装的流有 `supports_concurrent_io()` 时返回其结果，否则为真 |
-| `selected_protocol()` | 被包装的流的 `selected_protocol()`（`tls::stream` 或 `proxy::stream` 的 ALPN 协议），否则为空 |
+| `selected_protocol()` | 被包装的流协商出的 ALPN 协议 ID，取自其 `selected_protocol()`（`tls::stream` 或 `proxy::stream` 有该成员），否则为空。声明该成员的应用类型同样返回 ALPN 协议 ID，例如 `http/1.1` 或 `h2` |
 | `context()` | 被包装的流的上下文；被移走的 `any_stream` 仍然报告它 |
 | `target<Stream>()` | 被包装的流是 `Stream` 时返回指向它的指针，否则为空 |
 
@@ -140,10 +141,22 @@ public:
 
 被包装的流没有 `close_gracefully` 时，`close_gracefully` 像 `tcp::stream` 一样对待 linger：linger 为零时关闭紧随
 shutdown，到达 linger 是正常完成，负的 linger 在发送任何数据之前抛出 `std::invalid_argument`。定时器和调用方的取消都会
-关闭被包装的流，所以即使流的读操作不观察取消，等待也会结束。错误和取消会关闭流并向外传播。带 `finish_write()` 的被包装
-流（QUIC 流）读到流结束时不会被重置，而是留给其析构函数，析构函数仍会送出已排队的数据。在 Linux 上，`pace::relay` 配合
-`relay_options::splice` 可以在两个 `any_stream` 之间使用 splice，前提是被包装的流是 `tcp::stream` 或普通的 TCP 代理
-隧道。
+关闭被包装的流，所以即使流的读操作不观察取消，等待也会结束；此时报告调用方取消自身的原因（截止时间为 `timed_out`）。
+错误和取消会关闭流并向外传播。
+
+带 `finish_write()` 的被包装流（`quic::stream` 或 `webtransport::stream`）在 shutdown 之后永远不会被关闭，因为它的
+`close()` 会重置流，丢弃已排队的 FIN 和对端尚未确认的数据。无论是零 linger、linger 到期、64 KiB 上限还是出错，
+`close_gracefully` 都把它留给其析构函数（析构函数仍会送出已排队的数据），并报告 `is_open() == false`；它的排空通过
+任务取消结束，这类流会观察取消。
+
+可选成员会被检查：被包装的类型若以与上述不同的签名声明 `is_open`、`supports_concurrent_io`、`selected_protocol` 或
+`close_gracefully`（例如没有 `noexcept` 的 `supports_concurrent_io()`），会编译失败并给出说明预期签名的消息，而不是
+默默忽略该成员。建立在 `any_stream` 之上的 `tls::stream` 保持它在被包装的 `tcp::stream` 或 `proxy::stream` 之上的
+行为：被取消的、正在等待输入的读操作会让 TLS 流保持可用。
+
+在 Linux 上，`pace::relay` 配合 `relay_options::splice` 可以在两个 `any_stream` 之间使用 splice，前提是被包装的流是
+`tcp::stream` 或普通的 TCP 代理隧道；建立在这样的 `any_stream` 之上的 `http::tunnel` 也可以。只有 PACE 自己的流可以
+交出其套接字用于 splice：splice 会绕过它们的 `read_some` 和 `write_all`。
 
 开销：流位于堆上，所以移动 `any_stream` 只移动一个指针，被包装的流留在原处。每个操作是一次虚函数调用，直接返回被包装的流
 自己的 task：没有自己的协程帧，也没有自己的分配。在一台 Apple M 系列机器上的回环 TCP 连接中，64 字节的往返乒乓和
@@ -153,6 +166,11 @@ shutdown，到达 linger 是正常完成，负的 linger 在发送任何数据�
 
 被移走的 `any_stream` 报告 `is_open() == false` 和它的 `context()`；`close()` 什么也不做，调用 `read_some`、
 `write_all`、`shutdown_write` 和 `close_gracefully` 时抛出 `std::logic_error`。
+
+`http::tunnel` 同样可以持有任意字节流，可以拥有（`tunnel::own`）也可以借用（`tunnel::borrow`）；HTTP 服务器和客户端在
+CONNECT、Upgrade 和接管时交出的就是它，它只转发字节流成员。若要以同一个类型存放或传递你拥有的流，请使用
+`any_stream`：它转发上述可选成员，通过 `target<Stream>()` 交还被包装的流，并且是 `http1::basic_connection<any_stream>`
+以及其他接受调用方流的 API 所接受的类型。隧道本身也可以移入 `any_stream`。
 
 ### `received_datagram`
 
@@ -207,7 +225,8 @@ concept datagram_transport = requires(Transport& transport, const Transport& own
 | `context()` | 运行每个操作的 `io_context` |
 
 除非类型声明了更严格的限制，同一时间可以有一个发送和一个接收在进行。缓冲区借用到操作完成。可选的
-`bool is_open() const noexcept` 由 `any_datagram_transport::is_open()` 使用。
+`bool is_open() const noexcept` 由 `any_datagram_transport::is_open()` 使用；签名不同的 `is_open` 会使
+`any_datagram_transport` 编译失败。
 
 ### `any_datagram_transport`
 
@@ -222,8 +241,9 @@ public:
 
     template <class Transport>
     requires datagram_transport<Transport, Peer> && std::move_constructible<Transport>
+             && (!std::is_reference_v<Transport>) && (!std::is_const_v<Transport>)
              && (!std::same_as<Transport, any_datagram_transport>)
-    any_datagram_transport(Transport transport);
+    any_datagram_transport(Transport&& transport);
     any_datagram_transport(any_datagram_transport&&) noexcept;
     any_datagram_transport& operator=(any_datagram_transport&&) noexcept;
     any_datagram_transport(const any_datagram_transport&) = delete;
@@ -244,7 +264,7 @@ public:
 };
 
 template <class Transport>
-any_datagram_transport(Transport) -> any_datagram_transport</* the type of the receipt's sender */>;
+any_datagram_transport(Transport&&) -> any_datagram_transport</* the type of the receipt's sender */>;
 }
 ```
 
@@ -254,7 +274,7 @@ any_datagram_transport(Transport) -> any_datagram_transport</* the type of the r
 
 | 成员 | 作用 |
 |:--|:--|
-| 构造函数 | 接管 `transport`，并在堆上分配一次 |
+| 构造函数 | 接管右值 `transport`，并在堆上分配一次 |
 | `send_to(bytes, peer)` | 通过被包装的传输层发送一个数据报。字节借用到完成；task 拥有 `peer` |
 | `receive_from(buffer)` | 把一个数据报接收到 `buffer` |
 | `close()` | 立即关闭被包装的传输层；挂起的操作以 `std::errc::operation_canceled` 结束。幂等 |
@@ -275,7 +295,8 @@ any_datagram_transport(Transport) -> any_datagram_transport</* the type of the r
 | 有操作挂起时调用 `close()` | 该操作抛出带 `std::errc::operation_canceled` 的 `std::system_error`（对遵守契约的类型而言） |
 | 负的 linger（`any_stream::close_gracefully`） | `std::invalid_argument`，在发送任何数据之前 |
 | 在被移走的对象上执行操作 | `std::logic_error` |
-| 类型不满足 `byte_stream` 或 `datagram_transport<Peer>` | 构造函数不参与重载决议：编译期错误 |
+| 类型不满足 `byte_stream` 或 `datagram_transport<Peer>`，或者传入的是左值 | 构造函数不参与重载决议：编译期错误 |
+| 可选成员以不同的签名声明 | 说明预期签名的 `static_assert` |
 
 ## 线程与生命周期
 

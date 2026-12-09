@@ -100,7 +100,7 @@ template <class Transport, class Peer>
 class any_datagram_model final : public any_datagram_base<Peer>
 {
 public:
-    explicit any_datagram_model(Transport transport)
+    explicit any_datagram_model(Transport&& transport)
         : wrapped(std::move(transport))
     {
     }
@@ -162,10 +162,15 @@ private:
     bool open_ = true;
 };
 
+template <class Transport>
+concept valid_datagram_is_open = requires(const Transport& transport) {
+    { transport.is_open() } noexcept -> std::same_as<bool>;
+} || !(requires { &Transport::is_open; } || requires(Transport& transport) { transport.is_open(); });
+
 template <class Transport, class Peer>
 inline constexpr bool erasable_datagram_transport =
-    datagram_transport<Transport, Peer> && std::move_constructible<Transport>
-    && !std::same_as<Transport, any_datagram_transport<Peer>>;
+    !std::is_reference_v<Transport> && !std::is_const_v<Transport> && datagram_transport<Transport, Peer>
+    && std::move_constructible<Transport> && !std::same_as<Transport, any_datagram_transport<Peer>>;
 } // namespace detail
 
 /// An owning, move-only datagram_transport<Peer> that holds any type modelling it, for an API that takes "some
@@ -181,13 +186,24 @@ class any_datagram_transport
 public:
     using peer_type = Peer;
 
-    /// Takes ownership of `transport`. Allocates once.
+    /// Takes ownership of `transport`, an rvalue (move a named transport in; a copyable one is never copied).
+    /// Allocates once.
     template <class Transport>
     requires detail::erasable_datagram_transport<Transport, Peer>
-    any_datagram_transport(Transport transport) // NOLINT(google-explicit-constructor): converts like std::function
+    any_datagram_transport(
+        Transport&& transport
+    ) // NOLINT(google-explicit-constructor,bugprone-forwarding-reference-overload)
         : io_(&transport.context())
-        , transport_(std::make_unique<detail::any_datagram_model<Transport, Peer>>(std::move(transport)))
     {
+        static_assert(
+            detail::valid_datagram_is_open<Transport>,
+            "pace::any_datagram_transport: an optional is_open() must be `bool is_open() const noexcept`"
+        );
+        if constexpr (detail::valid_datagram_is_open<Transport>)
+        {
+            transport_ =
+                std::make_unique<detail::any_datagram_model<Transport, Peer>>(std::forward<Transport>(transport));
+        }
     }
 
     any_datagram_transport(any_datagram_transport&& other) noexcept
@@ -280,6 +296,6 @@ private:
 /// Deduces the peer type from what the transport's receive_from() reports: any_datagram_transport(udp::socket) is an
 /// any_datagram_transport<udp::endpoint>.
 template <class Transport>
-any_datagram_transport(Transport) -> any_datagram_transport<
-    std::remove_cvref_t<decltype(std::declval<detail::datagram_receipt_of<Transport>&>().sender)>>;
+any_datagram_transport(Transport&&) -> any_datagram_transport<
+    std::remove_cvref_t<decltype(std::declval<detail::datagram_receipt_of<std::remove_cvref_t<Transport>>&>().sender)>>;
 } // namespace pace

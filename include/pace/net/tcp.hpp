@@ -37,6 +37,7 @@ struct header;
 namespace pace::detail
 {
 struct proxy_policy;
+struct interruptible_access;
 } // namespace pace::detail
 
 namespace pace::tls
@@ -211,6 +212,7 @@ private:
     friend class pace::proxy::stream;
     friend struct detail::proxy_policy;
     friend struct splice_access;
+    friend struct pace::detail::interruptible_access;
     // A short read commonly drains a socket. Wait for level readiness before
     // the next attempt instead of issuing a predictable failing recv syscall.
     bool read_may_be_ready_ = true;

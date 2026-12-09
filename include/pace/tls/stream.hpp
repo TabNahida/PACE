@@ -99,7 +99,15 @@ public:
                           { transport_.read_interruptible(buffer) } -> std::same_as<task<std::size_t>>;
                       })
         {
-            if (waiting_for_input)
+            // A wrapper (any_stream) reports whether the stream it holds really has such reads.
+            bool interruptible = true;
+            if constexpr (requires {
+                              { transport_.interruptible_reads() } noexcept -> std::same_as<bool>;
+                          })
+            {
+                interruptible = transport_.interruptible_reads();
+            }
+            if (waiting_for_input && interruptible)
             {
                 *waiting_for_input = true;
                 return transport_.read_interruptible(buffer);

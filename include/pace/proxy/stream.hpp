@@ -7,6 +7,11 @@
 #include <functional>
 #include <memory>
 
+namespace pace::detail
+{
+struct interruptible_access;
+} // namespace pace::detail
+
 namespace pace::tls::detail
 {
 template <byte_stream Transport>
@@ -64,6 +69,7 @@ private:
     friend struct datagram_route;
     friend struct detail::stream_access;
     friend struct pace::relay_access;
+    friend struct pace::detail::interruptible_access;
     template <byte_stream Transport>
     friend class pace::tls::detail::transport_model;
     tcp::stream* relay_socket(bool reading) noexcept;

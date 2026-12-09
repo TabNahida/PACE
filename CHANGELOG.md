@@ -25,8 +25,11 @@
   `byte_stream` itself, so an API can take a stream from another layer (a proxy tunnel, a TLS stream, an application
   stream) without becoming a template. Each operation forwards the wrapped stream's task through one virtual call,
   with no frame or allocation of its own; `close_gracefully`, `is_open`, `supports_concurrent_io`,
-  `selected_protocol` and Linux splice in `pace::relay` are forwarded when the wrapped type has them, and
-  `target<T>()` reaches the wrapped stream. Its datagram counterpart, `pace::any_datagram_transport<Peer>`
+  `selected_protocol` and Linux splice in `pace::relay` are forwarded when the wrapped type has them (one declared
+  with another signature is a compile-time error), a `tls::stream` over it keeps the interruptible reads of a wrapped
+  TCP or proxy stream, and `target<T>()` reaches the wrapped stream. It takes rvalues only, so a copyable stream is
+  never copied by accident. Its fallback `close_gracefully` never resets a QUIC or WebTransport stream, which would
+  discard the FIN and data it queued. An `http::tunnel` over a `proxy::stream` or `any_stream` now splices too. Its datagram counterpart, `pace::any_datagram_transport<Peer>`
   (`<pace/net/datagram_transport.hpp>`), holds any model of the new `datagram_transport<T, Peer>` concept
   (`send_to(bytes, peer)`, `receive_from(buffer)` reporting a `received_datagram<Peer>`, `close()`, `context()`),
   with `Peer` naming the far end: `udp::endpoint`, which `udp::socket` already models, or a protocol's own address
@@ -34,8 +37,11 @@
 - `http1::basic_connection<any_stream>` is instantiated, so the persistent HTTP/1 client runs over any byte stream
   the application holds: plain `http` over the stream itself, and `https` over a client `tls::stream` built on it
   (the generic `tls::stream` constructor) and then wrapped. The ALPN check of `tls::stream` applies through the
-  wrapper, and a wrapped stream that reports `supports_concurrent_io()` false gets the whole request body before
-  the response is read. The `static_assert` for other transports now points to `any_stream`.
+  wrapper, and the caller's cancellation or an early final response closes the stream, so an exchange ends even
+  over a stream that ignores task cancellation. On every transport, a stream that reports `supports_concurrent_io()`
+  false now gets the whole request body before the response is read: `basic_connection<tls::stream>` over such a
+  transport used to fail a request with a body with `operation_not_supported`. The `static_assert` for other
+  transports now points to `any_stream`.
 - The `crypto` option gains `openssl4`, which builds PACE TLS against OpenSSL 4.0.3 from xmake-repo's `openssl4`
   recipe, for applications that already link OpenSSL 4. `openssl` stays on OpenSSL 3.5.7, the long-term support
   release. It is refused on Windows ARM64, where that recipe lacks the stack-probe correction. With OpenSSL 4 the

@@ -3,6 +3,21 @@
 #ifdef PACE_HAS_TLS
 #include <pace/tls.hpp>
 #endif
+#ifdef PACE_HAS_QUIC
+#include <pace/quic.hpp>
+#endif
+#ifdef PACE_HAS_PROXY
+#include <pace/proxy.hpp>
+#endif
+#ifdef PACE_HAS_HTTP1
+#include <pace/http/body.hpp>
+#endif
+#ifdef PACE_HAS_WEBSOCKET
+#include <pace/websocket.hpp>
+#endif
+#ifdef PACE_HAS_WEBTRANSPORT
+#include <pace/webtransport.hpp>
+#endif
 #include "support/pace_test.hpp"
 
 #include <algorithm>
@@ -84,6 +99,85 @@ public:
     }
 };
 
+// Ignores task cancellation, like a stream from a library that knows nothing of PACE's tokens: only close() ends
+// its waits. Counts its shutdown_write() calls.
+class deaf_stream
+{
+public:
+    explicit deaf_stream(pace::tcp::stream inner)
+        : inner_(std::move(inner))
+    {
+    }
+
+    pace::task<std::size_t> read_some(std::span<std::byte> buffer)
+    {
+        return pace::shield(inner_.read_some(buffer));
+    }
+
+    pace::task<void> write_all(std::span<const std::byte> bytes)
+    {
+        return pace::shield(inner_.write_all(bytes));
+    }
+
+    pace::task<void> shutdown_write()
+    {
+        ++*shutdowns_;
+        return inner_.shutdown_write();
+    }
+
+    void close() noexcept
+    {
+        inner_.close();
+    }
+
+    pace::io_context& context() const noexcept
+    {
+        return inner_.context();
+    }
+
+    [[nodiscard]] std::shared_ptr<int> shutdowns() const
+    {
+        return shutdowns_;
+    }
+
+private:
+    pace::tcp::stream inner_;
+    std::shared_ptr<int> shutdowns_ = std::make_shared<int>(0);
+};
+
+// A copyable byte stream: any_stream must take it only as an rvalue, never copy it silently.
+class shared_stream
+{
+public:
+    pace::task<std::size_t> read_some(std::span<std::byte> buffer)
+    {
+        return inner_->read_some(buffer);
+    }
+
+    pace::task<void> write_all(std::span<const std::byte> bytes)
+    {
+        return inner_->write_all(bytes);
+    }
+
+    pace::task<void> shutdown_write()
+    {
+        return inner_->shutdown_write();
+    }
+
+    void close() noexcept
+    {
+        inner_->close();
+    }
+
+    pace::io_context& context() const noexcept
+    {
+        return inner_->context();
+    }
+
+private:
+    std::shared_ptr<pace::tcp::stream> inner_;
+};
+
 struct not_a_stream
 {
 };
@@ -92,11 +186,48 @@ static_assert(pace::byte_stream<pace::any_stream>);
 static_assert(pace::byte_stream<bare_stream>);
 static_assert(std::is_convertible_v<pace::tcp::stream, pace::any_stream>);
 static_assert(std::is_convertible_v<bare_stream, pace::any_stream>);
+static_assert(std::is_copy_constructible_v<shared_stream> && pace::byte_stream<shared_stream>);
+static_assert(std::is_convertible_v<shared_stream, pace::any_stream>);
+static_assert(std::is_constructible_v<pace::any_stream, shared_stream&&>);
+static_assert(!std::is_constructible_v<pace::any_stream, shared_stream&>);
+static_assert(!std::is_constructible_v<pace::any_stream, const shared_stream&>);
+static_assert(!std::is_constructible_v<pace::any_stream, const shared_stream&&>);
+static_assert(!std::is_constructible_v<pace::any_stream, pace::tcp::stream&>);
 static_assert(!std::is_constructible_v<pace::any_stream, not_a_stream>);
 static_assert(!std::is_constructible_v<pace::any_stream, pace::udp::socket>);
 static_assert(!std::is_copy_constructible_v<pace::any_stream>);
 static_assert(std::is_nothrow_move_constructible_v<pace::any_stream>);
 static_assert(std::is_nothrow_move_assignable_v<pace::any_stream>);
+
+// Instantiates the model of every PACE byte stream, so their optional members pass the model's signature checks.
+template <class Stream>
+pace::any_stream wrap(Stream&& stream)
+{
+    return pace::any_stream(std::move(stream));
+}
+
+template pace::any_stream wrap(pace::tcp::stream&&);
+template pace::any_stream wrap(bare_stream&&);
+template pace::any_stream wrap(deaf_stream&&);
+template pace::any_stream wrap(shared_stream&&);
+#ifdef PACE_HAS_TLS
+template pace::any_stream wrap(pace::tls::stream&&);
+#endif
+#ifdef PACE_HAS_QUIC
+template pace::any_stream wrap(pace::quic::stream&&);
+#endif
+#ifdef PACE_HAS_PROXY
+template pace::any_stream wrap(pace::proxy::stream&&);
+#endif
+#ifdef PACE_HAS_HTTP1
+template pace::any_stream wrap(pace::http::tunnel&&);
+#endif
+#ifdef PACE_HAS_WEBSOCKET
+template pace::any_stream wrap(pace::websocket::message_stream<pace::tcp::stream>&&);
+#endif
+#ifdef PACE_HAS_WEBTRANSPORT
+template pace::any_stream wrap(pace::webtransport::stream&&);
+#endif
 
 struct connected_pair
 {
@@ -305,6 +436,47 @@ TEST_CASE("any_stream forwards optional members and falls back for streams witho
     );
 }
 
+TEST_CASE("any_stream ends the drain of a stream that ignores task cancellation and shuts it down once")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            // The caller's deadline closes a stream whose reads ignore the token.
+            auto [waiting, quiet] = co_await connect_pair(io);
+            pace::any_stream deaf = deaf_stream(std::move(waiting));
+            const auto started = std::chrono::steady_clock::now();
+            bool timed_out = false;
+            try
+            {
+                co_await pace::with_deadline(pace::deadline::after(30ms), deaf.close_gracefully(10s));
+            }
+            catch (const std::system_error& error)
+            {
+                timed_out = is_error(error, std::errc::timed_out);
+            }
+            require(timed_out && !deaf.is_open(), "a deadline ends the drain of a deaf stream and closes it");
+            require(std::chrono::steady_clock::now() - started < 5s, "the deaf drain ended promptly");
+
+            // The linger also ends it without the caller's help.
+            auto [lingering, silent] = co_await connect_pair(io);
+            pace::any_stream bounded = deaf_stream(std::move(lingering));
+            co_await bounded.close_gracefully(30ms);
+            require(!bounded.is_open(), "the linger closes a deaf stream");
+
+            // close_gracefully after the caller's own shutdown_write() does not shut down again.
+            auto [half, peer] = co_await connect_pair(io);
+            deaf_stream counted(std::move(half));
+            const auto shutdowns = counted.shutdowns();
+            pace::any_stream stream = std::move(counted);
+            co_await stream.shutdown_write();
+            require((co_await read_to_end(peer)).empty(), "peer read the FIN");
+            peer.close();
+            co_await stream.close_gracefully(5s);
+            require(*shutdowns == 1 && !stream.is_open(), "one shutdown_write() in all");
+        }
+    );
+}
+
 TEST_CASE("pace::relay copies between two any_streams")
 {
     pace::run(
@@ -401,6 +573,97 @@ TEST_CASE("any_stream wraps a TLS stream, and a TLS stream runs over an any_stre
         }
     );
 }
+
+TEST_CASE("a cancelled TLS read over an any_stream leaves the stream usable")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            auto configs = make_tls_configs();
+            auto [socket, accepted] = co_await connect_pair(io);
+            pace::tls::stream client(pace::any_stream(std::move(socket)), configs.client, pace::tls::role::client);
+            pace::tls::stream server(std::move(accepted), configs.server);
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(server.handshake());
+                    co_await client.handshake("localhost");
+                    co_await group.join();
+                }
+            );
+            // A read parked on transport input and then cancelled: the tcp::stream inside reads interruptibly.
+            pace::cancellation_source stop;
+            const auto timer = io.call_after(20ms, [&stop] { stop.request_cancellation(); });
+            std::array<std::byte, 16> buffer{};
+            bool cancelled = false;
+            try
+            {
+                (void)co_await pace::with_cancellation(stop.token(), client.read_some(buffer));
+            }
+            catch (const std::system_error& error)
+            {
+                cancelled = is_error(error, std::errc::operation_canceled);
+            }
+            require(cancelled && client.is_open(), "the cancelled read left the TLS stream open");
+            co_await pace::write(server, std::string("after"));
+            require(pace::as_string_view(co_await pace::read_exact(client, 5)) == "after", "the stream still reads");
+        }
+    );
+}
+#endif
+
+#ifdef PACE_HAS_QUIC
+pace::task<void> quic_sink(pace::quic::listener& listener, std::array<std::string, 2>& received, unsigned& done)
+{
+    auto connection = co_await listener.accept();
+    for (auto& text : received)
+    {
+        auto stream = co_await connection.accept_stream();
+        text = co_await read_to_end(stream);
+        ++done;
+    }
+}
+
+TEST_CASE("close_gracefully on an any_stream leaves a QUIC stream's FIN and data to be delivered")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            pace::tls::config server;
+            pace::tls::config client;
+            server.identity = pace::crypto::credentials::from_pem_files(
+                certificate("localhost.pem").string(),
+                certificate("localhost-key.pem").string()
+            );
+            client.trust =
+                pace::crypto::trust_store::system_default()->with_roots_from_pem_file(certificate("ca.pem").string());
+            server.alpn = {"x-test"};
+            client.alpn = {"x-test"};
+            pace::quic::listener listener(io, {"127.0.0.1", 0}, server);
+            std::array<std::string, 2> received;
+            unsigned done = 0;
+            io.spawn(quic_sink(listener, received, done));
+            pace::quic::connection connection(io, client);
+            co_await connection.connect(listener.local_endpoint(), "localhost");
+            const std::string payload(256 * 1024, 'q');
+            // Zero linger, then a linger the peer never answers (it does not finish its side): neither may reset.
+            for (const auto linger : {0ms, 50ms})
+            {
+                auto opened = co_await connection.open_stream();
+                pace::any_stream stream(std::move(opened));
+                co_await stream.write_all(pace::as_bytes(payload));
+                co_await stream.close_gracefully(linger);
+                require(!stream.is_open(), "close_gracefully ends the any_stream");
+            }
+            const auto deadline = std::chrono::steady_clock::now() + 10s;
+            while (done < 2 && std::chrono::steady_clock::now() < deadline)
+            {
+                co_await pace::sleep_for(10ms);
+            }
+            require(done == 2 && received[0] == payload && received[1] == payload, "QUIC data and FIN delivered");
+        }
+    );
+}
 #endif
 
 // A datagram path with peers named by host and port, like a SOCKS5 destination: here a loopback that answers each
@@ -466,6 +729,10 @@ static_assert(pace::datagram_transport<pace::any_datagram_transport<pace::udp::e
 static_assert(pace::datagram_transport<pace::any_datagram_transport<named_peer>, named_peer>);
 static_assert(!std::is_constructible_v<pace::any_datagram_transport<named_peer>, pace::udp::socket>);
 static_assert(!std::is_copy_constructible_v<pace::any_datagram_transport<named_peer>>);
+static_assert(std::is_copy_constructible_v<loopback_path>);
+static_assert(std::is_constructible_v<pace::any_datagram_transport<named_peer>, loopback_path&&>);
+static_assert(!std::is_constructible_v<pace::any_datagram_transport<named_peer>, loopback_path&>);
+static_assert(!std::is_constructible_v<pace::any_datagram_transport<named_peer>, const loopback_path&>);
 static_assert(std::is_same_v<
               decltype(pace::any_datagram_transport(std::declval<pace::udp::socket>())),
               pace::any_datagram_transport<pace::udp::endpoint>>);
@@ -542,14 +809,14 @@ TEST_CASE("any_datagram_transport holds an application path with its own peer ty
         [](pace::io_context& io) -> pace::task<void>
         {
             pace::any_datagram_transport<named_peer> path = loopback_path(io);
-            const std::string host = "relay.example";
-            // A temporary peer: the any_datagram_transport task owns it while the wrapped send_to suspends.
-            require(co_await path.send_to(pace::as_bytes("datagram"), named_peer{host, 1080}) == 8, "named send");
+            const named_peer relay{"relay.example", 1080};
+            // A copy of the peer: the any_datagram_transport task owns it while the wrapped send_to suspends.
+            require(co_await path.send_to(pace::as_bytes("datagram"), relay) == 8, "named send");
             std::array<std::byte, 32> buffer{};
             const auto received = co_await path.receive_from(buffer);
             require(
                 pace::as_string_view(std::span(buffer).first(received.size)) == "datagram" && !received.truncated
-                    && received.sender == named_peer{host, 1080},
+                    && received.sender == relay,
                 "named peer round trip"
             );
             path.close();

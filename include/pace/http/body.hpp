@@ -1,6 +1,7 @@
 #pragma once
 
 #include <pace/http/types.hpp>
+#include <pace/net/relay.hpp>
 #include <pace/net/stream_io.hpp>
 
 #include <cstddef>
@@ -207,16 +208,12 @@ private:
         , end_([&stream] { return stream.shutdown_write(); })
         , close_([&stream] { stream.close(); })
     {
-        if constexpr (requires { stream.relay_socket(true); })
+        // Through relay_access, which reaches the private socket hook of a proxy::stream or any_stream.
+        if constexpr (std::same_as<Stream, tcp::stream> || relay_access::forwards_socket<Stream>)
         {
             relay_transport_ = &stream;
             relay_handle_ = [](void* transport, bool reading)
-            { return static_cast<Stream*>(transport)->relay_socket(reading); };
-        }
-        else if constexpr (std::same_as<Stream, tcp::stream>)
-        {
-            relay_transport_ = &stream;
-            relay_handle_ = [](void* transport, bool) { return static_cast<tcp::stream*>(transport); };
+            { return relay_access::forwarded_socket(*static_cast<Stream*>(transport), reading); };
         }
     }
 

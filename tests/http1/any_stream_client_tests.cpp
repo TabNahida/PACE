@@ -97,6 +97,45 @@ private:
 
 static_assert(pace::byte_stream<layered_stream>);
 
+// Ignores task cancellation, like a stream from a library that knows nothing of PACE's tokens: only close() ends
+// its waits.
+class deaf_stream
+{
+public:
+    explicit deaf_stream(pace::tcp::stream inner)
+        : inner_(std::move(inner))
+    {
+    }
+
+    pace::task<std::size_t> read_some(std::span<std::byte> buffer)
+    {
+        return pace::shield(inner_.read_some(buffer));
+    }
+
+    pace::task<void> write_all(std::span<const std::byte> bytes)
+    {
+        return pace::shield(inner_.write_all(bytes));
+    }
+
+    pace::task<void> shutdown_write()
+    {
+        return inner_.shutdown_write();
+    }
+
+    void close() noexcept
+    {
+        inner_.close();
+    }
+
+    pace::io_context& context() const noexcept
+    {
+        return inner_.context();
+    }
+
+private:
+    pace::tcp::stream inner_;
+};
+
 pace::http::request message(std::string method, std::string target, std::string body = {})
 {
     pace::http::request value;
@@ -135,6 +174,25 @@ pace::task<void> serve_garbage(std::shared_ptr<pace::tcp::listener> listener)
     (void)co_await peer.read_some(buffer);
     co_await pace::write(peer, std::string("NOT HTTP\r\n\r\n"));
     (void)co_await peer.read_some(buffer);
+}
+
+// Reads the start of one request, answers 413 at once and then neither reads nor closes until cancelled.
+pace::task<void> refuse_early(std::shared_ptr<pace::tcp::listener> listener)
+{
+    auto peer = co_await listener->accept();
+    std::array<std::byte, 1024> buffer{};
+    (void)co_await peer.read_some(buffer);
+    co_await pace::write(peer, std::string("HTTP/1.1 413 Content Too Large\r\nContent-Length: 0\r\n\r\n"));
+    co_await pace::sleep_for(60s);
+}
+
+// Reads one request and never answers.
+pace::task<void> answer_never(std::shared_ptr<pace::tcp::listener> listener)
+{
+    auto peer = co_await listener->accept();
+    std::array<std::byte, 1024> buffer{};
+    (void)co_await peer.read_some(buffer);
+    co_await pace::sleep_for(60s);
 }
 
 pace::task<layered_stream> dial(const pace::tcp::listener& listener, bool concurrent = true)
@@ -240,6 +298,44 @@ TEST_CASE("an HTTP/1 connection over any_stream closes on a bad response and wit
     );
 }
 
+TEST_CASE("an HTTP/1 exchange ends on an early response or a deadline even if the stream ignores cancellation")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            // The server answers 413 and stops reading: the blocked upload must not hold the response back.
+            auto refusing = std::make_shared<pace::tcp::listener>(io, pace::tcp::endpoint{"127.0.0.1", 0});
+            io.spawn(refuse_early(refusing));
+            auto socket = co_await pace::tcp::connect(refusing->local_endpoint());
+            pace::http1::basic_connection<pace::any_stream> uploading(deaf_stream(std::move(socket)));
+            const std::string upload(64 * 1024 * 1024, 'x');
+            auto post = message("POST", "/too-large", upload);
+            const auto started = std::chrono::steady_clock::now();
+            const auto refused = co_await uploading.request(std::move(post));
+            require(refused.status == 413 && refused.close && !uploading.is_open(), "early 413 over a deaf stream");
+            require(std::chrono::steady_clock::now() - started < 10s, "the early response returned promptly");
+
+            // The server never answers: the caller's deadline ends the exchange and closes the stream.
+            auto silent = std::make_shared<pace::tcp::listener>(io, pace::tcp::endpoint{"127.0.0.1", 0});
+            io.spawn(answer_never(silent));
+            auto quiet = co_await pace::tcp::connect(silent->local_endpoint());
+            pace::http1::basic_connection<pace::any_stream> waiting(deaf_stream(std::move(quiet)));
+            bool timed_out = false;
+            auto get = message("GET", "/");
+            auto exchange = waiting.request(std::move(get));
+            try
+            {
+                (void)co_await pace::with_deadline(pace::deadline::after(100ms), std::move(exchange));
+            }
+            catch (const std::system_error& error)
+            {
+                timed_out = error.code() == std::errc::timed_out;
+            }
+            require(timed_out && !waiting.is_open(), "a deadline ends an exchange over a deaf stream");
+        }
+    );
+}
+
 #ifdef PACE_HAS_TLS
 std::filesystem::path certificate(const char* name)
 {
@@ -268,9 +364,13 @@ pace::tls::config client_config(std::string protocol)
 }
 
 // TLS over the layered stream, so https runs over a stream that is neither TCP nor a PACE proxy stream.
-pace::task<pace::tls::stream> secure_dial(const pace::tcp::listener& listener, const pace::tls::config& trust)
+pace::task<pace::tls::stream> secure_dial(
+    const pace::tcp::listener& listener,
+    const pace::tls::config& trust,
+    bool concurrent = true
+)
 {
-    auto layer = co_await dial(listener);
+    auto layer = co_await dial(listener, concurrent);
     pace::tls::stream secure(std::move(layer), trust, pace::tls::role::client);
     co_await secure.handshake("localhost");
     co_return secure;
@@ -301,6 +401,15 @@ TEST_CASE("https runs over a caller's stream by wrapping it in tls::stream, with
             require(chunked.body == "chunked body" && layered.is_open(), "https keep-alive through layers");
             const auto last = co_await layered.request(message("GET", "/close"));
             require(last.close && !layered.is_open(), "https close through layers");
+
+            // TLS over a transport that cannot overlap a read and a write: the body goes first, then the response.
+            auto serial = co_await secure_dial(*listener, trust, false);
+            pace::http1::secure_connection sequential(std::move(serial));
+            const auto uploaded = co_await sequential.request(message("POST", "/serial", upload));
+            require(
+                uploaded.body == "POST /serial " + upload && sequential.is_open(),
+                "https POST over a serial layer"
+            );
 
             // ALPN other than http/1.1 is refused before a byte is sent, as with tls::stream.
             auto h2_listener = std::make_shared<pace::tcp::listener>(io, pace::tcp::endpoint{"127.0.0.1", 0});

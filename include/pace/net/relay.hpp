@@ -14,6 +14,21 @@ namespace pace::tls
 class stream;
 } // namespace pace::tls
 
+namespace pace::http
+{
+class tunnel;
+} // namespace pace::http
+
+namespace pace::proxy
+{
+class stream;
+} // namespace pace::proxy
+
+namespace pace
+{
+class any_stream;
+} // namespace pace
+
 namespace pace
 {
 /// Unset durations disable the respective limit; a set duration must be positive (std::invalid_argument).
@@ -143,8 +158,16 @@ struct relay_access
         }
     }
 
-    /// The TCP socket under `stream` that a relay may splice, or null; any_stream forwards it from the stream it
-    /// wraps.
+    /// PACE's own wrappers that name the TCP socket under them with a private relay_socket(bool). Only these are
+    /// trusted: splicing bypasses a stream's own read_some and write_all.
+    template <class Stream>
+    static constexpr bool forwards_socket =
+        (std::same_as<Stream, any_stream> || std::same_as<Stream, http::tunnel> || std::same_as<Stream, proxy::stream>)
+        && requires(Stream& stream, bool reading) {
+               { stream.relay_socket(reading) } noexcept -> std::same_as<tcp::stream*>;
+           };
+
+    /// The TCP socket under `stream` that a relay may splice, or null.
     template <class Stream>
     static tcp::stream* forwarded_socket([[maybe_unused]] Stream& stream, [[maybe_unused]] bool reading) noexcept
     {
@@ -152,7 +175,7 @@ struct relay_access
         {
             return &stream;
         }
-        else if constexpr (requires { stream.relay_socket(reading); })
+        else if constexpr (forwards_socket<Stream>)
         {
             return stream.relay_socket(reading);
         }
@@ -164,20 +187,12 @@ struct relay_access
 
 #if defined(__linux__)
     template <class Stream>
-    static constexpr bool spliceable =
-        std::same_as<Stream, tcp::stream> || requires(Stream& stream) { stream.relay_socket(true); };
+    static constexpr bool spliceable = std::same_as<Stream, tcp::stream> || forwards_socket<Stream>;
 
     template <class Stream>
-    static tcp::stream* splice_socket(Stream& stream, [[maybe_unused]] bool reading) noexcept
+    static tcp::stream* splice_socket(Stream& stream, bool reading) noexcept
     {
-        if constexpr (std::same_as<Stream, tcp::stream>)
-        {
-            return &stream;
-        }
-        else
-        {
-            return stream.relay_socket(reading);
-        }
+        return forwarded_socket(stream, reading);
     }
 #endif
 

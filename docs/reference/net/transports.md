@@ -91,8 +91,9 @@ class any_stream
 {
 public:
     template <class Stream>
-    requires byte_stream<Stream> && std::move_constructible<Stream> && (!std::same_as<Stream, any_stream>)
-    any_stream(Stream stream);
+    requires byte_stream<Stream> && std::move_constructible<Stream> && (!std::is_reference_v<Stream>)
+             && (!std::is_const_v<Stream>) && (!std::same_as<Stream, any_stream>)
+    any_stream(Stream&& stream);
     any_stream(any_stream&&) noexcept;
     any_stream& operator=(any_stream&&) noexcept;
     any_stream(const any_stream&) = delete;
@@ -120,18 +121,19 @@ public:
 
 An owning byte stream that holds any `byte_stream`: `tcp::stream`, `tls::stream`, `quic::stream`, `proxy::stream`,
 `http::tunnel` or an application type. The constructor is implicit, like `std::function`'s, so a function taking an
-`any_stream` accepts any stream moved into it. It is a `byte_stream` itself, and wrapping an `any_stream` again is
+`any_stream` accepts any stream moved into it. It takes rvalues only: a named stream must be moved in, and a
+copyable stream type is never copied by accident. It is a `byte_stream` itself, and wrapping an `any_stream` again is
 not possible (the move constructor applies).
 
 | Member | Effect |
 |:--|:--|
 | Constructor | Takes ownership of a connected stream (a TLS stream after its handshake) and allocates it on the heap, once |
 | `read_some`, `write_all`, `shutdown_write` | Forward to the wrapped stream, with its contract and limits |
-| `close_gracefully(linger)` | The wrapped stream's `close_gracefully(linger)` when it has one; otherwise `shutdown_write()`, then input is discarded until end of stream, `linger` or 64 KiB, then `close()` |
+| `close_gracefully(linger)` | The wrapped stream's `close_gracefully(linger)` when it has one; otherwise `shutdown_write()` (unless it was already called), then input is discarded until end of stream, `linger` or 64 KiB, then `close()`, except for a stream with `finish_write()` (see below) |
 | `close()` | Closes the wrapped stream at once; suspended operations end with `std::errc::operation_canceled`. Idempotent |
 | `is_open()` | False after `close()`, `close_gracefully()` or a move, and when the wrapped stream has `is_open()` and reports false |
 | `supports_concurrent_io()` | The wrapped stream's `supports_concurrent_io()` when it has one, else true |
-| `selected_protocol()` | The wrapped stream's `selected_protocol()` (the ALPN protocol of a `tls::stream` or `proxy::stream`), else empty |
+| `selected_protocol()` | The ALPN protocol ID the wrapped stream negotiated, from its `selected_protocol()` (a `tls::stream` or `proxy::stream` has one), else empty. An application type that declares it returns an ALPN protocol ID too, such as `http/1.1` or `h2` |
 | `context()` | The wrapped stream's context; a moved-from `any_stream` still reports it |
 | `target<Stream>()` | A pointer to the wrapped stream when it is a `Stream`, else null |
 
@@ -144,10 +146,24 @@ offers, such as `tcp::stream::set_no_delay()` or `tls::stream::peer_certificates
 `close_gracefully` without a wrapped `close_gracefully` treats the linger as `tcp::stream` does: a zero linger closes
 right after the shutdown, reaching the linger is normal completion, and a negative linger throws
 `std::invalid_argument` before anything is sent. A timer and the caller's cancellation close the wrapped stream, so
-the wait ends even for a stream whose reads do not observe cancellation. Errors and cancellation close the stream
-and propagate. A wrapped stream with `finish_write()` (a QUIC stream) that reaches end of stream is not reset: it is
-left to its destructor, which still delivers what it queued. On Linux, `pace::relay` with `relay_options::splice`
-splices between two `any_stream`s whose wrapped streams are `tcp::stream`s or plain TCP proxy tunnels.
+the wait ends even for a stream whose reads do not observe cancellation; the caller's cancellation is then reported
+with its own reason (`timed_out` for a deadline). Errors and cancellation close the stream and propagate.
+
+A wrapped stream with `finish_write()` (a `quic::stream` or `webtransport::stream`) is never closed after its
+shutdown, because its `close()` resets the stream and would discard the FIN it queued and data the peer has not
+acknowledged. On every path, the zero linger, the linger, the 64 KiB limit and errors alike, `close_gracefully`
+leaves it to its destructor, which still delivers what it queued, and reports `is_open() == false`; its drain is
+ended through task cancellation, which these streams observe.
+
+The optional members are checked: a wrapped type that declares `is_open`, `supports_concurrent_io`,
+`selected_protocol` or `close_gracefully` with another signature than the ones above (for example
+`supports_concurrent_io()` without `noexcept`) fails to compile with a message that names the expected signature,
+instead of having the member ignored. A `tls::stream` built over an `any_stream` keeps the behaviour it has over the
+wrapped `tcp::stream` or `proxy::stream`: a cancelled read that was waiting for input leaves the TLS stream usable.
+
+On Linux, `pace::relay` with `relay_options::splice` splices between two `any_stream`s whose wrapped streams are
+`tcp::stream`s or plain TCP proxy tunnels, and so does an `http::tunnel` over such an `any_stream`. Only PACE's own
+streams can offer their socket for splicing: it bypasses their `read_some` and `write_all`.
 
 Cost: the stream lives on the heap, so moving an `any_stream` moves a pointer and the wrapped stream stays where it
 is. Each operation is one virtual call that returns the wrapped stream's own task: no coroutine frame and no
@@ -159,6 +175,12 @@ as large as the largest stream, move the stream on every move and still not fit 
 
 A moved-from `any_stream` reports `is_open() == false` and its `context()`; `close()` does nothing, and
 `read_some`, `write_all`, `shutdown_write` and `close_gracefully` throw `std::logic_error` when called.
+
+`http::tunnel` also holds any byte stream, owned (`tunnel::own`) or borrowed (`tunnel::borrow`); it is what the HTTP
+servers and clients hand out for CONNECT, Upgrade and takeover, and it forwards only the byte stream members. Use
+`any_stream` to store or pass a stream you own as one type: it forwards the optional members above, gives the wrapped
+stream back through `target<Stream>()`, and is what `http1::basic_connection<any_stream>` and the other APIs that
+take a caller's stream accept. A tunnel can itself be moved into an `any_stream`.
 
 ### `received_datagram`
 
@@ -216,7 +238,8 @@ this contract:
 
 One send and one receive may be outstanding at a time unless the type documents a stricter limit. Buffers are
 borrowed until the operation completes. An optional `bool is_open() const noexcept` is used by
-`any_datagram_transport::is_open()`.
+`any_datagram_transport::is_open()`; an `is_open` with another signature fails to compile in
+`any_datagram_transport`.
 
 ### `any_datagram_transport`
 
@@ -231,8 +254,9 @@ public:
 
     template <class Transport>
     requires datagram_transport<Transport, Peer> && std::move_constructible<Transport>
+             && (!std::is_reference_v<Transport>) && (!std::is_const_v<Transport>)
              && (!std::same_as<Transport, any_datagram_transport>)
-    any_datagram_transport(Transport transport);
+    any_datagram_transport(Transport&& transport);
     any_datagram_transport(any_datagram_transport&&) noexcept;
     any_datagram_transport& operator=(any_datagram_transport&&) noexcept;
     any_datagram_transport(const any_datagram_transport&) = delete;
@@ -253,7 +277,7 @@ public:
 };
 
 template <class Transport>
-any_datagram_transport(Transport) -> any_datagram_transport</* the type of the receipt's sender */>;
+any_datagram_transport(Transport&&) -> any_datagram_transport</* the type of the receipt's sender */>;
 }
 ```
 
@@ -263,7 +287,7 @@ takes `Peer` from what the transport's `receive_from` reports, so `any_datagram_
 
 | Member | Effect |
 |:--|:--|
-| Constructor | Takes ownership of `transport` and allocates it on the heap, once |
+| Constructor | Takes ownership of `transport`, an rvalue, and allocates it on the heap, once |
 | `send_to(bytes, peer)` | Sends one datagram through the wrapped transport. The bytes are borrowed until completion; the task owns `peer` |
 | `receive_from(buffer)` | Receives one datagram into `buffer` |
 | `close()` | Closes the wrapped transport at once; suspended operations end with `std::errc::operation_canceled`. Idempotent |
@@ -285,7 +309,8 @@ and `send_to` and `receive_from` throw `std::logic_error` when called.
 | `close()` while an operation is suspended | `std::system_error` with `std::errc::operation_canceled` from that operation (for a type that keeps the contract) |
 | Negative linger (`any_stream::close_gracefully`) | `std::invalid_argument`, before anything is sent |
 | An operation on a moved-from object | `std::logic_error` |
-| A type that does not model `byte_stream` or `datagram_transport<Peer>` | The constructor does not take part in overload resolution: a compile-time error |
+| A type that does not model `byte_stream` or `datagram_transport<Peer>`, or an lvalue | The constructor does not take part in overload resolution: a compile-time error |
+| An optional member declared with another signature | A `static_assert` that names the expected signature |
 
 ## Threads and lifetime
 

@@ -3161,7 +3161,8 @@ task<void> upload_request(
     std::string_view encoded,
     std::string_view body,
     bool& uploaded,
-    std::exception_ptr& upload_failure
+    std::exception_ptr& upload_failure,
+    const bool& abandoned
 )
 {
     try
@@ -3171,6 +3172,11 @@ task<void> upload_request(
     }
     catch (const std::system_error& error)
     {
+        if (abandoned)
+        {
+            // The response is complete and the transport was closed under this write.
+            co_return;
+        }
         if (error.code() != std::errc::broken_pipe && error.code() != std::errc::connection_reset
             && error.code() != std::errc::connection_aborted && error.code() != std::errc::not_connected)
         {
@@ -3198,11 +3204,12 @@ task<void> exchange_upload(
 {
     decltype(auto) stream = relay_access::endpoint(transport);
     std::exception_ptr upload_failure;
+    bool abandoned = false;
     co_await with_task_group(
         [&](task_group& group) -> task<void>
         {
             const auto cancellation = co_await this_task::cancellation();
-            (void)group.spawn(upload_request(stream, encoded, body, uploaded, upload_failure));
+            (void)group.spawn(upload_request(stream, encoded, body, uploaded, upload_failure, abandoned));
             try
             {
                 co_await read_response(
@@ -3218,6 +3225,14 @@ task<void> exchange_upload(
                 );
                 if (!uploaded)
                 {
+                    // The connection is retired. A stream that ignores task cancellation (a custom transport) would
+                    // keep a write to a peer that stopped reading suspended, so close it before cancelling; TCP
+                    // observes the cancellation and closes gracefully afterwards.
+                    abandoned = true;
+                    if constexpr (!std::is_same_v<Transport, tcp::stream>)
+                    {
+                        transport.close();
+                    }
                     group.cancel();
                 }
             }
@@ -3285,7 +3300,9 @@ task<void> client_access::send_impl(
     bool uploaded = outgoing.body.empty() && !outgoing.chunked;
     // A transport that cannot overlap a read and a write gets the whole request before the response is read.
     bool sequential = false;
-    if constexpr (std::is_same_v<Transport, any_stream>)
+    if constexpr (requires {
+                      { client.stream_.supports_concurrent_io() } noexcept -> std::same_as<bool>;
+                  })
     {
         sequential = !client.stream_.supports_concurrent_io();
     }
@@ -3314,9 +3331,16 @@ task<void> client_access::send_impl(
         }
     } guard{client.busy_};
 
+    // An application stream need not observe task cancellation: the caller's cancellation closes it.
+    const auto caller = co_await this_task::cancellation();
+    io_context::cancellation_handle closing;
     try
     {
         check_http_protocol(client.stream_);
+        if constexpr (std::is_same_v<Transport, any_stream>)
+        {
+            closing = client.stream_.context().on_cancel(caller, [&client](std::error_code) { client.close(); });
+        }
         if (uploaded || sequential)
         {
             // Only TCP sends a separate body view, and TCP is never sequential.
@@ -3411,6 +3435,14 @@ task<void> client_access::send_impl(
     catch (...)
     {
         client.close();
+        if constexpr (std::is_same_v<Transport, any_stream>)
+        {
+            // A stream closed by the caller's cancellation reports operation_canceled; report the caller's reason.
+            if (const auto reason = caller.error())
+            {
+                throw std::system_error(reason);
+            }
+        }
         throw;
     }
 }

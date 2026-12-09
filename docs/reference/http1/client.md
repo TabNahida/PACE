@@ -102,7 +102,10 @@ destroyed, assigned to, or asked `is_open()` and `close()`.
 An HTTP/1.1 request must carry its own `Host`. With an ALPN-capable `tls::stream` (directly or inside an
 `any_stream`), the negotiated protocol must be `http/1.1` or none. The persistent connections read the response
 while uploading a request body. If the final response completes first, they stop uploading, return the response and
-retire the connection. Each connection handles one exchange at a time.
+retire the connection. A stream that reports `supports_concurrent_io()` false (a `tls::stream` over such a
+transport, a `proxy::stream` whose tunnel serializes I/O, an `any_stream` around one of those) gets the whole request
+before the response is read instead, so a server that answers early without reading the body can stall such an
+upload. Each connection handles one exchange at a time.
 
 When a complete Content-Length body arrives with the head, the client copies the body directly from those
 received bytes into the response. A Content-Length or chunked response allows reuse when the full request was
@@ -114,10 +117,10 @@ close after a complete response. A failed exchange closes the connection immedia
 a stream from a userspace TCP stack or from another protocol layer, anything that is a
 [`byte_stream`](../net/README.md#byte_stream). Move the stream into a [`pace::any_stream`](../net/transports.md#any_stream)
 (it converts implicitly). For `https`, run a client `tls::stream` over the stream first and wrap that; its ALPN is
-checked as above. An `any_stream` whose wrapped stream reports `supports_concurrent_io()` false gets the whole
-request before the response is read, so a server that answers early without reading the body can stall such an
-upload. A response that ends the connection closes the stream with its `close_gracefully`, or with a FIN and a
-bounded drain when the wrapped type has none.
+checked as above. The wrapped stream need not observe task cancellation: the caller's cancellation or deadline
+closes the `any_stream` and ends the exchange with the caller's reason, and a final response that arrives during an
+upload closes it, which ends a write the server stopped reading. A response that ends the connection closes the
+stream with its `close_gracefully`, or with a FIN and a bounded drain when the wrapped type has none.
 
 ```cpp
 // Sends one GET through `stream`, for example a tunnel that another proxy returned.
