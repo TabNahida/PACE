@@ -1,4 +1,4 @@
-<!-- source-hash: fe5ff837eae7 -->
+<!-- source-hash: 789cda7d0e4e -->
 # 句柄与信号
 
 [English](handles-and-signals.md) · [运行时](README.zh.md)
@@ -65,17 +65,20 @@ public:
 
 条目被创建或删除、在目录内改名、移入或移出目录，或者目录中的普通文件被写入或属性改变时，等待完成；监听建立之后才创建的
 条目同样会报告。通知不指明是哪个条目：先建立监听再列出目录，每次唤醒后重新列出。多个变更可能合并为一次通知，一次变更也
-可能产生多次通知，唤醒也可能是虚假的。子目录内部的变更不报告，作为条目的符号链接所指向目标的写入也不报告。
+可能产生多次通知，唤醒也可能是虚假的。子目录内部的变更不报告，作为条目的符号链接所指向目标的写入也不报告。在 Windows 上，
+子目录内部的变更会更新子目录的最后写入时间，因此仍可能唤醒监听；这类唤醒属于虚假唤醒。
 
 Linux 在目录上使用一个 inotify 监听，Windows 在目录上使用一个 `ReadDirectoryChangesW` 请求。在 macOS 和 FreeBSD 上，目录
 自身的 vnode 报告列表的变化，而文件的写入需要该文件上的描述符：监听按名称顺序为前 64 个普通文件各持有一个描述符，并在
-列表变化时更新。这些系统上不观察其余文件的写入，但它们的创建、删除和改名仍会报告。进程无法打开的文件，或需要描述符时
-进程已无可用描述符的文件，也按同样方式处理。
+列表变化时更新；另有目录和 kqueue 各一个，每个监听最多 66 个描述符。它不会打开编号距软 `RLIMIT_NOFILE` 限制不足 64 的
+描述符（限制低于 128 时为不足一半），给进程的其余部分留出可用的描述符。这些系统上不观察其余文件的写入，但它们的创建、
+删除和改名仍会报告。进程无法打开的文件，或会超出上述预算的文件，也按同样方式处理。
 
 创建监听时目录必须存在（否则抛出 `no_such_file_or_directory` 的 `std::system_error`；路径不是目录时为
-`not_a_directory`）。删除目录会结束监听：挂起的或下一次等待抛出 `no_such_file_or_directory` 的 `std::system_error`，
-监听随之关闭，之后的等待抛出 `operation_canceled`。在 Linux、macOS 和 FreeBSD 上，重命名目录的效果相同。在 Windows 上，
-被监听目录的重命名不会报告，监听继续跟随改名后的目录。
+`not_a_directory`）。删除目录会结束监听：随后的某次等待抛出 `no_such_file_or_directory` 的 `std::system_error`，监听
+随之关闭，此后的等待抛出 `operation_canceled`。在此之前的等待可能因删除之前的变更（例如目录中条目的删除）而正常完成。
+在 Linux、macOS 和 FreeBSD 上，重命名目录的效果相同。在 Windows 上，被监听目录的重命名不会报告，监听继续跟随改名后的
+目录；在资源管理器中删除目录会把它移到 `$Recycle.Bin`，这也是一次重命名。
 
 ## 概要
 
@@ -358,6 +361,7 @@ DWORD WINAPI service_control(DWORD control, DWORD, LPVOID, LPVOID)
 | 每个句柄上的 `wait_handle` 等待 | 不限；每个对应一个线程池等待 |
 | 每个 `file_watch` 或 `directory_watch` 的挂起等待 | 1 |
 | `directory_watch` 观察其写入的文件（macOS、FreeBSD） | 按名称顺序的前 64 个普通文件 |
+| `directory_watch` 持有的描述符（macOS、FreeBSD） | 最多 66 个；不使用编号距软 `RLIMIT_NOFILE` 不足 64 的描述符 |
 
 同一信号在挂起期间到达的多次递送可能被操作系统合并；PACE 报告其处理函数看到的每一次递送。
 

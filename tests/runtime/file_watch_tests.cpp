@@ -184,7 +184,8 @@ pace::task<void> settle(pace::directory_watch& watch)
 }
 
 // Waits until the watch reports that its directory is gone, accepting the wakes of the changes before it.
-pace::task<void> expect_directory_gone(pace::directory_watch& watch)
+template <class Watch>
+pace::task<void> expect_directory_gone(Watch& watch)
 {
     for (int round = 0; round < 1000; ++round)
     {
@@ -354,6 +355,22 @@ TEST_CASE("removing the watched directory ends a directory watch")
                     co_await std::move(waiter);
                 }
             );
+        }
+    );
+}
+
+TEST_CASE("removing the parent directory ends a file watch")
+{
+    scratch_directory temp;
+    const auto directory = temp.path / "conf.d";
+    fs::create_directory(directory);
+    write_file(directory / "config", "watched");
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            pace::file_watch watch(io, directory / "config");
+            fs::remove_all(directory);
+            co_await expect_directory_gone(watch);
         }
     );
 }

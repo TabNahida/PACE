@@ -33,8 +33,8 @@ private:
 /// Watches the entries of an existing directory, not recursively: creation, removal and renames of entries (into,
 /// out of and within the directory) and writes to regular files in it. Events can coalesce and a wake can be
 /// spurious. Arm the watch before listing the directory, then list it again after each notification.
-/// Removing the directory, or renaming it on Linux, macOS and FreeBSD, makes the pending or next wait throw
-/// std::system_error with errc::no_such_file_or_directory and closes the watch.
+/// Removing the directory, or renaming it on Linux, macOS and FreeBSD, makes a later wait throw std::system_error
+/// with errc::no_such_file_or_directory (waits before it can report the changes that preceded it) and closes the watch.
 class directory_watch
 {
 public:

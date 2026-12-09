@@ -14,17 +14,19 @@
 #include <windows.h>
 #else
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #if defined(__linux__)
 #include <sys/inotify.h>
 #else
 #include <algorithm>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include <sys/event.h>
-#include <sys/stat.h>
+#include <sys/resource.h>
 
 #include <dirent.h>
 #endif
@@ -112,6 +114,25 @@ struct watched_file
 
 // Bounds the descriptors one directory watch holds for content writes: one per regular file, in name order.
 constexpr std::size_t max_watched_files = 64;
+// Descriptors below the soft RLIMIT_NOFILE that a directory watch leaves to the rest of the process.
+constexpr rlim_t reserved_descriptors = 64;
+
+// The lowest descriptor number a directory watch does not keep for a file, below the soft RLIMIT_NOFILE.
+int descriptor_ceiling() noexcept
+{
+    rlimit limit{};
+    if (getrlimit(RLIMIT_NOFILE, &limit) < 0 || limit.rlim_cur == RLIM_INFINITY
+        || limit.rlim_cur > static_cast<rlim_t>(std::numeric_limits<int>::max()))
+    {
+        return std::numeric_limits<int>::max();
+    }
+    return static_cast<int>(limit.rlim_cur - std::min(reserved_descriptors, limit.rlim_cur / 2));
+}
+
+bool contains(const std::vector<int>& values, int value) noexcept
+{
+    return std::find(values.begin(), values.end(), value) != values.end();
+}
 #endif
 
 // One name in a directory (file_watch), or every entry of a directory (directory_watch, empty name).
@@ -290,6 +311,10 @@ struct watch_state
 #else
     int queue = -1;
 #if defined(__linux__)
+    std::filesystem::path location; // Absolute, to recognise the directory after a queue overflow.
+    dev_t device{};
+    ino_t inode{};
+
     void open(const std::filesystem::path& path)
     {
         queue = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
@@ -303,34 +328,66 @@ struct watch_state
         {
             watch_error("inotify_add_watch");
         }
+        location = std::filesystem::absolute(path);
+        struct stat information{};
+        if (::stat(location.c_str(), &information) < 0)
+        {
+            watch_error("stat watched directory");
+        }
+        device = information.st_dev;
+        inode = information.st_ino;
     }
 
+    // An overflow can drop IN_DELETE_SELF, IN_MOVE_SELF and IN_IGNORED: look the directory up again instead.
+    void check_directory() const
+    {
+        struct stat information{};
+        if (::stat(location.c_str(), &information) < 0 || information.st_dev != device || information.st_ino != inode)
+        {
+            directory_gone();
+        }
+    }
+
+    // Drains the queue (bounded, so a writer cannot starve the context), so that a removal queued behind a burst of
+    // entry events ends this wait.
     bool consume()
     {
         alignas(inotify_event) std::array<char, 4096> buffer{};
-        const auto bytes = ::read(queue, buffer.data(), buffer.size());
-        if (bytes < 0)
-        {
-            if (errno == EINTR || errno == EAGAIN)
-            {
-                return false;
-            }
-            watch_error("read inotify events");
-        }
         bool changed = false;
-        const auto size = static_cast<std::size_t>(bytes);
-        for (std::size_t offset = 0; offset < size;)
+        bool overflow = false;
+        for (int batch = 0; batch < 64; ++batch)
         {
-            const auto* event = reinterpret_cast<const inotify_event*>(buffer.data() + offset);
-            if (event->mask & (IN_IGNORED | IN_DELETE_SELF | IN_MOVE_SELF | IN_UNMOUNT))
+            const auto bytes = ::read(queue, buffer.data(), buffer.size());
+            if (bytes < 0)
             {
-                directory_gone();
+                if (errno == EINTR)
+                {
+                    continue;
+                }
+                if (errno == EAGAIN)
+                {
+                    break;
+                }
+                watch_error("read inotify events");
             }
-            changed |=
-                whole_directory() || (event->mask & IN_Q_OVERFLOW) || (event->len && name.native() == event->name);
-            offset += sizeof(inotify_event) + event->len;
+            const auto size = static_cast<std::size_t>(bytes);
+            for (std::size_t offset = 0; offset < size;)
+            {
+                const auto* event = reinterpret_cast<const inotify_event*>(buffer.data() + offset);
+                if (event->mask & (IN_IGNORED | IN_DELETE_SELF | IN_MOVE_SELF | IN_UNMOUNT))
+                {
+                    directory_gone();
+                }
+                overflow |= (event->mask & IN_Q_OVERFLOW) != 0;
+                changed |= whole_directory() || (event->len && name.native() == event->name);
+                offset += sizeof(inotify_event) + event->len;
+            }
         }
-        return changed;
+        if (overflow)
+        {
+            check_directory();
+        }
+        return changed || overflow;
     }
 #else
     int directory = -1;
@@ -354,7 +411,10 @@ struct watch_state
         }
     }
 
-    bool refresh_file()
+    // retired: descriptors whose vnode reported deletion, renaming or revocation. A file on such a descriptor is not
+    // kept even when the name shows the same inode again, which filesystems that derive inode numbers from the
+    // directory entry (msdosfs, exFAT) report for a replacement.
+    bool refresh_file(const std::vector<int>& retired = {})
     {
         int next = openat(directory, name.c_str(), watch_flags);
         if (next < 0)
@@ -375,7 +435,8 @@ struct watch_state
             {
                 watch_error("stat watched file");
             }
-            if (file >= 0 && current.st_dev == previous.st_dev && current.st_ino == previous.st_ino)
+            if (file >= 0 && !contains(retired, file) && current.st_dev == previous.st_dev
+                && current.st_ino == previous.st_ino)
             {
                 close_fd(next);
                 return false;
@@ -457,8 +518,10 @@ struct watch_state
     }
 
     // Keeps one vnode subscription per regular file for the first max_watched_files names, reusing the descriptor
-    // of a file that is still the same inode under the same name.
-    void refresh_files()
+    // of a file that is still the same inode under the same name unless that descriptor is retired (refresh_file).
+    // The descriptors that are not reused are closed before new ones are opened, and no descriptor at or above
+    // descriptor_ceiling() is kept, so the watch never takes the process's last descriptors.
+    void refresh_files(const std::vector<int>& retired = {})
     {
         std::vector<watched_file> next;
         for (auto& candidate : list_candidates())
@@ -479,20 +542,35 @@ struct watch_state
                 candidate,
                 [](const watched_file& entry, const std::string& wanted) { return entry.name < wanted; }
             );
+            descriptor reused;
             if (known != files.end() && known->name == candidate && known->device == information.st_dev
-                && known->inode == information.st_ino && known->fd.get() >= 0)
+                && known->inode == information.st_ino && known->fd.get() >= 0 && !contains(retired, known->fd.get()))
             {
-                next.push_back({std::move(candidate), known->device, known->inode, std::move(known->fd)});
+                reused = std::move(known->fd);
+            }
+            next.push_back({std::move(candidate), information.st_dev, information.st_ino, std::move(reused)});
+        }
+        files.clear(); // Closing the descriptors that are not reused drops their subscriptions.
+
+        const int ceiling = descriptor_ceiling();
+        bool exhausted = false;
+        for (auto& entry : next)
+        {
+            if (entry.fd.get() >= 0 || exhausted)
+            {
                 continue;
             }
-            descriptor opened(openat(directory, candidate.c_str(), watch_flags | O_NOFOLLOW));
+            descriptor opened(openat(directory, entry.name.c_str(), watch_flags | O_NOFOLLOW));
             if (opened.get() < 0)
             {
-                if (errno == EMFILE || errno == ENFILE)
-                {
-                    break; // Out of descriptors: the remaining files get no content subscription.
-                }
-                continue; // Removed, replaced by a link, or not readable.
+                // Out of descriptors, or removed, replaced by a link or not readable since the listing.
+                exhausted = errno == EMFILE || errno == ENFILE;
+                continue;
+            }
+            if (opened.get() >= ceiling)
+            {
+                exhausted = true; // Leave the remaining descriptors to the process.
+                continue;
             }
             struct stat current{};
             if (fstat(opened.get(), &current) < 0 || !S_ISREG(current.st_mode))
@@ -500,9 +578,12 @@ struct watch_state
                 continue;
             }
             subscribe(opened.get(), file_events);
-            next.push_back({std::move(candidate), current.st_dev, current.st_ino, std::move(opened)});
+            entry.device = current.st_dev;
+            entry.inode = current.st_ino;
+            entry.fd = std::move(opened);
         }
-        files = std::move(next); // Closing the other descriptors drops their subscriptions.
+        std::erase_if(next, [](const watched_file& entry) { return entry.fd.get() < 0; });
+        files = std::move(next);
     }
 
     void open(const std::filesystem::path& path)
@@ -534,7 +615,8 @@ struct watch_state
         timespec now{};
         bool refresh = false;
         bool changed = false;
-        for (;;)
+        std::vector<int> retired;
+        for (int batch = 0; batch < 64; ++batch)
         {
             const int count = kevent(queue, nullptr, 0, events.data(), static_cast<int>(events.size()), &now);
             if (count < 0)
@@ -564,7 +646,11 @@ struct watch_state
                 else
                 {
                     changed = true;
-                    refresh |= (event.fflags & (NOTE_DELETE | NOTE_RENAME | NOTE_REVOKE)) != 0;
+                    if (event.fflags & (NOTE_DELETE | NOTE_RENAME | NOTE_REVOKE))
+                    {
+                        refresh = true;
+                        retired.push_back(static_cast<int>(event.ident));
+                    }
                 }
             }
             if (std::cmp_less(count, events.size()))
@@ -578,10 +664,10 @@ struct watch_state
         }
         if (whole_directory())
         {
-            refresh_files();
+            refresh_files(retired);
             return changed;
         }
-        return refresh_file() || changed;
+        return refresh_file(retired) || changed;
     }
 #endif
     void close_native() noexcept

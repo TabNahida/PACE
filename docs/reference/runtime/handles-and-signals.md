@@ -70,19 +70,24 @@ when a regular file in it is written or has its attributes changed; this include
 was armed. The notification does not name the entry: arm the watch before listing the directory, and list it again
 after each wake. Several changes can produce one notification, one change can produce several, and a wake can be
 spurious. Changes inside subdirectories are not reported, and neither are writes to the target of a symbolic link
-that is an entry.
+that is an entry. On Windows a change inside a subdirectory can still wake the watch, because it updates the
+subdirectory's last-write time; such wakes are spurious.
 
 Linux uses one inotify watch on the directory, Windows one `ReadDirectoryChangesW` request on it. On macOS and FreeBSD
 the directory's vnode reports changes to the listing, and writes to a file need a descriptor on that file: the watch
-holds one for each of the first 64 regular files in name order, refreshed whenever the listing changes. Writes to the
-other files are not observed on these systems; their creation, removal and renames still are. A file the process
-cannot open, or one that would need a descriptor while the process has none left, is treated the same way.
+holds one for each of the first 64 regular files in name order, refreshed whenever the listing changes, besides one
+for the directory and one for the kqueue: at most 66 descriptors per watch. It opens no descriptor numbered within 64
+of the soft `RLIMIT_NOFILE` limit (within half of it for limits below 128), so the rest of the process keeps
+descriptors to work with. Writes to the other files are not observed on these systems; their creation, removal and
+renames still are. A file the process cannot open, or one that would exceed that budget, is treated the same way.
 
 The directory must exist when the watch is created (`std::system_error` with `no_such_file_or_directory`, or
-`not_a_directory` for a path that is not a directory). Removing it ends the watch: the pending or next wait throws
-`std::system_error` with `no_such_file_or_directory` and the watch closes, so later waits throw `operation_canceled`.
-Renaming the directory does the same on Linux, macOS and FreeBSD. On Windows a rename of the watched directory is
-not reported, and the watch keeps following the directory under its new name.
+`not_a_directory` for a path that is not a directory). Removing it ends the watch: a later wait throws
+`std::system_error` with `no_such_file_or_directory` and the watch closes, so the waits after it throw
+`operation_canceled`. The waits in between may complete normally for the changes that preceded the removal, such as
+the removal of the directory's entries. Renaming the directory does the same on Linux, macOS and FreeBSD. On Windows
+a rename of the watched directory is not reported, and the watch keeps following the directory under its new name;
+deleting a directory in Explorer moves it to `$Recycle.Bin`, which is such a rename.
 
 ## Synopsis
 
@@ -380,6 +385,7 @@ argument-dependent lookup: `to_string(signal)`.
 | `wait_handle` waits per handle | unlimited; one thread-pool wait each |
 | Pending waits per `file_watch` or `directory_watch` | 1 |
 | Files whose writes a `directory_watch` observes (macOS, FreeBSD) | the first 64 regular files in name order |
+| Descriptors held by a `directory_watch` (macOS, FreeBSD) | at most 66; none numbered within 64 of the soft `RLIMIT_NOFILE` |
 
 The operating system may merge deliveries of the same signal that arrive while it is pending; PACE reports every
 delivery its handler sees.
