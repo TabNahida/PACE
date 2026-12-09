@@ -29,6 +29,26 @@ inline std::uint64_t ticket_time()
     );
 }
 
+// The first octet of a ticket's sealed claims names their layout. Both layouts carry the ticket_time() of the full
+// handshake in which the server last authenticated itself; tickets of the earlier layouts (12 and 13) do not open,
+// and their clients fall back to a full handshake.
+inline constexpr std::uint8_t tls12_ticket_claims = 0x22, tls13_ticket_claims = 0x23;
+
+// The whole seconds a ticket issued at `now` may live: what remains of `lifetime` since `authenticated`. A ticket
+// issued on a resumed connection inherits its chain's `authenticated`, so resuming again and again never stretches
+// the chain past one lifetime after the server's last CertificateVerify (RFC 8446 section 4.6.1). Zero when less
+// than a second remains.
+inline std::chrono::seconds ticket_lifetime_left(
+    std::chrono::seconds lifetime,
+    std::uint64_t authenticated,
+    std::uint64_t now
+) noexcept
+{
+    const auto total = static_cast<std::uint64_t>(lifetime.count()) * 1000;
+    const auto elapsed = now > authenticated ? now - authenticated : 0;
+    return std::chrono::seconds(elapsed >= total ? 0 : static_cast<std::int64_t>((total - elapsed) / 1000));
+}
+
 // A server accepts early data only when the client's claimed ticket age is within this window of the real age
 // (RFC 8446 section 8.3).
 inline constexpr std::int64_t early_data_age_window_ms = 10000;

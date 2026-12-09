@@ -637,7 +637,10 @@ safe to use from several threads. Each generation reuses its AES-GCM contexts fo
 `ticket_keys(ttl)` sets the ticket lifetime, one hour by default; it must be
 positive and at most seven days, otherwise the constructor throws `std::invalid_argument`. `rotate()` starts a new
 key, and tickets sealed with the previous key still open until the next rotation. `lifetime()` returns the `ttl`
-given at construction. The ring starts a new key by itself once the current one is a lifetime old, so with the
+given at construction. The lifetime counts from the full handshake that started a chain of resumptions: a ticket
+issued on a resumed connection lives only for what remains of it, advertises that remainder in whole seconds, and is
+not issued when less than a second remains (TLS 1.2 then sends an empty ticket), so resuming again and again does not
+put off the next full handshake (RFC 8446 section 4.6.1). The ring starts a new key by itself once the current one is a lifetime old, so with the
 previous key every ticket opens for its whole lifetime; a key is also replaced after 2^36 tickets, which keeps
 AES-GCM within its confidentiality bound and which no ring reaches below 110,000 tickets per second sustained for
 seven days. The ring also remembers each ticket whose early data it accepted for as long as a replay of that

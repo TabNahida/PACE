@@ -160,6 +160,10 @@
 - A client whose fingerprint template sends no `encrypted_client_hello` answers that extension in a
   HelloRetryRequest or EncryptedExtensions with `unsupported_extension` (RFC 8446 §4.2). A client that sent real or
   GREASE ECH handles it as before.
+- **Behaviour change:** a TLS server bounds ticket chains by the full handshake that started them (RFC 8446
+  §4.6.1). A ticket issued on a resumed connection lives only for what remains of the `ticket_keys` lifetime since
+  that handshake and advertises the remainder; with less than a second left the server issues none (TLS 1.2 sends an
+  empty ticket). Before, every resumption issued a ticket with the full lifetime, so a client could resume forever.
 
 ## 1.0.0 — 2026-12-08
 

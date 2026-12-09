@@ -93,6 +93,8 @@ struct handshake12::implementation
     secret_buffer agreed, master;
     bool staple = false;
     bool resumed = false, ticket_requested = false, ticket_promised = false;
+    // On a server, the ticket_time() of the full handshake whose session this connection carries on.
+    std::uint64_t authenticated = 0;
     // What the client's ClientHello offered. A fingerprint template may offer more than PACE negotiates.
     std::vector<std::uint16_t> offered_suites, offered_groups, offered_signatures;
     bool offered_status = false, offered_timestamps = false, offered_resumption = false;
@@ -253,16 +255,27 @@ struct handshake12::implementation
 
     void issue_ticket(buffer& out)
     {
-        auto claims = buffer_of(12);
+        if (!resumed)
+        {
+            authenticated = ticket_time();
+        }
+        const auto lifetime = ticket_lifetime_left(configuration.tickets->lifetime(), authenticated, ticket_time());
+        buffer body;
+        integer(body, 4, lifetime.count());
+        if (!lifetime.count())
+        {
+            // RFC 5077 section 3.3: a promised ticket that the server will not issue is empty.
+            vector(body, 2, {});
+            emit(out, 4, body);
+            return;
+        }
+        auto claims = buffer_of(tls12_ticket_claims);
         append(claims, scope);
         integer(claims, 2, suite->id);
-        auto now = ticket_time();
-        integer(claims, 4, now >> 32);
-        integer(claims, 4, static_cast<std::uint32_t>(now));
+        integer(claims, 4, authenticated >> 32);
+        integer(claims, 4, static_cast<std::uint32_t>(authenticated));
         append(claims, master);
         cleanse clean(claims);
-        buffer body;
-        integer(body, 4, configuration.tickets->lifetime().count());
         vector(body, 2, detail::ticket_keys_access::seal(*configuration.tickets, claims));
         emit(out, 4, body);
     }
@@ -276,21 +289,23 @@ struct handshake12::implementation
         }
         cleanse clean(*claims);
         reader t(*claims);
-        if (t.integer(1) != 12 || !equal(t.take(32), scope) || t.integer(2) != suite->id)
+        if (t.integer(1) != tls12_ticket_claims || !equal(t.take(32), scope) || t.integer(2) != suite->id)
         {
             return false;
         }
-        std::uint64_t issued = std::uint64_t{t.integer(4)} << 32;
-        issued |= t.integer(4);
+        // The ticket lives one lifetime from the full handshake its session started with, however often it was
+        // reissued since.
+        std::uint64_t since = std::uint64_t{t.integer(4)} << 32;
+        since |= t.integer(4);
         auto now = ticket_time();
-        if (issued > now
-            || now - issued >= static_cast<std::uint64_t>(configuration.tickets->lifetime().count()) * 1000)
+        if (since > now || now - since >= static_cast<std::uint64_t>(configuration.tickets->lifetime().count()) * 1000)
         {
             return false;
         }
         const auto restored = t.take(48);
         master.assign(restored);
         t.end();
+        authenticated = since;
         return true;
     }
 

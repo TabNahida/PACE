@@ -405,6 +405,8 @@ struct handshake13::implementation
     bool resumed = false, offered_psk = false, ticket_requested = false, early_offered = false, early_accepted = false;
     unsigned tickets_delivered = 0;
     std::uint32_t early_limit = 0;
+    // On a server, the ticket_time() of the full handshake that the resumed ticket's chain started with.
+    std::uint64_t ticket_authenticated = 0;
     buffer scope, peer_ocsp;
     secret_buffer psk_early, res_master, early_traffic, master, client_hs, server_hs, client_app, server_app;
 
@@ -922,7 +924,7 @@ struct handshake13::implementation
         }
         cleanse clean(*contents);
         reader t(*contents);
-        if (t.integer(1) != 13)
+        if (t.integer(1) != tls13_ticket_claims)
         {
             return false;
         }
@@ -953,19 +955,26 @@ struct handshake13::implementation
         }
         cleanse clean(*contents);
         reader t(*contents);
-        if (t.integer(1) != 13 || !equal(t.take(32), scope) || t.integer(2) != suite_id(negotiated()))
+        if (t.integer(1) != tls13_ticket_claims || !equal(t.take(32), scope) || t.integer(2) != suite_id(negotiated()))
         {
             return;
         }
-        std::uint64_t issued = std::uint64_t{t.integer(4)} << 32;
-        issued |= t.integer(4);
+        const auto read_time = [&t]
+        {
+            const std::uint64_t high = t.integer(4);
+            return (high << 32) | t.integer(4);
+        };
+        const auto issued = read_time();
+        const auto authenticated = read_time();
         auto age_add = t.integer(4);
         auto limit = t.integer(4);
         auto secret = t.vector(1);
         t.end();
         auto now = ticket_time();
         auto lifetime_ms = static_cast<std::uint64_t>(configuration.tickets->lifetime().count()) * 1000;
-        if (now < issued || now - issued >= lifetime_ms || secret.size() != hash_size(algorithm()))
+        // A reissued ticket lives no longer than one lifetime from the full handshake that started its chain.
+        if (now < issued || issued < authenticated || now - authenticated >= lifetime_ms
+            || secret.size() != hash_size(algorithm()))
         {
             return;
         }
@@ -975,6 +984,7 @@ struct handshake13::implementation
             reject("invalid TLS PSK binder", wire::alert_description::decrypt_error);
         }
         resumed = true;
+        ticket_authenticated = authenticated;
         auto age = static_cast<std::int64_t>(now - issued);
         auto claimed = static_cast<std::int64_t>(entry.age - age_add);
         const auto horizon = early_data_replay_horizon(age, claimed);
@@ -984,7 +994,7 @@ struct handshake13::implementation
             // RFC 8446 sections 8.2 and 8.3: a replay of this ClientHello fails the age check within the horizon,
             // at most 20 s, so remembering the ticket until then keeps its early data single-use while the set
             // holds only recent tickets.
-            const auto replayable = std::min(std::chrono::milliseconds(lifetime_ms - age), horizon);
+            const auto replayable = std::min(std::chrono::milliseconds(lifetime_ms - (now - authenticated)), horizon);
             early_accepted =
                 detail::ticket_keys_access::use_once(*configuration.tickets, entry.identity, start + replayable);
             if (early_accepted && configuration.accept_early_data)
@@ -1008,18 +1018,28 @@ struct handshake13::implementation
         return quic_parameters || selected_alpn == "http/1.1" ? configuration.max_early_data : 0;
     }
 
-    handshake_message issue_ticket()
+    // A NewSessionTicket, or nothing when the ticket chain this connection resumed has less than a second left.
+    std::optional<handshake_message> issue_ticket()
     {
+        const auto now = ticket_time();
+        const auto authenticated = resumed ? ticket_authenticated : now;
+        const auto lifetime = ticket_lifetime_left(configuration.tickets->lifetime(), authenticated, now);
+        if (!lifetime.count())
+        {
+            return std::nullopt;
+        }
         std::array<std::byte, 8> nonce{};
         random_bytes(nonce);
         std::uint32_t age_add{};
         random_bytes({reinterpret_cast<std::byte*>(&age_add), sizeof(age_add)});
-        auto claims = buffer_of(13);
+        auto claims = buffer_of(tls13_ticket_claims);
         append(claims, scope);
         integer(claims, 2, suite_id(negotiated()));
-        auto now = ticket_time();
-        integer(claims, 4, now >> 32);
-        integer(claims, 4, static_cast<std::uint32_t>(now));
+        for (const auto stamp : {now, authenticated})
+        {
+            integer(claims, 4, stamp >> 32);
+            integer(claims, 4, static_cast<std::uint32_t>(stamp));
+        }
         integer(claims, 4, age_add);
         integer(claims, 4, server_early_data_limit());
         auto secret = derive(res_master, "resumption", nonce);
@@ -1029,7 +1049,7 @@ struct handshake13::implementation
         auto ticket = detail::ticket_keys_access::seal(*configuration.tickets, claims);
         buffer body;
         buffer exts;
-        integer(body, 4, configuration.tickets->lifetime().count());
+        integer(body, 4, lifetime.count());
         integer(body, 4, age_add);
         vector(body, 1, nonce);
         vector(body, 2, ticket);
@@ -1040,7 +1060,7 @@ struct handshake13::implementation
             extension(exts, 42, value);
         }
         vector(body, 2, exts);
-        return {encryption_level::application, framed(4, body)};
+        return handshake_message{encryption_level::application, framed(4, body)};
     }
 
     void accept_ticket(reader& in)
@@ -2906,7 +2926,10 @@ struct handshake13::implementation
             resumption_keys();
             if (configuration.tickets && ticket_requested)
             {
-                return {issue_ticket()};
+                if (auto ticket = issue_ticket())
+                {
+                    return {std::move(*ticket)};
+                }
             }
             return {};
         }
