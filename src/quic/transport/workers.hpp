@@ -182,7 +182,7 @@ private:
 };
 
 // For tests: a group's shared state.
-struct group_access
+struct listener_group_access
 {
     static worker_group& state(listener_group_base& group)
     {

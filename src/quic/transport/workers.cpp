@@ -249,7 +249,9 @@ std::string attach_steering(std::span<const int> sockets, std::size_t cid_length
         load.log_size = static_cast<std::uint32_t>(log.size());
         load.log_buf = pointer(log.data());
         const descriptor retried(bpf(prog_load, &load, sizeof(load)));
-        std::string_view text(log.data());
+        // The kernel writes a NUL-terminated log into the zeroed buffer.
+        std::string_view text(log);
+        text = text.substr(0, text.find('\0'));
         while (!text.empty() && text.back() == '\n')
         {
             text.remove_suffix(1);
@@ -260,7 +262,11 @@ std::string attach_steering(std::span<const int> sockets, std::size_t cid_length
         {
             const auto start = text.find_last_of('\n');
             const auto line = text.substr(start == std::string_view::npos ? 0 : start + 1);
-            last = last.empty() ? std::string(line) : std::string(line) + "; " + last;
+            if (!last.empty())
+            {
+                last.insert(0, "; ");
+            }
+            last.insert(0, line);
             text = text.substr(0, start == std::string_view::npos ? 0 : start);
         }
         if (!last.empty())

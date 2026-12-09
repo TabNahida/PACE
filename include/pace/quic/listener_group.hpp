@@ -61,7 +61,7 @@ public:
 private:
     template <class>
     friend class basic_listener_group;
-    friend struct detail::group_access;
+    friend struct detail::listener_group_access;
     listener_group_base(std::size_t workers, const listener_group_options& options, bool quic_lb);
     [[nodiscard]] detail::group_socket socket_mode(std::size_t index) const noexcept;
     [[nodiscard]] detail::group_member member(std::size_t index) const;

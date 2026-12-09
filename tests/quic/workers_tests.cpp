@@ -1017,7 +1017,7 @@ TEST_CASE("a relay worker of a single-socket listener group sends a bulk respons
     constexpr std::size_t workers = 3;
     group_server server(workers, make_group({}, {.single_socket = true}));
     // A small limit, so that the relay worker waits for the first worker's socket as for one that would block.
-    auto& shared = quic::detail::group_access::state(server.group());
+    auto& shared = quic::detail::listener_group_access::state(server.group());
     shared.relay_limit = 4;
     pace::run(
         [&](pace::io_context& io) -> pace::task<void>
