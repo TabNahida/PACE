@@ -80,6 +80,13 @@ struct ticket_keys_access
         return keys.use_once(ticket, expires);
     }
 
+    // Whether use_once would accept `ticket` now, without spending it.
+    static bool unused(
+        ticket_keys& keys,
+        std::span<const std::byte> ticket,
+        std::chrono::steady_clock::time_point expires
+    );
+
     // For tests: counts `seals` more tickets against the current key without sealing them.
     static void skip_seals(ticket_keys& keys, std::uint64_t seals);
 

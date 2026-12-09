@@ -1062,11 +1062,13 @@ void endpoint::dispatch(
                     return false;
                 }
             };
+            bytes unspent_token;
             if (new_token_expires)
             {
                 // A token is spent only by an Initial that authenticates, so damage in transit does not cost the
-                // client its token. RFC 9000, Section 8.1.4: a NEW_TOKEN validates one handshake. A replayed one,
-                // or one the full filter cannot remember, leaves the client unvalidated: the 3x anti-amplification
+                // client its token, and only by the handshake it starts (admit()), so a client refused for want of
+                // room keeps it. RFC 9000, Section 8.1.4: a NEW_TOKEN validates one handshake. A replayed one, or
+                // one the full filter cannot remember, leaves the client unvalidated: the 3x anti-amplification
                 // limit and the unvalidated share of the handshake table apply, and a Retry may follow.
                 if (!authentic())
                 {
@@ -1074,10 +1076,14 @@ void endpoint::dispatch(
                 }
                 // The expiry is host time. tls::ticket_keys itself still reads std::chrono::steady_clock to rotate its
                 // keys and to purge used tokens, so a host's clock must stay close to the steady clock.
-                validated = tls::detail::ticket_keys_access::use_once(*new_token_keys, h.token, *new_token_expires);
+                validated = tls::detail::ticket_keys_access::unused(*new_token_keys, h.token, *new_token_expires);
+                if (validated)
+                {
+                    unspent_token = h.token;
+                }
             }
             auto source = handshake_source_of(peer);
-            const auto admission = admit(source, validated);
+            const auto admission = admit(source, validated, unspent_token, new_token_expires.value_or(stamp{}));
             if (admission == admission::refuse)
             {
                 refuse(h, peer, arrival);
@@ -1182,18 +1188,39 @@ void endpoint::dispatch(
     }
 }
 
-endpoint::admission endpoint::admit(const std::string& source, bool validated)
+endpoint::admission endpoint::admit(
+    const std::string& source,
+    bool& validated,
+    bytes new_token,
+    stamp new_token_expires
+)
 {
     const auto closed = [](const auto& c) { return !c->open; };
     std::erase_if(handshakes, closed);
     std::erase_if(pending, closed);
-    if (!validated)
+    const auto unvalidated = [&]
     {
-        const auto unvalidated = std::ranges::count_if(handshakes, [](const auto& c) { return !c->address_valid; });
-        return std::cmp_less(unvalidated, unvalidated_limit) && handshakes.size() < handshake_limit
+        const auto count = std::ranges::count_if(handshakes, [](const auto& c) { return !c->address_valid; });
+        return std::cmp_less(count, unvalidated_limit) && handshakes.size() < handshake_limit
                        && pending.size() < backlog_limit
                    ? admission::start
                    : admission::retry;
+    };
+    // In the same step as the check that found it unused, unless a listener group's other worker spent the token in
+    // between: then it is a replay, and the client is unvalidated after all.
+    const auto spend = [&]
+    {
+        if (new_token.empty()
+            || tls::detail::ticket_keys_access::use_once(*new_token_keys, new_token, new_token_expires))
+        {
+            return true;
+        }
+        validated = false;
+        return false;
+    };
+    if (!validated)
+    {
+        return unvalidated();
     }
     if (pending.size() >= backlog_limit)
     {
@@ -1201,7 +1228,7 @@ endpoint::admission endpoint::admit(const std::string& source, bool validated)
     }
     if (handshakes.size() < handshake_limit)
     {
-        return admission::start;
+        return spend() ? admission::start : unvalidated();
     }
     // Every slot holds a handshake, and this client has proved its address. Take the oldest slot of the source group
     // holding the most, if that group still holds more than this client's group would after admission, so one host
@@ -1216,6 +1243,10 @@ endpoint::admission endpoint::admit(const std::string& source, bool validated)
     if (heaviest->second <= (own == counts.end() ? 0 : own->second) + 1)
     {
         return admission::refuse;
+    }
+    if (!spend())
+    {
+        return unvalidated();
     }
     const auto victim = std::ranges::find_if(
         handshakes,

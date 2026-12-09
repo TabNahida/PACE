@@ -196,6 +196,20 @@ std::optional<buffer> ticket_keys::open(bytes ticket) const
     return {};
 }
 
+bool detail::ticket_keys_access::unused(ticket_keys& keys, bytes ticket, std::chrono::steady_clock::time_point expires)
+{
+    const auto id = digest(hash::sha256, ticket);
+    auto& impl = *keys.impl_;
+    const std::scoped_lock lock(impl.mutex);
+    const auto now = clock::now();
+    while (!impl.expiry.empty() && impl.expiry.begin()->first <= now)
+    {
+        impl.used.erase(impl.expiry.begin()->second);
+        impl.expiry.erase(impl.expiry.begin());
+    }
+    return expires > now && impl.used.size() < 65536 && !impl.used.contains(id);
+}
+
 void detail::ticket_keys_access::skip_seals(ticket_keys& keys, std::uint64_t seals)
 {
     const std::scoped_lock lock(keys.impl_->mutex);

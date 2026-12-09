@@ -938,7 +938,10 @@ struct endpoint : std::enable_shared_from_this<endpoint>
         retry,
         refuse
     };
-    admission admit(const std::string& source, bool validated);
+    // Whether to start a handshake for a client from `source`. A client `validated` by a NEW_TOKEN passes the token
+    // and its expiry: the token is spent only if the handshake is admitted, and if it can no longer be spent the
+    // client is unvalidated after all, and `validated` is cleared.
+    admission admit(const std::string& source, bool& validated, bytes new_token = {}, stamp new_token_expires = {});
     void refuse(const wire::header&, const udp::endpoint&, const udp::packet_info*);
     void handshake_complete(const std::shared_ptr<connection_state>&);
     buffer cid();

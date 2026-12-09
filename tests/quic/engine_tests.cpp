@@ -7456,6 +7456,44 @@ TEST_CASE("a forged Initial does not spend a client's NEW_TOKEN")
     );
 }
 
+TEST_CASE("a QUIC client refused for a full backlog keeps its NEW_TOKEN")
+{
+    using namespace quic::detail;
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            admission_test server(io);
+            auto& owner = *server.owner;
+            server.initial({"198.51.100.7", 443}, random_cid());
+            REQUIRE(owner.handshakes.size() == 1);
+            const auto waiting = owner.handshakes.front();
+            const pace::udp::endpoint client{"192.0.2.1", 1000};
+            const auto token = owner.new_token(client, quic::wire::v1);
+            // Completed connections the application has not accepted fill the backlog: a validated client is refused.
+            owner.pending.assign(engine::backlog_limit, waiting);
+            server.initial(client, random_cid(), token);
+            co_await io.sleep_for(2ms);
+            CHECK(owner.handshakes.size() == 1);
+            CHECK(quic::wire::inspect(server.last_to(client).data, 0).type == quic::wire::kind::initial);
+            CHECK(server.count(quic::wire::kind::retry) == 0);
+            // The token started no handshake, so it is not spent: the next attempt is validated with it.
+            owner.pending.clear();
+            server.initial({"192.0.2.1", 1001}, random_cid(), token);
+            REQUIRE(owner.handshakes.size() == 2);
+            CHECK(owner.handshakes.back()->address_valid);
+            // Spent now, a replay counts as unvalidated: with the backlog full again it draws a Retry, not a refusal.
+            owner.pending.assign(engine::backlog_limit, waiting);
+            const pace::udp::endpoint replay{"192.0.2.1", 1002};
+            server.initial(replay, random_cid(), token);
+            co_await io.sleep_for(2ms);
+            CHECK(owner.handshakes.size() == 2);
+            CHECK(quic::wire::inspect(server.last_to(replay).data, 0).type == quic::wire::kind::retry);
+            owner.pending.clear();
+            co_return;
+        }
+    );
+}
+
 TEST_CASE("QUIC leaves no closing routes behind when retaining them fails")
 {
     using namespace quic::detail;

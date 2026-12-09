@@ -171,6 +171,8 @@
 - QUIC no longer counts the packets of a discarded Initial or Handshake space, or rejected 0-RTT packets, as
   acknowledged when it looks for persistent congestion (RFC 9002 §6.4 and §7.6.2): a run of losses across the end of
   the handshake is found.
+- A QUIC server spends a client's NEW_TOKEN only when the handshake it validates starts: a client refused with
+  CONNECTION_REFUSED for a full backlog or handshake table keeps its token, and its next attempt is validated.
 
 ## 1.0.0 — 2026-12-08
 
