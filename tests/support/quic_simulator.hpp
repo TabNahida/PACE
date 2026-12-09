@@ -294,6 +294,19 @@ public:
     {
     }
 
+    quic_network(const quic_network&) = delete;
+    quic_network& operator=(const quic_network&) = delete;
+
+    // Closes every node, as a listener's endpoint closes when it stops. A server node holds its unfinished handshakes,
+    // and each holds the node: without this, a test that ends during a handshake leaks both.
+    ~quic_network()
+    {
+        for (const auto& node : nodes_)
+        {
+            node->close();
+        }
+    }
+
     stamp now() const
     {
         return now_;
