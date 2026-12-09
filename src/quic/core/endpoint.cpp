@@ -1,6 +1,7 @@
 #include "crypto/packet_cipher.hpp"
 #include "net/socket_address.hpp"
 #include "quic/core/state.hpp"
+#include "tls/configuration.hpp"
 #include "tls/ticket_state.hpp"
 #include "tls/wire.hpp"
 
@@ -118,6 +119,13 @@ configuration::configuration(tls::config cfg, role value, const transport_option
     if (options.initial_max_path_id && *options.initial_max_path_id > max_additional_paths)
     {
         throw std::invalid_argument("native QUIC supports up to eight additional paths");
+    }
+    if (mode == role::server)
+    {
+        // The server checks of TLS over TCP. Public listeners also build a server handshake for this
+        // (listener_base); checking here covers every host of the core, the simulator's nodes too, where each
+        // handshake would otherwise fail on its own and clients would time out.
+        tls::validate_server(settings);
     }
     if (settings.alpn.empty())
     {

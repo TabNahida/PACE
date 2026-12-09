@@ -1738,6 +1738,31 @@ TEST_CASE("a QUIC connection whose peer goes quiet with data outstanding waits f
     CHECK(received == data);
 }
 
+TEST_CASE("the QUIC core rejects a server that asks for client certificates with no way to verify them")
+{
+    auto server_tls = keys().server;
+    server_tls.client_auth = pace::tls::client_authentication::request;
+    quic_network net;
+    // As TLS over TCP and public listeners do; a core host such as this simulator node used to accept it, and then
+    // each handshake failed on its own while the client timed out.
+    CHECK_THROWS_AS(net.add(server_address, role::server, server_tls), std::invalid_argument);
+    // With a verification policy the listener asks, and the client, which has no certificate, connects without one.
+    server_tls.insecure_skip_verify = true;
+    auto server_node = net.add(server_address, role::server, server_tls);
+    auto client_node = net.add(client_address, role::client, keys().client);
+    auto client = client_node->connect(server_address, "localhost");
+    std::shared_ptr<core::connection_state> server;
+    REQUIRE(net.run_until(
+        [&]
+        {
+            server = server ? server : server_node->accept();
+            return server && client->connected;
+        },
+        10s
+    ));
+    CHECK(server->handshake_engine().peer_certificates().empty());
+}
+
 TEST_CASE("a QUIC receiver repeats its ACK in the packets it sends anyway until the peer has one")
 {
     pair test;
