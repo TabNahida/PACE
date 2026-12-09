@@ -641,6 +641,35 @@ TEST_CASE("serve_proxy hands over CONNECT sessions with the target as sent")
     );
 }
 
+// Expects the next read of a forward session to fail with http::protocol_error.
+task<bool> read_fails(any_stream& stream)
+{
+    std::array<std::byte, 64> buffer{};
+    try
+    {
+        (void)co_await stream.read_some(buffer);
+    }
+    catch (const h::protocol_error&)
+    {
+        co_return true;
+    }
+    co_return false;
+}
+
+// Expects a write of `text` to a forward session to fail with http::protocol_error.
+task<bool> write_fails(any_stream& stream, std::string text)
+{
+    try
+    {
+        co_await stream.write_all(as_bytes(text));
+    }
+    catch (const h::protocol_error&)
+    {
+        co_return true;
+    }
+    co_return false;
+}
+
 TEST_CASE("serve_proxy forwards an absolute-form request in origin form without hop-by-hop fields")
 {
     run(
@@ -648,6 +677,7 @@ TEST_CASE("serve_proxy forwards an absolute-form request in origin form without 
         {
             tcp::listener listener(io, {"127.0.0.1", 0});
             auto client = co_await tcp::connect(listener.local_endpoint());
+            // A keep-alive client pipelines a second request, for another host, right behind the first.
             auto session = co_await proxy_once(
                 listener,
                 client,
@@ -655,6 +685,8 @@ TEST_CASE("serve_proxy forwards an absolute-form request in origin form without 
                 "Connection: keep-alive, X-Hop\r\nX-Hop: 1\r\nKeep-Alive: timeout=5\r\nTE: trailers\r\n"
                 "Proxy-Authorization: Basic dXNlcjpwYXNz\r\nAccept: */*\r\nUpgrade: h2c\r\nx-hop: 2\r\n"
                 "Cookie: a=b\r\nCookie: c=d\r\n\r\n"
+                "GET http://victim.example/ HTTP/1.1\r\nHost: victim.example\r\nCookie: secret=1\r\n"
+                "Proxy-Authorization: Basic dXNlcjpwYXNz\r\n\r\n"
             );
             require(session.has_value(), "no forward session");
             require(session->type == h1::proxy_request::kind::forward, "forward kind");
@@ -666,30 +698,34 @@ TEST_CASE("serve_proxy forwards an absolute-form request in origin form without 
                 "the target form is reported as absolute"
             );
             // An Upgrade that Connection does not name is dropped like any hop-by-hop field.
-            require(
-                session->forwarded_head
-                    == "GET /p?q HTTP/1.1\r\nHost: example.com:8080\r\nAccept: */*\r\nCookie: a=b\r\nCookie: c=d\r\n"
-                       "Connection: close\r\n\r\n",
-                "forwarded head: " + session->forwarded_head
-            );
-            const auto head = session->forwarded_head;
-            // The stream replays the head, then carries the connection both ways.
+            const std::string head =
+                "GET /p?q HTTP/1.1\r\nHost: example.com:8080\r\nAccept: */*\r\nCookie: a=b\r\nCookie: c=d\r\n"
+                "Connection: close\r\n\r\n";
+            require(session->forwarded_head == head, "forwarded head: " + session->forwarded_head);
             auto stream = session->into_stream();
             require(session->forwarded_head.empty(), "into_stream moves the head out");
             require(as_string_view(co_await read_exact(stream, head.size())) == head, "replayed head");
-            co_await write(client, "more");
-            require(as_string_view(co_await read_exact(stream, 4)) == "more", "client bytes after the head");
-            co_await write(stream, "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
+            // The origin keeps its connection alive; the client is told to close it.
+            co_await write(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive, X-Origin-Hop\r\nX-Origin-Hop: 1\r\n"
+                "Keep-Alive: timeout=5\r\nProxy-Connection: keep-alive\r\nUpgrade: h2c\r\nSet-Cookie: s=1\r\n\r\nok"
+            );
             co_await stream.shutdown_write();
             require(
-                co_await read_to_end(client) == "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n",
-                "the origin's answer reaches the client unchanged"
+                co_await read_to_end(client)
+                    == "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nSet-Cookie: s=1\r\nConnection: close\r\n\r\nok",
+                "the final response head is rewritten for one request on the connection"
             );
+            // The pipelined request never reaches the origin: after the client closes, the stream ends.
+            client.close();
+            std::array<std::byte, 256> rest{};
+            require(co_await stream.read_some(rest) == 0, "pipelined bytes reached the origin");
         }
     );
 }
 
-TEST_CASE("serve_proxy forwards request bodies as received")
+TEST_CASE("serve_proxy forwards exactly one request body as received")
 {
     run(
         [](io_context& io) -> task<void>
@@ -701,11 +737,12 @@ TEST_CASE("serve_proxy forwards request bodies as received")
                 std::string body;
                 std::string forwarded_fields;
             };
-            const std::array<body_case, 3> cases{{
+            const std::array<body_case, 4> cases{{
                 {"Content-Length: 4\r\n", "body", "Content-Length: 4\r\n"},
                 {"Transfer-Encoding: chunked\r\nTrailer: X-Sum\r\n",
                  "4\r\nbody\r\n2;x=y\r\n!!\r\n0\r\nX-Sum: 6\r\n\r\n",
                  "Transfer-Encoding: chunked\r\nTrailer: X-Sum\r\n"},
+                {"Transfer-Encoding: chunked\r\n", "A\r\n0123456789\r\n0\r\n\r\n", "Transfer-Encoding: chunked\r\n"},
                 // HTTP/1.0 keeps its version, so the origin answers without chunked coding.
                 {"Content-Length: 2\r\nExpect: 100-continue\r\n",
                  "hi",
@@ -716,8 +753,10 @@ TEST_CASE("serve_proxy forwards request bodies as received")
                 const bool http10 = item.fields.find("Expect") != std::string::npos;
                 const std::string version = http10 ? "HTTP/1.0" : "HTTP/1.1";
                 auto client = co_await tcp::connect(listener.local_endpoint());
+                // A pipelined request follows the body in the same packet.
                 auto wire = "POST http://example.com/upload " + version + "\r\nHost: example.com\r\n" + item.fields
-                            + "\r\n" + item.body;
+                            + "\r\n" + item.body
+                            + "GET http://victim.example/ HTTP/1.1\r\nHost: victim.example\r\n\r\n";
                 auto session = co_await proxy_once(listener, client, std::move(wire));
                 require(session.has_value(), "no forward session");
                 require(session->target == h1::proxy_target{"example.com", 80}, "default port 80");
@@ -725,26 +764,159 @@ TEST_CASE("serve_proxy forwards request bodies as received")
                                       + "Connection: close\r\n\r\n";
                 require(session->forwarded_head == expected, "forwarded head: " + session->forwarded_head);
                 auto stream = session->into_stream();
-                const auto received = co_await read_exact(stream, expected.size() + item.body.size());
-                require(as_string_view(received) == expected + item.body, "the body follows unchanged");
+                std::string received;
+                std::array<std::byte, 7> piece{};
+                // Small reads cross every boundary of the chunked framing.
+                while (received.size() < expected.size() + item.body.size())
+                {
+                    const auto count = co_await stream.read_some(piece);
+                    require(count != 0, "the body ended early");
+                    received += as_string_view(std::span(piece).first(count));
+                }
+                require(received == expected + item.body, "the body follows unchanged: " + received);
+                client.close();
+                require(co_await stream.read_some(piece) == 0, "bytes after the body reached the origin");
             }
         }
     );
 }
 
-TEST_CASE("serve_proxy keeps an upgrade request's Upgrade field")
+TEST_CASE("serve_proxy refuses a malformed chunked body and origin answer")
 {
     run(
         [](io_context& io) -> task<void>
         {
             tcp::listener listener(io, {"127.0.0.1", 0});
+            const std::array<std::string, 4> bodies{
+                "4\r\nbody\n0\r\n\r\n",
+                "x\r\n",
+                "4\nbody\r\n",
+                "11111111111111111\r\n",
+            };
+            for (const auto& body : bodies)
+            {
+                auto client = co_await tcp::connect(listener.local_endpoint());
+                auto wire =
+                    "POST http://example.com/ HTTP/1.1\r\nHost: example.com\r\nTransfer-Encoding: chunked\r\n\r\n"
+                    + body;
+                auto session = co_await proxy_once(listener, client, std::move(wire));
+                auto stream = session->into_stream();
+                (void)co_await read_exact(stream, session->head.method.size() + 1); // Start reading the head.
+                std::array<std::byte, 512> rest{};
+                (void)co_await stream.read_some(rest); // The rest of the head.
+                require(co_await read_fails(stream), "malformed chunked body: " + body);
+                require(!stream.is_open(), "the session closed");
+            }
+            const std::array<std::string, 4> answers{
+                "HTTP/1.1 2000 OK\r\n\r\n",
+                "HTTP/2 200 OK\r\n\r\n",
+                "HTTP/1.1 200 OK\r\nBad Field\r\n\r\n",
+                "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n",
+            };
+            for (const auto& answer : answers)
+            {
+                auto client = co_await tcp::connect(listener.local_endpoint());
+                auto session =
+                    co_await proxy_once(listener, client, "GET http://example.com/ HTTP/1.1\r\nHost: x\r\n\r\n");
+                auto stream = session->into_stream();
+                require(co_await write_fails(stream, answer), "malformed origin answer: " + answer);
+                require(co_await read_to_end(client) == "", "nothing of a malformed answer reached the client");
+            }
+            // An origin that ends before its head is complete, or whose head is too large.
+            auto client = co_await tcp::connect(listener.local_endpoint());
+            auto session = co_await proxy_once(listener, client, "GET http://example.com/ HTTP/1.1\r\nHost: x\r\n\r\n");
+            auto stream = session->into_stream();
+            co_await write(stream, "HTTP/1.1 200 OK\r\nContent-");
+            bool ended = false;
+            try
+            {
+                co_await stream.shutdown_write();
+            }
+            catch (const h::protocol_error&)
+            {
+                ended = true;
+            }
+            require(ended, "an origin ending inside its head");
+            client = co_await tcp::connect(listener.local_endpoint());
+            session = co_await proxy_once(listener, client, "GET http://example.com/ HTTP/1.1\r\nHost: x\r\n\r\n");
+            h1::limits small;
+            small.max_header_bytes = 64;
+            stream = session->into_stream(small);
+            require(
+                co_await write_fails(stream, "HTTP/1.1 200 OK\r\nX-Fill: " + std::string(64, 'x')),
+                "an origin head over the limit"
+            );
+        }
+    );
+}
+
+TEST_CASE("serve_proxy passes interim answers and keeps bodiless answers whole")
+{
+    run(
+        [](io_context& io) -> task<void>
+        {
+            tcp::listener listener(io, {"127.0.0.1", 0});
+            // 100-continue: the interim answer passes unchanged and lets the body through.
             auto client = co_await tcp::connect(listener.local_endpoint());
             auto session = co_await proxy_once(
                 listener,
                 client,
-                "GET http://example.com/ws HTTP/1.1\r\nHost: example.com\r\nConnection: keep-alive, Upgrade\r\n"
-                "Upgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+                "PUT http://example.com/f HTTP/1.1\r\nHost: example.com\r\nContent-Length: 2\r\nExpect: "
+                "100-continue\r\n\r\n"
             );
+            auto stream = session->into_stream();
+            const auto head = co_await read_head(stream);
+            require(head.find("Expect: 100-continue\r\n") != std::string::npos, "Expect is forwarded");
+            co_await write(stream, "HTTP/1.1 100 Continue\r\nX-Interim: 1\r\n\r\nHTTP/1.1 102 Processing\r\n\r\n");
+            require(
+                co_await read_head(client) == "HTTP/1.1 100 Continue\r\nX-Interim: 1\r\n\r\n"
+                    && co_await read_head(client) == "HTTP/1.1 102 Processing\r\n\r\n",
+                "interim answers pass unchanged"
+            );
+            co_await write(client, "hi");
+            require(as_string_view(co_await read_exact(stream, 2)) == "hi", "the body after 100");
+            // The final head may arrive in pieces.
+            co_await write(stream, "HTTP/1.1 204 No Content\r\nConnection: keep-alive\r\n");
+            co_await write(stream, "Keep-Alive: timeout=5\r\n\r\n");
+            co_await stream.shutdown_write();
+            require(
+                co_await read_to_end(client) == "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n",
+                "204 answer"
+            );
+
+            // HEAD and 304: a head with a length and no body.
+            const std::array<std::pair<std::string, std::string>, 2> cases{{
+                {"HEAD", "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n"},
+                {"GET", "HTTP/1.1 304 Not Modified\r\nETag: \"a\"\r\nContent-Length: 10\r\n\r\n"},
+            }};
+            for (const auto& [method, answer] : cases)
+            {
+                client = co_await tcp::connect(listener.local_endpoint());
+                auto wire = method + " http://example.com/ HTTP/1.1\r\nHost: example.com\r\n\r\n";
+                session = co_await proxy_once(listener, client, std::move(wire));
+                stream = session->into_stream();
+                (void)co_await read_head(stream);
+                co_await write(stream, answer);
+                co_await stream.shutdown_write();
+                const auto expected = answer.substr(0, answer.size() - 2) + "Connection: close\r\n\r\n";
+                require(co_await read_to_end(client) == expected, method + " answer");
+            }
+        }
+    );
+}
+
+TEST_CASE("serve_proxy opens an upgrade only after the origin switches protocols")
+{
+    run(
+        [](io_context& io) -> task<void>
+        {
+            tcp::listener listener(io, {"127.0.0.1", 0});
+            const std::string wire =
+                "GET http://example.com/ws HTTP/1.1\r\nHost: example.com\r\nConnection: keep-alive, Upgrade\r\n"
+                "Upgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: "
+                "13\r\n\r\n";
+            auto client = co_await tcp::connect(listener.local_endpoint());
+            auto session = co_await proxy_once(listener, client, wire);
             require(session.has_value(), "no upgrade session");
             require(
                 session->forwarded_head
@@ -752,6 +924,44 @@ TEST_CASE("serve_proxy keeps an upgrade request's Upgrade field")
                        "dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nConnection: Upgrade\r\n\r\n",
                 "forwarded upgrade head: " + session->forwarded_head
             );
+            auto stream = session->into_stream();
+            (void)co_await read_head(stream);
+            const std::string switching =
+                "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n";
+            co_await with_task_group(
+                [&](task_group& group) -> task<void>
+                {
+                    // The client side waits for the origin's answer before it carries anything more.
+                    (void)group.spawn(
+                        [&]() -> task<void>
+                        { require(as_string_view(co_await read_exact(stream, 5)) == "frame", "client to origin"); }
+                    );
+                    co_await io.sleep_for(std::chrono::milliseconds(10));
+                    co_await write(stream, switching + "hello");
+                    require(co_await read_head(client) == switching, "101 passes unchanged");
+                    require(as_string_view(co_await read_exact(client, 5)) == "hello", "origin to client");
+                    co_await write(client, "frame");
+                }
+            );
+
+            // Declined: the answer is an ordinary final response, and the connection stays one request long.
+            client = co_await tcp::connect(listener.local_endpoint());
+            session = co_await proxy_once(listener, client, wire);
+            stream = session->into_stream();
+            (void)co_await read_head(stream);
+            co_await write(
+                stream,
+                "HTTP/1.1 200 OK\r\nUpgrade: websocket\r\nConnection: upgrade\r\nContent-Length: 0\r\n\r\n"
+            );
+            co_await stream.shutdown_write();
+            require(
+                co_await read_to_end(client) == "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                "declined upgrade"
+            );
+            co_await write(client, "frame");
+            client.close();
+            std::array<std::byte, 16> rest{};
+            require(co_await stream.read_some(rest) == 0, "a declined upgrade opened the tunnel");
         }
     );
 }
@@ -955,6 +1165,16 @@ TEST_CASE("serve_proxy defers the CONNECT answer to the application")
             client = co_await tcp::connect(listener.local_endpoint());
             session = co_await proxy_once(listener, client, wire, deferred);
             require(session && !session->answered, "a deferred CONNECT is not answered");
+            refused = false;
+            try
+            {
+                (void)session->into_stream();
+            }
+            catch (const std::logic_error&)
+            {
+                refused = true;
+            }
+            require(refused && session->connection.is_open(), "the stream of an unanswered CONNECT");
             for (const auto status : {199U, 600U})
             {
                 refused = false;
@@ -1009,6 +1229,39 @@ TEST_CASE("serve_proxy defers the CONNECT answer to the application")
                 reply.starts_with("HTTP/1.1 403 Forbidden\r\nContent-Type: text/html\r\n")
                     && reply.ends_with("Connection: close\r\n\r\nblocked\n"),
                 "forward request answered by the proxy: " + reply
+            );
+
+            // A HEAD request gets the answer's head only; a 204 has no body.
+            client = co_await tcp::connect(listener.local_endpoint());
+            session = co_await proxy_once(listener, client, "HEAD http://blocked.example/ HTTP/1.1\r\nHost: x\r\n\r\n");
+            refused = false;
+            try
+            {
+                h::response empty{.status = 204, .body = "x"};
+                co_await session->answer(std::move(empty));
+            }
+            catch (const std::invalid_argument&)
+            {
+                refused = true;
+            }
+            require(refused && !session->answered, "a 204 answer with a body");
+            refused = false;
+            try
+            {
+                h::response chunked{.status = 403, .chunked = true};
+                co_await session->answer(std::move(chunked));
+            }
+            catch (const std::invalid_argument&)
+            {
+                refused = true;
+            }
+            require(refused && !session->answered, "a chunked answer");
+            h::response head_blocked{.status = 403, .body = "blocked\n", .content_type = {}};
+            co_await session->answer(std::move(head_blocked));
+            require(
+                co_await read_to_end(client)
+                    == "HTTP/1.1 403 Forbidden\r\nContent-Length: 8\r\nConnection: close\r\n\r\n",
+                "HEAD answer without its body"
             );
         }
     );

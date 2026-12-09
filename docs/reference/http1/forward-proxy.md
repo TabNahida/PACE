@@ -14,9 +14,9 @@ request, and relays the session's bytes. It covers both kinds of proxy request:
   stream. The proxy sends 200 before calling the handler, or leaves the answer to the handler, which can then
   report 502 or 504 when its outbound fails.
 - **Forward** (`GET http://host[:port]/path HTTP/1.1`): the destination from the absolute-form target, the request
-  head rewritten for the origin (origin form, Host first, hop-by-hop fields removed, `Connection: close`), and
-  the client connection positioned at the request body, which follows unchanged together with the rest of the
-  connection. The origin's answer goes back as raw bytes, so any outbound works.
+  head rewritten for the origin (origin form, Host first, hop-by-hop fields removed, `Connection: close`), and a
+  stream that carries exactly that one request to the origin and its answer back, with `Connection: close`
+  toward the client. Any outbound works, since the session is plain bytes.
 
 The session's connection is owned ([`http::tunnel_ownership::owned`](../http/README.md#tunnel_ownership)): it
 outlives the handler, so a router can start the relay in a task of its own and return.
@@ -27,8 +27,9 @@ outlives the handler, so a router can start the relay in a task of its own and r
 
 Only HTTP/1 is served: browsers and command-line tools speak HTTP/1.1 to a proxy. Each connection hands over at
 most one session; requests the proxy answers itself (400, 407) keep the connection when they had no body, so a
-client can retry with credentials on it. A forwarded request carries `Connection: close`, so the origin closes
-after its answer and a client sends its next request on a new proxy connection.
+client can retry with credentials on it. A forward session carries one request: the stream of `into_stream()`
+never passes a later request of the client to the origin, and it marks the origin's answer `Connection: close`
+whatever the origin said, so a keep-alive client cannot take a later reply of that origin for another host's.
 
 ## Synopsis
 
@@ -146,7 +147,7 @@ constant time. The check runs after the head is read and is not bounded by `requ
 | `target` | `proxy_target`: the destination as the client sent it, `host` (a name, or an IP literal; IPv6 without brackets) and `port`. A forward request's port defaults from the scheme (80, or 443 for `https://`), an origin-form request's from the connection (80, or 443 over TLS). It has the fields of `proxy::address`: `proxy::address{target.host, target.port}` |
 | `user` | The user name the account check accepted; empty without `verify` |
 | `forwarded_head` | Forward only: the head for the origin; empty for CONNECT. See below |
-| `connection` | `http::tunnel`, owned, on the context that ran `serve_proxy`. CONNECT: after the 2xx answer (unless deferred). Forward: at the request body |
+| `connection` | `http::tunnel`, owned, on the context that ran `serve_proxy`. CONNECT: after the 2xx answer (unless deferred). Forward: at the request body, carrying the client's bytes unframed, later pipelined requests included: relay a forward session through `into_stream()`, not through this |
 | `head` | `http::request`: the head as received, without body: `method`, `version`, the header fields (`Proxy-Authorization` included; drop it before logging), `form`, `target_scheme`, `target_authority`, and `connection` with the client's addresses |
 | `answered` | Whether the client has its answer from the proxy: a CONNECT's 2xx, or any `answer()` |
 
@@ -156,16 +157,40 @@ the other fields in the order received, without the hop-by-hop ones: `Connection
 `Connection` names `upgrade`. `Content-Length`, `Transfer-Encoding`, `Trailer` and `Expect` stay, because the body
 follows on `connection` exactly as the client framed it. The head ends with `Connection: close`, or with
 `Connection: Upgrade` for an upgrade (WebSocket over the proxy), after which both directions carry the upgraded
-protocol. The version is the client's, so an HTTP/1.0 client gets an answer it can read.
+protocol. The version is the client's, so an HTTP/1.0 client gets an answer it can read. The application may edit
+`forwarded_head` before `into_stream()`, for example to add `Via` or `X-Forwarded-For`, keeping the request line
+and the framing fields; PACE adds neither and leaves `Max-Forwards` as received.
 
 | Member function | Meaning |
 |:--|:--|
-| `task<void> answer(http::response reply)` | The proxy's own answer. On a CONNECT, a 2xx (no body) opens the tunnel. Any other final status, and every status on a forward request (a 502, a block page), is a complete response with `Content-Length` and `Connection: close`, after which the connection is half-closed and closed. `reply.content_type` is sent unless `reply.headers` has a Content-Type |
-| `any_stream into_stream()` | The connection as one byte stream: reads deliver `forwarded_head` and then the connection's bytes; writes, `shutdown_write` and `close` go to the connection. Moves `connection` and `forwarded_head` out. A CONNECT's stream is the tunnel itself and keeps Linux splicing in `pace::relay` |
+| `task<void> answer(http::response reply)` | The proxy's own answer. On a CONNECT, a 2xx (no body) opens the tunnel. Any other final status, and every status on a forward request (a 502, a block page), is a complete response with `Content-Length` (none for 204) and `Connection: close`, without its body for a HEAD request. The connection is then half-closed, drained for up to 100 ms and 64 KiB so that closing does not reset it before the client has read the answer, and closed. `reply.content_type` is sent unless `reply.headers` has a Content-Type or the status has no body |
+| `any_stream into_stream(http1::limits bounds = {})` | The session as one byte stream to relay to the outbound; see below. Moves `connection` and `forwarded_head` out |
 
 `answer()` throws `std::logic_error` when `answered` is already set or the connection was moved out or closed,
-and `std::invalid_argument` for a status outside 200 to 599, a body on a 2xx CONNECT answer, a framing field
-(`Content-Length`, `Transfer-Encoding`, `Connection`, `Trailer`) or an invalid field.
+and `std::invalid_argument` for a status outside 200 to 599, chunked coding or trailers, a body on a 2xx CONNECT,
+204 or 304 answer, a framing field (`Content-Length`, `Transfer-Encoding`, `Connection`, `Trailer`) or an
+invalid field. `into_stream()` throws `std::logic_error` for a deferred CONNECT not yet answered and for a
+connection moved out or closed.
+
+A CONNECT's stream is the tunnel itself, and keeps Linux splicing in `pace::relay`. A forward session's stream
+holds the session to one exchange:
+
+- Reads (client to origin) deliver `forwarded_head`, then exactly the request body, by its `Content-Length` or its
+  chunked framing (chunk-size lines, data and trailers, checked against `bounds.max_chunk_line_bytes` and
+  `bounds.max_trailer_bytes`), and then end of stream once the client closes. What the client sends after its
+  request, such as a pipelined request with its cookies and `Proxy-Authorization`, is discarded and never reaches
+  the origin; more than 64 KiB of it ends the session.
+- Writes (origin to client) take the origin's answer. Interim 1xx heads (`100 Continue`) pass unchanged. The final
+  head loses `Connection`, the fields it names, `Keep-Alive`, `Proxy-Connection` and `Upgrade`, and gains
+  `Connection: close`; the rest, the body included, passes unchanged. The heads are checked against
+  `bounds.max_header_bytes`, `max_header_fields` and `max_informational_responses`.
+- An upgrade request (WebSocket over the proxy) opens the client-to-origin direction beyond the request only
+  after the origin's `101` has passed to the client unchanged; any other answer is handled as above.
+- A malformed request body or origin head, or an origin that ends before its final head, closes the connection
+  and fails the operation with `http::protocol_error`. The client then gets no answer; a router that wants to
+  send a 502 instead reads the origin's head itself.
+- Linux splicing applies only where the bytes pass unchanged: the origin-to-client direction after the final head,
+  and both directions of a switched upgrade.
 
 ### `proxy_handler`
 
@@ -212,6 +237,10 @@ overload serves a proxy reached over `https://` after its handshake (ALPN `http/
 | Transport errors, cancellation, an exception from `handle` | Propagate from the task |
 | Invalid options or an empty handler | `std::invalid_argument` from the task |
 
+Security notes: `target.host` is the name as the client wrote it, not canonicalised (case, trailing dot, IP
+literal forms), so apply destination rules to the resolved address, not to the string. The account check has no
+rate limiting or lockout of its own. Keep `Proxy-Authorization` out of logs of `head`.
+
 ## Threads and concurrency
 
 `serve_proxy` and `handle` run on the context of the client stream, and the session's connection lives there.
@@ -237,6 +266,9 @@ gets no `close_notify`. The server's timeouts no longer apply to a handed-over s
 | `realm` | `"proxy"` |
 | Origin-form and `https://` targets | Refused with 400 |
 | Forwarded `Connection` | `close`, or `Upgrade` for an upgrade |
+| Origin heads in `into_stream()` | `limits{}`: 16 KiB, 100 fields, 8 interim answers |
+| Client bytes discarded after a forwarded request | 64 KiB, then the session ends |
+| Drain after `answer()` | 100 ms or 64 KiB |
 
 ## See also
 

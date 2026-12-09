@@ -147,11 +147,13 @@ struct proxy_request
     /// Forward only: the request head for the origin, in origin form with Host first, without the hop-by-hop fields
     /// (Connection, the fields it names, Keep-Alive, Proxy-Connection, Proxy-Authorization, Proxy-Authenticate, TE,
     /// and Upgrade unless the request asks to upgrade), and with `Connection: close`, or `Connection: Upgrade` for
-    /// an upgrade. Content-Length and Transfer-Encoding are kept, so the body that follows on `connection` is
-    /// framed as received. Empty for CONNECT.
+    /// an upgrade. Content-Length and Transfer-Encoding are kept, so the body is framed as received. Edit it before
+    /// into_stream() to add fields such as Via or X-Forwarded-For; keep the request line and the framing fields.
+    /// Empty for CONNECT.
     std::string forwarded_head{};
     /// The client connection, owned, on the context that ran serve_proxy. CONNECT: after the 2xx answer, unless
-    /// that answer is deferred. Forward: positioned after the request head, at the body.
+    /// that answer is deferred. Forward: positioned at the request body, carrying the client's bytes unframed (later
+    /// pipelined requests included); relay a forward session through into_stream(), not through this.
     http::tunnel connection;
     /// The request head as received (no body): method, version, header fields (Proxy-Authorization included),
     /// `form`, `target_scheme` and `target_authority`, and `connection` with the client's addresses.
@@ -160,17 +162,26 @@ struct proxy_request
     bool answered = false;
 
     /// Sends the proxy's own answer on `connection`. For a CONNECT, a 2xx opens the tunnel; any other final status,
-    /// and every status for a forward request, is a complete response with Content-Length and `Connection: close`
-    /// after which the connection is half-closed and closed, ending the session. `reply.content_type`, when not
-    /// empty, is sent as Content-Type unless `reply.headers` has one. Throws std::logic_error when `answered` is
-    /// already set or the connection was moved out or closed, and std::invalid_argument for a status outside 200 to
-    /// 599, a body on a 2xx CONNECT answer, framing fields or an invalid field.
+    /// and every status for a forward request, is a complete response with Content-Length (none for 204) and
+    /// `Connection: close`, without its body for a HEAD request; the connection is then half-closed, briefly
+    /// drained, and closed, ending the session. `reply.content_type`, when not empty, is sent as Content-Type unless
+    /// `reply.headers` has one or the status has no body. Throws std::logic_error when `answered` is already set or
+    /// the connection was moved out or closed, and std::invalid_argument for a status outside 200 to 599, chunked
+    /// coding or trailers, a body on a 2xx CONNECT, 204 or 304 answer, framing fields or an invalid field.
     task<void> answer(http::response reply);
 
-    /// The client connection as one byte stream: reads deliver `forwarded_head` first and then the connection's
-    /// bytes; writes, shutdown_write and close go to the connection. Moves `connection` and `forwarded_head` out.
-    /// Answer a deferred CONNECT before calling it.
-    [[nodiscard]] any_stream into_stream();
+    /// The session as one byte stream to relay to the outbound. CONNECT: the tunnel itself. Forward: reads deliver
+    /// `forwarded_head`, then exactly the request body (by its Content-Length or chunked framing), then end of stream
+    /// once the client closes; bytes the client sends after its request are discarded (more than 64 KiB end the
+    /// session), so a pipelined or keep-alive request never reaches this origin. Writes take the origin's answer:
+    /// 1xx heads pass unchanged, the final head loses Connection, the fields it names, Keep-Alive, Proxy-Connection
+    /// and Upgrade and gains `Connection: close`, and the rest passes unchanged. An upgrade request answered 101
+    /// becomes a tunnel both ways after it. `bounds` limits what is parsed: max_header_bytes, max_header_fields and
+    /// max_informational_responses for the origin's heads, max_chunk_line_bytes and max_trailer_bytes for a chunked
+    /// body. A malformed origin head or request body closes the connection and fails the operation with
+    /// http::protocol_error. Moves `connection` and `forwarded_head` out. Throws std::logic_error for a deferred
+    /// CONNECT not yet answered or a connection moved out or closed.
+    [[nodiscard]] any_stream into_stream(limits bounds = {});
 };
 
 /// Receives each forward-proxy session.

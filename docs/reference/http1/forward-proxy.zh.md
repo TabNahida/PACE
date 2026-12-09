@@ -1,4 +1,4 @@
-<!-- source-hash: 70cbc9f4708c -->
+<!-- source-hash: f97aadad5c73 -->
 # HTTP/1 正向代理服务器
 
 [English](forward-proxy.md) · [HTTP/1](README.zh.md)
@@ -12,8 +12,8 @@
 - **CONNECT** `host:port`：客户端发送的目标原样给出；2xx 应答之后，客户端连接就是一条字节流。代理可以在调用处理器之前发送 200，
   也可以把应答留给处理器，这样出站失败时处理器能报告 502 或 504。
 - **转发**（`GET http://host[:port]/path HTTP/1.1`）：目标取自绝对形式的请求目标；请求头改写为发往源站的形式（origin 形式、Host
-  在最前、去掉逐跳字段、`Connection: close`）；客户端连接停在请求正文处，正文和连接上的其余字节原样跟在后面。源站的应答作为原始字节回传，
-  因此任何出站都适用。
+  在最前、去掉逐跳字段、`Connection: close`）；还有一条流，恰好把这一个请求送到源站、把它的应答送回，并对客户端标明
+  `Connection: close`。会话就是普通字节，因此任何出站都适用。
 
 会话的连接是自有的（[`http::tunnel_ownership::owned`](../http/README.zh.md#tunnel_ownership)）：它比处理器活得更久，
 所以路由可以在独立的 task 中启动转发后直接返回。
@@ -23,7 +23,8 @@
 | `<pace/http1/forward_proxy.hpp>`，由 `<pace/http1.hpp>` 包含 | `http1`（默认开启）；`tls::stream` 重载需要 `tls = true` |
 
 只服务 HTTP/1：浏览器和命令行工具与代理之间说的是 HTTP/1.1。每条连接最多交出一个会话；代理自己应答的请求（400、407）在没有正文时保留连接，
-客户端可以在同一连接上带凭据重试。转发的请求带 `Connection: close`，源站应答后关闭连接，客户端的下一个请求走新的代理连接。
+客户端可以在同一连接上带凭据重试。一个转发会话只承载一个请求：`into_stream()` 的流从不把客户端随后的请求交给源站，并且无论源站怎么说，都把它的应答标为
+`Connection: close`，因此保持连接的客户端不会把该源站后来的应答当成另一主机的应答。
 
 ## 概要
 
@@ -138,7 +139,7 @@ int main()
 | `target` | `proxy_target`：客户端发送的目标，`host`（名字或 IP 字面量；IPv6 不带方括号）和 `port`。转发请求的端口按 scheme 取默认值（80，`https://` 为 443），origin 形式请求的端口按连接取默认值（80，TLS 上为 443）。它的字段与 `proxy::address` 相同：`proxy::address{target.host, target.port}` |
 | `user` | 账户检查接受的用户名；没有 `verify` 时为空 |
 | `forwarded_head` | 仅用于转发：发往源站的请求头；CONNECT 时为空。见下文 |
-| `connection` | `http::tunnel`，自有，位于运行 `serve_proxy` 的 context 上。CONNECT：在 2xx 应答之后（除非延迟应答）。转发：停在请求正文处 |
+| `connection` | `http::tunnel`，自有，位于运行 `serve_proxy` 的 context 上。CONNECT：在 2xx 应答之后（除非延迟应答）。转发：停在请求正文处，承载未分帧的客户端字节，包括随后流水线发送的请求：转发会话要通过 `into_stream()` 转发，不要直接用它 |
 | `head` | `http::request`：收到的请求头，不含正文：`method`、`version`、头字段（包括 `Proxy-Authorization`；记录日志前请去掉它）、`form`、`target_scheme`、`target_authority`，以及带客户端地址的 `connection` |
 | `answered` | 客户端是否已经得到代理的应答：CONNECT 的 2xx，或任何一次 `answer()` |
 
@@ -146,15 +147,30 @@ int main()
 去掉逐跳字段：`Connection` 及其点名的所有字段、`Keep-Alive`、`Proxy-Connection`、`Proxy-Authorization`、`Proxy-Authenticate`、`TE`，
 以及 `Connection` 未点名 `upgrade` 时的 `Upgrade`。`Content-Length`、`Transfer-Encoding`、`Trailer` 和 `Expect` 保留，因为正文会按客户端的分帧
 原样跟在 `connection` 上。请求头以 `Connection: close` 结尾，升级请求（经代理的 WebSocket）则以 `Connection: Upgrade` 结尾，之后两个方向都承载升级后的协议。
-版本沿用客户端的版本，因此 HTTP/1.0 客户端得到的应答它能读懂。
+版本沿用客户端的版本，因此 HTTP/1.0 客户端得到的应答它能读懂。应用可以在 `into_stream()` 之前编辑 `forwarded_head`，例如加上 `Via` 或
+`X-Forwarded-For`，但要保留请求行和分帧字段；PACE 两者都不添加，`Max-Forwards` 按收到的样子保留。
 
 | 成员函数 | 含义 |
 |:--|:--|
-| `task<void> answer(http::response reply)` | 代理自己的应答。对 CONNECT，2xx（无正文）打开隧道。其他最终状态，以及转发请求上的任何状态（502、拦截页），都是带 `Content-Length` 和 `Connection: close` 的完整响应，之后连接先半关闭再关闭。`reply.headers` 中没有 Content-Type 时发送 `reply.content_type` |
-| `any_stream into_stream()` | 把连接作为一条字节流：读取先交付 `forwarded_head`，再交付连接上的字节；写入、`shutdown_write` 和 `close` 作用于连接。会移出 `connection` 和 `forwarded_head`。CONNECT 的流就是隧道本身，在 `pace::relay` 中保留 Linux splice |
+| `task<void> answer(http::response reply)` | 代理自己的应答。对 CONNECT，2xx（无正文）打开隧道。其他最终状态，以及转发请求上的任何状态（502、拦截页），都是带 `Content-Length`（204 没有）和 `Connection: close` 的完整响应，HEAD 请求不带正文。随后连接先半关闭，再最多排空 100 ms 和 64 KiB，以免在客户端读到应答之前因关闭而被重置，最后关闭。`reply.headers` 中没有 Content-Type 且该状态有正文时发送 `reply.content_type` |
+| `any_stream into_stream(http1::limits bounds = {})` | 要转发给出站的会话字节流，见下文。会移出 `connection` 和 `forwarded_head` |
 
-`answered` 已置位、连接已被移出或关闭时，`answer()` 抛出 `std::logic_error`；状态不在 200 到 599 之间、2xx CONNECT 应答带正文、
-含分帧字段（`Content-Length`、`Transfer-Encoding`、`Connection`、`Trailer`）或字段无效时抛出 `std::invalid_argument`。
+`answered` 已置位、连接已被移出或关闭时，`answer()` 抛出 `std::logic_error`；状态不在 200 到 599 之间、使用 chunked 编码或 trailer、
+2xx CONNECT、204 或 304 应答带正文、含分帧字段（`Content-Length`、`Transfer-Encoding`、`Connection`、`Trailer`）或字段无效时抛出
+`std::invalid_argument`。对尚未应答的延迟 CONNECT，以及连接已被移出或关闭时，`into_stream()` 抛出 `std::logic_error`。
+
+CONNECT 的流就是隧道本身，在 `pace::relay` 中保留 Linux splice。转发会话的流把会话限定为一次交换：
+
+- 读取（客户端到源站）先交付 `forwarded_head`，再恰好交付请求正文（按 `Content-Length` 或 chunked 分帧：分块大小行、数据和 trailer，
+  受 `bounds.max_chunk_line_bytes` 与 `bounds.max_trailer_bytes` 约束），然后在客户端关闭时给出流结束。客户端在请求之后发送的内容，
+  例如带着 Cookie 和 `Proxy-Authorization` 的流水线请求，会被丢弃，永远到不了源站；超过 64 KiB 则结束会话。
+- 写入（源站到客户端）接收源站的应答。中间的 1xx 头（`100 Continue`）原样通过。最终响应头去掉 `Connection`、它点名的字段、
+  `Keep-Alive`、`Proxy-Connection` 和 `Upgrade`，并加上 `Connection: close`；其余部分（包括正文）原样通过。这些头受
+  `bounds.max_header_bytes`、`max_header_fields` 和 `max_informational_responses` 约束。
+- 升级请求（经代理的 WebSocket）只有在源站的 `101` 原样交给客户端之后，才打开请求之后的客户端到源站方向；其他应答按上述方式处理。
+- 请求正文或源站响应头格式错误，或源站在最终响应头完整之前结束，都会关闭连接，并以 `http::protocol_error` 使该操作失败。此时客户端得不到应答；
+  想改发 502 的路由要自己读取源站的响应头。
+- Linux splice 只用于字节原样通过的地方：最终响应头之后的源站到客户端方向，以及已切换协议的升级的两个方向。
 
 ### `proxy_handler`
 
@@ -196,6 +212,9 @@ TLS 重载在握手之后服务通过 `https://` 访问的代理（ALPN 为 `htt
 | 传输错误、取消、`handle` 抛出的异常 | 从 task 传播 |
 | 无效选项或空处理器 | task 抛出 `std::invalid_argument` |
 
+安全提示：`target.host` 是客户端写下的名字，未经规范化（大小写、末尾的点、IP 字面量的各种写法），所以目标规则要作用于解析后的地址，而不是这个字符串。
+账户检查本身没有限速或锁定。记录 `head` 的日志时去掉 `Proxy-Authorization`。
+
 ## 线程与并发
 
 `serve_proxy` 和 `handle` 在客户端流的 context 上运行，会话的连接也位于该 context。用 `session.connection.context().spawn(…)`
@@ -216,6 +235,9 @@ TLS 重载在握手之后服务通过 `https://` 访问的代理（ALPN 为 `htt
 | `realm` | `"proxy"` |
 | origin 形式与 `https://` 目标 | 以 400 拒绝 |
 | 转发的 `Connection` | `close`，升级时为 `Upgrade` |
+| `into_stream()` 中的源站响应头 | `limits{}`：16 KiB、100 个字段、8 个中间应答 |
+| 转发请求之后丢弃的客户端字节 | 64 KiB，之后结束会话 |
+| `answer()` 之后的排空 | 100 ms 或 64 KiB |
 
 ## 参见
 
