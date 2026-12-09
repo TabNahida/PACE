@@ -140,12 +140,14 @@ TEST_CASE("HTTP/1 server reports the form of the request-target")
                     group.cancel();
                 }
             );
-            require(
-                admitted
-                    == std::
-                        vector{h::target_form::absolute, h::target_form::origin, h::target_form::absolute, h::target_form::asterisk, h::target_form::authority},
-                "admission saw the target forms"
-            );
+            const std::vector<h::target_form> expected{
+                h::target_form::absolute,
+                h::target_form::origin,
+                h::target_form::absolute,
+                h::target_form::asterisk,
+                h::target_form::authority,
+            };
+            require(admitted == expected, "admission saw the target forms");
         }
     );
 }
@@ -385,3 +387,114 @@ TEST_CASE("HTTP/1 owned CONNECT tunnels over TLS outlive the handler")
 }
 #endif
 } // namespace
+
+// Basic credentials: parsing what a client sends and building what a client sends.
+TEST_CASE("Basic credentials parse and build Authorization values")
+{
+    namespace h = pace::http;
+    const auto parsed = h::parse_basic_authorization("Basic dXNlcjpwYXNz");
+    REQUIRE(parsed);
+    CHECK(parsed->username == "user");
+    CHECK(parsed->password == "pass");
+    // The scheme is case-insensitive; the password may hold colons; spaces around the value are ignored.
+    const auto colons = h::parse_basic_authorization(" bAsIc   YTpiOmM= \t");
+    REQUIRE(colons);
+    CHECK(colons->username == "a");
+    CHECK(colons->password == "b:c");
+    // Empty user name and password, and UTF-8.
+    CHECK(h::parse_basic_authorization("Basic Og==").value().username.empty());
+    CHECK(
+        h::parse_basic_authorization(h::basic_authorization("\xc3\xa9", "p\xc3\xa4ss")).value().password
+        == "p\xc3\xa4ss"
+    );
+    // Unpadded base64 is accepted.
+    CHECK(h::parse_basic_authorization("Basic YTpiOmM").value().password == "b:c");
+
+    for (const std::string_view malformed : {
+             "",
+             "Basic",
+             "Basic ",
+             "Basicdxnlcjpwyxnz",
+             "Bearer dXNlcjpwYXNz",
+             "Basic dXNlcnBhc3M=",      // "userpass": no colon
+             "Basic dXNlcjpwYXNz!",     // outside the alphabet
+             "Basic dXNlcjpwYXNz===",   // too much padding
+             "Basic dXNlcjpwYXN=",      // unused bits set
+             "Basic dXNl cjpwYXNz",     // two tokens
+             "Basic dXNlcjpwYXNz, x=y", // parameters
+             "Basic dXNlcjpwYXNz\r",    // a control character after the token
+             "Basic dXNlcjpwYQpzcw==",  // "user:pa\nss"
+             "Basic AGE6Yg==",          // "\0a:b"
+             "Basic dXNlcjpwYXNz_-",    // the URL alphabet
+         })
+    {
+        CHECK_MESSAGE(!h::parse_basic_authorization(malformed), malformed);
+    }
+
+    CHECK(h::basic_authorization("user", "pass") == "Basic dXNlcjpwYXNz");
+    CHECK(h::basic_authorization("Aladdin", "open sesame") == "Basic QWxhZGRpbjpvcGVuIHNlc2FtZQ==");
+    CHECK(h::basic_authorization("", "") == "Basic Og==");
+    CHECK_THROWS_AS((void)h::basic_authorization("us:er", "pass"), std::invalid_argument);
+    CHECK_THROWS_AS((void)h::basic_authorization("user", "pa\nss"), std::invalid_argument);
+    CHECK_THROWS_AS((void)h::basic_authorization(std::string_view("u\0", 2), "p"), std::invalid_argument);
+}
+
+TEST_CASE("A forward proxy answers 407 to missing or wrong Proxy-Authorization")
+{
+    namespace h = pace::http;
+    namespace h1 = pace::http1;
+    using pace::test::require;
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            pace::tcp::listener listener(io, {"127.0.0.1", 0});
+            h1::server_options options;
+            options.admit = [](const h1::request_head& head)
+            {
+                const auto login = h::parse_basic_authorization(head.header("Proxy-Authorization"));
+                if (login && login->username == "user" && login->password == "pass")
+                {
+                    return h1::admission::accept();
+                }
+                h::response challenge{.status = 407, .body = {}, .content_type = {}};
+                challenge.headers.push_back({"Proxy-Authenticate", "Basic realm=\"proxy\""});
+                return h1::admission::reject(std::move(challenge));
+            };
+            h::router routes;
+            routes.add("GET", "/", [] { return h::text("forwarded"); });
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(h1::serve(listener, routes, options));
+                    const std::vector<std::string> fields{
+                        std::string{},
+                        "Proxy-Authorization: Basic dXNlcjp3cm9uZw==\r\n",
+                        "Proxy-Authorization: Basic !!\r\n",
+                        "Proxy-Authorization: " + h::basic_authorization("user", "pass") + "\r\n",
+                    };
+                    for (const auto& field : fields)
+                    {
+                        auto client = co_await pace::tcp::connect(listener.local_endpoint());
+                        auto head = "GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\n" + field
+                                    + "Connection: close\r\n\r\n";
+                        co_await pace::write(client, std::move(head));
+                        const auto reply = co_await read_to_end(client);
+                        if (field.find("dXNlcjpwYXNz") != std::string::npos)
+                        {
+                            require(reply.starts_with("HTTP/1.1 200"), "valid credentials were refused");
+                        }
+                        else
+                        {
+                            require(
+                                reply.starts_with("HTTP/1.1 407")
+                                    && reply.find("Proxy-Authenticate: Basic realm=\"proxy\"\r\n") != std::string::npos,
+                                "bad credentials were not challenged: " + reply
+                            );
+                        }
+                    }
+                    group.cancel();
+                }
+            );
+        }
+    );
+}

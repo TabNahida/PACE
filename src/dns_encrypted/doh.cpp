@@ -1,4 +1,5 @@
 #include <pace/dns/encrypted.hpp>
+#include <pace/runtime/base64.hpp>
 #include <pace/runtime/operation.hpp>
 #include <pace/runtime/task_group.hpp>
 #include "dns/transport.hpp"
@@ -100,27 +101,10 @@ doh_endpoint parse_template(std::string input, doh_method method)
     return result;
 }
 
+// RFC 8484 section 4.1: the URL alphabet without padding.
 std::string base64url(std::string_view bytes)
 {
-    constexpr std::string_view alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    std::string encoded;
-    unsigned bits = 0;
-    unsigned pending = 0;
-    for (const unsigned char byte : bytes)
-    {
-        pending = (pending << 8) | byte;
-        bits += 8;
-        while (bits >= 6)
-        {
-            bits -= 6;
-            encoded.push_back(alphabet[(pending >> bits) & 63u]);
-        }
-    }
-    if (bits)
-    {
-        encoded.push_back(alphabet[(pending << (6 - bits)) & 63u]);
-    }
-    return encoded;
+    return base64::encode(bytes, base64::alphabet::url, false);
 }
 
 std::vector<tcp::endpoint> system_bootstrap(const http::http_url::destination& uri)

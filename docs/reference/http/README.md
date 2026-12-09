@@ -10,7 +10,7 @@ version.
 
 | Header | Package config |
 |:--|:--|
-| `<pace/http.hpp>` (content in `<pace/http/types.hpp>`: `request`, `response`, `scheme`, `target_form`, `connection_info`, `protocol_error`, `request_refused`; `<pace/http/header_map.hpp>`: `header_map`, `header_field`; `<pace/http/body.hpp>` and `<pace/http/datagram.hpp>`: `body_reader`, `body_writer`, `tunnel_ownership`, `request_stream`, `tunnel`, `datagram_tunnel`; `<pace/http/router.hpp>`: `handler`, `router`) | always included |
+| `<pace/http.hpp>` (content in `<pace/http/types.hpp>`: `request`, `response`, `scheme`, `target_form`, `connection_info`, `protocol_error`, `request_refused`; `<pace/http/header_map.hpp>`: `header_map`, `header_field`; `<pace/http/body.hpp>` and `<pace/http/datagram.hpp>`: `body_reader`, `body_writer`, `tunnel_ownership`, `request_stream`, `tunnel`, `datagram_tunnel`; `<pace/http/authorization.hpp>`: `basic_credentials`, `parse_basic_authorization`, `basic_authorization`; `<pace/http/router.hpp>`: `handler`, `router`) | always included |
 
 The named module is `pace.http`. Everything is in namespace `pace::http`, which holds only names that mean the
 same thing for every HTTP version; implementation support that a header must declare is in `pace::http::detail`
@@ -27,7 +27,7 @@ Pages of this module:
 
 | Page | Contents |
 |:--|:--|
-| This page | Messages (`request`, `response`, `header_map`, `connection_info`, `scheme`, `target_form`), `text`/`html`/`json`, `protocol_error`, `handler`, `body_reader`/`body_writer`, `tunnel_ownership`, `request_stream`, `tunnel`, `datagram_tunnel` |
+| This page | Messages (`request`, `response`, `header_map`, `connection_info`, `scheme`, `target_form`), `text`/`html`/`json`, Basic credentials, `protocol_error`, `handler`, `body_reader`/`body_writer`, `tunnel_ownership`, `request_stream`, `tunnel`, `datagram_tunnel` |
 | [Routing](router.md) | `make_handler`, `router`: handler adaptation and exact routing |
 | [URL clients](clients.md) | The unified client: `client`, `pool_options` and the URL calls `http::get`/`post`/`fetch` and `async_get`/`async_post`/`async_fetch` (`<pace/http_client.hpp>`) |
 | [Multi-protocol server](app.md) | `app`, `site` and their options: listeners for HTTP/1.1, HTTP/2 and HTTP/3, virtual hosts, certificates, graceful stop (`<pace/http/app.hpp>`, module `pace.gateway`) |
@@ -600,11 +600,63 @@ Return a `response` that owns `body`, with the given status and a content type o
 `text/html; charset=utf-8` or `application/json`. They do not escape, serialize or validate anything: `json`
 takes text that is already JSON. Every other field keeps its default and can be changed on the result.
 
+### `basic_credentials`, `parse_basic_authorization`, `basic_authorization`
+
+```cpp
+struct basic_credentials
+{
+    std::string username{};
+    std::string password{};
+};
+
+[[nodiscard]] std::optional<basic_credentials> parse_basic_authorization(std::string_view value);
+[[nodiscard]] std::string basic_authorization(std::string_view username, std::string_view password);
+```
+
+HTTP Basic authentication (RFC 7617), for `Authorization` and `Proxy-Authorization` fields alike.
+
+`parse_basic_authorization(value)` reads a field value: the scheme name `Basic` in any case, one or more spaces,
+and the base64 of `username:password` in the standard alphabet, padded or not. It splits at the first colon, so a
+password may contain colons. It returns empty for another scheme and for a malformed value: no colon, invalid
+base64 (see [`base64::decode`](../runtime/README.md#base64encode-base64decode)), more than one token or
+parameters, or a control character in the decoded text. Spaces and tabs around the value are ignored. It never
+throws for bad input, and it compares nothing: check the credentials yourself, preferably in constant time.
+
+`basic_authorization(username, password)` builds such a value, `Basic ` and the base64 of `username:password`.
+The bytes are sent as given; RFC 7617 recommends UTF-8. A user name containing `:`, or a control character in
+either part, throws `std::invalid_argument`, since the receiver could not recover them.
+
+```cpp
+#include <pace/http.hpp>
+#include <pace/http1.hpp>
+
+// Admission that answers 407 unless the client sent the proxy's account.
+pace::http1::admission require_account(const pace::http1::request_head& head)
+{
+    const auto login = pace::http::parse_basic_authorization(head.header("Proxy-Authorization"));
+    if (login && login->username == "user" && login->password == "secret")
+    {
+        return pace::http1::admission::accept();
+    }
+    pace::http::response challenge{.status = 407, .body = {}, .content_type = {}};
+    challenge.headers.push_back({"Proxy-Authenticate", "Basic realm=\"proxy\""});
+    return pace::http1::admission::reject(std::move(challenge));
+}
+
+int main()
+{
+    pace::http1::server_options options;
+    options.admit = require_account;
+    return pace::http::basic_authorization("user", "secret") == "Basic dXNlcjpzZWNyZXQ=" ? 0 : 1;
+}
+```
+
 The routing functions `make_handler` and `router` are on the [routing page](router.md).
 
 ## Errors
 
-The message types and helpers on this page throw nothing beyond `std::bad_alloc`. The other failures:
+The message types and helpers on this page throw nothing beyond `std::bad_alloc`, except `basic_authorization`
+as described above. The other failures:
 
 | Situation | Exception |
 |:--|:--|

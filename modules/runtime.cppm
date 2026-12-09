@@ -24,6 +24,13 @@ using ::pace::ascii::iequals;
 using ::pace::ascii::to_lower;
 } // namespace pace::ascii
 
+export namespace pace::base64
+{
+using ::pace::base64::alphabet;
+using ::pace::base64::decode;
+using ::pace::base64::encode;
+} // namespace pace::base64
+
 export namespace pace
 {
 using ::pace::blocking_call;

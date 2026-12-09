@@ -22,6 +22,18 @@
           "requires": null
         },
         {
+          "name": "pace::base64::alphabet",
+          "requires": null
+        },
+        {
+          "name": "pace::base64::decode",
+          "requires": null
+        },
+        {
+          "name": "pace::base64::encode",
+          "requires": null
+        },
+        {
           "name": "pace::blocking_call",
           "requires": null
         },
@@ -402,6 +414,14 @@
       "feature": null,
       "exports": [
         {
+          "name": "pace::http::basic_authorization",
+          "requires": null
+        },
+        {
+          "name": "pace::http::basic_credentials",
+          "requires": null
+        },
+        {
           "name": "pace::http::body_reader",
           "requires": null
         },
@@ -443,6 +463,10 @@
         },
         {
           "name": "pace::http::make_handler",
+          "requires": null
+        },
+        {
+          "name": "pace::http::parse_basic_authorization",
           "requires": null
         },
         {

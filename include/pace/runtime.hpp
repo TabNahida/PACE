@@ -3,6 +3,7 @@
 // Runtime: tasks, io_context, timers, cancellation, structured concurrency, workers, cross-context tools and the
 // PACE version.
 #include <pace/runtime/ascii.hpp>
+#include <pace/runtime/base64.hpp>
 #include <pace/runtime/blocking.hpp>
 #include <pace/runtime/cancellation.hpp>
 #include <pace/runtime/channel.hpp>

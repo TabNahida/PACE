@@ -1,4 +1,4 @@
-<!-- source-hash: 78034538b250 -->
+<!-- source-hash: ca743a08a7ca -->
 # HTTP 消息与处理器
 
 [English](README.md) · [参考](../README.zh.md)
@@ -9,7 +9,7 @@ HTTP 中与协议版本无关的部分：HTTP/1、HTTP/2 和 HTTP/3 共用的请
 
 | 头文件 | 包 config |
 |:--|:--|
-| `<pace/http.hpp>`（内容在 `<pace/http/types.hpp>`：`request`、`response`、`scheme`、`target_form`、`connection_info`、`protocol_error`、`request_refused`；`<pace/http/header_map.hpp>`：`header_map`、`header_field`；`<pace/http/body.hpp>` 和 `<pace/http/datagram.hpp>`：`body_reader`、`body_writer`、`tunnel_ownership`、`request_stream`、`tunnel`、`datagram_tunnel`；`<pace/http/router.hpp>`：`handler`、`router`） | 始终包含 |
+| `<pace/http.hpp>`（内容在 `<pace/http/types.hpp>`：`request`、`response`、`scheme`、`target_form`、`connection_info`、`protocol_error`、`request_refused`；`<pace/http/header_map.hpp>`：`header_map`、`header_field`；`<pace/http/body.hpp>` 和 `<pace/http/datagram.hpp>`：`body_reader`、`body_writer`、`tunnel_ownership`、`request_stream`、`tunnel`、`datagram_tunnel`；`<pace/http/authorization.hpp>`：`basic_credentials`、`parse_basic_authorization`、`basic_authorization`；`<pace/http/router.hpp>`：`handler`、`router`） | 始终包含 |
 
 具名模块为 `pace.http`。所有名字都在命名空间 `pace::http` 中，这里只放对每个 HTTP 版本含义都相同的名字；头文件必须声明的实现辅助位于 `pace::http::detail`，不属于 API。本模块不含网络代码，各协议模块在这些类型之上、在各自的命名空间中提供服务器和客户端：
 
@@ -23,7 +23,7 @@ HTTP 中与协议版本无关的部分：HTTP/1、HTTP/2 和 HTTP/3 共用的请
 
 | 页面 | 内容 |
 |:--|:--|
-| 本页 | 消息（`request`、`response`、`header_map`、`connection_info`、`scheme`、`target_form`）、`text`/`html`/`json`、`protocol_error`、`handler`、`body_reader`/`body_writer`、`tunnel_ownership`、`request_stream`、`tunnel`、`datagram_tunnel` |
+| 本页 | 消息（`request`、`response`、`header_map`、`connection_info`、`scheme`、`target_form`）、`text`/`html`/`json`、Basic 凭据、`protocol_error`、`handler`、`body_reader`/`body_writer`、`tunnel_ownership`、`request_stream`、`tunnel`、`datagram_tunnel` |
 | [路由](router.zh.md) | `make_handler`、`router`：处理器适配与精确路由 |
 | [URL 客户端](clients.zh.md) | 统一客户端：`client`、`pool_options` 以及 URL 调用 `http::get`/`post`/`fetch` 与 `async_get`/`async_post`/`async_fetch`（`<pace/http_client.hpp>`） |
 | [多协议服务器](app.zh.md) | `app`、`site` 及其选项：HTTP/1.1、HTTP/2 与 HTTP/3 监听器，虚拟主机，证书，优雅停止（`<pace/http/app.hpp>`，模块 `pace.gateway`） |
@@ -505,11 +505,55 @@ inline response json(std::string body, unsigned status = 200);
 
 返回拥有 `body` 的 `response`，带给定状态码，内容类型分别为 `text/plain; charset=utf-8`、`text/html; charset=utf-8` 或 `application/json`。它们不做任何转义、序列化或校验：`json` 接收的是已经是 JSON 的文本。其余字段保持默认值，可以在结果上修改。
 
+### `basic_credentials`, `parse_basic_authorization`, `basic_authorization`
+
+```cpp
+struct basic_credentials
+{
+    std::string username{};
+    std::string password{};
+};
+
+[[nodiscard]] std::optional<basic_credentials> parse_basic_authorization(std::string_view value);
+[[nodiscard]] std::string basic_authorization(std::string_view username, std::string_view password);
+```
+
+HTTP Basic 认证（RFC 7617），`Authorization` 和 `Proxy-Authorization` 字段都适用。
+
+`parse_basic_authorization(value)` 解析字段值：任意大小写的方案名 `Basic`、一个或多个空格，以及用标准字母表编码的 `username:password` 的 base64（有无填充均可）。它在第一个冒号处拆分，所以密码可以包含冒号。方案不同或值格式错误时返回空：没有冒号、base64 无效（见 [`base64::decode`](../runtime/README.zh.md#base64encode-base64decode)）、多于一个 token 或带参数，或解码后的文本含控制字符。值两端的空格和制表符会被忽略。它不会因错误输入抛出异常，也不做任何比较：凭据请自行检查，最好用恒定时间比较。
+
+`basic_authorization(username, password)` 构造这样的值：`Basic ` 加 `username:password` 的 base64。字节按原样发送；RFC 7617 建议使用 UTF-8。用户名含 `:`，或任一部分含控制字符时抛出 `std::invalid_argument`，因为接收方无法还原它们。
+
+```cpp
+#include <pace/http.hpp>
+#include <pace/http1.hpp>
+
+// Admission that answers 407 unless the client sent the proxy's account.
+pace::http1::admission require_account(const pace::http1::request_head& head)
+{
+    const auto login = pace::http::parse_basic_authorization(head.header("Proxy-Authorization"));
+    if (login && login->username == "user" && login->password == "secret")
+    {
+        return pace::http1::admission::accept();
+    }
+    pace::http::response challenge{.status = 407, .body = {}, .content_type = {}};
+    challenge.headers.push_back({"Proxy-Authenticate", "Basic realm=\"proxy\""});
+    return pace::http1::admission::reject(std::move(challenge));
+}
+
+int main()
+{
+    pace::http1::server_options options;
+    options.admit = require_account;
+    return pace::http::basic_authorization("user", "secret") == "Basic dXNlcjpzZWNyZXQ=" ? 0 : 1;
+}
+```
+
 路由函数 `make_handler` 与 `router` 见[路由页](router.zh.md)。
 
 ## 错误
 
-本页的消息类型和辅助函数除 `std::bad_alloc` 外不抛出异常。其他失败：
+本页的消息类型和辅助函数除 `std::bad_alloc` 外不抛出异常，`basic_authorization` 如上所述除外。其他失败：
 
 | 情况 | 异常 |
 |:--|:--|

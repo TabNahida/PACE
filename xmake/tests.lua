@@ -84,6 +84,7 @@ if has_config("tests") then
                 add_files(path.join(pace_root, "tests/crypto/primitives_tests.cpp"))
             end
             if name == "runtime" then
+                add_files(path.join(pace_root, "tests/runtime/base64_tests.cpp"))
                 on_config(function (target)
                     if target:has_cxxflags("-fcoro-aligned-allocation") then
                         target:add("cxxflags", "-fcoro-aligned-allocation", {force = true})

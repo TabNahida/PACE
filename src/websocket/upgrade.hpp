@@ -1,4 +1,6 @@
 #pragma once
+#include <pace/runtime/base64.hpp>
+
 #include <array>
 #include <bit>
 #include <cstddef>
@@ -11,20 +13,7 @@ namespace pace::websocket
 {
 inline std::string base64(std::span<const unsigned char> bytes)
 {
-    constexpr std::string_view alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    std::string output;
-    for (std::size_t i = 0; i < bytes.size(); i += 3)
-    {
-        const auto left = bytes.size() - i;
-        const unsigned bits = static_cast<unsigned>(bytes[i]) << 16
-                              | (left > 1 ? static_cast<unsigned>(bytes[i + 1]) << 8 : 0)
-                              | (left > 2 ? bytes[i + 2] : 0);
-        output += alphabet[bits >> 18];
-        output += alphabet[(bits >> 12) & 63];
-        output += left > 1 ? alphabet[(bits >> 6) & 63] : '=';
-        output += left > 2 ? alphabet[bits & 63] : '=';
-    }
-    return output;
+    return pace::base64::encode(std::as_bytes(bytes));
 }
 
 inline bool valid_key(std::string_view key)

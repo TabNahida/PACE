@@ -14,6 +14,10 @@
   connection no longer counts toward `max_connections` or takes part in a graceful or forced stop. HTTP/2 and
   HTTP/3 refuse an owned tunnel with `std::logic_error`. The existing calls keep borrowing the connection until the
   handler returns.
+- `pace::base64::encode` and `decode` (RFC 4648, standard and URL alphabets, padding optional on input, strict
+  otherwise), and `http::parse_basic_authorization`, `http::basic_authorization` and `http::basic_credentials` for
+  Basic credentials in `Authorization` and `Proxy-Authorization`. WebSocket keys, DoH GET queries and the proxy
+  client's Basic proxy authorization use the same encoder; what they send is unchanged.
 - The `crypto` option gains `openssl4`, which builds PACE TLS against OpenSSL 4.0.3 from xmake-repo's `openssl4`
   recipe, for applications that already link OpenSSL 4. `openssl` stays on OpenSSL 3.5.7, the long-term support
   release. It is refused on Windows ARM64, where that recipe lacks the stack-probe correction. With OpenSSL 4 the

@@ -30,7 +30,7 @@ and `import pace;` exports every module.
 | [Handles and signals](handles-and-signals.md) | `runtime/io_context.hpp`, `runtime/file_watch.hpp`, `runtime/signal.hpp` | readiness on pipes, terminals and TUN devices; Windows `wait_handle`; `file_watch`, `directory_watch`; `process_signal`, `signal_set`, `wait_for_signal`, `deliver_signal`, `to_string(process_signal)` |
 | [Version](version.md) | `version.hpp` | `PACE_VERSION_*`, `version_info`, `header_version`, `version()` |
 | [Errors](../errors.md#result-returning-io) | `runtime/result.hpp` | `result`, `as_result`, `as_result_t` |
-| this page | `runtime/ascii.hpp`, `runtime/unique_function.hpp`, `pace.hpp` | `ascii::to_lower`, `ascii::iequals`; `unique_function`, the move-only callable that `post`, timers and cancellation callbacks take; the all-modules header |
+| this page | `runtime/ascii.hpp`, `runtime/base64.hpp`, `runtime/unique_function.hpp`, `pace.hpp` | `ascii::to_lower`, `ascii::iequals`; `base64::encode`, `base64::decode`; `unique_function`, the move-only callable that `post`, timers and cancellation callbacks take; the all-modules header |
 
 All headers are under `include/pace/`. `<pace/runtime.hpp>` includes every one of them except `pace.hpp`.
 
@@ -82,6 +82,41 @@ namespace pace::ascii
 Locale-independent ASCII case folding for protocol tokens such as HTTP field names and DNS names. Only `A`–`Z` are
 changed, so UTF-8 and other bytes pass through untouched. `to_lower(char)` folds one character,
 `to_lower(std::string)` returns a folded copy, and `iequals` compares two strings ignoring ASCII case.
+
+### `base64::encode`, `base64::decode`
+
+```cpp
+namespace pace::base64
+{
+enum class alphabet { standard, url };
+
+[[nodiscard]] std::string encode(std::span<const std::byte> bytes, alphabet letters = alphabet::standard, bool pad = true);
+[[nodiscard]] std::string encode(std::string_view text, alphabet letters = alphabet::standard, bool pad = true);
+[[nodiscard]] std::optional<std::vector<std::byte>> decode(std::string_view text, alphabet letters = alphabet::standard);
+}
+```
+
+Base64 as RFC 4648 defines it, for protocol fields such as HTTP Basic credentials, WebSocket keys, DoH queries and
+keys in configuration files. `alphabet::standard` is section 4 (`+` and `/`); `alphabet::url` is section 5, safe
+in URLs and file names (`-` and `_`). `encode` takes bytes, or the octets of a string, and pads the result with `=`
+to a multiple of four characters unless `pad` is false. `decode` accepts text with or without padding and returns
+empty for anything else: a character outside the alphabet (whitespace and line breaks included), a length no
+encoding has, padding that does not complete the last group, or unused bits that are not zero, so each byte
+string has exactly one accepted encoding per alphabet and padding choice. Neither throws, except `std::bad_alloc`.
+[`http::parse_basic_authorization`](../http/README.md#basic_credentials-parse_basic_authorization-basic_authorization)
+builds on them.
+
+```cpp
+#include <pace/runtime.hpp>
+
+int main()
+{
+    const auto encoded = pace::base64::encode("hello"); // "aGVsbG8="
+    const auto decoded = pace::base64::decode(encoded);
+    const auto url = pace::base64::encode("\xfb\xff", pace::base64::alphabet::url, false); // "-_8"
+    return encoded == "aGVsbG8=" && decoded && decoded->size() == 5 && url == "-_8" ? 0 : 1;
+}
+```
 
 ## Errors
 

@@ -30,7 +30,7 @@
 | [句柄与信号](handles-and-signals.zh.md) | `runtime/io_context.hpp`、`runtime/file_watch.hpp`、`runtime/signal.hpp` | 管道、终端与 TUN 设备上的就绪等待；Windows `wait_handle`；`file_watch`、`directory_watch`；`process_signal`、`signal_set`、`wait_for_signal`、`deliver_signal`、`to_string(process_signal)` |
 | [版本](version.zh.md) | `version.hpp` | `PACE_VERSION_*`、`version_info`、`header_version`、`version()` |
 | [错误](../errors.zh.md#以结果值返回错误) | `runtime/result.hpp` | `result`、`as_result`、`as_result_t` |
-| 本页 | `runtime/ascii.hpp`、`runtime/unique_function.hpp`、`pace.hpp` | `ascii::to_lower`、`ascii::iequals`；`unique_function`，即 `post`、定时器和取消回调接受的只移动可调用对象；包含所有模块的头文件 |
+| 本页 | `runtime/ascii.hpp`、`runtime/base64.hpp`、`runtime/unique_function.hpp`、`pace.hpp` | `ascii::to_lower`、`ascii::iequals`；`base64::encode`、`base64::decode`；`unique_function`，即 `post`、定时器和取消回调接受的只移动可调用对象；包含所有模块的头文件 |
 
 所有头文件都位于 `include/pace/` 下。`<pace/runtime.hpp>` 包含除 `pace.hpp` 之外的全部头文件。
 
@@ -81,6 +81,39 @@ namespace pace::ascii
 与区域设置无关的 ASCII 大小写折叠，用于 HTTP 字段名、DNS 名称等协议标记。只改变 `A`–`Z`，因此 UTF-8
 和其他字节原样通过。`to_lower(char)` 折叠一个字符，`to_lower(std::string)` 返回折叠后的副本，
 `iequals` 忽略 ASCII 大小写比较两个字符串。
+
+### `base64::encode`, `base64::decode`
+
+```cpp
+namespace pace::base64
+{
+enum class alphabet { standard, url };
+
+[[nodiscard]] std::string encode(std::span<const std::byte> bytes, alphabet letters = alphabet::standard, bool pad = true);
+[[nodiscard]] std::string encode(std::string_view text, alphabet letters = alphabet::standard, bool pad = true);
+[[nodiscard]] std::optional<std::vector<std::byte>> decode(std::string_view text, alphabet letters = alphabet::standard);
+}
+```
+
+RFC 4648 定义的 base64，用于 HTTP Basic 凭据、WebSocket 密钥、DoH 查询和配置文件中的密钥等协议字段。`alphabet::standard`
+是第 4 节（`+` 和 `/`）；`alphabet::url` 是第 5 节，可安全用于 URL 和文件名（`-` 和 `_`）。`encode` 接受字节或字符串的
+八位字节，结果用 `=` 填充到四个字符的整数倍，`pad` 为 false 时不填充。`decode` 接受带或不带填充的文本，其他情况返回空：
+字母表之外的字符（包括空白和换行）、任何编码都不会产生的长度、不能补齐最后一组的填充，或未用的位不为零。因此对每种
+字母表和填充选择，每个字节串只有一种被接受的编码。两者除 `std::bad_alloc` 外都不抛出异常。
+[`http::parse_basic_authorization`](../http/README.zh.md#basic_credentials-parse_basic_authorization-basic_authorization)
+基于它们实现。
+
+```cpp
+#include <pace/runtime.hpp>
+
+int main()
+{
+    const auto encoded = pace::base64::encode("hello"); // "aGVsbG8="
+    const auto decoded = pace::base64::decode(encoded);
+    const auto url = pace::base64::encode("\xfb\xff", pace::base64::alphabet::url, false); // "-_8"
+    return encoded == "aGVsbG8=" && decoded && decoded->size() == 5 && url == "-_8" ? 0 : 1;
+}
+```
 
 ## 错误
 

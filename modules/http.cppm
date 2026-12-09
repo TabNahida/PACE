@@ -14,6 +14,8 @@ export module pace.http;
 
 export namespace pace::http
 {
+using ::pace::http::basic_authorization;
+using ::pace::http::basic_credentials;
 using ::pace::http::body_reader;
 using ::pace::http::body_writer;
 using ::pace::http::connection_info;
@@ -25,6 +27,7 @@ using ::pace::http::header_names;
 using ::pace::http::html;
 using ::pace::http::json;
 using ::pace::http::make_handler;
+using ::pace::http::parse_basic_authorization;
 using ::pace::http::protocol_error;
 using ::pace::http::request;
 using ::pace::http::request_refused;

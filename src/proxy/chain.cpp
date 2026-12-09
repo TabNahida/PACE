@@ -1,5 +1,6 @@
 #include <pace/proxy/chain.hpp>
 #include <pace/runtime/ascii.hpp>
+#include <pace/runtime/base64.hpp>
 #include "http/datagram.hpp"
 #include "http/url.hpp"
 #include "net/client_operation.hpp"
@@ -54,32 +55,10 @@ std::string decode(std::string_view escaped)
     return out;
 }
 
+// Unlike http::basic_authorization, sends whatever the proxy URL's userinfo decoded to, as PACE always has.
 std::string basic(const credentials& login)
 {
-    constexpr std::string_view alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    const auto data = login.username + ":" + login.password;
-    std::string output;
-    unsigned bits = 0;
-    unsigned count = 0;
-    for (unsigned char ch : data)
-    {
-        bits = (bits << 8) | ch;
-        count += 8;
-        while (count >= 6)
-        {
-            count -= 6;
-            output += alphabet[(bits >> count) & 63U];
-        }
-    }
-    if (count)
-    {
-        output += alphabet[(bits << (6 - count)) & 63U];
-    }
-    while (output.size() % 4)
-    {
-        output += '=';
-    }
-    return output;
+    return base64::encode(login.username + ":" + login.password);
 }
 
 std::string connect_authority(const address& dest)
