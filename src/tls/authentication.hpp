@@ -254,6 +254,11 @@ inline void prepare_verification(config& cfg, bool server)
     {
         throw std::invalid_argument("OCSP requires TLS peer verification");
     }
+    if (!cfg.verify_validity_period && !policies)
+    {
+        // CA chain verification always checks validity: only a pin or callback can accept an expired certificate.
+        throw std::invalid_argument("verify_validity_period = false requires a pin or verify_peer");
+    }
     if (server)
     {
         // A server names the issuers of its clients itself: the public roots would admit any certificate they issued.
@@ -306,8 +311,11 @@ inline void check_peer_policy(const config& cfg, const crypto::certificate_chain
         throw crypto::detail::certificate_rejected("TLS peer verification failed");
     }
     // A pin or callback replaces chain verification, but not the leaf's validity period, which resumption also
-    // requires.
-    crypto::provider_access::verify_current(parsed_leaf);
+    // requires, unless the configuration opts out.
+    if (cfg.verify_validity_period)
+    {
+        crypto::provider_access::verify_current(parsed_leaf);
+    }
 }
 
 inline void authenticate_client(const config& cfg, const crypto::certificate_chain& chain, X509* leaf)
@@ -365,7 +373,8 @@ inline void verify_server_policy(
         throw crypto::detail::certificate_rejected("TLS certificate identity mismatch");
     }
     check_peer_policy(cfg, chain, leaf);
-    crypto::provider_access::verify_presented_strength(leaf, chain, validity);
+    // Without the validity check, resumption does not bound a ticket by the certificates' validity either.
+    crypto::provider_access::verify_presented_strength(leaf, chain, cfg.verify_validity_period ? validity : nullptr);
     if (!staple.empty())
     {
         crypto::provider_access::verify_presented_ocsp(leaf, chain, staple, validity);

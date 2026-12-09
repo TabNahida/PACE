@@ -1,4 +1,4 @@
-<!-- source-hash: 77773ee0f430 -->
+<!-- source-hash: 0c43067bc9c1 -->
 # TLS（`pace/tls.hpp`）
 
 [English](README.md) · [参考](../README.zh.md)
@@ -15,6 +15,7 @@ QUIC 和 HTTP/3 也会启用这个模块。`crypto` 配置选择 OpenSSL 3.5+（
 | `<pace/tls/session.hpp>` | `session`、`detached_session` |
 | `<pace/tls/client_hello.hpp>` | `client_hello`、`client_hello_key_share`、`parse_client_hello` |
 | `<pace/tls/fingerprint.hpp>` | `client_hello_template`、`client_hello_extension`、`extension_type`、`fingerprints` |
+| `<pace/tls/server_hello.hpp>` | `server_hello_builder`、`flight_message`、`flight_record` |
 | `<pace/tls/ticket.hpp>` | `session_ticket`、`ticket_keys` |
 | `<pace/tls/ech.hpp>` | `ech_key`、`ech_config_list`、`ech_frontend`、`ech_retry_error` |
 | `<pace/tls/ech_split.hpp>` | `serve_ech_frontend`、`ech_route` |
@@ -49,7 +50,8 @@ auto connection = co_await pace::tls::connect(endpoint, "api.example.com", {.tls
   pin 的值是叶证书 DER 或其 DER SubjectPublicKeyInfo 的 SHA-256 摘要；
   `crypto::spki_sha256(certificate)` 计算 `spki_pin` 的值。
   `verify_peer` 接收对端提供的 DER 证书链，叶证书在前。回调返回 false 或抛出异常时拒绝握手。
-  提供了 DNS 名称或 IP 地址时，pin 与回调模式也会核对名称；两种模式还要求叶证书处于有效期内。
+  提供了 DNS 名称或 IP 地址时，pin 与回调模式也会核对名称；两种模式还要求叶证书处于有效期内，
+  `verify_validity_period = false` 只跳过有效期检查（见[接受 REALITY 式服务端](#接受-reality-式服务端)）。
   名称只与证书的使用者备用名称匹配，从不使用使用者的通用名称（CN）；通配符只代表最左侧的一个完整标签。
   以点开头的对端名称在创建客户端时抛出 `std::invalid_argument`，与验证策略无关。只依赖 pin 或回调时，
   传入空的对端名称并设置 `allow_empty_peer_name = true`；未设置时，空的对端名称与 CA 验证时一样抛出
@@ -79,7 +81,7 @@ auto connection = co_await pace::tls::connect(endpoint, "api.example.com", {.tls
   `rsa_pkcs1_sha256` 和 `rsa_pkcs1_sha384`，RFC 8446 允许为 TLS 1.2 服务端这样做；TLS 1.2 ServerKeyExchange 使用
   ClientHello 未提供的签名方案时以 `illegal_parameter` 失败，TLS 1.3 CertificateVerify 始终不接受 PKCS #1。
   `record_size_limit` 限制入站记录保护后的明文长度。TLS 1.3 服务端会把连续的加密握手消息合并到一条记录中，
-  前提是总长度不超过对端的限制。
+  前提是总长度不超过对端的限制，除非 `finalize_server_hello` 另行安排了记录布局。
   `certificate_compression` 包配置以逗号分隔列出要构建的 TLS 1.3 证书压缩编解码器，例如 `"brotli,zlib"` 或
   `"zlib,brotli,zstd"`。客户端提供其中全部编解码器并能解压任意一种；服务端使用列表中客户端也提供的第一个编解码器
   压缩证书。
@@ -410,6 +412,141 @@ client.finalize_client_hello = [server_public](pace::tls::client_hello_builder& 
 的组，例如 X25519。第一个 ClientHello 没有 X25519 share 的模板可以使用其 X25519MLKEM768 share 的 X25519 部分，
 即 `ephemeral_private_key(named_group::x25519_mlkem768)` 的返回值。
 
+### 定稿 ServerHello
+
+> **警告：这些钩子有意违反 RFC 8446。** 它们的用途是让服务端在线路上看起来像另一台服务器，正如 REALITY（XTLS）
+> 服务端所做的那样：它用借来的站点的 ServerHello 应答已认证的客户端，用客户端未提供的签名方案签署
+> CertificateVerify，并把记录填充到该站点的大小。普通客户端可能拒绝这样的握手，用错会削弱或破坏互通性。
+> 未设置 `finalize_server_hello` 的配置，或什么都不改的钩子，发出的字节和执行的检查与没有钩子时完全相同。
+
+`finalize_server_hello` 在 TCP 服务端每个 TLS 1.3 ServerHello 上运行：ClientHello 处理完毕、凭据已选定
+（包括 `select_identity`）之后，ServerHello 进入 transcript 并发送之前。HelloRetryRequest 不会调用它；重试之后，
+它为应答第二个 ClientHello 的 ServerHello 运行。TLS 1.2 握手从不调用它：设置 `version = protocol_version::tls13`
+即可拒绝 TLS 1.2 客户端。运行的是应答本次握手的配置中的钩子，因此虚拟主机或 `on_client_hello` 选择的配置可以为
+每条连接设置自己的钩子。设置了该钩子的 QUIC 服务端在创建时抛出 `std::invalid_argument`。钩子抛出异常时握手以
+`internal_error` 失败。`server_hello_builder`（`<pace/tls/server_hello.hpp>`）在调用期间有效；抛出
+`std::invalid_argument` 的成员函数不改变它，因此钩子可以捕获错误后继续：
+
+```cpp
+struct flight_message
+{
+    std::uint8_t type = 0;  // 8 EncryptedExtensions, 13 CertificateRequest, 11 Certificate,
+                            // 25 CompressedCertificate, 15 CertificateVerify, 20 Finished
+    std::size_t size = 0;   // with the 4-byte header; for CertificateVerify the largest it can be
+};
+
+struct flight_record
+{
+    std::size_t messages = 1;  // consecutive flight messages in this record, at least one
+    std::size_t wire_size = 0; // the record's size on the wire, header included; 0 sends it unpadded
+};
+
+class server_hello_builder
+{
+public:
+    static constexpr std::size_t record_overhead = 22; // header, inner content type and AEAD tag
+    [[nodiscard]] std::span<const std::byte> message() const noexcept;
+    [[nodiscard]] bool hello_retried() const noexcept;
+    [[nodiscard]] bool resumed() const noexcept;
+    [[nodiscard]] std::size_t max_record_size() const noexcept;
+    [[nodiscard]] std::vector<flight_message> flight() const;
+    void use_template(std::span<const std::byte> server_hello);
+    void force_signature_scheme(crypto::signature_scheme scheme);
+    void set_flight_layout(std::vector<flight_record> layout);
+    void add_padding_records(std::vector<std::size_t> after_finished, std::vector<std::size_t> after_client_finished);
+};
+```
+
+- **ServerHello。** `message()` 是将要发送的 ServerHello 握手消息，含四字节头部。`use_template(server_hello)`
+  用一个完整的 ServerHello 消息替换它，通常是借来的站点对同一个 ClientHello 的应答。PACE 保留模板的 random、
+  legacy_session_id、密码套件和扩展顺序，把自己的 key share 写进模板的 key_share 扩展，并把结果放入 transcript。
+  模板必须选择 TLS 1.3（legacy_version 为 0x0303，supported_versions 为 0x0304）和空压缩方法，回显客户端的
+  legacy_session_id，选择本服务端 `tls13_ciphers` 允许且客户端提供的密码套件，以及本服务端 `groups` 允许且客户端
+  发送了 key share 的组，其 key_exchange 长度须与本服务端该组的 share 相同（X25519 为 32 字节，X25519MLKEM768 为
+  1120，P-256 为 65，P-384 为 97）。扩展只能是 supported_versions、key_share，以及恰在 `resumed()` 时选择第 0 个
+  身份的 pre_shared_key；其他扩展、重复扩展、HelloRetryRequest 的 random 或格式错误的消息都抛出
+  `std::invalid_argument`。模板选择的组或密码套件与 PACE 的选择不同时，PACE 应答客户端该组的 share，并使用该
+  密码套件及其哈希。HelloRetryRequest 之后，组和密码套件必须保持重试时的选择；使用 PSK 时，密码套件必须保持接受
+  PSK 时的那个。服务端接受了 ECH 时，random 的最后八个字节仍承载 ECH 接受确认（RFC 9849），在钩子返回后写入。
+- **CertificateVerify 签名方案。** `force_signature_scheme(scheme)` 即使客户端的 signature_algorithms 中没有
+  `scheme`，也用它签署 CertificateVerify。该方案必须是 TLS 1.3 CertificateVerify 使用的方案（Ed25519、ECDSA P-256
+  或 P-384、RSA-PSS）且凭据支持，否则抛出 `std::invalid_argument`。设置了钩子时，只有钩子没有强制方案，才会拒绝
+  没有提供凭据所支持方案的客户端。会话恢复的握手不发送 CertificateVerify，此时调用不起作用。
+- **记录布局。** `flight()` 按顺序列出加密的首个 flight：EncryptedExtensions；完整握手时接着是可能的
+  CertificateRequest、Certificate（或 CompressedCertificate）和 CertificateVerify；最后是 Finished。除
+  CertificateVerify 给出其签名可能的最大长度外，其余大小都是精确值：ECDSA 签名长度会相差几个字节，由填充吸收。
+  Finished 的长度取决于当前密码套件的哈希，因此在 `use_template` 之后再读取 `flight()`。
+  `set_flight_layout(records)` 用这些记录发送 flight：每条记录携带接下来 `messages` 条完整消息，并用 TLS 1.3
+  记录填充补到线路上的 `wire_size` 字节；`wire_size` 为 0 时不填充。携带总长 `n` 的消息的记录至少需要
+  `n + record_overhead` 字节；`max_record_size()` 是客户端接受的最大记录，即其 record_size_limit 加 21（没有时为
+  16406）。没有消息的记录、与 flight 不符的消息数、超过 `max_record_size()` 的大小或放不下的消息都抛出
+  `std::invalid_argument`；因此超过一条记录的证书链无法安排布局。钩子返回时会再次检查布局，在布局之后设置的模板或
+  签名方案若使布局放不下，握手失败。空布局恢复 PACE 自己的合并方式。
+- **填充记录。** `add_padding_records(after_finished, after_client_finished)` 发送填充到给定线路大小的空
+  application_data 记录，每个大小在 `record_overhead` 到 `max_record_size()` 之间：第一个列表紧跟在携带服务端
+  Finished 的记录之后，使用服务端的应用密钥；第二个列表在处理完客户端的 Finished 之后、任何 NewSessionTicket
+  之后发送。客户端看到的是空的应用数据记录，PACE 和其他实现都会跳过它们（PACE 最多接受连续 32 条）。再次调用会
+  替换两个列表。
+
+握手的其余部分不变。会话票据、0-RTT、客户端证书（CertificateRequest 属于 flight）、握手后认证、KeyUpdate 和
+告警的行为与没有钩子时相同。借来的站点从不接受本服务端的 PSK，因此来自站点的模板会使恢复握手失败：REALITY 式
+服务端不设置 `tickets`。
+
+REALITY 式服务端在 `on_client_hello` 中认证客户端（例如用 [finalize_client_hello](#定稿-clienthello) 密封在
+会话 ID 中的令牌），把 ClientHello 转发给借来的站点，然后选择一个用站点的 ServerHello 和记录大小应答的配置：
+
+```cpp
+server.on_client_hello = [&](const pace::tls::client_hello& hello) {
+    if (!authenticated(hello)) {
+        return pace::tls::client_hello_action::handoff(); // relay the connection to the site
+    }
+    auto site = ask_site(hello.raw_message); // the site's ServerHello and the sizes of its encrypted records
+    pace::tls::config selected;
+    selected.identity = reality_identity;     // Ed25519, notBefore = notAfter = 0001-01-01
+    selected.finalize_server_hello = [site](pace::tls::server_hello_builder& builder) {
+        builder.use_template(site.server_hello);
+        builder.force_signature_scheme(pace::crypto::signature_scheme::ed25519);
+        if (site.records.size() == 1) {
+            builder.set_flight_layout({{builder.flight().size(), site.records[0]}}); // the site coalesced its flight
+        } else {
+            std::vector<pace::tls::flight_record> layout;
+            for (auto size : site.records) {
+                layout.push_back({1, size});
+            }
+            builder.set_flight_layout(std::move(layout));
+        }
+        builder.add_padding_records(site.ticket_records, {});
+    };
+    return pace::tls::client_hello_action::select(selected);
+};
+```
+
+### 接受 REALITY 式服务端
+
+两个客户端选项可以在不使用 `insecure_skip_verify` 的情况下接受这类服务端发送的内容：
+
+- `unoffered_signature_schemes` 列出 ClientHello 未提供、但仍接受服务端使用的 TLS 1.3 CertificateVerify 签名方案，
+  例如缺少 Ed25519 的浏览器模板遇到 REALITY 服务端时设为 `{crypto::signature_scheme::ed25519}`。Go 的 crypto/tls
+  和 uTLS 无条件接受这样的方案；PACE 需要显式启用。签名仍用证书的密钥验证，委托凭据仍决定其方案。TLS 1.3
+  CertificateVerify 不能使用的方案（PKCS #1）在创建客户端时抛出 `std::invalid_argument`。TLS 1.2 忽略该列表。
+- `verify_validity_period = false` 让 pin 或 `verify_peer` 接受不在有效期内的证书，例如 notBefore 和 notAfter
+  都是 0001-01-01 的 REALITY 证书。只跳过这一项检查：名称、密钥和签名强度、pin 或回调、OCSP 响应以及
+  CertificateVerify 签名照常检查；会话恢复此时也不受证书有效期限制（以这种方式验证的票据不会被检查有效期的配置
+  复用）。CA 证书链验证始终检查有效期，因此在没有 pin、`verify_peer` 或 `insecure_skip_verify` 时设为 `false`，
+  创建客户端或验证客户端证书的服务端时抛出 `std::invalid_argument`。服务端用 pin 或 `verify_peer` 验证客户端
+  证书时，该选项同样适用。
+
+```cpp
+pace::tls::config client;
+client.fingerprint = pace::tls::fingerprints::chrome();
+client.alpn = {"h2", "http/1.1"};
+client.server_name = "www.example.com";        // the borrowed site's name
+client.allow_empty_peer_name = true;
+client.verify_peer = verify_reality_certificate; // checks the certificate against the shared key
+client.verify_validity_period = false;
+client.unoffered_signature_schemes = {pace::crypto::signature_scheme::ed25519};
+```
+
 ## stream
 
 `tls::stream(io, config)` 持有一个新的 TCP socket，可等待 `connect(endpoint, peer_name)`。
@@ -538,6 +675,7 @@ server.accept_early_data = [&store](std::span<const std::byte> ticket_digest,
 
 同一对端名称和验证策略下，票据、证书链和 OCSP 响应均有效期间可复用已认证的证书链。
 PACE 每条连接都会重新执行 `verify_peer`。缓存证书验证失败时，客户端会放弃 PSK，继续完整握手。
+设置 `verify_validity_period = false` 时，证书链的有效期不限制会话恢复。
 
 客户端调用流的 `handshake_with_early_data(peer_name, bytes)`，在票据允许时把整个缓冲区作为 0-RTT 发送，并返回是否
 已发送全部字节且服务端接受了早期数据；返回 false 时，在握手后再发送该缓冲区。task 完成前缓冲区一直被借用。

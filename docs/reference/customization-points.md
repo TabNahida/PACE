@@ -320,6 +320,7 @@ callable with a compatible signature fits; a wrong signature fails to convert at
 | `accept_early_data` | `bool(std::span<const std::byte> ticket_digest, std::chrono::system_clock::time_point replay_until)` | server, per 0-RTT attempt |
 | `on_client_hello` | `tls::client_hello_action(const tls::client_hello&)` | TCP server, before the handshake writes |
 | `finalize_client_hello` | `void(tls::client_hello_builder&)` | TCP client, per ClientHello |
+| `finalize_server_hello` | `void(tls::server_hello_builder&)` | TCP TLS 1.3 server, per ServerHello; breaks RFC 8446 on purpose |
 | `key_log` | `void(std::string_view)` | per secret, NSS key log line |
 | `crypto::credentials::signing_callback` | `std::vector<std::byte>(crypto::signature_scheme, std::span<const std::byte>)` | per signature with an external key |
 

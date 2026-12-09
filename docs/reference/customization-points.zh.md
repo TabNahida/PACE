@@ -1,4 +1,4 @@
-<!-- source-hash: a43d77b891dd -->
+<!-- source-hash: 8bac3339c42f -->
 # 定制点
 
 [English](customization-points.md) · [参考](README.zh.md)
@@ -311,6 +311,7 @@ pace::http::router make_routes()
 | `accept_early_data` | `bool(std::span<const std::byte> ticket_digest, std::chrono::system_clock::time_point replay_until)` | 服务端，每次 0-RTT 尝试 |
 | `on_client_hello` | `tls::client_hello_action(const tls::client_hello&)` | TCP 服务端，在握手写出任何字节之前 |
 | `finalize_client_hello` | `void(tls::client_hello_builder&)` | TCP 客户端，每个 ClientHello |
+| `finalize_server_hello` | `void(tls::server_hello_builder&)` | TCP TLS 1.3 服务端，每个 ServerHello；有意违反 RFC 8446 |
 | `key_log` | `void(std::string_view)` | 每个密钥一行 NSS 密钥日志 |
 | `crypto::credentials::signing_callback` | `std::vector<std::byte>(crypto::signature_scheme, std::span<const std::byte>)` | 使用外部密钥时每次签名 |
 

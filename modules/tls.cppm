@@ -71,6 +71,8 @@ using ::pace::tls::fingerprints::safari_26_3;
 #if defined(PACE_HAS_TLS)
 export namespace pace::tls
 {
+using ::pace::tls::flight_message;
+using ::pace::tls::flight_record;
 using ::pace::tls::grease;
 using ::pace::tls::handshake13;
 using ::pace::tls::handshake_message;
@@ -81,6 +83,7 @@ using ::pace::tls::load_verify_pem;
 using ::pace::tls::protocol_version;
 using ::pace::tls::role;
 using ::pace::tls::serve_ech_frontend;
+using ::pace::tls::server_hello_builder;
 using ::pace::tls::session;
 using ::pace::tls::session_output;
 using ::pace::tls::session_ticket;

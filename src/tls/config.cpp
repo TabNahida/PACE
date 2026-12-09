@@ -89,6 +89,13 @@ void validate_client_authentication(const config& configuration)
             "TLS client authentication requires a trust store, a pin, verify_peer or insecure_skip_verify"
         );
     }
+    if ((configuration.client_auth != client_authentication::none || configuration.post_handshake_auth)
+        && !configuration.verify_validity_period && !configuration.certificate_pin && !configuration.spki_pin
+        && !configuration.verify_peer && !configuration.insecure_skip_verify)
+    {
+        // CA chain verification always checks validity: only a pin or callback can accept an expired certificate.
+        throw std::invalid_argument("verify_validity_period = false requires a pin or verify_peer");
+    }
 }
 
 void validate_server(const config& configuration)

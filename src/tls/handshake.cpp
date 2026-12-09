@@ -8,6 +8,7 @@
 #include "tls/handshake12.hpp"
 #include "tls/record.hpp"
 #include "tls/resumption.hpp"
+#include "tls/server_hello_draft.hpp"
 
 #include <algorithm>
 #include <cstdlib>
@@ -119,15 +120,7 @@ std::vector<cipher> tls13_ciphers(const config& configuration)
     return preference_list(configuration.tls13_ciphers, default_suites, "invalid TLS 1.3 cipher list");
 }
 
-constexpr std::array signatures{
-    signature_scheme::ed25519,
-    signature_scheme::ecdsa_p256_sha256,
-    signature_scheme::ecdsa_p384_sha384,
-    signature_scheme::rsa_pss_rsae_sha256,
-    signature_scheme::rsa_pss_rsae_sha384,
-    signature_scheme::rsa_pss_pss_sha256,
-    signature_scheme::rsa_pss_pss_sha384
-};
+constexpr const auto& signatures = detail::tls13_signatures;
 
 // Extension types a PACE client interprets when a server answers them. A server's answer to any other
 // extension the client sent, such as a template's trust_anchors, is ignored in EncryptedExtensions and
@@ -366,6 +359,10 @@ struct handshake13::implementation
     std::vector<std::pair<named_group, buffer>> offered_shares;
     bool cookie_echoed = false;
     std::optional<certificate_request_fields> client_request;
+    // What a server's finalize_server_hello chose: the record layout of its first flight and the sizes of the empty
+    // padded application_data records after its Finished and after the client's. Taken by session.
+    std::vector<flight_record> flight_layout;
+    std::vector<std::size_t> padding_after_finished, padding_after_client_finished;
 
     // Post-handshake client authentication over TCP (RFC 8446 section 4.6.2). `post_handshake_offered` records the
     // client's post_handshake_auth extension, sent or received. When both sides enable it, `post_handshake_base`
@@ -446,6 +443,23 @@ struct handshake13::implementation
             throw std::invalid_argument(
                 "TLS ClientHello templates and finalize_client_hello apply to TLS over TCP, not QUIC"
             );
+        }
+        if (quic_parameters && !client
+            && (configuration.finalize_server_hello
+                || std::ranges::any_of(
+                    configuration.server_names,
+                    [](const auto& host) { return host.second && host.second->finalize_server_hello; }
+                )))
+        {
+            throw std::invalid_argument("finalize_server_hello applies to TLS over TCP, not QUIC");
+        }
+        if (client
+            && !std::ranges::all_of(
+                configuration.unoffered_signature_schemes,
+                [](signature_scheme scheme) { return contains(signatures, scheme); }
+            ))
+        {
+            throw std::invalid_argument("unoffered_signature_schemes lists a scheme TLS 1.3 cannot verify");
         }
         if (client)
         {
@@ -1717,6 +1731,74 @@ struct handshake13::implementation
         return {encryption_level::initial, outer_hello};
     }
 
+    // config::finalize_server_hello. `leading` holds EncryptedExtensions and `certificate` the Certificate or
+    // CompressedCertificate of a full handshake; `request_size` is the CertificateRequest's, or zero without one.
+    void finalize_server_hello(
+        buffer& hello,
+        exchange_result& agreement,
+        named_group group,
+        const std::map<named_group, bytes>& keys,
+        const std::vector<std::uint16_t>& offered,
+        std::vector<flight_message> leading,
+        std::size_t request_size,
+        flight_message certificate,
+        bool signature_needed
+    )
+    {
+        detail::server_hello_draft draft;
+        draft.message = std::move(hello);
+        draft.session_id = session_id;
+        draft.offered_suites = offered;
+        draft.client_shares = &keys;
+        draft.suites = suites;
+        draft.groups = groups;
+        draft.suite = negotiated();
+        draft.group = group;
+        draft.agreement = std::move(agreement);
+        draft.retried = retried;
+        draft.resumed = resumed;
+        draft.record_limit = peer_limit ? peer_limit : 16385;
+        draft.identity = configuration.identity.get();
+        if (!signature_needed)
+        {
+            draft.signature = selected_signature;
+        }
+        draft.leading = std::move(leading);
+        if (request_size)
+        {
+            draft.leading.push_back({13, request_size});
+        }
+        if (!resumed)
+        {
+            draft.leading.push_back(certificate);
+            // The largest signature of the leaf's key: Ed25519's 64 bytes, a DER ECDSA signature or the RSA modulus.
+            auto leaf = crypto::detail::parse_leaf(configuration.identity->chain());
+            const auto limit = EVP_PKEY_size(X509_get0_pubkey(leaf.get()));
+            if (limit <= 0)
+            {
+                throw std::runtime_error("TLS signature size unavailable");
+            }
+            draft.verify_size = 4 + 2 + 2 + static_cast<std::size_t>(limit);
+        }
+        {
+            auto builder = draft.builder();
+            configuration.finalize_server_hello(builder);
+        }
+        // A template or a forced scheme set after the layout may have changed the flight.
+        draft.check_layout(draft.layout);
+        hello = std::move(draft.message);
+        agreement = std::move(draft.agreement);
+        suite = draft.suite;
+        if (!draft.signature)
+        {
+            reject("no common TLS signature_scheme scheme", wire::alert_description::handshake_failure);
+        }
+        selected_signature = *draft.signature;
+        flight_layout = std::move(draft.layout);
+        padding_after_finished = std::move(draft.after_finished);
+        padding_after_client_finished = std::move(draft.after_client_finished);
+    }
+
     flight accept_hello(reader& hello, bytes message)
     {
         if (!retried)
@@ -2069,6 +2151,8 @@ struct handshake13::implementation
         }
         received_sni = sni;
         choose_psk(offer, message, dhe);
+        // Without a common scheme, finalize_server_hello may still force one.
+        bool signature_needed = false;
         if (!resumed)
         {
             // An iterator: MSVC's array iterators are not pointers.
@@ -2080,9 +2164,16 @@ struct handshake13::implementation
             );
             if (scheme == signatures.end())
             {
-                reject("no common TLS signature_scheme scheme", wire::alert_description::handshake_failure);
+                if (!configuration.finalize_server_hello)
+                {
+                    reject("no common TLS signature_scheme scheme", wire::alert_description::handshake_failure);
+                }
+                signature_needed = true;
             }
-            selected_signature = *scheme;
+            else
+            {
+                selected_signature = *scheme;
+            }
         }
         auto agreement = with_peer_share([&] { return key_exchange::accept(*g, keys.at(*g)); });
         record(message);
@@ -2104,14 +2195,8 @@ struct handshake13::implementation
             extension(ext, 41, buffer_of(0, 0));
         }
         vector(body, 2, ext);
-        if (ech_inner)
-        {
-            confirm_server_hello(body, 2 + 24, false);
-        }
-        flight result;
-        result.push_back(emit(encryption_level::initial, 2, body));
-        handshake_keys(std::move(agreement.secret));
 
+        // The encrypted flight before CertificateVerify, which does not depend on the ServerHello.
         ext.clear();
         if (peer_limit)
         {
@@ -2149,9 +2234,11 @@ struct handshake13::implementation
             }
             extension(ext, 57, *quic_parameters);
         }
-        body.clear();
-        vector(body, 2, ext);
-        result.push_back(emit(encryption_level::handshake, 8, body));
+        buffer extensions_body;
+        vector(extensions_body, 2, ext);
+        std::optional<buffer> request_body;
+        std::uint8_t certificate_type = 11;
+        buffer certificate_body;
         if (!resumed)
         {
             if (requests_client_certificate(configuration))
@@ -2159,9 +2246,8 @@ struct handshake13::implementation
                 buffer request_extensions;
                 algorithm_extension(request_extensions, 13, signatures);
                 certificate_signature_extension(request_extensions);
-                body = {std::byte{0}}; // The initial handshake uses an empty request context.
-                vector(body, 2, request_extensions);
-                result.push_back(emit(encryption_level::handshake, 13, body));
+                request_body = buffer{std::byte{0}}; // The initial handshake uses an empty request context.
+                vector(*request_body, 2, request_extensions);
             }
             buffer chain;
             for (const auto& cert : configuration.identity->chain())
@@ -2177,18 +2263,47 @@ struct handshake13::implementation
                 }
                 vector(chain, 2, cert_ext);
             }
-            body = {std::byte{0}};
-            vector(body, 3, chain);
+            certificate_body = {std::byte{0}};
+            vector(certificate_body, 3, chain);
             if (compress_certificate)
             {
-                result.push_back(
-                    emit(encryption_level::handshake, 25, cached_compressed_certificate(*compress_certificate, body))
-                );
+                certificate_type = 25;
+                certificate_body = cached_compressed_certificate(*compress_certificate, certificate_body);
             }
-            else
+        }
+
+        if (configuration.finalize_server_hello)
+        {
+            auto hello = framed(2, body);
+            finalize_server_hello(
+                hello,
+                agreement,
+                *g,
+                keys,
+                offered,
+                {{8, 4 + extensions_body.size()}},
+                request_body ? 4 + request_body->size() : 0,
+                {certificate_type, 4 + certificate_body.size()},
+                signature_needed
+            );
+            body.assign(hello.begin() + 4, hello.end());
+        }
+        if (ech_inner)
+        {
+            confirm_server_hello(body, 2 + 24, false);
+        }
+        flight result;
+        result.push_back(emit(encryption_level::initial, 2, body));
+        handshake_keys(std::move(agreement.secret));
+
+        result.push_back(emit(encryption_level::handshake, 8, extensions_body));
+        if (!resumed)
+        {
+            if (request_body)
             {
-                result.push_back(emit(encryption_level::handshake, 11, body));
+                result.push_back(emit(encryption_level::handshake, 13, *request_body));
             }
+            result.push_back(emit(encryption_level::handshake, certificate_type, certificate_body));
             body.clear();
             integer(body, 2, static_cast<std::uint16_t>(selected_signature));
             vector(body, 2, configuration.identity->sign(selected_signature, signed_message(false)));
@@ -2858,7 +2973,8 @@ struct handshake13::implementation
             // client offered in delegated_credentials.
             if (client_side
                 && (peer_delegation ? static_cast<std::uint16_t>(scheme) != peer_delegation->scheme
-                                    : !contains(offered_signatures, static_cast<std::uint16_t>(scheme))))
+                                    : !contains(offered_signatures, static_cast<std::uint16_t>(scheme))
+                                          && !contains(configuration.unoffered_signature_schemes, scheme)))
             {
                 reject("unoffered TLS CertificateVerify scheme", wire::alert_description::illegal_parameter);
             }
@@ -3183,6 +3299,23 @@ bool handshake13::client_certificate_pending() const noexcept
 bool handshake13::client_certificate_answer_started() const noexcept
 {
     return impl_ && impl_->post_handshake && impl_->post_handshake->next != post_handshake_exchange::step::certificate;
+}
+
+std::vector<flight_record> handshake13::take_flight_layout() noexcept
+{
+    return impl_ ? std::exchange(impl_->flight_layout, {}) : std::vector<flight_record>{};
+}
+
+std::vector<std::size_t> handshake13::take_padding_records(bool after_client_finished) noexcept
+{
+    if (!impl_)
+    {
+        return {};
+    }
+    return std::exchange(
+        after_client_finished ? impl_->padding_after_client_finished : impl_->padding_after_finished,
+        {}
+    );
 }
 
 bool handshake13::peer_verified() const noexcept

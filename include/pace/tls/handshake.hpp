@@ -6,6 +6,7 @@
 #include <pace/tls/client_hello.hpp>
 #include <pace/tls/ech.hpp>
 #include <pace/tls/fingerprint.hpp>
+#include <pace/tls/server_hello.hpp>
 #include <pace/tls/ticket.hpp>
 
 #include <filesystem>
@@ -182,6 +183,24 @@ struct config
     /// throws std::invalid_argument. Ignored over QUIC (RFC 9001 section 4.4). Never used on an HTTP/2 connection
     /// (RFC 8740): a client that negotiated h2 fails on a post-handshake CertificateRequest.
     bool post_handshake_auth = false;
+    /// TLS 1.3 servers over TCP only. Called for each ServerHello (not a HelloRetryRequest) after the ClientHello
+    /// is processed and the credentials are chosen, and before the ServerHello enters the transcript and is sent.
+    /// The builder can replace the ServerHello with a template, force the CertificateVerify scheme and lay out and
+    /// pad the encrypted records, as a REALITY-style server does. These changes break RFC 8446 on purpose; see the
+    /// TLS reference. Unset, the server sends what it always has. A QUIC server throws std::invalid_argument when it
+    /// is created; a TLS 1.2 handshake does not call it. An exception fails the handshake with internal_error.
+    std::function<void(server_hello_builder&)> finalize_server_hello{};
+    /// TLS 1.3 clients only. CertificateVerify signature schemes accepted from a server although the ClientHello
+    /// did not offer them, such as ed25519 from a REALITY-style server answering a browser template. The signature
+    /// is still verified with the certificate's key. A scheme TLS 1.3 CertificateVerify cannot use throws
+    /// std::invalid_argument when the client is created.
+    std::vector<crypto::signature_scheme> unoffered_signature_schemes{};
+    /// Whether a pin or verify_peer also requires the peer's certificates to be within their validity period.
+    /// False skips only that check, for a certificate such as a REALITY server's, whose notBefore and notAfter are
+    /// 0001-01-01; names, signatures and key strength are still checked. CA chain verification always checks
+    /// validity: false without a pin, verify_peer or insecure_skip_verify throws std::invalid_argument when a
+    /// configuration that verifies peers is used.
+    bool verify_validity_period = true;
 };
 
 /// Add a retained virtual host. Exact DNS names win over the longest matching wildcard suffix.
@@ -278,6 +297,11 @@ private:
     );
     [[nodiscard]] bool client_certificate_pending() const noexcept;
     [[nodiscard]] bool client_certificate_answer_started() const noexcept;
+    // What a server's config::finalize_server_hello chose for its records, taken once by session: the layout of
+    // the encrypted first flight (empty for PACE's own) and the wire sizes of the padding records sent after the
+    // server's Finished or after the client's.
+    [[nodiscard]] std::vector<flight_record> take_flight_layout() noexcept;
+    [[nodiscard]] std::vector<std::size_t> take_padding_records(bool after_client_finished) noexcept;
     struct implementation;
     explicit handshake13(std::unique_ptr<implementation> state);
     std::unique_ptr<implementation> impl_;

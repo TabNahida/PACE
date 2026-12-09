@@ -302,10 +302,72 @@ struct session::implementation
         }
     }
 
+    // Empty application_data records padded to `sizes` on the wire, under the current write keys.
+    void padding_records(buffer& outbound, const std::vector<std::size_t>& sizes)
+    {
+        for (auto size : sizes)
+        {
+            write.protection()
+                .append_sealed(outbound, content_type::application, {}, size - server_hello_builder::record_overhead);
+        }
+    }
+
+    // A server's encrypted first flight in the records that its finalize_server_hello laid out.
+    void emit_layout(buffer& outbound, std::span<handshake_message>& flight, const std::vector<flight_record>& layout)
+    {
+        for (const auto& entry : layout)
+        {
+            if (entry.messages > flight.size())
+            {
+                throw std::logic_error("TLS flight layout does not match the flight");
+            }
+            buffer plaintext;
+            for (const auto& message : flight.first(entry.messages))
+            {
+                if (message.level != encryption_level::handshake)
+                {
+                    throw std::logic_error("TLS flight layout does not match the flight");
+                }
+                append(plaintext, message.data);
+            }
+            const auto last = flight[entry.messages - 1].data.front();
+            flight = flight.subspan(entry.messages);
+            const auto size = plaintext.size() + server_hello_builder::record_overhead;
+            if (entry.wire_size && size > entry.wire_size)
+            {
+                // A signing callback returned a longer signature than the key allows.
+                throw std::logic_error("TLS handshake messages do not fit their flight record");
+            }
+            write.protection().append_sealed(
+                outbound,
+                content_type::handshake,
+                plaintext,
+                entry.wire_size ? entry.wire_size - size : 0
+            );
+            if (last == std::byte{20})
+            {
+                write.install(tls13(), encryption_level::application);
+                padding_records(outbound, tls13().take_padding_records(false));
+            }
+        }
+        if (!flight.empty())
+        {
+            throw std::logic_error("TLS flight layout does not match the flight");
+        }
+    }
+
     void emit_flight(buffer& outbound, std::span<handshake_message> flight)
     {
         while (!flight.empty())
         {
+            if (!client_side && flight.front().level == encryption_level::handshake)
+            {
+                if (auto layout = tls13().take_flight_layout(); !layout.empty())
+                {
+                    emit_layout(outbound, flight, layout);
+                    return;
+                }
+            }
             auto& first = flight.front();
             auto type = first.data.front();
             flight = flight.subspan(1);
@@ -326,6 +388,7 @@ struct session::implementation
             if (!client_side && first.level == encryption_level::handshake && type == std::byte{20})
             {
                 write.install(tls13(), encryption_level::application);
+                padding_records(outbound, tls13().take_padding_records(false));
             }
             if (!client_side && first.level == encryption_level::initial && type == std::byte{2})
             {
@@ -603,6 +666,10 @@ struct session::implementation
                 if (client_side)
                 {
                     write.install(*engine, encryption_level::application);
+                }
+                else
+                {
+                    padding_records(outbound, tls13().take_padding_records(true));
                 }
                 early_write.reset();
             }

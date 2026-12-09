@@ -919,6 +919,14 @@
           "requires": "PACE_HAS_TLS"
         },
         {
+          "name": "pace::tls::flight_message",
+          "requires": "PACE_HAS_TLS"
+        },
+        {
+          "name": "pace::tls::flight_record",
+          "requires": "PACE_HAS_TLS"
+        },
+        {
           "name": "pace::tls::grease",
           "requires": "PACE_HAS_TLS"
         },
@@ -956,6 +964,10 @@
         },
         {
           "name": "pace::tls::serve_ech_frontend",
+          "requires": "PACE_HAS_TLS"
+        },
+        {
+          "name": "pace::tls::server_hello_builder",
           "requires": "PACE_HAS_TLS"
         },
         {

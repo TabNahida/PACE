@@ -15,6 +15,7 @@ crypto library. The optional named modules are `pace.tls` and `pace.crypto`.
 | `<pace/tls/session.hpp>` | `session`, `detached_session` |
 | `<pace/tls/client_hello.hpp>` | `client_hello`, `client_hello_key_share`, `parse_client_hello` |
 | `<pace/tls/fingerprint.hpp>` | `client_hello_template`, `client_hello_extension`, `extension_type`, `fingerprints` |
+| `<pace/tls/server_hello.hpp>` | `server_hello_builder`, `flight_message`, `flight_record` |
 | `<pace/tls/ticket.hpp>` | `session_ticket`, `ticket_keys` |
 | `<pace/tls/ech.hpp>` | `ech_key`, `ech_config_list`, `ech_frontend`, `ech_retry_error` |
 | `<pace/tls/ech_split.hpp>` | `serve_ech_frontend`, `ech_route` |
@@ -52,7 +53,9 @@ auto connection = co_await pace::tls::connect(endpoint, "api.example.com", {.tls
   session or handshake is created. Pins are SHA-256 digests of the leaf certificate DER or its DER
   SubjectPublicKeyInfo; `crypto::spki_sha256(certificate)` computes the `spki_pin` value.
   `verify_peer` receives the peer-supplied DER chain, leaf first. Returning false or throwing rejects the peer.
-  Pins and callbacks still check any supplied DNS name or IP address, and the leaf certificate's validity period.
+  Pins and callbacks still check any supplied DNS name or IP address, and the leaf certificate's validity period;
+  `verify_validity_period = false` skips only the validity check (see
+  [Accepting a REALITY-style server](#accepting-a-reality-style-server)).
   A name is matched against the certificate's subject alternative names only, never the subject's common name,
   and a wildcard stands for one whole leftmost label. A peer name that starts with a dot throws
   `std::invalid_argument` when the client is created, under every policy.
@@ -89,7 +92,8 @@ auto connection = co_await pace::tls::connect(endpoint, "api.example.com", {.tls
   `rsa_pkcs1_sha256` and `rsa_pkcs1_sha384` in signature_algorithms, as RFC 8446 permits for TLS 1.2 servers; a TLS
   1.2 ServerKeyExchange signed with a scheme the ClientHello did not offer fails with `illegal_parameter`, and TLS 1.3
   CertificateVerify never accepts PKCS #1. `record_size_limit` bounds incoming protected plaintext. A TLS 1.3 server packs consecutive
-  encrypted handshake messages into one record when they fit the peer’s limit. The `certificate_compression` package config lists the TLS 1.3 certificate compression codecs to
+  encrypted handshake messages into one record when they fit the peer’s limit, unless `finalize_server_hello` lays
+  them out. The `certificate_compression` package config lists the TLS 1.3 certificate compression codecs to
   build, separated by commas, for example `"brotli,zlib"` or `"zlib,brotli,zstd"`. Clients offer all of them and
   decode any of them; servers compress with the first listed codec that the client offers.
 - **Diagnostics.** `key_log` receives NSS-format lines without a trailing newline. These contain connection
@@ -459,6 +463,158 @@ therefore accept a group that the client's first ClientHello shares, such as X25
 ClientHello has no X25519 share can use the X25519 component of its X25519MLKEM768 share, which
 `ephemeral_private_key(named_group::x25519_mlkem768)` returns.
 
+### Finalizing the ServerHello
+
+> **Warning: these hooks break RFC 8446 on purpose.** They exist so that a server can look like another one on the
+> wire, as a REALITY (XTLS) server does: it answers an authenticated client with a borrowed site's ServerHello, signs
+> CertificateVerify with a scheme the client did not offer and pads its records to the site's sizes. Ordinary
+> clients may reject such a handshake, and a mistake here weakens or breaks interoperability. A configuration
+> without `finalize_server_hello`, or a hook that changes nothing, sends the same bytes and runs the same checks as
+> without it.
+
+`finalize_server_hello` runs on a TCP server for each TLS 1.3 ServerHello, after the ClientHello is processed and
+the credentials are chosen (`select_identity` included), and before the ServerHello enters the transcript and goes
+on the wire. It is not called for a HelloRetryRequest; after one, it runs for the ServerHello that answers the
+second ClientHello. A TLS 1.2 handshake never calls it: set `version = protocol_version::tls13` to refuse TLS 1.2
+clients. The hook of the configuration that answers the handshake runs, so a virtual host or a configuration that
+`on_client_hello` selects can set its own for each connection. A QUIC server with the hook throws
+`std::invalid_argument` when it is created. An exception from the hook fails the handshake with `internal_error`.
+The `server_hello_builder` (`<pace/tls/server_hello.hpp>`) is valid during the call; each member that throws
+`std::invalid_argument` leaves it unchanged, so the hook may catch the error and go on:
+
+```cpp
+struct flight_message
+{
+    std::uint8_t type = 0;  // 8 EncryptedExtensions, 13 CertificateRequest, 11 Certificate,
+                            // 25 CompressedCertificate, 15 CertificateVerify, 20 Finished
+    std::size_t size = 0;   // with the 4-byte header; for CertificateVerify the largest it can be
+};
+
+struct flight_record
+{
+    std::size_t messages = 1;  // consecutive flight messages in this record, at least one
+    std::size_t wire_size = 0; // the record's size on the wire, header included; 0 sends it unpadded
+};
+
+class server_hello_builder
+{
+public:
+    static constexpr std::size_t record_overhead = 22; // header, inner content type and AEAD tag
+    [[nodiscard]] std::span<const std::byte> message() const noexcept;
+    [[nodiscard]] bool hello_retried() const noexcept;
+    [[nodiscard]] bool resumed() const noexcept;
+    [[nodiscard]] std::size_t max_record_size() const noexcept;
+    [[nodiscard]] std::vector<flight_message> flight() const;
+    void use_template(std::span<const std::byte> server_hello);
+    void force_signature_scheme(crypto::signature_scheme scheme);
+    void set_flight_layout(std::vector<flight_record> layout);
+    void add_padding_records(std::vector<std::size_t> after_finished, std::vector<std::size_t> after_client_finished);
+};
+```
+
+- **The ServerHello.** `message()` is the ServerHello handshake message, with its four-byte header, as it will be
+  sent. `use_template(server_hello)` replaces it with a complete ServerHello message, typically the borrowed site's
+  answer to this very ClientHello. PACE keeps the template's random, legacy_session_id, cipher suite and extension
+  order, writes its own key share into the template's key_share extension, and puts the result in the transcript.
+  The template must select TLS 1.3 (legacy_version 0x0303 and supported_versions 0x0304) and the null compression
+  method, echo the client's legacy_session_id, select a cipher suite that this server's `tls13_ciphers` allows and
+  the client offered, and a group that this server's `groups` allows and for which the client sent a key share,
+  with a key_exchange as long as this server's share for that group (32 bytes for X25519, 1120 for
+  X25519MLKEM768, 65 for P-256, 97 for P-384). Its only extensions may be supported_versions, key_share and, exactly
+  when `resumed()`, pre_shared_key selecting identity 0; anything else, a duplicate extension, the
+  HelloRetryRequest random or a malformed message throws `std::invalid_argument`. When the template selects
+  another group or cipher suite than PACE chose, PACE answers the client's share for that group and uses that
+  suite and its hash. After a HelloRetryRequest the group and the suite must stay the retry's, and with a PSK the
+  suite must stay the one the PSK was accepted for. When the server accepted ECH, the last eight bytes of the
+  random still carry the ECH acceptance confirmation (RFC 9849), written after the hook returns.
+- **The CertificateVerify scheme.** `force_signature_scheme(scheme)` signs CertificateVerify with `scheme` even if
+  the client's signature_algorithms lacks it. The scheme must be one TLS 1.3 CertificateVerify uses (Ed25519,
+  ECDSA P-256 or P-384, RSA-PSS) and one the credentials support, or it throws `std::invalid_argument`. With the
+  hook set, a client that offers no scheme the credentials support is refused only if the hook does not force one.
+  A resumed handshake sends no CertificateVerify, so the call then has no effect.
+- **The record layout.** `flight()` lists the encrypted first flight in order: EncryptedExtensions, then for a full
+  handshake any CertificateRequest, the Certificate (or CompressedCertificate) and CertificateVerify, and Finished.
+  Sizes are exact except for CertificateVerify, which is the largest its signature can be: an ECDSA signature
+  varies by a few bytes, and padding absorbs the difference. Finished follows the current cipher suite's hash, so
+  read `flight()` after `use_template`. `set_flight_layout(records)` sends the flight in these records: each
+  carries the next `messages` whole messages, padded with TLS 1.3 record padding to `wire_size` bytes on the
+  wire, or unpadded when `wire_size` is 0. A record carrying messages of total size `n` needs at least
+  `n + record_overhead` bytes; `max_record_size()` is the largest record the client accepts, its record_size_limit
+  plus 21 (16406 without one). A record without messages, a message count other than the flight's, a size above
+  `max_record_size()` or messages that do not fit throw `std::invalid_argument`; so a certificate chain larger than
+  one record cannot be laid out. The layout is checked again when the hook returns, and a template or scheme set
+  after it that no longer fits fails the handshake. An empty layout restores PACE's packing.
+- **Padding records.** `add_padding_records(after_finished, after_client_finished)` sends empty application_data
+  records padded to the given wire sizes, each from `record_overhead` to `max_record_size()`: the first list right
+  after the record with the server's Finished, under the server's application keys, and the second once the
+  client's Finished is processed, after any NewSessionTicket. Clients see empty application records, which PACE
+  and other stacks skip (PACE accepts up to 32 in a row). A later call replaces both lists.
+
+The rest of the handshake is unchanged. Session tickets, 0-RTT, client certificates (the CertificateRequest is part
+of the flight), post-handshake authentication, KeyUpdate and alerts work as without the hook. A borrowed site never
+accepts this server's PSK, so a template from one fails a resumed handshake: REALITY-style servers leave `tickets`
+unset.
+
+A REALITY-style server authenticates the client in `on_client_hello` (for example from the session ID token that
+[finalize_client_hello](#finalizing-the-clienthello) sealed), forwards the ClientHello to the borrowed site, and
+selects a configuration that answers with the site's ServerHello and record sizes:
+
+```cpp
+server.on_client_hello = [&](const pace::tls::client_hello& hello) {
+    if (!authenticated(hello)) {
+        return pace::tls::client_hello_action::handoff(); // relay the connection to the site
+    }
+    auto site = ask_site(hello.raw_message); // the site's ServerHello and the sizes of its encrypted records
+    pace::tls::config selected;
+    selected.identity = reality_identity;     // Ed25519, notBefore = notAfter = 0001-01-01
+    selected.finalize_server_hello = [site](pace::tls::server_hello_builder& builder) {
+        builder.use_template(site.server_hello);
+        builder.force_signature_scheme(pace::crypto::signature_scheme::ed25519);
+        if (site.records.size() == 1) {
+            builder.set_flight_layout({{builder.flight().size(), site.records[0]}}); // the site coalesced its flight
+        } else {
+            std::vector<pace::tls::flight_record> layout;
+            for (auto size : site.records) {
+                layout.push_back({1, size});
+            }
+            builder.set_flight_layout(std::move(layout));
+        }
+        builder.add_padding_records(site.ticket_records, {});
+    };
+    return pace::tls::client_hello_action::select(selected);
+};
+```
+
+### Accepting a REALITY-style server
+
+Two client options accept what such a server sends, without `insecure_skip_verify`:
+
+- `unoffered_signature_schemes` lists TLS 1.3 CertificateVerify schemes accepted from the server although the
+  ClientHello did not offer them, such as `{crypto::signature_scheme::ed25519}` when a browser template that lacks
+  Ed25519 meets a REALITY server. Go's crypto/tls and uTLS accept such a scheme anyway; PACE requires this opt-in.
+  The signature is still verified with the certificate's key, and a delegated credential still dictates its scheme.
+  A scheme TLS 1.3 CertificateVerify cannot use (PKCS #1) throws `std::invalid_argument` when the client is
+  created. TLS 1.2 ignores the list.
+- `verify_validity_period = false` lets a pin or `verify_peer` accept certificates outside their validity period,
+  such as a REALITY certificate whose notBefore and notAfter are both 0001-01-01. Only that check is skipped:
+  names, key and signature strength, the pin or callback, OCSP staples and the CertificateVerify signature are
+  still checked, and resumption is then not bounded by the certificates' validity (a ticket verified this way is
+  not reused by a configuration that checks validity). CA chain verification always checks validity, so
+  `false` without a pin, `verify_peer` or `insecure_skip_verify` throws `std::invalid_argument` when a client is
+  created, or a server that verifies client certificates. The option applies the same way to a server verifying
+  client certificates with a pin or `verify_peer`.
+
+```cpp
+pace::tls::config client;
+client.fingerprint = pace::tls::fingerprints::chrome();
+client.alpn = {"h2", "http/1.1"};
+client.server_name = "www.example.com";        // the borrowed site's name
+client.allow_empty_peer_name = true;
+client.verify_peer = verify_reality_certificate; // checks the certificate against the shared key
+client.verify_validity_period = false;
+client.unoffered_signature_schemes = {pace::crypto::signature_scheme::ed25519};
+```
+
 ## Stream
 
 `tls::stream(io, config)` owns a new TCP socket. Await `connect(endpoint, peer_name)`. For an accepted or
@@ -607,7 +763,8 @@ server.accept_early_data = [&store](std::span<const std::byte> ticket_digest,
 
 Resumption reuses an authenticated chain while the ticket, chain validity and OCSP freshness remain current
 under the same name and verification policy. PACE reruns `verify_peer` on each connection. If the cached
-certificate fails verification, the client drops the PSK and proceeds with a full handshake.
+certificate fails verification, the client drops the PSK and proceeds with a full handshake. With
+`verify_validity_period = false`, chain validity does not limit resumption.
 
 On a client, the stream's `handshake_with_early_data(peer_name, bytes)` offers the whole buffer as 0-RTT when a
 ticket permits it and reports whether it sent the entire buffer and the server accepted it; on false, send the

@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- A TLS 1.3 server can be built as a REALITY-style server (#55). `tls::config::finalize_server_hello` runs on a TCP
+  server before each ServerHello (not a HelloRetryRequest) is sent, with a `tls::server_hello_builder`:
+  `use_template(server_hello)` sends another server's ServerHello byte for byte with this server's key share written
+  into it, after checking that it selects TLS 1.3, a cipher suite and group this server can run with the ClientHello,
+  the client's session ID and only extensions PACE honours; `force_signature_scheme(scheme)` signs CertificateVerify
+  with a scheme the client did not offer; `set_flight_layout({flight_record...})` puts the encrypted first flight in
+  records padded to given wire sizes, sized from `flight()` and `max_record_size()`; `add_padding_records(after_finished,
+  after_client_finished)` adds empty padded application_data records. These break RFC 8446 on purpose and are
+  opt-in: without the hook the server sends what it did before. QUIC servers refuse the hook. On the client,
+  `config::unoffered_signature_schemes` accepts such a CertificateVerify scheme, and `config::verify_validity_period =
+  false` lets a pin or `verify_peer` accept a certificate outside its validity period (such as a REALITY
+  certificate dated 0001-01-01) while still checking everything else; CA verification always checks validity.
 - The SOCKS5 server comes apart for inbounds that route sessions themselves. `proxy::accept_request(tcp::stream,
   pre_read, auth, options)` (and an `any_stream` overload) negotiates and authenticates, reads the command within the
   handshake bounds and returns a `proxy::server_request`: the control stream, the command, the target exactly as sent,

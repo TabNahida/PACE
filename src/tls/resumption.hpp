@@ -169,7 +169,7 @@ struct ticket_verification
         const crypto::trust_store* store;
         std::uint64_t version;
         std::optional<std::array<std::byte, 32>> certificate_pin, spki_pin;
-        bool insecure, ocsp;
+        bool insecure, ocsp, validity;
 
         explicit policy(const config& cfg)
             : trust(cfg.trust)
@@ -179,6 +179,7 @@ struct ticket_verification
             , spki_pin(cfg.spki_pin)
             , insecure(cfg.insecure_skip_verify)
             , ocsp(cfg.request_ocsp)
+            , validity(cfg.verify_validity_period)
         {
         }
 
@@ -186,7 +187,7 @@ struct ticket_verification
         {
             return store == other.store && !trust.owner_before(other.trust) && !other.trust.owner_before(trust)
                    && version == other.version && certificate_pin == other.certificate_pin && spki_pin == other.spki_pin
-                   && insecure == other.insecure && ocsp == other.ocsp;
+                   && insecure == other.insecure && ocsp == other.ocsp && validity == other.validity;
         }
     };
 
