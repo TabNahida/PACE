@@ -146,7 +146,14 @@ struct server_udp_association::state
     // Receives a value once the association has ended.
     channel<int> ended;
 
-    state(stream&& conn, udp::socket&& relay, std::vector<std::string>&& clients, const address& request, bool whole)
+    state(
+        stream&& conn,
+        udp::socket&& relay,
+        std::vector<std::string>&& clients,
+        const address& request,
+        const tcp::endpoint& peer,
+        bool whole
+    )
         : control(std::move(conn))
         , socket(std::move(relay))
         , sources(std::move(clients))
@@ -158,7 +165,14 @@ struct server_udp_association::state
         auto host = normalize_host(request.host);
         if (request.port && numeric(host) && !wildcard(host))
         {
-            declared = udp::endpoint{.address = std::move(host), .port = request.port};
+            // A SOCKS address carries no IPv6 scope: a declared link-local address is on the control connection's link.
+            const auto ip = parse_ip(host);
+            const bool link_local = ip.family == AF_INET6 && ip.bytes[0] == 0xfe && (ip.bytes[1] & 0xc0U) == 0x80;
+            declared = udp::endpoint{
+                .address = std::move(host),
+                .port = request.port,
+                .scope_id = link_local ? peer.scope_id : 0U
+            };
         }
     }
 
@@ -345,6 +359,7 @@ task<server_udp_association> detail::server_udp_access::open(
                 std::move(*relay),
                 std::move(sources),
                 request.target,
+                request.source,
                 options.reassemble
             )
         );
@@ -383,7 +398,7 @@ task<client_datagram> server_udp_association::receive()
     return state::receive(state_);
 }
 
-bool server_udp_association::accept(const udp::endpoint& sender)
+bool server_udp_association::accept_client(const udp::endpoint& source)
 {
     if (!state_)
     {
@@ -392,13 +407,13 @@ bool server_udp_association::accept(const udp::endpoint& sender)
     auto& shared = *state_;
     if (shared.client)
     {
-        return same_sender(shared.client, sender);
+        return same_sender(shared.client, source);
     }
-    if (!shared.admits(sender))
+    if (!shared.admits(source))
     {
         return false;
     }
-    shared.client = sender;
+    shared.client = source;
     return true;
 }
 
@@ -414,7 +429,7 @@ std::optional<udp::endpoint> server_udp_association::client_endpoint() const
 task<received_datagram<address>> server_udp_association::receive_from(std::span<std::byte> buffer)
 {
     auto item = co_await receive();
-    (void)accept(item.sender);
+    (void)accept_client(item.source);
     const auto size = std::min(buffer.size(), item.data.size());
     std::copy_n(item.data.begin(), size, buffer.begin());
     co_return received_datagram<address>{size, std::move(item.target), size < item.data.size()};
@@ -437,7 +452,7 @@ task<std::size_t> server_udp_association::send_to(std::span<const std::byte> byt
     {
         throw std::system_error(
             std::make_error_code(std::errc::not_connected),
-            "the SOCKS5 UDP client endpoint is not known yet: accept() a datagram's sender first"
+            "the SOCKS5 UDP client endpoint is not known yet: accept_client() a datagram's source first"
         );
     }
     const auto packets =

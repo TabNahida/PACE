@@ -247,16 +247,16 @@ struct client_datagram
     /// The destination the client named, as sent.
     address target{};
     std::vector<std::byte> data{};
-    /// The client endpoint it came from; accept() it to fix the association's client.
-    udp::endpoint sender{};
+    /// The client endpoint it came from; accept_client() it to fix the association's client.
+    udp::endpoint source{};
 };
 
 /// The relay of an accepted UDP ASSOCIATE request, as a datagram source and sink for an application that forwards
 /// the datagrams itself. It owns the control connection and the relay socket. Datagrams are accepted only from the
 /// client: the request's source address (or the address it declared) and its declared port, if not zero. Within
 /// that, the client's endpoint is the one the request declared when that is an IP literal with a port (RFC 1928);
-/// otherwise the application fixes it with accept(), usually for the sender of the first datagram its policy lets
-/// through, so that a neighbour behind the same address cannot take the association over with a datagram the
+/// otherwise the application fixes it with accept_client(), usually for the source of the first datagram its policy
+/// lets through, so that a neighbour behind the same address cannot take the association over with a datagram the
 /// application drops. Once fixed, datagrams from other endpoints are dropped. GSS-API protection negotiated on the
 /// control connection is removed and applied. The association ends when either end of the control connection closes
 /// or close() is called: pending and later receive() calls then throw std::system_error(operation_canceled).
@@ -278,20 +278,22 @@ public:
     server_udp_association& operator=(const server_udp_association&) = delete;
 
     /// The next complete datagram from the client, with its destination and sender. Malformed packets and packets
-    /// from other senders are dropped. It does not fix the client's endpoint; see accept(). One receive may be
+    /// from other senders are dropped. It does not fix the client's endpoint; see accept_client(). One receive may be
     /// outstanding.
     task<client_datagram> receive();
-    /// Fixes the client's endpoint to `sender`, normally that of a datagram the application forwarded. Returns false,
+    /// Fixes the client's endpoint to `source`, normally that of a datagram the application forwarded. Returns false,
     /// changing nothing, for an endpoint the filter does not admit or when another one is already fixed.
-    bool accept(const udp::endpoint& sender);
-    /// The endpoint send_to() reaches: the accepted one, or the declared one; empty while neither is known.
+    bool accept_client(const udp::endpoint& source);
+    /// The endpoint send_to() reaches: the accepted one, or the declared one; empty while neither is known. A declared
+    /// IPv6 link-local address takes the scope of `request.source`. A declared endpoint is the authenticated client's
+    /// choice, so it also chooses where datagrams the application sends unsolicited go (RFC 1928's intent).
     [[nodiscard]] std::optional<udp::endpoint> client_endpoint() const;
     /// receive() into `buffer`, borrowed until completion: the payload's size, its destination as `sender`, and
     /// whether it was larger than `buffer` (the rest is discarded). As a relay without a policy of its own would, it
-    /// accept()s the sender of each datagram it returns, so the first one fixes the client's endpoint.
+    /// accept_client()s the source of each datagram it returns, so the first one fixes the client's endpoint.
     task<received_datagram<address>> receive_from(std::span<std::byte> buffer);
     /// Sends `bytes` to the client as a datagram from `peer`, and returns its size. Any number of sends may be
-    /// outstanding; they leave in the order they were called. While client_endpoint() is empty it throws
+    /// outstanding; they leave in the order they start. While client_endpoint() is empty it throws
     /// std::system_error(not_connected). A payload that does not fit one packet is fragmented.
     task<std::size_t> send_to(std::span<const std::byte> bytes, address peer);
     /// The relay socket's address, as sent in the reply.

@@ -1,4 +1,4 @@
-<!-- source-hash: 7c8982f12670 -->
+<!-- source-hash: d30eb857990e -->
 # SOCKS5 与出站代理链
 
 [English](README.md) · [参考手册](../README.zh.md) · [客户端与服务端教程](../../tutorial/15-socks5.zh.md)
@@ -328,7 +328,7 @@ struct client_datagram
 {
     address target;          // 客户端指定的原样目的地
     std::vector<std::byte> data;
-    udp::endpoint sender;    // 数据报来自的客户端端点
+    udp::endpoint source;    // 数据报来自的客户端端点
 };
 
 class server_udp_association
@@ -336,7 +336,7 @@ class server_udp_association
 public:
     static task<server_udp_association> open(server_request& request, udp_relay_options options = {});
     task<client_datagram> receive();
-    bool accept(const udp::endpoint& sender);
+    bool accept_client(const udp::endpoint& source);
     [[nodiscard]] std::optional<udp::endpoint> client_endpoint() const;
     task<received_datagram<address>> receive_from(std::span<std::byte> buffer);
     task<std::size_t> send_to(std::span<const std::byte> bytes, address peer);
@@ -395,21 +395,22 @@ co_await relay(request.control, outbound.value());
 `std::invalid_argument` 且不发送任何内容，请求仍可另行应答。此后、回复之前的失败会以其回复码应答并抛出，控制连接仍留在
 `request` 中。
 
-`receive()` 以 `client_datagram` 返回客户端发送的每个完整数据报：`target` 是客户端指定的原样目的地，`sender` 是发送方。
+`receive()` 以 `client_datagram` 返回客户端发送的每个完整数据报：`target` 是客户端指定的原样目的地，`source` 是来源端点。
 只接收来自客户端的数据报：来自声明地址（或 `source`）以外地址的、来自非零声明端口以外端口的数据报，以及被截断或格式
 错误的包都会丢弃。分片会被重组（5 秒内最多 127 个），设置 `reassemble = false` 时则丢弃；控制连接上协商的 GSS-API
 保护会被解除。
 
 **客户端端点。** 请求声明了 IP 字面量和端口时，该端点从一开始就是客户端的端点（RFC 1928）：`client_endpoint()` 返回它，
-`send_to` 在任何数据报到达之前就能发往它。通配地址或端口 0（大多数客户端都这样发送）则不确定端点：客户端地址后面的任何人
+`send_to` 在任何数据报到达之前就能发往它（IPv6 链路本地地址取 `request.source` 的作用域）。这样，经过认证的客户端也
+决定了应用主动发送的数据报的去向，这正是 RFC 1928 的本意；主动推送 UDP 的应用需要考虑这一点。通配地址或端口 0（大多数客户端都这样发送）则不确定端点：客户端地址后面的任何人
 （同一 NAT 后的另一台主机）都可能先发送。因此 `receive()` 不确定端点；应用对其策略放行的第一个数据报调用
-`accept(datagram.sender)`，就像 `serve()` 在转发一个数据报后所做的那样，此后来自其他端点的数据报都会丢弃。对过滤规则
-不接受的端点，或已确定另一个端点时，`accept` 返回 false 且不做改变。端点未知时 `send_to` 抛出
+`accept_client(datagram.source)`，就像 `serve()` 在转发一个数据报后所做的那样，此后来自其他端点的数据报都会丢弃。对过滤规则
+不接受的端点，或已确定另一个端点时，`accept_client` 返回 false 且不做改变。端点未知时 `send_to` 抛出
 `std::errc::not_connected`。
 
 `send_to(bytes, peer)` 以来自 `peer` 的身份向客户端发送数据报，加上保护，放不进一个包时分片；可以同时有任意多个发送
-未完成，它们按调用顺序发出。`receive_from(buffer)` 把数据报复制到 `buffer`，把其目的地报告为发送方，并且由于自身没有
-策略，会 `accept` 数据报的发送方，因此第一个数据报确定客户端端点。连同 `send_to`、`close()` 和 `context()`，关联是一个
+未完成，它们按开始的顺序发出。`receive_from(buffer)` 把数据报复制到 `buffer`，把其目的地报告为发送方，并且由于自身没有
+策略，会 `accept_client` 数据报的来源端点，因此第一个数据报确定客户端端点。连同 `send_to`、`close()` 和 `context()`，关联是一个
 `datagram_transport<server_udp_association, address>`，其对端就是各个目的地，可直接放入
 `any_datagram_transport<address>`，或交给通往出站数据报路径的通用转发。
 

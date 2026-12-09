@@ -535,7 +535,7 @@ TEST_CASE("a server UDP association relays to two destinations and ignores other
                     auto one = co_await with_deadline(deadline::after(2s), relay.receive());
                     CHECK(one.target == first);
                     CHECK(text_of(one.data) == "one");
-                    CHECK(one.sender.port == declared.port);
+                    CHECK(one.source.port == declared.port);
                     std::array<std::byte, 16> buffer{};
                     auto two = co_await with_deadline(deadline::after(2s), relay.receive_from(buffer));
                     CHECK(two.sender == second);
@@ -612,8 +612,8 @@ TEST_CASE("a server UDP association reassembles or drops fragments and closing i
                             co_await failure_of(relay.send_to(pace::as_bytes("answer"), reply_peer))
                             == std::errc::not_connected
                         );
-                        CHECK(relay.accept(received.sender));
-                        CHECK(relay.client_endpoint()->port == received.sender.port);
+                        CHECK(relay.accept_client(received.source));
+                        CHECK(relay.client_endpoint()->port == received.source.port);
                         (void)co_await relay.send_to(pace::as_bytes("answer"), reply_peer);
                         auto answer = co_await with_deadline(deadline::after(2s), association.receive_from());
                         CHECK(text_of(answer.data) == "answer");
@@ -677,9 +677,9 @@ TEST_CASE("a neighbour behind the client's address cannot take a wildcard associ
                     (void)co_await association.send_to(pace::as_bytes("client"), allowed);
                     auto forwarded = co_await with_deadline(deadline::after(2s), relay.receive());
                     CHECK(text_of(forwarded.data) == "client");
-                    CHECK(forwarded.sender.port == association.local_endpoint().port);
-                    CHECK(relay.accept(forwarded.sender));
-                    CHECK_FALSE(relay.accept(dropped.sender));
+                    CHECK(forwarded.source.port == association.local_endpoint().port);
+                    CHECK(relay.accept_client(forwarded.source));
+                    CHECK_FALSE(relay.accept_client(dropped.source));
                     // Now fixed: the neighbour is not heard, and replies reach the client.
                     const auto again = encode_udp(allowed, pace::as_bytes("neighbour"));
                     co_await neighbour.send(again.front(), relay_endpoint);
@@ -733,7 +733,7 @@ TEST_CASE("concurrent sends leave in order and a failing application control str
                     const auto hello = encode_udp(peer, pace::as_bytes("hello"));
                     co_await socket.send(hello.front(), relay_endpoint);
                     auto first = co_await with_deadline(deadline::after(2s), relay.receive());
-                    CHECK(relay.accept(first.sender));
+                    CHECK(relay.accept_client(first.source));
                     constexpr int count = 6;
                     for (int i = 0; i < count; ++i)
                     {

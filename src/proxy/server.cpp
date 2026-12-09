@@ -350,7 +350,7 @@ struct udp_session
                 datagram forwarded{std::move(packet.target), std::move(packet.data)};
                 if (co_await send_packet(std::move(forwarded), group))
                 {
-                    (void)association.accept(packet.sender);
+                    (void)association.accept_client(packet.source);
                 }
             }
             catch (const std::system_error& error)

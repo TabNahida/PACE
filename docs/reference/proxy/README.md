@@ -388,7 +388,7 @@ struct client_datagram
 {
     address target;          // the destination the client named, as sent
     std::vector<std::byte> data;
-    udp::endpoint sender;    // the client endpoint it came from
+    udp::endpoint source;    // the client endpoint it came from
 };
 
 class server_udp_association
@@ -396,7 +396,7 @@ class server_udp_association
 public:
     static task<server_udp_association> open(server_request& request, udp_relay_options options = {});
     task<client_datagram> receive();
-    bool accept(const udp::endpoint& sender);
+    bool accept_client(const udp::endpoint& source);
     [[nodiscard]] std::optional<udp::endpoint> client_endpoint() const;
     task<received_datagram<address>> receive_from(std::span<std::byte> buffer);
     task<std::size_t> send_to(std::span<const std::byte> bytes, address peer);
@@ -462,23 +462,25 @@ sends nothing, so the request can still be answered. A later failure before the 
 code and thrown, and the control connection stays in `request`.
 
 `receive()` returns each complete datagram the client sends as a `client_datagram`: its `target` the destination as
-the client named it, and its `sender`. Only the client is heard: datagrams from another address than the declared
+the client named it, and its `source`. Only the client is heard: datagrams from another address than the declared
 one (or `source`), from another port than a declared nonzero one, truncated or malformed packets are dropped.
 Fragments are reassembled (at most 127 within 5 seconds) or, with `reassemble = false`, dropped; GSS-API protection
 negotiated on the control connection is removed.
 
 **The client's endpoint.** When the request declared an IP literal and a port, that endpoint is the client's from the
-start (RFC 1928): `client_endpoint()` returns it and `send_to` reaches it before any datagram. A wildcard address or
-port 0, which most clients send, leaves it open: anyone behind the client's address (another host behind the same
-NAT) could send first. `receive()` therefore does not fix it; the application calls `accept(datagram.sender)` for
-the first datagram its policy lets through, as `serve()` does once it has forwarded one, and from then on datagrams
-from other endpoints are dropped. `accept` returns false, changing nothing, for an endpoint the filter does not
+start (RFC 1928): `client_endpoint()` returns it and `send_to` reaches it before any datagram (a link-local IPv6
+address takes the scope of `request.source`). The authenticated client thereby chooses where datagrams the
+application sends unsolicited go, as RFC 1928 intends; an application that pushes such datagrams accounts for that.
+A wildcard address or port 0, which most clients send, leaves it open: anyone behind the client's address (another
+host behind the same NAT) could send first. `receive()` therefore does not fix it; the application calls
+`accept_client(datagram.source)` for the first datagram its policy lets through, as `serve()` does once it has
+forwarded one, and from then on datagrams from other endpoints are dropped. `accept_client` returns false, changing nothing, for an endpoint the filter does not
 admit or once another one is fixed. Until an endpoint is known, `send_to` throws `std::errc::not_connected`.
 
 `send_to(bytes, peer)` sends a datagram to the client as from `peer`, protected and, if it does not fit one packet,
-fragmented; any number of sends may be outstanding, and they leave in the order they were called.
+fragmented; any number of sends may be outstanding, and they leave in the order they start.
 `receive_from(buffer)` copies a datagram into `buffer`, reports its destination as the sender and, having no policy
-of its own, `accept`s the datagram's sender, so the first one fixes the client's endpoint. With `send_to`,
+of its own, `accept_client`s the datagram's source, so the first one fixes the client's endpoint. With `send_to`,
 `close()` and `context()` the association is a `datagram_transport<server_udp_association, address>` whose peers are
 the destinations, ready for an `any_datagram_transport<address>` or a generic relay to an outbound's datagram path.
 
