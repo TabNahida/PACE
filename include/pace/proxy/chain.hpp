@@ -107,7 +107,6 @@ private:
         const http::request& request,
         std::string_view protocol
     );
-    static task<void> http_connect(stream& conn, const address& dest, const std::optional<credentials>& login);
     std::vector<hop> hops_;
     task<connection> establish(
         std::size_t count,

@@ -1980,6 +1980,10 @@
           "requires": null
         },
         {
+          "name": "pace::proxy::http_connect",
+          "requires": null
+        },
+        {
           "name": "pace::proxy::in_subnet",
           "requires": null
         },
@@ -2073,6 +2077,10 @@
         },
         {
           "name": "pace::proxy::udp_dns_transport",
+          "requires": null
+        },
+        {
+          "name": "pace::proxy::udp_path",
           "requires": null
         },
         {

@@ -14,7 +14,8 @@ struct stream::implementation
     using transport = std::variant<
         tcp::stream,
         stream,
-        http::tunnel
+        http::tunnel,
+        any_stream
 #ifdef PACE_HAS_TLS
         ,
         tls::stream
@@ -44,7 +45,7 @@ struct stream::implementation
 
     template <class T>
     implementation(T value, tcp::endpoint local, tcp::endpoint peer, bool duplex)
-        : socket(std::move(value))
+        : socket(std::in_place_type<T>, std::move(value))
         , local(std::move(local))
         , peer(std::move(peer))
         , duplex(duplex)
@@ -62,18 +63,28 @@ struct stream::implementation
         return std::visit(
             [&](auto& inner)
             {
-                if constexpr (requires { inner.read_interruptible(bytes); })
+                using inner_type = std::remove_cvref_t<decltype(inner)>;
+                if constexpr (std::same_as<inner_type, any_stream>)
+                {
+                    if (interruptible)
+                    {
+                        using access = pace::detail::interruptible_access;
+                        return access::reads_interruptibly(inner) ? access::read(inner, bytes)
+                                                                  : read_closing(inner, bytes);
+                    }
+                }
+                else if constexpr (requires { inner.read_interruptible(bytes); })
                 {
                     if (interruptible)
                     {
                         return inner.read_interruptible(bytes);
                     }
                 }
-                if constexpr (std::same_as<std::remove_cvref_t<decltype(inner)>, http::tunnel>)
+                else if constexpr (std::same_as<inner_type, http::tunnel>)
                 {
                     if (interruptible)
                     {
-                        return read_tunnel(inner, bytes);
+                        return read_closing(inner, bytes);
                     }
                 }
                 return inner.read_some(bytes);
@@ -82,16 +93,18 @@ struct stream::implementation
         );
     }
 
-    static task<std::size_t> read_tunnel(http::tunnel& tunnel, std::span<std::byte> bytes)
+    // For a transport whose cancelled read may already have consumed input (a type-erased HTTP tunnel, or an
+    // any_stream over a stream without interruptible reads): closes it when the read ends with an error.
+    template <class Transport>
+    static task<std::size_t> read_closing(Transport& transport, std::span<std::byte> bytes)
     {
         try
         {
-            co_return co_await tunnel.read_some(bytes);
+            co_return co_await transport.read_some(bytes);
         }
         catch (...)
         {
-            // A type-erased HTTP tunnel may already have consumed ciphertext.
-            tunnel.close();
+            transport.close();
             throw;
         }
     }
@@ -130,6 +143,20 @@ stream::stream(tcp::stream socket, std::span<const std::byte> pre_read)
     impl_->pending = as_string_view(pre_read);
 }
 
+stream::stream(adopt_tag, any_stream transport, std::span<const std::byte> pre_read)
+    : io_(&transport.context())
+{
+    tcp::endpoint local{.address = {}};
+    tcp::endpoint peer{.address = {}};
+    if (const auto* socket = transport.target<tcp::stream>())
+    {
+        local = socket->local_endpoint();
+        peer = socket->remote_endpoint();
+    }
+    impl_ = std::make_unique<implementation>(std::move(transport), std::move(local), std::move(peer), true);
+    impl_->pending = as_string_view(pre_read);
+}
+
 stream::stream(http::tunnel transport, tcp::endpoint local, tcp::endpoint peer)
     : impl_(std::make_unique<implementation>(std::move(transport), std::move(local), std::move(peer), true))
     , io_(&std::get<http::tunnel>(impl_->socket).context())
@@ -153,6 +180,10 @@ std::string stream::selected_protocol() const
         return tls->selected_protocol();
     }
 #endif
+    if (const auto* transport = std::get_if<any_stream>(&impl_->socket))
+    {
+        return transport->selected_protocol();
+    }
     return {};
 }
 
@@ -321,6 +352,10 @@ tcp::stream* stream::relay_socket(bool reading) noexcept
     if (auto* inner = std::get_if<stream>(&impl_->socket))
     {
         return inner->relay_socket(reading);
+    }
+    if (auto* transport = std::get_if<any_stream>(&impl_->socket))
+    {
+        return relay_access::forwarded_socket(*transport, reading);
     }
     return nullptr;
 }

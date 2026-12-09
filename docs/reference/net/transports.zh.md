@@ -1,4 +1,4 @@
-<!-- source-hash: 585a7da5ff0b -->
+<!-- source-hash: 0675f2bad975 -->
 # 类型擦除的传输层（`any_stream`、`any_datagram_transport`）
 
 [English](transports.md) · [网络](README.zh.md)
@@ -26,6 +26,9 @@
 - `any_datagram_transport<Peer>` 用 `Peer` 表示对端：数值 UDP 对端用 `udp::endpoint`（`udp::socket` 本身就是
   `datagram_transport<udp::socket, udp::endpoint>`）；对端可能是主机名时用协议自己的地址类型，例如 SOCKS5 目标地址
   （`proxy::address`）。
+- [代理客户端](../proxy/README.zh.md#基于调用方的传输层)在 `any_stream` 上运行 SOCKS5 握手（`proxy::open`）和 HTTP
+  CONNECT（`proxy::http_connect`），在 `any_datagram_transport<proxy::address>` 上运行 SOCKS5 UDP 关联；关联本身也是这样的
+  传输层，因此关联可以嵌套。
 
 ## 概要
 

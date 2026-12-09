@@ -1,4 +1,4 @@
-<!-- source-hash: 0df83aedbe93 -->
+<!-- source-hash: 4ab74983385e -->
 # SOCKS5 与出站代理链
 
 [English](README.md) · [参考手册](../README.zh.md) · [客户端与服务端教程](../../tutorial/15-socks5.zh.md)
@@ -10,7 +10,7 @@
 |:--|:--|
 | `<pace/proxy.hpp>` | 下列全部内容 |
 | `<pace/proxy/chain.hpp>` | `chain`、`connect_options`，以及经代理的 `tcp::connect` 和 `tls::connect` 重载 |
-| `<pace/proxy/client.hpp>` | `connection`、`open`、`udp_association` |
+| `<pace/proxy/client.hpp>` | `connection`、`open`、`http_connect`、`udp_association`、`udp_path`（[基于调用方的传输层](#基于调用方的传输层)） |
 | `<pace/proxy/stream.hpp>` | `stream` |
 | `<pace/proxy/server.hpp>` | `serve`、`server_options`、`access_request`、`access_phase`、`access_decision`、`server_authenticator` |
 | `<pace/proxy/auth.hpp>` | `no_auth`、`password_method`、`authentication_policy`、`handshake_options` |
@@ -43,7 +43,7 @@ CONNECT 校验状态行与全部头字段，临时应答与最终应答的头部
 `selected_protocol()`（最外层 TLS 的 ALPN）和 `supports_concurrent_io()`（明文 TCP 隧道为 true）。
 `start_tls(peer, trust)` 在隧道内执行经过验证的 TLS 客户端握手，`trust` 为空时使用系统信任。`close_gracefully(linger)`
 与 `tcp::stream` 一样先半关闭再排空。公开构造函数 `stream(tcp::stream, pre_read)` 包装已连接或已接受的套接字，
-并先回放 `pre_read`。被移出的流只能析构、被赋值，或调用 `is_open()`、`close()` 和 `context()`。
+并先回放 `pre_read`；`stream(any_stream, pre_read)` 包装其他任意传输层（[基于调用方的传输层](#基于调用方的传输层)）。被移出的流只能析构、被赋值，或调用 `is_open()`、`close()` 和 `context()`。
 HTTP/3 通过 SOCKS UDP 关联或 CONNECT-UDP 隧道通信。
 
 空链表示直连。调用 `chain::from_environment(destination, scheme)`（`scheme` 默认为 `"http"`，TLS 源站传入 `"https"`）
@@ -106,6 +106,111 @@ POSIX 客户端向系统 GSS 库请求重放保护。Windows 客户端为 UDP �
 Windows 上受保护的 UDP 需要 RFC 4121 封装令牌，例如使用 AES 加密类型的 Kerberos 票据。
 手动调用 `authentication::negotiate` 时，传入第四个参数 `command::udp_associate` 可选择此模式。
 如果对端为 UDP 请求严格顺序检测，而系统库在验证前就拒绝乱序令牌，乱序数据报仍可能被丢弃。
+
+## 基于调用方的传输层
+
+`open()`、`chain` 和 `udp_association::attach(connection)` 自己拨号。如果通往代理的路径是应用已经持有的传输层（另一个代理的
+隧道、TLS 流、用户态 TCP 协议栈的流；对数据报而言，是另一个关联，或绑定到出口网卡的套接字），同样的握手可以在其上运行：
+
+```cpp
+// <pace/proxy/client.hpp>
+namespace pace::proxy
+{
+template <class Auth = authentication<no_auth>>
+task<connection> open(any_stream transport, command cmd, address target, Auth auth = Auth(no_auth{}),
+                      handshake_options options = {});
+task<stream> http_connect(any_stream transport, address target, std::optional<credentials> login = {},
+                          handshake_options options = {});
+
+class udp_association
+{
+public:
+    static task<udp_association> attach(connection control, any_datagram_transport<address> path);
+    task<received_datagram<address>> receive_from(std::span<std::byte> buffer);
+    [[nodiscard]] io_context& context() const noexcept;
+    // ... and the members above
+};
+
+class udp_path
+{
+public:
+    explicit udp_path(udp::socket socket);
+    task<std::size_t> send_to(std::span<const std::byte> bytes, address peer);
+    task<received_datagram<address>> receive_from(std::span<std::byte> buffer);
+    void close() noexcept;
+    [[nodiscard]] bool is_open() const noexcept;
+    [[nodiscard]] io_context& context() const noexcept;
+    [[nodiscard]] udp::endpoint local_endpoint() const;
+    [[nodiscard]] udp::socket& socket() noexcept;
+};
+}
+
+// <pace/proxy/stream.hpp>
+class stream
+{
+public:
+    // A constrained template: only an any_stream argument selects it.
+    explicit stream(any_stream transport, std::span<const std::byte> pre_read = {});
+};
+```
+
+**SOCKS5。** `open(transport, cmd, target, auth, options)` 以 [`any_stream`](../net/transports.zh.md#any_stream) 接收到
+SOCKS5 服务器的连接，因此移入其中的任何流都可以：`tcp::stream`、另一条隧道的 `proxy::stream`（SOCKS over SOCKS）、
+`tls::stream`。它运行的正是 `open(proxy, ...)` 的握手，代码也相同：在 `negotiation_timeout` 和 `authentication_timeout`
+内完成策略的方法协商与认证（`no_auth`、`password_method`、`gss_method` 或自定义策略），再在 `request_timeout` 内完成命令，
+帧大小受 `options` 限制。失败应答抛出带该应答错误码的 `std::system_error`（例如与 `reply::connection_refused` 比较相等），
+密码被拒绝时为 `reply::denied`。返回的 `connection` 把传输层放在 `proxy::stream` 中持有：CONNECT 之后用于传输数据，BIND
+之后等待 `receive_reply`，UDP ASSOCIATE 之后交给 `udp_association::attach`。任何失败都会销毁并因此关闭该传输层。
+
+**HTTP CONNECT。** `http_connect(transport, target, login, options)` 发送与链的 `http://` 节点相同的 HTTP/1.1 CONNECT，
+设置了 `login` 时带 `Proxy-Authorization: Basic`，并返回隧道。交换过程与链中完全相同：接受 HTTP/1.0 和 HTTP/1.1 状态行，
+跳过信息性响应，在 16 KiB 内校验每个响应头，代理在最终响应头之后发送的字节会先于其他数据被读出。到 HTTPS 代理的 TLS
+由调用方负责：传入 `tls::stream` 即可。若其 ALPN 选中 `h2`，改为发送 HTTP/2 CONNECT（需要 `http2` 模块；没有时抛出
+`std::errc::operation_not_supported`）。`options.request_timeout` 限定整个交换（`std::errc::timed_out`）。2xx 以外的最终状态
+（包括 407）抛出 `std::system_error(reply::denied)`，消息中带状态码；格式错误的响应头抛出
+`std::system_error(std::errc::protocol_error)`，过大的响应头抛出 `message_size`。
+
+**基于任意传输层的 `proxy::stream`。** 上面两个函数构造的就是 `stream(any_stream, pre_read)`；也可以自己构造一个，手动
+运行策略的 `negotiate()` 或 `receive_reply`。它只接受 `any_stream`（先把流移入其中），这样 `proxy::stream` 仍是
+`any_stream` 能够持有的 `byte_stream`。被包装的是 `tcp::stream` 时，`remote_endpoint()` 和 `local_endpoint()` 取自它，
+其他传输层则为空，因为隧道的远端不是套接字对端。读、写、`close_gracefully`、`selected_protocol()` 和 Linux splice
+都转给被包装的流；`start_tls` 或其上的 `tls::stream` 保留被包装 TCP 流或代理流的可中断读：等待输入时被取消的 TLS 读
+不会破坏隧道。
+
+**基于调用方数据报路径的 UDP。** `udp_association::attach(control, path)` 接受 UDP ASSOCIATE 的 `connection`（来自任一
+`open`）和一个 [`any_datagram_transport<address>`](../net/transports.zh.md#any_datagram_transport)，即任何在控制连接所在
+context 上提供 `send_to(bytes, address)`、`receive_from(buffer)`、`close()` 和 `context()` 的类型（否则抛出
+`std::invalid_argument`）。对端类型是 `proxy::address`，因为中继的 BND.ADDR 可能是主机名：`control.bound` 按服务器发送的
+原样交给路径，所以在远端解析的路径（另一个关联）收到的是名字。通配 BND.ADDR（`0.0.0.0`、`::` 或空）表示服务器自己的
+地址；控制流是到服务器的 TCP 连接时，用其远端地址替换；经过隧道时该地址未知，`attach` 抛出 `std::invalid_argument`，
+此时请先把 `control.bound.host` 设为服务器地址。其余行为与上文的关联相同：`send_to` 按 `mtu` 分片（自身会添加头部的路径，
+例如另一个关联，需要给这些头部留出空间的 `mtu`），`receive_from` 重组分片，发送方不是中继的数据包被丢弃（按地址比较，
+IP 字面量按数值比较），关闭控制连接任一端都会结束关联。关联拥有路径，并在自身结束时关闭它。`local_endpoint()` 取自
+`udp_path` 或内层关联，其他路径则为空。
+
+`udp_path` 是基于 `udp::socket` 的路径，例如绑定到出口网卡的套接字。`send_to` 对数值地址直接发送，对主机名在首次使用时
+解析（已绑定的套接字按其地址族取 IPv4 或 IPv6 地址，未绑定的两者皆可），并记住最近解析的 16 个名字；`receive_from`
+把来自这些已解析端点的数据报报告为来自该名字，使关联的发送方检查能匹配以主机名给出的中继，其他数据报则报告数值地址。
+`socket()` 用于设置套接字选项。
+
+**嵌套关联。** `receive_from(buffer)` 和 `context()` 使 `udp_association` 成为
+`datagram_transport<udp_association, address>`：`receive_from` 把载荷复制到 `buffer`，把来源报告为发送方，放不下时设置
+`truncated`。因此一个关联可以承载另一个关联，用这些部件搭出经过 SOCKS 链的 UDP：
+
+<!-- snippet: nested-udp-association -->
+```cpp
+// An association with the outer proxy.
+auto outer_control = co_await open(outer_proxy, command::udp_associate, {});
+auto outer_udp = co_await udp_association::attach(std::move(outer_control));
+// The inner proxy's control connection runs through a CONNECT tunnel of the outer proxy...
+auto hop = co_await open(outer_proxy, command::connect, inner_proxy);
+auto inner_control = co_await open(std::move(hop.transport), command::udp_associate, {});
+// ...and its datagrams through the outer association, which the nested one now owns.
+auto nested = co_await udp_association::attach(std::move(inner_control), std::move(outer_udp));
+```
+
+关闭嵌套关联会关闭外层关联，外层控制连接也随之关闭。`chain::associate()` 一次调用即可建立同样的路由，并在 MTU 中计入
+每个节点的头部。
 
 ## 服务端策略
 

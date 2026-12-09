@@ -47,6 +47,22 @@ struct interruptible_access
     {
         return stream.read_interruptible(buffer);
     }
+
+    // Whether read() really leaves `stream` usable when cancelled: a wrapper (any_stream) answers for what it holds.
+    template <class Stream>
+    static bool reads_interruptibly(const Stream& stream) noexcept
+    {
+        if constexpr (requires {
+                          { stream.interruptible_reads() } noexcept -> std::same_as<bool>;
+                      })
+        {
+            return stream.interruptible_reads();
+        }
+        else
+        {
+            return available<Stream>;
+        }
+    }
 };
 
 // The optional members any_stream forwards. A member with one of these names but another signature is a mistake
@@ -502,6 +518,7 @@ private:
     using relay_socket_opt_in = relay_access::socket_opt_in;
     template <byte_stream Transport>
     friend class pace::tls::detail::transport_model;
+    friend struct pace::detail::interruptible_access;
 
     // For tls::stream over an any_stream: a read whose cancellation leaves the wrapped stream usable, when the
     // wrapped stream has one (interruptible_reads()).

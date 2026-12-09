@@ -52,6 +52,7 @@ using ::pace::proxy::gss_protection;
 export namespace pace::proxy
 {
 using ::pace::proxy::handshake_options;
+using ::pace::proxy::http_connect;
 using ::pace::proxy::in_subnet;
 using ::pace::proxy::ip_access_request;
 using ::pace::proxy::ip_address_request;
@@ -76,6 +77,7 @@ using ::pace::proxy::stream;
 using ::pace::proxy::to_reply;
 using ::pace::proxy::udp_association;
 using ::pace::proxy::udp_dns_transport;
+using ::pace::proxy::udp_path;
 } // namespace pace::proxy
 #endif
 

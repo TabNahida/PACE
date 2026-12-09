@@ -1,9 +1,11 @@
 #pragma once
 #ifdef PACE_HAS_PROXY
 #include <pace/http/body.hpp>
+#include <pace/net/any_stream.hpp>
 #include <pace/net/tcp.hpp>
 #include <pace/proxy/protocol.hpp>
 
+#include <concepts>
 #include <functional>
 #include <memory>
 
@@ -36,6 +38,18 @@ class stream
 public:
     /// Wraps an accepted or connected socket and replays a copy of `pre_read` before reading from it.
     explicit stream(tcp::stream socket, std::span<const std::byte> pre_read = {});
+
+    /// Wraps any connected transport (a tunnel of another proxy, a TLS stream, an application stream) for a SOCKS5
+    /// or HTTP CONNECT exchange over it, and replays a copy of `pre_read` before reading from it. remote_endpoint()
+    /// and local_endpoint() are those of a wrapped tcp::stream, and empty for any other transport. Only an
+    /// any_stream argument selects it (move a stream into an any_stream first), so that a proxy::stream stays a
+    /// byte_stream that an any_stream can hold.
+    template <std::same_as<any_stream> Transport>
+    explicit stream(Transport transport, std::span<const std::byte> pre_read = {})
+        : stream(adopt_tag{}, std::move(transport), pre_read)
+    {
+    }
+
     ~stream();
     stream(stream&&) noexcept;
     stream& operator=(stream&&) noexcept;
@@ -81,6 +95,12 @@ private:
     std::unique_ptr<implementation> impl_;
     io_context* io_;
     stream(http::tunnel transport, tcp::endpoint local, tcp::endpoint peer);
+
+    struct adopt_tag
+    {
+    };
+
+    stream(adopt_tag, any_stream transport, std::span<const std::byte> pre_read);
     task<void> start_proxy_tls(
         std::string peer,
         const tls::config* trust,

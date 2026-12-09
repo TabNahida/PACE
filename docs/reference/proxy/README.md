@@ -9,7 +9,7 @@ and `socks5_gssapi = true` for Kerberos. The named module is `pace.proxy`.
 |:--|:--|
 | `<pace/proxy.hpp>` | Everything below |
 | `<pace/proxy/chain.hpp>` | `chain`, `connect_options`, the proxied `tcp::connect` and `tls::connect` overloads |
-| `<pace/proxy/client.hpp>` | `connection`, `open`, `udp_association` |
+| `<pace/proxy/client.hpp>` | `connection`, `open`, `http_connect`, `udp_association`, `udp_path` ([over a caller's transport](#over-a-callers-transport)) |
 | `<pace/proxy/stream.hpp>` | `stream` |
 | `<pace/proxy/server.hpp>` | `serve`, `server_options`, `access_request`, `access_phase`, `access_decision`, `server_authenticator` |
 | `<pace/proxy/auth.hpp>` | `no_auth`, `password_method`, `authentication_policy`, `handshake_options` |
@@ -49,7 +49,8 @@ connection), `local_endpoint()`, `selected_protocol()` (the ALPN of its outermos
 `supports_concurrent_io()` (true for a plain TCP tunnel). `start_tls(peer, trust)` runs a verified TLS client
 handshake inside the tunnel; a null `trust` uses system trust. `close_gracefully(linger)` half-closes and drains
 like `tcp::stream`. The public constructor `stream(tcp::stream, pre_read)` wraps a connected or accepted socket and
-replays `pre_read` first. A moved-from stream may only be destroyed, assigned to, or asked `is_open()`, `close()`
+replays `pre_read` first; `stream(any_stream, pre_read)` wraps any other transport
+([over a caller's transport](#over-a-callers-transport)). A moved-from stream may only be destroyed, assigned to, or asked `is_open()`, `close()`
 and `context()`.
 HTTP/3 uses a SOCKS UDP association or a CONNECT-UDP tunnel.
 
@@ -129,6 +130,123 @@ tokens, as used with AES Kerberos tickets. When negotiating manually with
 `authentication::negotiate`, pass `command::udp_associate` as the fourth argument for this mode.
 Peers that request strict sequence detection for UDP can still lose reordered packets on providers that
 reject out-of-order tokens before verifying them.
+
+## Over a caller's transport
+
+`open()`, `chain` and `udp_association::attach(connection)` dial their own sockets. When the way to the proxy is a
+transport the application already holds (another proxy's tunnel, a TLS stream, a stream from a userspace TCP stack,
+or, for datagrams, another association or a socket bound to an egress interface), the same handshakes run over it:
+
+```cpp
+// <pace/proxy/client.hpp>
+namespace pace::proxy
+{
+template <class Auth = authentication<no_auth>>
+task<connection> open(any_stream transport, command cmd, address target, Auth auth = Auth(no_auth{}),
+                      handshake_options options = {});
+task<stream> http_connect(any_stream transport, address target, std::optional<credentials> login = {},
+                          handshake_options options = {});
+
+class udp_association
+{
+public:
+    static task<udp_association> attach(connection control, any_datagram_transport<address> path);
+    task<received_datagram<address>> receive_from(std::span<std::byte> buffer);
+    [[nodiscard]] io_context& context() const noexcept;
+    // ... and the members above
+};
+
+class udp_path
+{
+public:
+    explicit udp_path(udp::socket socket);
+    task<std::size_t> send_to(std::span<const std::byte> bytes, address peer);
+    task<received_datagram<address>> receive_from(std::span<std::byte> buffer);
+    void close() noexcept;
+    [[nodiscard]] bool is_open() const noexcept;
+    [[nodiscard]] io_context& context() const noexcept;
+    [[nodiscard]] udp::endpoint local_endpoint() const;
+    [[nodiscard]] udp::socket& socket() noexcept;
+};
+}
+
+// <pace/proxy/stream.hpp>
+class stream
+{
+public:
+    // A constrained template: only an any_stream argument selects it.
+    explicit stream(any_stream transport, std::span<const std::byte> pre_read = {});
+};
+```
+
+**SOCKS5.** `open(transport, cmd, target, auth, options)` takes the connection to a SOCKS5 server as an
+[`any_stream`](../net/transports.md#any_stream), so any stream moved into it works: a `tcp::stream`, the
+`proxy::stream` of another tunnel (SOCKS over SOCKS), a `tls::stream`. It runs exactly the handshake of
+`open(proxy, ...)`, the same code: the policy's method negotiation and authentication (`no_auth`, `password_method`,
+`gss_method` or a custom policy) within `negotiation_timeout` and `authentication_timeout`, then the command within
+`request_timeout`, with the frame limits of `options`. A failure reply throws `std::system_error` with the reply's
+code (`reply::connection_refused` compares equal to it, for example), a rejected password `reply::denied`. The
+returned `connection` owns the transport inside a `proxy::stream`; for CONNECT it carries data, for BIND await
+`receive_reply`, for UDP ASSOCIATE pass it to `udp_association::attach`. Any failure destroys, and so closes, the
+transport.
+
+**HTTP CONNECT.** `http_connect(transport, target, login, options)` sends the HTTP/1.1 CONNECT a chain's `http://`
+hop sends, with `Proxy-Authorization: Basic` when `login` is set, and returns the tunnel. It is the same exchange as
+the chain's: HTTP/1.0 and HTTP/1.1 status lines, informational responses skipped, every head validated within
+16 KiB, and the bytes the proxy sent after the final response head replayed before anything else is read. TLS to
+an HTTPS proxy is the caller's: pass the `tls::stream`. When its ALPN selected `h2`, an HTTP/2 CONNECT is sent instead
+(with the `http2` module; without it, `std::errc::operation_not_supported`). `options.request_timeout` bounds the
+exchange (`std::errc::timed_out`). A final status other than 2xx, 407 included, throws
+`std::system_error(reply::denied)` with the status in its message; a malformed head throws
+`std::system_error(std::errc::protocol_error)`, an oversized one `message_size`.
+
+**`proxy::stream` over any transport.** `stream(any_stream, pre_read)` is what both functions build; construct one
+yourself to run a policy's `negotiate()` or `receive_reply` by hand. It takes only an `any_stream`
+(move a stream into one first), so that `proxy::stream` stays a `byte_stream` an `any_stream` can hold.
+`remote_endpoint()` and `local_endpoint()` are those of a wrapped `tcp::stream` and empty for any other transport,
+since the far end of a tunnel is not a socket peer. Reads, writes, `close_gracefully`, `selected_protocol()` and
+Linux splicing go to the wrapped stream, and `start_tls` or a `tls::stream` over it keeps the interruptible reads of
+a wrapped TCP or proxy stream: a TLS read cancelled while it waits for input leaves the tunnel usable.
+
+**UDP over a caller's datagram path.** `udp_association::attach(control, path)` takes the UDP ASSOCIATE
+`connection` (from either `open`) and a [`any_datagram_transport<address>`](../net/transports.md#any_datagram_transport),
+any type with `send_to(bytes, address)`, `receive_from(buffer)`, `close()` and `context()` on the control's context
+(else `std::invalid_argument`). The peer type is `proxy::address` because the relay's BND.ADDR may be a host name:
+`control.bound` is passed to the path as the server sent it, so a path that resolves remotely (another association)
+receives the name. A wildcard BND.ADDR (`0.0.0.0`, `::`, empty), which servers send to mean their own address, is
+replaced by the control stream's remote address when it is a TCP connection to the server; over a tunnel that
+address is unknown and `attach` throws `std::invalid_argument`, so set `control.bound.host` to the server's address
+first. Everything else is the association above: `send_to` fragments at its `mtu` (a path that adds headers of its
+own, such as another association, needs an `mtu` that leaves room for them), `receive_from` reassembles fragments,
+packets whose sender is not the relay (compared as addresses, numerically for IP literals) are dropped, and closing
+either end of the control connection ends the association. The association owns the path and closes it with
+itself. `local_endpoint()` is that of a `udp_path` or of an inner association, and empty for other paths.
+
+`udp_path` is the path over a `udp::socket`, for example one bound to an egress interface. `send_to` sends to a
+numeric address directly and resolves a host name on its first use (an IPv4 or IPv6 address to match a bound
+socket's family, either for an unbound one), keeping the last 16 names it resolved; `receive_from` reports a
+datagram from such a resolved endpoint as coming from the name, so the association's sender check matches a relay
+named by a host name, and other datagrams with their numeric address. `socket()` reaches the socket for options.
+
+**Nested associations.** `receive_from(buffer)` and `context()` make `udp_association` a
+`datagram_transport<udp_association, address>`: `receive_from` copies the payload into `buffer`, reports its source
+as the sender and sets `truncated` when it did not fit. An association can therefore carry another one, UDP through
+a SOCKS chain built from the pieces:
+
+<!-- snippet: nested-udp-association -->
+```cpp
+// An association with the outer proxy.
+auto outer_control = co_await open(outer_proxy, command::udp_associate, {});
+auto outer_udp = co_await udp_association::attach(std::move(outer_control));
+// The inner proxy's control connection runs through a CONNECT tunnel of the outer proxy...
+auto hop = co_await open(outer_proxy, command::connect, inner_proxy);
+auto inner_control = co_await open(std::move(hop.transport), command::udp_associate, {});
+// ...and its datagrams through the outer association, which the nested one now owns.
+auto nested = co_await udp_association::attach(std::move(inner_control), std::move(outer_udp));
+```
+
+Closing the nested association closes the outer one, and the outer control connection with it. `chain::associate()`
+builds the same route in one call, accounting for every hop's headers in its MTU.
 
 ## Server policies
 

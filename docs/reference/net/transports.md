@@ -28,6 +28,9 @@ What takes them:
 - `any_datagram_transport<Peer>` names the far end with `Peer`: `udp::endpoint` for numeric UDP peers (a
   `udp::socket` is a `datagram_transport<udp::socket, udp::endpoint>` as it is), or a protocol's own address type
   where a peer can be a host name, such as a SOCKS5 destination (`proxy::address`).
+- The [proxy client](../proxy/README.md#over-a-callers-transport) runs the SOCKS5 handshake (`proxy::open`) and HTTP
+  CONNECT (`proxy::http_connect`) over an `any_stream`, and a SOCKS5 UDP association over an
+  `any_datagram_transport<proxy::address>`; an association is such a transport itself, so associations nest.
 
 ## Synopsis
 

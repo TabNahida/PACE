@@ -11,6 +11,7 @@
 #include "proxy/environment.hpp"
 #include "proxy/http_connect.hpp"
 #include "proxy/http_forward.hpp"
+#include "proxy/stream_access.hpp"
 #if defined(PACE_HAS_HTTP2) && defined(PACE_HAS_TLS)
 #include <pace/http2/protocol.hpp>
 #endif
@@ -130,9 +131,8 @@ void require_running_context(const client_options& options)
     }
 }
 
-} // namespace
-
-task<void> chain::http_connect(stream& conn, const address& dest, const std::optional<credentials>& login)
+// The HTTP/1.1 CONNECT exchange: replays bytes read past the final 2xx head.
+task<void> http1_connect(stream& conn, const address& dest, const std::optional<credentials>& login)
 {
     auto authority = connect_authority(dest);
     auto request = "CONNECT " + authority + " HTTP/1.1\r\nHost: " + authority + "\r\n";
@@ -166,7 +166,7 @@ task<void> chain::http_connect(stream& conn, const address& dest, const std::opt
             {
                 if (end < head.size())
                 {
-                    conn.replay(std::string_view(head).substr(end));
+                    detail::stream_access::replay(conn, std::string_view(head).substr(end));
                 }
                 co_return;
             }
@@ -185,8 +185,34 @@ task<void> chain::http_connect(stream& conn, const address& dest, const std::opt
     throw std::system_error(std::make_error_code(std::errc::message_size), "CONNECT response exceeds 16 KiB");
 }
 
-namespace
+// One HTTP CONNECT hop through the proxy at the other end of `transport`, within `timeout`: HTTP/2 when its ALPN
+// selected h2, HTTP/1.1 otherwise. Used by chains and by http_connect() over a caller's transport.
+task<stream> connect_hop(
+    stream transport,
+    const address& next,
+    const std::optional<credentials>& login,
+    std::chrono::milliseconds timeout
+)
 {
+    const auto expires = deadline::after(timeout);
+    if (transport.selected_protocol() == "h2")
+    {
+#if defined(PACE_HAS_HTTP2) && defined(PACE_HAS_TLS)
+        auto local = transport.local_endpoint();
+        auto peer = transport.remote_endpoint();
+        auto tunnel = co_await with_deadline(expires, h2_connect(std::move(transport), next, login));
+        co_return detail::stream_access::tunnel(std::move(tunnel), std::move(local), std::move(peer));
+#else
+        throw std::system_error(
+            std::make_error_code(std::errc::operation_not_supported),
+            "HTTP/2 CONNECT requires the http2 and tls modules"
+        );
+#endif
+    }
+    co_await with_deadline(expires, http1_connect(transport, next, login));
+    co_return transport;
+}
+
 std::string bypass_host(std::string_view host)
 {
     if (host.starts_with('[') && host.ends_with(']'))
@@ -428,23 +454,7 @@ task<connection> chain::establish(
             {
                 break;
             }
-#if defined(PACE_HAS_HTTP2) && defined(PACE_HAS_TLS)
-            if (transport.selected_protocol() == "h2")
-            {
-                auto local = transport.local_endpoint();
-                auto peer = transport.remote_endpoint();
-                auto tunnel = co_await with_deadline(
-                    deadline::after(handshake.request_timeout),
-                    h2_connect(std::move(transport), next, hop.login)
-                );
-                transport = stream(std::move(tunnel), std::move(local), std::move(peer));
-                continue;
-            }
-#endif
-            co_await with_deadline(
-                deadline::after(handshake.request_timeout),
-                http_connect(transport, next, hop.login)
-            );
+            transport = co_await connect_hop(std::move(transport), next, hop.login, handshake.request_timeout);
         }
         else
         {
@@ -471,6 +481,17 @@ task<connection> chain::establish(
         }
     }
     co_return connection{std::move(transport), std::move(bound)};
+}
+
+task<stream> http_connect(
+    any_stream transport,
+    address target,
+    std::optional<credentials> login,
+    handshake_options options
+)
+{
+    stream conn(std::move(transport));
+    co_return co_await connect_hop(std::move(conn), target, login, options.request_timeout);
 }
 
 task<stream> chain::connect(address destination, client_options options) const

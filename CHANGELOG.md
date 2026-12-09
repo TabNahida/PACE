@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- The SOCKS5 and HTTP CONNECT clients run over a transport the application holds, as an outbound that reaches its
+  proxy through another one does: `proxy::open(any_stream, cmd, target, auth, options)` runs the same SOCKS5 handshake
+  as `open(proxy, ...)` (methods, limits, timeouts, reply codes) over any stream, and `proxy::http_connect(any_stream,
+  target, login, options)` the chain's HTTP CONNECT exchange (HTTP/2 when the stream's ALPN selected `h2`), returning
+  a `proxy::stream` that replays the bytes read past the response head; chains now use the same code. `proxy::stream`
+  gains a constructor from `any_stream`. `udp_association::attach(connection, any_datagram_transport<address>)` sends
+  an association's packets through a caller's datagram path, passing a relay named by a host name to it unresolved,
+  with the same fragmentation, reassembly, sender filtering and end on control close; `proxy::udp_path` is such a
+  path over a `udp::socket` (an egress-bound socket, for example) that resolves host names and reports their replies
+  under the name. `udp_association::receive_from(std::span<std::byte>)` and `context()` make an association a
+  `datagram_transport<udp_association, proxy::address>`, so associations nest.
 - `http::request` reports the form its target arrived in: `form` (`http::target_form`: `origin`, `absolute`,
   `authority`, `asterisk`), and for an absolute-form HTTP/1 target the scheme and the authority as received in
   `target_scheme` and `target_authority`. The HTTP/1 server still turns `GET http://host/path` into `/path` plus

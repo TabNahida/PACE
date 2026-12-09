@@ -1,7 +1,10 @@
+#include <pace/dns.hpp>
 #include <pace/proxy/client.hpp>
 #include "proxy/connect_udp.hpp"
 #include "proxy/endpoints.hpp"
 #include "proxy/fragment_queue.hpp"
+
+#include <algorithm>
 
 namespace pace::proxy
 {
@@ -43,13 +46,38 @@ task<address> detail::request_command(stream& control, command cmd, address targ
     co_return co_await with_deadline(budget, receive_reply(control, options));
 }
 
+namespace
+{
+bool wildcard(const std::string& host)
+{
+    return host.empty() || host == "0.0.0.0" || host == "::";
+}
+
+// Two SOCKS addresses name the same peer: equal ports and equal hosts, numeric hosts compared by value (an
+// IPv4-mapped IPv6 address equals its IPv4 form).
+bool same_peer(const address& left, const address& right)
+{
+    if (left.port != right.port)
+    {
+        return false;
+    }
+    if (left.host == right.host)
+    {
+        return true;
+    }
+    const auto first = parse_ip(left.host);
+    return first.family != AF_UNSPEC && first == parse_ip(right.host);
+}
+} // namespace
+
 struct udp_association::state
 {
     std::vector<connection> controls;
     bool resolve_local;
-    udp::socket socket;
-    udp::endpoint relay;
+    any_datagram_transport<address> path;
+    address relay;
     std::vector<fragment_queue> assemblies;
+    std::vector<std::byte> buffer{};
 
     void close() noexcept
     {
@@ -57,7 +85,7 @@ struct udp_association::state
         {
             ctl.transport.close();
         }
-        socket.close();
+        path.close();
     }
 
     static task<void> monitor(std::shared_ptr<state> owner, std::size_t index)
@@ -77,23 +105,25 @@ struct udp_association::state
 udp_association::udp_association(
     std::vector<connection> controls,
     bool resolve_local,
-    udp::socket socket,
-    udp::endpoint relay
+    any_datagram_transport<address> path,
+    address relay
 )
+    : io_(&path.context())
 {
     auto count = controls.size();
     state_ = std::make_shared<state>(state{
         std::move(controls),
         resolve_local,
-        std::move(socket),
+        std::move(path),
         std::move(relay),
-        std::vector<fragment_queue>(count)
+        std::vector<fragment_queue>(count),
+        {}
     });
     try
     {
         for (std::size_t i = 0; i < count; ++i)
         {
-            state_->socket.context().spawn(state::monitor(state_, i));
+            io_->spawn(state::monitor(state_, i));
         }
     }
     catch (...)
@@ -105,6 +135,7 @@ udp_association::udp_association(
 
 udp_association::udp_association(std::shared_ptr<masque_state> tunnel)
     : masque_(std::move(tunnel))
+    , io_(&masque_->tunnel.context())
 {
 }
 
@@ -120,13 +151,31 @@ udp_association& udp_association::operator=(udp_association&& other) noexcept
         close();
         state_ = std::move(other.state_);
         masque_ = std::move(other.masque_);
+        io_ = other.io_;
     }
     return *this;
 }
 
+io_context& udp_association::context() const noexcept
+{
+    return *io_;
+}
+
 udp::endpoint udp_association::local_endpoint() const
 {
-    return masque_ ? masque_->local : state_->socket.local_endpoint();
+    if (masque_)
+    {
+        return masque_->local;
+    }
+    if (const auto* socket = state_->path.target<udp_path>())
+    {
+        return socket->local_endpoint();
+    }
+    if (const auto* inner = state_->path.target<udp_association>())
+    {
+        return inner->local_endpoint();
+    }
+    return {.address = {}};
 }
 
 std::size_t udp_association::max_payload_size() const
@@ -153,6 +202,28 @@ task<udp_association> udp_association::attach(connection control, udp::socket so
     co_return co_await attach(std::move(controls), false, std::move(socket));
 }
 
+task<udp_association> udp_association::attach(connection control, any_datagram_transport<address> path)
+{
+    if (&path.context() != &control.transport.context())
+    {
+        throw std::invalid_argument("UDP ASSOCIATE needs a datagram path on the control context");
+    }
+    auto relay = control.bound;
+    if (wildcard(relay.host))
+    {
+        relay.host = control.transport.remote_endpoint().address;
+        if (relay.host.empty())
+        {
+            throw std::invalid_argument(
+                "UDP ASSOCIATE relay is a wildcard address; set connection::bound to the SOCKS server's address"
+            );
+        }
+    }
+    std::vector<connection> controls;
+    controls.push_back(std::move(control));
+    co_return udp_association(std::move(controls), false, std::move(path), std::move(relay));
+}
+
 task<udp_association> udp_association::attach(
     std::vector<connection> controls,
     bool resolve_local,
@@ -165,7 +236,7 @@ task<udp_association> udp_association::attach(
         throw std::invalid_argument("UDP ASSOCIATE needs a bound socket on the control context");
     }
     auto bound = control.bound;
-    if (bound.host.empty() || bound.host == "0.0.0.0" || bound.host == "::")
+    if (wildcard(bound.host))
     {
         bound.host = control.transport.remote_endpoint().address;
     }
@@ -175,10 +246,11 @@ task<udp_association> udp_association::attach(
     {
         socket.emplace(control.transport.context(), udp::endpoint{ipv6 ? "::" : "0.0.0.0", 0});
     }
+    udp_path path(std::move(*socket));
     co_return udp_association(
         std::move(controls),
         resolve_local,
-        std::move(*socket),
+        std::move(path),
         {std::move(addresses.front()), bound.port}
     );
 }
@@ -246,7 +318,7 @@ task<std::size_t> udp_association::send_to(std::span<const std::byte> bytes, add
                 "protected SOCKS5 packet exceeds MTU"
             );
         }
-        co_await state_->socket.send_to(wire, state_->relay);
+        co_await state_->path.send_to(wire, state_->relay);
     }
     co_return bytes.size();
 }
@@ -257,33 +329,41 @@ task<datagram> udp_association::receive_from()
     {
         co_return co_await association->receive();
     }
+    // Keep the state, and with it the receive buffer, alive even if the association is moved while suspended.
+    const auto owner = state_;
+    if (owner->buffer.empty())
+    {
+        owner->buffer.resize(65536);
+    }
     for (;;)
     {
-        auto packet = co_await state_->socket.receive();
-        if (packet.truncated || packet.sender.address != state_->relay.address
-            || packet.sender.port != state_->relay.port)
+        const auto packet = co_await owner->path.receive_from(owner->buffer);
+        if (packet.truncated || !same_peer(packet.sender, owner->relay))
         {
             continue;
         }
         try
         {
-            for (std::size_t i = 0; i < state_->controls.size(); ++i)
+            std::vector<std::byte> carried;
+            std::span<const std::byte> wire(owner->buffer.data(), packet.size);
+            for (std::size_t i = 0; i < owner->controls.size(); ++i)
             {
-                auto plain = state_->controls[i].transport.unprotect_packet(packet.data);
-                auto item = state_->assemblies[i].push(state_->socket.context(), decode_udp(plain));
+                auto plain = owner->controls[i].transport.unprotect_packet(wire);
+                auto item = owner->assemblies[i].push(*io_, decode_udp(plain));
                 if (!item)
                 {
                     break;
                 }
-                if (i + 1 == state_->controls.size())
+                if (i + 1 == owner->controls.size())
                 {
                     co_return std::move(*item);
                 }
-                if (item->target != state_->controls[i + 1].bound)
+                if (item->target != owner->controls[i + 1].bound)
                 {
                     break;
                 }
-                packet.data = std::move(item->data);
+                carried = std::move(item->data);
+                wire = carried;
             }
         }
         catch (const std::system_error&)
@@ -291,6 +371,14 @@ task<datagram> udp_association::receive_from()
             continue;
         }
     }
+}
+
+task<received_datagram<address>> udp_association::receive_from(std::span<std::byte> buffer)
+{
+    auto item = co_await receive_from();
+    const auto size = std::min(buffer.size(), item.data.size());
+    std::copy_n(item.data.begin(), size, buffer.begin());
+    co_return received_datagram<address>{size, std::move(item.target), size < item.data.size()};
 }
 
 void udp_association::close() noexcept
@@ -303,5 +391,89 @@ void udp_association::close() noexcept
     {
         state_->close();
     }
+}
+
+udp_path::udp_path(udp::socket socket)
+    : socket_(std::move(socket))
+{
+}
+
+task<std::size_t> udp_path::send_to(std::span<const std::byte> bytes, address peer)
+{
+    if (numeric(peer.host))
+    {
+        const udp::endpoint destination{.address = std::move(peer.host), .port = peer.port};
+        co_return co_await socket_.send_to(bytes, destination);
+    }
+    auto known = std::ranges::find_if(names_, [&](const auto& item) { return item.name == peer; });
+    if (known == names_.end())
+    {
+        // A bound socket keeps its family; an unbound one picks it on the first send.
+        auto requested = dns::family::any;
+        if (const auto local = socket_.local_endpoint(); local.port != 0)
+        {
+            requested = local.family == address_family::ipv6 ? dns::family::ipv6 : dns::family::ipv4;
+        }
+        auto host = peer.host;
+        auto resolved = co_await dns::async_resolve(socket_.context(), std::move(host), requested);
+        if (resolved.addresses.empty())
+        {
+            throw std::system_error(make_error_code(reply::host_unreachable));
+        }
+        constexpr std::size_t remembered = 16;
+        if (names_.size() == remembered)
+        {
+            names_.erase(names_.begin());
+        }
+        auto target = udp::endpoint{.address = std::move(resolved.addresses.front().text), .port = peer.port};
+        names_.push_back({std::move(peer), std::move(target)});
+        known = names_.end() - 1;
+    }
+    const auto destination = known->endpoint;
+    co_return co_await socket_.send_to(bytes, destination);
+}
+
+task<received_datagram<address>> udp_path::receive_from(std::span<std::byte> buffer)
+{
+    auto incoming = co_await socket_.receive_from(buffer);
+    address sender{std::move(incoming.sender.address), incoming.sender.port};
+    if (!names_.empty())
+    {
+        const auto origin = parse_ip(sender.host);
+        for (const auto& item : names_)
+        {
+            if (item.endpoint.port == sender.port && parse_ip(item.endpoint.address) == origin)
+            {
+                sender = item.name;
+                break;
+            }
+        }
+    }
+    co_return received_datagram<address>{incoming.size, std::move(sender), incoming.truncated};
+}
+
+void udp_path::close() noexcept
+{
+    socket_.close();
+}
+
+bool udp_path::is_open() const noexcept
+{
+    return socket_.is_open();
+}
+
+io_context& udp_path::context() const noexcept
+{
+    return socket_.context();
+}
+
+udp::endpoint udp_path::local_endpoint() const
+{
+    return socket_.local_endpoint();
+}
+
+udp::socket& udp_path::socket() noexcept
+{
+    return socket_;
 }
 } // namespace pace::proxy
