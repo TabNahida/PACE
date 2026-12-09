@@ -24,6 +24,7 @@ using ::pace::proxy::authentication;
 using ::pace::proxy::authentication_method;
 using ::pace::proxy::authentication_policy;
 using ::pace::proxy::chain;
+using ::pace::proxy::client_datagram;
 using ::pace::proxy::command;
 using ::pace::proxy::command_aware_method;
 using ::pace::proxy::connect_ip;

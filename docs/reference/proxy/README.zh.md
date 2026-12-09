@@ -1,4 +1,4 @@
-<!-- source-hash: e6ef9275b141 -->
+<!-- source-hash: 7c8982f12670 -->
 # SOCKS5 与出站代理链
 
 [English](README.md) · [参考手册](../README.zh.md) · [客户端与服务端教程](../../tutorial/15-socks5.zh.md)
@@ -12,7 +12,7 @@
 | `<pace/proxy/chain.hpp>` | `chain`、`connect_options`，以及经代理的 `tcp::connect` 和 `tls::connect` 重载 |
 | `<pace/proxy/client.hpp>` | `connection`、`open`、`http_connect`、`udp_association`、`udp_path`（[基于调用方的传输层](#基于调用方的传输层)） |
 | `<pace/proxy/stream.hpp>` | `stream` |
-| `<pace/proxy/server.hpp>` | `serve`、`server_options`、`access_request`、`access_phase`、`access_decision`、`server_authenticator`；[入站组件](#socks5-入站) `accept_request`、`server_request`、`send_reply`、`server_udp_association`、`udp_relay_options` |
+| `<pace/proxy/server.hpp>` | `serve`、`server_options`、`access_request`、`access_phase`、`access_decision`、`server_authenticator`；[入站组件](#socks5-入站) `accept_request`、`server_request`、`send_reply`、`server_udp_association`、`udp_relay_options`、`client_datagram` |
 | `<pace/proxy/auth.hpp>` | `no_auth`、`password_method`、`authentication_policy`、`handshake_options` |
 | `<pace/proxy/gss.hpp>` | `gss_method`、`gss_protection`，需要 `socks5_gssapi = true` |
 | `<pace/proxy/policy_callback.hpp>` | `policy_callback` |
@@ -324,11 +324,20 @@ struct udp_relay_options
     std::chrono::milliseconds setup_timeout{10000};   // 声明主机名的解析和回复
 };
 
+struct client_datagram
+{
+    address target;          // 客户端指定的原样目的地
+    std::vector<std::byte> data;
+    udp::endpoint sender;    // 数据报来自的客户端端点
+};
+
 class server_udp_association
 {
 public:
     static task<server_udp_association> open(server_request& request, udp_relay_options options = {});
-    task<datagram> receive();
+    task<client_datagram> receive();
+    bool accept(const udp::endpoint& sender);
+    [[nodiscard]] std::optional<udp::endpoint> client_endpoint() const;
     task<received_datagram<address>> receive_from(std::span<std::byte> buffer);
     task<std::size_t> send_to(std::span<const std::byte> bytes, address peer);
     [[nodiscard]] udp::endpoint local_endpoint() const;
@@ -354,7 +363,8 @@ public:
 **回复。** `send_reply(control, status, bound)` 写出一个回复。先嗅探客户端首批字节再选择出站的入站立即回复
 `reply::success`；先连接的入站则按结果回复，用 `to_reply()` 映射出站的错误（`connection_refused`、`host_unreachable`、
 超时为 `ttl_expired`、`operation_not_permitted` 为 `denied`，其余为 `failure`）。失败回复不会关闭连接，之后请自行关闭。
-BIND 以同样方式为接受的对端发送第二个回复。
+BIND 以同样方式为接受的对端发送第二个回复。回复之前客户端只会等待，因此推迟回复的入站要自己限制出站的建立时间（例如用
+`with_deadline`），超时后回复 `ttl_expired`。
 
 <!-- snippet: socks5-inbound -->
 ```cpp
@@ -365,8 +375,7 @@ if (request.cmd != proxy::command::connect)
     co_return;
 }
 // The router picks an outbound from request.target, request.user and request.source; here a direct one.
-const tcp::endpoint destination{request.target.host, request.target.port};
-auto outbound = co_await as_result(tcp::connect(destination));
+auto outbound = co_await as_result(tcp::connect(request.target.host, request.target.port));
 if (!outbound)
 {
     // connection_refused, host_unreachable, ttl_expired (a timeout) ...
@@ -382,20 +391,30 @@ co_await relay(request.control, outbound.value());
 **UDP ASSOCIATE。** `server_udp_association::open(request, options)` 绑定中继套接字（除非 `options.local` 另行指定，
 否则绑定在控制连接的本地地址上），发送带有其地址的成功回复，并接管 `request.control`。`request.cmd` 必须是
 `command::udp_associate`（否则抛出 `std::invalid_argument`）。客户端声明的地址若是主机名则在此解析；通配地址表示
-`request.source`，在非 TCP 传输层上由调用方事先设置（并设置 `options.local`）。回复之前的失败会以其回复码应答并抛出，
-控制连接仍留在 `request` 中。
+`request.source`，在非 TCP 传输层上由调用方事先设置（并设置 `options.local`）；缺少它们时 `open` 抛出
+`std::invalid_argument` 且不发送任何内容，请求仍可另行应答。此后、回复之前的失败会以其回复码应答并抛出，控制连接仍留在
+`request` 中。
 
-`receive()` 返回客户端发送的每个完整数据报，其 `target` 是客户端指定的原样目的地。只接收来自客户端的数据报：来自声明
-地址（或 `source`）以外地址的、来自非零声明端口以外端口的数据报，以及被截断或格式错误的包都会丢弃，`receive()` 返回的
-第一个数据报确定客户端的端点。分片会被重组（5 秒内最多 127 个），设置 `reassemble = false` 时则丢弃；控制连接上协商的
-GSS-API 保护会被解除。`send_to(bytes, peer)` 以来自 `peer` 的身份向客户端发送数据报，加上保护，放不进一个包时分片；
-并发的发送按顺序进行，在客户端发出第一个数据报之前抛出 `std::errc::not_connected`。`receive_from(buffer)` 把数据报复制到
-`buffer` 并把其目的地报告为发送方，因此连同 `send_to`、`close()` 和 `context()`，关联是一个
+`receive()` 以 `client_datagram` 返回客户端发送的每个完整数据报：`target` 是客户端指定的原样目的地，`sender` 是发送方。
+只接收来自客户端的数据报：来自声明地址（或 `source`）以外地址的、来自非零声明端口以外端口的数据报，以及被截断或格式
+错误的包都会丢弃。分片会被重组（5 秒内最多 127 个），设置 `reassemble = false` 时则丢弃；控制连接上协商的 GSS-API
+保护会被解除。
+
+**客户端端点。** 请求声明了 IP 字面量和端口时，该端点从一开始就是客户端的端点（RFC 1928）：`client_endpoint()` 返回它，
+`send_to` 在任何数据报到达之前就能发往它。通配地址或端口 0（大多数客户端都这样发送）则不确定端点：客户端地址后面的任何人
+（同一 NAT 后的另一台主机）都可能先发送。因此 `receive()` 不确定端点；应用对其策略放行的第一个数据报调用
+`accept(datagram.sender)`，就像 `serve()` 在转发一个数据报后所做的那样，此后来自其他端点的数据报都会丢弃。对过滤规则
+不接受的端点，或已确定另一个端点时，`accept` 返回 false 且不做改变。端点未知时 `send_to` 抛出
+`std::errc::not_connected`。
+
+`send_to(bytes, peer)` 以来自 `peer` 的身份向客户端发送数据报，加上保护，放不进一个包时分片；可以同时有任意多个发送
+未完成，它们按调用顺序发出。`receive_from(buffer)` 把数据报复制到 `buffer`，把其目的地报告为发送方，并且由于自身没有
+策略，会 `accept` 数据报的发送方，因此第一个数据报确定客户端端点。连同 `send_to`、`close()` 和 `context()`，关联是一个
 `datagram_transport<server_udp_association, address>`，其对端就是各个目的地，可直接放入
 `any_datagram_transport<address>`，或交给通往出站数据报路径的通用转发。
 
-控制连接的任一端关闭时关联结束：挂起的和之后的 `receive()` 抛出 `std::errc::operation_canceled`，`is_open()` 为 false。
-`close()` 或销毁关联会关闭中继套接字和控制连接。被取消的 `receive()` 不影响关联继续使用。空闲超时、目的地策略和速率
+控制连接的任一端关闭时关联结束：挂起的和之后的 `receive()` 抛出 `std::errc::operation_canceled`，`is_open()` 为 false，
+无论控制流因何结束（应用的流可能抛出任何异常）。`close()` 或销毁关联会关闭中继套接字和控制连接。被取消的 `receive()` 不影响关联继续使用。空闲超时、目的地策略和速率
 限制由应用负责，正如 `serve()` 自己负责它们；`serve()` 本身就建立在这些组件之上。
 
 ## 线格式与错误

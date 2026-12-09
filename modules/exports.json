@@ -1916,6 +1916,10 @@
           "requires": null
         },
         {
+          "name": "pace::proxy::client_datagram",
+          "requires": null
+        },
+        {
           "name": "pace::proxy::command",
           "requires": null
         },

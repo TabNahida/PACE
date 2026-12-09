@@ -234,12 +234,12 @@ struct udp_session
     relay_result stats{};
     unsigned interface_index = 0;
 
-    task<void> reverse(unsigned family, udp::socket& socket)
+    task<void> reverse(unsigned family, udp::socket& socket, task_group& group)
     {
         for (;;)
         {
             auto packet = co_await socket.receive();
-            if (packet.truncated || !detail::server_udp_access::pinned(association)
+            if (packet.truncated || !association.client_endpoint()
                 || !contacted[family].contains({packet.sender.address, packet.sender.port}))
             {
                 continue;
@@ -259,7 +259,15 @@ struct udp_session
                     continue;
                 }
             }
-            (void)co_await association.send_to(packet.data, from_endpoint(packet.sender));
+            const auto source = from_endpoint(packet.sender);
+            auto sent = co_await as_result(association.send_to(packet.data, source));
+            if (!sent && !association.is_open())
+            {
+                // The control connection closed while this datagram was on its way.
+                group.cancel();
+                co_return;
+            }
+            (void)sent.value();
             stats.b_to_a += packet.data.size();
             last = std::chrono::steady_clock::now();
         }
@@ -274,7 +282,7 @@ struct udp_session
         }
         auto& socket =
             slot.emplace(association.context(), udp::endpoint{family ? "::" : "0.0.0.0", 0}, udp::bind_options{});
-        (void)group.spawn(reverse(family, socket));
+        (void)group.spawn(reverse(family, socket, group));
         return socket;
     }
 
@@ -327,7 +335,7 @@ struct udp_session
     {
         for (;;)
         {
-            auto received = co_await as_result(detail::server_udp_access::receive(association));
+            auto received = co_await as_result(association.receive());
             if (!received && received.error() == std::errc::operation_canceled && !association.is_open())
             {
                 // The control connection closed.
@@ -339,9 +347,10 @@ struct udp_session
             {
                 // Only a forwarded datagram fixes the client's endpoint: an orphan fragment or a denied datagram
                 // from another port of the client's address must not.
-                if (co_await send_packet(std::move(packet.data), group))
+                datagram forwarded{std::move(packet.target), std::move(packet.data)};
+                if (co_await send_packet(std::move(forwarded), group))
                 {
-                    detail::server_udp_access::pin(association, packet.sender);
+                    (void)association.accept(packet.sender);
                 }
             }
             catch (const std::system_error& error)
@@ -480,7 +489,15 @@ task<void> serve_connection(
                 .req = req,
                 .interface_index = choice.socket.interface_index.value_or(0)
             };
-            co_await session.run();
+            try
+            {
+                co_await session.run();
+            }
+            catch (...)
+            {
+                totals = session.stats;
+                throw;
+            }
             totals = session.stats;
         }
         else

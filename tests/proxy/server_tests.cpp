@@ -1,10 +1,13 @@
 // The SOCKS5 server pieces an application routes with itself: accept_request, send_reply and
 // server_udp_association (GitHub issue #50), driven by PACE's own client.
 #include <pace/pace.hpp>
+#include "proxy/turnstile.hpp"
 #include "support/pace_test.hpp"
 
 #include <array>
+#include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -91,8 +94,7 @@ task<void> route(tcp::stream socket)
         co_return;
     }
     // The router picks an outbound from request.target, request.user and request.source; here a direct one.
-    const tcp::endpoint destination{request.target.host, request.target.port};
-    auto outbound = co_await as_result(tcp::connect(destination));
+    auto outbound = co_await as_result(tcp::connect(request.target.host, request.target.port));
     if (!outbound)
     {
         // connection_refused, host_unreachable, ttl_expired (a timeout) ...
@@ -138,6 +140,12 @@ TEST_CASE("an inbound connects first and answers with the outbound's outcome")
                     CHECK(tunnel.bound.port == accepted.remote_endpoint().port);
                     co_await pace::write(tunnel.transport, "hello");
                     CHECK(text_of(co_await accepted.read_exact(5)) == "hello");
+                    // A host name target is resolved by the outbound.
+                    const address named{"localhost", origin.local_endpoint().port};
+                    auto by_name = co_await open_to(proxy, named);
+                    auto named_peer = co_await origin.accept();
+                    co_await pace::write(by_name.transport, "named");
+                    CHECK(text_of(co_await named_peer.read_exact(5)) == "named");
                     CHECK(co_await failure_of(open_to(proxy, refused)) == reply::connection_refused);
                     const address bind_target{"127.0.0.1", 0};
                     auto binding = open(proxy, command::bind, bind_target);
@@ -148,6 +156,52 @@ TEST_CASE("an inbound connects first and answers with the outbound's outcome")
         }
     );
 }
+
+// A TCP stream whose reads throw a non-system error once armed, as an application's stream might.
+class fragile_stream
+{
+public:
+    fragile_stream(tcp::stream inner, std::shared_ptr<bool> armed)
+        : inner_(std::move(inner))
+        , armed_(std::move(armed))
+    {
+    }
+
+    task<std::size_t> read_some(std::span<std::byte> buffer)
+    {
+        const auto armed = armed_;
+        const auto count = co_await inner_.read_some(buffer);
+        if (*armed)
+        {
+            throw std::runtime_error("application stream failed");
+        }
+        co_return count;
+    }
+
+    task<void> write_all(std::span<const std::byte> bytes)
+    {
+        return inner_.write_all(bytes);
+    }
+
+    task<void> shutdown_write()
+    {
+        return inner_.shutdown_write();
+    }
+
+    void close() noexcept
+    {
+        inner_.close();
+    }
+
+    [[nodiscard]] io_context& context() const noexcept
+    {
+        return inner_.context();
+    }
+
+private:
+    tcp::stream inner_;
+    std::shared_ptr<bool> armed_;
+};
 
 TEST_CASE("accept_request hands out CONNECT targets as sent and a reply the application sends later")
 {
@@ -457,11 +511,14 @@ TEST_CASE("a server UDP association relays to two destinations and ignores other
                     const udp::endpoint relay_endpoint{control.bound.host, control.bound.port};
                     auto association = co_await udp_association::attach(std::move(control), std::move(socket));
 
-                    // No datagram from the client yet: nowhere to send.
-                    const address nowhere{"192.0.2.1", 1};
-                    CHECK(
-                        co_await failure_of(relay.send_to(pace::as_bytes("early"), nowhere)) == std::errc::not_connected
-                    );
+                    // The declared endpoint is the client's (RFC 1928): send_to reaches it before any datagram.
+                    const auto declared_endpoint = relay.client_endpoint();
+                    CHECK((declared_endpoint && declared_endpoint->port == declared.port));
+                    const address early_peer{"192.0.2.1", 1};
+                    (void)co_await relay.send_to(pace::as_bytes("early"), early_peer);
+                    auto early = co_await with_deadline(deadline::after(2s), association.receive_from());
+                    CHECK(early.target == early_peer);
+                    CHECK(text_of(early.data) == "early");
 
                     const address first{"192.0.2.10", 1000};
                     const address second{"name.example", 2000};
@@ -478,6 +535,7 @@ TEST_CASE("a server UDP association relays to two destinations and ignores other
                     auto one = co_await with_deadline(deadline::after(2s), relay.receive());
                     CHECK(one.target == first);
                     CHECK(text_of(one.data) == "one");
+                    CHECK(one.sender.port == declared.port);
                     std::array<std::byte, 16> buffer{};
                     auto two = co_await with_deadline(deadline::after(2s), relay.receive_from(buffer));
                     CHECK(two.sender == second);
@@ -547,6 +605,18 @@ TEST_CASE("a server UDP association reassembles or drops fragments and closing i
                         auto received = co_await with_deadline(deadline::after(2s), relay.receive());
                         CHECK(received.target == target);
                         CHECK(text_of(received.data) == (reassemble ? payload : "whole"));
+                        // A wildcard declaration leaves the client's endpoint to the application.
+                        CHECK_FALSE(relay.client_endpoint());
+                        const address reply_peer = target;
+                        CHECK(
+                            co_await failure_of(relay.send_to(pace::as_bytes("answer"), reply_peer))
+                            == std::errc::not_connected
+                        );
+                        CHECK(relay.accept(received.sender));
+                        CHECK(relay.client_endpoint()->port == received.sender.port);
+                        (void)co_await relay.send_to(pace::as_bytes("answer"), reply_peer);
+                        auto answer = co_await with_deadline(deadline::after(2s), association.receive_from());
+                        CHECK(text_of(answer.data) == "answer");
 
                         // The server ends the association: the client's ends with it.
                         relay.close();
@@ -573,6 +643,175 @@ TEST_CASE("a server UDP association reassembles or drops fragments and closing i
                     CHECK(co_await std::move(client));
                 }
             );
+        }
+    );
+}
+
+TEST_CASE("a neighbour behind the client's address cannot take a wildcard association over")
+{
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            auto listener = tcp::listen(io, {"127.0.0.1", 0});
+            const auto proxy = proxy_address(listener.local_endpoint());
+            udp::socket neighbour(io, {"127.0.0.1", 0});
+            co_await with_task_group(
+                [&](task_group& group) -> task<void>
+                {
+                    auto client = group.spawn(
+                        [&]() -> task<connection> { co_return co_await open(proxy, command::udp_associate, {}); }
+                    );
+                    auto request = co_await accept_one(listener);
+                    auto relay = co_await server_udp_association::open(request);
+                    auto control = co_await std::move(client);
+                    const udp::endpoint relay_endpoint{control.bound.host, control.bound.port};
+                    auto association = co_await udp_association::attach(std::move(control));
+                    const address blocked{"192.0.2.66", 6};
+                    const address allowed{"192.0.2.77", 7};
+                    const auto probe = encode_udp(blocked, pace::as_bytes("probe"));
+                    co_await neighbour.send(probe.front(), relay_endpoint);
+                    // The application's policy drops the neighbour's datagram, so it does not accept its sender.
+                    auto dropped = co_await with_deadline(deadline::after(2s), relay.receive());
+                    CHECK(dropped.target == blocked);
+                    CHECK_FALSE(relay.client_endpoint());
+                    (void)co_await association.send_to(pace::as_bytes("client"), allowed);
+                    auto forwarded = co_await with_deadline(deadline::after(2s), relay.receive());
+                    CHECK(text_of(forwarded.data) == "client");
+                    CHECK(forwarded.sender.port == association.local_endpoint().port);
+                    CHECK(relay.accept(forwarded.sender));
+                    CHECK_FALSE(relay.accept(dropped.sender));
+                    // Now fixed: the neighbour is not heard, and replies reach the client.
+                    const auto again = encode_udp(allowed, pace::as_bytes("neighbour"));
+                    co_await neighbour.send(again.front(), relay_endpoint);
+                    (void)co_await association.send_to(pace::as_bytes("client again"), allowed);
+                    CHECK(
+                        text_of((co_await with_deadline(deadline::after(2s), relay.receive())).data) == "client again"
+                    );
+                    (void)co_await relay.send_to(pace::as_bytes("reply"), allowed);
+                    CHECK(
+                        text_of((co_await with_deadline(deadline::after(2s), association.receive_from())).data)
+                        == "reply"
+                    );
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("concurrent sends leave in order and a failing application control stream only ends its association")
+{
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            auto listener = tcp::listen(io, {"127.0.0.1", 0});
+            const auto proxy = proxy_address(listener.local_endpoint());
+            auto armed = std::make_shared<bool>(false);
+            co_await with_task_group(
+                [&](task_group& group) -> task<void>
+                {
+                    auto client = group.spawn(
+                        [&]() -> task<connection> { co_return co_await open(proxy, command::udp_associate, {}); }
+                    );
+                    auto accepted = co_await listener.accept();
+                    auto accepting = accept_request(any_stream(fragile_stream(std::move(accepted), armed)));
+                    auto request = co_await std::move(accepting);
+                    // Over an application stream the caller supplies the addresses; without them nothing is answered.
+                    CHECK(request.source.address.empty());
+                    auto opening = server_udp_association::open(request);
+                    CHECK_THROWS_AS((void)co_await std::move(opening), std::invalid_argument);
+                    const udp_relay_options local{.local = udp::endpoint{"127.0.0.1", 0}};
+                    opening = server_udp_association::open(request, local);
+                    CHECK_THROWS_AS((void)co_await std::move(opening), std::invalid_argument);
+                    request.source = tcp::endpoint{.address = "127.0.0.1", .port = 0};
+                    opening = server_udp_association::open(request, local);
+                    auto relay = co_await std::move(opening);
+                    auto control = co_await std::move(client);
+                    const udp::endpoint relay_endpoint{"127.0.0.1", control.bound.port};
+                    udp::socket socket(io, {"127.0.0.1", 0});
+
+                    const address peer{"192.0.2.5", 5};
+                    const auto hello = encode_udp(peer, pace::as_bytes("hello"));
+                    co_await socket.send(hello.front(), relay_endpoint);
+                    auto first = co_await with_deadline(deadline::after(2s), relay.receive());
+                    CHECK(relay.accept(first.sender));
+                    constexpr int count = 6;
+                    for (int i = 0; i < count; ++i)
+                    {
+                        (void)group.spawn(
+                            [&, i]() -> task<void>
+                            {
+                                const auto text = std::to_string(i);
+                                (void)co_await relay.send_to(pace::as_bytes(text), peer);
+                            }
+                        );
+                    }
+                    for (int i = 0; i < count; ++i)
+                    {
+                        auto packet = co_await with_deadline(deadline::after(2s), socket.receive());
+                        const auto item = decode_udp(packet.data);
+                        CHECK(item.target == peer);
+                        CHECK(text_of(item.data) == std::to_string(i));
+                    }
+
+                    // An application stream that throws something other than std::system_error ends the association
+                    // and nothing else: the context keeps running.
+                    *armed = true;
+                    const std::string poke = "x";
+                    co_await pace::write(control.transport, poke);
+                    CHECK(
+                        co_await failure_of(with_deadline(deadline::after(2s), relay.receive()))
+                        == std::errc::operation_canceled
+                    );
+                    CHECK_FALSE(relay.is_open());
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("the send turnstile admits any number of waiters in order and skips a cancelled one")
+{
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            proxy::detail::turnstile gate(io);
+            std::vector<int> order;
+            co_await with_task_group(
+                [&](task_group& group) -> task<void>
+                {
+                    {
+                        auto held = co_await gate.acquire();
+                        for (int i = 0; i < 5; ++i)
+                        {
+                            (void)group.spawn(
+                                [&, i]() -> task<void>
+                                {
+                                    if (i == 2)
+                                    {
+                                        auto waiting = with_deadline(
+                                            deadline::after(5ms),
+                                            [&]() -> task<void>
+                                            {
+                                                auto mine = co_await gate.acquire();
+                                                order.push_back(2);
+                                            }
+                                        );
+                                        CHECK(co_await failure_of(std::move(waiting)) == std::errc::timed_out);
+                                        co_return;
+                                    }
+                                    auto mine = co_await gate.acquire();
+                                    order.push_back(i);
+                                    co_await io.yield();
+                                }
+                            );
+                        }
+                        co_await io.sleep_for(30ms);
+                        CHECK(order.empty());
+                    }
+                }
+            );
+            CHECK(order == std::vector<int>{0, 1, 3, 4});
+            auto free = co_await with_deadline(deadline::after(1s), gate.acquire());
         }
     );
 }

@@ -4,6 +4,7 @@
 #include "proxy/fragment_queue.hpp"
 #include "proxy/server_udp.hpp"
 #include "proxy/stream_access.hpp"
+#include "proxy/turnstile.hpp"
 
 #include <algorithm>
 #include <array>
@@ -132,26 +133,33 @@ struct server_udp_association::state
     udp::socket socket;
     std::vector<std::string> sources;
     std::uint16_t declared_port = 0;
+    // The client endpoint declared as an IP literal with a port, known from the request.
+    std::optional<udp::endpoint> declared{};
     bool reassemble = true;
     bool open = true;
+    // The endpoint the application accepted; datagrams from others are dropped.
     std::optional<udp::endpoint> client{};
     std::optional<udp::endpoint> fragment_sender{};
     fragment_queue assembly{};
-    // One token: a datagram's fragments leave together.
-    channel<int> writable;
+    // A datagram's fragments leave together.
+    detail::turnstile sending;
     // Receives a value once the association has ended.
     channel<int> ended;
 
-    state(stream&& conn, udp::socket&& relay, std::vector<std::string>&& clients, std::uint16_t port, bool whole)
+    state(stream&& conn, udp::socket&& relay, std::vector<std::string>&& clients, const address& request, bool whole)
         : control(std::move(conn))
         , socket(std::move(relay))
         , sources(std::move(clients))
-        , declared_port(port)
+        , declared_port(request.port)
         , reassemble(whole)
-        , writable(control.context(), 1)
+        , sending(control.context())
         , ended(control.context(), 1)
     {
-        (void)writable.try_send(1);
+        auto host = normalize_host(request.host);
+        if (request.port && numeric(host) && !wildcard(host))
+        {
+            declared = udp::endpoint{.address = std::move(host), .port = request.port};
+        }
     }
 
     void close() noexcept
@@ -161,6 +169,13 @@ struct server_udp_association::state
         control.close();
     }
 
+    // Whether the filter admits `sender`: a client address and the declared port, if any.
+    [[nodiscard]] bool admits(const udp::endpoint& sender) const
+    {
+        return (!declared_port || declared_port == sender.port)
+               && std::ranges::find(sources, normalize_host(sender.address)) != sources.end();
+    }
+
     static task<void> monitor(std::shared_ptr<state> owner)
     {
         try
@@ -168,15 +183,15 @@ struct server_udp_association::state
             std::array<std::byte, 1> byte{};
             (void)co_await owner->control.read_some(byte);
         }
-        catch (const std::system_error&) // NOLINT(bugprone-empty-catch): reset ends this association
-        {                                /* Control EOF and reset both end the association. */
+        catch (...) // NOLINT(bugprone-empty-catch): any failure of the control stream ends this association
+        {           /* EOF, a reset and an application stream's own exception all end the association. */
         }
         // close() also ends the read above, so this reports every end of the association.
         owner->close();
         (void)owner->ended.try_send(1);
     }
 
-    static task<detail::client_datagram> receive(std::shared_ptr<state> owner)
+    static task<client_datagram> receive(std::shared_ptr<state> owner)
     {
         for (;;)
         {
@@ -190,10 +205,8 @@ struct server_udp_association::state
                 cancelled();
             }
             auto packet = std::move(received).value();
-            const auto source = normalize_host(packet.sender.address);
-            if (packet.truncated || (owner->declared_port && owner->declared_port != packet.sender.port)
-                || (owner->client && !same_sender(owner->client, packet.sender))
-                || std::ranges::find(owner->sources, source) == owner->sources.end())
+            if (packet.truncated || (owner->client && !same_sender(owner->client, packet.sender))
+                || !owner->admits(packet.sender))
             {
                 continue;
             }
@@ -207,8 +220,9 @@ struct server_udp_association::state
                     {
                         owner->assembly = {};
                     }
-                    co_return detail::client_datagram{
-                        {std::move(fragment.target), {fragment.data.begin(), fragment.data.end()}},
+                    co_return client_datagram{
+                        std::move(fragment.target),
+                        {fragment.data.begin(), fragment.data.end()},
                         std::move(packet.sender)
                     };
                 }
@@ -227,7 +241,7 @@ struct server_udp_association::state
                 }
                 if (auto data = owner->assembly.push(owner->control.context(), fragment))
                 {
-                    co_return detail::client_datagram{std::move(*data), std::move(packet.sender)};
+                    co_return client_datagram{std::move(data->target), std::move(data->data), std::move(packet.sender)};
                 }
             }
             catch (const std::system_error& error)
@@ -288,23 +302,24 @@ task<server_udp_association> detail::server_udp_access::open(
         throw std::invalid_argument("invalid SOCKS5 UDP relay options");
     }
     auto& control = request.control;
+    // The caller's mistakes leave the request unanswered.
+    auto local = options.local.value_or(udp::endpoint{control.local_endpoint().address, 0});
+    if (local.address.empty())
+    {
+        throw std::invalid_argument("SOCKS5 UDP relay over a non-TCP control needs udp_relay_options::local");
+    }
+    const auto declared = normalize_host(request.target.host);
+    auto client = wildcard(declared) ? normalize_host(request.source.address) : declared;
+    if (client.empty())
+    {
+        throw std::invalid_argument("SOCKS5 UDP relay needs the client address in server_request::source");
+    }
     std::optional<udp::socket> relay;
     std::vector<std::string> sources;
     std::exception_ptr failure;
     try
     {
-        auto local = options.local.value_or(udp::endpoint{control.local_endpoint().address, 0});
-        if (local.address.empty())
-        {
-            throw std::invalid_argument("SOCKS5 UDP relay over a non-TCP control needs udp_relay_options::local");
-        }
         relay.emplace(control.context(), std::move(local));
-        const auto declared = normalize_host(request.target.host);
-        auto client = wildcard(declared) ? normalize_host(request.source.address) : declared;
-        if (client.empty())
-        {
-            throw std::invalid_argument("SOCKS5 UDP relay needs the client address in server_request::source");
-        }
         sources = co_await with_deadline(expires, resolve_addresses(std::move(client)));
         for (auto& source : sources)
         {
@@ -329,30 +344,13 @@ task<server_udp_association> detail::server_udp_access::open(
                 std::move(control),
                 std::move(*relay),
                 std::move(sources),
-                request.target.port,
+                request.target,
                 options.reassemble
             )
         );
     }
     co_await answer_failure(control, failure, options.setup_timeout);
     std::rethrow_exception(failure);
-}
-
-task<detail::client_datagram> detail::server_udp_access::receive(server_udp_association& association)
-{
-    if (!association.state_)
-    {
-        cancelled();
-    }
-    return server_udp_association::state::receive(association.state_);
-}
-
-void detail::server_udp_access::pin(server_udp_association& association, const udp::endpoint& client)
-{
-    if (association.state_ && !association.state_->client)
-    {
-        association.state_->client = client;
-    }
 }
 
 task<void> detail::server_udp_access::ended(server_udp_association& association)
@@ -362,11 +360,6 @@ task<void> detail::server_udp_access::ended(server_udp_association& association)
     {
         (void)co_await owner->ended.receive();
     }
-}
-
-bool detail::server_udp_access::pinned(const server_udp_association& association)
-{
-    return association.state_ && association.state_->client;
 }
 
 task<server_udp_association> server_udp_association::open(server_request& request, udp_relay_options options)
@@ -380,25 +373,48 @@ task<server_udp_association> server_udp_association::open(server_request& reques
     );
 }
 
-task<datagram> server_udp_association::receive()
+task<client_datagram> server_udp_association::receive()
 {
     if (!state_)
     {
         cancelled();
     }
     // The frame owns the state, so moving the association while this waits is safe.
-    const auto owner = state_;
-    auto item = co_await state::receive(owner);
-    if (!owner->client)
+    return state::receive(state_);
+}
+
+bool server_udp_association::accept(const udp::endpoint& sender)
+{
+    if (!state_)
     {
-        owner->client = std::move(item.sender);
+        return false;
     }
-    co_return std::move(item.data);
+    auto& shared = *state_;
+    if (shared.client)
+    {
+        return same_sender(shared.client, sender);
+    }
+    if (!shared.admits(sender))
+    {
+        return false;
+    }
+    shared.client = sender;
+    return true;
+}
+
+std::optional<udp::endpoint> server_udp_association::client_endpoint() const
+{
+    if (!state_)
+    {
+        return std::nullopt;
+    }
+    return state_->client ? state_->client : state_->declared;
 }
 
 task<received_datagram<address>> server_udp_association::receive_from(std::span<std::byte> buffer)
 {
     auto item = co_await receive();
+    (void)accept(item.sender);
     const auto size = std::min(buffer.size(), item.data.size());
     std::copy_n(item.data.begin(), size, buffer.begin());
     co_return received_datagram<address>{size, std::move(item.target), size < item.data.size()};
@@ -411,44 +427,25 @@ task<std::size_t> server_udp_association::send_to(std::span<const std::byte> byt
         cancelled();
     }
     const auto owner = state_;
-    (void)co_await owner->writable.receive();
-
-    struct release
-    {
-        channel<int>& token;
-
-        explicit release(channel<int>& writable)
-            : token(writable)
-        {
-        }
-
-        release(const release&) = delete;
-        release& operator=(const release&) = delete;
-
-        ~release()
-        {
-            (void)token.try_send(1);
-        }
-    } guard{owner->writable};
-
+    const auto held = co_await owner->sending.acquire();
     if (!owner->open)
     {
         cancelled();
     }
-    if (!owner->client)
+    const auto client = owner->client ? owner->client : owner->declared;
+    if (!client)
     {
         throw std::system_error(
             std::make_error_code(std::errc::not_connected),
-            "the SOCKS5 UDP client has not sent a datagram yet"
+            "the SOCKS5 UDP client endpoint is not known yet: accept() a datagram's sender first"
         );
     }
-    const auto client = *owner->client;
     const auto packets =
         encode_udp(peer, bytes, detail::stream_access::packet_capacity(owner->control, udp_payload_limit));
     for (const auto& part : packets)
     {
         const auto wire = detail::stream_access::protect_packet(owner->control, part);
-        co_await owner->socket.send(wire, client);
+        co_await owner->socket.send(wire, *client);
     }
     co_return bytes.size();
 }
