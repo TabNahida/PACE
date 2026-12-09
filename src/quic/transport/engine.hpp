@@ -96,6 +96,7 @@ struct engine
     void notify(connection_state&, bool incoming_stream) override;
     void accept_ready() override;
     void arm_endpoint(stamp deadline) override;
+    void rearm_endpoint(stamp deadline) override;
     bool encode(const local_port&, buffer&) override;
     void transmit(local_port&) override;
     void release(const port_ref&) override;

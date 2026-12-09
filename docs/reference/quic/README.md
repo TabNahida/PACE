@@ -137,8 +137,7 @@ wait for an in-progress write, including a write waiting for the socket to becom
 Keep the socket at the same address until the endpoint and its pending operations have finished. When supplying
 a custom `injected::send` callback, coordinate its access with any other producer that writes to the same
 underlying transport. An injected port is one socket: `add_path`, `rebind` or `migrate` to another local address
-reports `operation_not_supported`, as do `switch_route` and `hop_ports(ports, interval, linger)` even for a new
-remote port alone, and `set_preferred_address` and `add_port` throw `std::logic_error`.
+reports `operation_not_supported`, as do `switch_route` and `switch_ports` even for a new remote port alone, and `set_preferred_address` and `add_port` throw `std::logic_error`.
 [`io::injected`](#packet-transform-packet-io-and-connection-ids) ·
 [Sharing a port in the QUIC tutorial](../../tutorial/13-quic-and-http3.md#share-a-udp-port)
 
@@ -185,9 +184,9 @@ of hundreds or thousands of ports, forward the range to one port with the firewa
 
 Servers automatically validate changes to a client's observed UDP address, including NAT port
 changes. A server can set `active_migration = false` in its transport options before listening. Clients then
-report `operation_not_supported` for `rebind`, `hop_ports` and for `migrate` and `switch_route` to an address that is
-not a preferred address, while a NAT port change using the existing CID can still be validated. A path policy whose `accept` returns
-false makes `migrate` and `add_path` report `permission_denied`. An IP address change resets RTT and congestion
+report `operation_not_supported` for `rebind`, `hop_ports`, `switch_route`, `switch_ports` and for `migrate` to an
+address that is not a preferred address, while a NAT port change using the existing CID can still be validated. A
+path policy whose `accept` returns false makes `migrate` and `add_path` report `permission_denied`. An IP address change resets RTT and congestion
 estimates. A port-only change preserves them.
 
 The server charges the candidate path's amplification budget after building and protecting each packet.
@@ -201,39 +200,47 @@ Match the eight-byte `data` values of PATH_CHALLENGE and PATH_RESPONSE frames to
 
 `switch_route(local, remote, linger)` (added in 1.1) moves a client to another route at once, without path
 validation. Every packet from then on leaves from `local` (port 0 opens a new socket on an ephemeral port) to
-`remote`, with a fresh connection ID when the server has issued a spare one (RFC 9000 section 9.5) and the current
-one otherwise; the first is a PING. The previous socket, if replaced, sends nothing more but keeps receiving for
-`linger`: the server's answers to packets sent before the switch still arrive, and a PATH_CHALLENGE that reaches it
-is answered there. Then it closes; a `linger` of zero closes it at once. When `local` is the current socket, only
-the remote changes and nothing lingers: packets from the previous remote address are no longer accepted. Like
-`migrate`, the call waits for handshake confirmation, bounded only by the enclosing boundary, and keeps RTT and
-congestion state when only ports change (a new IP address resets them, RFC 9000 section 9.4). Streams, DATAGRAMs,
-the keep-alive and the idle timer carry on.
-`hop_ports(ports, interval, linger)` hops the same way: after each `interval` it calls `switch_route` from a new
-socket on the current local address to the next port of the current server address, and rejects a negative
-`linger` with `std::invalid_argument` as well.
+`remote`, and a PING follows at once. It uses a fresh connection ID when the server has issued a spare one (RFC 9000
+section 9.5), and the current one otherwise. The route left behind, its socket and server address, lingers for
+`linger`: its socket sends no application data any more, but takes the packets that server address still sends it
+(answers to packets sent before the switch), and answers a PATH_CHALLENGE from it there with the connection ID that
+route used, so that no connection ID appears on both routes. Packets from any other address are refused there. When
+the linger ends the route closes: its connection ID is retired and its socket, unless still in use, closes. A
+`linger` of zero closes it at once, and a connection that closes ends its lingering routes with it. When `local` is
+the current socket, only the server address changes, and the previous one is still heard on that socket during the
+linger, as behind a DNAT whose answers in flight still come from the previous port. Like `migrate`, the call waits
+for handshake confirmation, bounded only by the enclosing boundary, and keeps RTT and congestion state when only
+ports change (a new IP address resets them, RFC 9000 section 9.4). Streams, DATAGRAMs, the keep-alive and the idle
+timer carry on.
+
+`switch_ports(ports, interval, linger)` (added in 1.1) is port hopping without validation: after each `interval` it
+calls `switch_route` from a new socket on the current local address to the next port of the current server address.
+Its schedule is checked as for `hop_ports`, and a negative `linger` throws `std::invalid_argument` as well.
 
 A new local socket alone is ordinary RFC 9000 migration: probing first is optional (section 9.1), and the server
 validates the client's new address itself, as a PACE server does. A new server port is outside RFC 9000, which is
 why this is an explicit choice: it works only with a server that takes the client's packets on that port and follows
 the client's address change, such as a server whose port range the firewall forwards (DNAT) to one socket, or a PACE
 listener with `add_port`. This is how Hysteria 2 port hopping reaches quic-go servers that run with
-`DisablePathManager`, which never answer PATH_CHALLENGE, so `migrate` and `hop_ports(ports, interval)` give up there
-after three probe timeouts. A route the server does not follow leaves the connection to its idle timeout once the
-previous socket has closed; prefer `migrate` when the server is unknown.
+`DisablePathManager`, which never answer PATH_CHALLENGE, so `migrate` and `hop_ports` give up there after three probe
+timeouts. A route the server does not follow leaves the connection to its idle timeout once the previous route has
+closed; prefer `migrate` when the server is unknown.
 
 ```cpp
 using namespace std::chrono_literals;
 
 // A Hysteria 2 style hop: a new socket and the next port of the server's range every 30 seconds.
-co_await connection.hop_ports({20000, 20001, 20002}, 30s, 2s);
+co_await connection.switch_ports({20000, 20001, 20002}, 30s, 2s);
 ```
 
-`switch_route` throws `std::invalid_argument` for port 0, mixed address families or a negative `linger`,
-`std::logic_error` on a server or before `connect()`, and `std::system_error` with `operation_not_supported` on an
-injected port, after path 0 was abandoned, or when the server disabled active migration and `remote` is not one of
-its preferred addresses, and with `permission_denied` when the path policy refuses `remote`. Calling it with the
-current route does nothing. It and `migrate` exclude each other, as two `hop_ports` calls do.
+`switch_route` throws `std::invalid_argument` for port 0, mixed address families or a negative `linger`;
+`std::logic_error` on a server, before `connect()`, and while a `migrate` or another `switch_route` is in progress;
+and `std::system_error` with `operation_not_supported` on an injected port, after path 0 was abandoned, or when the
+server disabled active migration (even towards a preferred address, which `migrate` validates first), and with
+`permission_denied` when the path policy refuses `remote`. Calling it with the current route does nothing.
+`switch_ports` throws `std::logic_error` while a `hop_ports` or another `switch_ports` runs, and
+`operation_not_supported` on a server as well. Binding `local` to the port of a socket that a validated migration
+left a moment ago can fail with the system's address-in-use error until that socket has sent its last answer.
 
 ### Multipath negotiation and validation
 
@@ -812,7 +819,7 @@ Coroutine members take no timeout parameter. Three limits apply:
   peer.
 - Path validation in `add_path`, `rebind`, `migrate` and `hop_ports(ports, interval)` gives up after three probe
   timeouts (RFC 9000 section 8.2.4) with `std::errc::timed_out`, and the previous path stays usable. `switch_route`
-  and `hop_ports(ports, interval, linger)` validate nothing.
+  and `switch_ports` validate nothing.
 - Every other wait (for a peer in `accept()`, for handshake confirmation, a connection ID or a path ID before a
   probe, for stream data, stream credit or a datagram) is bounded only by the enclosing boundary. Wrap the call in
   `with_deadline` or run it under `with_options`; expiry throws `std::errc::timed_out`.
@@ -892,8 +899,8 @@ public:
     task<void> migrate(udp::endpoint local, udp::endpoint remote);
     // Added in 1.1.
     task<void> switch_route(udp::endpoint local, udp::endpoint remote, std::chrono::milliseconds linger);
-    task<void> hop_ports(std::vector<std::uint16_t> ports, std::chrono::milliseconds interval,
-                         std::chrono::milliseconds linger);
+    task<void> switch_ports(std::vector<std::uint16_t> ports, std::chrono::milliseconds interval,
+                            std::chrono::milliseconds linger);
     connection_base(connection_base&&) noexcept;
     connection_base& operator=(connection_base&&) noexcept;
     ~connection_base();
@@ -963,7 +970,7 @@ so code that does not depend on the policies can take a `connection_base&`. It i
   and `add_path(local, remote[, interface_index])` manage multipath paths; see
   [Multipath negotiation and validation](#multipath-negotiation-and-validation).
 - `rebind(local)`, `migrate(local, remote)` and `hop_ports(ports, interval)` move a client's connection after
-  validating the new route; `switch_route(local, remote, linger)` and `hop_ports(ports, interval, linger)` move it
+  validating the new route; `switch_route(local, remote, linger)` and `switch_ports(ports, interval, linger)` move it
   without validation. See [Connection migration and NAT rebinding](#connection-migration-and-nat-rebinding) and
   [Switching routes without validation](#switching-routes-without-validation).
 - `selected_protocol()` returns the negotiated ALPN protocol, or an empty string before the handshake.

@@ -127,7 +127,7 @@ task<void> connection_base::hop_ports(std::vector<std::uint16_t> ports, std::chr
     }
 }
 
-task<void> connection_base::hop_ports(
+task<void> connection_base::switch_ports(
     std::vector<std::uint16_t> ports,
     std::chrono::milliseconds interval,
     std::chrono::milliseconds linger
@@ -184,13 +184,13 @@ task<void> connection_base::switch_route(udp::endpoint local, udp::endpoint remo
     {
         throw std::system_error(std::make_error_code(std::errc::operation_not_supported));
     }
-    local = canonical(local);
-    remote = canonical(remote);
-    if (c->remote.disable_migration
-        && !std::ranges::any_of(preferred_addresses(), [&](const auto& ep) { return same_endpoint(ep, remote); }))
+    // Without active migration even a preferred address must be validated first (RFC 9000, Section 9.6): migrate().
+    if (c->remote.disable_migration)
     {
         throw std::system_error(std::make_error_code(std::errc::operation_not_supported));
     }
+    local = canonical(local);
+    remote = canonical(remote);
     if (!remote.port || local.family != remote.family)
     {
         throw std::invalid_argument("invalid QUIC target path");
@@ -217,14 +217,14 @@ task<void> connection_base::switch_route(udp::endpoint local, udp::endpoint remo
     }
     else if (
         auto left = std::ranges::find_if(
-            owner.lingering_ports,
-            [&](const auto& entry) { return same_endpoint(entry.first->local, local); }
+            owner.lingering_routes,
+            [&](const auto& route) { return same_endpoint(route.socket->local, local); }
         );
-        left != owner.lingering_ports.end()
+        left != owner.lingering_routes.end()
     )
     {
         // Still open and receiving: the connection returns to it.
-        socket = left->first;
+        socket = left->socket;
     }
     else
     {

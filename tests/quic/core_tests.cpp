@@ -377,6 +377,8 @@ TEST_CASE("a QUIC client switches routes without validation and the previous soc
         CHECK(c.controller_for(0).window(c.controller_for(0).controller) == window);
         CHECK(c.current_id != cid);
         CHECK(test.client_node->lingers(*old) == lingers);
+        // The connection ID the route used retires with the route.
+        CHECK(c.peer_ids.contains(cid) == lingers);
         REQUIRE(test.net.sent.size() > sent);
         CHECK(
             std::ranges::all_of(
@@ -399,6 +401,7 @@ TEST_CASE("a QUIC client switches routes without validation and the previous soc
         ));
         test.net.run_for(100ms);
         CHECK_FALSE(test.client_node->holds(*old));
+        CHECK_FALSE(c.peer_ids.contains(cid));
         REQUIRE(transfer(test.net, test.client, test.server, 20'000));
         REQUIRE(transfer(test.net, test.server, test.client, 20'000));
         queue_datagram(c, "hop");
@@ -438,8 +441,10 @@ TEST_CASE("a QUIC client answers a PATH_CHALLENGE on the route it left while tha
     auto& c = *test.client;
     REQUIRE(test.net.run_until([&] { return c.peer_ids.upper_bound(c.used_peer_id) != c.peer_ids.end(); }));
     const pace::udp::endpoint moved{client_address.address, 50001};
+    const core::buffer left_cid(c.destination.begin(), c.destination.end());
     c.switch_route(test.client_node->open_port(moved), server_address, test.net.now() + 5s);
     c.refresh();
+    REQUIRE(c.destination != left_cid);
     REQUIRE(
         test.net.run_until([&] { return core::same_endpoint(test.server->peer, moved) && !test.server->candidate; }, 5s)
     );
@@ -458,13 +463,100 @@ TEST_CASE("a QUIC client answers a PATH_CHALLENGE on the route it left while tha
     s.probe_path(*probe);
     s.refresh();
     REQUIRE(test.net.run_until([&] { return probe->validated; }, 3s));
+    // The answer leaves from the previous socket with the connection ID that route used, not the new route's, so
+    // that no connection ID links the two routes.
+    const auto answer = std::ranges::find_if(
+        test.net.sent,
+        [&](const datagram& d)
+        { return core::same_endpoint(d.from, client_address) && d.bytes.size() >= core::base_mtu; }
+    );
+    REQUIRE(answer != test.net.sent.end());
+    REQUIRE(answer->bytes.size() > 1 + left_cid.size());
+    const auto dcid = std::span(answer->bytes).subspan(1, left_cid.size());
+    CHECK(std::ranges::equal(dcid, left_cid));
+    CHECK_FALSE(std::ranges::equal(dcid, std::span(c.destination).first(left_cid.size())));
     CHECK(
-        std::ranges::any_of(
+        std::ranges::none_of(
             test.net.sent,
             [&](const datagram& d)
-            { return core::same_endpoint(d.from, client_address) && d.bytes.size() >= core::base_mtu; }
+            {
+                return core::same_endpoint(d.from, client_address) && d.bytes.size() > c.destination.size()
+                       && std::ranges::equal(std::span(d.bytes).subspan(1, c.destination.size()), c.destination);
+            }
         )
     );
+}
+
+TEST_CASE("a lingering QUIC route takes packets only from the server address it led to")
+{
+    pair test;
+    const pace::udp::endpoint other_port{server_address.address, 444};
+    test.server_node->extra_ports.push_back(test.server_node->open_port(other_port));
+    REQUIRE(test.handshake());
+    auto& c = *test.client;
+    REQUIRE(test.net.run_until([&] { return c.peer_ids.upper_bound(c.used_peer_id) != c.peer_ids.end(); }));
+    bool same_socket = true;
+    SUBCASE("only the server port changes")
+    {
+    }
+    SUBCASE("a new socket and server port")
+    {
+        same_socket = false;
+    }
+    const auto old = test.client_node->port;
+    // The server's datagrams to the client, a DATAGRAM frame among them, are held in flight.
+    std::vector<datagram> held;
+    test.net.defaults.drop = [&](const datagram& d)
+    {
+        if (!core::same_endpoint(d.to, client_address))
+        {
+            return false;
+        }
+        held.push_back(d);
+        return true;
+    };
+    queue_datagram(*test.server, "late");
+    test.net.settle();
+    REQUIRE_FALSE(held.empty());
+    test.net.defaults.drop = nullptr;
+    auto socket = same_socket ? old : test.client_node->open_port({client_address.address, 50001});
+    c.switch_route(socket, other_port, test.net.now() + 1s);
+    c.refresh();
+    CHECK(test.client_node->port == socket);
+    CHECK(core::same_endpoint(c.peer, other_port));
+    // From another address they are refused; from the address the route led to, taken.
+    const pace::udp::endpoint stranger{"10.0.0.9", 443};
+    for (const auto& d : held)
+    {
+        test.client_node->receive<false>(old, stranger, d.bytes, 0);
+    }
+    CHECK_FALSE(received_datagram(c, "late"));
+    for (const auto& d : held)
+    {
+        test.client_node->receive<false>(old, server_address, d.bytes, 0);
+    }
+    CHECK(received_datagram(c, "late"));
+    REQUIRE(test.net.run_until([&] { return core::same_endpoint(test.server->peer, c.primary_port()->local); }, 5s));
+    REQUIRE(transfer(test.net, test.client, test.server, 20'000));
+    REQUIRE(transfer(test.net, test.server, test.client, 20'000));
+    // After the linger the previous server address is a stranger too.
+    test.net.run_for(1s);
+    CHECK(test.client_node->lingering(*old, server_address) == nullptr);
+}
+
+TEST_CASE("a closing QUIC client ends the routes it left at once")
+{
+    pair test;
+    REQUIRE(test.handshake());
+    auto& c = *test.client;
+    REQUIRE(test.net.run_until([&] { return c.peer_ids.upper_bound(c.used_peer_id) != c.peer_ids.end(); }));
+    const auto old = test.client_node->port;
+    c.switch_route(test.client_node->open_port({client_address.address, 50001}), server_address, test.net.now() + 1h);
+    c.refresh();
+    REQUIRE(test.client_node->lingers(*old));
+    c.close(0, true, {});
+    CHECK_FALSE(test.client_node->lingers(*old));
+    CHECK_FALSE(test.client_node->holds(*old));
 }
 
 TEST_CASE("a validated QUIC migration gives up against a server that never answers PATH_CHALLENGE")

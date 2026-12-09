@@ -217,6 +217,11 @@ public:
         endpoint_deadline_ = std::min(endpoint_deadline_, deadline);
     }
 
+    void rearm_endpoint(stamp deadline) override
+    {
+        endpoint_deadline_ = deadline;
+    }
+
     bool encode(const core::local_port&, core::buffer&) override
     {
         return true;

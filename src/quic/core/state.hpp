@@ -443,7 +443,22 @@ struct peer_cid
 
 struct local_port;
 struct endpoint;
+struct connection_state;
 using port_ref = std::shared_ptr<local_port>;
+
+// A route a client left without path validation (connection_base::switch_route). Until `deadline` its socket still
+// takes the packets of `peer`, the server address the route led to, and answers a PATH_CHALLENGE from it with the
+// peer's connection ID that the route used (sequence `cid`), so that no connection ID links two routes (RFC 9000,
+// Section 9.5); the client retires that ID only when the route closes. The socket may be the active one, when only
+// the server address changed.
+struct lingering_route
+{
+    port_ref socket;
+    udp::endpoint peer;
+    std::uint64_t cid{};
+    stamp deadline = never;
+    std::weak_ptr<connection_state> connection;
+};
 
 struct terminal_route
 {
@@ -816,6 +831,9 @@ public:
     // Run endpoint::on_timer() at `deadline`.
     virtual void arm_endpoint(stamp deadline) = 0;
 
+    // Run endpoint::on_timer() at `deadline` instead of at any earlier time armed before; never disarms it.
+    virtual void rearm_endpoint(stamp deadline) = 0;
+
     // Applies the port's packet transform to an outgoing datagram; false drops it. Called only for transformed ports.
     virtual bool encode(const local_port&, buffer&) = 0;
     // The port's queue has datagrams to send.
@@ -919,15 +937,30 @@ struct endpoint : std::enable_shared_from_this<endpoint>
         return std::ranges::find(extra_ports, ingress) != extra_ports.end() ? ingress.get() : nullptr;
     }
 
-    // Sockets a client left without path validation (connection_base::switch_route): each still receives the peer's
-    // packets, and answers its PATH_CHALLENGEs, until the deadline beside it, and then retires.
-    std::vector<std::pair<port_ref, stamp>> lingering_ports;
-    // Keeps `socket`, which a client has just left, receiving until `deadline`; a deadline already passed retires it.
-    void linger_port(port_ref socket, stamp deadline);
+    // Routes a client left without path validation, until each closes: its connection ID is retired then, and its
+    // socket, unless still in use, retires.
+    std::vector<lingering_route> lingering_routes;
+    // Keeps a route the client has just left; one whose deadline has passed closes at once.
+    void linger(lingering_route route);
+    // Closes the lingering routes whose deadline has passed, or with `stopped`, every route of that connection, whose
+    // connection IDs no longer matter.
+    void close_lingering(const connection_state* stopped = nullptr);
+    // When on_timer() has work next: a terminal route, a lingering route or a retiring port expires.
+    stamp next_alarm() const;
+
+    // The lingering route on which a datagram from `peer` arrives at `s`, or null.
+    const lingering_route* lingering(const local_port& s, const udp::endpoint& peer) const
+    {
+        const auto it = std::ranges::find_if(
+            lingering_routes,
+            [&](const auto& route) { return route.socket.get() == &s && same_endpoint(route.peer, peer); }
+        );
+        return it == lingering_routes.end() ? nullptr : &*it;
+    }
 
     bool lingers(const local_port& s) const
     {
-        return std::ranges::any_of(lingering_ports, [&](const auto& entry) { return entry.first.get() == &s; });
+        return std::ranges::any_of(lingering_routes, [&](const auto& route) { return route.socket.get() == &s; });
     }
 
     bool retires(const local_port& s) const
@@ -1154,8 +1187,8 @@ struct connection_state
     void finish_observation(path_view, std::uint64_t, bool);
     bool probe_path(path_validation&, std::uint32_t id = 0, bytes response = {});
     void abandon_path();
-    // Makes the validated candidate the active path. A replaced client socket retires, or with `linger_until` keeps
-    // receiving until then (switch_route).
+    // Makes the validated candidate the active path. The client's previous socket retires, and its previous
+    // connection ID with it, or with `linger_until` the route it left lingers until then (switch_route).
     void activate_path(std::optional<stamp> linger_until = std::nullopt);
     void clear_output_waiter(std::uint32_t id = 0);
     std::size_t send_probe(path_view, bytes, bool response = false);
@@ -1180,8 +1213,8 @@ struct connection_state
     // or for the additional path `id`. The caller waits for the outcome.
     std::shared_ptr<path_validation> start_migration(port_ref socket, const udp::endpoint& remote);
     // A client command that moves path zero to `socket` and `remote` at once, without validating the route
-    // (connection_base::switch_route), with a fresh connection ID of the peer's when one is spare. A replaced socket
-    // keeps receiving until `linger_until`.
+    // (connection_base::switch_route), with a fresh connection ID of the peer's when one is spare. The route it left
+    // lingers until `linger_until`.
     void switch_route(port_ref socket, const udp::endpoint& remote, stamp linger_until);
     void start_path(std::uint32_t id, port_ref socket, const udp::endpoint& remote);
     // The ID of an unused path whose CIDs both sides hold, or zero while one is still on its way. Throws when no

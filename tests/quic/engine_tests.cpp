@@ -5038,11 +5038,13 @@ TEST_CASE("native QUIC shares application-owned UDP ports with a plaintext echo 
                     CHECK(client.local_endpoint().port == client_port.local_endpoint().port);
                     // The application owns the one socket: no switch, not even of the remote port alone.
                     const auto own = client.local_endpoint();
-                    auto switched = co_await pace::as_result(client.switch_route(own, address, 1s));
+                    auto attempt = client.switch_route(own, address, 1s);
+                    auto switched = co_await pace::as_result(std::move(attempt));
                     REQUIRE_FALSE(switched);
                     CHECK(switched.error() == std::errc::operation_not_supported);
                     std::vector<std::uint16_t> ports{address.port};
-                    auto hopped = co_await pace::as_result(client.hop_ports(ports, 1ms, 1ms));
+                    auto hops = client.switch_ports(ports, 1ms, 1ms);
+                    auto hopped = co_await pace::as_result(std::move(hops));
                     REQUIRE_FALSE(hopped);
                     CHECK(hopped.error() == std::errc::operation_not_supported);
                     client.send_datagram(pace::as_bytes("QUIC"));
@@ -5237,6 +5239,12 @@ TEST_CASE("native QUIC validates the advertised server port without moving other
             auto addresses = a.preferred_addresses();
             REQUIRE(addresses.size() == 1);
             CHECK(addresses.front().port == advertised.port);
+            // Without active migration even the preferred address is validated first: migrate(), not switch_route().
+            const auto own = a.local_endpoint();
+            auto unvalidated = a.switch_route(own, addresses.front(), 1s);
+            auto refused = co_await pace::as_result(std::move(unvalidated));
+            REQUIRE_FALSE(refused);
+            CHECK(refused.error() == std::errc::operation_not_supported);
             co_await a.migrate(a.local_endpoint(), addresses.front());
             a.send_datagram(pace::as_bytes("moved"));
             CHECK(std::ranges::equal(co_await first.receive_datagram(), pace::as_bytes("moved")));
@@ -5391,13 +5399,14 @@ struct follow_gateway
     }
 };
 
-// One byte each way on `out` and `in`.
-pace::task<void> ping(quic::stream& out, quic::stream& in, std::string_view there, std::string_view back)
+// One message each way on `out` and `in`; whether both arrived intact.
+pace::task<bool> ping(quic::stream& out, quic::stream& in, std::string_view there, std::string_view back)
 {
     co_await out.write_all(pace::as_bytes(there));
-    CHECK(pace::as_string_view(co_await pace::read_exact(in, there.size())) == there);
+    const auto forward = co_await pace::read_exact(in, there.size());
     co_await in.write_all(pace::as_bytes(back));
-    CHECK(pace::as_string_view(co_await pace::read_exact(out, back.size())) == back);
+    const auto backward = co_await pace::read_exact(out, back.size());
+    co_return pace::as_string_view(forward) == there&& pace::as_string_view(backward) == back;
 }
 
 // A DATAGRAM from `from` that reaches `to`; datagrams are unreliable, so a few attempts.
@@ -5416,6 +5425,96 @@ pace::task<bool> datagram_arrives(quic::connection_base& from, quic::connection_
     co_return false;
 }
 
+// Streams and DATAGRAMs both ways.
+pace::task<bool> traffic_flows(
+    quic::connection_base& client,
+    quic::connection_base& peer,
+    quic::stream& out,
+    quic::stream& in
+)
+{
+    const bool streamed = co_await ping(out, in, "s", "t");
+    const bool sent = co_await datagram_arrives(client, peer, "up");
+    const bool answered = co_await datagram_arrives(peer, client, "down");
+    co_return streamed && sent && answered;
+}
+
+// Switches `client` to gateway port `port` while the server's answer is held in flight to the route it leaves: from a
+// new socket, or with `same_socket` from the current one. The answer still arrives, as the left route lingers.
+// Returns the local address the client left.
+pace::task<pace::udp::endpoint> switch_with_answer_in_flight(
+    pace::io_context& io,
+    follow_gateway& gateway,
+    quic::connection& client,
+    quic::connection& peer,
+    std::size_t port,
+    bool same_socket
+)
+{
+    gateway.hold = true;
+    peer.send_datagram(pace::as_bytes("late"));
+    while (gateway.held.empty())
+    {
+        co_await io.sleep_for(1ms);
+    }
+    const auto previous = client.local_endpoint();
+    const pace::udp::endpoint fresh{"127.0.0.1", 0};
+    const auto local = same_socket ? previous : fresh;
+    const auto next = gateway.port(port);
+    co_await client.switch_route(local, next, 1s);
+    CHECK((client.local_endpoint().port == previous.port) == same_socket);
+    CHECK(client.remote_endpoint().port == next.port);
+    co_await gateway.release();
+    auto receive = pace::with_deadline(pace::deadline::after(5s), client.receive_datagram());
+    const auto late = co_await std::move(receive);
+    CHECK(std::ranges::equal(late, pace::as_bytes("late")));
+    co_return previous;
+}
+
+pace::task<void> run_switch_ports(
+    quic::connection& client,
+    std::vector<std::uint16_t> ports,
+    std::chrono::milliseconds interval,
+    std::chrono::milliseconds linger,
+    bool& finished
+)
+{
+    co_await client.switch_ports(std::move(ports), interval, linger);
+    finished = true;
+}
+
+// Runs switch_ports() while a stream carries messages both ways; the local ports the client used, in order.
+pace::task<std::vector<std::uint16_t>> hop_while_streaming(
+    quic::connection& client,
+    quic::stream& out,
+    quic::stream& in,
+    std::vector<std::uint16_t> ports,
+    std::chrono::milliseconds linger
+)
+{
+    std::vector<std::uint16_t> locals{client.local_endpoint().port};
+    bool finished = false;
+    bool intact = true;
+    co_await pace::with_task_group(
+        [&](pace::task_group& group) -> pace::task<void>
+        {
+            (void)group.spawn(run_switch_ports(client, ports, 20ms, linger, finished));
+            while (!finished)
+            {
+                const bool echoed = co_await ping(out, in, "x", "y");
+                intact = intact && echoed;
+                const auto local = client.local_endpoint().port;
+                if (local != locals.back())
+                {
+                    locals.push_back(local);
+                }
+            }
+        }
+    );
+    CHECK(intact);
+    co_return locals;
+}
+
 TEST_CASE("native QUIC switches routes without validation through a range that follows the client")
 {
     settings config;
@@ -5426,79 +5525,43 @@ TEST_CASE("native QUIC switches routes without validation through a range that f
             auto gateway = std::make_shared<follow_gateway>(io, server.local_endpoint(), 3);
             follow_gateway::start(io, gateway);
             quic::connection client(io, config.client, config.client_transport);
-            co_await client.connect(gateway->port(0), "localhost");
+            const auto entry = gateway->port(0);
+            co_await client.connect(entry, "localhost");
             auto peer = co_await server.accept();
             const auto seen = peer.remote_endpoint();
             auto out = co_await client.open_stream();
             co_await out.write_all(pace::as_bytes("a"));
             auto in = co_await peer.accept_stream();
-            CHECK(pace::as_string_view(co_await pace::read_exact(in, 1)) == "a");
+            const auto first = co_await pace::read_exact(in, 1);
+            CHECK(pace::as_string_view(first) == "a");
 
-            // An answer the server sends before the switch, still in flight to the previous socket.
-            gateway->hold = true;
-            peer.send_datagram(pace::as_bytes("late"));
-            while (gateway->held.empty())
-            {
-                co_await io.sleep_for(1ms);
-            }
-            const auto previous = client.local_endpoint();
-            const pace::udp::endpoint fresh{"127.0.0.1", 0};
-            const auto next = gateway->port(1);
-            co_await client.switch_route(fresh, next, 1s);
-            CHECK(client.local_endpoint().port != previous.port);
-            CHECK(client.remote_endpoint().port == gateway->port(1).port);
-            co_await gateway->release();
-            auto late = co_await pace::with_deadline(pace::deadline::after(5s), client.receive_datagram());
-            CHECK(std::ranges::equal(late, pace::as_bytes("late")));
-            co_await ping(out, in, "b", "c");
-            const bool sent_after_switch = co_await datagram_arrives(client, peer, "moved");
-            CHECK(sent_after_switch);
-            const bool answered_after_switch = co_await datagram_arrives(peer, client, "reply");
-            CHECK(answered_after_switch);
-            // The server never saw the move, so it validated nothing.
+            // A new socket, then only a new gateway port: an answer in flight to the route left still arrives.
+            const auto previous = co_await switch_with_answer_in_flight(io, *gateway, client, peer, 1, false);
+            const bool moved = co_await traffic_flows(client, peer, out, in);
+            CHECK(moved);
+            const auto kept = co_await switch_with_answer_in_flight(io, *gateway, client, peer, 2, true);
+            CHECK(kept.port != previous.port);
+            const bool switched = co_await traffic_flows(client, peer, out, in);
+            CHECK(switched);
+            // The server never saw a move, so it validated nothing.
             CHECK(peer.remote_endpoint().port == seen.port);
 
-            // Once the linger has passed, the previous socket is closed and its port free again.
+            // Once the linger has passed, the socket left first is closed and its port free again.
             co_await io.sleep_for(1500ms);
             pace::udp::socket reuse(io, previous);
             CHECK(reuse.local_endpoint().port == previous.port);
             reuse.close();
 
-            // Hopping across the range without validation keeps streams flowing.
+            // Hopping across the range without validation, from a new socket each time, keeps streams flowing.
             std::vector<std::uint16_t>
-                hops{gateway->port(2).port, gateway->port(0).port, gateway->port(1).port, gateway->port(2).port};
-            std::vector<std::uint16_t> locals{client.local_endpoint().port};
-            bool finished = false;
-            co_await pace::with_task_group(
-                [&](pace::task_group& group) -> pace::task<void>
-                {
-                    (void)group.spawn(
-                        [&]() -> pace::task<void>
-                        {
-                            co_await client.hop_ports(hops, 20ms, 100ms);
-                            finished = true;
-                        }
-                    );
-                    do
-                    {
-                        co_await ping(out, in, "x", "y");
-                        const auto local = client.local_endpoint().port;
-                        if (local != locals.back())
-                        {
-                            locals.push_back(local);
-                        }
-                    } while (!finished);
-                }
-            );
+                hops{gateway->port(0).port, gateway->port(1).port, gateway->port(2).port, gateway->port(0).port};
+            const auto locals = co_await hop_while_streaming(client, out, in, hops, 100ms);
             CHECK(locals.size() >= 2);
             CHECK(std::set<std::uint16_t>(locals.begin(), locals.end()).size() == locals.size());
             CHECK(client.remote_endpoint().port == hops.back());
             CHECK(client.local_endpoint().port == locals.back());
-            co_await ping(out, in, "d", "e");
-            const bool sent_after_hops = co_await datagram_arrives(client, peer, "hopped");
-            CHECK(sent_after_hops);
-            const bool answered_after_hops = co_await datagram_arrives(peer, client, "ok");
-            CHECK(answered_after_hops);
+            const bool hopped = co_await traffic_flows(client, peer, out, in);
+            CHECK(hopped);
             CHECK(peer.remote_endpoint().port == seen.port);
             gateway->close();
         }
@@ -5536,38 +5599,23 @@ TEST_CASE("native QUIC hops listener ports without client validation and the ser
             auto out = co_await client.open_stream();
             co_await out.write_all(pace::as_bytes("a"));
             auto in = co_await peer.accept_stream();
-            CHECK(pace::as_string_view(co_await pace::read_exact(in, 1)) == "a");
+            const auto opened = co_await pace::read_exact(in, 1);
+            CHECK(pace::as_string_view(opened) == "a");
             std::vector<std::uint16_t> hops{second.port, first.port, second.port};
-            bool finished = false;
-            co_await pace::with_task_group(
-                [&](pace::task_group& group) -> pace::task<void>
-                {
-                    (void)group.spawn(
-                        [&]() -> pace::task<void>
-                        {
-                            co_await client.hop_ports(hops, 20ms, 50ms);
-                            finished = true;
-                        }
-                    );
-                    do
-                    {
-                        co_await ping(out, in, "x", "y");
-                    } while (!finished);
-                }
-            );
+            const auto locals = co_await hop_while_streaming(client, out, in, hops, 50ms);
+            CHECK(locals.size() >= 2);
             // The server validates each new client address and answers from the port the client moved to.
             for (unsigned i = 0; i < 100 && peer.remote_endpoint().port != client.local_endpoint().port; ++i)
             {
-                co_await ping(out, in, "s", "t");
+                const bool echoed = co_await ping(out, in, "s", "t");
+                CHECK(echoed);
                 co_await io.sleep_for(10ms);
             }
             CHECK(peer.remote_endpoint().port == client.local_endpoint().port);
             CHECK(peer.local_endpoint().port == second.port);
             CHECK(client.remote_endpoint().port == second.port);
-            const bool sent_after_hops = co_await datagram_arrives(client, peer, "hopped");
-            CHECK(sent_after_hops);
-            const bool answered_after_hops = co_await datagram_arrives(peer, client, "ok");
-            CHECK(answered_after_hops);
+            const bool flowing = co_await traffic_flows(client, peer, out, in);
+            CHECK(flowing);
         }
     );
     CHECK(completed >= 1);
@@ -5618,7 +5666,7 @@ TEST_CASE("native QUIC refuses route switches on servers, before the handshake a
             const auto server_switch = co_await failure_of(std::move(on_server));
             CHECK(server_switch == "logic");
             const std::vector<std::uint16_t> one{target.port};
-            auto server_hop = peer.hop_ports(one, 1ms, 1ms);
+            auto server_hop = peer.switch_ports(one, 1ms, 1ms);
             const auto server_hops = co_await failure_of(std::move(server_hop));
             CHECK(server_hops == unsupported);
             const pace::udp::endpoint zero{"127.0.0.1", 0};
@@ -5628,11 +5676,11 @@ TEST_CASE("native QUIC refuses route switches on servers, before the handshake a
             auto negative = client.switch_route(local, target, -1ms);
             const auto negative_linger = co_await failure_of(std::move(negative));
             CHECK(negative_linger == "invalid");
-            auto negative_hop = client.hop_ports(one, 1ms, -1ms);
+            auto negative_hop = client.switch_ports(one, 1ms, -1ms);
             const auto bad_hop = co_await failure_of(std::move(negative_hop));
             CHECK(bad_hop == "invalid");
             const std::vector<std::uint16_t> none;
-            auto empty_hop = client.hop_ports(none, 1ms, 1ms);
+            auto empty_hop = client.switch_ports(none, 1ms, 1ms);
             const auto empty = co_await failure_of(std::move(empty_hop));
             CHECK(empty == "invalid");
             // The same route: nothing moves.
@@ -5640,7 +5688,8 @@ TEST_CASE("native QUIC refuses route switches on servers, before the handshake a
             co_await client.switch_route(before, target, 1s);
             CHECK(client.local_endpoint().port == before.port);
             client.send_datagram(pace::as_bytes("still here"));
-            CHECK(std::ranges::equal(co_await peer.receive_datagram(), pace::as_bytes("still here")));
+            const auto here = co_await peer.receive_datagram();
+            CHECK(std::ranges::equal(here, pace::as_bytes("still here")));
         }
     );
 }
@@ -5661,11 +5710,14 @@ TEST_CASE("native QUIC respects disable_active_migration and keeps the connectio
             REQUIRE_FALSE(refused);
             CHECK(refused.error() == std::errc::operation_not_supported);
             const pace::udp::endpoint fresh{"127.0.0.1", 0};
-            auto switched = co_await pace::as_result(client.switch_route(fresh, server.local_endpoint(), 1s));
+            const auto target = server.local_endpoint();
+            auto attempt = client.switch_route(fresh, target, 1s);
+            auto switched = co_await pace::as_result(std::move(attempt));
             REQUIRE_FALSE(switched);
             CHECK(switched.error() == std::errc::operation_not_supported);
             std::vector<std::uint16_t> same{server.local_endpoint().port};
-            auto hopped = co_await pace::as_result(client.hop_ports(same, 1ms, 1ms));
+            auto hops = client.switch_ports(same, 1ms, 1ms);
+            auto hopped = co_await pace::as_result(std::move(hops));
             REQUIRE_FALSE(hopped);
             CHECK(hopped.error() == std::errc::operation_not_supported);
             CHECK(client.local_endpoint().port == before.port);

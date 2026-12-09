@@ -1127,6 +1127,16 @@ void engine::arm_endpoint(stamp deadline)
     );
 }
 
+void engine::rearm_endpoint(stamp deadline)
+{
+    terminal_timer.cancel();
+    terminal_deadline = never;
+    if (deadline != never)
+    {
+        arm_endpoint(deadline);
+    }
+}
+
 bool engine::encode(const local_port& socket, buffer& data)
 {
     const auto& s = binding(socket);

@@ -313,9 +313,9 @@ void endpoint::close()
     {
         p->clear();
     }
-    for (const auto& [p, deadline] : lingering_ports)
+    for (const auto& route : lingering_routes)
     {
-        p->clear();
+        route.socket->clear();
     }
     stop_connections();
 }
@@ -347,19 +347,63 @@ void endpoint::retire_port(port_ref retired, stamp deadline)
     host->release(retired);
 }
 
-void endpoint::linger_port(port_ref socket, stamp deadline)
+void endpoint::linger(lingering_route route)
 {
-    if (!socket || holds(*socket))
-    {
-        return;
-    }
+    const auto deadline = route.deadline;
+    lingering_routes.push_back(std::move(route));
     if (!open || deadline <= now())
     {
-        retire_port(std::move(socket), now());
+        close_lingering();
         return;
     }
-    lingering_ports.emplace_back(std::move(socket), deadline);
     host->arm_endpoint(deadline);
+}
+
+void endpoint::close_lingering(const connection_state* stopped)
+{
+    const auto time = now();
+    std::vector<lingering_route> closed;
+    for (auto it = lingering_routes.begin(); it != lingering_routes.end();)
+    {
+        auto c = it->connection.lock();
+        if (open && it->deadline > time && c && c.get() != stopped)
+        {
+            ++it;
+            continue;
+        }
+        closed.push_back(std::move(*it));
+        it = lingering_routes.erase(it);
+    }
+    for (auto& route : closed)
+    {
+        // The connection ID the route used retires with it, unless the connection uses it still (no spare one was
+        // left at the switch) or has stopped.
+        if (auto c = route.connection.lock(); c && c.get() != stopped && c->open && route.cid != c->current_id)
+        {
+            c->retire_peer_id(route.cid);
+            c->schedule();
+        }
+        retire_port(std::move(route.socket), time);
+    }
+    if (stopped && !closed.empty() && open)
+    {
+        // The routes' alarm need not hold the host any longer.
+        host->rearm_endpoint(next_alarm());
+    }
+}
+
+stamp endpoint::next_alarm() const
+{
+    auto next = terminal_expiry.empty() ? never : terminal_expiry.begin()->first;
+    for (const auto& route : lingering_routes)
+    {
+        next = std::min(next, route.deadline);
+    }
+    for (const auto& [p, deadline] : retiring)
+    {
+        next = std::min(next, deadline);
+    }
+    return next;
 }
 
 void endpoint::release_retired()
@@ -387,12 +431,12 @@ void endpoint::stop_connections()
         host->release(p);
     }
     retiring.clear();
-    for (auto left = std::move(lingering_ports); auto& [p, deadline] : left)
+    for (auto left = std::move(lingering_routes); auto& route : left)
     {
-        p->clear();
-        host->release(p);
+        route.socket->clear();
+        host->release(route.socket);
     }
-    lingering_ports.clear();
+    lingering_routes.clear();
     auto connections = std::move(routes);
     routes.clear();
     for (const auto& [id, weak] : connections)
@@ -842,31 +886,10 @@ void endpoint::on_timer()
         auto node = terminal_expiry.extract(terminal_expiry.begin());
         expire_terminal(node.mapped().first, node.mapped().second);
     }
-    // A socket a client left without validation stops receiving at its deadline, and then retires like any other.
-    for (auto it = lingering_ports.begin(); it != lingering_ports.end();)
-    {
-        if (it->second > time)
-        {
-            ++it;
-            continue;
-        }
-        auto left = std::move(it->first);
-        it = lingering_ports.erase(it);
-        retire_port(std::move(left), time);
-    }
-    auto next = terminal_expiry.empty() ? never : terminal_expiry.begin()->first;
-    for (const auto& [p, deadline] : lingering_ports)
-    {
-        next = std::min(next, deadline);
-    }
-    if (!retiring.empty())
-    {
-        release_retired();
-        for (const auto& [p, deadline] : retiring)
-        {
-            next = std::min(next, deadline);
-        }
-    }
+    // A route a client left without validation closes at its deadline.
+    close_lingering();
+    release_retired();
+    const auto next = next_alarm();
     if (next != never)
     {
         host->arm_endpoint(next);
@@ -1459,6 +1482,8 @@ void connection_state::stop()
     }
     abandon_path();
     release_extra_sockets();
+    // Closing, draining or gone: the routes it left without validation have nothing more to receive.
+    owner->close_lingering(this);
     finish_log("local", "aborted");
     owner->host->disarm(*this);
     notify(true);

@@ -42,9 +42,9 @@ bool connection_state::allow(path_view route, kind level) const
     {
         return false;
     }
-    // A client only probes server addresses explicitly supplied by its application. A socket it left without
-    // validation still takes the server's packets, answers to what it sent before it left, until the socket closes.
-    return server() || (candidate && candidate->matches(route)) || owner->lingers(*route.socket);
+    // A client only probes server addresses explicitly supplied by its application. A route it left without
+    // validation still takes the server's packets, answers to what it sent before it left, until the route closes.
+    return server() || (candidate && candidate->matches(route)) || owner->lingering(*route.socket, route.peer);
 }
 
 void connection_state::path_event(const path_validation& p, std::string_view state) const
@@ -57,7 +57,7 @@ void connection_state::path_event(const path_validation& p, std::string_view sta
 
 bool connection_state::observe(path_view route, std::size_t size, const wire::plaintext& plain)
 {
-    if (!server() && owner->lingers(*route.socket))
+    if (!server() && owner->lingering(*route.socket, route.peer))
     {
         // A route the client left (switch_route): its packets count, but they never move the connection back.
         return true;
@@ -130,10 +130,21 @@ std::size_t connection_state::send_probe(path_view route, bytes frame, bool resp
 {
     path_validation* validation = nullptr;
     bytes cid = destination;
-    // A challenge on a route the client left (switch_route) is answered there, with the connection ID in use, while
-    // the socket lingers (RFC 9000, Section 8.2.2).
-    const bool left_route = response && !route.path_id && !server() && owner->lingers(*route.socket);
-    if (route.path_id)
+    // A challenge on a route the client left (switch_route) is answered there while the route lingers (RFC 9000,
+    // Section 8.2.2), with the connection ID that route used: the new route's would link the two.
+    const auto* left = response && !route.path_id && !server() && !active(route)
+                           ? owner->lingering(*route.socket, route.peer)
+                           : nullptr;
+    if (left)
+    {
+        const auto it = peer_ids.find(left->cid);
+        if (it == peer_ids.end())
+        {
+            return 0;
+        }
+        cid = it->second.id;
+    }
+    else if (route.path_id)
     {
         auto& p = paths.at(route.path_id);
         if (p.abandoned || p.peer_ids.empty() || !p.validation.matches(route))
@@ -143,7 +154,7 @@ std::size_t connection_state::send_probe(path_view route, bytes frame, bool resp
         validation = &p.validation;
         cid = p.peer_ids.begin()->second.id;
     }
-    else if (!active(route) && !left_route)
+    else if (!active(route))
     {
         if (!candidate || !candidate->matches(route))
         {
@@ -359,6 +370,8 @@ void connection_state::activate_path(std::optional<stamp> linger_until)
 {
     auto p = std::move(candidate);
     clear_output_waiter();
+    // A client's route, as it leaves it without validation.
+    lingering_route left{primary_port(), peer, current_id, linger_until.value_or(never), weak_from_this()};
     const auto old_local = primary_port()->local;
     const auto new_local = p->socket->local;
     const bool port_only = old_local.address == new_local.address && old_local.scope_id == new_local.scope_id
@@ -380,11 +393,7 @@ void connection_state::activate_path(std::optional<stamp> linger_until)
     {
         auto old = std::exchange(owner->port, p->socket);
         owner->alternate.reset();
-        if (linger_until)
-        {
-            owner->linger_port(std::move(old), *linger_until);
-        }
-        else
+        if (!linger_until)
         {
             owner->retire_port(std::move(old), now() + probe_interval(*this));
         }
@@ -411,7 +420,10 @@ void connection_state::activate_path(std::optional<stamp> linger_until)
         const auto old = current_id;
         current_id = p->cid;
         destination = peer_ids.at(current_id).id;
-        retire_peer_id(old);
+        if (!linger_until)
+        {
+            retire_peer_id(old);
+        }
     }
     if (server())
     {
@@ -423,6 +435,10 @@ void connection_state::activate_path(std::optional<stamp> linger_until)
     }
     p->completed = true;
     path_event(*p, "migration_complete");
+    if (linger_until && !server())
+    {
+        owner->linger(std::move(left));
+    }
     notify();
     schedule();
 }
@@ -448,8 +464,15 @@ void connection_state::switch_route(port_ref socket, const udp::endpoint& remote
     {
         abandon_path();
     }
-    // A socket the client returns to before it has closed serves the connection again.
-    std::erase_if(owner->lingering_ports, [&](const auto& entry) { return entry.first == socket; });
+    // A route the client returns to before it has closed is no longer a lingering one: its connection ID retires
+    // once the new one is in use.
+    for (auto& route : owner->lingering_routes)
+    {
+        if (route.socket == socket && same_endpoint(route.peer, remote))
+        {
+            route.deadline = now();
+        }
+    }
     auto p = std::make_shared<path_validation>();
     p->initiated = true;
     p->validated = true;
@@ -462,5 +485,6 @@ void connection_state::switch_route(port_ref socket, const udp::endpoint& remote
     used_peer_id = std::max(used_peer_id, p->cid);
     candidate = std::move(p);
     activate_path(linger_until);
+    owner->close_lingering();
 }
 } // namespace pace::quic::detail

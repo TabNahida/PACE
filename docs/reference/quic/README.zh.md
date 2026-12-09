@@ -1,4 +1,4 @@
-<!-- source-hash: c88140c5b1bf -->
+<!-- source-hash: 7465b50f8740 -->
 # QUIC
 
 [English](README.md) · [参考](../README.zh.md)
@@ -113,7 +113,7 @@ CUBIC 和 NewReno 按实测的平滑 RTT 计算发送速率，计算时 RTT 的�
 
 端点和未完成操作结束前，保持套接字存活且地址不变。自行提供 `injected::send` 回调时，应用应协调回调与同一底层
 传输上的其他发送方。注入端口只有一个套接字：换用其他本地地址的 `add_path`、`rebind` 或 `migrate` 报告
-`operation_not_supported`，`switch_route` 和 `hop_ports(ports, interval, linger)` 即使只换远端端口也同样报告；
+`operation_not_supported`，`switch_route` 和 `switch_ports` 即使只换远端端口也同样报告；
 `set_preferred_address` 和 `add_port` 抛出 `std::logic_error`。
 [`io::injected`](#包变换包-io-与连接-id) ·
 [QUIC 教程中的端口共享示例](../../tutorial/13-quic-and-http3.zh.md#共用-udp-端口)
@@ -153,8 +153,9 @@ auto bound = connection.local_endpoint();
 或数千个时，应改用防火墙把整个范围转发到一个端口（DNAT）。
 
 当服务端观察到客户端 UDP 地址变化时，会自动验证新路径，包括 NAT 更换外部端口的情况。
-服务端可在监听前在传输选项中设置 `active_migration = false`。此时客户端调用 `rebind`、`hop_ports`，
-或用 `migrate` 和 `switch_route` 迁移到非首选地址时，会得到 `operation_not_supported`；使用原 CID 的 NAT 端口变化仍可完成验证。
+服务端可在监听前在传输选项中设置 `active_migration = false`。此时客户端调用 `rebind`、`hop_ports`、
+`switch_route`、`switch_ports`，或用 `migrate` 迁移到非首选地址时，会得到 `operation_not_supported`；
+使用原 CID 的 NAT 端口变化仍可完成验证。
 路径策略的 `accept` 返回 false 时，`migrate` 和 `add_path` 报告 `permission_denied`。IP 地址改变时会重置 RTT 和
 拥塞控制估计值，仅端口改变时保留这些估计值。
 
@@ -167,33 +168,39 @@ auto bound = connection.local_endpoint();
 #### 不经验证切换路由
 
 `switch_route(local, remote, linger)`（1.1 新增）立即把客户端移到另一条路由，不做路径验证。此后的每个数据包都从
-`local`（端口 0 时在临时端口上打开新套接字）发往 `remote`；服务端签发了备用连接 ID 时使用新的连接 ID（RFC 9000
-第 9.5 节），否则沿用当前的，第一个包是 PING。被替换的旧套接字不再发送，但在 `linger` 内继续接收：服务端对切换前所发
-数据包的应答仍能收到，到达它的 PATH_CHALLENGE 也在原路由上应答。之后它被关闭；`linger` 为零时立即关闭。`local` 就是当前套接字时只换远端，没有套接字保留，
-来自原远端地址的数据包不再被接受。与 `migrate`
+`local`（端口 0 时在临时端口上打开新套接字）发往 `remote`，并立即跟上一个 PING。服务端签发了备用连接 ID 时使用新的
+连接 ID（RFC 9000 第 9.5 节），否则沿用当前的。离开的路由（其套接字与服务端地址）保留 `linger` 时长：其套接字不再发送
+应用数据，但仍接收该服务端地址发来的数据包（对切换前所发数据包的应答），并在原处用该路由所用的连接 ID 应答来自该地址的
+PATH_CHALLENGE，使同一个连接 ID 不会出现在两条路由上。来自其他地址的数据包在那里被拒绝。保留期结束时路由关闭：其连接
+ID 被退役，套接字若不再使用则关闭。`linger` 为零时立即关闭；连接关闭时，其保留中的路由也随之结束。`local` 就是当前
+套接字时只换服务端地址，保留期内该套接字仍接收原地址的数据包，就像 DNAT 之后在途应答仍来自原端口那样。与 `migrate`
 一样，调用会等待握手确认（只受外层边界限制）；仅端口改变时保留 RTT 和拥塞控制状态（IP 地址改变时重置，RFC 9000
-第 9.4 节）。流、DATAGRAM、keep-alive 和空闲计时器照常运行。`hop_ports(ports, interval, linger)` 以同样方式跳转：
-每隔 `interval`，从当前本地地址上的新套接字以 `switch_route` 切到当前服务端地址的下一个端口；`linger` 为负时同样抛出
+第 9.4 节）。流、DATAGRAM、keep-alive 和空闲计时器照常运行。
+
+`switch_ports(ports, interval, linger)`（1.1 新增）是不经验证的端口跳跃：每隔 `interval`，从当前本地地址上的新套接字以
+`switch_route` 切到当前服务端地址的下一个端口。其计划的检查与 `hop_ports` 相同，`linger` 为负时同样抛出
 `std::invalid_argument`。
 
 只换本地套接字是普通的 RFC 9000 迁移：事先探测是可选的（第 9.1 节），服务端自行验证客户端的新地址，PACE 服务端就是如此。
 换服务端端口则超出了 RFC 9000，所以需要显式选择：只有在该端口接收客户端数据包、并跟随客户端地址变化的服务端上才可行，
 例如防火墙把端口范围转发（DNAT）到同一个套接字的服务端，或用 `add_port` 监听多个端口的 PACE 监听器。Hysteria 2 的端口
 跳跃正是这样连上以 `DisablePathManager` 运行的 quic-go 服务端的；这类服务端从不应答 PATH_CHALLENGE，因此 `migrate` 和
-`hop_ports(ports, interval)` 在那里会在三次探测超时后放弃。服务端不跟随的路由会在旧套接字关闭后让连接只能等到空闲超时；
-不了解服务端时应优先使用 `migrate`。
+`hop_ports` 在那里会在三次探测超时后放弃。服务端不跟随的路由会在原路由关闭后让连接只能等到空闲超时；不了解服务端时应
+优先使用 `migrate`。
 
 ```cpp
 using namespace std::chrono_literals;
 
 // A Hysteria 2 style hop: a new socket and the next port of the server's range every 30 seconds.
-co_await connection.hop_ports({20000, 20001, 20002}, 30s, 2s);
+co_await connection.switch_ports({20000, 20001, 20002}, 30s, 2s);
 ```
 
-`switch_route` 在端口为 0、地址族不一致或 `linger` 为负时抛出 `std::invalid_argument`；在服务端或 `connect()` 之前
-调用时抛出 `std::logic_error`；在注入端口上、路径 0 已被放弃后，或服务端禁止主动迁移且 `remote` 不是其首选地址时，
-抛出 `std::system_error`（`operation_not_supported`）；路径策略拒绝 `remote` 时抛出 `std::system_error`
-（`permission_denied`）。以当前路由调用时什么也不做。它与 `migrate` 互斥，两次 `hop_ports` 调用之间也互斥。
+`switch_route` 在端口为 0、地址族不一致或 `linger` 为负时抛出 `std::invalid_argument`；在服务端、`connect()` 之前，
+以及另一个 `migrate` 或 `switch_route` 正在进行时抛出 `std::logic_error`；在注入端口上、路径 0 已被放弃后，或服务端
+禁止主动迁移时（即使目标是首选地址，`migrate` 会先验证它），抛出 `std::system_error`（`operation_not_supported`）；
+路径策略拒绝 `remote` 时抛出 `std::system_error`（`permission_denied`）。以当前路由调用时什么也不做。`switch_ports`
+在 `hop_ports` 或另一个 `switch_ports` 运行时抛出 `std::logic_error`，在服务端也报告 `operation_not_supported`。若把
+`local` 绑定到验证迁移刚刚离开的套接字的端口，在该套接字发完最后一个应答之前，可能因地址已被占用而失败。
 
 ### 多路径协商与验证
 
@@ -708,7 +715,7 @@ HTTP/3 接受完整的 `quic::transport_options`（`http::client_options::http3_
   `accept()`。它不限制等待新对端的时间。
 - `add_path`、`rebind`、`migrate` 和 `hop_ports(ports, interval)` 中的路径验证在连续三次探测超时后放弃
   （RFC 9000 第 8.2.4 节），报告 `std::errc::timed_out`，原路径仍可使用。`switch_route` 和
-  `hop_ports(ports, interval, linger)` 不做验证。
+  `switch_ports` 不做验证。
 - 其余等待（`accept()` 等待对端，探测前等待握手确认、连接 ID 或路径 ID，等待流数据、流额度或数据报）只受外层边界
   限制。可用 `with_deadline` 包装调用，或在 `with_options` 中运行；到期时抛出 `std::errc::timed_out`。
 
@@ -779,8 +786,8 @@ public:
     task<void> migrate(udp::endpoint local, udp::endpoint remote);
     // Added in 1.1.
     task<void> switch_route(udp::endpoint local, udp::endpoint remote, std::chrono::milliseconds linger);
-    task<void> hop_ports(std::vector<std::uint16_t> ports, std::chrono::milliseconds interval,
-                         std::chrono::milliseconds linger);
+    task<void> switch_ports(std::vector<std::uint16_t> ports, std::chrono::milliseconds interval,
+                            std::chrono::milliseconds linger);
     connection_base(connection_base&&) noexcept;
     connection_base& operator=(connection_base&&) noexcept;
     ~connection_base();
@@ -844,7 +851,7 @@ public:
 - `multipath_negotiated()`、`increase_max_path_id(limit)`、`validated_paths()`、`set_path_backup(path_id, backup)`
   和 `add_path(local, remote[, interface_index])` 管理多路径，见[多路径协商与验证](#多路径协商与验证)。
 - `rebind(local)`、`migrate(local, remote)` 和 `hop_ports(ports, interval)` 在验证新路由后迁移客户端连接；
-  `switch_route(local, remote, linger)` 和 `hop_ports(ports, interval, linger)` 不经验证迁移。见
+  `switch_route(local, remote, linger)` 和 `switch_ports(ports, interval, linger)` 不经验证迁移。见
   [连接迁移与 NAT rebinding](#连接迁移与-nat-rebinding) 和[不经验证切换路由](#不经验证切换路由)。
 - `selected_protocol()` 返回协商出的 ALPN 协议；握手完成前返回空字符串。
 - `close()` 之后、连接失败之后、所属 context 停止之后以及被移动后，`is_open()` 为 false。
