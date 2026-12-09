@@ -1,4 +1,4 @@
-<!-- source-hash: a685da0be1be -->
+<!-- source-hash: 3f8f7b2bfa73 -->
 # SOCKS5 与出站代理链
 
 [English](README.md) · [参考手册](../README.zh.md) · [客户端与服务端教程](../../tutorial/15-socks5.zh.md)
@@ -183,10 +183,10 @@ CONNECT（需要 `http2` 模块；没有该模块时，或传输层的 `supports
 **基于调用方数据报路径的 UDP。** `udp_association::attach(control, path)` 接受 UDP ASSOCIATE 的 `connection`（来自任一
 `open`）和一个 [`any_datagram_transport<address>`](../net/transports.zh.md#any_datagram_transport)，即任何在控制连接所在
 context 上提供 `send_to(bytes, address)`、`receive_from(buffer)`、`close()` 和 `context()` 的类型（否则抛出
-`std::invalid_argument`）。对端类型是 `proxy::address`，因为中继的 BND.ADDR 可能是主机名。`attach` 在本机解析这样的名字，
-并发往其第一个地址，因为应答以其来源地址到达关联：外层关联报告的是其服务器写入的数值来源地址。来自该名字或其任一地址的
-应答都会被接受。`udp_path` 则直接拿到名字并自行解析。本机无法解析的名字会让 `attach` 以解析器的错误失败，此时请把
-`control.bound.host` 设为中继的地址。通配 BND.ADDR（`0.0.0.0`、`::` 或空）表示服务器自己的
+`std::invalid_argument`）。`attach` 不做任何解析：在这里查询会让本机绕开路径所走的路由，而且只有远端才知道的名字会解析
+失败。因此当中继的 BND.ADDR 是主机名而路径不是 `udp_path` 时，`attach` 抛出 `std::invalid_argument`；请按应用自己的策略
+解析该名字（例如经由同一个出站），并把 `control.bound.host` 设为其地址。地址很重要，因为应答以它为来源到达：外层关联报告的
+是其服务器写入的数值来源地址。`udp_path` 本来就从本机发送，所以它直接拿到名字并自行解析。通配 BND.ADDR（`0.0.0.0`、`::` 或空）表示服务器自己的
 地址；控制流是到服务器的 TCP 连接时，用其远端地址替换；经过隧道时该地址未知，`attach` 抛出 `std::invalid_argument`，
 此时请先把 `control.bound.host` 设为服务器地址。其余行为与上文的关联相同：`send_to` 按 `mtu` 分片（自身会添加头部的路径，
 例如另一个关联，需要给这些头部留出空间的 `mtu`），`receive_from` 重组分片，发送方不是中继的数据包被丢弃（按地址比较，
@@ -194,7 +194,7 @@ IP 字面量按数值比较），关闭控制连接任一端都会结束关联�
 `udp_path` 或内层关联，其他路径则为空。
 
 `udp_path` 是基于 `udp::socket` 的路径，例如绑定到出口网卡的套接字。`send_to` 对数值地址直接发送，对主机名在首次使用时
-解析，优先取与套接字当前地址族相同的地址，否则取第一个（双栈 IPv6 套接字可以发往 IPv4 地址，地址族自动选择的未绑定
+用 `dns::async_resolve` 和系统的解析器配置解析（查询不会经由该套接字的网卡发出），优先取与套接字当前地址族相同的地址，否则取第一个（双栈 IPv6 套接字可以发往 IPv4 地址，地址族自动选择的未绑定
 套接字会切换到 IPv6），并记住最近解析的 16 个名字；`receive_from`
 把来自这些已解析端点的数据报报告为来自该名字，使关联的发送方检查能匹配以主机名给出的中继，其他数据报则报告数值地址。
 `socket()` 用于设置套接字选项。
@@ -216,8 +216,8 @@ auto nested = co_await udp_association::attach(std::move(inner_control), std::mo
 ```
 
 关闭嵌套关联会关闭外层关联，外层控制连接也随之关闭。内层关联不知道外层的头部：它的 `max_payload_size()` 仍是 65,507，
-因此要给 `send_to` 传入为外层 SOCKS 头部（IPv4 中继 10 字节，IPv6 为 22 字节）和外层路径留出空间的 `mtu`，否则大数据报会在
-外层关联处以 `message_size` 失败。分片也绕不过去：许多 SOCKS 服务器会丢弃分片。`chain::associate()` 一次调用即可建立同样的
+因此要给 `send_to` 传入为外层 SOCKS 头部（IPv4 中继 10 字节，IPv6 为 22 字节）和外层路径留出空间的 `mtu`。否则外层关联会把
+大数据报分片（只有需要超过 127 个分片时才拒绝），而许多 SOCKS 服务器会丢弃分片。`chain::associate()` 一次调用即可建立同样的
 路由，并在 MTU 中计入每个节点的头部。
 
 **`attach(connection)` 和 `attach(connection, socket)` 在控制流之外发送。** 它们绑定或接管一个本地 UDP 套接字，直接发往

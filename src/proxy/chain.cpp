@@ -14,6 +14,7 @@
 #include "proxy/stream_access.hpp"
 #if defined(PACE_HAS_HTTP2) && defined(PACE_HAS_TLS)
 #include <pace/http2/protocol.hpp>
+#include "http2/pool.hpp"
 #endif
 
 #ifdef PACE_HAS_HTTP3
@@ -114,8 +115,21 @@ task<http::tunnel> h2_connect(stream transport, const address& destination, cons
     {
         request.headers.push_back({"Proxy-Authorization", "Basic " + basic(*login), true});
     }
-    auto inner = co_await connection.open_tunnel(std::move(request));
-    co_return http::tunnel::own(h2_proxy_stream{std::move(connection), std::move(inner)});
+    // The forwarding form reports a refused CONNECT's response instead of throwing, so its status maps to
+    // reply::denied as over HTTP/1.1.
+    http::streamed_response_handler discard_body;
+    http::response_head_handler no_interim;
+    auto [head, inner] = co_await http2::connection_access::open_tunnel(
+        connection,
+        std::move(request),
+        std::move(discard_body),
+        std::move(no_interim)
+    );
+    if (!inner)
+    {
+        throw std::system_error(make_error_code(reply::denied), "proxy returned " + std::to_string(head.status));
+    }
+    co_return http::tunnel::own(h2_proxy_stream{std::move(connection), std::move(*inner)});
 }
 
 constexpr bool negotiate_http2 = true;
@@ -208,27 +222,8 @@ task<stream> connect_hop(
         }
         auto local = transport.local_endpoint();
         auto peer = transport.remote_endpoint();
-        std::optional<http::tunnel> tunnel;
-        try
-        {
-            tunnel.emplace(co_await with_deadline(expires, h2_connect(std::move(transport), next, login)));
-        }
-        catch (const std::system_error& error)
-        {
-            // The HTTP/2 client reports a refused CONNECT as permission_denied, "HTTP/2 CONNECT returned <status>";
-            // report it as the HTTP/1.1 exchange does.
-            const std::string_view message = error.what();
-            const auto status = message.find("returned ");
-            if (error.code() != std::errc::permission_denied || status == std::string_view::npos)
-            {
-                throw;
-            }
-            throw std::system_error(
-                make_error_code(reply::denied),
-                "proxy returned " + std::string(message.substr(status + 9, 3))
-            );
-        }
-        co_return detail::stream_access::tunnel(std::move(*tunnel), std::move(local), std::move(peer));
+        auto tunnel = co_await with_deadline(expires, h2_connect(std::move(transport), next, login));
+        co_return detail::stream_access::tunnel(std::move(tunnel), std::move(local), std::move(peer));
 #else
         throw std::system_error(
             std::make_error_code(std::errc::operation_not_supported),

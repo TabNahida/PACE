@@ -77,15 +77,6 @@ struct udp_association::state
     any_datagram_transport<address> path;
     address relay;
     std::vector<fragment_queue> assemblies;
-    // Other names of the relay that a path may report replies under: the host name it was resolved from, and its
-    // other addresses.
-    std::vector<address> aliases{};
-
-    [[nodiscard]] bool from_relay(const address& sender) const
-    {
-        return same_peer(sender, relay)
-               || std::ranges::any_of(aliases, [&](const address& alias) { return same_peer(sender, alias); });
-    }
 
     void close() noexcept
     {
@@ -119,14 +110,9 @@ udp_association::udp_association(
     : io_(&path.context())
 {
     auto count = controls.size();
-    state_ = std::make_shared<state>(state{
-        std::move(controls),
-        resolve_local,
-        std::move(path),
-        std::move(relay),
-        std::vector<fragment_queue>(count),
-        {}
-    });
+    state_ = std::make_shared<state>(
+        state{std::move(controls), resolve_local, std::move(path), std::move(relay), std::vector<fragment_queue>(count)}
+    );
     try
     {
         for (std::size_t i = 0; i < count; ++i)
@@ -227,30 +213,18 @@ task<udp_association> udp_association::attach(connection control, any_datagram_t
             );
         }
     }
-    // A relay named by a host name is resolved here, so that the association sends to the address its replies come
-    // from: another association reports the numeric source its server wrote. A udp_path resolves the name itself
-    // and reports replies under it.
-    std::vector<address> aliases;
+    // Resolving a relay's host name here would query this host's resolver, outside the route the path takes, and
+    // fail for names only the far end knows: the caller resolves it under its own policy. A udp_path sends from
+    // this host anyway and resolves names itself.
     if (!numeric(relay.host) && !path.target<udp_path>())
     {
-        auto host = relay.host;
-        auto resolved = co_await dns::async_resolve(path.context(), std::move(host));
-        if (resolved.addresses.empty())
-        {
-            throw std::system_error(make_error_code(reply::host_unreachable));
-        }
-        aliases.push_back(relay);
-        for (auto& item : resolved.addresses)
-        {
-            aliases.push_back({std::move(item.text), relay.port});
-        }
-        relay = aliases[1];
+        throw std::invalid_argument(
+            "UDP ASSOCIATE relay is a host name; resolve it and set connection::bound.host to its address"
+        );
     }
     std::vector<connection> controls;
     controls.push_back(std::move(control));
-    udp_association association(std::move(controls), false, std::move(path), std::move(relay));
-    association.state_->aliases = std::move(aliases);
-    co_return association;
+    co_return udp_association(std::move(controls), false, std::move(path), std::move(relay));
 }
 
 task<udp_association> udp_association::attach(
@@ -373,7 +347,7 @@ task<datagram> udp_association::receive_from()
     for (;;)
     {
         const auto packet = co_await owner->path.receive_from(buffer);
-        if (packet.truncated || !owner->from_relay(packet.sender))
+        if (packet.truncated || !same_peer(packet.sender, owner->relay))
         {
             continue;
         }

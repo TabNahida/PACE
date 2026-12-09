@@ -592,27 +592,42 @@ private:
     channel<packet> incoming_;
 };
 
-TEST_CASE("UDP ASSOCIATE runs over a caller's datagram path, resolving a relay named by a host name")
+TEST_CASE("UDP ASSOCIATE runs over a caller's datagram path and leaves a relay's host name to the caller")
 {
     pace::run(
         [](io_context& io) -> task<void>
         {
             auto listener = tcp::listen(io, {"127.0.0.1", 0});
-            // localhost resolves to ::1 and 127.0.0.1, in that order.
-            const address relay{"localhost", 4000};
-            const address resolved{"::1", 4000};
+            const address named{"relay.example", 4000};
+            const address relay{"198.51.100.4", 4000};
             const address target{"192.0.2.7", 53};
             channel<packet> sent(io, 256);
             channel<packet> incoming(io, 256);
 
-            auto [conn, control] = co_await associate_with(listener, relay);
-            CHECK(conn.bound == relay);
+            // A relay named by a host name is not resolved on this host, outside the path's route: it is refused.
+            auto [unresolved, unresolved_control] = co_await associate_with(listener, named);
+            CHECK(unresolved.bound == named);
+            any_datagram_transport<address> refused_path = scripted_path(io, sent, incoming);
+            bool refused = false;
+            try
+            {
+                (void)co_await udp_association::attach(std::move(unresolved), std::move(refused_path));
+            }
+            catch (const std::invalid_argument&)
+            {
+                refused = true;
+            }
+            CHECK(refused);
+
+            // The caller resolves it under its own policy and sets the address.
+            auto [conn, control] = co_await associate_with(listener, named);
+            conn.bound.host = relay.host;
             any_datagram_transport<address> path = scripted_path(io, sent, incoming);
             auto association = co_await udp_association::attach(std::move(conn), std::move(path));
             CHECK(&association.context() == &io);
             CHECK(association.local_endpoint().address.empty());
 
-            // A send fragments at the MTU; every packet goes to the relay's first address, where replies come from.
+            // A send fragments at the MTU; every packet goes to the relay.
             const std::string payload(40, 'p');
             CHECK(co_await association.send_to(as_bytes(payload), target, 20) == payload.size());
             reassembler outbound;
@@ -621,23 +636,22 @@ TEST_CASE("UDP ASSOCIATE runs over a caller's datagram path, resolving a relay n
             {
                 auto item = co_await sent.receive();
                 REQUIRE(item);
-                CHECK(item->peer == resolved);
+                CHECK(item->peer == relay);
                 CHECK(item->data.size() <= 20);
                 whole = outbound.push(decode_udp(item->data));
             }
             CHECK(whole->target == target);
             CHECK(text_of(whole->data) == payload);
 
-            // Packets from another sender are ignored; fragments from the relay, under its name or any of its
-            // addresses, are reassembled.
+            // Packets from another sender are ignored; fragments from the relay are reassembled.
             auto spoofed = encode_udp(target, as_bytes("spoofed"));
-            (void)incoming.try_send(packet{{"::1", 4001}, std::move(spoofed.front())});
+            (void)incoming.try_send(packet{{"198.51.100.4", 4001}, std::move(spoofed.front())});
+            auto unnamed = encode_udp(target, as_bytes("unnamed"));
+            (void)incoming.try_send(packet{named, std::move(unnamed.front())});
             const std::string answer(30, 'a');
-            const std::array<address, 3> senders{resolved, relay, address{"127.0.0.1", 4000}};
-            std::size_t next = 0;
             for (auto& part : encode_udp(target, as_bytes(answer), 20))
             {
-                (void)incoming.try_send(packet{senders[next++ % senders.size()], std::move(part)});
+                (void)incoming.try_send(packet{relay, std::move(part)});
             }
             const auto received = co_await association.receive_from();
             CHECK(received.target == target);
@@ -857,7 +871,7 @@ TEST_CASE("a UDP association runs over another association to PACE's SOCKS5 serv
     );
 }
 
-TEST_CASE("an association over another association reaches a relay named by a host name")
+TEST_CASE("an association over another association reaches a named relay the caller resolved")
 {
     pace::run(
         [](io_context& io) -> task<void>
@@ -881,6 +895,12 @@ TEST_CASE("an association over another association reaches a relay named by a ho
                     std::optional<any_stream> through(std::move(hop.transport));
                     auto [inner_control, control] = co_await associate_with(inner_listener, named, std::move(through));
                     CHECK(inner_control.bound == named);
+                    // The caller's policy resolves the name (here on this host); the outer server reports replies
+                    // under the address it sent to.
+                    std::string host = named.host;
+                    auto resolved = co_await dns::async_resolve(io, std::move(host));
+                    REQUIRE(!resolved.addresses.empty());
+                    inner_control.bound.host = resolved.addresses.front().text;
                     any_datagram_transport<address> path = std::move(outer_udp);
                     auto nested = co_await udp_association::attach(std::move(inner_control), std::move(path));
 

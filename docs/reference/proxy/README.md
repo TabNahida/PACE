@@ -216,12 +216,12 @@ a wrapped TCP or proxy stream: a TLS read cancelled while it waits for input lea
 **UDP over a caller's datagram path.** `udp_association::attach(control, path)` takes the UDP ASSOCIATE
 `connection` (from either `open`) and a [`any_datagram_transport<address>`](../net/transports.md#any_datagram_transport),
 any type with `send_to(bytes, address)`, `receive_from(buffer)`, `close()` and `context()` on the control's context
-(else `std::invalid_argument`). The peer type is `proxy::address` because the relay's BND.ADDR may be a host name.
-`attach` resolves such a name on this host and sends to its first address, because a reply reaches the association
-under the address it came from: an outer association reports the numeric source its server wrote. Replies from the
-name or any of its addresses are accepted. A `udp_path` is given the name and resolves it itself. A name this host
-cannot resolve fails `attach` with the resolver's error; set `control.bound.host` to the relay's address in that case.
-A wildcard BND.ADDR (`0.0.0.0`, `::`, empty), which servers send to mean their own address, is
+(else `std::invalid_argument`). `attach` resolves nothing: a lookup here would leave this host outside the route the
+path takes and fail for names only the far end knows. So when the relay's BND.ADDR is a host name and the path is
+not a `udp_path`, `attach` throws `std::invalid_argument`; resolve the name under the application's own policy (for
+example through the same outbound) and set `control.bound.host` to its address. The address matters because replies
+arrive under it: an outer association reports the numeric source its server wrote. A `udp_path` sends from this host
+anyway, so it is given the name and resolves it itself. A wildcard BND.ADDR (`0.0.0.0`, `::`, empty), which servers send to mean their own address, is
 replaced by the control stream's remote address when it is a TCP connection to the server; over a tunnel that
 address is unknown and `attach` throws `std::invalid_argument`, so set `control.bound.host` to the server's address
 first. Everything else is the association above: `send_to` fragments at its `mtu` (a path that adds headers of its
@@ -231,7 +231,8 @@ either end of the control connection ends the association. The association owns 
 itself. `local_endpoint()` is that of a `udp_path` or of an inner association, and empty for other paths.
 
 `udp_path` is the path over a `udp::socket`, for example one bound to an egress interface. `send_to` sends to a
-numeric address directly and resolves a host name on its first use, preferring an address of the socket's current
+numeric address directly and resolves a host name on its first use with `dns::async_resolve` and the system's
+resolver configuration, whose queries do not leave through the socket's interface, preferring an address of the socket's current
 family and otherwise taking the first (a dual-stack IPv6 socket reaches an IPv4 address, an unbound socket of
 automatic family switches to IPv6), keeping the last 16 names it resolved; `receive_from` reports a
 datagram from such a resolved endpoint as coming from the name, so the association's sender check matches a relay
@@ -256,8 +257,9 @@ auto nested = co_await udp_association::attach(std::move(inner_control), std::mo
 
 Closing the nested association closes the outer one, and the outer control connection with it. The inner association
 does not know the outer one's headers: its `max_payload_size()` stays 65,507, so pass `send_to` an `mtu` that leaves
-room for the outer SOCKS header (10 bytes for an IPv4 relay, 22 for IPv6) and for the outer path, or large datagrams
-fail with `message_size` at the outer association. Fragments are no way around that: many SOCKS servers drop them.
+room for the outer SOCKS header (10 bytes for an IPv4 relay, 22 for IPv6) and for the outer path. Otherwise the outer
+association fragments large datagrams (it refuses only what needs more than 127 fragments), and many SOCKS servers
+drop fragments.
 `chain::associate()` builds the same route in one call, accounting for every hop's headers in its MTU.
 
 **`attach(connection)` and `attach(connection, socket)` send outside the control stream.** They bind or take a local

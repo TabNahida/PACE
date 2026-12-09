@@ -120,11 +120,12 @@ public:
     static task<udp_association> attach(connection control, udp::socket socket);
     /// Sends and receives the relay's packets through `path` on the control connection's context: another
     /// association, a udp_path over a socket the caller bound, or an application transport. `control.bound` is the
-    /// relay. A host name there is resolved on this host (a udp_path resolves it itself), so that sends go to the
-    /// address replies come from; a wildcard host is replaced by the control stream's remote endpoint when that is
-    /// known (a TCP connection), and otherwise throws std::invalid_argument: set `control.bound.host` to the
-    /// server's address first. Only packets whose sender is the relay (by name or address) are accepted. The
-    /// association owns `path` and closes it when it ends.
+    /// relay. It must be numeric unless `path` is a udp_path (which resolves names itself): nothing is resolved
+    /// here, where a lookup would leave outside the path's route, so a host name throws std::invalid_argument and
+    /// the caller resolves it under its own policy and sets `control.bound.host`. A wildcard host is replaced by the
+    /// control stream's remote endpoint when that is known (a TCP connection), and otherwise throws
+    /// std::invalid_argument as well. Only packets whose sender is the relay are accepted. The association owns
+    /// `path` and closes it when it ends.
     static task<udp_association> attach(connection control, any_datagram_transport<address> path);
     ~udp_association();
     udp_association(udp_association&&) noexcept = default;
@@ -183,7 +184,8 @@ struct resolved_peer
 
 /// A udp::socket as a datagram path to SOCKS addresses: a datagram_transport<udp_path, address> for
 /// udp_association::attach, for example a socket the application bound to an egress interface. send_to() resolves
-/// a host name on its first use (preferring the socket's address family) and keeps the answer for later sends;
+/// a host name on its first use with the system resolver configuration (dns::async_resolve, not through the
+/// socket's interface), preferring the socket's address family, and keeps the answer for later sends;
 /// receive_from() reports a datagram from such a resolved endpoint as coming from the name, so that the
 /// association's sender check matches a relay named by a host name. One send and one receive may be outstanding.
 class udp_path
