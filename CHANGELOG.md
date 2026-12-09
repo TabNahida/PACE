@@ -173,6 +173,7 @@
   the handshake is found.
 - A QUIC server spends a client's NEW_TOKEN only when the handshake it validates starts: a client refused with
   CONNECTION_REFUSED for a full backlog or handshake table keeps its token, and its next attempt is validated.
+- BBRv1 keeps the window of a persistent-congestion collapse when it leaves probe_rtt.
 
 ## 1.0.0 — 2026-12-08
 

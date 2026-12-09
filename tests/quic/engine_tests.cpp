@@ -768,6 +768,42 @@ TEST_CASE("native congestion controllers consume RTT, delivery and congestion fe
     CHECK(bbr.congestion_window() >= 12000);
 }
 
+TEST_CASE("BBRv1 keeps a persistent-congestion collapse through probe_rtt")
+{
+    using namespace std::chrono_literals;
+    quic::cc::sample e{};
+    e.bytes = 1200;
+    e.delivery_rate = 1'000'000;
+    e.latest_rtt = 50ms;
+    quic::cc::bbr_v1 bbr;
+    for (unsigned i = 0; i < 20; ++i)
+    {
+        e.delivered_at_send = e.delivered;
+        e.delivered += e.bytes;
+        e.now += 50ms;
+        bbr.on_packet_sent(e);
+        bbr.on_ack(e);
+        e.latest_rtt = 60ms;
+    }
+    REQUIRE(bbr.congestion_window() > 4800);
+    // No RTT sample as low as the minimum for ten seconds: probe_rtt starts and remembers the window.
+    e.now += 11s;
+    e.delivered_at_send = e.delivered;
+    e.delivered += e.bytes;
+    bbr.on_ack(e);
+    REQUIRE(bbr.state_name(e.now) == "probe_rtt");
+    bbr.on_persistent_congestion(e);
+    CHECK(bbr.congestion_window() == 4800);
+    // Leaving probe_rtt after 200 ms and a round restores the window from before probe_rtt, which is now the
+    // collapsed one.
+    e.now += 300ms;
+    e.delivered_at_send = e.delivered;
+    e.delivered += e.bytes;
+    bbr.on_ack(e);
+    REQUIRE(bbr.state_name(e.now) != "probe_rtt");
+    CHECK(bbr.congestion_window() == 4800);
+}
+
 TEST_CASE("QUIC recovery ring preserves holes across wrap, growth and a sparse flight")
 {
     using namespace quic::detail;

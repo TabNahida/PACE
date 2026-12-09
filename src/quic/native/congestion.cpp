@@ -135,7 +135,8 @@ void bbr_v1::on_loss(const sample& e)
 
 void bbr_v1::on_persistent_congestion(const sample&)
 {
-    recovery_window_ = window_ = 4800;
+    // Also the window that leaving probe_rtt restores, so that the collapse outlasts a probe_rtt in progress.
+    prior_window_ = recovery_window_ = window_ = 4800;
 }
 
 void bbr_v1::on_ack(const sample& e)
