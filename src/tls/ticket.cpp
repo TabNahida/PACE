@@ -127,6 +127,19 @@ struct ticket_keys::implementation
         previous = std::move(current);
         current = std::move(next);
     }
+
+    // Whether use_once can remember the ticket `id` until `expires`, after it forgets the expired ones. The caller
+    // holds the mutex.
+    bool unused(const buffer& id, clock::time_point expires)
+    {
+        const auto now = clock::now();
+        while (!expiry.empty() && expiry.begin()->first <= now)
+        {
+            used.erase(expiry.begin()->second);
+            expiry.erase(expiry.begin());
+        }
+        return expires > now && used.size() < 65536 && !used.contains(id);
+    }
 };
 
 ticket_keys::ticket_keys(std::chrono::seconds ttl)
@@ -199,15 +212,8 @@ std::optional<buffer> ticket_keys::open(bytes ticket) const
 bool detail::ticket_keys_access::unused(ticket_keys& keys, bytes ticket, std::chrono::steady_clock::time_point expires)
 {
     const auto id = digest(hash::sha256, ticket);
-    auto& impl = *keys.impl_;
-    const std::scoped_lock lock(impl.mutex);
-    const auto now = clock::now();
-    while (!impl.expiry.empty() && impl.expiry.begin()->first <= now)
-    {
-        impl.used.erase(impl.expiry.begin()->second);
-        impl.expiry.erase(impl.expiry.begin());
-    }
-    return expires > now && impl.used.size() < 65536 && !impl.used.contains(id);
+    const std::scoped_lock lock(keys.impl_->mutex);
+    return keys.impl_->unused(id, expires);
 }
 
 void detail::ticket_keys_access::skip_seals(ticket_keys& keys, std::uint64_t seals)
@@ -230,13 +236,7 @@ bool ticket_keys::use_once(bytes ticket, clock::time_point expires)
 {
     auto id = digest(hash::sha256, ticket);
     std::scoped_lock lock(impl_->mutex);
-    auto now = clock::now();
-    while (!impl_->expiry.empty() && impl_->expiry.begin()->first <= now)
-    {
-        impl_->used.erase(impl_->expiry.begin()->second);
-        impl_->expiry.erase(impl_->expiry.begin());
-    }
-    if (expires <= now || impl_->used.size() >= 65536 || impl_->used.contains(id))
+    if (!impl_->unused(id, expires))
     {
         return false;
     }
