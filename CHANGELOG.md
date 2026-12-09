@@ -174,6 +174,9 @@
 - A QUIC server spends a client's NEW_TOKEN only when the handshake it validates starts: a client refused with
   CONNECTION_REFUSED for a full backlog or handshake table keeps its token, and its next attempt is validated.
 - BBRv1 keeps the window of a persistent-congestion collapse when it leaves probe_rtt.
+- HPACK sizes Huffman-decoded names and values to what they hold, so decoded fields take the memory the header
+  limits count rather than up to twice that. QPACK, which shares the decoder, does the same for the entries its
+  encoder stream inserts.
 
 ## 1.0.0 — 2026-12-08
 

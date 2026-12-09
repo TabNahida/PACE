@@ -199,6 +199,26 @@ TEST_CASE("HPACK Appendix C requests preserve the dynamic table with and without
     }
 }
 
+TEST_CASE("HPACK sizes Huffman-decoded strings to what they hold")
+{
+    // Header limits count decoded bytes; a string that kept its growth slack would hold up to twice as much.
+    using pace::http::header_map;
+    hpack encoder;
+    hpack decoder;
+    const header_map fields{{"x-long-name-in-huffman", std::string(4000, 'a')}, {"x-mixed", std::string(3000, '%')}};
+    const auto block = encoder.encode(fields);
+    REQUIRE(block.size() < 7000);
+    const auto decoded = decoder.decode(block, 16384, 16384, 10);
+    REQUIRE(decoded.error == hpack_error::none);
+    REQUIRE(decoded.fields.size() == 2);
+    for (std::size_t i = 0; i < fields.size(); ++i)
+    {
+        CHECK(decoded.fields[i].name == fields[i].name);
+        CHECK(decoded.fields[i].value == fields[i].value);
+        CHECK(decoded.fields[i].value.capacity() < decoded.fields[i].value.size() + 32);
+    }
+}
+
 TEST_CASE("HPACK borrows indexed fields within the exact section and decoder limits")
 {
     hpack decoder;

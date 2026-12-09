@@ -174,6 +174,16 @@ constexpr auto valid_padding = []
 
 string_error decode_huffman(std::string_view input, std::string* output, std::size_t& size, std::size_t limit)
 {
+    // The shortest code is five bits: at most this many symbols follow.
+    const auto most = std::min(input.size() * 8 / 5, limit - std::min(size, limit));
+    if (output && output->capacity() - output->size() < most)
+    {
+        // Count first, then size the output exactly: grown by appends, a decoded string would keep up to as much
+        // capacity again as it holds, and header limits count what it holds. Counting is a table lookup per byte.
+        auto decoded = size;
+        static_cast<void>(decode_huffman(input, nullptr, decoded, limit));
+        output->reserve(output->size() + (decoded - size));
+    }
     unsigned state = 0;
     for (unsigned char byte : input)
     {
