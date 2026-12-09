@@ -27,7 +27,7 @@ and `import pace;` exports every module.
 | [Structured concurrency](structured-concurrency.md) | `runtime/task_group.hpp`, `runtime/operation.hpp`, `runtime/cancellation.hpp` | `task_group`, `join_handle`, `with_task_group`, `with_options`, `with_deadline`, `with_cancellation`, `shield`, `deadline`, `cancellation_source`, `cancellation_token` |
 | [Cross-context communication](cross-context.md) | `runtime/channel.hpp`, `runtime/snapshot.hpp`, `runtime/on.hpp` | `channel`, `overflow_policy`, `send_status`, `snapshot`, `on` |
 | [I/O backends](io-backends.md) | `runtime/io_backend.hpp` | `io_backend`, `to_string(io_backend)`, `PACE_IO_BACKEND` |
-| [Handles and signals](handles-and-signals.md) | `runtime/io_context.hpp`, `runtime/file_watch.hpp`, `runtime/signal.hpp` | readiness on pipes, terminals and TUN devices; Windows `wait_handle`; `process_signal`, `signal_set`, `wait_for_signal`, `deliver_signal`, `to_string(process_signal)` |
+| [Handles and signals](handles-and-signals.md) | `runtime/io_context.hpp`, `runtime/file_watch.hpp`, `runtime/signal.hpp` | readiness on pipes, terminals and TUN devices; Windows `wait_handle`; `file_watch`, `directory_watch`; `process_signal`, `signal_set`, `wait_for_signal`, `deliver_signal`, `to_string(process_signal)` |
 | [Version](version.md) | `version.hpp` | `PACE_VERSION_*`, `version_info`, `header_version`, `version()` |
 | [Errors](../errors.md#result-returning-io) | `runtime/result.hpp` | `result`, `as_result`, `as_result_t` |
 | this page | `runtime/ascii.hpp`, `runtime/unique_function.hpp`, `pace.hpp` | `ascii::to_lower`, `ascii::iequals`; `unique_function`, the move-only callable that `post`, timers and cancellation callbacks take; the all-modules header |

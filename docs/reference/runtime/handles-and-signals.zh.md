@@ -1,4 +1,4 @@
-<!-- source-hash: 2e9b0258f3ab -->
+<!-- source-hash: fe5ff837eae7 -->
 # 句柄与信号
 
 [English](handles-and-signals.md) · [运行时](README.zh.md)
@@ -12,6 +12,7 @@
 |:--|:--|
 | `<pace/runtime/io_context.hpp>`（也可用 `<pace/runtime.hpp>`） | 始终包含 |
 | `<pace/runtime/signal.hpp>`（也可用 `<pace/runtime.hpp>`） | 始终包含 |
+| `<pace/runtime/file_watch.hpp>`（也可用 `<pace/runtime.hpp>`） | 始终包含 |
 
 `io_context::wait_readable`、`wait_writable` 和 `wait_ready`（见 [`io_context`](io-context.zh.md#就绪等待)）接受后端
 能够轮询的任何描述符，不限于 socket。Windows 没有这类描述符；在那里改用 `io_context::wait_handle` 等待事件、进程或其他
@@ -33,6 +34,48 @@ for (;;)
 写入、创建、删除或替换目标文件都可以唤醒等待者。多个变更可能合并，一次写入也可能产生多次通知。每次唤醒后，重新读取文件的当前内容。Linux 使用 inotify，macOS 和 FreeBSD 使用 vnode 通知，Windows 使用目录变更通知。
 
 在所属 context 上使用监听器，同一时间只能有一个等待。等待被取消或超时后仍可继续订阅。关闭或销毁监听器将结束订阅，并以 `operation_canceled` 唤醒正在等待的协程。文件系统不支持监听或系统调用失败时，会抛出 `std::system_error`。
+
+## 监听目录
+
+`pace::directory_watch watch(io, path)` 订阅一个已存在目录中的每个条目（不递归），适用于 `conf.d/` 这类 drop-in 目录。它与
+`file_watch` 一起声明在 `<pace/runtime/file_watch.hpp>` 中，`wait()` 与 `close()` 的约定相同。
+
+```cpp
+pace::directory_watch watch(io, drop_in_directory);
+for (;;)
+{
+    reload(main_file, drop_in_directory); // 每一轮都重新列出目录。
+    co_await watch.wait();
+}
+```
+
+```cpp
+class directory_watch
+{
+public:
+    directory_watch(io_context& io, const std::filesystem::path& directory);
+    ~directory_watch();
+    directory_watch(const directory_watch&) = delete;
+    directory_watch& operator=(const directory_watch&) = delete;
+
+    task<void> wait();
+    void close() noexcept;
+};
+```
+
+条目被创建或删除、在目录内改名、移入或移出目录，或者目录中的普通文件被写入或属性改变时，等待完成；监听建立之后才创建的
+条目同样会报告。通知不指明是哪个条目：先建立监听再列出目录，每次唤醒后重新列出。多个变更可能合并为一次通知，一次变更也
+可能产生多次通知，唤醒也可能是虚假的。子目录内部的变更不报告，作为条目的符号链接所指向目标的写入也不报告。
+
+Linux 在目录上使用一个 inotify 监听，Windows 在目录上使用一个 `ReadDirectoryChangesW` 请求。在 macOS 和 FreeBSD 上，目录
+自身的 vnode 报告列表的变化，而文件的写入需要该文件上的描述符：监听按名称顺序为前 64 个普通文件各持有一个描述符，并在
+列表变化时更新。这些系统上不观察其余文件的写入，但它们的创建、删除和改名仍会报告。进程无法打开的文件，或需要描述符时
+进程已无可用描述符的文件，也按同样方式处理。
+
+创建监听时目录必须存在（否则抛出 `no_such_file_or_directory` 的 `std::system_error`；路径不是目录时为
+`not_a_directory`）。删除目录会结束监听：挂起的或下一次等待抛出 `no_such_file_or_directory` 的 `std::system_error`，
+监听随之关闭，之后的等待抛出 `operation_canceled`。在 Linux、macOS 和 FreeBSD 上，重命名目录的效果相同。在 Windows 上，
+被监听目录的重命名不会报告，监听继续跟随改名后的目录。
 
 ## 概要
 
@@ -274,8 +317,10 @@ DWORD WINAPI service_control(DWORD control, DWORD, LPVOID, LPVOID)
 | `std::system_error`（内核错误码） | 在后端拒绝的描述符上等待（`EPERM`、`EINVAL`）；`CreateThreadpoolWait` 失败；创建集合或首次等待时 `sigaction`、`SetConsoleCtrlHandler`、`pipe` 或 `CreateEventW` 失败 |
 | `std::system_error(bad_file_descriptor)` | 对空句柄或 `INVALID_HANDLE_VALUE` 调用 `wait_handle` |
 | `std::system_error(resource_unavailable_try_again)` | 同时等待信号的上下文超过 256 个 |
-| `std::invalid_argument` | `signal_set` 的列表为空，或包含 `process_signal` 之外的值 |
-| `std::logic_error` | 同一个 `signal_set` 上的第二个挂起等待；在没有运行其上下文的线程上等待；不带 `io` 的 `wait_for_signal` 在没有运行中上下文时调用 |
+| `std::system_error(no_such_file_or_directory)` | 在不存在的目录上创建 `directory_watch`；`directory_watch` 的目录被删除或重命名（Windows 除外）之后的等待，监听随之关闭 |
+| `std::system_error(not_a_directory)` | 在不是目录的路径上创建 `directory_watch` |
+| `std::invalid_argument` | `signal_set` 的列表为空，或包含 `process_signal` 之外的值；`directory_watch` 的路径为空 |
+| `std::logic_error` | 同一个 `signal_set`、`file_watch` 或 `directory_watch` 上的第二个挂起等待；在没有运行其上下文的线程上等待；不带 `io` 的 `wait_for_signal` 在没有运行中上下文时调用 |
 
 ## 线程与并发
 
@@ -311,6 +356,8 @@ DWORD WINAPI service_control(DWORD control, DWORD, LPVOID, LPVOID)
 | 每个信号的递送计数 | 计数器 2³² 后回绕；差值保持精确 |
 | 每个等待中上下文的通知对象 | 一个非阻塞管道（POSIX）或自动重置事件（Windows） |
 | 每个句柄上的 `wait_handle` 等待 | 不限；每个对应一个线程池等待 |
+| 每个 `file_watch` 或 `directory_watch` 的挂起等待 | 1 |
+| `directory_watch` 观察其写入的文件（macOS、FreeBSD） | 按名称顺序的前 64 个普通文件 |
 
 同一信号在挂起期间到达的多次递送可能被操作系统合并；PACE 报告其处理函数看到的每一次递送。
 

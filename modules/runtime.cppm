@@ -45,6 +45,7 @@ export namespace pace
 {
 using ::pace::deadline;
 using ::pace::deliver_signal;
+using ::pace::directory_watch;
 using ::pace::file_watch;
 using ::pace::header_version;
 using ::pace::initialize_sockets;

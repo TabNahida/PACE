@@ -195,6 +195,12 @@
   kept flowing the other way.
 - A QUIC server takes the TLS caps on client handshake messages at the Handshake level too: a client it did not ask
   for a certificate may send messages of up to 128 KiB there, not 2 MiB.
+- Added `pace::directory_watch` in `<pace/runtime/file_watch.hpp>`: a wait that completes when any entry of a
+  directory is created, removed, renamed or written, including entries created after the watch was armed, for
+  drop-in configuration directories (#47). It has `file_watch`'s `wait()` and `close()` contract; removing the
+  directory, or renaming it except on Windows, ends the watch with `no_such_file_or_directory`. On macOS and FreeBSD
+  writes are observed for the first 64 regular files in name order. On Windows, a `file_watch` whose directory is
+  removed now also fails with `no_such_file_or_directory`, as on the other systems.
 
 ## 1.0.0 — 2026-12-08
 

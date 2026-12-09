@@ -58,6 +58,10 @@
           "requires": null
         },
         {
+          "name": "pace::directory_watch",
+          "requires": null
+        },
+        {
           "name": "pace::file_watch",
           "requires": null
         },

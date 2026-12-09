@@ -12,6 +12,7 @@ values a coroutine can `co_await`.
 |:--|:--|
 | `<pace/runtime/io_context.hpp>` (also `<pace/runtime.hpp>`) | always included |
 | `<pace/runtime/signal.hpp>` (also `<pace/runtime.hpp>`) | always included |
+| `<pace/runtime/file_watch.hpp>` (also `<pace/runtime.hpp>`) | always included |
 
 `io_context::wait_readable`, `wait_writable` and `wait_ready` (see [`io_context`](io-context.md#readiness-waits))
 accept any descriptor the backend can poll, not only sockets. Windows has no such descriptors; there,
@@ -34,6 +35,54 @@ for (;;)
 Writes, creation, removal and replacement can wake the waiter. Multiple changes can produce one notification, and one write can produce several. Re-read the current file after each wake. Linux uses inotify, macOS and FreeBSD use vnode notifications, and Windows uses directory change notifications.
 
 Use the watcher on its owning context with one outstanding wait. Cancelling or timing out that wait leaves the subscription active. Closing or destroying the watcher ends the subscription and wakes a pending wait with `operation_canceled`. Unsupported filesystems and OS errors surface as `std::system_error`.
+
+## Watching a directory
+
+`pace::directory_watch watch(io, path)` subscribes to every entry of an existing directory, not recursively, for
+drop-in directories such as `conf.d/`. It is declared next to `file_watch` in `<pace/runtime/file_watch.hpp>` and has
+the same `wait()` and `close()` contract.
+
+```cpp
+pace::directory_watch watch(io, drop_in_directory);
+for (;;)
+{
+    reload(main_file, drop_in_directory); // List the directory again on every pass.
+    co_await watch.wait();
+}
+```
+
+```cpp
+class directory_watch
+{
+public:
+    directory_watch(io_context& io, const std::filesystem::path& directory);
+    ~directory_watch();
+    directory_watch(const directory_watch&) = delete;
+    directory_watch& operator=(const directory_watch&) = delete;
+
+    task<void> wait();
+    void close() noexcept;
+};
+```
+
+A wait completes when an entry is created or removed, renamed within the directory, moved into or out of it, or
+when a regular file in it is written or has its attributes changed; this includes entries created after the watch
+was armed. The notification does not name the entry: arm the watch before listing the directory, and list it again
+after each wake. Several changes can produce one notification, one change can produce several, and a wake can be
+spurious. Changes inside subdirectories are not reported, and neither are writes to the target of a symbolic link
+that is an entry.
+
+Linux uses one inotify watch on the directory, Windows one `ReadDirectoryChangesW` request on it. On macOS and FreeBSD
+the directory's vnode reports changes to the listing, and writes to a file need a descriptor on that file: the watch
+holds one for each of the first 64 regular files in name order, refreshed whenever the listing changes. Writes to the
+other files are not observed on these systems; their creation, removal and renames still are. A file the process
+cannot open, or one that would need a descriptor while the process has none left, is treated the same way.
+
+The directory must exist when the watch is created (`std::system_error` with `no_such_file_or_directory`, or
+`not_a_directory` for a path that is not a directory). Removing it ends the watch: the pending or next wait throws
+`std::system_error` with `no_such_file_or_directory` and the watch closes, so later waits throw `operation_canceled`.
+Renaming the directory does the same on Linux, macOS and FreeBSD. On Windows a rename of the watched directory is
+not reported, and the watch keeps following the directory under its new name.
 
 ## Synopsis
 
@@ -287,8 +336,10 @@ argument-dependent lookup: `to_string(signal)`.
 | `std::system_error` (kernel code) | Waiting on a descriptor the backend rejects (`EPERM`, `EINVAL`); `CreateThreadpoolWait` failing; `sigaction`, `SetConsoleCtrlHandler`, `pipe` or `CreateEventW` failing when a set is created or first waits |
 | `std::system_error(bad_file_descriptor)` | `wait_handle` on a null handle or `INVALID_HANDLE_VALUE` |
 | `std::system_error(resource_unavailable_try_again)` | More than 256 contexts wait for signals at the same time |
-| `std::invalid_argument` | `signal_set` with an empty list or a value outside `process_signal` |
-| `std::logic_error` | A second pending wait on one `signal_set`; a wait awaited on a thread that is not running its context; `wait_for_signal` without `io` and without a running context |
+| `std::system_error(no_such_file_or_directory)` | `directory_watch` on a missing directory; a `directory_watch` wait after its directory was removed, or renamed (not on Windows), which also closes the watch |
+| `std::system_error(not_a_directory)` | `directory_watch` on a path that is not a directory |
+| `std::invalid_argument` | `signal_set` with an empty list or a value outside `process_signal`; `directory_watch` with an empty path |
+| `std::logic_error` | A second pending wait on one `signal_set`, `file_watch` or `directory_watch`; a wait awaited on a thread that is not running its context; `wait_for_signal` without `io` and without a running context |
 
 ## Threads and concurrency
 
@@ -327,6 +378,8 @@ argument-dependent lookup: `to_string(signal)`.
 | Deliveries counted per signal | 2³² before the counter wraps; the difference stays exact |
 | Notifier per waiting context | one nonblocking pipe (POSIX) or auto-reset event (Windows) |
 | `wait_handle` waits per handle | unlimited; one thread-pool wait each |
+| Pending waits per `file_watch` or `directory_watch` | 1 |
+| Files whose writes a `directory_watch` observes (macOS, FreeBSD) | the first 64 regular files in name order |
 
 The operating system may merge deliveries of the same signal that arrive while it is pending; PACE reports every
 delivery its handler sees.
