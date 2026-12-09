@@ -910,13 +910,24 @@ struct endpoint : std::enable_shared_from_this<endpoint>
         const auto same_port = [&](const port_ref& p) { return p.get() == &s; };
         return same_port(port) || same_port(preferred_port) || same_port(draining_socket) || same_port(alternate)
                || std::ranges::any_of(path_sockets, [&](const auto& entry) { return same_port(entry.second); })
-               || std::ranges::any_of(extra_ports, same_port);
+               || std::ranges::any_of(extra_ports, same_port) || lingers(s);
     }
 
     // The port a stateless reply to a datagram that arrived on `ingress` leaves from: null for `port`.
     local_port* reply_port(const port_ref& ingress) const
     {
         return std::ranges::find(extra_ports, ingress) != extra_ports.end() ? ingress.get() : nullptr;
+    }
+
+    // Sockets a client left without path validation (connection_base::switch_route): each still receives the peer's
+    // packets, and answers its PATH_CHALLENGEs, until the deadline beside it, and then retires.
+    std::vector<std::pair<port_ref, stamp>> lingering_ports;
+    // Keeps `socket`, which a client has just left, receiving until `deadline`; a deadline already passed retires it.
+    void linger_port(port_ref socket, stamp deadline);
+
+    bool lingers(const local_port& s) const
+    {
+        return std::ranges::any_of(lingering_ports, [&](const auto& entry) { return entry.first.get() == &s; });
     }
 
     bool retires(const local_port& s) const
@@ -1143,7 +1154,9 @@ struct connection_state
     void finish_observation(path_view, std::uint64_t, bool);
     bool probe_path(path_validation&, std::uint32_t id = 0, bytes response = {});
     void abandon_path();
-    void activate_path();
+    // Makes the validated candidate the active path. A replaced client socket retires, or with `linger_until` keeps
+    // receiving until then (switch_route).
+    void activate_path(std::optional<stamp> linger_until = std::nullopt);
     void clear_output_waiter(std::uint32_t id = 0);
     std::size_t send_probe(path_view, bytes, bool response = false);
     void path_event(const path_validation&, std::string_view) const;
@@ -1166,6 +1179,10 @@ struct connection_state
     // Application commands that move the connection: start validating `socket` towards `remote` for a migration,
     // or for the additional path `id`. The caller waits for the outcome.
     std::shared_ptr<path_validation> start_migration(port_ref socket, const udp::endpoint& remote);
+    // A client command that moves path zero to `socket` and `remote` at once, without validating the route
+    // (connection_base::switch_route), with a fresh connection ID of the peer's when one is spare. A replaced socket
+    // keeps receiving until `linger_until`.
+    void switch_route(port_ref socket, const udp::endpoint& remote, stamp linger_until);
     void start_path(std::uint32_t id, port_ref socket, const udp::endpoint& remote);
     // The ID of an unused path whose CIDs both sides hold, or zero while one is still on its way. Throws when no
     // path ID is left.

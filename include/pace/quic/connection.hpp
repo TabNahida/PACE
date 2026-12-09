@@ -345,6 +345,24 @@ public:
     /// Probe an alternative route to the same server and move to it. Client only, after handshake confirmation.
     /// Validation gives up after three probe timeouts (std::system_error(timed_out)).
     task<void> migrate(udp::endpoint local, udp::endpoint remote);
+    /// Move to another route at once, without path validation (added in 1.1). Client only; waits for handshake
+    /// confirmation. Packets leave from `local` (port 0: a new socket on an ephemeral port) to `remote` from then on,
+    /// with a fresh connection ID when the server has issued a spare one, and the previous socket, if replaced, keeps
+    /// receiving for `linger` and then closes. RTT and congestion state are kept when only ports change. The server
+    /// must accept the new route: a server port change is outside RFC 9000 and needs one that follows a client's
+    /// address change (a port range DNAT'ed to one socket, for example). Throws std::invalid_argument for port 0, mixed
+    /// families or a negative `linger`, std::logic_error on a server, std::system_error: operation_not_supported on an
+    /// injected port or when the server disabled active migration, permission_denied when the path policy refuses.
+    task<void> switch_route(udp::endpoint local, udp::endpoint remote, std::chrono::milliseconds linger);
+    /// hop_ports(ports, interval) without path validation (added in 1.1): each hop is a switch_route() from a new
+    /// socket on the current local address to the next port, the previous socket lingering for `linger`. Throws
+    /// std::invalid_argument also for a negative `linger`, and std::system_error(operation_not_supported) on an
+    /// injected port.
+    task<void> hop_ports(
+        std::vector<std::uint16_t> ports,
+        std::chrono::milliseconds interval,
+        std::chrono::milliseconds linger
+    );
     connection_base(connection_base&&) noexcept;
     connection_base& operator=(connection_base&&) noexcept;
     /// Releases the handle. Streams keep the connection's state alive until they are released too.

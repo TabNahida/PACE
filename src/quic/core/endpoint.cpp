@@ -313,6 +313,10 @@ void endpoint::close()
     {
         p->clear();
     }
+    for (const auto& [p, deadline] : lingering_ports)
+    {
+        p->clear();
+    }
     stop_connections();
 }
 
@@ -343,6 +347,21 @@ void endpoint::retire_port(port_ref retired, stamp deadline)
     host->release(retired);
 }
 
+void endpoint::linger_port(port_ref socket, stamp deadline)
+{
+    if (!socket || holds(*socket))
+    {
+        return;
+    }
+    if (!open || deadline <= now())
+    {
+        retire_port(std::move(socket), now());
+        return;
+    }
+    lingering_ports.emplace_back(std::move(socket), deadline);
+    host->arm_endpoint(deadline);
+}
+
 void endpoint::release_retired()
 {
     const auto time = now();
@@ -368,6 +387,12 @@ void endpoint::stop_connections()
         host->release(p);
     }
     retiring.clear();
+    for (auto left = std::move(lingering_ports); auto& [p, deadline] : left)
+    {
+        p->clear();
+        host->release(p);
+    }
+    lingering_ports.clear();
     auto connections = std::move(routes);
     routes.clear();
     for (const auto& [id, weak] : connections)
@@ -817,7 +842,23 @@ void endpoint::on_timer()
         auto node = terminal_expiry.extract(terminal_expiry.begin());
         expire_terminal(node.mapped().first, node.mapped().second);
     }
+    // A socket a client left without validation stops receiving at its deadline, and then retires like any other.
+    for (auto it = lingering_ports.begin(); it != lingering_ports.end();)
+    {
+        if (it->second > time)
+        {
+            ++it;
+            continue;
+        }
+        auto left = std::move(it->first);
+        it = lingering_ports.erase(it);
+        retire_port(std::move(left), time);
+    }
     auto next = terminal_expiry.empty() ? never : terminal_expiry.begin()->first;
+    for (const auto& [p, deadline] : lingering_ports)
+    {
+        next = std::min(next, deadline);
+    }
     if (!retiring.empty())
     {
         release_retired();

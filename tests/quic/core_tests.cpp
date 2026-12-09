@@ -11,6 +11,10 @@
 #include <map>
 #include <memory>
 #include <random>
+#include <set>
+#include <span>
+#include <string>
+#include <string_view>
 #include <tuple>
 #include <vector>
 
@@ -245,6 +249,245 @@ TEST_CASE("a QUIC client migrates to a new local port and the server follows")
     CHECK(test.client_node->port == port);
     REQUIRE(transfer(test.net, test.client, test.server, 50'000));
     CHECK(test.server->peer.port == moved.port);
+}
+
+namespace
+{
+// Queues one DATAGRAM frame, as connection_base::send_datagram() does.
+void queue_datagram(core::connection_state& c, std::string_view text)
+{
+    auto frame = std::make_shared<core::transmission>();
+    frame->unreliable = true;
+    wire::datagram_frame{{reinterpret_cast<const std::byte*>(text.data()), text.size()}}.write(frame->data);
+    c.space(kind::application).pending.push_back(std::move(frame));
+    ++c.queued_datagrams;
+    c.schedule();
+}
+
+bool received_datagram(core::connection_state& c, std::string_view text)
+{
+    return std::ranges::any_of(
+        c.datagrams,
+        [&](const auto& d) { return std::string_view(reinterpret_cast<const char*>(d.data()), d.size()) == text; }
+    );
+}
+
+// A pair whose server listens on a range of ports and never gets a PATH_RESPONSE to the client, as a quic-go server
+// with DisablePathManager never answers PATH_CHALLENGE: it follows a client's new address without probing it. The
+// PACE server here still validates the client's new address itself, which the client answers, and so follows it too.
+struct mute_pair : pair
+{
+    static constexpr unsigned ports = 4;
+    std::shared_ptr<std::multiset<std::vector<std::byte>>> muted =
+        std::make_shared<std::multiset<std::vector<std::byte>>>();
+
+    mute_pair()
+    {
+        for (unsigned i = 1; i < ports; ++i)
+        {
+            server_node->extra_ports.push_back(
+                server_node->open_port({server_address.address, static_cast<std::uint16_t>(server_address.port + i)})
+            );
+        }
+        // A PATH_RESPONSE may travel alone or behind the server's own PATH_CHALLENGE to a client address that has
+        // only probed so far.
+        auto mute = [this](const core::outgoing_packet& packet)
+        {
+            const bool answer = packet.quic
+                                && (packet.quic->response
+                                    || (packet.quic->purpose == core::packet_probe::validation && server
+                                        && server->candidate && !server->candidate->migrating));
+            if (answer)
+            {
+                const auto payload = packet.payload();
+                muted->emplace(payload.begin(), payload.end());
+            }
+            return core::output_result::sent;
+        };
+        server_node->writer_of(server_node->port).result = mute;
+        for (const auto& port : server_node->extra_ports)
+        {
+            server_node->writer_of(port).result = mute;
+        }
+        net.defaults.drop = [muted = muted](const datagram& d)
+        {
+            const auto it = muted->find(d.bytes);
+            if (it == muted->end())
+            {
+                return false;
+            }
+            muted->erase(it);
+            return true;
+        };
+    }
+};
+} // namespace
+
+TEST_CASE("a QUIC client switches routes without validation and the previous socket lingers")
+{
+    mute_pair test;
+    REQUIRE(test.handshake());
+    auto& c = *test.client;
+    REQUIRE(test.net.run_until([&] { return c.peer_ids.upper_bound(c.used_peer_id) != c.peer_ids.end(); }));
+    bool lingers = true;
+    SUBCASE("the previous socket lingers")
+    {
+    }
+    SUBCASE("the previous socket closes at once")
+    {
+        lingers = false;
+    }
+    test.net.record = true;
+    for (unsigned hop = 0; hop < 6; ++hop)
+    {
+        INFO("hop " << hop);
+        const pace::udp::endpoint local{
+            client_address.address,
+            static_cast<std::uint16_t>(client_address.port + 1 + hop)
+        };
+        const pace::udp::endpoint remote{
+            server_address.address,
+            static_cast<std::uint16_t>(server_address.port + (hop + 1) % mute_pair::ports)
+        };
+        const auto old = test.client_node->port;
+        const auto srtt = c.srtt;
+        const auto window = c.controller_for(0).window(c.controller_for(0).controller);
+        const auto cid = c.current_id;
+        // An answer the server sends before the switch is in flight to the previous socket.
+        const auto late = "late " + std::to_string(hop);
+        auto sent = test.net.sent.size();
+        queue_datagram(*test.server, late);
+        test.net.settle();
+        REQUIRE(
+            std::ranges::any_of(
+                std::span(test.net.sent).subspan(sent),
+                [&](const datagram& d) { return core::same_endpoint(d.to, old->local); }
+            )
+        );
+        sent = test.net.sent.size();
+        auto socket = test.client_node->open_port(local);
+        c.switch_route(socket, remote, test.net.now() + (lingers ? 50ms : 0ms));
+        c.refresh();
+        test.net.settle();
+        // At once on the new route, without probing it: no candidate path, and RTT and congestion state kept.
+        CHECK(test.client_node->port == socket);
+        CHECK(core::same_endpoint(c.peer, remote));
+        CHECK_FALSE(c.candidate);
+        CHECK(c.srtt == srtt);
+        CHECK(c.controller_for(0).window(c.controller_for(0).controller) == window);
+        CHECK(c.current_id != cid);
+        CHECK(test.client_node->lingers(*old) == lingers);
+        REQUIRE(test.net.sent.size() > sent);
+        CHECK(
+            std::ranges::all_of(
+                std::span(test.net.sent).subspan(sent),
+                [&](const datagram& d)
+                { return d.from.address != client_address.address || core::same_endpoint(d.from, local); }
+            )
+        );
+        // The server's late answer arrives on the previous socket while it lingers, and is lost without linger.
+        test.net.run_for(30ms);
+        CHECK(received_datagram(c, late) == lingers);
+        // The server follows the client to its new address and port.
+        REQUIRE(test.net.run_until(
+            [&]
+            {
+                return core::same_endpoint(test.server->peer, local) && !test.server->candidate
+                       && test.server->primary_port()->local.port == remote.port;
+            },
+            5s
+        ));
+        test.net.run_for(100ms);
+        CHECK_FALSE(test.client_node->holds(*old));
+        REQUIRE(transfer(test.net, test.client, test.server, 20'000));
+        REQUIRE(transfer(test.net, test.server, test.client, 20'000));
+        queue_datagram(c, "hop");
+        REQUIRE(test.net.run_until([&] { return received_datagram(*test.server, "hop"); }, 1s));
+        test.server->datagrams.clear();
+    }
+    CHECK(c.open);
+    CHECK(test.server->open);
+}
+
+TEST_CASE("a QUIC client keeps its connection ID and resets RTT when it switches to another address")
+{
+    mute_pair test;
+    REQUIRE(test.handshake());
+    auto& c = *test.client;
+    REQUIRE(test.net.run_until([&] { return c.peer_ids.upper_bound(c.used_peer_id) != c.peer_ids.end(); }));
+    // No spare connection ID of the server's: the switch keeps the current one, as a NAT rebinding does.
+    c.used_peer_id = c.peer_ids.rbegin()->first;
+    const auto cid = c.current_id;
+    const pace::udp::endpoint moved{"10.0.0.3", 50000};
+    c.switch_route(test.client_node->open_port(moved), server_address, test.net.now() + 1s);
+    c.refresh();
+    CHECK(c.current_id == cid);
+    // A new IP address resets the RTT estimate (RFC 9000, Section 9.4).
+    CHECK(c.srtt == 333ms);
+    REQUIRE(
+        test.net.run_until([&] { return core::same_endpoint(test.server->peer, moved) && !test.server->candidate; }, 5s)
+    );
+    REQUIRE(transfer(test.net, test.client, test.server, 20'000));
+    REQUIRE(transfer(test.net, test.server, test.client, 20'000));
+}
+
+TEST_CASE("a QUIC client answers a PATH_CHALLENGE on the route it left while that socket lingers")
+{
+    pair test;
+    REQUIRE(test.handshake());
+    auto& c = *test.client;
+    REQUIRE(test.net.run_until([&] { return c.peer_ids.upper_bound(c.used_peer_id) != c.peer_ids.end(); }));
+    const pace::udp::endpoint moved{client_address.address, 50001};
+    c.switch_route(test.client_node->open_port(moved), server_address, test.net.now() + 5s);
+    c.refresh();
+    REQUIRE(
+        test.net.run_until([&] { return core::same_endpoint(test.server->peer, moved) && !test.server->candidate; }, 5s)
+    );
+    // The server probes the client's previous address.
+    auto& s = *test.server;
+    auto probe = std::make_shared<core::path_validation>();
+    probe->initiated = true;
+    probe->id = ++s.next_route_id;
+    probe->peer = client_address;
+    probe->socket = test.server_node->port;
+    probe->cid = s.current_id;
+    probe->deadline = test.net.now() + 3s;
+    probe->retry_at = test.net.now();
+    s.candidate = probe;
+    test.net.record = true;
+    s.probe_path(*probe);
+    s.refresh();
+    REQUIRE(test.net.run_until([&] { return probe->validated; }, 3s));
+    CHECK(
+        std::ranges::any_of(
+            test.net.sent,
+            [&](const datagram& d)
+            { return core::same_endpoint(d.from, client_address) && d.bytes.size() >= core::base_mtu; }
+        )
+    );
+}
+
+TEST_CASE("a validated QUIC migration gives up against a server that never answers PATH_CHALLENGE")
+{
+    mute_pair test;
+    REQUIRE(test.handshake());
+    auto& c = *test.client;
+    REQUIRE(test.net.run_until([&] { return c.peer_ids.upper_bound(c.used_peer_id) != c.peer_ids.end(); }));
+    const auto original = test.client_node->port;
+    auto port = test.client_node->open_port({client_address.address, 50001});
+    test.client_node->alternate = port;
+    auto p = c.start_migration(port, {server_address.address, static_cast<std::uint16_t>(server_address.port + 1)});
+    c.probe_path(*p);
+    c.refresh();
+    const auto deadline = p->deadline;
+    test.net.run_until([&] { return test.net.now() >= deadline; }, 10s);
+    CHECK_FALSE(p->completed);
+    CHECK(p->probes.size() >= 2);
+    // What connection_base::migrate() does when validation times out.
+    c.abandon_path();
+    CHECK(test.client_node->port == original);
+    REQUIRE(transfer(test.net, test.client, test.server, 20'000));
+    CHECK(core::same_endpoint(test.server->peer, client_address));
 }
 
 TEST_CASE("a QUIC server validates a NAT rebinding and moves the connection to the new address")

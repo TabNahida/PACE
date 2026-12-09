@@ -127,6 +127,120 @@ task<void> connection_base::hop_ports(std::vector<std::uint16_t> ports, std::chr
     }
 }
 
+task<void> connection_base::hop_ports(
+    std::vector<std::uint16_t> ports,
+    std::chrono::milliseconds interval,
+    std::chrono::milliseconds linger
+)
+{
+    auto c = state_;
+    c->check();
+    if (ports.empty() || std::ranges::find(ports, 0) != ports.end() || interval.count() <= 0 || linger.count() < 0)
+    {
+        throw std::invalid_argument("invalid QUIC port hopping schedule");
+    }
+    if (c->server() || c->remote.disable_migration || c->zero_abandoned
+        || !engine::binding(*engine_of(*c).port).receive)
+    {
+        throw std::system_error(std::make_error_code(std::errc::operation_not_supported));
+    }
+    guard exclusive(c->hopping);
+    connection_base active(c);
+    for (const auto port : ports)
+    {
+        const auto start = clock::now();
+        const auto room = std::chrono::duration_cast<std::chrono::milliseconds>(never - start);
+        const auto deadline = interval >= room ? never : start + interval;
+        while (clock::now() < deadline)
+        {
+            co_await io_of(*c).events.wait(deadline);
+            c->check();
+        }
+        // A new socket on the same local address at every hop, as a port-hopping client's own UDP layer opens one.
+        auto local = active.local_endpoint();
+        local.port = 0;
+        auto peer = active.remote_endpoint();
+        peer.port = port;
+        co_await active.switch_route(std::move(local), std::move(peer), linger);
+    }
+}
+
+task<void> connection_base::switch_route(udp::endpoint local, udp::endpoint remote, std::chrono::milliseconds linger)
+{
+    auto c = state_;
+    c->check();
+    guard exclusive(c->migrating);
+    if (c->server())
+    {
+        throw std::logic_error("only QUIC clients initiate migration");
+    }
+    if (linger.count() < 0)
+    {
+        throw std::invalid_argument("negative QUIC route linger");
+    }
+    auto& owner = engine_of(*c);
+    // The application owns an injected port's one socket, and its address.
+    if (c->zero_abandoned || !engine::binding(*owner.port).receive)
+    {
+        throw std::system_error(std::make_error_code(std::errc::operation_not_supported));
+    }
+    local = canonical(local);
+    remote = canonical(remote);
+    if (c->remote.disable_migration
+        && !std::ranges::any_of(preferred_addresses(), [&](const auto& ep) { return same_endpoint(ep, remote); }))
+    {
+        throw std::system_error(std::make_error_code(std::errc::operation_not_supported));
+    }
+    if (!remote.port || local.family != remote.family)
+    {
+        throw std::invalid_argument("invalid QUIC target path");
+    }
+    if (!c->path.accept(c->path.state.get(), c->peer, remote))
+    {
+        throw std::system_error(std::make_error_code(std::errc::permission_denied));
+    }
+    while (!c->confirmed)
+    {
+        co_await io_of(*c).events.wait();
+        c->check();
+    }
+    const auto old_local = local_endpoint();
+    if (same_endpoint(old_local, local) && same_endpoint(c->peer, remote))
+    {
+        co_return;
+    }
+    port_ref socket;
+    bool fresh = false;
+    if (same_endpoint(old_local, local))
+    {
+        socket = owner.port;
+    }
+    else if (
+        auto left = std::ranges::find_if(
+            owner.lingering_ports,
+            [&](const auto& entry) { return same_endpoint(entry.first->local, local); }
+        );
+        left != owner.lingering_ports.end()
+    )
+    {
+        // Still open and receiving: the connection returns to it.
+        socket = left->first;
+    }
+    else
+    {
+        socket = owner.open_port(local);
+        fresh = true;
+    }
+    const auto now = c->now();
+    const auto room = std::chrono::duration_cast<std::chrono::milliseconds>(never - now);
+    c->switch_route(socket, remote, linger >= room ? never : now + linger);
+    if (fresh)
+    {
+        owner.listen_on(socket);
+    }
+    c->refresh();
+}
+
 task<void> connection_base::migrate(udp::endpoint local, udp::endpoint remote)
 {
     auto c = state_;

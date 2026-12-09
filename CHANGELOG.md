@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- QUIC clients can move to another route without path validation, as Hysteria 2 port hopping does against quic-go
+  servers running with `DisablePathManager`, which never answer PATH_CHALLENGE (#58).
+  `connection_base::switch_route(local, remote, linger)` sends from `local` (port 0: a new socket) to `remote` at
+  once, with a fresh connection ID when the server has issued a spare one, keeps RTT and congestion state when only
+  ports change, and keeps the previous socket receiving for `linger` (answers in flight, and a PATH_CHALLENGE, which
+  it answers) before closing it. `hop_ports(ports, interval, linger)` hops that way, from a new socket at every hop.
+  Both are client only, wait for handshake confirmation and refuse injected ports with `operation_not_supported`. A
+  new server port is outside RFC 9000 and needs a server that follows the client's address change (a DNAT'ed port
+  range, or a PACE listener with `add_port`, which validates the client's new address itself). `migrate()` and
+  `hop_ports(ports, interval)` still validate first.
 - A TLS 1.3 `tls::stream` leaves TLS one direction at a time, as XTLS Vision does (#56). `leave_read()` stops reading
   TLS at the record boundary that `read_record()` reached and returns the transport bytes read but not processed;
   `read_raw(buffer)` then reads the transport. `leave_write()` stops encrypting; `write_raw(data)` then writes to the
