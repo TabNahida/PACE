@@ -2,12 +2,14 @@
 
 [中文](03-http-server.zh.md) · [Learning path](README.md) · [Previous: HTTP requests](02-http-client.md)
 
-This chapter grows [chapter 1](01-install-and-first-program.md)'s server into `http::app`, PACE's multi-protocol
-server: how routing answers requests, how to build a response, and how a handler waits without blocking the server. Keep working in `main.cpp` of the `hello`
+This chapter grows [chapter 1](01-install-and-first-program.md)'s server: how `http::app` answers requests, how to
+build a response, and how a handler waits without blocking the server. Keep working in `main.cpp` of the `hello`
 project. After each change, stop the server, then build and run it again with `xmake -y hello` and
 `xmake run hello`.
 
-## Move to the multi-protocol app
+## How the app answers a request
+
+Chapter 1's `main.cpp` builds its server from these lines:
 
 <!-- snippet: tutorial-http-server-start -->
 ```cpp
@@ -18,15 +20,34 @@ app.listen({"127.0.0.1", 8080});
 app.run();
 ```
 
-Replace `#include <pace/http1.hpp>` with `#include <pace/http/app.hpp>` and `http1::app` with `http::app`. The
-routes stay as they are: both apps have the same `route`, `get`, `post`, `mount` and `proxy` members. Chapter 1's
-`http1::app` serves HTTP/1.1 only; `http::app` can also serve HTTP/2 and HTTP/3 and stop gracefully on a signal.
+`http::app` separates where it listens from how it runs. `listen` adds a cleartext listener on `127.0.0.1:8080`; to
+listen on every interface, pass `{"0.0.0.0", 8080}`. `run` binds every listener, serves them on this thread and stops
+gracefully on Ctrl-C or `SIGTERM`, finishing the requests in flight. One route table serves every protocol the
+package enables: when it enables `http2`, the same listener also accepts HTTP/2 without TLS, and
+`curl --http2-prior-knowledge http://127.0.0.1:8080/health` uses it. [`http1::app`](../reference/http1/app.md) is
+the smaller HTTP/1-only server, with the same `route`, `get`, `post`, `mount` and `proxy` members.
 
-`http::app` owns the routes, and it separates where it listens from how it runs. `listen` adds a cleartext listener
-on `127.0.0.1:8080`; to listen on every interface, pass `{"0.0.0.0", 8080}`. `run` binds every listener, serves
-them on this thread and stops gracefully on Ctrl-C or `SIGTERM`, finishing the requests in flight. When the
-package enables `http2`, the same listener also accepts HTTP/2 without TLS:
-`curl --http2-prior-knowledge http://127.0.0.1:8080/health` uses it.
+A request travels through the app like this:
+
+```mermaid
+flowchart LR
+    clear["cleartext listener"] -->|"HTTP/2 preface"| h2["HTTP/2"]
+    clear -->|"anything else"| h1["HTTP/1.1"]
+    tls["TLS listener"] -->|"ALPN h2"| h2
+    tls -->|"otherwise"| h1
+    udp["QUIC on a TLS<br/>listener's port"] --> h3["HTTP/3"]
+    h1 --> site["site chosen by<br/>Host or :authority"]
+    h2 --> site
+    h3 --> site
+    site --> router["router: exact path, else the<br/>longest mount or proxy prefix"]
+    router --> handler["handler returns<br/>the response"]
+    router -->|"no match"| miss["404 or 405"]
+```
+
+The first bytes of a cleartext connection, or the ALPN protocol of a TLS handshake, choose the protocol. The `Host`
+field (`:authority` in HTTP/2 and HTTP/3) chooses the site; this app has no sites of its own, so its routes form the
+default site, which answers every host. The site's router then chooses the handler, and the connection's protocol
+frames the response. [HTTPS](#add-https) at the end of this chapter adds the TLS listener and HTTP/3.
 
 A handler may take the `http::request` or nothing at all, and returns an `http::response`. `http::text`,
 `http::html` and `http::json` make a response with the matching content type from a string you already have;
@@ -164,10 +185,11 @@ Try `/health`, `/echo`, `/slow` and `/proxy` with curl as above. PACE's CI build
 
 ## Check it with the companion
 
-From the PACE checkout, `xmake run tutorial_http` serves `/health`, `/echo` and `/slow` with explicit request limits
-on a free port, requests `/health?probe=1` and `/slow` with `async_get`, prints `HTTP /health and /slow verified`
-and exits. `xmake run tutorial_http serve` keeps the same server on port 8080 until Ctrl-C, and stops it cleanly
-through the signal handling that [chapter 9](09-graceful-shutdown.md) explains.
+From the PACE checkout, `xmake run tutorial_http` serves `/health`, `/echo` and `/slow` with an `http::app` with
+explicit request limits on a free port, requests `/health?probe=1` and `/slow` with `async_get`, prints
+`HTTP /health and /slow verified` and exits. It runs the app with `serve`, the same server as a task on a context of
+its own, and ends it with `app.stop()`. `xmake run tutorial_http serve` keeps the same server on port 8080 with
+`app.run()` until Ctrl-C.
 
 ## Set deadlines for streaming routes
 

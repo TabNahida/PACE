@@ -1,8 +1,9 @@
-#include <pace/http1.hpp>
+#include <pace/http/app.hpp>
 
 int main()
 {
-    pace::http1::app origin;
+    pace::http::app origin;
     origin.get("/hello", [] { return pace::http::text("hello from the API\n"); });
-    origin.run(9000);
+    origin.listen({"127.0.0.1", 9000});
+    origin.run();
 }

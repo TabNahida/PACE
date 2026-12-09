@@ -1,54 +1,50 @@
-#include <pace/pace.hpp>
+#include <pace/http/app.hpp>
+#include <pace/http_client.hpp>
 
 #include <chrono>
+#include <cstdint>
 #include <iostream>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 
 namespace
 {
-// Ctrl-C or SIGTERM (on Windows also the console's close event) stops the context.
-pace::task<void> stop_on_signal(pace::io_context& io)
+pace::http::app make_app()
 {
-    co_await pace::wait_for_signal(io, {pace::process_signal::interrupt, pace::process_signal::terminate});
-    io.stop();
-}
-
-pace::http::router make_routes(pace::io_context& io)
-{
-    pace::http::router routes;
-    routes.get("/health", [](pace::http::request) { return pace::http::response{.body = "ok\n"}; });
-    routes.post(
+    pace::http::app app;
+    app.get("/health", [] { return pace::http::response{.body = "ok\n"}; });
+    app.post(
         "/echo",
         [](pace::http::request request)
         { return pace::http::response{.body = std::move(request.body), .content_type = "application/octet-stream"}; }
     );
-    routes.get(
+    app.get(
         "/slow",
-        [&io](pace::http::request) -> pace::task<pace::http::response>
+        []() -> pace::task<pace::http::response>
         {
-            co_await io.sleep_for(std::chrono::milliseconds(5));
+            co_await pace::sleep_for(std::chrono::milliseconds(5));
             co_return pace::http::response{.body = "done\n"};
         }
     );
-    return routes;
+    return app;
 }
 
-pace::task<void> check_response(pace::io_context& io, pace::tcp::endpoint endpoint)
+pace::task<void> check_response(pace::http::app& app, std::string origin)
 {
-    const auto response = co_await pace::http1::async_get(io, endpoint, "/health?probe=1");
+    const auto response = co_await pace::http::async_get(origin + "/health?probe=1");
     if (response.status != 200 || response.body != "ok\n")
     {
         throw std::runtime_error("HTTP response mismatch");
     }
-    const auto delayed = co_await pace::http1::async_get(io, endpoint, "/slow");
+    const auto delayed = co_await pace::http::async_get(origin + "/slow");
     if (delayed.body != "done\n")
     {
         throw std::runtime_error("async route mismatch");
     }
     std::cout << "HTTP /health and /slow verified\n";
-    io.stop();
+    app.stop();
 }
 } // namespace
 
@@ -61,24 +57,35 @@ int main(int argc, char** argv)
         {
             throw std::invalid_argument("usage: tutorial_http [selftest|serve]");
         }
-        pace::io_context io;
-        pace::tcp::listener listener(io, {"127.0.0.1", mode == "selftest" ? std::uint16_t{0} : std::uint16_t{8080}});
+        auto app = make_app();
         const pace::http1::limits bounds{
             .max_header_bytes = 8192,
             .max_body_bytes = 65536,
             .max_requests_per_connection = 100
         };
-        io.spawn(pace::http1::serve(listener, make_routes(io), {.bounds = bounds}));
+        const std::uint16_t port = mode == "selftest" ? 0 : 8080;
+        app.listen({"127.0.0.1", port}, {.http1 = {.bounds = bounds}});
         if (mode == "selftest")
         {
-            io.spawn(check_response(io, listener.local_endpoint()));
+            // serve() binds on this context; once it listens, the check runs beside it and stops the app.
+            pace::run(
+                [&app](pace::io_context& io) -> pace::task<void>
+                {
+                    co_await app.serve(
+                        {.on_listening = [&](std::span<const pace::tcp::endpoint> endpoints)
+                         {
+                             const auto& bound = endpoints.front();
+                             io.spawn(check_response(app, "http://127.0.0.1:" + std::to_string(bound.port)));
+                         }}
+                    );
+                }
+            );
         }
         else
         {
             std::cout << "HTTP on http://127.0.0.1:8080 (Ctrl-C to stop)\n";
-            io.spawn(stop_on_signal(io));
+            app.run(); // stops gracefully on Ctrl-C or SIGTERM
         }
-        io.run();
         return 0;
     }
     catch (const std::exception& error)

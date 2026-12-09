@@ -1,24 +1,23 @@
 // The excerpts of tutorial chapter 14 (docs/tutorial/14-gateway.md), compiled by scripts/check_snippets.py.
-#include <pace/gateway.hpp>
-#include <pace/http1.hpp>
+#include <pace/http/app.hpp>
 
 #include <chrono>
 
-void add_a_proxy(pace::http1::app& app)
+void add_a_proxy(pace::http::app& app)
 {
     // [doc:tutorial-gateway-proxy]
     app.proxy("/api", "http://127.0.0.1:9000");
     // [doc:end]
 }
 
-void balance(pace::http1::app& app)
+void balance(pace::http::app& app)
 {
     // [doc:tutorial-gateway-balance]
     app.proxy("/api", {"http://127.0.0.1:9000", "http://127.0.0.1:9001"});
     // [doc:end]
 }
 
-void cache_files(pace::http1::app& app)
+void cache_files(pace::http::app& app)
 {
     // [doc:tutorial-gateway-file-cache]
     using namespace std::chrono_literals;
@@ -30,7 +29,7 @@ void cache_files(pace::http1::app& app)
     // [doc:end]
 }
 
-void cache_responses(pace::http1::app& app)
+void cache_responses(pace::http::app& app)
 {
     using namespace std::chrono_literals;
     // [doc:tutorial-gateway-proxy-options]
@@ -43,9 +42,9 @@ void cache_responses(pace::http1::app& app)
     // [doc:end]
 }
 
-void use_workers(pace::http1::app& app)
+void use_workers(pace::http::app& app)
 {
     // [doc:tutorial-gateway-workers]
-    app.run_workers(4, {"0.0.0.0", 8080});
+    app.run({.workers = 4});
     // [doc:end]
 }

@@ -133,8 +133,8 @@ For a service with a publicly trusted certificate and no custom ALPN, the client
 hostname as the name to verify. For a single lookup outside a running context, use
 the blocking `auto result = pace::dns::resolve("127.0.0.1");`.
 
-For HTTP, give the HTTPS overloads a client configuration that loads your CA, for example `pace::http1::get(trust, url)`
-from [chapter 2](02-http-client.md); leave out the `pace-demo` ALPN, which only these two peers agree on. The HTTPS
+For HTTP, give the client a configuration that loads your CA, `pace::http::client client(io, {.tls = trust});` as in
+[chapter 2](02-http-client.md); leave out the `pace-demo` ALPN, which only these two peers agree on. The HTTPS
 server is in
 [HTTP recipes](../guides/http-recipes.md). The [DNS reference](../reference/dns/README.md) and the
 [TLS reference](../reference/tls/README.md) describe timeouts, trust, SNI and ownership;

@@ -1,4 +1,4 @@
-<!-- source-hash: 878805a6944d -->
+<!-- source-hash: 276316add6aa -->
 # 9. 有序关闭
 
 [English](09-graceful-shutdown.md) · [学习路线](README.zh.md) · [上一章：工作线程与线程](08-workers-and-threads.zh.md)
@@ -115,6 +115,22 @@ pace::task<void> drain_connections(
 
 这是应用层的模式，不是库提供的连接计数 API。监听器、计数和上下文都必须比这个辅助函数和各连接任务活得更久；请选择有界的宽限期。`http1::serve` 不提供活跃连接计数，也不提供汇合句柄。如果需要，请自己写接受循环，在一个负责计数的协程中运行 `http1::serve_connection`。有多个工作线程时，通过各自的上下文分别排空；跨线程共享的计数必须同步。
 
+`http::app` 会自己完成这些步骤。`run` 在按下 Ctrl-C 或收到 `SIGTERM` 时开始，`app.stop()` 可在任意线程上开始，
+`run` 和 `serve` 都适用：
+
+```mermaid
+flowchart TD
+    trigger["Ctrl-C 或 SIGTERM（run），<br/>或 app.stop()"] --> close["关闭监听器"]
+    close --> tell["HTTP/2、HTTP/3：发送 GOAWAY<br/>HTTP/1：关闭空闲连接，<br/>进行中的请求以 Connection: close 应答"]
+    tell --> wait{"所有连接都在<br/>drain_timeout 内结束？"}
+    wait -->|是| done["run 或 serve 返回"]
+    wait -->|"否，或再次收到<br/>Ctrl-C 或 SIGTERM"| cut["关闭剩余连接"]
+    cut --> done
+```
+
+`run_options` 或 `serve_options` 中的 `drain_timeout` 限定等待时间（默认 30 秒；留空则等待所有请求完成）。只有围绕
+自己编写的接受循环时，才需要像上面那样自己实现这些步骤。[多协议服务器：生命周期](../reference/http/app.zh.md#生命周期)
+
 ## socket 关闭与对象生命周期
 
 `socket.close()` 取消 socket 已登记的等待，并在所属事件循环上释放原生句柄。它不会等待挂起的操作结束。要让 C++ socket 对象一直存活到这些操作恢复并展开：先销毁或移动它，会让那些成员协程持有悬空的 `this`。不要用销毁挂起任务的方式来模拟取消。
@@ -146,7 +162,8 @@ pace::task<void> serve_until_signal(pace::tcp::listener& listener)
 排空连接，就在这里执行上面 `drain_connections` 的步骤，而不是立即取消。最后一个订阅消失后，这些信号先前的处置会恢复，
 所以关闭开始之后再按一次 Ctrl-C，进程会照常结束。
 
-配套服务器（`tutorial_http serve`、`tutorial_tcp serve`、`tutorial_websocket serve`）就是这样停止各自的上下文的。需要
+配套服务器 `tutorial_tcp serve` 和 `tutorial_websocket serve` 就是这样停止各自的上下文的；`tutorial_http serve` 则交给
+`http::app::run` 处理。需要
 多次响应同一个信号的程序，例如用 `SIGHUP` 重新加载配置，应保留一个 `pace::signal_set`，在循环中等待 `set.wait()`；两次
 等待之间到达的递送不会丢失。Windows 服务收不到控制台事件：它的控制处理函数调用
 `pace::deliver_signal(pace::process_signal::terminate)`。不要自己编写调用反应器或 socket 函数的信号处理函数；在另一个普通

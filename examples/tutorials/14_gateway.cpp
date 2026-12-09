@@ -1,8 +1,9 @@
-#include <pace/http1.hpp>
+#include <pace/http/app.hpp>
 
 int main()
 {
-    pace::http1::app app;
+    pace::http::app app;
     app.mount("/", "./public");
-    app.run(8080);
+    app.listen({"127.0.0.1", 8080});
+    app.run();
 }

@@ -1,4 +1,4 @@
-<!-- source-hash: 7a9f8d6c919b -->
+<!-- source-hash: fe11c371f0cc -->
 # 1. 安装 PACE，构建第一个程序
 
 [English](01-install-and-first-program.md) · [学习路线](README.zh.md)
@@ -39,7 +39,7 @@ target("hello")
     add_packages("pace")
 ```
 
-`pace` 包已收录在 xmake 官方仓库中，项目不需要写 `add_repositories`。`add_requires("pace")` 引入带默认模块的包：运行时、TCP 和 UDP、HTTP/1.1 以及 WebSocket。`add_packages("pace")` 为目标提供头文件路径、特性宏定义、按顺序排列的库和平台库。不要把 PACE 的 `.cpp` 文件复制进你的目标，也不要手写链接命令。
+`pace` 包已收录在 xmake 官方仓库中，项目不需要写 `add_repositories`。`add_requires("pace")` 引入带默认模块的包：运行时、TCP 和 UDP、HTTP/1.1 及统一 HTTP 客户端，以及 WebSocket。`add_packages("pace")` 为目标提供头文件路径、特性宏定义、按顺序排列的库和平台库。不要把 PACE 的 `.cpp` 文件复制进你的目标，也不要手写链接命令。
 
 ## 编写第一个程序
 
@@ -47,7 +47,7 @@ target("hello")
 
 <!-- program: examples/tutorials/01_hello.cpp -->
 ```cpp
-#include <pace/http1.hpp>
+#include <pace/http/app.hpp>
 
 #include <iostream>
 
@@ -55,11 +55,12 @@ int main()
 {
     try
     {
-        pace::http1::app app;
+        pace::http::app app;
         app.get("/health", [] { return pace::http::text("ok\n"); });
         app.post("/echo", [](pace::http::request request) { return pace::http::text(std::move(request.body)); });
+        app.listen({"127.0.0.1", 8080});
         std::cout << "Listening on http://127.0.0.1:8080\n";
-        app.run(8080);
+        app.run();
     }
     catch (const std::exception& error)
     {
@@ -69,7 +70,7 @@ int main()
 }
 ```
 
-`http1::app` 保存路由。`get` 和 `post` 为某个方法和某个精确路径注册处理函数。`http::text` 生成一个纯文本响应，响应拥有自己的 body；`/echo` 的处理函数把收到的 body 原样返回。`app.run(8080)` 监听 `127.0.0.1:8080`，在当前线程上提供服务，直到进程结束。这个程序里没有协程；[第 3 章](03-http-server.zh.md)会说明协程从哪里开始出现。
+`http::app` 是 PACE 的 HTTP 服务器，它保存路由。`get` 和 `post` 为某个方法和某个精确路径注册处理函数。`http::text` 生成一个纯文本响应，响应拥有自己的 body；`/echo` 的处理函数把收到的 body 原样返回。`listen` 在 `127.0.0.1:8080` 上添加一个监听器，`app.run()` 在当前线程上为它提供服务，直到你按下 Ctrl-C；之后它把正在处理的请求做完再返回。这个程序里没有协程；[第 3 章](03-http-server.zh.md)会说明协程从哪里开始出现。
 
 ## 构建并运行
 
@@ -100,7 +101,8 @@ curl --data-binary hello http://127.0.0.1:8080/echo
 |:--|:--|
 | 任务、定时器、运行时 | 始终包含 |
 | TCP 和 UDP | 始终包含 |
-| HTTP/1 客户端和服务器、`http1::app`、静态文件与反向代理 | `http1`（默认开启） |
+| `http::app`、HTTP/1 客户端和服务器、静态文件与反向代理 | `http1`（默认开启） |
+| 统一 HTTP 客户端（`http::get`、`http::client`） | `http_client`（默认开启） |
 | WebSocket | `websocket`（默认开启） |
 | TLS | `tls = true` |
 | DNS | `dns = true` |

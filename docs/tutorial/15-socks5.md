@@ -61,19 +61,25 @@ listener above, all clients share one budget. TCP relays wait for their turn, wi
 
 ## Fetch through the proxy
 
-Run an HTTP service on loopback port 8080. In a second program, pass a chain to the HTTP client. A second URL
-in the chain would select another proxy reached through the first.
+Run an HTTP service on loopback port 8080. In a second program, give the HTTP client a proxy chain in its options;
+every connection the client opens then goes through the chain. A second URL in the chain would select another proxy
+reached through the first.
 
 <!-- program: examples/tutorials/15_socks5_client.cpp -->
 ```cpp
-#include <pace/http1.hpp>
+#include <pace/http_client.hpp>
 #include <pace/proxy.hpp>
 
 int main()
 {
-    pace::proxy::chain route({"socks5h://127.0.0.1:1080"});
-    auto response = pace::http1::get("http://127.0.0.1:8080/", {}, {}, {.proxy = &route});
-    return response.status == 200 ? 0 : 1;
+    return pace::run(
+        [](pace::io_context& io) -> pace::task<int>
+        {
+            pace::http::client client(io, {.proxy = pace::proxy::chain({"socks5h://127.0.0.1:1080"})});
+            auto response = co_await client.get("http://127.0.0.1:8080/");
+            co_return response.status == 200 ? 0 : 1;
+        }
+    );
 }
 ```
 

@@ -75,6 +75,11 @@ int main()
 }
 ```
 
+This program assembles the edge from the parts under `http::app`: routers, a TCP listener that trusts PROXY headers
+and `http1::serve`, the HTTP/1 server, which also answers the forward proxy's HTTP/1.1 `CONNECT` requests. For
+virtual hosts and reverse proxies alone, the sites of an `http::app` do the same with less code
+([multi-protocol server](../guides/multi-protocol-server.md)).
+
 Build and run `xmake` and `xmake run edge`. Run an HTTP origin with
 `python3 -m http.server 9000 --bind 127.0.0.1`. For the WebSocket origin, run PACE's WebSocket example
 with `xmake run -P . tutorial_websocket serve 9092` from its configured source checkout.

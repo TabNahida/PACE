@@ -107,7 +107,8 @@ auto reply = pace::http::get("https://example.com/");
 ```
 
 HTTPS checks the server certificate against the platform trust roots and the host in the URL. To add a private CA,
-configure `tls::config` and pass it before the URL, as in `pace::http1::get(trust, url)`.
+load it into a `tls::config` and give it to a client, `pace::http::client client(io, {.tls = trust});`, or pass it
+before the URL of a version's own call, as in `pace::http1::get(trust, url)`.
 [Chapter 10](10-tls-and-dns.md) sets up a private CA and a local TLS peer.
 
 ## Send TCP and UDP in one call
@@ -154,10 +155,10 @@ several requests at once. The blocking calls throw `std::logic_error` when calle
 handler or coroutine always uses the async form. The async calls do not add the 30-second budget; set a deadline
 yourself where you need one ([chapter 7](07-structured-concurrency.md)).
 
-The companion program `xmake run tutorial_http_client` serves a coroutine handler on a local listener and checks its
-chunked response with `async_get`. [Chapter 4](04-tasks-and-timers.md) explains tasks and `pace::run`.
-[HTTP/1](../reference/http1/README.md) and [URL clients](../reference/http/clients.md) list every overload and
-default.
+The companion program `xmake run tutorial_http_client` serves a coroutine handler with the HTTP/1 server on a local
+listener and checks its chunked response and trailer with an `http::client`. [Chapter 4](04-tasks-and-timers.md)
+explains tasks and `pace::run`. [HTTP/1](../reference/http1/README.md) and
+[URL clients](../reference/http/clients.md) list every overload and default.
 
 ## Reusing a connection
 
@@ -188,5 +189,24 @@ and uses the first completed handshake. Inspect `response.version` to see which 
 Use `pool_options::http3_race_delay` to change the head start, or set `pool_options::upgrades` to
 `http::upgrade_policy::http2` (or `none`) to disable discovery.
 [Client reference](../reference/http/clients.md#http3-discovery-and-fallback)
+
+Each call of a client picks its connection like this:
+
+```mermaid
+flowchart TD
+    call["client.get(url)"] --> origin["origin from the URL:<br/>scheme, host and port"]
+    origin --> open{"an open connection to it<br/>with room for one more request?"}
+    open -->|yes| send["send the request on it"]
+    open -->|no| h3{"https, and HTTP/3 offered by<br/>Alt-Svc or a DNS HTTPS record?"}
+    h3 -->|no| tcp["new TCP connection;<br/>https adds TLS, offering h2 if built"]
+    h3 -->|yes| race["QUIC first, TCP and TLS after 250 ms;<br/>the first finished handshake wins"]
+    tcp --> send
+    race --> send
+    send --> reply["response; its Alt-Svc field is<br/>remembered for later connections"]
+```
+
+An HTTP/1.1 connection carries one request at a time, so concurrent requests to one origin open more connections;
+HTTP/2 and HTTP/3 carry many at once, up to their stream limits. With `upgrades` set to `none` or `http2`, or with a
+proxy route, the client never takes the HTTP/3 branch.
 
 Next: [3. Build an HTTP server](03-http-server.md)

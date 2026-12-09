@@ -1,4 +1,4 @@
-<!-- source-hash: 3ceb58884d4e -->
+<!-- source-hash: 5c31eb8bd9bf -->
 # 2. 发送 HTTP 请求
 
 [English](02-http-client.md) · [学习路线](README.zh.md) · [上一章：第一个程序](01-install-and-first-program.zh.md)
@@ -95,8 +95,9 @@ add_requires("pace", {configs = {dns = true, tls = true}})
 auto reply = pace::http::get("https://example.com/");
 ```
 
-HTTPS 使用系统信任根验证服务器证书，并核对 URL 中的主机名。若要添加私有 CA，请设置
-`tls::config` 并在 URL 之前传入，例如 `pace::http1::get(trust, url)`。
+HTTPS 使用系统信任根验证服务器证书，并核对 URL 中的主机名。若要添加私有 CA，请把它载入一个
+`tls::config`，再交给客户端：`pace::http::client client(io, {.tls = trust});`；也可以在某个版本自己的调用中
+把它放在 URL 之前传入，例如 `pace::http1::get(trust, url)`。
 [第 10 章](10-tls-and-dns.zh.md)介绍如何配置私有 CA 和本地 TLS 对端。
 
 ## 一次调用完成 TCP 和 UDP
@@ -138,7 +139,7 @@ pace::run(
 
 `pace::run` 在当前线程上创建事件循环，并把协程运行到结束。请求等待期间，事件循环可以处理其他工作。当程序本身已经在运行任务、处理连接或同时发出多个请求时，就该使用异步形式。阻塞调用在正在运行的 PACE 上下文中被调用时会抛出 `std::logic_error`，所以处理函数和协程里一律使用异步形式。异步调用不附加 30 秒预算；需要时请自行设置截止时间（[第 7 章](07-structured-concurrency.zh.md)）。
 
-配套程序 `xmake run tutorial_http_client` 在本地监听器上提供一个协程处理函数，并用 `async_get` 检查它的分块响应。[第 4 章](04-tasks-and-timers.zh.md)讲解任务和 `pace::run`。[HTTP/1](../reference/http1/README.zh.md) 和 [URL 客户端](../reference/http/clients.zh.md)列出了所有重载和默认值。
+配套程序 `xmake run tutorial_http_client` 在本地监听器上用 HTTP/1 服务器提供一个协程处理函数，并用 `http::client` 检查它的分块响应和 trailer。[第 4 章](04-tasks-and-timers.zh.md)讲解任务和 `pace::run`。[HTTP/1](../reference/http1/README.zh.md) 和 [URL 客户端](../reference/http/clients.zh.md)列出了所有重载和默认值。
 
 ## 复用连接
 
@@ -166,5 +167,24 @@ QUIC 默认先行 250 毫秒。若 UDP 报文被丢弃，客户端会启动 TCP/
 查看 `response.version` 即可得知请求使用的协议。用 `pool_options::http3_race_delay` 调整先行时间，
 或把 `pool_options::upgrades` 设为
 `http::upgrade_policy::http2`（或 `none`）关闭发现。[客户端参考](../reference/http/clients.zh.md#http3-发现与回退)
+
+客户端的每次调用按下面的方式选择连接：
+
+```mermaid
+flowchart TD
+    call["client.get(url)"] --> origin["从 URL 得到源：<br/>scheme、主机和端口"]
+    origin --> open{"有到这个源的已打开连接，<br/>且还能再承载一个请求？"}
+    open -->|是| send["在这条连接上发送请求"]
+    open -->|否| h3{"https，且 Alt-Svc 或<br/>DNS HTTPS 记录通告了 HTTP/3？"}
+    h3 -->|否| tcp["新建 TCP 连接；<br/>https 再加 TLS，构建了 HTTP/2 时提供 h2"]
+    h3 -->|是| race["先连 QUIC，250 毫秒后再连 TCP 和 TLS；<br/>先完成握手者胜出"]
+    tcp --> send
+    race --> send
+    send --> reply["得到响应；记下其中的 Alt-Svc，<br/>供以后新建连接时使用"]
+```
+
+一条 HTTP/1.1 连接同一时间只承载一个请求，所以对同一个源的并发请求会打开更多连接；HTTP/2 和 HTTP/3
+可以同时承载多个请求，上限是各自的流数限制。`upgrades` 设为 `none` 或 `http2` 时，或者经由代理路由时，
+客户端不会走 HTTP/3 分支。
 
 下一章：[3. 构建 HTTP 服务器](03-http-server.zh.md)

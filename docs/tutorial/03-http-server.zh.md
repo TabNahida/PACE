@@ -1,11 +1,13 @@
-<!-- source-hash: 7fd00e3beef4 -->
+<!-- source-hash: be533a30dba9 -->
 # 3. 构建 HTTP 服务器
 
 [English](03-http-server.md) · [学习路线](README.zh.md) · [上一章：HTTP 请求](02-http-client.zh.md)
 
-本章把[第 1 章](01-install-and-first-program.zh.md)的服务器改为 PACE 的多协议服务器 `http::app`，并介绍路由如何应答请求、如何构造响应，以及处理函数如何在不阻塞服务器的前提下等待。继续修改 `hello` 项目的 `main.cpp`。每次修改后，先停止服务器，再用 `xmake -y hello` 和 `xmake run hello` 重新构建并运行。
+本章在[第 1 章](01-install-and-first-program.zh.md)的服务器上继续扩展：`http::app` 如何应答请求、如何构造响应，以及处理函数如何在不阻塞服务器的前提下等待。继续修改 `hello` 项目的 `main.cpp`。每次修改后，先停止服务器，再用 `xmake -y hello` 和 `xmake run hello` 重新构建并运行。
 
-## 改用多协议 app
+## app 如何应答请求
+
+第 1 章的 `main.cpp` 用下面几行搭起服务器：
 
 <!-- snippet: tutorial-http-server-start -->
 ```cpp
@@ -16,9 +18,26 @@ app.listen({"127.0.0.1", 8080});
 app.run();
 ```
 
-把 `#include <pace/http1.hpp>` 换成 `#include <pace/http/app.hpp>`，把 `http1::app` 换成 `http::app`。路由保持不变：两种 app 有相同的 `route`、`get`、`post`、`mount` 和 `proxy` 成员。第 1 章的 `http1::app` 只支持 HTTP/1.1；`http::app` 还能提供 HTTP/2 和 HTTP/3，并在收到信号时平滑停止。
+`http::app` 把在哪里监听和如何运行分开。`listen` 在 `127.0.0.1:8080` 上添加一个明文监听器；要监听所有网络接口，传入 `{"0.0.0.0", 8080}`。`run` 绑定所有监听器，在当前线程上提供服务，按 Ctrl-C 或收到 `SIGTERM` 时处理完进行中的请求再平滑停止。同一张路由表服务于包启用的每一种协议：包启用 `http2` 时，同一个监听器还接受不加密的 HTTP/2，`curl --http2-prior-knowledge http://127.0.0.1:8080/health` 就会使用它。[`http1::app`](../reference/http1/app.zh.md) 是更小的、只支持 HTTP/1 的服务器，成员同样是 `route`、`get`、`post`、`mount` 和 `proxy`。
 
-`http::app` 拥有路由，并把在哪里监听和如何运行分开。`listen` 在 `127.0.0.1:8080` 上添加一个明文监听器；要监听所有网络接口，传入 `{"0.0.0.0", 8080}`。`run` 绑定所有监听器，在当前线程上提供服务，按 Ctrl-C 或收到 `SIGTERM` 时处理完进行中的请求再平滑停止。包启用 `http2` 时，同一个监听器还接受不加密的 HTTP/2：`curl --http2-prior-knowledge http://127.0.0.1:8080/health` 就会使用它。
+请求在 app 中的流转如下：
+
+```mermaid
+flowchart LR
+    clear["明文监听器"] -->|"HTTP/2 前言"| h2["HTTP/2"]
+    clear -->|"其他字节"| h1["HTTP/1.1"]
+    tls["TLS 监听器"] -->|"ALPN h2"| h2
+    tls -->|"其他"| h1
+    udp["TLS 监听器同号端口<br/>上的 QUIC"] --> h3["HTTP/3"]
+    h1 --> site["按 Host 或 :authority<br/>选择站点"]
+    h2 --> site
+    h3 --> site
+    site --> router["路由器：先精确路径，<br/>再最长的挂载或代理前缀"]
+    router --> handler["处理函数<br/>返回响应"]
+    router -->|"无匹配"| miss["404 或 405"]
+```
+
+明文连接的头几个字节，或 TLS 握手协商出的 ALPN 协议，决定使用哪种协议。`Host` 字段（HTTP/2 和 HTTP/3 中是 `:authority`）决定站点；这个 app 没有自己的站点，所以它的路由构成默认站点，应答所有主机。随后站点的路由器选出处理函数，响应按连接所用的协议封帧。本章末尾的[添加 HTTPS](#添加-https) 会加上 TLS 监听器和 HTTP/3。
 
 处理函数可以接受 `http::request`，也可以不带参数，返回一个 `http::response`。`http::text`、`http::html` 和 `http::json` 用你已有的字符串生成带相应内容类型的响应；`json` 不会替你做任何序列化。
 
@@ -140,7 +159,7 @@ int main()
 
 ## 用配套程序检查
 
-在 PACE 源码目录中，`xmake run tutorial_http` 在一个空闲端口上以显式的请求限制提供 `/health`、`/echo` 和 `/slow`，用 `async_get` 请求 `/health?probe=1` 和 `/slow`，输出 `HTTP /health and /slow verified` 后退出。`xmake run tutorial_http serve` 在 8080 端口上保持同样的服务器直到按下 Ctrl-C，并通过[第 9 章](09-graceful-shutdown.zh.md)讲解的信号处理干净地停止。
+在 PACE 源码目录中，`xmake run tutorial_http` 用一个带显式请求限制的 `http::app` 在空闲端口上提供 `/health`、`/echo` 和 `/slow`，用 `async_get` 请求 `/health?probe=1` 和 `/slow`，输出 `HTTP /health and /slow verified` 后退出。它用 `serve` 运行这个 app，即在自己的上下文中以任务形式运行同一个服务器，再用 `app.stop()` 结束它。`xmake run tutorial_http serve` 用 `app.run()` 在 8080 端口上保持同样的服务器，直到按下 Ctrl-C。
 
 ## 给流式路由设置截止时间
 

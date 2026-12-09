@@ -1,8 +1,11 @@
 #include <pace/http1.hpp>
+#include <pace/http_client.hpp>
 
 #include <iostream>
 #include <stdexcept>
+#include <string>
 
+// The server is HTTP/1 on purpose: it answers with chunked framing and a trailer.
 pace::task<pace::http::response> hello(pace::http::request request)
 {
     pace::http::response result;
@@ -14,13 +17,16 @@ pace::task<pace::http::response> hello(pace::http::request request)
 
 pace::task<void> use_http(pace::io_context& io, pace::tcp::endpoint endpoint)
 {
-    // One expression handles connect, Host, response framing and bounded close.
-    const auto response = co_await pace::http1::async_get(io, endpoint, "/PACE");
+    // The unified client reads the origin from the URL and keeps the connection for its next request there.
+    pace::http::client client(io);
+    const auto url = "http://" + endpoint.address + ":" + std::to_string(endpoint.port) + "/PACE";
+    const auto response = co_await client.get(url);
     if (response.status != 200 || response.body != "Hello from /PACE\n" || response.trailers.size() != 1)
     {
         throw std::runtime_error("HTTP client response mismatch");
     }
     std::cout << response.body;
+    client.close();
     io.stop();
 }
 

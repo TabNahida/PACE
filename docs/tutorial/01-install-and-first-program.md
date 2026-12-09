@@ -46,7 +46,8 @@ target("hello")
 ```
 
 The `pace` package is in xmake's official repository, so the project needs no `add_repositories` line.
-`add_requires("pace")` asks for the package with its default modules: the runtime, TCP and UDP, HTTP/1.1 and WebSocket.
+`add_requires("pace")` asks for the package with its default modules: the runtime, TCP and UDP, HTTP/1.1 with the
+unified HTTP client, and WebSocket.
 `add_packages("pace")` gives the target the include path, the feature definitions, the libraries in link order
 and the platform libraries. Do not copy PACE's `.cpp` files into your target or write a link line by hand.
 
@@ -56,7 +57,7 @@ Write `main.cpp`:
 
 <!-- program: examples/tutorials/01_hello.cpp -->
 ```cpp
-#include <pace/http1.hpp>
+#include <pace/http/app.hpp>
 
 #include <iostream>
 
@@ -64,11 +65,12 @@ int main()
 {
     try
     {
-        pace::http1::app app;
+        pace::http::app app;
         app.get("/health", [] { return pace::http::text("ok\n"); });
         app.post("/echo", [](pace::http::request request) { return pace::http::text(std::move(request.body)); });
+        app.listen({"127.0.0.1", 8080});
         std::cout << "Listening on http://127.0.0.1:8080\n";
-        app.run(8080);
+        app.run();
     }
     catch (const std::exception& error)
     {
@@ -78,10 +80,11 @@ int main()
 }
 ```
 
-`http1::app` holds the routes. `get` and `post` register a handler for a method and an exact path. `http::text`
-makes a plain-text response that owns its body; the `/echo` handler returns the body it received.
-`app.run(8080)` listens on `127.0.0.1:8080` and serves on this thread until the process ends. There is no
-coroutine in this program; [chapter 3](03-http-server.md) shows where coroutines come in.
+`http::app` is PACE's HTTP server; it holds the routes. `get` and `post` register a handler for a method and an
+exact path. `http::text` makes a plain-text response that owns its body; the `/echo` handler returns the body it
+received. `listen` adds a listener on `127.0.0.1:8080`, and `app.run()` serves it on this thread until you press
+Ctrl-C, then finishes the requests in flight and returns. There is no coroutine in this program;
+[chapter 3](03-http-server.md) shows where coroutines come in.
 
 ## Build and run
 
@@ -118,7 +121,8 @@ with them.
 |:--|:--|
 | Tasks, timers, runtime | always included |
 | TCP and UDP | always included |
-| HTTP/1 clients and servers, `http1::app`, static files and proxy | `http1` (on by default) |
+| `http::app`, HTTP/1 clients and servers, static files and proxy | `http1` (on by default) |
+| The unified HTTP client (`http::get`, `http::client`) | `http_client` (on by default) |
 | WebSocket | `websocket` (on by default) |
 | TLS | `tls = true` |
 | DNS | `dns = true` |

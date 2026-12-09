@@ -16,7 +16,7 @@ if has_config("examples") then
         target_end()
     end
     local tutorials = {"tutorial_tasks", "tutorial_structured", "tutorial_tcp", "tutorial_udp", "tutorial_workers", "tutorial_shutdown"}
-    if has_config("http1") then
+    if has_config("http1") and has_config("http_client") then
         table.insert(tutorials, "tutorial_http")
         table.insert(tutorials, "tutorial_http_client")
     end
@@ -48,7 +48,7 @@ if has_config("examples") then
         {"11_ws_server", "websocket"}, {"11_ws_client", "websocket"},
         {"12_h2_server", "http2"}, {"12_h2_client", "http2"},
         {"13_h3_get", "http3"}, {"13_h3_server", "http3"}, {"13_h3_client", "http3"},
-        {"15_socks5_server", "proxy"}, {"15_socks5_client", "proxy", "http1"},
+        {"15_socks5_server", "proxy"}, {"15_socks5_client", "proxy", "http1", "http_client"},
         {"16_edge", "proxy", "http1"},
         {"17_wt_server", "http3", "webtransport"}, {"17_wt_client", "http3", "webtransport"},
     }

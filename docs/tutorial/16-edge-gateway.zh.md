@@ -1,4 +1,4 @@
-<!-- source-hash: 2e8ea2dda12e -->
+<!-- source-hash: 0dd593f03da6 -->
 # 16. 搭建边缘网关
 
 [English](16-edge-gateway.md) · [学习路线](README.zh.md) · [上一章：SOCKS5](15-socks5.zh.md)
@@ -75,6 +75,10 @@ int main()
     );
 }
 ```
+
+这个程序用 `http::app` 底下的组件搭建边缘网关：路由器、信任 PROXY 头的 TCP 监听器，以及 HTTP/1 服务器
+`http1::serve`，它也负责应答正向代理收到的 HTTP/1.1 `CONNECT` 请求。如果只需要虚拟主机和反向代理，用 `http::app`
+的站点能以更少的代码做到同样的事（见[多协议服务器](../guides/multi-protocol-server.zh.md)）。
 
 用 `xmake` 构建，再用 `xmake run edge` 启动。用 `python3 -m http.server 9000 --bind 127.0.0.1`
 启动 HTTP 源站。WebSocket 源站可以使用 PACE 的示例，在已配置的源码目录运行

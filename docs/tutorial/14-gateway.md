@@ -2,10 +2,9 @@
 
 [中文](14-gateway.zh.md) · [Learning path](README.md) · [Previous: QUIC and HTTP/3](13-quic-and-http3.md)
 
-`http1::app` can also serve a directory and forward a path prefix to other servers. These gateway services come with
-the `http1` config (on by default) and are declared in namespace `pace::gateway` by `<pace/gateway.hpp>`.
-`<pace/http1.hpp>` is enough for `mount` and `proxy` without options; include `<pace/gateway.hpp>` as well to
-configure them.
+`http::app` can also serve a directory and forward a path prefix to other servers. These gateway services come with
+the `http1` config (on by default). Their options are in namespace `pace::gateway`, declared by
+`<pace/gateway.hpp>`; `<pace/http/app.hpp>` already includes them.
 
 ## Mount a directory
 
@@ -14,13 +13,14 @@ target that uses `add_packages("pace")`:
 
 <!-- program: examples/tutorials/14_gateway.cpp -->
 ```cpp
-#include <pace/http1.hpp>
+#include <pace/http/app.hpp>
 
 int main()
 {
-    pace::http1::app app;
+    pace::http::app app;
     app.mount("/", "./public");
-    app.run(8080);
+    app.listen({"127.0.0.1", 8080});
+    app.run();
 }
 ```
 
@@ -37,17 +37,18 @@ Run a second PACE program as the API server on port 9000 (`api.cpp`, another tar
 
 <!-- program: examples/tutorials/14_api.cpp -->
 ```cpp
-#include <pace/http1.hpp>
+#include <pace/http/app.hpp>
 
 int main()
 {
-    pace::http1::app origin;
+    pace::http::app origin;
     origin.get("/hello", [] { return pace::http::text("hello from the API\n"); });
-    origin.run(9000);
+    origin.listen({"127.0.0.1", 9000});
+    origin.run();
 }
 ```
 
-In `gateway.cpp`, before `app.run(8080)`, add:
+In `gateway.cpp`, before `app.listen`, add:
 
 <!-- snippet: tutorial-gateway-proxy -->
 ```cpp
@@ -66,9 +67,20 @@ app.proxy("/api", {"http://127.0.0.1:9000", "http://127.0.0.1:9001"});
 Requests go to the upstreams in turn (round robin) and reuse idle upstream connections. A failed exchange is not
 replayed on another upstream.
 
+With the two upstreams, the gateway serves:
+
+```mermaid
+flowchart LR
+    client["curl"] --> app["http::app on 127.0.0.1:8080"]
+    app -->|"/api/hello"| proxy["proxy /api: strips the prefix"]
+    app -->|"/index.html"| files["mount /: files under ./public"]
+    proxy -->|"/hello, in turn"| a["API on :9000"]
+    proxy -->|"/hello, in turn"| b["API on :9001"]
+```
+
 ## Turn on bounded caching
 
-Caching is off by default. Include `<chrono>` and `<pace/gateway.hpp>` and replace the static mount with:
+Caching is off by default. Include `<chrono>` and replace the static mount with:
 
 <!-- snippet: tutorial-gateway-file-cache -->
 ```cpp
@@ -102,17 +114,19 @@ that carry credentials or cookies, bypass this shared cache.
 
 ## Use workers
 
-On Linux, macOS and FreeBSD, replace `app.run(8080)` with:
+On Linux, macOS and FreeBSD, replace `app.run()` with:
 
 <!-- snippet: tutorial-gateway-workers -->
 ```cpp
-app.run_workers(4, {"0.0.0.0", 8080});
+app.run({.workers = 4});
 ```
 
 Each worker has its own event loop, listener and upstream connection pool; the workers share the port through
-`SO_REUSEPORT`. The call blocks until shutdown, and the calling thread is one of the four workers. On Windows this
-function supports a single worker. For shutdown under your application's control, use `app.serve(listener)` on a
-runtime you run yourself, as in [chapter 9](09-graceful-shutdown.md).
+`SO_REUSEPORT`. The call blocks until Ctrl-C or `SIGTERM` and a graceful stop, and the calling thread is one of the
+four workers. On Windows, which has no `SO_REUSEPORT`, `run` with several workers throws. To listen on every
+interface, pass `{"0.0.0.0", 8080}` to `listen`. To stop from your own code, call `app.stop()`, or run the same server
+as a task with `app.serve()` ([chapter 9](09-graceful-shutdown.md),
+[multi-protocol server](../guides/multi-protocol-server.md)).
 
 Change the mount prefix, then send a HEAD request and a byte-range request with curl
 (`curl -r 0-3 http://127.0.0.1:8080/`). Compare `files.cache.max_bytes = 0` with caching enabled. The

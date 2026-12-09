@@ -142,10 +142,11 @@ CPU affinity nor an adaptive pool. A count equal to the number of logical CPUs i
 evidence of maximum throughput.
 
 For inbound TCP and HTTP on platforms with reuse-port, the
-[`echo_server`](../../examples/echo_server.cpp) and
-[`http_server`](../../examples/http_server.cpp) examples create one listener per
+[`echo_server`](../../examples/echo_server.cpp) example creates one listener per
 context on the same port with `tcp::listen_options{.reuse_port = true}`, and the
-operating system distributes new connections. PACE does not support that strategy
+operating system distributes new connections; the
+[`http_server`](../../examples/http_server.cpp) example gets the same from
+`http::app` with `run_options::workers`. PACE does not support that strategy
 on Windows, so those examples use one worker there; several contexts with separate
 ports or outbound connections still work. Never move an active socket to another
 context to balance load. See [workers and threads](../tutorial/08-workers-and-threads.md).

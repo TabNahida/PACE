@@ -1,9 +1,9 @@
-<!-- source-hash: 1ba5c01164e5 -->
+<!-- source-hash: e0f2e11ffe10 -->
 # 14. 静态文件与反向代理
 
 [English](14-gateway.md) · [学习路线](README.zh.md) · [上一章：QUIC 与 HTTP/3](13-quic-and-http3.zh.md)
 
-`http1::app` 还可以提供一个目录，并把某个路径前缀转发给其他服务器。这些网关服务随 `http1` config 提供（默认开启），由 `<pace/gateway.hpp>` 声明在命名空间 `pace::gateway` 中。不带选项调用 `mount` 和 `proxy` 时只需 `<pace/http1.hpp>`；要配置它们，还需包含 `<pace/gateway.hpp>`。
+`http::app` 还可以提供一个目录，并把某个路径前缀转发给其他服务器。这些网关服务随 `http1` config 提供（默认开启）。它们的选项位于命名空间 `pace::gateway`，由 `<pace/gateway.hpp>` 声明；`<pace/http/app.hpp>` 已经包含了它们。
 
 ## 挂载一个目录
 
@@ -11,13 +11,14 @@
 
 <!-- program: examples/tutorials/14_gateway.cpp -->
 ```cpp
-#include <pace/http1.hpp>
+#include <pace/http/app.hpp>
 
 int main()
 {
-    pace::http1::app app;
+    pace::http::app app;
     app.mount("/", "./public");
-    app.run(8080);
+    app.listen({"127.0.0.1", 8080});
+    app.run();
 }
 ```
 
@@ -29,17 +30,18 @@ int main()
 
 <!-- program: examples/tutorials/14_api.cpp -->
 ```cpp
-#include <pace/http1.hpp>
+#include <pace/http/app.hpp>
 
 int main()
 {
-    pace::http1::app origin;
+    pace::http::app origin;
     origin.get("/hello", [] { return pace::http::text("hello from the API\n"); });
-    origin.run(9000);
+    origin.listen({"127.0.0.1", 9000});
+    origin.run();
 }
 ```
 
-在 `gateway.cpp` 中，在 `app.run(8080)` 之前加上：
+在 `gateway.cpp` 中，在 `app.listen` 之前加上：
 
 <!-- snippet: tutorial-gateway-proxy -->
 ```cpp
@@ -55,9 +57,20 @@ app.proxy("/api", {"http://127.0.0.1:9000", "http://127.0.0.1:9001"});
 
 请求轮流发往各个上游（轮询），并复用空闲的上游连接。失败的交换不会在另一个上游上重放。
 
+有了两个上游后，网关的服务方式如下：
+
+```mermaid
+flowchart LR
+    client["curl"] --> app["127.0.0.1:8080 上的 http::app"]
+    app -->|"/api/hello"| proxy["代理 /api：去掉前缀"]
+    app -->|"/index.html"| files["挂载 /：./public 下的文件"]
+    proxy -->|"/hello，轮流"| a[":9000 上的 API"]
+    proxy -->|"/hello，轮流"| b[":9001 上的 API"]
+```
+
 ## 开启有界缓存
 
-缓存默认关闭。包含 `<chrono>` 和 `<pace/gateway.hpp>`，把静态挂载换成：
+缓存默认关闭。包含 `<chrono>`，把静态挂载换成：
 
 <!-- snippet: tutorial-gateway-file-cache -->
 ```cpp
@@ -87,14 +100,14 @@ app.proxy("/api", {"http://127.0.0.1:9000", "http://127.0.0.1:9001"}, proxy);
 
 ## 使用多个工作线程
 
-在 Linux、macOS 和 FreeBSD 上，把 `app.run(8080)` 换成：
+在 Linux、macOS 和 FreeBSD 上，把 `app.run()` 换成：
 
 <!-- snippet: tutorial-gateway-workers -->
 ```cpp
-app.run_workers(4, {"0.0.0.0", 8080});
+app.run({.workers = 4});
 ```
 
-每个工作线程都有自己的事件循环、监听器和上游连接池；它们通过 `SO_REUSEPORT` 共享端口。这个调用会阻塞直到关闭，调用线程本身就是四个工作线程之一。在 Windows 上，这个函数只支持一个工作线程。要由应用控制关闭，请在你自己运行的 runtime 上使用 `app.serve(listener)`，做法见[第 9 章](09-graceful-shutdown.zh.md)。
+每个工作线程都有自己的事件循环、监听器和上游连接池；它们通过 `SO_REUSEPORT` 共享端口。这个调用会一直阻塞，直到按下 Ctrl-C 或收到 `SIGTERM` 并完成平滑停止，调用线程本身就是四个工作线程之一。Windows 没有 `SO_REUSEPORT`，在那里用多个工作线程调用 `run` 会抛出异常。要监听所有网络接口，给 `listen` 传入 `{"0.0.0.0", 8080}`。要由自己的代码停止服务器，调用 `app.stop()`，或者用 `app.serve()` 以任务形式运行同一个服务器（见[第 9 章](09-graceful-shutdown.zh.md)和[多协议服务器](../guides/multi-protocol-server.zh.md)）。
 
 改一改挂载前缀，然后用 curl 发送 HEAD 请求和字节范围请求（`curl -r 0-3 http://127.0.0.1:8080/`）。比较 `files.cache.max_bytes = 0` 与开启缓存时的差别。[网关参考](../reference/gateway/README.zh.md)解释校验器、失效、并发、限制，以及它与完整 nginx 部署的区别。[I/O 后端](../reference/runtime/io-backends.zh.md)和[网关性能测量](../performance/http-gateway.zh.md)介绍进一步的调优。
 

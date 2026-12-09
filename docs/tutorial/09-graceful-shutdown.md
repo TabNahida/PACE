@@ -140,6 +140,23 @@ count of active connections or handle to join them. If you need one, write your 
 `http1::serve_connection` inside a counting coroutine. With several workers, drain each one through its own context;
 a count shared across threads must be synchronized.
 
+`http::app` takes these steps itself. `run` starts them on Ctrl-C or `SIGTERM`, and `app.stop()` starts them from
+any thread, for `run` and for `serve`:
+
+```mermaid
+flowchart TD
+    trigger["Ctrl-C or SIGTERM (run),<br/>or app.stop()"] --> close["close the listeners"]
+    close --> tell["HTTP/2, HTTP/3: GOAWAY<br/>HTTP/1: close idle connections,<br/>Connection: close on requests in flight"]
+    tell --> wait{"every connection ended<br/>within drain_timeout?"}
+    wait -->|yes| done["run or serve returns"]
+    wait -->|"no, or a second<br/>Ctrl-C or SIGTERM"| cut["close the remaining connections"]
+    cut --> done
+```
+
+`drain_timeout` in `run_options` or `serve_options` bounds the wait (30 s by default; empty waits for every request).
+Write the steps yourself only around an accept loop of your own, as above.
+[Multi-protocol server: lifecycle](../reference/http/app.md#lifecycle)
+
 ## Socket close and object lifetime
 
 `socket.close()` cancels the socket's registered waits and releases its native handle on the owning loop. It does
@@ -180,10 +197,10 @@ the `drain_connections` steps above at that point instead of cancelling right aw
 the previous disposition of the signals comes back, so a second Ctrl-C after shutdown has begun ends the process
 the usual way.
 
-The companion servers (`tutorial_http serve`, `tutorial_tcp serve`, `tutorial_websocket serve`) stop their context
-this way. A program that must react to the same signal more than once, such as `SIGHUP` for reloading its
-configuration, keeps a `pace::signal_set` and awaits `set.wait()` in a loop; deliveries that arrive between waits are
-kept. A Windows service receives no console events: its control handler calls
+The companion servers `tutorial_tcp serve` and `tutorial_websocket serve` stop their context this way;
+`tutorial_http serve` leaves it to `http::app::run`. A program that must react to the same signal more than once, such
+as `SIGHUP` for reloading its configuration, keeps a `pace::signal_set` and awaits `set.wait()` in a loop; deliveries
+that arrive between waits are kept. A Windows service receives no console events: its control handler calls
 `pace::deliver_signal(pace::process_signal::terminate)`. Do not write your own signal handler that calls reactor or
 socket functions; from another ordinary thread, `stop()` itself is safe to call.
 
