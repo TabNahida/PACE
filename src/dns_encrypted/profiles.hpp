@@ -94,17 +94,27 @@ inline std::shared_ptr<const custom_transport> custom_route(custom_transport& vi
 
 /// A TLS client over a stream from via.open_stream, as tls::connect does over TCP, including one ECH retry. The
 /// handshake ends when the calling task is cancelled or expires, even if the stream does not observe that.
+/// `full_duplex` requires a stream that allows one read and one write at once; another one is a configuration error
+/// (std::invalid_argument), which no plaintext fallback hides.
 inline task<tls::stream> connect_custom_tls(
     const custom_transport& via,
     const tcp::endpoint& peer,
     tls::config settings,
-    std::string name
+    std::string name,
+    bool full_duplex = false
 )
 {
     const auto token = co_await this_task::cancellation();
     for (unsigned attempt = 0;; ++attempt)
     {
         auto transport = co_await via.open_stream(peer);
+        if (full_duplex && !transport.supports_concurrent_io())
+        {
+            transport.close();
+            throw std::invalid_argument(
+                "DNS over HTTPS needs a stream from open_stream that allows one read and one write at once"
+            );
+        }
         std::optional<tls::stream> secure;
         secure.emplace(std::move(transport), settings, tls::role::client);
         try

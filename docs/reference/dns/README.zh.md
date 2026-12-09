@@ -1,4 +1,4 @@
-<!-- source-hash: 49304dfcb80d -->
+<!-- source-hash: 33eb88249733 -->
 # DNS（`pace/dns.hpp`）
 
 [English](README.md) · [参考手册](../README.zh.md)
@@ -64,11 +64,11 @@ pace::task<void> lookup(pace::io_context& io)
 task<std::vector<std::byte>> resolver::exchange(std::span<const std::byte> message);
 ```
 
-转发一条完整的 DNS 查询报文（例如 DNS 劫持从客户端收到的报文），返回上游的应答报文。查询可以是任意类型（NS、SOA、CAA、DS……），可带任意标志和 EDNS 选项，包括 DO 位；但操作码必须是 QUERY，且恰好有一个 IN 类问题，否则抛出 `std::invalid_argument`。调用返回前会复制报文。
+转发一条完整的 DNS 查询报文（例如 DNS 劫持从客户端收到的报文），返回上游的应答报文。查询可以是任意类型（NS、SOA、CAA、DS……），可带任意标志和 EDNS 选项，包括 DO 位；但操作码必须是 QUERY，恰好有一个 IN 类问题，且不能是区域传送（AXFR 或 IXFR，其应答是一串报文），否则抛出 `std::invalid_argument`。调用返回前会复制报文。
 
-查询经配置的上游和传输发往配置的服务器，重试次数、单次尝试超时和机会主义明文回退都与 `query` 相同。每次尝试把报文 ID 换成随机值（DoH 和 DoQ 上为 0），并像 `query` 一样检查应答带有该 ID 和相同的问题。除此之外报文按原样发送：不做大小写随机化，明文 DNS 上完全不改动。在 DoT、DoH 和 DoQ 上，位于报文末尾的 OPT 记录会加上 EDNS 填充，补齐到 128 字节的倍数（已有填充选项时除外）；在 DoH 和 DoQ 上，其 UDP 载荷大小还会像解析器自己的查询一样提高到 65535。被截断的 UDP 应答会改用 TCP 重试；没有 TCP 可用时（没有 `open_stream` 的 `custom_dns_transport`），直接返回截断的应答。
+查询经配置的上游和传输发往配置的服务器，重试次数、单次尝试超时、服务器轮换和机会主义明文回退都与 `query` 相同。每次尝试把报文 ID 换成随机值（DoH 和 DoQ 上为 0），并像 `query` 一样检查应答带有该 ID 和相同的问题；不带问题的 FORMERR 或 NOTIMP 应答按 ID 匹配。换 ID 会使 SIG(0) 签名失效；TSIG 记录了原始 ID，不受影响。除此之外报文按原样发送：不做大小写随机化，明文 DNS 上不做其他改动。在 DoT、DoH 和 DoQ 上，位于报文末尾且没有填充选项的 OPT 记录会加上 EDNS 填充，补齐到 128 字节的倍数；在 DoH 和 DoQ 上，其 UDP 载荷大小还会像解析器自己的查询一样提高到 65535。被截断的 UDP 应答会改用 TCP 重试；没有 TCP 可用时（没有 `open_stream` 的 `custom_dns_transport`），直接返回截断的应答，若是数据报路径截短的则置上 TC 位。经 TCP、DoT、DoH 或 DoQ 收到的应答可能超过客户端声明的 UDP 载荷大小，经 UDP 应答的劫持须自行截断。
 
-应答按到达时的字节原样返回，只把 ID 换回调用方的 ID。NOERROR 和 NXDOMAIN 应答立即返回。其他 RCODE（SERVFAIL、REFUSED、FORMERR……）的应答会像普通查询一样继续尝试下一台服务器或下一次重试；若没有服务器给出 NOERROR 或 NXDOMAIN，就返回最后一条这样的应答，调用方可以把上游的错误转告客户端。只有没有任何服务器返回匹配的应答时，`exchange` 才抛出最后一次尝试的错误：应答格式错误或经流传输的应答与查询不符时为 `dns::errc::bad_response`，超时为 `std::errc::timed_out`（与普通查询一样，不匹配的 UDP 数据报会被忽略），或其他传输错误。
+应答按到达时的字节原样返回，只把 ID 换回调用方的 ID。只检查其结构（首部、问题、记录与 RDLENGTH 边界、OPT），因此 `query` 会拒绝的记录数据也会原样转交。NOERROR 和 NXDOMAIN 应答立即返回。其他 RCODE（SERVFAIL、REFUSED、FORMERR……）的应答会像普通查询一样继续尝试下一台服务器或下一次重试；若没有服务器给出 NOERROR 或 NXDOMAIN，就返回最后一条这样的应答，调用方可以把上游的错误转告客户端。只有没有任何服务器返回匹配的应答时，`exchange` 才抛出最后一次尝试的错误：应答格式错误或经流传输的应答与查询不符时为 `dns::errc::bad_response`，超时为 `std::errc::timed_out`（与普通查询一样，不匹配的 UDP 数据报会被忽略），或其他传输错误。
 
 `exchange` 不读写缓存，调用之间不合并请求，也不使用搜索列表、hosts 文件以及 `localhost`、`onion` 名称的本地应答。
 
@@ -202,11 +202,15 @@ DNS 服务器可以经应用自己的出站（如代理协议客户端、VPN 隧
 
 - **明文 DNS**：`resolver_options::upstream = dns::custom_dns_transport(via)`，并在 `resolver_options::servers` 中填数字地址（省略端口时为 53）。每个 UDP 查询用 `open_datagram` 打开一条路径，发送查询并等待来自服务器地址和端口的应答，其他数据报会被忽略。被截断的应答经 `open_stream` 改用 TCP 重试。`plaintext_transport::tcp` 或没有 `open_datagram` 的 `via` 让每个查询都走 `open_stream`。每个 TCP 查询独占一条流，读写从不重叠，因此任何流都可以；每台服务器保留一条空闲流供后续查询使用，直到 `tcp_idle_timeout`，对端关闭后会换新流。没有 `open_stream` 时，被截断的应答让普通查询以 `bad_response` 失败（`exchange` 则返回该应答），而 `plaintext_transport::tcp` 会让解析器构造函数抛出 `std::invalid_argument`。两个函数都为空时，`custom_dns_transport` 抛出 `std::invalid_argument`。
 - **DNS over TLS**：`dns_over_tls(name, config, {.via = via})` 在 `via.open_stream` 返回的流上运行 TLS，认证方式不变。`via.open_stream` 必须设置，否则抛出 `std::invalid_argument`。
-- **DNS over HTTPS**：`dns_over_https(uri, config, {.via = via})` 在 `via.open_stream` 返回的流上运行 TLS 上的 HTTP/2。`via.open_stream` 必须设置，且返回的流须允许同时进行一次读和一次写（`supports_concurrent_io()`，否则连接以 `std::errc::not_supported` 失败）。此时不使用 HTTP/3，`prefer_http3` 被忽略；不含 HTTP/2 的构建会抛出 `std::invalid_argument`。请在 `resolver_options::servers` 中填数字地址，以免经系统解析器引导 HTTPS 主机。
-- **DNS over QUIC**：`dns_over_quic(name, config, {.via = via})` 让每条 QUIC 连接运行在 `via.open_datagram` 返回的一条路径上，`via.open_datagram` 必须设置。PACE 把路径上来自服务器的数据报交给连接，并经路径发送连接的数据包；已有 64 个数据包等待发送时，会像拥塞链路一样丢弃新包。连接结束时（包括 `tcp_idle_timeout` 后）路径随之关闭。
+- **DNS over HTTPS**：`dns_over_https(uri, config, {.via = via})` 在 `via.open_stream` 返回的流上运行 TLS 上的 HTTP/2。`via.open_stream` 必须设置，且返回的流须允许同时进行一次读和一次写（`supports_concurrent_io()`；否则关闭该流，查询以 `std::invalid_argument` 失败，且不做明文回退）。此时不使用 HTTP/3，`prefer_http3` 被忽略；不含 HTTP/2 的构建会抛出 `std::invalid_argument`。请在 `resolver_options::servers` 中填数字地址，以免经系统解析器引导 HTTPS 主机。
+- **DNS over QUIC**：`dns_over_quic(name, config, {.via = via})` 让每条 QUIC 连接运行在 `via.open_datagram` 返回的一条路径上，`via.open_datagram` 必须设置。PACE 把路径上来自服务器的数据报交给连接，并经路径发送连接的数据包；已有 64 个数据包等待发送时，会像拥塞链路一样丢弃新包。连接结束时（包括 `tcp_idle_timeout` 后）路径随之关闭；为发出最后的数据包会先等待 100 ms，即使某次发送一直不完成也会关闭。
 - **机会主义回退**：使用 `privacy_profile::opportunistic` 时，明文回退与 `custom_dns_transport` 一样经同一个 `via` 发送。
 
-两个函数都在解析器的上下文上、在查询的取消和截止时间范围内运行，参数是服务器的数字端点。PACE 不再需要时会关闭它们返回的对象；查询被取消或到达截止时间时，也会立即关闭该查询正在等待的路径或流，因此应用的传输无需响应任务取消。缓存按 `transport` 对象区分条目：共用同一个 `custom_dns_transport`（或带 `via` 的加密传输）的解析器共享缓存的应答，通往同一服务器的不同路径则互不共享。
+两个函数都在解析器的上下文上运行，参数是服务器的数字端点。它们在查询的取消和截止时间范围内运行，且须自行遵守：PACE 无法打断忽略取消的打开操作。它们返回的对象则无需响应任务取消：PACE 不再需要时会调用其 `close()`（不依赖析构，应用的句柄可借此释放会话），查询被取消或到达截止时间时，也会立即关闭该查询正在等待的路径或流。
+
+只有报告的发送方等于服务器端点（地址文本、端口和作用域 ID）的数据报才会被接受，与 PACE 自己的 UDP 查询相同。因此路径应以相同的数字形式报告发送方，并像 PACE 一样为每条路径使用新的随机本地端口，让随机 ID 和端口一起挡住路径外的伪造应答。
+
+缓存按 `transport` 对象区分条目：共用同一个 `custom_dns_transport`（或带 `via` 的加密传输）的解析器共享缓存的应答，通往同一服务器的不同路径则互不共享。缓存条目不持有传输：`via` 及其捕获的对象随使用它们的最后一份选项或解析器一同销毁，并在其所有者的线程上销毁。
 
 ```cpp
 pace::dns::custom_transport via;

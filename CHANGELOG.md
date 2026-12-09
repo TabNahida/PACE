@@ -54,7 +54,8 @@
 - `dns::resolver::exchange(message)` forwards a complete DNS query of any type, with its flags and EDNS options,
   through the configured upstream, transport, tries and fallback, and returns the reply bytes as they arrived with
   the query's ID, for a DNS hijack that relays client queries. NOERROR and NXDOMAIN return at once; other RCODEs try
-  the remaining servers and the last such reply is returned. It is not cached.
+  the remaining servers and the last such reply is returned. Only the reply's structure is checked, so record data
+  that `query()` rejects is passed on; zone transfers (AXFR, IXFR) are refused. It is not cached.
 - `dns::resolution::ttl`: the smallest TTL of the addresses and the CNAMEs leading to them, or the remaining
   lifetime on a cache hit, so a caller with its own cache no longer needs `query()` per family.
 - The `crypto` option gains `openssl4`, which builds PACE TLS against OpenSSL 4.0.3 from xmake-repo's `openssl4`

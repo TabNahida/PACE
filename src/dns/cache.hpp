@@ -17,11 +17,40 @@
 
 namespace pace::dns
 {
+/// Identifies an upstream configuration without owning it, so that cached entries never keep an application's
+/// custom_transport alive or destroy it on another worker. Ordered by control block: while an entry holds the weak
+/// reference, no other transport can reuse that identity.
+struct upstream_identity
+{
+    std::weak_ptr<const transport> owner;
+
+    upstream_identity() = default;
+
+    upstream_identity(const std::shared_ptr<const transport>& upstream) // NOLINT(google-explicit-constructor)
+        : owner(upstream)
+    {
+    }
+
+    std::strong_ordering operator<=>(const upstream_identity& other) const noexcept
+    {
+        if (owner.owner_before(other.owner))
+        {
+            return std::strong_ordering::less;
+        }
+        return other.owner.owner_before(owner) ? std::strong_ordering::greater : std::strong_ordering::equal;
+    }
+
+    bool operator==(const upstream_identity& other) const noexcept
+    {
+        return (*this <=> other) == std::strong_ordering::equal;
+    }
+};
+
 struct cache_key
 {
     std::string servers, name;
     std::optional<record_type> type; // Empty only for a name-wide NXDOMAIN entry.
-    std::shared_ptr<const transport> upstream;
+    upstream_identity upstream;
     bool strict_case = false;
     bool tcp_only = false;
     auto operator<=>(const cache_key&) const = default;

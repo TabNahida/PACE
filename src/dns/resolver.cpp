@@ -631,6 +631,19 @@ struct resolver::implementation : std::enable_shared_from_this<implementation>
         }
     }
 
+    // The server a lookup asks first: the first one, or the next in turn with the `rotate` option.
+    std::size_t first_server(const system_config& config) const
+    {
+        static const auto rotation = std::make_shared<int>(0);
+        if (!config.rotate)
+        {
+            return 0;
+        }
+        return (*std::static_pointer_cast<std::size_t>(
+            io.local_state(rotation, [] { return std::make_shared<std::size_t>(0); })
+        ))++;
+    }
+
     static task<void> fetch(
         std::shared_ptr<implementation> owner,
         std::shared_ptr<cache> store,
@@ -642,14 +655,7 @@ struct resolver::implementation : std::enable_shared_from_this<implementation>
     {
         try
         {
-            static const auto rotation = std::make_shared<int>(0);
-            std::size_t start = 0;
-            if (config.rotate)
-            {
-                start = (*std::static_pointer_cast<std::size_t>(
-                    owner->io.local_state(rotation, [] { return std::make_shared<std::size_t>(0); })
-                ))++;
-            }
+            const auto start = owner->first_server(config);
             work->result =
                 co_await with_cancellation(work->stop.token(), owner->follow(config, std::move(name), type, start));
         }
@@ -816,10 +822,12 @@ struct resolver::implementation : std::enable_shared_from_this<implementation>
         auto parent = co_await this_task::cancellation();
         std::exception_ptr failure;
         std::optional<std::string> last_reply;
+        const auto start = first_server(config);
         for (unsigned attempt = 0; attempt < config.attempts; ++attempt)
         {
-            for (const auto& server : config.servers)
+            for (std::size_t i = 0; i < config.servers.size(); ++i)
             {
+                const auto& server = config.servers[(start + i) % config.servers.size()];
                 parent.throw_if_cancelled();
                 auto question = query;
                 std::array<unsigned char, 2> id{};

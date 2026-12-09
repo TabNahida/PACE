@@ -683,23 +683,35 @@ bool decode_into(message& m, std::string_view packet, const question* expected, 
     m.id = r.u16();
     m.flags = r.u16();
     m.rcode = m.flags & 15;
-    if (!(m.flags & 0x8000) || (m.flags & 0x7840) || r.u16() != 1)
+    const bool raw = expected && expected->raw;
+    const auto questions = r.u16();
+    // A FORMERR or NOTIMP may omit the question; an application's exchange matches it by ID.
+    const bool echoless = raw && questions == 0 && (m.rcode == 1 || m.rcode == 4) && m.id == expected->id;
+    if (!(m.flags & 0x8000) || (m.flags & 0x7840) || (questions != 1 && !echoless))
     {
         return false;
     }
     const unsigned counts[] = {r.u16(), r.u16(), r.u16()};
-    try
+    if (echoless)
     {
-        m.name = r.name();
-        m.type = static_cast<record_type>(r.u16());
-        if (r.u16() != 1 || (expected && !matches(m, *expected, strict)))
-        {
-            return false;
-        }
+        m.name = expected->name;
+        m.type = expected->type;
     }
-    catch (const std::system_error&)
+    else
     {
-        return false; // An incomplete echo cannot identify the pending question.
+        try
+        {
+            m.name = r.name();
+            m.type = static_cast<record_type>(r.u16());
+            if (r.u16() != 1 || (expected && !matches(m, *expected, strict)))
+            {
+                return false;
+            }
+        }
+        catch (const std::system_error&)
+        {
+            return false; // An incomplete echo cannot identify the pending question.
+        }
     }
     if (expected)
     {
@@ -808,7 +820,8 @@ bool decode_into(message& m, std::string_view packet, const question* expected, 
             }
             catch (const std::system_error&)
             {
-                if (section == 0 && (type == static_cast<unsigned>(m.type) || type == 5))
+                // An application's exchange returns the reply as it is: only its structure must hold.
+                if (!raw && section == 0 && (type == static_cast<unsigned>(m.type) || type == 5))
                 {
                     throw;
                 }
@@ -849,6 +862,11 @@ std::optional<message> decode_reply(std::string_view packet, const question& exp
     if (expected.raw)
     {
         result.packet = std::string(packet);
+        if (truncated)
+        {
+            // Cut short by the receive buffer: say so to the application.
+            result.packet[2] = static_cast<char>(result.packet[2] | 0x02);
+        }
     }
     return result;
 }
@@ -857,7 +875,7 @@ namespace
 {
 [[noreturn]] void invalid_query()
 {
-    throw std::invalid_argument("DNS exchange requires a query message with one IN question");
+    throw std::invalid_argument("DNS exchange requires a query message with one IN question and no zone transfer");
 }
 } // namespace
 
@@ -880,8 +898,10 @@ question parse_query(std::string_view packet)
         }
         const unsigned counts[] = {r.u16(), r.u16(), r.u16()};
         q.name = r.name();
-        q.type = static_cast<record_type>(r.u16());
-        if (r.u16() != 1)
+        const auto qtype = r.u16();
+        q.type = static_cast<record_type>(qtype);
+        // Zone transfers (IXFR 251, AXFR 252) answer with a stream of messages, not one reply.
+        if (r.u16() != 1 || qtype == 251 || qtype == 252)
         {
             invalid_query();
         }

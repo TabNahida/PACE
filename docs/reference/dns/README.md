@@ -96,24 +96,30 @@ task<std::vector<std::byte>> resolver::exchange(std::span<const std::byte> messa
 
 Forwards a complete DNS query message, for example one that a DNS hijack received from a client, and returns the
 upstream's reply message. The query can ask for any type (NS, SOA, CAA, DS...) and carry any flags and EDNS
-options, including the DO bit; it must have opcode QUERY and exactly one question of class IN, otherwise
-`std::invalid_argument` is thrown. The message is copied before the call returns.
+options, including the DO bit; it must have opcode QUERY and exactly one question of class IN, and must not be a
+zone transfer (AXFR or IXFR, whose answer is a stream of messages), otherwise `std::invalid_argument` is thrown. The
+message is copied before the call returns.
 
 The query goes to the configured servers through the configured upstream and transport, with the same tries,
-attempt timeout and opportunistic plaintext fallback as `query`. Each attempt replaces the message ID with a random
-one (zero over DoH and DoQ) and checks that the reply carries that ID and the same question, as `query` does. The
-query is otherwise sent as given: no case randomization and, over plaintext DNS, no change at all. Over DoT, DoH
-and DoQ, an OPT record that ends the message is extended with EDNS padding to a multiple of 128 bytes (unless it
-already has a padding option), and over DoH and DoQ its UDP payload size is raised to 65535, as for the resolver's
-own queries. A truncated UDP reply is retried over TCP; when TCP is not available (a `custom_dns_transport` without
-`open_stream`), the truncated reply is returned.
+attempt timeout, server rotation and opportunistic plaintext fallback as `query`. Each attempt replaces the message
+ID with a random one (zero over DoH and DoQ) and checks that the reply carries that ID and the same question, as
+`query` does; a FORMERR or NOTIMP reply without a question matches by its ID. The new ID invalidates a SIG(0)
+signature; TSIG carries the original ID and survives. The query is otherwise sent as given: no case randomization
+and, over plaintext DNS, no other change. Over DoT, DoH and DoQ, an OPT record that ends the message and has no
+padding option is extended with EDNS padding to a multiple of 128 bytes, and over DoH and DoQ its UDP payload size
+is raised to 65535, as for the resolver's own queries. A truncated UDP reply is retried over TCP; when TCP is not
+available (a `custom_dns_transport` without `open_stream`), the truncated reply is returned, with the TC bit set if
+the datagram path cut it short. A reply over TCP, DoT, DoH or DoQ can be larger than the UDP payload size the client
+advertised: a hijack that answers over UDP must truncate it itself.
 
-The reply is returned byte for byte as it arrived, with the caller's ID put back. NOERROR and NXDOMAIN replies are
-returned at once. A reply with another RCODE (SERVFAIL, REFUSED, FORMERR...) moves on to the next server or try, as
-a lookup does, and the last such reply is returned if no server answers with NOERROR or NXDOMAIN, so the caller can
-relay the upstream's error. Only when no server returns a matching reply does `exchange` throw what the last attempt
-failed with: `dns::errc::bad_response` for a malformed reply or one over a stream that does not match the query,
-`std::errc::timed_out` (non-matching UDP datagrams are ignored, as for lookups) or another transport error.
+The reply is returned byte for byte as it arrived, with the caller's ID put back. Only its structure is checked
+(header, question, record and RDLENGTH bounds, OPT), so record data that `query` would reject is passed on.
+NOERROR and NXDOMAIN replies are returned at once. A reply with another RCODE (SERVFAIL, REFUSED, FORMERR...) moves
+on to the next server or try, as a lookup does, and the last such reply is returned if no server answers with
+NOERROR or NXDOMAIN, so the caller can relay the upstream's error. Only when no server returns a matching reply does
+`exchange` throw what the last attempt failed with: `dns::errc::bad_response` for a malformed reply or one over a
+stream that does not match the query, `std::errc::timed_out` (non-matching UDP datagrams are ignored, as for
+lookups) or another transport error.
 
 `exchange` neither reads nor fills the cache, does not share requests between calls, and does not apply the search
 list, the hosts file or the local answers for `localhost` and `onion` names.
@@ -297,22 +303,32 @@ returns a datagram path to a server as a [`pace::any_datagram_transport<udp::end
   streams from `via.open_stream`, which must be set (`std::invalid_argument` otherwise).
 - **DNS over HTTPS**: `dns_over_https(uri, config, {.via = via})` runs HTTP/2 over TLS over streams from
   `via.open_stream`, which must be set and must return a stream that allows one read and one write at once
-  (`supports_concurrent_io()`; otherwise the connection fails with `std::errc::not_supported`). HTTP/3 is not used
+  (`supports_concurrent_io()`; another stream is closed and the lookup fails with `std::invalid_argument`, without
+  plaintext fallback). HTTP/3 is not used
   and `prefer_http3` is ignored; a build without HTTP/2 throws `std::invalid_argument`. Supply numeric
   `resolver_options::servers` to keep the bootstrap lookup of the HTTPS host off the system resolver.
 - **DNS over QUIC**: `dns_over_quic(name, config, {.via = via})` runs each QUIC connection over one path from
   `via.open_datagram`, which must be set. PACE feeds the path's datagrams from the server into the connection and
   sends the connection's packets through it, dropping packets when 64 are already waiting as a congested link
-  would. The path is closed when the connection ends, including after `tcp_idle_timeout`.
+  would. The path is closed when the connection ends, including after `tcp_idle_timeout`, after a 100 ms linger for
+  the last packets even if a send never completes.
 - **Opportunistic fallback**: with `privacy_profile::opportunistic`, the plaintext fallback goes through the same
   `via`, as `custom_dns_transport` does.
 
-Both functions run on the resolver's context, within the lookup's cancellation and deadline, and receive the
-numeric server endpoint. PACE closes what they return when it no longer needs it, and closes a path or stream that
-a query is waiting on when that query is cancelled or its deadline passes, so an application transport need not
-observe task cancellation. The cache keys entries by the `transport` object, so resolvers sharing one
-`custom_dns_transport` (or encrypted transport with `via`) share cached answers, and different routes to the same
-server do not.
+Both functions run on the resolver's context and receive the numeric server endpoint. They run inside the lookup's
+cancellation and deadline and must honour them: PACE cannot interrupt an open that ignores them. What they return
+need not observe task cancellation: PACE calls its `close()` when it no longer needs it (destruction alone is not
+relied on, so an application handle can release its session there), and at once when a query waiting on it is
+cancelled or its deadline passes.
+
+A datagram from the path counts only when its reported sender equals the server endpoint (address text, port and
+scope ID), as for PACE's own UDP queries. A path should therefore report senders in the same numeric form, and use
+a fresh random local port, as PACE does, so that the random ID and port together keep off-path forgeries out.
+
+The cache keys entries by the `transport` object, so resolvers sharing one `custom_dns_transport` (or encrypted
+transport with `via`) share cached answers, and different routes to the same server do not. Cached entries do not
+own the transport: `via` and its captures are destroyed with the last copy of the options or resolver that uses
+them, on that owner's thread.
 
 ```cpp
 pace::dns::custom_transport via;

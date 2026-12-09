@@ -27,9 +27,48 @@ private:
     io_context::timer_handle expired_;
 };
 
+/// Calls close() on scope exit: an application's handle may release its session only then, not on destruction.
+template <class Handle>
+class close_at_exit
+{
+public:
+    explicit close_at_exit(Handle& handle) noexcept
+        : handle_(&handle)
+    {
+    }
+
+    close_at_exit(const close_at_exit&) = delete;
+    close_at_exit& operator=(const close_at_exit&) = delete;
+
+    ~close_at_exit()
+    {
+        handle_->close();
+    }
+
+private:
+    Handle* handle_;
+};
+
+/// Closes and drops an optional handle.
+template <class Handle>
+void release(std::optional<Handle>& handle) noexcept
+{
+    if (handle)
+    {
+        handle->close();
+        handle.reset();
+    }
+}
+
 inline udp::endpoint datagram_peer(const tcp::endpoint& server)
 {
     return {server.address, server.port, server.family, server.scope_id};
+}
+
+/// Whether a datagram came from `peer`, compared as udp_query does.
+inline bool same_peer(const udp::endpoint& sender, const udp::endpoint& peer) noexcept
+{
+    return sender.address == peer.address && sender.port == peer.port && sender.scope_id == peer.scope_id;
 }
 
 /// One UDP query through via.open_datagram.
@@ -48,7 +87,7 @@ public:
     custom_streams() = default;
     custom_streams(const custom_streams&) = delete;
     custom_streams& operator=(const custom_streams&) = delete;
-    ~custom_streams() = default;
+    ~custom_streams();
 
     task<wire::message> exchange(
         const custom_transport& via,

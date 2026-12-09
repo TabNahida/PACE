@@ -38,9 +38,43 @@ struct packet_relay
     {
     }
 
+    packet_relay(const packet_relay&) = delete;
+    packet_relay& operator=(const packet_relay&) = delete;
+
+    ~packet_relay()
+    {
+        path.close();
+    }
+
+    // After the connection ended: stop taking packets, let the queue drain (its CONNECTION_CLOSE among them), and
+    // close the path after a short linger even if a send never completes on an application path.
+    static void retire(const std::shared_ptr<packet_relay>& relay)
+    {
+        relay->output.close();
+        constexpr auto linger = std::chrono::milliseconds(100);
+        try
+        {
+            relay->linger = relay->path.context().call_after(
+                linger,
+                [weak = std::weak_ptr(relay)]
+                {
+                    if (const auto self = weak.lock())
+                    {
+                        self->path.close();
+                    }
+                }
+            );
+        }
+        catch (...)
+        {
+            relay->path.close();
+        }
+    }
+
     any_datagram_transport<udp::endpoint> path;
     udp::endpoint peer;
     channel<std::vector<std::byte>> output;
+    io_context::timer_handle linger;
 };
 
 struct relayed_policies : quic::default_policies
@@ -86,8 +120,7 @@ task<void> receive_packets(std::shared_ptr<packet_relay> relay, std::shared_ptr<
         for (;;)
         {
             const auto packet = co_await relay->path.receive_from(buffer);
-            if (!packet.truncated && packet.sender.address == relay->peer.address
-                && packet.sender.port == relay->peer.port)
+            if (!packet.truncated && same_peer(packet.sender, relay->peer))
             {
                 connection->inject(std::span<const std::byte>(buffer).first(packet.size), relay->peer);
             }
@@ -121,7 +154,7 @@ task<void> reject_peer_streams(std::shared_ptr<quic::connection_base> connection
         catch (const std::system_error&) // NOLINT(bugprone-empty-catch): a stopping context closes the relay anyway
         {
         }
-        relay->output.close();
+        packet_relay::retire(relay);
     }
 }
 
@@ -332,7 +365,7 @@ struct doq_driver
             connection->close();
             if (relay)
             {
-                relay->output.close();
+                packet_relay::retire(relay);
             }
             std::rethrow_exception(failure);
         }

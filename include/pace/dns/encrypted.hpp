@@ -50,8 +50,9 @@ struct doh_options
     /// Race HTTP/3 against HTTP/2 when both are available. Reuse either protocol.
     bool prefer_http3 = true;
     /// Where the TCP streams come from: empty uses PACE's sockets; otherwise HTTP/2 over TLS runs over
-    /// via.open_stream, which must be set and must return a stream that allows one read and one write at once.
-    /// HTTP/3 is not used then (prefer_http3 is ignored), and a build without HTTP/2 throws std::invalid_argument.
+    /// via.open_stream, which must be set and must return a stream that allows one read and one write at once
+    /// (another one fails the lookup with std::invalid_argument, without plaintext fallback). HTTP/3 is not used then
+    /// (prefer_http3 is ignored), and a build without HTTP/2 throws std::invalid_argument.
     /// The opportunistic plaintext fallback uses `via` as custom_dns_transport does.
     custom_transport via{};
 };

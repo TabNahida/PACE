@@ -300,17 +300,10 @@ task<doh_session> dial(
     if (via)
     {
         config.alpn = {"h2"};
-        auto stream = co_await connect_custom_tls(*via, peer, std::move(config), endpoint.uri.host);
+        auto stream = co_await connect_custom_tls(*via, peer, std::move(config), endpoint.uri.host, true);
         if (stream.selected_protocol() != "h2")
         {
             throw std::system_error(std::make_error_code(std::errc::protocol_error), "DoH requires ALPN h2");
-        }
-        if (!stream.supports_concurrent_io())
-        {
-            throw std::system_error(
-                std::make_error_code(std::errc::not_supported),
-                "DoH over HTTP/2 needs a stream that allows one read and one write at once"
-            );
         }
         session.h2.emplace(std::move(stream));
         co_return session;

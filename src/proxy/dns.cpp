@@ -54,7 +54,8 @@ std::shared_ptr<const dns::transport> udp_dns_transport(chain route)
                        std::chrono::milliseconds,
                        deadline
                    ) { return query_udp(*owner, server, question, strict); };
-        }
+        },
+        .plaintext = true
     });
 }
 } // namespace pace::proxy

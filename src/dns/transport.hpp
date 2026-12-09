@@ -35,5 +35,7 @@ struct transport
     std::function<task<std::vector<tcp::endpoint>>()> bootstrap{};
     // The application's route for the driver's connections and for plaintext DNS, including the fallback.
     std::shared_ptr<const custom_transport> via{};
+    // Plaintext DNS itself (custom_dns_transport, proxy::udp_dns_transport), which may use port 53.
+    bool plaintext = false;
 };
 } // namespace pace::dns

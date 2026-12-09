@@ -28,6 +28,14 @@ close_on_cancel::close_on_cancel(io_context& io, const cancellation_token& token
     cancelled_ = io.on_cancel(token, [shared](std::error_code) { (*shared)(); });
 }
 
+custom_streams::~custom_streams()
+{
+    for (auto& [key, idle] : idle_)
+    {
+        release(idle->stream);
+    }
+}
+
 namespace
 {
 task<wire::message> framed_query(any_stream& stream, const wire::question& q, bool strict)
@@ -70,6 +78,8 @@ task<wire::message> custom_udp_query(
     const auto peer = datagram_peer(server);
     const auto token = co_await this_task::cancellation();
     auto path = co_await via.open_datagram(peer);
+    // The application's handle releases its session on close(), which destruction alone need not do.
+    const close_at_exit release{path};
     // Replies are not limited to the advertised payload size of PACE's own queries.
     std::vector<std::byte> buffer(65535);
     try
@@ -80,8 +90,7 @@ task<wire::message> custom_udp_query(
         {
             const auto packet = co_await path.receive_from(buffer);
             const auto data = as_string_view(std::span<const std::byte>(buffer).first(packet.size));
-            if (packet.sender.address != peer.address || packet.sender.port != peer.port || data.size() < 2
-                || data.compare(0, 2, q.packet, 0, 2) != 0)
+            if (!same_peer(packet.sender, peer) || data.size() < 2 || data.compare(0, 2, q.packet, 0, 2) != 0)
             {
                 continue;
             }
@@ -111,11 +120,11 @@ task<wire::message> custom_streams::exchange(
     if (const auto it = idle_.find(key); it != idle_.end())
     {
         it->second->expiry.cancel();
-        stream = std::move(it->second->stream);
+        stream = std::exchange(it->second->stream, std::nullopt);
         idle_.erase(it);
         if (stream && !stream->is_open())
         {
-            stream.reset();
+            release(stream);
         }
     }
     for (bool reused = stream.has_value();; reused = false)
@@ -148,6 +157,7 @@ void custom_streams::keep(const std::string& key, any_stream stream, std::chrono
 {
     if (idle_timeout.count() <= 0 || !stream.is_open() || idle_.contains(key))
     {
+        stream.close();
         return;
     }
     auto idle = std::make_shared<idle_stream>();
@@ -158,7 +168,7 @@ void custom_streams::keep(const std::string& key, any_stream stream, std::chrono
         {
             if (auto entry = weak.lock())
             {
-                entry->stream.reset();
+                release(entry->stream);
             }
         }
     );
@@ -172,8 +182,13 @@ std::shared_ptr<const transport> custom_dns_transport(custom_transport via)
         throw std::invalid_argument("a custom DNS transport needs open_datagram or open_stream");
     }
     auto route = std::make_shared<const custom_transport>(std::move(via));
-    return std::make_shared<const transport>(
-        transport{.default_port = 53, .fallback_port = {}, .create = {}, .bootstrap = {}, .via = std::move(route)}
-    );
+    return std::make_shared<const transport>(transport{
+        .default_port = 53,
+        .fallback_port = {},
+        .create = {},
+        .bootstrap = {},
+        .via = std::move(route),
+        .plaintext = true
+    });
 }
 } // namespace pace::dns

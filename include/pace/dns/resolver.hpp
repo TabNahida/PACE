@@ -62,13 +62,15 @@ struct transport;
 
 /// How each query reaches a server, supplied by the application: an outbound such as a proxy protocol client, a
 /// tunnel or a socket bound to an interface, in place of PACE's own sockets. Both functions are called on the
-/// resolver's context, within the lookup's cancellation and deadline, with the numeric server endpoint. PACE closes
-/// what they return when it no longer needs it, and closes it at once when a query waiting on it is cancelled or
-/// expires, so it need not observe task cancellation.
+/// resolver's context with the numeric server endpoint, inside the lookup's cancellation and deadline, which they must
+/// honour themselves. What they return need not observe task cancellation: PACE closes it when it no longer needs it,
+/// and at once when a query waiting on it is cancelled or expires. The transport and its captures live as long as a
+/// copy of the options or a resolver using them; cached answers do not keep them alive.
 struct custom_transport
 {
     /// Opens a datagram path to `server` for one UDP query (plaintext DNS) or one QUIC connection (DNS over QUIC).
-    /// Datagrams from other senders are ignored.
+    /// Only datagrams whose sender equals `server` (address text, port and scope) are accepted, so the path should
+    /// report the sender in the same numeric form and, like PACE's own queries, use a fresh random local port.
     std::function<task<any_datagram_transport<udp::endpoint>>(const udp::endpoint& server)> open_datagram{};
     /// Opens a connected byte stream to `server` for DNS over TCP, or for the TLS of DNS over TLS or HTTPS, which
     /// PACE layers on top. An idle stream may be reused for later queries until the idle timeout.
@@ -78,9 +80,9 @@ struct custom_transport
 /// Plaintext DNS whose UDP datagrams and TCP streams come from `via` instead of PACE's sockets: UDP through
 /// open_datagram, retried over TCP through open_stream when the reply is truncated, or TCP only with
 /// plaintext_transport::tcp or without open_datagram. Without open_stream a truncated reply fails a lookup with
-/// bad_response, and resolver::exchange() returns it as it is. Supply numeric resolver_options::servers; an omitted
-/// port selects 53. Throws std::invalid_argument when both functions are empty. For DNS over TLS, HTTPS or QUIC
-/// through an outbound, set dot_options::via, doh_options::via or doq_options::via instead.
+/// bad_response, and resolver::exchange() returns it with the TC bit set. Supply numeric resolver_options::servers;
+/// an omitted port selects 53. Throws std::invalid_argument when both functions are empty. For DNS over TLS, HTTPS
+/// or QUIC through an outbound, set dot_options::via, doh_options::via or doq_options::via instead.
 [[nodiscard]] std::shared_ptr<const transport> custom_dns_transport(custom_transport via);
 
 /// A cache shared by the workers of a runtime through immutable snapshots. Copies share one cache.
@@ -184,18 +186,22 @@ public:
     task<resolution> resolve(std::string hostname, family requested = family::any);
     /// Queries IN records, following aliases. A terminal dot selects an absolute name.
     task<answer> query(std::string name, record_type type);
-    /// Forwards `message`, a complete DNS query (opcode QUERY, one IN question of any type, any flags and EDNS
-    /// options), through the configured servers, upstream, transport, tries and plaintext fallback, and returns the
-    /// matching reply as it arrived, except that it carries the query's ID. The message is copied before the call
-    /// returns and is sent as given apart from its ID; over DNS over TLS, HTTPS and QUIC an OPT record that ends it
-    /// also receives EDNS padding (unless it has a padding option), and over HTTPS and QUIC a 65535-byte UDP payload
-    /// size. A truncated UDP reply is retried over TCP when TCP is available. NOERROR and NXDOMAIN replies are
-    /// returned at once; a reply with another RCODE moves on to the remaining servers and tries, and the last such
-    /// reply is returned when no server answers better. Nothing is cached or shared between calls, and search lists,
-    /// hosts files, special-use names and randomize_case do not apply. Throws std::invalid_argument for a message that
-    /// is not such a query, otherwise the last attempt's failure: std::system_error in error_category()
-    /// (bad_response, also for a reply over a stream that does not match the query), timed_out (a UDP reply that does
-    /// not match is ignored) or operation_canceled; and std::logic_error for a call on another context.
+    /// Forwards `message`, a complete DNS query (opcode QUERY, one IN question of any type but AXFR and IXFR, any
+    /// flags and EDNS options), through the configured servers (in turn with the `rotate` option), upstream,
+    /// transport, tries and plaintext fallback, and returns the matching reply as it arrived, except that it carries
+    /// the query's ID. The message is copied before the call returns and is sent with a new ID (zero over DNS over
+    /// HTTPS and QUIC), which invalidates a SIG(0) signature (TSIG keeps its original ID). An OPT record that ends the
+    /// message without a padding option also receives EDNS padding over DNS over TLS, HTTPS and QUIC, and a
+    /// 65535-byte UDP payload size over HTTPS and QUIC; nothing else changes. A truncated UDP reply is retried over
+    /// TCP when TCP is available, so a reply can exceed the UDP payload size the client advertised: a hijack that
+    /// answers over UDP must truncate it. A FORMERR or NOTIMP reply without a question matches by ID. NOERROR and
+    /// NXDOMAIN replies are returned at once; a reply with another RCODE moves on to the remaining servers and tries,
+    /// and the last such reply is returned when no server answers better. Nothing is cached or shared between calls,
+    /// and search lists, hosts files, special-use names and randomize_case do not apply. Throws
+    /// std::invalid_argument for a message that is not such a query, otherwise the last attempt's failure:
+    /// std::system_error in error_category() (bad_response, also for a reply over a stream that does not match the
+    /// query), timed_out (a UDP reply that does not match is ignored) or operation_canceled; and std::logic_error for
+    /// a call on another context.
     task<std::vector<std::byte>> exchange(std::span<const std::byte> message);
     /// Cancels all active lookups, which then throw operation_canceled. Like close() on a socket it does not check
     /// its thread: calling it anywhere but on the owning context (or while that context is not running) is

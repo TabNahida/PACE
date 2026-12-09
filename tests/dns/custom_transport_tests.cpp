@@ -23,6 +23,7 @@
 #endif
 #include "support/pace_test.hpp"
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstddef>
@@ -271,7 +272,9 @@ pace::dns::custom_transport counted_route(route_counters& count, bool datagrams 
         via.open_stream = [&count](const pace::tcp::endpoint& server) -> pace::task<pace::any_stream>
         {
             ++count.streams;
-            co_return co_await pace::tcp::connect(server, {.context = &pace::this_context()});
+            pace::client_options options;
+            options.context = &pace::this_context();
+            co_return co_await pace::tcp::connect(server, std::move(options));
         };
     }
     return via;
@@ -774,11 +777,9 @@ TEST_CASE("resolve() reports the smallest TTL of the answer and its CNAME chain,
                     require(both.addresses.size() == 2 && both.ttl == 20s, "the smaller family TTL");
                     const auto alias = co_await resolver.resolve("alias.pace.test", family::ipv4);
                     require(alias.canonical_name == "address.pace.test" && alias.ttl == 30s, "CNAME TTL");
-                    require(
-                        (co_await resolver.resolve("127.0.0.1")).ttl == 0s
-                            && (co_await resolver.resolve("localhost", family::ipv4)).ttl == 0s,
-                        "local results have no TTL"
-                    );
+                    const auto numeric = co_await resolver.resolve("127.0.0.1");
+                    const auto local = co_await resolver.resolve("localhost", family::ipv4);
+                    require(numeric.ttl == 0s && local.ttl == 0s, "local results have no TTL");
                     const auto sent = queries;
                     co_await pace::sleep_for(1100ms);
                     const auto aged = co_await resolver.resolve("alias.pace.test", family::ipv4);
@@ -792,6 +793,227 @@ TEST_CASE("resolve() reports the smallest TTL of the answer and its CNAME chain,
                     pace::dns::resolver short_lived(io, capped);
                     const auto bounded = co_await short_lived.resolve("address.pace.test", family::ipv4);
                     require(queries == sent && bounded.ttl <= 10s, "max_ttl did not bound a cached TTL");
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
+
+namespace
+{
+std::string plain_query(std::uint16_t id, std::string_view name, unsigned type)
+{
+    std::string query;
+    put16(query, id);
+    put16(query, 0x0100);
+    put16(query, 1);
+    put16(query, 0);
+    put16(query, 0);
+    put16(query, 0);
+    query += wire_name(name);
+    put16(query, type);
+    put16(query, 1);
+    return query;
+}
+
+// An HTTPS record whose compressed TargetName (RFC 9460 forbids compression) makes query() reject it.
+std::string compressed_https_reply(std::string_view query)
+{
+    auto reply = reply_head(query, 0x8180, 1);
+    std::string data;
+    put16(data, 1);
+    data.append("\xc0\x0c", 2);
+    add_record(reply, std::string_view("\xc0\x0c", 2), 65, 300, data);
+    return reply;
+}
+
+// A datagram path that answers each query itself with an empty reply reported as cut short by its buffer.
+class clipping_path
+{
+public:
+    explicit clipping_path(pace::io_context& io)
+        : io_(&io)
+    {
+    }
+
+    pace::task<std::size_t> send_to(std::span<const std::byte> bytes, pace::udp::endpoint peer)
+    {
+        const auto query = pace::as_string_view(bytes);
+        reply_ = reply_head(query, 0x8180, 0);
+        peer_ = std::move(peer);
+        co_return bytes.size();
+    }
+
+    pace::task<pace::received_datagram<pace::udp::endpoint>> receive_from(std::span<std::byte> buffer)
+    {
+        require(buffer.size() >= reply_.size(), "small receive buffer");
+        const auto bytes = pace::as_bytes(reply_);
+        std::copy(bytes.begin(), bytes.end(), buffer.begin());
+        co_return pace::received_datagram<pace::udp::endpoint>{reply_.size(), peer_, true};
+    }
+
+    void close() noexcept
+    {
+    }
+
+    [[nodiscard]] pace::io_context& context() const noexcept
+    {
+        return *io_;
+    }
+
+private:
+    pace::io_context* io_;
+    std::string reply_;
+    pace::udp::endpoint peer_{};
+};
+} // namespace
+
+TEST_CASE("exchange passes on record data that lookups reject and matches a question-less FORMERR by ID")
+{
+    pace::run(
+        []() -> pace::task<void>
+        {
+            auto& io = pace::this_context();
+            auto udp = pace::udp::bind(io, {"127.0.0.1", 0});
+            unsigned queries = 0;
+            std::string sent;
+            const responder respond = [&](std::string_view query, bool) -> std::optional<std::string>
+            {
+                if (parse_question(query).name == "formerr.pace.test")
+                {
+                    sent = std::string(query.substr(0, 2));
+                    put16(sent, 0x8181);
+                    sent.append(8, '\0');
+                }
+                else
+                {
+                    sent = compressed_https_reply(query);
+                }
+                return sent;
+            };
+            pace::dns::resolver_options settings{
+                .servers = {endpoint_text(udp.local_endpoint().port)},
+                .timeout = 2s,
+                .tries = 1,
+                .max_ttl = 0s
+            };
+            pace::dns::resolver resolver(io, settings);
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(5s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(serve_udp(udp, respond, queries));
+                    const auto rejected = co_await failure_of(
+                        [&]() -> pace::task<void>
+                        { (void)co_await resolver.query("svc.pace.test.", pace::dns::record_type::https); }
+                    );
+                    require(rejected == pace::dns::errc::bad_response, "query() accepted a compressed HTTPS target");
+                    const auto query = plain_query(0x2222, "svc.pace.test", 65);
+                    const auto request = bytes_of(query);
+                    const auto reply = co_await resolver.exchange(request);
+                    require(
+                        get16(pace::as_string_view(reply), 0) == 0x2222
+                            && pace::as_string_view(reply).substr(2) == std::string_view(sent).substr(2),
+                        "exchange rejected record data it only has to pass on"
+                    );
+
+                    const auto formerr_query = plain_query(0x3333, "formerr.pace.test", 1);
+                    const auto formerr_request = bytes_of(formerr_query);
+                    const auto formerr = co_await resolver.exchange(formerr_request);
+                    require(
+                        formerr.size() == 12 && get16(pace::as_string_view(formerr), 0) == 0x3333
+                            && get16(pace::as_string_view(formerr), 2) == 0x8181,
+                        "exchange lost a FORMERR without a question"
+                    );
+
+                    // Zone transfers answer with many messages and are refused before anything is sent.
+                    const auto before = queries;
+                    for (const unsigned type : {251u, 252u})
+                    {
+                        const auto transfer = plain_query(1, "pace.test", type);
+                        const auto transfer_request = bytes_of(transfer);
+                        bool refused = false;
+                        try
+                        {
+                            (void)co_await resolver.exchange(transfer_request);
+                        }
+                        catch (const std::invalid_argument&)
+                        {
+                            refused = true;
+                        }
+                        require(refused, "exchange accepted a zone transfer");
+                    }
+                    require(queries == before, "a zone transfer reached the server");
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("exchange marks a reply its custom datagram path cut short as truncated")
+{
+    pace::run(
+        []() -> pace::task<void>
+        {
+            auto& io = pace::this_context();
+            pace::dns::custom_transport via;
+            via.open_datagram =
+                [](const pace::udp::endpoint&) -> pace::task<pace::any_datagram_transport<pace::udp::endpoint>>
+            { co_return clipping_path(pace::this_context()); };
+            pace::dns::resolver resolver(
+                io,
+                {.servers = {"127.0.0.1:5353"},
+                 .upstream = pace::dns::custom_dns_transport(std::move(via)),
+                 .timeout = 2s,
+                 .tries = 1}
+            );
+            const auto query = plain_query(0x4444, "clipped.pace.test", 16);
+            const auto request = bytes_of(query);
+            const auto reply = co_await resolver.exchange(request);
+            const auto text = pace::as_string_view(reply);
+            require(get16(text, 0) == 0x4444 && (get16(text, 2) & 0x0200), "a clipped reply lacks the TC bit");
+        }
+    );
+}
+
+TEST_CASE("Cached answers do not keep a custom transport alive")
+{
+    pace::run(
+        []() -> pace::task<void>
+        {
+            auto& io = pace::this_context();
+            auto udp = pace::udp::bind(io, {"127.0.0.1", 0});
+            unsigned queries = 0;
+            pace::dns::cache shared(io);
+            auto sentinel = std::make_shared<int>(0);
+            const std::weak_ptr<int> watched = sentinel;
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(5s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(serve_udp(udp, standard_reply, queries));
+                    {
+                        pace::dns::custom_transport via;
+                        via.open_datagram = [sentinel](
+                                                const pace::udp::endpoint&
+                                            ) -> pace::task<pace::any_datagram_transport<pace::udp::endpoint>>
+                        { co_return pace::udp::bind(pace::this_context(), {"127.0.0.1", 0}); };
+                        pace::dns::resolver_options settings{
+                            .servers = {endpoint_text(udp.local_endpoint().port)},
+                            .upstream = pace::dns::custom_dns_transport(std::move(via)),
+                            .timeout = 2s,
+                            .tries = 1
+                        };
+                        settings.shared_cache = shared;
+                        pace::dns::resolver resolver(io, settings);
+                        (void)co_await resolver.resolve("address.pace.test", pace::dns::family::ipv4);
+                        (void)co_await resolver.resolve("address.pace.test", pace::dns::family::ipv4);
+                        require(queries == 1, "the answer was not cached");
+                    }
+                    sentinel.reset();
+                    require(watched.expired(), "the cache kept the custom transport alive");
                     group.cancel();
                 }
             );
@@ -1007,6 +1229,104 @@ TEST_CASE("DNS over HTTPS runs HTTP/2 over an application's stream")
         }
     );
 }
+
+namespace
+{
+// A TCP stream that declares it cannot read and write at once.
+class serial_stream
+{
+public:
+    explicit serial_stream(pace::tcp::stream inner)
+        : inner_(std::move(inner))
+    {
+    }
+
+    pace::task<std::size_t> read_some(std::span<std::byte> bytes)
+    {
+        return inner_.read_some(bytes);
+    }
+
+    pace::task<void> write_all(std::span<const std::byte> bytes)
+    {
+        return inner_.write_all(bytes);
+    }
+
+    pace::task<void> shutdown_write()
+    {
+        return inner_.shutdown_write();
+    }
+
+    void close() noexcept
+    {
+        inner_.close();
+    }
+
+    [[nodiscard]] pace::io_context& context() const noexcept
+    {
+        return inner_.context();
+    }
+
+    [[nodiscard]] bool supports_concurrent_io() const noexcept
+    {
+        return false;
+    }
+
+private:
+    pace::tcp::stream inner_;
+};
+} // namespace
+
+TEST_CASE("DNS over HTTPS refuses a half-duplex custom stream without plaintext fallback")
+{
+    pace::run(
+        []() -> pace::task<void>
+        {
+            auto& io = pace::this_context();
+            auto listener = pace::tcp::listen(io, {"127.0.0.1", 0});
+            auto udp = pace::udp::bind(io, {"127.0.0.1", 0});
+            unsigned plain = 0, opened = 0;
+            pace::dns::custom_transport via;
+            via.open_stream = [&](const pace::tcp::endpoint& server) -> pace::task<pace::any_stream>
+            {
+                ++opened;
+                pace::client_options options;
+                options.context = &pace::this_context();
+                auto stream = co_await pace::tcp::connect(server, std::move(options));
+                co_return serial_stream(std::move(stream));
+            };
+            const auto uri = "https://localhost:" + std::to_string(listener.local_endpoint().port) + "/dns-query";
+            pace::dns::doh_options doh;
+            doh.profile = pace::dns::privacy_profile::opportunistic;
+            doh.plaintext_port = udp.local_endpoint().port;
+            doh.via = std::move(via);
+            pace::dns::resolver_options settings;
+            settings.servers = {"127.0.0.1"};
+            settings.upstream = pace::dns::dns_over_https(uri, client_trust(), std::move(doh));
+            settings.timeout = 2s;
+            settings.tries = 1;
+            pace::dns::resolver resolver(io, settings);
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(5s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(serve_udp(udp, standard_reply, plain));
+                    bool refused = false;
+                    try
+                    {
+                        (void)co_await resolver.query("address.pace.test.", pace::dns::record_type::a);
+                    }
+                    catch (const std::invalid_argument&)
+                    {
+                        refused = true;
+                    }
+                    require(refused && opened == 1, "DoH accepted a half-duplex stream");
+                    require(plain == 0, "a configuration error fell back to plaintext");
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
 #endif
 
 #ifdef PACE_HAS_DOQ
@@ -1082,6 +1402,88 @@ TEST_CASE("DNS over QUIC runs over an application's datagram path")
                     group.cancel();
                 }
             );
+        }
+    );
+}
+
+namespace
+{
+// A datagram path whose operations never complete and ignore cancellation; only close() ends them.
+class stuck_path
+{
+public:
+    stuck_path(pace::io_context& io, std::shared_ptr<bool> closed)
+        : io_(&io)
+        , sending_(std::make_shared<pace::channel<bool>>(io, 1))
+        , receiving_(std::make_shared<pace::channel<bool>>(io, 1))
+        , closed_(std::move(closed))
+    {
+    }
+
+    pace::task<std::size_t> send_to(std::span<const std::byte>, pace::udp::endpoint)
+    {
+        (void)co_await pace::shield(wait(sending_));
+        throw std::system_error(std::make_error_code(std::errc::operation_canceled));
+    }
+
+    pace::task<pace::received_datagram<pace::udp::endpoint>> receive_from(std::span<std::byte>)
+    {
+        (void)co_await pace::shield(wait(receiving_));
+        throw std::system_error(std::make_error_code(std::errc::operation_canceled));
+    }
+
+    void close() noexcept
+    {
+        *closed_ = true;
+        sending_->close();
+        receiving_->close();
+    }
+
+    [[nodiscard]] pace::io_context& context() const noexcept
+    {
+        return *io_;
+    }
+
+private:
+    static pace::task<std::optional<bool>> wait(std::shared_ptr<pace::channel<bool>> gate)
+    {
+        co_return co_await gate->receive();
+    }
+
+    pace::io_context* io_;
+    std::shared_ptr<pace::channel<bool>> sending_, receiving_;
+    std::shared_ptr<bool> closed_;
+};
+} // namespace
+
+TEST_CASE("A DNS over QUIC path whose send never completes is closed after the connection fails")
+{
+    pace::run(
+        []() -> pace::task<void>
+        {
+            auto& io = pace::this_context();
+            auto closed = std::make_shared<bool>(false);
+            pace::dns::doq_options doq;
+            doq.via.open_datagram =
+                [closed](const pace::udp::endpoint&) -> pace::task<pace::any_datagram_transport<pace::udp::endpoint>>
+            { co_return stuck_path(pace::this_context(), closed); };
+            pace::dns::resolver_options settings;
+            settings.servers = {"127.0.0.1:8853"};
+            settings.upstream = pace::dns::dns_over_quic("localhost", client_trust(), std::move(doq));
+            settings.timeout = 300ms;
+            settings.tries = 1;
+            pace::dns::resolver resolver(io, settings);
+            const auto error = co_await failure_of(
+                [&]() -> pace::task<void>
+                { (void)co_await resolver.query("address.pace.test.", pace::dns::record_type::a); }
+            );
+            require(error == std::errc::timed_out, "a stuck DoQ path did not time out");
+            const auto deadline = std::chrono::steady_clock::now() + 2s;
+            while (!*closed && std::chrono::steady_clock::now() < deadline)
+            {
+                co_await pace::sleep_for(10ms);
+            }
+            require(*closed, "the stuck DoQ path was never closed");
         }
     );
 }
