@@ -72,6 +72,7 @@ configuration::configuration(tls::config cfg, role value, const transport_option
     , disable_migration(!options.active_migration)
     , log_destination(options.qlog)
     , idle_timeout(options.idle_timeout.value_or(std::chrono::milliseconds::zero()))
+    , keep_alive(options.keep_alive)
     , handshake_timeout(options.handshake_timeout)
     , tokens(options.tokens ? options.tokens->store_ : nullptr)
 {
@@ -93,6 +94,10 @@ configuration::configuration(tls::config cfg, role value, const transport_option
         && (options.idle_timeout->count() <= 0 || *options.idle_timeout > std::chrono::hours(24 * 365)))
     {
         throw std::invalid_argument("invalid QUIC idle timeout");
+    }
+    if (options.keep_alive && (options.keep_alive->count() <= 0 || *options.keep_alive > std::chrono::hours(24 * 365)))
+    {
+        throw std::invalid_argument("invalid QUIC keep-alive period");
     }
     if (options.handshake_timeout && options.handshake_timeout->count() <= 0)
     {
@@ -299,6 +304,10 @@ void endpoint::close()
         {
             (*p)->clear();
         }
+    }
+    for (const auto& p : extra_ports)
+    {
+        p->clear();
     }
     for (const auto& [id, p] : path_sockets)
     {
@@ -978,12 +987,13 @@ void endpoint::dispatch(
                 {
                     wire::integer(response, 4, version);
                 }
-                send(peer, std::move(response), nullptr, false, false, {}, 0, arrival);
+                send(peer, std::move(response), reply_port(ingress), false, false, {}, 0, arrival);
                 return;
             }
             if (h.type == kind::application && packet.size() > 21)
             {
-                stateless_reset(id, packet.size(), peer, *port, arrival);
+                auto* via = reply_port(ingress);
+                stateless_reset(id, packet.size(), peer, via ? *via : *port, arrival);
                 return;
             }
             if (h.type != kind::initial || received < 1200)
@@ -1094,7 +1104,7 @@ void endpoint::dispatch(
             const auto admission = admit(source, validated, unspent_token, new_token_expires.value_or(stamp{}));
             if (admission == admission::refuse)
             {
-                refuse(h, peer, arrival);
+                refuse(h, peer, arrival, reply_port(ingress));
                 return;
             }
             if (!validated && (config->retry || admission == admission::retry))
@@ -1108,7 +1118,7 @@ void endpoint::dispatch(
                 auto response = wire::prefix(kind::retry, h.version, h.source, scid);
                 wire::append(response, tls::detail::ticket_keys_access::seal(*retry_keys, contents));
                 wire::append(response, wire::retry_tag(h.version, id, response));
-                send(peer, std::move(response), nullptr, false, false, {}, 0, arrival);
+                send(peer, std::move(response), reply_port(ingress), false, false, {}, 0, arrival);
                 return;
             }
             if (!new_token_expires && !authentic())
@@ -1117,6 +1127,10 @@ void endpoint::dispatch(
             }
             c = host->make_connection(shared_from_this());
             c->peer = peer;
+            if (reply_port(ingress))
+            {
+                c->home_port = ingress;
+            }
             if (arrival)
             {
                 c->local_source.local_address = arrival->local_address;
@@ -1273,7 +1287,12 @@ endpoint::admission endpoint::admit(
     return admission::start;
 }
 
-void endpoint::refuse(const wire::header& h, const udp::endpoint& peer, const udp::packet_info* arrival)
+void endpoint::refuse(
+    const wire::header& h,
+    const udp::endpoint& peer,
+    const udp::packet_info* arrival,
+    local_port* via
+)
 {
     // A stateless Initial with CONNECTION_CLOSE(CONNECTION_REFUSED) (RFC 9000, Section 5.2.2) lets a client fail at
     // once instead of retrying until its handshake times out. It is smaller than the 1200-byte datagram it answers.
@@ -1284,7 +1303,7 @@ void endpoint::refuse(const wire::header& h, const udp::endpoint& peer, const ud
     wire::varint(header, 4 + payload.size() + 16);
     wire::integer(header, 4, 0);
     auto keys = wire::protection::initial(h.version, h.destination, true, crypto::direction::encrypt);
-    send(peer, keys.seal(std::move(header), payload, 0), nullptr, false, false, {}, 0, arrival);
+    send(peer, keys.seal(std::move(header), payload, 0), via, false, false, {}, 0, arrival);
 }
 
 void endpoint::handshake_complete(const std::shared_ptr<connection_state>& c)

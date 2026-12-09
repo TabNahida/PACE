@@ -365,6 +365,7 @@ void connection_state::activate_path()
     if (server())
     {
         using_preferred_port = owner->preferred_port && owner->preferred_port == p->socket;
+        home_port = using_preferred_port || p->socket == owner->port ? nullptr : p->socket;
     }
     else if (p->socket != owner->port)
     {

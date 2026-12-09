@@ -1600,6 +1600,31 @@ stamp connection_state::idle_deadline() const
     return idle_since + std::max(std::chrono::duration_cast<micros>(std::chrono::milliseconds(timeout)), 3 * longest);
 }
 
+stamp connection_state::keep_alive_deadline() const
+{
+    const auto& period = owner->config->keep_alive;
+    if (!period || keep_alive_sent || !connected || closing || !open)
+    {
+        return never;
+    }
+    auto interval = std::chrono::duration_cast<micros>(*period);
+    auto timeout = local.idle ? local.idle : remote.idle;
+    if (remote.idle)
+    {
+        timeout = std::min(timeout, remote.idle);
+    }
+    if (timeout)
+    {
+        // At least twice per idle timeout, so that one PING and its acknowledgement fit in it.
+        interval = std::min(interval, std::chrono::duration_cast<micros>(std::chrono::milliseconds(timeout)) / 2);
+    }
+    if (interval >= never - last_received)
+    {
+        return never;
+    }
+    return last_received + interval;
+}
+
 stamp connection_state::ack_deadline() const
 {
     // The oldest ack-eliciting packet that awaits an acknowledgment, on a path whose writer is not waiting (its packets
@@ -1671,6 +1696,7 @@ void connection_state::refresh()
     auto when = std::min(
         {idle_deadline(),
          ack_deadline(),
+         keep_alive_deadline(),
          validation_deadline(),
          connected ? never : handshake_deadline,
          ecn_deadline,
@@ -1855,6 +1881,11 @@ void connection_state::timeout()
     if (now >= ack_deadline())
     {
         throw unacknowledged("QUIC peer acknowledged nothing");
+    }
+    if (now >= keep_alive_deadline())
+    {
+        keep_alive_sent = true;
+        enqueue(kind::application, wire::encode(wire::ping_frame{}));
     }
     if (!connected && now >= handshake_deadline)
     {

@@ -140,6 +140,7 @@ struct configuration
     std::optional<trace::qlog> log_destination;
     // Zero advertises no idle timeout.
     std::chrono::milliseconds idle_timeout;
+    std::optional<std::chrono::milliseconds> keep_alive;
     std::optional<std::chrono::milliseconds> handshake_timeout;
     // Null keeps no address-validation tokens.
     std::shared_ptr<token_store> tokens;
@@ -842,6 +843,8 @@ struct endpoint : std::enable_shared_from_this<endpoint>
     path_binding (*make_path)();
     // The ports the connections use; the host owns their sockets. `port` is the first one and the server's port.
     port_ref port, alternate, draining_socket, preferred_port;
+    // A server's further ports (listener_base::add_port): they accept new handshakes like `port`.
+    std::vector<port_ref> extra_ports;
     std::map<std::uint32_t, port_ref> path_sockets;
     wire::preferred_address advertised;
     std::map<buffer, std::weak_ptr<connection_state>, cid_less> routes;
@@ -904,7 +907,14 @@ struct endpoint : std::enable_shared_from_this<endpoint>
     {
         const auto same_port = [&](const port_ref& p) { return p.get() == &s; };
         return same_port(port) || same_port(preferred_port) || same_port(draining_socket) || same_port(alternate)
-               || std::ranges::any_of(path_sockets, [&](const auto& entry) { return same_port(entry.second); });
+               || std::ranges::any_of(path_sockets, [&](const auto& entry) { return same_port(entry.second); })
+               || std::ranges::any_of(extra_ports, same_port);
+    }
+
+    // The port a stateless reply to a datagram that arrived on `ingress` leaves from: null for `port`.
+    local_port* reply_port(const port_ref& ingress) const
+    {
+        return std::ranges::find(extra_ports, ingress) != extra_ports.end() ? ingress.get() : nullptr;
     }
 
     bool retires(const local_port& s) const
@@ -980,7 +990,7 @@ struct endpoint : std::enable_shared_from_this<endpoint>
     // and its expiry: the token is spent only if the handshake is admitted, and if it can no longer be spent the
     // client is unvalidated after all, and `validated` is cleared.
     admission admit(const std::string& source, bool& validated, bytes new_token = {}, stamp new_token_expires = {});
-    void refuse(const wire::header&, const udp::endpoint&, const udp::packet_info*);
+    void refuse(const wire::header&, const udp::endpoint&, const udp::packet_info*, local_port* via = nullptr);
     void handshake_complete(const std::shared_ptr<connection_state>&);
     buffer cid();
     buffer new_token(const udp::endpoint&, std::uint32_t version);
@@ -1100,15 +1110,23 @@ struct connection_state
     void extra_event(std::uint32_t, std::string_view);
 
     bool using_preferred_port{};
+    // A server connection whose active path uses one of the endpoint's extra ports (listener_base::add_port).
+    port_ref home_port;
 
     const port_ref& primary_port() const
     {
-        return using_preferred_port && owner->preferred_port ? owner->preferred_port : owner->port;
+        if (using_preferred_port && owner->preferred_port)
+        {
+            return owner->preferred_port;
+        }
+        return home_port ? home_port : owner->port;
     }
 
     const udp::packet_info* primary_source(const port_ref& socket) const
     {
-        return !local_source.local_address.empty() && socket == owner->port ? &local_source : nullptr;
+        return !local_source.local_address.empty() && (socket == owner->port || (home_port && socket == home_port))
+                   ? &local_source
+                   : nullptr;
     }
 
     bool active(path_view r) const
@@ -1336,6 +1354,10 @@ struct connection_state
     // When the peer's last packet was processed, and when one of ours was last newly acknowledged.
     stamp last_received{}, last_acknowledged{};
     stamp validation_deadline() const;
+    // When to send a keep-alive PING (transport_options::keep_alive): a keep-alive period after the peer's last
+    // packet, once per such silence. Never without keep-alive, before the handshake completes or while closing.
+    stamp keep_alive_deadline() const;
+    bool keep_alive_sent{};
     // A server bounds each handshake from its first Initial (transport_options::handshake_timeout).
     stamp handshake_deadline = never;
     // The address group a server admits this client's handshake under (see endpoint::admit).

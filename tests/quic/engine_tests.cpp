@@ -7609,3 +7609,140 @@ TEST_CASE("QUIC stream reset_at delivers the reliable bytes, then the peer reads
         }
     );
 }
+
+TEST_CASE("a QUIC listener runs new handshakes on every port added with add_port")
+{
+    settings config;
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            quic::listener server(io, {"127.0.0.1", 0}, config.server, config.server_transport);
+            const auto first = server.local_endpoint();
+            const auto second = server.add_port({"127.0.0.1", 0});
+            const auto third = server.add_port({"127.0.0.1", 0});
+            REQUIRE(second.port != first.port);
+            REQUIRE(third.port != second.port);
+            CHECK(server.local_endpoint().port == first.port);
+            for (const auto& target : {first, second, third, second})
+            {
+                CAPTURE(target.port);
+                quic::connection client(io, config.client, config.client_transport);
+                co_await client.connect(target, "localhost");
+                auto peer = co_await server.accept();
+                // The server answers from the port the client's packets arrive on.
+                CHECK(peer.local_endpoint().port == target.port);
+                CHECK(client.remote_endpoint().port == target.port);
+                auto stream = co_await client.open_stream();
+                co_await stream.write_all(pace::as_bytes("ping"));
+                auto echo = co_await peer.accept_stream();
+                CHECK(pace::as_string_view(co_await pace::read_exact(echo, 4)) == "ping");
+                co_await echo.write_all(pace::as_bytes("pong"));
+                CHECK(pace::as_string_view(co_await pace::read_exact(stream, 4)) == "pong");
+                client.close();
+            }
+            server.close();
+        }
+    );
+}
+
+TEST_CASE("a QUIC client hops between the ports a listener added and the server follows")
+{
+    settings config;
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            quic::listener server(io, {"127.0.0.1", 0}, config.server, config.server_transport);
+            const auto first = server.local_endpoint();
+            const auto second = server.add_port({"127.0.0.1", 0});
+            const auto third = server.add_port({"127.0.0.1", 0});
+            quic::connection client(io, config.client, config.client_transport);
+            co_await client.connect(first, "localhost");
+            auto peer = co_await server.accept();
+            auto stream = co_await client.open_stream();
+            co_await stream.write_all(pace::as_bytes("a"));
+            auto echo = co_await peer.accept_stream();
+            CHECK(pace::as_string_view(co_await pace::read_exact(echo, 1)) == "a");
+            for (const auto port : {second.port, third.port, first.port})
+            {
+                CAPTURE(port);
+                const std::vector<std::uint16_t> hop{port};
+                co_await client.hop_ports(hop, 1ms);
+                CHECK(client.remote_endpoint().port == port);
+                co_await stream.write_all(pace::as_bytes("x"));
+                CHECK(pace::as_string_view(co_await pace::read_exact(echo, 1)) == "x");
+                co_await echo.write_all(pace::as_bytes("y"));
+                CHECK(pace::as_string_view(co_await pace::read_exact(stream, 1)) == "y");
+                CHECK(peer.local_endpoint().port == port);
+            }
+        }
+    );
+}
+
+TEST_CASE("add_port is refused on an injected listener")
+{
+    settings config;
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            pace::udp::socket socket(io, {"127.0.0.1", 0});
+            quic::basic_listener<injected_server_policies> server(io, config.server, quic::io::injected::share(socket));
+            CHECK_THROWS_AS((void)server.add_port({"127.0.0.1", 0}), std::logic_error);
+            co_return;
+        }
+    );
+}
+
+TEST_CASE("a pinned QUIC client connects without a peer name when the TLS configuration allows it")
+{
+    settings config;
+    const auto chain = config.server.identity->chain();
+    const auto digest = pace::crypto::spki_sha256(chain.front());
+    std::array<std::byte, 32> pin{};
+    std::ranges::copy(digest, pin.begin());
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            quic::listener server(io, {"127.0.0.1", 0}, config.server, config.server_transport);
+            const auto target = server.local_endpoint();
+            const std::string no_name;
+            auto pinned = config.client;
+            pinned.spki_pin = pin;
+            bool required = false;
+            try
+            {
+                // Without allow_empty_peer_name the name is required, as under CA verification.
+                quic::connection client(io, pinned, config.client_transport);
+                co_await client.connect(target, no_name);
+            }
+            catch (const std::invalid_argument&)
+            {
+                required = true;
+            }
+            CHECK(required);
+            pinned.allow_empty_peer_name = true;
+            {
+                quic::connection client(io, pinned, config.client_transport);
+                co_await client.connect(target, no_name);
+                auto peer = co_await server.accept();
+                CHECK(client.is_open());
+                CHECK(peer.is_open());
+                client.close();
+            }
+            bool rejected = false;
+            try
+            {
+                // The pin still applies.
+                auto wrong = pinned;
+                wrong.spki_pin->front() ^= std::byte{1};
+                quic::connection client(io, wrong, config.client_transport);
+                co_await client.connect(target, no_name);
+            }
+            catch (const std::system_error&)
+            {
+                rejected = true;
+            }
+            CHECK(rejected);
+            server.close();
+        }
+    );
+}

@@ -137,7 +137,7 @@ wait for an in-progress write, including a write waiting for the socket to becom
 Keep the socket at the same address until the endpoint and its pending operations have finished. When supplying
 a custom `injected::send` callback, coordinate its access with any other producer that writes to the same
 underlying transport. An injected port is one socket: `add_path`, `rebind` or `migrate` to another local address
-reports `operation_not_supported`, and `set_preferred_address` throws `std::logic_error`.
+reports `operation_not_supported`, and `set_preferred_address` and `add_port` throw `std::logic_error`.
 [`io::injected`](#packet-transform-packet-io-and-connection-ids) ·
 [Sharing a port in the QUIC tutorial](../../tutorial/13-quic-and-http3.md#share-a-udp-port)
 
@@ -167,7 +167,18 @@ advertise it as its preferred address (RFC 9000 section 9.6) on future handshake
 rejects a wildcard or scoped address with `std::invalid_argument`. A second call, or a call on a listener with an
 injected port, throws `std::logic_error`. A client
 reads the authenticated addresses with `preferred_addresses()`, in local-family preference order, and moves with
-`migrate(connection.local_endpoint(), address)`. Other connections stay on the original port.
+`migrate(connection.local_endpoint(), address)`. Other connections stay on the original port. The preferred port
+takes packets only for connection IDs the server issued: a new client's first Initial sent there is dropped.
+
+To listen on several ports, a range that clients hop across for example, call `listener.add_port(local)` once per
+port. Each binds another UDP socket that feeds the same listener: new clients start their handshakes on any of the
+ports and are accepted like the others, Retry, Version Negotiation and stateless resets answer from the port the
+datagram arrived on, and a connection answers from the port its client's packets arrive on. A client that moves to
+another of the ports with `hop_ports()` or `migrate()` is validated as an ordinary migration, after which the
+server answers from the new port. `add_port` returns the bound address (with the port the system chose for port 0),
+may bind a wildcard address, and can be called any number of times; the sockets close with the listener. It throws
+`std::logic_error` on a listener with an injected port and on one of a listener group, whose port belongs to every
+worker (give each port its own group instead), and `std::system_error` when the bind fails.
 
 Servers automatically validate changes to a client's observed UDP address, including NAT port
 changes. A server can set `active_migration = false` in its transport options before listening. Clients then
@@ -511,7 +522,8 @@ and links its connection IDs across a migration by those few bits. With a `cid::
 the QUIC-LB connection ID as a server-use octet, counted in an encoded length, so an external load balancer still
 decodes the server ID; `rotate` it as usual. Copies of the issuer share its state across the workers.
 
-A group's listener cannot `set_preferred_address` (`std::logic_error`): the port belongs to every worker.
+A group's listener cannot `set_preferred_address` or `add_port` (`std::logic_error`): the port belongs to every
+worker.
 
 Before the workers share the port, the group binds it once without `SO_REUSEPORT`, so a port another socket already
 holds fails with `address_in_use` instead of being shared. A process of the same user can still bind the port
@@ -700,6 +712,7 @@ struct transport_options
     std::uint64_t initial_max_streams_uni = 64;
     std::optional<std::chrono::microseconds> min_ack_delay = std::chrono::milliseconds(1);
     bool request_ack_frequency = false;
+    std::optional<std::chrono::milliseconds> keep_alive{};
 };
 ```
 
@@ -726,6 +739,7 @@ An aggregate: set the fields with designated initializers, in this order, or ass
 | `initial_max_streams_uni` | `std::uint64_t` | 64 | Unidirectional streams the peer may open at first (`initial_max_streams_uni`), as above. At most 2^60 |
 | `min_ack_delay` | `std::optional<std::chrono::microseconds>` | 1 ms | Advertised `min_ack_delay`: the peer may then ask this endpoint to acknowledge more or less often. Empty: not advertised, and ACK_FREQUENCY or IMMEDIATE_ACK from the peer is a `PROTOCOL_VIOLATION`. Positive and at most 25 ms |
 | `request_ack_frequency` | `bool` | `false` | Ask a peer that advertised `min_ack_delay` to acknowledge less often while the congestion window holds many packets; see [Acknowledgement frequency](#acknowledgement-frequency) |
+| `keep_alive` | `std::optional<std::chrono::milliseconds>` | empty: no keep-alive | Once the handshake completes, send a PING whenever nothing has arrived from the peer for this long, so that an idle connection stays open and NAT bindings stay fresh. An unanswered PING is followed by no other until a packet arrives (probe timeouts retransmit it), so the idle timeout still closes a connection whose peer has gone. With an idle timeout (the shorter of both ends'), PINGs go at least every half of it. Positive and at most a year |
 
 ```cpp
 using namespace std::chrono_literals;
@@ -872,8 +886,9 @@ so code that does not depend on the policies can take a `connection_base&`. It i
 
 - `connect(peer, expected_name)` performs the handshake with `peer` and verifies the server certificate
   against `expected_name`, which is independent of the network address. A DNS name is also sent as SNI and must
-  match a DNS subject alternative name; an IPv4 or IPv6 literal must match an IP subject alternative name. An
-  empty name, a name containing NUL and port 0 are rejected. `transport_options::handshake_timeout` and the
+  match a DNS subject alternative name; an IPv4 or IPv6 literal must match an IP subject alternative name. A name
+  containing NUL and port 0 are rejected, and so is an empty name unless the TLS configuration sets
+  `allow_empty_peer_name` with a pin or `verify_peer`, which then authenticates the server alone. `transport_options::handshake_timeout` and the
   enclosing boundary bound the handshake. A connection whose `connect()` failed is closed.
 - `connect_early(peer, expected_name, request)` and `connect_early_batch(peer, expected_name, requests, end)` connect
   like `connect()` and send replay-safe requests in 0-RTT; see [Transport](#transport).
@@ -1051,6 +1066,7 @@ public:
     listener_base& operator=(const listener_base&) = delete;
 
     udp::endpoint set_preferred_address(udp::endpoint local);
+    udp::endpoint add_port(udp::endpoint local);
     udp::endpoint local_endpoint() const;
     io_context& context() const noexcept;
     bool is_open() const noexcept;
@@ -1064,7 +1080,9 @@ The policy-independent part of a listener: a bound UDP socket that accepts QUIC 
 - `set_preferred_address(local)` binds a second, explicitly addressed UDP port and advertises it as the preferred
   address on future handshakes. It returns the bound address. See
   [Connection migration and NAT rebinding](#connection-migration-and-nat-rebinding).
-- `local_endpoint()` returns the bound address, with the port the system chose for port 0.
+- `add_port(local)` binds another UDP socket that feeds this listener, new handshakes included, and returns its
+  address; see [Connection migration and NAT rebinding](#connection-migration-and-nat-rebinding).
+- `local_endpoint()` returns the bound address of the first socket, with the port the system chose for port 0.
 - `is_open()` is false after `close()`, after an engine failure and once the owning context has stopped.
 - `close()` cancels a pending `accept()` and invalidates every connection accepted on this listener. The
   destructor calls it.
@@ -1538,6 +1556,7 @@ once and moves its data to the others.
 |:--|:--|
 | Handshake timeout (`transport_options::handshake_timeout`) | 10 s; empty: no handshake bound of its own |
 | Idle timeout (`transport_options::idle_timeout`) | 30 s; empty: none from this endpoint |
+| Keep-alive (`transport_options::keep_alive`) | Off; at most every half of the idle timeout when set |
 | Path validation (`add_path`, `rebind`, `migrate`, `hop_ports`) | Three probe timeouts |
 | Versions | `{version::v1, version::v2}` |
 | Initial ALPN list | `{"pace-quic"}` |

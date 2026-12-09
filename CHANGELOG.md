@@ -25,6 +25,13 @@
   the handoff passes the mutex, or the signal, on; the context's stop and the destruction of the mutex or event
   resume waiters with `operation_canceled`. The SOCKS5 server's UDP association orders its sends with an
   `async_mutex`.
+- QUIC: `transport_options::keep_alive` sends a PING when nothing has arrived from the peer for that long (at least
+  every half of the idle timeout), keeping idle connections and their NAT bindings open; the idle timeout still closes
+  a connection whose peer has gone. `listener_base::add_port(local)` binds further UDP sockets that feed the same
+  listener, new handshakes included, so a server listens on a port range that clients hop across; a connection
+  answers from the port its client's packets arrive on. (The preferred address of `set_preferred_address` still takes
+  only packets for connection IDs the server issued.) `connection_base::connect()` accepts an empty name when
+  `tls::config::allow_empty_peer_name` lets a pin or `verify_peer` authenticate the server alone.
 - `crypto::digest(hash, message, output)` writes a digest into caller storage, and `hash_context::finish(output)` and
   `reset()` reuse one context for message after message, so a per-packet hash allocates neither a result nor a state.
 - The SOCKS5 server comes apart for inbounds that route sessions themselves. `proxy::accept_request(tcp::stream,

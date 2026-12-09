@@ -1,4 +1,4 @@
-<!-- source-hash: cbbe01ba70f5 -->
+<!-- source-hash: 7e384c706531 -->
 # QUIC
 
 [English](README.md) · [参考](../README.zh.md)
@@ -113,7 +113,7 @@ CUBIC 和 NewReno 按实测的平滑 RTT 计算发送速率，计算时 RTT 的�
 
 端点和未完成操作结束前，保持套接字存活且地址不变。自行提供 `injected::send` 回调时，应用应协调回调与同一底层
 传输上的其他发送方。注入端口只有一个套接字：换用其他本地地址的 `add_path`、`rebind` 或 `migrate` 报告
-`operation_not_supported`，`set_preferred_address` 抛出 `std::logic_error`。
+`operation_not_supported`，`set_preferred_address` 和 `add_port` 抛出 `std::logic_error`。
 [`io::injected`](#包变换包-io-与连接-id) ·
 [QUIC 教程中的端口共享示例](../../tutorial/13-quic-and-http3.zh.md#共用-udp-端口)
 
@@ -139,7 +139,15 @@ auto bound = connection.local_endpoint();
 服务端可调用 `listener.set_preferred_address(local)` 绑定第二个指定地址的 UDP 端口，并在之后的握手中将其通告为
 首选地址（RFC 9000 第 9.6 节）。该函数返回实际绑定的地址；通配地址或带作用域的地址抛出 `std::invalid_argument`，
 第二次调用或在使用注入端口的监听器上调用时抛出 `std::logic_error`。客户端用 `preferred_addresses()` 读取经认证的地址（按本地地址族偏好排序），
-再调用 `migrate(connection.local_endpoint(), address)` 迁移。其他连接仍使用原端口。
+再调用 `migrate(connection.local_endpoint(), address)` 迁移。其他连接仍使用原端口。首选端口只接收服务端已签发的
+连接 ID 的数据包：新客户端发到该端口的首个 Initial 会被丢弃。
+
+要在多个端口上监听（例如客户端在其中跳转的端口范围），对每个端口调用一次 `listener.add_port(local)`。每次调用绑定
+另一个 UDP 套接字，为同一个监听器供数：新客户端可在任一端口上开始握手，并像其他连接一样被接受；Retry、版本协商和
+无状态重置从数据报到达的端口回复；连接从其客户端数据包到达的端口回复。客户端用 `hop_ports()` 或 `migrate()`
+移到另一个端口时，按普通迁移验证，之后服务端从新端口回复。`add_port` 返回绑定的地址（端口为 0 时为系统选定的端口），
+可以绑定通配地址，可调用任意次；这些套接字随监听器一起关闭。在使用注入端口的监听器或监听器组中的监听器上调用时
+抛出 `std::logic_error`（组的端口属于每个工作线程，可改为每个端口使用一个组），绑定失败时抛出 `std::system_error`。
 
 当服务端观察到客户端 UDP 地址变化时，会自动验证新路径，包括 NAT 更换外部端口的情况。
 服务端可在监听前在传输选项中设置 `active_migration = false`。此时客户端调用 `rebind`、`hop_ports`，
@@ -433,7 +441,7 @@ flowchart TD
 连接 ID。使用 `cid::quic_lb` 签发器时，这个八位组作为服务端自用八位组跟在 QUIC-LB 连接 ID 之后，并计入编码的长度，
 所以外部负载均衡器仍能解出服务器 ID；照常调用 `rotate` 即可。签发器的各副本在工作线程之间共享状态。
 
-监听器组中的监听器不能 `set_preferred_address`（`std::logic_error`）：端口属于每个工作线程。
+监听器组中的监听器不能 `set_preferred_address` 或 `add_port`（`std::logic_error`）：端口属于每个工作线程。
 
 在各工作线程共用端口之前，监听器组先不带 `SO_REUSEPORT` 绑定一次该端口，因此已被其他套接字占用的端口会以
 `address_in_use` 失败，而不会被共用。之后同一用户的进程仍可带 `SO_REUSEPORT` 绑定该端口：它会收到部分数据报，
@@ -608,6 +616,7 @@ struct transport_options
     std::uint64_t initial_max_streams_uni = 64;
     std::optional<std::chrono::microseconds> min_ack_delay = std::chrono::milliseconds(1);
     bool request_ack_frequency = false;
+    std::optional<std::chrono::milliseconds> keep_alive{};
 };
 ```
 
@@ -634,6 +643,7 @@ struct transport_options
 | `initial_max_streams_uni` | `std::uint64_t` | 64 | 对端起初可打开的单向流数量（`initial_max_streams_uni`），规则同上。至多 2^60 |
 | `min_ack_delay` | `std::optional<std::chrono::microseconds>` | 1 ms | 通告的 `min_ack_delay`：对端据此可以要求本端更频繁或更稀疏地确认。空：不通告，对端发来 ACK_FREQUENCY 或 IMMEDIATE_ACK 即为 `PROTOCOL_VIOLATION`。须为正且至多 25 ms |
 | `request_ack_frequency` | `bool` | `false` | 拥塞窗口能容纳较多包时，请通告了 `min_ack_delay` 的对端降低确认频率，见[确认频率](#确认频率) |
+| `keep_alive` | `std::optional<std::chrono::milliseconds>` | 空：不保活 | 握手完成后，只要这么久没有收到对端的任何数据包就发送 PING，使空闲连接保持打开、NAT 映射保持新鲜。未得到回应的 PING 之后，直到收到数据包前不再发送新的 PING（由探测超时重传），因此对端消失时空闲超时仍会关闭连接。设置了空闲超时（取两端中较短者）时，PING 至少每半个空闲超时发送一次。须为正且至多一年 |
 
 ```cpp
 using namespace std::chrono_literals;
@@ -769,7 +779,8 @@ public:
 
 - `connect(peer, expected_name)` 与 `peer` 完成握手，并按 `expected_name` 验证服务端证书；该名称与
   网络地址无关。DNS 名称同时作为 SNI 发送，并须匹配证书的 DNS 主题备用名称；IPv4 或 IPv6 字面量须匹配 IP
-  主题备用名称。空名称、含 NUL 的名称和端口 0 会被拒绝。`transport_options::handshake_timeout` 和外层边界限制握手时长。
+  主题备用名称。含 NUL 的名称和端口 0 会被拒绝；空名称同样被拒绝，除非 TLS 配置设置了
+  `allow_empty_peer_name` 并配有证书固定或 `verify_peer`，此时由它们单独认证服务端。`transport_options::handshake_timeout` 和外层边界限制握手时长。
   `connect()` 失败后连接即被关闭。
 - `connect_early(peer, expected_name, request)` 和 `connect_early_batch(peer, expected_name, requests, end)` 像
   `connect()` 一样建立连接，并在 0-RTT 中发送可安全重放的请求，见[传输](#传输)。
@@ -930,6 +941,7 @@ public:
     listener_base& operator=(const listener_base&) = delete;
 
     udp::endpoint set_preferred_address(udp::endpoint local);
+    udp::endpoint add_port(udp::endpoint local);
     udp::endpoint local_endpoint() const;
     io_context& context() const noexcept;
     bool is_open() const noexcept;
@@ -942,7 +954,9 @@ public:
 
 - `set_preferred_address(local)` 绑定第二个指定地址的 UDP 端口，并在之后的握手中将其通告为首选地址，返回绑定的地址。
   见[连接迁移与 NAT rebinding](#连接迁移与-nat-rebinding)。
-- `local_endpoint()` 返回绑定的地址；端口为 0 时返回系统选定的端口。
+- `add_port(local)` 绑定另一个为该监听器供数的 UDP 套接字（包括新的握手），返回其地址；见
+  [连接迁移与 NAT rebinding](#连接迁移与-nat-rebinding)。
+- `local_endpoint()` 返回第一个套接字绑定的地址；端口为 0 时返回系统选定的端口。
 - `close()` 之后、引擎失败之后以及所属 context 停止之后，`is_open()` 为 false。
 - `close()` 取消挂起的 `accept()`，并使该监听器上接受的所有连接失效。析构函数会调用它。
 
@@ -1363,6 +1377,7 @@ task<connection> connect(tls::config settings, udp::endpoint peer, std::string e
 |:--|:--|
 | 握手超时（`transport_options::handshake_timeout`） | 10 秒；为空时握手没有单独的限制 |
 | 空闲超时（`transport_options::idle_timeout`） | 30 秒；为空时本端不设空闲超时 |
+| 保活（`transport_options::keep_alive`） | 关闭；设置时至多每半个空闲超时发送一次 |
 | 路径验证（`add_path`、`rebind`、`migrate`、`hop_ports`） | 三次探测超时 |
 | 版本 | `{version::v1, version::v2}` |
 | 初始 ALPN 列表 | `{"pace-quic"}` |

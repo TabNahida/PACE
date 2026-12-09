@@ -52,6 +52,21 @@ udp::endpoint listener_base::set_preferred_address(udp::endpoint local)
     return bound;
 }
 
+udp::endpoint listener_base::add_port(udp::endpoint local)
+{
+    auto& e = *state_;
+    e.check();
+    if (!engine::binding(*e.port).receive || e.group)
+    {
+        throw std::logic_error("additional UDP port unavailable");
+    }
+    local = canonical(local);
+    auto socket = e.open_port(std::move(local));
+    e.extra_ports.push_back(socket);
+    e.listen_on(socket);
+    return socket->local;
+}
+
 std::vector<udp::endpoint> connection_base::preferred_addresses() const
 {
     state_->check();

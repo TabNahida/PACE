@@ -4,6 +4,7 @@
 #include "quic/driver.hpp"
 #include "quic/transport/engine.hpp"
 #include "quic/transport/workers.hpp"
+#include "tls/configuration.hpp"
 
 namespace pace::quic::detail
 {
@@ -166,7 +167,10 @@ task<void> connection_base::connect(udp::endpoint peer, std::string name)
     }
     try
     {
-        if (!peer.port || name.empty() || name.find('\0') != std::string::npos)
+        // An empty name is allowed only where tls::config::allow_empty_peer_name lets a pin or verify_peer alone
+        // authenticate the server.
+        if (!peer.port || (name.empty() && tls::peer_name_required(state->owner->config->settings))
+            || name.find('\0') != std::string::npos)
         {
             throw std::invalid_argument("invalid QUIC peer");
         }

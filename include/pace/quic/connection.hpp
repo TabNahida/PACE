@@ -193,6 +193,14 @@ struct transport_options
     /// never later than the peer's own max_ack_delay. Probe timeouts then ask for an immediate acknowledgement. Fewer
     /// ACKs cost the peer and the path less but give the sender coarser feedback. Off by default.
     bool request_ack_frequency = false;
+
+    // Keep-alive (added in 1.1).
+    /// Once the handshake completes, send a PING whenever nothing has arrived from the peer for this long, so that an
+    /// idle connection stays open and NAT bindings on the path stay fresh. A PING that goes unanswered is followed by
+    /// no other until a packet arrives; probe timeouts retransmit it, and the idle timeout still closes a connection
+    /// whose peer has gone. With an idle timeout (the shorter of both ends'), PINGs are sent at least every half of
+    /// it. Empty: no keep-alive. Must be positive and at most a year.
+    std::optional<std::chrono::milliseconds> keep_alive{};
 };
 
 /// One QUIC stream of a connection. Move-only; the handle keeps its connection's state alive.
@@ -435,6 +443,13 @@ public:
     /// section 9.6) on future handshakes. Returns the bound address. Throws std::invalid_argument for a wildcard or
     /// scoped address, and std::logic_error on a second call or a listener with an injected port.
     udp::endpoint set_preferred_address(udp::endpoint local);
+    /// Bind another UDP socket that feeds this listener like its first one: new clients may start their handshake
+    /// on it, and a connection answers from the socket its client's packets arrive on, including after the client
+    /// moves to another of the listener's ports (connection_base::hop_ports). Returns the bound address, with the
+    /// port the system chose for port 0. May be called any number of times; the sockets close with the listener.
+    /// Throws std::logic_error on a listener with an injected port or one of a listener group, and std::system_error
+    /// when the bind fails.
+    udp::endpoint add_port(udp::endpoint local);
     /// The bound address, with the port the system chose for port 0.
     [[nodiscard]] udp::endpoint local_endpoint() const;
     /// The io_context that owns the listener.

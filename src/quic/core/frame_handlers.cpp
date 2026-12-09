@@ -72,6 +72,7 @@ void connection_state::frames(kind level, wire::plaintext plain, std::size_t pac
     // not a duplicate, nor one from a tuple that was not admitted.
     idle_since = last_received = now;
     idle_restart = true;
+    keep_alive_sent = false;
     if (route.path_id)
     {
         observe_extra(route, packet_size);

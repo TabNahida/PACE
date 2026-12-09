@@ -1882,3 +1882,57 @@ TEST_CASE("a QUIC connection closes within minutes when a sparse peer acknowledg
         CHECK(e.code() == std::errc::timed_out);
     }
 }
+
+TEST_CASE("QUIC keep-alive PINGs keep an idle connection open past the idle timeout")
+{
+    quic::transport_options idle;
+    idle.idle_timeout = 1s;
+    // Off, shorter than the idle timeout, and longer: then half the idle timeout applies.
+    using period_type = std::optional<std::chrono::milliseconds>;
+    for (const auto period : {period_type{}, period_type{300ms}, period_type{10s}})
+    {
+        CAPTURE(period.value_or(0ms).count());
+        auto keeping = idle;
+        keeping.keep_alive = period;
+        pair test(1, idle, keeping);
+        test.net.record = true;
+        REQUIRE(test.handshake());
+        const auto settled = test.net.sent.size();
+        test.net.run_for(20s);
+        CHECK(test.client->open == period.has_value());
+        CHECK(test.server->open == period.has_value());
+        if (period)
+        {
+            // A PING a keep-alive period after the acknowledgement of the last one; nothing more.
+            const auto pings = std::ranges::count_if(
+                test.net.sent.begin() + static_cast<std::ptrdiff_t>(settled),
+                test.net.sent.end(),
+                [](const datagram& d) { return d.from.address == client_address.address; }
+            );
+            const auto interval = std::min<microseconds>(*period, 500ms);
+            CHECK(pings >= static_cast<std::ptrdiff_t>(20s / (interval + 100ms)));
+            CHECK(pings <= static_cast<std::ptrdiff_t>(20s / interval) + 2);
+        }
+    }
+}
+
+TEST_CASE("QUIC keep-alive does not hold a connection whose peer has gone past the idle timeout")
+{
+    quic::transport_options keeping;
+    keeping.idle_timeout = 1s;
+    keeping.keep_alive = 200ms;
+    pair test(1, keeping, keeping);
+    REQUIRE(test.handshake());
+    test.net.run_for(3s);
+    REQUIRE(test.client->open);
+    test.net.defaults.loss = 1;
+    test.net.run_for(5s);
+    CHECK_FALSE(test.client->open);
+    CHECK_FALSE(test.server->open);
+    for (const auto invalid : {0ms, -1ms})
+    {
+        quic::transport_options bad;
+        bad.keep_alive = invalid;
+        CHECK_THROWS_AS(core::configuration(keys().client, role::client, bad), std::invalid_argument);
+    }
+}

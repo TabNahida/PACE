@@ -960,6 +960,10 @@ void engine::close()
     {
         close_binding(preferred_port);
     }
+    for (const auto& socket : extra_ports)
+    {
+        close_binding(socket);
+    }
     close_binding(port);
     if (alternate)
     {
