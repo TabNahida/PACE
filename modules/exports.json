@@ -22,6 +22,14 @@
           "requires": null
         },
         {
+          "name": "pace::async_event",
+          "requires": null
+        },
+        {
+          "name": "pace::async_mutex",
+          "requires": null
+        },
+        {
           "name": "pace::base64::alphabet",
           "requires": null
         },

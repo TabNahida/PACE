@@ -1,10 +1,10 @@
 #include <pace/runtime/channel.hpp>
+#include <pace/runtime/sync.hpp>
 #include "net/proxy_protocol.hpp"
 #include "proxy/endpoints.hpp"
 #include "proxy/fragment_queue.hpp"
 #include "proxy/server_udp.hpp"
 #include "proxy/stream_access.hpp"
-#include "proxy/turnstile.hpp"
 
 #include <algorithm>
 #include <array>
@@ -146,7 +146,7 @@ struct server_udp_association::state
     std::optional<udp::endpoint> fragment_sender{};
     fragment_queue assembly{};
     // A datagram's fragments leave together.
-    detail::turnstile sending;
+    async_mutex sending;
     // Receives a value once the association has ended.
     channel<int> ended;
 
@@ -446,7 +446,7 @@ task<std::size_t> server_udp_association::send_to(std::span<const std::byte> byt
         cancelled();
     }
     const auto owner = state_;
-    const auto held = co_await owner->sending.acquire();
+    const auto held = co_await owner->sending.scoped_lock();
     if (!owner->open)
     {
         cancelled();

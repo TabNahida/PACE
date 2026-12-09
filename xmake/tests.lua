@@ -92,6 +92,9 @@ if has_config("tests") then
                     end
                 end)
             end
+            if name == "structured" then
+                add_files(path.join(pace_root, "tests/runtime/sync_tests.cpp"))
+            end
             if name == "http_services" then
                 add_files(path.join(pace_root, "tests/gateway/edge_tests.cpp"), path.join(pace_root, "tests/gateway/acceptance_tests.cpp"))
                 add_includedirs(path.join(pace_root, "src"))

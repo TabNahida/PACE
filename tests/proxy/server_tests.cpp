@@ -1,7 +1,6 @@
 // The SOCKS5 server pieces an application routes with itself: accept_request, send_reply and
 // server_udp_association (GitHub issue #50), driven by PACE's own client.
 #include <pace/pace.hpp>
-#include "proxy/turnstile.hpp"
 #include "support/pace_test.hpp"
 
 #include <array>
@@ -765,53 +764,6 @@ TEST_CASE("concurrent sends leave in order and a failing application control str
                     CHECK_FALSE(relay.is_open());
                 }
             );
-        }
-    );
-}
-
-TEST_CASE("the send turnstile admits any number of waiters in order and skips a cancelled one")
-{
-    pace::run(
-        [](io_context& io) -> task<void>
-        {
-            proxy::detail::turnstile gate(io);
-            std::vector<int> order;
-            co_await with_task_group(
-                [&](task_group& group) -> task<void>
-                {
-                    {
-                        auto held = co_await gate.acquire();
-                        for (int i = 0; i < 5; ++i)
-                        {
-                            (void)group.spawn(
-                                [&, i]() -> task<void>
-                                {
-                                    if (i == 2)
-                                    {
-                                        auto waiting = with_deadline(
-                                            deadline::after(5ms),
-                                            [&]() -> task<void>
-                                            {
-                                                auto mine = co_await gate.acquire();
-                                                order.push_back(2);
-                                            }
-                                        );
-                                        CHECK(co_await failure_of(std::move(waiting)) == std::errc::timed_out);
-                                        co_return;
-                                    }
-                                    auto mine = co_await gate.acquire();
-                                    order.push_back(i);
-                                    co_await io.yield();
-                                }
-                            );
-                        }
-                        co_await io.sleep_for(30ms);
-                        CHECK(order.empty());
-                    }
-                }
-            );
-            CHECK(order == std::vector<int>{0, 1, 3, 4});
-            auto free = co_await with_deadline(deadline::after(1s), gate.acquire());
         }
     );
 }

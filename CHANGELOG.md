@@ -14,6 +14,17 @@
   `config::unoffered_signature_schemes` accepts such a CertificateVerify scheme, and `config::verify_validity_period =
   false` lets a pin or `verify_peer` accept a certificate outside its validity period (such as a REALITY
   certificate dated 0001-01-01) while still checking everything else; CA verification always checks validity.
+- `pace::async_mutex` and `pace::async_event` (`<pace/runtime/sync.hpp>`) synchronize coroutines on one
+  `io_context`, which libraries did before with `scheduler_access::schedule` and the promise's token, neither part of
+  the API. `async_mutex` is a FIFO mutex that a task holds across suspensions: `co_await lock()`, `co_await
+  scoped_lock()` for a move-only `async_mutex::guard`, `try_lock()`, and `unlock()`, which hands the mutex to the
+  oldest waiter and queues its resumption on the context, never inline, so no later `lock()` or `try_lock()`
+  overtakes it. `async_event` is an auto-reset event for one waiter: `set()` wakes the pending `wait()` the same way
+  or is remembered for the next one, and a second concurrent `wait()` throws `std::logic_error`. Waiters live in the
+  awaiting frames. One cancelled while it waits throws its token's error and leaves the queue; one cancelled after
+  the handoff passes the mutex, or the signal, on; the context's stop and the destruction of the mutex or event
+  resume waiters with `operation_canceled`. The SOCKS5 server's UDP association orders its sends with an
+  `async_mutex`.
 - The SOCKS5 server comes apart for inbounds that route sessions themselves. `proxy::accept_request(tcp::stream,
   pre_read, auth, options)` (and an `any_stream` overload) negotiates and authenticates, reads the command within the
   handshake bounds and returns a `proxy::server_request`: the control stream, the command, the target exactly as sent,

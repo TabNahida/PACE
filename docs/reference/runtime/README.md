@@ -6,7 +6,8 @@
 
 The runtime module runs PACE's coroutines: lazy tasks, the single-threaded `io_context` reactor with its timers and
 readiness waits, multi-threaded runtimes, the synchronous `pace::run` entry, cancellation, deadlines, structured
-task groups, and channels, snapshots and `on()` between contexts. Every other module builds on it, and it has no third-party dependency.
+task groups, a mutex and an event for tasks on one context, and channels, snapshots and `on()` between contexts.
+Every other module builds on it, and it has no third-party dependency.
 
 | Header | Package config |
 |:--|:--|
@@ -25,6 +26,7 @@ and `import pace;` exports every module.
 | [`runtime`](runtime.md) | `runtime/runtime.hpp` | one context per worker thread |
 | [`run`](run.md) | `runtime/run.hpp`, `runtime/this_context.hpp`, `runtime/blocking.hpp` | `pace::run`, `this_context`, `sleep_for`, `yield`, `blocking_options`, `blocking_call` |
 | [Structured concurrency](structured-concurrency.md) | `runtime/task_group.hpp`, `runtime/operation.hpp`, `runtime/cancellation.hpp` | `task_group`, `join_handle`, `with_task_group`, `with_options`, `with_deadline`, `with_cancellation`, `shield`, `deadline`, `cancellation_source`, `cancellation_token` |
+| [Synchronization](sync.md) | `runtime/sync.hpp` | `async_mutex`, `async_mutex::guard`, `async_event`: a FIFO mutex and an auto-reset event for tasks on one context |
 | [Cross-context communication](cross-context.md) | `runtime/channel.hpp`, `runtime/snapshot.hpp`, `runtime/on.hpp` | `channel`, `overflow_policy`, `send_status`, `snapshot`, `on` |
 | [I/O backends](io-backends.md) | `runtime/io_backend.hpp` | `io_backend`, `to_string(io_backend)`, `PACE_IO_BACKEND` |
 | [Handles and signals](handles-and-signals.md) | `runtime/io_context.hpp`, `runtime/file_watch.hpp`, `runtime/signal.hpp` | readiness on pipes, terminals and TUN devices; Windows `wait_handle`; `file_watch`, `directory_watch`; `process_signal`, `signal_set`, `wait_for_signal`, `deliver_signal`, `to_string(process_signal)` |
@@ -151,8 +153,9 @@ running until it is stopped, and a context cannot be restarted.
 
 - **Tasks are lazy and consumed once.** Creating a task runs nothing; awaiting or spawning it consumes it. Tasks and
   join handles are awaited as rvalues: `co_await std::move(work)`.
-- **Awaiters are awaited at once.** `sleep_for`, `yield`, the readiness waits and `channel::send` return opaque,
-  `[[nodiscard]]` awaiters: `co_await` the returned object immediately, on its context.
+- **Awaiters are awaited at once.** `sleep_for`, `yield`, the readiness waits, `channel::send`, `async_mutex::lock`
+  and `async_event::wait` return opaque, `[[nodiscard]]` awaiters: `co_await` the returned object immediately, on
+  its context.
 - **Value parameters are owned by the frame; references are not.** Arguments passed by value become part of the
   coroutine frame. References, pointers, spans and string views do not keep their objects alive. Prefer named
   coroutine functions with value parameters, and pass capturing lambdas to the APIs that own them (`pace::run`,

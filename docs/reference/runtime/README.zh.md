@@ -1,4 +1,4 @@
-<!-- source-hash: fe55a1092aef -->
+<!-- source-hash: 74c17f401446 -->
 # 运行时
 
 [English](README.md) · [参考](../README.zh.md)
@@ -6,7 +6,8 @@
 ## 概述
 
 运行时模块负责运行 PACE 的协程：惰性 task、带定时器和就绪等待的单线程 `io_context` 反应器、多线程 runtime、
-同步入口 `pace::run`、取消、截止时间、结构化任务组，以及 context 之间的 channel、snapshot 和 `on()`。其他所有模块都构建在它之上，
+同步入口 `pace::run`、取消、截止时间、结构化任务组、供一个 context 上的 task 使用的互斥锁和事件，以及 context 之间的
+channel、snapshot 和 `on()`。其他所有模块都构建在它之上，
 它没有第三方依赖。
 
 | 头文件 | 包 config |
@@ -25,6 +26,7 @@
 | [`runtime`](runtime.zh.md) | `runtime/runtime.hpp` | 每个工作线程一个 context |
 | [`run`](run.zh.md) | `runtime/run.hpp`、`runtime/this_context.hpp`、`runtime/blocking.hpp` | `pace::run`、`this_context`、`sleep_for`、`yield`、`blocking_options`、`blocking_call` |
 | [结构化并发](structured-concurrency.zh.md) | `runtime/task_group.hpp`、`runtime/operation.hpp`、`runtime/cancellation.hpp` | `task_group`、`join_handle`、`with_task_group`、`with_options`、`with_deadline`、`with_cancellation`、`shield`、`deadline`、`cancellation_source`、`cancellation_token` |
+| [同步](sync.zh.md) | `runtime/sync.hpp` | `async_mutex`、`async_mutex::guard`、`async_event`：供一个 context 上的 task 使用的 FIFO 互斥锁和自动复位事件 |
 | [跨 context 通信](cross-context.zh.md) | `runtime/channel.hpp`、`runtime/snapshot.hpp`、`runtime/on.hpp` | `channel`、`overflow_policy`、`send_status`、`snapshot`、`on` |
 | [I/O 后端](io-backends.zh.md) | `runtime/io_backend.hpp` | `io_backend`、`to_string(io_backend)`、`PACE_IO_BACKEND` |
 | [句柄与信号](handles-and-signals.zh.md) | `runtime/io_context.hpp`、`runtime/file_watch.hpp`、`runtime/signal.hpp` | 管道、终端与 TUN 设备上的就绪等待；Windows `wait_handle`；`file_watch`、`directory_watch`；`process_signal`、`signal_set`、`wait_for_signal`、`deliver_signal`、`to_string(process_signal)` |
@@ -143,8 +145,8 @@ context 停止期间从根任务逃出的 `operation_canceled` 是预期结果�
 
 - **task 是惰性的，只能消费一次。** 创建 task 不运行任何东西；await 或 spawn 它就消费了它。task 和 join handle
   以右值形式 await：`co_await std::move(work)`。
-- **awaiter 要立即 await。** `sleep_for`、`yield`、就绪等待和 `channel::send` 返回不透明的 `[[nodiscard]]`
-  awaiter：在它所属的 context 上立即 `co_await` 返回的对象。
+- **awaiter 要立即 await。** `sleep_for`、`yield`、就绪等待、`channel::send`、`async_mutex::lock` 和
+  `async_event::wait` 返回不透明的 `[[nodiscard]]` awaiter：在它所属的 context 上立即 `co_await` 返回的对象。
 - **按值参数由协程帧持有，引用则不然。** 按值传入的参数成为协程帧的一部分。引用、指针、span 和 string view
   不会延长其对象的生命周期。请优先使用按值传参的具名协程函数，并把捕获 lambda 交给会持有它们的 API
   （`pace::run`、`with_options`、`task_group::spawn`），而不是自己调用。

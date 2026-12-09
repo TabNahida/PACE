@@ -1,7 +1,7 @@
 #pragma once
 
-// Runtime: tasks, io_context, timers, cancellation, structured concurrency, workers, cross-context tools and the
-// PACE version.
+// Runtime: tasks, io_context, timers, cancellation, structured concurrency, coroutine synchronization, workers,
+// cross-context tools and the PACE version.
 #include <pace/runtime/ascii.hpp>
 #include <pace/runtime/base64.hpp>
 #include <pace/runtime/blocking.hpp>
@@ -18,6 +18,7 @@
 #include <pace/runtime/runtime.hpp>
 #include <pace/runtime/signal.hpp>
 #include <pace/runtime/snapshot.hpp>
+#include <pace/runtime/sync.hpp>
 #include <pace/runtime/task.hpp>
 #include <pace/runtime/task_group.hpp>
 #include <pace/runtime/this_context.hpp>
