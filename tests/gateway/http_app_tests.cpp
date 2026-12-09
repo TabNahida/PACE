@@ -14,9 +14,11 @@
 #include <future>
 #include <iterator>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <span>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -231,6 +233,22 @@ void copy_identity(std::string_view name, const std::filesystem::path& directory
     );
 }
 #endif
+// Echoes what the client sends until it ends, then ends its own side: the session of an owned tunnel.
+task<void> echo_session(h::tunnel client)
+{
+    try
+    {
+        std::array<std::byte, 256> buffer{};
+        while (const auto count = co_await client.read_some(buffer))
+        {
+            co_await client.write_all(std::span(buffer).first(count));
+        }
+        co_await client.shutdown_write();
+    }
+    catch (const std::system_error&) // NOLINT(bugprone-empty-catch): the client went away or the context stopped
+    {
+    }
+}
 } // namespace
 
 TEST_CASE("http::app serves HTTP/1.1 and h2c on a cleartext listener and selects sites by Host")
@@ -297,6 +315,63 @@ TEST_CASE("http::app serves HTTP/1.1 and h2c on a cleartext listener and selects
             require(reply.body == "a" && reply.version == "HTTP/2", "h2c prior knowledge on the same port");
             co_await h2c.close_gracefully();
 #endif
+        }
+    );
+}
+
+TEST_CASE("http::app hands an owned HTTP/1 CONNECT tunnel to a session that outlives its stop")
+{
+    h::app app;
+    app.route(
+        "CONNECT",
+        "/",
+        [](h::request incoming, h::body_reader&, h::body_writer& writer) -> task<void>
+        {
+            require(incoming.form == h::target_form::authority, "CONNECT target form");
+            auto tunnel = co_await writer.accept_tunnel({.status = 200}, h::tunnel_ownership::owned);
+            // The session runs on the handler's context, as a task of its own; the handler returns at once.
+            auto& context = tunnel.context();
+            context.spawn(echo_session(std::move(tunnel)));
+        }
+    );
+    app.listen({"127.0.0.1", 0});
+    pace::run(
+        [&](io_context& io) -> task<void>
+        {
+            std::vector<tcp::endpoint> bound;
+            std::optional<tcp::stream> client;
+            co_await with_task_group(
+                [&](task_group& group) -> task<void>
+                {
+                    auto server = group.spawn(app.serve(
+                        {.on_listening = [&](std::span<const tcp::endpoint> endpoints)
+                         { bound.assign(endpoints.begin(), endpoints.end()); }}
+                    ));
+                    while (bound.empty())
+                    {
+                        co_await io.sleep_for(1ms);
+                    }
+                    client.emplace(co_await tcp::connect(bound[0]));
+                    const std::string head = "CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n";
+                    co_await write(*client, head);
+                    std::string answer;
+                    while (!answer.ends_with("\r\n\r\n"))
+                    {
+                        answer += as_string_view(co_await read_exact(*client, 1));
+                    }
+                    require(answer.starts_with("HTTP/1.1 200"), "CONNECT accepted");
+                    co_await write(*client, "ping");
+                    require(as_string_view(co_await read_exact(*client, 4)) == "ping", "session before the stop");
+                    // A graceful stop neither drains nor closes the owned connection.
+                    app.stop();
+                    co_await std::move(server);
+                }
+            );
+            co_await write(*client, "late");
+            require(as_string_view(co_await read_exact(*client, 4)) == "late", "session after the stop");
+            co_await client->shutdown_write();
+            std::array<std::byte, 1> byte{};
+            require(co_await client->read_some(byte) == 0, "session ended its side");
         }
     );
 }

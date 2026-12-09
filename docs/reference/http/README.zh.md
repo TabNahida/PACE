@@ -1,4 +1,4 @@
-<!-- source-hash: 4c998eecb83a -->
+<!-- source-hash: 032f0e119847 -->
 # HTTP 消息与处理器
 
 [English](README.md) · [参考](../README.zh.md)
@@ -375,22 +375,35 @@ enum class tunnel_ownership { borrowed, owned };
 来自 `body_writer::accept_tunnel` 或 `takeover` 的隧道持有什么。
 
 - `borrowed`：隧道引用服务器保留的连接，在处理器返回前有效，因此处理器要等待整个隧道会话结束。适用于 HTTP/1、HTTP/2 和 HTTP/3。
-- `owned`：仅 HTTP/1。隧道取得传输（TCP 或 TLS）以及服务器在请求头之后已读入的字节。处理器返回时，服务器的连接 task 结束但不关闭传输；隧道在应用关闭或销毁它之前一直可用，例如交给应用自己的 `task_group` 中的 task。此后连接完全属于应用：不再计入监听器的 `max_connections`，优雅停止不会排空它，强制停止或取消服务器也不会关闭它，服务器的各项超时也不再适用。处理器返回之前，隧道与处理器同命运，强制停止仍会取消处理器。须在隧道的 context 之前销毁隧道。
+- `owned`：仅 HTTP/1。隧道取得传输（TCP 或 TLS）以及服务器在请求头之后已读入的字节。处理器返回时，服务器的连接 task 结束但不关闭传输；隧道在应用关闭或销毁它之前一直可用。此后连接完全属于应用：不再计入监听器的 `max_connections`，优雅停止不会排空它，取消服务器也不会关闭它，服务器的各项超时也不再适用。处理器返回之前，隧道与处理器同命运，强制停止仍会取消处理器。
+
+与所有套接字一样，owned 隧道留在取得它的处理器所在的 context 上：请在该 context 上用 `tunnel.context().spawn(…)` 运行其会话，而不要放进另一个 context 的 `task_group`（从其他 context 向任务组 spawn 会抛出 `std::logic_error`）。在 context 上 spawn 的 task 是根 task：它一直运行到结束或 context 停止，停止 context 会取消它。`http::app::serve` 在调用方的 context 上运行处理器，因此其隧道比 `app.stop()` 活得更久；`http::app::run` 在它创建的工作 context 上运行处理器，因此在停止结束、`run` 停止工作 context 时这些隧道被取消，并随之销毁。根 task 抛出取消以外的异常会停止其 context，所以会话要捕获它不预期的异常。
+
+销毁或关闭隧道是中止式的：在 TLS 上，未调用 `shutdown_write()` 就丢弃隧道，连接结束时不会发送 `close_notify` 警报。
 
 ```cpp
 #include <pace/http.hpp>
 #include <pace/runtime.hpp>
 
-// A CONNECT handler that hands the client's connection to a task that outlives it.
+#include <system_error>
+
+// The session of a CONNECT, after its handler has returned.
 pace::task<void> relay_later(pace::http::tunnel client)
 {
-    co_await pace::write(client, "hello\n");
-    co_await client.shutdown_write();
+    try
+    {
+        co_await pace::write(client, "hello\n");
+        co_await client.shutdown_write();
+    }
+    catch (const std::system_error&) // NOLINT(bugprone-empty-catch): the client went away or the context stopped
+    {
+    }
 }
 
-pace::task<void> accept(
-    pace::task_group& sessions,
+// A streaming CONNECT handler that hands the client's connection to a task of its own and returns.
+pace::task<void> open_session(
     pace::http::request incoming,
+    pace::http::body_reader&,
     pace::http::body_writer& writer
 )
 {
@@ -400,12 +413,15 @@ pace::task<void> accept(
         co_return;
     }
     auto client = co_await writer.accept_tunnel({.status = 200}, pace::http::tunnel_ownership::owned);
-    (void)sessions.spawn(relay_later(std::move(client)));
+    auto& context = client.context();
+    context.spawn(relay_later(std::move(client)));
 }
 
 int main()
 {
-    return 0; // Serve accept() from a streaming route that captures a task_group outliving the server.
+    pace::http::router routes;
+    routes.add("CONNECT", "/", open_session); // Pass routes to http1::serve or an http::app.
+    return 0;
 }
 ```
 

@@ -419,10 +419,13 @@ To keep the connection after the handler returns, pass `http::tunnel_ownership::
 `co_await writer.takeover(http::tunnel_ownership::owned)`. The tunnel then owns the TCP or TLS transport and the
 bytes the parser had read past the request head, and the server's connection task, and with it
 `serve_connection` or the listener's connection, ends when the handler returns, without closing the transport.
-The application relays the tunnel in a task of its own, so a forward proxy can hand each session to its router.
-An owned connection is no longer the server's: it does not count toward an `http::app` listener's
-`max_connections`, a graceful stop does not drain it, cancelling the server does not close it once the handler
-has returned, and the server's timeouts no longer apply. The same calls on HTTP/2 and HTTP/3 fail with
+The application relays the tunnel in a task of its own on the handler's context, started with
+`tunnel.context().spawn(…)`, so a forward proxy can hand each session to its router. An owned connection is no
+longer the server's: it does not count toward an `http::app` listener's `max_connections`, a graceful stop does
+not drain it, cancelling the server does not close it once the handler has returned, and the server's timeouts
+no longer apply. It still lives on its context: when `http::app::run` stops its worker contexts, the sessions on
+them are cancelled. Over TLS, end a session with `shutdown_write()` before dropping the tunnel, or the client
+gets no `close_notify`. The same calls on HTTP/2 and HTTP/3 fail with
 `std::logic_error`. [Tunnel ownership](../http/README.md#tunnel_ownership)
 
 `request.connection` supplies the peer and listener addresses, TLS server name when available, and trusted

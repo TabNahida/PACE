@@ -454,26 +454,45 @@ What a tunnel from `body_writer::accept_tunnel` or `takeover` holds.
   the handler awaits the whole tunnel session. HTTP/1, HTTP/2 and HTTP/3.
 - `owned`: HTTP/1 only. The tunnel takes the transport (TCP or TLS) and the bytes the server had read past the
   request head. When the handler returns, the server's connection task ends without closing the transport, and
-  the tunnel stays usable until the application closes or destroys it, for example in a task of its own
-  `task_group`. From then on the connection is the application's alone: it no longer counts toward a listener's
-  `max_connections`, a graceful stop does not drain it, a forced stop or the cancellation of the server does not
-  close it, and the server's timeouts do not apply to it. Until the handler returns, the tunnel shares the fate of
-  the handler, which a forced stop still cancels. Destroy the tunnel before its context.
+  the tunnel stays usable until the application closes or destroys it. From then on the connection is the
+  application's alone: it no longer counts toward a listener's `max_connections`, a graceful stop does not drain
+  it, cancelling the server does not close it, and the server's timeouts do not apply to it. Until the handler
+  returns, the tunnel shares the fate of the handler, which a forced stop still cancels.
+
+An owned tunnel stays on the context of the handler that took it, like every socket: run its session there, with
+`tunnel.context().spawn(…)`, not in a `task_group` of another context (spawning into a group from another context
+throws `std::logic_error`). A task spawned on the context is a root task: it runs until it ends or the context
+stops, and stopping the context cancels it. `http::app::serve` runs handlers on the calling context, so its
+tunnels outlive `app.stop()`; `http::app::run` runs them on worker contexts it creates, so they are cancelled
+when `run` stops its workers at the end of a stop, and destroyed with them. A root task's exception other than
+cancellation stops its context, so the session catches what it does not expect.
+
+Destroying or closing a tunnel is abortive: over TLS, a tunnel dropped without `shutdown_write()` ends the
+connection without a `close_notify` alert.
 
 ```cpp
 #include <pace/http.hpp>
 #include <pace/runtime.hpp>
 
-// A CONNECT handler that hands the client's connection to a task that outlives it.
+#include <system_error>
+
+// The session of a CONNECT, after its handler has returned.
 pace::task<void> relay_later(pace::http::tunnel client)
 {
-    co_await pace::write(client, "hello\n");
-    co_await client.shutdown_write();
+    try
+    {
+        co_await pace::write(client, "hello\n");
+        co_await client.shutdown_write();
+    }
+    catch (const std::system_error&) // NOLINT(bugprone-empty-catch): the client went away or the context stopped
+    {
+    }
 }
 
-pace::task<void> accept(
-    pace::task_group& sessions,
+// A streaming CONNECT handler that hands the client's connection to a task of its own and returns.
+pace::task<void> open_session(
     pace::http::request incoming,
+    pace::http::body_reader&,
     pace::http::body_writer& writer
 )
 {
@@ -483,12 +502,15 @@ pace::task<void> accept(
         co_return;
     }
     auto client = co_await writer.accept_tunnel({.status = 200}, pace::http::tunnel_ownership::owned);
-    (void)sessions.spawn(relay_later(std::move(client)));
+    auto& context = client.context();
+    context.spawn(relay_later(std::move(client)));
 }
 
 int main()
 {
-    return 0; // Serve accept() from a streaming route that captures a task_group outliving the server.
+    pace::http::router routes;
+    routes.add("CONNECT", "/", open_session); // Pass routes to http1::serve or an http::app.
+    return 0;
 }
 ```
 
