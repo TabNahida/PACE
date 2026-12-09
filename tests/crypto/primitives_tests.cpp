@@ -111,7 +111,8 @@ TEST_CASE("digests written to caller storage and reused hash contexts match the 
     {
         CAPTURE(static_cast<int>(algorithm));
         const auto size = hash_size(algorithm);
-        std::array<std::byte, 64> storage{};
+        // One byte more than the largest digest, so the oversized output below stays inside the storage.
+        std::array<std::byte, 65> storage{};
         const auto output = std::span(storage).first(size);
         digest(algorithm, second, output);
         CHECK(std::ranges::equal(output, digest(algorithm, second)));
