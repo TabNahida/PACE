@@ -183,10 +183,12 @@
   over at least the idle timeout (30 s when it is shorter or empty) since its first loss, the connection closes with
   NO_ERROR and its operations fail with `std::errc::timed_out`. Before, such a frame was retransmitted for as long
   as the connection lived. A lossy path retransmits a frame within a round trip or two and does not reach the limit.
-  Likewise a peer that keeps sending packets of its own but acknowledges none of ours closes the connection after
-  ten probe timeouts in a row that it answered with packets but no acknowledgment (at least about 1,000 probe
-  timeouts with the backoff), and at least the same period without a new acknowledgment; a peer that goes quiet is
-  still left to the idle timeout. The close is recorded in qlog with the trigger `unspecified`.
+  Likewise a peer that keeps sending packets of its own but acknowledges none of ours closes the connection once ten
+  probe timeouts since the last new acknowledgment were each followed by packets from the peer (at least about
+  1,000 probe timeouts with the backoff, at most about ten minutes while the peer sends once a minute), and at least
+  the same period has passed without a new acknowledgment; a peer that goes quiet is still left to the idle
+  timeout. The probe timeout's backoff now stops at one minute, so a connection also probes at least once a minute
+  through a long outage. The close is recorded in qlog with the trigger `unspecified`.
 - A QUIC receiver repeats an ACK frame in the ack-eliciting packets it sends anyway, at most every quarter round
   trip, until the peer has acknowledged a packet that carried one (RFC 9000 §13.2.4). Before, an ACK went out once
   when it was due, and when it was lost the peer's probes could go unanswered for many probe timeouts while data

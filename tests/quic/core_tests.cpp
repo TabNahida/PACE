@@ -1812,6 +1812,7 @@ TEST_CASE("very lossy QUIC paths without an idle timeout keep their connections 
         double loss;
         microseconds delay;
     };
+
     for (const auto [loss, delay] : {path{0.4, 50ms}, path{0.6, 20ms}})
     {
         for (std::uint64_t seed = 1; seed <= 4; ++seed)
@@ -1829,5 +1830,55 @@ TEST_CASE("very lossy QUIC paths without an idle timeout keep their connections 
             CHECK(test.client->open);
             CHECK(test.server->open);
         }
+    }
+}
+
+TEST_CASE("a QUIC connection closes within minutes when a sparse peer acknowledges nothing")
+{
+    pair test;
+    REQUIRE(test.handshake());
+    test.net.run_for(1s);
+    // Only the client's small ACK-only packets reach the server, which sends one byte every five seconds and so keeps
+    // the 30 s idle timer running. Probe intervals stop doubling at a minute, so rounds keep coming.
+    test.net.between(client_address, server_address).drop = [](const datagram& d) { return d.bytes.size() > 80; };
+    auto out = open_stream(test.client);
+    REQUIRE(out);
+    const auto data = pattern(5000, 2);
+    REQUIRE(write_some(*out, data, 0, false) == data.size());
+    auto sparse = open_stream(test.server);
+    REQUIRE(sparse);
+    const auto one = pattern(1, 3);
+    const auto start = test.net.now();
+    std::shared_ptr<core::stream_state> in;
+    buffer received;
+    while (test.client->open && test.net.now() - start < 30min)
+    {
+        if (test.server->open)
+        {
+            write_some(*sparse, one, 0, false);
+        }
+        test.net.run_until(
+            [&]
+            {
+                in = in ? in : accept_stream(test.client);
+                if (in && test.client->open)
+                {
+                    read_all(*in, received);
+                }
+                return !test.client->open;
+            },
+            5s
+        );
+    }
+    const auto elapsed = test.net.now() - start;
+    REQUIRE_FALSE(test.client->open);
+    CHECK(elapsed < 10min);
+    try
+    {
+        std::rethrow_exception(test.client->failure);
+    }
+    catch (const std::system_error& e)
+    {
+        CHECK(e.code() == std::errc::timed_out);
     }
 }

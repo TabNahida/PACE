@@ -574,8 +574,8 @@ struct path_recovery
     bool batch_blocked{};
     std::shared_ptr<local_port> output_blocked;
     unsigned backoff{};
-    // Probe timeouts in a row after which the peer sent packets but acknowledged nothing, and when the last one ran
-    // (connection_state::ack_deadline).
+    // Probe timeouts since the last new acknowledgment after which the peer sent packets of its own, and when the last
+    // probe timeout ran (connection_state::ack_deadline).
     unsigned unanswered_probes{};
     stamp last_probe_round{};
     std::unique_ptr<pto_round> pending_pto;
@@ -1326,10 +1326,11 @@ struct connection_state
     std::uint64_t authentication_failures{};
     stamp idle_deadline() const;
     // When to close a connection whose peer keeps sending packets of its own but acknowledges none of ours: once a
-    // path has run unanswered_probe_limit probe timeouts that the peer answered with packets but no acknowledgment
-    // (path_recovery::unanswered_probes), and retransmission_period() has passed since the oldest packet outstanding
-    // or the last new acknowledgment. Never while nothing is outstanding or the writer waits, nor while the peer is
-    // quiet: that is the idle timeout's case, or an outage the application chose to wait out without one.
+    // path has run, since its last new acknowledgment, unanswered_probe_limit probe timeouts that the peer followed
+    // with packets of its own (path_recovery::unanswered_probes; probes into silence neither count nor end the run, and
+    // the backoff keeps rounds at most a minute apart), and retransmission_period() has passed since the oldest packet
+    // outstanding or the last new acknowledgment. Never while nothing is outstanding or the writer waits, nor while the
+    // peer is quiet: that is the idle timeout's case, or an outage the application chose to wait out without one.
     stamp ack_deadline() const;
     static constexpr unsigned unanswered_probe_limit = 10;
     // When the peer's last packet was processed, and when one of ours was last newly acknowledged.

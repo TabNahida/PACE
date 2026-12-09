@@ -1603,8 +1603,8 @@ stamp connection_state::idle_deadline() const
 stamp connection_state::ack_deadline() const
 {
     // The oldest ack-eliciting packet that awaits an acknowledgment, on a path whose writer is not waiting (its packets
-    // have not all left, and those that wait are restamped when they do) and whose last unanswered_probe_limit probe
-    // timeouts each saw the peer send packets after the probe, but no new acknowledgment.
+    // have not all left, and those that wait are restamped when they do) and that has run unanswered_probe_limit
+    // probe timeouts since its last new acknowledgment that the peer followed with packets of its own.
     auto oldest = never;
     const auto consider = [&](const packet_space& s, const path_recovery& r)
     {
@@ -1635,6 +1635,18 @@ stamp connection_state::ack_deadline() const
     return now() - last_received < period / 2 ? std::max(oldest, last_acknowledged) + period : never;
 }
 
+namespace
+{
+// The probe timeout after `backoff` rounds without an acknowledgment: doubled each round, up to a minute (or one probe
+// timeout where that is longer). A peer that has gone is the idle timeout's to give up on; one that comes back after
+// a long outage hears from us within a minute, and the bound on a peer that keeps sending without acknowledging
+// (ack_deadline) counts a round at least every minute.
+micros backed_off(micros pto, unsigned backoff)
+{
+    return std::min(pto * (1U << std::min(backoff, 16U)), std::max(pto, micros(std::chrono::minutes(1))));
+}
+} // namespace
+
 stamp connection_state::validation_deadline() const
 {
     if (pending_pto || (!key(kind::initial).tx && !key(kind::handshake).tx) || server() || confirmed || peer_validated
@@ -1642,15 +1654,14 @@ stamp connection_state::validation_deadline() const
     {
         return never;
     }
-    return std::max({idle_since, spaces[0].last_sent, spaces[1].last_sent})
-           + pto(false) * (1U << std::min(backoff, 16U));
+    return std::max({idle_since, spaces[0].last_sent, spaces[1].last_sent}) + backed_off(pto(false), backoff);
 }
 
 namespace
 {
 stamp probe_time(const packet_space& space, micros pto, unsigned backoff)
 {
-    return space.sent.empty() ? never : space.last_sent + pto * (1U << std::min(backoff, 16U));
+    return space.sent.empty() ? never : space.last_sent + backed_off(pto, backoff);
 }
 } // namespace
 
@@ -1733,7 +1744,7 @@ void connection_state::refresh()
             if (!pending_pto && stalled_since == never && !s.sent.empty()
                 && (level != kind::application || (confirmed && !zero_abandoned)))
             {
-                when = std::min(when, s.last_sent + pto(level == kind::application) * (1U << std::min(backoff, 16U)));
+                when = std::min(when, s.last_sent + backed_off(pto(level == kind::application), backoff));
             }
             const auto tx_level = level == kind::application && !key(level).tx && early_sent ? kind::early : level;
             if (can_send && !output_blocked && key(tx_level).tx
