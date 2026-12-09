@@ -633,6 +633,8 @@ struct basic_credentials
 {
     std::string username{};
     std::string password{};
+
+    [[nodiscard]] bool matches(std::string_view expected_username, std::string_view expected_password) const noexcept;
 };
 
 [[nodiscard]] std::optional<basic_credentials> parse_basic_authorization(std::string_view value);
@@ -646,7 +648,13 @@ and the base64 of `username:password` in the standard alphabet, padded or not. I
 password may contain colons. It returns empty for another scheme and for a malformed value: no colon, invalid
 base64 (see [`base64::decode`](../runtime/README.md#base64encode-base64decode)), more than one token or
 parameters, or a control character in the decoded text. Spaces and tabs around the value are ignored. It never
-throws for bad input, and it compares nothing: check the credentials yourself, preferably in constant time.
+throws for bad input.
+
+`matches(expected_username, expected_password)` checks parsed credentials against an account. It compares both
+fields every time, in time that depends only on their lengths and not on their contents, so a client cannot
+learn a password one byte at a time from response times; `==` stops at the first difference. `Basic Og==`, the
+encoding of `:`, parses to an empty user name and password and so matches an empty account: never check against
+an account that is not configured.
 
 `basic_authorization(username, password)` builds such a value, `Basic ` and the base64 of `username:password`.
 The bytes are sent as given; RFC 7617 recommends UTF-8. A user name containing `:`, or a control character in
@@ -660,7 +668,7 @@ either part, throws `std::invalid_argument`, since the receiver could not recove
 pace::http1::admission require_account(const pace::http1::request_head& head)
 {
     const auto login = pace::http::parse_basic_authorization(head.header("Proxy-Authorization"));
-    if (login && login->username == "user" && login->password == "secret")
+    if (login && login->matches("user", "secret"))
     {
         return pace::http1::admission::accept();
     }

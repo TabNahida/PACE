@@ -1,4 +1,4 @@
-<!-- source-hash: 032f0e119847 -->
+<!-- source-hash: 1cedddb2df04 -->
 # HTTP 消息与处理器
 
 [English](README.md) · [参考](../README.zh.md)
@@ -528,6 +528,8 @@ struct basic_credentials
 {
     std::string username{};
     std::string password{};
+
+    [[nodiscard]] bool matches(std::string_view expected_username, std::string_view expected_password) const noexcept;
 };
 
 [[nodiscard]] std::optional<basic_credentials> parse_basic_authorization(std::string_view value);
@@ -536,7 +538,9 @@ struct basic_credentials
 
 HTTP Basic 认证（RFC 7617），`Authorization` 和 `Proxy-Authorization` 字段都适用。
 
-`parse_basic_authorization(value)` 解析字段值：任意大小写的方案名 `Basic`、一个或多个空格，以及用标准字母表编码的 `username:password` 的 base64（有无填充均可）。它在第一个冒号处拆分，所以密码可以包含冒号。方案不同或值格式错误时返回空：没有冒号、base64 无效（见 [`base64::decode`](../runtime/README.zh.md#base64encode-base64decode)）、多于一个 token 或带参数，或解码后的文本含控制字符。值两端的空格和制表符会被忽略。它不会因错误输入抛出异常，也不做任何比较：凭据请自行检查，最好用恒定时间比较。
+`parse_basic_authorization(value)` 解析字段值：任意大小写的方案名 `Basic`、一个或多个空格，以及用标准字母表编码的 `username:password` 的 base64（有无填充均可）。它在第一个冒号处拆分，所以密码可以包含冒号。方案不同或值格式错误时返回空：没有冒号、base64 无效（见 [`base64::decode`](../runtime/README.zh.md#base64encode-base64decode)）、多于一个 token 或带参数，或解码后的文本含控制字符。值两端的空格和制表符会被忽略。它不会因错误输入抛出异常。
+
+`matches(expected_username, expected_password)` 用账户检查解析出的凭据。它每次都比较两个字段，耗时只取决于长度而不取决于内容，因此客户端无法通过响应时间逐字节试出密码；`==` 则在第一个不同处就停止。`Basic Og==` 即 `:` 的编码，解析结果是空用户名和空密码，因此会匹配空账户：切勿与未配置的账户比较。
 
 `basic_authorization(username, password)` 构造这样的值：`Basic ` 加 `username:password` 的 base64。字节按原样发送；RFC 7617 建议使用 UTF-8。用户名含 `:`，或任一部分含控制字符时抛出 `std::invalid_argument`，因为接收方无法还原它们。
 
@@ -548,7 +552,7 @@ HTTP Basic 认证（RFC 7617），`Authorization` 和 `Proxy-Authorization` 字�
 pace::http1::admission require_account(const pace::http1::request_head& head)
 {
     const auto login = pace::http::parse_basic_authorization(head.header("Proxy-Authorization"));
-    if (login && login->username == "user" && login->password == "secret")
+    if (login && login->matches("user", "secret"))
     {
         return pace::http1::admission::accept();
     }

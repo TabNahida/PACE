@@ -12,6 +12,11 @@ struct basic_credentials
 {
     std::string username{};
     std::string password{};
+
+    /// Whether both fields equal `expected_username` and `expected_password`. Both comparisons always run, in time
+    /// that depends only on the lengths, not on the contents. Empty expectations match "Basic Og==", so never
+    /// compare against an account that is not configured.
+    [[nodiscard]] bool matches(std::string_view expected_username, std::string_view expected_password) const noexcept;
 };
 
 /// The credentials of an Authorization or Proxy-Authorization value that uses the Basic scheme: the scheme name in

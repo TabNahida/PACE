@@ -457,6 +457,16 @@ TEST_CASE("Basic credentials parse and build Authorization values")
         CHECK_MESSAGE(!h::parse_basic_authorization(malformed), malformed);
     }
 
+    // matches() compares both fields.
+    CHECK(parsed->matches("user", "pass"));
+    CHECK_FALSE(parsed->matches("user", "pas"));
+    CHECK_FALSE(parsed->matches("user", "passs"));
+    CHECK_FALSE(parsed->matches("usr", "pass"));
+    CHECK_FALSE(parsed->matches("user", "PASS"));
+    CHECK_FALSE(parsed->matches("", ""));
+    CHECK(h::parse_basic_authorization("Basic Og==")->matches("", ""));
+    CHECK_FALSE(h::parse_basic_authorization("Basic Og==")->matches("user", "pass"));
+
     CHECK(h::basic_authorization("user", "pass") == "Basic dXNlcjpwYXNz");
     CHECK(h::basic_authorization("Aladdin", "open sesame") == "Basic QWxhZGRpbjpvcGVuIHNlc2FtZQ==");
     CHECK(h::basic_authorization("", "") == "Basic Og==");
@@ -478,7 +488,7 @@ TEST_CASE("A forward proxy answers 407 to missing or wrong Proxy-Authorization")
             options.admit = [](const h1::request_head& head)
             {
                 const auto login = h::parse_basic_authorization(head.header("Proxy-Authorization"));
-                if (login && login->username == "user" && login->password == "pass")
+                if (login && login->matches("user", "pass"))
                 {
                     return h1::admission::accept();
                 }

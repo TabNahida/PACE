@@ -3,6 +3,7 @@
 #include <pace/runtime/base64.hpp>
 
 #include <algorithm>
+#include <cstddef>
 #include <stdexcept>
 
 namespace pace::http
@@ -19,7 +20,26 @@ constexpr bool blank(char c) noexcept
 {
     return c == ' ' || c == '\t';
 }
+
+// Nonzero unless `left` equals `right`; reads every byte of `right` whatever the contents.
+std::size_t difference(std::string_view left, std::string_view right) noexcept
+{
+    std::size_t result = left.size() ^ right.size();
+    for (std::size_t i = 0; i < right.size(); ++i)
+    {
+        const auto mine = i < left.size() ? static_cast<unsigned char>(left[i]) : 0U;
+        result |= mine ^ static_cast<unsigned char>(right[i]);
+    }
+    return result;
+}
 } // namespace
+
+bool basic_credentials::matches(std::string_view expected_username, std::string_view expected_password) const noexcept
+{
+    const auto user = difference(username, expected_username);
+    const auto secret = difference(password, expected_password);
+    return (user | secret) == 0;
+}
 
 std::optional<basic_credentials> parse_basic_authorization(std::string_view value)
 {

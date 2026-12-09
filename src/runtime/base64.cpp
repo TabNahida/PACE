@@ -39,23 +39,23 @@ std::string encode(std::span<const std::byte> bytes, alphabet letters, bool pad)
     std::size_t i = 0;
     for (; i + 3 <= bytes.size(); i += 3)
     {
-        const auto bits = std::to_integer<unsigned>(bytes[i]) << 16 | std::to_integer<unsigned>(bytes[i + 1]) << 8
+        const auto bits = std::to_integer<unsigned>(bytes[i]) << 16U | std::to_integer<unsigned>(bytes[i + 1]) << 8U
                           | std::to_integer<unsigned>(bytes[i + 2]);
-        output += table[bits >> 18];
-        output += table[(bits >> 12) & 63U];
-        output += table[(bits >> 6) & 63U];
+        output += table[bits >> 18U];
+        output += table[(bits >> 12U) & 63U];
+        output += table[(bits >> 6U) & 63U];
         output += table[bits & 63U];
     }
     const auto left = bytes.size() - i;
     if (left)
     {
-        const auto bits =
-            std::to_integer<unsigned>(bytes[i]) << 16 | (left > 1 ? std::to_integer<unsigned>(bytes[i + 1]) << 8 : 0U);
-        output += table[bits >> 18];
-        output += table[(bits >> 12) & 63U];
+        const auto bits = std::to_integer<unsigned>(bytes[i]) << 16U
+                          | (left > 1 ? std::to_integer<unsigned>(bytes[i + 1]) << 8U : 0U);
+        output += table[bits >> 18U];
+        output += table[(bits >> 12U) & 63U];
         if (left > 1)
         {
-            output += table[(bits >> 6) & 63U];
+            output += table[(bits >> 6U) & 63U];
         }
         if (pad)
         {
@@ -93,7 +93,7 @@ std::optional<std::vector<std::byte>> decode(std::string_view text, alphabet let
         {
             return std::nullopt;
         }
-        bits = (bits << 6 | value) & 0xffffffU;
+        bits = (bits << 6U | value) & 0xffffffU;
         count += 6;
         if (count >= 8)
         {
