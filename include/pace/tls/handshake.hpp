@@ -262,6 +262,8 @@ private:
     [[nodiscard]] std::string_view server_name() const noexcept;
     [[nodiscard]] bool peer_verified() const noexcept;
     [[nodiscard]] std::uint16_t peer_record_limit() const noexcept;
+    // The largest handshake message, with its header, to buffer from the peer when it starts with `type`.
+    [[nodiscard]] std::size_t peer_message_limit(unsigned type) const noexcept;
     void offer_tls12_fallback();
     // A server takes the ECH frontend that already processed its first ClientHello, and the inner hello it opened,
     // so that ClientHello is decrypted once.

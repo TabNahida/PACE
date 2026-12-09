@@ -400,6 +400,16 @@ struct session::implementation
         }
     }
 
+    // The largest handshake message of `type` to buffer from the peer, as its handshake's state allows.
+    std::size_t message_limit(unsigned type) const noexcept
+    {
+        if (tls12)
+        {
+            return tls12->peer_message_limit(type);
+        }
+        return engine ? tls13().peer_message_limit(type) : wire::handshake_message_limit(type);
+    }
+
     void handshake(bytes payload, buffer& outbound)
     {
         append(partial_handshake, payload);
@@ -422,7 +432,7 @@ struct session::implementation
             }
             const std::size_t size = 4 + (std::size_t{as_uint(pending[1])} << 16)
                                      + (std::size_t{as_uint(pending[2])} << 8) + as_uint(pending[3]);
-            if (size > wire::handshake_message_limit(type))
+            if (size > message_limit(type))
             {
                 reject("TLS handshake message too large");
             }

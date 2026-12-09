@@ -1,4 +1,4 @@
-<!-- source-hash: ceb3744bd30c -->
+<!-- source-hash: 6a34b49313af -->
 # 安全模型
 
 [English](security.md) · [设计说明](README.zh.md)
@@ -50,8 +50,10 @@ PACE 负责收发 TLS、QUIC、HTTP/1.1、HTTP/2、HTTP/3、WebSocket、DNS 和�
 - HTTP/2 和 HTTP/3 校验伪首部、字段名和字段值，并以与 HTTP/1 Host 相同的语法校验 `:authority`；HPACK 与 QPACK 限制动态表、
   解码后大小和被阻塞的流。
 - WebSocket 要求客户端帧加掩码、禁止服务器帧加掩码，校验文本的 UTF-8 和关闭码，并拒绝未协商的保留位与扩展。
-- TLS 拒绝压缩、重新协商、意外的握手后消息以及不带 Extended Master Secret 的 TLS 1.2；ClientHello 或 ServerHello
-  上限为 128 KiB，在它之前不接受其他握手消息，其他握手消息上限为 2 MiB。
+- TLS 拒绝压缩、重新协商、意外的握手后消息以及不带 Extended Master Secret 的 TLS 1.2。在对端的 hello 到达之前，
+  其他握手消息一出现类型即被拒绝，ClientHello 或 ServerHello 上限为 128 KiB。服务端只为它所请求的客户端 Certificate
+  （握手中或握手后）缓冲超过该上限的消息，最多 2 MiB；客户端发来的其他消息上限均为 128 KiB。客户端为服务端的其他
+  握手消息各接受最多 2 MiB。
 - QUIC 丢弃小于 1200 字节的数据报中的客户端 Initial，执行 RFC 9000 的连接 ID 与帧规则，限制 CRYPTO 与乱序 STREAM 数据的
   重组，并检查 Retry 完整性标签。
 - DNS 拒绝超过 65535 字节的消息、压缩指针环以及格式错误的 SVCB 和 HTTPS 参数。
@@ -71,7 +73,7 @@ PACE 负责收发 TLS、QUIC、HTTP/1.1、HTTP/2、HTTP/3、WebSocket、DNS 和�
 | HTTP 客户端 | 最多 8 个信息性响应；头部与请求体限制与服务器相同；连接池中的连接空闲 30 秒后关闭 |
 | WebSocket | 升级请求头 16 KiB；帧 64 KiB；消息 1 MiB；每条消息 1024 个分片；每次 `receive()` 1024 个控制帧 |
 | QUIC | 握手 10 秒；空闲 30 秒（取双方较短者）；双向流与单向流各 64 个；流窗口 256 KiB、连接窗口 4 MiB（自动调整至最多四倍）；4 个活跃连接 ID；每个监听器最多 256 个进行中的握手和 256 个等待 `accept()` 的已完成连接，来自未验证地址的握手达到 64 个后发送 Retry；CRYPTO 数据在 Initial 与 1-RTT 级别 128 KiB、Handshake 级别 2 MiB；每连接 8192 个乱序 STREAM 分片；每条路径 32 个未确认的连接 ID 退役；128 个待发送数据报 |
-| TLS | ClientHello 与 ServerHello 128 KiB；其他握手消息与 transcript 2 MiB；记录明文 16 KiB；连续最多 32 个空记录、兼容性 ChangeCipherSpec 记录或 KeyUpdate；Brotli 压缩证书的解码内存不超过声明大小向上取整到 2 的幂后的两倍再加 3 MiB；单次使用记录最多保存 65536 张早期数据票据，每张最多保存 20 秒 |
+| TLS | ClientHello、ServerHello 以及客户端的其他握手消息 128 KiB（服务端请求的客户端 Certificate 除外）；其他握手消息与 transcript 2 MiB；记录明文 16 KiB；连续最多 32 个空记录、兼容性 ChangeCipherSpec 记录或 KeyUpdate；Brotli 压缩证书的解码内存不超过声明大小向上取整到 2 的幂后的两倍再加 3 MiB；单次使用记录最多保存 65536 张早期数据票据，每张最多保存 20 秒 |
 | SOCKS5 服务器 | 256 个连接；握手 30 秒；问候 257 字节、认证 65539 字节、请求 262 字节；转发空闲 5 分钟；BIND 60 秒；UDP 空闲 120 秒 |
 | CONNECT-UDP（MASQUE）服务器 | 256 个会话（超出回应 503）；建立 30 秒；空闲 120 秒 |
 | CONNECT-IP 服务器 | 256 条隧道（超出回应 503）；DNS 建立 30 秒；空闲 120 秒；等待接收的包 16 个；每个胶囊 256 个条目；每秒 10 个 ICMP 错误 |

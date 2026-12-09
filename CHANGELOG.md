@@ -155,8 +155,11 @@
   bind its own socket (`SO_REUSEPORT`: Linux, macOS, the BSDs) and keeps the first worker where the group would share
   one socket (Windows); `first` keeps the 1.0 behaviour everywhere.
 - A TLS session refuses any handshake message but the peer's hello (a ClientHello on a server, a ServerHello on a
-  client, and again after a HelloRetryRequest) with `unexpected_message` as soon as its type arrives, so a peer that
-  has not authenticated can make it buffer at most the 128 KiB hello limit, not the 2 MiB handshake message limit.
+  client, and again after a HelloRetryRequest) with `unexpected_message` as soon as its type arrives. A TLS 1.2 or
+  TLS 1.3 server then buffers a message above the 128 KiB hello limit, up to 2 MiB, only for a client Certificate it
+  asked for, in the handshake or after it; every other message from a client is refused at its header when it claims
+  more than 128 KiB (`decode_error`). Before, a client that had not authenticated could make a server buffer up to
+  2 MiB, before or after its ClientHello.
 - A client whose fingerprint template sends no `encrypted_client_hello` answers that extension in a
   HelloRetryRequest or EncryptedExtensions with `unsupported_extension` (RFC 8446 §4.2). A client that sent real or
   GREASE ECH handles it as before.

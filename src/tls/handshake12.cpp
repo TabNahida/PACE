@@ -1140,6 +1140,18 @@ std::uint16_t handshake12::peer_record_limit() const noexcept
     return impl_->peer_limit;
 }
 
+std::size_t handshake12::peer_message_limit(unsigned type) const noexcept
+{
+    // A server takes a certificate chain only when it asked for one. Nothing else a client sends comes near the
+    // ClientHello cap, and a client that has not authenticated may make it buffer no more.
+    if (!impl_->client)
+    {
+        return type == 11 && impl_->state == step::client_certificate ? wire::handshake_size_limit
+                                                                      : wire::hello_size_limit;
+    }
+    return wire::handshake_message_limit(type);
+}
+
 bool handshake12::protected_input() const noexcept
 {
     return impl_->read_encrypted;

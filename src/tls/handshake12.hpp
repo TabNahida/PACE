@@ -21,6 +21,8 @@ public:
     bool resumed() const noexcept;
     bool connected() const noexcept;
     std::uint16_t peer_record_limit() const noexcept;
+    // The largest handshake message, with its header, to buffer from the peer when it starts with `type`.
+    std::size_t peer_message_limit(unsigned type) const noexcept;
     bool protected_input() const noexcept;
     bool can_write_before_close(std::size_t records) const noexcept;
     plaintext_record decode(std::span<const std::byte> record);

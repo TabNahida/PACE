@@ -1150,6 +1150,90 @@ private:
 };
 } // namespace
 
+TEST_CASE("a TLS server buffers a large handshake message only for a client certificate it asked for")
+{
+    // Certificate headers that claim almost 2 MiB, or 200 KiB, followed by a few body bytes.
+    const auto huge = pace::test::bytes_of(11, 0x1f, 0xff, 0xf0, 0, 0, 0, 0);
+    const auto large = pace::test::bytes_of(11, 0x03, 0x20, 0x00, 0, 0, 0, 0);
+    const auto plaintext = [](bytes fragment)
+    {
+        auto result = pace::test::bytes_of(22, 3, 3);
+        wire::vector(result, 2, fragment);
+        return result;
+    };
+    const auto encrypted = [](bytes secret, bytes fragment)
+    {
+        auto inner = wire::copy(fragment);
+        inner.push_back(std::byte{22});
+        return raw_record(secret, 0, inner);
+    };
+    const auto asking = [](config sc)
+    {
+        sc.client_auth = client_authentication::request;
+        sc.trust = client_config().trust;
+        return sc;
+    };
+    // TLS 1.2, after a valid ClientHello: the cap applies at the header, unless the server asked for a certificate.
+    for (const auto version : {protocol_version::tls12, protocol_version::automatic})
+    {
+        CAPTURE(static_cast<int>(version));
+        auto cc = client_config();
+        cc.version = protocol_version::tls12;
+        auto sc = server_config();
+        sc.version = version;
+        for (const bool asked : {false, true})
+        {
+            CAPTURE(asked);
+            auto client = session::client(cc, "localhost");
+            auto server = session::server(asked ? asking(sc) : sc);
+            auto input = client.start();
+            wire::append(input, plaintext(asked ? large : huge));
+            const auto alert = alert_of([&] { (void)server.receive(input); });
+            CHECK(alert == (asked ? std::nullopt : std::optional{alert_description::decode_error}));
+        }
+    }
+    // TLS 1.3, under the client's handshake keys.
+    for (const auto version : {protocol_version::tls13, protocol_version::automatic})
+    {
+        CAPTURE(static_cast<int>(version));
+        for (const bool asked : {false, true})
+        {
+            CAPTURE(asked);
+            auto cc = client_config();
+            auto sc = server_config();
+            sc.version = version;
+            cc.tls13_ciphers = sc.tls13_ciphers = {cipher::aes_128_gcm};
+            buffer secret;
+            cc.key_log = [&](std::string_view line)
+            {
+                if (line.starts_with("CLIENT_HANDSHAKE_TRAFFIC_SECRET "))
+                {
+                    secret = pace::test::hex(line.substr(line.rfind(' ') + 1));
+                }
+            };
+            auto client = session::client(cc, "localhost");
+            auto server = session::server(asked ? asking(sc) : sc);
+            (void)client.receive(server.receive(client.start()).outbound);
+            REQUIRE_FALSE(secret.empty());
+            const auto alert = alert_of([&] { (void)server.receive(encrypted(secret, asked ? large : huge)); });
+            CHECK(alert == (asked ? std::nullopt : std::optional{alert_description::decode_error}));
+        }
+    }
+    // After the handshake, without a post-handshake CertificateRequest.
+    {
+        connected_pair pair;
+        CHECK(
+            alert_of([&] { (void)pair.server.receive(encrypted(pair.client_secret, huge)); })
+            == alert_description::decode_error
+        );
+        connected_pair12 pair12;
+        CHECK(
+            alert_of([&] { (void)pair12.server.receive(pair12.from_client->seal(content_type::handshake, huge)); })
+            == alert_description::decode_error
+        );
+    }
+}
+
 TEST_CASE("a TLS 1.2 client accepts a server that acknowledged status_request and sends no CertificateStatus")
 {
     // RFC 6066 section 8: the server "MAY" send CertificateStatus after it returned the extension.
