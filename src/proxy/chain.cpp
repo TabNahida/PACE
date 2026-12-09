@@ -198,10 +198,37 @@ task<stream> connect_hop(
     if (transport.selected_protocol() == "h2")
     {
 #if defined(PACE_HAS_HTTP2) && defined(PACE_HAS_TLS)
+        if (!transport.supports_concurrent_io())
+        {
+            // An HTTP/2 connection reads frames while it writes.
+            throw std::system_error(
+                std::make_error_code(std::errc::operation_not_supported),
+                "HTTP/2 CONNECT needs a transport that allows a concurrent read and write"
+            );
+        }
         auto local = transport.local_endpoint();
         auto peer = transport.remote_endpoint();
-        auto tunnel = co_await with_deadline(expires, h2_connect(std::move(transport), next, login));
-        co_return detail::stream_access::tunnel(std::move(tunnel), std::move(local), std::move(peer));
+        std::optional<http::tunnel> tunnel;
+        try
+        {
+            tunnel.emplace(co_await with_deadline(expires, h2_connect(std::move(transport), next, login)));
+        }
+        catch (const std::system_error& error)
+        {
+            // The HTTP/2 client reports a refused CONNECT as permission_denied, "HTTP/2 CONNECT returned <status>";
+            // report it as the HTTP/1.1 exchange does.
+            const std::string_view message = error.what();
+            const auto status = message.find("returned ");
+            if (error.code() != std::errc::permission_denied || status == std::string_view::npos)
+            {
+                throw;
+            }
+            throw std::system_error(
+                make_error_code(reply::denied),
+                "proxy returned " + std::string(message.substr(status + 9, 3))
+            );
+        }
+        co_return detail::stream_access::tunnel(std::move(*tunnel), std::move(local), std::move(peer));
 #else
         throw std::system_error(
             std::make_error_code(std::errc::operation_not_supported),

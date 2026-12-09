@@ -77,7 +77,15 @@ struct udp_association::state
     any_datagram_transport<address> path;
     address relay;
     std::vector<fragment_queue> assemblies;
-    std::vector<std::byte> buffer{};
+    // Other names of the relay that a path may report replies under: the host name it was resolved from, and its
+    // other addresses.
+    std::vector<address> aliases{};
+
+    [[nodiscard]] bool from_relay(const address& sender) const
+    {
+        return same_peer(sender, relay)
+               || std::ranges::any_of(aliases, [&](const address& alias) { return same_peer(sender, alias); });
+    }
 
     void close() noexcept
     {
@@ -219,9 +227,30 @@ task<udp_association> udp_association::attach(connection control, any_datagram_t
             );
         }
     }
+    // A relay named by a host name is resolved here, so that the association sends to the address its replies come
+    // from: another association reports the numeric source its server wrote. A udp_path resolves the name itself
+    // and reports replies under it.
+    std::vector<address> aliases;
+    if (!numeric(relay.host) && !path.target<udp_path>())
+    {
+        auto host = relay.host;
+        auto resolved = co_await dns::async_resolve(path.context(), std::move(host));
+        if (resolved.addresses.empty())
+        {
+            throw std::system_error(make_error_code(reply::host_unreachable));
+        }
+        aliases.push_back(relay);
+        for (auto& item : resolved.addresses)
+        {
+            aliases.push_back({std::move(item.text), relay.port});
+        }
+        relay = aliases[1];
+    }
     std::vector<connection> controls;
     controls.push_back(std::move(control));
-    co_return udp_association(std::move(controls), false, std::move(path), std::move(relay));
+    udp_association association(std::move(controls), false, std::move(path), std::move(relay));
+    association.state_->aliases = std::move(aliases);
+    co_return association;
 }
 
 task<udp_association> udp_association::attach(
@@ -239,6 +268,12 @@ task<udp_association> udp_association::attach(
     if (wildcard(bound.host))
     {
         bound.host = control.transport.remote_endpoint().address;
+        if (bound.host.empty())
+        {
+            throw std::invalid_argument(
+                "UDP ASSOCIATE relay is a wildcard address; set connection::bound to the SOCKS server's address"
+            );
+        }
     }
     auto addresses = co_await resolve_addresses(std::move(bound.host));
     const bool ipv6 = addresses.front().find(':') != std::string::npos;
@@ -329,27 +364,27 @@ task<datagram> udp_association::receive_from()
     {
         co_return co_await association->receive();
     }
-    // Keep the state, and with it the receive buffer, alive even if the association is moved while suspended.
+    // The frame owns the state and the buffer, so moving the association while this waits is safe.
     const auto owner = state_;
-    if (owner->buffer.empty())
-    {
-        owner->buffer.resize(65536);
-    }
+    constexpr std::size_t capacity = 65536;
+    const auto storage = std::make_unique_for_overwrite<std::byte[]>(capacity);
+    const std::span<std::byte> buffer(storage.get(), capacity);
+    auto& io = owner->path.context();
     for (;;)
     {
-        const auto packet = co_await owner->path.receive_from(owner->buffer);
-        if (packet.truncated || !same_peer(packet.sender, owner->relay))
+        const auto packet = co_await owner->path.receive_from(buffer);
+        if (packet.truncated || !owner->from_relay(packet.sender))
         {
             continue;
         }
         try
         {
             std::vector<std::byte> carried;
-            std::span<const std::byte> wire(owner->buffer.data(), packet.size);
+            std::span<const std::byte> wire = buffer.first(packet.size);
             for (std::size_t i = 0; i < owner->controls.size(); ++i)
             {
                 auto plain = owner->controls[i].transport.unprotect_packet(wire);
-                auto item = owner->assemblies[i].push(*io_, decode_udp(plain));
+                auto item = owner->assemblies[i].push(io, decode_udp(plain));
                 if (!item)
                 {
                     break;
@@ -408,24 +443,27 @@ task<std::size_t> udp_path::send_to(std::span<const std::byte> bytes, address pe
     auto known = std::ranges::find_if(names_, [&](const auto& item) { return item.name == peer; });
     if (known == names_.end())
     {
-        // A bound socket keeps its family; an unbound one picks it on the first send.
-        auto requested = dns::family::any;
-        if (const auto local = socket_.local_endpoint(); local.port != 0)
-        {
-            requested = local.family == address_family::ipv6 ? dns::family::ipv6 : dns::family::ipv4;
-        }
         auto host = peer.host;
-        auto resolved = co_await dns::async_resolve(socket_.context(), std::move(host), requested);
+        auto resolved = co_await dns::async_resolve(socket_.context(), std::move(host));
         if (resolved.addresses.empty())
         {
             throw std::system_error(make_error_code(reply::host_unreachable));
+        }
+        // Prefer an address of the socket's current family. Otherwise the first: a dual-stack IPv6 socket maps an
+        // IPv4 address, and an unbound socket of automatic family switches to IPv6.
+        const auto wanted =
+            socket_.local_endpoint().family == address_family::ipv6 ? dns::family::ipv6 : dns::family::ipv4;
+        auto chosen = std::ranges::find_if(resolved.addresses, [&](const auto& item) { return item.type == wanted; });
+        if (chosen == resolved.addresses.end())
+        {
+            chosen = resolved.addresses.begin();
         }
         constexpr std::size_t remembered = 16;
         if (names_.size() == remembered)
         {
             names_.erase(names_.begin());
         }
-        auto target = udp::endpoint{.address = std::move(resolved.addresses.front().text), .port = peer.port};
+        auto target = udp::endpoint{.address = std::move(chosen->text), .port = peer.port};
         names_.push_back({std::move(peer), std::move(target)});
         known = names_.end() - 1;
     }
@@ -442,7 +480,8 @@ task<received_datagram<address>> udp_path::receive_from(std::span<std::byte> buf
         const auto origin = parse_ip(sender.host);
         for (const auto& item : names_)
         {
-            if (item.endpoint.port == sender.port && parse_ip(item.endpoint.address) == origin)
+            if (origin.family != AF_UNSPEC && item.endpoint.port == sender.port
+                && parse_ip(item.endpoint.address) == origin)
             {
                 sender = item.name;
                 break;

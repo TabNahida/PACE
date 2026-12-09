@@ -92,9 +92,10 @@ task<connection> open(
 
 /// Sends an HTTP/1.1 CONNECT for `target` over `transport`, an established connection to an HTTP proxy (TLS to an
 /// HTTPS proxy is the caller's: pass the tls::stream), with Basic proxy authorization when `login` is set, and
-/// returns the tunnel. A transport whose ALPN selected h2 gets an HTTP/2 CONNECT instead (with the http2 module).
-/// Bytes the proxy sent after the final response head are replayed first. The exchange is bounded by
-/// `options.request_timeout` and 16 KiB of response heads; a status other than 2xx throws
+/// returns the tunnel. A transport whose ALPN selected h2 gets an HTTP/2 CONNECT instead (with the http2 module; a
+/// transport without concurrent I/O then throws std::system_error(operation_not_supported)). Bytes the proxy sent
+/// after the final response head are replayed first. Basic credentials are cleartext unless the transport is TLS. The
+/// exchange is bounded by `options.request_timeout` and 16 KiB of response heads; a status other than 2xx throws
 /// std::system_error(reply::denied), a malformed head std::system_error(protocol_error). Any failure closes the
 /// transport.
 task<stream> http_connect(
@@ -110,16 +111,20 @@ task<stream> http_connect(
 class udp_association
 {
 public:
-    /// Takes an established UDP ASSOCIATE control connection and its first reply.
+    /// Takes an established UDP ASSOCIATE control connection and its first reply. This overload and the next send
+    /// the datagrams from a local socket straight to the relay, outside the control stream even when that runs
+    /// through a tunnel; use attach(connection, path) to route them. A wildcard relay address with a control stream
+    /// whose remote endpoint is unknown throws std::invalid_argument.
     static task<udp_association> attach(connection control);
     /// Uses an already bound socket on the same context, for example the endpoint declared in the request.
     static task<udp_association> attach(connection control, udp::socket socket);
     /// Sends and receives the relay's packets through `path` on the control connection's context: another
     /// association, a udp_path over a socket the caller bound, or an application transport. `control.bound` is the
-    /// relay, passed to `path` as it is, so a host name reaches a path that resolves it remotely; a wildcard host is
-    /// replaced by the control stream's remote endpoint when that is known (a TCP connection), and otherwise throws
-    /// std::invalid_argument: set `control.bound.host` to the server's address first. Only packets whose sender
-    /// equals the relay are accepted. The association owns `path` and closes it when it ends.
+    /// relay. A host name there is resolved on this host (a udp_path resolves it itself), so that sends go to the
+    /// address replies come from; a wildcard host is replaced by the control stream's remote endpoint when that is
+    /// known (a TCP connection), and otherwise throws std::invalid_argument: set `control.bound.host` to the
+    /// server's address first. Only packets whose sender is the relay (by name or address) are accepted. The
+    /// association owns `path` and closes it when it ends.
     static task<udp_association> attach(connection control, any_datagram_transport<address> path);
     ~udp_association();
     udp_association(udp_association&&) noexcept = default;

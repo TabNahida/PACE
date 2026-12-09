@@ -153,7 +153,8 @@ stream::stream(adopt_tag, any_stream transport, std::span<const std::byte> pre_r
         local = socket->local_endpoint();
         peer = socket->remote_endpoint();
     }
-    impl_ = std::make_unique<implementation>(std::move(transport), std::move(local), std::move(peer), true);
+    const bool duplex = transport.supports_concurrent_io();
+    impl_ = std::make_unique<implementation>(std::move(transport), std::move(local), std::move(peer), duplex);
     impl_->pending = as_string_view(pre_read);
 }
 
@@ -450,7 +451,8 @@ task<void> stream::start_proxy_tls(std::string peer, const tls::config* trust, b
         tls::detail::driver::set_client_alpn(secure, {"http/1.1"});
     }
     co_await secure.handshake(std::move(peer));
-    impl_ = std::make_unique<implementation>(std::move(secure), std::move(local), std::move(remote), true);
+    const bool duplex = secure.supports_concurrent_io();
+    impl_ = std::make_unique<implementation>(std::move(secure), std::move(local), std::move(remote), duplex);
     impl_->secure_view = std::make_unique<implementation::tls_view>(std::get<tls::stream>(impl_->socket));
 #else
     (void)peer;

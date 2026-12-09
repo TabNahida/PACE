@@ -40,6 +40,70 @@ address proxy_address(const tcp::endpoint& ep)
     return {ep.address, ep.port};
 }
 
+// A stream from another layer that forwards to TCP, may forbid a read and a write at once, and counts the times
+// they overlapped.
+class half_duplex
+{
+public:
+    half_duplex(tcp::stream inner, bool concurrent)
+        : inner_(std::move(inner))
+        , overlaps_(std::make_shared<std::size_t>(0))
+        , busy_(std::make_shared<std::array<bool, 2>>())
+        , concurrent_(concurrent)
+    {
+    }
+
+    task<std::size_t> read_some(std::span<std::byte> buffer)
+    {
+        const auto busy = busy_;
+        *overlaps_ += (*busy)[1] ? 1 : 0;
+        (*busy)[0] = true;
+        const auto count = co_await inner_.read_some(buffer);
+        (*busy)[0] = false;
+        co_return count;
+    }
+
+    task<void> write_all(std::span<const std::byte> bytes)
+    {
+        const auto busy = busy_;
+        *overlaps_ += (*busy)[0] ? 1 : 0;
+        (*busy)[1] = true;
+        co_await inner_.write_all(bytes);
+        (*busy)[1] = false;
+    }
+
+    task<void> shutdown_write()
+    {
+        return inner_.shutdown_write();
+    }
+
+    void close() noexcept
+    {
+        inner_.close();
+    }
+
+    [[nodiscard]] io_context& context() const noexcept
+    {
+        return inner_.context();
+    }
+
+    [[nodiscard]] bool supports_concurrent_io() const noexcept
+    {
+        return concurrent_;
+    }
+
+    [[nodiscard]] std::shared_ptr<std::size_t> overlaps() const
+    {
+        return overlaps_;
+    }
+
+private:
+    tcp::stream inner_;
+    std::shared_ptr<std::size_t> overlaps_;
+    std::shared_ptr<std::array<bool, 2>> busy_;
+    bool concurrent_;
+};
+
 server_options with_udp(server_options options = {})
 {
     options.allowed_commands = {command::connect, command::udp_associate};
@@ -159,7 +223,8 @@ TEST_CASE("TLS over a SOCKS tunnel opened on a caller's stream survives a cancel
                     auto served = group.spawn(
                         [&]() -> task<void>
                         {
-                            auto server = co_await tls::accept(co_await origin.accept(), security);
+                            auto socket = co_await origin.accept();
+                            auto server = co_await tls::accept(std::move(socket), security);
                             (void)co_await waited.receive();
                             co_await pace::write(server, "after");
                             std::array<std::byte, 1> eof{};
@@ -183,6 +248,44 @@ TEST_CASE("TLS over a SOCKS tunnel opened on a caller's stream survives a cancel
                     CHECK(text_of(co_await pace::read_exact(tunnel.transport, 5)) == "after");
                     tunnel.transport.close();
                     co_await std::move(served);
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
+#endif
+
+#ifdef PACE_HAS_HTTP1
+TEST_CASE("a SOCKS tunnel over a stream without concurrent I/O reports it, so HTTP/1 runs sequentially")
+{
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            auto socks = tcp::listen(io, {"127.0.0.1", 0});
+            auto origin = tcp::listen(io, {"127.0.0.1", 0});
+            auto echo_body = [](http::request request) -> task<http::response>
+            { co_return http::response{.body = request.method + " " + request.body}; };
+            co_await with_task_group(
+                [&](task_group& group) -> task<void>
+                {
+                    (void)group.spawn(serve(socks, server_options{}));
+                    (void)group.spawn(http1::serve(origin, echo_body));
+                    auto socket = co_await tcp::connect(socks.local_endpoint(), {.context = &io});
+                    half_duplex layer(std::move(socket), false);
+                    const auto overlaps = layer.overlaps();
+                    const auto target = proxy_address(origin.local_endpoint());
+                    auto tunnel = co_await open(std::move(layer), command::connect, target);
+                    CHECK_FALSE(tunnel.transport.supports_concurrent_io());
+                    any_stream wrapped(std::move(tunnel.transport));
+                    CHECK_FALSE(wrapped.supports_concurrent_io());
+                    http1::basic_connection<any_stream> client(std::move(wrapped));
+                    const std::string upload(std::size_t{256} * 1024, 'u');
+                    http::request request{.method = "POST", .target = "/", .body = upload};
+                    request.headers.push_back({"Host", "origin"});
+                    const auto response = co_await client.request(request);
+                    CHECK(response.body == "POST " + upload);
+                    CHECK(*overlaps == 0);
                     group.cancel();
                 }
             );
@@ -226,7 +329,8 @@ TEST_CASE("HTTP CONNECT runs over a caller's stream and replays bytes past the r
                     // Over a caller's TCP stream: an interim response, then 200 and tunnel bytes in the same write.
                     (void)group.spawn(answer("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nX: y\r\n\r\nearly"));
                     auto socket = co_await tcp::connect(listener.local_endpoint(), {.context = &io});
-                    auto tunnel = co_await http_connect(std::move(socket), target, credentials{"user", "pass"});
+                    std::optional<credentials> login = credentials{"user", "pass"};
+                    auto tunnel = co_await http_connect(std::move(socket), target, login);
                     CHECK(request.starts_with("CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n"));
                     CHECK(request.find("Proxy-Authorization: Basic dXNlcjpwYXNz\r\n") != std::string::npos);
                     CHECK(text_of(co_await pace::read_exact(tunnel, 5)) == "early");
@@ -240,7 +344,8 @@ TEST_CASE("HTTP CONNECT runs over a caller's stream and replays bytes past the r
                         command::connect,
                         proxy_address(listener.local_endpoint())
                     );
-                    auto through = co_await http_connect(std::move(hop.transport), {"2001:db8::1", 8443});
+                    const address literal{"2001:db8::1", 8443};
+                    auto through = co_await http_connect(std::move(hop.transport), literal);
                     CHECK(request.starts_with("CONNECT [2001:db8::1]:8443 HTTP/1.1\r\n"));
                     CHECK(request.find("Proxy-Authorization") == std::string::npos);
                     CHECK(text_of(co_await pace::read_exact(through, 1)) == "z");
@@ -309,32 +414,77 @@ TEST_CASE("HTTP CONNECT over a caller's TLS stream that selected h2 uses an HTTP
                 {
                     authority = request.target;
                     authorization = request.header("Proxy-Authorization");
+                    if (request.target.starts_with("denied-"))
+                    {
+                        const unsigned status = request.target.starts_with("denied-407") ? 407 : 403;
+                        http::response head{.status = status};
+                        co_await writer.start(std::move(head), 0);
+                        co_return;
+                    }
                     auto tunnel = co_await writer.accept_tunnel();
                     co_await pace::write(tunnel, "via h2");
                     std::array<std::byte, 1> eof{};
                     (void)co_await as_result(tunnel.read_some(eof));
                 }
             );
+            auto secure_dial = [&](bool concurrent) -> task<tls::stream>
+            {
+                auto socket = co_await tcp::connect(listener.local_endpoint(), {.context = &io});
+                half_duplex layer(std::move(socket), concurrent);
+                tls::stream secure(std::move(layer), trust, tls::role::client);
+                co_await secure.handshake("localhost");
+                co_return secure;
+            };
             co_await with_task_group(
                 [&](task_group& group) -> task<void>
                 {
                     (void)group.spawn(
                         [&]() -> task<void>
                         {
-                            auto server = co_await tls::accept(co_await listener.accept(), security);
-                            co_await http2::serve_connection(std::move(server), routes);
+                            for (;;)
+                            {
+                                auto socket = co_await listener.accept();
+                                auto server = co_await tls::accept(std::move(socket), security);
+                                // A client that closes its connection abortively ends it with an error.
+                                (void)group.spawn(as_result(http2::serve_connection(std::move(server), routes)));
+                            }
                         }
                     );
-                    auto socket = co_await tcp::connect(listener.local_endpoint(), {.context = &io});
-                    tls::stream secure(std::move(socket), trust, tls::role::client);
-                    co_await secure.handshake("localhost");
+                    auto secure = co_await secure_dial(true);
                     REQUIRE(secure.selected_protocol() == "h2");
-                    auto tunnel =
-                        co_await http_connect(std::move(secure), {"example.com", 443}, credentials{"user", "pass"});
+                    const address target{"example.com", 443};
+                    std::optional<credentials> login = credentials{"user", "pass"};
+                    auto tunnel = co_await http_connect(std::move(secure), target, login);
                     CHECK(text_of(co_await pace::read_exact(tunnel, 6)) == "via h2");
                     CHECK(authority == "example.com:443");
                     CHECK(authorization == "Basic dXNlcjpwYXNz");
                     tunnel.close();
+
+                    // A refused HTTP/2 CONNECT is reply::denied with the status, as over HTTP/1.1.
+                    for (const std::string host : {"denied-407.example", "denied-403.example"})
+                    {
+                        auto refused = co_await secure_dial(true);
+                        const address denied_target{host, 443};
+                        bool denied = false;
+                        try
+                        {
+                            (void)co_await http_connect(std::move(refused), denied_target);
+                        }
+                        catch (const std::system_error& error)
+                        {
+                            denied =
+                                error.code() == reply::denied
+                                && std::string_view(error.what()).starts_with("proxy returned " + host.substr(7, 3));
+                        }
+                        CHECK(denied);
+                    }
+
+                    // HTTP/2 reads frames while it writes, so it needs a transport with concurrent I/O.
+                    auto sequential = co_await secure_dial(false);
+                    REQUIRE(sequential.selected_protocol() == "h2");
+                    CHECK_FALSE(sequential.supports_concurrent_io());
+                    const auto refused = co_await as_result(http_connect(std::move(sequential), target));
+                    CHECK(refused.error() == std::errc::operation_not_supported);
                     group.cancel();
                 }
             );
@@ -442,24 +592,27 @@ private:
     channel<packet> incoming_;
 };
 
-TEST_CASE("UDP ASSOCIATE runs over a caller's datagram path to a relay named by a host name")
+TEST_CASE("UDP ASSOCIATE runs over a caller's datagram path, resolving a relay named by a host name")
 {
     pace::run(
         [](io_context& io) -> task<void>
         {
             auto listener = tcp::listen(io, {"127.0.0.1", 0});
-            const address relay{"relay.example", 4000};
+            // localhost resolves to ::1 and 127.0.0.1, in that order.
+            const address relay{"localhost", 4000};
+            const address resolved{"::1", 4000};
             const address target{"192.0.2.7", 53};
             channel<packet> sent(io, 256);
             channel<packet> incoming(io, 256);
 
             auto [conn, control] = co_await associate_with(listener, relay);
             CHECK(conn.bound == relay);
-            auto association = co_await udp_association::attach(std::move(conn), scripted_path(io, sent, incoming));
+            any_datagram_transport<address> path = scripted_path(io, sent, incoming);
+            auto association = co_await udp_association::attach(std::move(conn), std::move(path));
             CHECK(&association.context() == &io);
             CHECK(association.local_endpoint().address.empty());
 
-            // A send fragments at the MTU; every packet goes to the relay's name as the server sent it.
+            // A send fragments at the MTU; every packet goes to the relay's first address, where replies come from.
             const std::string payload(40, 'p');
             CHECK(co_await association.send_to(as_bytes(payload), target, 20) == payload.size());
             reassembler outbound;
@@ -468,20 +621,23 @@ TEST_CASE("UDP ASSOCIATE runs over a caller's datagram path to a relay named by 
             {
                 auto item = co_await sent.receive();
                 REQUIRE(item);
-                CHECK(item->peer == relay);
+                CHECK(item->peer == resolved);
                 CHECK(item->data.size() <= 20);
                 whole = outbound.push(decode_udp(item->data));
             }
             CHECK(whole->target == target);
             CHECK(text_of(whole->data) == payload);
 
-            // Packets from another sender are ignored; fragments from the relay are reassembled.
+            // Packets from another sender are ignored; fragments from the relay, under its name or any of its
+            // addresses, are reassembled.
             auto spoofed = encode_udp(target, as_bytes("spoofed"));
-            (void)incoming.try_send(packet{{"relay.example", 4001}, std::move(spoofed.front())});
+            (void)incoming.try_send(packet{{"::1", 4001}, std::move(spoofed.front())});
             const std::string answer(30, 'a');
+            const std::array<address, 3> senders{resolved, relay, address{"127.0.0.1", 4000}};
+            std::size_t next = 0;
             for (auto& part : encode_udp(target, as_bytes(answer), 20))
             {
-                (void)incoming.try_send(packet{relay, std::move(part)});
+                (void)incoming.try_send(packet{senders[next++ % senders.size()], std::move(part)});
             }
             const auto received = co_await association.receive_from();
             CHECK(received.target == target);
@@ -518,10 +674,12 @@ TEST_CASE("a wildcard relay address needs a TCP control connection or the caller
                     (void)group.spawn(serve(socks, server_options{}));
 
                     // Directly over TCP: 0.0.0.0 means the server's own address.
-                    auto [conn, control] = co_await associate_with(listener, {"0.0.0.0", relay.local_endpoint().port});
-                    auto association =
-                        co_await udp_association::attach(std::move(conn), udp_path(udp::socket(io, {"127.0.0.1", 0})));
-                    CHECK(co_await association.send_to(as_bytes("x"), {"192.0.2.1", 9}) == 1);
+                    const address wildcard_relay{"0.0.0.0", relay.local_endpoint().port};
+                    auto [conn, control] = co_await associate_with(listener, wildcard_relay);
+                    any_datagram_transport<address> direct_path = udp_path(udp::socket(io, {"127.0.0.1", 0}));
+                    auto association = co_await udp_association::attach(std::move(conn), std::move(direct_path));
+                    const address destination{"192.0.2.1", 9};
+                    CHECK(co_await association.send_to(as_bytes("x"), destination) == 1);
                     const auto arrived = co_await relay.receive();
                     CHECK(decode_udp(arrived.data).target == address{"192.0.2.1", 9});
                     CHECK(arrived.sender.port == association.local_endpoint().port);
@@ -532,24 +690,39 @@ TEST_CASE("a wildcard relay address needs a TCP control connection or the caller
                         command::connect,
                         proxy_address(listener.local_endpoint())
                     );
-                    auto [tunnelled, tunnel_control] = co_await associate_with(
-                        listener,
-                        {"::", relay.local_endpoint().port},
-                        std::move(hop.transport)
-                    );
+                    const address any_relay{"::", relay.local_endpoint().port};
+                    std::optional<any_stream> through(std::move(hop.transport));
+                    auto [tunnelled, tunnel_control] = co_await associate_with(listener, any_relay, std::move(through));
+                    any_datagram_transport<address> unused_path = udp_path(udp::socket(io, {"127.0.0.1", 0}));
                     bool rejected = false;
                     try
                     {
-                        (void)co_await udp_association::attach(
-                            std::move(tunnelled),
-                            udp_path(udp::socket(io, {"127.0.0.1", 0}))
-                        );
+                        (void)co_await udp_association::attach(std::move(tunnelled), std::move(unused_path));
                     }
                     catch (const std::invalid_argument&)
                     {
                         rejected = true;
                     }
                     CHECK(rejected);
+
+                    // The socket-based overload refuses it too, rather than resolving an empty host.
+                    auto again = co_await open(
+                        proxy_address(socks.local_endpoint()),
+                        command::connect,
+                        proxy_address(listener.local_endpoint())
+                    );
+                    std::optional<any_stream> second(std::move(again.transport));
+                    auto [classic, classic_control] = co_await associate_with(listener, any_relay, std::move(second));
+                    bool refused = false;
+                    try
+                    {
+                        (void)co_await udp_association::attach(std::move(classic));
+                    }
+                    catch (const std::invalid_argument&)
+                    {
+                        refused = true;
+                    }
+                    CHECK(refused);
                     group.cancel();
                 }
             );
@@ -569,8 +742,8 @@ TEST_CASE("a udp_path resolves a relay host name and reports its datagrams as co
 
             auto [conn, control] = co_await associate_with(listener, named);
             CHECK(conn.bound == named);
-            auto association =
-                co_await udp_association::attach(std::move(conn), udp_path(udp::socket(io, {"127.0.0.1", 0})));
+            any_datagram_transport<address> socket_path = udp_path(udp::socket(io, {"127.0.0.1", 0}));
+            auto association = co_await udp_association::attach(std::move(conn), std::move(socket_path));
             const address target{"192.0.2.9", 7};
             CHECK(co_await association.send_to(as_bytes("hello"), target) == 5);
             // The IPv4 socket asked for an IPv4 address of localhost.
@@ -677,6 +850,55 @@ TEST_CASE("a UDP association runs over another association to PACE's SOCKS5 serv
                     {
                         co_await io.yield();
                     }
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("an association over another association reaches a relay named by a host name")
+{
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            auto outer_listener = tcp::listen(io, {"127.0.0.1", 0});
+            auto inner_listener = tcp::listen(io, {"127.0.0.1", 0});
+            // localhost resolves to ::1 first: the inner relay listens there, and so does a stranger.
+            udp::socket relay(io, {"::1", 0});
+            udp::socket stranger(io, {"::1", 0});
+            const address named{"localhost", relay.local_endpoint().port};
+            const address target{"192.0.2.10", 5353};
+            co_await with_task_group(
+                [&](task_group& group) -> task<void>
+                {
+                    (void)group.spawn(serve(outer_listener, with_udp()));
+                    const auto outer_proxy = proxy_address(outer_listener.local_endpoint());
+                    auto outer_control = co_await open(outer_proxy, command::udp_associate, {});
+                    auto outer_udp = co_await udp_association::attach(std::move(outer_control));
+                    auto hop =
+                        co_await open(outer_proxy, command::connect, proxy_address(inner_listener.local_endpoint()));
+                    std::optional<any_stream> through(std::move(hop.transport));
+                    auto [inner_control, control] = co_await associate_with(inner_listener, named, std::move(through));
+                    CHECK(inner_control.bound == named);
+                    any_datagram_transport<address> path = std::move(outer_udp);
+                    auto nested = co_await udp_association::attach(std::move(inner_control), std::move(path));
+
+                    CHECK(co_await nested.send_to(as_bytes("question"), target) == 8);
+                    const auto arrived = co_await with_deadline(deadline::after(2s), relay.receive());
+                    const auto fragment = decode_udp(arrived.data);
+                    CHECK(fragment.target == target);
+                    CHECK(text_of(fragment.data) == "question");
+                    // The outer server reports replies with the numeric source it saw; only the relay's are kept.
+                    const auto spoofed = encode_udp(target, as_bytes("spoofed"));
+                    co_await stranger.send(spoofed.front(), arrived.sender);
+                    const auto answer = encode_udp(target, as_bytes("answer"));
+                    co_await relay.send(answer.front(), arrived.sender);
+                    const auto received = co_await with_deadline(deadline::after(2s), nested.receive_from());
+                    CHECK(received.target == target);
+                    CHECK(text_of(received.data) == "answer");
+                    nested.close();
+                    control.close();
                     group.cancel();
                 }
             );

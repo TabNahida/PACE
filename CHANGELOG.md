@@ -8,8 +8,9 @@
   target, login, options)` the chain's HTTP CONNECT exchange (HTTP/2 when the stream's ALPN selected `h2`), returning
   a `proxy::stream` that replays the bytes read past the response head; chains now use the same code. `proxy::stream`
   gains a constructor from `any_stream`. `udp_association::attach(connection, any_datagram_transport<address>)` sends
-  an association's packets through a caller's datagram path, passing a relay named by a host name to it unresolved,
-  with the same fragmentation, reassembly, sender filtering and end on control close; `proxy::udp_path` is such a
+  an association's packets through a caller's datagram path (a relay named by a host name is resolved here, so that
+  replies an outer association reports under their numeric source match), with the same fragmentation, reassembly,
+  sender filtering and end on control close; `proxy::udp_path` is such a
   path over a `udp::socket` (an egress-bound socket, for example) that resolves host names and reports their replies
   under the name. `udp_association::receive_from(std::span<std::byte>)` and `context()` make an association a
   `datagram_transport<udp_association, proxy::address>`, so associations nest.

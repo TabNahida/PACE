@@ -1,4 +1,4 @@
-<!-- source-hash: 4ab74983385e -->
+<!-- source-hash: a685da0be1be -->
 # SOCKS5 与出站代理链
 
 [English](README.md) · [参考手册](../README.zh.md) · [客户端与服务端教程](../../tutorial/15-socks5.zh.md)
@@ -161,27 +161,32 @@ SOCKS5 服务器的连接，因此移入其中的任何流都可以：`tcp::stre
 帧大小受 `options` 限制。失败应答抛出带该应答错误码的 `std::system_error`（例如与 `reply::connection_refused` 比较相等），
 密码被拒绝时为 `reply::denied`。返回的 `connection` 把传输层放在 `proxy::stream` 中持有：CONNECT 之后用于传输数据，BIND
 之后等待 `receive_reply`，UDP ASSOCIATE 之后交给 `udp_association::attach`。任何失败都会销毁并因此关闭该传输层。
+除非调用方的传输层经过加密（TLS，或本身加密的隧道），`password_method` 的凭据以明文传输。
 
 **HTTP CONNECT。** `http_connect(transport, target, login, options)` 发送与链的 `http://` 节点相同的 HTTP/1.1 CONNECT，
 设置了 `login` 时带 `Proxy-Authorization: Basic`，并返回隧道。交换过程与链中完全相同：接受 HTTP/1.0 和 HTTP/1.1 状态行，
 跳过信息性响应，在 16 KiB 内校验每个响应头，代理在最终响应头之后发送的字节会先于其他数据被读出。到 HTTPS 代理的 TLS
-由调用方负责：传入 `tls::stream` 即可。若其 ALPN 选中 `h2`，改为发送 HTTP/2 CONNECT（需要 `http2` 模块；没有时抛出
+由调用方负责：传入 `tls::stream` 即可；在未加密的传输层上，Basic 凭据是明文。若其 ALPN 选中 `h2`，改为发送 HTTP/2
+CONNECT（需要 `http2` 模块；没有该模块时，或传输层的 `supports_concurrent_io()` 为 false 时（HTTP/2 需要边写边读），抛出
 `std::errc::operation_not_supported`）。`options.request_timeout` 限定整个交换（`std::errc::timed_out`）。2xx 以外的最终状态
-（包括 407）抛出 `std::system_error(reply::denied)`，消息中带状态码；格式错误的响应头抛出
-`std::system_error(std::errc::protocol_error)`，过大的响应头抛出 `message_size`。
+（包括 407）抛出 `std::system_error(reply::denied)`，消息为 `proxy returned <status>`，HTTP/1.1 与 HTTP/2 相同；格式错误的
+响应头抛出 `std::system_error(std::errc::protocol_error)`，过大的响应头抛出 `message_size`。
 
 **基于任意传输层的 `proxy::stream`。** 上面两个函数构造的就是 `stream(any_stream, pre_read)`；也可以自己构造一个，手动
 运行策略的 `negotiate()` 或 `receive_reply`。它只接受 `any_stream`（先把流移入其中），这样 `proxy::stream` 仍是
 `any_stream` 能够持有的 `byte_stream`。被包装的是 `tcp::stream` 时，`remote_endpoint()` 和 `local_endpoint()` 取自它，
-其他传输层则为空，因为隧道的远端不是套接字对端。读、写、`close_gracefully`、`selected_protocol()` 和 Linux splice
+其他传输层则为空，因为隧道的远端不是套接字对端。`supports_concurrent_io()` 取自被包装的流，所以在顺序传输层上的
+隧道里，HTTP/1 客户端会先发完请求体再读响应，`start_tls` 建立的 TLS 层也保持同样的结果。读、写、`close_gracefully`、`selected_protocol()` 和 Linux splice
 都转给被包装的流；`start_tls` 或其上的 `tls::stream` 保留被包装 TCP 流或代理流的可中断读：等待输入时被取消的 TLS 读
 不会破坏隧道。
 
 **基于调用方数据报路径的 UDP。** `udp_association::attach(control, path)` 接受 UDP ASSOCIATE 的 `connection`（来自任一
 `open`）和一个 [`any_datagram_transport<address>`](../net/transports.zh.md#any_datagram_transport)，即任何在控制连接所在
 context 上提供 `send_to(bytes, address)`、`receive_from(buffer)`、`close()` 和 `context()` 的类型（否则抛出
-`std::invalid_argument`）。对端类型是 `proxy::address`，因为中继的 BND.ADDR 可能是主机名：`control.bound` 按服务器发送的
-原样交给路径，所以在远端解析的路径（另一个关联）收到的是名字。通配 BND.ADDR（`0.0.0.0`、`::` 或空）表示服务器自己的
+`std::invalid_argument`）。对端类型是 `proxy::address`，因为中继的 BND.ADDR 可能是主机名。`attach` 在本机解析这样的名字，
+并发往其第一个地址，因为应答以其来源地址到达关联：外层关联报告的是其服务器写入的数值来源地址。来自该名字或其任一地址的
+应答都会被接受。`udp_path` 则直接拿到名字并自行解析。本机无法解析的名字会让 `attach` 以解析器的错误失败，此时请把
+`control.bound.host` 设为中继的地址。通配 BND.ADDR（`0.0.0.0`、`::` 或空）表示服务器自己的
 地址；控制流是到服务器的 TCP 连接时，用其远端地址替换；经过隧道时该地址未知，`attach` 抛出 `std::invalid_argument`，
 此时请先把 `control.bound.host` 设为服务器地址。其余行为与上文的关联相同：`send_to` 按 `mtu` 分片（自身会添加头部的路径，
 例如另一个关联，需要给这些头部留出空间的 `mtu`），`receive_from` 重组分片，发送方不是中继的数据包被丢弃（按地址比较，
@@ -189,7 +194,8 @@ IP 字面量按数值比较），关闭控制连接任一端都会结束关联�
 `udp_path` 或内层关联，其他路径则为空。
 
 `udp_path` 是基于 `udp::socket` 的路径，例如绑定到出口网卡的套接字。`send_to` 对数值地址直接发送，对主机名在首次使用时
-解析（已绑定的套接字按其地址族取 IPv4 或 IPv6 地址，未绑定的两者皆可），并记住最近解析的 16 个名字；`receive_from`
+解析，优先取与套接字当前地址族相同的地址，否则取第一个（双栈 IPv6 套接字可以发往 IPv4 地址，地址族自动选择的未绑定
+套接字会切换到 IPv6），并记住最近解析的 16 个名字；`receive_from`
 把来自这些已解析端点的数据报报告为来自该名字，使关联的发送方检查能匹配以主机名给出的中继，其他数据报则报告数值地址。
 `socket()` 用于设置套接字选项。
 
@@ -209,8 +215,14 @@ auto inner_control = co_await open(std::move(hop.transport), command::udp_associ
 auto nested = co_await udp_association::attach(std::move(inner_control), std::move(outer_udp));
 ```
 
-关闭嵌套关联会关闭外层关联，外层控制连接也随之关闭。`chain::associate()` 一次调用即可建立同样的路由，并在 MTU 中计入
-每个节点的头部。
+关闭嵌套关联会关闭外层关联，外层控制连接也随之关闭。内层关联不知道外层的头部：它的 `max_payload_size()` 仍是 65,507，
+因此要给 `send_to` 传入为外层 SOCKS 头部（IPv4 中继 10 字节，IPv6 为 22 字节）和外层路径留出空间的 `mtu`，否则大数据报会在
+外层关联处以 `message_size` 失败。分片也绕不过去：许多 SOCKS 服务器会丢弃分片。`chain::associate()` 一次调用即可建立同样的
+路由，并在 MTU 中计入每个节点的头部。
+
+**`attach(connection)` 和 `attach(connection, socket)` 在控制流之外发送。** 它们绑定或接管一个本地 UDP 套接字，直接发往
+中继，即使控制连接本身经过隧道（以 `open(any_stream, ...)` 打开）；只有 `attach(connection, path)` 会为数据报选路。
+控制流的远端端点未知时，通配 BND.ADDR 在这里同样抛出 `std::invalid_argument`。
 
 ## 服务端策略
 

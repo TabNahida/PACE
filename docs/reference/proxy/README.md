@@ -188,32 +188,40 @@ public:
 code (`reply::connection_refused` compares equal to it, for example), a rejected password `reply::denied`. The
 returned `connection` owns the transport inside a `proxy::stream`; for CONNECT it carries data, for BIND await
 `receive_reply`, for UDP ASSOCIATE pass it to `udp_association::attach`. Any failure destroys, and so closes, the
-transport.
+transport. `password_method` credentials travel in cleartext unless the caller's transport is encrypted (TLS, or a
+tunnel that is).
 
 **HTTP CONNECT.** `http_connect(transport, target, login, options)` sends the HTTP/1.1 CONNECT a chain's `http://`
 hop sends, with `Proxy-Authorization: Basic` when `login` is set, and returns the tunnel. It is the same exchange as
 the chain's: HTTP/1.0 and HTTP/1.1 status lines, informational responses skipped, every head validated within
 16 KiB, and the bytes the proxy sent after the final response head replayed before anything else is read. TLS to
-an HTTPS proxy is the caller's: pass the `tls::stream`. When its ALPN selected `h2`, an HTTP/2 CONNECT is sent instead
-(with the `http2` module; without it, `std::errc::operation_not_supported`). `options.request_timeout` bounds the
-exchange (`std::errc::timed_out`). A final status other than 2xx, 407 included, throws
-`std::system_error(reply::denied)` with the status in its message; a malformed head throws
-`std::system_error(std::errc::protocol_error)`, an oversized one `message_size`.
+an HTTPS proxy is the caller's: pass the `tls::stream`; over a plain transport the Basic credentials are cleartext.
+When its ALPN selected `h2`, an HTTP/2 CONNECT is sent instead (with the `http2` module; without it, or over a
+transport whose `supports_concurrent_io()` is false, since HTTP/2 reads while it writes,
+`std::errc::operation_not_supported`). `options.request_timeout` bounds the exchange (`std::errc::timed_out`). A final
+status other than 2xx, 407 included, throws `std::system_error(reply::denied)` whose message is `proxy returned
+<status>`, over HTTP/1.1 and HTTP/2 alike; a malformed head throws `std::system_error(std::errc::protocol_error)`, an
+oversized one `message_size`.
 
 **`proxy::stream` over any transport.** `stream(any_stream, pre_read)` is what both functions build; construct one
 yourself to run a policy's `negotiate()` or `receive_reply` by hand. It takes only an `any_stream`
 (move a stream into one first), so that `proxy::stream` stays a `byte_stream` an `any_stream` can hold.
 `remote_endpoint()` and `local_endpoint()` are those of a wrapped `tcp::stream` and empty for any other transport,
-since the far end of a tunnel is not a socket peer. Reads, writes, `close_gracefully`, `selected_protocol()` and
+since the far end of a tunnel is not a socket peer. `supports_concurrent_io()` is the wrapped stream's, so an HTTP/1
+client over a tunnel on a sequential transport sends a request body before reading the response, and a TLS layer
+started with `start_tls` keeps the same answer. Reads, writes, `close_gracefully`, `selected_protocol()` and
 Linux splicing go to the wrapped stream, and `start_tls` or a `tls::stream` over it keeps the interruptible reads of
 a wrapped TCP or proxy stream: a TLS read cancelled while it waits for input leaves the tunnel usable.
 
 **UDP over a caller's datagram path.** `udp_association::attach(control, path)` takes the UDP ASSOCIATE
 `connection` (from either `open`) and a [`any_datagram_transport<address>`](../net/transports.md#any_datagram_transport),
 any type with `send_to(bytes, address)`, `receive_from(buffer)`, `close()` and `context()` on the control's context
-(else `std::invalid_argument`). The peer type is `proxy::address` because the relay's BND.ADDR may be a host name:
-`control.bound` is passed to the path as the server sent it, so a path that resolves remotely (another association)
-receives the name. A wildcard BND.ADDR (`0.0.0.0`, `::`, empty), which servers send to mean their own address, is
+(else `std::invalid_argument`). The peer type is `proxy::address` because the relay's BND.ADDR may be a host name.
+`attach` resolves such a name on this host and sends to its first address, because a reply reaches the association
+under the address it came from: an outer association reports the numeric source its server wrote. Replies from the
+name or any of its addresses are accepted. A `udp_path` is given the name and resolves it itself. A name this host
+cannot resolve fails `attach` with the resolver's error; set `control.bound.host` to the relay's address in that case.
+A wildcard BND.ADDR (`0.0.0.0`, `::`, empty), which servers send to mean their own address, is
 replaced by the control stream's remote address when it is a TCP connection to the server; over a tunnel that
 address is unknown and `attach` throws `std::invalid_argument`, so set `control.bound.host` to the server's address
 first. Everything else is the association above: `send_to` fragments at its `mtu` (a path that adds headers of its
@@ -223,8 +231,9 @@ either end of the control connection ends the association. The association owns 
 itself. `local_endpoint()` is that of a `udp_path` or of an inner association, and empty for other paths.
 
 `udp_path` is the path over a `udp::socket`, for example one bound to an egress interface. `send_to` sends to a
-numeric address directly and resolves a host name on its first use (an IPv4 or IPv6 address to match a bound
-socket's family, either for an unbound one), keeping the last 16 names it resolved; `receive_from` reports a
+numeric address directly and resolves a host name on its first use, preferring an address of the socket's current
+family and otherwise taking the first (a dual-stack IPv6 socket reaches an IPv4 address, an unbound socket of
+automatic family switches to IPv6), keeping the last 16 names it resolved; `receive_from` reports a
 datagram from such a resolved endpoint as coming from the name, so the association's sender check matches a relay
 named by a host name, and other datagrams with their numeric address. `socket()` reaches the socket for options.
 
@@ -245,8 +254,16 @@ auto inner_control = co_await open(std::move(hop.transport), command::udp_associ
 auto nested = co_await udp_association::attach(std::move(inner_control), std::move(outer_udp));
 ```
 
-Closing the nested association closes the outer one, and the outer control connection with it. `chain::associate()`
-builds the same route in one call, accounting for every hop's headers in its MTU.
+Closing the nested association closes the outer one, and the outer control connection with it. The inner association
+does not know the outer one's headers: its `max_payload_size()` stays 65,507, so pass `send_to` an `mtu` that leaves
+room for the outer SOCKS header (10 bytes for an IPv4 relay, 22 for IPv6) and for the outer path, or large datagrams
+fail with `message_size` at the outer association. Fragments are no way around that: many SOCKS servers drop them.
+`chain::associate()` builds the same route in one call, accounting for every hop's headers in its MTU.
+
+**`attach(connection)` and `attach(connection, socket)` send outside the control stream.** They bind or take a local
+UDP socket and send straight to the relay, even when the control connection itself runs through a tunnel (opened with
+`open(any_stream, ...)`); only `attach(connection, path)` routes the datagrams. A wildcard BND.ADDR on a control
+stream whose remote endpoint is unknown throws `std::invalid_argument` there too.
 
 ## Server policies
 
