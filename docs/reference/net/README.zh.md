@@ -1,4 +1,4 @@
-<!-- source-hash: f3df88678ba4 -->
+<!-- source-hash: 0ff8739f25fe -->
 # 网络（`pace/net.hpp`）
 
 [English](README.md) · [参考手册](../README.zh.md)
@@ -19,6 +19,8 @@ net 模块在 PACE 反应器之上提供非阻塞的 TCP 与 UDP 套接字、TCP
 | `<pace/net/ip.hpp>` | `pace::address_family` | 本页 |
 | `<pace/net/buffer.hpp>` | `pace::as_bytes`、`pace::as_writable_bytes`、`pace::as_string_view` | 本页 |
 | `<pace/net/stream_io.hpp>` | `pace::byte_stream`；面向字节流的 `pace::write`、`pace::read_exact` | 本页 |
+| `<pace/net/any_stream.hpp>` | `pace::any_stream`，可持有任意字节流的拥有型流 | [传输层](transports.zh.md) |
+| `<pace/net/datagram_transport.hpp>` | `pace::datagram_transport`、`datagram_receipt`、`received_datagram`、`any_datagram_transport` | [传输层](transports.zh.md) |
 | `<pace/net/socket_options.hpp>` | `pace::socket_options`，TCP 与 UDP 共用的原生选项 | 本页 |
 | `<pace/net/client_options.hpp>` | `pace::client_options`、`pace::tcp::connect_options` | 本页 |
 | `<pace/net/relay.hpp>` | `pace::relay`、`relay_options`、`relay_result`、`relay_direction`、`relay_observer` | 本页 |
@@ -219,8 +221,9 @@ concept byte_stream =
 属于某个 `io_context` 的已连接、有序、双向字节流。[`tcp::stream`](tcp.zh.md#stream)、
 [`tls::stream`](../tls/README.zh.md#stream) 和 [`quic::stream`](../quic/README.zh.md#stream) 都满足它，应用自己的
 类型也可以满足。[`pace::write`](#write)、[`pace::read_exact`](#read_exact) 以及
-[`tls::stream` 的通用构造函数](../tls/README.zh.md#自定义传输层)接受任何 `byte_stream`。`udp::socket` 不是
-字节流：它传输的是数据报，而不是流。
+[`tls::stream` 的通用构造函数](../tls/README.zh.md#自定义传输层)接受任何 `byte_stream`，
+[`pace::any_stream`](transports.zh.md#any_stream) 则以同一个类型持有其中任意一种。`udp::socket` 不是字节流：它传输的
+是数据报，而不是流；它是一个 [`datagram_transport`](transports.zh.md#datagram_receipt-与-datagram_transport)。
 
 概念只检查签名。满足它的类型还要遵守以下契约：
 

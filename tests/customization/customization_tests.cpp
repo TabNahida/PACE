@@ -114,6 +114,59 @@ struct byte_budget
 
 static_assert(pace::relay_observer<byte_budget>);
 
+// [doc:datagram-transport]
+// A UDP path that counts the datagrams it carries; any_datagram_transport<udp::endpoint> holds it like a udp::socket.
+class counted_path
+{
+public:
+    explicit counted_path(pace::udp::socket inner)
+        : inner_(std::move(inner))
+    {
+    }
+
+    pace::task<std::size_t> send_to(std::span<const std::byte> bytes, pace::udp::endpoint peer)
+    {
+        ++sent_;
+        return inner_.send_to(bytes, std::move(peer));
+    }
+
+    pace::task<pace::udp::datagram> receive_from(std::span<std::byte> buffer)
+    {
+        auto datagram = co_await inner_.receive_from(buffer);
+        ++received_;
+        co_return datagram;
+    }
+
+    void close() noexcept
+    {
+        inner_.close();
+    }
+
+    pace::io_context& context() const noexcept
+    {
+        return inner_.context();
+    }
+
+    std::size_t sent() const noexcept
+    {
+        return sent_;
+    }
+
+    std::size_t received() const noexcept
+    {
+        return received_;
+    }
+
+private:
+    pace::udp::socket inner_;
+    std::size_t sent_ = 0;
+    std::size_t received_ = 0;
+};
+
+// [doc:end]
+
+static_assert(pace::datagram_transport<counted_path, pace::udp::endpoint>);
+
 // Two connected TCP streams on the current context.
 pace::task<std::pair<pace::tcp::stream, pace::tcp::stream>> connected_pair()
 {
@@ -494,6 +547,30 @@ TEST_CASE("a custom byte stream works with the stream helpers and a relay observ
             CHECK(failure == std::errc::file_too_large);
             CHECK(a.received() >= 5);
             CHECK(b.sent() == 5);
+        }
+    );
+}
+
+TEST_CASE("a custom datagram transport carries datagrams inside an any_datagram_transport")
+{
+    pace::run(
+        []() -> pace::task<void>
+        {
+            auto peer = pace::udp::bind({"127.0.0.1", 0});
+            auto socket = pace::udp::bind({"127.0.0.1", 0});
+            const auto local = socket.local_endpoint();
+            pace::any_datagram_transport path = counted_path(std::move(socket));
+            co_await path.send_to(pace::as_bytes("ping"), peer.local_endpoint());
+            std::array<std::byte, 8> buffer{};
+            const auto request = co_await peer.receive_from(buffer);
+            CHECK(request.sender.port == local.port);
+            co_await peer.send_to(pace::as_bytes("pong"), request.sender);
+            const auto reply = co_await path.receive_from(buffer);
+            CHECK(pace::as_string_view(std::span(buffer).first(reply.size)) == "pong");
+            const auto* counted = path.target<counted_path>();
+            REQUIRE(counted != nullptr);
+            CHECK(counted->sent() == 1);
+            CHECK(counted->received() == 1);
         }
     );
 }

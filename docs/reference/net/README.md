@@ -18,6 +18,8 @@ TCP, TLS and QUIC streams share, generic helpers for any byte stream, and zero-c
 | `<pace/net/ip.hpp>` | `pace::address_family` | this page |
 | `<pace/net/buffer.hpp>` | `pace::as_bytes`, `pace::as_writable_bytes`, `pace::as_string_view` | this page |
 | `<pace/net/stream_io.hpp>` | `pace::byte_stream`; `pace::write`, `pace::read_exact` for byte streams | this page |
+| `<pace/net/any_stream.hpp>` | `pace::any_stream`, an owning stream that holds any byte stream | [Transports](transports.md) |
+| `<pace/net/datagram_transport.hpp>` | `pace::datagram_transport`, `datagram_receipt`, `received_datagram`, `any_datagram_transport` | [Transports](transports.md) |
 | `<pace/net/socket_options.hpp>` | `pace::socket_options`, native options shared by TCP and UDP | this page |
 | `<pace/net/client_options.hpp>` | `pace::client_options`, `pace::tcp::connect_options` | this page |
 | `<pace/net/relay.hpp>` | `pace::relay`, `relay_options`, `relay_result`, `relay_direction`, `relay_observer` | this page |
@@ -227,8 +229,9 @@ concept byte_stream =
 A connected, ordered, bidirectional byte stream on one `io_context`. [`tcp::stream`](tcp.md#stream),
 [`tls::stream`](../tls/README.md#stream) and [`quic::stream`](../quic/README.md#stream) satisfy it, and so may
 application types. [`pace::write`](#write), [`pace::read_exact`](#read_exact) and the generic
-[`tls::stream` constructor](../tls/README.md#custom-transports) accept any `byte_stream`. A `udp::socket` is not
-one: it carries datagrams, not a stream.
+[`tls::stream` constructor](../tls/README.md#custom-transports) accept any `byte_stream`, and
+[`pace::any_stream`](transports.md#any_stream) holds any of them as one type. A `udp::socket` is not one: it carries
+datagrams, not a stream; it is a [`datagram_transport`](transports.md#datagram_receipt-and-datagram_transport).
 
 The concept checks the signatures. A type that models it also keeps this contract:
 

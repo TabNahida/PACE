@@ -9,7 +9,7 @@ defaults. Headers under `src/` are internal and not documented here.
 | Module | Umbrella header | Package config | Pages |
 |:--|:--|:--|:--|
 | Runtime | `<pace/runtime.hpp>` | always included | [overview](runtime/README.md) · [task](runtime/task.md) · [io_context](runtime/io-context.md) · [runtime](runtime/runtime.md) · [run](runtime/run.md) · [structured concurrency](runtime/structured-concurrency.md) · [I/O backends](runtime/io-backends.md) · [version](runtime/version.md) |
-| Networking | `<pace/net.hpp>` | always included | [overview](net/README.md) · [TCP](net/tcp.md) · [UDP](net/udp.md) |
+| Networking | `<pace/net.hpp>` | always included | [overview](net/README.md) · [TCP](net/tcp.md) · [UDP](net/udp.md) · [transports](net/transports.md) |
 | TLS | `<pace/tls.hpp>` | `tls = true` | [TLS](tls/README.md) |
 | Crypto | `<pace/crypto.hpp>` | `tls = true`, `quic = true` or `http3 = true` | [Crypto](crypto/README.md) |
 | SOCKS5 | `<pace/proxy.hpp>` | `proxy = true` | [SOCKS5](proxy/README.md) · [CONNECT-IP](proxy/connect-ip.md) |

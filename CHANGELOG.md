@@ -21,6 +21,16 @@
   `matches` compares against an account in constant time, for Basic credentials in `Authorization` and
   `Proxy-Authorization`. WebSocket keys, DoH GET queries and the proxy
   client's Basic proxy authorization use the same encoder; what they send is unchanged.
+- `pace::any_stream` (`<pace/net/any_stream.hpp>`) holds any `byte_stream` as one owning, move-only type and is a
+  `byte_stream` itself, so an API can take a stream from another layer (a proxy tunnel, a TLS stream, an application
+  stream) without becoming a template. Each operation forwards the wrapped stream's task through one virtual call,
+  with no frame or allocation of its own; `close_gracefully`, `is_open`, `supports_concurrent_io`,
+  `selected_protocol` and Linux splice in `pace::relay` are forwarded when the wrapped type has them, and
+  `target<T>()` reaches the wrapped stream. Its datagram counterpart, `pace::any_datagram_transport<Peer>`
+  (`<pace/net/datagram_transport.hpp>`), holds any model of the new `datagram_transport<T, Peer>` concept
+  (`send_to(bytes, peer)`, `receive_from(buffer)` reporting a `received_datagram<Peer>`, `close()`, `context()`),
+  with `Peer` naming the far end: `udp::endpoint`, which `udp::socket` already models, or a protocol's own address
+  type.
 - The `crypto` option gains `openssl4`, which builds PACE TLS against OpenSSL 4.0.3 from xmake-repo's `openssl4`
   recipe, for applications that already link OpenSSL 4. `openssl` stays on OpenSSL 3.5.7, the long-term support
   release. It is refused on Windows ARM64, where that recipe lacks the stack-probe correction. With OpenSSL 4 the

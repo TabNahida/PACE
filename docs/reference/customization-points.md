@@ -14,6 +14,7 @@ something; `scripts/check_snippets.py` fails CI when the page and the test diffe
 |:--|:--|:--|:--|
 | [Byte stream](#byte-streams) | `pace::write`, `pace::read_exact`, `pace::relay`, `tls::stream`, `tls::serve_ech_frontend` | concept `pace::byte_stream` | `<pace/net/stream_io.hpp>` |
 | [Relay observer](#relay-observers) | `pace::relay` | concept `pace::relay_observer` | `<pace/net/relay.hpp>` |
+| [Datagram transport](#datagram-transports) | `pace::any_datagram_transport` | concept `pace::datagram_transport` | `<pace/net/datagram_transport.hpp>` |
 | [HTTP handler](#http-handlers) | `http::router`, `http::make_handler`, `http1::app`, `http::app`, every `serve` | four callable shapes | `<pace/http/router.hpp>` |
 | [TLS callbacks](#tls-callbacks) | `tls::config`, `crypto::credentials` | `std::function` signatures | `<pace/tls/handshake.hpp>` |
 | [ECH route](#split-mode-ech-route) | `tls::serve_ech_frontend` | callable `(const tls::ech_route&)` | `<pace/tls/ech_split.hpp>` |
@@ -81,6 +82,8 @@ streams satisfy it.
 `tls::stream` uses optional members when a transport has them: `bool is_open() const noexcept`,
 `bool supports_concurrent_io() const noexcept` (false serializes reads and writes) and
 `task<void> close_gracefully(std::chrono::milliseconds)` (used when the TLS stream closes gracefully).
+[`pace::any_stream`](net/transports.md#any_stream) holds any byte stream as one type, for an API that takes a
+stream without becoming a template; it forwards the same optional members, and `selected_protocol()`.
 
 <!-- snippet: byte-stream -->
 ```cpp
@@ -168,6 +171,77 @@ struct byte_budget
         limit -= bytes;
         co_return;
     }
+};
+```
+
+## Datagram transports
+
+```cpp
+template <class Transport, class Peer>
+concept datagram_transport = requires(Transport& transport, const Transport& owner, std::span<std::byte> input,
+                                      std::span<const std::byte> output, const Peer& peer) {
+    { transport.send_to(output, peer) } -> std::same_as<task<std::size_t>>;
+    // transport.receive_from(input) returns task<R> for an R that satisfies datagram_receipt<R, Peer>
+    { transport.close() } noexcept;
+    { owner.context() } noexcept -> std::same_as<io_context&>;
+};
+```
+
+A path that carries whole datagrams to and from peers named by `Peer`, on one context. `send_to` completes with the
+size once the path accepted the datagram; `receive_from` reports its size, sender and truncation through a type with
+those members, such as `udp::datagram` or `received_datagram<Peer>`; `close` releases the path at once and resumes
+suspended operations with `std::errc::operation_canceled`. One send and one receive may be outstanding at a time.
+`udp::socket` satisfies it with `udp::endpoint` peers, and
+[`pace::any_datagram_transport<Peer>`](net/transports.md#any_datagram_transport) holds any model as one type.
+
+<!-- snippet: datagram-transport -->
+```cpp
+// A UDP path that counts the datagrams it carries; any_datagram_transport<udp::endpoint> holds it like a udp::socket.
+class counted_path
+{
+public:
+    explicit counted_path(pace::udp::socket inner)
+        : inner_(std::move(inner))
+    {
+    }
+
+    pace::task<std::size_t> send_to(std::span<const std::byte> bytes, pace::udp::endpoint peer)
+    {
+        ++sent_;
+        return inner_.send_to(bytes, std::move(peer));
+    }
+
+    pace::task<pace::udp::datagram> receive_from(std::span<std::byte> buffer)
+    {
+        auto datagram = co_await inner_.receive_from(buffer);
+        ++received_;
+        co_return datagram;
+    }
+
+    void close() noexcept
+    {
+        inner_.close();
+    }
+
+    pace::io_context& context() const noexcept
+    {
+        return inner_.context();
+    }
+
+    std::size_t sent() const noexcept
+    {
+        return sent_;
+    }
+
+    std::size_t received() const noexcept
+    {
+        return received_;
+    }
+
+private:
+    pace::udp::socket inner_;
+    std::size_t sent_ = 0;
+    std::size_t received_ = 0;
 };
 ```
 

@@ -149,6 +149,7 @@ nav:
           - reference/net/README.md
           - reference/net/tcp.md
           - reference/net/udp.md
+          - reference/net/transports.md
       - reference/tls/README.md
       - reference/crypto/README.md
       - reference/dns/README.md

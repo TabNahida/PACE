@@ -23,7 +23,7 @@ end
 local test_modules = {
     runtime = "runtime", backend = "runtime", structured = "runtime", handles = "runtime", signal = "runtime",
     cross_context = "runtime", file_watch = "runtime", version = "runtime",
-    proxy = "proxy", network = "net", udp = "net", direct_client = "net",
+    proxy = "proxy", network = "net", udp = "net", direct_client = "net", any_stream = "net",
     crypto = "crypto", native = "tls", tls = "tls", dns = "dns", quic = "quic",
     unified_client = "http", http_extended = "http1", http_services = "gateway", http_app = "gateway",
     customization = "customization",
@@ -53,7 +53,7 @@ if has_config("tests") then
         target_end()
     end
     local test_names = {
-        "runtime", "backend", "network", "udp", "direct_client", "structured", "handles", "file_watch", "signal", "cross_context",
+        "runtime", "backend", "network", "udp", "direct_client", "any_stream", "structured", "handles", "file_watch", "signal", "cross_context",
         "version"
     }
     if has_config("proxy") or has_config("socks5_gssapi") then table.insert(test_names, "proxy") end

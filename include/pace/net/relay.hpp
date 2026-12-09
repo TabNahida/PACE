@@ -143,6 +143,25 @@ struct relay_access
         }
     }
 
+    /// The TCP socket under `stream` that a relay may splice, or null; any_stream forwards it from the stream it
+    /// wraps.
+    template <class Stream>
+    static tcp::stream* forwarded_socket([[maybe_unused]] Stream& stream, [[maybe_unused]] bool reading) noexcept
+    {
+        if constexpr (std::same_as<Stream, tcp::stream>)
+        {
+            return &stream;
+        }
+        else if constexpr (requires { stream.relay_socket(reading); })
+        {
+            return stream.relay_socket(reading);
+        }
+        else
+        {
+            return nullptr;
+        }
+    }
+
 #if defined(__linux__)
     template <class Stream>
     static constexpr bool spliceable =

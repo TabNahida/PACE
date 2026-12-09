@@ -233,6 +233,14 @@
           "requires": null
         },
         {
+          "name": "pace::any_datagram_transport",
+          "requires": null
+        },
+        {
+          "name": "pace::any_stream",
+          "requires": null
+        },
+        {
           "name": "pace::as_bytes",
           "requires": null
         },
@@ -253,7 +261,19 @@
           "requires": null
         },
         {
+          "name": "pace::datagram_receipt",
+          "requires": null
+        },
+        {
+          "name": "pace::datagram_transport",
+          "requires": null
+        },
+        {
           "name": "pace::read_exact",
+          "requires": null
+        },
+        {
+          "name": "pace::received_datagram",
           "requires": null
         },
         {

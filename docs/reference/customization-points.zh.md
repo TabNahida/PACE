@@ -1,4 +1,4 @@
-<!-- source-hash: 6ca76c4a5f7b -->
+<!-- source-hash: a446eae01329 -->
 # 定制点
 
 [English](customization-points.md) · [参考](README.zh.md)
@@ -14,6 +14,7 @@
 |:--|:--|:--|:--|
 | [字节流](#字节流) | `pace::write`、`pace::read_exact`、`pace::relay`、`tls::stream`、`tls::serve_ech_frontend` | concept `pace::byte_stream` | `<pace/net/stream_io.hpp>` |
 | [中继观察者](#中继观察者) | `pace::relay` | concept `pace::relay_observer` | `<pace/net/relay.hpp>` |
+| [数据报传输层](#数据报传输层) | `pace::any_datagram_transport` | concept `pace::datagram_transport` | `<pace/net/datagram_transport.hpp>` |
 | [HTTP 处理器](#http-处理器) | `http::router`、`http::make_handler`、`http1::app`、`http::app`、所有 `serve` | 四种可调用形式 | `<pace/http/router.hpp>` |
 | [TLS 回调](#tls-回调) | `tls::config`、`crypto::credentials` | `std::function` 签名 | `<pace/tls/handshake.hpp>` |
 | [ECH 路由](#分离模式-ech-路由) | `tls::serve_ech_frontend` | 可调用对象 `(const tls::ech_route&)` | `<pace/tls/ech_split.hpp>` |
@@ -74,6 +75,8 @@ concept byte_stream = requires(Stream& stream, const Stream& owner, std::span<st
 传输具备以下可选成员时，`tls::stream` 会使用它们：`bool is_open() const noexcept`、
 `bool supports_concurrent_io() const noexcept`（返回 false 时串行化读写）以及
 `task<void> close_gracefully(std::chrono::milliseconds)`（TLS 流优雅关闭时使用）。
+[`pace::any_stream`](net/transports.zh.md#any_stream) 以同一个类型持有任意字节流，供接受流而不想成为模板的 API 使用；
+它转发同样的可选成员，以及 `selected_protocol()`。
 
 <!-- snippet: byte-stream -->
 ```cpp
@@ -160,6 +163,76 @@ struct byte_budget
         limit -= bytes;
         co_return;
     }
+};
+```
+
+## 数据报传输层
+
+```cpp
+template <class Transport, class Peer>
+concept datagram_transport = requires(Transport& transport, const Transport& owner, std::span<std::byte> input,
+                                      std::span<const std::byte> output, const Peer& peer) {
+    { transport.send_to(output, peer) } -> std::same_as<task<std::size_t>>;
+    // transport.receive_from(input) returns task<R> for an R that satisfies datagram_receipt<R, Peer>
+    { transport.close() } noexcept;
+    { owner.context() } noexcept -> std::same_as<io_context&>;
+};
+```
+
+一条在同一个上下文上与以 `Peer` 命名的对端之间收发完整数据报的路径。`send_to` 在路径接受数据报后以其大小完成；
+`receive_from` 通过带有大小、发送方和截断标志成员的类型报告结果，例如 `udp::datagram` 或 `received_datagram<Peer>`；
+`close` 立即释放路径，并以 `std::errc::operation_canceled` 恢复挂起的操作。同一时间可以各有一个发送和一个接收在进行。
+`udp::socket` 以 `udp::endpoint` 为对端满足它，
+[`pace::any_datagram_transport<Peer>`](net/transports.zh.md#any_datagram_transport) 以同一个类型持有任意满足它的类型。
+
+<!-- snippet: datagram-transport -->
+```cpp
+// A UDP path that counts the datagrams it carries; any_datagram_transport<udp::endpoint> holds it like a udp::socket.
+class counted_path
+{
+public:
+    explicit counted_path(pace::udp::socket inner)
+        : inner_(std::move(inner))
+    {
+    }
+
+    pace::task<std::size_t> send_to(std::span<const std::byte> bytes, pace::udp::endpoint peer)
+    {
+        ++sent_;
+        return inner_.send_to(bytes, std::move(peer));
+    }
+
+    pace::task<pace::udp::datagram> receive_from(std::span<std::byte> buffer)
+    {
+        auto datagram = co_await inner_.receive_from(buffer);
+        ++received_;
+        co_return datagram;
+    }
+
+    void close() noexcept
+    {
+        inner_.close();
+    }
+
+    pace::io_context& context() const noexcept
+    {
+        return inner_.context();
+    }
+
+    std::size_t sent() const noexcept
+    {
+        return sent_;
+    }
+
+    std::size_t received() const noexcept
+    {
+        return received_;
+    }
+
+private:
+    pace::udp::socket inner_;
+    std::size_t sent_ = 0;
+    std::size_t received_ = 0;
 };
 ```
 

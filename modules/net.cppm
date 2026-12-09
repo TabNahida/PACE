@@ -18,12 +18,17 @@ export module pace.net;
 export namespace pace
 {
 using ::pace::address_family;
+using ::pace::any_datagram_transport;
+using ::pace::any_stream;
 using ::pace::as_bytes;
 using ::pace::as_string_view;
 using ::pace::as_writable_bytes;
 using ::pace::byte_stream;
 using ::pace::client_options;
+using ::pace::datagram_receipt;
+using ::pace::datagram_transport;
 using ::pace::read_exact;
+using ::pace::received_datagram;
 using ::pace::relay;
 using ::pace::relay_direction;
 using ::pace::relay_observer;
