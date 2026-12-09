@@ -130,7 +130,9 @@ options.handle = [&tun](proxy::ip_tunnel& tunnel) -> task<void>
 {
     // Give the client one address and route a prefix through this proxy.
     std::vector<proxy::ip_assignment> addresses{{0, *proxy::ip_prefix::parse("192.0.2.2")}};
-    std::vector<proxy::ip_route> advertised{proxy::ip_route::from_prefix(*proxy::ip_prefix::parse("198.51.100.0/24"))};
+    std::vector<proxy::ip_route> advertised{
+        proxy::ip_route::from_prefix(*proxy::ip_prefix::parse("198.51.100.0/24"))
+    };
     co_await tunnel.assign(std::move(addresses));
     co_await tunnel.advertise(std::move(advertised));
     // Move packets between the tunnel and the TUN device until either side ends.
