@@ -249,6 +249,16 @@ private:
     tcp::stream* (*relay_handle_)(void*, bool) = nullptr;
 };
 
+/// Whether a tunnel from body_writer::accept_tunnel or takeover borrows the server's connection or takes it over.
+enum class tunnel_ownership
+{
+    /// The tunnel refers to the connection the server keeps, and is valid until the handler returns.
+    borrowed,
+    /// The tunnel owns the connection's transport and the bytes the server had buffered, and outlives the handler.
+    /// The server lets go of the connection: it neither closes nor counts nor drains it. HTTP/1 only.
+    owned
+};
+
 /// The response of a streaming handler: send the head with an optional length, then the body, awaiting each write
 /// before reusing its bytes. The server completes the message when the handler returns. Valid until the handler
 /// returns. A call the server cannot honour throws std::logic_error from the returned task.
@@ -284,6 +294,13 @@ public:
     /// Claim an HTTP/1 connection after its request head. Buffered bytes become raw input.
     task<tunnel> takeover() const;
 
+    /// accept_tunnel with a chosen ownership. An owned tunnel needs an HTTP/1 connection (std::logic_error
+    /// otherwise); once the handler returns, the server's connection task ends without closing it.
+    task<tunnel> accept_tunnel(response head, tunnel_ownership ownership) const;
+
+    /// takeover with a chosen ownership. An owned tunnel outlives the handler, as with accept_tunnel.
+    task<tunnel> takeover(tunnel_ownership ownership) const;
+
     /// Finish a streamed response with trailers after writing its last data.
     /// HTTP/1 sends trailers on chunked, body-bearing responses.
     task<void> finish(header_map trailers = {}) const;
@@ -291,7 +308,7 @@ public:
 private:
     using start_function = std::function<task<void>(response, std::optional<std::size_t>)>;
     using write_function = std::function<task<void>(std::string_view)>;
-    using takeover_function = std::function<task<tunnel>(std::optional<response>)>;
+    using takeover_function = std::function<task<tunnel>(std::optional<response>, tunnel_ownership)>;
     using finish_function = std::function<task<void>(header_map)>;
     friend struct detail::body_access;
     friend struct stream_exchange;

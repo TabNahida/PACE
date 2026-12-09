@@ -2323,11 +2323,12 @@ task<bool> serve_stream(
         cursor.announce = &committed;
     }
     bool body_read = false;
+    bool taken = false;
     std::optional<raw_connection<Transport>> raw;
     auto reader = http::detail::body_access::reader(
         [&]
         {
-            if (raw)
+            if (taken)
             {
                 throw std::logic_error("HTTP transport taken over");
             }
@@ -2420,11 +2421,44 @@ task<bool> serve_stream(
             remaining = 0;
         }
     };
+    // Takes the connection over, after sending `metadata` if any. An owned tunnel moves the transport and the
+    // buffered bytes out of the server, which then returns without touching the moved-from transport again.
+    auto claim = [&](std::optional<response> metadata, bool owned) -> task<tunnel>
+    {
+        if (committed || (!metadata && body_read) || (metadata && (!cursor.finished() || (!connect && !upgrade))))
+        {
+            throw std::logic_error("HTTP transport cannot be taken over");
+        }
+        if (metadata)
+        {
+            const auto encoded = encode_switch(*metadata, connect);
+            committed = true;
+            stall.begin();
+            try
+            {
+                co_await pace::write(stream, encoded);
+            }
+            catch (const std::system_error&)
+            {
+                stall.end();
+                throw;
+            }
+            stall.end();
+        }
+        committed = true;
+        taken = true;
+        if (owned)
+        {
+            co_return tunnel::own(owned_connection<Transport>(std::move(stream), std::exchange(pending, {})));
+        }
+        raw.emplace(stream, pending);
+        co_return tunnel::borrow(*raw);
+    };
     auto writer = http::detail::body_access::writer(
         buffered_response_start{start},
         [&](std::string_view bytes) -> task<void>
         {
-            if (!committed || raw || finished || (remaining && bytes.size() > *remaining))
+            if (!committed || taken || finished || (remaining && bytes.size() > *remaining))
             {
                 throw std::logic_error("invalid streamed response length");
             }
@@ -2470,35 +2504,11 @@ task<bool> serve_stream(
             }
             stall.end();
         },
-        [&](std::optional<response> metadata) -> task<tunnel>
-        {
-            if (committed || (!metadata && body_read) || (metadata && (!cursor.finished() || (!connect && !upgrade))))
-            {
-                throw std::logic_error("HTTP transport cannot be taken over");
-            }
-            if (metadata)
-            {
-                const auto encoded = encode_switch(*metadata, connect);
-                committed = true;
-                stall.begin();
-                try
-                {
-                    co_await pace::write(stream, encoded);
-                }
-                catch (const std::system_error&)
-                {
-                    stall.end();
-                    throw;
-                }
-                stall.end();
-            }
-            raw.emplace(stream, pending);
-            committed = true;
-            co_return tunnel::borrow(*raw);
-        },
+        [&claim](std::optional<response> metadata, http::tunnel_ownership ownership)
+        { return claim(std::move(metadata), ownership == http::tunnel_ownership::owned); },
         [&](header_map fields) -> task<void>
         {
-            if (!committed || raw || std::exchange(finished, true))
+            if (!committed || taken || std::exchange(finished, true))
             {
                 throw std::logic_error("invalid streamed response completion");
             }
@@ -2519,7 +2529,7 @@ task<bool> serve_stream(
         }
     );
     co_await handle(std::move(incoming.message), reader, writer);
-    if (raw)
+    if (taken)
     {
         co_return false;
     }

@@ -8,6 +8,12 @@
   `Host`, so a forward proxy can now tell it from an origin-form request with the same `Host`;
   `http1::request_head::form` gives admission the same answer. HTTP/2 and HTTP/3 report `authority` for CONNECT
   without `:protocol`, `asterisk` for `*` and `origin` otherwise.
+- `body_writer::accept_tunnel(head, tunnel_ownership)` and `takeover(tunnel_ownership)`: with
+  `http::tunnel_ownership::owned`, an HTTP/1 tunnel owns the TCP or TLS transport and the bytes the server had
+  buffered, and outlives the handler. The server's connection task then ends without closing it, and the
+  connection no longer counts toward `max_connections` or takes part in a graceful or forced stop. HTTP/2 and
+  HTTP/3 refuse an owned tunnel with `std::logic_error`. The existing calls keep borrowing the connection until the
+  handler returns.
 - The `crypto` option gains `openssl4`, which builds PACE TLS against OpenSSL 4.0.3 from xmake-repo's `openssl4`
   recipe, for applications that already link OpenSSL 4. `openssl` stays on OpenSSL 3.5.7, the long-term support
   release. It is refused on Windows ARM64, where that recipe lacks the stack-probe correction. With OpenSSL 4 the

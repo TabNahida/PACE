@@ -37,4 +37,5 @@ using ::pace::http::streamed_response_handler;
 using ::pace::http::target_form;
 using ::pace::http::text;
 using ::pace::http::tunnel;
+using ::pace::http::tunnel_ownership;
 } // namespace pace::http

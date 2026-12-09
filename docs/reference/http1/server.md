@@ -412,6 +412,17 @@ as raw bytes. The transport belongs to the handler until it returns. Pending I/O
 invocation. The TCP and `tls::stream` paths support concurrent reads and writes through the tunnel. Raw I/O
 over the native TLS stream retains its serialized operation rules.
 
+To keep the connection after the handler returns, pass `http::tunnel_ownership::owned`:
+`co_await writer.accept_tunnel({.status = 200}, http::tunnel_ownership::owned)` or
+`co_await writer.takeover(http::tunnel_ownership::owned)`. The tunnel then owns the TCP or TLS transport and the
+bytes the parser had read past the request head, and the server's connection task, and with it
+`serve_connection` or the listener's connection, ends when the handler returns, without closing the transport.
+The application relays the tunnel in a task of its own, so a forward proxy can hand each session to its router.
+An owned connection is no longer the server's: it does not count toward an `http::app` listener's
+`max_connections`, a graceful stop does not drain it, cancelling the server does not close it once the handler
+has returned, and the server's timeouts no longer apply. The same calls on HTTP/2 and HTTP/3 fail with
+`std::logic_error`. [Tunnel ownership](../http/README.md#tunnel_ownership)
+
 `request.connection` supplies the peer and listener addresses, TLS server name when available, and trusted
 PROXY metadata. A TLS stream over a CONNECT tunnel can serve HTTP/1 with `http1::serve_connection()`.
 The peer and local addresses are empty when its transport has no TCP endpoints. In an admission callback, `request_head::connection` borrows the same information for the call.

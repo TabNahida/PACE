@@ -1470,6 +1470,16 @@ TEST_CASE("HTTP/3 extended CONNECT carries a byte stream and closes its write si
         {
             require(req.connect_protocol == "example", "missing extended CONNECT protocol");
             require(req.form == pace::http::target_form::origin, "extended CONNECT has an origin-form path");
+            bool refused = false;
+            try
+            {
+                (void)co_await writer.accept_tunnel(pace::http::response{}, pace::http::tunnel_ownership::owned);
+            }
+            catch (const std::logic_error&)
+            {
+                refused = true;
+            }
+            require(refused, "HTTP/3 handed a stream to an owned tunnel");
             auto tunnel = co_await writer.accept_tunnel(pace::http::response{});
             std::array<std::byte, 32> input;
             while (const auto count = co_await tunnel.read_some(input))

@@ -492,6 +492,10 @@
         {
           "name": "pace::http::tunnel",
           "requires": null
+        },
+        {
+          "name": "pace::http::tunnel_ownership",
+          "requires": null
         }
       ]
     },

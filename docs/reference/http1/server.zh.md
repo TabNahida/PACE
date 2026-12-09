@@ -1,4 +1,4 @@
-<!-- source-hash: 3a5a025fde08 -->
+<!-- source-hash: c2b592df4c17 -->
 # HTTP/1 服务器
 
 [English](server.md) · [HTTP/1](README.zh.md)
@@ -315,6 +315,14 @@ task<void> serve(
 在读取正文或开始应答前调用 `co_await writer.takeover()`，不发送 HTTP 应答头即可接管连接。先读到的是
 解析器读过请求头边界的字节。已经读入的流水线请求也作为原始字节交给处理器。传输可用至处理器返回，所有
 未完成的 I/O 须在返回前结束。TCP 和 `tls::stream` 隧道支持并行读写，原生 TLS 流仍按自身的串行规则操作。
+
+要在处理器返回后继续使用连接，传入 `http::tunnel_ownership::owned`：
+`co_await writer.accept_tunnel({.status = 200}, http::tunnel_ownership::owned)` 或
+`co_await writer.takeover(http::tunnel_ownership::owned)`。此时隧道拥有 TCP 或 TLS 传输以及解析器在请求头之后已读入的字节；
+处理器返回时，服务器的连接 task（`serve_connection` 或监听器上的该连接）随之结束，但不关闭传输。应用在自己的 task 中转发
+该隧道，因此正向代理可以把每个会话交给自己的路由。被取得的连接不再属于服务器：不计入 `http::app` 监听器的
+`max_connections`，优雅停止不会排空它，处理器返回后取消服务器也不会关闭它，服务器的各项超时也不再适用。在 HTTP/2 和
+HTTP/3 上，同样的调用以 `std::logic_error` 失败。[隧道所有权](../http/README.zh.md#tunnel_ownership)
 
 `request.connection` 提供客户端和监听地址、可用的 TLS 服务器名以及受信任的 PROXY 信息。通过 `http1::serve_connection()` 可在 CONNECT 隧道内的 TLS 流上提供 HTTP/1 服务。
 底层传输没有 TCP 地址时，两端地址留空。准入回调可通过

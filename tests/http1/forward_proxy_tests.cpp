@@ -1,10 +1,15 @@
-// The HTTP/1 server's forward-proxy building blocks.
+// The HTTP/1 server's forward-proxy building blocks: the request-target form, owned tunnels and Basic credentials.
 #include <pace/http.hpp>
 #include <pace/http1.hpp>
 #include <pace/runtime.hpp>
+#ifdef PACE_HAS_TLS
+#include <pace/tls.hpp>
+#endif
 #include "support/pace_test.hpp"
 
 #include <array>
+#include <optional>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -20,14 +25,14 @@ std::string_view form_name(h::target_form form)
 {
     switch (form)
     {
-    case h::target_form::origin:
-        return "origin";
-    case h::target_form::absolute:
-        return "absolute";
-    case h::target_form::authority:
-        return "authority";
-    case h::target_form::asterisk:
-        return "asterisk";
+        case h::target_form::origin:
+            return "origin";
+        case h::target_form::absolute:
+            return "absolute";
+        case h::target_form::authority:
+            return "authority";
+        case h::target_form::asterisk:
+            return "asterisk";
     }
     return "?";
 }
@@ -37,6 +42,18 @@ std::string describe(const h::request& incoming)
 {
     return std::string(form_name(incoming.form)) + " " + incoming.target_scheme + " " + incoming.target_authority + " "
            + incoming.target + " " + std::string(incoming.header("Host"));
+}
+
+template <class Stream>
+task<std::string> read_head(Stream& socket)
+{
+    std::string head;
+    while (!head.ends_with("\r\n\r\n"))
+    {
+        require(head.size() < 4096, "test HTTP response head limit");
+        head += as_string_view(co_await read_exact(socket, 1));
+    }
+    co_return head;
 }
 
 template <class Stream>
@@ -125,18 +142,246 @@ TEST_CASE("HTTP/1 server reports the form of the request-target")
             );
             require(
                 admitted
-                    == std::vector{
-                        h::target_form::absolute,
-                        h::target_form::origin,
-                        h::target_form::absolute,
-                        h::target_form::asterisk,
-                        h::target_form::authority
-                    },
+                    == std::
+                        vector{h::target_form::absolute, h::target_form::origin, h::target_form::absolute, h::target_form::asterisk, h::target_form::authority},
                 "admission saw the target forms"
             );
         }
     );
 }
 
-} // namespace
+// Serves the head the client sent on `server` until the handler returns, keeping the tunnel it takes.
+template <class Stream>
+task<h::tunnel> serve_and_keep(Stream server, h::tunnel_ownership ownership, std::string* target = nullptr)
+{
+    std::optional<h::tunnel> kept;
+    h::handler handle = [&](h::request incoming, h::body_reader&, h::body_writer& writer) -> task<void>
+    {
+        if (target)
+        {
+            *target = describe(incoming);
+        }
+        if (incoming.method == "CONNECT")
+        {
+            kept.emplace(co_await writer.accept_tunnel({.status = 200}, ownership));
+        }
+        else
+        {
+            kept.emplace(co_await writer.takeover(ownership));
+        }
+    };
+    // Returns once the handler has: the server lets go of the connection.
+    co_await h1::serve_connection(std::move(server), std::move(handle));
+    require(kept.has_value(), "the handler kept no tunnel");
+    co_return std::move(*kept);
+}
 
+// Data crosses a tunnel both ways after the server's connection task has ended.
+template <class Stream>
+task<void> exercise(Stream& client, h::tunnel& tunnel, std::string_view early)
+{
+    require(tunnel.is_open(), "owned tunnel closed with the handler");
+    require(as_string_view(co_await read_exact(tunnel, early.size())) == early, "buffered bytes reached the tunnel");
+    co_await write(client, "ping");
+    require(as_string_view(co_await read_exact(tunnel, 4)) == "ping", "client to tunnel");
+    co_await write(tunnel, "pong");
+    require(as_string_view(co_await read_exact(client, 4)) == "pong", "tunnel to client");
+    co_await tunnel.shutdown_write();
+    std::array<std::byte, 1> byte{};
+    require(co_await client.read_some(byte) == 0, "tunnel shutdown reached the client");
+    tunnel.close();
+}
+
+TEST_CASE("HTTP/1 owned CONNECT tunnels outlive the handler")
+{
+    run(
+        [](io_context& io) -> task<void>
+        {
+            tcp::listener listener(io, {"127.0.0.1", 0});
+            const std::array<std::string, 2> authorities{"example.com:443", "[2001:db8::1]:443"};
+            for (const auto& authority : authorities)
+            {
+                auto client = co_await tcp::connect(listener.local_endpoint());
+                auto server = co_await listener.accept();
+                // The client sends data right behind the head, before the 200: the tunnel owns those bytes.
+                auto head = "CONNECT " + authority + " HTTP/1.1\r\nHost: " + authority + "\r\n\r\nearly";
+                co_await write(client, std::move(head));
+                std::string target;
+                auto tunnel = co_await serve_and_keep(std::move(server), h::tunnel_ownership::owned, &target);
+                require(target == "authority   " + authority + " " + authority, "CONNECT target as sent");
+                require(
+                    co_await read_head(client) == "HTTP/1.1 200 Connection Established\r\n\r\n",
+                    "CONNECT answered with 200"
+                );
+                co_await exercise(client, tunnel, "early");
+            }
+        }
+    );
+}
+
+TEST_CASE("HTTP/1 owned takeover hands over a forward-proxy request's body")
+{
+    run(
+        [](io_context& io) -> task<void>
+        {
+            tcp::listener listener(io, {"127.0.0.1", 0});
+            auto client = co_await tcp::connect(listener.local_endpoint());
+            auto server = co_await listener.accept();
+            co_await write(
+                client,
+                "POST http://example.com:8080/p?q HTTP/1.1\r\nHost: example.com:8080\r\nProxy-Connection: "
+                "keep-alive\r\nContent-Length: 4\r\n\r\nbody"
+            );
+            std::string target;
+            auto tunnel = co_await serve_and_keep(std::move(server), h::tunnel_ownership::owned, &target);
+            require(target == "absolute http example.com:8080 /p?q example.com:8080", "forward-proxy target");
+            co_await exercise(client, tunnel, "body");
+        }
+    );
+}
+
+TEST_CASE("HTTP/1 owned tunnels survive the end of serve")
+{
+    run(
+        [](io_context& io) -> task<void>
+        {
+            tcp::listener listener(io, {"127.0.0.1", 0});
+            channel<h::tunnel> handed(io, 1);
+            h::router routes;
+            routes.add(
+                "CONNECT",
+                "/",
+                [&](h::request, h::body_reader&, h::body_writer& writer) -> task<void>
+                {
+                    auto tunnel = co_await writer.accept_tunnel({.status = 200}, h::tunnel_ownership::owned);
+                    // A later write fails: the server no longer owns the connection.
+                    bool refused = false;
+                    try
+                    {
+                        co_await writer.start({.status = 500});
+                    }
+                    catch (const std::logic_error&)
+                    {
+                        refused = true;
+                    }
+                    require(refused, "response after an owned tunnel");
+                    (void)handed.try_send(std::move(tunnel));
+                }
+            );
+            auto client = co_await tcp::connect(listener.local_endpoint());
+            std::optional<h::tunnel> tunnel;
+            co_await with_task_group(
+                [&](task_group& group) -> task<void>
+                {
+                    (void)group.spawn(h1::serve(listener, routes));
+                    co_await write(client, "CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n");
+                    tunnel = co_await handed.receive();
+                    require(
+                        co_await read_head(client) == "HTTP/1.1 200 Connection Established\r\n\r\n",
+                        "CONNECT answered with 200"
+                    );
+                    // Stopping the server cancels and joins its connections; this one is no longer among them.
+                    group.cancel();
+                }
+            );
+            require(tunnel.has_value(), "no tunnel handed over");
+            co_await exercise(client, *tunnel, "");
+        }
+    );
+}
+
+TEST_CASE("Owned tunnels need an HTTP/1 connection and an untouched exchange")
+{
+    run(
+        [](io_context& io) -> task<void>
+        {
+            // A streaming handler called directly has no connection to hand over.
+            h::handler direct = [](h::request, h::body_reader&, h::body_writer& writer) -> task<void>
+            {
+                bool refused = false;
+                try
+                {
+                    (void)co_await writer.takeover(h::tunnel_ownership::owned);
+                }
+                catch (const std::logic_error&)
+                {
+                    refused = true;
+                }
+                require(refused, "owned takeover without a connection");
+                co_await writer.start({.status = 204});
+            };
+            const auto answer = co_await direct(h::request{.method = "GET", .target = "/"});
+            require(answer.status == 204, "direct handler answer");
+
+            // A takeover after reading the body is refused, and the request is answered instead.
+            tcp::listener listener(io, {"127.0.0.1", 0});
+            auto client = co_await tcp::connect(listener.local_endpoint());
+            auto server = co_await listener.accept();
+            co_await write(client, "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi");
+            h::handler late = [](h::request, h::body_reader& reader, h::body_writer& writer) -> task<void>
+            {
+                (void)co_await reader.read();
+                bool refused = false;
+                try
+                {
+                    (void)co_await writer.takeover(h::tunnel_ownership::owned);
+                }
+                catch (const std::logic_error&)
+                {
+                    refused = true;
+                }
+                require(refused, "owned takeover after the body");
+                co_await writer.start({.status = 204});
+            };
+            co_await h1::serve_connection(std::move(server), std::move(late));
+            require((co_await read_to_end(client)).starts_with("HTTP/1.1 204"), "refused takeover answered");
+        }
+    );
+}
+
+#ifdef PACE_HAS_TLS
+TEST_CASE("HTTP/1 owned CONNECT tunnels over TLS outlive the handler")
+{
+    run(
+        [](io_context& io) -> task<void>
+        {
+            const auto certificates = test::certificates();
+            tls::config server_config;
+            tls::use_certificate_chain(
+                server_config,
+                (certificates / "localhost.pem").string(),
+                (certificates / "localhost-key.pem").string()
+            );
+            server_config.alpn = {"http/1.1"};
+            tls::config client_config;
+            tls::load_verify_file(client_config, (certificates / "ca.pem").string());
+            client_config.alpn = {"http/1.1"};
+            tcp::listener listener(io, {"127.0.0.1", 0});
+            std::optional<tls::stream> server;
+            tls::stream client(io, client_config);
+            co_await with_task_group(
+                [&](task_group& group) -> task<void>
+                {
+                    (void)group.spawn(
+                        [&]() -> task<void>
+                        {
+                            server.emplace(co_await listener.accept(), server_config);
+                            co_await server->handshake();
+                        }
+                    );
+                    co_await client.connect(listener.local_endpoint(), "localhost");
+                }
+            );
+            co_await write(client, "CONNECT [2001:db8::1]:443 HTTP/1.1\r\nHost: [2001:db8::1]:443\r\n\r\nearly");
+            auto tunnel = co_await serve_and_keep(std::move(*server), h::tunnel_ownership::owned);
+            server.reset();
+            require(
+                co_await read_head(client) == "HTTP/1.1 200 Connection Established\r\n\r\n",
+                "CONNECT over TLS answered with 200"
+            );
+            co_await exercise(client, tunnel, "early");
+        }
+    );
+}
+#endif
+} // namespace

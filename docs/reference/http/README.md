@@ -10,7 +10,7 @@ version.
 
 | Header | Package config |
 |:--|:--|
-| `<pace/http.hpp>` (content in `<pace/http/types.hpp>`: `request`, `response`, `scheme`, `target_form`, `connection_info`, `protocol_error`, `request_refused`; `<pace/http/header_map.hpp>`: `header_map`, `header_field`; `<pace/http/body.hpp>` and `<pace/http/datagram.hpp>`: `body_reader`, `body_writer`, `request_stream`, `tunnel`, `datagram_tunnel`; `<pace/http/router.hpp>`: `handler`, `router`) | always included |
+| `<pace/http.hpp>` (content in `<pace/http/types.hpp>`: `request`, `response`, `scheme`, `target_form`, `connection_info`, `protocol_error`, `request_refused`; `<pace/http/header_map.hpp>`: `header_map`, `header_field`; `<pace/http/body.hpp>` and `<pace/http/datagram.hpp>`: `body_reader`, `body_writer`, `tunnel_ownership`, `request_stream`, `tunnel`, `datagram_tunnel`; `<pace/http/router.hpp>`: `handler`, `router`) | always included |
 
 The named module is `pace.http`. Everything is in namespace `pace::http`, which holds only names that mean the
 same thing for every HTTP version; implementation support that a header must declare is in `pace::http::detail`
@@ -27,7 +27,7 @@ Pages of this module:
 
 | Page | Contents |
 |:--|:--|
-| This page | Messages (`request`, `response`, `header_map`, `connection_info`, `scheme`, `target_form`), `text`/`html`/`json`, `protocol_error`, `handler`, `body_reader`/`body_writer`, `request_stream`, `tunnel`, `datagram_tunnel` |
+| This page | Messages (`request`, `response`, `header_map`, `connection_info`, `scheme`, `target_form`), `text`/`html`/`json`, `protocol_error`, `handler`, `body_reader`/`body_writer`, `tunnel_ownership`, `request_stream`, `tunnel`, `datagram_tunnel` |
 | [Routing](router.md) | `make_handler`, `router`: handler adaptation and exact routing |
 | [URL clients](clients.md) | The unified client: `client`, `pool_options` and the URL calls `http::get`/`post`/`fetch` and `async_get`/`async_post`/`async_fetch` (`<pace/http_client.hpp>`) |
 | [Multi-protocol server](app.md) | `app`, `site` and their options: listeners for HTTP/1.1, HTTP/2 and HTTP/3, virtual hosts, certificates, graceful stop (`<pace/http/app.hpp>`, module `pace.gateway`) |
@@ -371,6 +371,8 @@ public:
     task<tunnel> accept_tunnel(response head = {}) const;
     task<datagram_tunnel> accept_datagrams(response head = {}) const;
     task<tunnel> takeover() const;
+    task<tunnel> accept_tunnel(response head, tunnel_ownership ownership) const;
+    task<tunnel> takeover(tunnel_ownership ownership) const;
     task<void> finish(header_map trailers = {}) const;
 };
 ```
@@ -392,6 +394,10 @@ task with `std::logic_error`; in particular, a streaming handler called through 
   Capsule Protocol and returns a [`datagram_tunnel`](#datagram_tunnel).
 - `takeover()` claims an HTTP/1 connection right after its request head; bytes the server already buffered become
   the tunnel's first input.
+- `accept_tunnel(head, ownership)` and `takeover(ownership)` do the same with a chosen
+  [`tunnel_ownership`](#tunnel_ownership). The one-argument forms are `borrowed`. An `owned` tunnel needs an
+  HTTP/1 connection; on HTTP/2 and HTTP/3, whose tunnels are streams of a shared connection, and in a handler
+  called directly, the task fails with `std::logic_error` and nothing is sent.
 - `finish(trailers)` ends a streamed response with trailers after its last data. HTTP/1 sends trailers only on a
   chunked response that has a body.
 
@@ -429,6 +435,56 @@ int main()
     pace::http::handler handle = shout; // Pass it to any serve() function; here it is called directly.
     auto reply = pace::run(handle(pace::http::request{.method = "POST", .target = "/", .body = "hello"}));
     return reply.body == "HELLO" ? 0 : 1;
+}
+```
+
+### `tunnel_ownership`
+
+```cpp
+enum class tunnel_ownership { borrowed, owned };
+```
+
+What a tunnel from `body_writer::accept_tunnel` or `takeover` holds.
+
+- `borrowed`: the tunnel refers to the connection the server keeps. It is valid until the handler returns, so
+  the handler awaits the whole tunnel session. HTTP/1, HTTP/2 and HTTP/3.
+- `owned`: HTTP/1 only. The tunnel takes the transport (TCP or TLS) and the bytes the server had read past the
+  request head. When the handler returns, the server's connection task ends without closing the transport, and
+  the tunnel stays usable until the application closes or destroys it, for example in a task of its own
+  `task_group`. From then on the connection is the application's alone: it no longer counts toward a listener's
+  `max_connections`, a graceful stop does not drain it, a forced stop or the cancellation of the server does not
+  close it, and the server's timeouts do not apply to it. Until the handler returns, the tunnel shares the fate of
+  the handler, which a forced stop still cancels. Destroy the tunnel before its context.
+
+```cpp
+#include <pace/http.hpp>
+#include <pace/runtime.hpp>
+
+// A CONNECT handler that hands the client's connection to a task that outlives it.
+pace::task<void> relay_later(pace::http::tunnel client)
+{
+    co_await pace::write(client, "hello\n");
+    co_await client.shutdown_write();
+}
+
+pace::task<void> accept(
+    pace::task_group& sessions,
+    pace::http::request incoming,
+    pace::http::body_writer& writer
+)
+{
+    if (incoming.form != pace::http::target_form::authority)
+    {
+        co_await writer.start(pace::http::text("not a CONNECT\n", 400));
+        co_return;
+    }
+    auto client = co_await writer.accept_tunnel({.status = 200}, pace::http::tunnel_ownership::owned);
+    (void)sessions.spawn(relay_later(std::move(client)));
+}
+
+int main()
+{
+    return 0; // Serve accept() from a streaming route that captures a task_group outliving the server.
 }
 ```
 
@@ -483,8 +539,9 @@ public:
 A full-duplex byte stream that satisfies [`pace::byte_stream`](../net/README.md#byte_stream): an accepted or
 opened CONNECT, an HTTP/1 Upgrade or a taken-over connection. One read and one write may be pending at once.
 
-- A tunnel from `accept_tunnel`, `takeover` or a connection's `open_tunnel` owns or shares what it needs.
-  `tunnel::own(stream)` takes ownership of an idle byte stream, which must support a concurrent read and write.
+- A tunnel from a connection's `open_tunnel` or an `owned` `accept_tunnel` or `takeover` owns or shares what it
+  needs. A `borrowed` one is valid until its handler returns. `tunnel::own(stream)` takes ownership of an idle
+  byte stream, which must support a concurrent read and write.
 - `tunnel::borrow(stream)` only refers to `stream`, which must outlive the tunnel.
 - `shutdown_write()` ends the sending direction; the other direction stays readable.
 - `close()` is abortive and idempotent: it closes the underlying stream without a graceful shutdown.
@@ -554,7 +611,7 @@ The message types and helpers on this page throw nothing beyond `std::bad_alloc`
 | Malformed, truncated or refused peer message, or one over a limit | `http::protocol_error` (`request_refused` for an unprocessed request); code `protocol_error` or `message_size` |
 | Transport failure, cancellation | `std::system_error` |
 | Calling an empty `handler` | `std::logic_error`, from the returned task |
-| A `body_writer` call the server cannot honour | `std::logic_error`, from the returned task |
+| A `body_writer` call the server cannot honour, such as an `owned` tunnel on HTTP/2 or HTTP/3 | `std::logic_error`, from the returned task |
 | A server response with an invalid `content_type` or a framing field in `headers` | `std::invalid_argument` inside the server, which answers 500 |
 | `datagram_tunnel::send` over `max_payload_size()` | `std::system_error` with `std::errc::message_size` |
 | `datagram_tunnel::send` after the tunnel ended | `std::system_error` with `std::errc::connection_aborted` |
@@ -578,7 +635,8 @@ request by value and owns it for the whole coroutine; it may move from it freely
 the connection's metadata and stays valid as long as the request holds it.
 
 A `body_reader` and a `body_writer` are valid until the handler that received them returns; do not keep them
-beyond it. A `tunnel` from `borrow()` must not outlive its stream; any other tunnel owns or shares what it needs.
+beyond it. A `tunnel` from `borrow()` must not outlive its stream, and one from a `borrowed` `accept_tunnel` or
+`takeover` must not outlive its handler; any other tunnel owns or shares what it needs.
 A connection's `open_tunnel()` requires the connection to stay open until the tunnel closes.
 
 ## Limits and defaults

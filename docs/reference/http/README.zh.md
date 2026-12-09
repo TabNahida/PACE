@@ -1,4 +1,4 @@
-<!-- source-hash: 905b34bf85ea -->
+<!-- source-hash: 78034538b250 -->
 # HTTP 消息与处理器
 
 [English](README.md) · [参考](../README.zh.md)
@@ -9,7 +9,7 @@ HTTP 中与协议版本无关的部分：HTTP/1、HTTP/2 和 HTTP/3 共用的请
 
 | 头文件 | 包 config |
 |:--|:--|
-| `<pace/http.hpp>`（内容在 `<pace/http/types.hpp>`：`request`、`response`、`scheme`、`target_form`、`connection_info`、`protocol_error`、`request_refused`；`<pace/http/header_map.hpp>`：`header_map`、`header_field`；`<pace/http/body.hpp>` 和 `<pace/http/datagram.hpp>`：`body_reader`、`body_writer`、`request_stream`、`tunnel`、`datagram_tunnel`；`<pace/http/router.hpp>`：`handler`、`router`） | 始终包含 |
+| `<pace/http.hpp>`（内容在 `<pace/http/types.hpp>`：`request`、`response`、`scheme`、`target_form`、`connection_info`、`protocol_error`、`request_refused`；`<pace/http/header_map.hpp>`：`header_map`、`header_field`；`<pace/http/body.hpp>` 和 `<pace/http/datagram.hpp>`：`body_reader`、`body_writer`、`tunnel_ownership`、`request_stream`、`tunnel`、`datagram_tunnel`；`<pace/http/router.hpp>`：`handler`、`router`） | 始终包含 |
 
 具名模块为 `pace.http`。所有名字都在命名空间 `pace::http` 中，这里只放对每个 HTTP 版本含义都相同的名字；头文件必须声明的实现辅助位于 `pace::http::detail`，不属于 API。本模块不含网络代码，各协议模块在这些类型之上、在各自的命名空间中提供服务器和客户端：
 
@@ -23,7 +23,7 @@ HTTP 中与协议版本无关的部分：HTTP/1、HTTP/2 和 HTTP/3 共用的请
 
 | 页面 | 内容 |
 |:--|:--|
-| 本页 | 消息（`request`、`response`、`header_map`、`connection_info`、`scheme`、`target_form`）、`text`/`html`/`json`、`protocol_error`、`handler`、`body_reader`/`body_writer`、`request_stream`、`tunnel`、`datagram_tunnel` |
+| 本页 | 消息（`request`、`response`、`header_map`、`connection_info`、`scheme`、`target_form`）、`text`/`html`/`json`、`protocol_error`、`handler`、`body_reader`/`body_writer`、`tunnel_ownership`、`request_stream`、`tunnel`、`datagram_tunnel` |
 | [路由](router.zh.md) | `make_handler`、`router`：处理器适配与精确路由 |
 | [URL 客户端](clients.zh.md) | 统一客户端：`client`、`pool_options` 以及 URL 调用 `http::get`/`post`/`fetch` 与 `async_get`/`async_post`/`async_fetch`（`<pace/http_client.hpp>`） |
 | [多协议服务器](app.zh.md) | `app`、`site` 及其选项：HTTP/1.1、HTTP/2 与 HTTP/3 监听器，虚拟主机，证书，优雅停止（`<pace/http/app.hpp>`，模块 `pace.gateway`） |
@@ -314,6 +314,8 @@ public:
     task<tunnel> accept_tunnel(response head = {}) const;
     task<datagram_tunnel> accept_datagrams(response head = {}) const;
     task<tunnel> takeover() const;
+    task<tunnel> accept_tunnel(response head, tunnel_ownership ownership) const;
+    task<tunnel> takeover(tunnel_ownership ownership) const;
     task<void> finish(header_map trailers = {}) const;
 };
 ```
@@ -326,6 +328,7 @@ public:
 - `accept_tunnel(head)` 以 2xx 响应接受 CONNECT，或以 101 响应接受 HTTP/1 Upgrade，并返回 [`tunnel`](#tunnel)。须在开始响应前调用；在 HTTP/1 上，先读完带分帧的请求正文。
 - `accept_datagrams(head)` 接受携带 HTTP Datagram 的扩展 CONNECT 或 Upgrade，声明 Capsule Protocol，并返回 [`datagram_tunnel`](#datagram_tunnel)。
 - `takeover()` 在 HTTP/1 请求头之后立即接管连接；服务器已缓冲的字节成为隧道最先读到的输入。
+- `accept_tunnel(head, ownership)` 和 `takeover(ownership)` 的作用相同，但可选择 [`tunnel_ownership`](#tunnel_ownership)。单参数形式为 `borrowed`。`owned` 隧道需要 HTTP/1 连接；在 HTTP/2 和 HTTP/3 上（它们的隧道是共享连接中的流）以及直接调用的处理器中，task 以 `std::logic_error` 失败，且不发送任何内容。
 - `finish(trailers)` 在最后的数据之后以 trailer 结束流式响应。HTTP/1 只在带正文的 chunked 响应上发送 trailer。
 
 每个端点同一时间支持一个未完成的操作；处理器可以交替读写。各协议的分帧与背压见[路由页](router.zh.md#边读请求边写响应)。
@@ -360,6 +363,49 @@ int main()
     pace::http::handler handle = shout; // Pass it to any serve() function; here it is called directly.
     auto reply = pace::run(handle(pace::http::request{.method = "POST", .target = "/", .body = "hello"}));
     return reply.body == "HELLO" ? 0 : 1;
+}
+```
+
+### `tunnel_ownership`
+
+```cpp
+enum class tunnel_ownership { borrowed, owned };
+```
+
+来自 `body_writer::accept_tunnel` 或 `takeover` 的隧道持有什么。
+
+- `borrowed`：隧道引用服务器保留的连接，在处理器返回前有效，因此处理器要等待整个隧道会话结束。适用于 HTTP/1、HTTP/2 和 HTTP/3。
+- `owned`：仅 HTTP/1。隧道取得传输（TCP 或 TLS）以及服务器在请求头之后已读入的字节。处理器返回时，服务器的连接 task 结束但不关闭传输；隧道在应用关闭或销毁它之前一直可用，例如交给应用自己的 `task_group` 中的 task。此后连接完全属于应用：不再计入监听器的 `max_connections`，优雅停止不会排空它，强制停止或取消服务器也不会关闭它，服务器的各项超时也不再适用。处理器返回之前，隧道与处理器同命运，强制停止仍会取消处理器。须在隧道的 context 之前销毁隧道。
+
+```cpp
+#include <pace/http.hpp>
+#include <pace/runtime.hpp>
+
+// A CONNECT handler that hands the client's connection to a task that outlives it.
+pace::task<void> relay_later(pace::http::tunnel client)
+{
+    co_await pace::write(client, "hello\n");
+    co_await client.shutdown_write();
+}
+
+pace::task<void> accept(
+    pace::task_group& sessions,
+    pace::http::request incoming,
+    pace::http::body_writer& writer
+)
+{
+    if (incoming.form != pace::http::target_form::authority)
+    {
+        co_await writer.start(pace::http::text("not a CONNECT\n", 400));
+        co_return;
+    }
+    auto client = co_await writer.accept_tunnel({.status = 200}, pace::http::tunnel_ownership::owned);
+    (void)sessions.spawn(relay_later(std::move(client)));
+}
+
+int main()
+{
+    return 0; // Serve accept() from a streaming route that captures a task_group outliving the server.
 }
 ```
 
@@ -411,7 +457,7 @@ public:
 
 满足 [`pace::byte_stream`](../net/README.zh.md#byte_stream) 的全双工字节流：已接受或已打开的 CONNECT、HTTP/1 Upgrade，或被接管的连接。同一时间可以各有一个读和一个写在进行。
 
-- 来自 `accept_tunnel`、`takeover` 或连接的 `open_tunnel` 的隧道拥有或共享它所需的一切。`tunnel::own(stream)` 取得一个空闲字节流的所有权，该流必须支持并发的读和写。
+- 来自连接的 `open_tunnel`，或来自 `owned` 方式的 `accept_tunnel`、`takeover` 的隧道拥有或共享它所需的一切。`borrowed` 方式的隧道在其处理器返回前有效。`tunnel::own(stream)` 取得一个空闲字节流的所有权，该流必须支持并发的读和写。
 - `tunnel::borrow(stream)` 只引用 `stream`，后者必须比隧道活得更久。
 - `shutdown_write()` 结束发送方向；另一方向仍可读。
 - `close()` 是中止式且幂等的：它关闭底层流，不做优雅关闭。
@@ -470,7 +516,7 @@ inline response json(std::string body, unsigned status = 200);
 | 对端消息格式错误、被截断、被拒绝或超出限制 | `http::protocol_error`（未处理的请求为 `request_refused`）；错误码为 `protocol_error` 或 `message_size` |
 | 传输层失败、取消 | `std::system_error` |
 | 调用空的 `handler` | `std::logic_error`，来自返回的 task |
-| 服务器无法执行的 `body_writer` 调用 | `std::logic_error`，来自返回的 task |
+| 服务器无法执行的 `body_writer` 调用，例如在 HTTP/2 或 HTTP/3 上请求 `owned` 隧道 | `std::logic_error`，来自返回的 task |
 | 服务器响应的 `content_type` 无效，或 `headers` 中有分帧字段 | 服务器内部的 `std::invalid_argument`，服务器应答 500 |
 | `datagram_tunnel::send` 超过 `max_payload_size()` | 带 `std::errc::message_size` 的 `std::system_error` |
 | 隧道结束后调用 `datagram_tunnel::send` | 带 `std::errc::connection_aborted` 的 `std::system_error` |
@@ -487,7 +533,7 @@ inline response json(std::string body, unsigned status = 200);
 
 消息的每个成员都拥有自己的数据。`header()` 返回的视图借用消息内部的存储。处理器按值接收请求，在整个协程期间拥有它，可以随意移出其内容。`request::connection` 共享连接的元数据，只要请求持有它就一直有效。
 
-`body_reader` 和 `body_writer` 在接收它们的处理器返回前有效，不要在此之后保留。来自 `borrow()` 的 `tunnel` 不得比它的流活得更久；其他隧道拥有或共享所需的一切。连接的 `open_tunnel()` 要求连接保持打开，直到隧道关闭。
+`body_reader` 和 `body_writer` 在接收它们的处理器返回前有效，不要在此之后保留。来自 `borrow()` 的 `tunnel` 不得比它的流活得更久，来自 `borrowed` 方式的 `accept_tunnel` 或 `takeover` 的隧道不得比它的处理器活得更久；其他隧道拥有或共享所需的一切。连接的 `open_tunnel()` 要求连接保持打开，直到隧道关闭。
 
 ## 限制与默认值
 

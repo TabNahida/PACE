@@ -3460,7 +3460,7 @@ TEST_CASE("established HTTP/2 tunnels can exceed the streamed body limit in both
     );
 }
 
-TEST_CASE("HTTP/2 CONNECT reports the authority form")
+TEST_CASE("HTTP/2 CONNECT reports the authority form and refuses an owned tunnel")
 {
     using namespace pace;
     pace::run(
@@ -3478,7 +3478,17 @@ TEST_CASE("HTTP/2 CONNECT reports the authority form")
                             && req.target_scheme.empty() && req.target_authority.empty(),
                         "HTTP/2 CONNECT target form"
                     );
-                    auto tunnel = co_await writer.accept_tunnel();
+                    bool refused = false;
+                    try
+                    {
+                        (void)co_await writer.accept_tunnel({}, http::tunnel_ownership::owned);
+                    }
+                    catch (const std::logic_error&)
+                    {
+                        refused = true;
+                    }
+                    require(refused, "HTTP/2 handed a stream to an owned tunnel");
+                    auto tunnel = co_await writer.accept_tunnel({}, http::tunnel_ownership::borrowed);
                     const auto bytes = co_await pace::read_exact(tunnel, 4);
                     co_await write(tunnel, bytes);
                     co_await tunnel.shutdown_write();

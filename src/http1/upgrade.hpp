@@ -29,6 +29,8 @@ class raw_connection
     std::size_t offset_ = 0;
     friend struct pace::relay_access;
     friend class http::tunnel;
+    template <class>
+    friend class owned_connection;
 
     tcp::stream* relay_socket(bool reading) noexcept
     {
@@ -79,6 +81,70 @@ public:
     io_context& context() const noexcept
     {
         return stream_.context();
+    }
+};
+
+// A connection a server handler took over with tunnel_ownership::owned: the transport, moved out of the server, and
+// the bytes the server had read past the request head, replayed first.
+template <class Transport>
+class owned_connection
+{
+    struct state
+    {
+        state(Transport&& transport, std::string&& buffered)
+            : stream(std::move(transport))
+            , pending(std::move(buffered))
+            , raw(stream, pending)
+        {
+        }
+
+        state(const state&) = delete;
+        state& operator=(const state&) = delete;
+        ~state() = default;
+
+        Transport stream;
+        std::string pending;
+        raw_connection<Transport> raw;
+    };
+
+    std::unique_ptr<state> state_;
+    friend struct pace::relay_access;
+    friend class http::tunnel;
+
+    tcp::stream* relay_socket(bool reading) noexcept
+    {
+        return state_->raw.relay_socket(reading);
+    }
+
+public:
+    owned_connection(Transport&& stream, std::string&& pending)
+        : state_(std::make_unique<state>(std::move(stream), std::move(pending)))
+    {
+    }
+
+    task<std::size_t> read_some(std::span<std::byte> bytes)
+    {
+        return state_->raw.read_some(bytes);
+    }
+
+    task<void> write_all(std::span<const std::byte> bytes)
+    {
+        return state_->raw.write_all(bytes);
+    }
+
+    task<void> shutdown_write()
+    {
+        return state_->raw.shutdown_write();
+    }
+
+    void close() noexcept
+    {
+        state_->raw.close();
+    }
+
+    io_context& context() const noexcept
+    {
+        return state_->raw.context();
     }
 };
 

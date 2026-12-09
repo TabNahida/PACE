@@ -311,8 +311,12 @@ struct stream_exchange
                 }
                 return write(bytes);
             },
-            [&](std::optional<response> metadata) -> task<tunnel>
+            [&](std::optional<response> metadata, tunnel_ownership ownership) -> task<tunnel>
             {
+                if (ownership != tunnel_ownership::borrowed)
+                {
+                    throw std::logic_error("a tunnel over an HTTP/2 or HTTP/3 stream cannot own its connection");
+                }
                 if (!multiplexed || !connect || !metadata || body_read || metadata->status < 200
                     || metadata->status >= 300)
                 {
