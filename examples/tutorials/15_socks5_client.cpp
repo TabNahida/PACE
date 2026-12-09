@@ -6,7 +6,8 @@ int main()
     return pace::run(
         [](pace::io_context& io) -> pace::task<int>
         {
-            pace::http::client client(io, {.proxy = pace::proxy::chain({"socks5h://127.0.0.1:1080"})});
+            pace::proxy::chain route({"socks5h://127.0.0.1:1080"});
+            pace::http::client client(io, {.proxy = route});
             auto response = co_await client.get("http://127.0.0.1:8080/");
             co_return response.status == 200 ? 0 : 1;
         }

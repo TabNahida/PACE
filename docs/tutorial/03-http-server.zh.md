@@ -1,4 +1,4 @@
-<!-- source-hash: be533a30dba9 -->
+<!-- source-hash: 1cf4b8ce17de -->
 # 3. 构建 HTTP 服务器
 
 [English](03-http-server.md) · [学习路线](README.zh.md) · [上一章：HTTP 请求](02-http-client.zh.md)
@@ -28,12 +28,13 @@ flowchart LR
     clear -->|"其他字节"| h1["HTTP/1.1"]
     tls["TLS 监听器"] -->|"ALPN h2"| h2
     tls -->|"其他"| h1
-    udp["TLS 监听器同号端口<br/>上的 QUIC"] --> h3["HTTP/3"]
+    udp["与 TLS 监听器同号的<br/>UDP 端口上的 QUIC"] --> h3["HTTP/3"]
     h1 --> site["按 Host 或 :authority<br/>选择站点"]
     h2 --> site
     h3 --> site
     site --> router["路由器：先精确路径，<br/>再最长的挂载或代理前缀"]
     router --> handler["处理函数<br/>返回响应"]
+    site -->|"错投或 Host 无效"| bad["421 或 400"]
     router -->|"无匹配"| miss["404 或 405"]
 ```
 
@@ -159,7 +160,7 @@ int main()
 
 ## 用配套程序检查
 
-在 PACE 源码目录中，`xmake run tutorial_http` 用一个带显式请求限制的 `http::app` 在空闲端口上提供 `/health`、`/echo` 和 `/slow`，用 `async_get` 请求 `/health?probe=1` 和 `/slow`，输出 `HTTP /health and /slow verified` 后退出。它用 `serve` 运行这个 app，即在自己的上下文中以任务形式运行同一个服务器，再用 `app.stop()` 结束它。`xmake run tutorial_http serve` 用 `app.run()` 在 8080 端口上保持同样的服务器，直到按下 Ctrl-C。
+在 PACE 源码目录中，`xmake run tutorial_http` 用一个带显式请求限制的 `http::app` 在空闲端口上提供 `/health`、`/echo` 和 `/slow`，用 `async_get` 请求 `/health?probe=1` 和 `/slow`，输出 `HTTP /health and /slow verified` 后退出。它用 `serve` 运行这个 app，即在 `pace::run` 的上下文中以任务形式运行同一个服务器，再用 `app.stop()` 结束它。`xmake run tutorial_http serve` 用 `app.run()` 在 8080 端口上保持同样的服务器，直到按下 Ctrl-C。
 
 ## 给流式路由设置截止时间
 

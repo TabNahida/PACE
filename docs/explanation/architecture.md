@@ -27,7 +27,7 @@ flowchart BT
 | 1, core | net | `<pace/net.hpp>` | `pace_net` | always included |
 | 2, optional | crypto | `<pace/crypto.hpp>` | `pace_crypto` | with TLS; `crypto` chooses OpenSSL 3.5, OpenSSL 4 or AWS-LC |
 | 2, optional | tls, dns, quic | `<pace/tls.hpp>`, `<pace/dns.hpp>`, `<pace/quic.hpp>` | `pace_tls`, `pace_dns`, `pace_quic` | `tls = true`, `dns = true`, `quic = true` |
-| 2, optional | dns_encrypted (DoT, DoH, DoQ) | `<pace/dns.hpp>` | `pace_dns_encrypted` | `dns = true` with `tls = true` |
+| 2, optional | dns_encrypted (DoT, DoH, DoQ) | `<pace/dns.hpp>` | `pace_dns_encrypted` | `dns = true` with PACE TLS (from `tls`, `quic` or `http3`); DoH also needs `http2` with `tls`, or `http3`; DoQ needs QUIC |
 | 3 | http | `<pace/http.hpp>` | `pace_http` | always included |
 | 3, default on | http1, gateway | `<pace/http1.hpp>`, `<pace/gateway.hpp>` | `pace_http1` | `http1` (on by default) |
 | 3, optional | http2, http3 | `<pace/http2.hpp>`, `<pace/http3.hpp>` | `pace_http2`, `pace_http3` | `http2 = true`, `http3 = true` |
@@ -68,10 +68,11 @@ flowchart TD
 Every module follows the same layout. Its public headers are under `include/pace/<module>/`, with one
 umbrella header `<pace/<module>.hpp>` that includes them all; its implementation is compiled only from
 `src/<module>/`; its xmake target installs only its own headers and links only the modules it depends on, so
-`xmake build pace_tls` builds the runtime, networking and TLS and nothing else. Headers used only by the
+`xmake build pace_tls` builds the runtime, networking, crypto and TLS and nothing else. Headers used only by the
 implementation live next to it in `src/<module>/`; they are not installed and not part of the API. What a public
-header has to declare for its implementation is in a `detail` namespace of its module, which is not part of the API
-either; there is no `detail` directory. `<pace/pace.hpp>` includes every module enabled in the
+header has to declare for its implementation is in a `detail` namespace of its module (`pace::detail` for the runtime
+and networking, `pace::<module>::detail` elsewhere), which is not part of the API either; there is no `detail`
+directory. `<pace/pace.hpp>` includes every module enabled in the
 build, and the header-only target `pace` links all of them and installs `<pace/pace.hpp>`. It does not produce one monolithic `libpace.a`:
 the `pace` package installs one static library per enabled module, and `add_packages("pace")` links them in
 dependency order. Applications choose modules with the package configs and never name these targets; a narrow

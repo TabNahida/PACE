@@ -1,4 +1,4 @@
-<!-- source-hash: 5c31eb8bd9bf -->
+<!-- source-hash: 42eb059a54b9 -->
 # 2. 发送 HTTP 请求
 
 [English](02-http-client.md) · [学习路线](README.zh.md) · [上一章：第一个程序](01-install-and-first-program.zh.md)
@@ -168,7 +168,7 @@ QUIC 默认先行 250 毫秒。若 UDP 报文被丢弃，客户端会启动 TCP/
 或把 `pool_options::upgrades` 设为
 `http::upgrade_policy::http2`（或 `none`）关闭发现。[客户端参考](../reference/http/clients.zh.md#http3-发现与回退)
 
-客户端的每次调用按下面的方式选择连接：
+使用默认选项时，客户端的每次调用按下面的方式选择连接（`version` 为 `http::protocol::http3` 的客户端直接使用 QUIC）：
 
 ```mermaid
 flowchart TD

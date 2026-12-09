@@ -41,6 +41,7 @@ flowchart LR
     h3 --> site
     site --> router["router: exact path, else the<br/>longest mount or proxy prefix"]
     router --> handler["handler returns<br/>the response"]
+    site -->|"misdirected or bad Host"| bad["421 or 400"]
     router -->|"no match"| miss["404 or 405"]
 ```
 
@@ -187,8 +188,8 @@ Try `/health`, `/echo`, `/slow` and `/proxy` with curl as above. PACE's CI build
 
 From the PACE checkout, `xmake run tutorial_http` serves `/health`, `/echo` and `/slow` with an `http::app` with
 explicit request limits on a free port, requests `/health?probe=1` and `/slow` with `async_get`, prints
-`HTTP /health and /slow verified` and exits. It runs the app with `serve`, the same server as a task on a context of
-its own, and ends it with `app.stop()`. `xmake run tutorial_http serve` keeps the same server on port 8080 with
+`HTTP /health and /slow verified` and exits. It runs the app with `serve`, the same server as a task on the context
+of `pace::run`, and ends it with `app.stop()`. `xmake run tutorial_http serve` keeps the same server on port 8080 with
 `app.run()` until Ctrl-C.
 
 ## Set deadlines for streaming routes

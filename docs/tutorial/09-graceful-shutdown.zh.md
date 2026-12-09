@@ -1,4 +1,4 @@
-<!-- source-hash: 276316add6aa -->
+<!-- source-hash: efae6828913d -->
 # 9. 有序关闭
 
 [English](09-graceful-shutdown.md) · [学习路线](README.zh.md) · [上一章：工作线程与线程](08-workers-and-threads.zh.md)
@@ -115,8 +115,8 @@ pace::task<void> drain_connections(
 
 这是应用层的模式，不是库提供的连接计数 API。监听器、计数和上下文都必须比这个辅助函数和各连接任务活得更久；请选择有界的宽限期。`http1::serve` 不提供活跃连接计数，也不提供汇合句柄。如果需要，请自己写接受循环，在一个负责计数的协程中运行 `http1::serve_connection`。有多个工作线程时，通过各自的上下文分别排空；跨线程共享的计数必须同步。
 
-`http::app` 会自己完成这些步骤。`run` 在按下 Ctrl-C 或收到 `SIGTERM` 时开始，`app.stop()` 可在任意线程上开始，
-`run` 和 `serve` 都适用：
+`http::app` 会自己完成这些步骤。`run` 在按下 Ctrl-C 或收到 `SIGTERM` 时执行这些步骤，`app.stop()` 可以从任意线程触发
+它们，对 `run` 和 `serve` 都有效：
 
 ```mermaid
 flowchart TD

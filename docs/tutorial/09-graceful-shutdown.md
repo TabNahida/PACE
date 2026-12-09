@@ -140,8 +140,8 @@ count of active connections or handle to join them. If you need one, write your 
 `http1::serve_connection` inside a counting coroutine. With several workers, drain each one through its own context;
 a count shared across threads must be synchronized.
 
-`http::app` takes these steps itself. `run` starts them on Ctrl-C or `SIGTERM`, and `app.stop()` starts them from
-any thread, for `run` and for `serve`:
+`http::app` takes these steps itself. `run` takes them on Ctrl-C or `SIGTERM`, and `app.stop()` can start them from
+any thread, for `run` and for `serve` alike:
 
 ```mermaid
 flowchart TD

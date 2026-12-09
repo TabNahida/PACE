@@ -1,4 +1,4 @@
-<!-- source-hash: c529a3edb2bf -->
+<!-- source-hash: 5cfe27c7185a -->
 # 密码学
 
 [English](README.md) · [参考](../README.zh.md)
@@ -28,7 +28,7 @@ QUIC 和 HTTP/3 也会启用它。`crypto = "openssl"`（OpenSSL 3.5）、`crypt
 |:--|:--|:--|
 | `"openssl"`（默认） | OpenSSL 3.5.7，长期支持版本 | 没有特别理由选择其他库时 |
 | `"openssl4"` | OpenSSL 4.0.3 | 应用已经链接 OpenSSL 4，PACE 必须使用同一份 libcrypto。CI 只在 Linux 和 macOS 上测试它；在 Windows ARM64 上构建会拒绝它 |
-| `"aws-lc"` | AWS-LC 5.12.0 | 在意握手的 CPU 开销时：在[横向对比](../../performance/comparisons.zh.md)中，使用 X25519 和 ECDSA 证书的完整 TLS 1.3 握手在 AWS-LC 上耗费服务器 298 µs CPU，在 OpenSSL 上为 417 µs。此时 BLAKE2s 来自[内置](#内置第三方代码)的参考实现 |
+| `"aws-lc"` | AWS-LC 5.12.0 | 在意握手的 CPU 开销时：在[横向对比](../../performance/comparisons.zh.md)中，每条连接（含使用 X25519 和 ECDSA 证书的完整 TLS 1.3 握手）在 AWS-LC 上耗费服务器 298 µs CPU，在 OpenSSL 上为 417 µs。此时 BLAKE2s 来自[内置](#内置第三方代码)的参考实现 |
 
 ## 类型和所有权
 

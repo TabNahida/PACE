@@ -1,4 +1,4 @@
-<!-- source-hash: e7300d4e48c0 -->
+<!-- source-hash: 05ae8d7cb325 -->
 # 架构与执行契约
 
 [English](architecture.md) · [原理阐释](README.zh.md)
@@ -27,7 +27,7 @@ flowchart BT
 | 1，核心 | net | `<pace/net.hpp>` | `pace_net` | 始终包含 |
 | 2，可选 | crypto | `<pace/crypto.hpp>` | `pace_crypto` | 随 TLS 启用；`crypto` 选择 OpenSSL 3.5、OpenSSL 4 或 AWS-LC |
 | 2，可选 | tls、dns、quic | `<pace/tls.hpp>`、`<pace/dns.hpp>`、`<pace/quic.hpp>` | `pace_tls`、`pace_dns`、`pace_quic` | `tls = true`、`dns = true`、`quic = true` |
-| 2，可选 | dns_encrypted（DoT、DoH、DoQ） | `<pace/dns.hpp>` | `pace_dns_encrypted` | `dns = true` 且 `tls = true` |
+| 2，可选 | dns_encrypted（DoT、DoH、DoQ） | `<pace/dns.hpp>` | `pace_dns_encrypted` | `dns = true` 且有 PACE TLS（由 `tls`、`quic` 或 `http3` 启用）；DoH 还需要 `http2` 加 `tls`，或 `http3`；DoQ 需要 QUIC |
 | 3 | http | `<pace/http.hpp>` | `pace_http` | 始终包含 |
 | 3，默认开启 | http1、gateway | `<pace/http1.hpp>`、`<pace/gateway.hpp>` | `pace_http1` | `http1`（默认开启） |
 | 3，可选 | http2、http3 | `<pace/http2.hpp>`、`<pace/http3.hpp>` | `pace_http2`、`pace_http3` | `http2 = true`、`http3 = true` |
@@ -66,8 +66,9 @@ flowchart TD
 
 所有模块的布局相同。公开头文件位于 `include/pace/<module>/`，另有一个总头文件 `<pace/<module>.hpp>` 包含全部
 内容；实现只从 `src/<module>/` 编译；模块的 xmake 目标只安装自己的头文件，只链接自己依赖的模块，因此
-`xmake build pace_tls` 只构建运行时、网络和 TLS。只供实现使用的头文件放在实现旁边的 `src/<module>/` 中，
-既不安装，也不属于 API。公开头文件必须为实现声明的内容放在所属模块的 `detail` 命名空间中，同样不属于 API；不存在 `detail`
+`xmake build pace_tls` 只构建运行时、网络、密码学和 TLS。只供实现使用的头文件放在实现旁边的 `src/<module>/` 中，
+既不安装，也不属于 API。公开头文件必须为实现声明的内容放在所属模块的 `detail` 命名空间中（运行时和网络是 `pace::detail`，其他模块是
+`pace::<module>::detail`），同样不属于 API；不存在 `detail`
 目录。`<pace/pace.hpp>` 包含本次构建启用的全部
 模块，仅头文件的目标 `pace` 链接全部模块并安装 `<pace/pace.hpp>`。它不会生成一个整体的 `libpace.a`：`pace` 包为每个启用的模块安装一个静态库，
 `add_packages("pace")` 按依赖顺序链接它们。应用用包 config 选择模块，从不写这些目标的名字；只需要一部分功能的使用者

@@ -27,7 +27,7 @@ operation and the PACE TLS handshakes. xmake fetches the pinned version the firs
 |:--|:--|:--|
 | `"openssl"` (default) | OpenSSL 3.5.7, a long-term support release | You have no reason to pick another |
 | `"openssl4"` | OpenSSL 4.0.3 | Your application already links OpenSSL 4 and PACE must use the same libcrypto. CI tests it on Linux and macOS only; the build refuses it on Windows ARM64 |
-| `"aws-lc"` | AWS-LC 5.12.0 | Handshake CPU matters: in the [comparisons](../../performance/comparisons.md), a full TLS 1.3 handshake with X25519 and an ECDSA certificate cost the server 298 µs of CPU on AWS-LC against 417 µs on OpenSSL. BLAKE2s then comes from the [vendored](#vendored-code) reference code |
+| `"aws-lc"` | AWS-LC 5.12.0 | Handshake CPU matters: in the [comparisons](../../performance/comparisons.md), a connection with a full TLS 1.3 handshake (X25519, ECDSA certificate) cost the server 298 µs of CPU on AWS-LC against 417 µs on OpenSSL. BLAKE2s then comes from the [vendored](#vendored-code) reference code |
 
 ## Types and ownership
 

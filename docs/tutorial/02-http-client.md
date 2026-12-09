@@ -190,7 +190,8 @@ Use `pool_options::http3_race_delay` to change the head start, or set `pool_opti
 `http::upgrade_policy::http2` (or `none`) to disable discovery.
 [Client reference](../reference/http/clients.md#http3-discovery-and-fallback)
 
-Each call of a client picks its connection like this:
+With the default options, each call of a client picks its connection like this (a client whose `version` is
+`http::protocol::http3` goes straight to QUIC):
 
 ```mermaid
 flowchart TD

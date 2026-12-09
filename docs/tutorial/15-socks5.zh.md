@@ -1,4 +1,4 @@
-<!-- source-hash: 2daee70887f0 -->
+<!-- source-hash: 1948ba19a008 -->
 # 15. 使用和运行 SOCKS5 代理
 
 [English](15-socks5.md) · [学习路线](README.zh.md) · [上一章：静态文件与反向代理](14-gateway.zh.md)
@@ -59,8 +59,8 @@ TCP 中继会排队等待，积压量受 `options.max_connections` 限制。
 
 ## 通过代理访问服务
 
-在环回地址的 8080 端口运行一个 HTTP 服务。在第二个程序中，在 HTTP 客户端的选项里给出代理链；
-此后客户端打开的每条连接都经过这条链。
+在环回地址的 8080 端口运行一个 HTTP 服务。在第二个程序中，定义一条名为 `route` 的代理链，并在 HTTP 客户端的选项里
+给出它；此后客户端打开的每条连接都经过这条链。
 如果在链中添加第二个 URL，客户端会通过第一跳访问第二个代理。
 
 <!-- program: examples/tutorials/15_socks5_client.cpp -->
@@ -73,7 +73,8 @@ int main()
     return pace::run(
         [](pace::io_context& io) -> pace::task<int>
         {
-            pace::http::client client(io, {.proxy = pace::proxy::chain({"socks5h://127.0.0.1:1080"})});
+            pace::proxy::chain route({"socks5h://127.0.0.1:1080"});
+            pace::http::client client(io, {.proxy = route});
             auto response = co_await client.get("http://127.0.0.1:8080/");
             co_return response.status == 200 ? 0 : 1;
         }
