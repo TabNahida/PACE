@@ -172,18 +172,10 @@ constexpr auto valid_padding = []
 }();
 } // namespace
 
-string_error decode_huffman(std::string_view input, std::string* output, std::size_t& size, std::size_t limit)
+namespace
 {
-    // The shortest code is five bits: at most this many symbols follow.
-    const auto most = std::min(input.size() * 8 / 5, limit - std::min(size, limit));
-    if (output && output->capacity() - output->size() < most)
-    {
-        // Count first, then size the output exactly: grown by appends, a decoded string would keep up to as much
-        // capacity again as it holds, and header limits count what it holds. Counting is a table lookup per byte.
-        auto decoded = size;
-        static_cast<void>(decode_huffman(input, nullptr, decoded, limit));
-        output->reserve(output->size() + (decoded - size));
-    }
+string_error decode(std::string_view input, std::string* output, std::size_t& size, std::size_t limit)
+{
     unsigned state = 0;
     for (unsigned char byte : input)
     {
@@ -205,6 +197,26 @@ string_error decode_huffman(std::string_view input, std::string* output, std::si
         }
     }
     return valid_padding[state] ? string_error::none : string_error::invalid_encoding;
+}
+} // namespace
+
+string_error decode_huffman(std::string_view input, std::string* output, std::size_t& size, std::size_t limit)
+{
+    // The shortest code is five bits: at most this many symbols follow.
+    const auto most = std::min(input.size() * 8 / 5, limit - std::min(size, limit));
+    if (!output || output->capacity() - output->size() >= most)
+    {
+        return decode(input, output, size, limit);
+    }
+    // Grown by appends, a decoded string would keep up to as much capacity again as it holds, and header limits count
+    // what it holds. Room for the longest result, then a trim, takes one allocation and a copy at most.
+    output->reserve(output->size() + most);
+    const auto result = decode(input, output, size, limit);
+    if (output->capacity() - output->size() > output->size() / 16 + 16)
+    {
+        output->shrink_to_fit();
+    }
+    return result;
 }
 
 void write_integer(std::string& output, std::uint64_t value, unsigned prefix, unsigned type)

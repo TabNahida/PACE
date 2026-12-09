@@ -190,20 +190,22 @@ bool read_integer(std::string_view& input, unsigned prefix, index_type& value, e
     return result == parse_result::complete;
 }
 
-bool read_string(
+// Reads a string literal's length and takes its bytes, still Huffman-coded if `coded`; false when they have not all
+// arrived. Throws when the length cannot fit `limit` decoded bytes.
+bool read_literal(
     std::string_view& input,
     unsigned prefix,
-    std::string& scratch,
-    std::string_view& output,
     std::size_t limit,
-    error_code code
+    error_code code,
+    bool& coded,
+    std::string_view& bytes
 )
 {
     if (input.empty())
     {
         return false;
     }
-    const bool coded = (static_cast<unsigned char>(input.front()) & (1U << prefix)) != 0;
+    coded = (static_cast<unsigned char>(input.front()) & (1U << prefix)) != 0;
     index_type size = 0;
     if (!read_integer(input, prefix, size, code))
     {
@@ -219,8 +221,26 @@ bool read_string(
     {
         return false;
     }
-    const auto bytes = input.substr(0, static_cast<std::size_t>(size));
+    bytes = input.substr(0, static_cast<std::size_t>(size));
     input.remove_prefix(bytes.size());
+    return true;
+}
+
+bool read_string(
+    std::string_view& input,
+    unsigned prefix,
+    std::string& scratch,
+    std::string_view& output,
+    std::size_t limit,
+    error_code code
+)
+{
+    bool coded = false;
+    std::string_view bytes;
+    if (!read_literal(input, prefix, limit, code, coded, bytes))
+    {
+        return false;
+    }
     if (!coded)
     {
         output = bytes;
@@ -351,6 +371,20 @@ bool qpack::read_encoder(std::string_view& input)
     const bool literal = (flags & 0xc0) == 0x40;
     const bool update = (flags & 0xe0) == 0x20;
     index_type value = 0;
+    if (literal || with_reference)
+    {
+        // The stream delivers an instruction in pieces, and each piece parses it again from its start: decode nothing
+        // until all of it has arrived, so a long one costs one decoding rather than one per piece.
+        auto scan = rest;
+        bool coded = false;
+        std::string_view bytes;
+        if ((literal ? !read_literal(scan, 5, decoder_.capacity, code, coded, bytes)
+                     : !read_integer(scan, 6, value, code))
+            || !read_literal(scan, 7, decoder_.capacity, code, coded, bytes))
+        {
+            return false;
+        }
+    }
     http::header_field field;
     if (literal)
     {

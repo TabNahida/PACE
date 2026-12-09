@@ -727,3 +727,31 @@ TEST_CASE("an HTTP/3 body the handler ends with trailers sends them after its DA
     conn.close(0, no_error);
     CHECK(conn.write().id == -1);
 }
+
+TEST_CASE("QPACK decodes an encoder instruction only once all of it has arrived")
+{
+    qpack decoder(220);
+    insert(decoder, hex("3fbd01"));
+    // Insert with Literal Name: an invalid Huffman name (the EOS code), then a value of ten bytes. The stream delivers
+    // it a byte at a time, and each byte parses it again from the start: until it is whole, nothing is decoded, so
+    // the name's error does not show yet.
+    const auto invalid = hex("64 ffffffff 0a 61626364656667686970");
+    for (std::size_t size = 1; size < invalid.size(); ++size)
+    {
+        auto partial = std::string_view(invalid).substr(0, size);
+        CHECK_FALSE(decoder.read_encoder(partial));
+        CHECK(partial.size() == size);
+    }
+    auto whole = std::string_view(invalid);
+    CHECK_THROWS_AS(decoder.read_encoder(whole), qpack::error);
+    qpack valid(220);
+    insert(valid, hex("3fbd01"));
+    const auto instruction = hex("4a637573746f6d2d6b6579 8925a849e95bb8e8b4bf");
+    for (std::size_t size = 1; size < instruction.size(); ++size)
+    {
+        auto partial = std::string_view(instruction).substr(0, size);
+        CHECK_FALSE(valid.read_encoder(partial));
+    }
+    insert(valid, instruction);
+    CHECK(valid.insert_count() == 1);
+}

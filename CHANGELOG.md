@@ -176,7 +176,8 @@
 - BBRv1 keeps the window of a persistent-congestion collapse when it leaves probe_rtt.
 - HPACK sizes Huffman-decoded names and values to what they hold, so decoded fields take the memory the header
   limits count rather than up to twice that. QPACK, which shares the decoder, does the same for the entries its
-  encoder stream inserts.
+  encoder stream inserts, and decodes an encoder-stream instruction only once all of it has arrived: a Huffman-coded
+  name in an instruction that came a byte at a time was decoded again for every byte after it.
 - **Behaviour change:** a QUIC connection closes when its peer keeps it alive but never acknowledges a packet that
   carries one frame (STREAM or CRYPTO data, or a control frame): once the frame has been declared lost 16 times,
   over at least the idle timeout (30 s when it is shorter or empty) since its first loss, the connection closes with
