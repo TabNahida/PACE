@@ -758,6 +758,8 @@ static_assert(pace::datagram_transport<pace::any_datagram_transport<pace::udp::e
 static_assert(pace::datagram_transport<pace::any_datagram_transport<named_peer>, named_peer>);
 static_assert(!std::is_constructible_v<pace::any_datagram_transport<named_peer>, pace::udp::socket>);
 static_assert(!std::is_copy_constructible_v<pace::any_datagram_transport<named_peer>>);
+static_assert(std::is_nothrow_move_constructible_v<pace::any_datagram_transport<named_peer>>);
+static_assert(std::is_nothrow_move_assignable_v<pace::any_datagram_transport<named_peer>>);
 static_assert(std::is_copy_constructible_v<loopback_path>);
 static_assert(std::is_constructible_v<pace::any_datagram_transport<named_peer>, loopback_path&&>);
 static_assert(!std::is_constructible_v<pace::any_datagram_transport<named_peer>, loopback_path&>);

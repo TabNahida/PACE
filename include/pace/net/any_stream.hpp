@@ -355,9 +355,12 @@ private:
     bool write_shut_ = false;
 };
 
+// The cheap exclusions come first: a conjunction is checked left to right and stops at the first false operand, so
+// any_stream's own move constructor never asks whether any_stream is move constructible through its converting
+// constructor, which Clang 16 to 20 reject as a constraint that depends on itself.
 template <class Stream>
-concept erasable_stream = byte_stream<Stream> && std::move_constructible<Stream> && !std::is_const_v<Stream>
-                          && !std::is_reference_v<Stream> && !std::same_as<Stream, any_stream>;
+concept erasable_stream = !std::same_as<std::remove_cvref_t<Stream>, any_stream> && !std::is_reference_v<Stream>
+                          && !std::is_const_v<Stream> && byte_stream<Stream> && std::move_constructible<Stream>;
 } // namespace pace::detail
 
 namespace pace

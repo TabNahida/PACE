@@ -167,10 +167,13 @@ concept valid_datagram_is_open = requires(const Transport& transport) {
     { transport.is_open() } noexcept -> std::same_as<bool>;
 } || !(requires { &Transport::is_open; } || requires(Transport& transport) { transport.is_open(); });
 
+// A concept, not a bool, so that its conjunction stops at the first false operand: the exclusion of
+// any_datagram_transport itself comes first and keeps its move constructor from asking whether it is move
+// constructible through the converting constructor (a constraint that depends on itself for Clang 16 to 20).
 template <class Transport, class Peer>
-inline constexpr bool erasable_datagram_transport =
-    !std::is_reference_v<Transport> && !std::is_const_v<Transport> && datagram_transport<Transport, Peer>
-    && std::move_constructible<Transport> && !std::same_as<Transport, any_datagram_transport<Peer>>;
+concept erasable_datagram_transport =
+    !std::same_as<std::remove_cvref_t<Transport>, any_datagram_transport<Peer>> && !std::is_reference_v<Transport>
+    && !std::is_const_v<Transport> && datagram_transport<Transport, Peer> && std::move_constructible<Transport>;
 } // namespace detail
 
 /// An owning, move-only datagram_transport<Peer> that holds any type modelling it, for an API that takes "some
