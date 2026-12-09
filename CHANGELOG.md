@@ -157,6 +157,9 @@
 - A TLS session refuses any handshake message but the peer's hello (a ClientHello on a server, a ServerHello on a
   client, and again after a HelloRetryRequest) with `unexpected_message` as soon as its type arrives, so a peer that
   has not authenticated can make it buffer at most the 128 KiB hello limit, not the 2 MiB handshake message limit.
+- A client whose fingerprint template sends no `encrypted_client_hello` answers that extension in a
+  HelloRetryRequest or EncryptedExtensions with `unsupported_extension` (RFC 8446 §4.2). A client that sent real or
+  GREASE ECH handles it as before.
 
 ## 1.0.0 — 2026-12-08
 

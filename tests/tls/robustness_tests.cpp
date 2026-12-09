@@ -1,5 +1,6 @@
 // How PACE TLS bounds what an unauthenticated or misbehaving peer can make it hold, compute or accept: hello size
 // limits, ECH after HelloRetryRequest, discarded early data and message consistency.
+#include <pace/tls/fingerprint.hpp>
 #include <pace/tls/session.hpp>
 #include "crypto/hex.hpp"
 #include "support/pace_test.hpp"
@@ -1876,6 +1877,62 @@ TEST_CASE("a TLS 1.3 client checks EncryptedExtensions with the RFC alerts")
             == alert_description::unexpected_message
         );
     }
+}
+
+TEST_CASE("a template client that sent no ECH extension rejects one in HelloRetryRequest and EncryptedExtensions")
+{
+    auto layout = *fingerprints::chrome_155();
+    std::erase_if(
+        layout.extensions,
+        [](const auto& entry)
+        {
+            return entry.type == extension_type::compress_certificate
+                   || entry.type == extension_type::encrypted_client_hello;
+        }
+    );
+    auto without_ech = client_config();
+    without_ech.fingerprint = std::make_shared<const client_hello_template>(layout);
+    without_ech.alpn = {"h2", "http/1.1"};
+    // Clients that send ECH GREASE: by default and from a template with an ECH entry.
+    auto grease = client_config();
+    grease.alpn = without_ech.alpn;
+    auto grease_template = without_ech;
+    layout = *fingerprints::chrome_155();
+    std::erase_if(
+        layout.extensions,
+        [](const auto& entry) { return entry.type == extension_type::compress_certificate; }
+    );
+    grease_template.fingerprint = std::make_shared<const client_hello_template>(layout);
+    auto sc = server_config();
+    sc.alpn = without_ech.alpn;
+
+    std::array<std::byte, 32> secret{};
+    random_bytes(secret);
+    const auto retry_configs = ech_config_list(ech_keys{std::make_shared<ech_key>(7, "public.example", 64, secret)});
+    const auto add_retry_configs = [&](std::vector<handshake_message>& flight)
+    {
+        REQUIRE(pace::test::octet(flight.at(1).data[0]) == 8);
+        flight.at(1).data =
+            edited_extensions(flight.at(1).data, [&](auto& list) { list.emplace_back(0xfe0d, retry_configs); });
+    };
+    CHECK(client_alert(without_ech, sc, add_retry_configs) == alert_description::unsupported_extension);
+    // A client that sent GREASE takes retry_configs (RFC 9849 section 6.2); the edit then fails Finished.
+    CHECK(client_alert(grease, sc, add_retry_configs) == alert_description::decrypt_error);
+    CHECK(client_alert(grease_template, sc, add_retry_configs) == alert_description::decrypt_error);
+
+    auto retrying = sc;
+    retrying.groups = {named_group::p256};
+    const auto add_confirmation = [](std::vector<handshake_message>& flight)
+    {
+        REQUIRE(flight.size() == 1);
+        parsed_server_hello retry(flight[0].data);
+        REQUIRE(retry.find(44)); // A HelloRetryRequest, with its cookie.
+        retry.extensions.emplace_back(0xfe0d, buffer(8));
+        flight[0].data = retry.message();
+    };
+    CHECK(client_alert(without_ech, retrying, add_confirmation) == alert_description::unsupported_extension);
+    CHECK_FALSE(client_alert(grease, retrying, add_confirmation).has_value());
+    CHECK_FALSE(client_alert(grease_template, retrying, add_confirmation).has_value());
 }
 
 TEST_CASE("a TLS 1.3 server checks pre_shared_key and early_data with the RFC 8446 alerts")

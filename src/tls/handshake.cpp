@@ -333,6 +333,9 @@ struct handshake13::implementation
     bool offered_status = false, offered_timestamps = false;
     // Extension types the client sent that PACE does not interpret, without GREASE.
     std::vector<std::uint16_t> uninterpreted_extensions;
+    // Whether the ClientHello carried encrypted_client_hello, real or GREASE. A template may leave it out, and then
+    // the server must not answer it (RFC 8446 section 4.2).
+    bool offered_ech = false;
     std::optional<delegated_credential> peer_delegation;
     // The ALPS code point, protocols and client settings offered, and whether the server negotiated ALPS.
     std::uint16_t alps_type = 0;
@@ -1585,8 +1588,10 @@ struct handshake13::implementation
     void remember_extensions(const hello_plan& plan)
     {
         uninterpreted_extensions.clear();
+        offered_ech = ech.has_value();
         for (const auto& [type, value] : plan.extensions)
         {
+            offered_ech = offered_ech || type == 0xfe0d;
             if (!is_grease(type) && !contains(interpreted_extensions, type))
             {
                 uninterpreted_extensions.push_back(type);
@@ -2269,7 +2274,7 @@ struct handshake13::implementation
                     peer_chain = resumed_ticket(configuration).chain;
                     peer_ocsp = resumed_ticket(configuration).ocsp;
                 }
-                else if (retry && type == 0xfe0d)
+                else if (retry && type == 0xfe0d && offered_ech)
                 {
                     if (value.size() != 8)
                     {
@@ -2430,6 +2435,10 @@ struct handshake13::implementation
                         }
                         break;
                     case 0xfe0d:
+                        if (!offered_ech)
+                        {
+                            reject("unsolicited TLS ECH retry_configs", wire::alert_description::unsupported_extension);
+                        }
                         if (ech && !ech_rejected)
                         {
                             // RFC 9849 section 6.1.4.
