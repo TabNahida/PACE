@@ -193,13 +193,17 @@ struct request
 | `connection` | The [`connection_info`](#connection_info) of the connection the request arrived on, when the server supplies it; null on requests a client builds |
 | `form` | The [`target_form`](#target_form) the server received the target in; `origin` on requests a client builds, and clients ignore it |
 | `target_scheme` | Absolute form only: the target's scheme in lower case, `http` or `https`; empty otherwise |
-| `target_authority` | Absolute form only: the target's authority as received (`Example.COM:8080`), which the server also put in `Host`; empty otherwise |
+| `target_authority` | Absolute form only: the target's authority as received (`Example.COM:8080`), which replaces the client's `Host`; empty otherwise. Case and an explicit default port are kept: normalise it before comparing with an allow-list |
 
 An HTTP/1 server turns an absolute-form target into `target` in origin form and a `Host` field holding its
 authority, replacing any `Host` the client sent, so routing and handlers work as for an origin-form request.
 `form`, `target_scheme` and `target_authority` keep what it received: a forward proxy tells
 `GET http://example.com/ HTTP/1.1` from `GET / HTTP/1.1` with `Host: example.com` by `form`, and finds the
-destination in `target_authority` (and the target of a CONNECT in `target`).
+destination in `target_authority` (and the target of a CONNECT in `target`). An `OPTIONS` whose absolute URI has
+neither path nor query (`OPTIONS http://example.com:8001 HTTP/1.1`) asks about the server as a whole: its
+`target` is `*`, which is what a proxy forwards (RFC 9112 section 3.2.4), and its `form` stays `absolute`. The
+server answers 400 to an absolute URI with userinfo (`user@`), an IPv6 zone identifier (`[fe80::1%25eth0]`), a
+fragment, or a scheme other than `http` and `https`, and to the asterisk form with a method other than `OPTIONS`.
 
 `header(name)` returns the value of the first field in `headers` whose name equals `name` ignoring ASCII case,
 or an empty view when there is none, so a missing field and an empty one look the same. The view points into

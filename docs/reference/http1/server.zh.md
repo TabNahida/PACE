@@ -1,4 +1,4 @@
-<!-- source-hash: c2b592df4c17 -->
+<!-- source-hash: 448903f96580 -->
 # HTTP/1 服务器
 
 [English](server.md) · [HTTP/1](README.zh.md)
@@ -134,7 +134,8 @@ struct request_head
 对于绝对形式的 HTTP 请求目标，准入回调和处理器收到的目标是 URI 的路径和查询串，`Host` 取自 URI 的 authority，
 并替换客户端发来的 `Host` 字段。服务端根据 URI 的 scheme 确定默认端口。`form`（此处以及 `http::request` 中）说明目标以哪种
 [形式](../http/README.zh.md#target_form)到达，因此正向代理可以拒绝并非发给代理的 origin 形式请求；处理器的
-`request::target_scheme` 和 `target_authority` 按收到原样保留绝对形式的 scheme 和 authority。
+`request::target_scheme` 和 `target_authority` 按收到原样保留绝对形式的 scheme 和 authority。没有路径和查询串的绝对形式
+`OPTIONS` 得到目标 `*`。绝对形式的目标带 userinfo 或 IPv6 zone 标识时，以及 `*` 配合 `OPTIONS` 以外的方法时，服务器应答 400。
 
 ### `admission`
 

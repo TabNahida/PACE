@@ -1,4 +1,4 @@
-<!-- source-hash: ca743a08a7ca -->
+<!-- source-hash: 4c998eecb83a -->
 # HTTP 消息与处理器
 
 [English](README.md) · [参考](../README.zh.md)
@@ -173,9 +173,9 @@ struct request
 | `connection` | 请求所在连接的 [`connection_info`](#connection_info)，由服务器提供时才有；客户端构造的请求中为空指针 |
 | `form` | 服务器收到目标时所用的 [`target_form`](#target_form)；客户端构造的请求中为 `origin`，客户端忽略它 |
 | `target_scheme` | 仅 absolute 形式：目标的 scheme，小写的 `http` 或 `https`；其他情况为空 |
-| `target_authority` | 仅 absolute 形式：按收到原样保存的目标 authority（`Example.COM:8080`），服务器也把它放进了 `Host`；其他情况为空 |
+| `target_authority` | 仅 absolute 形式：按收到原样保存的目标 authority（`Example.COM:8080`），它替换客户端发来的 `Host`；其他情况为空。大小写和显式写出的默认端口都会保留：与允许列表比较前请先规范化 |
 
-HTTP/1 服务器把 absolute 形式的目标转换为 origin 形式的 `target`，加上存放其 authority 的 `Host` 字段，并替换客户端发来的 `Host`，因此路由和处理器的工作方式与 origin 形式的请求相同。`form`、`target_scheme` 和 `target_authority` 保留收到的内容：正向代理可以凭 `form` 区分 `GET http://example.com/ HTTP/1.1` 与带 `Host: example.com` 的 `GET / HTTP/1.1`，并从 `target_authority` 得到目的地（CONNECT 的目的地在 `target` 中）。
+HTTP/1 服务器把 absolute 形式的目标转换为 origin 形式的 `target`，加上存放其 authority 的 `Host` 字段，并替换客户端发来的 `Host`，因此路由和处理器的工作方式与 origin 形式的请求相同。`form`、`target_scheme` 和 `target_authority` 保留收到的内容：正向代理可以凭 `form` 区分 `GET http://example.com/ HTTP/1.1` 与带 `Host: example.com` 的 `GET / HTTP/1.1`，并从 `target_authority` 得到目的地（CONNECT 的目的地在 `target` 中）。absolute URI 既无路径也无查询串的 `OPTIONS`（`OPTIONS http://example.com:8001 HTTP/1.1`）询问的是整个服务器：它的 `target` 为 `*`，即代理应转发的形式（RFC 9112 第 3.2.4 节），`form` 仍为 `absolute`。absolute URI 带 userinfo（`user@`）、IPv6 zone 标识（`[fe80::1%25eth0]`）、片段，或 scheme 不是 `http`、`https` 时，服务器应答 400；asterisk 形式配合 `OPTIONS` 以外的方法时也应答 400。
 
 `header(name)` 返回 `headers` 中第一个名字与 `name` 在忽略 ASCII 大小写时相等的字段值，没有时返回空视图，因此缺失的字段与空值字段无法区分。该视图指向请求内部，请求被修改或销毁前应先复制。不查找 trailer。
 

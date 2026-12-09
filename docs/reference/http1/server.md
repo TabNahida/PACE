@@ -184,7 +184,9 @@ and the URI authority as `Host`, replacing any `Host` field the client sent. The
 choose the default authority port. `form` (here and in `http::request`) says which
 [form](../http/README.md#target_form) the target arrived in, so a forward proxy can refuse an origin-form request,
 which is not addressed to a proxy; the handler's `request::target_scheme` and `target_authority` keep the
-absolute form's scheme and authority as received.
+absolute form's scheme and authority as received. An absolute-form `OPTIONS` without path or query gets the
+target `*`. The server answers 400 to an absolute target with userinfo or an IPv6 zone identifier, and to `*`
+with a method other than `OPTIONS`.
 
 ### `admission`
 

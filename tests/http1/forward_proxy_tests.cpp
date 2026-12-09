@@ -137,6 +137,30 @@ TEST_CASE("HTTP/1 server reports the form of the request-target")
                             == "authority   [2001:db8::1]:443 x",
                         "authority-form target"
                     );
+                    // A server-wide OPTIONS in absolute form keeps "*"; the authority keeps its explicit port.
+                    require(
+                        co_await probe_target(listener, "OPTIONS http://Example.com:80 HTTP/1.1\r\nHost: x\r\n" + close)
+                            == "absolute http Example.com:80 * Example.com:80",
+                        "absolute-form server-wide OPTIONS"
+                    );
+                    require(
+                        co_await probe_target(listener, "OPTIONS http://example.com/ HTTP/1.1\r\nHost: x\r\n" + close)
+                            == "absolute http example.com / example.com",
+                        "absolute-form OPTIONS of a resource"
+                    );
+                    // Refused before admission: "*" without OPTIONS, userinfo and IPv6 zone identifiers.
+                    const std::array<std::string, 3> refused{
+                        "GET * HTTP/1.1\r\nHost: example.com\r\n" + close,
+                        "GET http://user:pass@example.com/ HTTP/1.1\r\nHost: x\r\n" + close,
+                        "GET http://[fe80::1%25eth0]/ HTTP/1.1\r\nHost: x\r\n" + close,
+                    };
+                    for (const auto& wire : refused)
+                    {
+                        auto client = co_await tcp::connect(listener.local_endpoint());
+                        co_await write(client, wire);
+                        const auto reply = co_await read_to_end(client);
+                        require(reply.starts_with("HTTP/1.1 400"), wire);
+                    }
                     group.cancel();
                 }
             );
@@ -146,6 +170,8 @@ TEST_CASE("HTTP/1 server reports the form of the request-target")
                 h::target_form::absolute,
                 h::target_form::asterisk,
                 h::target_form::authority,
+                h::target_form::absolute,
+                h::target_form::absolute,
             };
             require(admitted == expected, "admission saw the target forms");
         }

@@ -962,6 +962,11 @@ task<bool> read_request_head(
     }
     else if (result.target == "*")
     {
+        // RFC 9112 section 3.2.4: the asterisk form is only for a server-wide OPTIONS.
+        if (result.method != "OPTIONS")
+        {
+            throw parse_failure{400};
+        }
         result.form = http::target_form::asterisk;
     }
     parse_fields(result.headers, head.substr(line_end + 2), bounds.max_header_fields);
@@ -976,10 +981,15 @@ task<bool> read_request_head(
             {
                 throw parse_failure{400};
             }
+            // An OPTIONS whose absolute URI has neither path nor query asks about the server as a whole, which a
+            // proxy forwards as "*" (RFC 9112 section 3.2.4).
+            const bool server_wide =
+                result.method == "OPTIONS"
+                && result.target.find_first_of("/?", result.target.find("://") + 3) == std::string::npos;
             auto url = http_url::parse_url(result.target);
             result.headers.erase_if([](const auto& field) { return iequals(field.name, "host"); });
             result.headers.push_back({"Host", url.authority});
-            result.target = std::move(url.target);
+            result.target = server_wide ? std::string("*") : std::move(url.target);
             result.form = http::target_form::absolute;
             result.target_scheme = url.secure ? "https" : "http";
             result.target_authority = std::move(url.authority);

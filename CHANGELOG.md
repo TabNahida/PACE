@@ -7,7 +7,9 @@
   `target_scheme` and `target_authority`. The HTTP/1 server still turns `GET http://host/path` into `/path` plus
   `Host`, so a forward proxy can now tell it from an origin-form request with the same `Host`;
   `http1::request_head::form` gives admission the same answer. HTTP/2 and HTTP/3 report `authority` for CONNECT
-  without `:protocol`, `asterisk` for `*` and `origin` otherwise.
+  without `:protocol`, `asterisk` for `*` and `origin` otherwise. An HTTP/1 `OPTIONS` whose absolute URI has neither
+  path nor query now gets the target `*` instead of `/` (RFC 9112 section 3.2.4), and the asterisk form with a method
+  other than `OPTIONS` gets 400, as on HTTP/2 and HTTP/3.
 - `body_writer::accept_tunnel(head, tunnel_ownership)` and `takeover(tunnel_ownership)`: with
   `http::tunnel_ownership::owned`, an HTTP/1 tunnel owns the TCP or TLS transport and the bytes the server had
   buffered, and outlives the handler. The server's connection task then ends without closing it, and the

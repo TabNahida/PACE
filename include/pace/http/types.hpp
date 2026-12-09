@@ -78,11 +78,13 @@ struct request
     /// Downstream transport information, if supplied by the server.
     std::shared_ptr<const connection_info> connection{};
     /// Servers only: the form the request-target arrived in. An HTTP/1 server turns an absolute-form target into
-    /// `target` in origin form plus Host, and reports `absolute` here. Clients ignore it.
+    /// `target` in origin form (or "*" for an OPTIONS without path or query) plus Host, and reports `absolute` here.
+    /// Clients ignore it.
     target_form form = target_form::origin;
     /// Absolute form only: the target's scheme in lower case ("http" or "https"); empty otherwise.
     std::string target_scheme{};
-    /// Absolute form only: the target's authority as received, also sent as Host; empty otherwise.
+    /// Absolute form only: the target's authority as received (case and an explicit port kept), which replaces any
+    /// Host field; empty otherwise.
     std::string target_authority{};
 
     /// The first header whose name matches ignoring ASCII case, or an empty view. Borrows from this request.
