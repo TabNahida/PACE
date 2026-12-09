@@ -6,6 +6,7 @@
 #include <pace/http1/protocol.hpp>
 #include <pace/net/any_stream.hpp>
 #include <pace/net/tcp.hpp>
+#include <pace/runtime/io_context.hpp>
 #include <pace/runtime/task.hpp>
 #ifdef PACE_HAS_TLS
 #include <pace/tls/stream.hpp>
@@ -125,17 +126,31 @@ struct proxy_server_options
     bool forward_https = false;
 };
 
-/// One forward-proxy session, handed to the application after the request head. The proxy has connected nothing.
-struct proxy_request
+namespace detail
 {
+struct proxy_request_access;
+} // namespace detail
+
+/// One forward-proxy session, handed to the application after the request head. The proxy has connected nothing.
+/// Move-only; it owns the client connection, which only answer() and into_stream() use.
+class proxy_request
+{
+public:
     enum class kind
     {
         /// `CONNECT host:port`: a tunnel. After the 2xx answer the connection carries the client's bytes both ways.
         connect,
-        /// An absolute-form request such as `GET http://host/path`: `forwarded_head`, then the request's body and
-        /// whatever else the client sends, go to the origin; the origin's answer goes back as it is.
+        /// An absolute-form request such as `GET http://host/path`: `forwarded_head` and the request's body go to
+        /// the origin, and the origin's answer comes back.
         forward
     };
+
+    proxy_request(proxy_request&&) noexcept = default;
+    proxy_request& operator=(proxy_request&&) noexcept = default;
+    proxy_request(const proxy_request&) = delete;
+    proxy_request& operator=(const proxy_request&) = delete;
+    /// Closes the connection unless into_stream() took it.
+    ~proxy_request() = default;
 
     /// The kind of session.
     kind type = kind::connect;
@@ -148,40 +163,72 @@ struct proxy_request
     /// (Connection, the fields it names, Keep-Alive, Proxy-Connection, Proxy-Authorization, Proxy-Authenticate, TE,
     /// and Upgrade unless the request asks to upgrade), and with `Connection: close`, or `Connection: Upgrade` for
     /// an upgrade. Content-Length and Transfer-Encoding are kept, so the body is framed as received. Edit it before
-    /// into_stream() to add fields such as Via or X-Forwarded-For; keep the request line and the framing fields.
-    /// Empty for CONNECT.
+    /// into_stream() to add fields such as Via or X-Forwarded-For; keep the request line and the framing fields,
+    /// since the stream frames the body as the client sent it. Empty for CONNECT.
     std::string forwarded_head{};
-    /// The client connection, owned, on the context that ran serve_proxy. CONNECT: after the 2xx answer, unless
-    /// that answer is deferred. Forward: positioned at the request body, carrying the client's bytes unframed (later
-    /// pipelined requests included); relay a forward session through into_stream(), not through this.
-    http::tunnel connection;
     /// The request head as received (no body): method, version, header fields (Proxy-Authorization included),
-    /// `form`, `target_scheme` and `target_authority`, and `connection` with the client's addresses.
+    /// `form`, `target_scheme` and `target_authority`, and `connection` with the client's addresses. Informational:
+    /// the session's framing was taken from it when the proxy took the connection over.
     http::request head{};
-    /// Whether the client has its answer from the proxy: a CONNECT's 2xx, or any answer() call.
-    bool answered = false;
 
-    /// Sends the proxy's own answer on `connection`. For a CONNECT, a 2xx opens the tunnel; any other final status,
-    /// and every status for a forward request, is a complete response with Content-Length (none for 204) and
+    /// Whether the client has its answer from the proxy: a CONNECT's 2xx, or any answer() call.
+    [[nodiscard]] bool answered() const noexcept
+    {
+        return answered_;
+    }
+
+    /// Whether the session still holds an open connection: false after into_stream(), or once answer() ended it.
+    [[nodiscard]] bool is_open() const noexcept
+    {
+        return connection_.is_open();
+    }
+
+    /// The context of the connection, which ran serve_proxy; run the session there.
+    [[nodiscard]] io_context& context() const noexcept
+    {
+        return connection_.context();
+    }
+
+    /// Sends the proxy's own answer. For a CONNECT, a 2xx opens the tunnel; any other final status, and every status
+    /// for a forward request, is a complete response with Content-Length (none for 204 and 304) and
     /// `Connection: close`, without its body for a HEAD request; the connection is then half-closed, briefly
     /// drained, and closed, ending the session. `reply.content_type`, when not empty, is sent as Content-Type unless
-    /// `reply.headers` has one or the status has no body. Throws std::logic_error when `answered` is already set or
-    /// the connection was moved out or closed, and std::invalid_argument for a status outside 200 to 599, chunked
-    /// coding or trailers, a body on a 2xx CONNECT, 204 or 304 answer, framing fields or an invalid field.
+    /// `reply.headers` has one or the status has no body. Throws std::logic_error when answered() or the connection
+    /// was taken or closed, and std::invalid_argument for a status outside 200 to 599, chunked coding or trailers, a
+    /// body on a 2xx CONNECT, 204 or 304 answer, framing fields or an invalid field.
     task<void> answer(http::response reply);
 
     /// The session as one byte stream to relay to the outbound. CONNECT: the tunnel itself. Forward: reads deliver
     /// `forwarded_head`, then exactly the request body (by its Content-Length or chunked framing), then end of stream
     /// once the client closes; bytes the client sends after its request are discarded (more than 64 KiB end the
     /// session), so a pipelined or keep-alive request never reaches this origin. Writes take the origin's answer:
-    /// 1xx heads pass unchanged, the final head loses Connection, the fields it names, Keep-Alive, Proxy-Connection
-    /// and Upgrade and gains `Connection: close`, and the rest passes unchanged. An upgrade request answered 101
-    /// becomes a tunnel both ways after it. `bounds` limits what is parsed: max_header_bytes, max_header_fields and
-    /// max_informational_responses for the origin's heads, max_chunk_line_bytes and max_trailer_bytes for a chunked
-    /// body. A malformed origin head or request body closes the connection and fails the operation with
-    /// http::protocol_error. Moves `connection` and `forwarded_head` out. Throws std::logic_error for a deferred
-    /// CONNECT not yet answered or a connection moved out or closed.
+    /// each head is checked and rebuilt, 1xx heads pass (not to an HTTP/1.0 client), the final head loses
+    /// Connection, the fields it names, Keep-Alive, Proxy-Connection, Upgrade, Proxy-Authenticate and
+    /// Proxy-Authentication-Info and gains `Connection: close`, its body passes by its framing, and anything the
+    /// origin sends after that is dropped. An upgrade request answered 101 becomes a tunnel both ways. `bounds`
+    /// limits what is parsed: max_header_bytes, max_header_fields and max_informational_responses for the origin's
+    /// heads, max_chunk_line_bytes, max_trailer_bytes and max_trailer_fields for chunked bodies. A malformed origin
+    /// answer or request body closes the connection and fails the operation with http::protocol_error. Takes the
+    /// connection and `forwarded_head`. Throws std::logic_error for a deferred CONNECT not yet answered or a
+    /// connection taken or closed.
     [[nodiscard]] any_stream into_stream(limits bounds = {});
+
+private:
+    friend struct detail::proxy_request_access;
+
+    explicit proxy_request(http::tunnel connection) noexcept
+        : connection_(std::move(connection))
+    {
+    }
+
+    http::tunnel connection_;
+    bool answered_ = false;
+    // The request's framing, taken at takeover.
+    bool chunked_ = false;
+    bool upgrade_ = false;
+    bool head_request_ = false;
+    bool http10_ = false;
+    std::uint64_t content_length_ = 0;
 };
 
 /// Receives each forward-proxy session.

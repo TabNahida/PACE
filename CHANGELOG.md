@@ -58,9 +58,11 @@
   `proxy_request::answer` (`defer_connect_answer`), which also lets it report 502 or 504 or send a block page.
   `into_stream()` gives the session as one `any_stream`; for a forwarded request it carries exactly the forwarded
   head and one framed body to the origin and discards what the client sends after it, passes 1xx answers, and marks
-  the origin's final head `Connection: close` without its hop-by-hop fields, so a pipelining or keep-alive client
-  never sends a later request (or its credentials) to that origin nor takes its later replies for another host's;
-  an upgrade opens both ways only after the origin's 101. Origin-form and `https://` requests get
+  the origin's final head `Connection: close` without its hop-by-hop fields, rebuilding every head from its checked
+  parts and passing exactly one framed body, so a pipelining or keep-alive client never sends a later request (or
+  its credentials) to that origin nor takes its later replies for another host's; an upgrade opens both ways only
+  after the origin's 101. The session's connection is private (`answered()`, `is_open()`, `context()`), and its
+  framing is taken from the request when the connection is taken over. Origin-form and `https://` requests get
   400 unless `forward_origin_form` or `forward_https` is set. A `pre_read` overload serves a mixed SOCKS and HTTP
   port, and a `tls::stream` overload a proxy reached over https://. The HTTP/1 server now sends the reason phrase
   "Proxy Authentication Required" with 407, and a connection it closes after refusing a request with an unread

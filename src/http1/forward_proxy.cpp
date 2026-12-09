@@ -24,6 +24,51 @@ namespace pace::http1
 {
 namespace
 {
+// The request's framing, as the HTTP/1 server validated it when the proxy took the connection over.
+struct proxy_framing
+{
+    bool answered = false;
+    bool chunked = false;
+    bool upgrade = false;
+    bool head_request = false;
+    bool http10 = false;
+    std::uint64_t content_length = 0;
+};
+} // namespace
+
+namespace detail
+{
+// Builds sessions and reads their private state.
+struct proxy_request_access
+{
+    static proxy_request make(http::tunnel connection, const proxy_framing& framing)
+    {
+        proxy_request result(std::move(connection));
+        result.answered_ = framing.answered;
+        result.chunked_ = framing.chunked;
+        result.upgrade_ = framing.upgrade;
+        result.head_request_ = framing.head_request;
+        result.http10_ = framing.http10;
+        result.content_length_ = framing.content_length;
+        return result;
+    }
+
+    static proxy_framing framing(const proxy_request& session)
+    {
+        return {
+            .answered = session.answered_,
+            .chunked = session.chunked_,
+            .upgrade = session.upgrade_,
+            .head_request = session.head_request_,
+            .http10 = session.http10_,
+            .content_length = session.content_length_,
+        };
+    }
+};
+} // namespace detail
+
+namespace
+{
 using ascii::iequals;
 
 void validate(const proxy_handler& handle, const proxy_server_options& options)
@@ -49,31 +94,35 @@ proxy_target split_authority(std::string_view authority, bool secure)
     return {std::move(url.host), url.port};
 }
 
+// Appends the elements of a comma-separated list, trimmed and without empty ones.
+void list_tokens(std::string_view value, std::vector<std::string_view>& tokens)
+{
+    while (!value.empty())
+    {
+        const auto comma = value.find(',');
+        auto token = value.substr(0, comma);
+        const auto first = token.find_first_not_of(" \t");
+        if (first != std::string_view::npos)
+        {
+            tokens.push_back(token.substr(first, token.find_last_not_of(" \t") - first + 1));
+        }
+        if (comma == std::string_view::npos)
+        {
+            break;
+        }
+        value.remove_prefix(comma + 1);
+    }
+}
+
 // The connection options of every Connection field.
 std::vector<std::string_view> connection_options(const http::header_map& fields)
 {
     std::vector<std::string_view> tokens;
     for (const auto& field : fields)
     {
-        if (!iequals(field.name, "connection"))
+        if (iequals(field.name, "connection"))
         {
-            continue;
-        }
-        std::string_view value = field.value;
-        while (!value.empty())
-        {
-            const auto comma = value.find(',');
-            auto token = value.substr(0, comma);
-            const auto first = token.find_first_not_of(" \t");
-            if (first != std::string_view::npos)
-            {
-                tokens.push_back(token.substr(first, token.find_last_not_of(" \t") - first + 1));
-            }
-            if (comma == std::string_view::npos)
-            {
-                break;
-            }
-            value.remove_prefix(comma + 1);
+            list_tokens(field.value, tokens);
         }
     }
     return tokens;
@@ -231,17 +280,28 @@ task<void> take_session(
         auto taking = writer.takeover(http::tunnel_ownership::owned);
         connection.emplace(co_await std::move(taking));
     }
-    session.emplace(
-        proxy_request{
-            .type = type,
-            .target = std::move(target),
-            .user = std::move(user),
-            .forwarded_head = std::move(head),
-            .connection = std::move(*connection),
-            .head = std::move(incoming),
-            .answered = answer_now,
-        }
-    );
+    // The framing of the session comes from the request as the server validated it, whatever the handler later
+    // does to `head`.
+    proxy_framing framing{
+        .answered = answer_now,
+        .chunked = incoming.chunked,
+        .upgrade = type == proxy_request::kind::forward && requests_upgrade(incoming),
+        .head_request = incoming.method == "HEAD",
+        .http10 = incoming.version == "HTTP/1.0",
+        .content_length = 0,
+    };
+    const auto length = incoming.header("Content-Length");
+    if (!incoming.chunked && !length.empty())
+    {
+        (void)std::from_chars(length.data(), length.data() + length.size(), framing.content_length);
+    }
+    auto made = detail::proxy_request_access::make(std::move(*connection), framing);
+    made.type = type;
+    made.target = std::move(target);
+    made.user = std::move(user);
+    made.forwarded_head = std::move(head);
+    made.head = std::move(incoming);
+    session.emplace(std::move(made));
 }
 
 task<void> serve_heads(tcp::stream client, http::handler heads, server_options options, const std::string& pre_read)
@@ -282,14 +342,127 @@ task<void> run_proxy(Transport client, proxy_handler handle, proxy_server_option
     throw http::protocol_error(what);
 }
 
-// Finds the end of a chunked request body (RFC 9112 section 7.1) in the bytes that pass through, without changing
-// them: chunk-size lines with extensions, chunk data, and the trailer section.
+bool token_char(char c) noexcept
+{
+    return http::multiplex_fields::token_characters[static_cast<unsigned char>(c)];
+}
+
+// HTAB, SP, VCHAR and obs-text: what a reason phrase or a quoted string may hold (RFC 9110 section 5.6.4).
+bool text_char(char c) noexcept
+{
+    const auto byte = static_cast<unsigned char>(c);
+    return byte == '\t' || (byte >= 0x20 && byte != 0x7f);
+}
+
+// The size of a chunk-size line without its CRLF: hex digits, then chunk extensions
+// `*( BWS ";" BWS ext-name [ BWS "=" BWS ( token / quoted-string ) ] )` (RFC 9112 section 7.1.1).
+std::uint64_t chunk_size(std::string_view line)
+{
+    std::uint64_t size = 0;
+    std::size_t at = 0;
+    for (; at < line.size(); ++at)
+    {
+        const auto c = static_cast<unsigned char>(line[at]);
+        const auto lower = c | 0x20U;
+        unsigned digit = 0;
+        if (c >= '0' && c <= '9')
+        {
+            digit = c - '0';
+        }
+        else if (lower >= 'a' && lower <= 'f')
+        {
+            digit = lower - 'a' + 10;
+        }
+        else
+        {
+            break;
+        }
+        if (at == 16)
+        {
+            malformed("chunk size too large");
+        }
+        size = (size * 16) + digit;
+    }
+    if (at == 0)
+    {
+        malformed("invalid chunk size");
+    }
+    const auto skip_space = [&]
+    {
+        while (at < line.size() && (line[at] == ' ' || line[at] == '\t'))
+        {
+            ++at;
+        }
+    };
+    const auto token = [&]
+    {
+        const auto start = at;
+        while (at < line.size() && token_char(line[at]))
+        {
+            ++at;
+        }
+        if (at == start)
+        {
+            malformed("invalid chunk extension");
+        }
+    };
+    while (at < line.size())
+    {
+        skip_space();
+        if (at == line.size() || line[at] != ';')
+        {
+            malformed("invalid chunk extension");
+        }
+        ++at;
+        skip_space();
+        token();
+        const auto name_end = at;
+        skip_space();
+        if (at == line.size() || line[at] != '=')
+        {
+            at = name_end;
+            continue;
+        }
+        ++at;
+        skip_space();
+        if (at < line.size() && line[at] == '"')
+        {
+            for (++at;; ++at)
+            {
+                if (at == line.size() || !text_char(line[at]))
+                {
+                    malformed("invalid chunk extension");
+                }
+                if (line[at] == '"')
+                {
+                    ++at;
+                    break;
+                }
+                if (line[at] == '\\')
+                {
+                    ++at;
+                    if (at == line.size() || !text_char(line[at]))
+                    {
+                        malformed("invalid chunk extension");
+                    }
+                }
+            }
+        }
+        else
+        {
+            token();
+        }
+    }
+    return size;
+}
+
+// Finds the end of a chunked body (RFC 9112 section 7.1) in bytes that pass through unchanged: chunk-size lines
+// with extensions, chunk data, and trailer fields checked like the HTTP/1 server's header fields.
 class chunk_boundary
 {
 public:
     explicit chunk_boundary(const limits& bounds)
-        : max_line_(bounds.max_chunk_line_bytes)
-        , max_trailer_(bounds.max_trailer_bytes)
+        : bounds_(bounds)
     {
     }
 
@@ -316,7 +489,7 @@ public:
                 }
                 continue;
             }
-            step(static_cast<unsigned char>(bytes[used++]));
+            step(static_cast<char>(bytes[used++]));
         }
         return used;
     }
@@ -324,127 +497,80 @@ public:
 private:
     enum class state
     {
-        size,
-        extension,
+        size_line,
         size_lf,
         data,
         data_cr,
         data_lf,
-        trailer_start,
         trailer_line,
         trailer_lf,
-        final_lf,
         done
     };
 
-    void line_byte()
+    void expect(char c, char wanted, state next, const char* what)
     {
-        if (++line_ > max_line_)
-        {
-            malformed("chunk-size line over the limit");
-        }
-    }
-
-    void trailer_byte()
-    {
-        if (++trailer_ > max_trailer_)
-        {
-            malformed("request trailers over the limit");
-        }
-    }
-
-    void expect(unsigned char c, char wanted, state next, const char* what)
-    {
-        if (c != static_cast<unsigned char>(wanted))
+        if (c != wanted)
         {
             malformed(what);
         }
         state_ = next;
     }
 
-    static bool hex_digit(unsigned char c) noexcept
-    {
-        return (c >= '0' && c <= '9') || ((c | 0x20) >= 'a' && (c | 0x20) <= 'f');
-    }
-
-    void step(unsigned char c)
+    void step(char c)
     {
         switch (state_)
         {
-            case state::size:
-                line_byte();
-                if (hex_digit(c))
-                {
-                    if (digits_++ == 16)
-                    {
-                        malformed("chunk size too large");
-                    }
-                    const auto value = c <= '9' ? c - '0' : (c | 0x20) - 'a' + 10;
-                    size_ = size_ * 16 + static_cast<std::uint64_t>(value);
-                }
-                else if (digits_ != 0 && (c == ';' || c == ' ' || c == '\t'))
-                {
-                    state_ = state::extension;
-                }
-                else if (digits_ != 0 && c == '\r')
-                {
-                    state_ = state::size_lf;
-                }
-                else
-                {
-                    malformed("invalid chunk size");
-                }
-                break;
-            case state::extension:
-                line_byte();
+            case state::size_line:
+            case state::trailer_line:
                 if (c == '\r')
                 {
-                    state_ = state::size_lf;
+                    state_ = state_ == state::size_line ? state::size_lf : state::trailer_lf;
+                    break;
                 }
-                else if (c != '\t' && (c < 0x20 || c == 0x7f))
+                if (c == '\n')
                 {
-                    malformed("invalid chunk extension");
+                    malformed("bare LF in chunked framing");
+                }
+                line_.push_back(c);
+                if (state_ == state::size_line ? line_.size() + 2 > bounds_.max_chunk_line_bytes
+                                               : trailer_bytes_ + line_.size() + 2 > bounds_.max_trailer_bytes)
+                {
+                    malformed("chunked framing line over the limit");
                 }
                 break;
             case state::size_lf:
-                if (c != '\n')
+                expect(c, '\n', state::data, "bare CR in a chunk-size line");
+                remaining_ = chunk_size(line_);
+                line_.clear();
+                if (remaining_ == 0)
                 {
-                    malformed("invalid chunk-size line");
+                    state_ = state::trailer_line;
                 }
-                remaining_ = size_;
-                state_ = size_ == 0 ? state::trailer_start : state::data;
-                size_ = 0;
-                digits_ = 0;
-                line_ = 0;
                 break;
             case state::data_cr:
                 expect(c, '\r', state::data_lf, "chunk data without CRLF");
                 break;
             case state::data_lf:
-                expect(c, '\n', state::size, "chunk data without CRLF");
-                break;
-            case state::trailer_start:
-            case state::trailer_line:
-                trailer_byte();
-                if (c == '\r')
-                {
-                    state_ = state_ == state::trailer_start ? state::final_lf : state::trailer_lf;
-                }
-                else if (c != '\t' && (c < 0x20 || c == 0x7f))
-                {
-                    malformed("invalid trailer field");
-                }
-                else
-                {
-                    state_ = state::trailer_line;
-                }
+                expect(c, '\n', state::size_line, "chunk data without CRLF");
                 break;
             case state::trailer_lf:
-                trailer_byte();
-                expect(c, '\n', state::trailer_start, "invalid trailer field");
-                break;
-            case state::final_lf:
-                expect(c, '\n', state::done, "invalid end of chunked body");
+                expect(c, '\n', state::trailer_line, "bare CR in a trailer field");
+                if (line_.empty())
+                {
+                    state_ = state::done;
+                    break;
+                }
+                if (++trailer_fields_ > bounds_.max_trailer_fields)
+                {
+                    malformed("too many trailer fields");
+                }
+                trailer_bytes_ += line_.size() + 2;
+                line_.append("\r\n");
+                {
+                    http::header_map field;
+                    header_scan::parse_fields(field, line_, 1);
+                }
+                line_.clear();
                 break;
             case state::data:
             case state::done:
@@ -452,48 +578,47 @@ private:
         }
     }
 
-    std::size_t max_line_;
-    std::size_t max_trailer_;
-    state state_ = state::size;
-    std::uint64_t size_ = 0;
+    limits bounds_;
+    state state_ = state::size_line;
+    std::string line_;
     std::uint64_t remaining_ = 0;
-    std::size_t digits_ = 0;
-    std::size_t line_ = 0;
-    std::size_t trailer_ = 0;
+    std::size_t trailer_bytes_ = 0;
+    std::size_t trailer_fields_ = 0;
 };
 
 // Pipelined bytes a client may send after its forwarded request before the session ends.
 constexpr std::size_t max_discarded = std::size_t{64} * 1024;
 
-// The client side of a forward session. Reads deliver the forwarded head, then exactly the request body, and then
-// only the client's end of stream: bytes the client sends after its request (a pipelined or keep-alive request) are
-// discarded and never reach the origin. Writes take the origin's answer: interim 1xx heads pass unchanged, the final
-// head loses Connection, the fields it names, Keep-Alive, Proxy-Connection and Upgrade and gets Connection: close,
-// and the rest passes unchanged. A 101 to an upgrade request passes unchanged and opens both directions as a tunnel.
+// The status code of an origin's status line, after checking it as a whole: HTTP/1.0 or HTTP/1.1, three digits,
+// and a reason phrase of HTAB, SP, VCHAR and obs-text only.
+unsigned status_code(std::string_view line)
+{
+    if ((!line.starts_with("HTTP/1.1 ") && !line.starts_with("HTTP/1.0 ")) || line.size() < 12 || line[9] == '0'
+        || !std::all_of(line.begin() + 9, line.begin() + 12, [](char c) { return c >= '0' && c <= '9'; })
+        || (line.size() > 12 && line[12] != ' ') || !std::all_of(line.begin() + 12, line.end(), text_char))
+    {
+        malformed("invalid origin status line");
+    }
+    return static_cast<unsigned>(((line[9] - '0') * 100) + ((line[10] - '0') * 10) + (line[11] - '0'));
+}
+
+// The client side of a forward session; see proxy_request::into_stream.
 class forward_stream
 {
 public:
-    forward_stream(std::string head, http::tunnel connection, const http::request& request, const limits& bounds)
+    forward_stream(std::string head, http::tunnel connection, const proxy_framing& framing, const limits& bounds)
         : head_(std::move(head))
         , connection_(std::move(connection))
         , bounds_(bounds)
-        , chunks_(bounds)
-        , chunked_(request.chunked)
-        , upgrade_(requests_upgrade(request))
+        , request_chunks_(bounds)
+        , response_chunks_(bounds)
+        , chunked_(framing.chunked)
+        , remaining_(framing.content_length)
+        , upgrade_(framing.upgrade)
+        , head_request_(framing.head_request)
+        , http10_(framing.http10)
         , decided_(connection_.context(), 1)
     {
-        if (!chunked_)
-        {
-            const auto length = request.header("Content-Length");
-            if (!length.empty())
-            {
-                const auto [end, error] = std::from_chars(length.data(), length.data() + length.size(), remaining_);
-                if (error != std::errc{} || end != length.data() + length.size())
-                {
-                    throw std::invalid_argument("invalid Content-Length in the forwarded request");
-                }
-            }
-        }
     }
 
     forward_stream(forward_stream&&) noexcept = default;
@@ -520,7 +645,7 @@ public:
             }
             co_return count;
         }
-        if (chunked_ && !chunks_.done())
+        if (chunked_ && !request_chunks_.done())
         {
             const auto count = co_await connection_.read_some(buffer);
             if (count == 0)
@@ -530,7 +655,7 @@ public:
             std::size_t body = 0;
             try
             {
-                body = chunks_.feed(buffer.first(count));
+                body = request_chunks_.feed(buffer.first(count));
             }
             catch (const http::protocol_error&)
             {
@@ -581,32 +706,43 @@ public:
 
     task<void> write_all(std::span<const std::byte> bytes)
     {
-        if (answered_)
+        if (body_ == body::close_delimited || body_ == body::tunnel)
         {
             co_await connection_.write_all(bytes);
             co_return;
         }
-        response_.append(as_string_view(bytes));
+        if (body_ == body::complete)
+        {
+            co_return; // The answer is complete; the origin's further bytes are not the client's.
+        }
         std::string out;
+        std::string tail;
+        auto input = as_string_view(bytes);
         try
         {
-            while (!answered_)
+            if (body_ == body::head)
             {
-                const auto end = response_.find("\r\n\r\n");
-                if (end == std::string::npos)
+                response_.append(input);
+                input = {};
+                out = answer_heads();
+                if (body_ != body::head)
                 {
-                    if (response_.size() >= bounds_.max_header_bytes)
-                    {
-                        malformed("origin response head over the limit");
-                    }
-                    break;
+                    tail = std::exchange(response_, {});
+                    input = tail;
                 }
-                if (end + 4 > bounds_.max_header_bytes)
+            }
+            if (body_ != body::head)
+            {
+                const auto passed = body_bytes(input);
+                if (out.empty() && tail.empty())
                 {
-                    malformed("origin response head over the limit");
+                    // Nothing was rebuilt: pass the body straight from the caller's bytes.
+                    co_await connection_.write_all(bytes.first(passed));
                 }
-                out.append(answer_head(std::string_view(response_).substr(0, end + 4)));
-                response_.erase(0, end + 4);
+                else
+                {
+                    out.append(input.substr(0, passed));
+                }
             }
         }
         catch (const http::protocol_error&)
@@ -614,25 +750,28 @@ public:
             close();
             throw;
         }
-        if (answered_)
-        {
-            out.append(response_);
-            std::string{}.swap(response_);
-        }
         if (!out.empty())
         {
             co_await connection_.write_all(as_bytes(out));
+        }
+        if (body_ == body::complete && !ended_)
+        {
+            ended_ = true;
+            co_await connection_.shutdown_write();
         }
     }
 
     task<void> shutdown_write()
     {
-        if (!answered_)
+        if (body_ == body::head)
         {
             close();
             throw http::protocol_error("the origin ended without a complete response head");
         }
-        co_await connection_.shutdown_write();
+        if (!std::exchange(ended_, true))
+        {
+            co_await connection_.shutdown_write();
+        }
     }
 
     void close() noexcept
@@ -660,11 +799,22 @@ private:
     friend struct pace::relay_access;
     using relay_socket_opt_in = relay_access::socket_opt_in;
 
-    // Splicing bypasses this object, so it starts only where the bytes pass unchanged: reads once an upgrade has
-    // switched protocols, writes once the final response head is out.
+    // What follows the origin's heads.
+    enum class body
+    {
+        head,
+        length,
+        chunked,
+        close_delimited,
+        tunnel,
+        complete
+    };
+
+    // Splicing bypasses this object, so it runs only where bytes pass unchanged and uncounted: reads once an upgrade
+    // has switched protocols, writes after a 101 or within a body that the origin's close ends.
     tcp::stream* relay_socket(bool reading) noexcept
     {
-        if (reading ? switched_ && offset_ == head_.size() : answered_ && response_.empty())
+        if (reading ? switched_ && offset_ == head_.size() : body_ == body::tunnel || body_ == body::close_delimited)
         {
             return relay_access::forwarded_socket(connection_, reading);
         }
@@ -681,35 +831,93 @@ private:
         }
     }
 
-    // The head to send for one complete origin response head; sets answered_ for a final one.
+    // The leading bytes of `input` that belong to the answer's body.
+    std::size_t body_bytes(std::string_view input)
+    {
+        std::size_t passed = 0;
+        switch (body_)
+        {
+            case body::length:
+                passed = static_cast<std::size_t>(std::min<std::uint64_t>(response_remaining_, input.size()));
+                response_remaining_ -= passed;
+                if (response_remaining_ == 0)
+                {
+                    body_ = body::complete;
+                }
+                break;
+            case body::chunked:
+                passed = response_chunks_.feed(as_bytes(input));
+                if (response_chunks_.done())
+                {
+                    body_ = body::complete;
+                }
+                break;
+            case body::close_delimited:
+            case body::tunnel:
+                passed = input.size();
+                break;
+            case body::head:
+            case body::complete:
+                break;
+        }
+        return passed;
+    }
+
+    // Rebuilds every complete head in response_ up to the final one, which sets body_.
+    std::string answer_heads()
+    {
+        std::string out;
+        while (body_ == body::head)
+        {
+            const auto end = response_.find("\r\n\r\n");
+            if (end == std::string::npos)
+            {
+                if (response_.size() >= bounds_.max_header_bytes)
+                {
+                    malformed("origin response head over the limit");
+                }
+                break;
+            }
+            if (end + 4 > bounds_.max_header_bytes)
+            {
+                malformed("origin response head over the limit");
+            }
+            out.append(answer_head(std::string_view(response_).substr(0, end + 2)));
+            response_.erase(0, end + 4);
+        }
+        return out;
+    }
+
+    // The head to send for one origin head (`head` ends with the CRLF of its last line). Only checked parts are
+    // copied: the status line is rebuilt from its code and reason, and the fields from the parsed fields.
     std::string answer_head(std::string_view head)
     {
         const auto line_end = head.find("\r\n");
         const auto line = head.substr(0, line_end);
-        if ((!line.starts_with("HTTP/1.1 ") && !line.starts_with("HTTP/1.0 ")) || line.size() < 12
-            || !std::all_of(line.begin() + 9, line.begin() + 12, [](unsigned char c) { return c >= '0' && c <= '9'; })
-            || (line.size() > 12 && line[12] != ' ') || line[9] == '0')
-        {
-            malformed("invalid origin status line");
-        }
-        const auto status = static_cast<unsigned>(((line[9] - '0') * 100) + ((line[10] - '0') * 10) + (line[11] - '0'));
+        const auto status = status_code(line);
         http::header_map fields;
-        const auto fields_end = head.size() - 2; // The fields keep their CRLF; the empty line does not belong to them.
-        header_scan::parse_fields(
-            fields,
-            head.substr(line_end + 2, fields_end - line_end - 2),
-            bounds_.max_header_fields
-        );
+        header_scan::parse_fields(fields, head.substr(line_end + 2), bounds_.max_header_fields);
+        std::string result = "HTTP/1.1 ";
+        result.append(line.substr(9, 3)).append(" ").append(line.size() > 13 ? line.substr(13) : "").append("\r\n");
+        const auto finish = [&]
+        {
+            for (const auto& field : fields)
+            {
+                result.append(field.name).append(": ").append(field.value).append("\r\n");
+            }
+            result.append("\r\n");
+        };
         if (status == 101)
         {
             if (!upgrade_)
             {
                 malformed("101 from the origin without an upgrade request");
             }
+            finish();
             switched_ = true;
-            answered_ = true;
+            body_ = body::tunnel;
             (void)decided_.try_send(true);
-            return std::string(head);
+            return result;
         }
         if (status < 200)
         {
@@ -717,31 +925,78 @@ private:
             {
                 malformed("too many informational responses from the origin");
             }
-            return std::string(head);
+            if (http10_)
+            {
+                return {}; // An HTTP/1.0 client knows no interim answers.
+            }
+            finish();
+            return result;
         }
         const auto nominated = connection_options(fields);
-        std::string result(line);
-        result.append("\r\n");
+        std::optional<std::uint64_t> length;
+        bool transfer = false;
+        bool chunked = false;
         for (const auto& field : fields)
         {
             const std::string_view name = field.name;
-            if (iequals(name, "connection") || iequals(name, "keep-alive") || iequals(name, "proxy-connection")
-                || iequals(name, "upgrade"))
+            if (iequals(name, "content-length"))
             {
-                continue;
+                std::uint64_t value = 0;
+                const std::string_view text = field.value;
+                const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
+                if (length || text.empty() || error != std::errc{} || end != text.data() + text.size())
+                {
+                    malformed("invalid Content-Length from the origin");
+                }
+                length = value;
             }
+            else if (iequals(name, "transfer-encoding"))
+            {
+                transfer = true;
+                std::vector<std::string_view> codings;
+                list_tokens(field.value, codings);
+                chunked = !codings.empty() && iequals(codings.back(), "chunked");
+            }
+        }
+        for (const auto& field : fields)
+        {
+            const std::string_view name = field.name;
+            const bool framing = iequals(name, "content-length") || iequals(name, "transfer-encoding");
             if (std::ranges::any_of(nominated, [&](std::string_view token) { return iequals(token, name); }))
             {
-                if (iequals(name, "content-length") || iequals(name, "transfer-encoding"))
+                if (framing)
                 {
                     malformed("Connection names a framing field");
                 }
                 continue;
             }
+            // Transfer-Encoding overrides Content-Length (RFC 9112 section 6.3), so the client sees only the former.
+            if (iequals(name, "connection") || iequals(name, "keep-alive") || iequals(name, "proxy-connection")
+                || iequals(name, "upgrade") || iequals(name, "proxy-authenticate")
+                || iequals(name, "proxy-authentication-info") || (transfer && iequals(name, "content-length")))
+            {
+                continue;
+            }
             result.append(name).append(": ").append(field.value).append("\r\n");
         }
         result.append("Connection: close\r\n\r\n");
-        answered_ = true;
+        if (head_request_ || status == 204 || status == 304)
+        {
+            body_ = body::complete;
+        }
+        else if (transfer)
+        {
+            body_ = chunked ? body::chunked : body::close_delimited;
+        }
+        else if (length)
+        {
+            response_remaining_ = *length;
+            body_ = *length == 0 ? body::complete : body::length;
+        }
+        else
+        {
+            body_ = body::close_delimited;
+        }
         if (upgrade_)
         {
             (void)decided_.try_send(false);
@@ -753,17 +1008,22 @@ private:
     std::size_t offset_ = 0;
     http::tunnel connection_;
     limits bounds_;
-    chunk_boundary chunks_;
+    chunk_boundary request_chunks_;
+    chunk_boundary response_chunks_;
     bool chunked_;
-    std::uint64_t remaining_ = 0;
+    std::uint64_t remaining_;
     std::size_t discarded_ = 0;
     // The request asks to upgrade, and until the answer is known also: the read side waits for it.
     bool upgrade_;
+    bool head_request_;
+    bool http10_;
     bool switched_ = false;
     channel<bool> decided_;
     std::string response_;
-    bool answered_ = false;
+    body body_ = body::head;
+    std::uint64_t response_remaining_ = 0;
     std::size_t informational_ = 0;
+    bool ended_ = false;
 };
 
 // Reads and discards what a client still sends after the proxy's answer, briefly, so that closing does not reset
@@ -785,7 +1045,7 @@ task<void> drain(http::tunnel& connection)
 
 task<void> proxy_request::answer(http::response reply)
 {
-    if (answered || !connection.is_open())
+    if (answered_ || !connection_.is_open())
     {
         throw std::logic_error("forward-proxy request already answered or its connection gone");
     }
@@ -831,28 +1091,28 @@ task<void> proxy_request::answer(http::response reply)
             }
             encoded.append("Content-Type: ").append(reply.content_type).append("\r\n");
         }
-        if (reply.status != 204)
+        if (reply.status != 204 && reply.status != 304)
         {
             encoded.append("Content-Length: ").append(std::to_string(reply.body.size())).append("\r\n");
         }
         encoded.append("Connection: close\r\n");
     }
     encoded.append("\r\n");
-    if (head.method != "HEAD")
+    if (!head_request_)
     {
         encoded.append(reply.body);
     }
-    answered = true;
+    answered_ = true;
     try
     {
-        co_await connection.write_all(as_bytes(encoded));
+        co_await connection_.write_all(as_bytes(encoded));
         if (!opens)
         {
-            co_await connection.shutdown_write();
+            co_await connection_.shutdown_write();
             // Closing with unread input would reset the connection and could discard the answer at the client.
             try
             {
-                auto draining = with_deadline(deadline::after(std::chrono::milliseconds(100)), drain(connection));
+                auto draining = with_deadline(deadline::after(std::chrono::milliseconds(100)), drain(connection_));
                 co_await std::move(draining);
             }
             catch (const std::system_error& error)
@@ -862,27 +1122,32 @@ task<void> proxy_request::answer(http::response reply)
                     throw;
                 }
             }
-            connection.close();
+            connection_.close();
         }
     }
     catch (...)
     {
-        connection.close();
+        connection_.close();
         throw;
     }
 }
 
 any_stream proxy_request::into_stream(limits bounds)
 {
-    if (!connection.is_open() || (type == kind::connect && !answered))
+    if (!connection_.is_open() || (type == kind::connect && !answered_))
     {
         throw std::logic_error("forward-proxy session without an open, answered connection");
     }
     if (type == kind::connect)
     {
-        return {std::move(connection)};
+        return {std::move(connection_)};
     }
-    return {forward_stream(std::exchange(forwarded_head, {}), std::move(connection), head, bounds)};
+    return {forward_stream(
+        std::exchange(forwarded_head, {}),
+        std::move(connection_),
+        detail::proxy_request_access::framing(*this),
+        bounds
+    )};
 }
 
 task<void> serve_proxy(tcp::stream client, proxy_handler handle, proxy_server_options options)
