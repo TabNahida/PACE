@@ -516,6 +516,27 @@ TEST_CASE("a server rejects malformed or forged post-handshake authentication an
     }
 }
 
+TEST_CASE("a server buffers a client Certificate above 128 KiB only after a post-handshake CertificateRequest")
+{
+    // A Certificate header that claims 200 KiB, and a few body bytes.
+    const auto large = pace::test::bytes_of(11, 0x03, 0x20, 0x00, 0, 0, 0, 0);
+    {
+        connected_pair pair;
+        (void)pair.server.request_client_certificate();
+        forger client(pair.client_secret);
+        CHECK_NOTHROW((void)pair.server.receive(client.protection.seal(content_type::handshake, large)));
+        CHECK(pair.server.client_certificate_pending());
+    }
+    {
+        connected_pair pair;
+        forger client(pair.client_secret);
+        CHECK(
+            alert_of([&] { (void)pair.server.receive(client.protection.seal(content_type::handshake, large)); })
+            == alert_description::decode_error
+        );
+    }
+}
+
 TEST_CASE("a client answers post-handshake CertificateRequests only when it offered and not on HTTP/2")
 {
     buffer request_body;

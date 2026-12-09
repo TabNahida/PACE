@@ -1290,6 +1290,8 @@ TEST_CASE("reissued tickets end one ticket lifetime after the full handshake tha
         sc.tickets = keys;
         std::shared_ptr<const session_ticket> ticket;
         cc.on_ticket = [&](auto next) { ticket = std::move(next); };
+        // Whether a TLS 1.2 ServerHello promised a ticket with an empty session_ticket extension (RFC 5077).
+        bool promised = false;
         // Whether the server resumes `offered`, which the client offers whatever lifetime it advertised.
         const auto connect = [&](const std::shared_ptr<const session_ticket>& offered)
         {
@@ -1302,7 +1304,32 @@ TEST_CASE("reissued tickets end one ticket lifetime after the full handshake tha
             ticket.reset();
             auto client = session::client(cc, "localhost");
             auto server = session::server(sc);
-            connect_sessions(client, server);
+            auto answer = server.receive(client.start()).outbound;
+            if (version == protocol_version::tls12)
+            {
+                // The first record starts with the ServerHello: version, random, session ID, suite, compression.
+                wire::reader record(answer);
+                REQUIRE(record.integer(1) == 22);
+                (void)record.take(2);
+                wire::reader messages(record.vector(2));
+                REQUIRE(messages.integer(1) == 2);
+                wire::reader hello(messages.vector(3));
+                (void)hello.take(2 + 32);
+                (void)hello.vector(1);
+                (void)hello.take(3);
+                wire::reader extensions(hello.vector(2));
+                promised = false;
+                while (!extensions.empty())
+                {
+                    promised = promised || extensions.integer(2) == 35;
+                    (void)extensions.vector(2);
+                }
+            }
+            auto flight = client.receive(answer).outbound;
+            for (int i = 0; i < 5 && !flight.empty(); ++i)
+            {
+                flight = client.receive(server.receive(flight).outbound).outbound;
+            }
             REQUIRE(client.connected());
             REQUIRE(server.connected());
             CHECK(client.resumed() == server.resumed());
@@ -1310,22 +1337,27 @@ TEST_CASE("reissued tickets end one ticket lifetime after the full handshake tha
         };
         const auto start = 1000s;
         ticket_keys_access::fix_clock(*keys, start);
+        const bool tls12 = version == protocol_version::tls12;
         CHECK_FALSE(connect(nullptr));
+        CHECK(promised == tls12);
         REQUIRE(ticket);
         CHECK(ticket->lifetime() == 60s);
         ticket_keys_access::fix_clock(*keys, start + 30500ms);
         CHECK(connect(ticket));
+        CHECK(promised == tls12);
         // The reissued ticket advertises the whole seconds left of the chain, not a fresh lifetime.
         REQUIRE(ticket);
         CHECK(ticket->lifetime() == 29s);
         const auto reissued = ticket;
-        // With less than a second left the server still resumes, but issues no ticket.
+        // With less than a second left the server still resumes, but issues no ticket; a TLS 1.2 server promises none.
         ticket_keys_access::fix_clock(*keys, start + 59999ms);
         CHECK(connect(reissued));
+        CHECK_FALSE(promised);
         CHECK_FALSE(ticket);
         // One lifetime after the full handshake, the ticket issued 30.5 s into it no longer resumes.
         ticket_keys_access::fix_clock(*keys, start + 60s);
         CHECK_FALSE(connect(reissued));
+        CHECK(promised == tls12);
         CHECK(ticket);
     }
 }
