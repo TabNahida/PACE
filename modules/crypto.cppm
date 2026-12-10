@@ -51,6 +51,7 @@ using ::pace::crypto::matches_identity;
 using ::pace::crypto::mldsa65_public;
 using ::pace::crypto::mldsa65_sign;
 using ::pace::crypto::mldsa65_verify;
+using ::pace::crypto::mldsa_signing;
 using ::pace::crypto::named_group;
 using ::pace::crypto::random_bytes;
 using ::pace::crypto::secret_allocator;

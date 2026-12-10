@@ -18,7 +18,10 @@
 #include <map>
 #include <random>
 #include <sstream>
+#include <stdexcept>
 #include <system_error>
+
+#include <openssl/crypto.h>
 
 namespace
 {
@@ -740,13 +743,23 @@ TEST_CASE("Wycheproof X25519, ECDH, signatures, HMAC, HKDF and ML-DSA-65")
             const auto seed = bytes(mldsa_seed).first<32>();
             if (valid)
             {
+#ifdef OPENSSL_IS_AWSLC
+                // AWS-LC signs only hedged: check that a hedged signature verifies instead of the expected one.
                 const auto signature = mldsa65_sign(seed, message, context);
+                static_cast<void>(signature_hash);
+#else
+                const auto signature = mldsa65_sign(seed, message, context, mldsa_signing::deterministic);
                 CHECK(digest(hash::sha256, signature) == signature_hash);
+#endif
                 CHECK(mldsa65_verify(mldsa_public_key, message, signature, context));
             }
             else
             {
                 CHECK_THROWS_AS((void)mldsa65_sign(seed, message, context), std::length_error);
+                CHECK_THROWS_AS(
+                    (void)mldsa65_sign(seed, message, context, mldsa_signing::deterministic),
+                    std::length_error
+                );
             }
         }
         else if (kind == "mldsa65verify")

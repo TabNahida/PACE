@@ -27,11 +27,15 @@
   `std::system_error(operation_not_supported)`. The record state (suite, secrets, sequence numbers) is not exported.
 - ML-DSA-65 (FIPS 204) signatures in `pace::crypto` (`<pace/crypto/mldsa.hpp>`, #57), for REALITY's optional
   post-quantum server proof. `mldsa65_public(seed)` returns the 1952-byte public key of a 32-byte key generation
-  seed, `mldsa65_sign(seed, message, context = {})` a 3309-byte deterministic signature (pure mode, zero randomness,
-  byte for byte Go's `crypto/mldsa` `SignDeterministic`), and `mldsa65_verify(public_key, message, signature, context
-  = {})` checks one. Contexts are at most 255 bytes: a longer one throws `std::length_error` when signing and fails
-  verification. OpenSSL 3.5, OpenSSL 4 and AWS-LC give the same results; tests cover NIST ACVP key generation and
-  signature vectors, Wycheproof's seed-based signing and verification vectors and a Go cross-check.
+  seed, `mldsa65_sign(seed, message, context = {}, mode = mldsa_signing::hedged)` a 3309-byte pure-mode signature,
+  and `mldsa65_verify(public_key, message, signature, context = {})` checks one. Signing is hedged (fresh randomness,
+  as FIPS 204 recommends) by default; `mldsa_signing::deterministic` uses zero randomness, byte for byte Go's
+  `crypto/mldsa` `SignDeterministic`, on OpenSSL 3.5 and 4 and throws `std::system_error(operation_not_supported)`
+  with AWS-LC, whose public interface signs only hedged. Contexts are at most 255 bytes: a longer one throws
+  `std::length_error` when signing and fails verification. All three providers use only their public interfaces.
+  Tests cover NIST ACVP key generation and signature vectors, Wycheproof's seed-based signing and verification
+  vectors and a Go cross-check (deterministic signatures byte for byte on OpenSSL, hedged round trips on AWS-LC),
+  and that two hedged signatures of one message differ.
 - A TLS 1.3 server can be built as a REALITY-style server (#55). `tls::config::finalize_server_hello` runs on a TCP
   server before each ServerHello (not a HelloRetryRequest) is sent, with a `tls::server_hello_builder`:
   `use_template(server_hello)` sends another server's ServerHello byte for byte with this server's key share written

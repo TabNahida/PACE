@@ -1,4 +1,4 @@
-<!-- source-hash: c563d75791e8 -->
+<!-- source-hash: 4a13f72d0bfe -->
 # 密码学
 
 [English](README.md) · [参考](../README.zh.md)
@@ -16,7 +16,7 @@ QUIC 和 HTTP/3 也会启用它。`crypto = "openssl"`（OpenSSL 3.5）、`crypt
 | `<pace/crypto/hpke.hpp>` | `hpke` |
 | `<pace/crypto/certificates.hpp>` | `credentials`、`trust_store`、`trust_roots`、`certificate_chain`、`certificates_from_pem`、`matches_identity`、`spki_sha256`、`verify_signature`、`signature_scheme` |
 | `<pace/crypto/ed25519.hpp>` | `ed25519_public`、`ed25519_sign`、`ed25519_verify` |
-| `<pace/crypto/mldsa.hpp>` | `mldsa65_public`、`mldsa65_sign`、`mldsa65_verify` |
+| `<pace/crypto/mldsa.hpp>` | `mldsa65_public`、`mldsa65_sign`、`mldsa65_verify`、`mldsa_signing` |
 
 头文件中同样声明的 `crypto::provider_access` 是 TLS 和 QUIC 模块的实现支持，不属于 API。
 
@@ -321,26 +321,33 @@ ML-DSA-65 是 FIPS 204 规定的后量子签名，例如 REALITY 可选的 `mlds
 | API | 结果 |
 |:--|:--|
 | `std::vector<std::byte> mldsa65_public(std::span<const std::byte, 32> seed)` | 1952 字节的编码公钥 |
-| `std::vector<std::byte> mldsa65_sign(seed, message, context = {})` | 3309 字节的签名 |
+| `std::vector<std::byte> mldsa65_sign(seed, message, context = {}, mldsa_signing mode = mldsa_signing::hedged)` | 3309 字节的签名 |
 | `bool mldsa65_verify(public_key, message, signature, context = {})` | `signature` 对 `message` 和 `context` 是否有效 |
 
-`mldsa65_sign` 以纯（非预哈希）模式直接对 `message` 签名，并采用确定性变体：每次签名的随机数为 32 个零字节，
-因此相同的种子、消息和上下文总是得到相同的签名，与 Go 的 `SignDeterministic(message, &mldsa.Options{Context: ...})`
-返回的签名逐字节相同。上下文字符串用于区分同一密钥的不同用途，验证时必须再次传入；它最多 255 字节，更长的上下文会使
-`mldsa65_sign` 抛出 `std::length_error`。公钥不是 1952 字节、签名不是 3309 字节、上下文超过 255 字节或签名验证失败时，
-`mldsa65_verify` 返回 `false`。提供方失败时抛出 `std::runtime_error`。
+`mldsa65_sign` 以纯（非预哈希）模式直接对 `message` 签名。`mode` 选择每次签名的随机数：
 
-每次调用 `mldsa65_sign` 都会从种子重新推导密钥，每次签名都额外付出一次密钥生成的开销；API 不保留密钥对象。签名只有确定性变体。在签名方可能
-遭受故障攻击的场景中，FIPS 204 推荐使用混入新随机数的对冲（hedged）变体，因为确定性签名方若在对同一消息两次签名时被诱发
-故障，可能泄露密钥；请在需要可互操作的确定性签名时（例如 REALITY）使用这些函数。
+| `mldsa_signing` | 随机数 | 提供方 |
+|:--|:--|:--|
+| `hedged`（默认） | 提供方随机数生成器给出的 32 个新随机字节，与密钥混合 | OpenSSL 3.5、OpenSSL 4、AWS-LC |
+| `deterministic` | 32 个零字节 | OpenSSL 3.5、OpenSSL 4 |
 
-三个提供方的计算结果相同。OpenSSL 通过 `OSSL_PKEY_PARAM_ML_DSA_SEED` 导入种子，并通过
-`OSSL_SIGNATURE_PARAM_DETERMINISTIC` 签名；如果实现 ML-DSA-65 的提供方不接受该参数或上下文字符串，签名（以及带上下文的
-验证）会抛出 `std::system_error(operation_not_supported)`，而不会悄悄地使用随机数签名或忽略上下文。AWS-LC 的 EVP 接口
-只能用新生成的随机数对 ML-DSA 签名，因此使用 AWS-LC 时，`mldsa65_sign` 从 EVP 密钥读取展开后的私钥，再通过 AWS-LC 的
-ML-DSA 模块导出但未在安装的头文件中声明的 FIPS 204 内部签名函数（`ml_dsa_65_sign_internal`）签名，传入纯模式的消息前缀和
-零随机数。PACE 在构建时检查 AWS-LC 的 API 版本，拒绝尚未核对过该声明的版本。`mldsa65_public` 和 `mldsa65_verify` 只使用
-EVP 接口。
+FIPS 204 推荐对冲（hedged）变体：每个签名都不同，即使对同一消息签名也是如此；签名方在签名时被诱发故障，也不会重复
+同一计算，攻击者无法拿它与之前的签名比较来推出密钥。确定性变体对相同的种子、消息和上下文给出相同的签名，与 Go 的
+`SignDeterministic(message, &mldsa.Options{Context: ...})` 返回的签名逐字节相同；只在协议或测试需要这种可复现的签名时
+使用它。两种变体的验证方式相同，验证方无法区分。
+
+上下文字符串用于区分同一密钥的不同用途，验证时必须再次传入；它最多 255 字节，更长的上下文会使 `mldsa65_sign` 抛出
+`std::length_error`。`mode` 不是上述任一枚举值时抛出 `std::invalid_argument`。公钥不是 1952 字节、签名不是 3309 字节、
+上下文超过 255 字节或签名验证失败时，`mldsa65_verify` 返回 `false`。提供方失败时抛出 `std::runtime_error`。
+
+每次调用 `mldsa65_sign` 都会从种子重新推导密钥，每次签名都额外付出一次密钥生成的开销；API 不保留密钥对象。
+
+三个提供方都只使用各自的公开接口，推导出相同的密钥，并且都能验证其他提供方的签名。OpenSSL 通过
+`OSSL_PKEY_PARAM_ML_DSA_SEED` 导入种子，传入上下文字符串，`deterministic` 时还传入 `OSSL_SIGNATURE_PARAM_DETERMINISTIC`；
+如果实现 ML-DSA-65 的提供方不接受 PACE 传入的某个参数，签名（以及带上下文的验证）会抛出
+`std::system_error(operation_not_supported)`，而不会悄悄地使用随机数签名或忽略上下文。AWS-LC 的公开接口只能用新生成的
+随机数对 ML-DSA 签名，因此使用 AWS-LC 时 `deterministic` 抛出 `std::system_error(operation_not_supported)`；需要确定性
+签名的应用请用 OpenSSL 构建 PACE。
 
 ## 旧协议互操作
 

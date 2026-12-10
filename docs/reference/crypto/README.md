@@ -14,7 +14,7 @@
 | `<pace/crypto/hpke.hpp>` | `hpke` |
 | `<pace/crypto/certificates.hpp>` | `credentials`, `trust_store`, `trust_roots`, `certificate_chain`, `certificates_from_pem`, `matches_identity`, `spki_sha256`, `verify_signature`, `signature_scheme` |
 | `<pace/crypto/ed25519.hpp>` | `ed25519_public`, `ed25519_sign`, `ed25519_verify` |
-| `<pace/crypto/mldsa.hpp>` | `mldsa65_public`, `mldsa65_sign`, `mldsa65_verify` |
+| `<pace/crypto/mldsa.hpp>` | `mldsa65_public`, `mldsa65_sign`, `mldsa65_verify`, `mldsa_signing` |
 
 `crypto::provider_access`, which the headers also declare, is implementation support for the TLS and QUIC modules
 and not part of the API.
@@ -351,32 +351,38 @@ proof. A private key is its 32-byte key generation seed (ξ), the same seed that
 | API | Result |
 |:--|:--|
 | `std::vector<std::byte> mldsa65_public(std::span<const std::byte, 32> seed)` | The 1952-byte encoded public key |
-| `std::vector<std::byte> mldsa65_sign(seed, message, context = {})` | A 3309-byte signature |
+| `std::vector<std::byte> mldsa65_sign(seed, message, context = {}, mldsa_signing mode = mldsa_signing::hedged)` | A 3309-byte signature |
 | `bool mldsa65_verify(public_key, message, signature, context = {})` | Whether `signature` is valid for `message` and `context` |
 
-`mldsa65_sign` signs `message` itself in pure (not pre-hash) mode with the deterministic variant: the per-signature
-randomness is 32 zero bytes, so the same seed, message and context always give the same signature, byte for byte
-the one Go's `SignDeterministic(message, &mldsa.Options{Context: ...})` returns. The context string separates uses
-of one key and must be passed again to verify; it is at most 255 bytes, and a longer one makes `mldsa65_sign` throw
-`std::length_error`. `mldsa65_verify` returns `false` for a public key that is not 1952 bytes, a signature that is
-not 3309 bytes, a context longer than 255 bytes or a signature that does not verify. A provider failure throws
+`mldsa65_sign` signs `message` itself in pure (not pre-hash) mode. `mode` chooses the per-signature randomness:
+
+| `mldsa_signing` | Randomness | Providers |
+|:--|:--|:--|
+| `hedged` (default) | 32 fresh random bytes from the provider's generator, mixed with the key | OpenSSL 3.5, OpenSSL 4, AWS-LC |
+| `deterministic` | 32 zero bytes | OpenSSL 3.5, OpenSSL 4 |
+
+FIPS 204 recommends the hedged variant: every signature differs, even of the same message, and a signer that is made
+to fault while signing does not repeat the computation an attacker could compare against an earlier signature to
+learn the key. The deterministic variant gives the same signature for the same seed, message and context, byte for
+byte the one Go's `SignDeterministic(message, &mldsa.Options{Context: ...})` returns; use it only where a protocol
+or test needs that reproducible signature. Both variants verify the same way, so a verifier cannot tell them apart.
+
+The context string separates uses of one key and must be passed again to verify; it is at most 255 bytes, and a
+longer one makes `mldsa65_sign` throw `std::length_error`. A `mode` that is neither enumerator throws
+`std::invalid_argument`. `mldsa65_verify` returns `false` for a public key that is not 1952 bytes, a signature that
+is not 3309 bytes, a context longer than 255 bytes or a signature that does not verify. A provider failure throws
 `std::runtime_error`.
 
 Each `mldsa65_sign` call derives the key from the seed again, adding the cost of a key generation to every
-signature; the API keeps no key object. Signing is deterministic only. FIPS 204 recommends its hedged variant (fresh randomness
-mixed in) where fault attacks on the signer are a concern, because a deterministic signer that is made to fault
-while signing the same message twice can leak its key; use these functions where an interoperable deterministic
-signature is required, as with REALITY.
+signature; the API keeps no key object.
 
-All three providers compute the same results. OpenSSL imports the seed with `OSSL_PKEY_PARAM_ML_DSA_SEED` and signs
-with `OSSL_SIGNATURE_PARAM_DETERMINISTIC`; if the provider that implements ML-DSA-65 cannot take that parameter, or
-the context string, signing (and verifying with a context) throws `std::system_error(operation_not_supported)`
-instead of silently signing with randomness or without the context. AWS-LC's EVP interface signs ML-DSA only with
-fresh randomness, so with AWS-LC `mldsa65_sign` reads the expanded private key from the EVP key and signs through
-the FIPS 204 internal signing function that AWS-LC's ML-DSA module exports but does not declare in its installed
-headers (`ml_dsa_65_sign_internal`), with the pure-mode message prefix and zero randomness. PACE checks AWS-LC's API
-version when it builds and refuses one whose declaration it has not checked. `mldsa65_public` and `mldsa65_verify`
-use only the EVP interface.
+All three providers use only their public interfaces and compute the same keys, and each verifies the others'
+signatures. OpenSSL imports the seed with `OSSL_PKEY_PARAM_ML_DSA_SEED`, passes the context string and, for
+`deterministic`, `OSSL_SIGNATURE_PARAM_DETERMINISTIC`; if the provider that implements ML-DSA-65 cannot take a
+parameter PACE passes, signing (and verifying with a context) throws `std::system_error(operation_not_supported)`
+instead of silently signing with randomness or without the context. AWS-LC's public interface signs ML-DSA only
+with fresh randomness, so with AWS-LC `deterministic` throws `std::system_error(operation_not_supported)`; an
+application that needs deterministic signatures builds PACE with OpenSSL.
 
 ## Legacy interoperability
 

@@ -11,6 +11,8 @@
 #include <fstream>
 #include <map>
 #include <sstream>
+#include <stdexcept>
+#include <system_error>
 #include <tuple>
 #include <utility>
 
@@ -737,10 +739,24 @@ TEST_CASE("RFC 8032 Ed25519 seed, public key and detached signature")
     }
 }
 
+bool mldsa_unsupported(std::span<const std::byte, 32> seed, std::span<const std::byte> context)
+{
+    try
+    {
+        (void)mldsa65_sign(seed, {}, context, mldsa_signing::deterministic);
+    }
+    catch (const std::system_error& error)
+    {
+        return error.code() == std::errc::operation_not_supported;
+    }
+    return false;
+}
+
 TEST_CASE("ML-DSA-65 keys, deterministic signatures and contexts match Go's crypto/mldsa")
 {
     // Expected values from Go 1.27 crypto/mldsa: NewPrivateKey(MLDSA65(), seed), PublicKey().Bytes() and
-    // SignDeterministic(message, &Options{Context: ...}), compared through their SHA-256.
+    // SignDeterministic(message, &Options{Context: ...}), compared through their SHA-256. AWS-LC signs only hedged:
+    // there the checks below use hedged signatures.
     buffer seed(32);
     buffer message(64);
     for (std::size_t i = 0; i < seed.size(); ++i)
@@ -757,13 +773,24 @@ TEST_CASE("ML-DSA-65 keys, deterministic signatures and contexts match Go's cryp
     const auto public_key = mldsa65_public(key);
     REQUIRE(public_key.size() == 1952);
     CHECK(digest(hash::sha256, public_key) == hex("d666806e11cee19a7c989f7445f90dd419cf4d2d51db8c0fdb4c0f0a542238c9"));
-    const auto plain = mldsa65_sign(key, message);
+#ifdef OPENSSL_IS_AWSLC
+    CHECK(mldsa_unsupported(key, {}));
+    CHECK(mldsa_unsupported(key, context));
+    CHECK(ERR_peek_error() == 0);
+    constexpr auto mode = mldsa_signing::hedged;
+#else
+    constexpr auto mode = mldsa_signing::deterministic;
+#endif
+    const auto plain = mldsa65_sign(key, message, {}, mode);
     REQUIRE(plain.size() == 3309);
-    CHECK(digest(hash::sha256, plain) == hex("12485c99767f65f94065201bc5f553fbd3793cd0cfdfaa8781805a9054c4bc19"));
-    const auto bound = mldsa65_sign(key, message, context);
+    const auto bound = mldsa65_sign(key, message, context, mode);
     REQUIRE(bound.size() == 3309);
+#ifndef OPENSSL_IS_AWSLC
+    CHECK(digest(hash::sha256, plain) == hex("12485c99767f65f94065201bc5f553fbd3793cd0cfdfaa8781805a9054c4bc19"));
     CHECK(digest(hash::sha256, bound) == hex("6a319974970ff498f840ee7447be3b788f5d664afbaf3089967937e6b72bc029"));
-    CHECK(mldsa65_sign(key, message) == plain);
+    CHECK(mldsa65_sign(key, message, {}, mode) == plain);
+    CHECK_FALSE(mldsa_unsupported(key, context));
+#endif
 
     CHECK(mldsa65_verify(public_key, message, plain));
     CHECK(mldsa65_verify(public_key, message, plain, {}));
@@ -785,7 +812,7 @@ TEST_CASE("ML-DSA-65 keys, deterministic signatures and contexts match Go's cryp
     const auto other_key = mldsa65_public(bytes(other_seed).first<32>());
     CHECK(other_key != public_key);
     CHECK_FALSE(mldsa65_verify(other_key, message, plain));
-    CHECK(mldsa65_verify(other_key, message, mldsa65_sign(bytes(other_seed).first<32>(), message)));
+    CHECK(mldsa65_verify(other_key, message, mldsa65_sign(bytes(other_seed).first<32>(), message, {}, mode)));
 
     // Malformed sizes are rejected, not thrown.
     CHECK_FALSE(mldsa65_verify(bytes(public_key).first(1951), message, plain));
@@ -801,15 +828,57 @@ TEST_CASE("ML-DSA-65 keys, deterministic signatures and contexts match Go's cryp
 
     // Contexts up to 255 bytes; a longer one is an error when signing and a failure when verifying.
     const buffer longest(255, std::byte{0x5a});
-    const auto longest_signature = mldsa65_sign(key, {}, longest);
+    const auto longest_signature = mldsa65_sign(key, {}, longest, mode);
     CHECK(mldsa65_verify(public_key, {}, longest_signature, longest));
     CHECK_FALSE(mldsa65_verify(public_key, {}, longest_signature, bytes(longest).first(254)));
     const buffer too_long(256, std::byte{0x5a});
     CHECK_THROWS_AS((void)mldsa65_sign(key, message, too_long), std::length_error);
+    CHECK_THROWS_AS((void)mldsa65_sign(key, message, too_long, mldsa_signing::deterministic), std::length_error);
     CHECK_FALSE(mldsa65_verify(public_key, {}, longest_signature, too_long));
     // The failures above leave nothing in the provider's error queue for later operations.
     CHECK(ERR_peek_error() == 0);
     CHECK(mldsa65_verify(public_key, message, plain));
+}
+
+TEST_CASE("ML-DSA-65 signs hedged by default")
+{
+    buffer seed(32, std::byte{0x42});
+    const auto key = bytes(seed).first<32>();
+    const auto message = as_bytes("hedged message");
+    const auto context = as_bytes("PACE ML-DSA test");
+    const auto public_key = mldsa65_public(key);
+    ERR_clear_error();
+
+    const auto first = mldsa65_sign(key, message);
+    const auto second = mldsa65_sign(key, message, {}, mldsa_signing::hedged);
+    REQUIRE(first.size() == 3309);
+    REQUIRE(second.size() == 3309);
+    CHECK(mldsa65_verify(public_key, message, first));
+    CHECK(mldsa65_verify(public_key, message, second));
+    // Fresh randomness in every signature: two of the same message differ.
+    CHECK(first != second);
+    CHECK_FALSE(mldsa65_verify(public_key, message, first, context));
+
+    const auto bound = mldsa65_sign(key, message, context);
+    const auto bound_again = mldsa65_sign(key, message, context);
+    CHECK(bound != bound_again);
+    CHECK(mldsa65_verify(public_key, message, bound, context));
+    CHECK(mldsa65_verify(public_key, message, bound_again, context));
+    CHECK_FALSE(mldsa65_verify(public_key, message, bound));
+    CHECK(mldsa65_verify(public_key, {}, mldsa65_sign(key, {}), {}));
+    const buffer longest(255, std::byte{0x5a});
+    CHECK(mldsa65_verify(public_key, message, mldsa65_sign(key, message, longest), longest));
+
+#ifdef OPENSSL_IS_AWSLC
+    CHECK(mldsa_unsupported(key, context));
+#else
+    const auto deterministic = mldsa65_sign(key, message, {}, mldsa_signing::deterministic);
+    CHECK(mldsa65_sign(key, message, {}, mldsa_signing::deterministic) == deterministic);
+    CHECK(first != deterministic);
+    CHECK(second != deterministic);
+#endif
+    CHECK_THROWS_AS((void)mldsa65_sign(key, message, {}, static_cast<mldsa_signing>(2)), std::invalid_argument);
+    CHECK(ERR_peek_error() == 0);
 }
 
 TEST_CASE("NIST ACVP ML-DSA-65 key generation and deterministic signatures")
