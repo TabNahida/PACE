@@ -749,15 +749,34 @@ void bind_listeners(
                 {
                     // Windows refuses ports in its excluded ranges (Hyper-V, WinNAT) with an access error, not
                     // address_in_use: the TCP port the system picked may be reserved for UDP.
-                    const bool taken =
+                    bool taken =
                         error.code() == std::errc::address_in_use || error.code() == std::errc::permission_denied;
+#ifdef _WIN32
+                    // WSAEACCES, in case the standard library maps it to no generic condition.
+                    taken =
+                        taken || (error.code().category() == std::system_category() && error.code().value() == 10013);
+#endif
                     if (plan.endpoint.port != 0 || attempt == 7 || !taken)
                     {
                         throw;
                     }
                 }
                 first.listeners.pop_back();
-                first.listeners.emplace_back(*first.io, plan.endpoint, socket);
+                // The system hands out TCP ports in sequence, so the next one may fall in the same excluded range.
+                // Let it pick a UDP port instead and take the TCP port with that number; if that one is taken, any.
+                auto next = plan.endpoint;
+                {
+                    udp::socket probe(*first.io, udp::endpoint{bound.address, 0, bound.family, bound.scope_id});
+                    next.port = probe.local_endpoint().port;
+                }
+                try
+                {
+                    first.listeners.emplace_back(*first.io, next, socket);
+                }
+                catch (const std::system_error&)
+                {
+                    first.listeners.emplace_back(*first.io, plan.endpoint, socket);
+                }
             }
             if (auto& group = self.quic_groups[plan_index])
             {
