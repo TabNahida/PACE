@@ -5304,10 +5304,14 @@ struct follow_gateway
     };
 
     std::vector<held_datagram> held;
+    // The forwarding loops and release() share the gateway's sockets, each of which takes one send at a time (with
+    // io_uring every send is pending until it completes): every send holds this mutex.
+    pace::async_mutex sending;
 
     follow_gateway(pace::io_context& io, pace::udp::endpoint destination, std::size_t ports)
         : inside(io, {"127.0.0.1", 0})
         , server(std::move(destination))
+        , sending(io)
     {
         for (std::size_t i = 0; i < ports; ++i)
         {
@@ -5339,6 +5343,7 @@ struct follow_gateway
                 auto read = co_await gateway->outside[index].receive_from(packet);
                 gateway->client = read.sender;
                 gateway->via = index;
+                auto turn = co_await gateway->sending.scoped_lock();
                 co_await gateway->inside.send_to(std::span(packet).first(read.size), gateway->server);
             }
         }
@@ -5365,6 +5370,7 @@ struct follow_gateway
                     gateway->held.push_back({{data.begin(), data.end()}, gateway->via, gateway->client});
                     continue;
                 }
+                auto turn = co_await gateway->sending.scoped_lock();
                 co_await gateway->outside[gateway->via].send_to(data, gateway->client);
             }
         }
@@ -5385,6 +5391,7 @@ struct follow_gateway
         held.clear();
         for (const auto& d : pending)
         {
+            auto turn = co_await sending.scoped_lock();
             co_await outside[d.via].send_to(d.bytes, d.to);
         }
     }
