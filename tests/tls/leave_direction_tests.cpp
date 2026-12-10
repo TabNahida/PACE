@@ -331,11 +331,13 @@ pace::task<void> close_with_unread_input(Transport& client_wire, Transport& serv
     co_await put(client, "direct-up");
     co_await client.leave_write();
     CHECK(co_await next_record(server) == "direct-up");
-    CHECK((co_await server.leave_read()).empty());
+    const auto server_unread = co_await server.leave_read();
+    CHECK(server_unread.empty());
     co_await put(server, "direct-down");
     co_await server.leave_write();
     CHECK(co_await next_record(client) == "direct-down");
-    CHECK((co_await client.leave_read()).empty());
+    const auto client_unread = co_await client.leave_read();
+    CHECK(client_unread.empty());
 
     const std::string unread(16 * 1024, 'u');
     co_await put_raw(client, unread);
@@ -589,7 +591,8 @@ TEST_CASE("closing after leaving one direction sends close_notify only from a wr
                 const auto record = client.tls.write(pace::as_bytes("direct"));
                 co_await client.send(record);
                 CHECK(co_await next_record(server) == "direct");
-                CHECK((co_await server.leave_read()).empty());
+                const auto server_unread = co_await server.leave_read();
+                CHECK(server_unread.empty());
                 co_await pace::with_task_group(
                     [&](pace::task_group& group) -> pace::task<void>
                     {
@@ -615,7 +618,8 @@ TEST_CASE("closing after leaving one direction sends close_notify only from a wr
                 const auto record = server.tls.write(pace::as_bytes("direct"));
                 co_await server.send(record);
                 CHECK(co_await next_record(client) == "direct");
-                CHECK((co_await client.leave_read()).empty());
+                const auto client_unread = co_await client.leave_read();
+                CHECK(client_unread.empty());
                 co_await pace::with_task_group(
                     [&](pace::task_group& group) -> pace::task<void>
                     {
