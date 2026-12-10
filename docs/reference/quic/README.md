@@ -198,20 +198,21 @@ Match the eight-byte `data` values of PATH_CHALLENGE and PATH_RESPONSE frames to
 
 #### Switching routes without validation
 
-`switch_route(local, remote, linger)` (added in 1.1) moves a client to another route at once, without path
-validation. Every packet from then on leaves from `local` (port 0 opens a new socket on an ephemeral port) to
-`remote`, and a PING follows at once. It uses a fresh connection ID when the server has issued a spare one (RFC 9000
-section 9.5), and the current one otherwise. The route left behind, its socket and server address, lingers for
-`linger`: its socket sends no application data any more, but takes the packets that server address still sends it
-(answers to packets sent before the switch), and answers a PATH_CHALLENGE from it there with the connection ID that
-route used, so that no connection ID appears on both routes. Packets from any other address are refused there. When
-the linger ends the route closes: its connection ID is retired and its socket, unless still in use, closes. A
-`linger` of zero closes it at once, and a connection that closes ends its lingering routes with it. When `local` is
-the current socket, only the server address changes, and the previous one is still heard on that socket during the
-linger, as behind a DNAT whose answers in flight still come from the previous port. Like `migrate`, the call waits
-for handshake confirmation, bounded only by the enclosing boundary, and keeps RTT and congestion state when only
-ports change (a new IP address resets them, RFC 9000 section 9.4). Streams, DATAGRAMs, the keep-alive and the idle
-timer carry on.
+`switch_route(local, remote, linger)` (added in 1.1) moves a client to another route at once, without path validation.
+Every packet from then on leaves from `local` (port 0 opens a new socket on an ephemeral port) to `remote`, and a PING
+follows at once. `local` may change freely, its address included, but `remote` must be the current server address with
+the same or another port: the family, the address and, for a scoped IPv6 address, the scope must match
+`remote_endpoint()`. It uses a fresh connection ID when the server has issued a spare one (RFC 9000 section 9.5), and
+the current one otherwise. The route left behind, its socket and server port, lingers for `linger`: its socket sends
+no application data any more, but takes the packets that server address still sends it (answers to packets sent before
+the switch), and answers a PATH_CHALLENGE from it there with the connection ID that route used, so that no connection ID
+appears on both routes. Packets from any other address are refused there. When the linger ends the route closes: its
+connection ID is retired and its socket, unless still in use, closes. A `linger` of zero closes it at once, and a
+connection that closes ends its lingering routes with it. When `local` is the current socket, only the server port
+changes, and the previous one is still heard on that socket during the linger, as behind a DNAT whose answers in flight
+still come from the previous port. Like `migrate`, the call waits for handshake confirmation, bounded only by the
+enclosing boundary, and keeps RTT and congestion state unless the local IP address changes (which resets them, RFC 9000
+section 9.4). Streams, DATAGRAMs, the keep-alive and the idle timer carry on.
 
 `switch_ports(ports, interval, linger)` (added in 1.1) is port hopping without validation: after each `interval` it
 calls `switch_route` from a new socket on the current local address to the next port of the current server address.
@@ -224,14 +225,18 @@ retires and the server issues another in time for the next switch; a switch that
 connection ID, which links the two routes. Keep `linger` at most about twice the hop `interval` for every route to
 linger its full time.
 
-A new local socket alone is ordinary RFC 9000 migration: probing first is optional (section 9.1), and the server
-validates the client's new address itself, as a PACE server does. A new server port is outside RFC 9000, which is
-why this is an explicit choice: it works only with a server that takes the client's packets on that port and follows
-the client's address change, such as a server whose port range the firewall forwards (DNAT) to one socket, or a PACE
-listener with `add_port`. This is how Hysteria 2 port hopping reaches quic-go servers that run with
-`DisablePathManager`, which never answer PATH_CHALLENGE, so `migrate` and `hop_ports` give up there after three probe
-timeouts. A route the server does not follow leaves the connection to its idle timeout once the previous route has
-closed; prefer `migrate` when the server is unknown.
+A new local socket alone, on the same or another local address, is ordinary RFC 9000 migration: probing first is
+optional (section 9.1), and the server validates the client's new address itself, as a PACE server does. RFC 9000 has no
+server migration, so another server address is refused, the IPv4-mapped IPv6 form of an IPv4 server address included,
+which belongs to another family; `migrate` validates a new server address first, such as a preferred address (section
+9.6). A preferred address on the current server address is just another port here, and a PACE server validates the
+client on it before answering from it. A new server port is outside RFC 9000 too, which is why this is an explicit
+choice: it works only with a server that takes the client's packets on that port and follows the client's address
+change, such as a server whose port range the firewall forwards (DNAT) to one socket, or a PACE listener with
+`add_port`. This is how Hysteria 2 port hopping reaches quic-go servers that run with `DisablePathManager`, which never
+answer PATH_CHALLENGE, so `migrate` and `hop_ports` give up there after three probe timeouts. A route the server does
+not follow leaves the connection to its idle timeout once the previous route has closed; prefer `migrate` when the
+server is unknown.
 
 ```cpp
 using namespace std::chrono_literals;
@@ -240,14 +245,14 @@ using namespace std::chrono_literals;
 co_await connection.switch_ports({20000, 20001, 20002}, 30s, 2s);
 ```
 
-`switch_route` throws `std::invalid_argument` for port 0, mixed address families or a negative `linger`;
-`std::logic_error` on a server, before `connect()`, and while a `migrate` or another `switch_route` is in progress;
-and `std::system_error` with `operation_not_supported` on an injected port, after path 0 was abandoned, or when the
-server disabled active migration (even towards a preferred address, which `migrate` validates first), and with
-`permission_denied` when the path policy refuses `remote`. Calling it with the current route does nothing.
-`switch_ports` throws `std::logic_error` while a `hop_ports` or another `switch_ports` runs, and
-`operation_not_supported` on a server as well. Binding `local` to the port of a socket that a validated migration
-left a moment ago can fail with the system's address-in-use error until that socket has sent its last answer.
+`switch_route` throws `std::invalid_argument` for port 0, mixed address families, a server address other than the
+current one or a negative `linger`; `std::logic_error` on a server, before `connect()`, and while a `migrate` or another
+`switch_route` is in progress; and `std::system_error` with `operation_not_supported` on an injected port, after path 0
+was abandoned, or when the server disabled active migration (even towards a preferred address, which `migrate` validates
+first), and with `permission_denied` when the path policy refuses `remote`. Calling it with the current route does
+nothing. `switch_ports` throws `std::logic_error` while a `hop_ports` or another `switch_ports` runs, and
+`operation_not_supported` on a server as well. Binding `local` to the port of a socket that a validated migration left a
+moment ago can fail with the system's address-in-use error until that socket has sent its last answer.
 
 ### Multipath negotiation and validation
 

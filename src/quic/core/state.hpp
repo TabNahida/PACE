@@ -447,10 +447,10 @@ struct connection_state;
 using port_ref = std::shared_ptr<local_port>;
 
 // A route a client left without path validation (connection_base::switch_route). Until `deadline` its socket still
-// takes the packets of `peer`, the server address the route led to, and answers a PATH_CHALLENGE from it with the
-// peer's connection ID that the route used (sequence `cid`), so that no connection ID links two routes (RFC 9000,
+// takes the packets of `peer`, the server address and port the route led to, and answers a PATH_CHALLENGE from it with
+// the peer's connection ID that the route used (sequence `cid`), so that no connection ID links two routes (RFC 9000,
 // Section 9.5); the client retires that ID only when the route closes. The socket may be the active one, when only
-// the server address changed.
+// the server port changed.
 struct lingering_route
 {
     port_ref socket;

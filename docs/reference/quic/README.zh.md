@@ -1,4 +1,4 @@
-<!-- source-hash: b8323f469852 -->
+<!-- source-hash: e920e4ce132f -->
 # QUIC
 
 [English](README.md) · [参考](../README.zh.md)
@@ -168,14 +168,15 @@ auto bound = connection.local_endpoint();
 #### 不经验证切换路由
 
 `switch_route(local, remote, linger)`（1.1 新增）立即把客户端移到另一条路由，不做路径验证。此后的每个数据包都从
-`local`（端口 0 时在临时端口上打开新套接字）发往 `remote`，并立即跟上一个 PING。服务端签发了备用连接 ID 时使用新的
-连接 ID（RFC 9000 第 9.5 节），否则沿用当前的。离开的路由（其套接字与服务端地址）保留 `linger` 时长：其套接字不再发送
-应用数据，但仍接收该服务端地址发来的数据包（对切换前所发数据包的应答），并在原处用该路由所用的连接 ID 应答来自该地址的
-PATH_CHALLENGE，使同一个连接 ID 不会出现在两条路由上。来自其他地址的数据包在那里被拒绝。保留期结束时路由关闭：其连接
-ID 被退役，套接字若不再使用则关闭。`linger` 为零时立即关闭；连接关闭时，其保留中的路由也随之结束。`local` 就是当前
-套接字时只换服务端地址，保留期内该套接字仍接收原地址的数据包，就像 DNAT 之后在途应答仍来自原端口那样。与 `migrate`
-一样，调用会等待握手确认（只受外层边界限制）；仅端口改变时保留 RTT 和拥塞控制状态（IP 地址改变时重置，RFC 9000
-第 9.4 节）。流、DATAGRAM、keep-alive 和空闲计时器照常运行。
+`local`（端口 0 时在临时端口上打开新套接字）发往 `remote`，并立即跟上一个 PING。`local` 可以任意改变，地址也可以换，
+但 `remote` 必须是当前服务端地址，端口可同可异：地址族、地址以及带作用域的 IPv6 地址的作用域都必须与
+`remote_endpoint()` 一致。服务端签发了备用连接 ID 时使用新的连接 ID（RFC 9000 第 9.5 节），否则沿用当前的。离开的路由
+（其套接字与服务端端口）保留 `linger` 时长：其套接字不再发送应用数据，但仍接收该服务端地址发来的数据包（对切换前所发
+数据包的应答），并在原处用该路由所用的连接 ID 应答来自该地址的 PATH_CHALLENGE，使同一个连接 ID 不会出现在两条路由上。
+来自其他地址的数据包在那里被拒绝。保留期结束时路由关闭：其连接 ID 被退役，套接字若不再使用则关闭。`linger` 为零时立即关闭；连接关闭时，其保留中的路由也随之结束。`local` 就是当前
+套接字时只换服务端端口，保留期内该套接字仍接收原地址的数据包，就像 DNAT 之后在途应答仍来自原端口那样。与 `migrate`
+一样，调用会等待握手确认（只受外层边界限制）；只要本地 IP 地址不变就保留 RTT 和拥塞控制状态（本地 IP 地址改变时
+重置，RFC 9000 第 9.4 节）。流、DATAGRAM、keep-alive 和空闲计时器照常运行。
 
 `switch_ports(ports, interval, linger)`（1.1 新增）是不经验证的端口跳跃：每隔 `interval`，从当前本地地址上的新套接字以
 `switch_route` 切到当前服务端地址的下一个端口。其计划的检查与 `hop_ports` 相同，`linger` 为负时同样抛出
@@ -186,12 +187,14 @@ ID 被退役，套接字若不再使用则关闭。`linger` 为零时立即关�
 关闭，使该 ID 退役，服务端便能在下次切换前签发新的；若切换时仍没有备用 ID，则沿用当前连接 ID，两条路由因此可被关联。
 要让每条路由保留满 `linger`，应使 `linger` 不超过跳跃间隔 `interval` 的约两倍。
 
-只换本地套接字是普通的 RFC 9000 迁移：事先探测是可选的（第 9.1 节），服务端自行验证客户端的新地址，PACE 服务端就是如此。
-换服务端端口则超出了 RFC 9000，所以需要显式选择：只有在该端口接收客户端数据包、并跟随客户端地址变化的服务端上才可行，
-例如防火墙把端口范围转发（DNAT）到同一个套接字的服务端，或用 `add_port` 监听多个端口的 PACE 监听器。Hysteria 2 的端口
-跳跃正是这样连上以 `DisablePathManager` 运行的 quic-go 服务端的；这类服务端从不应答 PATH_CHALLENGE，因此 `migrate` 和
-`hop_ports` 在那里会在三次探测超时后放弃。服务端不跟随的路由会在原路由关闭后让连接只能等到空闲超时；不了解服务端时应
-优先使用 `migrate`。
+只换本地套接字（同一或另一个本地地址上）是普通的 RFC 9000 迁移：事先探测是可选的（第 9.1 节），服务端自行验证客户端的新
+地址，PACE 服务端就是如此。RFC 9000 没有服务端迁移，因此换服务端地址会被拒绝，IPv4 服务端地址的 IPv4 映射 IPv6 形式也属于
+另一个地址族，同样被拒绝；换服务端地址（例如首选地址，第 9.6 节）时用 `migrate`，它会先验证。与当前服务端地址相同的首选
+地址在这里只是另一个端口，PACE 服务端先在其上验证客户端，再从该端口应答。换服务端端口同样超出了 RFC 9000，所以需要显式选
+择：只有在该端口接收客户端数据包、并跟随客户端地址变化的服务端上才可行，例如防火墙把端口范围转发（DNAT）到同一个套接字的
+服务端，或用 `add_port` 监听多个端口的 PACE 监听器。Hysteria 2 的端口跳跃正是这样连上以 `DisablePathManager` 运行的
+quic-go 服务端的；这类服务端从不应答 PATH_CHALLENGE，因此 `migrate` 和 `hop_ports` 在那里会在三次探测超时后放弃。服务端不
+跟随的路由会在原路由关闭后让连接只能等到空闲超时；不了解服务端时应优先使用 `migrate`。
 
 ```cpp
 using namespace std::chrono_literals;
@@ -200,8 +203,8 @@ using namespace std::chrono_literals;
 co_await connection.switch_ports({20000, 20001, 20002}, 30s, 2s);
 ```
 
-`switch_route` 在端口为 0、地址族不一致或 `linger` 为负时抛出 `std::invalid_argument`；在服务端、`connect()` 之前，
-以及另一个 `migrate` 或 `switch_route` 正在进行时抛出 `std::logic_error`；在注入端口上、路径 0 已被放弃后，或服务端
+`switch_route` 在端口为 0、地址族不一致、服务端地址不是当前地址或 `linger` 为负时抛出 `std::invalid_argument`；在
+服务端、`connect()` 之前，以及另一个 `migrate` 或 `switch_route` 正在进行时抛出 `std::logic_error`；在注入端口上、路径 0 已被放弃后，或服务端
 禁止主动迁移时（即使目标是首选地址，`migrate` 会先验证它），抛出 `std::system_error`（`operation_not_supported`）；
 路径策略拒绝 `remote` 时抛出 `std::system_error`（`permission_denied`）。以当前路由调用时什么也不做。`switch_ports`
 在 `hop_ports` 或另一个 `switch_ports` 运行时抛出 `std::logic_error`，在服务端也报告 `operation_not_supported`。若把

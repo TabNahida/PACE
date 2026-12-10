@@ -347,12 +347,14 @@ public:
     task<void> migrate(udp::endpoint local, udp::endpoint remote);
     /// Move to another route at once, without path validation (added in 1.1). Client only; waits for handshake
     /// confirmation. Packets leave from `local` (port 0: a new socket on an ephemeral port) to `remote` from then on,
-    /// with a fresh connection ID when the server has issued a spare one. The route left behind, its socket and server
-    /// address, keeps receiving for `linger` and then closes; its connection ID retires with it. RTT and congestion
-    /// state are kept when only ports change. The server must accept the new route: a server port change is outside
-    /// RFC 9000 and needs one that follows a client's address change (a port range DNAT'ed to one socket, for
-    /// example). Throws std::invalid_argument for port 0, mixed families or a negative `linger`, std::logic_error on a
-    /// server, before connect() or while a migrate() or switch_route() is in progress, std::system_error:
+    /// with a fresh connection ID when the server has issued a spare one. `local` may be any address; `remote` must
+    /// be the current server address (family and scope included) with any port. The route left behind, its socket
+    /// and server port, keeps receiving for `linger` and then closes; its connection ID retires with it. RTT and
+    /// congestion state are kept unless the local address changes. The server must accept the new route: a server
+    /// port change is outside RFC 9000 and needs one that follows a client's address change (a port range DNAT'ed to
+    /// one socket, for example). Throws std::invalid_argument for port 0, mixed families, another server address
+    /// (an IPv4-mapped IPv6 form of an IPv4 one included) or a negative `linger`, std::logic_error on a server,
+    /// before connect() or while a migrate() or switch_route() is in progress, std::system_error:
     /// operation_not_supported on an injected port or when the server disabled active migration, permission_denied
     /// when the path policy refuses.
     task<void> switch_route(udp::endpoint local, udp::endpoint remote, std::chrono::milliseconds linger);

@@ -195,6 +195,12 @@ task<void> connection_base::switch_route(udp::endpoint local, udp::endpoint remo
     {
         throw std::invalid_argument("invalid QUIC target path");
     }
+    // RFC 9000 lets a client move its own address without validation, but never the server's: an unvalidated switch
+    // changes the server port alone, as within a port range forwarded to one server socket.
+    if (remote.family != c->peer.family || remote.address != c->peer.address || remote.scope_id != c->peer.scope_id)
+    {
+        throw std::invalid_argument("a QUIC route switch keeps the server address and may change only its port");
+    }
     if (!c->path.accept(c->path.state.get(), c->peer, remote))
     {
         throw std::system_error(std::make_error_code(std::errc::permission_denied));

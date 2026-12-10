@@ -5632,6 +5632,96 @@ TEST_CASE("native QUIC hops listener ports without client validation and the ser
     CHECK(probes == 0);
 }
 
+TEST_CASE("native QUIC switches routes without validation to another local address")
+{
+    settings config;
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            // Linux routes all of 127/8 to loopback; elsewhere 127.0.0.2 is usually not configured.
+            bool bindable = true;
+            try
+            {
+                pace::udp::socket probe(io, {"127.0.0.2", 0});
+            }
+            catch (const std::system_error&)
+            {
+                bindable = false;
+            }
+            if (!bindable)
+            {
+                MESSAGE("skipped: 127.0.0.2 is not bindable");
+                co_return;
+            }
+            quic::listener server(io, {"127.0.0.1", 0}, config.server, config.server_transport);
+            const auto target = server.local_endpoint();
+            quic::connection client(io, config.client, config.client_transport);
+            co_await client.connect(target, "localhost");
+            auto peer = co_await server.accept();
+            auto out = co_await client.open_stream();
+            co_await out.write_all(pace::as_bytes("a"));
+            auto in = co_await peer.accept_stream();
+            const auto opened = co_await pace::read_exact(in, 1);
+            CHECK(pace::as_string_view(opened) == "a");
+            // A new local address is ordinary RFC 9000 migration: the server validates it and follows.
+            const pace::udp::endpoint moved{"127.0.0.2", 0};
+            co_await client.switch_route(moved, target, 1s);
+            CHECK(client.local_endpoint().address == "127.0.0.2");
+            CHECK(client.remote_endpoint().port == target.port);
+            for (unsigned i = 0; i < 100 && peer.remote_endpoint().address != "127.0.0.2"; ++i)
+            {
+                const bool echoed = co_await ping(out, in, "s", "t");
+                CHECK(echoed);
+                co_await io.sleep_for(10ms);
+            }
+            CHECK(peer.remote_endpoint().address == "127.0.0.2");
+            CHECK(peer.remote_endpoint().port == client.local_endpoint().port);
+            const bool flowing = co_await traffic_flows(client, peer, out, in);
+            CHECK(flowing);
+        }
+    );
+}
+
+TEST_CASE("native QUIC switches without validation to a preferred port the server then validates the client on")
+{
+    settings config;
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            quic::listener server(io, {"127.0.0.1", 0}, config.server, config.server_transport);
+            const auto advertised = server.set_preferred_address({"127.0.0.1", 0});
+            const auto original = server.local_endpoint();
+            REQUIRE(advertised.port != original.port);
+            quic::connection client(io, config.client, config.client_transport);
+            co_await client.connect(original, "localhost");
+            auto peer = co_await server.accept();
+            const auto addresses = client.preferred_addresses();
+            REQUIRE(addresses.size() == 1);
+            auto out = co_await client.open_stream();
+            co_await out.write_all(pace::as_bytes("a"));
+            auto in = co_await peer.accept_stream();
+            const auto opened = co_await pace::read_exact(in, 1);
+            CHECK(pace::as_string_view(opened) == "a");
+            // The preferred address shares the server's IP address: to switch_route() it is just another port. The
+            // server keeps answering on the original route, which lingers, until it has validated the client there.
+            const pace::udp::endpoint fresh{"127.0.0.1", 0};
+            const auto& preferred = addresses.front();
+            co_await client.switch_route(fresh, preferred, 1s);
+            CHECK(client.remote_endpoint().port == advertised.port);
+            for (unsigned i = 0; i < 100 && peer.local_endpoint().port != advertised.port; ++i)
+            {
+                const bool echoed = co_await ping(out, in, "s", "t");
+                CHECK(echoed);
+                co_await io.sleep_for(10ms);
+            }
+            CHECK(peer.local_endpoint().port == advertised.port);
+            CHECK(peer.remote_endpoint().port == client.local_endpoint().port);
+            const bool flowing = co_await traffic_flows(client, peer, out, in);
+            CHECK(flowing);
+        }
+    );
+}
+
 // What `operation` throws: "invalid" (std::invalid_argument), "logic" (another std::logic_error), the
 // std::system_error's code, or "" when it completes.
 pace::task<std::string> failure_of(pace::task<void> operation)
@@ -5693,6 +5783,31 @@ TEST_CASE("native QUIC refuses route switches on servers, before the handshake a
             auto empty_hop = client.switch_ports(none, 1ms, 1ms);
             const auto empty = co_await failure_of(std::move(empty_hop));
             CHECK(empty == "invalid");
+            // Only the server port may change: another server address, another family or the IPv4-mapped form of
+            // the server's IPv4 address is refused, and the connection stays on its route.
+            const auto route_local = client.local_endpoint();
+            const auto route_remote = client.remote_endpoint();
+            const pace::udp::endpoint other_host{"127.0.0.2", target.port};
+            auto to_other_host = client.switch_route(local, other_host, 1s);
+            const auto other_address = co_await failure_of(std::move(to_other_host));
+            CHECK(other_address == "invalid");
+            const pace::udp::endpoint v6_local{"::1", 0};
+            const pace::udp::endpoint v6_remote{"::1", target.port};
+            auto to_v6 = client.switch_route(v6_local, v6_remote, 1s);
+            const auto other_family = co_await failure_of(std::move(to_v6));
+            CHECK(other_family == "invalid");
+            const pace::udp::endpoint any_v6{"::", 0};
+            const pace::udp::endpoint mapped{"::ffff:127.0.0.1", target.port};
+            auto to_mapped = client.switch_route(any_v6, mapped, 1s);
+            const auto mapped_form = co_await failure_of(std::move(to_mapped));
+            CHECK(mapped_form == "invalid");
+            auto mixed = client.switch_route(local, mapped, 1s);
+            const auto mixed_families = co_await failure_of(std::move(mixed));
+            CHECK(mixed_families == "invalid");
+            CHECK(client.local_endpoint().address == route_local.address);
+            CHECK(client.local_endpoint().port == route_local.port);
+            CHECK(client.remote_endpoint().address == route_remote.address);
+            CHECK(client.remote_endpoint().port == route_remote.port);
             // The same route: nothing moves.
             const auto before = client.local_endpoint();
             co_await client.switch_route(before, target, 1s);

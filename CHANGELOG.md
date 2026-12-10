@@ -4,15 +4,17 @@
 
 - QUIC clients can move to another route without path validation, as Hysteria 2 port hopping does against quic-go
   servers running with `DisablePathManager`, which never answer PATH_CHALLENGE (#58).
-  `connection_base::switch_route(local, remote, linger)` sends from `local` (port 0: a new socket) to `remote` at
-  once, with a fresh connection ID when the server has issued a spare one, and keeps RTT and congestion state when
-  only ports change. The route left behind, its socket and server address, lingers for `linger`: it takes that
-  address's answers still in flight and answers its PATH_CHALLENGE with the connection ID that route used, refuses
-  other addresses, and then closes, retiring that connection ID. It closes early when the server's connection IDs
-  run short for the next switch (keep `linger` at most about twice the hop interval), and at once when the
-  connection closes. `switch_ports(ports, interval, linger)` hops that way, from a new socket at every hop. Both are
-  client only, wait for handshake confirmation, and refuse injected ports and servers that disabled active migration
-  with `operation_not_supported`. A new server port is outside RFC 9000 and needs a server that follows the client's
+  `connection_base::switch_route(local, remote, linger)` sends from `local` (port 0: a new socket) to `remote` at once,
+  with a fresh connection ID when the server has issued a spare one, and keeps RTT and congestion state unless the local
+  address changes. The local address may change freely, but only the server's port: RFC 9000 has no server migration, so
+  a `remote` with another address than the current server's, its IPv4-mapped IPv6 form included, throws
+  `std::invalid_argument`. The route left behind, its socket and server address, lingers for `linger`: it takes that
+  address's answers still in flight and answers its PATH_CHALLENGE with the connection ID that route used, refuses other
+  addresses, and then closes, retiring that connection ID. It closes early when the server's connection IDs run short
+  for the next switch (keep `linger` at most about twice the hop interval), and at once when the connection closes.
+  `switch_ports(ports, interval, linger)` hops that way, from a new socket at every hop. Both are client only, wait for
+  handshake confirmation, and refuse injected ports and servers that disabled active migration with
+  `operation_not_supported`. A new server port is outside RFC 9000 too and needs a server that follows the client's
   address change (a DNAT'ed port range, or a PACE listener with `add_port`, which validates the client's new address
   itself). `migrate()` and `hop_ports()` still validate first.
 - A TLS 1.3 `tls::stream` leaves TLS one direction at a time, as XTLS Vision does (#56). `leave_read()` stops reading
