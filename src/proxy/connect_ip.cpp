@@ -526,7 +526,21 @@ struct ip_tunnel::state : std::enable_shared_from_this<ip_tunnel::state>
         }
         catch (const http::capsule_error&)
         {
-            incoming.finish(std::current_exception());
+            if (!incoming.ended)
+            {
+                incoming.finish(std::current_exception());
+                return;
+            }
+            // The connection ended the tunnel before this end observed it (a FIN, a reset, an oversized DATAGRAM
+            // capsule), and observe() threw before it could call on_finish, which finish() no longer would. Record
+            // the capsule error on the inbox too, so that the HTTP/3 connection resets the stream with
+            // H3_MESSAGE_ERROR.
+            if (!incoming.failure)
+            {
+                incoming.failure = std::current_exception();
+            }
+            incoming.on_finish = {};
+            finish(std::current_exception());
         }
     }
 

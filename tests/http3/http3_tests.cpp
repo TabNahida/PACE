@@ -3003,3 +3003,100 @@ TEST_CASE("HTTP/3 reads a reset whose Reliable Size is the whole response as a r
     test.io.run();
     CHECK(complete);
 }
+
+namespace
+{
+// A raw server that answers a CONNECT with 200 and the DATA frame "wire", then a DATA frame "lost", and resets the
+// stream with a RESET_STREAM_AT whose Reliable Size ends after "wire"; it answers the following GET in order.
+pace::task<void> partly_reliable_reset_server(fixture& test)
+{
+    auto connection = co_await test.listener->accept();
+    auto controls = co_await raw_controls(connection);
+    std::vector<pace::quic::stream> peer_controls, tunnels;
+    for (int answered = 0; answered < 2;)
+    {
+        auto stream = co_await connection.accept_stream();
+        if (stream.is_unidirectional())
+        {
+            peer_controls.push_back(std::move(stream));
+            continue;
+        }
+        if (answered++ == 0)
+        {
+            // The CONNECT stream stays open: answer without waiting for the end of the request, and keep the handle,
+            // whose release with unread input would send STOP_SENDING.
+            auto response = bytes({1, 3, 0, 0, 0xd9, 0, 4}); // :status 200, then DATA
+            response += "wire";
+            const auto reliable = response.size();
+            response += bytes({0, 4});
+            response += "lost";
+            co_await stream.write_all(pace::as_bytes(response));
+            stream.reset_at(0x10c, reliable); // H3_REQUEST_CANCELLED
+            tunnels.push_back(std::move(stream));
+            continue;
+        }
+        (void)co_await read_all(stream);
+        auto response = bytes({1, 3, 0, 0, 0xd9, 0, 4});
+        response += "next";
+        co_await stream.write_all(pace::as_bytes(response));
+        stream.finish_write();
+    }
+    auto closed = co_await pace::as_result(connection.accept_stream());
+    CHECK_FALSE(closed);
+}
+
+struct tunnel_end
+{
+    std::string data;
+    bool failed = false;
+};
+
+// Reads a tunnel to its end: what arrived, and whether it ended with an error rather than in order.
+pace::task<tunnel_end> read_tunnel_end(pace::http::tunnel& tunnel)
+{
+    tunnel_end end;
+    std::array<std::byte, 64> buffer{};
+    for (;;)
+    {
+        auto read = co_await pace::as_result(tunnel.read_some(buffer));
+        if (!read || !read.value())
+        {
+            end.failed = !read;
+            co_return end;
+        }
+        end.data += pace::as_string_view(std::span(buffer).first(read.value()));
+    }
+}
+} // namespace
+
+TEST_CASE("HTTP/3 delivers a tunnel's reliable prefix before a RESET_STREAM_AT and reads the rest as a reset")
+{
+    fixture test(certificates());
+    bool complete = false;
+    test.io.spawn(partly_reliable_reset_server(test));
+    auto client = [&]() -> pace::task<void>
+    {
+        auto transport =
+            co_await pace::quic::connect(test.io, test.client, test.listener->local_endpoint(), "localhost");
+        pace::http3::connection connection(std::move(transport), "localhost");
+        pace::http::request connect{.method = "CONNECT", .target = "example.test:443"};
+        auto tunnel = co_await connection.open_tunnel(std::move(connect));
+        const auto end = co_await read_tunnel_end(tunnel);
+        // "wire" lies inside the Reliable Size; "lost" does not, and the stream ends reset, not with a FIN.
+        CHECK(end.data == "wire");
+        CHECK(end.failed);
+        tunnel.close();
+        pace::http::request get{.method = "GET", .target = "/"};
+        auto asking = connection.request(get);
+        auto next = co_await pace::as_result(std::move(asking));
+        REQUIRE(next);
+        CHECK(next.value().status == 200);
+        CHECK(next.value().body == "next");
+        complete = true;
+        connection.close();
+        test.io.stop();
+    };
+    test.io.spawn(client());
+    test.io.run();
+    CHECK(complete);
+}

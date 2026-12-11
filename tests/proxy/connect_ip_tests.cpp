@@ -1152,9 +1152,23 @@ enum class setup_end
 {
     malformed_capsule,
     oversized_datagram,
+    // A malformed capsule, then the end of the tunnel before the client observes capsules: an oversized DATAGRAM
+    // capsule in the same write, or the end of the stream.
+    malformed_then_oversized,
+    malformed_then_finish,
     reset,
     finish
 };
+
+// A DATAGRAM capsule longer than any HTTP Datagram.
+std::string oversized_datagram_capsule()
+{
+    std::string bytes;
+    http::append_varint(bytes, http::datagram_capsule);
+    http::append_varint(bytes, std::uint64_t{1} << 32);
+    bytes.append("data");
+    return bytes;
+}
 
 http::router setup_end_proxy(const setup_end& mode)
 {
@@ -1172,22 +1186,22 @@ http::router setup_end_proxy(const setup_end& mode)
                 tunnel.close();
                 co_return;
             }
-            if (how == setup_end::finish)
+            std::string bytes;
+            if (how != setup_end::finish && how != setup_end::oversized_datagram)
+            {
+                bytes = empty_address_request();
+            }
+            if (how == setup_end::oversized_datagram || how == setup_end::malformed_then_oversized)
+            {
+                bytes += oversized_datagram_capsule();
+            }
+            if (!bytes.empty())
+            {
+                co_await tunnel.write_all(as_bytes(bytes));
+            }
+            if (how == setup_end::finish || how == setup_end::malformed_then_finish)
             {
                 co_await tunnel.shutdown_write();
-            }
-            else
-            {
-                std::string bytes = empty_address_request();
-                if (how == setup_end::oversized_datagram)
-                {
-                    // A DATAGRAM capsule longer than any HTTP Datagram.
-                    bytes.clear();
-                    http::append_varint(bytes, http::datagram_capsule);
-                    http::append_varint(bytes, std::uint64_t{1} << 32);
-                    bytes.append("data");
-                }
-                co_await tunnel.write_all(as_bytes(bytes));
             }
             std::array<std::byte, 32> buffer{};
             while (true)
@@ -1207,7 +1221,11 @@ http::router setup_end_proxy(const setup_end& mode)
 // its calls report how it ended and none waits for ever.
 task<void> check_setup_ends(proxy::chain& route, setup_end& mode)
 {
-    for (const auto how : {setup_end::malformed_capsule, setup_end::oversized_datagram})
+    for (const auto how :
+         {setup_end::malformed_capsule,
+          setup_end::oversized_datagram,
+          setup_end::malformed_then_oversized,
+          setup_end::malformed_then_finish})
     {
         mode = how;
         auto tunnel = co_await route.connect_ip();
