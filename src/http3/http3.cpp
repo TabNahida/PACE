@@ -1807,7 +1807,10 @@ struct session
                     transport.read_fin = true;
                     consider_retirement(current);
                 }
-                if (transport.read_fin || engine.blocked_input(id) || resets.contains(id))
+                // A RESET_STREAM_AT reaches the stream once its Reliable Size has been read: the next pass handles the
+                // reset, which further reads would throw.
+                if (transport.read_fin || engine.blocked_input(id) || resets.contains(id)
+                    || quic::detail::driver::peer_reset(transport.stream))
                 {
                     break;
                 }

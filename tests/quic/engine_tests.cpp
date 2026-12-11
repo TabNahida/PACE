@@ -8175,6 +8175,69 @@ TEST_CASE("QUIC stream reset_at delivers the reliable bytes, then the peer reads
     );
 }
 
+TEST_CASE("A RESET_STREAM_AT whose Reliable Size is the final size reads as a reset, not as FIN")
+{
+    using quic::detail::driver;
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            settings config;
+            quic::listener listener(io, {"127.0.0.1", 0}, config.server, config.server_transport);
+            auto client = co_await quic::connect(config.client, listener.local_endpoint(), "localhost");
+            auto peer = co_await listener.accept();
+            // Both readers: chunks as HTTP/3 reads them, and read_some.
+            for (const bool chunks : {true, false})
+            {
+                CAPTURE(chunks);
+                auto out = co_await client.open_stream();
+                co_await out.write_all(pace::as_bytes("abcdef"));
+                // Everything written stays reliable: the final size equals the Reliable Size.
+                out.reset_at(3, 6);
+                auto in = co_await peer.accept_stream();
+                // The reset arrives before anything is read.
+                co_await io.sleep_for(50ms);
+                std::string received;
+                std::array<std::byte, 64> scratch{};
+                bool fin = false;
+                for (;;)
+                {
+                    if (chunks)
+                    {
+                        driver::stream_input chunk;
+                        bool read = false;
+                        try
+                        {
+                            read = driver::try_read_chunk(in, scratch, chunk);
+                        }
+                        catch (const std::system_error& error)
+                        {
+                            CHECK(error.code() == std::errc::operation_canceled);
+                            break;
+                        }
+                        REQUIRE(read);
+                        received += pace::as_string_view(chunk.bytes);
+                        fin = fin || chunk.fin;
+                        driver::credit(in, chunk.bytes.size());
+                        continue;
+                    }
+                    auto read = co_await pace::as_result(in.read_some(scratch));
+                    if (!read)
+                    {
+                        CHECK(read.error() == std::errc::operation_canceled);
+                        break;
+                    }
+                    fin = fin || read.value() == 0;
+                    REQUIRE(read.value() != 0);
+                    received += pace::as_string_view(std::span(scratch).first(read.value()));
+                }
+                CHECK_FALSE(fin);
+                CHECK(received == "abcdef");
+                CHECK(in.peer_reset() == 3U);
+            }
+        }
+    );
+}
+
 TEST_CASE("a QUIC listener runs new handshakes on every port added with add_port")
 {
     settings config;

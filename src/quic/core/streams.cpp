@@ -738,10 +738,6 @@ std::optional<std::size_t> read_stream(
         s.pop_ready();
     }
     s.delivered += n;
-    if (chunk)
-    {
-        chunk->fin = s.final_size && s.delivered == *s.final_size;
-    }
     if (!defer_credit)
     {
         state.owner->consumed(s, n);
@@ -749,6 +745,11 @@ std::optional<std::size_t> read_stream(
     if (s.reset_at && s.pending_reset && s.delivered >= *s.reset_at)
     {
         state.owner->reset_received(s, *s.pending_reset);
+    }
+    if (chunk)
+    {
+        // A RESET_STREAM_AT whose Reliable Size is the final size still ends the stream with a reset, not FIN.
+        chunk->fin = !s.receive_reset && s.final_size && s.delivered == *s.final_size;
     }
     return n;
 }

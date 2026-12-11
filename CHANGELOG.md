@@ -319,7 +319,8 @@
 - QUIC implements Stream Resets with Partial Delivery (draft-ietf-quic-reliable-stream-reset-11): endpoints
   advertise `reset_stream_at`, the new `stream::reset_at(code, reliable_size)` resets the sending direction while
   still delivering the first `reliable_size` bytes, a peer's RESET_STREAM_AT delivers those bytes before
-  `peer_reset()` reports it, and `connection_base::reset_stream_at_supported()` tells whether the peer accepts it.
+  `peer_reset()` reports it (also when they are all of the stream's bytes: HTTP/3 then sees a reset, not the end of
+  the stream), and `connection_base::reset_stream_at_supported()` tells whether the peer accepts it.
 - QUIC fixes left over from 1.0. An ACK-only packet stamps its ACK Delay as the socket takes it, in a two-byte field
   that holds about 131 ms (an ACK that waits longer is built anew), and a 1-RTT ACK sealed before the writer blocked
   is sent anew, so the peer's RTT estimate no longer counts the time an ACK waited in the send queue. A connection's

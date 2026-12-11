@@ -2939,3 +2939,67 @@ TEST_CASE("HTTP/3 responses carry one Content-Type and a Date")
     test.io.run();
     CHECK(complete);
 }
+
+namespace
+{
+// A raw server whose first response ends with a RESET_STREAM_AT that keeps every byte written (its Reliable Size is
+// the final size) and whose second response ends in order.
+pace::task<void> reliable_reset_server(fixture& test)
+{
+    auto connection = co_await test.listener->accept();
+    auto controls = co_await raw_controls(connection);
+    std::vector<pace::quic::stream> peer_controls;
+    for (int answered = 0; answered < 2;)
+    {
+        auto stream = co_await connection.accept_stream();
+        if (stream.is_unidirectional())
+        {
+            peer_controls.push_back(std::move(stream));
+            continue;
+        }
+        (void)co_await read_all(stream);
+        auto response = bytes({1, 3, 0, 0, 0xd9, 0, 4}); // :status 200, then DATA
+        response += "wire";
+        co_await stream.write_all(pace::as_bytes(response));
+        if (answered++ == 0)
+        {
+            stream.reset_at(0x10c, response.size()); // H3_REQUEST_CANCELLED
+        }
+        else
+        {
+            stream.finish_write();
+        }
+    }
+    auto closed = co_await pace::as_result(connection.accept_stream());
+    CHECK_FALSE(closed);
+}
+} // namespace
+
+TEST_CASE("HTTP/3 reads a reset whose Reliable Size is the whole response as a reset, and the connection goes on")
+{
+    fixture test(certificates());
+    bool complete = false;
+    test.io.spawn(reliable_reset_server(test));
+    auto client = [&]() -> pace::task<void>
+    {
+        auto transport =
+            co_await pace::quic::connect(test.io, test.client, test.listener->local_endpoint(), "localhost");
+        pace::http3::connection connection(std::move(transport), "localhost");
+        pace::http::request get{.method = "GET", .target = "/"};
+        auto asking = connection.request(get);
+        auto first = co_await pace::as_result(std::move(asking));
+        // Not a complete response: the server abandoned it.
+        CHECK_FALSE(first);
+        auto again = connection.request(get);
+        auto second = co_await pace::as_result(std::move(again));
+        REQUIRE(second);
+        CHECK(second.value().status == 200);
+        CHECK(second.value().body == "wire");
+        complete = true;
+        connection.close();
+        test.io.stop();
+    };
+    test.io.spawn(client());
+    test.io.run();
+    CHECK(complete);
+}

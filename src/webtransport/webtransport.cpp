@@ -231,11 +231,6 @@ task<std::size_t> stream::read_some(std::span<std::byte> buffer)
     }
     if (current->prefix_fin)
     {
-        // A RESET_STREAM_AT whose Reliable Size HTTP/3 already read also ends the stream there: a reset, not FIN.
-        if (current->transport.peer_reset())
-        {
-            throw std::system_error(std::make_error_code(std::errc::operation_canceled), "WebTransport stream reset");
-        }
         current->read_done = true;
         co_return 0;
     }
