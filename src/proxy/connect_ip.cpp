@@ -985,7 +985,11 @@ task<void> ip_tunnel::assign(std::vector<ip_assignment> addresses)
 {
     const auto current = state_;
     if (addresses.size() > ip_wire::max_entries
-        || !std::ranges::all_of(addresses, [](const auto& entry) { return ip_wire::valid_prefix(entry.prefix); }))
+        || !std::ranges::all_of(
+            addresses,
+            [](const auto& entry)
+            { return entry.request_id <= http::max_varint && ip_wire::valid_prefix(entry.prefix); }
+        ))
     {
         throw std::invalid_argument("invalid CONNECT-IP address assignment");
     }
@@ -1004,15 +1008,17 @@ task<void> ip_tunnel::request_addresses(std::vector<ip_address_request> requests
             requests,
             [&](const auto& entry)
             {
-                return entry.request_id && ids.insert(entry.request_id).second
+                return entry.request_id && entry.request_id <= http::max_varint && ids.insert(entry.request_id).second
                        && !current->own_request_ids.contains(entry.request_id) && ip_wire::valid_prefix(entry.prefix);
             }
         ))
     {
         throw std::invalid_argument("invalid CONNECT-IP address request");
     }
+    // The whole batch is checked and encoded before any ID counts as used.
+    auto value = ip_wire::encode_request(requests);
     current->own_request_ids.insert(ids.begin(), ids.end());
-    co_await current->send_capsule(ip_wire::address_request, ip_wire::encode_request(requests));
+    co_await current->send_capsule(ip_wire::address_request, std::move(value));
 }
 
 task<void> ip_tunnel::advertise(std::vector<ip_route> routes)

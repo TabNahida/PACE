@@ -1143,3 +1143,102 @@ TEST_CASE("CONNECT-IP reports a malformed capsule at every call after it, over H
     );
 }
 #endif
+
+TEST_CASE("CONNECT-IP capsules refuse IDs that do not fit in a variable-length integer")
+{
+    namespace wire = proxy::ip_wire;
+    const auto limit = std::uint64_t{1} << 62;
+    const auto ip = prefix("192.0.2.2");
+    const std::vector<proxy::ip_address_request> requested{{limit - 1, ip}};
+    CHECK(wire::parse_request(wire::encode_request(requested)) == requested);
+    const std::vector<proxy::ip_assignment> assigned{{limit - 1, ip}};
+    CHECK(wire::parse_assign(wire::encode_assign(assigned)) == assigned);
+    // Truncated to 62 bits, 2^62 would read back as 0 and 2^62 + 1 as 1.
+    for (const auto id : {limit, limit + 1})
+    {
+        CHECK_THROWS_AS(wire::encode_request({{id, ip}}), std::invalid_argument);
+        CHECK_THROWS_AS(wire::encode_assign({{id, ip}}), std::invalid_argument);
+    }
+}
+
+#ifdef PACE_HAS_HTTP3
+namespace
+{
+// Whether `work` throws std::invalid_argument: a named coroutine, as a try block around a co_await inside a coroutine
+// lambda does not compile on MSVC.
+task<bool> throws_invalid_argument(task<void> work)
+{
+    try
+    {
+        co_await std::move(work);
+    }
+    catch (const std::invalid_argument&)
+    {
+        co_return true;
+    }
+    co_return false;
+}
+} // namespace
+
+TEST_CASE("CONNECT-IP tunnels refuse a whole batch with an ID above 2^62 - 1 and use none of its IDs")
+{
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            quic_configs config;
+            quic::listener listener(io, {"127.0.0.1", 0}, config.server);
+            proxy::connect_ip_options options;
+            options.authorize = [](const proxy::ip_access_request&) { return true; };
+            std::vector<proxy::ip_address_request> requested;
+            options.handle = [&requested](proxy::ip_tunnel& tunnel) -> task<void>
+            {
+                while (requested.empty())
+                {
+                    co_await tunnel.wait_for_configuration();
+                    requested = tunnel.take_address_requests();
+                }
+                while (co_await tunnel.receive())
+                {
+                }
+            };
+            http::router routes;
+            routes.mount("/.well-known/masque/ip", proxy::connect_ip(std::move(options)));
+            proxy::chain route({"masque://127.0.0.1:" + std::to_string(listener.local_endpoint().port)});
+            route.quic_trust = &config.client;
+            co_await with_task_group(
+                {.deadline = deadline::after(10s)},
+                [&](task_group& group) -> task<void>
+                {
+                    (void)group.spawn([&] { return http3::serve(listener, routes); });
+                    auto tunnel = co_await route.connect_ip();
+                    const auto limit = std::uint64_t{1} << 62;
+                    const auto any4 = prefix("0.0.0.0/32");
+                    const auto any6 = prefix("::/128");
+                    // The valid IDs 1 and 2 come before the one out of range: neither may count as used.
+                    std::vector<proxy::ip_address_request> first{{1, any4}, {limit, any4}};
+                    auto first_call = tunnel.request_addresses(std::move(first));
+                    CHECK(co_await throws_invalid_argument(std::move(first_call)));
+                    std::vector<proxy::ip_address_request> second{{2, any6}, {limit + 1, any4}};
+                    auto second_call = tunnel.request_addresses(std::move(second));
+                    CHECK(co_await throws_invalid_argument(std::move(second_call)));
+                    std::vector<proxy::ip_assignment> assigned{{0, prefix("192.0.2.9")}, {limit, prefix("192.0.2.2")}};
+                    auto assign_call = tunnel.assign(std::move(assigned));
+                    CHECK(co_await throws_invalid_argument(std::move(assign_call)));
+                    CHECK(tunnel.peer_addresses().empty());
+
+                    std::vector<proxy::ip_address_request> valid{{1, any4}, {2, any6}, {limit - 1, any4}};
+                    const auto expected = valid;
+                    co_await tunnel.request_addresses(std::move(valid));
+                    while (requested.empty())
+                    {
+                        co_await io.sleep_for(5ms);
+                    }
+                    CHECK(requested == expected);
+                    tunnel.close();
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
+#endif

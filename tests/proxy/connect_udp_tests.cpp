@@ -5,6 +5,7 @@
 #include "support/connect_udp.hpp"
 #include "support/pace_test.hpp"
 
+#include <limits>
 #include <thread>
 
 namespace
@@ -99,6 +100,35 @@ TEST_CASE("CONNECT-UDP accepts context zero and skips unknown contexts")
     );
     CHECK_THROWS_AS(proxy::udp_payload({}), http::protocol_error);
     CHECK_THROWS_AS(proxy::udp_payload(std::string_view("\x40", 1)), http::protocol_error);
+}
+
+TEST_CASE("HTTP variable-length integers hold up to 2^62 - 1 and refuse larger values")
+{
+    for (const std::uint64_t value :
+         {std::uint64_t{0},
+          std::uint64_t{63},
+          std::uint64_t{64},
+          std::uint64_t{16383},
+          std::uint64_t{16384},
+          (std::uint64_t{1} << 30) - 1,
+          std::uint64_t{1} << 30,
+          http::max_varint})
+    {
+        std::string bytes;
+        http::append_varint(bytes, value);
+        CHECK(bytes.size() == http::varint_size(value));
+        std::string_view rest = bytes;
+        CHECK(http::take_varint(rest) == value);
+        CHECK(rest.empty());
+    }
+    // The length marker would overwrite the top two bits: 2^62 would read back as 0, 2^62 + 1 as 1.
+    for (const std::uint64_t value :
+         {http::max_varint + 1, http::max_varint + 2, std::numeric_limits<std::uint64_t>::max()})
+    {
+        std::string bytes = "x";
+        CHECK_THROWS_AS(http::append_varint(bytes, value), std::invalid_argument);
+        CHECK(bytes == "x");
+    }
 }
 
 TEST_CASE("HTTP/3 Datagram framing accepts the largest Quarter Stream ID and rejects invalid prefixes")

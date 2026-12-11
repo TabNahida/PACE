@@ -1,4 +1,4 @@
-<!-- source-hash: 2d485d02d136 -->
+<!-- source-hash: 5ad9ed9bae11 -->
 # CONNECT-IP
 
 [English](connect-ip.md) · [代理参考](README.zh.md) · [TUN 设备](../../guides/tun-devices.zh.md)
@@ -30,7 +30,7 @@ DATAGRAM 胶囊中。请求流上的胶囊用于分配地址（`ADDRESS_ASSIGN`�
 | `receive()` | 对端发来的下一个有效包，隧道结束时为空 |
 | `wait_for_configuration()` | 等待对端下一次发送 `ADDRESS_ASSIGN`、`ADDRESS_REQUEST` 或 `ROUTE_ADVERTISEMENT` |
 | `assign(addresses)` | `ADDRESS_ASSIGN`：对端的地址，替换之前的分配 |
-| `request_addresses(requests)` | `ADDRESS_REQUEST`：非零 ID，每个 ID 在一条隧道中只用一次 |
+| `request_addresses(requests)` | `ADDRESS_REQUEST`：不超过 2^62 - 1 的非零 ID，每个 ID 在一条隧道中只用一次 |
 | `advertise(routes)` | `ROUTE_ADVERTISEMENT`：按第 4.7.3 节的要求排序；范围重叠时抛出异常 |
 | `local_addresses()`、`peer_addresses()` | 对端分配给本端的地址；本端分配给对端的地址 |
 | `routes()`、`advertised_routes()` | 对端通告的路由；本端通告的路由 |

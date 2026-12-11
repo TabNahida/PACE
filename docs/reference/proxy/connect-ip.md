@@ -31,7 +31,7 @@ TUN device, a user-space network stack or anything else (see [TUN devices](../..
 | `receive()` | The next valid packet from the peer, or empty at the end of the tunnel |
 | `wait_for_configuration()` | Waits until the peer next sends `ADDRESS_ASSIGN`, `ADDRESS_REQUEST` or `ROUTE_ADVERTISEMENT` |
 | `assign(addresses)` | `ADDRESS_ASSIGN`: the addresses of the peer, replacing earlier ones |
-| `request_addresses(requests)` | `ADDRESS_REQUEST`: nonzero IDs, each used once per tunnel |
+| `request_addresses(requests)` | `ADDRESS_REQUEST`: nonzero IDs up to 2^62 - 1, each used once per tunnel |
 | `advertise(routes)` | `ROUTE_ADVERTISEMENT`: sorted as section 4.7.3 requires; overlapping ranges throw |
 | `local_addresses()`, `peer_addresses()` | Assigned to this end by the peer; assigned by this end to the peer |
 | `routes()`, `advertised_routes()` | Advertised by the peer; advertised by this end |

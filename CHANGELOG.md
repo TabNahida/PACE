@@ -303,8 +303,10 @@
   check every packet against assignments, routes and the request's scope (on the proxy, the client's own routes and
   assignments count only when `approve_client_routes` or `approve_client_addresses` approves them), answer refused packets with ICMP, and
   need a 1280-byte MTU over QUIC. A malformed capsule ends the tunnel: `receive()` and `wait_for_configuration()`
-  then throw `http::protocol_error` at every call, also when the connection read the capsule before the call. Servers
-  deny requests without `authenticate` or `authorize`. `proxy::chain` gains `connect_ip_path`.
+  then throw `http::protocol_error` at every call, also when the connection read the capsule before the call. Request
+  IDs go up to 2^62 - 1, the largest variable-length integer: `request_addresses()` and `assign()` refuse a batch with
+  a larger one with `std::invalid_argument` and change nothing. Servers deny requests without `authenticate` or
+  `authorize`. `proxy::chain` gains `connect_ip_path`.
 - HTTP/3 reads a stream that a WebTransport peer opened before acting on a `STOP_SENDING` for it, and HTTP Datagram
   tunnels keep capsules other than DATAGRAM for the protocol that observes them.
 - A server tunnel whose two directions both ended in order no longer reports its handler as cancelled when it is

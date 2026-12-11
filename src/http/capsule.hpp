@@ -5,11 +5,14 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <stdexcept>
 
 namespace pace::http
 {
 inline constexpr std::size_t capsule_payload_limit = 65528;
 inline constexpr std::uint64_t datagram_capsule = 0;
+// The largest value a variable-length integer holds (RFC 9000 section 16): 2^62 - 1.
+inline constexpr std::uint64_t max_varint = (std::uint64_t{1} << 62) - 1;
 
 struct capsule_error : protocol_error
 {
@@ -34,8 +37,14 @@ inline std::size_t varint_size(char first)
     return std::size_t{1} << (static_cast<unsigned char>(first) >> 6);
 }
 
+// Throws std::invalid_argument above max_varint, whose top two bits the length marker would overwrite. Callers that
+// take values from an application check them first; values read from the wire always fit.
 inline void append_varint(std::string& output, std::uint64_t value)
 {
+    if (value > max_varint) [[unlikely]]
+    {
+        throw std::invalid_argument("HTTP variable-length integer out of range");
+    }
     const auto size = varint_size(value);
     const auto start = output.size();
     output.resize(start + size);

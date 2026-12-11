@@ -136,11 +136,11 @@ public:
     /// ended the tunnel, and std::system_error(connection_aborted) when it otherwise ends first.
     task<void> wait_for_configuration();
 
-    /// Assigns `addresses` to the peer (ADDRESS_ASSIGN), replacing earlier assignments. Throws std::invalid_argument
-    /// for a malformed entry.
+    /// Assigns `addresses` to the peer (ADDRESS_ASSIGN), replacing earlier assignments. Throws std::invalid_argument,
+    /// changing nothing, for a malformed entry or a request ID above 2^62 - 1.
     task<void> assign(std::vector<ip_assignment> addresses);
-    /// Asks the peer for addresses (ADDRESS_REQUEST). Throws std::invalid_argument for an empty list, an ID of 0, an
-    /// ID used before, or a malformed prefix.
+    /// Asks the peer for addresses (ADDRESS_REQUEST). Throws std::invalid_argument, using none of the IDs, for an empty
+    /// list, an ID of 0, above 2^62 - 1 or used before, or a malformed prefix.
     task<void> request_addresses(std::vector<ip_address_request> requests);
     /// Advertises the routes this end can reach (ROUTE_ADVERTISEMENT), replacing earlier ones. They are sent in the
     /// order RFC 9484 requires. Throws std::invalid_argument for a malformed range, ranges that overlap for the same
