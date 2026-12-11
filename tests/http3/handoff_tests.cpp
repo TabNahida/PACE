@@ -5,7 +5,10 @@
 #include <pace/quic/custom_policies.hpp>
 #include <pace/runtime/channel.hpp>
 #include <pace/runtime/operation.hpp>
+#include <pace/runtime/task_group.hpp>
 #include <pace/runtime/this_context.hpp>
+#include "http3/frame.hpp"
+#include "http3/qpack.hpp"
 #include "support/pace_test.hpp"
 
 #include <algorithm>
@@ -780,4 +783,132 @@ TEST_CASE("serve_until_handoff rejects WebTransport and ends with the connection
     CHECK(rejected);
     CHECK(ended);
     CHECK(timed_out);
+}
+
+namespace
+{
+// GET https://localhost`path` as a raw HEADERS frame.
+std::string raw_get(std::string_view path)
+{
+    const pace::http::header_map fields{
+        {":method", "GET"},
+        {":scheme", "https"},
+        {":authority", "localhost"},
+        {":path", std::string(path)},
+    };
+    pace::http3::qpack encoder(0);
+    std::string instructions;
+    std::string frame;
+    pace::http3::wire::append_frame(frame, 1, encoder.encode(0, fields, instructions, 1024));
+    return frame;
+}
+
+// /marked switches; /slow switches after 200 ms; anything else is an ordinary 200.
+pace::task<pace::http::response> limit_handler(pace::http::request request)
+{
+    if (request.target == "/slow")
+    {
+        co_await nap(200ms);
+    }
+    const bool marked = request.target == "/marked" || request.target == "/slow";
+    co_return pace::http::response{.status = 200, .handoff = marked};
+}
+
+// Appends what arrives on `stream` to `received` until the stream ends or fails.
+pace::task<void> collect(pace::quic::stream& stream, std::string& received)
+{
+    std::array<std::byte, 256> buffer{};
+    for (;;)
+    {
+        auto read = co_await pace::as_result(stream.read_some(buffer));
+        if (!read || read.value() == 0)
+        {
+            co_return;
+        }
+        received += pace::as_string_view(std::span(buffer).first(read.value()));
+    }
+}
+} // namespace
+
+TEST_CASE("serve_until_handoff sends the request limit's GOAWAY only when no permitted request switches")
+{
+    struct scenario
+    {
+        std::size_t limit;
+        std::vector<std::string> paths;
+        bool switches;
+    };
+
+    const std::vector<scenario> scenarios{
+        // The last permitted request switches: no GOAWAY.
+        {1, {"/marked"}, true},
+        // An ordinary last request: the connection drains with GOAWAY, as serve_connection's does.
+        {1, {"/"}, false},
+        // The last permitted request is ordinary, but an earlier one still in progress switches.
+        {2, {"/slow", "/"}, true},
+    };
+    for (const auto& current : scenarios)
+    {
+        CAPTURE(current.paths.front());
+        CAPTURE(current.limit);
+        fixture test;
+        bool switched = false;
+        auto server = [&]() -> pace::task<void>
+        {
+            auto c = co_await test.listener->accept();
+            pace::http3::server_options options;
+            options.bounds.max_requests_per_connection = current.limit;
+            auto serving = pace::http3::serve_until_handoff(c, limit_handler, options);
+            auto handed = co_await std::move(serving);
+            switched = handed.has_value();
+            co_await nap(1s);
+            test.io.stop();
+        };
+        auto client = [&]() -> pace::task<void>
+        {
+            pace::quic::connection c(test.io, test.client);
+            co_await c.connect(test.listener->local_endpoint(), "localhost");
+            // The server's control and QPACK streams open first.
+            std::vector<pace::quic::stream> incoming;
+            for (int i = 0; i < 3; ++i)
+            {
+                incoming.push_back(co_await c.accept_stream());
+            }
+            std::array<std::string, 3> received;
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    for (std::size_t i = 0; i < incoming.size(); ++i)
+                    {
+                        (void)group.spawn(collect(incoming[i], received[i]));
+                    }
+                    std::vector<pace::quic::stream> requests;
+                    for (const auto& path : current.paths)
+                    {
+                        requests.push_back(co_await c.open_stream());
+                        const auto get = raw_get(path);
+                        co_await requests.back().write_all(pace::as_bytes(get));
+                        requests.back().finish_write();
+                    }
+                    for (auto& request_stream : requests)
+                    {
+                        auto reply = co_await read_to_end(request_stream);
+                        CHECK_FALSE(reply.empty());
+                    }
+                    co_await nap(150ms);
+                    group.cancel();
+                }
+            );
+            const auto control = std::ranges::find_if(received, [](const auto& b) { return b.starts_with('\0'); });
+            REQUIRE(control != received.end());
+            // GOAWAY with the first refused stream ID follows SETTINGS.
+            std::string goaway{'\x07', '\x01', static_cast<char>(current.limit * 4)};
+            CHECK(control->ends_with(goaway) == !current.switches);
+            CHECK(switched == current.switches);
+            test.io.stop();
+        };
+        test.io.spawn(server());
+        test.io.spawn(client());
+        test.io.run();
+    }
 }

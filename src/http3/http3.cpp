@@ -229,6 +229,9 @@ struct session
     std::size_t reset_count = 0;
     wire::stream_id highest_accepted = -4;
     bool draining = false, goaway_queued = false, handoff = false, peer_goaway = false;
+    // serve_until_handoff: the request limit was reached, and the connection drains only once no handler may still
+    // mark its response as the switch (run_server), since a switch sends no GOAWAY.
+    bool until_handoff = false, limit_reached = false;
     // Whether QUIC DATAGRAMs are read as HTTP Datagrams; a handoff leaves them to the application.
     bool read_datagrams = true;
     // A handoff: the stream of the response that switches, and whether it retired with all of it acknowledged (rather
@@ -933,7 +936,14 @@ struct session
         highest_accepted = std::max(id, highest_accepted);
         if (!handoff && accepted == bounds.max_requests_per_connection)
         {
-            draining = true;
+            if (until_handoff)
+            {
+                limit_reached = true;
+            }
+            else
+            {
+                draining = true;
+            }
         }
         if (dispatch)
         {
@@ -1948,6 +1958,19 @@ struct session
         return !expired.empty();
     }
 
+    // serve_until_handoff: whether a buffered request may still get a response that switches.
+    [[nodiscard]] bool switch_possible() const
+    {
+        return std::ranges::any_of(
+            streams,
+            [this](const auto& entry)
+            {
+                const auto& [id, stream] = entry;
+                return !stream.flow && !stream.replied && !stream.connect_request && !resets.contains(id);
+            }
+        );
+    }
+
     bool drained() const
     {
         return streams.empty() && !engine.control_pending()
@@ -2341,6 +2364,7 @@ task<bool> run_server(
     connection_info->peer.emplace(peer.address, peer.port, peer.family, peer.scope_id);
     state.connection_info = std::move(connection_info);
     state.handoff = handoff;
+    state.until_handoff = until_handoff;
     state.dispatch = handoff ? nullptr : dispatch.get();
     dispatch->connect_tunnels = !handoff;
     dispatch->unsupported_extended_connect = 501;
@@ -2576,6 +2600,12 @@ task<bool> run_server(
             }
             if (drain_due && !state.draining && !handoff)
             {
+                state.draining = true;
+                progress = true;
+            }
+            if (state.limit_reached && !switching && !state.draining && !state.switch_possible())
+            {
+                // The last permitted request, and those before it, did not switch: drain as serve_connection does.
                 state.draining = true;
                 progress = true;
             }

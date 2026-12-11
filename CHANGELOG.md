@@ -66,12 +66,13 @@
   requests, streaming handlers, tunnels, timeouts) until a buffered handler returns a 2xx response with the new
   `http::response::handoff` set, and returns the connection once that response has been acknowledged; unmarked 2xx
   responses are ordinary, and a connection that ends without a switch, or whose switching response the peer resets,
-  returns `std::nullopt`. At the switch requests still in progress are cancelled and reset with
-  `H3_REQUEST_CANCELLED`, and later client streams stay in QUIC's queue for the application. `exchange_for_handoff`,
+  returns `std::nullopt`. At the switch requests still in progress are cancelled and reset with `H3_REQUEST_CANCELLED`,
+  and later client streams stay in QUIC's queue for the application. No GOAWAY is sent: the request limit's GOAWAY waits
+  until no buffered request that may still switch is in progress, and is sent only if none did. `exchange_for_handoff`,
   `serve_for_handoff`, `serve_until_handoff` and `serve_connection` gain overloads that borrow a
   `quic::basic_connection<Policies>&`, so the caller keeps the typed connection: it feeds an `io::injected` connection
-  with `inject()` during the exchange and reaches `congestion()` afterwards; the `handed_off_connection` then refers
-  to it. Destroying a `handed_off_connection` no longer resets HTTP/3's control and QPACK streams, which made the peer
+  with `inject()` during the exchange and reaches `congestion()` afterwards; the `handed_off_connection` then refers to
+  it. Destroying a `handed_off_connection` no longer resets HTTP/3's control and QPACK streams, which made the peer
   close the connection. Fixed: QUIC DATAGRAMs that arrived while a handoff completed (the peer's first ones after the
   switch) were read as HTTP Datagrams and lost; the handoff calls now leave DATAGRAMs in the connection's queue, and
   HTTP/3 reads DATAGRAMs as HTTP Datagrams only once both ends have sent `SETTINGS_H3_DATAGRAM` (they wait for the

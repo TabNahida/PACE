@@ -338,7 +338,10 @@ the marked response has been processed: responses completed in the same batch ar
 progress then are cancelled with their handlers, and their streams reset with `H3_REQUEST_CANCELLED`, as are request
 streams whose head has not arrived; responses that are already complete are still delivered before the call returns.
 The call also waits for the cancelled handlers to return, so a handler that ignores cancellation delays it.
-No GOAWAY is sent: the HTTP/3 control and QPACK streams stay open with the `handed_off_connection`. The call returns
+No GOAWAY is sent: the HTTP/3 control and QPACK streams stay open with the `handed_off_connection`. The request
+limit still applies, but once `max_requests_per_connection` requests have been accepted, the GOAWAY that drains the
+connection waits until no buffered request that may still switch is in progress; it is sent, as by `serve_connection`,
+only when none switched. The call returns
 `std::nullopt` when the connection ends without a switch, because the peer closed it or it stayed idle past
 `idle_timeout` (closed after GOAWAY). Errors and cancellation propagate as from `serve_connection`. WebTransport is
 not offered: `options.webtransport` throws `std::invalid_argument`. After the switch, client-initiated bidirectional
