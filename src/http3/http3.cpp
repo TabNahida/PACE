@@ -230,7 +230,8 @@ struct session
     wire::stream_id highest_accepted = -4;
     bool draining = false, goaway_queued = false, handoff = false, peer_goaway = false;
     // serve_until_handoff: the request limit was reached, and the connection drains only once no handler may still
-    // mark its response as the switch (run_server), since a switch sends no GOAWAY.
+    // mark its response as the switch (run_server), since a switch sends no GOAWAY. Until then new request streams
+    // are refused as while draining, without charging the peer's reset budget.
     bool until_handoff = false, limit_reached = false;
     // Whether QUIC DATAGRAMs are read as HTTP Datagrams; a handoff leaves them to the application.
     bool read_datagrams = true;
@@ -1662,8 +1663,9 @@ struct session
             peer_bidi_end = std::max(peer_bidi_end, static_cast<std::uint64_t>(id) + 4);
             engine.open_request(id);
             // While WebTransport sessions run, their streams keep arriving after GOAWAY (draft 17 section 4.7): take
-            // the stream, and let its WT_STREAM signal or on_request decide.
-            const bool refuse = draining && webtransport_sessions.empty();
+            // the stream, and let its WT_STREAM signal or on_request decide. Past the request limit, while
+            // serve_until_handoff has not yet decided whether to drain, a new request is refused the same way.
+            const bool refuse = (draining || limit_reached) && webtransport_sessions.empty();
             if (refuse || peer_request_transports >= bounds.max_concurrent_streams + extra_request_streams)
             {
                 if (!refuse)
@@ -1752,7 +1754,7 @@ struct session
                 progress = true;
             }
             // While WebTransport sessions run, their peers may still open streams for them (section 4.7).
-            if (draining && !transport.stream.is_unidirectional() && !streams.contains(id)
+            if ((draining || limit_reached) && !transport.stream.is_unidirectional() && !streams.contains(id)
                 && webtransport_sessions.empty())
             {
                 reset(id, wire::request_rejected, "HTTP/3 connection draining");

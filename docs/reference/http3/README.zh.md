@@ -1,4 +1,4 @@
-<!-- source-hash: 56b1f1f2a53e -->
+<!-- source-hash: c22f42311722 -->
 # HTTP/3
 
 [English](README.md) · [参考](../README.zh.md)
@@ -299,8 +299,8 @@ HTTP Datagram 则被丢弃。切换在包含被标记响应的那一批处理器
 返回之前送达。调用还会等待被取消的处理器返回，因此忽略取消的处理器会推迟调用返回。不发送
 GOAWAY：HTTP/3 控制流和 QPACK 流随 `handed_off_connection` 保持打开。请求数上限照常生效，但接受了
 `max_requests_per_connection` 个请求之后，排空连接的 GOAWAY 要等到不再有可能切换的缓冲请求在处理中才决定；只有没有请求
-切换时才像 `serve_connection` 那样发送。连接在没有切换的情况下结束时（对端关闭，或空闲超过
-`idle_timeout` 后先发 GOAWAY 再关闭），调用返回 `std::nullopt`。错误和取消的传播方式与 `serve_connection` 相同。不提供
+切换时才像 `serve_connection` 那样发送。在此之前，之后的请求以 `H3_REQUEST_REJECTED` 拒绝。
+连接在没有切换的情况下结束时（对端关闭，或空闲超过 `idle_timeout` 后先发 GOAWAY 再关闭），调用返回 `std::nullopt`。错误和取消的传播方式与 `serve_connection` 相同。不提供
 WebTransport：设置 `options.webtransport` 会抛出 `std::invalid_argument`。切换之后，客户端发起的双向流只属于应用；之后
 HTTP/3 请求和应用流不再共用该连接（没有像 quic-go 的流劫持器那样按首个帧类型认领流的钩子）。
 

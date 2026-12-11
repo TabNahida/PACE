@@ -912,3 +912,79 @@ TEST_CASE("serve_until_handoff sends the request limit's GOAWAY only when no per
         test.io.run();
     }
 }
+
+TEST_CASE("serve_until_handoff refuses requests past the limit without charging the reset budget")
+{
+    fixture test;
+    bool switched = false;
+    auto server = [&]() -> pace::task<void>
+    {
+        auto c = co_await test.listener->accept();
+        pace::http3::server_options options;
+        options.bounds.max_requests_per_connection = 1;
+        // Fewer than the refused requests: charging them would close the connection with H3_EXCESSIVE_LOAD.
+        options.bounds.max_resets_per_window = 4;
+        options.bounds.abuse_window = 10s;
+        auto serving = pace::http3::serve_until_handoff(c, limit_handler, options);
+        auto handed = co_await std::move(serving);
+        switched = handed.has_value();
+        co_await nap(1s);
+        test.io.stop();
+    };
+    auto client = [&]() -> pace::task<void>
+    {
+        pace::quic::connection c(test.io, test.client);
+        co_await c.connect(test.listener->local_endpoint(), "localhost");
+        std::vector<pace::quic::stream> incoming;
+        for (int i = 0; i < 3; ++i)
+        {
+            incoming.push_back(co_await c.accept_stream());
+        }
+        std::array<std::string, 3> received;
+        std::vector<std::optional<std::uint64_t>> refusals;
+        co_await pace::with_task_group(
+            [&](pace::task_group& group) -> pace::task<void>
+            {
+                for (std::size_t i = 0; i < incoming.size(); ++i)
+                {
+                    (void)group.spawn(collect(incoming[i], received[i]));
+                }
+                // The last permitted request switches after 200 ms; more requests follow while it runs.
+                auto slow = co_await c.open_stream();
+                const auto marked = raw_get("/slow");
+                co_await slow.write_all(pace::as_bytes(marked));
+                slow.finish_write();
+                std::vector<pace::quic::stream> extra;
+                const auto plain = raw_get("/");
+                for (int i = 0; i < 8; ++i)
+                {
+                    extra.push_back(co_await c.open_stream());
+                    co_await extra.back().write_all(pace::as_bytes(plain));
+                    extra.back().finish_write();
+                }
+                for (auto& refused : extra)
+                {
+                    auto reply = co_await pace::as_result(read_to_end(refused));
+                    CHECK_FALSE(reply);
+                    refusals.push_back(refused.peer_reset());
+                }
+                auto reply = co_await read_to_end(slow);
+                CHECK_FALSE(reply.empty());
+                co_await nap(150ms);
+                group.cancel();
+            }
+        );
+        for (const auto& code : refusals)
+        {
+            CHECK(code == 0x10bU); // H3_REQUEST_REJECTED
+        }
+        const auto control = std::ranges::find_if(received, [](const auto& b) { return b.starts_with('\0'); });
+        REQUIRE(control != received.end());
+        CHECK_FALSE(control->ends_with(std::string{'\x07', '\x01', '\x04'}));
+        CHECK(switched);
+        test.io.stop();
+    };
+    test.io.spawn(server());
+    test.io.spawn(client());
+    test.io.run();
+}

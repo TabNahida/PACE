@@ -255,10 +255,10 @@ task<std::optional<handed_off_connection>> serve_for_handoff(
 /// cancelled, their handlers too, and their streams reset with H3_REQUEST_CANCELLED; responses already complete
 /// are still delivered before the call returns, which also waits for the cancelled handlers. No GOAWAY is sent: once
 /// max_requests_per_connection requests have been accepted, the GOAWAY that drains the connection waits until no
-/// buffered request that may still switch is in progress, and is sent only if none did. Returns nullopt when the
-/// connection ends without a switch: the peer closed it, or it stayed idle past idle_timeout (then it is closed with
-/// GOAWAY first). Errors propagate as from serve_connection(). Throws std::invalid_argument when
-/// options.webtransport is set.
+/// buffered request that may still switch is in progress, and is sent only if none did; until then further requests
+/// are refused with H3_REQUEST_REJECTED. Returns nullopt when the connection ends without a switch: the peer closed
+/// it, or it stayed idle past idle_timeout (then it is closed with GOAWAY first). Errors propagate as from
+/// serve_connection(). Throws std::invalid_argument when options.webtransport is set.
 task<std::optional<handed_off_connection>> serve_until_handoff(
     transport_connection transport,
     http::handler handle,
