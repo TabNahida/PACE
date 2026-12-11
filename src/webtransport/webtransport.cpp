@@ -382,7 +382,9 @@ struct session::state : std::enable_shared_from_this<session::state>
         return *tunnel;
     }
 
-    // The connection reads the CONNECT stream's capsules and reports its end through the inbox.
+    // The connection reads the CONNECT stream's capsules and reports its end through the inbox. It may have read
+    // both before the session exists: observe() then passes the held capsules (a WT_CLOSE_SESSION's code and
+    // message) and runs on_finish, which is therefore set first.
     void install(http::detail::datagram_inbox& incoming)
     {
         inbox = &incoming;
@@ -899,7 +901,12 @@ task<void> reject(http::body_writer& writer, unsigned status)
 // Waits for the client to end its side of the CONNECT stream after this side closed the session.
 task<void> await_client_end(session_access::state& current)
 {
-    return session_access::state::wait_connect_done(current);
+    co_await session_access::state::wait_connect_done(current);
+    // The pump ends this side of the CONNECT stream after the session ended. When the client's close and FIN came
+    // before the handler ran, it may not have done so yet: let it finish before it is cancelled.
+    while (co_await current.released_signal.receive())
+    {
+    }
 }
 
 task<void> run_session(const server_state& server, session_access::state& current, session& accepted)

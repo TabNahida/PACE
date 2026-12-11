@@ -354,6 +354,13 @@ void datagram_access::observe(
             inbox.on_capsule(type, std::move(value));
         }
     }
+    if (inbox.ended)
+    {
+        // The connection read the end of the stream (or reset it) before the tunnel's user bound it: finish() found
+        // no observer then.
+        inbox.on_capsule = {};
+        inbox.notify_finish();
+    }
 }
 
 void datagram_access::hold_capsules(detail::datagram_inbox& inbox, capsule_parser::type_filter accepts)

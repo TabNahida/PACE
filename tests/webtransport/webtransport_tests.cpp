@@ -5,12 +5,14 @@
 #include <pace/webtransport.hpp>
 #include "http3/frame.hpp"
 #include "http3/native.hpp"
+#include "http3/qpack.hpp"
 #include "quic/driver.hpp"
 #include "support/pace_test.hpp"
 #include "webtransport/capsule.hpp"
 #include "webtransport/fields.hpp"
 
 #include <array>
+#include <chrono>
 #include <memory>
 #include <string>
 #include <vector>
@@ -750,30 +752,62 @@ std::string raw_bytes(std::initializer_list<unsigned> values)
     return result;
 }
 
-// A raw HTTP/3 server that accepts one WebTransport CONNECT with 200, optionally sends `capsules` on it, and then
-// sends STOP_SENDING on the CONNECT stream. It keeps the connection open while the client reacts.
-pace::task<void> stop_sending_server(fixture& test, std::string capsules, bool& done)
+// Opens the control stream, whose SETTINGS enable WebTransport, and the QPACK streams of a raw HTTP/3 endpoint, and
+// keeps them in `controls`.
+pace::task<void> open_raw_controls(
+    pace::quic::connection_base& connection,
+    std::vector<pace::quic::stream>& controls,
+    bool server
+)
 {
-    auto connection = co_await test.listener->accept();
-    std::vector<pace::quic::stream> controls;
     for (const auto type : {0U, 2U, 3U})
     {
         controls.push_back(co_await connection.open_stream(pace::quic::stream_type::unidirectional));
         auto wire = raw_bytes({type});
         if (type == 0)
         {
-            // ENABLE_CONNECT_PROTOCOL, H3_DATAGRAM and SETTINGS_WT_ENABLED (draft 17).
-            pace::http3::wire::append_frame(wire, 4, raw_bytes({8, 1, 0x33, 1, 0xa0, 0xb8, 0x93, 0x3b, 1}));
+            // ENABLE_CONNECT_PROTOCOL (a server's), H3_DATAGRAM and SETTINGS_WT_ENABLED (draft 17).
+            const auto settings = server ? raw_bytes({8, 1, 0x33, 1, 0xa0, 0xb8, 0x93, 0x3b, 1})
+                                         : raw_bytes({0x33, 1, 0xa0, 0xb8, 0x93, 0x3b, 1});
+            pace::http3::wire::append_frame(wire, 4, settings);
         }
         co_await controls.back().write_all(pace::as_bytes(wire));
     }
-    std::vector<pace::quic::stream> incoming;
+}
+
+// The server side of a raw HTTP/3 connection that offers WebTransport, up to the client's first request stream.
+pace::task<pace::quic::stream> accept_raw_request(
+    pace::quic::connection& connection,
+    std::vector<pace::quic::stream>& controls
+)
+{
+    co_await open_raw_controls(connection, controls, true);
     auto stream = co_await connection.accept_stream();
     while (stream.is_unidirectional())
     {
-        incoming.push_back(std::move(stream));
+        controls.push_back(std::move(stream));
         stream = co_await connection.accept_stream();
     }
+    co_return stream;
+}
+
+std::string close_capsule(std::uint32_t code, std::string_view message)
+{
+    const auto value = wt::wire::encode_close(code, message);
+    std::string capsule;
+    pace::http::append_varint(capsule, wt::wire::close_session);
+    pace::http::append_varint(capsule, value.size());
+    capsule += value;
+    return capsule;
+}
+
+// A raw HTTP/3 server that accepts one WebTransport CONNECT with 200, optionally sends `capsules` on it, and then
+// sends STOP_SENDING on the CONNECT stream. It keeps the connection open while the client reacts.
+pace::task<void> stop_sending_server(fixture& test, std::string capsules, bool& done)
+{
+    auto connection = co_await test.listener->accept();
+    std::vector<pace::quic::stream> controls;
+    auto stream = co_await accept_raw_request(connection, controls);
     std::string response;
     pace::http3::wire::append_frame(response, 1, raw_bytes({0, 0, 0xd9})); // QPACK static ":status: 200"
     if (!capsules.empty())
@@ -796,14 +830,7 @@ TEST_CASE("STOP_SENDING on the CONNECT stream ends a WebTransport session")
     {
         fixture test;
         bool done = false;
-        std::string capsules;
-        if (with_close)
-        {
-            const auto value = wt::wire::encode_close(5, "stopped");
-            pace::http::append_varint(capsules, wt::wire::close_session);
-            pace::http::append_varint(capsules, value.size());
-            capsules += value;
-        }
+        const auto capsules = with_close ? close_capsule(5, "stopped") : std::string();
         test.io.spawn(stop_sending_server(test, capsules, done));
         test.run(
             [&]() -> pace::task<void>
@@ -1055,4 +1082,225 @@ TEST_CASE("A WebTransport stream reset right after its header reads as a reset, 
             co_await session.close();
         }
     );
+}
+
+TEST_CASE("A WebTransport session whose CONNECT response ends the stream at once is closed")
+{
+    fixture test;
+    pace::http::router routes;
+    routes.add(
+        "CONNECT",
+        "/wt",
+        [](pace::http::request, pace::http::body_reader&, pace::http::body_writer& writer) -> pace::task<void>
+        {
+            // End the CONNECT response in the same turn as its headers, without a close capsule.
+            auto t = co_await writer.accept_tunnel(pace::http::response{});
+            co_await t.shutdown_write();
+            std::array<std::byte, 16> buf{};
+            (void)co_await t.read_some(buf);
+        }
+    );
+    test.serve(std::move(routes));
+    test.run(
+        [&]() -> pace::task<void>
+        {
+            auto session = co_await wt::connect(test.io, test.url("/wt"), test.options());
+            co_await test.io.sleep_for(150ms);
+            CHECK_FALSE(session.is_open());
+            auto info = co_await session.closed();
+            CHECK(info.clean);
+        },
+        3s
+    );
+}
+
+namespace
+{
+// A raw HTTP/3 server that answers one WebTransport CONNECT with 200 and ends the CONNECT stream in the same turn:
+// with WT_CLOSE_SESSION (code 5, "bye") and FIN, or with a reset whose Reliable Size covers the response. It keeps
+// the connection open while the client reacts.
+pace::task<void> ending_server(fixture& test, bool reset, bool& done)
+{
+    auto connection = co_await test.listener->accept();
+    std::vector<pace::quic::stream> controls;
+    auto stream = co_await accept_raw_request(connection, controls);
+    std::string response;
+    pace::http3::wire::append_frame(response, 1, raw_bytes({0, 0, 0xd9})); // QPACK static ":status: 200"
+    if (!reset)
+    {
+        pace::http3::wire::append_frame(response, 0, close_capsule(5, "bye"));
+    }
+    const auto reliable = response.size();
+    if (reset)
+    {
+        // Bytes beyond the Reliable Size, which the reset discards.
+        pace::http3::wire::append_frame(response, 0, "lost");
+    }
+    co_await stream.write_all(pace::as_bytes(response));
+    if (reset)
+    {
+        stream.reset_at(wt::wire::to_http3_error(0), reliable);
+    }
+    else
+    {
+        stream.finish_write();
+    }
+    while (!done)
+    {
+        co_await test.io.sleep_for(10ms);
+    }
+}
+
+// A raw HTTP/3 client's WebTransport CONNECT to /wt, followed in the same turn by WT_CLOSE_SESSION (code 5, "bye")
+// and FIN, or by a reset whose Reliable Size covers the request. Returns the request stream.
+pace::task<pace::quic::stream> raw_ending_connect(
+    pace::quic::connection_base& connection,
+    std::vector<pace::quic::stream>& controls,
+    bool reset
+)
+{
+    co_await open_raw_controls(connection, controls, false);
+    auto stream = co_await connection.open_stream();
+    const pace::http::header_map fields{
+        {":method", "CONNECT"},
+        {":scheme", "https"},
+        {":authority", "localhost"},
+        {":path", "/wt"},
+        {":protocol", "webtransport-h3"},
+    };
+    pace::http3::qpack encoder(0);
+    std::string instructions;
+    std::string request;
+    pace::http3::wire::append_frame(request, 1, encoder.encode(0, fields, instructions, 1024));
+    if (!reset)
+    {
+        pace::http3::wire::append_frame(request, 0, close_capsule(5, "bye"));
+    }
+    const auto reliable = request.size();
+    if (reset)
+    {
+        // Bytes beyond the Reliable Size, which the reset discards.
+        pace::http3::wire::append_frame(request, 0, "lost");
+    }
+    co_await stream.write_all(pace::as_bytes(request));
+    if (reset)
+    {
+        stream.reset_at(wt::wire::to_http3_error(0), reliable);
+    }
+    else
+    {
+        stream.finish_write();
+    }
+    co_return stream;
+}
+
+// Reads `stream` until its end or reset; whether it ended in order.
+pace::task<bool> drain_raw(pace::quic::stream& stream)
+{
+    std::array<std::byte, 256> buffer{};
+    for (;;)
+    {
+        auto count = co_await pace::as_result(stream.read_some(buffer));
+        if (!count)
+        {
+            co_return false;
+        }
+        if (count.value() == 0)
+        {
+            co_return true;
+        }
+    }
+}
+} // namespace
+
+TEST_CASE("A WebTransport client sees a CONNECT stream that ends with the response, with its close reason")
+{
+    for (const bool reset : {false, true})
+    {
+        CAPTURE(reset);
+        fixture test;
+        bool done = false;
+        test.io.spawn(ending_server(test, reset, done));
+        test.run(
+            [&]() -> pace::task<void>
+            {
+                auto transport =
+                    co_await pace::quic::connect(test.io, test.client, test.listener->local_endpoint(), "localhost");
+                auto opening = wt::connect(std::move(transport), "localhost", "/wt");
+                auto opened = co_await pace::as_result(std::move(opening));
+                REQUIRE(opened);
+                auto& session = opened.value();
+                const auto start = std::chrono::steady_clock::now();
+                const auto how = co_await session.closed();
+                done = true;
+                CHECK_FALSE(session.is_open());
+                // A client that missed the end of the CONNECT stream waits a second for it before it closes.
+                CHECK(std::chrono::steady_clock::now() - start < 900ms);
+                if (reset)
+                {
+                    CHECK_FALSE(how.clean);
+                }
+                else
+                {
+                    CHECK(how.clean);
+                    CHECK(how.code == 5);
+                    CHECK(how.message == "bye");
+                }
+            },
+            3s
+        );
+    }
+}
+
+TEST_CASE("A WebTransport server sees a CONNECT stream that ends with the request, with its close reason")
+{
+    for (const bool reset : {false, true})
+    {
+        CAPTURE(reset);
+        fixture test;
+        pace::http::router routes;
+        std::optional<wt::close_info> seen;
+        routes.add(
+            "CONNECT",
+            "/wt",
+            wt::accept_handler(
+                [&](wt::session& session) -> pace::task<void>
+                {
+                    auto how = co_await pace::as_result(session.closed());
+                    // The reset of the CONNECT stream may also cancel the handler.
+                    seen = how ? how.value() : wt::close_info{.code = 0, .message = {}, .clean = false};
+                }
+            )
+        );
+        test.serve(std::move(routes));
+        test.run(
+            [&]() -> pace::task<void>
+            {
+                auto transport =
+                    co_await pace::quic::connect(test.io, test.client, test.listener->local_endpoint(), "localhost");
+                std::vector<pace::quic::stream> controls;
+                auto stream = co_await raw_ending_connect(transport, controls, reset);
+                const bool ended = co_await drain_raw(stream);
+                if (reset)
+                {
+                    // The server drops the request before its handler runs, or the session ends as a reset at once.
+                    co_await test.io.sleep_for(50ms);
+                    CHECK((!seen || !seen->clean));
+                }
+                else
+                {
+                    CHECK(ended);
+                    while (!seen)
+                    {
+                        co_await test.io.sleep_for(5ms);
+                    }
+                    CHECK(seen->clean);
+                    CHECK(seen->code == 5);
+                    CHECK(seen->message == "bye");
+                }
+                transport.close();
+            },
+            3s
+        );
+    }
 }

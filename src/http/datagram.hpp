@@ -20,7 +20,8 @@ struct detail::datagram_inbox
     // Capsules other than DATAGRAM that the parser was told to collect (datagram_access::observe). Throwing
     // capsule_error fails the tunnel as a malformed capsule does.
     std::function<void(std::uint64_t, std::string)> on_capsule;
-    // Called once when the tunnel ends, from the connection that carries it.
+    // Called once when the tunnel ends, from the connection that carries it. Set it before datagram_access::observe,
+    // which calls it when the tunnel ended before its user bound it.
     std::function<void()> on_finish;
     // The HTTP/3 WebTransport session of this extended CONNECT (http3::detail::webtransport_bridge), when there is
     // one.
@@ -123,11 +124,17 @@ struct detail::datagram_inbox
         quic_wait = {};
         on_capsule = {};
         incoming.close();
-        if (auto ended = std::exchange(on_finish, {}))
+        notify_finish();
+    }
+
+    // Runs on_finish once, after the tunnel ended.
+    void notify_finish() noexcept
+    {
+        if (auto observer = std::exchange(on_finish, {}))
         {
             try
             {
-                ended();
+                observer();
             }
             catch (const std::exception&) // NOLINT(bugprone-empty-catch): an observer cannot fail the transport
             {
@@ -149,7 +156,9 @@ struct datagram_access
     // byte stream.
     static detail::datagram_inbox* inbox(const datagram_tunnel& tunnel) noexcept;
     // Also collect the capsule types `accepts` selects and pass each to `observer` (CONNECT-IP, WebTransport). On
-    // the Capsule Protocol path the observer runs inside receive(); with an inbox, when the connection reads.
+    // the Capsule Protocol path the observer runs inside receive(); with an inbox, when the connection reads. An
+    // inbox first passes the capsules it held (hold_capsules); if the connection already ended the tunnel, its
+    // on_finish then runs, so that a close capsule that came with the end is not lost.
     static void observe(
         datagram_tunnel& tunnel,
         capsule_parser::type_filter accepts,
