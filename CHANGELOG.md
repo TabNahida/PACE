@@ -293,9 +293,9 @@
   streams and datagrams, negotiate application protocols, check `Origin`, and close with `WT_CLOSE_SESSION` and
   `WT_DRAIN_SESSION`; stream reset codes map to the `WT_APPLICATION_ERROR` range, and resets use RESET_STREAM_AT
   so that the stream header stays reliable. Sessions require the peer's `reset_stream_at` transport parameter.
-  A session whose CONNECT stream the peer ends or resets together with the response (or, on a server, with the
-  request) ends at once, with the code and message of a `WT_CLOSE_SESSION` that came first, and a server answers the
-  client's end with FIN rather than a reset.
+  A client session whose CONNECT stream the server ends or resets together with the response ends at once, with the
+  code and message of a `WT_CLOSE_SESSION` that came first; a server answers a `WT_CLOSE_SESSION` and FIN that came
+  with the request with FIN rather than a reset.
   WebTransport over HTTP/2 and WebTransport flow control are not implemented.
 - CONNECT-IP (RFC 9484) in the proxy module: `proxy::chain::connect_ip` opens an `ip_tunnel` through an
   `https://` (HTTP/2, HTTP/1.1) or `masque://` (HTTP/3) proxy, and the `proxy::connect_ip` handler serves tunnels
@@ -306,6 +306,8 @@
   `connect_ip_path`.
 - HTTP/3 reads a stream that a WebTransport peer opened before acting on a `STOP_SENDING` for it, and HTTP Datagram
   tunnels keep capsules other than DATAGRAM for the protocol that observes them.
+- A server tunnel whose two directions both ended in order no longer reports its handler as cancelled when it is
+  closed afterwards, as a datagram tunnel is when destroyed, so HTTP/3 no longer resets its stream after the FIN.
 - `quic::transport_options` gains flow-control fields: `initial_max_data` and `initial_max_stream_data` set the
   connection and stream receive windows a QUIC endpoint advertises, and also bound its own send buffers;
   `max_data_window` and `max_stream_data_window` bound their growth; `initial_max_streams_bidi` and

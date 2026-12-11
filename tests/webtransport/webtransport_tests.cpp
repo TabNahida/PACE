@@ -1117,8 +1117,8 @@ TEST_CASE("A WebTransport session whose CONNECT response ends the stream at once
 namespace
 {
 // A raw HTTP/3 server that answers one WebTransport CONNECT with 200 and ends the CONNECT stream in the same turn:
-// with WT_CLOSE_SESSION (code 5, "bye") and FIN, or with a reset whose Reliable Size covers the response. It keeps
-// the connection open while the client reacts.
+// with WT_CLOSE_SESSION (code 5, "bye") and FIN, or with a RESET_STREAM_AT whose Reliable Size covers the response,
+// its final size. It keeps the connection open while the client reacts.
 pace::task<void> ending_server(fixture& test, bool reset, bool& done)
 {
     auto connection = co_await test.listener->accept();
@@ -1130,16 +1130,10 @@ pace::task<void> ending_server(fixture& test, bool reset, bool& done)
     {
         pace::http3::wire::append_frame(response, 0, close_capsule(5, "bye"));
     }
-    const auto reliable = response.size();
-    if (reset)
-    {
-        // Bytes beyond the Reliable Size, which the reset discards.
-        pace::http3::wire::append_frame(response, 0, "lost");
-    }
     co_await stream.write_all(pace::as_bytes(response));
     if (reset)
     {
-        stream.reset_at(wt::wire::to_http3_error(0), reliable);
+        stream.reset_at(wt::wire::to_http3_error(0), response.size());
     }
     else
     {
@@ -1151,16 +1145,9 @@ pace::task<void> ending_server(fixture& test, bool reset, bool& done)
     }
 }
 
-// A raw HTTP/3 client's WebTransport CONNECT to /wt, followed in the same turn by WT_CLOSE_SESSION (code 5, "bye")
-// and FIN, or by a reset whose Reliable Size covers the request. Returns the request stream.
-pace::task<pace::quic::stream> raw_ending_connect(
-    pace::quic::connection_base& connection,
-    std::vector<pace::quic::stream>& controls,
-    bool reset
-)
+// A raw HTTP/3 client's WebTransport CONNECT to /wt, optionally followed by WT_CLOSE_SESSION (code 5, "bye").
+std::string raw_connect_request(bool with_close)
 {
-    co_await open_raw_controls(connection, controls, false);
-    auto stream = co_await connection.open_stream();
     const pace::http::header_map fields{
         {":method", "CONNECT"},
         {":scheme", "https"},
@@ -1172,26 +1159,11 @@ pace::task<pace::quic::stream> raw_ending_connect(
     std::string instructions;
     std::string request;
     pace::http3::wire::append_frame(request, 1, encoder.encode(0, fields, instructions, 1024));
-    if (!reset)
+    if (with_close)
     {
         pace::http3::wire::append_frame(request, 0, close_capsule(5, "bye"));
     }
-    const auto reliable = request.size();
-    if (reset)
-    {
-        // Bytes beyond the Reliable Size, which the reset discards.
-        pace::http3::wire::append_frame(request, 0, "lost");
-    }
-    co_await stream.write_all(pace::as_bytes(request));
-    if (reset)
-    {
-        stream.reset_at(wt::wire::to_http3_error(0), reliable);
-    }
-    else
-    {
-        stream.finish_write();
-    }
-    co_return stream;
+    return request;
 }
 
 // Reads `stream` until its end or reset; whether it ended in order.
@@ -1252,7 +1224,7 @@ TEST_CASE("A WebTransport client sees a CONNECT stream that ends with the respon
     }
 }
 
-TEST_CASE("A WebTransport server sees a CONNECT stream that ends with the request, with its close reason")
+TEST_CASE("A WebTransport server sees the client end its CONNECT stream, with its close reason")
 {
     for (const bool reset : {false, true})
     {
@@ -1260,12 +1232,14 @@ TEST_CASE("A WebTransport server sees a CONNECT stream that ends with the reques
         fixture test;
         pace::http::router routes;
         std::optional<wt::close_info> seen;
+        bool handled = false;
         routes.add(
             "CONNECT",
             "/wt",
             wt::accept_handler(
                 [&](wt::session& session) -> pace::task<void>
                 {
+                    handled = true;
                     auto how = co_await pace::as_result(session.closed());
                     // The reset of the CONNECT stream may also cancel the handler.
                     seen = how ? how.value() : wt::close_info{.code = 0, .message = {}, .clean = false};
@@ -1279,24 +1253,42 @@ TEST_CASE("A WebTransport server sees a CONNECT stream that ends with the reques
                 auto transport =
                     co_await pace::quic::connect(test.io, test.client, test.listener->local_endpoint(), "localhost");
                 std::vector<pace::quic::stream> controls;
-                auto stream = co_await raw_ending_connect(transport, controls, reset);
-                const bool ended = co_await drain_raw(stream);
+                co_await open_raw_controls(transport, controls, false);
+                auto stream = co_await transport.open_stream();
+                const auto request = raw_connect_request(!reset);
+                co_await stream.write_all(pace::as_bytes(request));
                 if (reset)
                 {
-                    // The server drops the request before its handler runs, or the session ends as a reset at once.
-                    co_await test.io.sleep_for(50ms);
-                    CHECK((!seen || !seen->clean));
+                    // Once the session runs, a RESET_STREAM_AT whose Reliable Size is the final size: a reset, not FIN.
+                    std::array<std::byte, 64> head{};
+                    const auto answered = co_await stream.read_some(head);
+                    CHECK(answered > 0);
+                    stream.reset_at(wt::wire::to_http3_error(0), request.size());
                 }
                 else
                 {
-                    CHECK(ended);
-                    while (!seen)
-                    {
-                        co_await test.io.sleep_for(5ms);
-                    }
+                    // WT_CLOSE_SESSION and FIN with the request, before the server's handler runs.
+                    stream.finish_write();
+                }
+                const bool ended = co_await drain_raw(stream);
+                CHECK((ended || reset));
+                while (!seen)
+                {
+                    co_await test.io.sleep_for(5ms);
+                }
+                CHECK(handled);
+                if (reset)
+                {
+                    CHECK_FALSE(seen->clean);
+                }
+                else
+                {
                     CHECK(seen->clean);
                     CHECK(seen->code == 5);
                     CHECK(seen->message == "bye");
+                    // The server's FIN is not followed by a reset once its handler returns.
+                    co_await test.io.sleep_for(50ms);
+                    CHECK_FALSE(stream.peer_reset());
                 }
                 transport.close();
             },

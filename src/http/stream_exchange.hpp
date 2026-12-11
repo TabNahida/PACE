@@ -116,8 +116,10 @@ struct stream_exchange
         {
             datagrams->finish();
         }
-        // Let tunnel I/O report a peer failure through its channels and stored exception.
-        if (!tunneled || !failure)
+        // Let tunnel I/O report a peer failure through its channels and stored exception. A tunnel that both ends
+        // finished in order (a datagram tunnel's owner closes it when it is destroyed) has nothing left to cancel:
+        // cancelling would report its handler as cancelled, and the stream would be reset after its FIN.
+        if ((!tunneled || !failure) && !(tunneled && write_finished && eof))
         {
             cancellation.request_cancellation();
         }
