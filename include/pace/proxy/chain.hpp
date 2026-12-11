@@ -66,7 +66,10 @@ public:
     task<udp_association> associate(address destination, client_options options = {}) const;
     /// Opens a CONNECT-IP tunnel (RFC 9484) for `scope` through a final https:// or masque:// hop, as associate()
     /// opens CONNECT-UDP. Answer statuses other than 2xx throw std::system_error(proxy::reply::denied); a proxy whose
-    /// QUIC path cannot carry 1280-byte packets throws std::system_error(message_size).
+    /// QUIC path cannot carry 1280-byte packets throws std::system_error(message_size); connection, TLS and response
+    /// failures throw std::system_error (http::protocol_error for a malformed response). A tunnel the proxy ends right
+    /// after its 2xx response (a malformed capsule, a reset, the end of the stream) is returned ended, on every HTTP
+    /// version: its calls report how it ended.
     task<ip_tunnel> connect_ip(ip_scope scope = {}, client_options options = {}) const;
     /// Optional CONNECT-UDP URI template path and query, validated when a CONNECT-UDP session opens. Empty uses the
     /// well-known path.

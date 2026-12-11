@@ -518,12 +518,15 @@ struct ip_tunnel::state : std::enable_shared_from_this<ip_tunnel::state>
                 current->finish(incoming.failure);
             }
         };
-        http::datagram_access::observe(incoming, ip_wire::capsule, observer());
-        // The connection may have ended the tunnel before this end observed it.
-        if (incoming.ended)
+        // observe() replays the capsules the connection held until now, and calls on_finish if the tunnel already
+        // ended. A malformed held capsule fails the tunnel as one the connection reads later does.
+        try
         {
-            incoming.on_finish = {};
-            finish(incoming.failure);
+            http::datagram_access::observe(incoming, ip_wire::capsule, observer());
+        }
+        catch (const http::capsule_error&)
+        {
+            incoming.finish(std::current_exception());
         }
     }
 
@@ -565,14 +568,14 @@ struct ip_tunnel::state : std::enable_shared_from_this<ip_tunnel::state>
     }
 
     // The next datagram, or an observed capsule on the Capsule Protocol path. A malformed capsule found here ends the
-    // tunnel as one the HTTP/3 connection finds does.
+    // tunnel as one the HTTP/3 connection finds does; other failures of the stream propagate as they are.
     task<http::datagram_access::received> next_event()
     {
         try
         {
             co_return co_await http::datagram_access::receive_any(connect_stream());
         }
-        catch (const http::protocol_error&)
+        catch (const http::capsule_error&)
         {
             finish(std::current_exception());
             throw;
@@ -911,6 +914,8 @@ task<std::optional<std::vector<std::byte>>> ip_tunnel::receive()
     const auto current = state_;
     for (;;)
     {
+        // A malformed capsule drops the packets still waiting, as the HTTP/3 inbox drops its queued datagrams.
+        current->check_failure();
         if (!current->held.empty())
         {
             auto packet = std::move(current->held.front());
@@ -1096,7 +1101,8 @@ io_context& ip_tunnel::context() const noexcept
 
 void ip_tunnel::close() noexcept
 {
-    if (state_ && !state_->ended)
+    // Also after the end, which leaves the request stream and a client's connection to close() or destruction.
+    if (state_)
     {
         state_->close();
     }
@@ -1124,17 +1130,26 @@ task<ip_tunnel> ip_tunnel_access::client(opened_datagrams opened, ip_scope scope
     {
         current->install_stream();
     }
-    // Over QUIC DATAGRAM frames, wait until path MTU discovery lets 1280-byte packets through (section 7.2).
-    if (!current->mtu_ok()
-        || !co_await with_deadline(
-            expires,
-            http::datagram_access::wait_payload_size(current->connect_stream(), ip_wire::minimum_mtu + 1)
-        ))
+    // Over QUIC DATAGRAM frames, wait until path MTU discovery lets 1280-byte packets through (section 7.2). A tunnel
+    // that ended before or meanwhile (a malformed capsule, a reset, the end of the response) is returned as it is,
+    // as over HTTP/2: its calls report how it ended.
+    if (!current->ended
+        && (!current->mtu_ok()
+            || !co_await with_deadline(
+                expires,
+                http::datagram_access::wait_payload_size(current->connect_stream(), ip_wire::minimum_mtu + 1)
+            ))
+        && !current->ended)
     {
         throw std::system_error(
             std::make_error_code(std::errc::message_size),
             "CONNECT-IP path cannot carry 1280-byte packets"
         );
+    }
+    if (current->ended)
+    {
+        // Resets the request stream if it is still open (H3_MESSAGE_ERROR after a malformed capsule).
+        current->connect_stream().close();
     }
     co_return result;
 }

@@ -2802,7 +2802,16 @@ static task<void> drive_pool_impl(
                 }
                 if (stream.job->abandoned && !stream.job->done)
                 {
-                    state.reset(id, wire::request_cancelled, "HTTP/3 request cancelled");
+                    // A tunnel that a malformed capsule failed outside on_data (one the connection held for it, say)
+                    // resets its stream as on_data does.
+                    if (stream.flow && stream.flow->datagrams && stream.flow->datagrams->failure)
+                    {
+                        state.reset(id, wire::message_error, "HTTP/3 malformed capsule");
+                    }
+                    else
+                    {
+                        state.reset(id, wire::request_cancelled, "HTTP/3 request cancelled");
+                    }
                     progress = true;
                 }
             }

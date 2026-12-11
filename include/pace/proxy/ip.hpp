@@ -128,12 +128,15 @@ public:
     task<ip_send_result> send(std::span<const std::byte> packet);
     /// The next valid packet from the peer, or empty at the end of the tunnel. Capsules that arrive meanwhile update
     /// the assignments and routes. Up to 16 received packets wait; later ones are dropped and counted. A malformed
-    /// capsule ends the tunnel and throws http::protocol_error, from this call and every later one, even when the
-    /// connection read the capsule before the call.
+    /// capsule ends the tunnel, drops the packets still waiting and throws http::protocol_error, from this call and
+    /// every later one, even when the connection read the capsule before the call. On an HTTP/3 proxy the reset of the
+    /// request stream also cancels the connect_ip() handler, so a call there throws operation_canceled unless it is
+    /// shielded (pace::shield).
     task<std::optional<std::vector<std::byte>>> receive();
     /// Waits until the peer next changes the configuration (ADDRESS_ASSIGN, ADDRESS_REQUEST or ROUTE_ADVERTISEMENT
     /// arrives); packets that arrive meanwhile wait for receive(). Throws http::protocol_error when a malformed capsule
-    /// ended the tunnel, and std::system_error(connection_aborted) when it otherwise ends first.
+    /// ended the tunnel (see receive() for an HTTP/3 proxy), and std::system_error(connection_aborted) when it
+    /// otherwise ends first.
     task<void> wait_for_configuration();
 
     /// Assigns `addresses` to the peer (ADDRESS_ASSIGN), replacing earlier assignments. Throws std::invalid_argument,

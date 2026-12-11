@@ -303,7 +303,12 @@
   check every packet against assignments, routes and the request's scope (on the proxy, the client's own routes and
   assignments count only when `approve_client_routes` or `approve_client_addresses` approves them), answer refused packets with ICMP, and
   need a 1280-byte MTU over QUIC. A malformed capsule ends the tunnel: `receive()` and `wait_for_configuration()`
-  then throw `http::protocol_error` at every call, also when the connection read the capsule before the call. Request
+  then throw `http::protocol_error` at every call, also when the connection read the capsule before the call (on an
+  HTTP/3 proxy the stream reset cancels the handler: shield its calls to see the cause). `chain::connect_ip` returns a
+  tunnel that the proxy ended right after its 2xx response, by a malformed capsule, a reset or the end of the stream,
+  on every HTTP version; it throws `std::system_error` for connection, TLS and response failures, `reply::denied` for
+  other statuses and `message_size` for a QUIC path that cannot carry 1280-byte packets. `ip_tunnel::close()` also
+  releases the stream and the client's connection after the tunnel ended. Request
   IDs go up to 2^62 - 1, the largest variable-length integer: `request_addresses()` and `assign()` refuse a batch with
   a larger one with `std::invalid_argument` and change nothing. Servers deny requests without `authenticate` or
   `authorize`. `proxy::chain` gains `connect_ip_path`.

@@ -75,8 +75,12 @@ A malformed capsule ends the tunnel: a truncated entry, a version other than 4 o
 or with host bits set, an `ADDRESS_REQUEST` without entries or with an ID of 0 or used before, routes out of order or
 overlapping, or more than 256 entries. On HTTP/3 the request stream is reset with `H3_MESSAGE_ERROR`. `receive()` and
 `wait_for_configuration()` then throw `http::protocol_error`, at that call and every later one, even when the
-connection read the capsule before the call; `send()`, `assign()`, `request_addresses()` and `advertise()` throw
-`std::system_error(connection_aborted)` as at any end of the tunnel.
+connection read the capsule before the call, and packets not yet received are dropped; `send()`, `assign()`,
+`request_addresses()` and `advertise()` throw `std::system_error(connection_aborted)` as at any end of the tunnel. On
+an HTTP/3 proxy the stream reset also cancels the handler, so its calls throw `operation_canceled` instead; wrap them
+in `pace::shield` to see the cause. A tunnel that ends right after the proxy's 2xx response, by a malformed capsule, a
+reset or the end of the stream, is still returned by `chain::connect_ip`, over every HTTP version, and its calls report
+the end.
 
 ### MTU
 

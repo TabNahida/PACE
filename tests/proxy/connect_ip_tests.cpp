@@ -1144,6 +1144,177 @@ TEST_CASE("CONNECT-IP reports a malformed capsule at every call after it, over H
 }
 #endif
 
+#if defined(PACE_HAS_HTTP3) || (defined(PACE_HAS_HTTP2) && defined(PACE_HAS_TLS))
+namespace
+{
+// How the proxy of setup_end_proxy() ends a tunnel right after its 2xx response.
+enum class setup_end
+{
+    malformed_capsule,
+    oversized_datagram,
+    reset,
+    finish
+};
+
+http::router setup_end_proxy(const setup_end& mode)
+{
+    http::router routes;
+    routes.mount(
+        "/.well-known/masque/ip",
+        [&mode](http::request, http::body_reader&, http::body_writer& writer) -> task<void>
+        {
+            const auto how = mode;
+            http::response head{};
+            head.headers.push_back({"Capsule-Protocol", "?1"});
+            auto tunnel = co_await writer.accept_tunnel(std::move(head));
+            if (how == setup_end::reset)
+            {
+                tunnel.close();
+                co_return;
+            }
+            if (how == setup_end::finish)
+            {
+                co_await tunnel.shutdown_write();
+            }
+            else
+            {
+                std::string bytes = empty_address_request();
+                if (how == setup_end::oversized_datagram)
+                {
+                    // A DATAGRAM capsule longer than any HTTP Datagram.
+                    bytes.clear();
+                    http::append_varint(bytes, http::datagram_capsule);
+                    http::append_varint(bytes, std::uint64_t{1} << 32);
+                    bytes.append("data");
+                }
+                co_await tunnel.write_all(as_bytes(bytes));
+            }
+            std::array<std::byte, 32> buffer{};
+            while (true)
+            {
+                auto read = co_await as_result(tunnel.read_some(buffer));
+                if (!read || !read.value())
+                {
+                    break;
+                }
+            }
+        }
+    );
+    return routes;
+}
+
+// connect_ip() returns a tunnel that ended during its setup, as it does over HTTP/2, rather than failing the MTU check;
+// its calls report how it ended and none waits for ever.
+task<void> check_setup_ends(proxy::chain& route, setup_end& mode)
+{
+    for (const auto how : {setup_end::malformed_capsule, setup_end::oversized_datagram})
+    {
+        mode = how;
+        auto tunnel = co_await route.connect_ip();
+        auto receive = tunnel.receive();
+        const auto received = co_await failure_of(std::move(receive));
+        CHECK(received == std::errc::protocol_error);
+        CHECK_FALSE(tunnel.is_open());
+        auto wait = tunnel.wait_for_configuration();
+        const auto waited = co_await failure_of(std::move(wait));
+        CHECK(waited == std::errc::protocol_error);
+        tunnel.close();
+    }
+
+    mode = setup_end::finish;
+    auto finished = co_await route.connect_ip();
+    auto finished_receive = finished.receive();
+    const auto end = co_await as_result(std::move(finished_receive));
+    CHECK((end && !end.value().has_value()));
+    auto finished_wait = finished.wait_for_configuration();
+    const auto finished_waited = co_await failure_of(std::move(finished_wait));
+    CHECK(finished_waited == std::errc::connection_aborted);
+    CHECK_FALSE(finished.is_open());
+    finished.close();
+
+    // A reset can overtake the response; if it does not, the tunnel it ended still answers every call.
+    mode = setup_end::reset;
+    auto reset_connect = route.connect_ip();
+    auto reset = co_await as_result(std::move(reset_connect));
+    if (!reset)
+    {
+        CHECK(reset.error() != std::errc::message_size);
+        co_return;
+    }
+    auto& reset_tunnel = reset.value();
+    auto reset_receive = reset_tunnel.receive();
+    const auto reset_end = co_await as_result(std::move(reset_receive));
+    CHECK_FALSE((reset_end && reset_end.value().has_value()));
+    auto reset_wait = reset_tunnel.wait_for_configuration();
+    const auto reset_waited = co_await failure_of(std::move(reset_wait));
+    CHECK(reset_waited);
+    CHECK_FALSE(reset_tunnel.is_open());
+    reset_tunnel.close();
+}
+} // namespace
+#endif
+
+#ifdef PACE_HAS_HTTP3
+TEST_CASE("CONNECT-IP over HTTP/3 returns a tunnel that ended right after its response")
+{
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            quic_configs config;
+            quic::listener listener(io, {"127.0.0.1", 0}, config.server);
+            proxy::chain route({"masque://127.0.0.1:" + std::to_string(listener.local_endpoint().port)});
+            route.quic_trust = &config.client;
+            setup_end mode = setup_end::finish;
+            const auto routes = setup_end_proxy(mode);
+            co_await with_task_group(
+                {.deadline = deadline::after(10s)},
+                [&](task_group& group) -> task<void>
+                {
+                    (void)group.spawn([&] { return http3::serve(listener, routes); });
+                    co_await check_setup_ends(route, mode);
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
+#endif
+
+#if defined(PACE_HAS_HTTP2) && defined(PACE_HAS_TLS)
+TEST_CASE("CONNECT-IP over HTTP/2 returns a tunnel that ended right after its response")
+{
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            auto listener = tcp::listen(io, {"127.0.0.1", 0});
+            const auto certs = test::certificates();
+            tls::config security,
+                trust{.trust = std::make_shared<pace::crypto::trust_store>(pace::crypto::trust_roots::none)};
+            pace::tls::use_certificate_chain(
+                security,
+                (certs / "localhost.pem").string(),
+                (certs / "localhost-key.pem").string()
+            );
+            security.alpn = {"h2"};
+            pace::tls::load_verify_file(trust, (certs / "ca.pem").string());
+            proxy::chain route({"https://127.0.0.1:" + std::to_string(listener.local_endpoint().port)});
+            route.trust = &trust;
+            setup_end mode = setup_end::finish;
+            const auto routes = setup_end_proxy(mode);
+            co_await with_task_group(
+                {.deadline = deadline::after(10s)},
+                [&](task_group& group) -> task<void>
+                {
+                    (void)group.spawn([&] { return http2::serve(listener, security, routes); });
+                    co_await check_setup_ends(route, mode);
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
+#endif
+
 TEST_CASE("CONNECT-IP capsules refuse IDs that do not fit in a variable-length integer")
 {
     namespace wire = proxy::ip_wire;
