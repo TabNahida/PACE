@@ -496,6 +496,9 @@ struct ip_tunnel::state : std::enable_shared_from_this<ip_tunnel::state>
     std::set<std::uint64_t> peer_request_ids, own_request_ids;
     std::deque<std::vector<std::byte>> held;
     channel<bool> configuration;
+    // The malformed capsule that ended the tunnel: receive() and wait_for_configuration() report it at every call
+    // after the end, whichever transport parsed the capsule and whenever it did.
+    std::exception_ptr failure;
     std::uint64_t dropped = 0, rejected = 0, version = 0;
     clock::time_point last_activity = clock::now();
     clock::time_point icmp_window{};
@@ -507,14 +510,21 @@ struct ip_tunnel::state : std::enable_shared_from_this<ip_tunnel::state>
     {
         inbox = &incoming;
         const std::weak_ptr<state> self = shared_from_this();
-        incoming.on_finish = [self]
+        // The inbox calls this from its own finish(), after recording the capsule error that ended it, if any.
+        incoming.on_finish = [self, &incoming]
         {
             if (const auto current = self.lock())
             {
-                current->finish();
+                current->finish(incoming.failure);
             }
         };
         http::datagram_access::observe(incoming, ip_wire::capsule, observer());
+        // The connection may have ended the tunnel before this end observed it.
+        if (incoming.ended)
+        {
+            incoming.on_finish = {};
+            finish(incoming.failure);
+        }
     }
 
     void install_stream()
@@ -534,10 +544,39 @@ struct ip_tunnel::state : std::enable_shared_from_this<ip_tunnel::state>
         };
     }
 
-    void finish() noexcept
+    // The first end is the one reported: a malformed capsule after close() does not replace it.
+    void finish(std::exception_ptr error = {}) noexcept
     {
+        if (!ended)
+        {
+            failure = std::move(error);
+        }
         ended = true;
         configuration.close();
+    }
+
+    // At the end of the tunnel, the malformed capsule that ended it.
+    void check_failure() const
+    {
+        if (failure)
+        {
+            std::rethrow_exception(failure);
+        }
+    }
+
+    // The next datagram, or an observed capsule on the Capsule Protocol path. A malformed capsule found here ends the
+    // tunnel as one the HTTP/3 connection finds does.
+    task<http::datagram_access::received> next_event()
+    {
+        try
+        {
+            co_return co_await http::datagram_access::receive_any(connect_stream());
+        }
+        catch (const http::protocol_error&)
+        {
+            finish(std::current_exception());
+            throw;
+        }
     }
 
     // A malformed capsule fails the tunnel (RFC 9484 section 4.7; RFC 9297 section 3.3).
@@ -880,12 +919,14 @@ task<std::optional<std::vector<std::byte>>> ip_tunnel::receive()
         }
         if (current->ended)
         {
+            current->check_failure();
             co_return std::nullopt;
         }
-        auto next = co_await http::datagram_access::receive_any(current->connect_stream());
+        auto next = co_await current->next_event();
         if (next.ended)
         {
             current->finish();
+            current->check_failure();
             co_return std::nullopt;
         }
         if (!next.datagram)
@@ -907,6 +948,7 @@ task<void> ip_tunnel::wait_for_configuration()
     {
         if (current->ended)
         {
+            current->check_failure();
             tunnel_ended();
         }
         if (current->inbox)
@@ -914,10 +956,11 @@ task<void> ip_tunnel::wait_for_configuration()
             (void)co_await current->configuration.receive();
             continue;
         }
-        auto next = co_await http::datagram_access::receive_any(current->connect_stream());
+        auto next = co_await current->next_event();
         if (next.ended)
         {
             current->finish();
+            current->check_failure();
             tunnel_ended();
         }
         if (!next.datagram)

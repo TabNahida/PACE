@@ -905,3 +905,241 @@ TEST_CASE("CONNECT-IP proxies ignore a client's own assignments and routes unles
     );
 }
 #endif
+
+#if defined(PACE_HAS_HTTP3) || (defined(PACE_HAS_HTTP2) && defined(PACE_HAS_TLS))
+namespace
+{
+// The error a task fails with, or none: a named coroutine rather than CHECK_THROWS around a co_await, which MSVC and
+// GCC 13 cannot compile inside a coroutine lambda.
+template <class T>
+task<std::error_code> failure_of(task<T> work)
+{
+    auto outcome = co_await as_result(std::move(work));
+    co_return outcome ? std::error_code{} : outcome.error();
+}
+
+// An ADDRESS_REQUEST capsule without entries: malformed (RFC 9484 section 4.7.2).
+std::string empty_address_request()
+{
+    std::string capsule;
+    http::append_varint(capsule, proxy::ip_wire::address_request);
+    http::append_varint(capsule, 0);
+    return capsule;
+}
+
+// A proxy route that accepts a CONNECT-IP tunnel and, at each signal on `ready`, sends an ADDRESS_REQUEST without
+// entries.
+http::router malformed_capsule_proxy(pace::channel<bool>& ready)
+{
+    http::router routes;
+    routes.mount(
+        "/.well-known/masque/ip",
+        [&ready](http::request, http::body_reader&, http::body_writer& writer) -> task<void>
+        {
+            http::response head{};
+            head.headers.push_back({"Capsule-Protocol", "?1"});
+            auto tunnel = co_await writer.accept_tunnel(std::move(head));
+            (void)co_await ready.receive();
+            const auto invalid = empty_address_request();
+            co_await tunnel.write_all(as_bytes(invalid));
+            std::array<std::byte, 32> buffer{};
+            (void)co_await as_result(tunnel.read_some(buffer));
+        }
+    );
+    return routes;
+}
+
+task<void> release_later(io_context& io, pace::channel<bool>& ready)
+{
+    co_await io.sleep_for(50ms);
+    (void)ready.try_send(true);
+}
+
+// Every call reports the malformed capsule that ended a tunnel, whether it arrived before the call or during it. Over
+// HTTP/3 the connection reads capsules as they arrive (`read_by_connection`); over HTTP/2 the tunnel's own calls do.
+task<void> check_malformed_end(io_context& io, proxy::chain& route, pace::channel<bool>& ready, bool read_by_connection)
+{
+    const auto packet = ipv4_packet(v4(192, 0, 2, 2), v4(198, 51, 100, 7));
+    auto late = co_await route.connect_ip();
+    CHECK(late.is_open());
+    (void)ready.try_send(true);
+    if (read_by_connection)
+    {
+        while (late.is_open())
+        {
+            co_await io.sleep_for(5ms);
+        }
+    }
+    else
+    {
+        co_await io.sleep_for(50ms);
+    }
+    auto first_receive = late.receive();
+    const auto first = co_await failure_of(std::move(first_receive));
+    CHECK(first == std::errc::protocol_error);
+    CHECK_FALSE(late.is_open());
+    CHECK(late.max_packet_size() == 0);
+    auto second_receive = late.receive();
+    const auto second = co_await failure_of(std::move(second_receive));
+    CHECK(second == std::errc::protocol_error);
+    auto late_wait = late.wait_for_configuration();
+    const auto waited = co_await failure_of(std::move(late_wait));
+    CHECK(waited == std::errc::protocol_error);
+    auto late_send = late.send(packet);
+    const auto sent = co_await failure_of(std::move(late_send));
+    CHECK(sent == std::errc::connection_aborted);
+
+    // The capsule arrives while receive() waits.
+    auto pending = co_await route.connect_ip();
+    co_await with_task_group(
+        [&](task_group& group) -> task<void>
+        {
+            (void)group.spawn(release_later(io, ready));
+            auto receive = pending.receive();
+            const auto during = co_await failure_of(std::move(receive));
+            CHECK(during == std::errc::protocol_error);
+        }
+    );
+    auto pending_again = pending.receive();
+    const auto again = co_await failure_of(std::move(pending_again));
+    CHECK(again == std::errc::protocol_error);
+
+    // The capsule arrives while wait_for_configuration() waits.
+    auto configuring = co_await route.connect_ip();
+    co_await with_task_group(
+        [&](task_group& group) -> task<void>
+        {
+            (void)group.spawn(release_later(io, ready));
+            auto wait = configuring.wait_for_configuration();
+            const auto during = co_await failure_of(std::move(wait));
+            CHECK(during == std::errc::protocol_error);
+        }
+    );
+    auto configuring_receive = configuring.receive();
+    const auto received = co_await failure_of(std::move(configuring_receive));
+    CHECK(received == std::errc::protocol_error);
+}
+} // namespace
+#endif
+
+#ifdef PACE_HAS_HTTP3
+TEST_CASE("CONNECT-IP reports a malformed capsule at every call after it, over HTTP/3")
+{
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            quic_configs config;
+            quic::listener listener(io, {"127.0.0.1", 0}, config.server);
+            proxy::chain route({"masque://127.0.0.1:" + std::to_string(listener.local_endpoint().port)});
+            route.quic_trust = &config.client;
+            pace::channel<bool> ready(io, 1);
+            const auto routes = malformed_capsule_proxy(ready);
+            co_await with_task_group(
+                {.deadline = deadline::after(10s)},
+                [&](task_group& group) -> task<void>
+                {
+                    (void)group.spawn([&] { return http3::serve(listener, routes); });
+                    co_await check_malformed_end(io, route, ready, true);
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
+
+namespace
+{
+task<void> wait_for_cancellation(io_context& io)
+{
+    co_await io.sleep_for(1min);
+}
+} // namespace
+
+TEST_CASE("CONNECT-IP proxies report a malformed capsule that arrived before the call")
+{
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            quic_configs config;
+            quic::listener listener(io, {"127.0.0.1", 0}, config.server);
+            proxy::connect_ip_options options;
+            options.authorize = [](const proxy::ip_access_request&) { return true; };
+            std::error_code received, waited;
+            bool closed_first = false, handled = false;
+            options.handle = [&](proxy::ip_tunnel& tunnel) -> task<void>
+            {
+                // The reset of the request stream cancels the handler; shielded, its calls still report why the
+                // tunnel ended.
+                auto idle = wait_for_cancellation(this_context());
+                (void)co_await as_result(std::move(idle));
+                closed_first = !tunnel.is_open();
+                auto receive = shield(failure_of(tunnel.receive()));
+                received = co_await std::move(receive);
+                auto wait = shield(failure_of(tunnel.wait_for_configuration()));
+                waited = co_await std::move(wait);
+                handled = true;
+            };
+            http::router routes;
+            routes.mount("/.well-known/masque/ip", proxy::connect_ip(std::move(options)));
+            co_await with_task_group(
+                {.deadline = deadline::after(10s)},
+                [&](task_group& group) -> task<void>
+                {
+                    (void)group.spawn([&] { return http3::serve(listener, routes); });
+                    auto transport = co_await quic::connect(io, config.client, listener.local_endpoint(), "localhost");
+                    http3::connection client(std::move(transport), "localhost");
+                    auto request = connect_ip_request("/.well-known/masque/ip/*/*/");
+                    auto tunnel = co_await client.open_tunnel(std::move(request));
+                    const auto invalid = empty_address_request();
+                    co_await tunnel.write_all(as_bytes(invalid));
+                    while (!handled)
+                    {
+                        co_await io.sleep_for(5ms);
+                    }
+                    CHECK(closed_first);
+                    CHECK(received == std::errc::protocol_error);
+                    CHECK(waited == std::errc::protocol_error);
+                    tunnel.close();
+                    co_await client.close_gracefully();
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
+#endif
+
+#if defined(PACE_HAS_HTTP2) && defined(PACE_HAS_TLS)
+TEST_CASE("CONNECT-IP reports a malformed capsule at every call after it, over HTTP/2")
+{
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            auto listener = tcp::listen(io, {"127.0.0.1", 0});
+            const auto certs = test::certificates();
+            tls::config security,
+                trust{.trust = std::make_shared<pace::crypto::trust_store>(pace::crypto::trust_roots::none)};
+            pace::tls::use_certificate_chain(
+                security,
+                (certs / "localhost.pem").string(),
+                (certs / "localhost-key.pem").string()
+            );
+            security.alpn = {"h2"};
+            pace::tls::load_verify_file(trust, (certs / "ca.pem").string());
+            proxy::chain route({"https://127.0.0.1:" + std::to_string(listener.local_endpoint().port)});
+            route.trust = &trust;
+            pace::channel<bool> ready(io, 1);
+            const auto routes = malformed_capsule_proxy(ready);
+            co_await with_task_group(
+                {.deadline = deadline::after(10s)},
+                [&](task_group& group) -> task<void>
+                {
+                    (void)group.spawn([&] { return http2::serve(listener, security, routes); });
+                    co_await check_malformed_end(io, route, ready, false);
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
+#endif

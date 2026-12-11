@@ -73,7 +73,10 @@ to the application, which is the router.
 
 A malformed capsule ends the tunnel: a truncated entry, a version other than 4 or 6, a prefix longer than the address
 or with host bits set, an `ADDRESS_REQUEST` without entries or with an ID of 0 or used before, routes out of order or
-overlapping, or more than 256 entries. On HTTP/3 the request stream is reset with `H3_MESSAGE_ERROR`.
+overlapping, or more than 256 entries. On HTTP/3 the request stream is reset with `H3_MESSAGE_ERROR`. `receive()` and
+`wait_for_configuration()` then throw `http::protocol_error`, at that call and every later one, even when the
+connection read the capsule before the call; `send()`, `assign()`, `request_addresses()` and `advertise()` throw
+`std::system_error(connection_aborted)` as at any end of the tunnel.
 
 ### MTU
 

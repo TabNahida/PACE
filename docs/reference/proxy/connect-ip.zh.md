@@ -1,4 +1,4 @@
-<!-- source-hash: 7a46691885fa -->
+<!-- source-hash: 2d485d02d136 -->
 # CONNECT-IP
 
 [English](connect-ip.md) · [代理参考](README.zh.md) · [TUN 设备](../../guides/tun-devices.zh.md)
@@ -66,7 +66,10 @@ ICMPv4 代码 13）、无路由（代码 0）或超出范围（ICMPv6 代码 1�
 处理。
 
 格式错误的胶囊会结束隧道：条目截断、版本不是 4 或 6、前缀比地址长或设置了主机位、没有条目或 ID 为 0 或重复使用的
-`ADDRESS_REQUEST`、顺序错误或重叠的路由，或超过 256 个条目。在 HTTP/3 上请求流以 `H3_MESSAGE_ERROR` 重置。
+`ADDRESS_REQUEST`、顺序错误或重叠的路由，或超过 256 个条目。在 HTTP/3 上请求流以 `H3_MESSAGE_ERROR` 重置。此后
+`receive()` 和 `wait_for_configuration()` 抛出 `http::protocol_error`，发现胶囊的那次调用和之后的每次调用都如此，即使连接在
+调用之前已读到该胶囊；`send()`、`assign()`、`request_addresses()` 和 `advertise()` 与隧道其他方式结束时一样抛出
+`std::system_error(connection_aborted)`。
 
 ### MTU
 
