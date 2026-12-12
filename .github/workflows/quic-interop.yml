@@ -92,3 +92,26 @@ jobs:
             qir-result/result.json
             qir-result/logs/*/*/output.txt
           if-no-files-found: error
+  summary:
+    name: QUIC interop results
+    needs: interop
+    if: always() && !cancelled()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          # Each pair has a result.json, so keep the per-artifact directories.
+          pattern: qir-*-pace-*
+          path: reports
+      - name: Show all verdicts, including unsupported cases and missing results
+        if: always() && !cancelled()
+        run: |
+          python3 tests/interop/quic/report.py reports \
+            --suite "${{ github.event_name == 'workflow_dispatch' && 'full' || 'http3' }}" \
+            --revision "$GITHUB_SHA" --run "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash

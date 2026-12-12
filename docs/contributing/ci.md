@@ -10,8 +10,7 @@ Published performance measurements come from local Linux.
 
 ## Workflows
 
-The workflows live in `.github/workflows/`. Every workflow except the measurement ones runs on pushes to `main`
-and on pull requests, and can be started by hand.
+The workflows live in `.github/workflows/`. The table lists their main triggers. QUIC group controls run on request.
 
 | Workflow | File | Checks |
 |---|---|---|
@@ -24,7 +23,9 @@ and on pull requests, and can be started by hand.
 | Documentation | `docs.yml` | Translations, structure, links, reference coverage and README figures checked; site built with `mkdocs build --strict` and published to GitHub Pages from `main` once Pages is enabled |
 | Fuzz | `fuzz.yml` | libFuzzer on protocol parsers; seed corpus replay on Linux, macOS and Windows |
 | Interop | `interop.yml` | curl, `openssl s_client` and h2spec against PACE servers; BoGo and tlsfuzzer TLS conformance |
-| QUIC interop matrix | `quic-interop.yml` | Manual run of 22 upstream cases with PACE in both roles against five pinned endpoints. Each job archives its runner JSON and case logs. |
+| QUIC interop matrix | `quic-interop.yml` | Six HTTP/3 checks on main pushes and PRs. Manual runs cover 220 cases. See the job summary for verdicts |
+| QUIC interop controls | `quic-interop-controls.yml` | Manual cross-checks for migration, rebinding and 0-RTT across multiple peers |
+| Package installation | `package.yml` | Default C++20 package, C++23 application using that package, explicit C++23 build and named modules |
 | Benchmark baseline | `baseline.yml` | Manual: every benchmark suite for one revision, raw results as artifacts |
 | Network and runtime performance | `network-performance.yml`, `runtime-performance.yml` | Manual or on measurement branches: paired comparisons on hosted runners |
 
@@ -174,6 +175,35 @@ enabled tests, including the cross-translation-unit ABI test.
 it: curl over HTTP/1.1, HTTPS, h2c and h2, `openssl s_client`, and h2spec 2.6.0. h2spec runs in strict mode.
 `tests/interop/peers.json` pins external peers. The HTTP/3 curl peer builds its own nghttp3, and the HTTP/2 job runs
 h2load and nghttpx.
+
+### QUIC Interop Runner
+
+PACE runs the [upstream QUIC Interop Runner](https://github.com/quic-interop/quic-interop-runner)
+in its own [GitHub Actions workflow](https://github.com/TabNahida/PACE/actions/workflows/quic-interop.yml).
+`tests/interop/peers.json` pins the runner revision and the simulator and peer images.
+Each run builds the PACE endpoint from the commit under test.
+
+- On pushes to `main` and pull requests, PACE exchanges HTTP/3 requests with quic-go, ngtcp2 and quiche
+  in both roles, for six checks.
+- Selecting **Run workflow** adds MsQuic and picoquic and runs 22 functional cases in each direction,
+  for 220 checks. This suite does not measure throughput.
+
+The job summary groups verdicts by test and peer. Each cell shows the PACE client first and the PACE server
+second. Pair jobs require every case to pass, so an unsupported verdict also makes the job red. The report
+counts failures, unsupported cases and missing or invalid results separately. A failed pair alone cannot
+identify the source of a failure. The separate `quic-interop-controls.yml` workflow tests multiple peers
+against one another and leaves the pairwise verdicts intact.
+
+The [full matrix from 2026-12-12](https://github.com/TabNahida/PACE/blob/main/tests/interop/quic/results/2026-12-12-ci.md)
+links to the tested commit and run. To reproduce a report from the repository root, substitute the run ID,
+commit and attempt below. Use `--suite http3` for a regular push or PR run.
+
+```sh
+run=48999104450
+sha=d3995923c2d72e8fb402861890f20286ef0402aa
+gh run download "$run" -R TabNahida/PACE -p 'qir-*-pace-*' -D "build/qir-$run"
+python3 tests/interop/quic/report.py "build/qir-$run" --suite full --revision "$sha" --run "$run" --attempt 1
+```
 
 ### TLS conformance
 
