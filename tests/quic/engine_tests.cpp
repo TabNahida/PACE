@@ -570,16 +570,22 @@ TEST_CASE("native DATAGRAM negotiates directional limits and preserves message b
     settings config;
     config.server_transport.max_datagram_frame_size = 700;
     config.client_transport.max_datagram_frame_size = 32;
+    // An advertised value wins over both a smaller and a larger assumption.
+    config.client_transport.assume_peer_max_datagram_frame_size = 16;
+    config.server_transport.assume_peer_max_datagram_frame_size = 1200;
     network_log::clear(false);
     pace::run(
         [&](pace::io_context& io) -> pace::task<void>
         {
             quic::basic_listener<policies> server(io, {"127.0.0.1", 0}, config.server, config.server_transport);
             quic::basic_connection<policies> client(io, config.client, config.client_transport);
+            CHECK(quic::detail::driver::max_send_datagram_size(client) == 0);
             co_await client.connect(server.local_endpoint(), "localhost");
             auto peer = co_await server.accept();
             REQUIRE(client.max_datagram_size() == 699);
             REQUIRE(peer.max_datagram_size() == 31);
+            CHECK(quic::detail::driver::max_send_datagram_size(client) == 699);
+            CHECK(quic::detail::driver::max_send_datagram_size(peer) == 31);
             std::vector<std::byte> data(700, std::byte{0xc7});
             CHECK_THROWS_AS(client.send_datagram(data), std::system_error);
             data.pop_back();
@@ -634,11 +640,61 @@ TEST_CASE("native DATAGRAM can be disabled independently in one direction")
             co_await client.connect(server.local_endpoint(), "localhost");
             auto peer = co_await server.accept();
             CHECK(client.max_datagram_size() == 0);
+            CHECK(quic::detail::driver::max_send_datagram_size(client) == 0);
             CHECK_THROWS_AS(client.send_datagram({}), std::system_error);
             peer.send_datagram({});
             CHECK((co_await client.receive_datagram()).empty());
         }
     );
+}
+
+TEST_CASE("native QUIC can assume a missing peer DATAGRAM limit for sending only")
+{
+    using quic::detail::driver;
+    settings config;
+    config.client_transport.max_datagram_frame_size = 0;
+    config.server_transport.max_datagram_frame_size = 32;
+    SUBCASE("the assumed frame limit includes the type byte")
+    {
+        config.server_transport.assume_peer_max_datagram_frame_size = 1200;
+    }
+    SUBCASE("the path MTU and peer UDP limit still apply")
+    {
+        config.server_transport.assume_peer_max_datagram_frame_size = 65527;
+    }
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            quic::listener server(io, {"127.0.0.1", 0}, config.server, config.server_transport);
+            quic::connection client(io, config.client, config.client_transport);
+            co_await client.connect(server.local_endpoint(), "localhost");
+            auto peer = co_await server.accept();
+            CHECK_FALSE(driver::datagrams_negotiated(peer));
+            CHECK(driver::max_receive_datagram_size(peer) == 31);
+            CHECK(client.max_datagram_size() == 31);
+            client.send_datagram(pace::as_bytes("request"));
+            CHECK(std::ranges::equal(co_await peer.receive_datagram(), pace::as_bytes("request")));
+
+            constexpr auto overhead = quic::detail::short_header_budget + 1;
+            const auto payload = config.server_transport.assume_peer_max_datagram_frame_size - 1;
+            CHECK(driver::max_send_datagram_size(peer) == std::min(payload, 65527 - overhead));
+            const auto limit = std::min(payload, peer.statistics().path_mtu - overhead);
+            REQUIRE(peer.max_datagram_size() == limit);
+            // PACE itself does not receive unadvertised DATAGRAMs. Check synchronous enqueue only.
+            buffer reply(limit + 1);
+            CHECK_THROWS_AS(peer.send_datagram(reply), std::system_error);
+            reply.pop_back();
+            peer.send_datagram(reply);
+        }
+    );
+}
+
+TEST_CASE("native QUIC rejects an assumed DATAGRAM frame limit above the UDP payload limit")
+{
+    pace::io_context io;
+    settings config;
+    config.client_transport.assume_peer_max_datagram_frame_size = 65528;
+    CHECK_THROWS_AS(quic::connection(io, config.client, config.client_transport), std::invalid_argument);
 }
 
 TEST_CASE("native endpoints negotiate versions, rotate CIDs and update keys under reordering")

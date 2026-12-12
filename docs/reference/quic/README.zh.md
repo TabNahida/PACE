@@ -1,4 +1,4 @@
-<!-- source-hash: e920e4ce132f -->
+<!-- source-hash: a5a368b702de -->
 # QUIC
 
 [English](README.md) · [参考](../README.zh.md)
@@ -96,11 +96,17 @@ CUBIC 和 NewReno 按实测的平滑 RTT 计算发送速率，计算时 RTT 的�
 
 连接分别协商两个方向的 RFC 9221 DATAGRAM。在连接或监听前，用
 `transport_options::max_datagram_frame_size` 设置可接收的帧大小（含帧头，默认 65,527 字节，0 表示关闭接收）。
-连接建立后，`max_datagram_size()` 返回可发送的最大载荷，对端未提供 DATAGRAM 时为 0。`send_datagram(bytes)` 将一条消息入队，
+连接建立后，`max_datagram_size()` 返回可发送的最大载荷，默认情况下，对端未声明 DATAGRAM 时为 0。`send_datagram(bytes)` 将一条消息入队，
 `co_await receive_datagram()` 返回一条拥有独立缓冲区的消息。发送遵循拥塞控制和速率限制，丢失后不重传。
 每个方向最多排队 128 条，接收队列满时丢弃新消息。`send_datagram` 抛出 `std::system_error`：超过 `max_datagram_size()`
-时为 `message_size`，发送队列满时为 `no_buffer_space`，对端未提供 DATAGRAM 时为 `operation_not_supported`。
+时为 `message_size`，发送队列满时为 `no_buffer_space`，没有可用的对端帧上限时为 `operation_not_supported`。
 本端关闭接收时，`receive_datagram()` 抛出 `operation_not_supported`。
+
+如果应用已通过其他方式确认对端能接收 QUIC DATAGRAM，但对端省略了 `max_datagram_frame_size`，
+可在创建监听器或连接之前设置 `options.assume_peer_max_datagram_frame_size = 1200;`（1.1.1 起可用）。
+该兼容选项默认关闭。收到对端传输参数后，仅在缺少该字段时才使用假定值。对端显式声明的值始终优先，包括 0。
+1200 字节包含帧头，应用载荷最多 1199 字节，当前路径 MTU 可能进一步降低此值。发送前请查询 `max_datagram_size()`。
+此选项不改变本端的接收上限，也不会开启 HTTP Datagrams。仅对已知兼容的对端使用，否则对端可能关闭连接。
 
 `connection::statistics()` 返回 RTT、拥塞窗口、在途字节数、发送速率（字节/秒）、已发送和已验证接收的受保护包数与字节数，以及判定丢失的包数。
 
@@ -666,6 +672,8 @@ struct transport_options
     std::optional<std::chrono::microseconds> min_ack_delay = std::chrono::milliseconds(1);
     bool request_ack_frequency = false;
     std::optional<std::chrono::milliseconds> keep_alive{};
+    // Added in 1.1.1.
+    std::size_t assume_peer_max_datagram_frame_size = 0;
 };
 ```
 
@@ -693,6 +701,7 @@ struct transport_options
 | `min_ack_delay` | `std::optional<std::chrono::microseconds>` | 1 ms | 通告的 `min_ack_delay`：对端据此可以要求本端更频繁或更稀疏地确认。空：不通告，对端发来 ACK_FREQUENCY 或 IMMEDIATE_ACK 即为 `PROTOCOL_VIOLATION`。须为正且至多 25 ms |
 | `request_ack_frequency` | `bool` | `false` | 拥塞窗口能容纳较多包时，请通告了 `min_ack_delay` 的对端降低确认频率，见[确认频率](#确认频率) |
 | `keep_alive` | `std::optional<std::chrono::milliseconds>` | 空：不保活 | 握手完成后，只要这么久没有收到对端的任何数据包就发送 PING，使空闲连接保持打开、其活动路径的 NAT 映射保持新鲜（多路径的其他路径不发送）。未得到回应的 PING 之后，直到收到数据包前不再发送新的 PING（由探测超时重传），因此对端消失时空闲超时仍会关闭连接。设置了空闲超时（取两端中较短者）时，PING 至少每半个空闲超时发送一次。须为正且至多一年 |
+| `assume_peer_max_datagram_frame_size` | `std::size_t` | 0 | 对端省略参数时假定的发送帧上限，含帧头。0 表示禁用，最大 65527 |
 
 ```cpp
 using namespace std::chrono_literals;
@@ -1359,7 +1368,7 @@ task<connection> connect(tls::config settings, udp::endpoint peer, std::string e
 | 连接、监听器或 context 已关闭或停止；取消 | `std::system_error`，`std::errc::operation_canceled` |
 | 对端关闭连接、空闲超时 | `std::system_error`，`std::errc::connection_aborted` |
 | TLS 或 QUIC 失败：证书不受信或不匹配、没有共同 ALPN、协议违规，或路径无法承载 1,200 字节的数据报 | `std::system_error`，`std::errc::protocol_error` |
-| 未协商 DATAGRAM、未协商多路径、对端禁止迁移、注入端口需要第二个套接字 | `std::system_error`，`std::errc::operation_not_supported` |
+| DATAGRAM 发送或接收未启用、未协商多路径、对端禁止迁移、注入端口需要第二个套接字 | `std::system_error`，`std::errc::operation_not_supported` |
 | DATAGRAM 超过 `max_datagram_size()` | `std::system_error`，`std::errc::message_size` |
 | DATAGRAM 发送队列已满 | `std::system_error`，`std::errc::no_buffer_space` |
 | 路径策略拒绝路径 | `std::system_error`，`std::errc::permission_denied` |

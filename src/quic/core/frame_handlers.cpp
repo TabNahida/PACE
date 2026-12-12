@@ -524,7 +524,7 @@ void connection_state::on_frame(frame_context&, const wire::handshake_done_frame
 template <bool tracing>
 void connection_state::on_frame(frame_context&, const wire::datagram_frame& frame)
 {
-    if (frame.size > local.max_datagram_frame_size)
+    if (frame.size > local.max_datagram_frame_size.value_or(0))
     {
         throw wire::error(10, "DATAGRAM exceeds advertised limit");
     }

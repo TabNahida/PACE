@@ -89,7 +89,7 @@ buffer parameters::encode() const
     number(out, 14, cid_limit);
     if (max_datagram_frame_size)
     {
-        number(out, 0x20, max_datagram_frame_size);
+        number(out, 0x20, *max_datagram_frame_size);
     }
     if (min_ack_delay)
     {

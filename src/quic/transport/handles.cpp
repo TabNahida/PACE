@@ -371,7 +371,7 @@ transport_statistics connection_base::statistics() const
 std::size_t connection_base::max_datagram_size() const
 {
     state_->check();
-    const auto limit = state_->remote.max_datagram_frame_size;
+    const auto limit = state_->peer_datagram_limit();
     // Reserve room for a maximum-length CID even if the peer rotates CIDs after enqueue.
     constexpr std::size_t overhead = short_header_budget + 1;
     return limit ? static_cast<std::size_t>(std::min<std::uint64_t>(state_->largest_send_mtu() - overhead, limit - 1))
@@ -380,13 +380,13 @@ std::size_t connection_base::max_datagram_size() const
 
 std::size_t connection_base::max_receive_datagram_size() const noexcept
 {
-    const auto limit = state_->local.max_datagram_frame_size;
+    const auto limit = state_->local.max_datagram_frame_size.value_or(0);
     return limit ? static_cast<std::size_t>(limit - 1) : 0;
 }
 
 std::size_t connection_base::max_send_datagram_size() const noexcept
 {
-    const auto limit = state_->remote.max_datagram_frame_size;
+    const auto limit = state_->peer_datagram_limit();
     return limit ? static_cast<std::size_t>(
                        std::min<std::uint64_t>(state_->remote.max_udp - short_header_budget - 1, limit - 1)
                    )
@@ -396,7 +396,7 @@ std::size_t connection_base::max_send_datagram_size() const noexcept
 void connection_base::send_datagram(std::span<const std::byte> data)
 {
     const auto max_size = max_datagram_size();
-    if (!state_->remote.max_datagram_frame_size)
+    if (!state_->peer_datagram_limit())
     {
         throw std::system_error(std::make_error_code(std::errc::operation_not_supported));
     }
@@ -418,7 +418,7 @@ void connection_base::send_datagram(std::span<const std::byte> data)
 
 bool connection_base::datagrams_negotiated() const noexcept
 {
-    return state_->local.max_datagram_frame_size && state_->remote.max_datagram_frame_size;
+    return state_->local.max_datagram_frame_size.value_or(0) && state_->remote.max_datagram_frame_size.value_or(0);
 }
 
 std::optional<std::vector<std::byte>> connection_base::try_receive_datagram()
@@ -436,7 +436,7 @@ task<std::vector<std::byte>> connection_base::receive_datagram()
 {
     auto state = state_;
     state->check();
-    if (!state->local.max_datagram_frame_size)
+    if (!state->local.max_datagram_frame_size.value_or(0))
     {
         throw std::system_error(std::make_error_code(std::errc::operation_not_supported));
     }
