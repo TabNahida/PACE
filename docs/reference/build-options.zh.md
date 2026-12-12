@@ -1,4 +1,4 @@
-<!-- source-hash: 4c314abd3108 -->
+<!-- source-hash: 41afebb79e87 -->
 # 构建选项
 
 [English](build-options.md) · [参考](README.zh.md)
@@ -102,7 +102,7 @@ xmake test -v
 | `--cxxstandard=cxx20/cxx23/cxxlatest` | `cxx20` | C++ 语言标准 |
 | `--modules=y/n` | `n` | 构建 C++ 命名模块（`pace_module`） |
 | `--sanitizers=y/n` | `n` | AddressSanitizer 与 UndefinedBehaviorSanitizer |
-| `--resource_profile=throughput/low-memory/low-power` | `throughput` | [每个 context 的默认资源档位](runtime/io-context.zh.md#资源档位)，创建时可覆盖 |
+| `--resource_profile=throughput/low-memory/low-power/balanced` | `throughput` | [每个 context 的默认资源档位](runtime/io-context.zh.md#资源档位)，创建时可覆盖 |
 | `--profiling=y/n` | `n` | 侵入式的按线程阶段计时，仅用于诊断 |
 | `--uring=y/n` | `n` | Linux io_uring 套接字后端（liburing） |
 | `--fuzz=none/libfuzzer/replay` | `none` | fuzz 目标 |

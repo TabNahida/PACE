@@ -10,6 +10,7 @@ xmake pace_profile_wakeups
 xmake run pace_profile_wakeups throughput
 xmake run pace_profile_wakeups low-memory
 xmake run pace_profile_wakeups low-power
+xmake run pace_profile_wakeups balanced
 ```
 
 Use the same build and I/O backend for every profile. Run multiple trials sequentially, rotating the order on

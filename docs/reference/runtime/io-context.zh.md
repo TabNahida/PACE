@@ -1,4 +1,4 @@
-<!-- source-hash: f3ca8ada595d -->
+<!-- source-hash: d0c451855107 -->
 # `pace::io_context`
 
 [English](io-context.md) · [运行时](README.zh.md)
@@ -55,19 +55,39 @@ int main()
 
 | 档位 | Xmake 取值 | 行为 |
 |:--|:--|:--|
-| `resource_profile::throughput` | `throughput`（默认） | 每个反应器的帧缓存最多留存 128 KiB，QUIC 原生批收路径每批最多使用八个接收槽。 |
-| `resource_profile::low_memory` | `low-memory` | 帧缓存上限降至 32 KiB，使用两个 64 KiB 接收槽，压缩小型 UDP 包的存储容量，明文 HTTP/2 连接共享读缓冲区。 |
-| `resource_profile::low_power` | `low-power` | 使用吞吐档预算。跨线程投递仅在反应器即将阻塞或已阻塞时唤醒轮询器。HTTP/1 最后一个写操作结束时取消发送超时检查。 |
+| `resource_profile::throughput` | `throughput`（默认） | 为持续流量保留最大的缓存和接收批次。 |
+| `resource_profile::balanced` | `balanced` | 保留吞吐档的帧缓存，限制大量连接和端口占用的存储，适合短间隔突发流量。 |
+| `resource_profile::low_memory` | `low-memory` | 尽量减少缓冲留存。反复突发时可能增加复制和分配次数。 |
+| `resource_profile::low_power` | `low-power` | 减少多余的跨线程通知，停止空闲 HTTP/1 发送检查，合并已排队的 DNS 写入。 |
 
-小型协程帧和符合条件的分配器节点共享缓存。启用 sanitizer 时禁用缓存。接收槽数量仅适用于 Linux QUIC 原生批收路径。
-单包和 multishot 接收仍使用各自的缓冲区。档位不改变应用的流控窗口。这里的上限只约束对应的缓冲区，进程总内存还取决于其他分配。
+| 资源 | throughput | balanced | low-memory | low-power |
+|:--|--:|--:|--:|--:|
+| 每个反应器的帧缓存 | 128 KiB | 128 KiB | 32 KiB | 128 KiB |
+| Linux QUIC 原生批收槽数，每槽 64 KiB | 8 | 4 | 2 | 8 |
+| 每端口已完成发送的 QUIC 包缓存数，每个最多 2 KiB | 64 | 32 | 8 | 64 |
+| HTTP/3 每个池的空闲节点上限，每连接四个池 | 16 | 8 | 2 | 16 |
+| UDP 可收缩报文长度占容量的最大比例 | 关闭 | 1/16 | 1/4 | 关闭 |
+| 明文 HTTP/2 的 64 KiB 读缓冲 | 每连接一份 | 共享 | 共享 | 每连接一份 |
+| TLS 完整复制输入后的记录缓冲 | 保留 | 归还 | 归还 | 保留 |
+| WebSocket 初始预读大小 | 8 KiB | 4 KiB | 2 KiB | 8 KiB |
+| WebSocket 收缩预读缓冲前的连续小数据帧数 | 16 | 4 | 1 | 16 |
+| DNS over TCP 单次写入最多合并的排队请求数 | 1 | 4 | 1 | 8 |
 
-`low_memory` 下，UDP 的 `receive` 和 `async_exchange` 在返回数据容量至少为 4 KiB 且报文长度不超过容量四分之一时，
-尝试缩减存储容量。这可能增加一次复制。原接收上限、截断标记和调用方提供的缓冲区保持不变。
-HTTP/2 的 TCP 驱动在每批同步读取结束后归还 64 KiB 读缓冲区，每个线程保留一个备用缓冲区。
-其他档位由每条连接各自保留。TLS 和隧道传输自行管理输入。
+小型协程帧和符合条件的分配器节点共享帧缓存。启用 sanitizer 时禁用缓存。
+QUIC 单包和 multishot 接收仍使用各自的缓冲区。空闲池预算不限制活跃流、待发包或流控窗口。
+进程总内存还取决于其他分配。
 
-`low_power` 下，新开始的 HTTP/1 写操作可能需要重新设置定时器。仍在发送的连接继续接受超时检查。
+UDP 的 `receive` 和 `async_exchange` 在容量至少 4 KiB 且报文长度不超过表中比例时尝试缩减存储容量。
+这可能增加一次复制。接收上限、截断标记和调用方提供的缓冲区保持不变。
+在均衡和低内存档下，HTTP/2 的 TCP 驱动在每批同步读取后归还读缓冲。
+TLS 的 `read_some` 将完整复制的记录缓冲交回工作线程复用。部分读取和借用视图保留所需存储，直到数据耗尽或下一次读取使视图失效。
+
+WebSocket 把加上 14 字节预留帧头后能装入初始缓冲区的数据帧计作小帧，不计控制帧。
+均衡和低内存档对发送缓冲也按相同的连续小帧数收缩。
+DNS 只合并已排队的请求，合并后的帧总长上限为 16 KiB，超过此值的单条查询独立发送。
+
+低功耗档仅在反应器即将阻塞或已阻塞时才因跨线程投递唤醒轮询器。
+最后一个 HTTP/1 写操作结束时取消发送检查，下次按需重新设置。仍在发送的连接继续接受超时检查。
 [档位基准](../../../benchmarks/components.md#resource-profiles)可测量内存、轮询次数和延迟。实际节能效果需在目标设备上单独测量。
 
 ### `io_context`
