@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.2 — 2026-12-12
+
+PACE 1.1.2 publishes the [QUIC Interop Runner results](tests/interop/quic/results/2026-12-12-ci.md)
+for five peers and adds a per-role matrix to GitHub Actions summaries. Package CI now builds and runs
+C++20 and C++23 applications against the same default C++20 package. The build guide explains when
+to set the optional `cxxstandard` override. The library implementation and public API are unchanged
+from 1.1.1.
+
 ## 1.1.1 — 2026-12-12
 
 PACE 1.1.1 adds an opt-in workaround for peers that accept QUIC DATAGRAMs but omit the transport parameter (#59).
