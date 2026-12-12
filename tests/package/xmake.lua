@@ -25,7 +25,7 @@ target("consumer")
     add_files("main.cpp")
     add_packages("pace")
     -- The checked-out commit and the releases from 1.0.0-rc.1 on have the frozen 1.0 API.
-    local frozen = version and (version:match("^1%.0%.0%-rc") or version:match("^[1-9]%d*%.%d+%.%d+$"))
+    local frozen = version and (version:match("^[1-9]%d*%.%d+%.%d+%-rc%.%d+$") or version:match("^[1-9]%d*%.%d+%.%d+$"))
     if os.getenv("PACE_PACKAGE_SOURCEDIR") or frozen then add_defines("PACE_PACKAGE_CURRENT") end
     if os.getenv("PACE_PACKAGE_SOURCEDIR") and (configs.tls or configs.quic or configs.http3) then
         before_build(function (target)
