@@ -15,7 +15,7 @@ for item in (os.getenv("PACE_PACKAGE_CONFIGS") or ""):gmatch("[^,]+") do
         configs[name] = value
     end
 end
--- Build the consumer with the standard the package was built with.
+-- The main consumer uses the package's language mode.
 set_languages(configs.cxxstandard or "cxx20")
 local version = os.getenv("PACE_PACKAGE_VERSION")
 add_requires(version and ("pace " .. version) or "pace", {configs = configs})
@@ -40,6 +40,16 @@ target("consumer")
         add_defines("PACE_PACKAGE_LEGACY_TLS")
     end
     if is_plat("windows") then add_cxxflags("/utf-8") end
+
+-- Compile the same header consumer as C++23 against the default C++20 package.
+if os.getenv("PACE_TEST_CXX23_CONSUMER") == "1" then
+    target("consumer_cxx23")
+        set_kind("binary")
+        set_languages("cxx23")
+        add_files("main.cpp")
+        add_defines("PACE_PACKAGE_CURRENT", "PACE_TEST_CXX23")
+        add_packages("pace")
+end
 
 if configs.modules then
     target("module_consumer")

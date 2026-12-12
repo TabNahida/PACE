@@ -1,4 +1,4 @@
-<!-- source-hash: d52554b379bc -->
+<!-- source-hash: 7fde2adc0c63 -->
 # 构建选项
 
 [English](build-options.md) · [参考](README.zh.md)
@@ -36,7 +36,7 @@ target("app")
 | `uring` | `false` | Linux io_uring 套接字后端 |
 | `modules` | `false` | C++ 命名模块 |
 | `profiling` | `false` | 侵入式的每线程阶段计时 |
-| `cxxstandard` | `"cxx20"` | `"cxx20"`、`"cxx23"` 或 `"cxxlatest"`；用与应用相同的标准构建 PACE |
+| `cxxstandard` | `"cxx20"` | 可选，指定编译 PACE 库本身的语言标准。可选值为 `"cxx20"`、`"cxx23"` 和 `"cxxlatest"` |
 
 `add_packages("pace")` 会提供 include 路径、`PACE_HAS_<MODULE>` 定义、按顺序排列的库以及系统库。包为每个启用的模块
 安装一个静态库（`libpace_http1.a` 等，就像 Boost 安装 `libboost_*`），应用不需要写出它们的名字。
@@ -45,6 +45,21 @@ target("app")
 `add_repositories("tab-repo https://github.com/TabNahida/repo-xmake.git")` 添加。[包工作流](../../.github/workflows/package.yml)
 通过其中的 `packages/p/pace/xmake.lua` 在 Linux、macOS 和 Windows 上安装每一个提交，并为 Android 和 iOS 链接一个使用方程序。交叉构建照常选择平台，例如 `xmake f -p android --ndk=<path> --ndk_sdkver=30` 或
 `xmake f -p iphoneos`；包定义从 1.0.0-beta.3 起支持 Android 和 iOS。
+
+### 选择 C++ 标准
+
+PACE 的头文件要求 C++20 或更高版本。一般可以省略 `cxxstandard`。在 Xmake 3.1 中，
+`set_languages("cxx23")` 指定应用的语言标准，不会自动设置依赖包的 `cxxstandard` 选项。
+例如，使用兼容的工具链时，C++23 应用可以包含 PACE 头文件并链接默认的 C++20 包。
+
+如果使用命名模块，或希望库与应用以相同标准编译内联函数和模板，可以共用一个变量。
+Xmake 会单独缓存显式选择 C++23 构建的包。
+
+```lua
+local std = "cxx23"
+set_languages(std)
+add_requires("pace", {configs = {cxxstandard = std}})
+```
 
 本页其余部分介绍从源码检出构建 PACE：开发 PACE 本身，以及它的测试、示例和基准测试。
 

@@ -10,6 +10,10 @@
 #include <stdexcept>
 #include <utility>
 
+#ifdef PACE_TEST_CXX23
+static_assert(__cplusplus > 202002L, "the application must use a newer language mode than the package");
+#endif
+
 int main()
 {
     int steps = 0;

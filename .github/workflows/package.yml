@@ -30,6 +30,7 @@ jobs:
       PACE_PACKAGE_SOURCEDIR: ${{ github.workspace }}
       PACE_PACKAGE_REPO: ${{ github.workspace }}/repo-xmake
       PACE_PACKAGE_CONFIGS: ${{ matrix.configs }}
+      PACE_TEST_CXX23_CONSUMER: ${{ matrix.id == 'linux-default' && '1' || '0' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
@@ -81,6 +82,7 @@ jobs:
         shell: bash
         run: |
           xmake run -P . consumer
+          if [[ "$PACE_TEST_CXX23_CONSUMER" == 1 ]]; then xmake run -P . consumer_cxx23; fi
           if [[ "$PACE_PACKAGE_CONFIGS" == *modules=true* ]]; then xmake run -P . module_consumer; fi
       - name: Link a consumer against the published release
         if: matrix.id == 'linux-default'
