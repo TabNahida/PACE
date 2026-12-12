@@ -21,6 +21,7 @@
 #ifdef PACE_HAS_DOQ
 #include <pace/quic.hpp>
 #endif
+#include "nameservers.hpp"
 #include "support/pace_test.hpp"
 
 #include <algorithm>
@@ -338,9 +339,8 @@ TEST_CASE("Plain DNS runs through an application's datagram path and retries tru
         []() -> pace::task<void>
         {
             auto& io = pace::this_context();
-            auto udp = pace::udp::bind(io, {"127.0.0.1", 0});
+            auto [listener, udp] = pace::test::bind_nameservers(io);
             const auto port = udp.local_endpoint().port;
-            auto listener = pace::tcp::listen(io, {"127.0.0.1", port});
             unsigned udp_queries = 0, tcp_queries = 0;
             route_counters count;
             pace::dns::resolver_options settings{
@@ -596,9 +596,8 @@ TEST_CASE("exchange retries a truncated reply over TCP and rejects a mismatched 
         []() -> pace::task<void>
         {
             auto& io = pace::this_context();
-            auto udp = pace::udp::bind(io, {"127.0.0.1", 0});
+            auto [listener, udp] = pace::test::bind_nameservers(io);
             const auto port = udp.local_endpoint().port;
-            auto listener = pace::tcp::listen(io, {"127.0.0.1", port});
             unsigned udp_queries = 0, tcp_queries = 0;
             std::string tcp_reply;
             const responder respond = [&](std::string_view query, bool stream) -> std::optional<std::string>
