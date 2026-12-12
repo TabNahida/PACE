@@ -1409,7 +1409,7 @@ std::filesystem::path certificates()
 TEST_CASE("HTTP/2 batch exchange and single GET round trip")
 {
     using profile = pace::resource_profile;
-    for (auto selected : {profile::throughput, profile::low_memory, profile::low_power})
+    for (auto selected : {profile::throughput, profile::low_memory, profile::low_power, profile::balanced})
     {
         CAPTURE(pace::to_string(selected));
         roundtrip(selected);

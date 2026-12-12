@@ -1,10 +1,14 @@
+#include <pace/runtime/io_context.hpp>
 #include "http3/frame.hpp"
 #include "http3/native.hpp"
 #include "http3/qpack.hpp"
+#include "runtime/resource_limits.hpp"
 #include "support/pace_test.hpp"
 
+#include <array>
 #include <charconv>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 namespace
@@ -360,6 +364,42 @@ TEST_CASE("HTTP/3 graceful GOAWAY goes on the control stream with a nonincreasin
         CHECK(error_for(receiver, 3, std::string_view(&byte, 1)) == no_error);
     }
     CHECK(calls.goaway_ids == std::vector<stream_id>{100, 4});
+}
+
+TEST_CASE("HTTP/3 bounds idle stream and scheduler nodes without limiting active streams")
+{
+    using profile = pace::resource_profile;
+    for (const auto& [selected, expected] : std::array{
+             std::pair{profile::throughput, 16U},
+             std::pair{profile::low_memory, 2U},
+             std::pair{profile::low_power, 16U},
+             std::pair{profile::balanced, 8U},
+         })
+    {
+        CAPTURE(pace::to_string(selected));
+        pace::io_context io({}, selected);
+        const auto budget = pace::detail::limits_for(io.profile()).http3_idle_nodes;
+        pace::http3::wire::detail::engine_state state(true, {}, false, budget);
+        for (stream_id id = 0; id < 32 * 4; id += 4)
+        {
+            state.queue_head(id, "head", false);
+        }
+        CHECK(state.streams.size() == 32);
+        CHECK(state.sendable.size() == 32);
+        for (stream_id id = 0; id < 32 * 4; id += 4)
+        {
+            state.close(id, no_error);
+        }
+        CHECK(state.wire_nodes.retained() == expected);
+        CHECK(state.scheduler_nodes.retained() == expected);
+
+        state.queue_head(128, "next", false);
+        CHECK(state.wire_nodes.retained() == expected - 1);
+        CHECK(state.scheduler_nodes.retained() == expected - 1);
+        state.close(128, no_error);
+        CHECK(state.wire_nodes.retained() == expected);
+        CHECK(state.scheduler_nodes.retained() == expected);
+    }
 }
 
 TEST_CASE("HTTP/3 lends a short body to the transport across partial framing and body writes")

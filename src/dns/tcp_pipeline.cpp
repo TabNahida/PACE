@@ -4,6 +4,7 @@
 #include <pace/runtime/channel.hpp>
 #include <pace/runtime/this_context.hpp>
 #include "dns/transport.hpp"
+#include "runtime/resource_limits.hpp"
 
 #include <chrono>
 #include <cstddef>
@@ -129,19 +130,36 @@ struct tcp_pipeline::session : std::enable_shared_from_this<session>
                 self->connected = true;
                 this_context().spawn(read(self));
             }
+            const auto batch = pace::detail::limits_for(this_context().profile()).dns_write_batch;
+            constexpr std::size_t batch_bytes = std::size_t{16} * 1024;
             while (!self->writes.empty())
             {
-                auto request = std::move(self->writes.front());
-                self->writes.pop_front();
-                if (request->token.cancelled())
+                // Only combine requests already queued. Never wait to fill a batch.
+                std::string frames;
+                std::size_t count = 0;
+                do
                 {
-                    continue;
+                    const auto& request = self->writes.front();
+                    if (!request->token.cancelled())
+                    {
+                        const auto& packet = request->question.packet;
+                        // A single raw query may need the full 65535-byte DNS payload.
+                        if (count && frames.size() + 2 + packet.size() > batch_bytes)
+                        {
+                            break;
+                        }
+                        wire::append16(frames, static_cast<std::uint16_t>(packet.size()));
+                        frames += packet;
+                        // Reserve every ID before write_all can suspend with a partial write.
+                        request->started = true;
+                        ++count;
+                    }
+                    self->writes.pop_front();
+                } while (count < batch && !self->writes.empty());
+                if (count)
+                {
+                    co_await self->stream.write_all(as_bytes(frames));
                 }
-                std::string frame;
-                wire::append16(frame, static_cast<std::uint16_t>(request->question.packet.size()));
-                frame += request->question.packet;
-                request->started = true;
-                co_await self->stream.write_all(as_bytes(frame));
             }
         }
         catch (...)

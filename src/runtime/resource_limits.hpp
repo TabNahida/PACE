@@ -11,8 +11,15 @@ struct resource_limits
 {
     std::size_t frame_cache_bytes = std::size_t{128} * 1024;
     std::size_t quic_receive_slots = 8;
-    bool compact_udp_payloads = false;
+    std::size_t quic_sent_buffers = 64;
+    std::size_t http3_idle_nodes = 16;
+    std::size_t websocket_initial_bytes = 8192;
+    std::size_t websocket_shrink_frames = 16;
+    std::size_t dns_write_batch = 1;
+    std::size_t udp_compact_divisor = 0;
+    bool trim_websocket_buffers = false;
     bool share_http2_read_buffer = false;
+    bool release_tls_input = false;
     bool wake_only_when_waiting = false;
     bool cancel_idle_http_timers = false;
 };
@@ -27,11 +34,31 @@ struct resource_limits
             return {
                 .frame_cache_bytes = std::size_t{32} * 1024,
                 .quic_receive_slots = 2,
-                .compact_udp_payloads = true,
+                .quic_sent_buffers = 8,
+                .http3_idle_nodes = 2,
+                .websocket_initial_bytes = 2048,
+                .websocket_shrink_frames = 1,
+                .udp_compact_divisor = 4,
+                .trim_websocket_buffers = true,
                 .share_http2_read_buffer = true,
+                .release_tls_input = true,
             };
         case resource_profile::low_power:
-            return {.wake_only_when_waiting = true, .cancel_idle_http_timers = true};
+            return {.dns_write_batch = 8, .wake_only_when_waiting = true, .cancel_idle_http_timers = true};
+        case resource_profile::balanced:
+            // Keep frequently reused task frames and compact only disproportionately small datagrams.
+            return {
+                .quic_receive_slots = 4,
+                .quic_sent_buffers = 32,
+                .http3_idle_nodes = 8,
+                .websocket_initial_bytes = 4096,
+                .websocket_shrink_frames = 4,
+                .dns_write_batch = 4,
+                .udp_compact_divisor = 16,
+                .trim_websocket_buffers = true,
+                .share_http2_read_buffer = true,
+                .release_tls_input = true,
+            };
     }
     throw std::invalid_argument("unknown PACE resource profile");
 }

@@ -28,7 +28,7 @@ using pace::test::require;
 void check_small_reply(const pace::udp::packet& packet, pace::resource_profile profile)
 {
     require(pace::as_string_view(packet.data) == "reply" && !packet.truncated, "owned UDP reply");
-    const bool compact = profile == pace::resource_profile::low_memory;
+    const bool compact = profile == pace::resource_profile::low_memory || profile == pace::resource_profile::balanced;
     require(compact ? packet.data.capacity() < 4096 : packet.data.capacity() >= 65536, "owned UDP reply capacity");
 }
 
@@ -50,11 +50,22 @@ pace::task<void> owned_packets(pace::io_context& io)
     co_await sender.send(pace::as_bytes(""), receiver.local_endpoint());
     auto empty = co_await receiver.receive();
     require(empty.data.empty() && !empty.truncated, "empty UDP packet is not EOF");
-    if (io.profile() == pace::resource_profile::low_memory)
+    if (io.profile() == pace::resource_profile::low_memory || io.profile() == pace::resource_profile::balanced)
     {
         require(empty.data.capacity() < 4096, "empty UDP packet retained a full receive window");
     }
     const std::array<std::byte, 3072> payload{};
+    // A sixteenth of a 4 KiB window is 256 bytes. Balanced keeps larger replies in place.
+    for (const std::size_t size : {256, 257, 1024, 1025})
+    {
+        const auto bytes = std::span(payload).first(size);
+        co_await sender.send_to(bytes, receiver.local_endpoint());
+        const auto datagram = co_await receiver.receive(4096);
+        const bool compact = (io.profile() == pace::resource_profile::low_memory && size <= 1024)
+                             || (io.profile() == pace::resource_profile::balanced && size <= 256);
+        require(std::ranges::equal(datagram.data, bytes) && !datagram.truncated, "UDP compaction boundary payload");
+        require((datagram.data.capacity() < 4096) == compact, "UDP compaction boundary");
+    }
     co_await sender.send_to(payload, receiver.local_endpoint());
     auto large = co_await receiver.receive(4096);
     require(
@@ -550,7 +561,7 @@ void run(pace::io_context& io)
 TEST_CASE("owned UDP sockets send, receive, truncate and cancel")
 {
     using profile = pace::resource_profile;
-    for (const auto selected : {profile::throughput, profile::low_memory, profile::low_power})
+    for (const auto selected : {profile::throughput, profile::low_memory, profile::low_power, profile::balanced})
     {
         CAPTURE(pace::to_string(selected));
         pace::io_context io({}, selected);
@@ -562,7 +573,7 @@ TEST_CASE("owned UDP sockets send, receive, truncate and cancel")
 TEST_CASE("UDP exchange ignores packets from other peers")
 {
     using profile = pace::resource_profile;
-    for (const auto selected : {profile::throughput, profile::low_memory, profile::low_power})
+    for (const auto selected : {profile::throughput, profile::low_memory, profile::low_power, profile::balanced})
     {
         CAPTURE(pace::to_string(selected));
         pace::io_context io({}, selected);

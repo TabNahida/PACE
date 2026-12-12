@@ -13,6 +13,7 @@
 #include "http3/stream_nodes.hpp"
 #include "http3/webtransport.hpp"
 #include "quic/driver.hpp"
+#include "runtime/resource_limits.hpp"
 #ifdef PACE_HAS_HTTP3
 #include <algorithm>
 #include <array>
@@ -281,11 +282,24 @@ struct session
     // the client may open in all (QUIC MAX_STREAMS).
     std::uint64_t peer_bidi_end = 0, peer_bidi_limit = 0;
 
-    session(bool is_server, limits value, bool enable_datagrams, bool enable_webtransport = false)
+    session(const io_context& io, bool is_server, limits value, bool enable_datagrams, bool enable_webtransport = false)
+        : session(
+              is_server,
+              value,
+              enable_datagrams,
+              enable_webtransport,
+              pace::detail::limits_for(io.profile()).http3_idle_nodes
+          )
+    {
+    }
+
+    session(bool is_server, limits value, bool enable_datagrams, bool enable_webtransport, std::size_t idle_nodes)
         : bounds(validate_limits(value))
         , datagrams(enable_datagrams)
-        , engine(is_server, bounds, *this, enable_datagrams)
+        , engine(is_server, bounds, *this, enable_datagrams, idle_nodes)
         , server(is_server)
+        , request_nodes(idle_nodes)
+        , transport_nodes(idle_nodes)
     {
         if (enable_webtransport)
         {
@@ -2753,7 +2767,7 @@ static task<void> drive_pool_impl(
     } close{transport};
 
     require_h3(transport);
-    session state(false, bounds, datagrams_negotiated(transport), webtransport);
+    session state(transport.context(), false, bounds, datagrams_negotiated(transport), webtransport);
     if (control)
     {
         state.bind_control(*control);
@@ -3596,7 +3610,7 @@ task<http::response> exchange_proxied(
     limits bounds
 )
 {
-    session state(false, bounds, datagrams_negotiated(transport));
+    session state(transport.context(), false, bounds, datagrams_negotiated(transport));
     std::vector<http::request> requests;
     requests.push_back(std::move(outgoing));
     auto replies = co_await run_client(state, transport, authority, std::move(requests), false);
@@ -3616,7 +3630,7 @@ task<std::vector<http::response>> async_exchange(
     limits bounds
 )
 {
-    session state(false, bounds, datagrams_negotiated(transport));
+    session state(transport.context(), false, bounds, datagrams_negotiated(transport));
     co_return co_await run_client(state, transport, std::move(authority), std::move(requests), false);
 }
 
@@ -3632,7 +3646,7 @@ task<std::pair<http::response, std::vector<quic::stream>>> exchange_switch(
 {
     // Offering HTTP Datagrams starts a peer's HTTP/3 reader on the application's QUIC DATAGRAM queue.
     // Neither end of a handoff should read that queue, even while the response is in flight.
-    session state(false, bounds, false);
+    session state(transport.context(), false, bounds, false);
     state.read_datagrams = false;
     std::vector<http::request> requests;
     requests.push_back(std::move(outgoing));
@@ -3671,7 +3685,7 @@ task<std::optional<std::vector<quic::stream>>> serve_switch(
     }
     // As in exchange_switch, reserve QUIC DATAGRAMs for the application. Before a switch, datagram tunnels
     // served by serve_until_handoff use capsules on the request stream.
-    session state(true, bounds, false);
+    session state(transport.context(), true, bounds, false);
     state.read_datagrams = false;
     if (mode == server_mode::until_handoff)
     {
@@ -3738,7 +3752,7 @@ task<void> serve_drainable_borrowed(
 )
 {
     validate_server_options(options);
-    session state(true, options.bounds, datagrams_negotiated(transport), options.webtransport);
+    session state(transport.context(), true, options.bounds, datagrams_negotiated(transport), options.webtransport);
     state.idle_timeout = options.idle_timeout;
     state.request_timeout = options.request_timeout;
     state.send_timeout = options.send_timeout;

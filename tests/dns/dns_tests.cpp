@@ -818,6 +818,173 @@ TEST_CASE("Pipelined TCP fallbacks accept replies in reverse order")
     io.run();
 }
 
+TEST_CASE("Low-power TCP batches handle a full-size DNS frame, cancellation and reversed replies")
+{
+    using namespace pace::dns;
+    pace::io_context io(pace::io_backend::automatic, pace::resource_profile::low_power);
+    pace::tcp::listener listener(io, {"127.0.0.1", 0});
+    const auto endpoint = listener.local_endpoint();
+    tcp_pipeline pool;
+    pace::cancellation_source cancel;
+    std::array<wire::question, 13> questions;
+    for (std::size_t i = 0; i < questions.size(); ++i)
+    {
+        auto& q = questions[i];
+        q = wire::encode(std::to_string(i) + ".batch.test", record_type::a, false);
+        if (i == 3)
+        {
+            // A valid raw query with EDNS padding, between two groups of small queries.
+            q.packet.resize(q.opt_rdlength);
+            const auto length = static_cast<unsigned>(65535 - q.packet.size() - 2);
+            put16(q.packet, length);
+            put16(q.packet, 12);
+            put16(q.packet, length - 4);
+            q.packet.resize(65535, '\0');
+            q = wire::parse_query(q.packet);
+        }
+        q.id = 42; // Force collisions, including when retrying the cancelled transaction.
+    }
+    auto peer = [&]() -> pace::task<void>
+    {
+        auto stream = co_await listener.accept();
+        std::set<unsigned> ids;
+        std::vector<std::string> replies;
+        bool large = false;
+        for (std::size_t i = 0; i <= questions.size(); ++i)
+        {
+            if (i == questions.size())
+            {
+                cancel.request_cancellation();
+            }
+            const auto prefix = text_of(co_await stream.read_exact(2));
+            const auto packet = text_of(co_await stream.read_exact(get16(prefix, 0)));
+            require(packet.size() >= 2, "short DNS transaction ID");
+            require(ids.insert(get16(packet, 0)).second, "reused a pending or abandoned transaction ID");
+            std::string name;
+            unsigned type = 0;
+            replies.push_back(make_reply(packet, name, type));
+            large |= packet.size() == 65535;
+        }
+        require(large, "lost the full-size query");
+        std::string frames;
+        for (auto it = replies.rbegin(); it != replies.rend(); ++it)
+        {
+            put16(frames, it->size());
+            frames += *it;
+        }
+        co_await stream.write_all(pace::as_bytes(frames));
+    };
+    auto lookup = [&](std::size_t i) -> pace::task<void>
+    {
+        const auto& q = questions[i];
+        if (i == 0)
+        {
+            try
+            {
+                (void)co_await pace::with_cancellation(cancel.token(), pool.exchange(endpoint, q, true, 1s));
+                throw std::runtime_error("cancelled query completed");
+            }
+            catch (const std::system_error& e)
+            {
+                require(e.code() == std::errc::operation_canceled, "wrong cancellation error");
+            }
+        }
+        const auto reply = co_await pool.exchange(endpoint, q, true, 1s);
+        require(reply.name == q.name && reply.records.size() == 1, "reply delivered to the wrong waiter");
+    };
+    auto client = [&]() -> pace::task<void>
+    {
+        co_await pace::with_task_group(
+            [&](pace::task_group& group) -> pace::task<void>
+            {
+                for (std::size_t i = 0; i < questions.size(); ++i)
+                {
+                    (void)group.spawn(lookup(i));
+                }
+                co_return;
+            }
+        );
+        io.stop();
+    };
+    io.spawn(peer());
+    io.spawn(client());
+    io.run();
+}
+
+TEST_CASE("A cancelled queued TCP query releases its ID without sending a frame")
+{
+    using namespace pace::dns;
+    for (auto profile : {pace::resource_profile::low_power, pace::resource_profile::balanced})
+    {
+        CAPTURE(pace::to_string(profile));
+        pace::io_context io(pace::io_backend::automatic, profile);
+        pace::tcp::listener listener(io, {"127.0.0.1", 0});
+        const auto endpoint = listener.local_endpoint();
+        tcp_pipeline pool;
+        pace::cancellation_source cancel;
+        auto lookup = [&](std::string_view name) -> pace::task<void>
+        {
+            auto q = wire::encode(name, record_type::a, false);
+            q.id = 42;
+            const auto reply = co_await pool.exchange(endpoint, q, true, 1s);
+            require(reply.name == name && reply.records.size() == 1, "reply delivered to the wrong waiter");
+        };
+        auto middle = [&]() -> pace::task<void>
+        {
+            try
+            {
+                co_await pace::with_cancellation(cancel.token(), lookup("cancel.test"));
+                throw std::runtime_error("cancelled query completed");
+            }
+            catch (const std::system_error& e)
+            {
+                require(e.code() == std::errc::operation_canceled, "wrong cancellation error");
+            }
+            co_await lookup("retry.test");
+        };
+        auto run = [&]() -> pace::task<void>
+        {
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(5s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(lookup("first.test"));
+                    (void)group.spawn(middle());
+                    (void)group.spawn(lookup("last.test"));
+                    // Yield behind the three lookups, ahead of the writer the first lookup will spawn.
+                    co_await io.yield();
+                    cancel.request_cancellation();
+
+                    auto stream = co_await listener.accept();
+                    std::string frames;
+                    // ID 44 proves the middle lookup had claimed 43. Withhold all replies until its ID is reused.
+                    constexpr std::array order{
+                        std::pair{"first.test", 42U},
+                        std::pair{"last.test", 44U},
+                        std::pair{"retry.test", 43U},
+                    };
+                    for (const auto& [expected, id] : order)
+                    {
+                        const auto prefix = text_of(co_await stream.read_exact(2));
+                        const auto packet = text_of(co_await stream.read_exact(get16(prefix, 0)));
+                        std::string name;
+                        unsigned type = 0;
+                        const auto reply = make_reply(packet, name, type);
+                        require(name == expected, "sent a cancelled query or reordered the queue");
+                        require(get16(packet, 0) == id, "incorrect queued transaction ID");
+                        put16(frames, reply.size());
+                        frames += reply;
+                    }
+                    co_await stream.write_all(pace::as_bytes(frames));
+                }
+            );
+            io.stop();
+        };
+        io.spawn(run());
+        io.run();
+    }
+}
+
 TEST_CASE("A cancelled TCP transaction reserves its ID until the late reply")
 {
     pace::io_context io;

@@ -18,7 +18,9 @@
 #include "runtime/profiling.hpp"
 #include "runtime/random_bytes.hpp"
 #include "runtime/reactor_signal.hpp"
+#include "runtime/resource_limits.hpp"
 #include "runtime/socket_io.hpp"
+#include "websocket/buffer_access.hpp"
 #include "websocket/upgrade.hpp"
 
 #include <algorithm>
@@ -48,14 +50,10 @@ namespace pace::websocket
 {
 namespace
 {
-// The read-ahead buffer starts at initial_input bytes and grows in input_step units, up to largest_input, to hold
-// one whole data frame with its header.
-constexpr std::size_t initial_input = 8192;
+// A profile sets the initial read-ahead. Grow it in input_step units to hold one whole data frame with its header.
 constexpr std::size_t input_step = 4096;
 constexpr std::size_t largest_input = std::size_t{68} * 1024;
 constexpr std::size_t largest_frame_header = 14;
-// This many consecutive data frames that fit the initial buffer return a grown buffer to that size.
-constexpr unsigned small_frames_to_shrink = 16;
 #ifndef _WIN32
 // From this payload size an unmasked TCP frame is sent as header and payload in one gathered write, without
 // copying the payload next to its header first.
@@ -803,16 +801,20 @@ struct basic_stream<Transport>::implementation
     role mode;
     limits bounds;
     std::string pending, protocol, close_reason;
-    // Frame bytes copied next to their header, grown to the largest such frame.
+    std::size_t initial_input = 0, small_frames_to_shrink = 0;
+    // Frame bytes copied next to their header. Only the next writer can trim this buffer, since a message_stream
+    // can still be sending from it while it receives a message.
     std::unique_ptr<char[]> output;
     std::size_t output_capacity = 0;
+    unsigned small_writes = 0;
+    bool trim_buffers = false;
     // Read-ahead, allocated by the first read: a frame that fits is parsed from one read, header and payload.
     // A data frame that does not fit raises input_wanted, so the frames after it arrive in one read each; a
     // run of small data frames lowers it again. Payloads beyond the buffer are read into the message directly.
     // Its size is its capacity. It is a std::vector so that it can become a received message (adopt_input), which
     // means that a reallocation, made only when input_wanted changes, zero-fills it.
     std::vector<std::byte> input;
-    std::size_t input_wanted = initial_input, input_begin = 0, input_end = 0;
+    std::size_t input_wanted = 0, input_begin = 0, input_end = 0;
     unsigned small_frames = 0;
     // Whether the last direct TCP read filled its buffer, so that the socket may hold more: as for tcp::stream's
     // reads, a short read is followed by a readiness wait instead of a recv that would fail.
@@ -838,6 +840,10 @@ struct basic_stream<Transport>::implementation
         {
             throw std::invalid_argument("invalid WebSocket role/limits");
         }
+        const auto policy = pace::detail::limits_for(transport.context().profile());
+        input_wanted = initial_input = policy.websocket_initial_bytes;
+        small_frames_to_shrink = policy.websocket_shrink_frames;
+        trim_buffers = policy.trim_websocket_buffers;
         if constexpr (std::is_same_v<Transport, tunnel_transport>)
         {
             upgraded = true;
@@ -1051,6 +1057,19 @@ struct basic_stream<Transport>::implementation
     // gather_payload bytes to stay in `data`.
     encoded encode_frame(unsigned opcode, std::string_view data, bool final, [[maybe_unused]] bool gather)
     {
+        if (trim_buffers && output_capacity > initial_input && opcode < 8)
+        {
+            if (data.size() > initial_input - largest_frame_header)
+            {
+                small_writes = 0;
+            }
+            else if (++small_writes >= small_frames_to_shrink)
+            {
+                output.reset();
+                output_capacity = 0;
+                small_writes = 0;
+            }
+        }
         auto& header = frame_header;
         std::size_t header_size = 2;
         const auto mask = mode == role::client ? 0x80 : 0;
@@ -1263,7 +1282,7 @@ struct basic_stream<Transport>::implementation
         {
             ++state.fragments;
             // Small frames no longer need a grown buffer; anything larger keeps it.
-            if (size + largest_frame_header > initial_input)
+            if (size > initial_input - largest_frame_header)
             {
                 small_frames = 0;
             }
@@ -1414,7 +1433,8 @@ struct basic_stream<Transport>::implementation
                 {
                     // Size the read-ahead for a whole frame like this one, when the bound allows it.
                     const auto wanted = (size + largest_frame_header + input_step - 1) / input_step * input_step;
-                    if (!frame.control && wanted <= largest_input)
+                    // A short read of a small frame must not round a 2 KiB initial buffer up to 4 KiB.
+                    if (!frame.control && size > initial_input - largest_frame_header && wanted <= largest_input)
                     {
                         input_wanted = std::max(input_wanted, wanted);
                     }
@@ -1500,6 +1520,13 @@ struct basic_stream<Transport>::implementation
                     {
                         invalid("invalid WebSocket text UTF-8", 1007);
                     }
+                    // Return empty, oversized read-ahead storage before the application goes idle. A pipelined
+                    // next frame keeps its bytes until read_space() can compact them.
+                    if (trim_buffers && input.size() > input_wanted && buffered() == 0)
+                    {
+                        std::vector<std::byte>().swap(input);
+                        input_begin = input_end = 0;
+                    }
                     co_return result;
                 }
                 state.fragmented = true;
@@ -1539,6 +1566,11 @@ struct basic_stream<Transport>::implementation
         std::rethrow_exception(failure);
     }
 };
+
+std::size_t detail::buffer_access::output_capacity(const stream& socket) noexcept
+{
+    return socket.impl_->output_capacity;
+}
 
 template <class T>
 basic_stream<T>::basic_stream(T transport, role mode, limits bounds)

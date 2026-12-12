@@ -24,7 +24,7 @@ jobs:
           - {id: linux-io-uring, os: ubuntu-24.04, arch: x86_64, toolchain: gcc, standard: cxx20, smoke: 'n', uring: 'y', backend: io_uring}
           - {id: linux-x86_64-cxx23, os: ubuntu-24.04, arch: x86_64, toolchain: gcc, standard: cxx23, smoke: 'n', profile: low-power}
           - {id: linux-x86_64-clang, os: ubuntu-24.04, arch: x86_64, toolchain: clang, standard: cxx20, smoke: 'n', profile: low-memory}
-          - {id: linux-aarch64, os: ubuntu-24.04-arm, arch: arm64, toolchain: gcc, standard: cxx20, smoke: 'n'}
+          - {id: linux-aarch64, os: ubuntu-24.04-arm, arch: arm64, toolchain: gcc, standard: cxx20, smoke: 'n', profile: balanced}
           - {id: linux-i386, os: ubuntu-24.04, arch: i386, toolchain: gcc, standard: cxx20, smoke: 'n'}
           - {id: macos-x86_64, os: macos-15-intel, arch: x86_64, toolchain: xcode, standard: cxx20, smoke: 'y'}
           - {id: macos-arm64, os: macos-15, arch: arm64, toolchain: xcode, standard: cxx20, smoke: 'n'}

@@ -134,6 +134,8 @@ resource_profile default_resource_profile() noexcept
     return resource_profile::low_memory;
 #elif defined(PACE_DEFAULT_LOW_POWER)
     return resource_profile::low_power;
+#elif defined(PACE_DEFAULT_BALANCED)
+    return resource_profile::balanced;
 #else
     return resource_profile::throughput;
 #endif

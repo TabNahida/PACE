@@ -719,6 +719,13 @@ struct cid_less
 // datagrams the core has produced for it. The core_host owns the socket and drains the queue.
 struct local_port : std::enable_shared_from_this<local_port>
 {
+    static constexpr std::size_t max_cached_buffers = 64;
+
+    explicit local_port(std::size_t cache_limit = max_cached_buffers)
+        : cached_limit(std::min(cache_limit, max_cached_buffers))
+    {
+    }
+
     // The bound address, with the port the system chose.
     udp::endpoint local;
     // The socket sets the don't-fragment bit, so lost oversized probes measure the path MTU.
@@ -768,7 +775,8 @@ struct local_port : std::enable_shared_from_this<local_port>
 
     // Completed writes own no references into these buffers. Bound storage independently of the path MTU.
     static constexpr std::size_t cached_capacity = 2048;
-    std::array<buffer, 64> sent_buffers{};
+    std::array<buffer, max_cached_buffers> sent_buffers{};
+    const std::size_t cached_limit;
     std::size_t cached{};
 
     buffer take_buffer(std::size_t size)
@@ -782,7 +790,7 @@ struct local_port : std::enable_shared_from_this<local_port>
 
     void recycle(buffer& data)
     {
-        if (cached < sent_buffers.size() && data.capacity() && data.capacity() <= cached_capacity)
+        if (cached < cached_limit && data.capacity() && data.capacity() <= cached_capacity)
         {
             sent_buffers[cached++] = std::move(data);
         }

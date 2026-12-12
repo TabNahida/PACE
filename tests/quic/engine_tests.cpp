@@ -2735,6 +2735,47 @@ TEST_CASE("QUIC reuses completed packet storage within a fixed per-socket budget
     CHECK(output.cached == maximum - 1);
 }
 
+TEST_CASE("QUIC bounds completed packet storage independently on each port of a context")
+{
+    using namespace quic::detail;
+    using profile = pace::resource_profile;
+    for (const auto& [selected, expected] : std::array{
+             std::pair{profile::throughput, 64U},
+             std::pair{profile::low_memory, 8U},
+             std::pair{profile::low_power, 64U},
+             std::pair{profile::balanced, 32U},
+         })
+    {
+        CAPTURE(pace::to_string(selected));
+        pace::io_context io({}, selected);
+        auto owner = std::make_shared<engine>(
+            io,
+            pace::udp::endpoint{"127.0.0.1", 0},
+            std::make_shared<configuration>(pace::tls::config{}, role::client),
+            quic::detail::engine_access::factory<quic::default_policies>()
+        );
+        auto other = owner->open_port({"127.0.0.1", 0});
+        for (const auto& port : {owner->port, other})
+        {
+            for (std::size_t i = 0; i <= port->sent_buffers.size(); ++i)
+            {
+                buffer sent(2048);
+                port->recycle(sent);
+            }
+            CHECK(port->cached == expected);
+            std::size_t retained = 0;
+            for (const auto& bytes : port->sent_buffers)
+            {
+                retained += bytes.capacity();
+            }
+            CHECK(retained == expected * 2048);
+        }
+        CHECK(owner->port->take_buffer(1200).capacity() == 2048);
+        CHECK(owner->port->cached == expected - 1);
+        CHECK(other->cached == expected);
+    }
+}
+
 TEST_CASE("a jumbo QUIC MTU probe can follow queued data within its congestion window")
 {
     using namespace quic::detail;

@@ -2248,7 +2248,7 @@ TEST_CASE("resource profiles override the build default without changing backend
     CHECK(io.profile() == selected);
     pace::runtime workers(2, {});
     CHECK(workers.context(0).profile() == selected);
-    for (const auto value : {profile::throughput, profile::low_memory, profile::low_power})
+    for (const auto value : {profile::throughput, profile::low_memory, profile::low_power, profile::balanced})
     {
         pace::runtime explicit_workers(2, io.backend(), value);
         for (std::size_t i = 0; i < explicit_workers.size(); ++i)
@@ -2265,10 +2265,11 @@ TEST_CASE("resource profiles override the build default without changing backend
 TEST_CASE("each resource profile bounds its own cache and keeps whole QUIC receive slots")
 {
     using profile = pace::resource_profile;
-    for (const auto value : {profile::throughput, profile::low_memory, profile::low_power})
+    for (const auto value : {profile::throughput, profile::low_memory, profile::low_power, profile::balanced})
     {
         const bool small = value == profile::low_memory;
-        CHECK(pace::detail::limits_for(value).quic_receive_slots == (small ? 2 : 8));
+        const std::size_t slots = value == profile::balanced ? 4 : 8;
+        CHECK(pace::detail::limits_for(value).quic_receive_slots == (small ? 2 : slots));
         pace::io_context io({}, value);
         std::size_t retained = 0;
         io.post(
@@ -2298,7 +2299,7 @@ TEST_CASE("each resource profile bounds its own cache and keeps whole QUIC recei
 TEST_CASE("low power skips busy inbox wakes without losing a post before an indefinite wait")
 {
     using profile = pace::resource_profile;
-    for (const auto value : {profile::throughput, profile::low_memory, profile::low_power})
+    for (const auto value : {profile::throughput, profile::low_memory, profile::low_power, profile::balanced})
     {
         pace::io_context io({}, value);
         unsigned delivered = 0;

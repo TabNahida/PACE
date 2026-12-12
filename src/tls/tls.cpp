@@ -4,6 +4,7 @@
 #include "net/client_operation.hpp"
 #include "net/proxy_protocol.hpp"
 #include "net/read_storage.hpp"
+#include "runtime/resource_limits.hpp"
 #include "tls/protocol_driver.hpp"
 #include "tls/record.hpp"
 #include "tls/wire.hpp"
@@ -80,9 +81,12 @@ struct stream::implementation
 
     // Only one receive and one application write can be active. Control records have their own storage.
     static constexpr std::size_t wire_record = 5 + 16640;
+    static inline thread_local std::unique_ptr<std::byte[]> small_spare;
+    static inline thread_local std::unique_ptr<std::byte[]> bulk_spare;
     std::unique_ptr<std::byte[]> input_buffer;
     std::size_t input_capacity = 0;
     bool full_input = false;
+    const bool release_after_copy = pace::detail::limits_for(context().profile()).release_tls_input;
     // Authenticated bytes in input_buffer (one whole record) or pending (assembled session output).
     std::span<const std::byte> readable;
     std::size_t prefix_offset = 0;
@@ -302,6 +306,15 @@ struct stream::implementation
         prefix_offset = 0;
     }
 
+    void recycle_input() noexcept
+    {
+        if (input_buffer)
+        {
+            (input_capacity == wire_record ? small_spare : bulk_spare) = std::move(input_buffer);
+            input_capacity = 0;
+        }
+    }
+
     // With `single_record`, the session processes at most one record and the rest of the input stays in `prefix`,
     // so that handshakes and read_record() never decrypt past the record they need. Returns whether the call
     // completed an application-data record.
@@ -317,12 +330,7 @@ struct stream::implementation
         session::record_input direct{};
         const bool buffered = !input.empty();
         recycle_record_buffer(pending);
-        thread_local std::unique_ptr<std::byte[]> small_spare;
-        thread_local std::unique_ptr<std::byte[]> bulk_spare;
-        if (input_buffer)
-        {
-            (input_capacity == wire_record ? small_spare : bulk_spare) = std::move(input_buffer);
-        }
+        recycle_input();
         const bool bulk = socket && full_input && read_limit > wire_record;
         input_capacity = bulk ? 4 * wire_record : wire_record;
         tcp::stream::read_storage scratch{input_capacity, bulk ? bulk_spare : small_spare, input_buffer};
@@ -1137,9 +1145,17 @@ task<std::size_t> stream::read_impl(std::span<std::byte> buffer, bool relayed)
     {
         std::memcpy(buffer.data(), plain.data(), plain.size());
     }
-    if (state().readable.empty())
+    auto& current = state();
+    if (current.readable.empty())
     {
-        recycle_record_buffer(state().pending);
+        recycle_record_buffer(current.pending);
+        // read_view() may lend the decrypted record to a protocol. Only the copying API can
+        // release its last bytes before the next read, and only after consuming the entire record.
+        if (current.release_after_copy && !plain.empty())
+        {
+            current.readable = {};
+            current.recycle_input();
+        }
     }
     co_return plain.size();
 }

@@ -115,6 +115,8 @@ class tunnel_transport;
 
 namespace detail
 {
+struct buffer_access;
+
 // The transports of basic_stream's explicit instantiations.
 template <class Transport>
 inline constexpr bool stream_transport =
@@ -230,6 +232,7 @@ public:
 
 private:
     friend class message_stream<Transport>;
+    friend struct detail::buffer_access;
     task<void> send_control(unsigned opcode, std::string payload);
     struct implementation;
     std::unique_ptr<implementation> impl_;

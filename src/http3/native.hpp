@@ -301,11 +301,13 @@ struct engine_state
     std::size_t clock = 0, sent_body_bytes = 0, fair_at = 0;
     std::array<stream_id, 8> last_incremental{};
 
-    engine_state(bool is_server, const limits& value, bool datagrams)
+    engine_state(bool is_server, const limits& value, bool datagrams, std::size_t idle_nodes)
         : server(is_server)
         , bounds(value)
         , datagrams_enabled(datagrams)
         , compression(value.max_dynamic_table_bytes)
+        , wire_nodes(idle_nodes)
+        , scheduler_nodes(idle_nodes)
     {
         last_incremental.fill(-1);
     }
@@ -782,8 +784,14 @@ template <class Handler>
 class engine : detail::engine_state
 {
 public:
-    engine(bool server, const limits& bounds, Handler& handler, bool datagrams = true)
-        : engine_state(server, bounds, datagrams)
+    engine(
+        bool server,
+        const limits& bounds,
+        Handler& handler,
+        bool datagrams = true,
+        std::size_t idle_nodes = stream_nodes::max_cached
+    )
+        : engine_state(server, bounds, datagrams, idle_nodes)
         , events_(handler)
     {
         static_assert(engine_handler<Handler>);

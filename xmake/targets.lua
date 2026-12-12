@@ -29,6 +29,8 @@ target("pace_runtime")
         add_defines("PACE_DEFAULT_LOW_MEMORY")
     elseif get_config("resource_profile") == "low-power" then
         add_defines("PACE_DEFAULT_LOW_POWER")
+    elseif get_config("resource_profile") == "balanced" then
+        add_defines("PACE_DEFAULT_BALANCED")
     end
     if is_plat("windows", "mingw") then
         add_syslinks("ws2_32", "bcrypt", {public = true})

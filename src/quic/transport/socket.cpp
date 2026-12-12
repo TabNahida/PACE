@@ -770,7 +770,7 @@ port_ref engine::bind(
 )
 {
     auto binding = std::make_shared<socket_binding>(factory.socket(io, local, interface_index));
-    auto port = std::make_shared<local_port>();
+    auto port = std::make_shared<local_port>(pace::detail::limits_for(io.profile()).quic_sent_buffers);
     const bool relay = member && member->group->socket_for(member->index) == group_socket::unbound;
     if (relay)
     {

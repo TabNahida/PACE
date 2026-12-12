@@ -2103,6 +2103,56 @@ TEST_CASE("TLS streams read and write concurrently through close_notify")
     );
 }
 
+TEST_CASE("TLS releases fully copied input while preserving partial reads and borrowed views")
+{
+    const transport_contexts contexts(certs());
+    using profile = pace::resource_profile;
+    for (auto selected : {profile::throughput, profile::low_memory, profile::low_power, profile::balanced})
+    {
+        CAPTURE(pace::to_string(selected));
+        pace::io_context io({}, selected);
+        bool complete = false;
+        auto run = [&]() -> pace::task<void>
+        {
+            pace::tcp::listener listener(io, {"127.0.0.1", 0});
+            auto socket = co_await pace::tcp::connect(listener.local_endpoint());
+            pace::tls::stream client(std::move(socket), contexts.client, pace::tls::role::client);
+            pace::tls::stream server(co_await listener.accept(), contexts.server);
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(client.handshake("localhost"));
+                    co_await server.handshake();
+                }
+            );
+            using driver = pace::tls::detail::driver;
+            co_await client.write_all(pace::as_bytes("abcdef"));
+            std::array<std::byte, 2> part{};
+            co_await pace::read_exact(server, part);
+            require(pace::as_string_view(part) == "ab", "first part of the record");
+            const auto borrowed = co_await driver::read_view(server, 2);
+            co_await io.yield();
+            require(pace::as_string_view(borrowed) == "cd", "borrowed TLS bytes survived suspension");
+            co_await pace::read_exact(server, part);
+            require(pace::as_string_view(part) == "ef", "last part of the record");
+            if (selected == profile::low_memory || selected == profile::balanced)
+            {
+                require(driver::record_buffer_bytes(server) == 0, "fully copied input retained a TLS record");
+            }
+            co_await client.write_all(pace::as_bytes("next"));
+            const auto view = co_await driver::read_view(server, 4096);
+            co_await server.write_all(pace::as_bytes("ok"));
+            co_await pace::read_exact(client, part);
+            require(pace::as_string_view(view) == "next", "a second stream overwrote a borrowed record");
+            complete = true;
+            io.stop();
+        };
+        io.spawn(run());
+        io.run();
+        require(complete, "incomplete TLS record test");
+    }
+}
+
 TEST_CASE("a parked TLS stream retains at most one wire record after bulk reads and writes")
 {
     const transport_contexts contexts(certs());

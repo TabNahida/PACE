@@ -22,14 +22,14 @@ option("socks5_gssapi", {default = false, showmenu = true, description = "Enable
 -- Option checks run before package installation.
 option("resource_profile")
     set_default("throughput")
-    set_values("throughput", "low-memory", "low-power")
+    set_values("throughput", "low-memory", "low-power", "balanced")
     set_showmenu(true)
     set_description("Default resource profile for contexts and worker runtimes")
     before_check(function ()
         import("core.project.config")
         local profile = config.get("resource_profile") or "throughput"
-        if profile ~= "throughput" and profile ~= "low-memory" and profile ~= "low-power" then
-            raise("--resource_profile takes throughput, low-memory or low-power, not " .. tostring(profile))
+        if profile ~= "throughput" and profile ~= "low-memory" and profile ~= "low-power" and profile ~= "balanced" then
+            raise("unknown resource profile " .. tostring(profile) .. " (expected throughput, low-memory, low-power or balanced)")
         end
     end)
 option_end()

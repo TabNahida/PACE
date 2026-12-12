@@ -89,8 +89,12 @@ void check(io_context& context, native_socket_type fd, bool asynchronous = false
 void finish_owned_payload(std::vector<std::byte>& data, std::size_t size, const io_context& io)
 {
     data.resize(size);
-    if (data.capacity() >= 4096 && size <= data.capacity() / 4
-        && pace::detail::limits_for(io.profile()).compact_udp_payloads)
+    if (data.capacity() < 4096 || size > data.capacity() / 4)
+    {
+        return;
+    }
+    const auto divisor = pace::detail::limits_for(io.profile()).udp_compact_divisor;
+    if (divisor && size <= data.capacity() / divisor)
     {
         data.shrink_to_fit();
     }

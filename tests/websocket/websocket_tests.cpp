@@ -2,6 +2,7 @@
 #include <pace/websocket/stream.hpp>
 #include "support/pace_test.hpp"
 #include "support/relay_exchange.hpp"
+#include "websocket/buffer_access.hpp"
 
 #include <array>
 #include <chrono>
@@ -318,8 +319,9 @@ void control_interleaving()
 
 // Sizes around the initial read-ahead, the sizes it grows to, and its upper bound (68 KiB with the header).
 // 69618 is the largest payload whose frame (14-byte header) still fits the bound.
-constexpr std::array<std::size_t, 16>
-    boundary_sizes{0, 1, 125, 126, 8190, 8192, 8193, 65535, 65536, 69617, 69618, 69619, 100000, 3, 20000, 20472};
+constexpr std::array<std::size_t, 22> boundary_sizes{0,     1,     125,    126,  2034,  2035,  2048,  4082,
+                                                     4083,  4096,  8190,   8192, 8193,  65535, 65536, 69617,
+                                                     69618, 69619, 100000, 3,    20000, 20472};
 
 // Large frames grow the read-ahead; each run of small frames between them returns it to its initial size.
 constexpr std::size_t resize_cycle_frames = 80;
@@ -438,9 +440,9 @@ pace::task<void> buffered_raw_client(pace::io_context& io, pace::tcp::endpoint e
     done.finish();
 }
 
-void buffered_boundaries()
+void buffered_boundaries(pace::resource_profile selected)
 {
-    pace::io_context io;
+    pace::io_context io(pace::io_backend::automatic, selected);
     pace::tcp::listener listener(io, {"127.0.0.1", 0});
     completion done{io};
     io.spawn(buffered_server(listener, done));
@@ -1216,7 +1218,81 @@ TEST_CASE("echoed messages of every size keep their bytes while their storage is
 
 TEST_CASE("read-ahead preserves bytes across frame and buffer boundaries")
 {
-    buffered_boundaries();
+    using profile = pace::resource_profile;
+    for (auto selected : {profile::throughput, profile::low_memory, profile::balanced, profile::low_power})
+    {
+        CAPTURE(pace::to_string(selected));
+        buffered_boundaries(selected);
+    }
+}
+
+TEST_CASE("WebSocket resource profiles recycle a large binary echo until the small-frame threshold")
+{
+    using profile = pace::resource_profile;
+
+    struct scenario
+    {
+        profile selected;
+        std::size_t initial, shrink_after;
+    };
+
+    for (const auto [selected, initial, shrink_after] :
+         {scenario{profile::throughput, 8192, 16},
+          scenario{profile::low_memory, 2048, 1},
+          scenario{profile::balanced, 4096, 4},
+          scenario{profile::low_power, 8192, 16}})
+    {
+        CAPTURE(pace::to_string(selected));
+        pace::io_context io(pace::io_backend::automatic, selected);
+        pace::tcp::listener listener(io, {"127.0.0.1", 0});
+        completion done{io};
+        // Grow the read-ahead, then send a frame one byte above the cutoff (including the 14-byte header
+        // allowance). Exactly shrink_after data frames at the cutoff should retire the large recycled payload.
+        std::vector<std::size_t> sizes{65536, initial - 13};
+        sizes.insert(sizes.end(), shrink_after, initial - 14);
+        auto server = [&]() -> pace::task<void>
+        {
+            ws::stream socket(co_await listener.accept(), ws::role::server);
+            co_await socket.accept();
+            for (std::size_t i = 0; i < sizes.size(); ++i)
+            {
+                auto value = co_await socket.receive();
+                require(value && ws_text(*value) == boundary_payload(sizes[i]), "profile changed masked frame");
+                const auto capacity = std::get<std::vector<std::byte>>(value->payload).capacity();
+                require(
+                    i + 1 == sizes.size() ? capacity <= initial : capacity >= sizes.front(),
+                    "wrong frame retired the recycled payload"
+                );
+                co_await socket.send(std::move(*value));
+            }
+            require(!(co_await socket.receive()), "missing profile close");
+            done.finish();
+        };
+        auto client = [&]() -> pace::task<void>
+        {
+            auto socket = co_await ws::upgrade(co_await pace::tcp::connect(listener.local_endpoint()), "localhost");
+            for (std::size_t i = 0; i < sizes.size(); ++i)
+            {
+                const auto data = boundary_payload(sizes[i]);
+                co_await socket.pong(); // Control traffic must not count towards the shrink threshold.
+                co_await socket.send_binary(pace::as_bytes(data));
+                const bool trim = selected == profile::low_memory || selected == profile::balanced;
+                const auto capacity = ws::detail::buffer_access::output_capacity(socket);
+                require(
+                    trim && i + 1 == sizes.size() ? capacity <= initial : capacity >= sizes.front(),
+                    "wrong frame retired the masked send buffer"
+                );
+                const auto echo = co_await socket.receive();
+                require(echo && ws_text(*echo) == data, "profile changed echoed frame");
+            }
+            require(co_await socket.close_gracefully(1000, {}, 1s), "profile close handshake incomplete");
+            done.finish();
+        };
+        io.spawn(server());
+        io.spawn(client());
+        io.run();
+        require(done.count == 2, "profile echo incomplete");
+    }
 }
 
 TEST_CASE("server frames of every size class arrive intact and multi-byte text passes validation")

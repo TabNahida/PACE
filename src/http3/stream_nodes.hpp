@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <map>
 #include <memory>
@@ -11,7 +12,13 @@ namespace pace::http3
 class stream_nodes
 {
 public:
-    stream_nodes() = default;
+    static constexpr std::size_t max_cached = 16;
+
+    explicit stream_nodes(std::size_t limit) noexcept
+        : limit_(std::min(limit, max_cached))
+    {
+    }
+
     stream_nodes(const stream_nodes&) = delete;
     stream_nodes& operator=(const stream_nodes&) = delete;
 
@@ -21,6 +28,11 @@ public:
         {
             release_(nodes_[--count_]);
         }
+    }
+
+    [[nodiscard]] std::size_t retained() const noexcept
+    {
+        return count_;
     }
 
     template <class T>
@@ -36,7 +48,7 @@ public:
     template <class T>
     void deallocate(T* block, std::size_t n) noexcept
     {
-        if (n == 1 && count_ < nodes_.size() && (!count_ || release_ == release<T>))
+        if (n == 1 && count_ < limit_ && (!count_ || release_ == release<T>))
         {
             release_ = release<T>;
             nodes_[count_++] = block;
@@ -52,7 +64,8 @@ private:
         std::allocator<T>{}.deallocate(static_cast<T*>(block), 1);
     }
 
-    std::array<void*, 16> nodes_{};
+    std::array<void*, max_cached> nodes_{};
+    const std::size_t limit_;
     std::size_t count_ = 0;
     void (*release_)(void*) noexcept = nullptr;
 };
