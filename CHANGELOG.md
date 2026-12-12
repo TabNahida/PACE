@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.1 — 2026-12-12
+
+PACE 1.1.1 adds an opt-in workaround for peers that accept QUIC DATAGRAMs but omit the transport parameter (#59).
+For a known compatible peer, set `quic::transport_options::assume_peer_max_datagram_frame_size` before creating
+the connection or listener. For example, 1200 is a frame limit including framing. Check `max_datagram_size()`
+for the payload that fits the current path. An advertised value, even zero, takes precedence. The default remains
+off. Receive limits, HTTP Datagram negotiation and 0-RTT behavior are unchanged.
+
 ## 1.1.0 — 2026-12-12
 
 PACE 1.1.0 adds WebTransport over HTTP/3, CONNECT-IP, an HTTP/1 forward proxy, multi-worker QUIC listeners
