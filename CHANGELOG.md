@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.1.0 — 2026-12-12
+
+PACE 1.1.0 adds WebTransport over HTTP/3, CONNECT-IP, an HTTP/1 forward proxy, multi-worker QUIC listeners
+and HTTP/3 connection handoff. HTTP, DNS and proxy clients can use application-supplied transports. TLS 1.3
+supports post-handshake client authentication, and the crypto module adds ML-DSA-65 and an OpenSSL 4 option.
+When upgrading from 1.0, review the three entries marked **Behaviour change** in the candidate notes below
+for HTTP/3 worker selection, TLS ticket lifetimes and QUIC retransmission limits.
+
+The library implementation is unchanged since 1.1.0-rc.1. The custom DNS transport tests now retry TCP and
+UDP port collisions, and the HTTP/2 interop job downloads nginx before timing its startup.
+
 ## 1.1.0-rc.1 — 2026-12-12
 
 This first release candidate for 1.1 adds WebTransport over HTTP/3, CONNECT-IP, an HTTP/1 forward proxy and
