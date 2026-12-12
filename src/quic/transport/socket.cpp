@@ -4,6 +4,7 @@
 #endif
 #include "quic/transport/engine.hpp"
 #include "quic/transport/workers.hpp"
+#include "runtime/resource_limits.hpp"
 
 namespace pace::quic::detail
 {
@@ -52,7 +53,7 @@ struct worker_issuer
 template <bool tracing>
 task<void> receive_packets(std::weak_ptr<engine> weak, port_ref port)
 {
-    buffer storage(65536);
+    constexpr std::size_t datagram_capacity = 65536;
     const auto& socket = engine::binding(*port);
     try
     {
@@ -99,14 +100,18 @@ task<void> receive_packets(std::weak_ptr<engine> weak, port_ref port)
         }
         if (socket.native_udp && !ring_receives && udp::batch_access::mode() != udp::batch_mode::single)
         {
-            std::vector<std::byte> batch_storage(storage.size() * udp::native_batch_size);
-            std::array<udp::batch_input, udp::native_batch_size> batch{};
+            // Budget whole slots: even a small batch must fit a full GRO aggregate in each slot.
+            auto& io = socket.native_udp->context();
+            const auto slots = pace::detail::limits_for(io.profile()).quic_receive_slots;
+            std::array<udp::batch_input, udp::native_batch_size> inputs{};
+            const auto batch = std::span(inputs).first(std::clamp<std::size_t>(slots, 1, inputs.size()));
+            buffer batch_storage(batch.size() * datagram_capacity);
             for (std::size_t i = 0; i < batch.size(); ++i)
             {
-                batch[i].storage = std::span(batch_storage).subspan(i * storage.size(), storage.size());
+                batch[i].storage = std::span(batch_storage).subspan(i * datagram_capacity, datagram_capacity);
             }
             udp::receive_batch receiver(batch);
-            const bool readiness = socket.native_udp->context().backend() == io_backend::epoll;
+            const bool readiness = io.backend() == io_backend::epoll;
             bool drained = false;
             std::size_t received_since_yield = 0;
             for (;;)
@@ -128,7 +133,7 @@ task<void> receive_packets(std::weak_ptr<engine> weak, port_ref port)
                 {
                     co_return;
                 }
-                for (const auto& packet : std::span(batch).first(count))
+                for (const auto& packet : batch.first(count))
                 {
                     if (packet.received.truncated)
                     {
@@ -156,11 +161,12 @@ task<void> receive_packets(std::weak_ptr<engine> weak, port_ref port)
                 if (received_since_yield >= 64)
                 {
                     received_since_yield = 0;
-                    co_await socket.native_udp->context().yield();
+                    co_await io.yield();
                 }
             }
         }
 #endif
+        buffer storage(datagram_capacity);
         for (;;)
         {
             udp::packet_info info;

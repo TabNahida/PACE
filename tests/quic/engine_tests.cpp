@@ -364,6 +364,7 @@ struct framing_counts
 {
     unsigned encoded{}, decoded{}, rejected{};
     bool drop_next{};
+    std::size_t largest_rejected{};
 };
 
 struct framed_packets
@@ -395,6 +396,7 @@ struct framed_packets
         if (packet.empty() || packet.front() != std::byte{tag})
         {
             ++counts->rejected;
+            counts->largest_rejected = std::max(counts->largest_rejected, packet.size());
             return false;
         }
         packet.erase(packet.begin());
@@ -462,6 +464,44 @@ TEST_CASE("native listener rejects unusable TLS settings before the first Initia
 }
 
 #if defined(__linux__)
+TEST_CASE("low-memory QUIC drains a UDP burst across batches without truncating a full IPv4 datagram")
+{
+    settings config;
+    pace::io_context io(pace::io_backend::automatic, pace::resource_profile::low_memory);
+    auto test = [&]() -> pace::task<void>
+    {
+        // Send before the listener's receive task runs. The frame transform counts unframed packets only if
+        // they arrived intact: the receive loop discards a truncated packet before calling the transform.
+        auto counts = std::make_shared<framing_counts>();
+        quic::basic_listener<framed_policy>
+            server(io, {"127.0.0.1", 0}, config.server, quic::cid::random{}, framed_packets{0x21, counts});
+        auto sender = pace::udp::bind(io, {"127.0.0.1", 0});
+        const auto target = server.local_endpoint();
+        const pace::udp::batch_output small{pace::as_bytes("small"), &target};
+        const std::array burst{small, small, small, small, small};
+        REQUIRE(pace::udp::batch_access::try_send(sender, burst, false) == burst.size());
+        const auto until = std::chrono::steady_clock::now() + 2s;
+        while (counts->rejected < burst.size() && std::chrono::steady_clock::now() < until)
+        {
+            co_await io.sleep_for(1ms);
+        }
+        REQUIRE(counts->rejected == burst.size());
+        // Give the maximum IPv4 UDP payload the whole socket receive queue.
+        const buffer large(65507);
+        co_await sender.send_to(large, target);
+        const auto large_until = std::chrono::steady_clock::now() + 2s;
+        while (counts->rejected == burst.size() && std::chrono::steady_clock::now() < large_until)
+        {
+            co_await io.sleep_for(1ms);
+        }
+        CHECK(counts->rejected == burst.size() + 1);
+        CHECK(counts->largest_rejected == large.size());
+        io.stop();
+    };
+    io.spawn(test());
+    io.run();
+}
+
 TEST_CASE("native wildcard listener replies from the address each client reached")
 {
     settings config;
