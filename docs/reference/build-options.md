@@ -106,7 +106,7 @@ third-party library; each optional module adds only its own packages.
 | `--cxxstandard=cxx20/cxx23/cxxlatest` | `cxx20` | C++ language standard |
 | `--modules=y/n` | `n` | Build the C++ named modules (`pace_module`) |
 | `--sanitizers=y/n` | `n` | AddressSanitizer and UndefinedBehaviorSanitizer |
-| `--resource_profile=throughput/low-memory/low-power/balanced` | `throughput` | [Default resource profile](runtime/io-context.md#resource-profiles), overridable per context |
+| `--resource_profile=throughput/low-memory/low-cpu/balanced` | `throughput` | [Default resource profile](runtime/io-context.md#resource-profiles), overridable per context |
 | `--profiling=y/n` | `n` | Intrusive per-thread stage timings, for diagnostics only |
 | `--uring=y/n` | `n` | Linux io_uring socket backend (liburing) |
 | `--fuzz=none/libfuzzer/replay` | `none` | Fuzz targets |

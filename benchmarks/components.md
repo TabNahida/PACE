@@ -77,7 +77,7 @@ xmake run pace_resource_profiles
 xmake run pace_resource_profiles low-memory
 ```
 
-The probe writes one JSON object per selected profile (`throughput`, `low-memory`, `low-power`, `balanced`). Use the same
+The probe writes one JSON object per selected profile (`throughput`, `low-memory`, `low-cpu`, `balanced`). Use the same
 compiler, backend and machine for each comparison. The three phases run consecutively.
 
 | Phase | Measurement |
@@ -94,7 +94,7 @@ cache. Measure process memory and device power separately. Wake requests alone c
 ### Network and cross-worker measurements
 
 On Linux or macOS, build the probes in release mode with C++20. Collect HTTP/1 blocking polls and DNS send
-counts from an instrumented build. Leave profiling off for the other six programs. Run from the repository
+and receive counts from an instrumented build. Leave profiling off for timing measurements. Run from the repository
 root so the TLS probe can find the test certificates. Set `bin` to the executable directory for your platform.
 This example uses macOS on arm64.
 
@@ -106,41 +106,60 @@ for name in http_idle dns; do
     xmake "pace_profile_$name"
     cp "$bin/pace_profile_$name" build/probes/
 done
-xmake f -m release --components=y --http1=y --http2=y --tls=y --websocket=y --profiling=n --sanitizers=n -y
-for name in wakeups udp h2 tls websocket; do
+xmake f -m release --components=y --http1=y --dns=y --http2=y --tls=y --websocket=y --profiling=n --sanitizers=n -y
+for name in wakeups udp udp_parked h2 tls websocket dns_cpu http1; do
     xmake "pace_profile_$name"
     cp "$bin/pace_profile_$name" build/probes/
 done
 xmake pace_resource_profiles
 cp "$bin/pace_resource_profiles" build/probes/
 python3 scripts/compare_resource_profiles.py --bin-dir build/probes --rounds 8 \
-  --probes frames udp h2 tls websocket dns http_idle wakeups --output benchmark-results/resource-profiles.json
+  --probes frames udp udp_parked h2 tls websocket dns_cpu http1 dns http_idle wakeups --output benchmark-results/resource-profiles.json
 ```
 
 With no `--probes`, the runner uses the original wakeups, UDP, HTTP/2 and HTTP/1 cases. For two revisions, build
 the same probe sources against each one and add `--baseline-dir /path/to/before/probes`. Use
-`--profiles throughput low-memory low-power` to compare builds predating balanced.
+`--profiles` to select only modes available in both. Older development builds called low-cpu `low-power`.
 The runner starts a new process for every sample, rotates profile order and alternates which build goes first.
 It checks the selected profile, workload, I/O backend and returned data before computing medians. It saves the raw
-observations and executable hashes. Use `--probes udp h2` to run just the network memory cases. The
+observations and executable hashes. Use `--probes udp udp_parked h2 websocket` to run just the network memory cases. The
 [cross-worker probe](profile_wakeups.md) can also run alone on Windows and FreeBSD.
 
 | Probe | Workload and metric scope |
 |---|---|
 | `frames` | The frame, inbox and timer phases above. Divide total frame time by 65,536 for mean time per child. |
 | `tls` | On 64 verified TLS 1.3 loopback pairs, warm both ends with a 1,024-byte echo and time 2,048 further echoes. Sum storage held by the 128 stream endpoints after copied reads. The per-thread spare and other allocations contribute to RSS. |
-| `websocket` | Warm 96 connections, send 60,000 bytes on each and then four 64-byte messages. Sample the total masked client send capacity after the large message and after one and four small ones. Check echo payloads, sample server payload capacity on the fourth small message, then time 3,072 further small echoes. |
-| `dns` | Queue 64 DNS-over-TCP requests on a single connection. Count client send calls on a readiness backend before the server replies. The count can increase on partial writes. |
-| `udp` | After 32 warmups, send and receive 1,024 individual 64-byte loopback packets and retain them all. Verify each payload and sender, then check all payloads again. Report total vector capacity, process peak RSS, packets/s and send-to-receive p99. |
+| `websocket` | Warm 96 connections, send 60,000 bytes on each and then four 64-byte messages. Measure CPU per MiB in both directions for the large echoes. Sample client read-ahead and total masked client send capacity after the large message and after one and four small ones. Check echo payloads, sample server payload capacity on the fourth small message, then time 3,072 further small echoes. |
+| `dns` | Queue 64 DNS-over-TCP requests on a single connection. Count client sends before the response, then receive attempts from the server write until all replies are delivered, including would-block returns. Packet coalescing can change the counts. |
+| `dns_cpu` | After one warmup batch, measure 64 batches of 64 DNS queries each on one TCP connection. The reported unit is one query. |
+| `udp_parked` | Bind 128 loopback sockets, sample RSS, start one pending owned receive on each and sample RSS again before sending. Use epoll or kqueue. Verify every sender and payload after all receives complete. |
+| `udp` | After 32 warmups, measure CPU per packet for 8,192 immediately consumed packets. Then send and receive 1,024 individual 64-byte loopback packets and retain them all. Verify each payload and sender, then check all payloads again. Report total vector capacity, process peak RSS, packets/s and send-to-receive p99. |
 | `h2` | Hold both ends of 96 cleartext HTTP/2 connections on one reactor. Measure current RSS after one 64-byte echo on each. Time 3,072 more echoes in groups of 16 on distinct connections. Then echo 130 KiB + 7 bytes sequentially on each connection and resample RSS before closing. Bulk throughput counts payload in both directions. |
+| `http1` | With the same send timeout as the idle test, warm one connection for eight requests. Measure CPU and requests per second for 768 consecutive responses without profiling. |
 | `http_idle` | Use a 120 ms send timeout and one HTTP/1 keep-alive connection. After each of eight replies, wait 3 ms to settle, then observe 70 ms of idle time. Count blocking polls beyond the one needed per sleep. Time a further 768 consecutive requests to expose the cost of rearming timers. |
 | `wakeups` | Alternate 128 quiet intervals with forwarding bursts across two workers. Check all 262,400 callbacks. Record inbox requests, process CPU time, available OS counters and one-way latency. |
 
+### Reading the CPU results
+
+`CPU_ns/op` divides the process's user and system CPU time during a measured phase by the work completed.
+It includes both ends of loopback traffic and validation. Frame CPU time includes yields between batches.
+The UDP column uses the retained phase. `drop_ns/pkt` uses the immediately consumed phase.
+The HTTP/2 and WebSocket columns use small echoes. `CPU_ms/MiB` uses the bulk phase, counting both directions.
+On supported macOS systems `instr/op` gives retired instructions per operation. Unavailable counters are
+`null`. A short phase can fall below the resolution of the process clock.
+
+`vs_throughput` is 100 × (profile median CPU ns/op ÷ throughput median CPU ns/op − 1) within the same build.
+A negative value means less CPU per operation. For a rough estimate of cores used by this workload, multiply
+CPU ns/op by operations/s and divide by one billion. Measure a real service separately at a fixed offered rate
+and compare completed work, errors, throughput and p99 latency. Check several rounds before interpreting small
+differences, particularly on systems with different types of CPU cores.
+
 RSS includes the allocator, both endpoints and the runtime. The memory probes read the current process image
-via Mach task information on macOS or `/proc/self/status` on Linux. The HTTP/1 probe includes instrumentation
-overhead. System activity can cause extra poll returns. Compare raw trials before interpreting small timing
-differences. See the [original paired measurements](results/resource-profiles-2026-12-12/README.md) and the
-[four-profile comparison](results/balanced-2026-12-12/README.md).
+via Mach task information on macOS or `/proc/self/status` on Linux. The instrumented `http_idle` probe includes
+profiling overhead. System activity can cause extra poll returns. See the
+[CPU and memory comparison](results/low-cpu-2026-12-12/README.md) and the earlier
+[paired measurements](results/resource-profiles-2026-12-12/README.md) and
+[balanced measurements](results/balanced-2026-12-12/README.md).
 
 ## Paired before/after experiments
 

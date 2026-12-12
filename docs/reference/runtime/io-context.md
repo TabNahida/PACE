@@ -57,39 +57,51 @@ int main()
 | `resource_profile::throughput` | `throughput` (default) | Keeps the largest caches and batches for sustained traffic. |
 | `resource_profile::balanced` | `balanced` | Keeps the throughput frame cache while limiting storage held by many connections and ports. Useful for bursts separated by short quiet periods. |
 | `resource_profile::low_memory` | `low-memory` | Minimizes retained buffers. Repeated bursts may require extra copies and allocations. |
-| `resource_profile::low_power` | `low-power` | Avoids unnecessary inbox notifications, stops idle HTTP/1 send checks and batches queued DNS writes. |
+| `resource_profile::low_cpu` | `low-cpu` | For CPU-limited hosts. Reduces wakeups, timer operations, UDP allocation and DNS socket calls. |
 
-| Resource | throughput | balanced | low-memory | low-power |
+| Resource | throughput | balanced | low-memory | low-cpu |
 |:--|--:|--:|--:|--:|
 | Frame cache per reactor | 128 KiB | 128 KiB | 32 KiB | 128 KiB |
 | Linux QUIC native batch receive slots, 64 KiB each | 8 | 4 | 2 | 8 |
 | Completed QUIC packet buffers per port, up to 2 KiB each | 64 | 32 | 8 | 64 |
 | Idle HTTP/3 nodes per pool, four pools per connection | 16 | 8 | 2 | 16 |
-| Largest fraction of UDP capacity eligible for compaction | off | 1/16 | 1/4 | off |
+| Largest fraction of UDP capacity eligible for compaction | off | 1/16 | 1/4 | 1/4 for the default 64 KiB |
+| Reuse the default UDP receive window per thread | no | no | yes | yes |
 | Cleartext HTTP/2 read scratch, 64 KiB | per connection | shared | shared | per connection |
+| Release empty HTTP/2 buffers over 16 KiB when idle | no | no | yes | no |
 | TLS input after a full copy | keep | return | return | keep |
 | Initial WebSocket read-ahead | 8 KiB | 4 KiB | 2 KiB | 8 KiB |
-| Consecutive small WebSocket data frames before shrinking read-ahead | 16 | 4 | 1 | 16 |
+| Consecutive small WebSocket data frames before shrinking read-ahead | 16 | 4 | fixed size | 16 |
 | Queued DNS-over-TCP requests per write | 1 | 4 | 1 | 8 |
+| DNS-over-TCP read-ahead for queued replies | off | off | off | 4 KiB |
 
 Small coroutine frames and eligible allocator nodes share the frame cache. Sanitizer builds disable it.
 QUIC single-packet and multishot receive paths keep their own buffers. Idle pool budgets do not cap active
 streams, queued packets or flow-control windows. Other allocations also contribute to process memory.
 
-UDP `receive` and `async_exchange` can shrink a returned payload when capacity is at least 4 KiB and the
-length is within the fraction shown. This may copy data. The receive limit, truncation flag and caller-owned
-buffers stay unchanged. In balanced and low-memory mode, the HTTP/2 TCP driver returns its scratch after
-each synchronous read batch. TLS `read_some` returns a fully copied input record to a worker spare. Partial
-reads and borrowed views keep their storage until consumed or invalidated by the next read.
+UDP `receive` and `async_exchange` can compact a returned payload when capacity is at least 4 KiB and the
+length is within the fraction shown. With a 64 KiB window, low-memory and low-cpu copy up to 16 KiB into
+a right-sized result and reuse one spare window per thread. A readiness wait can give the window back.
+IOCP and io_uring keep submitted buffers until completion. Large packets take ownership of the window.
+The receive limit, truncation flag and caller-provided buffers stay unchanged.
+
+Balanced and low-memory return the HTTP/2 TCP scratch after each synchronous read batch. Low-memory
+also releases large, empty parse and output buffers after the last stream and write have drained.
+TLS `read_some` in both profiles returns a fully copied input record to a worker spare. Partial reads
+and borrowed views keep their storage until consumed or invalidated by the next read.
 
 WebSocket counts data frames that fit the initial size including a 14-byte header allowance. Control frames
-do not count. Balanced and low-memory also trim the send buffer after the same number of small writes.
-DNS batches only requests already waiting, with a 16 KiB cap on combined frames. A larger query travels alone.
+do not count. Balanced trims its send buffer after four small writes. Low-memory keeps a 2 KiB read-ahead
+for normal data frames, reads larger payloads directly into message storage and drops oversized send storage
+when the write finishes. Repeated bursts can cost more allocations. DNS batches only requests already waiting,
+with a 16 KiB cap on combined frames. A larger query travels alone. Low-cpu starts a TCP read with a
+512-byte buffer or a 4 KiB window for multiple pending queries. It completes larger replies separately.
 
-With low-power, cross-thread submissions wake the poller only as the reactor prepares to block or is blocked.
-HTTP/1 cancels its send check after the last active write and rearms it on demand. Active sends retain their
-timeout checks. See the [profile benchmarks](../../../benchmarks/components.md#resource-profiles) for memory,
-polls and latency. Device energy savings require separate measurements.
+With low-cpu, cross-thread submissions wake the poller only as the reactor prepares to block or is blocked.
+HTTP/1 cancels its send check after the last active write. Short plain TCP responses on readiness backends
+can complete without arming a timer. Partial or blocked writes retain the send timeout. See the
+[profile benchmarks](../../../benchmarks/components.md#resource-profiles) for CPU time per operation,
+throughput, tail latency and resident memory. The profile sets no hard CPU quota.
 
 ### `io_context`
 

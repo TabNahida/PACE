@@ -9,7 +9,7 @@ xmake f -m release --components=y --profiling=n --sanitizers=n -y
 xmake pace_profile_wakeups
 xmake run pace_profile_wakeups throughput
 xmake run pace_profile_wakeups low-memory
-xmake run pace_profile_wakeups low-power
+xmake run pace_profile_wakeups low-cpu
 xmake run pace_profile_wakeups balanced
 ```
 

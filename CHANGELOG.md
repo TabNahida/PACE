@@ -2,11 +2,17 @@
 
 ## Unreleased
 
-- Select a runtime resource profile with `--resource_profile=throughput|low-memory|low-power` or override the build
-  default with `io_context(backend, profile)` or `runtime(workers, backend, profile)`. Existing constructors keep
-  the throughput defaults unless configured otherwise. Low memory bounds the frame cache at 32 KiB per reactor
-  and uses two 64 KiB receive slots for Linux QUIC batch reads. Low power avoids redundant inbox wake requests
-  while a reactor is busy. All profiles retain the same timer deadlines and per-datagram capacity.
+- Select `--resource_profile=throughput|balanced|low-memory|low-cpu` or override the build default with
+  `io_context(backend, profile)` or `runtime(workers, backend, profile)`. Throughput remains the default.
+  Balanced keeps the throughput frame cache and bounds storage held by connections and ports. Low memory
+  also releases large idle HTTP/2 and WebSocket buffers and limits each reactor's frame cache to 32 KiB.
+- The development-only `low-power` / `resource_profile::low_power` setting is now `low-cpu` /
+  `resource_profile::low_cpu`. It reduces unnecessary wakeups and HTTP/1 timer work and batches DNS TCP
+  reads and writes. Low CPU and low memory reuse default UDP receive windows when possible. All profiles
+  keep the same timeout and datagram limits.
+- Compare CPU time per operation, throughput, p99 latency and resident memory with the
+  [resource profile probes](benchmarks/components.md#resource-profiles).
+
 ## 1.1.0 — 2026-12-12
 
 PACE 1.1.0 adds WebTransport over HTTP/3, CONNECT-IP, an HTTP/1 forward proxy, multi-worker QUIC listeners
