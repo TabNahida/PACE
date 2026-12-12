@@ -1,9 +1,15 @@
-<!-- source-hash: dcce26ae0adf -->
+<!-- source-hash: 9a8c791543c2 -->
 # 教程
 
 [English](README.md) · [文档首页](../README.zh.md) · [API 参考](../reference/README.zh.md)
 
 本教程是按顺序阅读的一条学习路线。你先建立自己的项目和一个 HTTP 服务器，在不使用任何协程的情况下向它发请求，然后依次学习任务、socket、并发和关闭，最后进入可选协议。每一章都给出完整的文件、构建命令和预期输出，并以一个能运行的程序结束。
+
+## 教程版本
+
+当前教程对应 **1.2.0**。文档站每一章顶部都可切换版本。旧项目请按依赖版本选择对应的发布快照，1.1 的三个正式版共用一套教程。
+
+[1.1.2](https://github.com/TabNahida/PACE/blob/v1.1.2/docs/tutorial/README.zh.md) · [1.0.0](https://github.com/TabNahida/PACE/blob/v1.0.0/docs/tutorial/README.zh.md) · [0.6.1](https://github.com/TabNahida/PACE/blob/v0.6.1/docs/tutorial/README.zh-CN.md)
 
 ## 学习路线
 
@@ -26,6 +32,7 @@
 | [15. 使用和运行 SOCKS5 代理](15-socks5.zh.md) | 带访问回调的 SOCKS5 服务器、经代理链发送 HTTP 请求、UDP ASSOCIATE | |
 | [16. 搭建边缘网关](16-edge-gateway.zh.md) | HAProxy 之后的虚拟主机、CONNECT 监听器、流式上游、SOCKS5 与 HTTP 共用端口 | |
 | [17. WebTransport](17-webtransport.zh.md) | 基于 HTTP/3 的 WebTransport 会话：一条流、一个数据报、有序关闭 | |
+| [18. 选择资源档位](18-resource-profiles.zh.md) | 设置构建默认值、覆盖单个上下文、阅读性能矩阵 | `chapter18_profiles` |
 
 除了第 2 章的 HTTPS 一节，第 1 到 9 章只用到默认构建包含的内容。你自己的程序放在第 1 章的练习项目中，并在那里运行。配套程序是各章练习的完整、可自检的版本，位于 PACE 的 `examples/` 目录；在 PACE 源码目录中以 `--examples=y` 配置后构建，再用 `xmake run <名称>` 运行。它们会自行结束；保持监听的服务器（`tutorial_http serve`、`tutorial_tcp serve`、`tutorial_websocket serve`）用 Ctrl-C 停止。
 

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.2.0 — 2026-12-12
 
 - Select `--resource_profile=throughput|balanced|low-memory|low-cpu` or override the build default with
   `io_context(backend, profile)` or `runtime(workers, backend, profile)`. Throughput remains the default.
@@ -11,7 +11,8 @@
   reads and writes. Low CPU and low memory reuse default UDP receive windows when possible. All profiles
   keep the same timeout and datagram limits.
 - Compare CPU time per operation, throughput, p99 latency and resident memory with the
-  [resource profile probes](benchmarks/components.md#resource-profiles).
+  [performance matrix](docs/performance/resource-profiles.md). [Chapter 18](docs/tutorial/18-resource-profiles.md)
+  covers package defaults and per-context overrides. The tutorial site also offers tagged versions for 1.1, 1.0 and 0.6.
 
 ## 1.1.2 — 2026-12-12
 

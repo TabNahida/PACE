@@ -36,6 +36,7 @@ target("app")
 | `uring` | `false` | Linux io_uring socket backend |
 | `modules` | `false` | C++ named modules |
 | `profiling` | `false` | Intrusive per-thread stage timings |
+| `resource_profile` | `"throughput"` | [1.2 tutorial](../tutorial/18-resource-profiles.md) · `throughput`, `balanced`, `low-memory`, `low-cpu` |
 | `cxxstandard` | `"cxx20"` | Optional language mode for compiling PACE itself. Accepts `"cxx20"`, `"cxx23"` or `"cxxlatest"` |
 
 `add_packages("pace")` supplies the include path, the `PACE_HAS_<MODULE>` definitions, the libraries in link order

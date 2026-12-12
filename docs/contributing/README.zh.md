@@ -1,4 +1,4 @@
-<!-- source-hash: 6c959f8ad45f -->
+<!-- source-hash: 1eda6a93d936 -->
 # 参与开发
 
 [English](README.md) · [文档](../README.zh.md)
@@ -88,7 +88,7 @@ python3 tests/interop/run_interop.py --build-dir build/<name>
 ## 文档
 
 每一页都有英文和中文两个版本；见[编写文档](documentation.zh.md)。提交文档修改之前，请运行
-`python3 scripts/check_docs.py` 和 `mkdocs build --strict`。如果修改了 README 引用的基准测试结果，请用
+`python3 scripts/check_docs.py` 和 `python3 scripts/build_docs.py --site-dir site`。如果修改了 README 引用的基准测试结果，请用
 `python3 scripts/render_readme_figures.py` 重新生成其中的图。
 
 ## 提交

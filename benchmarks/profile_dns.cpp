@@ -36,6 +36,13 @@ pace::task<void> measure(pace::io_context& io)
     const auto frame_size = question.packet.size() + 2;
     std::optional<pace::tcp::stream> stream;
     std::uint64_t calls = 0, reply_start = 0;
+    profile_probe::latency_samples latency;
+    auto lookup = [&]() -> pace::task<void>
+    {
+        const auto sent = std::chrono::steady_clock::now();
+        (void)co_await pool.exchange(endpoint, question, true, 5s);
+        latency.record(sent);
+    };
     auto batch = [&]() -> pace::task<void>
     {
         const auto before = pace::profiling::snapshot()[send].calls;
@@ -44,7 +51,14 @@ pace::task<void> measure(pace::io_context& io)
             {
                 for (std::size_t i = 0; i < queries; ++i)
                 {
-                    (void)group.spawn(pool.exchange(endpoint, question, true, 5s));
+                    if constexpr (pace::profiling::enabled)
+                    {
+                        (void)group.spawn(pool.exchange(endpoint, question, true, 5s));
+                    }
+                    else
+                    {
+                        (void)group.spawn(lookup());
+                    }
                 }
                 if (!stream)
                 {
@@ -79,6 +93,8 @@ pace::task<void> measure(pace::io_context& io)
     else
     {
         constexpr unsigned batches = 64;
+        latency.samples.clear();
+        latency.samples.reserve(batches * queries);
         const auto cpu = profile_probe::cost::sample();
         const auto start = std::chrono::steady_clock::now();
         for (unsigned i = 0; i < batches; ++i)
@@ -88,6 +104,7 @@ pace::task<void> measure(pace::io_context& io)
         const auto seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
         const auto cost = cpu.elapsed();
         std::cout << R"(,"batches":)" << batches << R"(,"queries_per_second":)" << batches * queries / seconds << cost;
+        latency.report(batches * queries);
     }
     std::cout << "}\n";
     io.stop();

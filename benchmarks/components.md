@@ -67,6 +67,8 @@ instrumentation adds its own measurement overhead.
 
 ## Resource profiles
 
+The [1.2.0 matrix](../docs/performance/resource-profiles.md) compares CPU, RSS, latency and throughput.
+
 The same `--components=y` configuration builds a single-threaded reactor probe with one temporary producer
 thread per inbox burst. Each profile gets a fresh `io_context` with the automatic backend. For a quick comparison,
 run all profiles together. To collect repeated trials, run a single profile per process and alternate their order.
@@ -129,9 +131,9 @@ observations and executable hashes. Use `--probes udp udp_parked h2 websocket` t
 |---|---|
 | `frames` | The frame, inbox and timer phases above. Divide total frame time by 65,536 for mean time per child. |
 | `tls` | On 64 verified TLS 1.3 loopback pairs, warm both ends with a 1,024-byte echo and time 2,048 further echoes. Sum storage held by the 128 stream endpoints after copied reads. The per-thread spare and other allocations contribute to RSS. |
-| `websocket` | Warm 96 connections, send 60,000 bytes on each and then four 64-byte messages. Measure CPU per MiB in both directions for the large echoes. Sample client read-ahead and total masked client send capacity after the large message and after one and four small ones. Check echo payloads, sample server payload capacity on the fourth small message, then time 3,072 further small echoes. |
+| `websocket` | Warm 96 connections, send 60,000 bytes on each and then four 64-byte messages. Measure CPU per MiB in both directions for the large echoes. Sample client read-ahead and total masked client send capacity after the large message and after one and four small ones. Check echo payloads, sample server payload capacity on the fourth small message, then time 3,072 further small echoes. A separate phase measures 768 more 60,000-byte echoes, eight per connection. |
 | `dns` | Queue 64 DNS-over-TCP requests on a single connection. Count client sends before the response, then receive attempts from the server write until all replies are delivered, including would-block returns. Packet coalescing can change the counts. |
-| `dns_cpu` | After one warmup batch, measure 64 batches of 64 DNS queries each on one TCP connection. The reported unit is one query. |
+| `dns_cpu` | After one warmup batch, measure 64 batches of 64 DNS queries each on one TCP connection. The reported unit is one query. Latency runs from lookup execution to reply delivery. |
 | `udp_parked` | Bind 128 loopback sockets, sample RSS, start one pending owned receive on each and sample RSS again before sending. Use epoll or kqueue. Verify every sender and payload after all receives complete. |
 | `udp` | After 32 warmups, measure CPU per packet for 8,192 immediately consumed packets. Then send and receive 1,024 individual 64-byte loopback packets and retain them all. Verify each payload and sender, then check all payloads again. Report total vector capacity, process peak RSS, packets/s and send-to-receive p99. |
 | `h2` | Hold both ends of 96 cleartext HTTP/2 connections on one reactor. Measure current RSS after one 64-byte echo on each. Time 3,072 more echoes in groups of 16 on distinct connections. Then echo 130 KiB + 7 bytes sequentially on each connection and resample RSS before closing. Bulk throughput counts payload in both directions. |

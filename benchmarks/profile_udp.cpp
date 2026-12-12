@@ -109,7 +109,8 @@ void run(profile selected)
     std::cout << R"({"profile":")" << pace::to_string(selected) << R"(","backend":")" << pace::to_string(io.backend())
               << R"(","packets":)" << samples << R"(,"payload_bytes":)" << payload{}.size()
               << R"(,"retained_capacity_bytes":)" << capacity << R"(,"peak_rss_bytes":)" << peak
-              << R"(,"packets_per_second":)" << samples / result.seconds << R"(,"p99_ns":)"
+              << R"(,"packets_per_second":)" << samples / result.seconds << R"(,"p50_ns":)"
+              << result.latency_ns[(samples - 1) / 2] << R"(,"p99_ns":)"
               << result.latency_ns[(samples * 99 + 99) / 100 - 1] << result.cost << R"(,"immediate_packets":)"
               << immediate << R"(,"immediate_cpu_ns":)" << result.immediate_cost.cpu_ns << R"(,"verified":true})"
               << '\n';

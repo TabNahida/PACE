@@ -1,4 +1,4 @@
-<!-- source-hash: b121a77a9e0d -->
+<!-- source-hash: b7b986b57122 -->
 # 17. WebTransport
 
 [English](17-webtransport.md) · [学习路线](README.zh.md) · [上一章：边缘网关](16-edge-gateway.zh.md)
@@ -145,4 +145,4 @@ datagram: ping
 [WebTransport 参考](../reference/webtransport/README.zh.md)列出了服务端所做的检查、各项上限，以及尚未实现的部分（基于 HTTP/2 的
 WebTransport，以及一条连接上的多个会话）。承载完整 IP 包的隧道请改用 [CONNECT-IP](../reference/proxy/connect-ip.zh.md)。
 
-下一章：[实用指南](../guides/README.zh.md)，教程之外的配方。
+下一章 · [18. 选择资源档位](18-resource-profiles.zh.md)

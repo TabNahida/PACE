@@ -1,9 +1,11 @@
-<!-- source-hash: fe11c371f0cc -->
+<!-- source-hash: 3aad8ebab4e4 -->
 # 1. 安装 PACE，构建第一个程序
 
 [English](01-install-and-first-program.md) · [学习路线](README.zh.md)
 
 本章建立一个属于你自己的项目，以 xmake 包的形式安装 PACE，写一个小型 HTTP 服务器，并用 curl 验证它。后续各章都在这个项目里继续添加程序。
+
+本教程适用于 PACE 1.2.0。使用旧包时请先选择[教程版本](README.zh.md#教程版本)。官方索引更新前，可按[第 18 章](18-resource-profiles.zh.md)固定 1.2.0。
 
 ## 安装 xmake 和编译器
 

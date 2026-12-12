@@ -22,7 +22,7 @@ class ResourceProfiles(unittest.TestCase):
             return profiles.run_probe("probe", name, "low-cpu")
 
     def test_cpu_and_instructions_per_query(self):
-        row = self.probe("dns_cpu", queries=4, batches=5, queries_per_second=2, cpu_ns=100, instructions=2000)
+        row = self.probe("dns_cpu", queries=4, batches=5, queries_per_second=2, p50_ns=2, p99_ns=4, resident_bytes=1024, cpu_ns=100, instructions=2000)
         self.assertEqual(row["cpu_ns_per_op"], 5)
         self.assertEqual(row["instructions_per_op"], 100)
         self.assertEqual(profiles.cpu_delta(row, {"throughput": {"cpu_ns_per_op": 10}}), -50)
@@ -31,7 +31,7 @@ class ResourceProfiles(unittest.TestCase):
     def test_distinct_udp_phases(self):
         row = self.probe("udp", packets=2, payload_bytes=8, immediate_packets=4, immediate_cpu_ns=40,
                          cpu_ns=6, verified=True, packets_per_second=2, retained_capacity_bytes=16,
-                         peak_rss_bytes=8192, p99_ns=7)
+                         peak_rss_bytes=8192, p50_ns=3, p99_ns=7)
         self.assertEqual(row["immediate_cpu_ns_per_packet"], 10)
         self.assertEqual(row["cpu_ns_per_op"], 3)
         self.assertIsNone(row["instructions_per_op"])
@@ -45,7 +45,7 @@ class ResourceProfiles(unittest.TestCase):
         self.assertEqual(row["cpu_ns_per_op"], 100)
 
     def test_invalid_or_unresolved_clock(self):
-        fields = dict(burst_requests=1, burst_requests_per_second=2)
+        fields = dict(burst_requests=1, burst_requests_per_second=2, p50_ns=3, p99_ns=4, resident_bytes=1024)
         for counter in (-1, True, None, "123"):
             with self.assertRaises(ValueError):
                 self.probe("http1", **fields, cpu_ns=counter)

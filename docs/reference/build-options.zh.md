@@ -1,4 +1,4 @@
-<!-- source-hash: c4815aac770a -->
+<!-- source-hash: a18cfa9b655f -->
 # 构建选项
 
 [English](build-options.md) · [参考](README.zh.md)
@@ -36,6 +36,7 @@ target("app")
 | `uring` | `false` | Linux io_uring 套接字后端 |
 | `modules` | `false` | C++ 命名模块 |
 | `profiling` | `false` | 侵入式的每线程阶段计时 |
+| `resource_profile` | `"throughput"` | [1.2 教程](../tutorial/18-resource-profiles.zh.md) · `throughput`、`balanced`、`low-memory`、`low-cpu` |
 | `cxxstandard` | `"cxx20"` | 可选，指定编译 PACE 库本身的语言标准。可选值为 `"cxx20"`、`"cxx23"` 和 `"cxxlatest"` |
 
 `add_packages("pace")` 会提供 include 路径、`PACE_HAS_<MODULE>` 定义、按顺序排列的库以及系统库。包为每个启用的模块

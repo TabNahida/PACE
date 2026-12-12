@@ -2,12 +2,15 @@
 
 #include <pace/runtime/resource_profile.hpp>
 
+#include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <exception>
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <vector>
 #ifndef _WIN32
 #include <sys/resource.h>
 #else
@@ -116,6 +119,34 @@ inline std::uint64_t resident_bytes(bool peak)
     throw std::runtime_error("could not read resident memory");
 }
 #endif
+
+// Finalize outside the timed phase. RSS is unavailable on some supported probe platforms.
+struct latency_samples
+{
+    using clock = std::chrono::steady_clock;
+    std::vector<std::int64_t> samples;
+
+    void record(clock::time_point start)
+    {
+        samples.push_back(std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - start).count());
+    }
+
+    void report(std::size_t expected)
+    {
+        if (samples.size() != expected || samples.empty())
+        {
+            throw std::runtime_error("incomplete latency sample");
+        }
+        std::sort(samples.begin(), samples.end());
+        std::cout << R"(,"p50_ns":)" << samples[(expected - 1) / 2] << R"(,"p99_ns":)"
+                  << samples[(expected * 99 + 99) / 100 - 1];
+#if defined(__APPLE__) || defined(__linux__)
+        std::cout << R"(,"resident_bytes":)" << resident_bytes(false);
+#else
+        std::cout << R"(,"resident_bytes":null)";
+#endif
+    }
+};
 
 template <class Run>
 int run(int argc, char** argv, Run measure)

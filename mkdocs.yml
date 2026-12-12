@@ -7,6 +7,8 @@ edit_uri: edit/main/docs/
 copyright: MIT License · © 2026 Tab Nahida
 
 docs_dir: docs
+not_in_nav: |
+  /tutorial/archive/
 exclude_docs: |
   plan_v1.md
   release-notes-*.md
@@ -124,6 +126,7 @@ nav:
       - tutorial/15-socks5.md
       - tutorial/16-edge-gateway.md
       - tutorial/17-webtransport.md
+      - tutorial/18-resource-profiles.md
   - Guides:
       - guides/README.md
       - guides/multi-protocol-server.md
@@ -186,6 +189,7 @@ nav:
       - explanation/security.md
   - Performance:
       - performance/README.md
+      - performance/resource-profiles.md
       - performance/runtime.md
       - performance/tcp.md
       - performance/http-gateway.md

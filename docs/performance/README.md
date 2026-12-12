@@ -8,6 +8,7 @@ Every number PACE publishes, with the method that produced it and the raw data b
 
 | Report | What it measures | Latest |
 |:--|:--|:--|
+| [Resource profiles](resource-profiles.md) | CPU per operation, RSS, P50, P99 and throughput in four profiles | 1.2.0, macOS arm64 |
 | [Runtime and networking hot paths](runtime.md) | Task, yield, post, timer, cancellation and readiness costs; routing; worker scaling | PACE 0.6.1, macOS arm64 |
 | [TCP echo](tcp.md) | PACE, Asio, libuv, Tokio and Go on Linux, three C/C++ implementations on macOS | Linux `bb662d2a`, macOS `8dcf70cc` |
 | [HTTP gateway](http-gateway.md) | Static files, caching and reverse proxying against nginx | [`bb662d2a` on Linux x86_64](comparisons.md#http-gateway) |

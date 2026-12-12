@@ -1,4 +1,4 @@
-<!-- source-hash: ab37a155b70d -->
+<!-- source-hash: 2a2f52443c1a -->
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/banner-dark.svg">
@@ -171,6 +171,7 @@ PACE 要求 C++20 或更高版本，包默认用 C++20 构建。通过头文件�
 | | |
 |:--|:--|
 | [教程](docs/tutorial/README.zh.md) | 从第一个程序到 HTTP/3 和网关，每章都有能运行的程序 |
+| [1.2 资源档位](docs/tutorial/18-resource-profiles.zh.md) | 选择资源策略，对照 [CPU、内存、延迟和吞吐矩阵](docs/performance/resource-profiles.zh.md) |
 | [指南](docs/guides/README.zh.md) | 针对具体任务的做法：调优、HTTP 配置 |
 | [参考](docs/reference/README.zh.md) | 每个公开类型和函数，及其错误、线程与生命周期规则 |
 | [设计说明](docs/explanation/README.zh.md) | 架构、执行模型、所有权与 API 设计 |

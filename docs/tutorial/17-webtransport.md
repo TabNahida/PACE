@@ -152,4 +152,4 @@ The [WebTransport reference](../reference/webtransport/README.md) lists the chec
 what is not implemented (WebTransport over HTTP/2, and several sessions on one connection). Tunnels of whole IP
 packets use [CONNECT-IP](../reference/proxy/connect-ip.md) instead.
 
-Next: [Guides](../guides/README.md), for recipes beyond the tutorial.
+Next · [18. Choose a resource profile](18-resource-profiles.md)

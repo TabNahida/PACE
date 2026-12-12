@@ -70,6 +70,12 @@ COLUMNS = {
         "burst_requests_per_second": ("burst_req/s", 1),
     },
 }
+for name in ("dns_cpu", "http1"):
+    COLUMNS[name].update(resident_bytes=("resident_MiB", 1024**2), p50_ns=("p50_us", 1e3), p99_ns=("p99_us", 1e3))
+COLUMNS["udp"]["p50_ns"] = ("p50_us", 1e3)
+COLUMNS["websocket"].update(repeat_cpu_ns_per_op=("large_ns/op", 1), repeat_resident_bytes=("large_MiB", 1024**2),
+                            repeat_p50_ns=("large_p50_us", 1e3), repeat_p99_ns=("large_p99_us", 1e3),
+                            repeat_requests_per_second=("large_ops/s", 1))
 CPU_UNITS = {
     "frames": ("frames_per_batch", "batches"), "wakeups": ("callbacks",), "udp": ("packets",),
     "h2": ("requests",), "tls": ("requests",), "websocket": ("requests",),
@@ -89,7 +95,7 @@ WORKLOAD = {
     "h2": ("connections", "requests", "window", "bulk_payload_bytes"),
     "frames": ("frames_per_batch", "batches", "bursts", "delivered", "interval_ms", "timers"),
     "tls": ("connections", "requests", "payload_bytes"),
-    "websocket": ("connections", "requests", "small_bytes", "bulk_bytes", "recovery_frames", "bulk_payload_bytes"),
+    "websocket": ("connections", "requests", "small_bytes", "bulk_bytes", "recovery_frames", "bulk_payload_bytes", "repeat_requests"),
     "dns": ("queries",),
     "dns_cpu": ("queries", "batches"),
     "http1": ("burst_requests",),
@@ -112,6 +118,8 @@ def add_costs(record, probe):
         record["cpu_ns_per_op"] = rate("cpu_ns", count, optional=probe == "wakeups")
         if probe != "wakeups":
             record["instructions_per_op"] = rate("instructions", count, optional=True)
+    if probe == "websocket":
+        record["repeat_cpu_ns_per_op"] = rate("repeat_cpu_ns", record["repeat_requests"])
     if probe == "udp":
         record["immediate_cpu_ns_per_packet"] = rate("immediate_cpu_ns", record["immediate_packets"])
     if probe in ("h2", "websocket"):
@@ -139,13 +147,18 @@ def run_probe(executable, probe, profile):
         if field not in record:
             raise ValueError(f"missing {field}")
         value = record[field]
+        if (value is None and field == "resident_bytes" and probe in ("dns_cpu", "http1")
+                and sys.platform not in ("darwin", "linux")):
+            continue
         if value is None and field in NULLABLE:
             continue
         if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
             raise ValueError(f"invalid {field}: {value!r}")
     if probe == "wakeups" and record["latency_p50_ns"] > record["latency_p99_ns"]:
         raise ValueError("inconsistent forwarding latency percentiles")
-    if probe in ("h2", "tls", "websocket") and record["p50_ns"] > record["p99_ns"]:
+    if probe == "websocket" and record["repeat_p50_ns"] > record["repeat_p99_ns"]:
+        raise ValueError("inconsistent large WebSocket latency percentiles")
+    if "p50_ns" in METRICS[probe] and record["p50_ns"] > record["p99_ns"]:
         raise ValueError("inconsistent request latency percentiles")
     if probe == "http_idle" and record["extra_blocking_polls"] > record["idle_blocking_polls"]:
         raise ValueError("extra polls exceed total blocking polls")

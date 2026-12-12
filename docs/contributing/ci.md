@@ -20,7 +20,7 @@ The workflows live in `.github/workflows/`. The table lists their main triggers.
 | C++ named modules | `modules.yml` | `import pace` with Clang 18 in three configurations |
 | Code style | `style.yml` | clang-format, generated module interfaces, version consistency |
 | Static analysis | `tidy.yml` | clang-tidy on every library source and on the lines a change touches |
-| Documentation | `docs.yml` | Translations, structure, links, reference coverage and README figures checked; site built with `mkdocs build --strict` and published to GitHub Pages from `main` once Pages is enabled |
+| Documentation | `docs.yml` | Translations, structure, links, reference coverage and README figures checked; site built with `python3 scripts/build_docs.py --site-dir site` and published to GitHub Pages from `main` once Pages is enabled |
 | Fuzz | `fuzz.yml` | libFuzzer on protocol parsers; seed corpus replay on Linux, macOS and Windows |
 | Interop | `interop.yml` | curl, `openssl s_client` and h2spec against PACE servers; BoGo and tlsfuzzer TLS conformance |
 | QUIC interop matrix | `quic-interop.yml` | Six HTTP/3 checks on main pushes and PRs. Manual runs cover 220 cases. See the job summary for verdicts |

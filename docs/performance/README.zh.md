@@ -1,4 +1,4 @@
-<!-- source-hash: fe694b908c08 -->
+<!-- source-hash: fc21da3816c4 -->
 # 性能
 
 [English](README.md) · [文档](../README.zh.md)
@@ -9,6 +9,7 @@ PACE 公布的每一个数字，连同得出它的方法和背后的原始数据
 
 | 报告 | 测量内容 | 最新一次 |
 |:--|:--|:--|
+| [资源档位矩阵](resource-profiles.zh.md) | 四档单次 CPU 时间、RSS、P50、P99 与吞吐 | 1.2.0，macOS arm64 |
 | [运行时与网络热路径](runtime.zh.md) | 任务、yield、post、定时器、取消和就绪通知的开销；路由；工作线程扩展 | PACE 0.6.1，macOS arm64 |
 | [TCP 回显](tcp.zh.md) | Linux 上的 PACE、Asio、libuv、Tokio 和 Go；macOS 上的三种 C/C++ 实现 | Linux `bb662d2a`，macOS `8dcf70cc` |
 | [HTTP 网关](http-gateway.zh.md) | 静态文件、缓存和反向代理，与 nginx 对比 | [`bb662d2a`，Linux x86_64](comparisons.zh.md#http-网关) |

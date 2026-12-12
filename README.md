@@ -174,6 +174,7 @@ C++20 named modules are available with `modules = true`: `import pace;`, or one 
 | | |
 |:--|:--|
 | [Tutorial](docs/tutorial/README.md) | From the first program to HTTP/3 and a gateway, one runnable chapter at a time |
+| [1.2 resource profiles](docs/tutorial/18-resource-profiles.md) | Choose a policy and compare [CPU, memory, latency and throughput](docs/performance/resource-profiles.md) |
 | [Guides](docs/guides/README.md) | Recipes for specific tasks: tuning, HTTP configuration |
 | [Reference](docs/reference/README.md) | Every public type and function, its errors, threading and lifetime rules |
 | [Explanation](docs/explanation/README.md) | Architecture, execution model, ownership and API design |

@@ -5,6 +5,8 @@
 In this chapter you set up a project of your own that installs PACE as an xmake package, write a small HTTP server
 and check it with curl. The following chapters add programs to the same project.
 
+These examples target PACE 1.2.0. For an older package, select its [tutorial edition](README.md#tutorial-versions). To pin 1.2.0 before the official index updates, see [chapter 18](18-resource-profiles.md).
+
 ## Install xmake and a compiler
 
 PACE builds with [xmake](https://xmake.io/) 2.9.8 or newer and a C++20 compiler: GCC, Clang or MSVC. CI builds it

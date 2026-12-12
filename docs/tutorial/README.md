@@ -7,6 +7,12 @@ requests to it without any coroutine, and then learn tasks, sockets, concurrency
 the optional protocols. Every chapter gives complete files, the commands to build them and the output to expect,
 and ends with something that runs.
 
+## Tutorial versions
+
+This edition targets **1.2.0**. The site offers a version switch on every chapter. For older projects, choose a tagged edition. The three 1.1 releases share one tutorial.
+
+[1.1.2](https://github.com/TabNahida/PACE/blob/v1.1.2/docs/tutorial/README.md) · [1.0.0](https://github.com/TabNahida/PACE/blob/v1.0.0/docs/tutorial/README.md) · [0.6.1](https://github.com/TabNahida/PACE/blob/v0.6.1/docs/tutorial/README.md)
+
 ## Learning path
 
 | Chapter | What you build and learn | Companion |
@@ -28,6 +34,7 @@ and ends with something that runs.
 | [15. Use and run a SOCKS5 proxy](15-socks5.md) | A SOCKS5 server with an access callback, an HTTP request through a proxy chain, UDP ASSOCIATE | |
 | [16. An edge gateway](16-edge-gateway.md) | Virtual hosts behind HAProxy, a CONNECT listener, streaming upstreams, SOCKS5 and HTTP on one port | |
 | [17. WebTransport](17-webtransport.md) | A WebTransport session over HTTP/3: a stream, a datagram, an orderly close | |
+| [18. Choose a resource profile](18-resource-profiles.md) | Set defaults, override a context and read the benchmark matrix | `chapter18_profiles` |
 
 Apart from the HTTPS section of chapter 2, chapters 1 to 9 use only what the default build contains. Your own programs live in the practice project of
 chapter 1 and run from there. The companion programs are complete, self-checking versions of the exercises in PACE's

@@ -109,7 +109,7 @@ Comments inside implementations explain why, not what.
 ```sh
 pip install -r docs/requirements.txt
 mkdocs serve                       # http://127.0.0.1:8000, rebuilt on save
-mkdocs build --strict              # what CI runs
+python3 scripts/build_docs.py --site-dir site              # what CI runs
 python3 scripts/check_docs.py      # pairs, structure, translation freshness, links and anchors
 python3 scripts/check_reference.py # every public header and exported name in the reference
 python3 scripts/check_snippets.py --compile   # snippets, tutorial programs and excerpts compile and match

@@ -1,4 +1,4 @@
-<!-- source-hash: 44fe714ecbae -->
+<!-- source-hash: 127bf5712b95 -->
 # 编写文档
 
 [English](documentation.md) · [参与开发](README.zh.md)
@@ -97,7 +97,7 @@ task<void> write_all(std::span<const std::byte> bytes);
 ```sh
 pip install -r docs/requirements.txt
 mkdocs serve                       # http://127.0.0.1:8000，保存后自动重建
-mkdocs build --strict              # CI 运行的命令
+python3 scripts/build_docs.py --site-dir site              # CI 运行的命令
 python3 scripts/check_docs.py      # 页面配对、结构、译文是否过期、链接与锚点
 python3 scripts/check_reference.py # 参考覆盖每个公开头文件和导出名字
 python3 scripts/check_snippets.py --compile   # 片段、教程程序和摘录能编译且与源文件一致

@@ -77,15 +77,18 @@ pace::task<void> measure(pace::io_context& io)
         }
     }
     // Measure the cost of cancelling and rearming the ticker on back-to-back requests.
+    profile_probe::latency_samples latency;
+    latency.samples.reserve(burst);
     const auto cpu = profile_probe::cost::sample();
     const auto start = std::chrono::steady_clock::now();
     for (unsigned i = 0; i < burst; ++i)
     {
+        const auto sent = std::chrono::steady_clock::now();
         co_await exchange();
+        latency.record(sent);
     }
     const auto seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
     const auto cost = cpu.elapsed();
-    client.close();
     std::cout << R"({"profile":")" << pace::to_string(io.profile()) << R"(","backend":")"
               << pace::to_string(io.backend()) << '"';
     if constexpr (pace::profiling::enabled)
@@ -97,8 +100,10 @@ pace::task<void> measure(pace::io_context& io)
     else
     {
         std::cout << cost;
+        latency.report(burst);
     }
     std::cout << R"(,"burst_requests":)" << burst << R"(,"burst_requests_per_second":)" << burst / seconds << "}\n";
+    client.close();
     io.stop();
 }
 } // namespace

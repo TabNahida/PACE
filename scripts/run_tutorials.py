@@ -258,6 +258,10 @@ def chapter_8(runner):
     runner.run("chapter08_workers", "Both workers finished")
 
 
+def chapter_18(runner):
+    runner.run("chapter18_profiles", "balanced")
+
+
 def chapter_9(runner):
     runner.run("chapter09_shutdown", "Cancelled and drained")
 
@@ -367,6 +371,7 @@ CHECKS = [
     ("15. SOCKS5", chapter_15),
     ("16. Edge gateway", chapter_16),
     ("17. WebTransport", chapter_17),
+    ("18. Resource profiles", chapter_18),
 ]
 
 

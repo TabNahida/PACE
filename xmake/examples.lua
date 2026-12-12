@@ -40,7 +40,7 @@ if has_config("examples") then
     -- runs them, not xmake test.
     local chapters = {
         {"04_tasks"}, {"05_tcp_client"}, {"05_tcp_server"}, {"06_udp_client"}, {"06_udp_server"}, {"08_workers"},
-        {"09_shutdown"},
+        {"09_shutdown"}, {"18_profiles"},
         {"00_readme_server", "http1"}, {"00_readme_client", "http1", "http_client"}, {"01_hello", "http1"},
         {"02_client", "http1", "http_client"}, {"03_server", "http1", "http_client"}, {"14_gateway", "http1"},
         {"14_api", "http1"},

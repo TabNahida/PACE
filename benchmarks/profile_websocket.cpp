@@ -127,6 +127,18 @@ pace::task<void> measure(pace::io_context& io, snapshot& result)
     }
     const auto seconds = std::chrono::duration<double>(timer::now() - start).count();
     const auto cost = before.elapsed();
+    constexpr auto repeated = connections * 8;
+    std::vector<std::int64_t> large(repeated);
+    const auto repeat_cpu = profile_probe::cost::sample();
+    const auto repeat_start = timer::now();
+    for (std::size_t i = 0; i < repeated; ++i)
+    {
+        large[i] = co_await exchange(clients[i % connections], sequence++, bulk_bytes);
+    }
+    const auto repeat_seconds = std::chrono::duration<double>(timer::now() - repeat_start).count();
+    const auto repeat_cost = repeat_cpu.elapsed();
+    const auto repeat_rss = profile_probe::resident_bytes(false);
+    std::sort(large.begin(), large.end());
     for (auto& client : clients)
     {
         if (!(co_await client.close_gracefully(1000, {}, std::chrono::seconds(1))))
@@ -150,7 +162,11 @@ pace::task<void> measure(pace::io_context& io, snapshot& result)
               << R"(,"send_small_bytes":)" << send_small << R"(,"resident_after_small_bytes":)" << after_small
               << R"(,"retained_capacity_bytes":)" << result.capacity << R"(,"requests_per_second":)"
               << requests / seconds << R"(,"p50_ns":)" << latency[(requests - 1) / 2] << R"(,"p99_ns":)"
-              << latency[(requests * 99 + 99) / 100 - 1] << cost << R"(,"verified":true})" << '\n';
+              << latency[(requests * 99 + 99) / 100 - 1] << cost << R"(,"repeat_requests":)" << repeated
+              << R"(,"repeat_cpu_ns":)" << repeat_cost.cpu_ns << R"(,"repeat_resident_bytes":)" << repeat_rss
+              << R"(,"repeat_requests_per_second":)" << repeated / repeat_seconds << R"(,"repeat_p50_ns":)"
+              << large[(repeated - 1) / 2] << R"(,"repeat_p99_ns":)" << large[(repeated * 99 + 99) / 100 - 1]
+              << R"(,"verified":true})" << '\n';
     io.stop();
 }
 } // namespace

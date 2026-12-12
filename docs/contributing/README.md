@@ -95,7 +95,7 @@ runs. Results that a page quotes go under `benchmarks/results/<name>/` with thei
 ## Documentation
 
 Every page exists in English and Chinese; see [Writing documentation](documentation.md). Before sending a docs
-change, run `python3 scripts/check_docs.py` and `mkdocs build --strict`. If you change benchmark results quoted by
+change, run `python3 scripts/check_docs.py` and `python3 scripts/build_docs.py --site-dir site`. If you change benchmark results quoted by
 the README, regenerate its figures with `python3 scripts/render_readme_figures.py`.
 
 ## Commits

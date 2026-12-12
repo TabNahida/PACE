@@ -6,6 +6,8 @@ PACE is a C++20 coroutine networking library: a runtime of reactors and tasks, T
 HTTP/1.1, HTTP/2, HTTP/3, WebSocket and WebTransport, proxies and an HTTP gateway. The documentation is organized by
 what you want to do.
 
+**New in 1.2** · [Resource profiles](tutorial/18-resource-profiles.md) · [Performance matrix](performance/resource-profiles.md) · [Earlier tutorials](tutorial/README.md#tutorial-versions)
+
 ## I want to…
 
 | | Start here |
