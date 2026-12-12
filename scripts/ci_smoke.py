@@ -39,14 +39,17 @@ def resource_profiles(build_dir):
     checks = []
     probes = ["wakeups"]
     if sys.platform in ("linux", "darwin"):
-        probes.extend(("udp", "h2"))
+        probes.extend(("udp", "h2", "tls", "websocket"))
     for probe in probes:
         binary = executable(build_dir, f"pace_profile_{probe}")
         for profile in PROFILES:
             record = run_probe(binary, probe, profile)
-            if probe == "udp" and profile == "low-memory":
+            if probe == "udp" and profile in ("low-memory", "balanced"):
                 if record["retained_capacity_bytes"] > record["packets"] * record["payload_bytes"] * 2:
                     raise ValueError("owned small packets retained oversized buffers")
+            if probe == "websocket" and profile in ("low-memory", "balanced"):
+                if record["send_small_bytes"] > record["connections"] * 4096:
+                    raise ValueError("WebSocket sends retained oversized buffers")
             checks.append(f"resource_profile:{probe}:{profile}")
     return checks
 

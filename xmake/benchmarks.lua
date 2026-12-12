@@ -151,6 +151,21 @@ if has_config("components") then
             add_files(path.join(pace_root, "benchmarks/profile_udp.cpp"))
             add_deps("pace_net")
         target_end()
+        if has_config("tls") or has_config("quic") or has_config("http3") then
+            target("pace_profile_tls")
+                set_kind("binary")
+                set_rundir(pace_root)
+                add_files(path.join(pace_root, "benchmarks/profile_tls.cpp"))
+                add_deps("pace_tls")
+            target_end()
+        end
+        if has_config("websocket") then
+            target("pace_profile_websocket")
+                set_kind("binary")
+                add_files(path.join(pace_root, "benchmarks/profile_websocket.cpp"))
+                add_deps("pace_websocket")
+            target_end()
+        end
         if has_config("http2") then
             target("pace_profile_h2")
                 set_kind("binary")
@@ -158,6 +173,13 @@ if has_config("components") then
                 add_deps("pace_http2")
             target_end()
         end
+    end
+    if has_config("dns") and has_config("profiling") then
+        target("pace_profile_dns")
+            set_kind("binary")
+            add_files(path.join(pace_root, "benchmarks/profile_dns.cpp"))
+            add_deps("pace_dns")
+        target_end()
     end
     if has_config("http1") and has_config("profiling") then
         target("pace_profile_http_idle")

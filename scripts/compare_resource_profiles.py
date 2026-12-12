@@ -5,7 +5,7 @@ Example:
   python3 scripts/compare_resource_profiles.py --bin-dir build/new --baseline-dir build/old \
     --probes wakeups udp --rounds 5 --output benchmark-results/profiles.json
 
-Each round rotates the three profiles and reverses the order of paired builds.
+Each round rotates the selected profiles and reverses the order of paired builds.
 Only complete, validated runs produce medians. There are no performance gates.
 """
 
@@ -21,7 +21,8 @@ import subprocess
 import sys
 
 
-PROFILES = ("throughput", "low-memory", "low-power")
+PROFILES = ("throughput", "low-memory", "low-power", "balanced")
+DEFAULT_PROBES = ("wakeups", "udp", "h2", "http_idle")
 # Each key is a required JSON field. The label and divisor only affect the printed table.
 COLUMNS = {
     "wakeups": {
@@ -39,6 +40,21 @@ COLUMNS = {
         "requests_per_second": ("requests/s", 1),
         "p50_ns": ("p50_us", 1e3), "p99_ns": ("p99_us", 1e3), "bulk_bytes_per_second": ("bulk_MiB/s", 1024**2),
     },
+    "frames": {
+        "frames_ns": ("frame_ms", 1e6), "cache_retained_bytes": ("retained_KiB", 1024),
+        "busy_wake_requests": ("wake_reqs", 1), "late_p99_ns": ("late_p99_us", 1e3),
+    },
+    "tls": {
+        "retained_capacity_bytes": ("record_KiB", 1024), "resident_bytes": ("resident_MiB", 1024**2),
+        "requests_per_second": ("echoes/s", 1), "p50_ns": ("p50_us", 1e3), "p99_ns": ("p99_us", 1e3),
+    },
+    "websocket": {
+        "resident_bytes": ("resident_MiB", 1024**2), "resident_after_bulk_bytes": ("post_bulk_MiB", 1024**2),
+        "resident_after_small_bytes": ("small_MiB", 1024**2), "retained_capacity_bytes": ("payload_KiB", 1024),
+        "send_first_bytes": ("send1_KiB", 1024), "send_small_bytes": ("send4_KiB", 1024),
+        "requests_per_second": ("echoes/s", 1), "p50_ns": ("p50_us", 1e3), "p99_ns": ("p99_us", 1e3),
+    },
+    "dns": {"send_calls": ("send_calls", 1)},
     "http_idle": {
         "idle_blocking_polls": ("idle_polls", 1), "extra_blocking_polls": ("extra_polls", 1),
         "burst_requests_per_second": ("burst_req/s", 1),
@@ -46,17 +62,23 @@ COLUMNS = {
 }
 METRICS = {name: tuple(fields) for name, fields in COLUMNS.items()}
 METRICS["wakeups"] += ("callbacks", "voluntary_cs", "involuntary_cs", "latency_p50_ns")
+METRICS["websocket"] += ("send_bulk_bytes",)
 NULLABLE = {"cpu_ns", "voluntary_cs", "involuntary_cs", "interrupt_wakeups"}
 WORKLOAD = {
     "wakeups": ("epochs", "window", "idle_ms", "callbacks"),
     "udp": ("packets", "payload_bytes"),
     "h2": ("connections", "requests", "window"),
+    "frames": ("frames_per_batch", "batches", "bursts", "delivered", "interval_ms", "timers"),
+    "tls": ("connections", "requests", "payload_bytes"),
+    "websocket": ("connections", "requests", "small_bytes", "bulk_bytes", "recovery_frames"),
+    "dns": ("queries",),
     "http_idle": ("rounds", "send_timeout_ms", "idle_ms", "burst_requests"),
 }
 
 
 def run_probe(executable, probe, profile):
-    process = subprocess.run([str(executable), profile], capture_output=True, text=True, timeout=30)
+    process = subprocess.run([str(executable), profile], capture_output=True, text=True, timeout=30,
+                             cwd=Path(__file__).resolve().parents[1])
     if process.returncode:
         raise ValueError(f"exit {process.returncode}: {process.stderr.strip() or process.stdout.strip()}")
     if len(process.stdout.splitlines()) != 1:
@@ -68,7 +90,7 @@ def run_probe(executable, probe, profile):
         raise ValueError("missing I/O backend")
     if any(type(record.get(key)) is not int or record[key] <= 0 for key in WORKLOAD[probe]):
         raise ValueError("missing or invalid workload")
-    if probe in ("udp", "h2") and record.get("verified") is not True:
+    if probe in ("udp", "h2", "tls", "websocket") and record.get("verified") is not True:
         raise ValueError("probe verification did not pass")
     for field in METRICS[probe]:
         if field not in record:
@@ -80,8 +102,8 @@ def run_probe(executable, probe, profile):
             raise ValueError(f"invalid {field}: {value!r}")
     if probe == "wakeups" and record["latency_p50_ns"] > record["latency_p99_ns"]:
         raise ValueError("inconsistent forwarding latency percentiles")
-    if probe == "h2" and record["p50_ns"] > record["p99_ns"]:
-        raise ValueError("inconsistent HTTP/2 latency percentiles")
+    if probe in ("h2", "tls", "websocket") and record["p50_ns"] > record["p99_ns"]:
+        raise ValueError("inconsistent request latency percentiles")
     if probe == "http_idle" and record["extra_blocking_polls"] > record["idle_blocking_polls"]:
         raise ValueError("extra polls exceed total blocking polls")
     json.dumps(record, allow_nan=False)
@@ -113,8 +135,10 @@ def main():
     parser.add_argument("--bin-dir", type=Path, required=True, help="Directory containing pace_profile_* executables")
     parser.add_argument("--baseline-dir", type=Path, help="Optional directory containing the matching before build")
     parser.add_argument("--rounds", type=int, default=5, help="Measurements per build, profile and probe (default 5)")
-    parser.add_argument("--probes", nargs="+", default=list(METRICS),
-                        help="Names separated by spaces or commas (default: " + ", ".join(METRICS) + ")")
+    parser.add_argument("--probes", nargs="+", default=DEFAULT_PROBES,
+                        help="Available: " + ", ".join(METRICS) + ". Default: " + ", ".join(DEFAULT_PROBES))
+    parser.add_argument("--profiles", nargs="+", choices=PROFILES, default=PROFILES,
+                        help="Profiles supported by both builds (default: all four)")
     parser.add_argument("--output", type=Path, required=True, help="JSON file for raw observations and medians")
     args = parser.parse_args()
     probes = [name.removeprefix("pace_profile_") for group in args.probes for name in group.split(",")]
@@ -123,13 +147,17 @@ def main():
     if args.rounds < 1 or args.output.suffix.lower() != ".json":
         parser.error("--rounds must be positive and --output must end in .json")
 
+    profiles = args.profiles
+    if len(set(profiles)) != len(profiles):
+        parser.error("select distinct profiles")
     builds = {"before": args.baseline_dir} if args.baseline_dir else {}
     builds["after"] = args.bin_dir
     binaries = {}
     for build, directory in builds.items():
         binaries[build] = {}
         for probe in probes:
-            filename = f"pace_profile_{probe}" + (".exe" if sys.platform == "win32" else "")
+            filename = "pace_resource_profiles" if probe == "frames" else f"pace_profile_{probe}"
+            filename += (".exe" if sys.platform == "win32" else "")
             path = (directory / filename).resolve()
             if not path.is_file():
                 parser.error(f"missing executable {path}")
@@ -139,15 +167,15 @@ def main():
         "started_utc": datetime.now(timezone.utc).isoformat(), "platform": platform.platform(),
         "rounds": args.rounds, "binaries": binaries, "runs": [], "status": "running",
     }
-    rows = {p: {b: {profile: [] for profile in PROFILES} for b in builds} for p in probes}
+    rows = {p: {b: {profile: [] for profile in profiles} for b in builds} for p in probes}
     workloads = {}
     args.output.parent.mkdir(parents=True, exist_ok=True)
     for index in range(args.rounds):
-        offset = index % len(PROFILES)
+        offset = index % len(profiles)
         order = list(builds) if index % 2 == 0 else list(reversed(builds))
         print(f"Round {index + 1}/{args.rounds}", file=sys.stderr, flush=True)
         for probe in probes:
-            for profile in PROFILES[offset:] + PROFILES[:offset]:
+            for profile in profiles[offset:] + profiles[:offset]:
                 for build in order:
                     run = {"round": index + 1, "variant": build, "probe": probe, "profile": profile}
                     try:

@@ -58,7 +58,7 @@ int run(int argc, char** argv, Run measure)
     try
     {
         using profile = pace::resource_profile;
-        for (auto selected : {profile::throughput, profile::low_memory, profile::low_power})
+        for (auto selected : {profile::throughput, profile::low_memory, profile::low_power, profile::balanced})
         {
             if (argc == 2 && argv[1] == pace::to_string(selected))
             {
@@ -66,7 +66,7 @@ int run(int argc, char** argv, Run measure)
                 return 0;
             }
         }
-        std::cerr << "expected one profile argument (throughput|low-memory|low-power)\n";
+        std::cerr << "expected one profile argument (throughput|low-memory|low-power|balanced)\n";
     }
     catch (const std::exception& error)
     {

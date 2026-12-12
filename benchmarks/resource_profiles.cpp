@@ -145,7 +145,7 @@ int main(int argc, char** argv)
 {
     try
     {
-        for (auto selected : {profile::throughput, profile::low_memory, profile::low_power})
+        for (auto selected : {profile::throughput, profile::low_memory, profile::low_power, profile::balanced})
         {
             if (argc == 1 || (argc == 2 && argv[1] == pace::to_string(selected)))
             {
@@ -158,7 +158,7 @@ int main(int argc, char** argv)
         }
         if (argc != 1)
         {
-            throw std::invalid_argument("usage: pace_resource_profiles [throughput|low-memory|low-power]");
+            throw std::invalid_argument("usage: pace_resource_profiles [throughput|low-memory|low-power|balanced]");
         }
     }
     catch (const std::exception& error)
