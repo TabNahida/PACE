@@ -12,7 +12,6 @@ namespace
 {
 constexpr std::size_t smallest_frame = 128;
 constexpr std::size_t largest_frame = 4096;
-constexpr std::size_t frame_cache_limit = std::size_t{128} * 1024;
 
 constexpr std::size_t frame_class(std::size_t size) noexcept
 {
@@ -28,8 +27,13 @@ struct frame_cache
 
     std::array<node*, frame_class(largest_frame) + 1> lists{};
     std::size_t retained = 0;
+    const std::size_t limit;
 
-    frame_cache() = default;
+    explicit frame_cache(std::size_t bytes) noexcept
+        : limit(bytes)
+    {
+    }
+
     frame_cache(const frame_cache&) = delete;
     frame_cache& operator=(const frame_cache&) = delete;
 
@@ -49,6 +53,17 @@ struct frame_cache
 
 constinit thread_local frame_cache* active_frame_cache = nullptr;
 } // namespace
+
+std::size_t detail::retained_frame_bytes() noexcept
+{
+    return active_frame_cache ? active_frame_cache->retained : 0;
+}
+
+std::size_t detail::inbox_wake_count(io_context& io)
+{
+    std::scoped_lock lock(io.impl_->inbox_mutex);
+    return io.impl_->inbox_wakes;
+}
 
 void* detail::promise_base::operator new(std::size_t size)
 {
@@ -84,7 +99,7 @@ void detail::promise_base::operator delete(void* frame, std::size_t size) noexce
     {
         const auto index = frame_class(size);
         const auto capacity = smallest_frame << index;
-        if (cache->retained + capacity <= frame_cache_limit)
+        if (cache->retained + capacity <= cache->limit)
         {
             cache->lists[index] = ::new (frame) frame_cache::node{cache->lists[index]};
             cache->retained += capacity;
@@ -113,8 +128,24 @@ void throw_foreign_affinity()
     throw std::logic_error("I/O must execute on its owning io_context");
 }
 
+resource_profile default_resource_profile() noexcept
+{
+#if defined(PACE_DEFAULT_LOW_MEMORY)
+    return resource_profile::low_memory;
+#elif defined(PACE_DEFAULT_LOW_POWER)
+    return resource_profile::low_power;
+#else
+    return resource_profile::throughput;
+#endif
+}
+
 io_context::io_context(io_backend selected)
-    : impl_(std::make_unique<implementation>(selected))
+    : io_context(selected, default_resource_profile())
+{
+}
+
+io_context::io_context(io_backend selected, resource_profile profile)
+    : impl_(std::make_unique<implementation>(selected, profile))
 {
     completion_io_ = impl_->completion_io;
     impl_->anchor->context = this;
@@ -123,6 +154,11 @@ io_context::io_context(io_backend selected)
 io_backend io_context::backend() const noexcept
 {
     return impl_->poller.backend();
+}
+
+resource_profile io_context::profile() const noexcept
+{
+    return impl_->profile;
 }
 
 io_context::~io_context()
@@ -332,7 +368,7 @@ void io_context::run()
         throw std::logic_error("io_context already running");
     }
 
-    frame_cache frames;
+    frame_cache frames(p.limits.frame_cache_bytes);
 
     struct reset_guard
     {
@@ -454,7 +490,7 @@ void io_context::run_loop()
     for (;;)
     {
         profiling::scope inbox_timing(profiling::stage::inbox);
-        bool inbox_deferred = p.inbox_pending.load(std::memory_order_acquire);
+        bool inbox_deferred = p.inbox.load(std::memory_order_acquire) == implementation::inbox_state::pending;
         if (inbox_deferred || inbox_buffered)
         {
             if (inbox_deferred)
@@ -475,7 +511,10 @@ void io_context::run_loop()
                     // Leave new arrivals in a category queued until its local batch drains.
                     inbox_deferred =
                         (!take_tasks && !p.incoming_tasks.empty()) || (!take_posts && !p.incoming_posts.empty());
-                    p.inbox_pending.store(inbox_deferred, std::memory_order_relaxed);
+                    p.inbox.store(
+                        inbox_deferred ? implementation::inbox_state::pending : implementation::inbox_state::empty,
+                        std::memory_order_relaxed
+                    );
                 }
             }
             if (!new_tasks.empty())
@@ -635,19 +674,22 @@ void io_context::run_loop()
         }
         local_turns = 0;
         p.poll_after_yield = false;
-        // Task-only loops have no descriptor readiness to collect: nothing waits on a descriptor, whether or not
-        // an earlier wait left one registered. Inbox and timers are still checked on every bounded dispatch turn
-        // above.
-        if (timeout == 0 && !p.waiting && !p.socket_operation_count)
-        {
-            continue;
-        }
         try
         {
-            const auto count = profiling::measure(
-                timeout == 0 ? profiling::stage::poll_nonblocking : profiling::stage::poll_blocking,
-                [&] { return p.poller.wait(events, timeout); }
-            );
+            std::size_t count = 0;
+            {
+                implementation::inbox_wait wait(p, timeout);
+                // A racing post can also make the wait nonblocking. Task-only loops have no descriptor
+                // readiness to collect. The next bounded turn checks both inbox and timers again.
+                if (timeout == 0 && !p.waiting && !p.socket_operation_count)
+                {
+                    continue;
+                }
+                count = profiling::measure(
+                    timeout == 0 ? profiling::stage::poll_nonblocking : profiling::stage::poll_blocking,
+                    [&] { return p.poller.wait(events, timeout); }
+                );
+            }
             if (count && count <= 8)
             {
                 local_turns = 2;

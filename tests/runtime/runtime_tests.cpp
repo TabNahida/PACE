@@ -8,6 +8,7 @@
 #include "runtime/reactor_allocator.hpp"
 #include "runtime/reactor_signal.hpp"
 #include "runtime/ready_queue.hpp"
+#include "runtime/resource_limits.hpp"
 #include "support/pace_test.hpp"
 
 #include <algorithm>
@@ -152,9 +153,9 @@ pace::task<void> mixed_task(
     completed.arrive();
 }
 
-void mixed_concurrent_submissions()
+void mixed_concurrent_submissions(pace::resource_profile profile)
 {
-    pace::io_context io;
+    pace::io_context io(pace::io_backend::automatic, profile);
     constexpr std::size_t producers = 4, per_producer = 64;
     std::vector<unsigned> visits(producers * per_producer * 2);
     completion_signal completed;
@@ -225,9 +226,9 @@ pace::task<void> wake_round(pace::io_context& io, completion_signal& completed)
     completed.arrive();
 }
 
-void repeated_sleep_and_wake()
+void repeated_sleep_and_wake(pace::resource_profile profile)
 {
-    pace::io_context io;
+    pace::io_context io(pace::io_backend::automatic, profile);
     completion_signal completed;
     loop_thread runner(io);
     for (std::size_t round = 0; round < 24; ++round)
@@ -2228,12 +2229,107 @@ TEST_CASE("invalid sockets are rejected")
 
 TEST_CASE("mixed concurrent submissions run once on their own reactor")
 {
-    mixed_concurrent_submissions();
+    mixed_concurrent_submissions(pace::resource_profile::throughput);
+    mixed_concurrent_submissions(pace::resource_profile::low_power);
 }
 
 TEST_CASE("repeated sleep and wake rounds run once each")
 {
-    repeated_sleep_and_wake();
+    repeated_sleep_and_wake(pace::resource_profile::throughput);
+    repeated_sleep_and_wake(pace::resource_profile::low_power);
+}
+
+TEST_CASE("resource profiles override the build default without changing backend selection")
+{
+    using profile = pace::resource_profile;
+    const auto selected = pace::default_resource_profile();
+    CHECK(pace::to_string(selected) == PACE_TEST_RESOURCE_PROFILE);
+    pace::io_context io;
+    CHECK(io.profile() == selected);
+    pace::runtime workers(2, {});
+    CHECK(workers.context(0).profile() == selected);
+    for (const auto value : {profile::throughput, profile::low_memory, profile::low_power})
+    {
+        pace::runtime explicit_workers(2, io.backend(), value);
+        for (std::size_t i = 0; i < explicit_workers.size(); ++i)
+        {
+            CHECK(explicit_workers.context(i).profile() == value);
+            CHECK(explicit_workers.context(i).backend() == io.backend());
+        }
+    }
+    const auto unknown = static_cast<profile>(-1);
+    CHECK_THROWS_AS(pace::io_context(io.backend(), unknown), std::invalid_argument);
+    CHECK_THROWS_AS(pace::runtime(1, io.backend(), unknown), std::invalid_argument);
+}
+
+TEST_CASE("each resource profile bounds its own cache and keeps whole QUIC receive slots")
+{
+    using profile = pace::resource_profile;
+    for (const auto value : {profile::throughput, profile::low_memory, profile::low_power})
+    {
+        const bool small = value == profile::low_memory;
+        CHECK(pace::detail::limits_for(value).quic_receive_slots == (small ? 2 : 8));
+        pace::io_context io({}, value);
+        std::size_t retained = 0;
+        io.post(
+            [&]
+            {
+                using promise = pace::detail::promise_base;
+                std::array<void*, 48> blocks{};
+                for (auto& block : blocks)
+                {
+                    block = promise::operator new(4096);
+                }
+                for (auto* block : blocks)
+                {
+                    promise::operator delete(block, 4096);
+                }
+                retained = pace::detail::retained_frame_bytes();
+                io.stop();
+            }
+        );
+        io.run();
+        const std::size_t expected = small ? 32 * 1024 : 128 * 1024;
+        CHECK(retained == (pace::frame_pool_enabled ? expected : 0));
+        CHECK(pace::detail::retained_frame_bytes() == 0);
+    }
+}
+
+TEST_CASE("low power skips busy inbox wakes without losing a post before an indefinite wait")
+{
+    using profile = pace::resource_profile;
+    for (const auto value : {profile::throughput, profile::low_memory, profile::low_power})
+    {
+        pace::io_context io({}, value);
+        unsigned delivered = 0;
+        io.post(
+            [&]
+            {
+                // The loop has drained its inbox. It must see this next burst even without a timer or a socket.
+                std::thread worker(
+                    [&]
+                    {
+                        for (unsigned i = 0; i < 512; ++i)
+                        {
+                            io.post(
+                                [&]
+                                {
+                                    if (++delivered == 512)
+                                    {
+                                        io.stop();
+                                    }
+                                }
+                            );
+                        }
+                    }
+                );
+                worker.join();
+            }
+        );
+        io.run();
+        CHECK(delivered == 512);
+        CHECK(pace::detail::inbox_wake_count(io) == (value == profile::low_power ? 0 : 2));
+    }
 }
 
 TEST_CASE("due timers make progress while ready work is queued")

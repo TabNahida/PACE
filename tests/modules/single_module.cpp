@@ -5,6 +5,7 @@ import pace.runtime;
 import pace.net;
 
 static_assert(!std::is_copy_constructible_v<pace::task<int>>, "pace.runtime exports task");
+static_assert(std::is_same_v<decltype(pace::default_resource_profile()), pace::resource_profile>);
 
 pace::tcp::endpoint single_module_endpoint()
 {

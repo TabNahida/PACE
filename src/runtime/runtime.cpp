@@ -5,6 +5,11 @@
 namespace pace
 {
 runtime::runtime(std::size_t workers, io_backend backend)
+    : runtime(workers, backend, default_resource_profile())
+{
+}
+
+runtime::runtime(std::size_t workers, io_backend backend, resource_profile profile)
 {
     if (workers == 0)
     {
@@ -13,7 +18,7 @@ runtime::runtime(std::size_t workers, io_backend backend)
     contexts_.reserve(workers);
     for (std::size_t i = 0; i < workers; ++i)
     {
-        contexts_.push_back(std::make_unique<io_context>(backend));
+        contexts_.push_back(std::make_unique<io_context>(backend, profile));
         contexts_.back()->runtime_ = this;
     }
 }

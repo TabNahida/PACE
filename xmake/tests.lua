@@ -85,6 +85,7 @@ if has_config("tests") then
             end
             if name == "runtime" then
                 add_files(path.join(pace_root, "tests/runtime/base64_tests.cpp"))
+                add_defines('PACE_TEST_RESOURCE_PROFILE="' .. (get_config("resource_profile") or "throughput") .. '"')
                 on_config(function (target)
                     if target:has_cxxflags("-fcoro-aligned-allocation") then
                         target:add("cxxflags", "-fcoro-aligned-allocation", {force = true})

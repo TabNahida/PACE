@@ -1,0 +1,34 @@
+#pragma once
+
+#include <pace/runtime/requirements.hpp>
+
+#include <string_view>
+
+namespace pace
+{
+/// Resource policy for a context and its sockets. Selected once, independently of the I/O backend.
+enum class resource_profile
+{
+    throughput, ///< The default cache and batch sizes.
+    low_memory, ///< Smaller frame cache and Linux QUIC receive batches.
+    low_power,  ///< Avoid waking the poller for work it will see before blocking.
+};
+
+/// The default compiled into the linked PACE runtime.
+[[nodiscard]] resource_profile default_resource_profile() noexcept;
+
+/// The Xmake spelling of a resource profile.
+[[nodiscard]] constexpr std::string_view to_string(resource_profile profile) noexcept
+{
+    switch (profile)
+    {
+        case resource_profile::throughput:
+            return "throughput";
+        case resource_profile::low_memory:
+            return "low-memory";
+        case resource_profile::low_power:
+            return "low-power";
+    }
+    return "unknown";
+}
+} // namespace pace

@@ -24,6 +24,8 @@ public:
         std::size_t workers = std::max(1u, std::thread::hardware_concurrency()),
         io_backend backend = io_backend::automatic
     );
+    /// Uses the selected resource profile for every worker.
+    runtime(std::size_t workers, io_backend backend, resource_profile profile);
     /// Destroys the contexts. run() or run_on_current_thread() must have returned.
     ~runtime();
     runtime(const runtime&) = delete;

@@ -57,6 +57,7 @@ using ::pace::create_windows_socket;
 export namespace pace
 {
 using ::pace::deadline;
+using ::pace::default_resource_profile;
 using ::pace::deliver_signal;
 using ::pace::directory_watch;
 using ::pace::file_watch;
@@ -72,6 +73,7 @@ using ::pace::operation_options;
 using ::pace::operation_result;
 using ::pace::overflow_policy;
 using ::pace::process_signal;
+using ::pace::resource_profile;
 using ::pace::result;
 using ::pace::run;
 using ::pace::runtime;

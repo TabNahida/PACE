@@ -13,6 +13,7 @@
 #include <pace/runtime/on.hpp>
 #include <pace/runtime/operation.hpp>
 #include <pace/runtime/platform.hpp>
+#include <pace/runtime/resource_profile.hpp>
 #include <pace/runtime/result.hpp>
 #include <pace/runtime/run.hpp>
 #include <pace/runtime/runtime.hpp>

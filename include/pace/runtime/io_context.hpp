@@ -2,6 +2,7 @@
 
 #include <pace/runtime/io_backend.hpp>
 #include <pace/runtime/platform.hpp>
+#include <pace/runtime/resource_profile.hpp>
 #include <pace/runtime/task.hpp>
 #include <pace/runtime/unique_function.hpp>
 
@@ -19,10 +20,13 @@ namespace pace
 struct scheduler_access;
 struct remote_access;
 struct sync_access;
+class io_context;
 class runtime;
 
 namespace detail
 {
+std::size_t inbox_wake_count(io_context& io);
+
 /// The error of a runtime awaiter. Unlike std::error_code, an empty one is created without looking up
 /// std::system_category(), which is an out-of-line library call; the category is read only when an error is stored.
 /// Converts to and from std::error_code. Not part of the API.
@@ -99,6 +103,8 @@ public:
     /// Throws std::system_error if the poller cannot be created or `selected` is unavailable in this build, and
     /// std::invalid_argument for an unknown PACE_IO_BACKEND.
     explicit io_context(io_backend selected = io_backend::automatic);
+    /// Overrides the build's resource profile for this context. Throws std::invalid_argument for an unknown profile.
+    io_context(io_backend selected, resource_profile profile);
 
     /// Owning worker runtime, or nullptr for a standalone context.
     [[nodiscard]] runtime* worker_runtime() const noexcept
@@ -108,6 +114,8 @@ public:
 
     /// The backend in use; never automatic.
     [[nodiscard]] io_backend backend() const noexcept;
+    /// The immutable resource profile used by this context.
+    [[nodiscard]] resource_profile profile() const noexcept;
     /// Stops, cancels waits and destroys queued work, owned roots and services. run() must have returned.
     ~io_context();
     io_context(const io_context&) = delete;
@@ -499,6 +507,7 @@ public:
 
 private:
     friend class runtime;
+    friend std::size_t detail::inbox_wake_count(io_context& io);
     runtime* runtime_ = nullptr;
     // Read on every socket operation and wait, so it lives here, where stopped() can be inline.
     std::atomic<bool> stopping_{false};

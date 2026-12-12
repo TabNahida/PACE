@@ -25,6 +25,11 @@ target("pace_runtime")
         add_defines("PACE_HAS_IO_URING", {public = true})
     end
     if has_config("profiling") then add_defines("PACE_ENABLE_PROFILING", {public = true}) end
+    if get_config("resource_profile") == "low-memory" then
+        add_defines("PACE_DEFAULT_LOW_MEMORY")
+    elseif get_config("resource_profile") == "low-power" then
+        add_defines("PACE_DEFAULT_LOW_POWER")
+    end
     if is_plat("windows", "mingw") then
         add_syslinks("ws2_32", "bcrypt", {public = true})
         add_defines("WIN32_LEAN_AND_MEAN", "NOMINMAX", "_WIN32_WINNT=0x0A00", {public = true})

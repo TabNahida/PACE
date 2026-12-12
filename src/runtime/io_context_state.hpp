@@ -8,6 +8,7 @@
 #include "runtime/profiling.hpp"
 #include "runtime/reactor_allocator.hpp"
 #include "runtime/ready_queue.hpp"
+#include "runtime/resource_limits.hpp"
 #include "runtime/socket_io.hpp"
 
 #include <algorithm>
@@ -238,12 +239,16 @@ struct remote_access::anchor
 
 struct io_context::implementation
 {
+    const resource_profile profile;
+    const detail::resource_limits limits;
     pace::poller poller;
     const bool persistent_interests;
     const bool completion_io;
 
-    explicit implementation(io_backend backend)
-        : poller(pace::poller::supports_persistent, backend)
+    implementation(io_backend backend, resource_profile selected)
+        : profile(selected)
+        , limits(detail::limits_for(selected))
+        , poller(pace::poller::supports_persistent, backend)
         , persistent_interests(poller.persistent())
         , completion_io(poller.completion_io())
     {
@@ -255,7 +260,14 @@ struct io_context::implementation
     bool cancellation_started = false;
     std::shared_ptr<cancellation_records> cancellations;
     std::mutex inbox_mutex;
-    std::atomic<bool> inbox_pending{false};
+    enum class inbox_state
+    {
+        empty,
+        pending,
+        waiting,
+    };
+    std::atomic<inbox_state> inbox{inbox_state::empty};
+    std::size_t inbox_wakes = 0;
     std::deque<task<void>> incoming_tasks;
     std::deque<unique_function<void()>> incoming_posts;
     // Notifies the remote_access listeners once (remote.cpp).
@@ -264,13 +276,58 @@ struct io_context::implementation
     // Called with inbox_mutex held, after enqueue.
     bool mark_inbox() noexcept
     {
-        const bool notify = !inbox_pending.load(std::memory_order_relaxed);
-        if (notify)
+        if (inbox.load(std::memory_order_relaxed) == inbox_state::pending)
         {
-            inbox_pending.store(true, std::memory_order_release);
+            return false;
         }
-        return notify;
+        if (limits.wake_only_when_waiting)
+        {
+            if (inbox.exchange(inbox_state::pending, std::memory_order_release) != inbox_state::waiting)
+            {
+                return false;
+            }
+        }
+        else
+        {
+            inbox.store(inbox_state::pending, std::memory_order_release);
+        }
+        ++inbox_wakes;
+        return true;
     }
+
+    // Share one atomic with producers. A post racing the transition to sleep either prevents the wait or wakes it.
+    // On return never erase a post that arrived during the wait, including a wait that threw.
+    struct inbox_wait
+    {
+        implementation& owner;
+        bool armed = false;
+
+        inbox_wait(implementation& context, int& timeout) noexcept
+            : owner(context)
+        {
+            if (timeout != 0 && owner.limits.wake_only_when_waiting)
+            {
+                auto expected = inbox_state::empty;
+                armed = owner.inbox.compare_exchange_strong(expected, inbox_state::waiting, std::memory_order_acq_rel);
+                if (!armed)
+                {
+                    timeout = 0;
+                }
+            }
+        }
+
+        inbox_wait(const inbox_wait&) = delete;
+        inbox_wait& operator=(const inbox_wait&) = delete;
+
+        ~inbox_wait()
+        {
+            if (armed)
+            {
+                auto expected = inbox_state::waiting;
+                owner.inbox.compare_exchange_strong(expected, inbox_state::empty, std::memory_order_relaxed);
+            }
+        }
+    };
 
     template <class Work, class Promote>
     static void promote_batch(std::deque<Work>& batch, Promote promote)

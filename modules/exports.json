@@ -74,6 +74,10 @@
           "requires": null
         },
         {
+          "name": "pace::default_resource_profile",
+          "requires": null
+        },
+        {
           "name": "pace::deliver_signal",
           "requires": null
         },
@@ -131,6 +135,10 @@
         },
         {
           "name": "pace::process_signal",
+          "requires": null
+        },
+        {
+          "name": "pace::resource_profile",
           "requires": null
         },
         {
