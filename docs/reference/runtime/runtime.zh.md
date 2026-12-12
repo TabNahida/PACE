@@ -1,4 +1,4 @@
-<!-- source-hash: c0564a4afb07 -->
+<!-- source-hash: 78600c98c95c -->
 # `pace::runtime`
 
 [English](runtime.md) · [运行时](README.zh.md)
@@ -57,6 +57,7 @@ public:
         std::size_t workers = std::max(1u, std::thread::hardware_concurrency()),
         io_backend backend = io_backend::automatic
     );
+    runtime(std::size_t workers, io_backend backend, resource_profile profile);
     ~runtime();
     runtime(const runtime&) = delete;
     runtime& operator=(const runtime&) = delete;
@@ -80,6 +81,7 @@ public:
 | 成员 | 行为 |
 |:--|:--|
 | `runtime(workers, backend)` | 创建 `workers` 个使用 `backend` 的 context，但不创建线程。默认值是报告的硬件并发数，未知时为 1。为 0 时抛出 `std::invalid_argument`，也会传播 `io_context` 构造函数抛出的异常。 |
+| `runtime(workers, backend, profile)` | 所有 worker 都使用指定的[资源档位](io-context.zh.md#资源档位)。省略时使用构建默认值。 |
 | `~runtime()` | 销毁各个 context。`run()` 或 `run_on_current_thread()` 必须已经返回。从未运行过的 context 上仍在排队的工作会被销毁而不执行。 |
 | `size()` | context 数量，构造时确定。 |
 | `context(index)` | 位于 `index` 的 context；`index >= size()` 时抛出 `std::out_of_range`。其地址在 runtime 生命周期内保持不变。用 `context(i).spawn(…)` 或 `context(i).post(…)` 提交工作。 |

@@ -11,6 +11,7 @@ and posted callbacks, and the timers of the tasks it runs.
 |:--|:--|
 | `<pace/runtime/io_context.hpp>` (also `<pace/runtime.hpp>`) | always included |
 | `<pace/runtime/platform.hpp>` (also `<pace/runtime.hpp>`) | always included |
+| `<pace/runtime/resource_profile.hpp>` (also `<pace/runtime.hpp>`) | always included |
 
 Most programs never create one directly: [`pace::run`](run.md) makes a fresh context for one entry task, and
 [`pace::runtime`](runtime.md) owns one per worker. Create an `io_context` yourself to control its thread and its
@@ -44,6 +45,24 @@ int main()
 
 ## Types
 
+### Resource profiles
+
+`resource_profile` selects budgets and wake behavior for one context. The choice is independent of the I/O backend.
+`default_resource_profile()` returns the default compiled into the runtime library. Set it with
+[`--resource_profile`](../build-options.md) or pass a profile when constructing a context or worker runtime.
+`pace::run` uses the build default. `to_string(resource_profile)` gives the Xmake spelling.
+
+| Profile | Xmake value | Behavior |
+|:--|:--|:--|
+| `resource_profile::throughput` | `throughput` (default) | Retains up to 128 KiB in the per-reactor frame cache and receives up to eight packets per native QUIC receive batch. |
+| `resource_profile::low_memory` | `low-memory` | Limits the cache to 32 KiB and uses two receive slots. Each slot still holds 64 KiB. Smaller caches may increase allocation frequency. |
+| `resource_profile::low_power` | `low-power` | Uses throughput budgets. A cross-thread inbox submission wakes the poller only when the reactor is preparing to block or is blocked. Timer deadlines and cancellation behavior stay the same. |
+
+The cache is shared by small coroutine frames and eligible allocator nodes. Sanitizer builds disable it.
+Receive slot counts apply to the Linux QUIC native batch path. Single-packet and multishot receive paths keep
+their own buffers. These settings leave application flow-control windows unchanged. Total process memory also
+depends on other allocations.
+
 ### `io_context`
 
 ```cpp
@@ -51,8 +70,10 @@ class io_context
 {
 public:
     explicit io_context(io_backend selected = io_backend::automatic);
+    io_context(io_backend selected, resource_profile profile);
     [[nodiscard]] runtime* worker_runtime() const noexcept;
     [[nodiscard]] io_backend backend() const noexcept;
+    [[nodiscard]] resource_profile profile() const noexcept;
     ~io_context();
     io_context(const io_context&) = delete;
     io_context& operator=(const io_context&) = delete;
@@ -104,6 +125,8 @@ The context is neither copyable nor movable.
 | Member | Behaviour |
 |:--|:--|
 | `io_context(selected)` | Creates the poller for `selected`; `automatic` consults `PACE_IO_BACKEND` first (see [I/O backends](io-backends.md)). Throws `std::system_error` when the native poller cannot be created or the backend is unavailable (`std::errc::not_supported`), `std::invalid_argument` for an unknown `PACE_IO_BACKEND`. |
+| `io_context(selected, profile)` | Overrides the build default for this context. An unknown profile throws `std::invalid_argument`. |
+| `profile()` | Returns the immutable profile. Thread-safe. |
 | `worker_runtime()` | The [`runtime`](runtime.md) that owns this context as one of its workers, or `nullptr` for a standalone context. |
 | `backend()` | The backend actually in use: never `automatic`. |
 | `~io_context()` | Requests stop, cancels registered waits, then destroys queued tasks and callbacks, the root frames it still owns and its `local_state` services, in that order. Unstarted bodies are not run. It does not join a thread: `run()` must have returned first. |

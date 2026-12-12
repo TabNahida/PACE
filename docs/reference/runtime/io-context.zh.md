@@ -1,4 +1,4 @@
-<!-- source-hash: 95df5affc15f -->
+<!-- source-hash: 8ec26a694d89 -->
 # `pace::io_context`
 
 [English](io-context.md) · [运行时](README.zh.md)
@@ -12,6 +12,7 @@
 |:--|:--|
 | `<pace/runtime/io_context.hpp>`（也可用 `<pace/runtime.hpp>`） | 始终包含 |
 | `<pace/runtime/platform.hpp>`（也可用 `<pace/runtime.hpp>`） | 始终包含 |
+| `<pace/runtime/resource_profile.hpp>`（也可用 `<pace/runtime.hpp>`） | 始终包含 |
 
 大多数程序不需要直接创建它：[`pace::run`](run.zh.md) 为一个入口 task 创建新的 context，
 [`pace::runtime`](runtime.zh.md) 为每个工作线程持有一个。需要自己控制运行线程和生命周期时，再自行创建
@@ -45,6 +46,22 @@ int main()
 
 ## 类型
 
+### 资源档位
+
+`resource_profile` 为单个 context 选择缓存预算和唤醒行为，与 I/O 后端独立。
+`default_resource_profile()` 返回编译进运行时库的默认值。用
+[`--resource_profile`](../build-options.zh.md) 设置构建默认值，也可在创建 context 或多线程 runtime 时指定档位。
+`pace::run` 使用构建默认值。`to_string(resource_profile)` 返回 Xmake 使用的字符串。
+
+| 档位 | Xmake 取值 | 行为 |
+|:--|:--|:--|
+| `resource_profile::throughput` | `throughput`（默认） | 每个反应器的帧缓存最多留存 128 KiB，QUIC 原生批收路径每批最多使用八个接收槽。 |
+| `resource_profile::low_memory` | `low-memory` | 帧缓存上限降至 32 KiB，使用两个接收槽，每个槽仍可容纳 64 KiB。缓存变小可能增加分配次数。 |
+| `resource_profile::low_power` | `low-power` | 使用吞吐档预算。跨线程投递仅在反应器即将阻塞或已阻塞时唤醒轮询器。定时器截止时间和取消行为保持不变。 |
+
+小型协程帧和符合条件的分配器节点共享缓存。启用 sanitizer 时禁用缓存。接收槽数量仅适用于 Linux QUIC 原生批收路径。
+单包和 multishot 接收仍使用各自的缓冲区。档位不改变应用的流控窗口。这里的上限只约束对应的缓冲区，进程总内存还取决于其他分配。
+
 ### `io_context`
 
 ```cpp
@@ -52,8 +69,10 @@ class io_context
 {
 public:
     explicit io_context(io_backend selected = io_backend::automatic);
+    io_context(io_backend selected, resource_profile profile);
     [[nodiscard]] runtime* worker_runtime() const noexcept;
     [[nodiscard]] io_backend backend() const noexcept;
+    [[nodiscard]] resource_profile profile() const noexcept;
     ~io_context();
     io_context(const io_context&) = delete;
     io_context& operator=(const io_context&) = delete;
@@ -105,6 +124,8 @@ context 既不能复制，也不能移动。
 | 成员 | 行为 |
 |:--|:--|
 | `io_context(selected)` | 为 `selected` 创建轮询器；`automatic` 会先查看 `PACE_IO_BACKEND`（见 [I/O 后端](io-backends.zh.md)）。无法创建原生轮询器或后端不可用（`std::errc::not_supported`）时抛出 `std::system_error`，`PACE_IO_BACKEND` 取值未知时抛出 `std::invalid_argument`。 |
+| `io_context(selected, profile)` | 为这个 context 覆盖构建默认档位，未知档位抛出 `std::invalid_argument`。 |
+| `profile()` | 返回构造时确定的资源档位，可从任意线程读取。 |
 | `worker_runtime()` | 把本 context 作为其工作线程之一持有的 [`runtime`](runtime.zh.md)；独立的 context 返回 `nullptr`。 |
 | `backend()` | 实际使用的后端，不会是 `automatic`。 |
 | `~io_context()` | 请求停止，取消已注册的等待，然后依次销毁排队的 task 和回调、仍持有的根任务协程帧以及 `local_state` 服务。不会运行尚未开始的协程体。它不会 join 线程：`run()` 必须已经返回。 |

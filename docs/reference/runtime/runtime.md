@@ -56,6 +56,7 @@ public:
         std::size_t workers = std::max(1u, std::thread::hardware_concurrency()),
         io_backend backend = io_backend::automatic
     );
+    runtime(std::size_t workers, io_backend backend, resource_profile profile);
     ~runtime();
     runtime(const runtime&) = delete;
     runtime& operator=(const runtime&) = delete;
@@ -79,6 +80,7 @@ public:
 | Member | Behaviour |
 |:--|:--|
 | `runtime(workers, backend)` | Creates `workers` contexts, each with `backend`, but no threads. The default is the reported hardware concurrency, or 1 when that is unknown. Throws `std::invalid_argument` for 0, and whatever `io_context`'s constructor throws. |
+| `runtime(workers, backend, profile)` | Selects the same [resource profile](io-context.md#resource-profiles) for every worker. Omitting it uses the build default. |
 | `~runtime()` | Destroys the contexts. `run()` or `run_on_current_thread()` must have returned. Work still queued on contexts that never ran is destroyed without running. |
 | `size()` | The number of contexts, fixed at construction. |
 | `context(index)` | The context at `index`; throws `std::out_of_range` for `index >= size()`. Addresses are stable for the runtime's lifetime. Submit work with `context(i).spawn(…)` or `context(i).post(…)`. |

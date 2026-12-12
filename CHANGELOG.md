@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Select a runtime resource profile with `--resource_profile=throughput|low-memory|low-power` or override the build
+  default with `io_context(backend, profile)` or `runtime(workers, backend, profile)`. Existing constructors keep
+  the throughput defaults unless configured otherwise. Low memory bounds the frame cache at 32 KiB per reactor
+  and uses two 64 KiB receive slots for Linux QUIC batch reads. Low power avoids redundant inbox wake requests
+  while a reactor is busy. All profiles retain the same timer deadlines and per-datagram capacity.
 ## 1.1.0 — 2026-12-12
 
 PACE 1.1.0 adds WebTransport over HTTP/3, CONNECT-IP, an HTTP/1 forward proxy, multi-worker QUIC listeners
