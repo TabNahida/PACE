@@ -10,6 +10,7 @@ import subprocess
 import sys
 from types import SimpleNamespace
 
+from compare_resource_profiles import PROFILES, run_probe
 from run_benchmarks import check_memory_provider, validate_record as validate_echo
 from run_components import OPERATIONS, validate_record as validate_component
 from run_scaling import MODES, validate_record as validate_scaling
@@ -32,6 +33,22 @@ def run_json(binary, arguments):
     if not isinstance(value, dict):
         raise ValueError(f"{binary.name} did not return a JSON object")
     return value
+
+
+def resource_profiles(build_dir):
+    checks = []
+    probes = ["wakeups"]
+    if sys.platform in ("linux", "darwin"):
+        probes.extend(("udp", "h2"))
+    for probe in probes:
+        binary = executable(build_dir, f"pace_profile_{probe}")
+        for profile in PROFILES:
+            record = run_probe(binary, probe, profile)
+            if probe == "udp" and profile == "low-memory":
+                if record["retained_capacity_bytes"] > record["packets"] * record["payload_bytes"] * 2:
+                    raise ValueError("owned small packets retained oversized buffers")
+            checks.append(f"resource_profile:{probe}:{profile}")
+    return checks
 
 
 def smoke(build_dir, profile_only):
@@ -57,6 +74,7 @@ def smoke(build_dir, profile_only):
         return passed
     memory = check_memory_provider(binary, capabilities)
     passed.append(f"memory_provider_contract:{memory['status']}")
+    passed.extend(resource_profiles(build_dir))
 
     binary = executable(build_dir, "pace_components")
     capabilities = run_json(binary, ["--list"])

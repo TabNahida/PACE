@@ -1,0 +1,77 @@
+#pragma once
+
+#include <pace/runtime/resource_profile.hpp>
+
+#include <cstdint>
+#include <exception>
+#include <fstream>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#if defined(__APPLE__)
+#include <mach/mach.h>
+#endif
+
+namespace profile_probe
+{
+// Sample the current process image. getrusage can include memory from the launcher before exec.
+#if defined(__APPLE__) || defined(__linux__)
+inline std::uint64_t resident_bytes(bool peak)
+{
+#if defined(__APPLE__)
+    mach_task_basic_info_data_t info{};
+    mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
+    if (::task_info(::mach_task_self(), MACH_TASK_BASIC_INFO, reinterpret_cast<task_info_t>(&info), &count)
+            == KERN_SUCCESS
+        && count == MACH_TASK_BASIC_INFO_COUNT)
+    {
+        const auto bytes = peak ? info.resident_size_max : info.resident_size;
+        if (bytes)
+        {
+            return bytes;
+        }
+    }
+#else
+    std::ifstream status("/proc/self/status");
+    for (std::string field; status >> field;)
+    {
+        if (field == (peak ? "VmHWM:" : "VmRSS:"))
+        {
+            std::uint64_t kib{};
+            std::string unit;
+            if (status >> kib >> unit && kib && unit == "kB")
+            {
+                return kib * 1024;
+            }
+            break;
+        }
+        std::getline(status, field);
+    }
+#endif
+    throw std::runtime_error("could not read resident memory");
+}
+#endif
+
+template <class Run>
+int run(int argc, char** argv, Run measure)
+{
+    try
+    {
+        using profile = pace::resource_profile;
+        for (auto selected : {profile::throughput, profile::low_memory, profile::low_power})
+        {
+            if (argc == 2 && argv[1] == pace::to_string(selected))
+            {
+                measure(selected);
+                return 0;
+            }
+        }
+        std::cerr << "expected one profile argument (throughput|low-memory|low-power)\n";
+    }
+    catch (const std::exception& error)
+    {
+        std::cerr << error.what() << '\n';
+    }
+    return 1;
+}
+} // namespace profile_probe

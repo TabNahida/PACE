@@ -140,6 +140,32 @@ if has_config("benchmarks") then
     target_end()
 end
 if has_config("components") then
+    target("pace_profile_wakeups")
+        set_kind("binary")
+        add_files(path.join(pace_root, "benchmarks/profile_wakeups.cpp"))
+        add_deps("pace_runtime")
+    target_end()
+    if is_plat("linux", "macosx") then
+        target("pace_profile_udp")
+            set_kind("binary")
+            add_files(path.join(pace_root, "benchmarks/profile_udp.cpp"))
+            add_deps("pace_net")
+        target_end()
+        if has_config("http2") then
+            target("pace_profile_h2")
+                set_kind("binary")
+                add_files(path.join(pace_root, "benchmarks/profile_h2.cpp"))
+                add_deps("pace_http2")
+            target_end()
+        end
+    end
+    if has_config("http1") and has_config("profiling") then
+        target("pace_profile_http_idle")
+            set_kind("binary")
+            add_files(path.join(pace_root, "benchmarks/profile_http_idle.cpp"))
+            add_deps("pace_http1")
+        target_end()
+    end
     target("pace_resource_profiles")
         set_kind("binary")
         add_files(path.join(pace_root, "benchmarks/resource_profiles.cpp"))
