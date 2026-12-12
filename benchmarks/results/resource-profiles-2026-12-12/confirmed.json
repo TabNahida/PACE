@@ -1,0 +1,432 @@
+{
+  "started_utc": "2026-12-12T13:14:11.847584+00:00",
+  "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+  "rounds": 7,
+  "binaries": {
+    "before": {
+      "wakeups": {
+        "path": "pace_profile_wakeups",
+        "sha256": "fd1f660e60edd0a5e68b6f67809f1425923641c0943063e3275af9988c8c8960"
+      },
+      "udp": {
+        "path": "pace_profile_udp",
+        "sha256": "63ccd1ed3c7a27eaf9da72079e846c28bfe2d4e322426f9e1ffaa18b3607f7bc"
+      },
+      "h2": {
+        "path": "pace_profile_h2",
+        "sha256": "4ab0abf329b056d3f1e865e07ff23f58f6ccab75e2c0d71559f6f6bc3cbc0c4f"
+      },
+      "http_idle": {
+        "path": "pace_profile_http_idle",
+        "sha256": "e35a8d4f28774affbc60d75888ebb33b5f13bd786758a20d0dde5d7a22d5e557"
+      }
+    },
+    "after": {
+      "wakeups": {
+        "path": "pace_profile_wakeups",
+        "sha256": "37ee0ae2970a224ed1c18af182f403f813722efa731708a547a5a714ea039ce7"
+      },
+      "udp": {
+        "path": "pace_profile_udp",
+        "sha256": "316ced0e188bf5fb9f00cdae8ecb67b5645a8459ff63eebc8af5292dbdaf9eaf"
+      },
+      "h2": {
+        "path": "pace_profile_h2",
+        "sha256": "4d2e16ee95f55b6ab97d20ebf2ee4855f39e420a26005336dffabbf147637adc"
+      },
+      "http_idle": {
+        "path": "pace_profile_http_idle",
+        "sha256": "a5d8f1448ebd7725842ad19dde35c54b06a93a0e93d548b60b5dbc9975b5fd62"
+      }
+    }
+  },
+  "status": "completed",
+  "medians": {
+    "wakeups": {
+      "before": {
+        "throughput": {
+          "wall_ns": 849344292,
+          "cpu_ns": 113906000,
+          "inbox_wake_requests": 11357,
+          "interrupt_wakeups": 128,
+          "latency_p99_ns": 21208,
+          "idle_p99_ns": 31000,
+          "busy_p99_ns": 21208,
+          "callbacks": 262400,
+          "voluntary_cs": 0,
+          "involuntary_cs": 7081,
+          "latency_p50_ns": 9291
+        },
+        "low-memory": {
+          "wall_ns": 848025708,
+          "cpu_ns": 109505000,
+          "inbox_wake_requests": 11380,
+          "interrupt_wakeups": 128,
+          "latency_p99_ns": 20667,
+          "idle_p99_ns": 21209,
+          "busy_p99_ns": 20667,
+          "callbacks": 262400,
+          "voluntary_cs": 0,
+          "involuntary_cs": 7040,
+          "latency_p50_ns": 9083
+        },
+        "low-power": {
+          "wall_ns": 858599667,
+          "cpu_ns": 110681000,
+          "inbox_wake_requests": 7882,
+          "interrupt_wakeups": 128,
+          "latency_p99_ns": 19875,
+          "idle_p99_ns": 25792,
+          "busy_p99_ns": 19875,
+          "callbacks": 262400,
+          "voluntary_cs": 0,
+          "involuntary_cs": 8599,
+          "latency_p50_ns": 9500
+        }
+      },
+      "after": {
+        "throughput": {
+          "wall_ns": 845476625,
+          "cpu_ns": 97089000,
+          "inbox_wake_requests": 11454,
+          "interrupt_wakeups": 128,
+          "latency_p99_ns": 20334,
+          "idle_p99_ns": 23042,
+          "busy_p99_ns": 20334,
+          "callbacks": 262400,
+          "voluntary_cs": 0,
+          "involuntary_cs": 7098,
+          "latency_p50_ns": 8125
+        },
+        "low-memory": {
+          "wall_ns": 832606958,
+          "cpu_ns": 75363000,
+          "inbox_wake_requests": 11440,
+          "interrupt_wakeups": 128,
+          "latency_p99_ns": 19209,
+          "idle_p99_ns": 25792,
+          "busy_p99_ns": 19208,
+          "callbacks": 262400,
+          "voluntary_cs": 0,
+          "involuntary_cs": 7170,
+          "latency_p50_ns": 4750
+        },
+        "low-power": {
+          "wall_ns": 860736875,
+          "cpu_ns": 112305000,
+          "inbox_wake_requests": 7960,
+          "interrupt_wakeups": 128,
+          "latency_p99_ns": 20000,
+          "idle_p99_ns": 21208,
+          "busy_p99_ns": 20000,
+          "callbacks": 262400,
+          "voluntary_cs": 0,
+          "involuntary_cs": 8566,
+          "latency_p50_ns": 9750
+        }
+      }
+    },
+    "udp": {
+      "before": {
+        "throughput": {
+          "retained_capacity_bytes": 67108864,
+          "peak_rss_bytes": 69337088,
+          "packets_per_second": 93646,
+          "p99_ns": 22291
+        },
+        "low-memory": {
+          "retained_capacity_bytes": 67108864,
+          "peak_rss_bytes": 69337088,
+          "packets_per_second": 89146.2,
+          "p99_ns": 23667
+        },
+        "low-power": {
+          "retained_capacity_bytes": 67108864,
+          "peak_rss_bytes": 69337088,
+          "packets_per_second": 94347.4,
+          "p99_ns": 19625
+        }
+      },
+      "after": {
+        "throughput": {
+          "retained_capacity_bytes": 67108864,
+          "peak_rss_bytes": 69320704,
+          "packets_per_second": 94613.7,
+          "p99_ns": 27375
+        },
+        "low-memory": {
+          "retained_capacity_bytes": 65536,
+          "peak_rss_bytes": 2097152,
+          "packets_per_second": 153746,
+          "p99_ns": 14333
+        },
+        "low-power": {
+          "retained_capacity_bytes": 67108864,
+          "peak_rss_bytes": 69320704,
+          "packets_per_second": 94258.1,
+          "p99_ns": 25000
+        }
+      }
+    },
+    "h2": {
+      "before": {
+        "throughput": {
+          "resident_bytes": 29835264,
+          "resident_after_bulk_bytes": 76054528,
+          "requests_per_second": 42138.3,
+          "p50_ns": 325750,
+          "p99_ns": 515833,
+          "bulk_bytes_per_second": 1419700000.0
+        },
+        "low-memory": {
+          "resident_bytes": 29868032,
+          "resident_after_bulk_bytes": 75874304,
+          "requests_per_second": 41712.2,
+          "p50_ns": 326833,
+          "p99_ns": 547291,
+          "bulk_bytes_per_second": 1409260000.0
+        },
+        "low-power": {
+          "resident_bytes": 29835264,
+          "resident_after_bulk_bytes": 76283904,
+          "requests_per_second": 41560.7,
+          "p50_ns": 326250,
+          "p99_ns": 538375,
+          "bulk_bytes_per_second": 1425700000.0
+        }
+      },
+      "after": {
+        "throughput": {
+          "resident_bytes": 17530880,
+          "resident_after_bulk_bytes": 75284480,
+          "requests_per_second": 43949.5,
+          "p50_ns": 313208,
+          "p99_ns": 497542,
+          "bulk_bytes_per_second": 1417410000.0
+        },
+        "low-memory": {
+          "resident_bytes": 14352384,
+          "resident_after_bulk_bytes": 58769408,
+          "requests_per_second": 43556.5,
+          "p50_ns": 313708,
+          "p99_ns": 511250,
+          "bulk_bytes_per_second": 1431480000.0
+        },
+        "low-power": {
+          "resident_bytes": 17530880,
+          "resident_after_bulk_bytes": 75333632,
+          "requests_per_second": 42651.6,
+          "p50_ns": 320917,
+          "p99_ns": 522083,
+          "bulk_bytes_per_second": 1367600000.0
+        }
+      }
+    },
+    "http_idle": {
+      "before": {
+        "throughput": {
+          "idle_blocking_polls": 16,
+          "extra_blocking_polls": 8,
+          "burst_requests_per_second": 28507.8
+        },
+        "low-memory": {
+          "idle_blocking_polls": 16,
+          "extra_blocking_polls": 8,
+          "burst_requests_per_second": 28900.5
+        },
+        "low-power": {
+          "idle_blocking_polls": 16,
+          "extra_blocking_polls": 8,
+          "burst_requests_per_second": 28596.8
+        }
+      },
+      "after": {
+        "throughput": {
+          "idle_blocking_polls": 16,
+          "extra_blocking_polls": 8,
+          "burst_requests_per_second": 29133.7
+        },
+        "low-memory": {
+          "idle_blocking_polls": 16,
+          "extra_blocking_polls": 8,
+          "burst_requests_per_second": 28716
+        },
+        "low-power": {
+          "idle_blocking_polls": 8,
+          "extra_blocking_polls": 0,
+          "burst_requests_per_second": 28068.2
+        }
+      }
+    }
+  },
+  "runs": [
+    {"round":1,"variant":"before","probe":"wakeups","profile":"throughput","record":{"profile":"throughput","backend":"kqueue","epochs":128,"window":32,"idle_ms":5,"callbacks":262400,"wall_ns":806019583,"cpu_ns":33588000,"voluntary_cs":0,"involuntary_cs":10661,"interrupt_wakeups":128,"inbox_wake_requests":9625,"latency_p50_ns":3209,"latency_p99_ns":10625,"idle_p99_ns":24708,"busy_p99_ns":10625}},
+    {"round":1,"variant":"after","probe":"wakeups","profile":"throughput","record":{"profile":"throughput","backend":"kqueue","epochs":128,"window":32,"idle_ms":5,"callbacks":262400,"wall_ns":805583417,"cpu_ns":28456000,"voluntary_cs":0,"involuntary_cs":11661,"interrupt_wakeups":128,"inbox_wake_requests":9029,"latency_p50_ns":2750,"latency_p99_ns":8000,"idle_p99_ns":17042,"busy_p99_ns":8000}},
+    {"round":1,"variant":"before","probe":"wakeups","profile":"low-memory","record":{"profile":"low-memory","backend":"kqueue","epochs":128,"window":32,"idle_ms":5,"callbacks":262400,"wall_ns":804090583,"cpu_ns":28362000,"voluntary_cs":0,"involuntary_cs":11880,"interrupt_wakeups":128,"inbox_wake_requests":8921,"latency_p50_ns":2791,"latency_p99_ns":8125,"idle_p99_ns":12042,"busy_p99_ns":8125}},
+    {"round":1,"variant":"after","probe":"wakeups","profile":"low-memory","record":{"profile":"low-memory","backend":"kqueue","epochs":128,"window":32,"idle_ms":5,"callbacks":262400,"wall_ns":803786583,"cpu_ns":32200000,"voluntary_cs":0,"involuntary_cs":10508,"interrupt_wakeups":128,"inbox_wake_requests":9934,"latency_p50_ns":2833,"latency_p99_ns":10042,"idle_p99_ns":33125,"busy_p99_ns":10041}},
+    {"round":1,"variant":"before","probe":"wakeups","profile":"low-power","record":{"profile":"low-power","backend":"kqueue","epochs":128,"window":32,"idle_ms":5,"callbacks":262400,"wall_ns":863484083,"cpu_ns":111748000,"voluntary_cs":0,"involuntary_cs":8605,"interrupt_wakeups":128,"inbox_wake_requests":8026,"latency_p50_ns":9500,"latency_p99_ns":20000,"idle_p99_ns":25792,"busy_p99_ns":20000}},
+    {"round":1,"variant":"after","probe":"wakeups","profile":"low-power","record":{"profile":"low-power","backend":"kqueue","epochs":128,"window":32,"idle_ms":5,"callbacks":262400,"wall_ns":866126625,"cpu_ns":119231000,"voluntary_cs":0,"involuntary_cs":8610,"interrupt_wakeups":128,"inbox_wake_requests":8054,"latency_p50_ns":13333,"latency_p99_ns":19750,"idle_p99_ns":20000,"busy_p99_ns":19750}},
+    {"round":1,"variant":"before","probe":"udp","profile":"throughput","record":{"profile":"throughput","backend":"kqueue","packets":1024,"payload_bytes":64,"retained_capacity_bytes":67108864,"peak_rss_bytes":69320704,"packets_per_second":41336.8,"p99_ns":43250,"verified":true}},
+    {"round":1,"variant":"after","probe":"udp","profile":"throughput","record":{"profile":"throughput","backend":"kqueue","packets":1024,"payload_bytes":64,"retained_capacity_bytes":67108864,"peak_rss_bytes":69320704,"packets_per_second":50830.4,"p99_ns":33625,"verified":true}},
+    {"round":1,"variant":"before","probe":"udp","profile":"low-memory","record":{"profile":"low-memory","backend":"kqueue","packets":1024,"payload_bytes":64,"retained_capacity_bytes":67108864,"peak_rss_bytes":69337088,"packets_per_second":89146.2,"p99_ns":23667,"verified":true}},
+    {"round":1,"variant":"after","probe":"udp","profile":"low-memory","record":{"profile":"low-memory","backend":"kqueue","packets":1024,"payload_bytes":64,"retained_capacity_bytes":65536,"peak_rss_bytes":2097152,"packets_per_second":156030,"p99_ns":10458,"verified":true}},
+    {"round":1,"variant":"before","probe":"udp","profile":"low-power","record":{"profile":"low-power","backend":"kqueue","packets":1024,"payload_bytes":64,"retained_capacity_bytes":67108864,"peak_rss_bytes":69337088,"packets_per_second":99495.1,"p99_ns":14125,"verified":true}},
+    {"round":1,"variant":"after","probe":"udp","profile":"low-power","record":{"profile":"low-power","backend":"kqueue","packets":1024,"payload_bytes":64,"retained_capacity_bytes":67108864,"peak_rss_bytes":69320704,"packets_per_second":95665.9,"p99_ns":18084,"verified":true}},
+    {"round":1,"variant":"before","probe":"h2","profile":"throughput","record":{"profile":"throughput","backend":"kqueue","connections":96,"window":16,"requests":3072,"resident_bytes":29884416,"requests_per_second":41728.4,"p50_ns":326125,"p99_ns":531125,"bulk_bytes_per_second":1394000000.0,"resident_after_bulk_bytes":77987840,"verified":true}},
+    {"round":1,"variant":"after","probe":"h2","profile":"throughput","record":{"profile":"throughput","backend":"kqueue","connections":96,"window":16,"requests":3072,"resident_bytes":17530880,"requests_per_second":43949.5,"p50_ns":313208,"p99_ns":451750,"bulk_bytes_per_second":1367440000.0,"resident_after_bulk_bytes":75431936,"verified":true}},
+    {"round":1,"variant":"before","probe":"h2","profile":"low-memory","record":{"profile":"low-memory","backend":"kqueue","connections":96,"window":16,"requests":3072,"resident_bytes":29884416,"requests_per_second":41157.3,"p50_ns":328583,"p99_ns":547291,"bulk_bytes_per_second":1422880000.0,"resident_after_bulk_bytes":75448320,"verified":true}},
+    {"round":1,"variant":"after","probe":"h2","profile":"low-memory","record":{"profile":"low-memory","backend":"kqueue","connections":96,"window":16,"requests":3072,"resident_bytes":14368768,"requests_per_second":46273.7,"p50_ns":293083,"p99_ns":450917,"bulk_bytes_per_second":1381840000.0,"resident_after_bulk_bytes":58834944,"verified":true}},
+    {"round":1,"variant":"before","probe":"h2","profile":"low-power","record":{"profile":"low-power","backend":"kqueue","connections":96,"window":16,"requests":3072,"resident_bytes":29786112,"requests_per_second":41854.2,"p50_ns":326250,"p99_ns":544334,"bulk_bytes_per_second":1407810000.0,"resident_after_bulk_bytes":76562432,"verified":true}},
+    {"round":1,"variant":"after","probe":"h2","profile":"low-power","record":{"profile":"low-power","backend":"kqueue","connections":96,"window":16,"requests":3072,"resident_bytes":17498112,"requests_per_second":43956.6,"p50_ns":312333,"p99_ns":502042,"bulk_bytes_per_second":1362090000.0,"resident_after_bulk_bytes":75333632,"verified":true}},
+    {"round":1,"variant":"before","probe":"http_idle","profile":"throughput","record":{"profile":"throughput","backend":"kqueue","rounds":8,"send_timeout_ms":120,"idle_ms":70,"idle_blocking_polls":16,"idle_nonblocking_polls":8,"extra_blocking_polls":8,"burst_requests":768,"burst_requests_per_second":27616.2}},
+    {"round":1,"variant":"after","probe":"http_idle","profile":"throughput","record":{"profile":"throughput","backend":"kqueue","rounds":8,"send_timeout_ms":120,"idle_ms":70,"idle_blocking_polls":16,"idle_nonblocking_polls":8,"extra_blocking_polls":8,"burst_requests":768,"burst_requests_per_second":26986.7}},
+    {"round":1,"variant":"before","probe":"http_idle","profile":"low-memory","record":{"profile":"low-memory","backend":"kqueue","rounds":8,"send_timeout_ms":120,"idle_ms":70,"idle_blocking_polls":16,"idle_nonblocking_polls":8,"extra_blocking_polls":8,"burst_requests":768,"burst_requests_per_second":29531.7}},
+    {"round":1,"variant":"after","probe":"http_idle","profile":"low-memory","record":{"profile":"low-memory","backend":"kqueue","rounds":8,"send_timeout_ms":120,"idle_ms":70,"idle_blocking_polls":16,"idle_nonblocking_polls":8,"extra_blocking_polls":8,"burst_requests":768,"burst_requests_per_second":28434.4}},
+    {"round":1,"variant":"before","probe":"http_idle","profile":"low-power","record":{"profile":"low-power","backend":"kqueue","rounds":8,"send_timeout_ms":120,"idle_ms":70,"idle_blocking_polls":16,"idle_nonblocking_polls":8,"extra_blocking_polls":8,"burst_requests":768,"burst_requests_per_second":30874.2}},
+    {"round":1,"variant":"after","probe":"http_idle","profile":"low-power","record":{"profile":"low-power","backend":"kqueue","rounds":8,"send_timeout_ms":120,"idle_ms":70,"idle_blocking_polls":8,"idle_nonblocking_polls":8,"extra_blocking_polls":0,"burst_requests":768,"burst_requests_per_second":28068.2}},
+    {"round":2,"variant":"after","probe":"wakeups","profile":"low-memory","record":{"profile":"low-memory","backend":"kqueue","epochs":128,"window":32,"idle_ms":5,"callbacks":262400,"wall_ns":823779875,"cpu_ns":63224000,"voluntary_cs":0,"involuntary_cs":6496,"interrupt_wakeups":128,"inbox_wake_requests":12301,"latency_p50_ns":4291,"latency_p99_ns":15583,"idle_p99_ns":25792,"busy_p99_ns":15500}},
+    {"round":2,"variant":"before","probe":"wakeups","profile":"low-memory","record":{"profile":"low-memory","backend":"kqueue","epochs":128,"window":32,"idle_ms":5,"callbacks":262400,"wall_ns":819611209,"cpu_ns":65054000,"voluntary_cs":0,"involuntary_cs":6580,"interrupt_wakeups":128,"inbox_wake_requests":12277,"latency_p50_ns":4292,"latency_p99_ns":15042,"idle_p99_ns":24500,"busy_p99_ns":15000}},
+    {"round":2,"variant":"after","probe":"wakeups","profile":"low-power","record":{"profile":"low-power","backend":"kqueue","epochs":128,"window":32,"idle_ms":5,"callbacks":262400,"wall_ns":851199625,"cpu_ns":102546000,"voluntary_cs":0,"involuntary_cs":8460,"interrupt_wakeups":128,"inbox_wake_requests":7817,"latency_p50_ns":8792,"latency_p99_ns":19291,"idle_p99_ns":20459,"busy_p99_ns":19250}},
+    {"round":2,"variant":"before","probe":"wakeups","profile":"low-power","record":{"profile":"low-power","backend":"kqueue","epochs":128,"window":32,"idle_ms":5,"callbacks":262400,"wall_ns":858561000,"cpu_ns":109459000,"voluntary_cs":0,"involuntary_cs":8540,"interrupt_wakeups":128,"inbox_wake_requests":8028,"latency_p50_ns":10000,"latency_p99_ns":19417,"idle_p99_ns":22417,"busy_p99_ns":19417}},
+    {"round":2,"variant":"after","probe":"wakeups","profile":"throughput","record":{"profile":"throughput","backend":"kqueue","epochs":128,"window":32,"idle_ms":5,"callbacks":262400,"wall_ns":830336916,"cpu_ns":65838000,"voluntary_cs":0,"involuntary_cs":7149,"interrupt_wakeups":128,"inbox_wake_requests":11677,"latency_p50_ns":4250,"latency_p99_ns":16666,"idle_p99_ns":55208,"busy_p99_ns":16625}},
+    {"round":2,"variant":"before","probe":"wakeups","profile":"throughput","record":{"profile":"throughput","backend":"kqueue","epochs":128,"window":32,"idle_ms":5,"callbacks":262400,"wall_ns":833929958,"cpu_ns":82856000,"voluntary_cs":0,"involuntary_cs":7289,"interrupt_wakeups":128,"inbox_wake_requests":11338,"latency_p50_ns":5916,"latency_p99_ns":18417,"idle_p99_ns":39916,"busy_p99_ns":18375}},
+    {"round":2,"variant":"after","probe":"udp","profile":"low-memory","record":{"profile":"low-memory","backend":"kqueue","packets":1024,"payload_bytes":64,"retained_capacity_bytes":65536,"peak_rss_bytes":2211840,"packets_per_second":36726.8,"p99_ns":71417,"verified":true}},
+    {"round":2,"variant":"before","probe":"udp","profile":"low-memory","record":{"profile":"low-memory","backend":"kqueue","packets":1024,"payload_bytes":64,"retained_capacity_bytes":67108864,"peak_rss_bytes":69337088,"packets_per_second":51675.1,"p99_ns":43791,"verified":true}},
+    {"round":2,"variant":"after","probe":"udp","profile":"low-power","record":{"profile":"low-power","backend":"kqueue","packets":1024,"payload_bytes":64,"retained_capacity_bytes":67108864,"peak_rss_bytes":69320704,"packets_per_second":91419,"p99_ns":27500,"verified":true}},
+    {"round":2,"variant":"before","probe":"udp","profile":"low-power","record":{"profile":"low-power","backend":"kqueue","packets":1024,"payload_bytes":64,"retained_capacity_bytes":67108864,"peak_rss_bytes":69337088,"packets_per_second":95382.3,"p99_ns":35041,"verified":true}},
+    {"round":2,"variant":"after","probe":"udp","profile":"throughput","record":{"profile":"throughput","backend":"kqueue","packets":1024,"payload_bytes":64,"retained_capacity_bytes":67108864,"peak_rss_bytes":69320704,"packets_per_second":99023.3,"p99_ns":20417,"verified":true}},
+    {"round":2,"variant":"before","probe":"udp","profile":"throughput","record":{"profile":"throughput","backend":"kqueue","packets":1024,"payload_bytes":64,"retained_capacity_bytes":67108864,"peak_rss_bytes":69337088,"packets_per_second":100453,"p99_ns":17583,"verified":true}},
+    {"round":2,"variant":"after","probe":"h2","profile":"low-memory","record":{"profile":"low-memory","backend":"kqueue","connections":96,"window":16,"requests":3072,"resident_bytes":14352384,"requests_per_second":41957.6,"p50_ns":325125,"p99_ns":589792,"bulk_bytes_per_second":1327130000.0,"resident_after_bulk_bytes":58769408,"verified":true}},
+    {"round":2,"variant":"before","probe":"h2","profile":"low-memory","record":{"profile":"low-memory","backend":"kqueue","connections":96,"window":16,"requests":3072,"resident_bytes":29900800,"requests_per_second":37872.6,"p50_ns":344125,"p99_ns":583458,"bulk_bytes_per_second":1357510000.0,"resident_after_bulk_bytes":77201408,"verified":true}},
+    {"round":2,"variant":"after","probe":"h2","profile":"low-power","record":{"profile":"low-power","backend":"kqueue","connections":96,"window":16,"requests":3072,"resident_bytes":17514496,"requests_per_second":40826,"p50_ns":327167,"p99_ns":569709,"bulk_bytes_per_second":1365870000.0,"resident_after_bulk_bytes":75300864,"verified":true}},
+    {"round":2,"variant":"before","probe":"h2","profile":"low-power","record":{"profile":"low-power","backend":"kqueue","connections":96,"window":16,"requests":3072,"resident_bytes":29835264,"requests_per_second":40202.2,"p50_ns":330292,"p99_ns":581417,"bulk_bytes_per_second":1353430000.0,"resident_after_bulk_bytes":76283904,"verified":true}},
+    {"round":2,"variant":"after","probe":"h2","profile":"throughput","record":{"profile":"throughput","backend":"kqueue","connections":96,"window":16,"requests":3072,"resident_bytes":17547264,"requests_per_second":42499.6,"p50_ns":325333,"p99_ns":533459,"bulk_bytes_per_second":1315010000.0,"resident_after_bulk_bytes":74399744,"verified":true}},
+    {"round":2,"variant":"before","probe":"h2","profile":"throughput","record":{"profile":"throughput","backend":"kqueue","connections":96,"window":16,"requests":3072,"resident_bytes":29851648,"requests_per_second":40951.9,"p50_ns":328333,"p99_ns":533084,"bulk_bytes_per_second":1379870000.0,"resident_after_bulk_bytes":76644352,"verified":true}},
+    {"round":2,"variant":"after","probe":"http_idle","profile":"low-memory","record":{"profile":"low-memory","backend":"kqueue","rounds":8,"send_timeout_ms":120,"idle_ms":70,"idle_blocking_polls":16,"idle_nonblocking_polls":8,"extra_blocking_polls":8,"burst_requests":768,"burst_requests_per_second":29461.4}},
+    {"round":2,"variant":"before","probe":"http_idle","profile":"low-memory","record":{"profile":"low-memory","backend":"kqueue","rounds":8,"send_timeout_ms":120,"idle_ms":70,"idle_blocking_polls":16,"idle_nonblocking_polls":8,"extra_blocking_polls":8,"burst_requests":768,"burst_requests_per_second":27918}},
+    {"round":2,"variant":"after","probe":"http_idle","profile":"low-power","record":{"profile":"low-power","backend":"kqueue","rounds":8,"send_timeout_ms":120,"idle_ms":70,"idle_blocking_polls":8,"idle_nonblocking_polls":8,"extra_blocking_polls":0,"burst_requests":768,"burst_requests_per_second":30717.4}},
+    {"round":2,"variant":"before","probe":"http_idle","profile":"low-power","record":{"profile":"low-power","backend":"kqueue","rounds":8,"send_timeout_ms":120,"idle_ms":70,"idle_blocking_polls":16,"idle_nonblocking_polls":8,"extra_blocking_polls":8,"burst_requests":768,"burst_requests_per_second":27499.9}},
+    {"round":2,"variant":"after","probe":"http_idle","profile":"throughput","record":{"profile":"throughput","backend":"kqueue","rounds":8,"send_timeout_ms":120,"idle_ms":70,"idle_blocking_polls":16,"idle_nonblocking_polls":8,"extra_blocking_polls":8,"burst_requests":768,"burst_requests_per_second":28390.5}},
+    {"round":2,"variant":"before","probe":"http_idle","profile":"throughput","record":{"profile":"throughput","backend":"kqueue","rounds":8,"send_timeout_ms":120,"idle_ms":70,"idle_blocking_polls":16,"idle_nonblocking_polls":8,"extra_blocking_polls":8,"burst_requests":768,"burst_requests_per_second":28258.8}},
+    {"round":3,"variant":"before","probe":"wakeups","profile":"low-power","record":{"profile":"low-power","backend":"kqueue","epochs":128,"window":32,"idle_ms":5,"callbacks":262400,"wall_ns":863016959,"cpu_ns":117461000,"voluntary_cs":0,"involuntary_cs":8408,"interrupt_wakeups":128,"inbox_wake_requests":7882,"latency_p50_ns":11750,"latency_p99_ns":19875,"idle_p99_ns":28250,"busy_p99_ns":19875}},
+    {"round":3,"variant":"after","probe":"wakeups","profile":"low-power","record":{"profile":"low-power","backend":"kqueue","epochs":128,"window":32,"idle_ms":5,"callbacks":262400,"wall_ns":861610959,"cpu_ns":117459000,"voluntary_cs":0,"involuntary_cs":8593,"interrupt_wakeups":128,"inbox_wake_requests":7996,"latency_p50_ns":9583,"latency_p99_ns":20250,"idle_p99_ns":22292,"busy_p99_ns":20250}},
+    {"round":3,"variant":"before","probe":"wakeups","profile":"throughput","record":{"profile":"throughput","backend":"kqueue","epochs":128,"window":32,"idle_ms":5,"callbacks":262400,"wall_ns":847461375,"cpu_ns":113906000,"voluntary_cs":0,"involuntary_cs":7071,"interrupt_wakeups":128,"inbox_wake_requests":11382,"latency_p50_ns":9291,"latency_p99_ns":21500,"idle_p99_ns":32708,"busy_p99_ns":21500}},
+    {"round":3,"variant":"after","probe":"wakeups","profile":"throughput","record":{"profile":"throughput","backend":"kqueue","epochs":128,"window":32,"idle_ms":5,"callbacks":262400,"wall_ns":842805375,"cpu_ns":93881000,"voluntary_cs":0,"involuntary_cs":7054,"interrupt_wakeups":128,"inbox_wake_requests":11581,"latency_p50_ns":7666,"latency_p99_ns":19708,"idle_p99_ns":26791,"busy_p99_ns":19708}},
+    {"round":3,"variant":"before","probe":"wakeups","profile":"low-memory","record":{"profile":"low-memory","backend":"kqueue","epochs":128,"window":32,"idle_ms":5,"callbacks":262400,"wall_ns":852209000,"cpu_ns":106595000,"voluntary_cs":0,"involuntary_cs":7152,"interrupt_wakeups":128,"inbox_wake_requests":11157,"latency_p50_ns":9083,"latency_p99_ns":19875,"idle_p99_ns":21209,"busy_p99_ns":19875}},
+    {"round":3,"variant":"after","probe":"wakeups","profile":"low-memory","record":{"profile":"low-memory","backend":"kqueue","epochs":128,"window":32,"idle_ms":5,"callbacks":262400,"wall_ns":850632916,"cpu_ns":113443000,"voluntary_cs":0,"involuntary_cs":6851,"interrupt_wakeups":128,"inbox_wake_requests":11708,"latency_p50_ns":9250,"latency_p99_ns":21250,"idle_p99_ns":25833,"busy_p99_ns":21250}},
+    {"round":3,"variant":"before","probe":"udp","profile":"low-power","record":{"profile":"low-power","backend":"kqueue","packets":1024,"payload_bytes":64,"retained_capacity_bytes":67108864,"peak_rss_bytes":69337088,"packets_per_second":45144,"p99_ns":50042,"verified":true}},
+    {"round":3,"variant":"after","probe":"udp","profile":"low-power","record":{"profile":"low-power","backend":"kqueue","packets":1024,"payload_bytes":64,"retained_capacity_bytes":67108864,"peak_rss_bytes":69320704,"packets_per_second":53830.6,"p99_ns":35875,"verified":true}},
+    {"round":3,"variant":"before","probe":"udp","profile":"throughput","record":{"profile":"throughput","backend":"kqueue","packets":1024,"payload_bytes":64,"retained_capacity_bytes":67108864,"peak_rss_bytes":69337088,"packets_per_second":93646,"p99_ns":15541,"verified":true}},
+    {"round":3,"variant":"after","probe":"udp","profile":"throughput","record":{"profile":"throughput","backend":"kqueue","packets":1024,"payload_bytes":64,"retained_capacity_bytes":67108864,"peak_rss_bytes":69320704,"packets_per_second":94613.7,"p99_ns":13625,"verified":true}},
+    {"round":3,"variant":"before","probe":"udp","profile":"low-memory","record":{"profile":"low-memory","backend":"kqueue","packets":1024,"payload_bytes":64,"retained_capacity_bytes":67108864,"peak_rss_bytes":69337088,"packets_per_second":99421.9,"p99_ns":23958,"verified":true}},
+    {"round":3,"variant":"after","probe":"udp","profile":"low-memory","record":{"profile":"low-memory","backend":"kqueue","packets":1024,"payload_bytes":64,"retained_capacity_bytes":65536,"peak_rss_bytes":2097152,"packets_per_second":167055,"p99_ns":9916,"verified":true}},
+    {"round":3,"variant":"before","probe":"h2","profile":"low-power","record":{"profile":"low-power","backend":"kqueue","connections":96,"window":16,"requests":3072,"resident_bytes":29818880,"requests_per_second":41560.7,"p50_ns":325542,"p99_ns":538375,"bulk_bytes_per_second":1471370000.0,"resident_after_bulk_bytes":75415552,"verified":true}},
+    {"round":3,"variant":"after","probe":"h2","profile":"low-power","record":{"profile":"low-power","backend":"kqueue","connections":96,"window":16,"requests":3072,"resident_bytes":17530880,"requests_per_second":43246.5,"p50_ns":318333,"p99_ns":484708,"bulk_bytes_per_second":1213620000.0,"resident_after_bulk_bytes":72515584,"verified":true}},
+    {"round":3,"variant":"before","probe":"h2","profile":"throughput","record":{"profile":"throughput","backend":"kqueue","connections":96,"window":16,"requests":3072,"resident_bytes":29818880,"requests_per_second":42138.3,"p50_ns":325125,"p99_ns":513750,"bulk_bytes_per_second":1464740000.0,"resident_after_bulk_bytes":75907072,"verified":true}},
+    {"round":3,"variant":"after","probe":"h2","profile":"throughput","record":{"profile":"throughput","backend":"kqueue","connections":96,"window":16,"requests":3072,"resident_bytes":17547264,"requests_per_second":46647.2,"p50_ns":290542,"p99_ns":480958,"bulk_bytes_per_second":1417410000.0,"resident_after_bulk_bytes":75268096,"verified":true}},
+    {"round":3,"variant":"before","probe":"h2","profile":"low-memory","record":{"profile":"low-memory","backend":"kqueue","connections":96,"window":16,"requests":3072,"resident_bytes":29851648,"requests_per_second":41872.2,"p50_ns":326833,"p99_ns":527917,"bulk_bytes_per_second":1382630000.0,"resident_after_bulk_bytes":74366976,"verified":true}},
+    {"round":3,"variant":"after","probe":"h2","profile":"low-memory","record":{"profile":"low-memory","backend":"kqueue","connections":96,"window":16,"requests":3072,"resident_bytes":14352384,"requests_per_second":41973.9,"p50_ns":326125,"p99_ns":535916,"bulk_bytes_per_second":1472960000.0,"resident_after_bulk_bytes":58408960,"verified":true}},
+    {"round":3,"variant":"before","probe":"http_idle","profile":"low-power","record":{"profile":"low-power","backend":"kqueue","rounds":8,"send_timeout_ms":120,"idle_ms":70,"idle_blocking_polls":16,"idle_nonblocking_polls":8,"extra_blocking_polls":8,"burst_requests":768,"burst_requests_per_second":22055.4}},
+    {"round":3,"variant":"after","probe":"http_idle","profile":"low-power","record":{"profile":"low-power","backend":"kqueue","rounds":8,"send_timeout_ms":120,"idle_ms":70,"idle_blocking_polls":8,"idle_nonblocking_polls":8,"extra_blocking_polls":0,"burst_requests":768,"burst_requests_per_second":29412.1}},
+    {"round":3,"variant":"before","probe":"http_idle","profile":"throughput","record":{"profile":"throughput","backend":"kqueue","rounds":8,"send_timeout_ms":120,"idle_ms":70,"idle_blocking_polls":16,"idle_nonblocking_polls":8,"extra_blocking_polls":8,"burst_requests":768,"burst_requests_per_second":30547.6}},
+    {"round":3,"variant":"after","probe":"http_idle","profile":"throughput","record":{"profile":"throughput","backend":"kqueue","rounds":8,"send_timeout_ms":120,"idle_ms":70,"idle_blocking_polls":16,"idle_nonblocking_polls":8,"extra_blocking_polls":8,"burst_requests":768,"burst_requests_per_second":29651.3}},
+    {"round":3,"variant":"before","probe":"http_idle","profile":"low-memory","record":{"profile":"low-memory","backend":"kqueue","rounds":8,"send_timeout_ms":120,"idle_ms":70,"idle_blocking_polls":16,"idle_nonblocking_polls":8,"extra_blocking_polls":8,"burst_requests":768,"burst_requests_per_second":27427.4}},
+    {"round":3,"variant":"after","probe":"http_idle","profile":"low-memory","record":{"profile":"low-memory","backend":"kqueue","rounds":8,"send_timeout_ms":120,"idle_ms":70,"idle_blocking_polls":16,"idle_nonblocking_polls":8,"extra_blocking_polls":8,"burst_requests":768,"burst_requests_per_second":29045.3}},
+    {"round":4,"variant":"after","probe":"wakeups","profile":"throughput","record":{"profile":"throughput","backend":"kqueue","epochs":128,"window":32,"idle_ms":5,"callbacks":262400,"wall_ns":845476625,"cpu_ns":97089000,"voluntary_cs":0,"involuntary_cs":7502,"interrupt_wakeups":128,"inbox_wake_requests":11454,"latency_p50_ns":8125,"latency_p99_ns":20875,"idle_p99_ns":23000,"busy_p99_ns":20875}},
+    {"round":4,"variant":"before","probe":"wakeups","profile":"throughput","record":{"profile":"throughput","backend":"kqueue","epochs":128,"window":32,"idle_ms":5,"callbacks":262400,"wall_ns":851974125,"cpu_ns":111743000,"voluntary_cs":0,"involuntary_cs":6868,"interrupt_wakeups":128,"inbox_wake_requests":11604,"latency_p50_ns":9042,"latency_p99_ns":21416,"idle_p99_ns":33291,"busy_p99_ns":21416}},
+    {"round":4,"variant":"after","probe":"wakeups","profile":"low-memory","record":{"profile":"low-memory","backend":"kqueue","epochs":128,"window":32,"idle_ms":5,"callbacks":262400,"wall_ns":832606958,"cpu_ns":75363000,"voluntary_cs":0,"involuntary_cs":7700,"interrupt_wakeups":128,"inbox_wake_requests":11389,"latency_p50_ns":4750,"latency_p99_ns":19209,"idle_p99_ns":24542,"busy_p99_ns":19208}},
+    {"round":4,"variant":"before","probe":"wakeups","profile":"low-memory","record":{"profile":"low-memory","backend":"kqueue","epochs":128,"window":32,"idle_ms":5,"callbacks":262400,"wall_ns":846852167,"cpu_ns":109505000,"voluntary_cs":0,"involuntary_cs":6831,"interrupt_wakeups":128,"inbox_wake_requests":11828,"latency_p50_ns":8875,"latency_p99_ns":22541,"idle_p99_ns":36042,"busy_p99_ns":22541}},
+    {"round":4,"variant":"after","probe":"wakeups","profile":"low-power","record":{"profile":"low-power","backend":"kqueue","epochs":128,"window":32,"idle_ms":5,"callbacks":262400,"wall_ns":852067333,"cpu_ns":111996000,"voluntary_cs":0,"involuntary_cs":8597,"interrupt_wakeups":128,"inbox_wake_requests":8056,"latency_p50_ns":10042,"latency_p99_ns":20750,"idle_p99_ns":23417,"busy_p99_ns":20750}},
+    {"round":4,"variant":"before","probe":"wakeups","profile":"low-power","record":{"profile":"low-power","backend":"kqueue","epochs":128,"window":32,"idle_ms":5,"callbacks":262400,"wall_ns":851122625,"cpu_ns":103170000,"voluntary_cs":0,"involuntary_cs":8725,"interrupt_wakeups":128,"inbox_wake_requests":7868,"latency_p50_ns":8667,"latency_p99_ns":21375,"idle_p99_ns":41291,"busy_p99_ns":21334}},
+    {"round":4,"variant":"after","probe":"udp","profile":"throughput","record":{"profile":"throughput","backend":"kqueue","packets":1024,"payload_bytes":64,"retained_capacity_bytes":67108864,"peak_rss_bytes":69320704,"packets_per_second":40214.8,"p99_ns":34292,"verified":true}},
+    {"round":4,"variant":"before","probe":"udp","profile":"throughput","record":{"profile":"throughput","backend":"kqueue","packets":1024,"payload_bytes":64,"retained_capacity_bytes":67108864,"peak_rss_bytes":69337088,"packets_per_second":62809.2,"p99_ns":22458,"verified":true}},
+    {"round":4,"variant":"after","probe":"udp","profile":"low-memory","record":{"profile":"low-memory","backend":"kqueue","packets":1024,"payload_bytes":64,"retained_capacity_bytes":65536,"peak_rss_bytes":2097152,"packets_per_second":153746,"p99_ns":14333,"verified":true}},
+    {"round":4,"variant":"before","probe":"udp","profile":"low-memory","record":{"profile":"low-memory","backend":"kqueue","packets":1024,"payload_bytes":64,"retained_capacity_bytes":67108864,"peak_rss_bytes":69337088,"packets_per_second":95120.9,"p99_ns":17125,"verified":true}},
+    {"round":4,"variant":"after","probe":"udp","profile":"low-power","record":{"profile":"low-power","backend":"kqueue","packets":1024,"payload_bytes":64,"retained_capacity_bytes":67108864,"peak_rss_bytes":69320704,"packets_per_second":96910.8,"p99_ns":25000,"verified":true}},
+    {"round":4,"variant":"before","probe":"udp","profile":"low-power","record":{"profile":"low-power","backend":"kqueue","packets":1024,"payload_bytes":64,"retained_capacity_bytes":67108864,"peak_rss_bytes":69337088,"packets_per_second":94347.4,"p99_ns":17500,"verified":true}},
+    {"round":4,"variant":"after","probe":"h2","profile":"throughput","record":{"profile":"throughput","backend":"kqueue","connections":96,"window":16,"requests":3072,"resident_bytes":17530880,"requests_per_second":41190.5,"p50_ns":326583,"p99_ns":558500,"bulk_bytes_per_second":1513270000.0,"resident_after_bulk_bytes":75530240,"verified":true}},
+    {"round":4,"variant":"before","probe":"h2","profile":"throughput","record":{"profile":"throughput","backend":"kqueue","connections":96,"window":16,"requests":3072,"resident_bytes":29835264,"requests_per_second":42714.2,"p50_ns":325750,"p99_ns":513125,"bulk_bytes_per_second":1419700000.0,"resident_after_bulk_bytes":76218368,"verified":true}},
+    {"round":4,"variant":"after","probe":"h2","profile":"low-memory","record":{"profile":"low-memory","backend":"kqueue","connections":96,"window":16,"requests":3072,"resident_bytes":14368768,"requests_per_second":44094.5,"p50_ns":309834,"p99_ns":503792,"bulk_bytes_per_second":1433740000.0,"resident_after_bulk_bytes":58753024,"verified":true}},
+    {"round":4,"variant":"before","probe":"h2","profile":"low-memory","record":{"profile":"low-memory","backend":"kqueue","connections":96,"window":16,"requests":3072,"resident_bytes":29868032,"requests_per_second":41712.2,"p50_ns":329625,"p99_ns":526750,"bulk_bytes_per_second":1414240000.0,"resident_after_bulk_bytes":76333056,"verified":true}},
+    {"round":4,"variant":"after","probe":"h2","profile":"low-power","record":{"profile":"low-power","backend":"kqueue","connections":96,"window":16,"requests":3072,"resident_bytes":17530880,"requests_per_second":43827.9,"p50_ns":311208,"p99_ns":516334,"bulk_bytes_per_second":1529090000.0,"resident_after_bulk_bytes":75907072,"verified":true}},
+    {"round":4,"variant":"before","probe":"h2","profile":"low-power","record":{"profile":"low-power","backend":"kqueue","connections":96,"window":16,"requests":3072,"resident_bytes":29868032,"requests_per_second":41426.9,"p50_ns":328458,"p99_ns":521541,"bulk_bytes_per_second":1460350000.0,"resident_after_bulk_bytes":77086720,"verified":true}},
+    {"round":4,"variant":"after","probe":"http_idle","profile":"throughput","record":{"profile":"throughput","backend":"kqueue","rounds":8,"send_timeout_ms":120,"idle_ms":70,"idle_blocking_polls":16,"idle_nonblocking_polls":8,"extra_blocking_polls":8,"burst_requests":768,"burst_requests_per_second":29133.7}},
+    {"round":4,"variant":"before","probe":"http_idle","profile":"throughput","record":{"profile":"throughput","backend":"kqueue","rounds":8,"send_timeout_ms":120,"idle_ms":70,"idle_blocking_polls":16,"idle_nonblocking_polls":8,"extra_blocking_polls":8,"burst_requests":768,"burst_requests_per_second":28560.3}},
+    {"round":4,"variant":"after","probe":"http_idle","profile":"low-memory","record":{"profile":"low-memory","backend":"kqueue","rounds":8,"send_timeout_ms":120,"idle_ms":70,"idle_blocking_polls":16,"idle_nonblocking_polls":8,"extra_blocking_polls":8,"burst_requests":768,"burst_requests_per_second":31080.7}},
+    {"round":4,"variant":"before","probe":"http_idle","profile":"low-memory","record":{"profile":"low-memory","backend":"kqueue","rounds":8,"send_timeout_ms":120,"idle_ms":70,"idle_blocking_polls":16,"idle_nonblocking_polls":8,"extra_blocking_polls":8,"burst_requests":768,"burst_requests_per_second":28830.9}},
+    {"round":4,"variant":"after","probe":"http_idle","profile":"low-power","record":{"profile":"low-power","backend":"kqueue","rounds":8,"send_timeout_ms":120,"idle_ms":70,"idle_blocking_polls":8,"idle_nonblocking_polls":8,"extra_blocking_polls":0,"burst_requests":768,"burst_requests_per_second":27583.9}},
+    {"round":4,"variant":"before","probe":"http_idle","profile":"low-power","record":{"profile":"low-power","backend":"kqueue","rounds":8,"send_timeout_ms":120,"idle_ms":70,"idle_blocking_polls":16,"idle_nonblocking_polls":8,"extra_blocking_polls":8,"burst_requests":768,"burst_requests_per_second":28596.8}},
+    {"round":5,"variant":"before","probe":"wakeups","profile":"low-memory","record":{"profile":"low-memory","backend":"kqueue","epochs":128,"window":32,"idle_ms":5,"callbacks":262400,"wall_ns":864340708,"cpu_ns":114763000,"voluntary_cs":0,"involuntary_cs":6973,"interrupt_wakeups":128,"inbox_wake_requests":11380,"latency_p50_ns":10250,"latency_p99_ns":20667,"idle_p99_ns":26625,"busy_p99_ns":20667}},
+    {"round":5,"variant":"after","probe":"wakeups","profile":"low-memory","record":{"profile":"low-memory","backend":"kqueue","epochs":128,"window":32,"idle_ms":5,"callbacks":262400,"wall_ns":831424916,"cpu_ns":70629000,"voluntary_cs":0,"involuntary_cs":7591,"interrupt_wakeups":128,"inbox_wake_requests":11445,"latency_p50_ns":4583,"latency_p99_ns":17584,"idle_p99_ns":27417,"busy_p99_ns":17584}},
+    {"round":5,"variant":"before","probe":"wakeups","profile":"low-power","record":{"profile":"low-power","backend":"kqueue","epochs":128,"window":32,"idle_ms":5,"callbacks":262400,"wall_ns":831540709,"cpu_ns":72777000,"voluntary_cs":0,"involuntary_cs":8907,"interrupt_wakeups":128,"inbox_wake_requests":7671,"latency_p50_ns":4875,"latency_p99_ns":17917,"idle_p99_ns":37041,"busy_p99_ns":17916}},
+    {"round":5,"variant":"after","probe":"wakeups","profile":"low-power","record":{"profile":"low-power","backend":"kqueue","epochs":128,"window":32,"idle_ms":5,"callbacks":262400,"wall_ns":867486500,"cpu_ns":112305000,"voluntary_cs":0,"involuntary_cs":8535,"interrupt_wakeups":128,"inbox_wake_requests":7960,"latency_p50_ns":9750,"latency_p99_ns":20750,"idle_p99_ns":22042,"busy_p99_ns":20750}},
+    {"round":5,"variant":"before","probe":"wakeups","profile":"throughput","record":{"profile":"throughput","backend":"kqueue","epochs":128,"window":32,"idle_ms":5,"callbacks":262400,"wall_ns":865430458,"cpu_ns":117223000,"voluntary_cs":0,"involuntary_cs":7280,"interrupt_wakeups":128,"inbox_wake_requests":11039,"latency_p50_ns":12292,"latency_p99_ns":21000,"idle_p99_ns":25500,"busy_p99_ns":21000}},
+    {"round":5,"variant":"after","probe":"wakeups","profile":"throughput","record":{"profile":"throughput","backend":"kqueue","epochs":128,"window":32,"idle_ms":5,"callbacks":262400,"wall_ns":861889625,"cpu_ns":117850000,"voluntary_cs":0,"involuntary_cs":7098,"interrupt_wakeups":128,"inbox_wake_requests":11154,"latency_p50_ns":11917,"latency_p99_ns":20334,"idle_p99_ns":23042,"busy_p99_ns":20334}},
+    {"round":5,"variant":"before","probe":"udp","profile":"low-memory","record":{"profile":"low-memory","backend":"kqueue","packets":1024,"payload_bytes":64,"retained_capacity_bytes":67108864,"peak_rss_bytes":69337088,"packets_per_second":40083.7,"p99_ns":49375,"verified":true}},
+    {"round":5,"variant":"after","probe":"udp","profile":"low-memory","record":{"profile":"low-memory","backend":"kqueue","packets":1024,"payload_bytes":64,"retained_capacity_bytes":65536,"peak_rss_bytes":2113536,"packets_per_second":53992.2,"p99_ns":31416,"verified":true}},
+    {"round":5,"variant":"before","probe":"udp","profile":"low-power","record":{"profile":"low-power","backend":"kqueue","packets":1024,"payload_bytes":64,"retained_capacity_bytes":67108864,"peak_rss_bytes":69337088,"packets_per_second":91255.8,"p99_ns":19625,"verified":true}},
+    {"round":5,"variant":"after","probe":"udp","profile":"low-power","record":{"profile":"low-power","backend":"kqueue","packets":1024,"payload_bytes":64,"retained_capacity_bytes":67108864,"peak_rss_bytes":69320704,"packets_per_second":94466.8,"p99_ns":16542,"verified":true}},
+    {"round":5,"variant":"before","probe":"udp","profile":"throughput","record":{"profile":"throughput","backend":"kqueue","packets":1024,"payload_bytes":64,"retained_capacity_bytes":67108864,"peak_rss_bytes":69337088,"packets_per_second":95415.9,"p99_ns":22291,"verified":true}},
+    {"round":5,"variant":"after","probe":"udp","profile":"throughput","record":{"profile":"throughput","backend":"kqueue","packets":1024,"payload_bytes":64,"retained_capacity_bytes":67108864,"peak_rss_bytes":69320704,"packets_per_second":98600.2,"p99_ns":16083,"verified":true}},
+    {"round":5,"variant":"before","probe":"h2","profile":"low-memory","record":{"profile":"low-memory","backend":"kqueue","connections":96,"window":16,"requests":3072,"resident_bytes":29835264,"requests_per_second":41785.7,"p50_ns":325125,"p99_ns":561250,"bulk_bytes_per_second":1283900000.0,"resident_after_bulk_bytes":75874304,"verified":true}},
+    {"round":5,"variant":"after","probe":"h2","profile":"low-memory","record":{"profile":"low-memory","backend":"kqueue","connections":96,"window":16,"requests":3072,"resident_bytes":14319616,"requests_per_second":43463.9,"p50_ns":313708,"p99_ns":511250,"bulk_bytes_per_second":1399390000.0,"resident_after_bulk_bytes":59113472,"verified":true}},
+    {"round":5,"variant":"before","probe":"h2","profile":"low-power","record":{"profile":"low-power","backend":"kqueue","connections":96,"window":16,"requests":3072,"resident_bytes":29835264,"requests_per_second":40881.4,"p50_ns":327250,"p99_ns":575334,"bulk_bytes_per_second":1354200000.0,"resident_after_bulk_bytes":76464128,"verified":true}},
+    {"round":5,"variant":"after","probe":"h2","profile":"low-power","record":{"profile":"low-power","backend":"kqueue","connections":96,"window":16,"requests":3072,"resident_bytes":17481728,"requests_per_second":42583.8,"p50_ns":320917,"p99_ns":522083,"bulk_bytes_per_second":1513000000.0,"resident_after_bulk_bytes":75743232,"verified":true}},
+    {"round":5,"variant":"before","probe":"h2","profile":"throughput","record":{"profile":"throughput","backend":"kqueue","connections":96,"window":16,"requests":3072,"resident_bytes":29835264,"requests_per_second":40665.1,"p50_ns":328459,"p99_ns":515833,"bulk_bytes_per_second":1312170000.0,"resident_after_bulk_bytes":76054528,"verified":true}},
+    {"round":5,"variant":"after","probe":"h2","profile":"throughput","record":{"profile":"throughput","backend":"kqueue","connections":96,"window":16,"requests":3072,"resident_bytes":17547264,"requests_per_second":42777,"p50_ns":319375,"p99_ns":526250,"bulk_bytes_per_second":1310720000.0,"resident_after_bulk_bytes":74743808,"verified":true}},
+    {"round":5,"variant":"before","probe":"http_idle","profile":"low-memory","record":{"profile":"low-memory","backend":"kqueue","rounds":8,"send_timeout_ms":120,"idle_ms":70,"idle_blocking_polls":16,"idle_nonblocking_polls":8,"extra_blocking_polls":8,"burst_requests":768,"burst_requests_per_second":30116}},
+    {"round":5,"variant":"after","probe":"http_idle","profile":"low-memory","record":{"profile":"low-memory","backend":"kqueue","rounds":8,"send_timeout_ms":120,"idle_ms":70,"idle_blocking_polls":16,"idle_nonblocking_polls":8,"extra_blocking_polls":8,"burst_requests":768,"burst_requests_per_second":28089.1}},
+    {"round":5,"variant":"before","probe":"http_idle","profile":"low-power","record":{"profile":"low-power","backend":"kqueue","rounds":8,"send_timeout_ms":120,"idle_ms":70,"idle_blocking_polls":16,"idle_nonblocking_polls":8,"extra_blocking_polls":8,"burst_requests":768,"burst_requests_per_second":28691.2}},
+    {"round":5,"variant":"after","probe":"http_idle","profile":"low-power","record":{"profile":"low-power","backend":"kqueue","rounds":8,"send_timeout_ms":120,"idle_ms":70,"idle_blocking_polls":8,"idle_nonblocking_polls":8,"extra_blocking_polls":0,"burst_requests":768,"burst_requests_per_second":28106.6}},
+    {"round":5,"variant":"before","probe":"http_idle","profile":"throughput","record":{"profile":"throughput","backend":"kqueue","rounds":8,"send_timeout_ms":120,"idle_ms":70,"idle_blocking_polls":16,"idle_nonblocking_polls":8,"extra_blocking_polls":8,"burst_requests":768,"burst_requests_per_second":30680.9}},
+    {"round":5,"variant":"after","probe":"http_idle","profile":"throughput","record":{"profile":"throughput","backend":"kqueue","rounds":8,"send_timeout_ms":120,"idle_ms":70,"idle_blocking_polls":16,"idle_nonblocking_polls":8,"extra_blocking_polls":8,"burst_requests":768,"burst_requests_per_second":24064.7}},
+    {"round":6,"variant":"after","probe":"wakeups","profile":"low-power","record":{"profile":"low-power","backend":"kqueue","epochs":128,"window":32,"idle_ms":5,"callbacks":262400,"wall_ns":853137875,"cpu_ns":109521000,"voluntary_cs":0,"involuntary_cs":8424,"interrupt_wakeups":128,"inbox_wake_requests":7779,"latency_p50_ns":9209,"latency_p99_ns":19500,"idle_p99_ns":21208,"busy_p99_ns":19500}},
+    {"round":6,"variant":"before","probe":"wakeups","profile":"low-power","record":{"profile":"low-power","backend":"kqueue","epochs":128,"window":32,"idle_ms":5,"callbacks":262400,"wall_ns":859041875,"cpu_ns":116693000,"voluntary_cs":0,"involuntary_cs":8599,"interrupt_wakeups":128,"inbox_wake_requests":8079,"latency_p50_ns":11625,"latency_p99_ns":19834,"idle_p99_ns":21000,"busy_p99_ns":19834}},
+    {"round":6,"variant":"after","probe":"wakeups","profile":"throughput","record":{"profile":"throughput","backend":"kqueue","epochs":128,"window":32,"idle_ms":5,"callbacks":262400,"wall_ns":862968791,"cpu_ns":118582000,"voluntary_cs":0,"involuntary_cs":6988,"interrupt_wakeups":128,"inbox_wake_requests":11499,"latency_p50_ns":10083,"latency_p99_ns":22333,"idle_p99_ns":21542,"busy_p99_ns":22333}},
+    {"round":6,"variant":"before","probe":"wakeups","profile":"throughput","record":{"profile":"throughput","backend":"kqueue","epochs":128,"window":32,"idle_ms":5,"callbacks":262400,"wall_ns":861402208,"cpu_ns":119904000,"voluntary_cs":0,"involuntary_cs":7081,"interrupt_wakeups":128,"inbox_wake_requests":11357,"latency_p50_ns":11875,"latency_p99_ns":21208,"idle_p99_ns":31000,"busy_p99_ns":21208}},
+    {"round":6,"variant":"after","probe":"wakeups","profile":"low-memory","record":{"profile":"low-memory","backend":"kqueue","epochs":128,"window":32,"idle_ms":5,"callbacks":262400,"wall_ns":864442916,"cpu_ns":125034000,"voluntary_cs":0,"involuntary_cs":7170,"interrupt_wakeups":128,"inbox_wake_requests":11108,"latency_p50_ns":12584,"latency_p99_ns":21250,"idle_p99_ns":19125,"busy_p99_ns":21250}},
+    {"round":6,"variant":"before","probe":"wakeups","profile":"low-memory","record":{"profile":"low-memory","backend":"kqueue","epochs":128,"window":32,"idle_ms":5,"callbacks":262400,"wall_ns":858103125,"cpu_ns":113409000,"voluntary_cs":0,"involuntary_cs":7040,"interrupt_wakeups":128,"inbox_wake_requests":11455,"latency_p50_ns":9292,"latency_p99_ns":21208,"idle_p99_ns":21000,"busy_p99_ns":21208}},
+    {"round":6,"variant":"after","probe":"udp","profile":"low-power","record":{"profile":"low-power","backend":"kqueue","packets":1024,"payload_bytes":64,"retained_capacity_bytes":67108864,"peak_rss_bytes":69320704,"packets_per_second":37803.3,"p99_ns":61459,"verified":true}},
+    {"round":6,"variant":"before","probe":"udp","profile":"low-power","record":{"profile":"low-power","backend":"kqueue","packets":1024,"payload_bytes":64,"retained_capacity_bytes":67108864,"peak_rss_bytes":69337088,"packets_per_second":60948.2,"p99_ns":46334,"verified":true}},
+    {"round":6,"variant":"after","probe":"udp","profile":"throughput","record":{"profile":"throughput","backend":"kqueue","packets":1024,"payload_bytes":64,"retained_capacity_bytes":67108864,"peak_rss_bytes":69320704,"packets_per_second":96397.3,"p99_ns":27375,"verified":true}},
+    {"round":6,"variant":"before","probe":"udp","profile":"throughput","record":{"profile":"throughput","backend":"kqueue","packets":1024,"payload_bytes":64,"retained_capacity_bytes":67108864,"peak_rss_bytes":69337088,"packets_per_second":104456,"p99_ns":14542,"verified":true}},
+    {"round":6,"variant":"after","probe":"udp","profile":"low-memory","record":{"profile":"low-memory","backend":"kqueue","packets":1024,"payload_bytes":64,"retained_capacity_bytes":65536,"peak_rss_bytes":2097152,"packets_per_second":147871,"p99_ns":19667,"verified":true}},
+    {"round":6,"variant":"before","probe":"udp","profile":"low-memory","record":{"profile":"low-memory","backend":"kqueue","packets":1024,"payload_bytes":64,"retained_capacity_bytes":67108864,"peak_rss_bytes":69337088,"packets_per_second":106081,"p99_ns":15125,"verified":true}},
+    {"round":6,"variant":"after","probe":"h2","profile":"low-power","record":{"profile":"low-power","backend":"kqueue","connections":96,"window":16,"requests":3072,"resident_bytes":17530880,"requests_per_second":41555.7,"p50_ns":323166,"p99_ns":536083,"bulk_bytes_per_second":1367600000.0,"resident_after_bulk_bytes":74776576,"verified":true}},
+    {"round":6,"variant":"before","probe":"h2","profile":"low-power","record":{"profile":"low-power","backend":"kqueue","connections":96,"window":16,"requests":3072,"resident_bytes":29884416,"requests_per_second":42993.9,"p50_ns":321667,"p99_ns":522250,"bulk_bytes_per_second":1434060000.0,"resident_after_bulk_bytes":75022336,"verified":true}},
+    {"round":6,"variant":"after","probe":"h2","profile":"throughput","record":{"profile":"throughput","backend":"kqueue","connections":96,"window":16,"requests":3072,"resident_bytes":17530880,"requests_per_second":44280.8,"p50_ns":310000,"p99_ns":497542,"bulk_bytes_per_second":1544100000.0,"resident_after_bulk_bytes":75448320,"verified":true}},
+    {"round":6,"variant":"before","probe":"h2","profile":"throughput","record":{"profile":"throughput","backend":"kqueue","connections":96,"window":16,"requests":3072,"resident_bytes":29802496,"requests_per_second":42601.7,"p50_ns":324375,"p99_ns":520542,"bulk_bytes_per_second":1421550000.0,"resident_after_bulk_bytes":74924032,"verified":true}},
+    {"round":6,"variant":"after","probe":"h2","profile":"low-memory","record":{"profile":"low-memory","backend":"kqueue","connections":96,"window":16,"requests":3072,"resident_bytes":14368768,"requests_per_second":46126.6,"p50_ns":289042,"p99_ns":491125,"bulk_bytes_per_second":1518650000.0,"resident_after_bulk_bytes":58294272,"verified":true}},
+    {"round":6,"variant":"before","probe":"h2","profile":"low-memory","record":{"profile":"low-memory","backend":"kqueue","connections":96,"window":16,"requests":3072,"resident_bytes":29900800,"requests_per_second":42128.6,"p50_ns":325416,"p99_ns":569583,"bulk_bytes_per_second":1409260000.0,"resident_after_bulk_bytes":75464704,"verified":true}},
+    {"round":6,"variant":"after","probe":"http_idle","profile":"low-power","record":{"profile":"low-power","backend":"kqueue","rounds":8,"send_timeout_ms":120,"idle_ms":70,"idle_blocking_polls":8,"idle_nonblocking_polls":8,"extra_blocking_polls":0,"burst_requests":768,"burst_requests_per_second":27700.4}},
+    {"round":6,"variant":"before","probe":"http_idle","profile":"low-power","record":{"profile":"low-power","backend":"kqueue","rounds":8,"send_timeout_ms":120,"idle_ms":70,"idle_blocking_polls":16,"idle_nonblocking_polls":8,"extra_blocking_polls":8,"burst_requests":768,"burst_requests_per_second":29602.3}},
+    {"round":6,"variant":"after","probe":"http_idle","profile":"throughput","record":{"profile":"throughput","backend":"kqueue","rounds":8,"send_timeout_ms":120,"idle_ms":70,"idle_blocking_polls":16,"idle_nonblocking_polls":8,"extra_blocking_polls":8,"burst_requests":768,"burst_requests_per_second":31245}},
+    {"round":6,"variant":"before","probe":"http_idle","profile":"throughput","record":{"profile":"throughput","backend":"kqueue","rounds":8,"send_timeout_ms":120,"idle_ms":70,"idle_blocking_polls":16,"idle_nonblocking_polls":8,"extra_blocking_polls":8,"burst_requests":768,"burst_requests_per_second":21104.7}},
+    {"round":6,"variant":"after","probe":"http_idle","profile":"low-memory","record":{"profile":"low-memory","backend":"kqueue","rounds":8,"send_timeout_ms":120,"idle_ms":70,"idle_blocking_polls":16,"idle_nonblocking_polls":8,"extra_blocking_polls":8,"burst_requests":768,"burst_requests_per_second":28333.8}},
+    {"round":6,"variant":"before","probe":"http_idle","profile":"low-memory","record":{"profile":"low-memory","backend":"kqueue","rounds":8,"send_timeout_ms":120,"idle_ms":70,"idle_blocking_polls":16,"idle_nonblocking_polls":8,"extra_blocking_polls":8,"burst_requests":768,"burst_requests_per_second":28900.5}},
+    {"round":7,"variant":"before","probe":"wakeups","profile":"throughput","record":{"profile":"throughput","backend":"kqueue","epochs":128,"window":32,"idle_ms":5,"callbacks":262400,"wall_ns":849344292,"cpu_ns":116987000,"voluntary_cs":0,"involuntary_cs":7005,"interrupt_wakeups":128,"inbox_wake_requests":11429,"latency_p50_ns":9500,"latency_p99_ns":21792,"idle_p99_ns":22791,"busy_p99_ns":21833}},
+    {"round":7,"variant":"after","probe":"wakeups","profile":"throughput","record":{"profile":"throughput","backend":"kqueue","epochs":128,"window":32,"idle_ms":5,"callbacks":262400,"wall_ns":846531666,"cpu_ns":120753000,"voluntary_cs":0,"involuntary_cs":7014,"interrupt_wakeups":128,"inbox_wake_requests":11283,"latency_p50_ns":11625,"latency_p99_ns":21292,"idle_p99_ns":23667,"busy_p99_ns":21292}},
+    {"round":7,"variant":"before","probe":"wakeups","profile":"low-memory","record":{"profile":"low-memory","backend":"kqueue","epochs":128,"window":32,"idle_ms":5,"callbacks":262400,"wall_ns":848025708,"cpu_ns":120113000,"voluntary_cs":0,"involuntary_cs":7277,"interrupt_wakeups":128,"inbox_wake_requests":10912,"latency_p50_ns":11333,"latency_p99_ns":20792,"idle_p99_ns":21125,"busy_p99_ns":20792}},
+    {"round":7,"variant":"after","probe":"wakeups","profile":"low-memory","record":{"profile":"low-memory","backend":"kqueue","epochs":128,"window":32,"idle_ms":5,"callbacks":262400,"wall_ns":862243084,"cpu_ns":123862000,"voluntary_cs":0,"involuntary_cs":6907,"interrupt_wakeups":128,"inbox_wake_requests":11440,"latency_p50_ns":12750,"latency_p99_ns":21334,"idle_p99_ns":22042,"busy_p99_ns":21334}},
+    {"round":7,"variant":"before","probe":"wakeups","profile":"low-power","record":{"profile":"low-power","backend":"kqueue","epochs":128,"window":32,"idle_ms":5,"callbacks":262400,"wall_ns":858599667,"cpu_ns":110681000,"voluntary_cs":0,"involuntary_cs":8470,"interrupt_wakeups":128,"inbox_wake_requests":7734,"latency_p50_ns":9250,"latency_p99_ns":21541,"idle_p99_ns":23250,"busy_p99_ns":21541}},
+    {"round":7,"variant":"after","probe":"wakeups","profile":"low-power","record":{"profile":"low-power","backend":"kqueue","epochs":128,"window":32,"idle_ms":5,"callbacks":262400,"wall_ns":860736875,"cpu_ns":118191000,"voluntary_cs":0,"involuntary_cs":8566,"interrupt_wakeups":128,"inbox_wake_requests":7930,"latency_p50_ns":11041,"latency_p99_ns":20000,"idle_p99_ns":20583,"busy_p99_ns":20000}},
+    {"round":7,"variant":"before","probe":"udp","profile":"throughput","record":{"profile":"throughput","backend":"kqueue","packets":1024,"payload_bytes":64,"retained_capacity_bytes":67108864,"peak_rss_bytes":69337088,"packets_per_second":41870.2,"p99_ns":43125,"verified":true}},
+    {"round":7,"variant":"after","probe":"udp","profile":"throughput","record":{"profile":"throughput","backend":"kqueue","packets":1024,"payload_bytes":64,"retained_capacity_bytes":67108864,"peak_rss_bytes":69320704,"packets_per_second":49697.4,"p99_ns":39875,"verified":true}},
+    {"round":7,"variant":"before","probe":"udp","profile":"low-memory","record":{"profile":"low-memory","backend":"kqueue","packets":1024,"payload_bytes":64,"retained_capacity_bytes":67108864,"peak_rss_bytes":69337088,"packets_per_second":87304,"p99_ns":19375,"verified":true}},
+    {"round":7,"variant":"after","probe":"udp","profile":"low-memory","record":{"profile":"low-memory","backend":"kqueue","packets":1024,"payload_bytes":64,"retained_capacity_bytes":65536,"peak_rss_bytes":2097152,"packets_per_second":156730,"p99_ns":14000,"verified":true}},
+    {"round":7,"variant":"before","probe":"udp","profile":"low-power","record":{"profile":"low-power","backend":"kqueue","packets":1024,"payload_bytes":64,"retained_capacity_bytes":67108864,"peak_rss_bytes":69337088,"packets_per_second":96836.3,"p99_ns":15625,"verified":true}},
+    {"round":7,"variant":"after","probe":"udp","profile":"low-power","record":{"profile":"low-power","backend":"kqueue","packets":1024,"payload_bytes":64,"retained_capacity_bytes":67108864,"peak_rss_bytes":69320704,"packets_per_second":94258.1,"p99_ns":24708,"verified":true}},
+    {"round":7,"variant":"before","probe":"h2","profile":"throughput","record":{"profile":"throughput","backend":"kqueue","connections":96,"window":16,"requests":3072,"resident_bytes":29917184,"requests_per_second":44635.1,"p50_ns":303875,"p99_ns":496167,"bulk_bytes_per_second":1475530000.0,"resident_after_bulk_bytes":76005376,"verified":true}},
+    {"round":7,"variant":"after","probe":"h2","profile":"throughput","record":{"profile":"throughput","backend":"kqueue","connections":96,"window":16,"requests":3072,"resident_bytes":17530880,"requests_per_second":46599,"p50_ns":286583,"p99_ns":496250,"bulk_bytes_per_second":1439250000.0,"resident_after_bulk_bytes":75284480,"verified":true}},
+    {"round":7,"variant":"before","probe":"h2","profile":"low-memory","record":{"profile":"low-memory","backend":"kqueue","connections":96,"window":16,"requests":3072,"resident_bytes":29835264,"requests_per_second":40701.3,"p50_ns":326459,"p99_ns":504833,"bulk_bytes_per_second":1465510000.0,"resident_after_bulk_bytes":76185600,"verified":true}},
+    {"round":7,"variant":"after","probe":"h2","profile":"low-memory","record":{"profile":"low-memory","backend":"kqueue","connections":96,"window":16,"requests":3072,"resident_bytes":14352384,"requests_per_second":43556.5,"p50_ns":316083,"p99_ns":524042,"bulk_bytes_per_second":1431480000.0,"resident_after_bulk_bytes":59457536,"verified":true}},
+    {"round":7,"variant":"before","probe":"h2","profile":"low-power","record":{"profile":"low-power","backend":"kqueue","connections":96,"window":16,"requests":3072,"resident_bytes":29818880,"requests_per_second":43916.8,"p50_ns":319209,"p99_ns":489458,"bulk_bytes_per_second":1425700000.0,"resident_after_bulk_bytes":76054528,"verified":true}},
+    {"round":7,"variant":"after","probe":"h2","profile":"low-power","record":{"profile":"low-power","backend":"kqueue","connections":96,"window":16,"requests":3072,"resident_bytes":17530880,"requests_per_second":42651.6,"p50_ns":324208,"p99_ns":522208,"bulk_bytes_per_second":1434880000.0,"resident_after_bulk_bytes":75825152,"verified":true}},
+    {"round":7,"variant":"before","probe":"http_idle","profile":"throughput","record":{"profile":"throughput","backend":"kqueue","rounds":8,"send_timeout_ms":120,"idle_ms":70,"idle_blocking_polls":16,"idle_nonblocking_polls":8,"extra_blocking_polls":8,"burst_requests":768,"burst_requests_per_second":28507.8}},
+    {"round":7,"variant":"after","probe":"http_idle","profile":"throughput","record":{"profile":"throughput","backend":"kqueue","rounds":8,"send_timeout_ms":120,"idle_ms":70,"idle_blocking_polls":16,"idle_nonblocking_polls":8,"extra_blocking_polls":8,"burst_requests":768,"burst_requests_per_second":33783.5}},
+    {"round":7,"variant":"before","probe":"http_idle","profile":"low-memory","record":{"profile":"low-memory","backend":"kqueue","rounds":8,"send_timeout_ms":120,"idle_ms":70,"idle_blocking_polls":16,"idle_nonblocking_polls":8,"extra_blocking_polls":8,"burst_requests":768,"burst_requests_per_second":30830.7}},
+    {"round":7,"variant":"after","probe":"http_idle","profile":"low-memory","record":{"profile":"low-memory","backend":"kqueue","rounds":8,"send_timeout_ms":120,"idle_ms":70,"idle_blocking_polls":16,"idle_nonblocking_polls":8,"extra_blocking_polls":8,"burst_requests":768,"burst_requests_per_second":28716}},
+    {"round":7,"variant":"before","probe":"http_idle","profile":"low-power","record":{"profile":"low-power","backend":"kqueue","rounds":8,"send_timeout_ms":120,"idle_ms":70,"idle_blocking_polls":16,"idle_nonblocking_polls":8,"extra_blocking_polls":8,"burst_requests":768,"burst_requests_per_second":27121.8}},
+    {"round":7,"variant":"after","probe":"http_idle","profile":"low-power","record":{"profile":"low-power","backend":"kqueue","rounds":8,"send_timeout_ms":120,"idle_ms":70,"idle_blocking_polls":8,"idle_nonblocking_polls":8,"extra_blocking_polls":0,"burst_requests":768,"burst_requests_per_second":27971.8}}
+  ]
+}

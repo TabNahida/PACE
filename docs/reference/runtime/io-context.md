@@ -55,13 +55,23 @@ int main()
 | Profile | Xmake value | Behavior |
 |:--|:--|:--|
 | `resource_profile::throughput` | `throughput` (default) | Retains up to 128 KiB in the per-reactor frame cache and receives up to eight packets per native QUIC receive batch. |
-| `resource_profile::low_memory` | `low-memory` | Limits the cache to 32 KiB and uses two receive slots. Each slot still holds 64 KiB. Smaller caches may increase allocation frequency. |
-| `resource_profile::low_power` | `low-power` | Uses throughput budgets. A cross-thread inbox submission wakes the poller only when the reactor is preparing to block or is blocked. Timer deadlines and cancellation behavior stay the same. |
+| `resource_profile::low_memory` | `low-memory` | Limits the cache to 32 KiB, uses two 64 KiB receive slots, compacts small owned UDP packets and shares a read buffer across cleartext HTTP/2 connections. |
+| `resource_profile::low_power` | `low-power` | Uses throughput budgets. Cross-thread submissions wake the poller only while the reactor is preparing to block or is blocked. HTTP/1 cancels its send timeout check when the last write finishes. |
 
 The cache is shared by small coroutine frames and eligible allocator nodes. Sanitizer builds disable it.
 Receive slot counts apply to the Linux QUIC native batch path. Single-packet and multishot receive paths keep
 their own buffers. These settings leave application flow-control windows unchanged. Total process memory also
 depends on other allocations.
+
+With `low_memory`, UDP `receive` and `async_exchange` ask the allocator to shrink a returned payload when its
+capacity is at least 4 KiB and its length is at most a quarter of that capacity. This can add a copy. The
+original receive limit, truncation flag and caller-owned buffers are unchanged. The HTTP/2 TCP driver returns
+its 64 KiB scratch buffer after each synchronous read batch. Each thread keeps one spare. Other profiles retain
+the buffer per connection. TLS and tunnel transports manage their own input.
+
+With `low_power`, a new HTTP/1 write can require a fresh timer. Active sends retain their timeout checks.
+See the [profile benchmarks](../../../benchmarks/components.md#resource-profiles) for measurements of memory,
+polls and latency. Establishing an energy saving requires a separate measurement on the target device.
 
 ### `io_context`
 

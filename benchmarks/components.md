@@ -91,6 +91,45 @@ compiler, backend and machine for each comparison. The three phases run consecut
 storage can contribute once per batch. These counters measure cache activity only. Sanitizer builds disable this
 cache. Measure process memory and device power separately. Wake requests alone cannot establish energy savings.
 
+### Network and cross-worker measurements
+
+On Linux or macOS, build the probes in release mode with C++20. Collect the HTTP/1 blocking poll counts from
+an instrumented build. Keep the other three programs uninstrumented. Set `bin` to the executable directory for
+your platform. This example uses macOS on arm64.
+
+```sh
+bin=build/macosx/arm64/release
+mkdir -p build/probes
+xmake f -m release --components=y --http1=y --http2=y --profiling=y --sanitizers=n -y
+xmake pace_profile_http_idle
+cp "$bin/pace_profile_http_idle" build/probes/
+xmake f -m release --components=y --http1=y --http2=y --profiling=n --sanitizers=n -y
+for name in wakeups udp h2; do
+    xmake "pace_profile_$name"
+    cp "$bin/pace_profile_$name" build/probes/
+done
+python3 scripts/compare_resource_profiles.py --bin-dir build/probes --rounds 7 \
+  --output benchmark-results/resource-profiles.json
+```
+
+For two revisions, build the same probe sources against each one and add `--baseline-dir /path/to/before/probes`.
+The runner starts a new process for every sample, rotates profile order and alternates which build goes first.
+It checks the selected profile, workload, I/O backend and returned data before computing medians. It saves the raw
+observations and executable hashes. Use `--probes udp h2` to run just the network memory cases. The
+[cross-worker probe](profile_wakeups.md) can also run alone on Windows and FreeBSD.
+
+| Probe | Workload and metric scope |
+|---|---|
+| `udp` | After 32 warmups, send and receive 1,024 individual 64-byte loopback packets and retain them all. Verify each payload and sender, then check all payloads again. Report total vector capacity, process peak RSS, packets/s and send-to-receive p99. |
+| `h2` | Hold both ends of 96 cleartext HTTP/2 connections on one reactor. Measure current RSS after one 64-byte echo on each. Time 3,072 more echoes in groups of 16 on distinct connections. Then echo 130 KiB + 7 bytes sequentially on each connection and resample RSS before closing. Bulk throughput counts payload in both directions. |
+| `http_idle` | Use a 120 ms send timeout and one HTTP/1 keep-alive connection. After each of eight replies, wait 3 ms to settle, then observe 70 ms of idle time. Count blocking polls beyond the one needed per sleep. Time a further 768 consecutive requests to expose the cost of rearming timers. |
+| `wakeups` | Alternate 128 quiet intervals with forwarding bursts across two workers. Check all 262,400 callbacks. Record inbox requests, process CPU time, available OS counters and one-way latency. |
+
+RSS includes the allocator, both endpoints and the runtime. Both memory probes read the current process image
+via Mach task information on macOS or `/proc/self/status` on Linux. The HTTP/1 probe includes instrumentation
+overhead. System activity can cause extra poll returns. Compare raw trials before interpreting small timing
+differences. See the [macOS measurements](results/resource-profiles-2026-12-12/README.md).
+
 ## Paired before/after experiments
 
 After preserving two uninstrumented binaries, alternate their execution order

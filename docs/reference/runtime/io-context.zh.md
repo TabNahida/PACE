@@ -1,4 +1,4 @@
-<!-- source-hash: 8ec26a694d89 -->
+<!-- source-hash: f3ca8ada595d -->
 # `pace::io_context`
 
 [English](io-context.md) · [运行时](README.zh.md)
@@ -56,11 +56,19 @@ int main()
 | 档位 | Xmake 取值 | 行为 |
 |:--|:--|:--|
 | `resource_profile::throughput` | `throughput`（默认） | 每个反应器的帧缓存最多留存 128 KiB，QUIC 原生批收路径每批最多使用八个接收槽。 |
-| `resource_profile::low_memory` | `low-memory` | 帧缓存上限降至 32 KiB，使用两个接收槽，每个槽仍可容纳 64 KiB。缓存变小可能增加分配次数。 |
-| `resource_profile::low_power` | `low-power` | 使用吞吐档预算。跨线程投递仅在反应器即将阻塞或已阻塞时唤醒轮询器。定时器截止时间和取消行为保持不变。 |
+| `resource_profile::low_memory` | `low-memory` | 帧缓存上限降至 32 KiB，使用两个 64 KiB 接收槽，压缩小型 UDP 包的存储容量，明文 HTTP/2 连接共享读缓冲区。 |
+| `resource_profile::low_power` | `low-power` | 使用吞吐档预算。跨线程投递仅在反应器即将阻塞或已阻塞时唤醒轮询器。HTTP/1 最后一个写操作结束时取消发送超时检查。 |
 
 小型协程帧和符合条件的分配器节点共享缓存。启用 sanitizer 时禁用缓存。接收槽数量仅适用于 Linux QUIC 原生批收路径。
 单包和 multishot 接收仍使用各自的缓冲区。档位不改变应用的流控窗口。这里的上限只约束对应的缓冲区，进程总内存还取决于其他分配。
+
+`low_memory` 下，UDP 的 `receive` 和 `async_exchange` 在返回数据容量至少为 4 KiB 且报文长度不超过容量四分之一时，
+尝试缩减存储容量。这可能增加一次复制。原接收上限、截断标记和调用方提供的缓冲区保持不变。
+HTTP/2 的 TCP 驱动在每批同步读取结束后归还 64 KiB 读缓冲区，每个线程保留一个备用缓冲区。
+其他档位由每条连接各自保留。TLS 和隧道传输自行管理输入。
+
+`low_power` 下，新开始的 HTTP/1 写操作可能需要重新设置定时器。仍在发送的连接继续接受超时检查。
+[档位基准](../../../benchmarks/components.md#resource-profiles)可测量内存、轮询次数和延迟。实际节能效果需在目标设备上单独测量。
 
 ### `io_context`
 
