@@ -65,6 +65,32 @@ scaling need separate probes. `--list` records whether the binary was compiled
 with `PACE_ENABLE_PROFILING`; use uninstrumented builds for final timings because
 instrumentation adds its own measurement overhead.
 
+## Resource profiles
+
+The same `--components=y` configuration builds a single-threaded reactor probe with one temporary producer
+thread per inbox burst. Each profile gets a fresh `io_context` with the automatic backend. For a quick comparison,
+run all profiles together. To collect repeated trials, run a single profile per process and alternate their order.
+
+```sh
+xmake pace_resource_profiles
+xmake run pace_resource_profiles
+xmake run pace_resource_profiles low-memory
+```
+
+The probe writes one JSON object per selected profile (`throughput`, `low-memory`, `low-power`). Use the same
+compiler, backend and machine for each comparison. The three phases run consecutively.
+
+| Phase | Measurement |
+|---|---|
+| Frame bursts | After one warmup batch, each of 64 batches creates 1,024 lazy child tasks before awaiting them in order. `frames_ns` sums the creation, cache sampling, execution, checksum and destruction time. Divide by `frames_per_batch × batches` for the mean cost per child. Vector reservation and the yield between batches are outside timing. |
+| Busy inbox | In each of 16 bursts a second thread posts 64 callbacks while the reactor waits inside its running coroutine. After the producer joins, the coroutine yields and checks delivery. `busy_wake_requests` counts requests to wake the reactor during this phase, excluding startup. The controlled overlap isolates avoidable notifications. |
+| Sparse timers | With an otherwise idle reactor, the probe waits 2 ms at a time, 100 times. `late_p50_ns` and `late_p99_ns` use nearest ranks for the excess over the requested interval, measured from immediately before `sleep_for` through resumption. An early return fails the run. |
+
+`cache_retained_bytes` is the final post-burst count of reusable storage in the reactor's frame cache.
+`cache_reused_bytes` sums the decrease in that count during child creation across measured batches. The same
+storage can contribute once per batch. These counters measure cache activity only. Sanitizer builds disable this
+cache. Measure process memory and device power separately. Wake requests alone cannot establish energy savings.
+
 ## Paired before/after experiments
 
 After preserving two uninstrumented binaries, alternate their execution order

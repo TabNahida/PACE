@@ -140,6 +140,12 @@ if has_config("benchmarks") then
     target_end()
 end
 if has_config("components") then
+    target("pace_resource_profiles")
+        set_kind("binary")
+        add_files(path.join(pace_root, "benchmarks/resource_profiles.cpp"))
+        add_includedirs(path.join(pace_root, "src"))
+        add_deps("pace_runtime")
+    target_end()
     target("pace_inbox_allocations")
         set_kind("binary")
         add_files(path.join(pace_root, "benchmarks/inbox_allocations.cpp"))

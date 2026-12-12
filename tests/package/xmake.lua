@@ -27,6 +27,9 @@ target("consumer")
     -- The checked-out commit and the releases from 1.0.0-rc.1 on have the frozen 1.0 API.
     local frozen = version and (version:match("^[1-9]%d*%.%d+%.%d+%-rc%.%d+$") or version:match("^[1-9]%d*%.%d+%.%d+$"))
     if os.getenv("PACE_PACKAGE_SOURCEDIR") or frozen then add_defines("PACE_PACKAGE_CURRENT") end
+    if os.getenv("PACE_PACKAGE_SOURCEDIR") then
+        add_defines('PACE_EXPECTED_PROFILE="' .. (configs.resource_profile or "throughput") .. '"')
+    end
     if os.getenv("PACE_PACKAGE_SOURCEDIR") and (configs.tls or configs.quic or configs.http3) then
         before_build(function (target)
             local licences = path.join(target:pkg("pace"):installdir(), "share/licenses/pace")

@@ -12,6 +12,17 @@
 
 int main()
 {
+#ifdef PACE_EXPECTED_PROFILE
+    if (pace::to_string(pace::default_resource_profile()) != PACE_EXPECTED_PROFILE)
+    {
+        return 1;
+    }
+    pace::io_context reduced({}, pace::resource_profile::low_memory);
+    if (reduced.profile() != pace::resource_profile::low_memory)
+    {
+        return 1;
+    }
+#endif
     int steps = 0;
     pace::run(
         [&]() -> pace::task<void>
