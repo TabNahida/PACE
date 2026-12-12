@@ -88,11 +88,21 @@ pace::task<void> measure(pace::io_context& io, snapshot& result)
         }
         return bytes;
     };
+    const auto bulk_cpu = profile_probe::cost::sample();
+    const auto bulk_start = timer::now();
     for (auto& client : clients)
     {
         (void)co_await exchange(client, sequence++, bulk_bytes);
     }
+    const auto bulk_seconds = std::chrono::duration<double>(timer::now() - bulk_start).count();
+    const auto bulk_cost = bulk_cpu.elapsed();
+    constexpr auto bulk_payload = connections * bulk_bytes * 2;
     const auto after_bulk = profile_probe::resident_bytes(false);
+    std::size_t read_bulk = 0;
+    for (const auto& client : clients)
+    {
+        read_bulk += ws::detail::buffer_access::input_capacity(client);
+    }
     const auto send_bulk = send_buffers();
     std::size_t send_first = 0;
     for (std::size_t i = 0; i < recovery; ++i)
@@ -109,12 +119,14 @@ pace::task<void> measure(pace::io_context& io, snapshot& result)
     const auto after_small = profile_probe::resident_bytes(false);
     const auto send_small = send_buffers();
     std::vector<std::int64_t> latency(requests);
+    const auto before = profile_probe::cost::sample();
     const auto start = timer::now();
     for (std::size_t i = 0; i < requests; ++i)
     {
         latency[i] = co_await exchange(clients[i % connections], sequence++, small_bytes);
     }
     const auto seconds = std::chrono::duration<double>(timer::now() - start).count();
+    const auto cost = before.elapsed();
     for (auto& client : clients)
     {
         if (!(co_await client.close_gracefully(1000, {}, std::chrono::seconds(1))))
@@ -132,11 +144,13 @@ pace::task<void> measure(pace::io_context& io, snapshot& result)
               << pace::to_string(io.backend()) << R"(","connections":)" << connections << R"(,"requests":)" << requests
               << R"(,"bulk_bytes":)" << bulk_bytes << R"(,"small_bytes":)" << small_bytes << R"(,"recovery_frames":)"
               << recovery << R"(,"resident_bytes":)" << resident << R"(,"resident_after_bulk_bytes":)" << after_bulk
+              << R"(,"bulk_cpu_ns":)" << bulk_cost.cpu_ns << R"(,"bulk_payload_bytes":)" << bulk_payload
+              << R"(,"bulk_bytes_per_second":)" << bulk_payload / bulk_seconds << R"(,"read_bulk_bytes":)" << read_bulk
               << R"(,"send_bulk_bytes":)" << send_bulk << R"(,"send_first_bytes":)" << send_first
               << R"(,"send_small_bytes":)" << send_small << R"(,"resident_after_small_bytes":)" << after_small
               << R"(,"retained_capacity_bytes":)" << result.capacity << R"(,"requests_per_second":)"
               << requests / seconds << R"(,"p50_ns":)" << latency[(requests - 1) / 2] << R"(,"p99_ns":)"
-              << latency[(requests * 99 + 99) / 100 - 1] << R"(,"verified":true})" << '\n';
+              << latency[(requests * 99 + 99) / 100 - 1] << cost << R"(,"verified":true})" << '\n';
     io.stop();
 }
 } // namespace

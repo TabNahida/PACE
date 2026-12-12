@@ -2793,7 +2793,51 @@ TEST_CASE("HTTP/1 send timeout closes a connection whose client stops reading a 
     );
 }
 
-TEST_CASE("HTTP/1 low power rearms after idle and keeps watching other stalled writes")
+TEST_CASE("HTTP/1 low CPU resumes short pipelined TCP writes without repeating a prefix")
+{
+    run_test(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            auto client = co_await pace::tcp::connect(listener.local_endpoint());
+            auto server = co_await listener.accept();
+            constexpr std::size_t count = 96;
+            const std::string body(60 * 1024, 'x');
+            const auto handle = pace::http::make_handler([&] { return response{.body = body}; });
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(pace::http1::serve_connection(std::move(server), handle, {.send_timeout = 2s}));
+                    std::string requests;
+                    for (std::size_t i = 1; i < count; ++i)
+                    {
+                        requests += "GET / HTTP/1.1\r\nHost: test\r\n\r\n";
+                    }
+                    requests += "GET / HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n";
+                    co_await client.write_all(pace::as_bytes(requests));
+                    // Give the sender time to fill its window, then verify every header/body boundary.
+                    co_await io.sleep_for(20ms);
+                    const auto wire = co_await read_to_end(client);
+                    client.close();
+                    std::string_view rest = wire;
+                    for (std::size_t i = 0; i < count; ++i)
+                    {
+                        const auto end = rest.find("\r\n\r\n");
+                        require(rest.starts_with("HTTP/1.1 200") && end != rest.npos, "invalid response boundary");
+                        require(rest.find("HTTP/1.1", 1) >= end, "repeated part of the response head");
+                        rest.remove_prefix(end + 4);
+                        require(rest.starts_with(body), "partial TCP write lost body bytes");
+                        rest.remove_prefix(body.size());
+                    }
+                    require(rest.empty(), "extra bytes after pipelined responses");
+                }
+            );
+        },
+        pace::resource_profile::low_cpu
+    );
+}
+
+TEST_CASE("HTTP/1 low CPU rearms after idle and keeps watching other stalled writes")
 {
     run_test(
         [](pace::io_context& io) -> pace::task<void>
@@ -2803,7 +2847,7 @@ TEST_CASE("HTTP/1 low power rearms after idle and keeps watching other stalled w
             pace::http1::connection quick(co_await admitted_connect<pace::tcp::stream>(io, fixture));
             const auto first = co_await quick.request(message("GET", "/ok"));
             require(first.body == "/ok", "first short response");
-            co_await io.sleep_for(timeout / 2); // Past the tick that the last writer cancelled.
+            co_await io.sleep_for(timeout / 2); // Past the tick a short write would otherwise leave behind.
 
             auto blocked = co_await admitted_connect<pace::tcp::stream>(io, fixture);
             const auto started = std::chrono::steady_clock::now();
@@ -2824,7 +2868,7 @@ TEST_CASE("HTTP/1 low power rearms after idle and keeps watching other stalled w
                 "finishing a short write disabled the stalled writer's timeout"
             );
         },
-        pace::resource_profile::low_power
+        pace::resource_profile::low_cpu
     );
 }
 

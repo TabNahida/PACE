@@ -19,6 +19,7 @@ using clock_type = std::chrono::steady_clock;
 using profile = pace::resource_profile;
 constexpr std::size_t warmup = 32;
 constexpr std::size_t samples = 1024;
+constexpr std::size_t immediate = 8192;
 using payload = std::array<std::byte, 64>;
 
 payload message(std::size_t sequence)
@@ -34,6 +35,8 @@ struct measurement
     std::vector<pace::udp::packet> retained;
     std::array<std::int64_t, samples> latency_ns{};
     double seconds{};
+    profile_probe::cost cost;
+    profile_probe::cost immediate_cost;
 };
 
 pace::task<void> measure(pace::io_context& io, measurement& result)
@@ -44,11 +47,18 @@ pace::task<void> measure(pace::io_context& io, measurement& result)
     const auto target = receiver.local_endpoint();
     result.retained.reserve(samples);
     // One packet outstanding at a time. Measure send through owned receive, without queue drops or retries.
+    profile_probe::cost cpu;
     auto start = clock_type::now();
-    for (std::size_t i = 0; i < warmup + samples; ++i)
+    for (std::size_t i = 0; i < warmup + immediate + samples; ++i)
     {
         if (i == warmup)
         {
+            cpu = profile_probe::cost::sample();
+        }
+        if (i == warmup + immediate)
+        {
+            result.immediate_cost = cpu.elapsed();
+            cpu = profile_probe::cost::sample();
             start = clock_type::now();
         }
         const auto bytes = message(i);
@@ -61,13 +71,15 @@ pace::task<void> measure(pace::io_context& io, measurement& result)
         {
             throw std::runtime_error("UDP loopback packet mismatch");
         }
-        if (i >= warmup)
+        if (i >= warmup + immediate)
         {
-            result.latency_ns[i - warmup] = std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count();
+            result.latency_ns[i - warmup - immediate] =
+                std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count();
             result.retained.push_back(std::move(packet));
         }
     }
     result.seconds = std::chrono::duration<double>(clock_type::now() - start).count();
+    result.cost = cpu.elapsed();
     io.stop();
 }
 
@@ -86,7 +98,7 @@ void run(profile selected)
     for (std::size_t i = 0; i < samples; ++i)
     {
         const auto& bytes = result.retained[i].data;
-        if (!std::ranges::equal(bytes, message(i + warmup)))
+        if (!std::ranges::equal(bytes, message(i + warmup + immediate)))
         {
             throw std::runtime_error("retained UDP payload changed");
         }
@@ -98,7 +110,9 @@ void run(profile selected)
               << R"(","packets":)" << samples << R"(,"payload_bytes":)" << payload{}.size()
               << R"(,"retained_capacity_bytes":)" << capacity << R"(,"peak_rss_bytes":)" << peak
               << R"(,"packets_per_second":)" << samples / result.seconds << R"(,"p99_ns":)"
-              << result.latency_ns[(samples * 99 + 99) / 100 - 1] << R"(,"verified":true})" << '\n';
+              << result.latency_ns[(samples * 99 + 99) / 100 - 1] << result.cost << R"(,"immediate_packets":)"
+              << immediate << R"(,"immediate_cpu_ns":)" << result.immediate_cost.cpu_ns << R"(,"verified":true})"
+              << '\n';
 }
 } // namespace
 

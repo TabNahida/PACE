@@ -1,4 +1,5 @@
 #include <pace/runtime/io_context.hpp>
+#include "profile_probe.hpp"
 #include "runtime/resource_limits.hpp"
 
 #include <algorithm>
@@ -28,6 +29,7 @@ constexpr auto interval = 2ms;
 struct measurement
 {
     std::chrono::nanoseconds frame_time{};
+    profile_probe::cost cost;
     std::size_t retained{};
     std::size_t reused{};
     std::size_t delivered{};
@@ -45,8 +47,13 @@ pace::task<void> measure(pace::io_context& io, measurement& result)
     // All children coexist before any of them can return storage to this reactor's cache.
     std::vector<pace::task<std::size_t>> batch;
     batch.reserve(frames);
+    profile_probe::cost before_frames;
     for (std::size_t trial = 0; trial <= trials; ++trial)
     {
+        if (trial == 1)
+        {
+            before_frames = profile_probe::cost::sample();
+        }
         const auto before = pace::detail::retained_frame_bytes();
         const auto start = clock_type::now();
         for (std::size_t i = 0; i < frames; ++i)
@@ -75,6 +82,7 @@ pace::task<void> measure(pace::io_context& io, measurement& result)
         co_await io.yield();
     }
 
+    result.cost = before_frames.elapsed();
     // Keep the reactor inside this coroutine until the producer finishes each burst.
     // No foreign post can race a blocking poll, so all wake requests here are avoidable.
     const auto initial = pace::detail::inbox_wake_count(io);
@@ -137,7 +145,8 @@ void run(profile selected)
               << result.retained << R"(,"cache_reused_bytes":)" << result.reused << R"(,"bursts":)" << bursts
               << R"(,"delivered":)" << result.delivered << R"(,"busy_wake_requests":)" << result.wake_requests
               << R"(,"interval_ms":)" << interval.count() << R"(,"timers":)" << result.late_ns.size()
-              << R"(,"late_p50_ns":)" << result.late_ns[49] << R"(,"late_p99_ns":)" << result.late_ns[98] << "}\n";
+              << R"(,"late_p50_ns":)" << result.late_ns[49] << R"(,"late_p99_ns":)" << result.late_ns[98] << result.cost
+              << "}\n";
 }
 } // namespace
 
@@ -145,7 +154,7 @@ int main(int argc, char** argv)
 {
     try
     {
-        for (auto selected : {profile::throughput, profile::low_memory, profile::low_power, profile::balanced})
+        for (auto selected : {profile::throughput, profile::low_memory, profile::low_cpu, profile::balanced})
         {
             if (argc == 1 || (argc == 2 && argv[1] == pace::to_string(selected)))
             {
@@ -158,7 +167,7 @@ int main(int argc, char** argv)
         }
         if (argc != 1)
         {
-            throw std::invalid_argument("usage: pace_resource_profiles [throughput|low-memory|low-power|balanced]");
+            throw std::invalid_argument("usage: pace_resource_profiles [throughput|low-memory|low-cpu|balanced]");
         }
     }
     catch (const std::exception& error)

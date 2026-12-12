@@ -10,8 +10,8 @@ namespace pace
 enum class resource_profile
 {
     throughput, ///< The default cache and batch sizes.
-    low_memory, ///< Smaller caches and receive batches, compact UDP replies and shared HTTP/2 scratch space.
-    low_power,  ///< Avoid redundant inbox notifications and idle HTTP/1 write checks.
+    low_memory, ///< Minimize retained buffers, including after HTTP/2 and WebSocket bursts.
+    low_cpu,    ///< Reduce wakeups, timer work, UDP allocation and DNS system calls on CPU-limited hosts.
     balanced,   ///< Keep the throughput frame cache while reducing per-connection and per-port retention.
 };
 
@@ -27,8 +27,8 @@ enum class resource_profile
             return "throughput";
         case resource_profile::low_memory:
             return "low-memory";
-        case resource_profile::low_power:
-            return "low-power";
+        case resource_profile::low_cpu:
+            return "low-cpu";
         case resource_profile::balanced:
             return "balanced";
     }

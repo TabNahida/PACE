@@ -17,7 +17,6 @@ namespace
 using namespace std::chrono_literals;
 using profile = pace::resource_profile;
 using stage = pace::profiling::stage;
-static_assert(pace::profiling::enabled, "build this probe with --profiling=y");
 
 constexpr unsigned rounds = 8;
 constexpr unsigned burst = 768;
@@ -54,6 +53,10 @@ pace::task<void> measure(pace::io_context& io)
     for (unsigned i = 0; i < rounds; ++i)
     {
         co_await exchange();
+        if constexpr (!pace::profiling::enabled)
+        {
+            continue;
+        }
         // Drain late socket completions before the observation window. A quiet reactor normally needs one
         // blocking poll for the sleep itself. Signals or other OS activity can cause additional returns.
         co_await io.sleep_for(3ms);
@@ -74,18 +77,28 @@ pace::task<void> measure(pace::io_context& io)
         }
     }
     // Measure the cost of cancelling and rearming the ticker on back-to-back requests.
+    const auto cpu = profile_probe::cost::sample();
     const auto start = std::chrono::steady_clock::now();
     for (unsigned i = 0; i < burst; ++i)
     {
         co_await exchange();
     }
     const auto seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    const auto cost = cpu.elapsed();
     client.close();
     std::cout << R"({"profile":")" << pace::to_string(io.profile()) << R"(","backend":")"
-              << pace::to_string(io.backend()) << R"(","rounds":)" << rounds << R"(,"send_timeout_ms":)"
-              << send_timeout.count() << R"(,"idle_ms":)" << idle.count() << R"(,"idle_blocking_polls":)" << blocking
-              << R"(,"idle_nonblocking_polls":)" << nonblocking << R"(,"extra_blocking_polls":)" << extra
-              << R"(,"burst_requests":)" << burst << R"(,"burst_requests_per_second":)" << burst / seconds << "}\n";
+              << pace::to_string(io.backend()) << '"';
+    if constexpr (pace::profiling::enabled)
+    {
+        std::cout << R"(,"rounds":)" << rounds << R"(,"send_timeout_ms":)" << send_timeout.count() << R"(,"idle_ms":)"
+                  << idle.count() << R"(,"idle_blocking_polls":)" << blocking << R"(,"idle_nonblocking_polls":)"
+                  << nonblocking << R"(,"extra_blocking_polls":)" << extra;
+    }
+    else
+    {
+        std::cout << cost;
+    }
+    std::cout << R"(,"burst_requests":)" << burst << R"(,"burst_requests_per_second":)" << burst / seconds << "}\n";
     io.stop();
 }
 } // namespace

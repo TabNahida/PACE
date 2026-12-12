@@ -50,7 +50,7 @@ namespace pace::websocket
 {
 namespace
 {
-// A profile sets the initial read-ahead. Grow it in input_step units to hold one whole data frame with its header.
+// Adaptive read-ahead grows in input_step units to hold one whole data frame with its header.
 constexpr std::size_t input_step = 4096;
 constexpr std::size_t largest_input = std::size_t{68} * 1024;
 constexpr std::size_t largest_frame_header = 14;
@@ -802,15 +802,14 @@ struct basic_stream<Transport>::implementation
     limits bounds;
     std::string pending, protocol, close_reason;
     std::size_t initial_input = 0, small_frames_to_shrink = 0;
-    // Frame bytes copied next to their header. Only the next writer can trim this buffer, since a message_stream
-    // can still be sending from it while it receives a message.
+    // Only the writer can trim this buffer. A message_stream can still be sending from it during a receive.
     std::unique_ptr<char[]> output;
     std::size_t output_capacity = 0;
     unsigned small_writes = 0;
-    bool trim_buffers = false;
+    bool trim_buffers = false, bound_buffers = false;
     // Read-ahead, allocated by the first read: a frame that fits is parsed from one read, header and payload.
-    // A data frame that does not fit raises input_wanted, so the frames after it arrive in one read each; a
-    // run of small data frames lowers it again. Payloads beyond the buffer are read into the message directly.
+    // Unless bounded, a data frame that does not fit raises input_wanted and a run of small frames lowers it
+    // again. Payloads beyond the buffer are read into the message directly.
     // Its size is its capacity. It is a std::vector so that it can become a received message (adopt_input), which
     // means that a reallocation, made only when input_wanted changes, zero-fills it.
     std::vector<std::byte> input;
@@ -844,6 +843,7 @@ struct basic_stream<Transport>::implementation
         input_wanted = initial_input = policy.websocket_initial_bytes;
         small_frames_to_shrink = policy.websocket_shrink_frames;
         trim_buffers = policy.trim_websocket_buffers;
+        bound_buffers = policy.bound_websocket_buffers;
         if constexpr (std::is_same_v<Transport, tunnel_transport>)
         {
             upgraded = true;
@@ -1052,12 +1052,29 @@ struct basic_stream<Transport>::implementation
         std::span<const std::byte> tail;
     };
 
+    void reset_output() noexcept
+    {
+        output.reset();
+        output_capacity = 0;
+        small_writes = 0;
+    }
+
+    // A fragmented send can reuse the same allocation across frames. Release it after the last write has
+    // returned, before an idle connection can retain a full copy of the message.
+    void finish_write() noexcept
+    {
+        if (bound_buffers && output_capacity > initial_input)
+        {
+            reset_output();
+        }
+    }
+
     // Encodes one frame. The header (and, unless the payload is gathered from `data`, the payload) lives in this
     // object until the next frame: one frame is written at a time. `gather` allows an unmasked payload of at least
     // gather_payload bytes to stay in `data`.
     encoded encode_frame(unsigned opcode, std::string_view data, bool final, [[maybe_unused]] bool gather)
     {
-        if (trim_buffers && output_capacity > initial_input && opcode < 8)
+        if (trim_buffers && !bound_buffers && output_capacity > initial_input && opcode < 8)
         {
             if (data.size() > initial_input - largest_frame_header)
             {
@@ -1065,9 +1082,7 @@ struct basic_stream<Transport>::implementation
             }
             else if (++small_writes >= small_frames_to_shrink)
             {
-                output.reset();
-                output_capacity = 0;
-                small_writes = 0;
+                reset_output();
             }
         }
         auto& header = frame_header;
@@ -1434,7 +1449,9 @@ struct basic_stream<Transport>::implementation
                     // Size the read-ahead for a whole frame like this one, when the bound allows it.
                     const auto wanted = (size + largest_frame_header + input_step - 1) / input_step * input_step;
                     // A short read of a small frame must not round a 2 KiB initial buffer up to 4 KiB.
-                    if (!frame.control && size > initial_input - largest_frame_header && wanted <= largest_input)
+                    // A bounded stream leaves both the read-ahead and the recycle() limit at their initial size.
+                    if (!bound_buffers && !frame.control && size > initial_input - largest_frame_header
+                        && wanted <= largest_input)
                     {
                         input_wanted = std::max(input_wanted, wanted);
                     }
@@ -1566,6 +1583,11 @@ struct basic_stream<Transport>::implementation
         std::rethrow_exception(failure);
     }
 };
+
+std::size_t detail::buffer_access::input_capacity(const stream& socket) noexcept
+{
+    return socket.impl_->input.capacity();
+}
 
 std::size_t detail::buffer_access::output_capacity(const stream& socket) noexcept
 {
@@ -1880,6 +1902,7 @@ task<void> basic_stream<T>::send(message value, std::size_t fragment_bytes)
                 .frame(offset == 0 ? (text ? 1 : 2) : 0, data.substr(offset, count), offset + count == data.size());
             offset += count;
         } while (offset < data.size());
+        p.finish_write();
         p.recycle(value);
     }
     catch (...)
@@ -2052,6 +2075,7 @@ struct message_stream<T>::state
         try
         {
             co_await ws.write_frame(transport, opcode, payload, true);
+            ws.finish_write();
             ws.close_sent |= opcode == 8;
         }
         catch (...)
@@ -2150,8 +2174,15 @@ task<std::size_t> message_stream<T>::read_some(std::span<std::byte> bytes)
         const auto rest = payload_view(s.pending).substr(s.offset);
         const auto part = as_bytes(rest).first(std::min(bytes.size(), rest.size()));
         std::copy(part.begin(), part.end(), bytes.begin());
-        s.offset += part.size();
-        co_return part.size();
+        const auto count = part.size();
+        s.offset += count;
+        if (s.ws.bound_buffers && count == rest.size())
+        {
+            s.ws.recycle(s.pending);
+            s.pending.payload.template emplace<std::string>();
+            s.offset = 0;
+        }
+        co_return count;
     }
     catch (...)
     {

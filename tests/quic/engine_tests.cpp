@@ -2742,7 +2742,7 @@ TEST_CASE("QUIC bounds completed packet storage independently on each port of a 
     for (const auto& [selected, expected] : std::array{
              std::pair{profile::throughput, 64U},
              std::pair{profile::low_memory, 8U},
-             std::pair{profile::low_power, 64U},
+             std::pair{profile::low_cpu, 64U},
              std::pair{profile::balanced, 32U},
          })
     {

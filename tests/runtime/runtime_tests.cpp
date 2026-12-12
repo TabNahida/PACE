@@ -2230,13 +2230,13 @@ TEST_CASE("invalid sockets are rejected")
 TEST_CASE("mixed concurrent submissions run once on their own reactor")
 {
     mixed_concurrent_submissions(pace::resource_profile::throughput);
-    mixed_concurrent_submissions(pace::resource_profile::low_power);
+    mixed_concurrent_submissions(pace::resource_profile::low_cpu);
 }
 
 TEST_CASE("repeated sleep and wake rounds run once each")
 {
     repeated_sleep_and_wake(pace::resource_profile::throughput);
-    repeated_sleep_and_wake(pace::resource_profile::low_power);
+    repeated_sleep_and_wake(pace::resource_profile::low_cpu);
 }
 
 TEST_CASE("resource profiles override the build default without changing backend selection")
@@ -2248,7 +2248,7 @@ TEST_CASE("resource profiles override the build default without changing backend
     CHECK(io.profile() == selected);
     pace::runtime workers(2, {});
     CHECK(workers.context(0).profile() == selected);
-    for (const auto value : {profile::throughput, profile::low_memory, profile::low_power, profile::balanced})
+    for (const auto value : {profile::throughput, profile::low_memory, profile::low_cpu, profile::balanced})
     {
         pace::runtime explicit_workers(2, io.backend(), value);
         for (std::size_t i = 0; i < explicit_workers.size(); ++i)
@@ -2265,7 +2265,7 @@ TEST_CASE("resource profiles override the build default without changing backend
 TEST_CASE("each resource profile bounds its own cache and keeps whole QUIC receive slots")
 {
     using profile = pace::resource_profile;
-    for (const auto value : {profile::throughput, profile::low_memory, profile::low_power, profile::balanced})
+    for (const auto value : {profile::throughput, profile::low_memory, profile::low_cpu, profile::balanced})
     {
         const bool small = value == profile::low_memory;
         const std::size_t slots = value == profile::balanced ? 4 : 8;
@@ -2296,10 +2296,10 @@ TEST_CASE("each resource profile bounds its own cache and keeps whole QUIC recei
     }
 }
 
-TEST_CASE("low power skips busy inbox wakes without losing a post before an indefinite wait")
+TEST_CASE("low CPU skips busy inbox wakes without losing a post before an indefinite wait")
 {
     using profile = pace::resource_profile;
-    for (const auto value : {profile::throughput, profile::low_memory, profile::low_power, profile::balanced})
+    for (const auto value : {profile::throughput, profile::low_memory, profile::low_cpu, profile::balanced})
     {
         pace::io_context io({}, value);
         unsigned delivered = 0;
@@ -2329,7 +2329,7 @@ TEST_CASE("low power skips busy inbox wakes without losing a post before an inde
         );
         io.run();
         CHECK(delivered == 512);
-        CHECK(pace::detail::inbox_wake_count(io) == (value == profile::low_power ? 0 : 2));
+        CHECK(pace::detail::inbox_wake_count(io) == (value == profile::low_cpu ? 0 : 2));
     }
 }
 

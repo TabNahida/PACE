@@ -16,9 +16,13 @@ struct resource_limits
     std::size_t websocket_initial_bytes = 8192;
     std::size_t websocket_shrink_frames = 16;
     std::size_t dns_write_batch = 1;
+    std::size_t dns_read_ahead_bytes = 0;
     std::size_t udp_compact_divisor = 0;
+    bool reuse_udp_window = false;
     bool trim_websocket_buffers = false;
+    bool bound_websocket_buffers = false;
     bool share_http2_read_buffer = false;
+    bool trim_http2_buffers = false;
     bool release_tls_input = false;
     bool wake_only_when_waiting = false;
     bool cancel_idle_http_timers = false;
@@ -39,12 +43,21 @@ struct resource_limits
                 .websocket_initial_bytes = 2048,
                 .websocket_shrink_frames = 1,
                 .udp_compact_divisor = 4,
+                .reuse_udp_window = true,
                 .trim_websocket_buffers = true,
+                .bound_websocket_buffers = true,
                 .share_http2_read_buffer = true,
+                .trim_http2_buffers = true,
                 .release_tls_input = true,
             };
-        case resource_profile::low_power:
-            return {.dns_write_batch = 8, .wake_only_when_waiting = true, .cancel_idle_http_timers = true};
+        case resource_profile::low_cpu:
+            return {
+                .dns_write_batch = 8,
+                .dns_read_ahead_bytes = 4096,
+                .reuse_udp_window = true,
+                .wake_only_when_waiting = true,
+                .cancel_idle_http_timers = true,
+            };
         case resource_profile::balanced:
             // Keep frequently reused task frames and compact only disproportionately small datagrams.
             return {

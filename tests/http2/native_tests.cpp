@@ -2,6 +2,7 @@
 #include "http2/frame.hpp"
 #include "http2/hpack.hpp"
 #include "http2/native.hpp"
+#include "runtime/resource_limits.hpp"
 #include "support/pace_test.hpp"
 
 #include <array>
@@ -659,6 +660,57 @@ TEST_CASE("the shared Huffman decoder preserves partial output and rejects EOS a
     CHECK(size == 0);
 }
 
+TEST_CASE("HTTP/2 low-memory releases large idle buffers and preserves the next partial frame")
+{
+    using profile = pace::resource_profile;
+    for (const auto selected : {profile::throughput, profile::low_memory, profile::low_cpu, profile::balanced})
+    {
+        CAPTURE(pace::to_string(selected));
+        const bool trim = pace::detail::limits_for(selected).trim_http2_buffers;
+        server h2;
+        wire::output_batch batch;
+        const std::string payload(wire::default_frame_size, 'x');
+        const auto request = frame(wire::headers, wire::flag_end_headers, 1, get_block)
+                             + frame(wire::data, 0, 1, payload) + frame(wire::data, wire::flag_end_stream, 1, payload);
+        h2.receive(std::string_view(request).substr(0, 4));
+        h2.receive(std::string_view(request).substr(4));
+        h2.engine.take_output(batch, trim);
+        REQUIRE(h2.engine.scratch_capacity() >= request.size());
+
+        // Fill both alternating output buffers. A new request can arrive during a short write.
+        const std::string body(24 * 1024, 'r');
+        h2.engine.submit_response(1, {{":status", "200"}}, {.buffered = body});
+        h2.engine.take_output(batch, trim);
+        REQUIRE(batch.bytes.size() > body.size());
+        std::array<std::string_view, 1> tail;
+        REQUIRE(batch.buffers(batch.size() - 512, tail) == 1);
+        h2.receive(frame(wire::headers, wire::flag_end_headers | wire::flag_end_stream, 3, get_block));
+        h2.engine.submit_response(3, {{":status", "200"}}, {.buffered = body});
+        CHECK(tail[0] == std::string_view(body).substr(body.size() - 512));
+        h2.engine.take_output(batch, trim);
+        REQUIRE(batch.bytes.size() > body.size());
+        REQUIRE(h2.engine.open_streams().empty());
+
+        const auto ping = frame(wire::ping, 0, 0, "12345678");
+        h2.receive(std::string_view(ping).substr(0, 4));
+        h2.engine.take_output(batch, trim);
+        REQUIRE(batch.size() == 0);
+        h2.receive(std::string_view(ping).substr(4));
+        h2.engine.take_output(batch, trim);
+        REQUIRE(batch.bytes == frame(wire::ping, wire::flag_ack, 0, "12345678"));
+        h2.engine.take_output(batch, trim);
+        const auto retained = h2.engine.scratch_capacity() + batch.bytes.capacity();
+        if (selected == profile::low_memory)
+        {
+            CHECK(retained < wire::default_frame_size);
+        }
+        else
+        {
+            CHECK(retained >= request.size() + 2 * body.size());
+        }
+    }
+}
+
 TEST_CASE("gathered HTTP/2 DATA survives stream retirement and short writes within every slice")
 {
     server h2;
@@ -676,7 +728,7 @@ TEST_CASE("gathered HTTP/2 DATA survives stream retirement and short writes with
     {
         expected += frame(wire::data, wire::flag_end_stream, id, std::string(4096, static_cast<char>(id)));
     }
-    h2.engine.take_output(batch);
+    h2.engine.take_output(batch, true);
     REQUIRE(h2.engine.open_streams().empty());
     REQUIRE(batch.bodies.size() == 3);
     REQUIRE(batch.size() == expected.size());

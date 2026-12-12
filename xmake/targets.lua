@@ -27,8 +27,8 @@ target("pace_runtime")
     if has_config("profiling") then add_defines("PACE_ENABLE_PROFILING", {public = true}) end
     if get_config("resource_profile") == "low-memory" then
         add_defines("PACE_DEFAULT_LOW_MEMORY")
-    elseif get_config("resource_profile") == "low-power" then
-        add_defines("PACE_DEFAULT_LOW_POWER")
+    elseif get_config("resource_profile") == "low-cpu" then
+        add_defines("PACE_DEFAULT_LOW_CPU")
     elseif get_config("resource_profile") == "balanced" then
         add_defines("PACE_DEFAULT_BALANCED")
     end

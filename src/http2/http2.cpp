@@ -1553,6 +1553,7 @@ struct pump
     session& state;
     Driver& driver;
     decltype(Driver::output)& output;
+    const bool trim_idle;
     std::size_t offset = 0;
     // Output bytes the transport has taken.
     std::uint64_t written = 0;
@@ -1564,6 +1565,7 @@ struct pump
         : state(value)
         , driver(transport)
         , output(transport.output)
+        , trim_idle(pace::detail::limits_for(io.profile()).trim_http2_buffers)
         , settings_timer(io.call_after(
               value.bounds.settings_ack_timeout,
               [this, &io]
@@ -1619,7 +1621,8 @@ struct pump
         bool progress = false;
         if (offset == output.size() && driver.write_allowed())
         {
-            state.engine.take_output(output);
+            // A tunnel may still borrow the final slice even when offset has reached the end.
+            state.engine.take_output(output, trim_idle);
             offset = 0;
         }
         if (offset < output.size() && driver.write_allowed())

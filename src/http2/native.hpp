@@ -1144,16 +1144,22 @@ public:
         }
     }
 
-    void take_output(std::string& output)
+    // Storage owned by the parser and the next output queue, excluding the batch held by the driver.
+    [[nodiscard]] std::size_t scratch_capacity() const noexcept
     {
-        take_output(output, nullptr);
+        return input.capacity() + queued.capacity();
     }
 
-    void take_output(output_batch& output)
+    void take_output(std::string& output, bool trim_idle = false)
+    {
+        take_output(output, nullptr, trim_idle);
+    }
+
+    void take_output(output_batch& output, bool trim_idle = false)
     {
         output.bodies.clear();
         output.retained_capacity = 0;
-        take_output(output.bytes, &output);
+        take_output(output.bytes, &output, trim_idle);
     }
 
 private:
@@ -1863,7 +1869,7 @@ private:
         }
     }
 
-    void take_output(std::string& output, output_batch* batch)
+    void take_output(std::string& output, output_batch* batch, bool trim_idle)
     {
         for (const auto& [id, code] : std::exchange(local_resets, {}))
         {
@@ -1896,6 +1902,19 @@ private:
         output.clear();
         queued.swap(output);
         queued_control_frames = 0;
+        // The two strings trade places on every batch. Keep them throughout a transfer (including
+        // flow-control stalls), then shed large allocations on an idle connection. A partial next
+        // frame still belongs to the parser even when there are no open streams.
+        if (trim_idle && streams.empty() && output.empty())
+        {
+            for (auto* bytes : {&queued, &output, &input})
+            {
+                if (bytes->empty() && bytes->capacity() > default_frame_size)
+                {
+                    std::string{}.swap(*bytes);
+                }
+            }
+        }
     }
 };
 } // namespace pace::http2::wire

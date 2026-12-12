@@ -1,5 +1,6 @@
 #include <pace/net/udp.hpp>
 #include <pace/runtime/run.hpp>
+#include <pace/runtime/task_group.hpp>
 #include "net/socket_address.hpp"
 #if defined(__linux__)
 #include "net/udp_batch.hpp"
@@ -16,6 +17,8 @@
 #include <memory>
 #include <optional>
 #include <stdexcept>
+#include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 
@@ -28,7 +31,7 @@ using pace::test::require;
 void check_small_reply(const pace::udp::packet& packet, pace::resource_profile profile)
 {
     require(pace::as_string_view(packet.data) == "reply" && !packet.truncated, "owned UDP reply");
-    const bool compact = profile == pace::resource_profile::low_memory || profile == pace::resource_profile::balanced;
+    const bool compact = profile != pace::resource_profile::throughput;
     require(compact ? packet.data.capacity() < 4096 : packet.data.capacity() >= 65536, "owned UDP reply capacity");
 }
 
@@ -50,12 +53,12 @@ pace::task<void> owned_packets(pace::io_context& io)
     co_await sender.send(pace::as_bytes(""), receiver.local_endpoint());
     auto empty = co_await receiver.receive();
     require(empty.data.empty() && !empty.truncated, "empty UDP packet is not EOF");
-    if (io.profile() == pace::resource_profile::low_memory || io.profile() == pace::resource_profile::balanced)
+    if (io.profile() != pace::resource_profile::throughput)
     {
         require(empty.data.capacity() < 4096, "empty UDP packet retained a full receive window");
     }
     const std::array<std::byte, 3072> payload{};
-    // A sixteenth of a 4 KiB window is 256 bytes. Balanced keeps larger replies in place.
+    // Low CPU reuses only the default window. A custom 4 KiB window still follows its own compaction policy.
     for (const std::size_t size : {256, 257, 1024, 1025})
     {
         const auto bytes = std::span(payload).first(size);
@@ -99,6 +102,77 @@ pace::task<void> owned_packets(pace::io_context& io)
         cancelled = error.code() == std::errc::operation_canceled;
     }
     require(cancelled, "owned receive lost cancellation");
+    io.stop();
+}
+
+pace::task<void> interleaved_owned_receives(pace::io_context& io)
+{
+    auto sender = pace::udp::bind(io, {"127.0.0.1", 0});
+    auto first = pace::udp::bind(io, {"127.0.0.1", 0});
+    auto middle = pace::udp::bind(io, {"127.0.0.1", 0});
+    auto last = pace::udp::bind(io, {"127.0.0.1", 0});
+    // Some loopback UDP send buffers are smaller than the 16 KiB compaction boundary.
+    const int window = 65536;
+    const auto* size = reinterpret_cast<const char*>(&window);
+    require(::setsockopt(sender.native_handle(), SOL_SOCKET, SO_SNDBUF, size, sizeof(window)) == 0, "UDP send buffer");
+    require(::setsockopt(last.native_handle(), SOL_SOCKET, SO_RCVBUF, size, sizeof(window)) == 0, "UDP receive buffer");
+    pace::cancellation_source stop;
+    auto cancelled = [&]() -> pace::task<void>
+    {
+        try
+        {
+            (void)co_await pace::with_cancellation(stop.token(), middle.receive());
+            throw std::runtime_error("cancelled UDP receive completed");
+        }
+        catch (const std::system_error& error)
+        {
+            require(error.code() == std::errc::operation_canceled, "wrong UDP cancellation error");
+        }
+    };
+    co_await pace::with_task_group(
+        [&](pace::task_group& group) -> pace::task<void>
+        {
+            auto left = group.spawn(first.receive());
+            auto pending = group.spawn(cancelled());
+            auto right = group.spawn(last.receive());
+            co_await io.yield(); // All three receives have started, with no packets sent yet.
+            co_await sender.send_to(pace::as_bytes("first"), first.local_endpoint());
+            const auto small = co_await std::move(left);
+            stop.request_cancellation();
+            co_await std::move(pending);
+
+            // Reuse the cancelled socket while the last receive still waits on its own port.
+            auto retry = group.spawn(middle.receive());
+            co_await io.yield();
+            const std::string above(16385, 'a');
+            co_await sender.send_to(pace::as_bytes(above), last.local_endpoint());
+            const auto large = co_await std::move(right);
+            require(large.data.capacity() >= 65536, "large owned packet lost its receive window");
+            co_await sender.send_to(pace::as_bytes("retry"), middle.local_endpoint());
+            const auto resumed = co_await std::move(retry);
+            const std::string at_limit(16384, 'b');
+            co_await sender.send_to(pace::as_bytes(at_limit), last.local_endpoint());
+            const auto compact = co_await last.receive();
+            require(compact.data.capacity() < 65536, "16 KiB owned packet kept its receive window");
+            co_await sender.send_to(pace::as_bytes("reply"), first.local_endpoint());
+            check_small_reply(co_await first.receive(), io.profile());
+
+            // Test all retained values after the worker has reused the spare again.
+            const auto source = sender.local_endpoint();
+            auto check = [&](const pace::udp::packet& value, std::string_view expected)
+            {
+                require(
+                    !value.truncated && value.sender.port == source.port && value.sender.address == source.address
+                        && pace::as_string_view(value.data) == expected,
+                    "reusing an owned UDP window changed a retained packet or its source"
+                );
+            };
+            check(small, "first");
+            check(resumed, "retry");
+            check(large, above);
+            check(compact, at_limit);
+        }
+    );
     io.stop();
 }
 
@@ -561,7 +635,7 @@ void run(pace::io_context& io)
 TEST_CASE("owned UDP sockets send, receive, truncate and cancel")
 {
     using profile = pace::resource_profile;
-    for (const auto selected : {profile::throughput, profile::low_memory, profile::low_power, profile::balanced})
+    for (const auto selected : {profile::throughput, profile::low_memory, profile::low_cpu, profile::balanced})
     {
         CAPTURE(pace::to_string(selected));
         pace::io_context io({}, selected);
@@ -570,10 +644,35 @@ TEST_CASE("owned UDP sockets send, receive, truncate and cancel")
     }
 }
 
+TEST_CASE("owned UDP receive windows survive interleaved waits, cancellation and reuse")
+{
+#if defined(_WIN32)
+    constexpr auto readiness = pace::io_backend::wsapoll;
+#elif defined(__linux__)
+    constexpr auto readiness = pace::io_backend::epoll;
+#else
+    constexpr auto readiness = pace::io_backend::kqueue;
+#endif
+    using profile = pace::resource_profile;
+    for (auto selected : {profile::low_memory, profile::low_cpu})
+    {
+        CAPTURE(pace::to_string(selected));
+        pace::io_context io(pace::io_backend::automatic, selected);
+        io.spawn(interleaved_owned_receives(io));
+        run(io);
+        if (io.backend() != readiness)
+        {
+            pace::io_context fallback(readiness, selected);
+            fallback.spawn(interleaved_owned_receives(fallback));
+            run(fallback);
+        }
+    }
+}
+
 TEST_CASE("UDP exchange ignores packets from other peers")
 {
     using profile = pace::resource_profile;
-    for (const auto selected : {profile::throughput, profile::low_memory, profile::low_power, profile::balanced})
+    for (const auto selected : {profile::throughput, profile::low_memory, profile::low_cpu, profile::balanced})
     {
         CAPTURE(pace::to_string(selected));
         pace::io_context io({}, selected);

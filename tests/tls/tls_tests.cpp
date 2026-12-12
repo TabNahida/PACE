@@ -2107,7 +2107,7 @@ TEST_CASE("TLS releases fully copied input while preserving partial reads and bo
 {
     const transport_contexts contexts(certs());
     using profile = pace::resource_profile;
-    for (auto selected : {profile::throughput, profile::low_memory, profile::low_power, profile::balanced})
+    for (auto selected : {profile::throughput, profile::low_memory, profile::low_cpu, profile::balanced})
     {
         CAPTURE(pace::to_string(selected));
         pace::io_context io({}, selected);

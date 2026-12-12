@@ -39,17 +39,21 @@ def resource_profiles(build_dir):
     checks = []
     probes = ["wakeups"]
     if sys.platform in ("linux", "darwin"):
-        probes.extend(("udp", "h2", "tls", "websocket"))
+        probes.extend(("udp", "udp_parked", "h2", "tls", "websocket", "dns_cpu", "http1"))
     for probe in probes:
         binary = executable(build_dir, f"pace_profile_{probe}")
         for profile in PROFILES:
             record = run_probe(binary, probe, profile)
-            if probe == "udp" and profile in ("low-memory", "balanced"):
-                if record["retained_capacity_bytes"] > record["packets"] * record["payload_bytes"] * 2:
+            if probe in ("udp", "udp_parked") and profile != "throughput":
+                count = record["packets" if probe == "udp" else "sockets"]
+                if record["retained_capacity_bytes"] > count * record["payload_bytes"] * 2:
                     raise ValueError("owned small packets retained oversized buffers")
             if probe == "websocket" and profile in ("low-memory", "balanced"):
                 if record["send_small_bytes"] > record["connections"] * 4096:
                     raise ValueError("WebSocket sends retained oversized buffers")
+                if profile == "low-memory" and (record["send_bulk_bytes"] > record["connections"] * 2048
+                                                or record["read_bulk_bytes"] > record["connections"] * 2048):
+                    raise ValueError("low-memory WebSocket retained oversized buffers after a large message")
             checks.append(f"resource_profile:{probe}:{profile}")
     return checks
 

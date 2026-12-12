@@ -372,7 +372,7 @@ TEST_CASE("HTTP/3 bounds idle stream and scheduler nodes without limiting active
     for (const auto& [selected, expected] : std::array{
              std::pair{profile::throughput, 16U},
              std::pair{profile::low_memory, 2U},
-             std::pair{profile::low_power, 16U},
+             std::pair{profile::low_cpu, 16U},
              std::pair{profile::balanced, 8U},
          })
     {

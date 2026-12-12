@@ -6,14 +6,17 @@
 #include "dns/transport.hpp"
 #include "runtime/resource_limits.hpp"
 
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <deque>
 #include <exception>
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -72,46 +75,125 @@ struct tcp_pipeline::session : std::enable_shared_from_this<session>
         writes.clear();
     }
 
+    static std::uint16_t word(std::span<const std::byte> bytes)
+    {
+        return static_cast<std::uint16_t>(
+            static_cast<unsigned char>(bytes[0]) * 256u + static_cast<unsigned char>(bytes[1])
+        );
+    }
+
+    void deliver(std::span<const std::byte> packet)
+    {
+        if (packet.size() < 2)
+        {
+            wire::malformed();
+        }
+        const auto it = pending.find(word(packet));
+        if (it == pending.end())
+        {
+            return;
+        }
+        if (!it->second)
+        {
+            pending.erase(it);
+            --abandoned;
+            return;
+        }
+        auto& request = *it->second;
+        auto reply = wire::decode_reply(as_string_view(packet), request.question, request.strict, false);
+        if (!reply || (reply->flags & 0x0200))
+        {
+            request.failure = std::make_exception_ptr(std::system_error(10, error_category()));
+        }
+        else
+        {
+            consecutive_timeouts = 0;
+            request.answer = std::move(reply);
+        }
+        (void)request.ready.try_send(true);
+        pending.erase(it);
+    }
+
+    task<void> read_ahead(std::size_t window)
+    {
+        // Idle connections need only a small first read. Allocate the full window during a burst.
+        std::array<std::byte, 512> single{};
+        std::unique_ptr<std::byte[]> batch;
+        unsigned frames = 0;
+        while (!closed)
+        {
+            std::span<std::byte> input = single;
+            if (pending.size() > abandoned + 1)
+            {
+                if (!batch)
+                {
+                    batch = std::make_unique_for_overwrite<std::byte[]>(window);
+                }
+                input = {batch.get(), window};
+            }
+            else
+            {
+                batch.reset();
+            }
+            const auto count = co_await stream.read_some(input);
+            if (!count)
+            {
+                throw std::system_error(std::make_error_code(std::errc::connection_reset), "EOF before DNS reply");
+            }
+            auto bytes = input.first(count);
+            while (!bytes.empty() && !closed)
+            {
+                if (bytes.size() == 1)
+                {
+                    input[0] = bytes.front();
+                    co_await stream.read_exact(input.subspan(1, 1));
+                    bytes = input.first(2);
+                }
+                const auto size = word(bytes);
+                bytes = bytes.subspan(2);
+                // Complete only the last partial frame. Never wait for a following response.
+                if (size > bytes.size())
+                {
+                    std::unique_ptr<std::byte[]> large;
+                    auto target = input;
+                    if (size > input.size())
+                    {
+                        large = std::make_unique_for_overwrite<std::byte[]>(size);
+                        target = {large.get(), size};
+                    }
+                    std::memmove(target.data(), bytes.data(), bytes.size());
+                    co_await stream.read_exact(target.subspan(bytes.size(), size - bytes.size()));
+                    deliver(target.first(size));
+                    bytes = {};
+                }
+                else
+                {
+                    deliver(bytes.first(size));
+                    bytes = bytes.subspan(size);
+                }
+                if (++frames == 64)
+                {
+                    frames = 0;
+                    co_await this_context().yield();
+                }
+            }
+        }
+    }
+
     static task<void> read(std::shared_ptr<session> self)
     {
         try
         {
+            if (const auto window = pace::detail::limits_for(this_context().profile()).dns_read_ahead_bytes)
+            {
+                co_await self->read_ahead(window);
+                co_return;
+            }
             while (!self->closed)
             {
                 auto prefix = co_await self->stream.read_exact(2);
-                auto size = static_cast<unsigned char>(prefix[0]) * 256u + static_cast<unsigned char>(prefix[1]);
-                auto packet = co_await self->stream.read_exact(size);
-                if (packet.size() < 2)
-                {
-                    wire::malformed();
-                }
-                const auto id = static_cast<std::uint16_t>(
-                    static_cast<unsigned char>(packet[0]) * 256u + static_cast<unsigned char>(packet[1])
-                );
-                const auto it = self->pending.find(id);
-                if (it == self->pending.end())
-                {
-                    continue;
-                }
-                if (!it->second)
-                {
-                    self->pending.erase(it);
-                    --self->abandoned;
-                    continue;
-                }
-                auto& request = *it->second;
-                auto reply = wire::decode_reply(as_string_view(packet), request.question, request.strict, false);
-                if (!reply || (reply->flags & 0x0200))
-                {
-                    request.failure = std::make_exception_ptr(std::system_error(10, error_category()));
-                }
-                else
-                {
-                    self->consecutive_timeouts = 0;
-                    request.answer = std::move(reply);
-                }
-                (void)request.ready.try_send(true);
-                self->pending.erase(it);
+                auto packet = co_await self->stream.read_exact(word(prefix));
+                self->deliver(packet);
             }
         }
         catch (...)

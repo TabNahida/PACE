@@ -21,7 +21,7 @@ import subprocess
 import sys
 
 
-PROFILES = ("throughput", "low-memory", "low-power", "balanced")
+PROFILES = ("throughput", "low-memory", "low-cpu", "balanced")
 DEFAULT_PROBES = ("wakeups", "udp", "h2", "http_idle")
 # Each key is a required JSON field. The label and divisor only affect the printed table.
 COLUMNS = {
@@ -34,11 +34,17 @@ COLUMNS = {
     "udp": {
         "retained_capacity_bytes": ("retained_KiB", 1024), "peak_rss_bytes": ("peak_MiB", 1024**2),
         "packets_per_second": ("packets/s", 1), "p99_ns": ("p99_us", 1e3),
+        "immediate_cpu_ns_per_packet": ("drop_ns/pkt", 1),
+    },
+    "udp_parked": {
+        "resident_before_bytes": ("before_MiB", 1024**2), "resident_bytes": ("parked_MiB", 1024**2),
+        "retained_capacity_bytes": ("retained_KiB", 1024),
     },
     "h2": {
         "resident_bytes": ("resident_MiB", 1024**2), "resident_after_bulk_bytes": ("post_bulk_MiB", 1024**2),
         "requests_per_second": ("requests/s", 1),
         "p50_ns": ("p50_us", 1e3), "p99_ns": ("p99_us", 1e3), "bulk_bytes_per_second": ("bulk_MiB/s", 1024**2),
+        "bulk_cpu_ns_per_mib": ("CPU_ms/MiB", 1e6),
     },
     "frames": {
         "frames_ns": ("frame_ms", 1e6), "cache_retained_bytes": ("retained_KiB", 1024),
@@ -52,28 +58,64 @@ COLUMNS = {
         "resident_bytes": ("resident_MiB", 1024**2), "resident_after_bulk_bytes": ("post_bulk_MiB", 1024**2),
         "resident_after_small_bytes": ("small_MiB", 1024**2), "retained_capacity_bytes": ("payload_KiB", 1024),
         "send_first_bytes": ("send1_KiB", 1024), "send_small_bytes": ("send4_KiB", 1024),
+        "send_bulk_bytes": ("sendbulk_KiB", 1024), "read_bulk_bytes": ("readbulk_KiB", 1024),
+        "bulk_bytes_per_second": ("bulk_MiB/s", 1024**2), "bulk_cpu_ns_per_mib": ("CPU_ms/MiB", 1e6),
         "requests_per_second": ("echoes/s", 1), "p50_ns": ("p50_us", 1e3), "p99_ns": ("p99_us", 1e3),
     },
-    "dns": {"send_calls": ("send_calls", 1)},
+    "dns": {"send_calls": ("send_calls", 1), "reply_recv_calls": ("recv_calls", 1)},
+    "dns_cpu": {"queries_per_second": ("queries/s", 1)},
+    "http1": {"burst_requests_per_second": ("burst_req/s", 1)},
     "http_idle": {
         "idle_blocking_polls": ("idle_polls", 1), "extra_blocking_polls": ("extra_polls", 1),
         "burst_requests_per_second": ("burst_req/s", 1),
     },
 }
+CPU_UNITS = {
+    "frames": ("frames_per_batch", "batches"), "wakeups": ("callbacks",), "udp": ("packets",),
+    "h2": ("requests",), "tls": ("requests",), "websocket": ("requests",),
+    "dns_cpu": ("queries", "batches"), "http1": ("burst_requests",),
+}
+for name in CPU_UNITS:
+    COLUMNS[name]["cpu_ns_per_op"] = ("CPU_ns/op", 1)
+    if name != "wakeups":
+        COLUMNS[name]["instructions_per_op"] = ("instr/op", 1)
 METRICS = {name: tuple(fields) for name, fields in COLUMNS.items()}
 METRICS["wakeups"] += ("callbacks", "voluntary_cs", "involuntary_cs", "latency_p50_ns")
-METRICS["websocket"] += ("send_bulk_bytes",)
-NULLABLE = {"cpu_ns", "voluntary_cs", "involuntary_cs", "interrupt_wakeups"}
+NULLABLE = {"cpu_ns", "voluntary_cs", "involuntary_cs", "interrupt_wakeups", "cpu_ns_per_op", "instructions_per_op"}
 WORKLOAD = {
     "wakeups": ("epochs", "window", "idle_ms", "callbacks"),
-    "udp": ("packets", "payload_bytes"),
-    "h2": ("connections", "requests", "window"),
+    "udp": ("packets", "payload_bytes", "immediate_packets"),
+    "udp_parked": ("sockets", "payload_bytes"),
+    "h2": ("connections", "requests", "window", "bulk_payload_bytes"),
     "frames": ("frames_per_batch", "batches", "bursts", "delivered", "interval_ms", "timers"),
     "tls": ("connections", "requests", "payload_bytes"),
-    "websocket": ("connections", "requests", "small_bytes", "bulk_bytes", "recovery_frames"),
+    "websocket": ("connections", "requests", "small_bytes", "bulk_bytes", "recovery_frames", "bulk_payload_bytes"),
     "dns": ("queries",),
+    "dns_cpu": ("queries", "batches"),
+    "http1": ("burst_requests",),
     "http_idle": ("rounds", "send_timeout_ms", "idle_ms", "burst_requests"),
 }
+
+
+def add_costs(record, probe):
+    def rate(key, count, optional=False):
+        value = record.get(key)
+        if value is None and optional:
+            return None
+        if type(value) is not int or value < 0:
+            raise ValueError(f"missing or invalid {key}")
+        # Coarse process clocks can report zero for an entire short phase.
+        return value / count if value else None
+
+    if probe in CPU_UNITS:
+        count = math.prod(record[key] for key in CPU_UNITS[probe])
+        record["cpu_ns_per_op"] = rate("cpu_ns", count, optional=probe == "wakeups")
+        if probe != "wakeups":
+            record["instructions_per_op"] = rate("instructions", count, optional=True)
+    if probe == "udp":
+        record["immediate_cpu_ns_per_packet"] = rate("immediate_cpu_ns", record["immediate_packets"])
+    if probe in ("h2", "websocket"):
+        record["bulk_cpu_ns_per_mib"] = rate("bulk_cpu_ns", record["bulk_payload_bytes"] / 1024**2)
 
 
 def run_probe(executable, probe, profile):
@@ -90,8 +132,9 @@ def run_probe(executable, probe, profile):
         raise ValueError("missing I/O backend")
     if any(type(record.get(key)) is not int or record[key] <= 0 for key in WORKLOAD[probe]):
         raise ValueError("missing or invalid workload")
-    if probe in ("udp", "h2", "tls", "websocket") and record.get("verified") is not True:
+    if probe in ("udp", "udp_parked", "h2", "tls", "websocket") and record.get("verified") is not True:
         raise ValueError("probe verification did not pass")
+    add_costs(record, probe)
     for field in METRICS[probe]:
         if field not in record:
             raise ValueError(f"missing {field}")
@@ -118,15 +161,28 @@ def summarize(records, probe):
     return result
 
 
+def cpu_delta(row, profiles):
+    baseline = profiles.get("throughput", {}).get("cpu_ns_per_op")
+    if not baseline or row.get("cpu_ns_per_op") is None:
+        return None
+    return (row["cpu_ns_per_op"] / baseline - 1) * 100
+
+
 def print_table(medians):
     for probe, builds in medians.items():
         columns = COLUMNS[probe]
         print(f"\n{probe} medians")
-        print(f"{'build':<7} {'profile':<11}", *(f"{label:>13}" for label, _ in columns.values()))
+        labels = [label for label, _ in columns.values()]
+        if probe in CPU_UNITS:
+            labels.append("vs_throughput")
+        print(f"{'build':<7} {'profile':<11}", *(f"{label:>13}" for label in labels))
         for build, profiles in builds.items():
             for profile, row in profiles.items():
                 values = ["n/a" if row[key] is None else f"{row[key] / scale:,.2f}"
                           for key, (_, scale) in columns.items()]
+                if probe in CPU_UNITS:
+                    delta = row["cpu_vs_throughput_pct"]
+                    values.append("n/a" if delta is None else f"{delta:+.1f}%")
                 print(f"{build:<7} {profile:<11}", *(f"{v:>13}" for v in values))
 
 
@@ -196,6 +252,11 @@ def main():
             for b, groups in variants.items()}
         for p, variants in rows.items()
     }
+    for probe in probes:
+        if probe in CPU_UNITS:
+            for group in report["medians"][probe].values():
+                for row in group.values():
+                    row["cpu_vs_throughput_pct"] = cpu_delta(row, group)
     report["status"] = "completed"
     args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print_table(report["medians"])

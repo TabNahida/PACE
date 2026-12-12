@@ -151,6 +151,11 @@ if has_config("components") then
             add_files(path.join(pace_root, "benchmarks/profile_udp.cpp"))
             add_deps("pace_net")
         target_end()
+        target("pace_profile_udp_parked")
+            set_kind("binary")
+            add_files(path.join(pace_root, "benchmarks/profile_udp_parked.cpp"))
+            add_deps("pace_net")
+        target_end()
         if has_config("tls") or has_config("quic") or has_config("http3") then
             target("pace_profile_tls")
                 set_kind("binary")
@@ -174,15 +179,15 @@ if has_config("components") then
             target_end()
         end
     end
-    if has_config("dns") and has_config("profiling") then
-        target("pace_profile_dns")
+    if has_config("dns") then
+        target(has_config("profiling") and "pace_profile_dns" or "pace_profile_dns_cpu")
             set_kind("binary")
             add_files(path.join(pace_root, "benchmarks/profile_dns.cpp"))
             add_deps("pace_dns")
         target_end()
     end
-    if has_config("http1") and has_config("profiling") then
-        target("pace_profile_http_idle")
+    if has_config("http1") then
+        target(has_config("profiling") and "pace_profile_http_idle" or "pace_profile_http1")
             set_kind("binary")
             add_files(path.join(pace_root, "benchmarks/profile_http_idle.cpp"))
             add_deps("pace_http1")

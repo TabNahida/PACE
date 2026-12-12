@@ -219,6 +219,7 @@ public:
 
 private:
     friend struct batch_access;
+    friend struct owned_receive;
     friend struct send_access;
     friend struct send_test_access;
     socket(io_context& context, native_socket_type fd, address_family family, bool ipv6_only) noexcept;
@@ -229,8 +230,8 @@ private:
         const packet_info* info,
         send_access::check check = {}
     );
-    template <bool with_result>
-    task<result_access::value<with_result, datagram>> receive_impl(std::span<std::byte> buffer, packet_info* info);
+    template <bool with_result, class Buffer>
+    task<result_access::value<with_result, datagram>> receive_impl(Buffer storage, packet_info* info);
     task<std::error_code> wait_for_send();
     void select_family(address_family family);
     io_context* context_;

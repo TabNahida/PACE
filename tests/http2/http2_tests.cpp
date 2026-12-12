@@ -17,6 +17,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
+#include <utility>
 #if !defined(_WIN32)
 #include <sys/socket.h>
 #endif
@@ -1277,10 +1278,17 @@ void secure_concurrency(const tls_configs& configs)
 {
     const auto& server_config = configs.server_config;
     const auto& client_config = configs.client_config;
-    for (const bool small_receive : {false, true})
+    // Every case backpressures TLS writes with a 4 KiB send buffer.
+    using profile = pace::resource_profile;
+    for (const auto& [small_receive, selected] : std::array{
+             std::pair{false, profile::throughput},
+             std::pair{true, profile::throughput},
+             std::pair{false, profile::low_memory},
+         })
     {
         CAPTURE(small_receive);
-        pace::io_context concurrent_io;
+        CAPTURE(pace::to_string(selected));
+        pace::io_context concurrent_io({}, selected);
         pace::tcp::listener concurrent_listener(concurrent_io, {"127.0.0.1", 0});
         completion concurrent_done{concurrent_io};
         concurrent_handlers handler{concurrent_io};
@@ -1409,7 +1417,7 @@ std::filesystem::path certificates()
 TEST_CASE("HTTP/2 batch exchange and single GET round trip")
 {
     using profile = pace::resource_profile;
-    for (auto selected : {profile::throughput, profile::low_memory, profile::low_power, profile::balanced})
+    for (auto selected : {profile::throughput, profile::low_memory, profile::low_cpu, profile::balanced})
     {
         CAPTURE(pace::to_string(selected));
         roundtrip(selected);

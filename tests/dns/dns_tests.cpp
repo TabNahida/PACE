@@ -818,14 +818,22 @@ TEST_CASE("Pipelined TCP fallbacks accept replies in reverse order")
     io.run();
 }
 
-TEST_CASE("Low-power TCP batches handle a full-size DNS frame, cancellation and reversed replies")
+TEST_CASE("Low-CPU TCP batches handle a full-size DNS frame, cancellation and reversed replies")
 {
     using namespace pace::dns;
-    pace::io_context io(pace::io_backend::automatic, pace::resource_profile::low_power);
+    pace::io_context io(pace::io_backend::automatic, pace::resource_profile::low_cpu);
     pace::tcp::listener listener(io, {"127.0.0.1", 0});
     const auto endpoint = listener.local_endpoint();
     tcp_pipeline pool;
     pace::cancellation_source cancel;
+    auto pad_opt = [](std::string& packet)
+    {
+        const auto length = static_cast<unsigned>(65535 - packet.size() - 2);
+        put16(packet, length);
+        put16(packet, 12);
+        put16(packet, length - 4);
+        packet.resize(65535, '\0');
+    };
     std::array<wire::question, 13> questions;
     for (std::size_t i = 0; i < questions.size(); ++i)
     {
@@ -835,11 +843,7 @@ TEST_CASE("Low-power TCP batches handle a full-size DNS frame, cancellation and 
         {
             // A valid raw query with EDNS padding, between two groups of small queries.
             q.packet.resize(q.opt_rdlength);
-            const auto length = static_cast<unsigned>(65535 - q.packet.size() - 2);
-            put16(q.packet, length);
-            put16(q.packet, 12);
-            put16(q.packet, length - 4);
-            q.packet.resize(65535, '\0');
+            pad_opt(q.packet);
             q = wire::parse_query(q.packet);
         }
         q.id = 42; // Force collisions, including when retrying the cancelled transaction.
@@ -863,7 +867,14 @@ TEST_CASE("Low-power TCP batches handle a full-size DNS frame, cancellation and 
             std::string name;
             unsigned type = 0;
             replies.push_back(make_reply(packet, name, type));
-            large |= packet.size() == 65535;
+            if (packet.size() == 65535)
+            {
+                large = true;
+                auto& reply = replies.back();
+                reply[11] = 1;
+                reply.append("\x00\x00\x29\x04\xd0\x00\x00\x00\x00", 9);
+                pad_opt(reply);
+            }
         }
         require(large, "lost the full-size query");
         std::string frames;
@@ -891,6 +902,7 @@ TEST_CASE("Low-power TCP batches handle a full-size DNS frame, cancellation and 
         }
         const auto reply = co_await pool.exchange(endpoint, q, true, 1s);
         require(reply.name == q.name && reply.records.size() == 1, "reply delivered to the wrong waiter");
+        require(!q.raw || reply.packet.size() == 65535, "truncated a full-size DNS reply");
     };
     auto client = [&]() -> pace::task<void>
     {
@@ -911,10 +923,64 @@ TEST_CASE("Low-power TCP batches handle a full-size DNS frame, cancellation and 
     io.run();
 }
 
+TEST_CASE("Low-CPU TCP DNS delivers complete replies before a split prefix or payload")
+{
+    using namespace pace::dns;
+    pace::io_context io(pace::io_backend::automatic, pace::resource_profile::low_cpu);
+    pace::tcp::listener listener(io, {"127.0.0.1", 0});
+    const auto endpoint = listener.local_endpoint();
+    tcp_pipeline pool;
+    constexpr unsigned queries = 70; // More than one dispatch turn.
+    pace::channel<bool> delivered(io, 2);
+    const auto q = wire::encode("batch.test", record_type::a, false);
+    auto lookup = [&]() -> pace::task<void>
+    {
+        const auto reply = co_await pool.exchange(endpoint, q, true, 1s);
+        require(reply.records.size() == 1 && reply.name == q.name, "invalid batched DNS reply");
+        (void)delivered.try_send(true);
+    };
+    auto run = [&]() -> pace::task<void>
+    {
+        co_await pace::with_task_group(
+            {.deadline = pace::deadline::after(5s)},
+            [&](pace::task_group& group) -> pace::task<void>
+            {
+                for (unsigned i = 0; i < queries; ++i)
+                {
+                    (void)group.spawn(lookup());
+                }
+                auto stream = co_await listener.accept();
+                std::string frames;
+                for (unsigned i = 0; i < queries; ++i)
+                {
+                    const auto prefix = text_of(co_await stream.read_exact(2));
+                    const auto packet = text_of(co_await stream.read_exact(get16(prefix, 0)));
+                    std::string name;
+                    unsigned type = 0;
+                    const auto reply = make_reply(packet, name, type);
+                    put16(frames, reply.size());
+                    frames += reply;
+                }
+                // Keep the next frame incomplete until the preceding lookup has actually returned.
+                const auto size = get16(frames, 0) + 2;
+                const auto bytes = pace::as_bytes(frames);
+                co_await stream.write_all(bytes.first(size + 1));
+                (void)co_await delivered.receive();
+                co_await stream.write_all(bytes.subspan(size + 1, size + 5));
+                (void)co_await delivered.receive();
+                co_await stream.write_all(bytes.subspan(2 * size + 6));
+            }
+        );
+        io.stop();
+    };
+    io.spawn(run());
+    io.run();
+}
+
 TEST_CASE("A cancelled queued TCP query releases its ID without sending a frame")
 {
     using namespace pace::dns;
-    for (auto profile : {pace::resource_profile::low_power, pace::resource_profile::balanced})
+    for (auto profile : {pace::resource_profile::low_cpu, pace::resource_profile::balanced})
     {
         CAPTURE(pace::to_string(profile));
         pace::io_context io(pace::io_backend::automatic, profile);

@@ -907,14 +907,21 @@ pace::task<void> adapter_relay(T incoming, T outgoing, pace::tcp::listener& list
 
 TEST_CASE("WebSocket message streams relay binary data in both directions across EOF")
 {
-    pace::run(
-        [](pace::io_context& io) -> pace::task<void>
+    using profile = pace::resource_profile;
+    for (auto selected : {profile::throughput, profile::low_memory, profile::balanced, profile::low_cpu})
+    {
+        CAPTURE(pace::to_string(selected));
+        pace::io_context io(pace::io_backend::automatic, selected);
+        auto relay = [&]() -> pace::task<void>
         {
             auto listener = pace::tcp::listen(io, {"127.0.0.1", 0});
             auto client = co_await pace::tcp::connect(listener.local_endpoint());
             co_await adapter_relay(co_await listener.accept(), std::move(client), listener);
-        }
-    );
+            io.stop();
+        };
+        io.spawn(relay());
+        io.run();
+    }
 }
 
 TEST_CASE("WebSocket adapter keeps fragment tails, skips empty binary messages and sends directional EOF")
@@ -1219,14 +1226,14 @@ TEST_CASE("echoed messages of every size keep their bytes while their storage is
 TEST_CASE("read-ahead preserves bytes across frame and buffer boundaries")
 {
     using profile = pace::resource_profile;
-    for (auto selected : {profile::throughput, profile::low_memory, profile::balanced, profile::low_power})
+    for (auto selected : {profile::throughput, profile::low_memory, profile::balanced, profile::low_cpu})
     {
         CAPTURE(pace::to_string(selected));
         buffered_boundaries(selected);
     }
 }
 
-TEST_CASE("WebSocket resource profiles recycle a large binary echo until the small-frame threshold")
+TEST_CASE("WebSocket resource profiles bound read-ahead and storage retained after a large binary echo")
 {
     using profile = pace::resource_profile;
 
@@ -1240,14 +1247,15 @@ TEST_CASE("WebSocket resource profiles recycle a large binary echo until the sma
          {scenario{profile::throughput, 8192, 16},
           scenario{profile::low_memory, 2048, 1},
           scenario{profile::balanced, 4096, 4},
-          scenario{profile::low_power, 8192, 16}})
+          scenario{profile::low_cpu, 8192, 16}})
     {
         CAPTURE(pace::to_string(selected));
         pace::io_context io(pace::io_backend::automatic, selected);
         pace::tcp::listener listener(io, {"127.0.0.1", 0});
         completion done{io};
-        // Grow the read-ahead, then send a frame one byte above the cutoff (including the 14-byte header
-        // allowance). Exactly shrink_after data frames at the cutoff should retire the large recycled payload.
+        const bool bounded = selected == profile::low_memory;
+        // Only adaptive profiles grow the read-ahead. A frame one byte above the cutoff (allowing for a
+        // 14-byte header) delays their shrink until exactly shrink_after data frames at the cutoff.
         std::vector<std::size_t> sizes{65536, initial - 13};
         sizes.insert(sizes.end(), shrink_after, initial - 14);
         auto server = [&]() -> pace::task<void>
@@ -1258,12 +1266,22 @@ TEST_CASE("WebSocket resource profiles recycle a large binary echo until the sma
             {
                 auto value = co_await socket.receive();
                 require(value && ws_text(*value) == boundary_payload(sizes[i]), "profile changed masked frame");
+                if (i == 0)
+                {
+                    const auto input = ws::detail::buffer_access::input_capacity(socket);
+                    require(bounded ? input == initial : input >= sizes.front(), "unexpected server read-ahead");
+                }
                 const auto capacity = std::get<std::vector<std::byte>>(value->payload).capacity();
+                const bool released = bounded ? i > 0 : i + 1 == sizes.size();
                 require(
-                    i + 1 == sizes.size() ? capacity <= initial : capacity >= sizes.front(),
+                    released ? capacity <= initial : capacity >= sizes.front(),
                     "wrong frame retired the recycled payload"
                 );
                 co_await socket.send(std::move(*value));
+                if (bounded)
+                {
+                    require(ws::detail::buffer_access::output_capacity(socket) <= initial, "server kept a large frame");
+                }
             }
             require(!(co_await socket.receive()), "missing profile close");
             done.finish();
@@ -1275,15 +1293,20 @@ TEST_CASE("WebSocket resource profiles recycle a large binary echo until the sma
             {
                 const auto data = boundary_payload(sizes[i]);
                 co_await socket.pong(); // Control traffic must not count towards the shrink threshold.
-                co_await socket.send_binary(pace::as_bytes(data));
-                const bool trim = selected == profile::low_memory || selected == profile::balanced;
+                co_await socket.send_binary(pace::as_bytes(data), bounded && i == 0 ? 8191 : 0);
+                const bool trim = bounded || (selected == profile::balanced && i + 1 == sizes.size());
                 const auto capacity = ws::detail::buffer_access::output_capacity(socket);
                 require(
-                    trim && i + 1 == sizes.size() ? capacity <= initial : capacity >= sizes.front(),
+                    trim ? capacity <= initial : capacity >= sizes.front(),
                     "wrong frame retired the masked send buffer"
                 );
                 const auto echo = co_await socket.receive();
                 require(echo && ws_text(*echo) == data, "profile changed echoed frame");
+                if (i == 0)
+                {
+                    const auto input = ws::detail::buffer_access::input_capacity(socket);
+                    require(bounded ? input == initial : input >= sizes.front(), "unexpected client read-ahead");
+                }
             }
             require(co_await socket.close_gracefully(1000, {}, 1s), "profile close handshake incomplete");
             done.finish();

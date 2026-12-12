@@ -63,11 +63,13 @@ pace::task<void> measure(pace::io_context& io)
     std::array<std::byte, payload_bytes> received{};
     std::array<std::byte, payload_bytes> echoed{};
     std::vector<std::int64_t> latencies(requests);
+    profile_probe::cost before;
     auto start = timer::now();
     for (std::size_t i = 0; i < connections + requests; ++i)
     {
         if (i == connections)
         {
+            before = profile_probe::cost::sample();
             start = timer::now();
         }
         auto& pair = pairs[i % connections];
@@ -88,6 +90,7 @@ pace::task<void> measure(pace::io_context& io)
         }
     }
     const auto seconds = std::chrono::duration<double>(timer::now() - start).count();
+    const auto cost = before.elapsed();
     std::size_t retained = 0;
     for (const auto& pair : pairs)
     {
@@ -101,7 +104,7 @@ pace::task<void> measure(pace::io_context& io)
               << R"(,"payload_bytes":)" << payload_bytes << R"(,"resident_bytes":)" << resident
               << R"(,"retained_capacity_bytes":)" << retained << R"(,"requests_per_second":)" << requests / seconds
               << R"(,"p50_ns":)" << latencies[(requests - 1) / 2] << R"(,"p99_ns":)"
-              << latencies[(requests * 99 + 99) / 100 - 1] << R"(,"verified":true})" << '\n';
+              << latencies[(requests * 99 + 99) / 100 - 1] << cost << R"(,"verified":true})" << '\n';
     io.stop();
 }
 } // namespace

@@ -35,6 +35,7 @@
 #include <stdexcept>
 #include <string_view>
 #include <system_error>
+#include <type_traits>
 #include <utility>
 
 namespace pace::udp
@@ -622,8 +623,60 @@ task<result<datagram>> socket::receive_from(as_result_t, std::span<std::byte> bu
     return receive_impl<true>(buffer, &info);
 }
 
-template <bool with_result>
-task<result_access::value<with_result, datagram>> socket::receive_impl(std::span<std::byte> buffer, packet_info* info)
+// Default owned reads can share a single spare per worker. The operation owns it during a
+// completion-based receive. A readiness wait has no outstanding kernel access and can give it back.
+struct owned_receive
+{
+    static constexpr std::size_t window = 65536;
+    static inline thread_local std::vector<std::byte> spare;
+    std::vector<std::byte> data;
+    bool pooled;
+
+    owned_receive(std::size_t capacity, const io_context& io)
+        : pooled(capacity == window && pace::detail::limits_for(io.profile()).reuse_udp_window)
+    {
+        if (!pooled)
+        {
+            data.resize(capacity);
+        }
+    }
+
+    task<datagram> read(socket& port)
+    {
+        return pooled ? port.receive_impl<false>(this, nullptr) : port.receive_from(data);
+    }
+
+    std::span<std::byte> acquire()
+    {
+        if (data.empty())
+        {
+            data = std::move(spare);
+            data.resize(window);
+        }
+        return data;
+    }
+
+    void park() noexcept
+    {
+        spare = std::move(data);
+    }
+
+    packet finish(datagram received, const io_context& io)
+    {
+        if (pooled && received.size <= window / 4)
+        {
+            const auto payload = std::span(data).first(received.size);
+            packet result{{payload.begin(), payload.end()}, std::move(received.sender), received.truncated};
+            park();
+            return result;
+        }
+        finish_owned_payload(data, received.size, io);
+        return {std::move(data), std::move(received.sender), received.truncated};
+    }
+};
+
+template <bool with_result, class Buffer>
+task<result_access::value<with_result, datagram>> socket::receive_impl(Buffer storage, packet_info* info)
 {
     if (auto error = net::socket_state(*context_, fd_, true))
     {
@@ -645,9 +698,15 @@ task<result_access::value<with_result, datagram>> socket::receive_impl(std::span
         }
     }
     net::pending_operation guard(receiving_, "another UDP operation is pending in this direction");
-    if (buffer.empty())
+    constexpr bool pooled = std::is_same_v<Buffer, owned_receive*>;
+    std::span<std::byte> buffer;
+    if constexpr (!pooled)
     {
-        throw std::invalid_argument("UDP receive buffer must not be empty");
+        buffer = storage;
+        if (buffer.empty())
+        {
+            throw std::invalid_argument("UDP receive buffer must not be empty");
+        }
     }
     family_selected_ = true;
     for (;;)
@@ -655,6 +714,10 @@ task<result_access::value<with_result, datagram>> socket::receive_impl(std::span
         if (auto error = net::socket_state(*context_, fd_, true))
         {
             co_return result_access::fail<with_result, datagram>(error, "UDP receive_from");
+        }
+        if constexpr (pooled)
+        {
+            buffer = storage->acquire();
         }
         net::socket_address sender;
         bool truncated = false;
@@ -732,6 +795,11 @@ task<result_access::value<with_result, datagram>> socket::receive_impl(std::span
         if (!would_block(error))
         {
             co_return result_access::fail<with_result, datagram>(completion.error, "UDP receive");
+        }
+        if constexpr (pooled)
+        {
+            buffer = {};
+            storage->park();
         }
         if (auto reason = co_await net::socket_wait{*context_, fd_, false})
         {
@@ -1234,16 +1302,15 @@ static task<packet> exchange_datagram(endpoint peer, std::vector<std::byte> requ
     auto& io = this_context();
     socket connection(io, native.family());
     co_await connection.send_to(request, peer);
-    std::vector<std::byte> data(capacity);
+    owned_receive data(capacity, io);
     unsigned skipped = 0;
     for (;;)
     {
-        auto reply = co_await connection.receive_from(data);
+        auto reply = co_await data.read(connection);
         if (reply.sender.address == expected.address && reply.sender.port == expected.port
             && reply.sender.family == expected.family && reply.sender.scope_id == expected.scope_id)
         {
-            finish_owned_payload(data, reply.size, io);
-            co_return packet{std::move(data), std::move(reply.sender), reply.truncated};
+            co_return data.finish(std::move(reply), io);
         }
         if (++skipped == 16)
         {
@@ -1277,13 +1344,9 @@ task<packet> socket::receive(std::size_t capacity)
     {
         throw std::length_error("UDP receive capacity exceeds 64 KiB");
     }
-    packet result;
-    result.data.resize(capacity);
-    auto received = co_await receive_from(result.data);
-    finish_owned_payload(result.data, received.size, context());
-    result.sender = std::move(received.sender);
-    result.truncated = received.truncated;
-    co_return result;
+    owned_receive storage(capacity, context());
+    auto received = co_await storage.read(*this);
+    co_return storage.finish(std::move(received), context());
 }
 
 namespace

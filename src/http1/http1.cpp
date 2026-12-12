@@ -22,7 +22,11 @@
 #include "http1/socket_deadline.hpp"
 #include "http1/upgrade.hpp"
 #include "net/gather_write.hpp"
+#include "net/socket_ops.hpp"
+#include "net/socket_result.hpp"
+#include "runtime/profiling.hpp"
 #include "runtime/resource_limits.hpp"
+#include "runtime/socket_io.hpp"
 #include "tls/protocol_driver.hpp"
 
 #include <algorithm>
@@ -1576,7 +1580,7 @@ private:
 class send_stall;
 
 // One timer per context watches the response writes in flight on it. By default the next tick checks for an empty
-// list so a busy context arms it about once per period. Low power trades rearming for no tick after the last write.
+// list so a busy context arms it about once per period. Low CPU disarms it when the last writer leaves.
 struct stall_ticker
 {
     explicit stall_ticker(io_context& context) noexcept
@@ -1651,6 +1655,20 @@ public:
                 ticker_->arm();
             }
         }
+    }
+
+    // On a readiness backend a short nonblocking TCP write can finish before any timer could fire.
+    bool defer_tcp() const
+    {
+        if (!ticker_ || !ticker_->cancel_when_idle || socket_completion_access::enabled(ticker_->io, false))
+        {
+            return false;
+        }
+        if (linked_)
+        {
+            throw std::logic_error("another TCP write is pending");
+        }
+        return true;
     }
 
     /// A write starts.
@@ -1895,6 +1913,53 @@ task<void> write_watched(Transport& stream, std::string_view head, std::string_v
     }
 }
 
+// Try one short write before linking the writer. On backpressure start the normal timeout before suspending.
+task<void> write_ready(tcp::stream& stream, std::string_view head, std::string_view body, send_stall& stall)
+{
+    if (auto error = net::socket_state(stream.context(), stream.native_handle()))
+    {
+        throw std::system_error(error.code(), "TCP write_all");
+    }
+    if (head.empty() && body.empty())
+    {
+        co_return;
+    }
+    const auto count = profiling::measure(profiling::stage::send, [&] { return send_now(stream, head, body); });
+    if (count == head.size() + body.size())
+    {
+        co_return;
+    }
+    stall.begin();
+    if (!count)
+    {
+        if (auto reason = co_await net::socket_wait{stream.context(), stream.native_handle(), true})
+        {
+            throw std::system_error(reason.code(), "TCP write_all");
+        }
+        if (!stream.is_open())
+        {
+            throw std::system_error(std::make_error_code(std::errc::operation_canceled), "TCP write_all");
+        }
+    }
+    const auto leading = std::min(count, head.size());
+    co_await write_watched(stream, head.substr(leading), body.substr(count - leading), stall);
+}
+
+template <class Transport>
+task<void> start_write(Transport& stream, std::string_view head, std::string_view body, send_stall& stall)
+{
+    const bool small = head.size() + body.size() <= send_stall::step;
+    if constexpr (std::is_same_v<Transport, tcp::stream>)
+    {
+        if (small && stall.defer_tcp())
+        {
+            return write_ready(stream, head, body, stall);
+        }
+    }
+    stall.begin();
+    return small ? write_parts(stream, head, body) : write_watched(stream, head, body, stall);
+}
+
 void validate_options(const server_options& options)
 {
     for (const auto& timeout : {options.header_timeout, options.request_timeout, options.send_timeout})
@@ -1949,17 +2014,9 @@ task<bool> write_response(
         co_await stream.context().yield();
     }
 #endif
-    stall.begin();
     try
     {
-        if (head.size() + body.size() <= send_stall::step)
-        {
-            co_await write_parts(stream, head, body);
-        }
-        else
-        {
-            co_await write_watched(stream, head, body, stall);
-        }
+        co_await start_write(stream, head, body, stall);
     }
     catch (const std::system_error&)
     {
@@ -2316,6 +2373,7 @@ task<bool> serve_stream(
     bool suppress = false;
     bool chunked = false;
     bool finished = false;
+    bool writing = false;
     std::size_t informational = 0;
     header_map trailers;
     auto start = [&](response metadata, std::optional<std::size_t> bytes, bool buffered) -> task<void>
@@ -2349,6 +2407,7 @@ task<bool> serve_stream(
         remaining = bytes ? bytes : bounds.max_streamed_body_bytes;
         suppress = head || metadata.status == 204 || metadata.status == 205 || metadata.status == 304;
         committed = true;
+        net::pending_operation guard(writing, "another HTTP response write is pending");
         stall.begin();
         try
         {
@@ -2415,6 +2474,7 @@ task<bool> serve_stream(
         buffered_response_start{start},
         [&](std::string_view bytes) -> task<void>
         {
+            net::pending_operation guard(writing, "another HTTP response write is pending");
             if (!committed || taken || finished || (remaining && bytes.size() > *remaining))
             {
                 throw std::logic_error("invalid streamed response length");
@@ -2427,7 +2487,10 @@ task<bool> serve_stream(
             {
                 co_return;
             }
-            stall.begin();
+            if (chunked || !std::is_same_v<Transport, tcp::stream>)
+            {
+                stall.begin();
+            }
             try
             {
                 if (chunked)
@@ -2442,16 +2505,17 @@ task<bool> serve_stream(
                         stall.progress();
                     }
                 }
+                else if constexpr (std::is_same_v<Transport, tcp::stream>)
+                {
+                    co_await start_write(stream, bytes, {}, stall);
+                }
+                else if (bytes.size() <= send_stall::step)
+                {
+                    co_await stream.write_all(pace::as_bytes(bytes));
+                }
                 else
                 {
-                    if (bytes.size() <= send_stall::step)
-                    {
-                        co_await stream.write_all(pace::as_bytes(bytes));
-                    }
-                    else
-                    {
-                        co_await write_watched(stream, bytes, {}, stall);
-                    }
+                    co_await write_watched(stream, bytes, {}, stall);
                 }
             }
             catch (const std::system_error&)

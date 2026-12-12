@@ -60,6 +60,7 @@ pace::task<void> measure(pace::io_context& io)
     co_await io.yield();
     const auto resident = profile_probe::resident_bytes(false);
     std::vector<std::int64_t> latency(requests);
+    const auto before = profile_probe::cost::sample();
     const auto start = timer::now();
     for (std::size_t first = 0; first < requests; first += window)
     {
@@ -75,13 +76,16 @@ pace::task<void> measure(pace::io_context& io)
         );
     }
     const auto seconds = std::chrono::duration<double>(timer::now() - start).count();
+    const auto cost = before.elapsed();
     // Cross multiple full reads and HTTP/2 DATA frames on every connection after reuse.
+    const auto bulk_cpu = profile_probe::cost::sample();
     const auto bulk_start = timer::now();
     for (std::size_t i = 0; i < connections; ++i)
     {
         co_await exchange(clients[i], i, bulk_bytes, ignored);
     }
     const auto bulk_seconds = std::chrono::duration<double>(timer::now() - bulk_start).count();
+    const auto bulk_cost = bulk_cpu.elapsed();
     co_await io.yield();
     const auto after_bulk = profile_probe::resident_bytes(false);
     for (auto& client : clients)
@@ -99,7 +103,8 @@ pace::task<void> measure(pace::io_context& io)
               << requests / seconds << R"(,"p50_ns":)" << latency[(requests - 1) / 2] << R"(,"p99_ns":)"
               << latency[(requests * 99 + 99) / 100 - 1] << R"(,"bulk_bytes_per_second":)"
               << (connections * bulk_bytes * 2) / bulk_seconds << R"(,"resident_after_bulk_bytes":)" << after_bulk
-              << R"(,"verified":true})" << '\n';
+              << R"(,"bulk_cpu_ns":)" << bulk_cost.cpu_ns << R"(,"bulk_payload_bytes":)" << connections * bulk_bytes * 2
+              << cost << R"(,"verified":true})" << '\n';
     io.stop();
 }
 } // namespace
