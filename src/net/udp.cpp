@@ -14,6 +14,7 @@
 #include "net/udp_message.hpp"
 #include "runtime/owned_wait.hpp"
 #include "runtime/reactor_signal.hpp"
+#include "runtime/resource_limits.hpp"
 #include "runtime/socket_io.hpp"
 
 #if defined(_WIN32)
@@ -80,6 +81,18 @@ void check(io_context& context, native_socket_type fd, bool asynchronous = false
     if (auto error = net::socket_state(context, fd, asynchronous))
     {
         throw std::system_error(error);
+    }
+}
+
+// Keep the full receive window until the socket reports truncation and the exchange accepts the sender.
+// A queued small reply would otherwise retain the default 64 KiB. Avoid a second allocation for close fits.
+void finish_owned_payload(std::vector<std::byte>& data, std::size_t size, const io_context& io)
+{
+    data.resize(size);
+    if (data.capacity() >= 4096 && size <= data.capacity() / 4
+        && pace::detail::limits_for(io.profile()).compact_udp_payloads)
+    {
+        data.shrink_to_fit();
     }
 }
 
@@ -1225,7 +1238,7 @@ static task<packet> exchange_datagram(endpoint peer, std::vector<std::byte> requ
         if (reply.sender.address == expected.address && reply.sender.port == expected.port
             && reply.sender.family == expected.family && reply.sender.scope_id == expected.scope_id)
         {
-            data.resize(reply.size);
+            finish_owned_payload(data, reply.size, io);
             co_return packet{std::move(data), std::move(reply.sender), reply.truncated};
         }
         if (++skipped == 16)
@@ -1263,7 +1276,7 @@ task<packet> socket::receive(std::size_t capacity)
     packet result;
     result.data.resize(capacity);
     auto received = co_await receive_from(result.data);
-    result.data.resize(received.size);
+    finish_owned_payload(result.data, received.size, context());
     result.sender = std::move(received.sender);
     result.truncated = received.truncated;
     co_return result;

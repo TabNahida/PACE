@@ -1938,9 +1938,9 @@ pace::task<void> run_body(pace::io_context& io, test_body body, bool& completed)
     io.stop();
 }
 
-void run_test(test_body body)
+void run_test(test_body body, pace::resource_profile profile = pace::default_resource_profile())
 {
-    pace::io_context io;
+    pace::io_context io(pace::io_backend::automatic, profile);
     bool completed = false, finished = false;
     std::atomic<bool> timed_out{false};
     std::mutex mutex;
@@ -2790,6 +2790,41 @@ TEST_CASE("HTTP/1 send timeout closes a connection whose client stops reading a 
                 }
             );
         }
+    );
+}
+
+TEST_CASE("HTTP/1 low power rearms after idle and keeps watching other stalled writes")
+{
+    run_test(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            constexpr auto timeout = 200ms;
+            auto fixture = start_admitted_server<pace::tcp::stream>(io, 5s, timeout);
+            pace::http1::connection quick(co_await admitted_connect<pace::tcp::stream>(io, fixture));
+            const auto first = co_await quick.request(message("GET", "/ok"));
+            require(first.body == "/ok", "first short response");
+            co_await io.sleep_for(timeout / 2); // Past the tick that the last writer cancelled.
+
+            auto blocked = co_await admitted_connect<pace::tcp::stream>(io, fixture);
+            const auto started = std::chrono::steady_clock::now();
+            co_await blocked.write_all(pace::as_bytes("GET /stalled HTTP/1.1\r\nHost: localhost\r\n\r\n"));
+            std::string head;
+            co_await read_until(blocked, head, "\r\n\r\n");
+            // Let the large response reach backpressure, then finish another write on the same context.
+            co_await io.sleep_for(timeout / 4);
+            const auto second = co_await quick.request(message("GET", "/ok"));
+            require(second.body == "/ok" && fixture.state->destroyed == 0, "short write ran alongside the large one");
+            while (!fixture.state->destroyed && std::chrono::steady_clock::now() - started < 5s)
+            {
+                co_await io.sleep_for(10ms);
+            }
+            require(std::chrono::steady_clock::now() - started >= timeout, "send timeout fired early");
+            require(
+                fixture.state->destroyed == 1 && fixture.state->produced < stalled_response_bytes,
+                "finishing a short write disabled the stalled writer's timeout"
+            );
+        },
+        pace::resource_profile::low_power
     );
 }
 

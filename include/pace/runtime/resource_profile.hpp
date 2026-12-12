@@ -10,8 +10,8 @@ namespace pace
 enum class resource_profile
 {
     throughput, ///< The default cache and batch sizes.
-    low_memory, ///< Smaller frame cache and Linux QUIC receive batches.
-    low_power,  ///< Avoid waking the poller for work it will see before blocking.
+    low_memory, ///< Smaller caches and receive batches, compact UDP replies and shared HTTP/2 scratch space.
+    low_power,  ///< Avoid redundant inbox notifications and idle HTTP/1 write checks.
 };
 
 /// The default compiled into the linked PACE runtime.

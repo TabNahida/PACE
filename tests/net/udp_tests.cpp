@@ -9,6 +9,7 @@
 #endif
 #include "support/pace_test.hpp"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -24,6 +25,13 @@ using namespace std::chrono_literals;
 
 using pace::test::require;
 
+void check_small_reply(const pace::udp::packet& packet, pace::resource_profile profile)
+{
+    require(pace::as_string_view(packet.data) == "reply" && !packet.truncated, "owned UDP reply");
+    const bool compact = profile == pace::resource_profile::low_memory;
+    require(compact ? packet.data.capacity() < 4096 : packet.data.capacity() >= 65536, "owned UDP reply capacity");
+}
+
 pace::task<void> owned_packets(pace::io_context& io)
 {
     auto receiver = pace::udp::bind({"127.0.0.1", 0});
@@ -38,10 +46,21 @@ pace::task<void> owned_packets(pace::io_context& io)
         "owned UDP packet/source"
     );
     co_await receiver.send(pace::as_bytes("reply"), packet.sender);
-    require(pace::as_string_view((co_await sender.receive()).data) == "reply", "owned UDP reply");
+    check_small_reply(co_await sender.receive(), io.profile());
     co_await sender.send(pace::as_bytes(""), receiver.local_endpoint());
     auto empty = co_await receiver.receive();
     require(empty.data.empty() && !empty.truncated, "empty UDP packet is not EOF");
+    if (io.profile() == pace::resource_profile::low_memory)
+    {
+        require(empty.data.capacity() < 4096, "empty UDP packet retained a full receive window");
+    }
+    const std::array<std::byte, 3072> payload{};
+    co_await sender.send_to(payload, receiver.local_endpoint());
+    auto large = co_await receiver.receive(4096);
+    require(
+        std::ranges::equal(large.data, payload) && !large.truncated && large.data.capacity() >= 4096,
+        "owned UDP packet that fills most of the receive window should keep its allocation"
+    );
     co_await sender.send(pace::as_bytes("123456"), receiver.local_endpoint());
     auto cut = co_await receiver.receive(3);
     require(pace::as_string_view(cut.data) == "123" && cut.truncated, "owned UDP truncation flag");
@@ -74,11 +93,14 @@ pace::task<void> owned_packets(pace::io_context& io)
 
 pace::task<void> exchange_replies(std::shared_ptr<pace::udp::socket> peer)
 {
-    auto request = co_await peer->receive(16);
-    require(pace::as_string_view(request.data) == "request", "UDP exchange request");
     auto other = pace::udp::bind(peer->context(), {"127.0.0.1", 0});
-    co_await other.send_to(pace::as_bytes("unrelated"), request.sender);
-    co_await peer->send_to(pace::as_bytes("reply"), request.sender);
+    for (unsigned i = 0; i < 2; ++i)
+    {
+        auto request = co_await peer->receive(16);
+        require(pace::as_string_view(request.data) == "request", "UDP exchange request");
+        co_await other.send_to(pace::as_bytes("unrelated"), request.sender);
+        co_await peer->send_to(pace::as_bytes("reply"), request.sender);
+    }
 }
 
 pace::task<void> exchange_filtered(pace::io_context& io)
@@ -92,6 +114,9 @@ pace::task<void> exchange_filtered(pace::io_context& io)
         pace::as_string_view(reply.data) == "rep" && reply.truncated && reply.sender.port == endpoint.port,
         "UDP exchange must preserve source filtering and truncation"
     );
+    auto full = co_await pace::udp::async_exchange(endpoint, pace::as_bytes("request"), {.context = &io});
+    require(full.sender.port == endpoint.port, "owned UDP exchange reply source");
+    check_small_reply(full, io.profile());
     io.stop();
 }
 
@@ -524,16 +549,26 @@ void run(pace::io_context& io)
 
 TEST_CASE("owned UDP sockets send, receive, truncate and cancel")
 {
-    pace::io_context io;
-    io.spawn(owned_packets(io));
-    run(io);
+    using profile = pace::resource_profile;
+    for (const auto selected : {profile::throughput, profile::low_memory, profile::low_power})
+    {
+        CAPTURE(pace::to_string(selected));
+        pace::io_context io({}, selected);
+        io.spawn(owned_packets(io));
+        run(io);
+    }
 }
 
 TEST_CASE("UDP exchange ignores packets from other peers")
 {
-    pace::io_context io;
-    io.spawn(exchange_filtered(io));
-    run(io);
+    using profile = pace::resource_profile;
+    for (const auto selected : {profile::throughput, profile::low_memory, profile::low_power})
+    {
+        CAPTURE(pace::to_string(selected));
+        pace::io_context io({}, selected);
+        io.spawn(exchange_filtered(io));
+        run(io);
+    }
 }
 
 TEST_CASE("UDP IPv4 round trip")

@@ -22,6 +22,7 @@
 #include "http1/socket_deadline.hpp"
 #include "http1/upgrade.hpp"
 #include "net/gather_write.hpp"
+#include "runtime/resource_limits.hpp"
 #include "tls/protocol_driver.hpp"
 
 #include <algorithm>
@@ -1574,12 +1575,13 @@ private:
 
 class send_stall;
 
-// One timer per context watches the response writes in flight on it. It is armed when a write starts while it is
-// not, and stops once it finds none, so a busy context arms it about once per period, whatever its request rate.
+// One timer per context watches the response writes in flight on it. By default the next tick checks for an empty
+// list so a busy context arms it about once per period. Low power trades rearming for no tick after the last write.
 struct stall_ticker
 {
     explicit stall_ticker(io_context& context) noexcept
         : io(context)
+        , cancel_when_idle(pace::detail::limits_for(context.profile()).cancel_idle_http_timers)
     {
     }
 
@@ -1605,6 +1607,7 @@ struct stall_ticker
     void fire();
 
     io_context& io;
+    const bool cancel_when_idle;
     std::weak_ptr<stall_ticker> self;
     send_stall* writers = nullptr;
     // A quarter of the shortest send timeout seen on the context.
@@ -1714,6 +1717,11 @@ private:
         else
         {
             ticker_->writers = next_;
+            if (!next_ && ticker_->cancel_when_idle && ticker_->armed)
+            {
+                ticker_->timer.cancel();
+                ticker_->armed = false;
+            }
         }
         if (next_)
         {

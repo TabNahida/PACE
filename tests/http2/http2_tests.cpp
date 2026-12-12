@@ -150,12 +150,12 @@ pace::task<void> single_get(pace::tcp::endpoint endpoint, completion& done)
     done.arrive();
 }
 
-void roundtrip()
+void roundtrip(pace::resource_profile profile)
 {
     for (bool single : {false, true})
     {
         CAPTURE(single);
-        pace::io_context io;
+        pace::io_context io(pace::io_backend::automatic, profile);
         pace::tcp::listener listener(io, {"127.0.0.1", 0});
         completion done{io};
         io.spawn(server(listener, done));
@@ -1408,7 +1408,12 @@ std::filesystem::path certificates()
 
 TEST_CASE("HTTP/2 batch exchange and single GET round trip")
 {
-    roundtrip();
+    using profile = pace::resource_profile;
+    for (auto selected : {profile::throughput, profile::low_memory, profile::low_power})
+    {
+        CAPTURE(pace::to_string(selected));
+        roundtrip(selected);
+    }
 }
 
 TEST_CASE("HTTP/2 server answers a byte-fragmented independent raw client")

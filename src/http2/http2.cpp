@@ -10,6 +10,7 @@
 #include "http2/serve.hpp"
 #include "net/proxy_protocol.hpp"
 #include "runtime/owned_wait.hpp"
+#include "runtime/resource_limits.hpp"
 #ifdef PACE_HAS_HTTP2
 #include "http2/native.hpp"
 
@@ -21,6 +22,7 @@
 #include <cstring>
 #include <deque>
 #include <map>
+#include <memory>
 #include <set>
 #include <stdexcept>
 #include <type_traits>
@@ -37,11 +39,12 @@ namespace
 class tcp_driver
 {
 public:
-    using read_buffer = std::array<char, std::size_t{64} * 1024>;
+    static constexpr std::size_t read_size = std::size_t{64} * 1024;
     wire::output_batch output;
 
     explicit tcp_driver(tcp::stream& stream)
         : stream_(stream)
+        , share_input_(pace::detail::limits_for(stream.context().profile()).share_http2_read_buffer)
     {
     }
 
@@ -80,20 +83,28 @@ public:
         return true;
     }
 
-    std::optional<std::span<const char>> read(std::span<char> bytes)
+    // The pump consumes the returned span synchronously. Move the spare out while it is in use
+    // so a reentrant read on another connection cannot overwrite bytes still being parsed.
+    std::optional<std::span<const char>> read()
     {
         check();
+        if (!input_)
+        {
+            if (share_input_)
+            {
+                input_ = std::move(spare_input);
+            }
+            if (!input_)
+            {
+                input_ = std::make_unique_for_overwrite<char[]>(read_size);
+            }
+        }
         for (;;)
         {
-            const auto count = ::recv(
-                native_handle(),
-                bytes.data(),
-                static_cast<int>(std::min<std::size_t>(bytes.size(), INT_MAX)),
-                0
-            );
+            const auto count = ::recv(native_handle(), input_.get(), static_cast<int>(read_size), 0);
             if (count >= 0)
             {
-                return bytes.first(static_cast<std::size_t>(count));
+                return std::span<const char>(input_.get(), static_cast<std::size_t>(count));
             }
             if (would_block())
             {
@@ -103,6 +114,14 @@ public:
             {
                 fail();
             }
+        }
+    }
+
+    void release_input() noexcept
+    {
+        if (share_input_)
+        {
+            spare_input = std::move(input_);
         }
     }
 
@@ -167,6 +186,9 @@ public:
 
 private:
     tcp::stream& stream_;
+    const bool share_input_;
+    std::unique_ptr<char[]> input_;
+    static inline thread_local std::unique_ptr<char[]> spare_input;
     bool blocked_write_ = false;
 
     void check()
@@ -226,7 +248,7 @@ template <class Transport, bool server = false>
 class tunnel_driver
 {
 public:
-    using read_buffer = std::array<char, 0>;
+    static constexpr std::size_t read_size = 0;
 
     static constexpr bool gathered =
         requires(Transport& stream, std::span<const std::string_view> parts) { stream.write_parts(parts); };
@@ -290,13 +312,18 @@ public:
         return false;
     }
 
-    std::optional<std::span<const char>> read(std::span<char>)
+    std::optional<std::span<const char>> read()
     {
         if (!plain_ && !reader_.active)
         {
             submit(reader_, read_input());
         }
         return std::exchange(plain_, std::nullopt);
+    }
+
+    void release_input() noexcept
+    {
+        // The transport owns the view until the next read.
     }
 
     std::size_t write(std::size_t offset)
@@ -1525,7 +1552,6 @@ struct pump
 {
     session& state;
     Driver& driver;
-    Driver::read_buffer input{};
     decltype(Driver::output)& output;
     std::size_t offset = 0;
     // Output bytes the transport has taken.
@@ -1565,7 +1591,7 @@ struct pump
         {
             for (unsigned attempt = 0; attempt < 4; ++attempt)
             {
-                const auto count = driver.read(input);
+                const auto count = driver.read();
                 if (!count)
                 {
                     break;
@@ -1577,12 +1603,13 @@ struct pump
                 }
                 state.receive(*count);
                 progress = true;
-                if (count->size() < input.size() || state.protocol_failure() != wire::no_error
+                if (count->size() < Driver::read_size || state.protocol_failure() != wire::no_error
                     || !state.engine.want_read())
                 {
                     break;
                 }
             }
+            driver.release_input();
         }
         return progress;
     }
