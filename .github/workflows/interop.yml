@@ -206,6 +206,8 @@ jobs:
           xmake build -P . -y pace_http2_client
           sudo apt-get update && sudo apt-get install -y nghttp2-client nghttp2-proxy
           CGO_ENABLED=0 go build -o build/http2-interop/go-peer tests/interop/go_http2_peer.go
+          # Keep image download time out of the five-second listener readiness check.
+          docker pull nginx:1.28.0
           docker build -f tests/interop/http2/Dockerfile.h2o -t pace-h2o-peer tests/interop/http2
       - name: Verify HTTP/2 requests in both roles
         run: |
