@@ -1,6 +1,13 @@
 # Changelog
 
-## Unreleased
+## 1.1.0-rc.1 — 2026-12-12
+
+This first release candidate for 1.1 adds WebTransport over HTTP/3, CONNECT-IP, an HTTP/1 forward proxy and
+multi-worker QUIC listeners. Applications can supply their own streams and datagram transports to HTTP, DNS and
+proxy clients, or take over a QUIC connection after an HTTP/3 exchange. TLS 1.3 gains post-handshake client
+authentication, and the crypto module adds ML-DSA-65 and an OpenSSL 4 build option. When upgrading from 1.0,
+review the three changes marked **Behaviour change** below for HTTP/3 worker selection, TLS ticket lifetimes
+and QUIC retransmission limits.
 
 - QUIC clients can move to another route without path validation, as Hysteria 2 port hopping does against quic-go
   servers running with `DisablePathManager`, which never answer PATH_CHALLENGE (#58).
@@ -75,7 +82,9 @@
   afterwards; the `handed_off_connection` then refers to it. Destroying a `handed_off_connection` no longer resets
   HTTP/3's control and QPACK streams, which made the peer close the connection. Fixed: QUIC DATAGRAMs that arrived while
   a handoff completed (the peer's first ones after the switch) were read as HTTP Datagrams and lost; the handoff calls
-  now leave DATAGRAMs in the connection's queue, and HTTP/3 reads DATAGRAMs as HTTP Datagrams only once both ends have
+  now leave DATAGRAMs in the connection's queue and omit `SETTINGS_H3_DATAGRAM` so the peer's HTTP/3 layer also
+  leaves them to the application (#54). Before a switch, datagram tunnels on `serve_until_handoff` use capsules.
+  On ordinary connections HTTP/3 reads DATAGRAMs as HTTP Datagrams only once both ends have
   sent `SETTINGS_H3_DATAGRAM` (they wait for the peer's SETTINGS and are dropped when those do not offer HTTP
   Datagrams). A `serve_for_handoff` whose response stream the peer reset or stopped before acknowledging it no longer
   hands the connection off.

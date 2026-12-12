@@ -11,13 +11,13 @@
 /// Major version: incompatible API changes.
 #define PACE_VERSION_MAJOR 1 // NOLINT(modernize-macro-to-enum): usable in #if
 /// Minor version: compatible additions.
-#define PACE_VERSION_MINOR 0 // NOLINT(modernize-macro-to-enum): usable in #if
+#define PACE_VERSION_MINOR 1 // NOLINT(modernize-macro-to-enum): usable in #if
 /// Patch version: compatible fixes.
 #define PACE_VERSION_PATCH 0 // NOLINT(modernize-macro-to-enum): usable in #if
 /// Pre-release label without its leading '-', such as "beta.3"; "" for a final release.
-#define PACE_VERSION_PRERELEASE ""
+#define PACE_VERSION_PRERELEASE "rc.1"
 /// The full version, "MAJOR.MINOR.PATCH" followed by "-PRERELEASE" when there is a label.
-#define PACE_VERSION_STRING "1.0.0"
+#define PACE_VERSION_STRING "1.1.0-rc.1"
 /// MAJOR * 1000000 + MINOR * 1000 + PATCH, for `#if PACE_VERSION_NUMBER >= ...`. The pre-release label is not part
 /// of it: 1.0.0-beta.3 and 1.0.0 have the same number.
 #define PACE_VERSION_NUMBER (PACE_VERSION_MAJOR * 1000000 + PACE_VERSION_MINOR * 1000 + PACE_VERSION_PATCH)
