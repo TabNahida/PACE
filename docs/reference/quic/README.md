@@ -116,12 +116,20 @@ the UDP payload or return false to discard it.
 
 Connections negotiate RFC 9221 DATAGRAM in each direction. Before connecting or listening,
 `transport_options::max_datagram_frame_size` sets the receive limit including framing (default 65,527 bytes,
-zero disables reception). After connecting, `max_datagram_size()` returns the send payload budget, or zero when the
-peer did not offer DATAGRAM. `send_datagram(bytes)` queues one message and `co_await receive_datagram()` returns one
+zero disables reception). After connecting, `max_datagram_size()` returns the send payload budget. By default it is
+zero if the peer did not offer DATAGRAM. `send_datagram(bytes)` queues one message and `co_await receive_datagram()` returns one
 owned message. The sender applies congestion control and pacing. Loss is final. Each queue holds up to 128 messages.
 A full receive queue drops new arrivals. `send_datagram` throws `std::system_error` with `message_size` above
-`max_datagram_size()`, `no_buffer_space` when the send queue is full, and `operation_not_supported` when the peer did
-not offer DATAGRAM. `receive_datagram()` throws `operation_not_supported` when this endpoint disabled reception.
+`max_datagram_size()`, `no_buffer_space` when the send queue is full, and `operation_not_supported` without a positive
+advertised or assumed limit. `receive_datagram()` throws `operation_not_supported` when this endpoint disabled reception.
+
+For a peer known to accept QUIC DATAGRAMs despite omitting `max_datagram_frame_size`, set
+`options.assume_peer_max_datagram_frame_size = 1200;` before creating the listener or connection (since 1.1.1).
+This compatibility option defaults to zero (off). It takes effect only after receiving the peer's transport
+parameters and only when that field is absent. An explicit value, even zero, always wins. A 1200-byte frame
+allows at most 1199 payload bytes. The current path MTU may reduce that further, so check `max_datagram_size()`
+before sending. This option leaves the receive limit and HTTP Datagram negotiation unchanged. Use it only with
+known peers since an endpoint that cannot accept these frames may close the connection.
 
 `connection::statistics()` returns RTTs, congestion window and bytes in flight, pacing rate in bytes
 per second, sent and authenticated received protected packet and byte counts, and packets declared lost.
@@ -773,6 +781,8 @@ struct transport_options
     std::optional<std::chrono::microseconds> min_ack_delay = std::chrono::milliseconds(1);
     bool request_ack_frequency = false;
     std::optional<std::chrono::milliseconds> keep_alive{};
+    // Added in 1.1.1.
+    std::size_t assume_peer_max_datagram_frame_size = 0;
 };
 ```
 
@@ -800,6 +810,7 @@ An aggregate: set the fields with designated initializers, in this order, or ass
 | `min_ack_delay` | `std::optional<std::chrono::microseconds>` | 1 ms | Advertised `min_ack_delay`: the peer may then ask this endpoint to acknowledge more or less often. Empty: not advertised, and ACK_FREQUENCY or IMMEDIATE_ACK from the peer is a `PROTOCOL_VIOLATION`. Positive and at most 25 ms |
 | `request_ack_frequency` | `bool` | `false` | Ask a peer that advertised `min_ack_delay` to acknowledge less often while the congestion window holds many packets; see [Acknowledgement frequency](#acknowledgement-frequency) |
 | `keep_alive` | `std::optional<std::chrono::milliseconds>` | empty: no keep-alive | Once the handshake completes, send a PING whenever nothing has arrived from the peer for this long, so that an idle connection stays open and the NAT binding of its active path stays fresh (other multipath paths get none). An unanswered PING is followed by no other until a packet arrives (probe timeouts retransmit it), so the idle timeout still closes a connection whose peer has gone. With an idle timeout (the shorter of both ends'), PINGs go at least every half of it. Positive and at most a year |
+| `assume_peer_max_datagram_frame_size` | `std::size_t` | 0 | Outgoing frame limit including framing if the peer omits the parameter. 0 disables the assumption. At most 65527 |
 
 ```cpp
 using namespace std::chrono_literals;
@@ -1530,7 +1541,7 @@ The stream helpers of [`<pace/net/stream_io.hpp>`](../net/README.md#functions) (
 | Connection, listener or context closed or stopped; cancellation | `std::system_error` with `std::errc::operation_canceled` |
 | Peer closed the connection, idle timeout | `std::system_error` with `std::errc::connection_aborted` |
 | TLS or QUIC failure: untrusted or mismatched certificate, no common ALPN, a protocol violation, or a path that cannot carry a 1,200-byte datagram | `std::system_error` with `std::errc::protocol_error` |
-| DATAGRAM not negotiated, multipath not negotiated, migration disabled by the peer, a second socket on an injected port | `std::system_error` with `std::errc::operation_not_supported` |
+| DATAGRAM sending or reception disabled, multipath not negotiated, migration disabled by the peer, a second socket on an injected port | `std::system_error` with `std::errc::operation_not_supported` |
 | DATAGRAM above `max_datagram_size()` | `std::system_error` with `std::errc::message_size` |
 | DATAGRAM send queue full | `std::system_error` with `std::errc::no_buffer_space` |
 | Path rejected by the path policy | `std::system_error` with `std::errc::permission_denied` |

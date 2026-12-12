@@ -36,7 +36,7 @@ target("app")
 | `uring` | `false` | Linux io_uring socket backend |
 | `modules` | `false` | C++ named modules |
 | `profiling` | `false` | Intrusive per-thread stage timings |
-| `cxxstandard` | `"cxx20"` | `"cxx20"`, `"cxx23"` or `"cxxlatest"`; build PACE with the standard your application uses |
+| `cxxstandard` | `"cxx20"` | Optional language mode for compiling PACE itself. Accepts `"cxx20"`, `"cxx23"` or `"cxxlatest"` |
 
 `add_packages("pace")` supplies the include path, the `PACE_HAS_<MODULE>` definitions, the libraries in link order
 and the system libraries. The package installs one static library per enabled module (`libpace_http1.a` and so
@@ -48,6 +48,22 @@ gets every release first and also serves the pre-releases; add it with
 recipe on Linux, macOS and Windows, and links a consumer for Android and iOS. A cross build selects the
 platform as usual, for example `xmake f -p android --ndk=<path> --ndk_sdkver=30` or `xmake f -p iphoneos`; the
 recipe supports Android and iOS from 1.0.0-beta.3 on.
+
+### Choosing the C++ standard
+
+PACE headers require C++20 or newer. Most applications can omit `cxxstandard`. In Xmake 3.1,
+`set_languages("cxx23")` selects the application's language mode. It does not set the independent
+`cxxstandard` option of an installed dependency. For example, a C++23 application can include the headers
+and link the default C++20 package with a compatible toolchain.
+
+For named modules or to compile inline functions and templates in the same language mode throughout,
+share one value. Xmake caches the explicitly configured C++23 package separately.
+
+```lua
+local std = "cxx23"
+set_languages(std)
+add_requires("pace", {configs = {cxxstandard = std}})
+```
 
 The rest of this page covers building PACE from a source checkout: working on PACE, its tests, examples and
 benchmarks.

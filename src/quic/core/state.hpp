@@ -126,7 +126,7 @@ struct configuration
     role mode;
     std::vector<std::uint32_t> versions;
     std::uint32_t initial_version;
-    std::size_t datagram_limit;
+    std::size_t datagram_limit, assumed_peer_datagram_limit;
     std::uint64_t initial_bidi_streams = 64, initial_uni_streams = 64;
     // Receive windows: their initial sizes, which also bound the send buffers, and how far auto-tuning grows them.
     std::uint64_t connection_window = std::uint64_t{4} * 1024 * 1024, stream_window = std::uint64_t{256} * 1024,
@@ -1280,6 +1280,12 @@ struct connection_state
     }
 
     std::size_t largest_send_mtu() const;
+
+    std::uint64_t peer_datagram_limit() const noexcept
+    {
+        // Keep the assumption out of 0-RTT, saved transport parameters and HTTP/3 negotiation.
+        return remote.max_datagram_frame_size.value_or(parameters_set ? owner->config->assumed_peer_datagram_limit : 0);
+    }
 
     std::size_t pending_packet_size(kind, const item&) const;
     std::size_t initial_payload_limit() const;

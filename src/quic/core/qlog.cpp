@@ -760,7 +760,7 @@ void qlog_trace::parameters(const wire::parameters& p, bool local)
     d.number("max_ack_delay", p.ack_delay);
     d.number("ack_delay_exponent", p.ack_exponent);
     d.number("active_connection_id_limit", p.cid_limit);
-    d.number("max_datagram_frame_size", p.max_datagram_frame_size);
+    d.number("max_datagram_frame_size", p.max_datagram_frame_size.value_or(0));
     if (ack_frequency_schema_ && p.min_ack_delay)
     {
         d.field("min_ack_delay", milliseconds(micros(*p.min_ack_delay)));

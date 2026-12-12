@@ -1,4 +1,4 @@
-<!-- source-hash: d753b3916b9b -->
+<!-- source-hash: dfb7b6470d9e -->
 # 持续集成与架构覆盖
 
 [English](ci.md) · [参与贡献](README.zh.md)
@@ -9,8 +9,7 @@ PACE 的 CI 把原生执行、模拟执行和针对外部 SDK 的编译区分开
 
 ## 工作流
 
-工作流位于 `.github/workflows/`。除测量类工作流外，其余工作流都会在推送到 `main` 和提交 pull request 时运行，
-也可以手动启动。
+工作流位于 `.github/workflows/`。下表列出主要触发方式。QUIC 分组对照需要手动启动。
 
 | 工作流 | 文件 | 检查内容 |
 |---|---|---|
@@ -23,7 +22,9 @@ PACE 的 CI 把原生执行、模拟执行和针对外部 SDK 的编译区分开
 | 文档 | `docs.yml` | 检查译文、结构、链接、参考覆盖面与 README 配图；用 `mkdocs build --strict` 构建站点，启用 GitHub Pages 后从 `main` 发布 |
 | 模糊测试 | `fuzz.yml` | 对协议解析器运行 libFuzzer；在 Linux、macOS 和 Windows 上回放种子语料 |
 | 互通测试 | `interop.yml` | curl、`openssl s_client` 和 h2spec 对接 PACE 服务端；BoGo 与 tlsfuzzer TLS 一致性测试 |
-| QUIC 互通矩阵 | `quic-interop.yml` | 手动运行 22 个上游用例，对五个固定版本的对端分别执行客户端和服务端测试。每组归档 runner JSON 和用例日志。 |
+| QUIC 互通矩阵 | `quic-interop.yml` | 推送到 main 和 PR 跑 6 项 HTTP/3 互通。手动运行覆盖 220 项，结果见任务摘要 |
+| QUIC 分组对照 | `quic-interop-controls.yml` | 手动运行，交叉验证连接迁移、重绑定和 0-RTT 的判定 |
+| 包安装 | `package.yml` | 验证默认 C++20 包、使用默认包的 C++23 应用、显式 C++23 构建和命名模块 |
 | 基准基线 | `baseline.yml` | 手动：为某个版本运行全部基准套件，原始结果作为产物上传 |
 | 网络与运行时性能 | `network-performance.yml`、`runtime-performance.yml` | 手动或在测量分支上：在托管 runner 上做配对比较 |
 
@@ -156,6 +157,31 @@ NAT 端口变化、多路径切换和 qlog。
 `interop.yml` 构建启用全部协议的 `pace_interop_server`，并对它运行 `tests/interop/run_interop.py`：基于 HTTP/1.1、
 HTTPS、h2c 和 h2 的 curl，`openssl s_client`，以及 h2spec 2.6.0。h2spec 以严格模式运行。
 `tests/interop/peers.json` 固定了互通对端的版本；curl 的 HTTP/3 对端单独构建 nghttp3，HTTP/2 任务运行 h2load 和 nghttpx。
+
+### QUIC Interop Runner
+
+PACE 在自己的 [GitHub Actions](https://github.com/TabNahida/PACE/actions/workflows/quic-interop.yml)
+中运行[上游 QUIC Interop Runner](https://github.com/quic-interop/quic-interop-runner)。
+`tests/interop/peers.json` 固定 runner 提交、模拟器和对端镜像。每次运行都从被测提交构建 PACE 端点。
+
+- 推送到 `main` 和提交 PR 时，PACE 分别作为客户端和服务端与 quic-go、ngtcp2、quiche 进行 HTTP/3 事务，共 6 项。
+- 手动选择 **Run workflow** 会再加入 MsQuic 和 picoquic，每个方向运行 22 个功能用例，共 220 项。这里不测吞吐量。
+
+任务摘要按用例和对端列出判定。每格左侧是 PACE 客户端，右侧是 PACE 服务端。
+配对任务要求所有用例通过，因此上游判为不支持的用例也会使任务变红。
+报告分开统计失败、不支持和缺少有效数据的用例。失败只能说明该组合没有通过。
+`quic-interop-controls.yml` 用多个对端做交叉对照，结果单独解读，保留配对测试的原始判定。
+
+[2026-12-12 完整矩阵](https://github.com/TabNahida/PACE/blob/main/tests/interop/quic/results/2026-12-12-ci.md)
+附有被测提交和运行链接。可下载各组测试产物，在仓库根目录重建报告。将环境变量换成目标运行的值，
+日常测试使用 `--suite http3`。
+
+```sh
+run=48999104450
+sha=d3995923c2d72e8fb402861890f20286ef0402aa
+gh run download "$run" -R TabNahida/PACE -p 'qir-*-pace-*' -D "build/qir-$run"
+python3 tests/interop/quic/report.py "build/qir-$run" --suite full --revision "$sha" --run "$run" --attempt 1
+```
 
 ### TLS 一致性
 

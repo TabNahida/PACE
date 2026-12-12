@@ -13,6 +13,22 @@
 - Compare CPU time per operation, throughput, p99 latency and resident memory with the
   [resource profile probes](benchmarks/components.md#resource-profiles).
 
+## 1.1.2 — 2026-12-12
+
+PACE 1.1.2 publishes the [QUIC Interop Runner results](tests/interop/quic/results/2026-12-12-ci.md)
+for five peers and adds a per-role matrix to GitHub Actions summaries. Package CI now builds and runs
+C++20 and C++23 applications against the same default C++20 package. The build guide explains when
+to set the optional `cxxstandard` override. The library implementation and public API are unchanged
+from 1.1.1.
+
+## 1.1.1 — 2026-12-12
+
+PACE 1.1.1 adds an opt-in workaround for peers that accept QUIC DATAGRAMs but omit the transport parameter (#59).
+For a known compatible peer, set `quic::transport_options::assume_peer_max_datagram_frame_size` before creating
+the connection or listener. For example, 1200 is a frame limit including framing. Check `max_datagram_size()`
+for the payload that fits the current path. An advertised value, even zero, takes precedence. The default remains
+off. Receive limits, HTTP Datagram negotiation and 0-RTT behavior are unchanged.
+
 ## 1.1.0 — 2026-12-12
 
 PACE 1.1.0 adds WebTransport over HTTP/3, CONNECT-IP, an HTTP/1 forward proxy, multi-worker QUIC listeners

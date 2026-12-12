@@ -201,6 +201,12 @@ struct transport_options
     /// connection whose peer has gone. With an idle timeout (the shorter of both ends'), PINGs are sent at least every
     /// half of it. Empty: no keep-alive. Must be positive and at most a year.
     std::optional<std::chrono::milliseconds> keep_alive{};
+
+    /// Compatibility with peers known to accept QUIC DATAGRAMs without advertising max_datagram_frame_size.
+    /// Only when the peer omits the parameter, assume this outgoing frame limit (including framing) after
+    /// receiving its transport parameters. An explicit peer value, even zero, always wins. At most 65527.
+    /// Zero disables the assumption (default). Does not enable HTTP Datagrams or change the receive limit.
+    std::size_t assume_peer_max_datagram_frame_size = 0;
 };
 
 /// One QUIC stream of a connection. Move-only; the handle keeps its connection's state alive.
@@ -397,10 +403,11 @@ public:
     [[nodiscard]] bool resumed() const noexcept;
     [[nodiscard]] bool ech_accepted() const noexcept;
     [[nodiscard]] bool early_data_accepted() const noexcept;
-    /// Largest sendable DATAGRAM payload, or zero when the peer did not offer DATAGRAM.
+    /// Largest DATAGRAM payload allowed by the current path MTU and the advertised or assumed peer limit.
+    /// Zero if sending is disabled or only an empty payload fits.
     [[nodiscard]] std::size_t max_datagram_size() const;
-    /// Queue one unreliable application message. Throws std::system_error: operation_not_supported when the peer
-    /// did not offer DATAGRAM, message_size above max_datagram_size(), no_buffer_space when 128 are already queued.
+    /// Queue one unreliable application message. Throws std::system_error: operation_not_supported without a
+    /// positive advertised or assumed limit, message_size above max_datagram_size(), no_buffer_space at 128 queued.
     void send_datagram(std::span<const std::byte> data);
     /// Waits for the next DATAGRAM payload. Throws std::system_error(operation_not_supported) when
     /// transport_options::max_datagram_frame_size is 0.

@@ -1,4 +1,4 @@
-<!-- source-hash: d44f90ee6b1c -->
+<!-- source-hash: ab37a155b70d -->
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/banner-dark.svg">
@@ -117,6 +117,24 @@ TLS 1.2/1.3、QUIC、HTTP/2、HTTP/3 和 DNS 都由 PACE 实现；OpenSSL 或 AW
 TCP 和 QUIC 共用 `tls::config`。QUIC 与 HTTP/3 在所有平台上都使用 PACE 自研的 QUIC 实现。公开 API 在 1.x 中保持稳定，详见
 [平台支持](docs/reference/platform-support.zh.md)。
 
+## QUIC 互通测试
+
+PACE 在 GitHub Actions 中运行 [QUIC Interop Runner](https://github.com/quic-interop/quic-interop-runner)。
+[2026-12-12 完整测试](https://github.com/TabNahida/PACE/actions/runs/48999104450)
+共 220 项，**196 项通过**，7 项失败，Runner 将 17 项判为不支持。
+
+| 对端 | PACE 客户端通过 | PACE 服务端通过 | 双向合计失败 | 双向合计不支持 |
+|:--|--:|--:|--:|--:|
+| quic-go | 19/22 | 19/22 | 1 | 5 |
+| ngtcp2 | 21/22 | 22/22 | 1 | 0 |
+| quiche | 17/22 | 17/22 | 3 | 7 |
+| msquic | 19/22 | 18/22 | 2 | 5 |
+| picoquic | 22/22 | 22/22 | 0 | 0 |
+
+[完整矩阵与分组对照](tests/interop/quic/results/2026-12-12-ci.md) ·
+[日常 CI](https://github.com/TabNahida/PACE/actions/workflows/quic-interop.yml?query=event%3Apush)
+覆盖与 quic-go、ngtcp2、quiche 的 6 项双向 HTTP/3 测试。
+
 ## 安装
 
 需要 [xmake](https://xmake.io/) 和支持 C++20 的编译器；CI 实际测试的编译器与系统见
@@ -138,6 +156,9 @@ target("app")
 xmake f -m release -y
 xmake -y
 ```
+
+PACE 要求 C++20 或更高版本，包默认用 C++20 构建。通过头文件使用 PACE 时，即使用 C++23 编译应用，
+通常也可以省略 `cxxstandard`。详见[选择 C++ 标准](docs/reference/build-options.zh.md#选择-c-标准)。
 
 默认包包含 HTTP/1.1 和 WebSocket，不需要第三方库。启用 HTTP/2 时默认使用 PACE 的引擎。
 启用 TLS、HTTP/3 等功能时，xmake 会获取对应的库依赖。`add_requires("pace 1.0.0", …)` 可固定到某个版本。预发布版本由

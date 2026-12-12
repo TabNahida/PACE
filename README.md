@@ -119,6 +119,24 @@ cryptographic primitives and X.509 verification. TCP and QUIC share `tls::config
 QUIC implementation on every platform. The public API is stable across 1.x. See
 [platform support](docs/reference/platform-support.md).
 
+## QUIC interoperability
+
+PACE runs the [QUIC Interop Runner](https://github.com/quic-interop/quic-interop-runner) in GitHub Actions.
+In the [full run on 2026-12-12](https://github.com/TabNahida/PACE/actions/runs/48999104450),
+**196 of 220 checks passed**, 7 failed and the runner marked 17 unsupported.
+
+| Peer | PACE client passed | PACE server passed | Failed (both roles) | Unsupported (both roles) |
+|:--|--:|--:|--:|--:|
+| quic-go | 19/22 | 19/22 | 1 | 5 |
+| ngtcp2 | 21/22 | 22/22 | 1 | 0 |
+| quiche | 17/22 | 17/22 | 3 | 7 |
+| msquic | 19/22 | 18/22 | 2 | 5 |
+| picoquic | 22/22 | 22/22 | 0 | 0 |
+
+[Full matrix and group controls](tests/interop/quic/results/2026-12-12-ci.md) ·
+[Routine CI](https://github.com/TabNahida/PACE/actions/workflows/quic-interop.yml?query=event%3Apush)
+checks HTTP/3 in both directions with quic-go, ngtcp2 and quiche.
+
 ## Install
 
 You need [xmake](https://xmake.io/) and a C++20 compiler; [platform support](docs/reference/platform-support.md)
@@ -140,6 +158,9 @@ target("app")
 xmake f -m release -y
 xmake -y
 ```
+
+PACE requires C++20 or newer. The package defaults to C++20. Applications using the headers can usually
+omit `cxxstandard` even when the application uses C++23. See [choosing the C++ standard](docs/reference/build-options.md#choosing-the-c-standard).
 
 The default package includes HTTP/1.1 and WebSocket and needs no third-party library. Enabling HTTP/2
 uses PACE's engine by default. xmake fetches library dependencies for features such as TLS and HTTP/3. `add_requires("pace 1.0.0", …)` pins a

@@ -75,6 +75,15 @@ TEST_CASE("native QUIC rejects invalid ACK ranges, frame levels and transport pa
     CHECK(recover_number(255, 0, 1) == 256);
 }
 
+TEST_CASE("QUIC distinguishes an omitted DATAGRAM limit from an explicit zero")
+{
+    const auto omitted = parameters::decode(parameters{}.encode(), false);
+    CHECK_FALSE(omitted.max_datagram_frame_size.has_value());
+    const auto disabled = parameters::decode(pace::test::bytes_of(0x20, 1, 0), false);
+    CHECK(disabled.max_datagram_frame_size == 0);
+    CHECK(parameters::decode(disabled.encode(), false).max_datagram_frame_size == 0);
+}
+
 TEST_CASE("RFC 10069 separates path nonces and bounds transport parameters and frames")
 {
     parameters tp;

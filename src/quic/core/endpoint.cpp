@@ -59,6 +59,7 @@ configuration::configuration(tls::config cfg, role value, const transport_option
           )
       )
     , datagram_limit(options.max_datagram_frame_size)
+    , assumed_peer_datagram_limit(options.assume_peer_max_datagram_frame_size)
     , initial_bidi_streams(options.initial_max_streams_bidi)
     , initial_uni_streams(options.initial_max_streams_uni)
     , connection_window(options.initial_max_data)
@@ -86,7 +87,7 @@ configuration::configuration(tls::config cfg, role value, const transport_option
     {
         throw std::invalid_argument("invalid QUIC version list");
     }
-    if (options.max_datagram_frame_size > 65527)
+    if (datagram_limit > 65527 || assumed_peer_datagram_limit > 65527)
     {
         throw std::invalid_argument("QUIC DATAGRAM limit exceeds the QUIC UDP payload limit");
     }

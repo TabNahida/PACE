@@ -145,7 +145,8 @@ struct parameters
     std::optional<buffer> original, initial, retry, reset;
     std::uint64_t idle{}, max_udp = 65527, max_data{}, bidi_local{}, bidi_remote{}, uni{}, max_bidi{}, max_uni{};
     std::uint64_t ack_exponent = 3, ack_delay = 25, cid_limit = 2;
-    std::uint64_t max_datagram_frame_size{};
+    // An explicit zero rules out a configured fallback for an omitted parameter.
+    std::optional<std::uint64_t> max_datagram_frame_size;
     // draft-ietf-quic-ack-frequency, in microseconds; empty when the endpoint does not support ACK Frequency.
     std::optional<std::uint64_t> min_ack_delay;
     // draft-ietf-quic-reliable-stream-reset: the endpoint accepts RESET_STREAM_AT.
