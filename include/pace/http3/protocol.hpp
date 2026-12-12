@@ -202,6 +202,7 @@ task<void> serve_connection(transport_connection& transport, http::handler handl
 /// connection for application streams. Other responses are returned with an empty handoff.
 /// Both peers must agree on the switch. The client opens application streams after this returns. QUIC DATAGRAMs
 /// that arrive meanwhile are left in the connection's queue for the application.
+/// The handoff does not advertise SETTINGS_H3_DATAGRAM.
 task<std::pair<http::response, std::optional<handed_off_connection>>> exchange_for_handoff(
     transport_connection transport,
     std::string authority,
@@ -228,6 +229,7 @@ task<std::pair<http::response, std::optional<handed_off_connection>>> exchange_f
 /// to the application. A non-2xx response closes the connection and returns nullopt, and so does a response whose
 /// stream the peer resets or stops, or send_timeout resets, before acknowledging it. QUIC DATAGRAMs are left in the
 /// connection's queue for the application.
+/// The handoff does not advertise SETTINGS_H3_DATAGRAM.
 task<std::optional<handed_off_connection>> serve_for_handoff(
     transport_connection transport,
     http::handler handle,
@@ -251,7 +253,8 @@ task<std::optional<handed_off_connection>> serve_for_handoff(
 /// if its stream is reset or stopped first, the connection is closed and the call returns nullopt. The switch takes
 /// effect after the batch of handler results that holds the marked response. Then the server stops reading, except
 /// for the peer's resets and STOP_SENDINGs: request streams the client opens later, and QUIC DATAGRAMs that have not
-/// been read yet, stay in the connection's queues for the application. Requests that are still in progress are
+/// been read yet, stay in the connection's queues for the application. This server omits SETTINGS_H3_DATAGRAM,
+/// so datagram tunnels before the switch use capsules. Requests that are still in progress are
 /// cancelled, their handlers too, and their streams reset with H3_REQUEST_CANCELLED; responses already complete
 /// are still delivered before the call returns, which also waits for the cancelled handlers. No GOAWAY is sent: once
 /// max_requests_per_connection requests have been accepted, the GOAWAY that drains the connection waits until no

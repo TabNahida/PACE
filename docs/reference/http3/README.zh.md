@@ -1,4 +1,4 @@
-<!-- source-hash: c22f42311722 -->
+<!-- source-hash: 70f2f15d9ff4 -->
 # HTTP/3
 
 [English](README.md) · [参考](../README.zh.md)
@@ -267,7 +267,7 @@ task<std::optional<handed_off_connection>> serve_until_handoff(transport_connect
 服务端只在切换响应得到确认后才切换。如果对端先重置或停止了该请求流，或者 `send_timeout` 重置了它，服务端关闭连接并返回
 `std::nullopt`；服务端等待期间虽然不再读取其他内容，仍会观察对端的重置和 STOP_SENDING。
 
-QUIC DATAGRAM 在切换前后都归应用所有。这些调用不承载隧道，因此从不把 DATAGRAM 当作 HTTP Datagram 读取：对端在响应之后立即发送、
+QUIC DATAGRAM 在切换前后都归应用所有。交接接口省略 `SETTINGS_H3_DATAGRAM`，避免对端的 HTTP/3 层读取应用的数据报。对端在响应之后立即发送、
 而调用仍在等待确认或等待其流结束时到达的 DATAGRAM，会留在连接的队列中，供 `handoff->transport().receive_datagram()` 读取。
 
 `serve_until_handoff` 服务同时面向浏览器和应用协议客户端的连接，适用于通过 HTTP/3 认证、并伪装成普通网站的协议（如
@@ -292,9 +292,9 @@ if (handoff)
 }
 ```
 
-切换时服务端停止从连接读取。客户端之后打开的请求流以及尚未读取的 QUIC DATAGRAM 都留在连接的队列中，交给应用。切换之前，
-双方都发送了 `SETTINGS_H3_DATAGRAM` 后 DATAGRAM 才是 HTTP Datagram；它们在队列中等待对端的 SETTINGS，若 SETTINGS 未提供
-HTTP Datagram 则被丢弃。切换在包含被标记响应的那一批处理器结果处理完之后生效：同一批中完成的响应都是普通响应。此时仍在
+切换时服务端停止从连接读取。客户端之后打开的请求流留在连接的队列中，交给应用。与 `serve_for_handoff` 一样，服务端从一开始就将
+QUIC DATAGRAM 留给应用。切换前的数据报隧道在请求流上使用 DATAGRAM Capsule。
+切换在包含被标记响应的那一批处理器结果处理完之后生效：同一批中完成的响应都是普通响应。此时仍在
 进行的请求连同其处理器一起取消，其流以 `H3_REQUEST_CANCELLED` 重置，头部尚未到达的请求流也一样；已经完整的响应会在调用
 返回之前送达。调用还会等待被取消的处理器返回，因此忽略取消的处理器会推迟调用返回。不发送
 GOAWAY：HTTP/3 控制流和 QPACK 流随 `handed_off_connection` 保持打开。请求数上限照常生效，但接受了
@@ -486,8 +486,8 @@ CONNECT 成功后由 DATA 帧承载隧道数据，后续 HEADERS 帧属于协议
 
 `connection::open_datagrams(request)` 打开承载 RFC 9297 HTTP 数据报的扩展 CONNECT。
 在流式处理器中用 `body_writer::accept_datagrams()` 接受隧道。 `datagram_tunnel::send(bytes)` 接受 `std::span<const std::byte>`；`receive()` 以自有的 `std::vector<std::byte>`
-返回下一个数据报，隧道结束时返回 `std::nullopt`。当且仅当 QUIC 连接协商了 DATAGRAM 帧时启用 HTTP 数据报，
-此时连接向对端提供 `SETTINGS_H3_DATAGRAM`。要禁用它，把 `quic::transport_options::max_datagram_frame_size`
+返回下一个数据报，隧道结束时返回 `std::nullopt`。除交接接口外，协商了 DATAGRAM 帧的 QUIC 连接
+向对端提供 `SETTINGS_H3_DATAGRAM`。要禁用它，把 `quic::transport_options::max_datagram_frame_size`
 设为 0，数据报随后以 DATAGRAM Capsule 在请求流上传输。双方都可以在请求流上接收 DATAGRAM Capsule。`max_payload_size()` 已扣除 QUIC DATAGRAM 中
 四分之一流 ID 的长度。CONNECT 响应成功后才开始解析 Capsule。如果扩展要求通告 `Capsule-Protocol`，
 该字段必须是有效的结构化字段布尔真值。解析器忽略格式正确的参数，并分段跳过未知类型的 Capsule。Capsule 格式有误时，

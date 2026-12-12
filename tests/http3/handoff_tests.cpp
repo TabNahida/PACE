@@ -988,3 +988,100 @@ TEST_CASE("serve_until_handoff refuses requests past the limit without charging 
     test.io.spawn(client());
     test.io.run();
 }
+
+namespace
+{
+// Inspect the peer's SETTINGS independently of PACE's HTTP/3 decoder. Keep the other streams open until
+// the control stream arrives, since closing either QPACK stream would close the connection.
+pace::task<bool> offers_http_datagrams(pace::quic::connection& connection)
+{
+    std::vector<pace::quic::stream> streams;
+    for (;;)
+    {
+        auto& control = streams.emplace_back(co_await connection.accept_stream());
+        if (control.id() != 2 && control.id() != 3)
+        {
+            continue;
+        }
+        std::array<std::byte, 256> buffer{};
+        std::size_t used = 0;
+        for (;;)
+        {
+            require(used < buffer.size(), "oversized SETTINGS");
+            const auto count = co_await control.read_some(std::span(buffer).subspan(used));
+            require(count != 0, "incomplete SETTINGS");
+            used += count;
+            auto bytes = pace::as_string_view(std::span(buffer).first(used));
+            std::uint64_t type = 0;
+            pace::http3::wire::frame_header frame;
+            if (!pace::http3::wire::read_varint(bytes, type) || !pace::http3::wire::read_frame_header(bytes, frame)
+                || bytes.size() < frame.length)
+            {
+                continue;
+            }
+            require(type == 0 && frame.type == 4, "control stream starts with SETTINGS");
+            auto settings = bytes.substr(0, frame.length);
+            while (!settings.empty())
+            {
+                std::uint64_t key = 0, value = 0;
+                require(
+                    pace::http3::wire::read_varint(settings, key) && pace::http3::wire::read_varint(settings, value),
+                    "invalid HTTP/3 setting"
+                );
+                if (key == 0x33)
+                {
+                    co_return value == 1;
+                }
+            }
+            co_return false;
+        }
+    }
+}
+} // namespace
+
+TEST_CASE("HTTP/3 handoff reserves QUIC DATAGRAMs for the application in both peers' SETTINGS")
+{
+    for (const std::string_view mode : {"client", "single", "until", "ordinary"})
+    {
+        CAPTURE(mode);
+        fixture test;
+        const bool inspect_client = mode == "client";
+        const bool ordinary = mode == "ordinary";
+        std::optional<bool> offered;
+        auto server = [&]() -> pace::task<void>
+        {
+            auto c = co_await test.listener->accept();
+            if (inspect_client)
+            {
+                offered = co_await offers_http_datagrams(c);
+                test.io.stop();
+            }
+            else if (ordinary)
+            {
+                (void)co_await pace::as_result(pace::http3::serve_connection(c, masquerade));
+            }
+            else
+            {
+                (void)co_await pace::as_result(serve_switch(std::move(c), masquerade, mode == "until"));
+            }
+        };
+        auto client = [&]() -> pace::task<void>
+        {
+            pace::quic::connection c(test.io, test.client);
+            co_await c.connect(test.listener->local_endpoint(), "localhost");
+            if (inspect_client)
+            {
+                (void)co_await pace::as_result(authenticate(c));
+            }
+            else
+            {
+                offered = co_await offers_http_datagrams(c);
+                test.io.stop();
+            }
+        };
+        test.io.spawn(server());
+        test.io.spawn(client());
+        test.io.run();
+        CHECK(offered == ordinary);
+    }
+}

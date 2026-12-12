@@ -190,7 +190,7 @@ struct transport_state
     }
 };
 
-// HTTP Datagrams are enabled exactly when the QUIC connection negotiated DATAGRAM frames.
+// Ordinary HTTP/3 sessions offer HTTP Datagrams when QUIC negotiated DATAGRAM frames.
 template <class Transport>
 bool datagrams_negotiated(Transport& transport)
 {
@@ -3630,9 +3630,9 @@ task<std::pair<http::response, std::vector<quic::stream>>> exchange_switch(
     limits bounds
 )
 {
-    session state(false, bounds, datagrams_negotiated(transport));
-    // The request is not a tunnel, so no QUIC DATAGRAM is an HTTP Datagram: those the server sends right after its
-    // response are the application's.
+    // Offering HTTP Datagrams starts a peer's HTTP/3 reader on the application's QUIC DATAGRAM queue.
+    // Neither end of a handoff should read that queue, even while the response is in flight.
+    session state(false, bounds, false);
     state.read_datagrams = false;
     std::vector<http::request> requests;
     requests.push_back(std::move(outgoing));
@@ -3669,13 +3669,11 @@ task<std::optional<std::vector<quic::stream>>> serve_switch(
     {
         throw std::invalid_argument("HTTP/3 serve_until_handoff does not offer WebTransport");
     }
-    session state(true, bounds, datagrams_negotiated(transport), options.webtransport);
-    if (mode == server_mode::handoff)
-    {
-        // The one request is not a tunnel: QUIC DATAGRAMs are the application's.
-        state.read_datagrams = false;
-    }
-    else
+    // As in exchange_switch, reserve QUIC DATAGRAMs for the application. Before a switch, datagram tunnels
+    // served by serve_until_handoff use capsules on the request stream.
+    session state(true, bounds, false);
+    state.read_datagrams = false;
+    if (mode == server_mode::until_handoff)
     {
         state.idle_timeout = options.idle_timeout;
     }

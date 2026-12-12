@@ -301,9 +301,9 @@ A server switches only once the switching response has been acknowledged. If the
 stream first, or `send_timeout` resets it, the server closes the connection and returns `std::nullopt`; the peer's
 resets and STOP_SENDINGs are still observed while the server waits, although nothing else is read.
 
-QUIC DATAGRAMs belong to the application across the switch. These calls carry no tunnel, so they never read
-DATAGRAMs as HTTP Datagrams: a DATAGRAM the peer sends right after the response, while the call still waits for
-the acknowledgement or for the end of its stream, stays in the connection's queue for
+QUIC DATAGRAMs belong to the application across the switch. The handoff calls omit `SETTINGS_H3_DATAGRAM`
+so the peer's HTTP/3 layer leaves the application's queue alone. A DATAGRAM the peer sends right after the response,
+while the call still waits for the acknowledgement or the end of its stream, stays in the connection's queue for
 `handoff->transport().receive_datagram()`.
 
 `serve_until_handoff` serves a connection that both browsers and the application protocol's clients reach, as a
@@ -330,10 +330,10 @@ if (handoff)
 }
 ```
 
-At the switch the server stops reading from the connection. Request streams the client opens later, and QUIC
-DATAGRAMs not read yet, stay in the connection's queues for the application. Before the switch, DATAGRAMs are HTTP
-Datagrams once both ends sent `SETTINGS_H3_DATAGRAM`; they wait in the queue for the peer's SETTINGS, and are dropped
-when those SETTINGS do not offer HTTP Datagrams. The switch takes effect once the batch of handler results that holds
+At the switch the server stops reading from the connection. Request streams the client opens later stay in the
+connection's queue for the application. Like `serve_for_handoff`, this server reserves QUIC
+DATAGRAMs for the application from the start. Before the switch, datagram tunnels use DATAGRAM capsules on their
+request streams. The switch takes effect once the batch of handler results that holds
 the marked response has been processed: responses completed in the same batch are ordinary ones. Requests still in
 progress then are cancelled with their handlers, and their streams reset with `H3_REQUEST_CANCELLED`, as are request
 streams whose head has not arrived; responses that are already complete are still delivered before the call returns.
@@ -551,8 +551,8 @@ CONNECT-UDP. The tunnel must carry at least 1,200 bytes of UDP payload in each d
 
 `connection::open_datagrams(request)` opens an extended CONNECT that carries RFC 9297 HTTP Datagrams.
 Use `body_writer::accept_datagrams()` in the streaming handler. `datagram_tunnel::send(bytes)` takes a `std::span<const std::byte>`; `receive()` returns the next datagram as an
-owned `std::vector<std::byte>`, or `std::nullopt` at the end of the tunnel. HTTP Datagrams are enabled exactly
-when the QUIC connection negotiated DATAGRAM frames: the connection then offers `SETTINGS_H3_DATAGRAM` to the
+owned `std::vector<std::byte>`, or `std::nullopt` at the end of the tunnel. Outside the handoff calls, a QUIC
+connection that negotiated DATAGRAM frames offers `SETTINGS_H3_DATAGRAM` to the
 peer. To disable them, set `quic::transport_options::max_datagram_frame_size` to 0; datagrams then travel as
 DATAGRAM capsules on the request stream. Both sides can receive DATAGRAM capsules on the stream.
 `max_payload_size()` accounts for the Quarter Stream ID on QUIC DATAGRAM. Capsule parsing starts after
