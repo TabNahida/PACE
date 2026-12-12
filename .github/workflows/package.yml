@@ -89,8 +89,8 @@ jobs:
         if: matrix.id == 'linux-default'
         working-directory: tests/package
         env:
-          PACE_PACKAGE_VERSION: '1.1.2'
-          PACE_PACKAGE_CONFIGS: 'http1=false,http_client=false,websocket=false,http3=true'
+          PACE_PACKAGE_VERSION: '1.2.0'
+          PACE_PACKAGE_CONFIGS: 'http1=false,http_client=false,websocket=false,http3=true,resource_profile=low-cpu'
         run: |
           unset PACE_PACKAGE_SOURCEDIR
           xmake f -P . -c -m release -o build/pinned -y
