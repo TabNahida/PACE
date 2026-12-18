@@ -66,7 +66,20 @@ In shared runs with default ACKs, the first three downloads measured 274.54 → 
 Server packets received in the last three fell from 9,767 to 2,251, including non-ACK traffic.
 The later throughput gains came with higher loaded SRTT. In [separate small-message runs](../../benchmarks/results/quic-pacing-2026-12/short.jsonl)
 with default ACKs, median per-run p99 round-trip time was 30.38 → 29.10 µs.
-These measurements do not cover tauEDGE or sing-box.
+
+### Hysteria 2 loopback downloads
+
+[Six paired rounds](../../benchmarks/results/quic-pacing-2026-12/downstream.jsonl) used tauEDGE 0.1.0-alpha.1
+(`fed8cff`, release, C++23) and sing-box 1.14.8 on the same Mac. We linked the same tauEDGE objects against
+PACE 1.2.1 twice, changing only the QUIC pacing calculation. Each pair alternated which build ran first.
+We restricted tauEDGE's `scripts/bench_download.py` workload to Hysteria 2 with one concurrent download,
+one 8 MiB warmup and ten 64 MiB downloads per connection. Timing starts after SOCKS setup.
+Each row contains ten ordered throughput samples for one connection.
+
+Across 60 downloads per build, median throughput rose from 194.61 to 302.47 MiB/s. The first three downloads
+per connection were similar (290.06 → 291.52 MiB/s). The last three improved in all six pairs, with a pooled
+median of 190.75 → 304.58 MiB/s. These results measure application throughput on loopback. They do not isolate
+the cost of individual UDP system calls or predict performance on a wide-area network.
 
 ## HTTP/3 server throughput
 

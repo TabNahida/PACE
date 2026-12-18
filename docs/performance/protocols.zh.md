@@ -1,4 +1,4 @@
-<!-- source-hash: 1b6397040643 -->
+<!-- source-hash: 956ae40db31a -->
 # HTTP 与 WebSocket 性能调查
 
 [English](protocols.md) · [性能](README.zh.md) · [CI 架构覆盖](../contributing/ci.zh.md)
@@ -57,7 +57,19 @@ HPACK 与 QPACK 共用的 Huffman 解码器以及 TLS、QUIC 保护。报告也�
 共 280 次下载均未记录到丢包。同进程默认设置下，前三次吞吐量为 274.54 → 271.35 MiB/s，
 最后三次服务端收包数为 9,767 → 2,251（包含非 ACK 包）。吞吐收益主要出现在后期，代价是满载平滑 RTT 上升。
 [独立小包测试](../../benchmarks/results/quic-pacing-2026-12/short.jsonl)默认设置下每轮 p99 往返延迟的中位数为
-30.38 → 29.10 µs。尚未用 tauEDGE 和 sing-box 验证下游收益。
+30.38 → 29.10 µs。
+
+### Hysteria 2 回环下载
+
+在同一台 Mac 上用 tauEDGE 0.1.0-alpha.1（`fed8cff`、Release、C++23）和 sing-box 1.14.8
+做了[六轮配对测试](../../benchmarks/results/quic-pacing-2026-12/downstream.jsonl)。
+将同一组 tauEDGE 目标文件分别与 PACE 1.2.1 原版和仅修改 QUIC 发送节奏的版本链接，每轮交换运行顺序。
+采用 tauEDGE 的 `scripts/bench_download.py` 工作负载，只测 Hysteria 2，单并发，SOCKS 握手完成后计时。
+每条连接先预热 8 MiB，再连续下载 10 次，每次 64 MiB。每行依次记录同一连接上的 10 次吞吐量。
+
+每个版本各测 60 次，吞吐量中位数从 194.61 提升至 302.47 MiB/s。每条连接的前三次表现接近
+（290.06 → 291.52 MiB/s）。最后三次在六轮中都有提升，合并后的中位数从 190.75 升至 304.58 MiB/s。
+这些数据反映本机回环上的应用吞吐量，无法单独量化每次 UDP 系统调用的成本，也无法预测广域网表现。
 
 ## HTTP/3 服务端吞吐量
 
