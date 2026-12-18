@@ -1,4 +1,4 @@
-<!-- source-hash: 2eeab509caa4 -->
+<!-- source-hash: 647c93f2246d -->
 # 教程
 
 [English](README.md) · [文档首页](../README.zh.md) · [API 参考](../reference/README.zh.md)
@@ -7,9 +7,9 @@
 
 ## 教程版本
 
-当前教程对应 **1.2.1**。文档站每一章顶部都可切换版本。旧项目请按依赖版本选择对应的发布快照，1.1 的三个正式版共用一套教程。
+当前教程对应 **1.2.2**。文档站每一章顶部都可切换版本。旧项目请按依赖版本选择对应的发布快照，1.1 的三个正式版共用一套教程。
 
-[1.2.0](https://github.com/TabNahida/PACE/blob/v1.2.0/docs/tutorial/README.zh.md) · [1.1.2](https://github.com/TabNahida/PACE/blob/v1.1.2/docs/tutorial/README.zh.md) · [1.0.0](https://github.com/TabNahida/PACE/blob/v1.0.0/docs/tutorial/README.zh.md) · [0.6.1](https://github.com/TabNahida/PACE/blob/v0.6.1/docs/tutorial/README.zh-CN.md)
+[1.2.1](https://github.com/TabNahida/PACE/blob/v1.2.1/docs/tutorial/README.zh.md) · [1.2.0](https://github.com/TabNahida/PACE/blob/v1.2.0/docs/tutorial/README.zh.md) · [1.1.2](https://github.com/TabNahida/PACE/blob/v1.1.2/docs/tutorial/README.zh.md) · [1.0.0](https://github.com/TabNahida/PACE/blob/v1.0.0/docs/tutorial/README.zh.md) · [0.6.1](https://github.com/TabNahida/PACE/blob/v0.6.1/docs/tutorial/README.zh-CN.md)
 
 ## 学习路线
 

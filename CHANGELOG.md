@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.2.2 — 2026-12-18
+
+- Fix sustained QUIC downloads on short-RTT connections. Idle pacing credit now uses the same time
+  resolution as a packet charge. See the [macOS measurements](docs/performance/protocols.md) for
+  throughput, CPU time and the increase in loaded RTT (#61).
+- Use `http1::basic_connection::request_upgrade` on a connected stream, including TLS over
+  `any_stream`. A validated 101 returns an owned tunnel with any read-ahead. Ordinary refusals
+  follow HTTP framing and reuse rules (#63).
+- Allow HTTP/2 bandwidth probes during outbound DATA progress. Idle and queued-control limits remain.
+  Set `max_active_pings_per_window` equal to `max_pings_per_window` for the old strict cap.
+  Rebuild consumers with the updated `http2::limits` layout (#64).
+- Preserve gRPC Trailers-Only responses through the HTTP/2 reverse proxy (#65).
+- Fix MSVC x64 C4737 when compiling the HTTP/1 streaming reverse proxy.
+
 ## 1.2.1 — 2026-12-18
 
 - **Check wildcard listeners before upgrading.** `http::app::listen` and `listen_tls` now accept both IPv4 and
