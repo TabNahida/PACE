@@ -1785,7 +1785,7 @@ std::string h2_frame(unsigned type, unsigned flags, unsigned id, std::string_vie
     return std::string(encoded, sizeof(encoded)).append(payload);
 }
 
-task<unsigned> read_h2_request(tcp::stream& origin)
+task<unsigned> read_h2_request(tcp::stream& origin, bool require_end = false)
 {
     for (;;)
     {
@@ -1799,6 +1799,10 @@ task<unsigned> read_h2_request(tcp::stream& origin)
         }
         if (frame[3] == std::byte{1})
         {
+            if (require_end)
+            {
+                require((frame[4] & std::byte{1}) != std::byte{}, "missing END_STREAM on Trailers-Only HEADERS");
+            }
             co_return static_cast<unsigned char>(frame.back());
         }
     }
@@ -1822,6 +1826,49 @@ task<void> stopped_upload(Stream& downstream)
 } // namespace
 
 #if defined(PACE_HAS_HTTP2)
+TEST_CASE("Gateway preserves gRPC Trailers-Only errors in one HTTP/2 HEADERS block")
+{
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            tcp::listener origin(io, {"127.0.0.1", 0}), edge(io, {"127.0.0.1", 0});
+            h::router backend;
+            backend.get(
+                "/",
+                []
+                {
+                    h::response denied;
+                    denied.content_type = "application/grpc";
+                    denied.headers = {{"grpc-status", "7"}, {"grpc-message", "denied %25 test"}, {"x-denied", "true"}};
+                    return denied;
+                }
+            );
+            g::reverse_proxy proxy("/", {origin_url("h2c", origin.local_endpoint().port)}, {.strip_prefix = false});
+            co_await with_task_group(
+                {.deadline = deadline::after(5s)},
+                [&](task_group& group) -> task<void>
+                {
+                    start(group, [&] { return http2::serve(origin, backend); });
+                    start(group, [&] { return http2::serve(edge, proxy.as_handler()); });
+                    auto peer = co_await tcp::connect(edge.local_endpoint());
+                    const auto request = std::string("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n") + h2_frame(4, 0, 0, {})
+                                         + h2_frame(1, 5, 1, "\x82\x86\x84\x01\x09localhost");
+                    co_await write(peer, request);
+                    require(co_await read_h2_request(peer, true) == 1, "missing response");
+                    http2::connection client(co_await tcp::connect(edge.local_endpoint()), "localhost");
+                    const auto result = co_await client.request(get());
+                    require(
+                        result.header("grpc-status") == "7" && result.header("grpc-message") == "denied %25 test"
+                            && result.header("x-denied") == "true" && result.body.empty(),
+                        "lost gRPC metadata"
+                    );
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
+
 TEST_CASE("Gateway completes a 413 after HTTP/2 NO_ERROR stops an HTTPS upload")
 {
     pace::run(

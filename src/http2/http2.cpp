@@ -1465,8 +1465,12 @@ struct session
             }
             state.sent_header_fields = headers.size();
         }
+        // A handler may have completed an empty response before we serialize its head. Keep
+        // END_STREAM on HEADERS (not an empty DATA frame), notably for gRPC Trailers-Only.
+        const bool headers_only = streaming && !tunnel && state.flow->write_finished && state.flow->output.empty()
+                                  && state.flow->outgoing_trailers.empty();
         wire::body_source body{
-            .provided = !no_body && (streaming || !state.outgoing.empty() || !state.trailers.empty())
+            .provided = !no_body && !headers_only && (streaming || !state.outgoing.empty() || !state.trailers.empty())
         };
         if (!streaming && !state.outgoing.empty())
         {

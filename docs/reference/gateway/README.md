@@ -181,6 +181,9 @@ that cannot be written for the upstream, such as an HTTP/2 target with a space s
 400 (`Invalid request`).
 [RFC 9110 §15.2](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.2)
 
+For a gRPC Trailers-Only error, the HTTP/2 proxy ends the stream on HEADERS so the caller receives the
+original status, message and trailing metadata. Responses with a body still send final trailers separately.
+
 For a buffered reply without trailers, HTTP/1 writes the final head and bodies up to 16 KiB together. For
 larger replies, it writes the head and then sends the body from its existing buffer. If a committed write
 fails, the server closes the connection even when the handler catches the error.
