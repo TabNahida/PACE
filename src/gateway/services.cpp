@@ -2990,6 +2990,52 @@ struct reverse_proxy::implementation
         }
     }
 
+    // Keep the streaming callbacks and timers out of serve's coroutine frame. MSVC x64 can otherwise
+    // fail to emit the tail calls for symmetric transfer (C4737).
+    task<void> stream_http1(
+        worker_state& worker,
+        std::size_t chosen,
+        request& req,
+        body_reader& reader,
+        body_writer& writer,
+        bool& committed,
+        deadline expires,
+        bool upload,
+        bool http1,
+        std::optional<std::size_t> length
+    )
+    {
+        const auto parent = co_await this_task::cancellation();
+        stream_budget budget(options, expires, parent);
+        stream_response
+            duplex{&reader, writer, committed, http1, req.method == "HEAD", options.max_response_bytes, budget};
+        response result{.body = {}, .content_type = {}};
+        http::request_stream streaming;
+        if (upload)
+        {
+            streaming.upload = [&] { return duplex.upload(); };
+            // Multiplexed requests may carry trailers even with a declared length.
+            if (http1 && length)
+            {
+                streaming.content_length = length;
+            }
+            else
+            {
+                req.chunked = true;
+                streaming.trailers = [&] { return duplex.trailers(); };
+            }
+        }
+        streaming.receive = [&](const response& metadata, body_reader& body) { return duplex.receive(metadata, body); };
+        streaming.informational = informational_handler(&writer);
+        auto sending = exchange(result, worker, chosen, req, streaming.informational, nullptr, expires, &streaming);
+        auto bound = task_access::bind(std::move(sending), budget.stop.token());
+        co_await std::move(bound);
+        if (upload && !duplex.upload_complete)
+        {
+            reader.abandon();
+        }
+    }
+
     static task<response> serve(
         const std::shared_ptr<implementation>& self,
         request& req,
@@ -3301,34 +3347,19 @@ struct reverse_proxy::implementation
                 set_http1_framing(req, destination);
                 if (reader && (upload || events))
                 {
-                    stream_budget budget(self->options, expires, parent);
-                    stream_response
-                        duplex{reader, *writer, *committed, http1, head, self->options.max_response_bytes, budget};
-                    http::request_stream streaming;
-                    if (upload)
-                    {
-                        streaming.upload = [&] { return duplex.upload(); };
-                        // Multiplexed requests may carry trailers even with a declared length.
-                        if (http1 && length)
-                        {
-                            streaming.content_length = length;
-                        }
-                        else
-                        {
-                            req.chunked = true;
-                            streaming.trailers = [&] { return duplex.trailers(); };
-                        }
-                    }
-                    streaming.receive = [&](const response& metadata, body_reader& body)
-                    { return duplex.receive(metadata, body); };
-                    streaming.informational = informational;
-                    auto exchange =
-                        self->exchange(result, *worker, chosen, req, informational, nullptr, expires, &streaming);
-                    co_await task_access::bind(std::move(exchange), budget.stop.token());
-                    if (upload && !duplex.upload_complete)
-                    {
-                        reader->abandon();
-                    }
+                    auto sending = self->stream_http1(
+                        *worker,
+                        chosen,
+                        req,
+                        *reader,
+                        *writer,
+                        *committed,
+                        expires,
+                        upload,
+                        http1,
+                        length
+                    );
+                    co_await std::move(sending);
                     co_return response{};
                 }
                 co_await with_deadline(
