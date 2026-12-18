@@ -205,6 +205,14 @@ pace::task<void> download(pace::http1::connection& connection)
 
 ```
 
+## Switch protocols on a custom stream
+
+Since 1.2.2 a gateway can route its own upstream connection and pass the full-duplex stream to
+`http1::basic_connection<any_stream>`. Complete TLS first if needed. Prepare a bodyless HTTP/1.1 request
+with `Host` and `Upgrade`, omitting `Connection`. Call `co_await client.request_upgrade(std::move(req))`.
+If the result contains a `tunnel`, use it for subsequent bytes. Otherwise forward `response` as ordinary HTTP.
+The [HTTP/1 client reference](../reference/http1/client.md) covers WebSocket validation and handshake deadlines.
+
 ## Follow an HTTP/3 advertisement
 
 Build the package with `tls = true` and `http3 = true` alongside HTTP/1 or HTTP/2. Keep the

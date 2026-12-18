@@ -666,6 +666,22 @@
         {
           "name": "pace::http1::server_options",
           "requires": null
+        },
+        {
+          "name": "pace::http1::upgrade_result",
+          "requires": null
+        },
+        {
+          "name": "pace::http1::valid_websocket_key",
+          "requires": null
+        },
+        {
+          "name": "pace::http1::valid_websocket_protocol",
+          "requires": null
+        },
+        {
+          "name": "pace::http1::websocket_accept",
+          "requires": null
         }
       ]
     },

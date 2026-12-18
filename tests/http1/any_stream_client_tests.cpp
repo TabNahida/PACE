@@ -201,6 +201,135 @@ pace::task<layered_stream> dial(const pace::tcp::listener& listener, bool concur
     co_return layered_stream(co_await pace::tcp::connect(listener.local_endpoint()), concurrent);
 }
 
+pace::http::request websocket_offer()
+{
+    auto req = message("GET", "/chat");
+    req.headers.push_back({"Upgrade", "websocket"});
+    req.headers.push_back({"Origin", "https://example.org"});
+    req.headers.push_back({"Cookie", "theme=dark"});
+    req.headers.push_back({"Authorization", "Bearer example"});
+    req.headers.push_back({"Sec-WebSocket-Version", "13"});
+    req.headers.push_back({"Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ=="});
+    req.headers.push_back({"Sec-WebSocket-Protocol", "chat, test"});
+    return req;
+}
+
+constexpr std::string_view switching =
+    "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n"
+    "Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n";
+
+TEST_CASE("HTTP/1 Upgrade validates the selection and hands off read-ahead over any_stream")
+{
+    CHECK(pace::http1::valid_websocket_key("dGhlIHNhbXBsZSBub25jZQ=="));
+    CHECK_FALSE(pace::http1::valid_websocket_key("short"));
+    CHECK(pace::http1::websocket_accept("dGhlIHNhbXBsZSBub25jZQ==") == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");
+    CHECK(pace::http1::valid_websocket_protocol("chat, test", "test"));
+    CHECK_FALSE(pace::http1::valid_websocket_protocol("chat, test", "Test"));
+    CHECK_FALSE(pace::http1::valid_websocket_protocol("chat, ", "chat"));
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            pace::tcp::listener listener(io, {"127.0.0.1", 0});
+            pace::http1::basic_connection<pace::any_stream> client(co_await dial(listener));
+            auto peer = co_await listener.accept();
+            const auto bytes = std::string(switching) + "Sec-WebSocket-Protocol: chat\r\n\r\nfirst";
+            co_await pace::write(peer, bytes);
+            auto opening = client.request_upgrade(websocket_offer());
+            auto result = co_await pace::with_deadline(pace::deadline::after(2s), std::move(opening));
+            require(result.tunnel && result.response.status == 101 && !client.is_open(), "switched connection retired");
+            client.close();
+            auto& tunnel = result.tunnel.value();
+            require(pace::as_string_view(co_await pace::read_exact(tunnel, 5)) == "first", "read-ahead preserved");
+            std::string wire;
+            while (!wire.ends_with("\r\n\r\n"))
+            {
+                std::array<std::byte, 512> chunk{};
+                const auto n = co_await peer.read_some(chunk);
+                require(n && wire.size() < 2048, "expected an Upgrade request");
+                wire.append(pace::as_string_view(std::span(chunk).first(n)));
+            }
+            require(
+                wire.find("Connection: Upgrade") != std::string::npos
+                    && wire.find("Cookie: theme=dark") != std::string::npos
+                    && wire.find("Authorization: Bearer example") != std::string::npos
+                    && wire.find("Origin: https://example.org") != std::string::npos
+                    && wire.find("Sec-WebSocket-Protocol: chat, test") != std::string::npos,
+                "end-to-end fields preserved"
+            );
+            co_await tunnel.write_all(pace::as_bytes("pong"));
+            require(pace::as_string_view(co_await peer.read_exact(4)) == "pong", "tunnel write");
+            tunnel.close();
+        }
+    );
+}
+
+TEST_CASE("HTTP/1 Upgrade keeps normal refusals and closes invalid switches")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            pace::tcp::listener listener(io, {"127.0.0.1", 0});
+            pace::http1::basic_connection<pace::any_stream> client(co_await dial(listener));
+            auto peer = co_await listener.accept();
+            co_await pace::write(peer, "HTTP/1.1 403 Denied\r\nContent-Length: 2\r\n\r\nno");
+            auto refusal = co_await client.request_upgrade(websocket_offer());
+            require(
+                !refusal.tunnel && refusal.response.status == 403 && refusal.response.body == "no" && client.is_open(),
+                "ordinary response and reuse"
+            );
+            const std::array invalid{
+                std::string(switching) + "Sec-WebSocket-Protocol: CHAT\r\n\r\n",
+                std::string(switching) + "Sec-WebSocket-Accept: duplicate\r\n\r\n",
+                std::string(
+                    "HTTP/1.1 101 Switching\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: "
+                    "wrong\r\n\r\n"
+                ),
+                std::string("HTTP/1.1 101 Switching\r\nUpgrade: websocket\r\n\r\n"),
+                std::string("HTTP/1.1 101 Switching\r\nConnection: Upgrade\r\nUpgrade: other\r\n\r\n")
+            };
+            for (const auto& reply : invalid)
+            {
+                pace::http1::basic_connection<pace::any_stream> bad(co_await dial(listener));
+                auto remote = co_await listener.accept();
+                co_await pace::write(remote, reply);
+                try
+                {
+                    (void)co_await bad.request_upgrade(websocket_offer());
+                    throw std::runtime_error("invalid switch accepted");
+                }
+                catch (const pace::http::protocol_error&)
+                {
+                }
+                require(!bad.is_open(), "invalid switch left in pool");
+            }
+        }
+    );
+}
+
+TEST_CASE("HTTP/1 Upgrade timeout closes even a transport ignoring cancellation")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            pace::tcp::listener listener(io, {"127.0.0.1", 0});
+            auto socket = co_await pace::tcp::connect(listener.local_endpoint());
+            auto peer = co_await listener.accept();
+            pace::http1::basic_connection<pace::any_stream> client(deaf_stream(std::move(socket)));
+            bool expired = false;
+            auto opening = client.request_upgrade(websocket_offer());
+            try
+            {
+                (void)co_await pace::with_deadline(pace::deadline::after(50ms), std::move(opening));
+            }
+            catch (const std::system_error& error)
+            {
+                expired = error.code() == std::errc::timed_out;
+            }
+            require(expired && !client.is_open(), "upgrade timeout");
+        }
+    );
+}
+
 TEST_CASE("an HTTP/1 connection runs over any byte stream wrapped in any_stream")
 {
     pace::run(
@@ -432,6 +561,36 @@ pace::task<pace::tls::stream> secure_dial(
     pace::tls::stream secure(std::move(layer), trust, pace::tls::role::client);
     co_await secure.handshake("localhost");
     co_return secure;
+}
+
+pace::task<void> secure_switch(std::shared_ptr<pace::tcp::listener> listener)
+{
+    auto cfg = server_config("http/1.1");
+    pace::tls::stream peer(co_await listener->accept(), *cfg, pace::tls::role::server);
+    co_await peer.handshake();
+    std::array<std::byte, 1024> head{};
+    (void)co_await peer.read_some(head);
+    const auto reply = std::string(switching) + "\r\npayload";
+    co_await peer.write_all(pace::as_bytes(reply));
+}
+
+TEST_CASE("HTTP/1 Upgrade takes ownership of TLS over an application stream")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            auto listener = std::make_shared<pace::tcp::listener>(io, pace::tcp::endpoint{"127.0.0.1", 0});
+            io.spawn(secure_switch(listener));
+            const auto trust = client_config("http/1.1");
+            pace::http1::basic_connection<pace::any_stream> client(co_await secure_dial(*listener, trust));
+            auto reply = co_await client.request_upgrade(websocket_offer());
+            require(reply.tunnel && !client.is_open(), "TLS tunnel handoff");
+            require(
+                pace::as_string_view(co_await pace::read_exact(reply.tunnel.value(), 7)) == "payload",
+                "TLS read-ahead"
+            );
+        }
+    );
 }
 
 TEST_CASE("https runs over a caller's stream by wrapping it in tls::stream, with or without any_stream on top")

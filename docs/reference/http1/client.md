@@ -154,6 +154,25 @@ response carries metadata and an empty body. Concurrent transports cancel a pend
 so upload callbacks should honor task cancellation. Sequential transports finish sending first. Cancellation,
 partial uploads and unread bodies close the connection. An unframed response ends at peer EOF.
 
+### Upgrade a connected stream
+
+Since 1.2.2, `basic_connection::request_upgrade` takes a bodyless HTTP/1.1 request and an optional
+`response_head_handler`. Supply `Host` and one protocol in `Upgrade`. PACE generates `Connection: Upgrade`.
+Use TCP, TLS, a proxy stream or a full-duplex `any_stream`. Complete any TLS handshake first.
+Wrap the task in `with_deadline` to bound only the handshake. Cancellation closes an unfinished exchange.
+
+The returned `http1::upgrade_result` holds `response` and an optional `tunnel`. A refusal follows ordinary
+HTTP response framing and reuse rules. On success, `is_open()` becomes false on the original connection.
+The tunnel owns the stream independently and delivers bytes read alongside the 101 first.
+An invalid 101 closes the connection and throws `http::protocol_error`.
+
+For WebSocket use GET, version 13 and a fresh random key. Origin, Cookie, Authorization and subprotocol
+offers pass through. `http1::valid_websocket_key` checks the key format. `http1::websocket_accept` computes
+the expected response and throws `std::invalid_argument` for a bad key. `http1::valid_websocket_protocol`
+checks a comma-separated offer and a case-sensitive selection. An empty selection means none.
+The exchange checks the accept value and subprotocol automatically. Applications offering extensions
+must validate the negotiated extension parameters.
+
 ### `client_close_policy`, `client_options`
 
 ```cpp

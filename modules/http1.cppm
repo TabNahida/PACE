@@ -52,5 +52,9 @@ using ::pace::http1::serve;
 using ::pace::http1::serve_connection;
 using ::pace::http1::serve_proxy;
 using ::pace::http1::server_options;
+using ::pace::http1::upgrade_result;
+using ::pace::http1::valid_websocket_key;
+using ::pace::http1::valid_websocket_protocol;
+using ::pace::http1::websocket_accept;
 } // namespace pace::http1
 #endif

@@ -28,6 +28,7 @@
 #include "runtime/resource_limits.hpp"
 #include "runtime/socket_io.hpp"
 #include "tls/protocol_driver.hpp"
+#include "websocket/upgrade.hpp"
 
 #include <algorithm>
 #include <array>
@@ -3532,6 +3533,145 @@ task<response> basic_connection<Transport>::request(http::request outgoing, resp
     co_return result;
 }
 
+bool valid_websocket_key(std::string_view key) noexcept
+{
+    return websocket::valid_key(key);
+}
+
+std::string websocket_accept(std::string_view key)
+{
+    if (!valid_websocket_key(key))
+    {
+        throw std::invalid_argument("invalid Sec-WebSocket-Key");
+    }
+    return websocket::accept_key(key);
+}
+
+bool valid_websocket_protocol(std::string_view offered, std::string_view selected) noexcept
+{
+    if (offered.empty())
+    {
+        return selected.empty();
+    }
+    bool found = selected.empty();
+    for (;;)
+    {
+        const auto comma = offered.find(',');
+        const auto token = trim(offered.substr(0, comma));
+        if (!valid_token(token))
+        {
+            return false;
+        }
+        found = found || token == selected;
+        if (comma == std::string_view::npos)
+        {
+            return found;
+        }
+        offered.remove_prefix(comma + 1);
+    }
+}
+
+namespace
+{
+bool single_field(const header_map& fields, std::string_view name)
+{
+    return std::ranges::count_if(fields, [&](const auto& field) { return iequals(field.name, name); }) == 1;
+}
+
+bool valid_upgrade_offer(const request& outgoing)
+{
+    const auto protocol = outgoing.header("Upgrade");
+    const auto slash = protocol.find('/');
+    if ((!outgoing.version.empty() && outgoing.version != "HTTP/1.1") || !outgoing.keep_alive || !outgoing.body.empty()
+        || outgoing.chunked || !outgoing.trailers.empty() || !single_field(outgoing.headers, "Upgrade")
+        || !valid_token(protocol.substr(0, slash))
+        || (slash != std::string_view::npos && !valid_token(protocol.substr(slash + 1))))
+    {
+        return false;
+    }
+    if (!iequals(protocol, "websocket"))
+    {
+        return true;
+    }
+    return outgoing.method == "GET" && single_field(outgoing.headers, "Sec-WebSocket-Key")
+           && valid_websocket_key(outgoing.header("Sec-WebSocket-Key"))
+           && single_field(outgoing.headers, "Sec-WebSocket-Version")
+           && outgoing.header("Sec-WebSocket-Version") == "13"
+           && std::ranges::all_of(
+               outgoing.headers,
+               [](const auto& field)
+               {
+                   return !iequals(field.name, "Sec-WebSocket-Protocol")
+                          || (!field.value.empty() && valid_websocket_protocol(field.value, {}));
+               }
+           );
+}
+
+void validate_switch(const request& outgoing, const response& incoming)
+{
+    bool connection = false;
+    for (const auto& field : incoming.headers)
+    {
+        if (iequals(field.name, "Connection"))
+        {
+            visit_tokens(field.value, [&](auto token) { connection = connection || iequals(token, "upgrade"); });
+        }
+    }
+    const auto protocol = outgoing.header("Upgrade");
+    if (!connection || incoming.close || !single_field(incoming.headers, "Upgrade")
+        || !iequals(incoming.header("Upgrade"), protocol))
+    {
+        throw protocol_error("invalid HTTP/1.1 Upgrade selection");
+    }
+    if (!iequals(protocol, "websocket"))
+    {
+        return;
+    }
+    const auto selected = incoming.header("Sec-WebSocket-Protocol");
+    if (!single_field(incoming.headers, "Sec-WebSocket-Accept")
+        || incoming.header("Sec-WebSocket-Accept") != websocket_accept(outgoing.header("Sec-WebSocket-Key"))
+        || (incoming.headers.find("Sec-WebSocket-Protocol") != incoming.headers.end()
+            && (selected.empty() || !single_field(incoming.headers, "Sec-WebSocket-Protocol")
+                || !std::ranges::any_of(
+                    outgoing.headers,
+                    [&](const auto& field)
+                    {
+                        return iequals(field.name, "Sec-WebSocket-Protocol")
+                               && valid_websocket_protocol(field.value, selected);
+                    }
+                )))
+        || (incoming.headers.find("Sec-WebSocket-Extensions") != incoming.headers.end()
+            && outgoing.header("Sec-WebSocket-Extensions").empty()))
+    {
+        throw protocol_error("invalid WebSocket Upgrade response");
+    }
+}
+} // namespace
+
+template <class Transport>
+task<upgrade_result> basic_connection<Transport>::request_upgrade(
+    http::request outgoing,
+    response_head_handler informational
+)
+{
+    if (!valid_upgrade_offer(outgoing))
+    {
+        throw std::invalid_argument("invalid HTTP/1.1 Upgrade offer");
+    }
+    upgrade_result result;
+    co_await client_access::send_impl(
+        *this,
+        outgoing,
+        result.response,
+        nullptr,
+        informational,
+        nullptr,
+        nullptr,
+        &result.tunnel
+    );
+    co_return result;
+}
+
 template <class Transport>
 task<response> basic_connection<Transport>::request_streamed(http::request outgoing, http::request_stream body)
 {
@@ -3557,7 +3697,8 @@ task<void> client_access::send_impl(
     bool* response_started,
     const response_head_handler& informational,
     forwarded_head* forwarded,
-    http::request_stream* streaming
+    http::request_stream* streaming,
+    std::optional<http::tunnel>* upgrade
 )
 {
     if (io_context::current() != &client.stream_.context())
@@ -3600,7 +3741,12 @@ task<void> client_access::send_impl(
     // A reusable connection has no unread response bytes. Lend its storage to the encoder
     // without exposing a partially encoded invalid request to the next exchange.
     encoded.swap(client.pending_);
-    const auto body = encode_request(outgoing, encoded, false, gather_body<Transport>, forwarded != nullptr, streaming);
+    if (upgrade && sequential)
+    {
+        throw std::invalid_argument("HTTP Upgrade requires a full-duplex stream");
+    }
+    const auto body =
+        encode_request(outgoing, encoded, upgrade != nullptr, gather_body<Transport>, forwarded != nullptr, streaming);
     client.busy_ = true;
 
     struct reset
@@ -3675,7 +3821,7 @@ task<void> client_access::send_impl(
                                client.pending_,
                                client.bounds_,
                                outgoing.method,
-                               false,
+                               upgrade != nullptr,
                                response_started,
                                informational,
                                &client.read_window_,
@@ -3695,6 +3841,16 @@ task<void> client_access::send_impl(
                                informational
                            )
             );
+        }
+        if (upgrade && incoming.status == 101)
+        {
+            caller.throw_if_cancelled();
+            validate_switch(outgoing, incoming);
+            client.reusable_ = false;
+            upgrade->emplace(
+                http::tunnel::own(owned_connection<Transport>(std::move(client.stream_), std::move(client.pending_)))
+            );
+            co_return;
         }
         // A duplex upload holds its encoded head until the sender and reader have both finished.
         if (client.pending_.empty() && encoded.capacity() > client.pending_.capacity()
@@ -3794,7 +3950,8 @@ template task<void> client_access::send_impl(
     bool*,
     const response_head_handler&,
     forwarded_head*,
-    http::request_stream*
+    http::request_stream*,
+    std::optional<http::tunnel>*
 );
 template class basic_connection<any_stream>;
 template task<void> client_access::send_impl(
@@ -3804,7 +3961,8 @@ template task<void> client_access::send_impl(
     bool*,
     const response_head_handler&,
     forwarded_head*,
-    http::request_stream*
+    http::request_stream*,
+    std::optional<http::tunnel>*
 );
 #ifdef PACE_HAS_PROXY
 template class basic_connection<proxy::stream>;
@@ -3815,7 +3973,8 @@ template task<void> client_access::send_impl(
     bool*,
     const response_head_handler&,
     forwarded_head*,
-    http::request_stream*
+    http::request_stream*,
+    std::optional<http::tunnel>*
 );
 #endif
 
@@ -4083,7 +4242,8 @@ template task<void> client_access::send_impl(
     bool*,
     const response_head_handler&,
     forwarded_head*,
-    http::request_stream*
+    http::request_stream*,
+    std::optional<http::tunnel>*
 );
 
 namespace

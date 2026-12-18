@@ -1,4 +1,4 @@
-<!-- source-hash: 4e9fbccd2f3a -->
+<!-- source-hash: 7ac31fe7933b -->
 # 2. 发送 HTTP 请求
 
 [English](02-http-client.md) · [学习路线](README.zh.md) · [上一章：第一个程序](01-install-and-first-program.zh.md)
@@ -184,6 +184,14 @@ pace::task<void> download(pace::http1::connection& connection)
 }
 
 ```
+
+## 在自定义流上切换协议
+
+从 1.2.2 起，网关可以先按自己的路由连接上游，再把支持双向读写的流交给
+`http1::basic_connection<any_stream>`。使用 TLS 时先完成握手。准备一个不带正文的 HTTP/1.1 请求，
+填入 `Host` 和 `Upgrade`，省略 `Connection`。调用 `co_await client.request_upgrade(std::move(req))`。
+结果中有 `tunnel` 时，用它转发后续字节。否则按普通响应处理 `response`。
+[HTTP/1 客户端参考](../reference/http1/client.zh.md)说明了 WebSocket 校验与超时的范围。
 
 ## 使用 HTTP/3 通告
 

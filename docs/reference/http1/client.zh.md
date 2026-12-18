@@ -1,4 +1,4 @@
-<!-- source-hash: 4e3547206651 -->
+<!-- source-hash: 52e3fdf5e28b -->
 # HTTP/1 客户端
 
 [English](client.md) · [HTTP/1](README.zh.md)
@@ -136,6 +136,22 @@ pace::task<unsigned> probe(pace::any_stream stream, bool https, const pace::tls:
 `receive` 收到最终响应头后按需读取，空串表示结束，此时可读取尾字段。返回的响应保留元数据，正文为空。
 并发传输收到提前返回的最终响应头会取消上传，上传回调应响应任务取消。无法并发读写时先发完请求。
 取消、未完成的上传或未读完的响应都会关闭连接。无长度且未分块的响应读到对端关闭为止。
+
+### 在已有连接上升级协议
+
+从 1.2.2 起，`basic_connection::request_upgrade` 接受一个无正文的 HTTP/1.1 请求和可选的
+`response_head_handler`。在 `Host` 和 `Upgrade` 中填写目标和一个协议，库会生成 `Connection: Upgrade`。
+TCP、TLS、代理流和支持并发读写的 `any_stream` 均可使用。已有传输上的 TLS 握手要先完成。
+用 `with_deadline` 包裹这个任务即可单独限制握手时间，取消未完成的交换会关闭连接。
+
+返回的 `http1::upgrade_result` 含 `response` 和可选的 `tunnel`。若对端拒绝升级，按普通 HTTP 响应处理正文及复用。
+成功切换后，原连接的 `is_open()` 为假。隧道独立持有传输，先交付与 101 一起读到的字节。
+非法的 101 会关闭连接并抛出 `http::protocol_error`。
+
+WebSocket 请求使用 GET、版本 13 和新生成的随机密钥。原样传递 Origin、Cookie、Authorization 和子协议列表。
+`http1::valid_websocket_key` 检查密钥格式，`http1::websocket_accept` 计算应答值，密钥无效时抛出
+`std::invalid_argument`。`http1::valid_websocket_protocol` 按大小写匹配逗号分隔的候选列表和选中值，
+选中值为空表示未选择。升级时自动检查应答值和子协议。若主动提供扩展，应用需检查扩展参数。
 
 ### `client_close_policy`, `client_options`
 

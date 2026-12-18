@@ -1,5 +1,6 @@
 #pragma once
 
+#include <pace/http/body.hpp>
 #include <pace/http/datagram.hpp>
 #include <pace/http/router.hpp>
 #include <pace/http/url_calls.hpp>
@@ -188,6 +189,20 @@ inline constexpr bool connection_transport = std::is_same_v<Transport, tcp::stre
                                              || std::is_same_v<Transport, any_stream>;
 } // namespace detail
 
+/// The ordinary HTTP response or the accepted 101 and its independently owned byte stream.
+struct upgrade_result
+{
+    http::response response;
+    std::optional<http::tunnel> tunnel;
+};
+
+/// Recognizes a canonical RFC 6455 nonce (16 bytes encoded as base64).
+[[nodiscard]] bool valid_websocket_key(std::string_view key) noexcept;
+/// The Sec-WebSocket-Accept value for a valid key. Throws std::invalid_argument for a malformed key.
+[[nodiscard]] std::string websocket_accept(std::string_view key);
+/// Check a comma-separated offer and an optional, case-sensitive subprotocol selection (empty means absent).
+[[nodiscard]] bool valid_websocket_protocol(std::string_view offered, std::string_view selected) noexcept;
+
 /// A persistent HTTP/1 client connection: one exchange at a time, on the stream's context. The connection, its stream
 /// and that context must stay alive and unmoved until request() completes. Only the tcp::stream, tls::stream,
 /// proxy::stream and any_stream instantiations exist; another transport is rejected at compile time, and any other
@@ -219,6 +234,11 @@ public:
     task<http::response> request(http::request outgoing);
     /// Invoke the callback for each 1xx head before the final response.
     task<http::response> request(http::request outgoing, http::response_head_handler informational);
+
+    /// Send a bodyless HTTP/1.1 request offering one Upgrade protocol. Supply Host and Upgrade, omit
+    /// Connection. A valid 101 transfers the stream and all read-ahead to the tunnel. A refusal follows
+    /// normal HTTP response and reuse rules. Apply with_deadline to this task to bound only the handshake.
+    task<upgrade_result> request_upgrade(http::request outgoing, http::response_head_handler informational = {});
 
     /// Stream both directions. An unknown upload length uses HTTP/1.1 chunks. Read through the final chunk
     /// in receive to reuse the connection. Keep request(req, {}) bound to the informational overload.
