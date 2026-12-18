@@ -363,6 +363,58 @@ TEST_CASE("HPACK keeps sensitive values out of its table and validates its bound
     CHECK(small.decode(update, 256, 256, 10).error == hpack_error::none);
 }
 
+TEST_CASE("HTTP/2 outbound DATA permits BDP probes but cannot bypass the absolute PING limit")
+{
+    limits bounds;
+    bounds.max_pings_per_window = 1;
+    bounds.max_active_pings_per_window = 2;
+    SUBCASE("progress")
+    {
+        server h2(bounds);
+        const auto ping = frame(wire::ping, 0, 0, "12345678");
+        const auto ack = frame(wire::ping, 1, 0, "12345678");
+        const std::string payload(16384, 'p');
+        for (unsigned i = 0; i < 3; ++i)
+        {
+            const auto id = 1 + 2 * i;
+            h2.receive(frame(wire::headers, 5, id, get_block));
+            h2.engine.submit_response(id, {{":status", "200"}}, {.buffered = payload});
+            REQUIRE(h2.send().ends_with(payload));
+            h2.receive(ping);
+            if (i < 2)
+            {
+                REQUIRE(h2.send() == ack);
+            }
+        }
+        h2.check_goaway(wire::enhance_your_calm);
+    }
+    SUBCASE("zero still forbids probes even after progress")
+    {
+        bounds.max_pings_per_window = 0;
+        server h2(bounds);
+        const std::string payload(16384, 'p');
+        h2.receive(frame(wire::headers, 5, 1, get_block));
+        h2.engine.submit_response(1, {{":status", "200"}}, {.buffered = payload});
+        REQUIRE(h2.send().ends_with(payload));
+        h2.receive(frame(wire::ping, 0, 0, "12345678"));
+        h2.check_goaway(wire::enhance_your_calm);
+    }
+    SUBCASE("progress is not banked for an idle burst")
+    {
+        bounds.max_active_pings_per_window = 256;
+        server h2(bounds);
+        const std::string payload(49152, 'p');
+        h2.receive(frame(wire::headers, 5, 1, get_block));
+        h2.engine.submit_response(1, {{":status", "200"}}, {.buffered = payload});
+        (void)h2.send();
+        const auto ping = frame(wire::ping, 0, 0, "12345678");
+        h2.receive(ping + ping);
+        REQUIRE(h2.send().size() == 2 * ping.size());
+        h2.receive(ping);
+        h2.check_goaway(wire::enhance_your_calm);
+    }
+}
+
 TEST_CASE("HTTP/2 bounds control frames and fragmented header sections")
 {
     limits bounds;

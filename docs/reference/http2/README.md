@@ -180,12 +180,19 @@ An empty timeout sets no limit. A set timeout must be positive; otherwise the ca
 | `connection_receive_window` | 8 MiB | DATA receive credit shared across streams, raised with WINDOW_UPDATE at startup |
 | `max_resets_per_window` | 100 | Received RST_STREAM frames and resets sent for peer errors and request refusals |
 | `max_settings_per_window` | 32 | Received SETTINGS frames, including acknowledgments |
-| `max_pings_per_window` | 32 | Received PING frames, including acknowledgments |
+| `max_pings_per_window` | 32 | PINGs without outbound progress and all PING acknowledgments |
+| `max_active_pings_per_window` | 4,096 | Total PING ceiling during active transfers, at least the ordinary limit |
 | `max_empty_frames_per_window` | 100 | Empty nonfinal DATA frames and unknown empty frames |
-| `abuse_window` | 1 second | The window of the four rate limits above |
+| `abuse_window` | 1 second | Window for the rate limits above |
 | `settings_ack_timeout` | 10 seconds | Time allowed for the peer to acknowledge local SETTINGS |
 | `max_queued_control_frames` | 1,024 | Control replies (PING and SETTINGS acknowledgments) the peer may make the connection queue |
 | `max_queued_output_bytes` | 256 KiB | Serialized output bytes the peer may make the connection queue by not reading |
+
+Since 1.2.2 both clients and servers allow one extra bandwidth probe after at least 16 KiB of outbound
+DATA. Credit does not accumulate. This lets grpc-go estimate bandwidth and delay during large transfers.
+All PINGs still count toward the total ceiling and control replies retain their queue bound. Set both limits
+to the same value for a strict fixed cap. An ordinary limit of zero forbids all PINGs.
+Rebuild applications using `http2::limits` after upgrading.
 
 All limits bound what the connection receives. Stream and handler concurrency must be 1–10,000. Header,
 request, and field-section limits and time intervals must be positive; otherwise the call that receives the

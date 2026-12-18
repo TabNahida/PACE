@@ -1,4 +1,4 @@
-<!-- source-hash: 718e038a0acb -->
+<!-- source-hash: 9990d206ad31 -->
 # HTTP/2
 
 [English](README.md) · [参考](../README.zh.md)
@@ -165,12 +165,17 @@ struct server_options
 | `connection_receive_window` | 8 MiB | 所有流共享的 DATA 接收额度，启动时通过 WINDOW_UPDATE 提高 |
 | `max_resets_per_window` | 100 | 收到的 RST_STREAM，以及因对端错误或请求被拒而发送的重置帧 |
 | `max_settings_per_window` | 32 | 接收的 SETTINGS 帧数，包括确认帧 |
-| `max_pings_per_window` | 32 | 接收的 PING 帧数，包括确认帧 |
+| `max_pings_per_window` | 32 | 无发送进展的 PING 和所有 PING 确认帧 |
+| `max_active_pings_per_window` | 4,096 | 活跃传输中全部 PING 的上限，至少为普通上限 |
 | `max_empty_frames_per_window` | 100 | 空的非终止 DATA 帧和未知类型的空帧 |
-| `abuse_window` | 1 秒 | 以上四项频率上限的时间窗口 |
+| `abuse_window` | 1 秒 | 以上频率上限的时间窗口 |
 | `settings_ack_timeout` | 10 秒 | 等待对端确认本端 SETTINGS 的时限 |
 | `max_queued_control_frames` | 1,024 | 对端可让连接排队的控制应答（PING 和 SETTINGS 确认）数 |
 | `max_queued_output_bytes` | 256 KiB | 对端不读取时可让连接排队的序列化输出字节数 |
+
+从 1.2.2 起，收发双方使用相同的限制。每发送至少 16 KiB DATA，允许对端发一次不计入普通额度的带宽探测，
+额度不累积。这样 grpc-go 在传输大消息时能探测带宽和时延。所有 PING 仍受总量限制，控制应答仍受队列上限限制。
+将两项设为相同的值可恢复固定上限。将普通上限设为 0 会禁止所有 PING。更新后请重新编译使用 `http2::limits` 的程序。
 
 所有上限都约束连接接收的内容。流和 handler 的并发上限必须在 1–10,000 之间。头部、请求、字段块上限以及时间间隔
 必须大于零，否则接收这些上限的调用抛出 `std::invalid_argument`。

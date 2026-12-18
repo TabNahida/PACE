@@ -70,7 +70,7 @@ struct limits
     std::size_t max_resets_per_window = 100;
     /// SETTINGS frames received in each abuse_window.
     std::size_t max_settings_per_window = 32;
-    /// PING frames received in each abuse_window.
+    /// PING frames without outbound DATA progress per abuse_window. Zero rejects every PING.
     std::size_t max_pings_per_window = 32;
     /// Empty DATA and other zero-length frames received in each abuse_window.
     std::size_t max_empty_frames_per_window = 100;
@@ -82,6 +82,9 @@ struct limits
     std::size_t max_queued_control_frames = 1024;
     /// Serialized output bytes the peer may make us queue by not reading.
     std::size_t max_queued_output_bytes = std::size_t{256} * 1024;
+    /// Total PING ceiling during active transfers. At most one probe per 16 KiB of outbound DATA
+    /// bypasses the ordinary budget. Set to max_pings_per_window or below for a single strict limit.
+    std::size_t max_active_pings_per_window = 4096;
 };
 
 /// Behaviour of the one-shot and URL calls. Invalid values throw std::invalid_argument.

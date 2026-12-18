@@ -350,7 +350,8 @@ struct engine_state
     bool peer_goaway = false, local_goaway = false, failed = false, first_frame = true;
     bool peer_connect = false, prioritized = false;
     std::optional<bool> peer_no_priorities;
-    rate reset_rate, settings_rate, ping_rate, empty_rate;
+    rate reset_rate, settings_rate, ping_rate, all_pings, empty_rate;
+    std::uint64_t ping_progress = 0;
     clock::time_point now = clock::now();
     std::optional<clock::time_point> settings_sent;
     std::optional<field_section> section;
@@ -458,6 +459,24 @@ struct engine_state
             return false;
         }
         return true;
+    }
+
+    bool allow_ping(bool ack)
+    {
+        // grpc-go probes the bandwidth-delay product while receiving DATA. Give one probe per
+        // full frame of progress, never bank a burst, and keep counting ACKs against the idle limit.
+        const auto idle_limit = bounds.max_pings_per_window;
+        const auto ceiling = idle_limit ? std::max(idle_limit, bounds.max_active_pings_per_window) : 0;
+        if (!allow(all_pings, ceiling))
+        {
+            return false;
+        }
+        if (!ack && data_bytes - ping_progress >= 16'384)
+        {
+            ping_progress = data_bytes;
+            return true;
+        }
+        return allow(ping_rate, idle_limit);
     }
 
     void send_header_block(std::int32_t id, std::string_view block, std::uint8_t flags)
@@ -1694,7 +1713,7 @@ private:
                 read_settings(head, payload);
                 break;
             case ping:
-                if (allow(ping_rate, bounds.max_pings_per_window) && !detail::has_flag(head, flag_ack))
+                if (allow_ping(detail::has_flag(head, flag_ack)) && !detail::has_flag(head, flag_ack))
                 {
                     send_frame(ping, flag_ack, 0, payload);
                 }
