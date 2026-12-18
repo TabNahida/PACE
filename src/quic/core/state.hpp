@@ -71,7 +71,10 @@ inline std::size_t pacing_batch(std::uint64_t rate, std::uint64_t delivered, std
 
 inline stamp pace_packet(stamp next, stamp now, std::size_t size, std::uint64_t rate, std::size_t burst = pacing_burst)
 {
-    rate = std::max<std::uint64_t>(1, rate);
+    // A large window at a short RTT can put several datagrams in one nanosecond. Each packet still
+    // costs at least one tick. Use the same resolution for idle credit, or a faster path earns a
+    // smaller burst. Count small packets conservatively as a base MTU when bounding that credit.
+    rate = std::clamp<std::uint64_t>(rate, 1, std::max(size, base_mtu) * nanos_per_second);
     const auto credit = std::chrono::nanoseconds((burst - std::min(size, burst)) * nanos_per_second / rate);
     return std::max(next, now - credit) + pacing_interval(size, rate);
 }

@@ -1,0 +1,32 @@
+{"build": "before", "round": 1, "ack_frequency": false, "mode": "latency", "result": [15.125, 36.75, 10960.0]}
+{"build": "before", "round": 1, "ack_frequency": false, "mode": "bulk", "result": [249.935, 12160.0]}
+{"build": "after", "round": 1, "ack_frequency": false, "mode": "latency", "result": [15.292, 26.541, 11008.0]}
+{"build": "after", "round": 1, "ack_frequency": false, "mode": "bulk", "result": [252.648, 12208.0]}
+{"build": "after", "round": 2, "ack_frequency": false, "mode": "latency", "result": [15.833, 38.125, 11008.0]}
+{"build": "after", "round": 2, "ack_frequency": false, "mode": "bulk", "result": [247.661, 12256.0]}
+{"build": "before", "round": 2, "ack_frequency": false, "mode": "latency", "result": [15.625, 29.0, 10960.0]}
+{"build": "before", "round": 2, "ack_frequency": false, "mode": "bulk", "result": [254.02, 12224.0]}
+{"build": "before", "round": 3, "ack_frequency": false, "mode": "latency", "result": [15.833, 25.458, 10992.0]}
+{"build": "before", "round": 3, "ack_frequency": false, "mode": "bulk", "result": [250.626, 12176.0]}
+{"build": "after", "round": 3, "ack_frequency": false, "mode": "latency", "result": [15.709, 26.5, 11040.0]}
+{"build": "after", "round": 3, "ack_frequency": false, "mode": "bulk", "result": [234.142, 12176.0]}
+{"build": "after", "round": 4, "ack_frequency": false, "mode": "latency", "result": [15.625, 31.667, 11072.0]}
+{"build": "after", "round": 4, "ack_frequency": false, "mode": "bulk", "result": [244.841, 12192.0]}
+{"build": "before", "round": 4, "ack_frequency": false, "mode": "latency", "result": [15.792, 25.125, 10992.0]}
+{"build": "before", "round": 4, "ack_frequency": false, "mode": "bulk", "result": [250.464, 12192.0]}
+{"build": "before", "round": 5, "ack_frequency": false, "mode": "latency", "result": [15.667, 31.75, 11008.0]}
+{"build": "before", "round": 5, "ack_frequency": false, "mode": "bulk", "result": [252.938, 12112.0]}
+{"build": "after", "round": 5, "ack_frequency": false, "mode": "latency", "result": [16.041, 24.667, 11120.0]}
+{"build": "after", "round": 5, "ack_frequency": false, "mode": "bulk", "result": [254.739, 12176.0]}
+{"build": "after", "round": 6, "ack_frequency": false, "mode": "latency", "result": [15.792, 37.5, 11024.0]}
+{"build": "after", "round": 6, "ack_frequency": false, "mode": "bulk", "result": [253.191, 12224.0]}
+{"build": "before", "round": 6, "ack_frequency": false, "mode": "latency", "result": [16.0, 35.125, 11104.0]}
+{"build": "before", "round": 6, "ack_frequency": false, "mode": "bulk", "result": [249.933, 12176.0]}
+{"build": "before", "round": 7, "ack_frequency": true, "mode": "latency", "result": [16.041, 35.167, 10960.0]}
+{"build": "before", "round": 7, "ack_frequency": true, "mode": "bulk", "result": [253.143, 12160.0]}
+{"build": "after", "round": 7, "ack_frequency": true, "mode": "latency", "result": [15.875, 26.417, 11072.0]}
+{"build": "after", "round": 7, "ack_frequency": true, "mode": "bulk", "result": [255.095, 12256.0]}
+{"build": "after", "round": 8, "ack_frequency": true, "mode": "latency", "result": [16.042, 30.084, 11040.0]}
+{"build": "after", "round": 8, "ack_frequency": true, "mode": "bulk", "result": [252.243, 12240.0]}
+{"build": "before", "round": 8, "ack_frequency": true, "mode": "latency", "result": [16.125, 25.792, 10976.0]}
+{"build": "before", "round": 8, "ack_frequency": true, "mode": "bulk", "result": [246.188, 12240.0]}

@@ -79,9 +79,10 @@ endpoint validation, minimum-RTT multipath scheduling, and no packet tracer. A c
 satisfies `cc::controller`. Its callbacks receive a [`cc::sample`](#congestion-control) with byte counts,
 transmission and feedback times, RTTs, delivery rate in bytes per second, ECN counters and the application-limited
 flag. `congestion_window()` returns bytes and `pacing_rate()` returns bytes per second. The pacer starts with a 12,000-byte burst limit.
-For backlogged primary-path 1-RTT data on a native Linux UDP socket, the limit can grow to one millisecond
+For backlogged primary-path 1-RTT data on a native PACE UDP socket, the limit can grow to one millisecond
 at the controller's pacing rate, bounded by the bytes already delivered on the path and by 64 path-sized
-datagrams. Each packet spends earned credit. Protected data awaiting UDP, including an active write, counts
+datagrams. Idle credit and per-packet charges use the same one-nanosecond minimum interval for full-sized
+packets. This limit is independent of whether the OS can submit multiple datagrams in one call. Protected data awaiting UDP, including an active write, counts
 against the burst limit. A normal
 data packet must fit the current congestion window with any bundled ACK. With PACE UDP sockets and
 `io::injected::share`, PACE checks again before submitting the write, including after a wait for writability. If the window or MTU shrinks while a packet

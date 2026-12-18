@@ -36,6 +36,38 @@ path with fewer coroutine transitions per datagram (`direct`). Median process CP
 Neither recorded lost packets. The faster build varied by round. These results leave the cause of slower later
 downloads open. Version 1.2.1 keeps the original send path. This benchmark excludes downstream proxy and client software.
 
+### Pacing at short RTTs ([#61](https://github.com/TabNahida/PACE/issues/61))
+
+As CUBIC's window grows on lossless loopback, its pacing estimate can exceed one packet per nanosecond.
+This estimate is distinct from measured throughput. Each packet cost at least one nanosecond, but idle
+credit could round down to zero, shrinking batches over time. The fix uses consistent timing precision
+while preserving the byte limit, congestion window checks and UDP submission path.
+
+On macOS 27.2 arm64 (Apple M6, release, OpenSSL), we built the same updated benchmark with the 1.2.1 core
+and with only the pacing change. We alternated build order across pairs of runs. Arrows show pooled
+medians before and after. Shared CPU time includes both peers. Split CPU time covers only the server,
+with a fixed pre-change client.
+
+| Scenario | Pairs | MiB/s | CPU ms/download | Loaded SRTT (µs) |
+| --- | ---: | ---: | ---: | ---: |
+| Shared, all 10 | 6 | 249.32 → 277.90 | 251.12 → 226.45 | 58.5 → 143 |
+| Shared, last 3 | 6 | 215.34 → 278.14 | 292.93 → 226.38 | 34.5 → 145 |
+| Split, last 3 | 2 | 194.45 → 300.81 | 237.19 → 167.93 | 26.5 → 90 |
+| Split, ACK_FREQUENCY requested, last 3 | 4 | 112.45 → 300.50 | 229.16 → 168.24 | 33.5 → 92 |
+
+For split runs, start `xmake run pace_quic_transport download-server` from the repository root. In a second
+terminal run `xmake run pace_quic_transport download-client PORT` with the port printed by the server.
+Both peers use a 1 MiB initial stream window and open a new stream per download on one connection.
+Shared runs reuse one stream. Append `ack-frequency` to `download` or `download-server` to request fewer ACKs.
+
+All 280 [shared](../../benchmarks/results/quic-pacing-2026-12/trials.jsonl) and
+[split](../../benchmarks/results/quic-pacing-2026-12/split.jsonl) downloads recorded zero lost packets.
+In shared runs with default ACKs, the first three downloads measured 274.54 → 271.35 MiB/s.
+Server packets received in the last three fell from 9,767 to 2,251, including non-ACK traffic.
+The later throughput gains came with higher loaded SRTT. In [separate small-message runs](../../benchmarks/results/quic-pacing-2026-12/short.jsonl)
+with default ACKs, median per-run p99 round-trip time was 30.38 → 29.10 µs.
+These measurements do not cover tauEDGE or sing-box.
+
 ## HTTP/3 server throughput
 
 The December follow-up uses one server worker and the same validated 4 KiB response workload for

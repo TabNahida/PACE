@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <deque>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <ranges>
@@ -1061,6 +1062,24 @@ TEST_CASE("native pacing bounds idle credit and charges each packet")
     CHECK(pace_packet(now, now, base_mtu, 600'000'000'001) == now + 2ns);
 }
 
+TEST_CASE("sub-nanosecond QUIC pacing preserves earned credit and charges every packet")
+{
+    using namespace quic::detail;
+    const stamp now{1s};
+    constexpr auto rate = std::numeric_limits<std::uint64_t>::max();
+    constexpr auto burst = 64 * ethernet_payload;
+    auto next = now - 1ms;
+    for (unsigned i = 0; i < 64; ++i)
+    {
+        REQUIRE(next <= now);
+        next = pace_packet(next, now, ethernet_payload, rate, burst);
+    }
+    CHECK(next == now + 1ns);
+    CHECK(pace_packet(now, now, ethernet_payload, rate, burst) == now + 1ns);
+    CHECK(pace_packet(now + 2ns, now, ethernet_payload, rate, burst) == now + 3ns);
+    CHECK(pace_packet(now - 1ms, now, burst + 1, rate, burst) == now + 1ns);
+}
+
 struct paced_test_policies : quic::default_policies
 {
     using packet_io = quic::io::injected;
@@ -1380,6 +1399,12 @@ TEST_CASE("native UDP batches one tick of earned QUIC pacing credit within the w
     SUBCASE("one native batch even after prolonged idle")
     {
         controller.rate *= 100;
+        controller.window = 100 * size;
+        expected = 64 * c.pmtu.current / size;
+    }
+    SUBCASE("a large congestion window and a short RTT do not shrink the batch to a single packet")
+    {
+        controller.rate = 30'000'000'000'000;
         controller.window = 100 * size;
         expected = 64 * c.pmtu.current / size;
     }
