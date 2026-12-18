@@ -276,11 +276,42 @@ The key is the downstream `Host` plus the full target with query. The lifetime i
 TTL and the upstream's freshness, reduced by its `Date` and `Age`; cache hits carry an updated `Age`. This is a
 deliberately small subset of HTTP caching, not a full RFC 9111 cache.
 
-On POSIX, a plaintext HTTP/1.1 connection to an uncached route with HTTP/1 upstreams can forward a bodyless
+On POSIX, a plaintext HTTP/1.1 connection to an uncached route with built-in dialing and HTTP/1 upstreams can forward a bodyless
 request directly after head validation.
 It uses the parsed Connection nominations for both hops and forwards informational responses before the final head.
 Requests with chunked input or an upgrade, and routes with a downstream streamed-body limit or write timeout, use the
 streaming handler.
+
+### Application routing and connection reuse
+
+Since 1.2.3, `reverse_proxy_options::route` can inspect each original request head asynchronously before
+pool selection. Its `upstream_route` lives until the exchange or tunnel ends. Copy fields needed by later
+callbacks because forwarding rewrites the request. Rebuild consumers after upgrading for the new options layout.
+
+- Set `rejection` to return a local response such as 403 unchanged, skipping pool lookup and dialing.
+- Omit `reuse_scope` for a fresh connection. An explicit empty string is a reusable key. Each worker partitions
+  reuse by origin and key. HTTP/2 and HTTP/3 also require matching `:authority`. Include downstream session,
+  validated host, route revision and trust policy where relevant. Scopes share origin capacity and cooldown.
+  A pooled transport must own its accounting state.
+- Always provide the applicable factory on admission. For a new stream, `connect` takes an `upstream_target`
+  and returns a connected `any_stream` on the current context. The configured `host` and `port` identify
+  the destination. The forwarded HTTP authority is `authority`. The requested `protocol` is an
+  `upstream_protocol` (`http1`, `http2` or `http3`). Upgrade fallback also calls `connect` for HTTP/1.
+  The application resolves names and performs TLS and peer verification when `secure` is true.
+  Secure HTTP/2 requires ALPN `h2`, h2c requires no ALPN and HTTP/1 accepts no ALPN or `http/1.1`.
+  HTTP/2 and upgrades need full duplex. With HTTP/3 enabled, `connect_quic` returns a connected
+  `quic::connection_base` on the current context with ALPN `h3`.
+- Missing factories, failed connections and protocol mismatches normally return 502. Proxy timeout returns
+  504 and parent cancellation propagates. There is no direct dial fallback. Safe retries use the same decision
+  and factory. The proxy handles framing, trailers, multiplexing and bidirectional relay after an upgrade.
+- `max_request_bytes` and `max_response_bytes` can tighten body limits. Known oversized uploads get 413
+  before dialing. Streamed uploads are checked per chunk, so earlier chunks may reach the origin. Excess
+  response data causes 502 before commitment or interrupts a committed stream. Setting a response cap also
+  streams ordinary HTTP/1 GET replies through the mounted handler. Buffered `operator()` checks the route
+  limit after buffering. Use `response_headers(unsigned status, http::header_map& fields)` after proxy
+  filtering and before the final head is sent to replace fields such as `Alt-Svc`.
+- With `route`, the constructor rejects enabled shared caching, `upstream_proxy_protocol` or `upstream_tls`.
+  Leaving it unset preserves existing behavior. See the [tutorial example](../../tutorial/14-gateway.md).
 
 ### `reverse_proxy_options`, `load_balance`, `forwarded_headers`
 
@@ -317,6 +348,7 @@ struct reverse_proxy_options
     bool preserve_host = false;
     forwarded_headers forwarded = forwarded_headers::none;
     std::vector<std::string> trusted_proxies{};
+    std::function<task<upstream_route>(const http::request&)> route{};
 };
 
 enum class forwarded_headers
@@ -449,7 +481,7 @@ accounted bytes. Counters are summed shard by shard, so a sample taken during tr
 | Invalid `index` or `cache_control` | `static_files` constructor throws `std::invalid_argument` |
 | Static directory cannot be opened | `static_files` constructor throws `std::system_error` |
 | No upstream, `max_connections` 0, `max_idle_connections > max_connections`, `timeout` not positive, negative `idle_timeout` or `fail_timeout`, a set `stream_idle_timeout`, `stream_timeout`, `tunnel_idle_timeout` or `tunnel_timeout` that is not positive, a `forwarded` value outside the enumeration, a `trusted_proxies` entry that is not a numeric address or CIDR network | `reverse_proxy` constructor throws `std::invalid_argument` |
-| Upstream URL invalid, with query or fragment, HTTPS without TLS support, host name without DNS support | `reverse_proxy` constructor throws `std::invalid_argument` |
+| Upstream URL invalid, with query or fragment, built-in dialer lacks TLS for HTTPS or DNS for host names | `reverse_proxy` constructor throws `std::invalid_argument` |
 | `cache_options` with `shards` 0 or above 256, `max_entries` 0 or negative `ttl` | Constructor throws `std::invalid_argument` |
 | Static request: bad method / unsafe path / missing file / file above `max_file_bytes` | 405 / 400 / 404 / 500 response |
 | Proxy: path with a dot segment, an encoded slash, backslash or NUL, a `%u` escape or escapes that are not UTF-8; request the upstream protocol cannot express | 400 response |

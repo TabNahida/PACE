@@ -1,4 +1,4 @@
-<!-- source-hash: e0f2e11ffe10 -->
+<!-- source-hash: 4e353e238698 -->
 # 14. 静态文件与反向代理
 
 [English](14-gateway.md) · [学习路线](README.zh.md) · [上一章：QUIC 与 HTTP/3](13-quic-and-http3.zh.md)
@@ -67,6 +67,40 @@ flowchart LR
     proxy -->|"/hello，轮流"| a[":9000 上的 API"]
     proxy -->|"/hello，轮流"| b[":9001 上的 API"]
 ```
+
+## 由应用决定如何连接上游
+
+从 1.2.3 起，可以把上面的 `app.proxy` 调用替换为以下代码。它只接受 GET，把响应正文限制为 1 MiB，
+并用应用提供的 TCP 流访问同一个本地服务。试着运行 `curl -i -X POST http://127.0.0.1:8080/api/hello`，
+即使已有空闲上游连接，也会收到本地返回的 403。
+
+<!-- snippet: tutorial-gateway-route -->
+```cpp
+pace::gateway::reverse_proxy_options options;
+options.route = [](const pace::http::request& req) -> pace::task<pace::gateway::upstream_route>
+{
+    pace::gateway::upstream_route route;
+    if (req.method != "GET")
+    {
+        route.rejection = pace::http::text("Read only", 403);
+        co_return route;
+    }
+    route.reuse_scope = "local-api-v1";
+    route.max_response_bytes = 1024 * 1024;
+    route.connect = [](const pace::gateway::upstream_target& target) -> pace::task<pace::any_stream>
+    {
+        pace::tcp::endpoint peer{target.host, target.port};
+        auto socket = co_await pace::tcp::connect(peer);
+        co_return pace::any_stream(std::move(socket));
+    };
+    co_return route;
+};
+app.proxy("/api", "http://127.0.0.1:9000", options);
+```
+
+这里的固定复用键只适用于单一策略的本地服务。多个租户共用上游时，先验证身份，再按租户、目标主机及策略版本分组。
+省略 `reuse_scope` 可让每个请求独立建连。示例只适用于明文数字地址。加密上游需要应用完成证书验证和协议协商。
+详见[网关参考](../reference/gateway/README.zh.md)。下面的缓存示例单独使用。
 
 ## 开启有界缓存
 

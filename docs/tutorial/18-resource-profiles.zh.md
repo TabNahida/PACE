@@ -1,4 +1,4 @@
-<!-- source-hash: cc68613f0e79 -->
+<!-- source-hash: c235c844eac2 -->
 # 18. 选择资源档位
 
 [English](18-resource-profiles.md) · [学习路线](README.zh.md) · [WebTransport](17-webtransport.zh.md)
@@ -7,11 +7,11 @@
 
 ## 设置项目默认值
 
-将第 1 章的包依赖替换为以下两行。在 Xmake 官方索引更新前，可以从作者维护的仓库获取 1.2.2。
+将第 1 章的包依赖替换为以下两行。在 Xmake 官方索引更新前，可以从作者维护的仓库获取 1.2.3。
 
 ```lua
 add_repositories("tab-repo https://github.com/TabNahida/repo-xmake.git")
-add_requires("pace 1.2.2", {configs = {resource_profile = "low-cpu"}})
+add_requires("pace 1.2.3", {configs = {resource_profile = "low-cpu"}})
 ```
 
 源码构建时执行 `xmake f -m release --resource_profile=low-cpu -y` 并重新编译。`pace::run` 使用编译时默认值，可通过 `pace::default_resource_profile()` 查看。

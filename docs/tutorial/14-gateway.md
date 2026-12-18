@@ -78,6 +78,41 @@ flowchart LR
     proxy -->|"/hello, in turn"| b["API on :9001"]
 ```
 
+## Let the application open the connection
+
+Since 1.2.3 you can replace the previous `app.proxy` call with the following code. It accepts GET only,
+limits responses to 1 MiB and supplies the TCP stream to the same local server. Try
+`curl -i -X POST http://127.0.0.1:8080/api/hello`. The gateway returns 403 locally even with a warm pool.
+
+<!-- snippet: tutorial-gateway-route -->
+```cpp
+pace::gateway::reverse_proxy_options options;
+options.route = [](const pace::http::request& req) -> pace::task<pace::gateway::upstream_route>
+{
+    pace::gateway::upstream_route route;
+    if (req.method != "GET")
+    {
+        route.rejection = pace::http::text("Read only", 403);
+        co_return route;
+    }
+    route.reuse_scope = "local-api-v1";
+    route.max_response_bytes = 1024 * 1024;
+    route.connect = [](const pace::gateway::upstream_target& target) -> pace::task<pace::any_stream>
+    {
+        pace::tcp::endpoint peer{target.host, target.port};
+        auto socket = co_await pace::tcp::connect(peer);
+        co_return pace::any_stream(std::move(socket));
+    };
+    co_return route;
+};
+app.proxy("/api", "http://127.0.0.1:9000", options);
+```
+
+The fixed key assumes one local policy. For multiple tenants, authorize first and partition reuse by
+tenant, host and policy revision. Omit `reuse_scope` to dial for each request. This example only handles a
+cleartext numeric address. For encrypted origins your factory must verify the peer and negotiate the protocol.
+See the [gateway reference](../reference/gateway/README.md). Use the caching example separately.
+
 ## Turn on bounded caching
 
 Caching is off by default. Include `<chrono>` and replace the static mount with:

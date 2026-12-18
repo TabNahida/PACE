@@ -1316,6 +1316,49 @@ pace::task<void> closing_origin(pace::tcp::listener& listener, unsigned& connect
 }
 } // namespace
 
+TEST_CASE("Routed HTTP/1 recovery uses the authorized factory once and never retries a POST")
+{
+    pace::run(
+        []() -> pace::task<void>
+        {
+            auto origin = pace::tcp::listen({"127.0.0.1", 0});
+            unsigned connections = 0, decisions = 0, dials = 0;
+            g::reverse_proxy_options options;
+            options.route = [&](const pace::http::request&) -> pace::task<g::upstream_route>
+            {
+                ++decisions;
+                g::upstream_route route;
+                route.reuse_scope = "session";
+                route.connect = [&](const g::upstream_target&) -> pace::task<pace::any_stream>
+                {
+                    ++dials;
+                    auto stream = co_await pace::tcp::connect(origin.local_endpoint());
+                    co_return pace::any_stream(std::move(stream));
+                };
+                co_return route;
+            };
+            g::reverse_proxy proxy("/", {"http://routed.invalid"}, options);
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(closing_origin(origin, connections, true));
+                    for (int i = 0; i < 2; ++i)
+                    {
+                        const auto reply = co_await proxy(request("/"));
+                        require(reply.body == "ok", "GET failed after idle closure");
+                    }
+                    const auto post = co_await proxy(request("/", "POST"));
+                    require(
+                        post.status == 502 && decisions == 3 && connections == 2 && dials == 2,
+                        "unsafe replay or route bypass"
+                    );
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
+
 TEST_CASE("reverse proxy redials when the origin closed a pooled connection")
 {
     pace::run(

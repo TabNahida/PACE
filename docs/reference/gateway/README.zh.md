@@ -1,4 +1,4 @@
-<!-- source-hash: 59991ccdc354 -->
+<!-- source-hash: 5aa0240716c6 -->
 # 网关服务
 
 [English](README.md) · [参考](../README.zh.md)
@@ -220,7 +220,32 @@ CONNECT 路径上也添加。
 
 键由下游的 `Host` 加上带查询串的完整目标组成。生存时间取配置的 TTL 与上游新鲜度中较小者，并按其 `Date` 和 `Age` 扣减；缓存命中时带有更新后的 `Age`。这是有意保持精简的 HTTP 缓存子集，并非完整的 RFC 9111 缓存。
 
-在 POSIX 上，未启用缓存且上游均为 HTTP/1 时，代理可在下游明文 HTTP/1.1 无正文请求的头部通过校验后直接转发，沿用两端解析出的 Connection 指定字段，并在最终响应头之前转发临时响应。分块请求、升级请求以及配置了下游流式正文上限或写超时的路由仍走流式处理器。
+在 POSIX 上，未启用缓存和应用路由且上游均为 HTTP/1 时，代理可在下游明文 HTTP/1.1 无正文请求的头部通过校验后直接转发，沿用两端解析出的 Connection 指定字段，并在最终响应头之前转发临时响应。分块请求、升级请求以及配置了下游流式正文上限或写超时的路由仍走流式处理器。
+
+### 应用路由与连接复用
+
+1.2.3 新增 `reverse_proxy_options::route`。设置后，代理会在选择连接池之前对每个原始请求头调用该异步函数。
+返回的 `upstream_route` 存活到本次交换或隧道结束。请复制后续回调要用的字段，转发过程会改写请求。
+升级时请重新编译使用方，选项结构体布局已变化。
+
+- 设置 `rejection` 可直接返回本地响应，例如 403。代理不会查池、拨号或改写该响应。
+- 省略 `reuse_scope` 表示每次都新建连接。显式空串是可复用的键。每个 worker 按上游和键隔离连接，
+  HTTP/2 和 HTTP/3 还要求同一 `:authority`。把下游会话、已验证的主机、路由版本及信任策略等边界编码进键。
+  各组共用上游容量和冷却时间。复用的传输需要自行持有计量状态。
+- 对允许的请求始终提供相应工厂。需要新连接时，`connect` 接收 `upstream_target`，返回当前上下文上已连接的
+  `any_stream`。其中 `host` 和 `port` 来自配置，`authority` 是转发的 HTTP 主机信息。`protocol` 是本次所需的
+  `upstream_protocol`（`http1`、`http2` 或 `http3`）。升级回退到 HTTP/1 时也会调用 `connect`。
+  应用负责解析地址，并在 `secure` 为真时完成 TLS 和对端验证。加密 HTTP/2 需要 ALPN `h2`，明文 h2c 无 ALPN，
+  HTTP/1 允许空值或 `http/1.1`。HTTP/2 和升级需要全双工流。启用 HTTP/3 时，
+  `connect_quic` 返回同一上下文上已连接、协商了 `h3` 的 `quic::connection_base`。
+- 缺失工厂、连接失败或协议不匹配通常返回 502。代理超时返回 504，外层取消继续向上传递。
+  代理不会自行直连。安全重试沿用本次授权和工厂。分帧、尾字段、流复用和升级后的双向转发由代理处理。
+- `max_request_bytes` 和 `max_response_bytes` 可收紧正文上限。已知请求过大时在拨号前返回 413，
+  流式上传按块检查，之前的块可能已发出。响应过大且尚未提交时返回 502，提交后中断流。
+  显式设置响应上限时，挂载的代理对普通 HTTP/1 GET 也采用流式处理。`operator()` 仍在缓冲后检查路由上限。
+  `response_headers(unsigned status, http::header_map& fields)` 在代理过滤后、发出最终响应头前执行，可替换 `Alt-Svc`。
+- 配置 `route` 时，构造函数拒绝启用内置共享缓存、`upstream_proxy_protocol` 或 `upstream_tls`。
+  不设置时保留原有行为。参见[教程示例](../../tutorial/14-gateway.zh.md)。
 
 ### `reverse_proxy_options`, `load_balance`, `forwarded_headers`
 
@@ -257,6 +282,7 @@ struct reverse_proxy_options
     bool preserve_host = false;
     forwarded_headers forwarded = forwarded_headers::none;
     std::vector<std::string> trusted_proxies{};
+    std::function<task<upstream_route>(const http::request&)> route{};
 };
 
 enum class forwarded_headers
@@ -381,7 +407,7 @@ struct cache_statistics
 | `index` 或 `cache_control` 无效 | `static_files` 构造函数抛出 `std::invalid_argument` |
 | 静态目录无法打开 | `static_files` 构造函数抛出 `std::system_error` |
 | 没有上游、`max_connections` 为 0、`max_idle_connections > max_connections`、`timeout` 不为正、`idle_timeout` 或 `fail_timeout` 为负、已设置的 `stream_idle_timeout`、`stream_timeout`、`tunnel_idle_timeout` 或 `tunnel_timeout` 不为正、`forwarded` 不是枚举中的值、`trusted_proxies` 中有不是数字地址或 CIDR 网段的项 | `reverse_proxy` 构造函数抛出 `std::invalid_argument` |
-| 上游 URL 无效、带查询串或片段、没有 TLS 支持却是 HTTPS、没有 DNS 支持却是主机名 | `reverse_proxy` 构造函数抛出 `std::invalid_argument` |
+| 上游 URL 无效、带查询串或片段、使用内置拨号时缺少 HTTPS 所需的 TLS 或主机名解析所需的 DNS | `reverse_proxy` 构造函数抛出 `std::invalid_argument` |
 | `cache_options` 的 `shards` 为 0 或超过 256、`max_entries` 为 0 或 `ttl` 为负 | 构造函数抛出 `std::invalid_argument` |
 | 静态请求：方法不对 / 路径不安全 / 文件不存在 / 文件超过 `max_file_bytes` | 405 / 400 / 404 / 500 响应 |
 | 代理：路径含点号路径段、编码的斜杠、反斜杠或 NUL、`%u` 转义或非 UTF-8 的转义；上游协议无法表达的请求 | 400 响应 |

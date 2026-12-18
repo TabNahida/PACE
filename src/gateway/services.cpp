@@ -1615,6 +1615,8 @@ struct reverse_proxy::implementation
     struct connection
     {
         std::unique_ptr<http1::connection> plain;
+        std::unique_ptr<http1::basic_connection<any_stream>> routed;
+        std::string scope;
 #ifdef PACE_HAS_TLS
         std::unique_ptr<http1::secure_connection> secure;
 #endif
@@ -1628,7 +1630,7 @@ struct reverse_proxy::implementation
                 return secure->is_open();
             }
 #endif
-            return plain && plain->is_open();
+            return routed ? routed->is_open() : plain && plain->is_open();
         }
 
         // Whether an idle connection can carry another request. is_open() cannot see a FIN the origin sent while
@@ -1663,6 +1665,18 @@ struct reverse_proxy::implementation
                 );
             }
 #endif
+            if (routed)
+            {
+                return http1::client_access::send_impl(
+                    *routed,
+                    req,
+                    result,
+                    &started,
+                    informational,
+                    forwarded,
+                    streaming
+                );
+            }
             return http1::client_access::send_impl(*plain, req, result, &started, informational, forwarded, streaming);
         }
     };
@@ -1795,6 +1809,14 @@ struct reverse_proxy::implementation
                 throw std::invalid_argument("invalid trusted proxy network");
             }
         }
+        if (options.route && (options.cache.max_bytes || options.upstream_proxy_protocol
+#ifdef PACE_HAS_TLS
+                              || options.upstream_tls
+#endif
+                            ))
+        {
+            throw std::invalid_argument("a routed proxy requires application-owned TLS, PROXY headers and caching");
+        }
         for (const auto& url : urls)
         {
             auto target = parse_upstream(url, options);
@@ -1889,22 +1911,97 @@ struct reverse_proxy::implementation
         return [writer](const response& head) { return forward_informational(*writer, head); };
     }
 
+    static bool reusable_route(const upstream_route* route)
+    {
+        return !route || route->reuse_scope.has_value();
+    }
+
+    static std::string_view scope_of(const upstream_route* route)
+    {
+        return route && route->reuse_scope ? std::string_view(*route->reuse_scope) : std::string_view{};
+    }
+
+    std::size_t response_limit(const upstream_route* route) const
+    {
+        return route && route->max_response_bytes ? std::min(*route->max_response_bytes, options.max_response_bytes)
+                                                  : options.max_response_bytes;
+    }
+
+    static void apply_headers(const upstream_route* route, response& head)
+    {
+        if (route && route->response_headers)
+        {
+            route->response_headers(head.status, head.headers);
+        }
+    }
+
+    upstream_target target_for(const request& req, std::size_t index, upstream_protocol protocol) const
+    {
+        const auto& dest = upstreams[index];
+        return {protocol, dest.secure, dest.host, dest.port, std::string(upstream_authority(req, index))};
+    }
+
+    template <class Transport>
+    static task<Transport> routed_dial(
+        const std::function<task<Transport>(const upstream_target&)>& connect,
+        upstream_target target
+    )
+    {
+        if (!connect)
+        {
+            throw protocol_error("missing upstream transport factory");
+        }
+        try
+        {
+            auto transport = co_await connect(target);
+            if (!transport.is_open() || &transport.context() != &this_context())
+            {
+                throw protocol_error("invalid routed upstream transport");
+            }
+            const auto alpn = transport.selected_protocol();
+            if ((target.protocol == upstream_protocol::http3 && alpn != "h3")
+                || (target.protocol == upstream_protocol::http2 && (target.secure ? alpn != "h2" : !alpn.empty()))
+                || (target.protocol == upstream_protocol::http1 && !alpn.empty() && alpn != "http/1.1"))
+            {
+                throw protocol_error("unexpected routed upstream ALPN");
+            }
+            co_return transport;
+        }
+        catch (const std::system_error&)
+        {
+            throw;
+        }
+        catch (const std::exception&)
+        {
+            throw protocol_error("upstream transport factory failed");
+        }
+    }
+
     task<std::unique_ptr<connection>> dial_http1(
         [[maybe_unused]] worker_state& worker,
         std::size_t index,
-        const request& req
+        const request& req,
+        const upstream_route* route
     )
     {
         auto transport = std::make_unique<connection>();
         const auto& dest = upstreams[index];
+        http1::limits bounds;
+        bounds.max_body_bytes = options.max_response_bytes;
+        if (route)
+        {
+            auto stream = co_await routed_dial(route->connect, target_for(req, index, upstream_protocol::http1));
+            transport->routed = std::make_unique<http1::basic_connection<any_stream>>(std::move(stream), bounds);
+            transport->scope = scope_of(route);
+            co_return transport;
+        }
         auto stream = co_await pace::http::http_url::connect_url(this_context(), dest);
         stream.set_no_delay();
         if (options.upstream_proxy_protocol)
         {
             co_await send_proxy_header(stream, req);
         }
-        http1::limits bounds;
-        bounds.max_body_bytes = options.max_response_bytes;
+
 #ifdef PACE_HAS_TLS
         if (dest.secure)
         {
@@ -1930,16 +2027,30 @@ struct reverse_proxy::implementation
         const response_head_handler& informational,
         const http::proxy_request_fields* parsed,
         deadline expires,
-        http::request_stream* streaming = nullptr
+        http::request_stream* streaming = nullptr,
+        const upstream_route* route = nullptr
     )
     {
         auto& state = worker.upstreams[index];
         std::unique_ptr<connection> transport;
         const auto now = clock_type::now();
-        while (!state.idle.empty())
+        if (route && !route->connect)
         {
-            transport = std::move(state.idle.back());
-            state.idle.pop_back();
+            throw protocol_error("missing upstream transport factory");
+        }
+        while (reusable_route(route) && !state.idle.empty())
+        {
+            auto slot = std::find_if(
+                state.idle.rbegin(),
+                state.idle.rend(),
+                [&](const auto& entry) { return entry->scope == scope_of(route); }
+            );
+            if (slot == state.idle.rend())
+            {
+                break;
+            }
+            transport = std::move(*slot);
+            state.idle.erase(std::prev(slot.base()));
             if (now - transport->used < options.idle_timeout && transport->reusable())
             {
                 break;
@@ -1955,7 +2066,7 @@ struct reverse_proxy::implementation
             {
                 try
                 {
-                    transport = co_await with_deadline(expires, dial_http1(worker, index, req));
+                    transport = co_await with_deadline(expires, dial_http1(worker, index, req, route));
                 }
                 catch (const std::system_error& error)
                 {
@@ -2008,8 +2119,17 @@ struct reverse_proxy::implementation
             transport.reset();
         }
         state.timeouts = 0;
-        if (!options.upstream_proxy_protocol && transport->open() && state.idle.size() < options.max_idle_connections)
+        if (!options.upstream_proxy_protocol && reusable_route(route) && transport->open()
+            && options.max_idle_connections)
         {
+            if (state.idle.size() >= options.max_idle_connections)
+            {
+                if (!route)
+                {
+                    co_return;
+                }
+                state.idle.erase(state.idle.begin());
+            }
             transport->used = clock_type::now();
             state.idle.push_back(std::move(transport));
         }
@@ -2067,6 +2187,7 @@ struct reverse_proxy::implementation
     }
 
     using upstream_transport = std::variant<
+        http::tunnel,
         tcp::stream
 #ifdef PACE_HAS_TLS
         ,
@@ -2078,8 +2199,7 @@ struct reverse_proxy::implementation
     {
         response reply;
         std::string pending;
-        upstream_transport transport;
-        bool accepted;
+        std::optional<upstream_transport> transport;
     };
 
     template <class Stream>
@@ -2095,7 +2215,11 @@ struct reverse_proxy::implementation
         auto reply = co_await http1::request_upgrade(transport, req, pending, bounds, informational);
         const bool accepted = reply.status == 101;
         auto validated = validate_upgrade(std::move(reply), change);
-        co_return upgrade_result{std::move(validated), std::move(pending), std::move(transport), accepted};
+        if (!accepted)
+        {
+            co_return upgrade_result{std::move(validated), {}, std::nullopt};
+        }
+        co_return upgrade_result{std::move(validated), std::move(pending), std::move(transport)};
     }
 
     template <class Stream>
@@ -2116,22 +2240,24 @@ struct reverse_proxy::implementation
         deadline expires,
         body_writer& writer,
         bool& committed,
-        reservation& active
+        reservation& active,
+        const upstream_route* route
     )
     {
         auto upstream = co_await with_deadline(expires, std::move(opening));
         active.state.timeouts = 0;
-        if (!upstream.accepted)
+        if (!upstream.transport)
         {
             co_return std::move(upstream.reply);
         }
+        apply_headers(route, upstream.reply);
         committed = true;
         auto downstream = co_await writer.accept_tunnel(std::move(upstream.reply));
         active.establish(true);
         auto relay = std::visit(
             [&](auto& transport)
             { return relay_upgrade(transport, upstream.pending, downstream, options.tunnel_idle_timeout); },
-            upstream.transport
+            upstream.transport.value()
         );
         if (options.tunnel_timeout)
         {
@@ -2150,10 +2276,29 @@ struct reverse_proxy::implementation
         const request& req,
         const upgrade_request& change,
         const response_head_handler& informational,
-        deadline expires
+        deadline expires,
+        const upstream_route* route
     )
     {
         const auto& dest = upstreams[index];
+        http1::limits bounds;
+        bounds.max_body_bytes = response_limit(route);
+        if (route)
+        {
+            auto stream = co_await routed_dial(route->connect, target_for(req, index, upstream_protocol::http1));
+            if (!stream.supports_concurrent_io())
+            {
+                throw protocol_error("Upgrade requires a full-duplex upstream");
+            }
+            http1::basic_connection<any_stream> client(std::move(stream), bounds);
+            auto result = co_await client.request_upgrade(req, informational);
+            auto head = validate_upgrade(std::move(result.response), change);
+            if (result.tunnel)
+            {
+                co_return upgrade_result{std::move(head), {}, std::move(*result.tunnel)};
+            }
+            co_return upgrade_result{std::move(head), {}, std::nullopt};
+        }
         std::optional<tcp::stream> connected;
         try
         {
@@ -2170,8 +2315,7 @@ struct reverse_proxy::implementation
         {
             co_await send_proxy_header(stream, req);
         }
-        http1::limits bounds;
-        bounds.max_body_bytes = options.max_response_bytes;
+
 #ifdef PACE_HAS_TLS
         if (dest.secure)
         {
@@ -2190,7 +2334,12 @@ struct reverse_proxy::implementation
     }
 
 #if defined(PACE_HAS_HTTP2) || defined(PACE_HAS_HTTP3)
-    task<std::shared_ptr<upstream_session>> dial(worker_state& worker, std::size_t index, const request& req)
+    task<std::shared_ptr<upstream_session>> dial(
+        worker_state& worker,
+        std::size_t index,
+        const request& req,
+        const upstream_route* route
+    )
     {
 #if !defined(PACE_HAS_HTTP3) && !defined(PACE_HAS_TLS)
         (void)worker; // Only TLS and HTTP/3 upstreams keep per-worker state.
@@ -2199,6 +2348,44 @@ struct reverse_proxy::implementation
         const auto authority = std::string(upstream_authority(req, index));
         auto& io = this_context();
         std::shared_ptr<upstream_session> session;
+        if (route)
+        {
+#ifdef PACE_HAS_HTTP3
+            if (dest.protocol == upstream_protocol::http3)
+            {
+                auto stream = co_await routed_dial(route->connect_quic, target_for(req, index, dest.protocol));
+                http3::limits bounds;
+                bounds.max_body_bytes = options.max_response_bytes;
+                session = std::make_shared<upstream_session>(
+                    http3::connection(std::move(stream), authority, bounds),
+                    authority
+                );
+            }
+#endif
+#ifdef PACE_HAS_HTTP2
+            if (dest.protocol == upstream_protocol::http2)
+            {
+                auto stream = co_await routed_dial(route->connect, target_for(req, index, dest.protocol));
+                if (!stream.supports_concurrent_io())
+                {
+                    throw protocol_error("HTTP/2 requires a full-duplex upstream");
+                }
+                http2::limits bounds;
+                bounds.max_body_bytes = options.max_response_bytes;
+                const auto scheme = dest.secure ? http::scheme::https : http::scheme::http;
+                session = std::make_shared<upstream_session>(
+                    http2::connection(tunnel::own(std::move(stream)), authority, scheme, bounds),
+                    authority
+                );
+            }
+#endif
+            if (!session)
+            {
+                throw protocol_error("missing routed upstream");
+            }
+            co_await session->wait_for_settings();
+            co_return session;
+        }
 #ifdef PACE_HAS_HTTP3
         if (dest.protocol == upstream_protocol::http3)
         {
@@ -2263,17 +2450,29 @@ struct reverse_proxy::implementation
         std::size_t index,
         const request& req,
         bool wait_for_credit,
-        deadline expires
+        deadline expires,
+        const upstream_route* route
     )
     {
-        if (options.upstream_proxy_protocol)
+        if (route)
         {
-            return with_deadline(expires, dial(worker, index, req));
+#ifdef PACE_HAS_HTTP3
+            if (upstreams[index].protocol == upstream_protocol::http3 ? !route->connect_quic : !route->connect)
+#else
+            if (!route->connect)
+#endif
+            {
+                throw protocol_error("missing upstream transport factory");
+            }
         }
-        auto connect = [this, &worker, index, &req] { return dial(worker, index, req); };
+        if (options.upstream_proxy_protocol || !reusable_route(route))
+        {
+            return with_deadline(expires, dial(worker, index, req, route));
+        }
+        auto connect = [this, &worker, index, &req, route] { return dial(worker, index, req, route); };
         return worker.upstreams[index].multiplex.acquire(
             options,
-            std::string(upstream_authority(req, index)),
+            session_key{upstream_authority(req, index), scope_of(route)},
             std::move(connect),
             wait_for_credit,
             expires
@@ -2356,6 +2555,10 @@ struct reverse_proxy::implementation
         }
     };
 
+    struct request_limit_exceeded
+    {
+    };
+
     struct stream_response
     {
         body_reader* input = nullptr;
@@ -2364,6 +2567,8 @@ struct reverse_proxy::implementation
         bool http1 = false, head = false;
         std::size_t remaining = 0;
         stream_budget& budget;
+        const upstream_route* route = nullptr;
+        std::size_t uploaded = 0;
         bool consumed = false, upload_complete = false;
 
         task<std::string> upload()
@@ -2372,6 +2577,11 @@ struct reverse_proxy::implementation
             upload_complete = chunk.empty();
             if (!upload_complete)
             {
+                if (route && route->max_request_bytes && chunk.size() > *route->max_request_bytes - uploaded)
+                {
+                    throw request_limit_exceeded{};
+                }
+                uploaded += chunk.size();
                 consumed = true;
                 budget.progress();
             }
@@ -2409,6 +2619,7 @@ struct reverse_proxy::implementation
             strip_response_headers(metadata);
             metadata.close = false;
             metadata.chunked = false;
+            apply_headers(route, metadata);
             budget.response_started();
             committed = true;
             co_await output.start(std::move(metadata), length);
@@ -2446,7 +2657,8 @@ struct reverse_proxy::implementation
         std::optional<std::size_t> length,
         std::shared_ptr<upstream_session> session,
         const response_head_handler& informational,
-        deadline expires
+        deadline expires,
+        const upstream_route* route
     )
     {
         auto& pool = worker.upstreams[index].multiplex;
@@ -2454,7 +2666,7 @@ struct reverse_proxy::implementation
         {
             if (!session)
             {
-                session = co_await acquire(worker, index, req, true, expires);
+                session = co_await acquire(worker, index, req, true, expires, route);
                 if (!session)
                 {
                     co_return acquisition_failed(expires);
@@ -2496,7 +2708,8 @@ struct reverse_proxy::implementation
         reservation& active,
         deadline expires,
         const cancellation_token& parent,
-        std::shared_ptr<upstream_session> session
+        std::shared_ptr<upstream_session> session,
+        const upstream_route* route
     )
     {
         auto& pool = worker.upstreams[index].multiplex;
@@ -2504,7 +2717,7 @@ struct reverse_proxy::implementation
         {
             if (!session)
             {
-                session = co_await acquire(worker, index, req, true, expires);
+                session = co_await acquire(worker, index, req, true, expires, route);
                 if (!session)
                 {
                     co_return acquisition_failed(expires);
@@ -2519,7 +2732,7 @@ struct reverse_proxy::implementation
             try
             {
                 stream_budget budget(options, expires, parent);
-                stream_response duplex{nullptr, writer, committed, false, false, options.max_response_bytes, budget};
+                stream_response duplex{nullptr, writer, committed, false, false, response_limit(route), budget, route};
                 auto opening = session->open_tunnel(
                     req,
                     [&duplex](const response& head, body_reader& body) { return duplex.receive(head, body); },
@@ -2544,6 +2757,7 @@ struct reverse_proxy::implementation
             );
             if (upstream)
             {
+                apply_headers(route, head);
                 committed = true;
                 auto downstream = co_await writer.accept_tunnel(std::move(head));
                 active.establish(false);
@@ -2565,7 +2779,8 @@ struct reverse_proxy::implementation
         [[maybe_unused]] bool extended,
         [[maybe_unused]] bool allow_wait,
         const std::vector<bool>& tried,
-        bool cooling = false
+        bool cooling = false,
+        [[maybe_unused]] const upstream_route* route = nullptr
     ) const
     {
         const auto now = clock_type::now();
@@ -2582,13 +2797,13 @@ struct reverse_proxy::implementation
                 continue;
             }
 #if defined(PACE_HAS_HTTP2) || defined(PACE_HAS_HTTP3)
-            if (!options.upstream_proxy_protocol && upstreams[n].protocol != upstream_protocol::http1
-                && (!upgrade || extended))
+            if (!options.upstream_proxy_protocol && reusable_route(route)
+                && upstreams[n].protocol != upstream_protocol::http1 && (!upgrade || extended))
             {
                 state.multiplex.prune(options);
-                const auto authority = upstream_authority(req, n);
-                if (!state.multiplex.available(options, authority)
-                    && (!allow_wait || !state.multiplex.can_wait_for_credit(authority)))
+                const session_key key{upstream_authority(req, n), scope_of(route)};
+                if (!state.multiplex.available(options, key)
+                    && (!allow_wait || !state.multiplex.can_wait_for_credit(key)))
                 {
                     continue;
                 }
@@ -2990,7 +3205,7 @@ struct reverse_proxy::implementation
         }
     }
 
-    // Keep the streaming callbacks and timers out of serve's coroutine frame. MSVC x64 can otherwise
+    // Keep the streaming callbacks and timers out of forward's coroutine frame. MSVC x64 can otherwise
     // fail to emit the tail calls for symmetric transfer (C4737).
     task<void> stream_http1(
         worker_state& worker,
@@ -3002,13 +3217,14 @@ struct reverse_proxy::implementation
         deadline expires,
         bool upload,
         bool http1,
-        std::optional<std::size_t> length
+        std::optional<std::size_t> length,
+        const upstream_route* route
     )
     {
         const auto parent = co_await this_task::cancellation();
         stream_budget budget(options, expires, parent);
         stream_response
-            duplex{&reader, writer, committed, http1, req.method == "HEAD", options.max_response_bytes, budget};
+            duplex{&reader, writer, committed, http1, req.method == "HEAD", response_limit(route), budget, route};
         response result{.body = {}, .content_type = {}};
         http::request_stream streaming;
         if (upload)
@@ -3027,7 +3243,8 @@ struct reverse_proxy::implementation
         }
         streaming.receive = [&](const response& metadata, body_reader& body) { return duplex.receive(metadata, body); };
         streaming.informational = informational_handler(&writer);
-        auto sending = exchange(result, worker, chosen, req, streaming.informational, nullptr, expires, &streaming);
+        auto sending =
+            exchange(result, worker, chosen, req, streaming.informational, nullptr, expires, &streaming, route);
         auto bound = task_access::bind(std::move(sending), budget.stop.token());
         co_await std::move(bound);
         if (upload && !duplex.upload_complete)
@@ -3036,12 +3253,14 @@ struct reverse_proxy::implementation
         }
     }
 
-    static task<response> serve(
+    static task<response> forward(
         const std::shared_ptr<implementation>& self,
         request& req,
-        body_reader* reader = nullptr,
-        body_writer* writer = nullptr,
-        bool* committed = nullptr
+        body_reader* reader,
+        body_writer* writer,
+        bool* committed,
+        const upstream_route* route,
+        deadline expires
     )
     {
         const auto path = std::string_view(req.target).substr(0, req.target.find('?'));
@@ -3098,7 +3317,7 @@ struct reverse_proxy::implementation
             }
         }
         auto* worker = &local_worker(self);
-        const auto expires = deadline::after(self->options.timeout);
+
         std::size_t chosen = self->upstreams.size();
         std::optional<reservation> active;
 #if defined(PACE_HAS_HTTP2) || defined(PACE_HAS_HTTP3)
@@ -3131,7 +3350,8 @@ struct reverse_proxy::implementation
                     !req.connect_protocol.empty(),
                     allow_wait,
                     allow_wait ? deferred : tried,
-                    cooling
+                    cooling,
+                    route
                 );
                 if (chosen == self->upstreams.size())
                 {
@@ -3144,7 +3364,7 @@ struct reverse_proxy::implementation
                 {
                     try
                     {
-                        initial = co_await self->acquire(*worker, chosen, req, allow_wait, expires);
+                        initial = co_await self->acquire(*worker, chosen, req, allow_wait, expires, route);
                     }
                     catch (const protocol_error&)
                     {
@@ -3154,6 +3374,10 @@ struct reverse_proxy::implementation
                     catch (const std::system_error& error)
                     {
                         parent.throw_if_cancelled();
+                        if (error.code() == std::errc::operation_canceled)
+                        {
+                            throw;
+                        }
                         self->fail(state);
                         co_return transport_failure(error);
                     }
@@ -3170,8 +3394,10 @@ struct reverse_proxy::implementation
                             deferred.resize(self->upstreams.size());
                         }
                         tried[chosen] = true;
-                        deferred[chosen] =
-                            allow_wait || !state.multiplex.can_wait_for_credit(self->upstream_authority(req, chosen));
+                        deferred[chosen] = allow_wait
+                                           || !state.multiplex.can_wait_for_credit(
+                                               {self->upstream_authority(req, chosen), scope_of(route)}
+                                           );
                         continue;
                     }
                 }
@@ -3243,7 +3469,8 @@ struct reverse_proxy::implementation
                         *active,
                         expires,
                         parent,
-                        std::move(initial)
+                        std::move(initial),
+                        route
                     );
                     if (extended)
                     {
@@ -3283,11 +3510,12 @@ struct reverse_proxy::implementation
                 req.trailers.clear();
                 req.keep_alive = true;
                 result = co_await self->finish_upgrade(
-                    self->exchange_upgrade(*worker, chosen, req, *change, informational, expires),
+                    self->exchange_upgrade(*worker, chosen, req, *change, informational, expires, route),
                     expires,
                     *writer,
                     *committed,
-                    *active
+                    *active,
+                    route
                 );
                 if (*committed)
                 {
@@ -3305,7 +3533,7 @@ struct reverse_proxy::implementation
                 {
                     stream_budget budget(self->options, expires, parent);
                     stream_response
-                        duplex{reader, *writer, *committed, http1, head, self->options.max_response_bytes, budget};
+                        duplex{reader, *writer, *committed, http1, head, self->response_limit(route), budget, route};
                     auto exchange = self->exchange_multiplex(
                         *worker,
                         chosen,
@@ -3314,7 +3542,8 @@ struct reverse_proxy::implementation
                         length,
                         std::move(initial),
                         informational,
-                        expires
+                        expires,
+                        route
                     );
                     result = co_await task_access::bind(std::move(exchange), budget.stop.token());
                     if (*committed)
@@ -3336,7 +3565,8 @@ struct reverse_proxy::implementation
                         length,
                         std::move(initial),
                         informational,
-                        expires
+                        expires,
+                        route
                     );
                     result = co_await with_deadline(expires, std::move(exchange));
                 }
@@ -3345,7 +3575,7 @@ struct reverse_proxy::implementation
             else
             {
                 set_http1_framing(req, destination);
-                if (reader && (upload || events))
+                if (reader && (upload || events || (route && route->max_response_bytes)))
                 {
                     auto sending = self->stream_http1(
                         *worker,
@@ -3357,16 +3587,25 @@ struct reverse_proxy::implementation
                         expires,
                         upload,
                         http1,
-                        length
+                        length,
+                        route
                     );
                     co_await std::move(sending);
                     co_return response{};
                 }
                 co_await with_deadline(
                     expires,
-                    self->exchange(result, *worker, chosen, req, informational, nullptr, expires)
+                    self->exchange(result, *worker, chosen, req, informational, nullptr, expires, nullptr, route)
                 );
             }
+        }
+        catch (const request_limit_exceeded&)
+        {
+            if (committed && *committed)
+            {
+                throw;
+            }
+            co_return text("Request body too large\n", 413);
         }
         catch (const request_refused&)
         {
@@ -3415,6 +3654,10 @@ struct reverse_proxy::implementation
             }
             co_return transport_failure(error);
         }
+        if (result.body.size() > self->response_limit(route))
+        {
+            co_return text("Upstream response too large\n", 502);
+        }
         if ((head && result.status != 204 && result.status != 205) || result.status == 304)
         {
             result.representation_length = content_length(result.header("Content-Length"));
@@ -3430,6 +3673,72 @@ struct reverse_proxy::implementation
             self->cache.put(key, result, ttl);
         }
         co_return result;
+    }
+
+    static task<response> serve_routed(
+        const std::shared_ptr<implementation>& self,
+        request& req,
+        body_reader* reader,
+        body_writer* writer,
+        bool* committed,
+        deadline expires
+    )
+    {
+        const auto parent = co_await this_task::cancellation();
+        parent.throw_if_cancelled();
+        upstream_route route;
+        try
+        {
+            auto decision = self->options.route(req);
+            route = co_await with_deadline(expires, std::move(decision));
+        }
+        catch (const std::system_error& error)
+        {
+            parent.throw_if_cancelled();
+            if (error.code() == std::errc::operation_canceled)
+            {
+                throw;
+            }
+            co_return transport_failure(error);
+        }
+        catch (const std::exception&)
+        {
+            parent.throw_if_cancelled();
+            co_return text("Route unavailable\n", 502);
+        }
+        parent.throw_if_cancelled();
+        if (route.rejection)
+        {
+            co_return std::move(*route.rejection);
+        }
+        if (route.max_request_bytes
+            && (req.body.size() > *route.max_request_bytes
+                || content_length(req.header("Content-Length")).value_or(0) > *route.max_request_bytes))
+        {
+            co_return text("Request body too large\n", 413);
+        }
+        auto reply = co_await forward(self, req, reader, writer, committed, &route, expires);
+        if (!committed || !*committed)
+        {
+            apply_headers(&route, reply);
+        }
+        co_return reply;
+    }
+
+    static task<response> serve(
+        const std::shared_ptr<implementation>& self,
+        request& req,
+        body_reader* reader = nullptr,
+        body_writer* writer = nullptr,
+        bool* committed = nullptr
+    )
+    {
+        const auto expires = deadline::after(self->options.timeout);
+        if (self->options.route)
+        {
+            return serve_routed(self, req, reader, writer, committed, expires);
+        }
+        return forward(self, req, reader, writer, committed, nullptr, expires);
     }
 
     static task<response> serve_owned(std::shared_ptr<implementation> self, request req)
@@ -3464,7 +3773,7 @@ struct reverse_proxy::implementation
             http::detail::streaming_function stream =
                 [state = state_](request req, body_reader& reader, body_writer& writer)
             { return serve_stream(state, std::move(req), reader, writer); };
-            if (!state_->options.cache.max_bytes
+            if (!state_->options.route && !state_->options.cache.max_bytes
                 && std::ranges::all_of(
                     state_->upstreams,
                     [](const auto& entry) { return entry.protocol == upstream_protocol::http1; }

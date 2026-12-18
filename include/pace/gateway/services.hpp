@@ -1,6 +1,10 @@
 #pragma once
 #include <pace/http/router.hpp>
+#include <pace/net/any_stream.hpp>
 #include <pace/net/proxy_protocol.hpp>
+#ifdef PACE_HAS_HTTP3
+#include <pace/quic/connection.hpp>
+#endif
 #ifdef PACE_HAS_TLS
 #include <pace/tls/handshake.hpp>
 #endif
@@ -9,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -153,6 +158,46 @@ enum class forwarded_headers
     both
 };
 
+/// The protocol needed for this dial. An Upgrade fallback requests HTTP/1 even on an h2 or h3 origin.
+enum class upstream_protocol
+{
+    http1,
+    http2,
+    http3
+};
+
+/// A selected destination. The configured host and port are independent of the forwarded HTTP authority.
+struct upstream_target
+{
+    upstream_protocol protocol;
+    bool secure;
+    std::string host;
+    std::uint16_t port;
+    std::string authority;
+};
+
+/// Application policy for one request. The proxy retains the policy until the exchange or tunnel ends.
+struct upstream_route
+{
+    /// Return this local response without consulting a pool or contacting any upstream.
+    std::optional<http::response> rejection{};
+    /// Opaque application key. Omit for a fresh connection. Include all identity, trust and routing boundaries.
+    std::optional<std::string> reuse_scope{};
+    /// Supply a connected stream on the current context, including TLS when target.secure is true.
+    /// Secure HTTP/2 requires h2 ALPN. Upgrades and HTTP/2 need a full-duplex transport.
+    std::function<task<any_stream>(const upstream_target&)> connect{};
+#ifdef PACE_HAS_HTTP3
+    /// Supply a connected HTTP/3 transport on the current context, with h3 ALPN.
+    std::function<task<quic::connection_base>(const upstream_target&)> connect_quic{};
+#endif
+    /// Maximum request body in bytes, in addition to the downstream server's limits.
+    std::optional<std::size_t> max_request_bytes{};
+    /// May lower the proxy's response body limit for this request.
+    std::optional<std::size_t> max_response_bytes{};
+    /// Edit the final downstream fields after proxy filtering and before writing the head.
+    std::function<void(unsigned, http::header_map&)> response_headers{};
+};
+
 /// Options of reverse_proxy. Every bound applies per upstream and per worker context. Invalid values throw
 /// std::invalid_argument from its constructor.
 struct reverse_proxy_options
@@ -213,6 +258,11 @@ struct reverse_proxy_options
     /// X-Forwarded-Proto and -Host. From any other peer those fields are removed and generated afresh. Ignored when
     /// `forwarded` is none.
     std::vector<std::string> trusted_proxies{};
+
+    /// Authorize every request before pool selection. Missing or failing factories never trigger direct dialing.
+    /// The callback sees the original request head. Copy any fields needed later into the returned route.
+    /// Incompatible with shared caching, upstream_proxy_protocol and upstream_tls.
+    std::function<task<upstream_route>(const http::request&)> route{};
 };
 
 /// Forwards requests under a prefix to fixed HTTP upstreams: keeps method, body and query, replaces authority (unless

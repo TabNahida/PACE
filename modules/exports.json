@@ -753,6 +753,18 @@
           "requires": null
         },
         {
+          "name": "pace::gateway::upstream_protocol",
+          "requires": null
+        },
+        {
+          "name": "pace::gateway::upstream_route",
+          "requires": null
+        },
+        {
+          "name": "pace::gateway::upstream_target",
+          "requires": null
+        },
+        {
           "name": "pace::http::app",
           "requires": null
         },

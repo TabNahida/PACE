@@ -17,6 +17,32 @@ void balance(pace::http::app& app)
     // [doc:end]
 }
 
+void route_requests(pace::http::app& app)
+{
+    // [doc:tutorial-gateway-route]
+    pace::gateway::reverse_proxy_options options;
+    options.route = [](const pace::http::request& req) -> pace::task<pace::gateway::upstream_route>
+    {
+        pace::gateway::upstream_route route;
+        if (req.method != "GET")
+        {
+            route.rejection = pace::http::text("Read only", 403);
+            co_return route;
+        }
+        route.reuse_scope = "local-api-v1";
+        route.max_response_bytes = 1024 * 1024;
+        route.connect = [](const pace::gateway::upstream_target& target) -> pace::task<pace::any_stream>
+        {
+            pace::tcp::endpoint peer{target.host, target.port};
+            auto socket = co_await pace::tcp::connect(peer);
+            co_return pace::any_stream(std::move(socket));
+        };
+        co_return route;
+    };
+    app.proxy("/api", "http://127.0.0.1:9000", options);
+    // [doc:end]
+}
+
 void cache_files(pace::http::app& app)
 {
     // [doc:tutorial-gateway-file-cache]

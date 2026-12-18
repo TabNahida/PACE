@@ -42,6 +42,9 @@ using ::pace::gateway::reverse_proxy_options;
 using ::pace::gateway::serve_gateway;
 using ::pace::gateway::static_files;
 using ::pace::gateway::static_files_options;
+using ::pace::gateway::upstream_protocol;
+using ::pace::gateway::upstream_route;
+using ::pace::gateway::upstream_target;
 } // namespace pace::gateway
 #endif
 

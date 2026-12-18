@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.2.3 — 2026-12-18
+
+- Allow applications to authorize every reverse proxy request before pool selection and supply the
+  upstream stream or QUIC connection (#66). Set `reverse_proxy_options::route` to separate reuse by
+  application scope, meter traffic through WebSocket upgrades and gRPC streams, lower body limits
+  and edit response headers. Rejections and failed factories never trigger a direct dial.
+- Existing proxies keep their default behavior. Rebuild consumers because the layout of
+  `gateway::reverse_proxy_options` changed. See the [gateway tutorial](docs/tutorial/14-gateway.md).
+
 ## 1.2.2 — 2026-12-18
 
 - Fix sustained QUIC downloads on short-RTT connections. Idle pacing credit now uses the same time
