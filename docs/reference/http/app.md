@@ -162,6 +162,18 @@ The configuration members are those of [`http1::app`](../http1/app.md) and follo
 
 ### `listen_options`
 
+**Review wildcard exposure before upgrading to 1.2.1.** For `listen` and `listen_tls`, both `0.0.0.0` and `::`
+default to `listen_family::automatic`. Clients on the other address family may now reach your service. To restrict
+access, set `.family` to `pace::http::listen_family::ipv4` or `pace::http::listen_family::ipv6`. Set each explicitly
+when binding separately on one port. For wildcards this takes precedence over `tcp.ipv6_only`. Concrete addresses
+(including loopback), low-level TCP and UDP and caller-owned listeners retain their behavior.
+
+The app binds separate sockets so IPv4 peers retain native addresses. Both sockets share the port number even
+with port 0, including the corresponding UDP port for HTTP/3. `on_listening` reports actual endpoints in configuration
+order, IPv4 then IPv6 for a pair. The connection cap applies across both families. Automatic mode skips an
+unsupported or unavailable family when the other works. An unavailable explicit family or a fixed port conflict
+fails startup and releases the sockets.
+
 ```cpp
 struct listen_options
 {
@@ -171,6 +183,7 @@ struct listen_options
     pace::http2::server_options http2{};                     // HTTP/2 builds
     std::optional<https_redirect_options> https_redirect{};
     std::optional<std::size_t> max_connections{};
+    listen_family family = listen_family::automatic;
 };
 ```
 
@@ -230,6 +243,7 @@ struct tls_listen_options
     pace::tls::config tls{};
     std::optional<http3_listen_options> http3{};             // HTTP/3 builds
     std::optional<std::size_t> max_connections{};
+    listen_family family = listen_family::automatic;
 };
 ```
 

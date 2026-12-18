@@ -1,4 +1,4 @@
-<!-- source-hash: 42e96859cc4b -->
+<!-- source-hash: adc8aff2e0fd -->
 # HTTP 消息与处理器
 
 [English](README.md) · [参考](../README.zh.md)
@@ -440,7 +440,7 @@ struct request_stream
 };
 ```
 
-一个上传请求正文、分段读取响应的请求，传给 [HTTP/2](../http2/README.zh.md) 或 [HTTP/3](../http3/README.zh.md) 连接的 `request()`。回调运行在连接的 context 上，`upload` 与 `receive` 可以并发运行。
+一个上传请求正文、分段读取响应的请求，传给 [HTTP/1](../http1/client.zh.md)、[HTTP/2](../http2/README.zh.md) 或 [HTTP/3](../http3/README.zh.md) 连接的 `request()`。回调运行在连接的 context 上，`upload` 与 `receive` 可以并发运行。
 
 | 成员 | 含义 |
 |:--|:--|

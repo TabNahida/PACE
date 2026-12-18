@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.2.1 — 2026-12-18
+
+- **Check wildcard listeners before upgrading.** `http::app::listen` and `listen_tls` now accept both IPv4 and
+  IPv6 on `0.0.0.0` or `::` where available, including HTTP/3. New clients may be able to reach your service.
+  For separate same-port listeners set `.family = pace::http::listen_family::ipv4` and `::ipv6`.
+  `on_listening` reports each bound address. Concrete addresses and low-level sockets keep their behavior (#60).
+- Stream HTTP/1 uploads and responses with `http::request_stream` over TCP, TLS, proxy and application streams.
+  The mounted reverse proxy streams uploads to HTTP/1 origins and forwards event streams requested with
+  `Accept: text/event-stream`. Incomplete exchanges retire the connection (#62).
+- Measure native QUIC loopback downloads with `pace_quic_transport download`. The Darwin comparison
+  did not show a consistent gain from changing the per-packet send path (#61).
+
 ## 1.2.0 — 2026-12-12
 
 - Select `--resource_profile=throughput|balanced|low-memory|low-cpu` or override the build default with

@@ -1202,7 +1202,8 @@ std::string_view encode_request(
     std::string& result,
     bool upgrade = false,
     bool separate_body = false,
-    bool parsed_fields = false
+    bool parsed_fields = false,
+    const http::request_stream* streaming = nullptr
 )
 {
     const auto version = outgoing.version.empty() ? std::string_view("HTTP/1.1") : std::string_view(outgoing.version);
@@ -1265,6 +1266,10 @@ std::string_view encode_request(
     {
         result += "Transfer-Encoding: chunked\r\n" + trailer_declaration(outgoing.trailers);
     }
+    else if (streaming && streaming->content_length)
+    {
+        result.append("Content-Length: ").append(std::to_string(*streaming->content_length)).append("\r\n");
+    }
     else if (outgoing.body.empty())
     {
         result += "Content-Length: 0\r\n";
@@ -1274,6 +1279,10 @@ std::string_view encode_request(
         result.append("Content-Length: ").append(std::to_string(outgoing.body.size())).append("\r\n");
     }
     result += "\r\n";
+    if (streaming)
+    {
+        return {};
+    }
     if (outgoing.chunked)
     {
         result += encode_chunks(outgoing.body, outgoing.trailers);
@@ -1315,6 +1324,16 @@ task<void> read_close_delimited_body(Transport& stream, std::string& pending, st
     }
 }
 
+struct client_flow
+{
+    http::request_stream& body;
+    cancellation_source* upload = nullptr;
+    bool complete = false;
+};
+
+template <class Transport>
+task<void> deliver_response(Transport&, std::string&, framing&, limits, response&, client_flow&);
+
 template <class Transport>
 task<void> read_response(
     Transport& stream,
@@ -1326,7 +1345,8 @@ task<void> read_response(
     bool* response_started = nullptr,
     const response_head_handler& on_informational = {},
     std::string* connection_window = nullptr,
-    forwarded_head* forwarding = nullptr
+    forwarded_head* forwarding = nullptr,
+    client_flow* flow = nullptr
 )
 {
     std::string temporary_window;
@@ -1395,10 +1415,24 @@ task<void> read_response(
         {
             throw parse_failure{400};
         }
-        if (method == "HEAD" || result.status == 204 || result.status == 304)
+        const bool no_body = method == "HEAD" || result.status == 204 || result.status == 304;
+        if (no_body || flow)
         {
             received->consume(pending);
-            result.representation_length = frame.representation_length;
+            if (no_body)
+            {
+                result.representation_length = frame.representation_length;
+                frame.length = 0;
+                frame.chunked = false;
+            }
+            if (flow)
+            {
+                if (flow->upload)
+                {
+                    flow->upload->request_cancellation();
+                }
+                co_await deliver_response(stream, pending, frame, bounds, result, *flow);
+            }
             co_return;
         }
         if (frame.length && *frame.length <= received->bytes.size() - received->size)
@@ -2127,7 +2161,7 @@ inline constexpr std::string_view continue_response = "HTTP/1.1 100 Continue\r\n
 
 // Pull at most one transport read per call, including when a peer pauses mid-chunk.
 template <class Transport>
-struct request_body_cursor
+struct body_cursor
 {
     Transport& stream;
     std::string& pending;
@@ -2138,13 +2172,13 @@ struct request_body_cursor
     // Set while the request expects 100 Continue and no response has started: the first read that needs the
     // transport announces it.
     const bool* announce = nullptr;
-    bool eof = false, read_cancelled = false;
+    bool eof = false, read_cancelled = false, close_delimited = false;
     header_map trailers{};
     std::exception_ptr failure{};
 
     bool finished() const noexcept
     {
-        return eof || (!frame.chunked && !remaining);
+        return eof || (!close_delimited && !frame.chunked && !remaining);
     }
 
     task<std::string> read()
@@ -2190,6 +2224,30 @@ struct request_body_cursor
         if (eof)
         {
             co_return std::string{};
+        }
+        if (close_delimited)
+        {
+            std::string bytes;
+            if (pending.empty())
+            {
+                bytes.resize(16384);
+                bytes.resize(co_await stream.read_some(pace::as_writable_bytes(bytes)));
+                eof = bytes.empty();
+            }
+            else
+            {
+                bytes = pending.substr(0, 16384);
+                pending.erase(0, bytes.size());
+            }
+            if (bounds.max_streamed_body_bytes)
+            {
+                if (bytes.size() > *bounds.max_streamed_body_bytes - total)
+                {
+                    throw parse_failure{413};
+                }
+                total += bytes.size();
+            }
+            co_return bytes;
         }
         if (!remaining && frame.chunked)
         {
@@ -2247,6 +2305,41 @@ struct request_body_cursor
         co_return bytes;
     }
 };
+
+template <class Transport>
+task<void> deliver_response(
+    Transport& stream,
+    std::string& pending,
+    framing& frame,
+    limits bounds,
+    response& result,
+    client_flow& flow
+)
+{
+    if (result.status == 205)
+    {
+        bounds.max_streamed_body_bytes = 0;
+    }
+    if (bounds.max_streamed_body_bytes && frame.length > bounds.max_streamed_body_bytes)
+    {
+        throw parse_failure{413};
+    }
+    phase_deadline deadline;
+    body_cursor<Transport> cursor{stream, pending, frame, bounds, deadline, frame.length.value_or(0)};
+    cursor.close_delimited = !frame.length && !frame.chunked;
+    if (cursor.close_delimited)
+    {
+        result.close = true;
+    }
+    auto reader = http::detail::body_access::reader([&] { return cursor.read(); }, cursor.trailers);
+    co_await flow.body.receive(result, reader);
+    if (cursor.failure)
+    {
+        std::rethrow_exception(cursor.failure);
+    }
+    flow.complete = cursor.finished();
+    result.trailers = std::move(cursor.trailers);
+}
 
 std::string encode_switch(const response& head, bool connect)
 {
@@ -2331,7 +2424,7 @@ task<bool> serve_stream(
         throw parse_failure{413};
     }
     read_deadline.pause();
-    request_body_cursor<Transport> cursor{stream, pending, incoming.frame, input_bounds, read_deadline, length};
+    body_cursor<Transport> cursor{stream, pending, incoming.frame, input_bounds, read_deadline, length};
     if (incoming.frame.expect_continue)
     {
         cursor.announce = &committed;
@@ -2910,7 +3003,8 @@ task<void> process_connection(
                         {
                             if (gather_body<Transport> && !http10 && !message.chunked
                                 && !incoming.frame.length.value_or(0) && message.method != "CONNECT"
-                                && message.header("Upgrade").empty() && !bounds.max_streamed_body_bytes)
+                                && message.header("Upgrade").empty() && !bounds.max_streamed_body_bytes
+                                && !http::wants_event_stream(message))
                             {
                                 if (const auto* proxy = route->template target<http::proxy_route>())
                                 {
@@ -3167,6 +3261,159 @@ void validate_call_options(const client_options& options)
 }
 
 template <class Transport>
+task<void> produce_body(
+    Transport& stream,
+    http::request_stream& body,
+    const limits& bounds,
+    bool& uploaded,
+    bool& writing
+)
+{
+    auto remaining = body.content_length ? body.content_length : bounds.max_streamed_body_bytes;
+    const auto token = co_await this_task::cancellation();
+    while (body.upload)
+    {
+        token.throw_if_cancelled();
+        auto bytes = co_await body.upload();
+        token.throw_if_cancelled();
+        if (bytes.empty())
+        {
+            break;
+        }
+        if (remaining)
+        {
+            if (bytes.size() > *remaining)
+            {
+                throw std::invalid_argument("HTTP/1 upload exceeds its length or limit");
+            }
+            *remaining -= bytes.size();
+        }
+        writing = true;
+        if (body.content_length)
+        {
+            co_await stream.write_all(pace::as_bytes(bytes));
+        }
+        else
+        {
+            std::string chunk;
+            append_chunk(chunk, bytes);
+            co_await stream.write_all(pace::as_bytes(chunk));
+        }
+        writing = false;
+    }
+    if (body.content_length && remaining.value_or(0))
+    {
+        throw std::invalid_argument("incomplete HTTP/1 upload");
+    }
+    if (!body.content_length)
+    {
+        auto trailers = body.trailers ? body.trailers() : header_map{};
+        (void)trailer_declaration(trailers);
+        const auto end = encode_chunks({}, trailers);
+        writing = true;
+        co_await stream.write_all(pace::as_bytes(end));
+    }
+    uploaded = true;
+}
+
+template <class Transport>
+task<void> stream_exchange(
+    Transport& stream,
+    response& incoming,
+    std::string& pending,
+    std::string& window,
+    const limits& bounds,
+    std::string_view method,
+    bool& uploaded,
+    bool sequential,
+    bool* started,
+    client_flow& flow
+)
+{
+    auto read = [&]
+    {
+        return read_response(
+            stream,
+            incoming,
+            pending,
+            bounds,
+            method,
+            false,
+            started,
+            flow.body.informational,
+            &window,
+            nullptr,
+            &flow
+        );
+    };
+    bool writing = false;
+    if (uploaded || sequential)
+    {
+        if (!uploaded)
+        {
+            co_await produce_body(stream, flow.body, bounds, uploaded, writing);
+        }
+        co_await read();
+        co_return;
+    }
+    cancellation_source stop;
+    flow.upload = &stop;
+    co_await with_task_group(
+        [&](task_group& group) -> task<void>
+        {
+            stop.link(group.token());
+            (void)group.spawn(
+                [&]() -> task<void>
+                {
+                    try
+                    {
+                        co_await task_access::bind(
+                            produce_body(stream, flow.body, bounds, uploaded, writing),
+                            stop.token()
+                        );
+                    }
+                    catch (const std::system_error& error)
+                    {
+                        if (stop.token().error() && error.code() == std::errc::operation_canceled)
+                        {
+                            co_return;
+                        }
+                        // Only a failed transport write may race a valid final reply. Propagate producer errors.
+                        if (writing
+                            && (error.code() == std::errc::broken_pipe || error.code() == std::errc::connection_reset
+                                || error.code() == std::errc::connection_aborted
+                                || error.code() == std::errc::not_connected))
+                        {
+                            co_return;
+                        }
+                        stream.close();
+                        throw;
+                    }
+                    catch (...)
+                    {
+                        stream.close();
+                        throw;
+                    }
+                }
+            );
+            try
+            {
+                co_await read();
+            }
+            catch (...)
+            {
+                stream.close();
+                throw;
+            }
+            if (!uploaded)
+            {
+                stream.close();
+            }
+        }
+    );
+}
+
+template <class Transport>
 task<void> upload_request(
     Transport& stream,
     std::string_view encoded,
@@ -3286,13 +3533,31 @@ task<response> basic_connection<Transport>::request(http::request outgoing, resp
 }
 
 template <class Transport>
+task<response> basic_connection<Transport>::request_streamed(http::request outgoing, http::request_stream body)
+{
+    if (!body.receive)
+    {
+        if (body.upload || body.content_length || body.trailers)
+        {
+            throw std::invalid_argument("HTTP/1 streaming requires a response handler");
+        }
+        co_return co_await request(std::move(outgoing), std::move(body.informational));
+    }
+    outgoing.chunked = !body.content_length && (body.upload || body.trailers);
+    response result;
+    co_await client_access::send_impl(*this, outgoing, result, nullptr, body.informational, nullptr, &body);
+    co_return result;
+}
+
+template <class Transport>
 task<void> client_access::send_impl(
     basic_connection<Transport>& client,
     const http::request& outgoing,
     response& incoming,
     bool* response_started,
     const response_head_handler& informational,
-    forwarded_head* forwarded
+    forwarded_head* forwarded,
+    http::request_stream* streaming
 )
 {
     if (io_context::current() != &client.stream_.context())
@@ -3308,7 +3573,21 @@ task<void> client_access::send_impl(
         throw std::logic_error("HTTP client connection is closed");
     }
     // Validation precedes any bytes or busy state; callers may repair local input.
+    std::optional<client_flow> flow;
     bool uploaded = outgoing.body.empty() && !outgoing.chunked;
+    if (streaming)
+    {
+        if (!outgoing.body.empty() || !outgoing.trailers.empty() || !streaming->receive
+            || (streaming->content_length && streaming->trailers)
+            || (!streaming->upload && streaming->content_length.value_or(0))
+            || (client.bounds_.max_streamed_body_bytes
+                && streaming->content_length > client.bounds_.max_streamed_body_bytes))
+        {
+            throw std::invalid_argument("invalid HTTP/1 streaming upload");
+        }
+        flow.emplace(client_flow{*streaming});
+        uploaded = !streaming->upload && !streaming->trailers;
+    }
     // A transport that cannot overlap a read and a write gets the whole request before the response is read.
     bool sequential = false;
     if constexpr (requires {
@@ -3321,7 +3600,7 @@ task<void> client_access::send_impl(
     // A reusable connection has no unread response bytes. Lend its storage to the encoder
     // without exposing a partially encoded invalid request to the next exchange.
     encoded.swap(client.pending_);
-    const auto body = encode_request(outgoing, encoded, false, gather_body<Transport>, forwarded != nullptr);
+    const auto body = encode_request(outgoing, encoded, false, gather_body<Transport>, forwarded != nullptr, streaming);
     client.busy_ = true;
 
     struct reset
@@ -3352,45 +3631,71 @@ task<void> client_access::send_impl(
         {
             closing = client.stream_.context().on_cancel(caller, [&client](std::error_code) { client.close(); });
         }
-        if (uploaded || sequential)
+        if (flow)
         {
-            // Only TCP sends a separate body view, and TCP is never sequential.
             co_await client.stream_.write_all(pace::as_bytes(encoded));
-            uploaded = true;
-            if (encoded.capacity() <= max_coalesced_response_body)
+            co_await stream_exchange(
+                client.stream_,
+                incoming,
+                client.pending_,
+                client.read_window_,
+                client.bounds_,
+                outgoing.method,
+                uploaded,
+                sequential,
+                response_started,
+                *flow
+            );
+            caller.throw_if_cancelled();
+            if (!uploaded || !flow->complete)
             {
-                // Return the receive buffer without retaining extra space for a large request head.
-                encoded.clear();
-                client.pending_.swap(encoded);
+                incoming.close = true;
+                client.close();
+                co_return;
             }
         }
-        co_await (
-            uploaded ? read_response(
-                           client.stream_,
-                           incoming,
-                           client.pending_,
-                           client.bounds_,
-                           outgoing.method,
-                           false,
-                           response_started,
-                           informational,
-                           &client.read_window_,
-                           forwarded
-                       )
-                     : exchange_upload(
-                           client.stream_,
-                           incoming,
-                           encoded,
-                           body,
-                           client.pending_,
-                           client.read_window_,
-                           client.bounds_,
-                           outgoing.method,
-                           uploaded,
-                           response_started,
-                           informational
-                       )
-        );
+        else
+        {
+            if (uploaded || sequential)
+            {
+                // Only TCP sends a separate body view, and TCP is never sequential.
+                co_await client.stream_.write_all(pace::as_bytes(encoded));
+                uploaded = true;
+                if (encoded.capacity() <= max_coalesced_response_body)
+                {
+                    // Return the receive buffer without retaining extra space for a large request head.
+                    encoded.clear();
+                    client.pending_.swap(encoded);
+                }
+            }
+            co_await (
+                uploaded ? read_response(
+                               client.stream_,
+                               incoming,
+                               client.pending_,
+                               client.bounds_,
+                               outgoing.method,
+                               false,
+                               response_started,
+                               informational,
+                               &client.read_window_,
+                               forwarded
+                           )
+                         : exchange_upload(
+                               client.stream_,
+                               incoming,
+                               encoded,
+                               body,
+                               client.pending_,
+                               client.read_window_,
+                               client.bounds_,
+                               outgoing.method,
+                               uploaded,
+                               response_started,
+                               informational
+                           )
+            );
+        }
         // A duplex upload holds its encoded head until the sender and reader have both finished.
         if (client.pending_.empty() && encoded.capacity() > client.pending_.capacity()
             && encoded.capacity() <= max_coalesced_response_body)
@@ -3488,7 +3793,8 @@ template task<void> client_access::send_impl(
     response&,
     bool*,
     const response_head_handler&,
-    forwarded_head*
+    forwarded_head*,
+    http::request_stream*
 );
 template class basic_connection<any_stream>;
 template task<void> client_access::send_impl(
@@ -3497,7 +3803,8 @@ template task<void> client_access::send_impl(
     response&,
     bool*,
     const response_head_handler&,
-    forwarded_head*
+    forwarded_head*,
+    http::request_stream*
 );
 #ifdef PACE_HAS_PROXY
 template class basic_connection<proxy::stream>;
@@ -3507,7 +3814,8 @@ template task<void> client_access::send_impl(
     response&,
     bool*,
     const response_head_handler&,
-    forwarded_head*
+    forwarded_head*,
+    http::request_stream*
 );
 #endif
 
@@ -3774,7 +4082,8 @@ template task<void> client_access::send_impl(
     response&,
     bool*,
     const response_head_handler&,
-    forwarded_head*
+    forwarded_head*,
+    http::request_stream*
 );
 
 namespace

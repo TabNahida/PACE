@@ -251,6 +251,72 @@ task<void> echo_session(h::tunnel client)
 }
 } // namespace
 
+TEST_CASE("app wildcard sockets share an ephemeral port and preserve native families")
+{
+    for (const auto* address : {"0.0.0.0", "::", "0:0:0:0:0:0:0:0"})
+    {
+        h::app app;
+        app.get("/", [] { return h::text("both"); });
+        app.listen({address, 0});
+        with_server(
+            app,
+            [](io_context&, std::span<const tcp::endpoint> bound) -> task<void>
+            {
+                require(bound.size() == 2 && bound[0].port && bound[0].port == bound[1].port, "shared port");
+                require(
+                    bound[0].family == address_family::ipv4 && bound[1].family == address_family::ipv6,
+                    "native families"
+                );
+                for (const auto* host : {"127.0.0.1", "::1"})
+                {
+                    h1::connection client(co_await tcp::connect({host, bound[0].port}));
+                    require((co_await client.request(get("localhost"), {})).body == "both", "wildcard loopback");
+                }
+            }
+        );
+    }
+    h::app app;
+    app.listen({"::", 0}, {.family = h::listen_family::ipv4});
+    app.listen({"0.0.0.0", 0}, {.family = h::listen_family::ipv6});
+    app.listen({"127.0.0.1", 0});
+    app.listen({"::1", 0});
+    with_server(
+        app,
+        [](io_context&, std::span<const tcp::endpoint> bound) -> task<void>
+        {
+            require(bound.size() == 4 && bound[0].address == "0.0.0.0" && bound[1].address == "::", "family override");
+            require(bound[2].address == "127.0.0.1" && bound[3].address == "::1", "concrete loopbacks");
+            require(co_await refused({"::1", bound[0].port}), "IPv4 only");
+            require(co_await refused({"127.0.0.1", bound[1].port}), "IPv6 only");
+        }
+    );
+}
+
+TEST_CASE("app wildcard fixed-port conflict releases the other family")
+{
+    pace::run(
+        []() -> task<void>
+        {
+            auto occupied = tcp::listen({"::", 0});
+            auto port = occupied.local_endpoint().port;
+            h::app app;
+            app.listen({"0.0.0.0", port});
+            bool failed = false;
+            try
+            {
+                co_await app.serve({.on_listening = [&](auto) { app.stop(); }});
+            }
+            catch (const std::system_error& error)
+            {
+                failed = error.code() == std::errc::address_in_use;
+            }
+            require(failed, "conflict must not downgrade to IPv4");
+            auto free = tcp::listen({"0.0.0.0", port});
+            require(free.local_endpoint().port == port, "IPv4 rollback");
+        }
+    );
+}
+
 TEST_CASE("http::app serves HTTP/1.1 and h2c on a cleartext listener and selects sites by Host")
 {
     h::app app;
@@ -1019,6 +1085,46 @@ TEST_CASE("http::app reloads certificates on SIGHUP and on request, keeping them
 #endif
 
 #ifdef PACE_HAS_HTTP3
+TEST_CASE("app wildcard TLS and HTTP/3 use the same port on both loopbacks")
+{
+    const auto root = test::certificates();
+    h::app app;
+    app.certificate(root / "localhost.pem", root / "localhost-key.pem");
+    app.get("/", [] { return h::text("hello"); });
+    app.listen_tls({"::", 0}, {.http3 = h::http3_listen_options{}});
+    with_server(
+        app,
+        [](io_context& io, std::span<const tcp::endpoint> bound) -> task<void>
+        {
+            require(bound.size() == 2 && bound[0].port == bound[1].port, "shared TLS and QUIC port");
+            for (const auto* host : {"127.0.0.1", "::1"})
+            {
+                h1::secure_connection client(
+                    co_await tls::connect(io, client_config({"http/1.1"}), {host, bound[0].port}, "localhost")
+                );
+                std::string bytes;
+                h::request_stream flow{
+                    .receive = [&](const h::response&, h::body_reader& reader) -> task<void>
+                    {
+                        for (auto data = co_await reader.read(); !data.empty(); data = co_await reader.read())
+                        {
+                            bytes += data;
+                        }
+                    }
+                };
+                auto reply = co_await client.request(get("localhost"), std::move(flow));
+                require(bytes == "hello" && reply.body.empty(), "TLS streamed download");
+                auto connection =
+                    co_await quic::connect(io, client_config({"h3"}), udp::endpoint{host, bound[0].port}, "localhost");
+                require(
+                    (co_await http3::async_get(std::move(connection), "localhost", "/")).body == "hello",
+                    "QUIC wildcard"
+                );
+            }
+        }
+    );
+}
+
 TEST_CASE("http::app serves HTTP/3 on a TLS listener's port and advertises it with Alt-Svc")
 {
     const auto root = test::certificates();

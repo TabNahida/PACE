@@ -177,6 +177,34 @@ pace::task<void> read_pages(pace::io_context& io, std::string origin)
 }
 ```
 
+## Read an HTTP/1 response in chunks
+
+With an open [HTTP/1 connection](../reference/http1/client.md) in 1.2.1, read the body on demand in a coroutine.
+This loop writes each chunk before asking for more. To upload data too, set `flow.upload` and return an empty string at EOF.
+
+<!-- snippet: tutorial-http-client-stream -->
+```cpp
+#include <pace/http1.hpp>
+
+#include <iostream>
+
+pace::task<void> download(pace::http1::connection& connection)
+{
+    pace::http::request_stream flow;
+    flow.receive = [](const pace::http::response&, pace::http::body_reader& reader) -> pace::task<void>
+    {
+        for (auto part = co_await reader.read(); !part.empty(); part = co_await reader.read())
+        {
+            std::cout << part;
+        }
+    };
+    pace::http::request get{.method = "GET", .target = "/", .headers = {{"Host", "localhost"}}};
+    auto reply = co_await connection.request(std::move(get), std::move(flow));
+    std::cout << "HTTP " << reply.status << '\n';
+}
+
+```
+
 ## Follow an HTTP/3 advertisement
 
 Build the package with `tls = true` and `http3 = true` alongside HTTP/1 or HTTP/2. Keep the

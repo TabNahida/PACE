@@ -15,7 +15,8 @@ struct client_access
         http::response& incoming,
         bool* response_started,
         const http::response_head_handler& informational = {},
-        forwarded_head* forwarded = nullptr
+        forwarded_head* forwarded = nullptr,
+        http::request_stream* streaming = nullptr
     );
 
     template <class Transport>

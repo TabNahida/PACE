@@ -2,7 +2,7 @@
 
 [简体中文](protocols.zh.md) · [Performance](README.md) · [CI architecture coverage](../contributing/ci.md)
 
-These measurements use local Linux. HTTP/1 and WebSocket compare PACE with its
+Measurements use local Linux unless stated otherwise. HTTP/1 and WebSocket compare PACE with its
 own v0.1.1 behavior. The HTTP/2 and HTTP/3 handler-limit experiment uses the
 same updated binary for each limit. The older TCP Asio/libuv comparison does not establish
 HTTP or WebSocket performance rankings. Remote CI checks functionality and
@@ -22,6 +22,19 @@ UDP offload, median goodput rose from 68.1 to 125.0 MiB/s, compared with 120.4 M
 with ngtcp2. Per-datagram goodput rose from 64.0 to 100.9 MiB/s. On macOS arm64, native goodput
 rose from 131.8 to 237.0 MiB/s, compared with 217.9 MiB/s for 0.6.1.
 [Raw trials, latency and Linux profiles](../../benchmarks/results/quic-throughput-2026-12/README.md).
+
+## Repeated downloads on macOS
+
+Enable `--quic=y --protocol_benchmarks=y` in release mode and run `xmake run pace_quic_transport download`
+from the repository root. Both loopback peers share a reactor and one native QUIC connection using CUBIC.
+One warmup precedes ten 64 MiB downloads with 64 KiB writes. Each JSON line reports throughput through the
+receiver's validation and acknowledgment, process CPU time for both peers, packets sent and packets lost.
+
+[Six alternating rounds on macOS arm64](../../benchmarks/results/quic-download-2026-12/trials.jsonl) gave 60
+trials per build. Median throughput was 234.8 MiB/s for 1.2.0 (`base`) and 237.4 MiB/s for an experimental
+path with fewer coroutine transitions per datagram (`direct`). Median process CPU time was 260.5 and 257.8 ms.
+Neither recorded lost packets. The faster build varied by round. These results leave the cause of slower later
+downloads open. Version 1.2.1 keeps the original send path. This benchmark excludes downstream proxy and client software.
 
 ## HTTP/3 server throughput
 

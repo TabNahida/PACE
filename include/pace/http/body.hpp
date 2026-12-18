@@ -100,15 +100,16 @@ private:
 /// Receives a final upstream response head and streams its body.
 using streamed_response_handler = std::function<task<void>(const response&, body_reader&)>;
 
-/// A request whose body is uploaded and whose response is read in pieces, on an HTTP/2 or HTTP/3 connection. The
-/// callbacks run on the connection's context; upload and receive can run concurrently.
+/// A request whose body is uploaded and whose response is read in pieces, on an HTTP/1, HTTP/2 or HTTP/3 connection.
+/// The callbacks run on the connection's context; upload and receive can run concurrently.
 struct request_stream
 {
     /// Returns the next chunk of the request body; an empty chunk ends it.
     std::function<task<std::string>()> upload{};
     /// Receives the final response head and reads its body.
     streamed_response_handler receive{};
-    /// Declared length of the upload, sent as Content-Length; empty sends none.
+    /// Declared length of the upload, sent as Content-Length; an unknown length uses chunked framing for an HTTP/1.1
+    /// upload.
     std::optional<std::size_t> content_length{};
     /// Called once after the upload ends to obtain request trailers.
     std::function<header_map()> trailers{};

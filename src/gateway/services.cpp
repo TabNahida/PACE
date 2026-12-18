@@ -53,9 +53,7 @@ using http::request_refused;
 using http::response;
 using http::response_head_handler;
 using http::stream_exchange;
-#if defined(PACE_HAS_HTTP2) || defined(PACE_HAS_HTTP3)
 using http::stream_failure;
-#endif
 using http::text;
 using http::tunnel;
 namespace http_url = http::http_url;
@@ -1647,16 +1645,25 @@ struct reverse_proxy::implementation
             response& result,
             bool& started,
             const response_head_handler& informational,
-            http1::forwarded_head* forwarded
+            http1::forwarded_head* forwarded,
+            http::request_stream* streaming
         )
         {
 #ifdef PACE_HAS_TLS
             if (secure)
             {
-                return http1::client_access::send_impl(*secure, req, result, &started, informational, forwarded);
+                return http1::client_access::send_impl(
+                    *secure,
+                    req,
+                    result,
+                    &started,
+                    informational,
+                    forwarded,
+                    streaming
+                );
             }
 #endif
-            return http1::client_access::send_impl(*plain, req, result, &started, informational, forwarded);
+            return http1::client_access::send_impl(*plain, req, result, &started, informational, forwarded, streaming);
         }
     };
 
@@ -1922,7 +1929,8 @@ struct reverse_proxy::implementation
         const request& req,
         const response_head_handler& informational,
         const http::proxy_request_fields* parsed,
-        deadline expires
+        deadline expires,
+        http::request_stream* streaming = nullptr
     )
     {
         auto& state = worker.upstreams[index];
@@ -1956,7 +1964,8 @@ struct reverse_proxy::implementation
                 }
             }
             bool started = false;
-            auto sending = transport->send(req, result, started, informational, parsed ? &parsed->head : nullptr);
+            auto sending =
+                transport->send(req, result, started, informational, parsed ? &parsed->head : nullptr, streaming);
             try
             {
                 if (parsed && transport->plain)
@@ -1975,7 +1984,7 @@ struct reverse_proxy::implementation
             }
             catch (const std::system_error& error)
             {
-                if (!pooled || started || error.code() == std::errc::timed_out
+                if (!pooled || started || (streaming && streaming->upload) || error.code() == std::errc::timed_out
                     || error.code() == std::errc::operation_canceled || expires.expired())
                 {
                     throw;
@@ -2301,6 +2310,8 @@ struct reverse_proxy::implementation
         stream_slot& operator=(const stream_slot&) = delete;
     };
 
+#endif
+
     struct stream_budget
     {
         const reverse_proxy_options& options;
@@ -2396,6 +2407,8 @@ struct reverse_proxy::implementation
                 length = static_cast<std::size_t>(*declared);
             }
             strip_response_headers(metadata);
+            metadata.close = false;
+            metadata.chunked = false;
             budget.response_started();
             committed = true;
             co_await output.start(std::move(metadata), length);
@@ -2415,6 +2428,7 @@ struct reverse_proxy::implementation
         }
     };
 
+#if defined(PACE_HAS_HTTP2) || defined(PACE_HAS_HTTP3)
     static response acquisition_failed(deadline expires)
     {
         if (expires.expired())
@@ -3137,18 +3151,8 @@ struct reverse_proxy::implementation
             declared && *declared <= SIZE_MAX ? std::optional{static_cast<std::size_t>(*declared)} : std::nullopt;
         [[maybe_unused]] const bool te_trailers = iequals(trim(req.header("TE")), "trailers");
         [[maybe_unused]] const bool http1 = req.version.starts_with("HTTP/1.");
-        if (reader && !multiplex && !upgrade)
-        {
-            for (auto chunk = co_await reader->read(); !chunk.empty(); chunk = co_await reader->read())
-            {
-                if (chunk.size() > reader->buffered_limit().value_or(http1::limits{}.max_body_bytes) - req.body.size())
-                {
-                    co_return text("Request body exceeds the gateway limit\n", 413);
-                }
-                req.body += chunk;
-            }
-            req.trailers = reader->trailers();
-        }
+        const bool upload = req.chunked || declared.value_or(0) || req.version == "HTTP/2" || req.version == "HTTP/3";
+        const bool events = http::wants_event_stream(req);
         self->rewrite_target(req, destination);
         const bool head = req.method == "HEAD";
         std::optional<upgrade_request> change;
@@ -3295,6 +3299,38 @@ struct reverse_proxy::implementation
             else
             {
                 set_http1_framing(req, destination);
+                if (reader && (upload || events))
+                {
+                    stream_budget budget(self->options, expires, parent);
+                    stream_response
+                        duplex{reader, *writer, *committed, http1, head, self->options.max_response_bytes, budget};
+                    http::request_stream streaming;
+                    if (upload)
+                    {
+                        streaming.upload = [&] { return duplex.upload(); };
+                        // Multiplexed requests may carry trailers even with a declared length.
+                        if (http1 && length)
+                        {
+                            streaming.content_length = length;
+                        }
+                        else
+                        {
+                            req.chunked = true;
+                            streaming.trailers = [&] { return duplex.trailers(); };
+                        }
+                    }
+                    streaming.receive = [&](const response& metadata, body_reader& body)
+                    { return duplex.receive(metadata, body); };
+                    streaming.informational = informational;
+                    auto exchange =
+                        self->exchange(result, *worker, chosen, req, informational, nullptr, expires, &streaming);
+                    co_await task_access::bind(std::move(exchange), budget.stop.token());
+                    if (upload && !duplex.upload_complete)
+                    {
+                        reader->abandon();
+                    }
+                    co_return response{};
+                }
                 co_await with_deadline(
                     expires,
                     self->exchange(result, *worker, chosen, req, informational, nullptr, expires)
@@ -3305,7 +3341,6 @@ struct reverse_proxy::implementation
         {
             co_return text("Upstream refused the request\n", 502);
         }
-#if defined(PACE_HAS_HTTP2) || defined(PACE_HAS_HTTP3)
         catch (const stream_failure&)
         {
             if (committed && *committed)
@@ -3314,7 +3349,6 @@ struct reverse_proxy::implementation
             }
             co_return text("Invalid upstream stream\n", 502);
         }
-#endif
         catch (const stale_connection&)
         {
             co_return text("Upstream closed the connection\n", 502);

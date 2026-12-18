@@ -1665,3 +1665,96 @@ TEST_CASE("reverse proxy ejects an upstream whose connection cannot be establish
         }
     );
 }
+
+TEST_CASE("mounted HTTP/1 proxy streams an upload and an event response before either ends")
+{
+    pace::run(
+        []() -> pace::task<void>
+        {
+            auto origin = pace::tcp::listen({"127.0.0.1", 0});
+            auto gateway = pace::tcp::listen({"127.0.0.1", 0});
+            g::reverse_proxy proxy("/", {url(origin)});
+            bool uploaded = false, received = false;
+            h::router routes;
+            routes.post(
+                "/",
+                [&](h::request, h::body_reader& input, h::body_writer& output) -> pace::task<void>
+                {
+                    std::string body;
+                    for (auto data = co_await input.read(); !data.empty(); data = co_await input.read())
+                    {
+                        body += data;
+                        uploaded = true;
+                    }
+                    require(
+                        body == "firstsecond" && input.trailers().get("X-Check") == "ok",
+                        "forwarded upload and trailers"
+                    );
+                    co_await output.start({}, 2);
+                    co_await output.write("ok");
+                }
+            );
+            routes.get(
+                "/",
+                [&](h::request, h::body_reader&, h::body_writer& output) -> pace::task<void>
+                {
+                    co_await output.start({.content_type = "text/event-stream"});
+                    co_await output.write("data: first\n\n");
+                    while (!received)
+                    {
+                        co_await pace::sleep_for(1ms);
+                    }
+                    co_await output.write("data: second\n\n");
+                }
+            );
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(5s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(h1::serve(origin, routes));
+                    (void)group.spawn(h1::serve(gateway, proxy, {.bounds = {.max_body_bytes = 1}}));
+                    h1::connection client(co_await pace::tcp::connect(gateway.local_endpoint()));
+                    h::request_stream flow;
+                    int step = 0;
+                    flow.upload = [&]() -> pace::task<std::string>
+                    {
+                        if (++step == 1)
+                        {
+                            co_return "first";
+                        }
+                        while (!uploaded)
+                        {
+                            co_await pace::sleep_for(1ms);
+                        }
+                        co_return step == 2 ? "second" : "";
+                    };
+                    flow.trailers = [] { return h::header_map{{"X-Check", "ok"}}; };
+                    std::string bytes;
+                    flow.receive = [&](const h::response&, h::body_reader& input) -> pace::task<void>
+                    {
+                        for (auto data = co_await input.read(); !data.empty(); data = co_await input.read())
+                        {
+                            bytes += data;
+                            if (bytes.starts_with("data:"))
+                            {
+                                received = true;
+                            }
+                        }
+                    };
+                    auto post = request("/");
+                    post.method = "POST";
+                    auto result = co_await client.request(std::move(post), flow);
+                    require(result.status == 200 && bytes == "ok", "streaming past the gateway buffer limit");
+                    bytes.clear();
+                    auto get = request("/");
+                    get.headers.push_back({"Accept", "text/event-stream"});
+                    result = co_await client.request(std::move(get), {.receive = flow.receive});
+                    require(result.status == 200 && bytes == "data: first\n\ndata: second\n\n", "SSE through proxy");
+                    client.close();
+                    gateway.close();
+                    origin.close();
+                }
+            );
+        }
+    );
+}

@@ -15,8 +15,8 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 # The 1.1.0, 1.1.1 and 1.1.2 tutorial trees are identical.
-ARCHIVES = ("1.1.2", "1.0.0", "0.6.1")
-CURRENT = "1.2.0"
+ARCHIVES = ("1.2.0", "1.1.2", "1.0.0", "0.6.1")
+CURRENT = "1.2.1"
 REPO = "https://github.com/TabNahida/PACE"
 
 

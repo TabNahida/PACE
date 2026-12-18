@@ -1,6 +1,9 @@
 #pragma once
 
 #include <pace/http/body.hpp>
+#include <pace/runtime/ascii.hpp>
+
+#include <algorithm>
 
 namespace pace::http1
 {
@@ -10,6 +13,23 @@ struct forwarded_head;
 
 namespace pace::http
 {
+inline bool wants_event_stream(const request& incoming)
+{
+    return std::ranges::any_of(
+        incoming.headers,
+        [](const auto& field)
+        {
+            return ascii::iequals(field.name, "accept")
+                   && std::ranges::search(
+                          field.value,
+                          std::string_view("text/event-stream"),
+                          [](char a, char b) { return ascii::to_lower(a) == ascii::to_lower(b); }
+                      ).begin()
+                          != field.value.end();
+        }
+    );
+}
+
 struct proxy_request_fields
 {
     std::span<const std::string> nominated;

@@ -530,7 +530,7 @@ struct request_stream
 ```
 
 A request whose body is uploaded and whose response is read in pieces, passed to `request()` on an
-[HTTP/2](../http2/README.md) or [HTTP/3](../http3/README.md) connection. The callbacks run on the connection's
+[HTTP/1](../http1/client.md), [HTTP/2](../http2/README.md) or [HTTP/3](../http3/README.md) connection. The callbacks run on the connection's
 context, and `upload` and `receive` can run concurrently.
 
 | Member | Meaning |

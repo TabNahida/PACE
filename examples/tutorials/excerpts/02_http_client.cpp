@@ -84,3 +84,25 @@ void move_to_async()
     );
     // [doc:end]
 }
+
+// [doc:tutorial-http-client-stream]
+#include <pace/http1.hpp>
+
+#include <iostream>
+
+pace::task<void> download(pace::http1::connection& connection)
+{
+    pace::http::request_stream flow;
+    flow.receive = [](const pace::http::response&, pace::http::body_reader& reader) -> pace::task<void>
+    {
+        for (auto part = co_await reader.read(); !part.empty(); part = co_await reader.read())
+        {
+            std::cout << part;
+        }
+    };
+    pace::http::request get{.method = "GET", .target = "/", .headers = {{"Host", "localhost"}}};
+    auto reply = co_await connection.request(std::move(get), std::move(flow));
+    std::cout << "HTTP " << reply.status << '\n';
+}
+
+// [doc:end]

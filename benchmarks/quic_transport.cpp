@@ -1,6 +1,7 @@
 // Loopback benchmark. Both peers share one reactor and one process.
 #include <pace/quic/connection.hpp>
 #include <pace/runtime.hpp>
+#include "profile_probe.hpp"
 
 #include <algorithm>
 #include <array>
@@ -98,12 +99,66 @@ task<void> client(quic::connection& connection, udp::endpoint peer, bool latency
     connection.context().stop();
 }
 
+namespace
+{
+constexpr std::size_t download_bytes = 64 * 1024 * 1024;
+constexpr std::size_t write_size = 64 * 1024;
+constexpr int trials = 10;
+
+task<void> download_server(quic::listener& listener)
+{
+    auto connection = co_await listener.accept();
+    auto stream = co_await connection.accept_stream();
+    for (int i = 0; i <= trials; ++i)
+    {
+        co_await read_checked(stream, 1, 'g');
+        const std::string payload(write_size, static_cast<char>('a' + i));
+        const auto before = connection.statistics();
+        const auto cpu = profile_probe::cost::sample();
+        const auto start = Clock::now();
+        for (std::size_t sent = 0; sent < download_bytes; sent += write_size)
+        {
+            co_await stream.write_all(as_bytes(payload));
+        }
+        // The peer confirms receipt only after validating every byte.
+        co_await read_checked(stream, 1, 'k');
+        const auto seconds = std::chrono::duration<double>(Clock::now() - start).count();
+        const auto cost = cpu.elapsed();
+        const auto after = connection.statistics();
+        if (i)
+        {
+            std::cout << R"({"trial":)" << i << R"(,"bytes":)" << download_bytes << R"(,"write_bytes":)" << write_size
+                      << R"(,"mib_per_second":)" << download_bytes / 1048576.0 / seconds << R"(,"packets_sent":)"
+                      << after.packets_sent - before.packets_sent << R"(,"packets_lost":)"
+                      << after.packets_lost - before.packets_lost << R"(,"path_mtu":)" << after.path_mtu << cost
+                      << "}\n";
+        }
+    }
+    connection.context().stop();
+}
+
+task<void> download_client(quic::connection& connection, udp::endpoint peer)
+{
+    co_await connection.connect(peer, "localhost");
+    auto stream = co_await connection.open_stream();
+    for (int i = 0; i <= trials; ++i)
+    {
+        co_await stream.write_all(as_bytes("g"));
+        co_await read_checked(stream, download_bytes, static_cast<char>('a' + i));
+        co_await stream.write_all(as_bytes("k"));
+    }
+    co_await stream.drain();
+}
+} // namespace
+
 int main(int argc, char** argv)
 {
     // An optional "ack-frequency" asks the receiver to acknowledge less often
     // (transport_options::request_ack_frequency).
-    if (argc < 2 || argc > 3 || (std::string_view(argv[1]) != "latency" && std::string_view(argv[1]) != "bulk")
-        || (argc == 3 && std::string_view(argv[2]) != "ack-frequency"))
+    const bool download = argc == 2 && std::string_view(argv[1]) == "download";
+    if (!download
+        && (argc < 2 || argc > 3 || (std::string_view(argv[1]) != "latency" && std::string_view(argv[1]) != "bulk")
+            || (argc == 3 && std::string_view(argv[2]) != "ack-frequency")))
     {
         return 2;
     }
@@ -120,6 +175,15 @@ int main(int argc, char** argv)
         pace::crypto::trust_store(pace::crypto::trust_roots::none).with_roots_from_pem_file("tests/certs/ca.pem");
     quic::listener listener(io, {"127.0.0.1", 0}, tls_server, transport);
     quic::connection connection(io, tls_client, transport);
+    if (download)
+    {
+        auto timeout =
+            io.call_after(std::chrono::seconds(90), [] { throw std::runtime_error("QUIC download timed out"); });
+        io.spawn(download_server(listener));
+        io.spawn(download_client(connection, listener.local_endpoint()));
+        io.run();
+        return 0;
+    }
     io.spawn(server(listener, latency));
     io.spawn(client(connection, listener.local_endpoint(), latency));
     io.run();

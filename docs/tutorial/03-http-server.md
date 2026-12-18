@@ -202,6 +202,11 @@ without write progress, so a long-lived response such as server-sent events is n
 `std::nullopt` to disable it.
 [Listener options](../reference/http/app.md#listen_options), [HTTP/1 server options](../reference/http1/server.md#server_options)
 
+Since 1.2.1, both `app.listen({"0.0.0.0", 8080})` and `app.listen({"::", 8080})` listen on IPv4 and IPv6
+by default. The loopback examples in this chapter remain local. To expose only IPv4, write
+`app.listen({"0.0.0.0", 8080}, {.family = pace::http::listen_family::ipv4})`. The same rule applies to
+[`listen_tls`](../reference/http/app.md#listen_options).
+
 ## Add HTTPS
 
 Serving HTTPS needs a certificate and the `tls = true` package config. Then `app.certificate(chain, key)` and

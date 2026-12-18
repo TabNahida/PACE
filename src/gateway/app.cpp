@@ -11,6 +11,7 @@
 #include "http/body_writer.hpp"
 #include "http/host_pattern.hpp"
 #include "http/stream_exchange.hpp"
+#include "net/socket_address.hpp"
 #ifdef PACE_HAS_HTTP3
 #include "http3/serve.hpp"
 #endif
@@ -447,6 +448,7 @@ void check_servers(
 struct listener_plan
 {
     tcp::endpoint endpoint;
+    listen_family family = listen_family::automatic;
     pace::tcp::listen_options socket;
     gateway::gateway_options gateway;
     // listen_options::max_connections; a limit of 0 is none.
@@ -488,6 +490,8 @@ struct app_instance : std::enable_shared_from_this<app_instance>
     bool tls = false;
 #endif
     std::vector<std::unique_ptr<listener_plan>> plans;
+    // Both sockets of a wildcard share their handler, certificates and connection cap.
+    std::vector<listener_plan*> bound_plans;
     std::vector<std::unique_ptr<worker>> workers;
 #ifdef PACE_HAS_HTTP3
     // Per plan, the listener group that serves HTTP/3 on every worker, if any.
@@ -675,6 +679,42 @@ std::string alt_svc_value(std::uint16_t port, std::chrono::seconds max_age)
 }
 #endif
 
+void configure_handlers(app_instance& self, listener_plan& plan, [[maybe_unused]] std::uint16_t port)
+{
+    // Handlers come last: Alt-Svc names the bound port.
+    std::optional<std::string> alt_svc;
+#ifdef PACE_HAS_HTTP3
+    if (plan.http3 && plan.http3->alt_svc_max_age)
+    {
+        alt_svc = alt_svc_value(port, *plan.http3->alt_svc_max_age);
+    }
+#endif
+    if (plan.redirect)
+    {
+        plan.handle = redirect_handler(plan.redirect->port);
+    }
+    else
+    {
+        plan.handle = detail::handler_access::make(
+            std::make_shared<site_dispatch>(
+                self.table,
+                plan.secure,
+#ifdef PACE_HAS_TLS
+                self.store,
+#endif
+                std::move(alt_svc)
+            )
+        );
+    }
+#ifdef PACE_HAS_HTTP3
+    if (plan.http3)
+    {
+        plan.http3_handle =
+            detail::handler_access::make(std::make_shared<site_dispatch>(self.table, true, self.store, std::nullopt));
+    }
+#endif
+}
+
 // Binds every listener: plan by plan on the first worker (resolving port 0 and the HTTP/3 port), then the others.
 // With a runtime of several workers, HTTP/3 listeners are listener groups across them.
 void bind_listeners(
@@ -685,34 +725,69 @@ void bind_listeners(
 )
 {
     self.workers.clear();
+    self.bound_plans.clear();
+    self.endpoints.clear();
 #ifdef PACE_HAS_HTTP3
     self.quic_groups.clear();
-    self.quic_groups.resize(self.plans.size());
 #endif
     for (std::size_t index = 0; index < count; ++index)
     {
         auto entry = std::make_unique<worker>();
         entry->io = &context(index);
-        entry->listeners.reserve(self.plans.size());
-#ifdef PACE_HAS_HTTP3
-        entry->quic_listeners.resize(self.plans.size());
-        entry->owned_quic_listeners.resize(self.plans.size());
-#endif
+        entry->listeners.reserve(self.plans.size() * 2);
         self.workers.push_back(std::move(entry));
     }
-    self.endpoints.clear();
-    for (std::size_t plan_index = 0; plan_index < self.plans.size(); ++plan_index)
+
+    auto rollback = [&](std::size_t size)
     {
-        auto& plan = *self.plans[plan_index];
-        auto socket = plan.socket;
+        for (auto& entry : self.workers)
+        {
+            while (entry->listeners.size() > size)
+            {
+                entry->listeners.pop_back();
+            }
+#ifdef PACE_HAS_HTTP3
+            entry->quic_listeners.resize(size);
+            entry->owned_quic_listeners.resize(size);
+#endif
+        }
+#ifdef PACE_HAS_HTTP3
+        self.quic_groups.resize(size);
+#endif
+        self.bound_plans.resize(size);
+        self.endpoints.resize(size);
+    };
+    auto bind_one =
+        [&](listener_plan& plan, tcp::endpoint endpoint, tcp::listen_options socket, [[maybe_unused]] int attempt)
+    {
         socket.reuse_port = socket.reuse_port || count > 1;
         auto& first = *self.workers.front();
-        first.listeners.emplace_back(*first.io, plan.endpoint, socket);
 #ifdef PACE_HAS_HTTP3
+        // Consecutive ephemeral TCP ports can all be reserved for UDP (for example by WinNAT).
+        // Alternate which protocol asks the OS for a port after a collision.
+        if (plan.http3 && !endpoint.port && attempt % 2)
+        {
+            udp::socket probe(*first.io, udp::endpoint{endpoint.address, 0, endpoint.family, endpoint.scope_id});
+            endpoint.port = probe.local_endpoint().port;
+        }
+#endif
+        first.listeners.emplace_back(*first.io, endpoint, socket);
+        const auto bound = first.listeners.back().local_endpoint();
+        endpoint.port = bound.port;
+        for (std::size_t index = 1; index < count; ++index)
+        {
+            auto& next = *self.workers[index];
+            next.listeners.emplace_back(*next.io, endpoint, socket);
+        }
+#ifdef PACE_HAS_HTTP3
+        self.quic_groups.emplace_back();
+        for (auto& entry : self.workers)
+        {
+            entry->quic_listeners.push_back(nullptr);
+            entry->owned_quic_listeners.emplace_back();
+        }
         if (plan.http3)
         {
-            // HTTP/3 takes the UDP port with the TCP port's number. A port the system picked may be taken for
-            // UDP: pick another pair.
             // Where each worker binds a socket of its own, spreading pays even when one socket receives every
             // datagram (macOS). With one socket for all (no SO_REUSEPORT), its worker sends everything and the group
             // loses to one worker on larger responses.
@@ -723,116 +798,106 @@ void bind_listeners(
 #endif
             const auto chosen = plan.http3->workers == http3_workers::automatic ? automatic : plan.http3->workers;
             const bool spread = pool && count > 1 && chosen == http3_workers::every;
-            for (int attempt = 0;; ++attempt)
+            const udp::endpoint address{bound.address, bound.port, bound.family, bound.scope_id};
+            if (spread)
             {
-                const auto bound = first.listeners.back().local_endpoint();
-                const udp::endpoint address{bound.address, bound.port, bound.family, bound.scope_id};
-                try
-                {
-                    if (spread)
-                    {
-                        self.quic_groups[plan_index] = std::make_unique<quic::listener_group>(
-                            *pool,
-                            address,
-                            *plan.quic_tls,
-                            plan.http3->transport
-                        );
-                    }
-                    else
-                    {
-                        first.owned_quic_listeners[plan_index] =
-                            std::make_unique<quic::listener>(*first.io, address, *plan.quic_tls, plan.http3->transport);
-                    }
-                    break;
-                }
-                catch (const std::system_error& error)
-                {
-                    // Windows refuses ports in its excluded ranges (Hyper-V, WinNAT) with an access error, not
-                    // address_in_use: the TCP port the system picked may be reserved for UDP.
-                    bool taken =
-                        error.code() == std::errc::address_in_use || error.code() == std::errc::permission_denied;
-#ifdef _WIN32
-                    // WSAEACCES, in case the standard library maps it to no generic condition.
-                    taken =
-                        taken || (error.code().category() == std::system_category() && error.code().value() == 10013);
-#endif
-                    if (plan.endpoint.port != 0 || attempt == 7 || !taken)
-                    {
-                        throw;
-                    }
-                }
-                first.listeners.pop_back();
-                // The system hands out TCP ports in sequence, so the next one may fall in the same excluded range.
-                // Let it pick a UDP port instead and take the TCP port with that number; if that one is taken, any.
-                auto next = plan.endpoint;
-                {
-                    udp::socket probe(*first.io, udp::endpoint{bound.address, 0, bound.family, bound.scope_id});
-                    next.port = probe.local_endpoint().port;
-                }
-                try
-                {
-                    first.listeners.emplace_back(*first.io, next, socket);
-                }
-                catch (const std::system_error&)
-                {
-                    first.listeners.emplace_back(*first.io, plan.endpoint, socket);
-                }
+                self.quic_groups.back() =
+                    std::make_unique<quic::listener_group>(*pool, address, *plan.quic_tls, plan.http3->transport);
             }
-            if (auto& group = self.quic_groups[plan_index])
+            else
+            {
+                first.owned_quic_listeners.back() =
+                    std::make_unique<quic::listener>(*first.io, address, *plan.quic_tls, plan.http3->transport);
+            }
+
+            if (auto& group = self.quic_groups.back())
             {
                 for (std::size_t index = 0; index < count; ++index)
                 {
-                    self.workers[index]->quic_listeners[plan_index] = &(*group)[index];
+                    self.workers[index]->quic_listeners.back() = &(*group)[index];
                 }
             }
             else
             {
-                first.quic_listeners[plan_index] = first.owned_quic_listeners[plan_index].get();
+                first.quic_listeners.back() = first.owned_quic_listeners.back().get();
             }
         }
 #endif
-        const auto bound = first.listeners.back().local_endpoint();
+        self.bound_plans.push_back(&plan);
         self.endpoints.push_back(bound);
-        auto resolved = plan.endpoint;
-        resolved.port = bound.port;
-        for (std::size_t index = 1; index < count; ++index)
+    };
+
+    for (auto& configured : self.plans)
+    {
+        auto& plan = *configured;
+        const auto& endpoint = plan.endpoint;
+        const auto parsed =
+            net::parse_socket_address(endpoint.address, endpoint.port, endpoint.family, endpoint.scope_id);
+        const auto numeric = net::socket_endpoint<tcp::endpoint>(parsed.data(), parsed.length);
+        const bool wildcard = !endpoint.scope_id && (numeric.address == "::" || numeric.address == "0.0.0.0");
+        if (plan.family != listen_family::automatic && plan.family != listen_family::ipv4
+            && plan.family != listen_family::ipv6)
         {
-            auto& next = *self.workers[index];
-            next.listeners.emplace_back(*next.io, resolved, socket);
+            throw std::invalid_argument("invalid app listener family");
         }
-        // Handlers come last: Alt-Svc names the bound port.
-        std::optional<std::string> alt_svc;
-#ifdef PACE_HAS_HTTP3
-        if (plan.http3 && plan.http3->alt_svc_max_age)
+        const auto start = self.endpoints.size();
+        for (int attempt = 0;; ++attempt)
         {
-            alt_svc = alt_svc_value(bound.port, *plan.http3->alt_svc_max_age);
-        }
+            try
+            {
+                if (!wildcard)
+                {
+                    bind_one(plan, plan.endpoint, plan.socket, attempt);
+                }
+                else
+                {
+                    auto socket = plan.socket;
+                    socket.ipv6_only = true;
+                    auto port = plan.endpoint.port;
+                    for (const auto family : {listen_family::ipv4, listen_family::ipv6})
+                    {
+                        if (plan.family != listen_family::automatic && plan.family != family)
+                        {
+                            continue;
+                        }
+                        const auto before = self.endpoints.size();
+                        try
+                        {
+                            bind_one(plan, {family == listen_family::ipv4 ? "0.0.0.0" : "::", port}, socket, attempt);
+                            port = self.endpoints.back().port;
+                        }
+                        catch (const std::system_error& error)
+                        {
+                            rollback(before);
+                            const auto code = error.code();
+                            if (plan.family != listen_family::automatic
+                                || (code != std::errc::address_family_not_supported
+                                    && code != std::errc::protocol_not_supported
+                                    && code != std::errc::address_not_available)
+                                || (family == listen_family::ipv6 && before == start))
+                            {
+                                throw;
+                            }
+                        }
+                    }
+                }
+                break;
+            }
+            catch (const std::system_error& error)
+            {
+                rollback(start);
+                // A port chosen for TCP can be in use on UDP or on the other family.
+                bool taken = error.code() == std::errc::address_in_use || error.code() == std::errc::permission_denied;
+#ifdef _WIN32
+                taken = taken || (error.code().category() == std::system_category() && error.code().value() == 10013);
 #endif
-        if (plan.redirect)
-        {
-            plan.handle = redirect_handler(plan.redirect->port);
+                if (plan.endpoint.port || attempt == 7 || !taken)
+                {
+                    throw;
+                }
+            }
         }
-        else
-        {
-            plan.handle = detail::handler_access::make(
-                std::make_shared<site_dispatch>(
-                    self.table,
-                    plan.secure,
-#ifdef PACE_HAS_TLS
-                    self.store,
-#endif
-                    std::move(alt_svc)
-                )
-            );
-        }
-#ifdef PACE_HAS_HTTP3
-        if (plan.http3)
-        {
-            plan.http3_handle = detail::handler_access::make(
-                std::make_shared<site_dispatch>(self.table, true, self.store, std::nullopt)
-            );
-        }
-#endif
+        configure_handlers(self, plan, self.endpoints.back().port);
     }
 }
 
@@ -852,9 +917,9 @@ task<void> serve_listeners(app_instance& self, worker& target)
     co_await with_task_group(
         [&](task_group& group) -> task<void>
         {
-            for (std::size_t index = 0; index < self.plans.size(); ++index)
+            for (std::size_t index = 0; index < self.bound_plans.size(); ++index)
             {
-                auto& plan = *self.plans[index];
+                auto& plan = *self.bound_plans[index];
                 (void)group.spawn(
                     gateway::serve_gateway_drained(
                         target.listeners[index],
@@ -1094,6 +1159,7 @@ std::shared_ptr<app_instance> detail::app_state::start(
             {
                 throw std::invalid_argument("http::app HTTPS redirect port must be nonzero");
             }
+            plan->family = options.family;
             plan->socket = options.tcp;
             plan->redirect = options.https_redirect;
             if (options.max_connections == 0)
@@ -1129,6 +1195,7 @@ std::shared_ptr<app_instance> detail::app_state::start(
                 throw std::invalid_argument("http::app TLS listener SNI policies must stay use_default");
             }
             plan->secure = true;
+            plan->family = options.family;
             plan->socket = options.tcp;
             if (options.max_connections == 0)
             {

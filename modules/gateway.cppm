@@ -64,6 +64,7 @@ using ::pace::http::http3_workers;
 export namespace pace::http
 {
 using ::pace::http::https_redirect_options;
+using ::pace::http::listen_family;
 using ::pace::http::listen_options;
 using ::pace::http::run_options;
 using ::pace::http::serve_options;

@@ -9,6 +9,13 @@
 
 namespace pace::http
 {
+// An error scoped to a single peer stream. Other requests can keep using the connection.
+class stream_failure : public protocol_error
+{
+public:
+    using protocol_error::protocol_error;
+};
+
 inline tunnel require_open_tunnel(std::optional<tunnel>&& stream)
 {
     if (!stream)

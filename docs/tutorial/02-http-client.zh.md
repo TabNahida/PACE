@@ -1,4 +1,4 @@
-<!-- source-hash: 42eb059a54b9 -->
+<!-- source-hash: 4e9fbccd2f3a -->
 # 2. 发送 HTTP 请求
 
 [English](02-http-client.md) · [学习路线](README.zh.md) · [上一章：第一个程序](01-install-and-first-program.zh.md)
@@ -155,6 +155,34 @@ pace::task<void> read_pages(pace::io_context& io, std::string origin)
     auto first = co_await client.get(origin + "/first");
     auto second = co_await client.get(origin + "/second");
 }
+```
+
+## 逐块读取 HTTP/1 响应
+
+从 1.2.1 起，已有 [HTTP/1 连接](../reference/http1/client.zh.md) 时，可在协程中按需读取正文。
+这里每次写完当前块才请求下一块。上传时还可设置 `flow.upload`，返回空串表示结束。
+
+<!-- snippet: tutorial-http-client-stream -->
+```cpp
+#include <pace/http1.hpp>
+
+#include <iostream>
+
+pace::task<void> download(pace::http1::connection& connection)
+{
+    pace::http::request_stream flow;
+    flow.receive = [](const pace::http::response&, pace::http::body_reader& reader) -> pace::task<void>
+    {
+        for (auto part = co_await reader.read(); !part.empty(); part = co_await reader.read())
+        {
+            std::cout << part;
+        }
+    };
+    pace::http::request get{.method = "GET", .target = "/", .headers = {{"Host", "localhost"}}};
+    auto reply = co_await connection.request(std::move(get), std::move(flow));
+    std::cout << "HTTP " << reply.status << '\n';
+}
+
 ```
 
 ## 使用 HTTP/3 通告

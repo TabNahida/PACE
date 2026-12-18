@@ -1,5 +1,6 @@
 #include <pace/http1.hpp>
 #include <pace/runtime/channel.hpp>
+#include <pace/runtime/operation.hpp>
 #include <pace/runtime/task_group.hpp>
 #include "http/date.hpp"
 #include "http1/header_scan.hpp"
@@ -3161,4 +3162,250 @@ TEST_CASE("http::router reserves pattern syntax in route paths and mount prefixe
     CHECK_NOTHROW(routes.get("/a*b/c:d", handle));
     CHECK_NOTHROW(routes.mount("/files:v2", handle));
     CHECK_NOTHROW(routes.get("/users/id", handle));
+}
+
+TEST_CASE("HTTP/1 request_stream forwards chunks in both directions before EOF")
+{
+    pace::run(
+        []() -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            bool first_upload = false, first_download = false, informed = false;
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(5s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(
+                        [&]() -> pace::task<void>
+                        {
+                            auto peer = co_await listener.accept();
+                            std::string wire;
+                            co_await read_until(peer, wire, "3\r\none\r\n");
+                            require(wire.find("Transfer-Encoding: chunked") != std::string::npos, "chunked upload");
+                            first_upload = true;
+                            co_await read_until(peer, wire, "3\r\ntwo\r\n0\r\nX-Check: done\r\n\r\n");
+                            co_await peer.write_all(
+                                pace::as_bytes(
+                                    "HTTP/1.1 103 Early Hints\r\n\r\nHTTP/1.1 200 OK\r\nTransfer-Encoding: "
+                                    "chunked\r\n\r\n3\r\nabc\r\n"
+                                )
+                            );
+                            while (!first_download)
+                            {
+                                co_await pace::sleep_for(1ms);
+                            }
+                            co_await peer.write_all(pace::as_bytes("3\r\ndef\r\n0\r\nX-Final: yes\r\n\r\n"));
+                            wire.clear();
+                            co_await read_until(peer, wire, "\r\n\r\n123");
+                            require(wire.find("Content-Length: 3") != std::string::npos, "fixed upload");
+                            co_await peer.write_all(pace::as_bytes("HTTP/1.1 200 OK\r\n\r\nbye"));
+                            co_await peer.shutdown_write();
+                        }
+                    );
+                    pace::http1::basic_connection<pace::any_stream> client(
+                        pace::any_stream(co_await pace::tcp::connect(listener.local_endpoint())),
+                        {.max_body_bytes = 1}
+                    );
+                    int calls = 0;
+                    std::string received;
+                    pace::http::request_stream flow;
+                    flow.upload = [&]() -> pace::task<std::string>
+                    {
+                        if (++calls == 1)
+                        {
+                            co_return "one";
+                        }
+                        while (!first_upload)
+                        {
+                            co_await pace::sleep_for(1ms);
+                        }
+                        co_return calls == 2 ? "two" : "";
+                    };
+                    flow.trailers = [] { return pace::http::header_map{{"X-Check", "done"}}; };
+                    flow.informational = [&](const response& head) -> pace::task<void>
+                    {
+                        informed = head.status == 103;
+                        co_return;
+                    };
+                    flow.receive = [&](const response& head, pace::http::body_reader& reader) -> pace::task<void>
+                    {
+                        require(informed && head.status == 200, "informational ordering");
+                        for (auto data = co_await reader.read(); !data.empty(); data = co_await reader.read())
+                        {
+                            received += data;
+                            first_download = true;
+                        }
+                    };
+                    auto result = co_await client.request(message("POST"), flow);
+                    require(
+                        result.body.empty() && received == "abcdef" && result.trailers.get("X-Final") == "yes"
+                            && client.is_open(),
+                        "chunked reuse"
+                    );
+                    received.clear();
+                    flow.upload = [done = false]() mutable -> pace::task<std::string>
+                    { co_return std::exchange(done, true) ? "" : "123"; };
+                    flow.trailers = {};
+                    flow.content_length = 3;
+                    result = co_await client.request(message("POST"), flow);
+                    require(received == "bye" && result.close && !client.is_open(), "EOF-delimited response");
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("HTTP/1 request_stream stops a suspended upload at the final head and retires partial exchanges")
+{
+    pace::run(
+        []() -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            bool stopped = false;
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(5s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(
+                        [&]() -> pace::task<void>
+                        {
+                            auto peer = co_await listener.accept();
+                            std::string wire;
+                            co_await read_until(peer, wire, "\r\nfirst\r\n");
+                            co_await peer.write_all(
+                                pace::as_bytes("HTTP/1.1 413 Rejected\r\nContent-Length: 2\r\n\r\n")
+                            );
+                            while (!stopped)
+                            {
+                                co_await pace::sleep_for(1ms);
+                            }
+                            co_await peer.write_all(pace::as_bytes("no"));
+                        }
+                    );
+                    pace::http1::connection client(co_await pace::tcp::connect(listener.local_endpoint()));
+                    std::string received;
+                    auto result = co_await client.request(
+                        message("POST"),
+                        {.upload = [&, sent = false]() mutable -> pace::task<std::string>
+                         {
+                             if (!std::exchange(sent, true))
+                             {
+                                 co_return "first";
+                             }
+                             try
+                             {
+                                 co_await pace::sleep_for(30s);
+                             }
+                             catch (const std::system_error&)
+                             {
+                                 stopped = true;
+                                 throw;
+                             }
+                             co_return "";
+                         },
+                         .receive = [&](const response&, pace::http::body_reader& reader) -> pace::task<void>
+                         {
+                             for (auto data = co_await reader.read(); !data.empty(); data = co_await reader.read())
+                             {
+                                 received += data;
+                             }
+                         }}
+                    );
+                    require(
+                        result.status == 413 && received == "no" && stopped && !client.is_open(),
+                        "early final response"
+                    );
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("HTTP/1 request_stream handles bodyless responses and never pools an unread response")
+{
+    pace::run(
+        []() -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(5s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(pace::http1::serve(listener, route));
+                    pace::http1::connection client(co_await pace::tcp::connect(listener.local_endpoint()));
+                    int count = 0;
+                    pace::http::request_stream flow{
+                        .receive = [&](const response&, pace::http::body_reader& reader) -> pace::task<void>
+                        {
+                            require((co_await reader.read()).empty(), "unexpected body");
+                            ++count;
+                        }
+                    };
+                    for (auto req : {message("HEAD"), message("GET", "/empty"), message("GET", "/cached")})
+                    {
+                        (void)co_await client.request(req, flow);
+                        require(client.is_open(), "bodyless reuse");
+                    }
+                    require(count == 3, "all heads delivered");
+                    flow.receive = [](const response&, pace::http::body_reader&) -> pace::task<void> { co_return; };
+                    auto result = co_await client.request(message(), flow);
+                    require(result.close && !client.is_open(), "unread response");
+                    listener.close();
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("HTTP/1 streaming closes on upload errors, length mismatch and caller timeout")
+{
+    pace::run(
+        []() -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            for (int mode : {0, 1, 2, 3})
+            {
+                pace::http1::connection client(co_await pace::tcp::connect(listener.local_endpoint()));
+                auto peer = co_await listener.accept();
+                pace::http::request_stream flow;
+                flow.receive = [](const response&, pace::http::body_reader&) -> pace::task<void> { co_return; };
+                flow.content_length = 1;
+                flow.upload = [mode]() -> pace::task<std::string>
+                {
+                    if (mode == 0)
+                    {
+                        co_return "";
+                    }
+                    if (mode == 1)
+                    {
+                        co_return "long";
+                    }
+                    if (mode == 2)
+                    {
+                        throw std::system_error(std::make_error_code(std::errc::broken_pipe));
+                    }
+                    co_await pace::sleep_for(30s);
+                    co_return "";
+                };
+                bool rejected = false;
+                try
+                {
+                    (void)co_await pace::with_deadline(
+                        pace::deadline::after(250ms),
+                        client.request(message("POST"), flow)
+                    );
+                }
+                catch (const std::invalid_argument&)
+                {
+                    rejected = mode < 2;
+                }
+                catch (const std::system_error& error)
+                {
+                    rejected = (mode == 2 && error.code() == std::errc::broken_pipe)
+                               || (mode == 3 && error.code() == std::errc::timed_out);
+                }
+                require(rejected && !client.is_open(), "partial upload failure or cancellation");
+            }
+        }
+    );
 }

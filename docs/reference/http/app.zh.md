@@ -1,4 +1,4 @@
-<!-- source-hash: 7df21d7ef216 -->
+<!-- source-hash: f5112ef5367d -->
 # 多协议服务器
 
 [English](app.md) · [HTTP](README.zh.md)
@@ -158,6 +158,17 @@ public:
 
 ### `listen_options`
 
+**升级到 1.2.1 前请检查通配监听。** `listen` 和 `listen_tls` 在 `0.0.0.0` 和 `::` 上默认使用
+`listen_family::automatic`，原本仅通过一种地址族可达的服务可能对另一种地址族开放。将
+`.family` 设为 `pace::http::listen_family::ipv4` 或 `pace::http::listen_family::ipv6`
+即可限制地址族。同端口分开监听时要分别指定。这里的 `family` 优先于 `tcp.ipv6_only`。
+具体地址（含回环）、底层 TCP 和 UDP 以及调用者已打开的监听器保持原行为。
+
+应用为每个地址族创建独立的套接字，IPv4 对端保留原生地址。端口 0 也会共用同一端口号，HTTP/3
+使用对应的 UDP 端口。`on_listening` 按配置顺序报告实际端点，双栈先报 IPv4 再报 IPv6。
+同一配置的连接上限在两个地址族之间共享。自动模式遇到系统不支持或不可用的地址族时仅使用可用的一族。
+显式单栈不可用或固定端口冲突会使启动失败并释放已绑定的套接字。
+
 ```cpp
 struct listen_options
 {
@@ -167,6 +178,7 @@ struct listen_options
     pace::http2::server_options http2{};                     // HTTP/2 builds
     std::optional<https_redirect_options> https_redirect{};
     std::optional<std::size_t> max_connections{};
+    listen_family family = listen_family::automatic;
 };
 ```
 
@@ -223,6 +235,7 @@ struct tls_listen_options
     pace::tls::config tls{};
     std::optional<http3_listen_options> http3{};             // HTTP/3 builds
     std::optional<std::size_t> max_connections{};
+    listen_family family = listen_family::automatic;
 };
 ```
 

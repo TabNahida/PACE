@@ -164,7 +164,9 @@ it forwards `TE: trailers` when requested. On responses, a `Connection` option n
 the content type before forwarding or caching. A mounted HTTP/2 or HTTP/3 upstream streams request and response
 bodies concurrently. The proxy awaits downstream writes before reading more upstream data. Trailer fields
 pass through, including on chunked HTTP/1.1 responses. The gateway uses `max_response_bytes` to bound the
-total response body. HTTP/1.1 upstream exchanges, cache-enabled GETs, and direct `operator()` calls buffer bodies.
+total response body. Since 1.2.1 a mounted proxy streams uploads to HTTP/1.1 origins, the corresponding
+responses and event streams requested with `Accept: text/event-stream`. Streaming uploads are never replayed.
+Ordinary bodyless HTTP/1 requests still buffer replies, as do cache-enabled GETs and direct `operator()` calls.
 The response limit is independent of the downstream request limits. HEAD and 304 responses preserve the
 upstream representation length when supplied. A 204 response has no body framing. The proxy forwards up to
 eight informational heads in order before the final response. A 101 still follows the Upgrade path.

@@ -1,4 +1,4 @@
-<!-- source-hash: 3010f61ee696 -->
+<!-- source-hash: 4e3547206651 -->
 # HTTP/1 客户端
 
 [English](client.md) · [HTTP/1](README.zh.md)
@@ -11,7 +11,7 @@
 |:--|:--|
 | `<pace/http1.hpp>` | `http1`（默认开启）；`secure_connection`、`https://` 和 `tls::config` 重载需要 `tls = true`；URL 中的主机名需要 `dns = true`；`client_options::proxy` 需要 `proxy = true` |
 
-响应在[限制](README.zh.md#limits)范围内完整缓冲；4xx 或 5xx 状态是正常响应。任何调用都不跟随重定向、不重试、不保存 Cookie、不解压；只有一次性调用和 URL 调用会在设置了 `client_options::proxy` 时走代理。URL 调用遵循 [HTTP/1、HTTP/2 和 HTTP/3 共同的规则](../http/clients.zh.md)。构建包含 HTTP/2 时，直连的 `https://` URL 调用会在 ALPN 中同时提供 `h2` 和 `http/1.1`，服务器选择 `h2` 时改用 HTTP/2 应答；将 `client_options::allow_http2` 设为 false 可让它们保持 HTTP/1。持久连接始终使用 HTTP/1。本页所有名字都在 `pace::http1` 中；`pace::http` 里不带版本前缀的 `http::get` 等 URL 调用属于[统一客户端](../http/clients.zh.md)，不接受限制参数。
+默认情况下，响应在[限制](README.zh.md#limits)范围内完整缓冲；4xx 或 5xx 状态是正常响应。任何调用都不跟随重定向、不重试、不保存 Cookie、不解压；只有一次性调用和 URL 调用会在设置了 `client_options::proxy` 时走代理。URL 调用遵循 [HTTP/1、HTTP/2 和 HTTP/3 共同的规则](../http/clients.zh.md)。构建包含 HTTP/2 时，直连的 `https://` URL 调用会在 ALPN 中同时提供 `h2` 和 `http/1.1`，服务器选择 `h2` 时改用 HTTP/2 应答；将 `client_options::allow_http2` 设为 false 可让它们保持 HTTP/1。持久连接始终使用 HTTP/1。本页所有名字都在 `pace::http1` 中；`pace::http` 里不带版本前缀的 `http::get` 等 URL 调用属于[统一客户端](../http/clients.zh.md)，不接受限制参数。
 
 持久连接复用一个最多 8 KiB 的缓冲区来解析响应头。在 POSIX TCP 上，客户端可以一起提交定长请求的头部和正文，省去将正文复制到编码缓冲区的开销。
 
@@ -64,6 +64,8 @@ public:
 
     task<http::response> request(http::request outgoing);
     task<http::response> request(http::request outgoing, http::response_head_handler informational);
+    template <std::same_as<http::request_stream> Stream = http::request_stream>
+    task<http::response> request(http::request outgoing, Stream body);
 
     [[nodiscard]] Transport& transport() noexcept;
     [[nodiscard]] bool is_open() const noexcept;
@@ -122,6 +124,18 @@ pace::task<unsigned> probe(pace::any_stream stream, bool https, const pace::tls:
     co_return reply.status;
 }
 ```
+
+### 流式请求和响应
+
+从 1.2.1 起，把 [`http::request_stream`](../http/README.zh.md#request_stream) 作为第二个参数传给
+`request`，即可在 TCP、TLS、代理或 `any_stream` 上流式传输。保留 `request(req, {})` 原有语义。
+让请求的 `body` 和 `trailers` 为空。设置 `receive`，每次 `upload` 返回一块数据，空串表示结束。
+已知长度请设置 `content_length` 并严格匹配。未知长度的上传使用 HTTP/1.1 分块编码，只有这种上传可设
+`trailers`。两方向各自受 `max_streamed_body_bytes` 限制。
+
+`receive` 收到最终响应头后按需读取，空串表示结束，此时可读取尾字段。返回的响应保留元数据，正文为空。
+并发传输收到提前返回的最终响应头会取消上传，上传回调应响应任务取消。无法并发读写时先发完请求。
+取消、未完成的上传或未读完的响应都会关闭连接。无长度且未分块的响应读到对端关闭为止。
 
 ### `client_close_policy`, `client_options`
 

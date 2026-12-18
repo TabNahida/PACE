@@ -1,9 +1,9 @@
-<!-- source-hash: 03814c88e755 -->
+<!-- source-hash: 4faa6c379786 -->
 # HTTP 与 WebSocket 性能调查
 
 [English](protocols.md) · [性能](README.zh.md) · [CI 架构覆盖](../contributing/ci.zh.md)
 
-这些测量都在本地 Linux 上进行。HTTP/1 和 WebSocket 将 PACE 与自身 v0.1.1 的行为作比较。
+除非另有说明，测量均在本地 Linux 上进行。HTTP/1 和 WebSocket 将 PACE 与自身 v0.1.1 的行为作比较。
 HTTP/2 和 HTTP/3 的处理函数上限实验在同一个更新后的二进制中比较不同上限。
 较早的 TCP Asio/libuv 对比并不能说明 HTTP 或 WebSocket 的性能排名。远程 CI 检查的是功能和可移植性。
 
@@ -18,6 +18,18 @@ HPACK 与 QPACK 共用的 Huffman 解码器以及 TLS、QUIC 保护。报告也�
 在 Linux epoll 上启用 UDP 卸载时，吞吐量中位数从 68.1 提高到 125.0 MiB/s，使用 ngtcp2 的 0.6.1 为 120.4 MiB/s。
 逐数据报收发从 64.0 提高到 100.9 MiB/s。在 macOS arm64 上，原生 QUIC 从 131.8 提高到 237.0 MiB/s，
 0.6.1 为 217.9 MiB/s。[原始试次、延迟和 Linux 性能剖析](../../benchmarks/results/quic-throughput-2026-12/README.zh.md)。
+
+## 在 macOS 上连续下载
+
+用 Release 模式启用 `--quic=y --protocol_benchmarks=y`，在仓库根目录运行
+`xmake run pace_quic_transport download`。同一反应器内的两个回环对端共用一条已预热的原生 QUIC 连接，
+拥塞控制为 CUBIC。先预热一次，再连续下载 10 次，每次 64 MiB，写入块为 64 KiB。
+每行 JSON 记录一次从开始发送到接收端校验并确认的耗时所对应的吞吐量、整个进程的 CPU 时间及发包和丢包数。
+
+[macOS arm64 的 120 次测量](../../benchmarks/results/quic-download-2026-12/trials.jsonl)分六轮交替运行。
+1.2.0 原路径（`base`）和减少单包发送协程切换的实验路径（`direct`）的吞吐量中位数分别为
+234.8 和 237.4 MiB/s，进程 CPU 时间中位数为 260.5 和 257.8 ms。两者均未记录到丢包。
+各轮快慢不一，也没有隔离出连续下载后降速的原因。1.2.1 保留原发送路径。此测试不含下游代理和外部客户端。
 
 ## HTTP/3 服务端吞吐量
 

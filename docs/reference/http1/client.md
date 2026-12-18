@@ -13,7 +13,7 @@ opened; one-shot calls to a numeric endpoint; and URL calls, in a coroutine
 |:--|:--|
 | `<pace/http1.hpp>` | `http1` (on by default); `tls = true` for `secure_connection`, `https://` and the `tls::config` overloads; `dns = true` for host names in URLs; `proxy = true` for `client_options::proxy` |
 
-Responses are buffered within the [limits](README.md#limits); a 4xx or 5xx status is a normal response. No call
+By default, responses are buffered within the [limits](README.md#limits); a 4xx or 5xx status is a normal response. No call
 follows redirects, retries, stores cookies or decompresses, and only the one-shot and URL calls use a proxy, when
 `client_options::proxy` is set. The URL calls follow the [rules shared by HTTP/1, HTTP/2 and
 HTTP/3](../http/clients.md). When the build has HTTP/2, the `https://` URL calls on a direct connection offer ALPN
@@ -74,6 +74,8 @@ public:
 
     task<http::response> request(http::request outgoing);
     task<http::response> request(http::request outgoing, http::response_head_handler informational);
+    template <std::same_as<http::request_stream> Stream = http::request_stream>
+    task<http::response> request(http::request outgoing, Stream body);
 
     [[nodiscard]] Transport& transport() noexcept;
     [[nodiscard]] bool is_open() const noexcept;
@@ -138,6 +140,19 @@ pace::task<unsigned> probe(pace::any_stream stream, bool https, const pace::tls:
     co_return reply.status;
 }
 ```
+
+### Stream an exchange
+
+Since 1.2.1, pass [`http::request_stream`](../http/README.md#request_stream) as the second argument to
+`request` over TCP, TLS, a proxy or `any_stream`. The old `request(req, {})` still works. Leave the request
+body and trailers empty. Supply `receive`. Each `upload` call returns one chunk, with an empty string for EOF.
+Set `content_length` for an exact byte count. An upload of unknown size uses HTTP/1.1 chunked framing and can
+supply `trailers`. The limit `max_streamed_body_bytes` applies separately in each direction.
+
+`receive` gets the final head and pulls bytes on demand. Read to the empty string for trailers. The returned
+response carries metadata and an empty body. Concurrent transports cancel a pending upload at the final head,
+so upload callbacks should honor task cancellation. Sequential transports finish sending first. Cancellation,
+partial uploads and unread bodies close the connection. An unframed response ends at peer EOF.
 
 ### `client_close_policy`, `client_options`
 

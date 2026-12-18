@@ -1,4 +1,4 @@
-<!-- source-hash: 1cf4b8ce17de -->
+<!-- source-hash: 51bb02b2b7d9 -->
 # 3. 构建 HTTP 服务器
 
 [English](03-http-server.md) · [学习路线](README.zh.md) · [上一章：HTTP 请求](02-http-client.zh.md)
@@ -170,6 +170,11 @@ int main()
 （60 秒）会关闭客户端不再读取响应的连接；它衡量的是写出没有进展的时间，因此服务器发送事件等长时间响应不会被截断。把某个期限设为
 `std::nullopt` 即可禁用。
 [监听器选项](../reference/http/app.zh.md#listen_options)、[HTTP/1 服务器选项](../reference/http1/server.zh.md#server_options)
+
+从 1.2.1 起，`app.listen({"0.0.0.0", 8080})` 和 `app.listen({"::", 8080})` 默认同时监听 IPv4 和 IPv6。
+本章的回环示例仍只在本机可访问。只开放 IPv4 时写成
+`app.listen({"0.0.0.0", 8080}, {.family = pace::http::listen_family::ipv4})`。
+[`listen_tls`](../reference/http/app.zh.md#listen_options) 同样适用。
 
 ## 添加 HTTPS
 

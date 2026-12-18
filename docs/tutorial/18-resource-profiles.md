@@ -10,7 +10,7 @@ Replace the package requirement in chapter 1 with the following lines. The perso
 
 ```lua
 add_repositories("tab-repo https://github.com/TabNahida/repo-xmake.git")
-add_requires("pace 1.2.0", {configs = {resource_profile = "low-cpu"}})
+add_requires("pace 1.2.1", {configs = {resource_profile = "low-cpu"}})
 ```
 
 For a source checkout, run `xmake f -m release --resource_profile=low-cpu -y` and rebuild. `pace::run` uses the compiled default. Inspect it with `pace::default_resource_profile()`.

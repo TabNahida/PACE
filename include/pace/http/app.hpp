@@ -46,6 +46,14 @@ struct https_redirect_options
     std::uint16_t port = 443;
 };
 
+/// Address families for an app-owned wildcard listener. Concrete addresses keep their own family.
+enum class listen_family
+{
+    automatic, ///< Bind both families where available.
+    ipv4,      ///< Only IPv4.
+    ipv6       ///< Only IPv6.
+};
+
 /// A cleartext TCP listener of an app: HTTP/1.1, and HTTP/2 with prior knowledge (h2c) in builds with HTTP/2 (always
 /// on; there is no switch in 1.0).
 struct listen_options
@@ -65,6 +73,8 @@ struct listen_options
     /// The most TCP connections of this listener open at once, counted across the workers; a connection accepted
     /// beyond it is closed at once. Empty: no limit. A set value must be nonzero.
     std::optional<std::size_t> max_connections{};
+    /// Applies to 0.0.0.0 and ::. Takes precedence over tcp.ipv6_only for wildcard addresses.
+    listen_family family = listen_family::automatic;
 };
 
 #ifdef PACE_HAS_HTTP3
@@ -123,6 +133,8 @@ struct tls_listen_options
     /// The most TCP connections of this listener (HTTP/3 connections are not counted) open at once, counted across
     /// the workers; a connection accepted beyond it is closed at once. Empty: no limit. A set value must be nonzero.
     std::optional<std::size_t> max_connections{};
+    /// Applies to 0.0.0.0 and ::. Takes precedence over tcp.ipv6_only for wildcard addresses.
+    listen_family family = listen_family::automatic;
 };
 #endif
 
@@ -135,7 +147,8 @@ struct run_options
     /// After a stop request, how long in-flight requests may take before the remaining connections are closed.
     /// Empty: wait for them. A set value must be positive.
     std::optional<std::chrono::milliseconds> drain_timeout = std::chrono::seconds(30);
-    /// Called once with the bound endpoints, in listen order, before serving starts (a port of 0 is resolved).
+    /// Called once with the bound endpoints, in listen order, before serving starts. A dual wildcard reports
+    /// IPv4 then IPv6 on the same resolved port.
     std::function<void(std::span<const tcp::endpoint>)> on_listening{};
 #ifdef PACE_HAS_TLS
     /// Called on the first worker after each certificate reload that SIGHUP started: with a null pointer on success,
@@ -150,7 +163,8 @@ struct serve_options
     /// After a stop request, how long in-flight requests may take before the remaining connections are closed.
     /// Empty: wait for them. A set value must be positive.
     std::optional<std::chrono::milliseconds> drain_timeout = std::chrono::seconds(30);
-    /// Called once with the bound endpoints, in listen order, before serving starts (a port of 0 is resolved).
+    /// Called once with the bound endpoints, in listen order, before serving starts. A dual wildcard reports
+    /// IPv4 then IPv6 on the same resolved port.
     std::function<void(std::span<const tcp::endpoint>)> on_listening{};
 };
 

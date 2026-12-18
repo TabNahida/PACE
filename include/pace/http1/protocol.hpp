@@ -11,6 +11,7 @@
 #endif
 
 #include <chrono>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -219,6 +220,14 @@ public:
     /// Invoke the callback for each 1xx head before the final response.
     task<http::response> request(http::request outgoing, http::response_head_handler informational);
 
+    /// Stream both directions. An unknown upload length uses HTTP/1.1 chunks. Read through the final chunk
+    /// in receive to reuse the connection. Keep request(req, {}) bound to the informational overload.
+    template <std::same_as<http::request_stream> Stream = http::request_stream>
+    task<http::response> request(http::request outgoing, Stream body)
+    {
+        return request_streamed(std::move(outgoing), std::move(body));
+    }
+
     /// The owned stream, for configuration while no exchange runs; do not read or write it directly.
     [[nodiscard]] Transport& transport() noexcept
     {
@@ -240,6 +249,7 @@ public:
 
 private:
     friend struct client_access;
+    task<http::response> request_streamed(http::request outgoing, http::request_stream body);
     Transport stream_;
     limits bounds_;
     client_options options_;
