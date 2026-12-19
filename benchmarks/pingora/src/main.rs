@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 struct RoundRobin {
     peers: [HttpPeer; 2],
     next: AtomicUsize,
+    check_site: bool,
 }
 
 #[async_trait]
@@ -14,6 +15,9 @@ impl ProxyHttp for RoundRobin {
     fn new_ctx(&self) {}
 
     async fn request_filter(&self, session: &mut Session, _: &mut ()) -> Result<bool> {
+        if !self.check_site {
+            return Ok(false);
+        }
         let req = session.req_header();
         let host = req
             .headers
@@ -38,12 +42,15 @@ fn main() {
         .skip(1)
         .map(|s| s.parse().unwrap())
         .collect();
-    let [listen, workers, first, second] = args[..] else {
-        panic!("usage: pingora-peer PORT WORKERS ORIGIN_PORT_1 ORIGIN_PORT_2");
+    let (listen, workers, first, second, check_site) = match args[..] {
+        [a, b, c, d] => (a, b, c, d, true),
+        [a, b, c, d, 0] => (a, b, c, d, false),
+        _ => panic!("usage: pingora-peer PORT WORKERS ORIGIN_PORT_1 ORIGIN_PORT_2 [0]"),
     };
     let proxy = RoundRobin {
         peers: [first, second].map(|port| HttpPeer::new(("127.0.0.1", port), false, String::new())),
         next: AtomicUsize::new(0),
+        check_site,
     };
     let mut conf = ServerConf::default();
     conf.threads = workers.into();

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local Linux, rotating PACE epoll/io_uring vs nginx HTTP workloads; raw validated trials."""
+"""Local Linux HTTP comparison with PACE, paced, nginx and Pingora. Emit validated trials."""
 import argparse
 from contextlib import nullcontext
 import hashlib
@@ -210,6 +210,8 @@ http {{
 '''
     if proxy:
         head += "    upstream origin {\n" + "".join(f"        server 127.0.0.1:{p} max_fails=1 fail_timeout=1s;\n" for p in upstreams) + "        keepalive 256;\n    }\n"
+        if scenario in ("proxy_site", "proxy_fixed"):
+            head = head.replace("keepalive 256;", "keepalive 256; keepalive_requests 10000000;")
         if cache:
             head += f"    proxy_cache_path {directory}/cache levels=1:2 keys_zone=responses:8m max_size=64m inactive=60s;\n"
         location = '''proxy_pass http://origin;
@@ -312,15 +314,82 @@ def measure_load(load, pid, timeout, profile):
     return json.loads(output), before, after, host_before, host_after
 
 
+def combine_loads(rows, elapsed):
+    """Merge per-client histograms at 1 us resolution, weighting every request equally."""
+    bins = {}
+    for row in rows:
+        samples = row.pop("latency_us")
+        if not row["validated"] or sum(count for _, count in samples) != row["completed_requests"]:
+            raise ValueError("invalid client histogram")
+        for value, count in samples:
+            bins[value] = bins.get(value, 0) + count
+    total = sum(bins.values())
+    if not total or len({row["payload_bytes"] for row in rows}) != 1:
+        raise ValueError("empty or inconsistent client results")
+    ordered = sorted(bins.items())
+
+    def percentile(p):
+        rank = int((total - 1) * p)
+        for value, count in ordered:
+            if rank < count:
+                return value
+            rank -= count
+        raise ValueError("incomplete histogram")
+
+    return {"validated": True, "clients": rows, "connections": sum(row["connections"] for row in rows),
+            "completed_requests": total, "elapsed_seconds": elapsed, "requests_per_second": total / elapsed,
+            "payload_bytes": rows[0]["payload_bytes"], "client_cpu_seconds": sum(r["client_cpu_seconds"] for r in rows),
+            "response_header_bytes": sum(row["header_bytes"] for row in rows) / total,
+            "p50_us": percentile(.50), "p95_us": percentile(.95), "p99_us": percentile(.99)}
+
+
+def measure_cohort(loads, pid, origin_pids, timeout):
+    for load in loads:
+        wait_load_barrier(load, "READY", timeout)
+    host_before = host_snapshot()
+    origin_before = [resources(p) for p in origin_pids]
+    before = resources(pid)
+    start = time.monotonic()
+    for load in loads:
+        load.stdin.write("G")
+        load.stdin.flush()
+    for load in loads:
+        wait_load_barrier(load, "MEASURED", timeout)
+    elapsed = time.monotonic() - start
+    after = resources(pid)
+    origin_after = [resources(p) for p in origin_pids]
+    host_after = host_snapshot()
+    clients = []
+    for load in loads:
+        output, error = load.communicate("F", timeout=timeout)
+        if load.returncode:
+            raise RuntimeError(f"load failed: {error}")
+        clients.append(json.loads(output))
+    record = combine_loads(clients, elapsed)
+    record["origin_cpu_seconds"] = [resource_delta(a, b, p, 1)["server_cpu_seconds"]
+                                    for a, b, p in zip(origin_before, origin_after, origin_pids)]
+    return record, before, after, host_before, host_after
+
+
+def upstream_reuse(requests, connections):
+    if len(connections) != 2 or any(not 0 < c <= n for n, c in zip(requests, connections)):
+        raise ValueError("invalid origin connection counts")
+    return 1 - sum(connections) / sum(requests)
+
+
 def run_trial(args, backend, scenario, workers, profile=None):
     processes, logs = [], []
-    load = None
-    origins, origin_backends = [], []
+    loads = []
+    origins, origin_backends, origin_pids = [], [], []
     requested = getattr(args, "baseline_backend", "epoll") if backend == "baseline" else backend
     site = scenario == "proxy_site"
-    if backend.startswith("paced-"):
-        requested = backend.removeprefix("paced-")
-    transport = {"frontend": {} if backend in ("nginx", "pingora") else {**PACE_TRANSPORT, "PACE_IO_BACKEND": requested},
+    counted = site or scenario == "proxy_fixed"
+    clients = getattr(args, "load_processes", 1)
+    rate = getattr(args, "rate", 0)
+    detailed = clients > 1 or rate or getattr(args, "detailed", False)
+    if backend.startswith(("paced-", "app-")):
+        requested = backend.split("-", 1)[1]
+    transport = {"frontend": {} if backend in ("nginx", "nginx-stream", "pingora") else {**PACE_TRANSPORT, "PACE_IO_BACKEND": requested},
                  "origin": PACE_TRANSPORT if scenario.startswith("proxy") else None, "load": {}}
     affinity = cpu_affinity(args, workers, transport["origin"] is not None)
 
@@ -340,23 +409,27 @@ def run_trial(args, backend, scenario, workers, profile=None):
             if transport["origin"] is not None:
                 for index in range(2):
                     upstream = port()
-                    p = start([getattr(args, "origin", None) or args.pace, "counted-origin" if site else "origin", str(upstream), "2", "-", "0", str(args.bytes)], directory,
+                    p = start([getattr(args, "origin", None) or args.pace, "counted-origin" if counted else "origin", str(upstream), "2", "-", "0", str(args.bytes)], directory,
                               transport["origin"], affinity["origins"][index] if affinity else None)
                     origin_backends.append(wait_worker_backends(p, logs[-1], "epoll", 2))
                     wait_listening(p, upstream)
                     origins.append(upstream)
+                    origin_pids.append(p.pid)
             listen = port()
             server_backends = None
-            if backend == "nginx":
+            if backend in ("nginx", "nginx-stream"):
                 conf = directory / "nginx.conf"
-                conf.write_text(nginx_config(directory, listen, workers, scenario, origins))
+                config = nginx_config(directory, listen, workers, scenario, origins)
+                if backend == "nginx-stream":
+                    config = config.replace("proxy_buffering on;", "proxy_buffering off;")
+                conf.write_text(config)
                 p = start([args.nginx, "-p", str(directory), "-c", str(conf)], directory,
                           transport["frontend"], affinity["frontend"] if affinity else None)
                 config = conf.read_text()
             elif backend == "pingora":
-                p = start([args.pingora, str(listen), str(workers), *map(str, origins)], directory,
+                p = start([args.pingora, str(listen), str(workers), *map(str, origins), *([] if site else ["0"])], directory,
                           transport["frontend"], affinity["frontend"] if affinity else None)
-                config = {"workers": workers, "hosts": ["localhost"], "pool": 256, "origins": origins}
+                config = {"workers": workers, "hosts": ["localhost"] if site else [], "pool": 256, "origins": origins}
             elif backend.startswith("paced-"):
                 config = paced_config(listen, workers, origins)
                 conf = directory / "pace.toml"
@@ -364,48 +437,71 @@ def run_trial(args, backend, scenario, workers, profile=None):
                 p = start([args.paced, "run", "-c", str(conf)], directory,
                           transport["frontend"], affinity["frontend"] if affinity else None)
             else:
-                mode = "proxy" if origins else "static"
+                mode = "proxy-site" if site else ("proxy" if origins else "static")
                 resource = ",".join(f"http://127.0.0.1:{n}" for n in origins) if origins else str(directory / "public")
                 capacity = 64 * 1024 * 1024 if scenario.endswith("cached") else 0
                 p = start([args.baseline if backend == "baseline" else args.pace, mode, str(listen), str(workers), resource, str(capacity), str(args.bytes)], directory,
                           transport["frontend"], affinity["frontend"] if affinity else None)
-                server_backends = wait_worker_backends(p, logs[-1], requested, workers, legacy=backend == "baseline")
+                if not site:
+                    server_backends = wait_worker_backends(p, logs[-1], requested, workers, legacy=backend == "baseline")
                 config = {"mode": mode, "workers": workers, "cache_bytes": capacity, "upstreams": 2 if origins else 0}
             wait_listening(p, listen)
             descriptors = None
             if site:
                 probe(listen, "unmatched.invalid", "/data.bin", 404)
-                if backend.startswith("paced-"):
+                if backend.startswith(("paced-", "app-")):
                     descriptors = check_paced_backend(p.pid, requested, workers)
             seconds = getattr(args, "seconds", 0)
-            load = subprocess.Popen(taskset([args.load, str(listen), str(args.connections), str(args.iterations),
-                                             str(args.warmup), str(args.bytes), "--measurement-barriers", *([str(seconds)] if seconds else [])],
-                                            affinity["load"] if affinity else None),
-                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                                    env=process_environment(transport["load"]))
-            record, before, after, host_before, host_after = measure_load(load, p.pid, args.timeout, profile)
+            for index in range(clients):
+                command = [args.load, str(listen), str(args.connections // clients), str(args.iterations),
+                           str(args.warmup), str(args.bytes), "--measurement-barriers"]
+                if seconds:
+                    command.append(str(seconds))
+                if detailed:
+                    command.append(str(rate // clients))
+                cpus = affinity["load"] if affinity else None
+                if cpus and clients > 1:
+                    cpus = [cpus[index]]
+                loads.append(subprocess.Popen(taskset(command, cpus), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                              stderr=subprocess.PIPE, text=True,
+                                              env=process_environment(transport["load"])))
+            if detailed:
+                record, before, after, host_before, host_after = measure_cohort(loads, p.pid, origin_pids, args.timeout)
+            else:
+                record, before, after, host_before, host_after = measure_load(loads[0], p.pid, args.timeout, profile)
             completed = record["completed_requests"]
             if (record.get("validated") is not True or completed < args.connections
                     or (seconds and record["elapsed_seconds"] < seconds)
                     or (not seconds and completed != args.connections * args.iterations)):
                 raise ValueError("unvalidated/incomplete trial")
-            if site:
+            if detailed:
+                if (record["connections"] != args.connections or record["payload_bytes"] != args.bytes
+                        or any(row["elapsed_seconds"] < seconds for row in record["clients"])
+                        or (rate and completed != seconds * rate)):
+                    raise ValueError("load differs from requested workload")
+                record.update(errors=0, offered_requests_per_second=rate or None)
+            if counted:
                 counts = [int(probe(origin, "localhost", "/count", 200)) for origin in origins]
                 check_origins(counts, completed + args.connections * args.warmup)
                 record.update(origin_requests_including_warmup=counts, frontend_descriptors=descriptors)
+                if detailed:
+                    uses = [int(probe(origin, "localhost", "/connections", 200)) for origin in origins]
+                    record.update(origin_connections_including_warmup=uses,
+                                  upstream_reuse_including_warmup=upstream_reuse(counts, uses))
             record.update(host_before=host_before, host_after=host_after, backend=backend, scenario=scenario, workers=workers, server_config=config,
                           server_worker_backends=server_backends, origin_worker_backends=origin_backends,
                           transport_environment=transport, cpu_affinity=affinity,
-                          **resource_delta(before, after, p.pid, workers + 1 if backend == "nginx" else 1))
+                          **resource_delta(before, after, p.pid, workers + 1 if backend.startswith("nginx") else 1))
             return record
         except Exception:
             for log in logs:
                 print(log.read_text()[-4000:], flush=True)
             raise
         finally:
-            if load is not None and load.poll() is None:
-                load.kill()
-                load.communicate()
+            for load in loads:
+                if load.poll() is None:
+                    load.kill()
+                    load.communicate()
             for p in reversed(processes):
                 if p.poll() is None:
                     os.killpg(p.pid, signal.SIGTERM)
@@ -427,12 +523,16 @@ def main():
     parser.add_argument("--paced", help="paced executable for proxy_site")
     parser.add_argument("--pingora", help="benchmarks/pingora release executable for proxy_site")
     parser.add_argument("--seconds", type=int, default=0, help="Timed steady state per trial, overrides iterations")
+    parser.add_argument("--load-processes", type=int, default=1, help="Concurrent load generators for timed trials")
+    parser.add_argument("--rate", type=int, default=0, help="Aggregate scheduled arrivals/s, zero for closed loop")
+    parser.add_argument("--detailed", action="store_true", help="Report header size, origin CPU and upstream reuse")
     parser.add_argument("--baseline", help="Optional alternate PACE binary")
     parser.add_argument("--baseline-backend", default="epoll", choices=("epoll", "io_uring"))
     parser.add_argument("--origin", help="Optional PACE binary hosting the proxy origins")
     parser.add_argument("--source", type=Path, default=Path(__file__).resolve().parents[1],
                         help="Source tree used to build --pace (defaults to this script's tree)")
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--resume", action="store_true", help="Continue this exact build and workload after interruption")
     parser.add_argument("--connections", type=int, default=32)
     parser.add_argument("--iterations", type=int, default=5000)
     parser.add_argument("--warmup", type=int, default=200)
@@ -449,14 +549,23 @@ def main():
     if not (1 <= args.connections <= 4096 and 1 <= args.iterations <= 1000000 and 0 <= args.warmup <= 100000 and
             1 <= args.bytes <= 16*1024*1024 and 1 <= args.repeats <= 100 and args.timeout > 0): parser.error("invalid workload")
     backends = args.backends.split(","); workers = list(map(int, args.workers.split(","))); scenarios = args.scenarios.split(",")
-    site_backends = {"paced-epoll", "paced-io_uring", "pingora", "nginx"}
+    site_backends = {"paced-epoll", "paced-io_uring", "app-epoll", "app-io_uring", "pingora", "nginx", "nginx-stream"}
     if not 0 <= args.seconds <= 600 or args.seconds >= args.timeout:
         parser.error("seconds must be 0-600 and below timeout")
     if not all(1 <= n <= 64 for n in workers):
         parser.error("invalid worker count")
-    if scenarios == ["proxy_site"]:
-        if not set(backends) <= site_backends:
-            parser.error("proxy_site requires paced-epoll, paced-io_uring, pingora or nginx")
+    if not 1 <= args.load_processes <= 64 or args.connections % args.load_processes:
+        parser.error("connections must divide evenly over 1-64 load processes")
+    if not 0 <= args.rate <= 1000000 or args.rate % args.load_processes:
+        parser.error("rate must divide evenly over the clients and be in 0-1000000")
+    if args.load_cpus and len(args.load_cpus) < args.load_processes:
+        parser.error("each load process needs a separate CPU")
+    if (args.load_processes > 1 or args.rate or args.detailed) and not args.seconds:
+        parser.error("multiple clients, rate and detailed counters require --seconds")
+    if scenarios in (["proxy_site"], ["proxy_fixed"]):
+        allowed = site_backends if scenarios == ["proxy_site"] else {"epoll", "io_uring", "nginx", "nginx-stream", "pingora"}
+        if not set(backends) <= allowed:
+            parser.error(f"{scenarios[0]} supports {sorted(allowed)}")
         if "pingora" in backends and not args.pingora:
             parser.error("pingora backend requires --pingora")
         if any(b.startswith("paced-") for b in backends) and not args.paced:
@@ -484,17 +593,41 @@ def main():
                "runner_sha256": digest(__file__),
                "binary_sha256": {name: digest(getattr(args, name)) for name in ("pace", "nginx", "load", "baseline", "origin", "paced", "pingora") if getattr(args, name)}},
               "workload": {key: str(value) if isinstance(value, Path) else value for key, value in vars(args).items()}, "trials": []}
+    result["workload"].pop("resume")
     args.output.parent.mkdir(parents=True, exist_ok=True)
+    if args.resume and args.output.exists():
+        previous = json.loads(args.output.read_text())
+        if any(previous.get(key) != result[key] for key in ("schema", "environment", "workload")):
+            parser.error("cannot resume a different workload or build")
+        result["trials"] = previous["trials"]
+
+    def save():
+        with tempfile.NamedTemporaryFile(dir=args.output.parent, mode="w", delete=False) as handle:
+            json.dump(result, handle, indent=2)
+            handle.write("\n")
+        Path(handle.name).replace(args.output)
+
+    index = 0
     for scenario in scenarios:
         for worker_count in workers:
             for repeat in range(args.repeats):
                 order = backends[repeat % len(backends):] + backends[:repeat % len(backends)]
                 for backend in order:
+                    index += 1
+                    if index <= len(result["trials"]):
+                        existing = result["trials"][index - 1]
+                        if (not existing.get("validated") or
+                                (existing["scenario"], existing["workers"], existing["backend"], existing["trial"])
+                                != (scenario, worker_count, backend, repeat + 1)):
+                            parser.error("resume file has invalid trials or different rotation")
+                        continue
                     record = run_trial(args, backend, scenario, worker_count)
                     record["trial"] = repeat + 1
                     result["trials"].append(record)
-                    args.output.write_text(json.dumps(result, indent=2) + "\n")
+                    save()
                     print(f'{scenario} workers={worker_count} {backend} trial={repeat+1}: {record["requests_per_second"]:.0f} req/s, p99={record["p99_us"]:.1f} us', flush=True)
+    if index != len(result["trials"]):
+        parser.error("resume file has unexpected trials")
     summaries = []
     for scenario in scenarios:
         for worker_count in workers:
@@ -504,7 +637,7 @@ def main():
                                   **{metric: summarize_metric(rows, metric)
                                      for metric in ("requests_per_second", "p50_us", "p95_us", "p99_us", "server_cpu_seconds", "server_process_high_water_rss_bytes")}})
     result["summaries"] = summaries
-    args.output.write_text(json.dumps(result, indent=2) + "\n")
+    save()
 
 if __name__ == "__main__":
     main()

@@ -5,6 +5,7 @@
 #include <charconv>
 #include <chrono>
 #include <cstring>
+#include <deque>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -15,6 +16,7 @@
 #include <netinet/tcp.h>
 #include <sys/epoll.h>
 #include <sys/socket.h>
+#include <sys/timerfd.h>
 #include <time.h>
 #include <unistd.h>
 using timer = std::chrono::steady_clock;
@@ -59,10 +61,11 @@ int main(int argc, char** argv)
     std::vector<connection> clients;
     try
     {
-        if (argc < 6 || argc > 8)
+        if (argc < 6 || argc > 9)
         {
             throw std::invalid_argument(
-                "usage: http_load PORT CONNECTIONS ITERATIONS WARMUP PAYLOAD_BYTES [--measurement-barriers [SECONDS]]"
+                "usage: http_load PORT CONNECTIONS ITERATIONS WARMUP PAYLOAD_BYTES [--measurement-barriers [SECONDS "
+                "[RATE]]]"
             );
         }
         const auto port = std::stoul(argv[1]);
@@ -70,8 +73,14 @@ int main(int argc, char** argv)
         const auto iterations = std::stoul(argv[3]);
         const auto warmup = std::stoul(argv[4]);
         const auto bytes = std::stoul(argv[5]);
-        const auto seconds = argc == 8 ? std::stoul(argv[7]) : 0;
-        if (argc == 8 && (!seconds || seconds > 600))
+        const auto seconds = argc >= 8 ? std::stoul(argv[7]) : 0;
+        // A zero rate enables merging histograms without pacing.
+        const auto rate = argc >= 9 ? std::stoul(argv[8]) : 0;
+        if (rate > 1000000)
+        {
+            throw std::invalid_argument("expected 0-1000000 requests per second");
+        }
+        if (argc >= 8 && (!seconds || seconds > 600))
         {
             throw std::invalid_argument("expected 1-600 seconds");
         }
@@ -79,6 +88,7 @@ int main(int argc, char** argv)
         {
             throw std::invalid_argument("invalid workload");
         }
+        const std::string expected(bytes, 'x');
         clients.resize(count);
         fd_owner ep{epoll_create1(EPOLL_CLOEXEC)};
         if (ep.value < 0)
@@ -120,6 +130,19 @@ int main(int argc, char** argv)
             c.input.reserve(bytes + 4096);
             interest(i, EPOLLIN, EPOLL_CTL_ADD);
         }
+        fd_owner alarm;
+        if (rate)
+        {
+            alarm.value = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
+            epoll_event event{};
+            event.events = EPOLLIN;
+            event.data.u32 = static_cast<unsigned>(count);
+            if (alarm.value < 0 || epoll_ctl(ep.value, EPOLL_CTL_ADD, alarm.value, &event) < 0)
+            {
+                fail("load timer");
+            }
+        }
+        std::uint64_t header_bytes = 0;
         std::vector<double> latency;
         latency.reserve(seconds ? seconds * 200000 : count * iterations);
         auto phase = [&](std::size_t rounds, bool measure)
@@ -131,18 +154,52 @@ int main(int argc, char** argv)
             const auto started = timer::now();
             const bool timed = measure && seconds;
             const auto stop = started + std::chrono::seconds(seconds);
+            const auto scheduled = timed ? seconds * rate : 0;
+            std::deque<std::size_t> free;
+            std::size_t issued = 0;
             for (std::size_t i = 0; i < count; ++i)
             {
                 clients[i].sent = clients[i].completed = clients[i].header = 0;
                 clients[i].input.clear();
                 clients[i].begin = started;
-                interest(i, EPOLLIN | EPOLLOUT);
+                if (scheduled)
+                {
+                    free.push_back(i);
+                }
+                else
+                {
+                    interest(i, EPOLLIN | EPOLLOUT);
+                }
             }
-            std::size_t active = count;
+            std::size_t active = scheduled ? scheduled : count;
             std::array<epoll_event, 256> events{};
             std::array<char, 65536> buffer{};
             while (active)
             {
+                // Charge the full queue delay to each scheduled arrival. When all
+                // sockets are busy, catch up after the next completion.
+                while (issued < scheduled && !free.empty())
+                {
+                    const auto due = started + std::chrono::nanoseconds(issued * 1000000000ULL / rate);
+                    const auto now = timer::now();
+                    if (now < due)
+                    {
+                        const auto delay = std::chrono::duration_cast<std::chrono::nanoseconds>(due - now).count();
+                        itimerspec spec{};
+                        spec.it_value.tv_sec = delay / 1000000000;
+                        spec.it_value.tv_nsec = delay % 1000000000;
+                        if (timerfd_settime(alarm.value, 0, &spec, nullptr) < 0)
+                        {
+                            fail("arm load timer");
+                        }
+                        break;
+                    }
+                    const auto index = free.front();
+                    free.pop_front();
+                    clients[index].begin = due;
+                    interest(index, EPOLLIN | EPOLLOUT);
+                    ++issued;
+                }
                 const int n = epoll_wait(ep.value, events.data(), events.size(), 15000);
                 if (n < 0 && errno == EINTR)
                 {
@@ -155,6 +212,15 @@ int main(int argc, char** argv)
                 for (int e = 0; e < n; ++e)
                 {
                     const auto index = events[e].data.u32;
+                    if (index == count)
+                    {
+                        std::uint64_t expirations;
+                        if (read(alarm.value, &expirations, sizeof(expirations)) < 0 && errno != EAGAIN)
+                        {
+                            fail("load timer read");
+                        }
+                        continue;
+                    }
                     auto& c = clients[index];
                     if (events[e].events & EPOLLOUT)
                     {
@@ -250,23 +316,28 @@ int main(int argc, char** argv)
                             continue;
                         }
                         if (c.input.size() != c.header + bytes
-                            || !std::all_of(
-                                c.input.begin() + c.header,
-                                c.input.end(),
-                                [](char ch) { return ch == 'x'; }
-                            ))
+                            || std::memcmp(c.input.data() + c.header, expected.data(), bytes) != 0)
                         {
                             throw std::runtime_error("response bytes mismatch");
                         }
                         const auto now = timer::now();
                         if (measure)
                         {
+                            header_bytes += c.header;
                             latency.push_back(std::chrono::duration<double, std::micro>(now - c.begin).count());
                         }
                         ++c.completed;
                         finished = true;
                         // Drain the last outstanding response on each socket before ending the phase.
-                        if (timed ? now >= stop : c.completed == rounds)
+                        if (scheduled)
+                        {
+                            --active;
+                            c.input.clear();
+                            c.sent = c.header = 0;
+                            free.push_back(index);
+                            finished = false;
+                        }
+                        else if (timed ? now >= stop : c.completed == rounds)
                         {
                             --active;
                             finished = false;
@@ -282,7 +353,10 @@ int main(int argc, char** argv)
                     }
                 }
             }
-            return std::chrono::duration<double>(timer::now() - started).count();
+            return std::max(
+                scheduled ? static_cast<double>(seconds) : 0.0,
+                std::chrono::duration<double>(timer::now() - started).count()
+            );
         };
         phase(warmup, false);
         bool end_barrier = false;
@@ -314,7 +388,29 @@ int main(int argc, char** argv)
         }
         std::sort(latency.begin(), latency.end());
         auto percentile = [&](double p) { return latency[static_cast<std::size_t>((latency.size() - 1) * p)]; };
-        std::cout << "{\"validated\":true,\"connections\":" << count << ",\"completed_requests\":" << latency.size()
+        std::cout << "{\"validated\":true,\"header_bytes\":" << header_bytes;
+        if (argc >= 9)
+        {
+            // Sparse, one-microsecond bins. The driver merges counts across
+            // load processes before calculating percentiles.
+            std::cout << ",\"latency_us\":[";
+            for (std::size_t i = 0; i < latency.size();)
+            {
+                const auto bin = static_cast<std::uint64_t>(latency[i] + .5);
+                const auto start = i++;
+                while (i < latency.size() && static_cast<std::uint64_t>(latency[i] + .5) == bin)
+                {
+                    ++i;
+                }
+                if (start)
+                {
+                    std::cout << ',';
+                }
+                std::cout << '[' << bin << ',' << i - start << ']';
+            }
+            std::cout << ']';
+        }
+        std::cout << ",\"connections\":" << count << ",\"completed_requests\":" << latency.size()
                   << ",\"payload_bytes\":" << bytes << ",\"elapsed_seconds\":" << elapsed
                   << ",\"requests_per_second\":" << latency.size() / elapsed << ",\"p50_us\":" << percentile(.5)
                   << ",\"p95_us\":" << percentile(.95) << ",\"p99_us\":" << percentile(.99)

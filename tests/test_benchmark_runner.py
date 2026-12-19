@@ -165,6 +165,38 @@ class GatewaySiteTests(unittest.TestCase):
                 GATEWAY.run_trial(args, "pingora", "proxy_site", 4)
 
 
+class GatewayLoadTests(unittest.TestCase):
+    def test_request_weighted_percentiles_and_cpu(self):
+        def sample(n, us):
+            return dict(validated=True, completed_requests=n, header_bytes=115 * n, payload_bytes=64,
+                        latency_us=[[us, n]], connections=2, client_cpu_seconds=.3)
+
+        result = GATEWAY.combine_loads([sample(990, 70), sample(10, 500)], 2)
+        self.assertEqual(result["p99_us"], 70)
+        self.assertEqual(result["connections"], 4)
+        self.assertEqual(result["client_cpu_seconds"], .6)
+        self.assertEqual(result["response_header_bytes"], 115)
+        self.assertEqual(result["requests_per_second"], 500)
+        self.assertNotIn("latency_us", result["clients"][0])
+        with self.assertRaises(ValueError):
+            GATEWAY.combine_loads([{**sample(5, 70), "completed_requests": 6}], 2)
+        with self.assertRaises(ValueError):
+            GATEWAY.combine_loads([sample(1, 10), {**sample(1, 20), "payload_bytes": 128}], 2)
+
+    def test_reuse_counts_new_connections_per_origin(self):
+        self.assertAlmostEqual(GATEWAY.upstream_reuse([40, 60], [3, 7]), .9)
+        for uses in ([0, 2], [41, 1], [2], [2, 1, 1]):
+            with self.assertRaises(ValueError):
+                GATEWAY.upstream_reuse([40, 60], uses)
+
+    def test_fixed_route_does_not_require_a_virtual_host(self):
+        text = GATEWAY.nginx_config(Path("/tmp/site"), 8000, 1, "proxy_fixed", [9001, 9002])
+        self.assertNotIn("server_name", text)
+        self.assertNotIn("return 404", text)
+        self.assertIn("proxy_pass http://origin", text)
+        self.assertNotIn("proxy_cache", text)
+
+
 class GatewayCpuAffinityTests(unittest.TestCase):
     def test_each_child_inherits_its_own_recorded_mask(self):
         args = SimpleNamespace(pace="candidate", origin="origin", load="load", bytes=4,

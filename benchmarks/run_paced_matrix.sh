@@ -1,0 +1,43 @@
+#!/bin/sh
+# From the repository root in a Linux guest with twelve or more available CPUs.
+# Pass the directory containing the three PACE executables and a results directory.
+set -eu
+bin=${1:?pass the release bin directory}
+out=${2:?pass a results directory}
+mkdir -p "$out"
+measure() {
+    scenario=$1
+    case "$scenario" in
+        proxy_fixed) peers=epoll,io_uring,nginx,pingora ;;
+        proxy_site) peers=paced-epoll,app-epoll,paced-io_uring,app-io_uring,nginx,pingora ;;
+        *) exit 2 ;;
+    esac
+    shift
+    python3 scripts/run_gateway_benchmarks.py \
+        --pace "$bin/pace_http_gateway" --paced "$bin/paced" --load "$bin/pace_http_load" \
+        --nginx /usr/sbin/nginx --pingora benchmarks/pingora/target/release/pingora-peer \
+        --frontend-cpus 0,1,2,3 --origin-cpus 4,5 6,7 --load-cpus 8,9,10,11 --load-processes 4 \
+        --detailed --seconds 30 --warmup 200 --repeats 5 --resume \
+        --scenarios "$scenario" --backends "$peers" "$@"
+}
+
+for bytes in 4096 64 65536; do
+    for connections in 32 256; do
+        for scenario in proxy_site proxy_fixed; do
+            measure "$scenario" --bytes "$bytes" --connections "$connections" \
+                --output "$out/$scenario-$bytes-$connections.json"
+        done
+    done
+done
+
+# Isolate buffering on the large response with both nginx modes in the same rotation.
+measure proxy_site --backends nginx,nginx-stream --bytes 65536 --connections 32 \
+    --output "$out/buffering.json"
+for workers in 1 4; do
+    case "$workers" in
+        1) rate=30000 ;;
+        4) rate=80000 ;;
+    esac
+    measure proxy_site --workers "$workers" --rate "$rate" --bytes 4096 --connections 32 \
+        --output "$out/rate-$workers.json"
+done

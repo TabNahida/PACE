@@ -2,6 +2,7 @@
 #include <pace/http1.hpp>
 #include <pace/runtime/runtime.hpp>
 
+#include <array>
 #include <atomic>
 #include <iostream>
 
@@ -27,7 +28,7 @@ int main(int argc, char** argv)
             options.cache_control = "public, max-age=60";
             app.mount("/", argv[4], options);
         }
-        else if (mode == "proxy")
+        else if (mode == "proxy" || mode == "proxy-site")
         {
             pace::gateway::reverse_proxy_options options;
             options.cache = {.max_bytes = bytes, .ttl = std::chrono::seconds(60)};
@@ -46,23 +47,50 @@ int main(int argc, char** argv)
                 }
                 start = comma + 1;
             }
+            if (mode == "proxy-site")
+            {
+                // Same listener, Host check and proxy settings as the TOML frontend.
+                pace::http::app sites;
+                pace::http::listen_options listener;
+                listener.http1.bounds.max_requests_per_connection = 10000000;
+                sites.listen({"127.0.0.1", port}, listener);
+                options.strip_prefix = false;
+                sites.site({"localhost"}).proxy("/", std::move(upstreams), options);
+                sites.run({.workers = workers});
+                return 0;
+            }
             app.proxy("/", std::move(upstreams), options);
         }
         else if (mode == "origin" || mode == "counted-origin")
         {
             const std::string payload(std::stoul(argv[6]), 'x');
             std::shared_ptr<std::atomic<std::uint64_t>> requests;
+            std::shared_ptr<std::atomic<std::uint64_t>> connections;
             if (mode == "counted-origin")
             {
                 requests = std::make_shared<std::atomic<std::uint64_t>>(0);
+                connections = std::make_shared<std::atomic<std::uint64_t>>(0);
+                app.get(
+                    "/connections",
+                    [connections] { return pace::http::text(std::to_string(connections->load())); }
+                );
                 app.get("/count", [requests] { return pace::http::text(std::to_string(requests->load())); });
             }
             app.get(
                 "/data.bin",
-                [payload, requests]
+                [payload, requests, connections](const pace::http::request& request)
                 {
                     if (requests)
                     {
+                        // All upstream peers are IPv4 loopback. The connection object is
+                        // shared across requests and stays on the accepting worker.
+                        thread_local std::array<std::weak_ptr<const pace::http::connection_info>, 65536> seen;
+                        auto& previous = seen.at(request.connection->peer.value().port);
+                        if (previous.owner_before(request.connection) || request.connection.owner_before(previous))
+                        {
+                            previous = request.connection;
+                            connections->fetch_add(1, std::memory_order_relaxed);
+                        }
                         requests->fetch_add(1, std::memory_order_relaxed);
                     }
                     return pace::http::response{
