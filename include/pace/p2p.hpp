@@ -93,6 +93,14 @@ namespace detail
 class turn_path;
 } // namespace detail
 
+/// One component, one direct IPv4 socket and an independent TURN/UDP
+/// allocation. The controlling peer gives direct pairs a head start.
+struct ice_options
+{
+    std::chrono::milliseconds relay_delay{500};
+    std::chrono::milliseconds timeout{8000};
+};
+
 struct turn_server
 {
     udp::endpoint endpoint;
@@ -114,6 +122,7 @@ public:
 private:
     friend task<turn_allocation> allocate_turn(udp::socket, turn_server, std::chrono::milliseconds);
     friend task<udp_session> open_turn(turn_allocation, description, ice_role, std::chrono::milliseconds);
+    friend task<udp_session> open_ice(udp::socket, description, turn_allocation, description, ice_role, ice_options);
     turn_allocation(udp::socket, std::shared_ptr<detail::turn_path>);
     udp::socket socket_;
     std::shared_ptr<detail::turn_path> path_;
@@ -134,6 +143,22 @@ private:
     description remote,
     ice_role role,
     std::chrono::milliseconds timeout = std::chrono::seconds(8)
+);
+
+/// Append the allocation's relay candidate under the direct generation's
+/// credentials. Signal this combined description, then use it with open_ice.
+[[nodiscard]] description with_relay(description direct, const turn_allocation& allocation);
+
+/// Check both local paths under one tie-breaker and one regular nomination.
+/// The controlled end follows its peer's selection. Release an unused relay
+/// and close the other socket. Supply only authorized remote candidates.
+[[nodiscard]] task<udp_session> open_ice(
+    udp::socket direct,
+    description local,
+    turn_allocation allocation,
+    description remote,
+    ice_role role,
+    ice_options options = {}
 );
 
 /// Incremental, application-authorized remote candidates for one generation.
@@ -235,6 +260,7 @@ private:
     );
     friend task<udp_session> open_udp(udp::socket, description, description, ice_role, std::chrono::milliseconds);
     friend task<udp_session> open_turn(turn_allocation, description, ice_role, std::chrono::milliseconds);
+    friend task<udp_session> open_ice(udp::socket, description, turn_allocation, description, ice_role, ice_options);
     udp_session(
         udp::socket,
         selected_pair,

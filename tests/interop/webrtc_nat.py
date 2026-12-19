@@ -36,7 +36,7 @@ table ip handover{i} {{
 """)
 
 
-def exercise(start, wan, clients, router, binary, relay, *, restart, keep_direct):
+def exercise(start, wan, clients, router, binary, relay, *, restart, keep_direct, automatic, permission_cycle):
     with contextlib.ExitStack() as stack:
         log = stack.enter_context(tempfile.TemporaryFile(mode="w+t"))
         home = pwd.getpwuid(int(os.environ["SUDO_UID"])).pw_dir
@@ -61,7 +61,8 @@ def exercise(start, wan, clients, router, binary, relay, *, restart, keep_direct
         with open("/proc/self/ns/net") as original, open("/var/run/netns/" + clients[1]) as target:
             os.setns(target.fileno(), 0)
             try:
-                sockets = [stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_DGRAM)) for _ in range(6 if restart else 4)]
+                count = 8 if automatic else (6 if restart else 4)
+                sockets = [stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_DGRAM)) for _ in range(count)]
                 for sock in sockets:
                     sock.bind(("10.12.0.2", 0))
             finally:
@@ -75,9 +76,14 @@ def exercise(start, wan, clients, router, binary, relay, *, restart, keep_direct
             args.append("PACE_WEBRTC_LAB_RELAY=1")
         if restart:
             args.append("PACE_WEBRTC_RESTART=1")
+        if automatic:
+            args.append("PACE_WEBRTC_AUTOMATIC=1")
+        if permission_cycle:
+            args.append("PACE_WEBRTC_PERMISSION_CYCLE=1")
         test = start(clients[0], *args, sys.executable, str(Path(__file__).with_name("webrtc_browser.py")),
-                     binary, "--address", "10.12.0.2", pass_fds=fds, output=None)
-        result = test.wait(timeout=180)
+                     binary, "--address", "10.12.0.2", *(["--browser", "chromium"] if permission_cycle else []),
+                     pass_fds=fds, output=None)
+        result = test.wait(timeout=420 if permission_cycle else 180)
         time.sleep(.25)
         server.terminate()
         server.wait(timeout=5)
@@ -85,14 +91,14 @@ def exercise(start, wan, clients, router, binary, relay, *, restart, keep_direct
         output = log.read()
         if result:
             raise RuntimeError("browser test failed\n" + output[-1500:])
-        if relay or restart:
+        if relay or restart or automatic:
             events = [line for line in output.splitlines() if "lifetime=" in line]
             print("\n".join(events), flush=True)
             created = sum("allocation new" in line for line in events)
             releases = sum("lifetime=0 " in line for line in events)
             refreshed = sum("allocation refreshed" in line for line in events) - releases
-            expected = 4 if relay else 2
-            if created != expected or (relay and refreshed < 2) or releases != expected:
+            expected = 2 if restart or permission_cycle else 4
+            if created != expected or (relay and not automatic and refreshed < 2) or releases != expected:
                 raise RuntimeError(f"TURN lifecycle {created=} {refreshed=} {releases=}")
 
 
@@ -104,8 +110,15 @@ if __name__ == "__main__":
     path.add_argument("--restart", action="store_true", help="Migrate browser offers from direct to TURN")
     parser.add_argument("--weak", action="store_true")
     parser.add_argument("--keep-direct", action="store_true", help="Leave the previous path usable during restart")
+    parser.add_argument("--automatic", action="store_true", help="Supply both paths. Combine with --relay to block direct UDP")
+    parser.add_argument("--permission-cycle", action="store_true", help="With --relay, send again after 305 s on Chromium")
     options = parser.parse_args()
+    if options.automatic and options.restart:
+        parser.error("automatic checks and the restart control use different socket layouts")
+    if options.permission_cycle and (not options.relay or options.automatic):
+        parser.error("--permission-cycle requires a forced --relay")
     if options.keep_direct and not options.restart:
         parser.error("--keep-direct requires --restart")
-    lab(str(options.binary.resolve()), browser=partial(exercise, restart=options.restart, keep_direct=options.keep_direct),
-        relay=options.relay, weak=options.weak)
+    browser = partial(exercise, restart=options.restart, keep_direct=options.keep_direct,
+                      automatic=options.automatic, permission_cycle=options.permission_cycle)
+    lab(str(options.binary.resolve()), browser=browser, relay=options.relay, weak=options.weak)

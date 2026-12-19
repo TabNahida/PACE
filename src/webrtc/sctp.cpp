@@ -143,7 +143,8 @@ buffer sctp_engine::initiate(bool reply) const
     {
         parameter(body, 7, cookie_);
     }
-    parameter(body, 0x8008, octets(130)); // Supported Extensions: RE-CONFIG
+    parameter(body, 0xc000, {});               // Forward-TSN-Supported (RFC 3758)
+    parameter(body, 0x8008, octets(130, 192)); // RE-CONFIG and FORWARD TSN
     return packet(reply ? 2 : 1, 0, body);
 }
 
@@ -181,6 +182,7 @@ void sctp_engine::init(bytes body, bool reply, time now)
         return;
     }
     bytes cookie;
+    bool forward_supported = false;
     parameters(
         input.take(input.remaining()),
         [&](unsigned type, bytes value)
@@ -188,6 +190,14 @@ void sctp_engine::init(bytes body, bool reply, time now)
             if (type == 7 && reply)
             {
                 cookie = value;
+            }
+            if (type == 0xc000)
+            {
+                if (!value.empty())
+                {
+                    reject("invalid SCTP Forward-TSN-Supported parameter");
+                }
+                forward_supported = true;
             }
             if (type == 0x8008 && std::ranges::find(value, std::byte{130}) != value.end())
             {
@@ -199,6 +209,7 @@ void sctp_engine::init(bytes body, bool reply, time now)
     {
         reject("missing SCTP cookie");
     }
+    stats.partial_reliability = forward_supported;
     peer_tag_ = tag;
     received_ = tsn - 1;
     reset_peer_ = tsn;
@@ -273,6 +284,26 @@ void sctp_engine::chunk(unsigned type, unsigned flags, bytes body, time now)
         case 14:
             stopped = true;
             break;
+        case 192:
+            if (stats.partial_reliability)
+            {
+                skip(body);
+            }
+            else
+            {
+                // Unknown chunk type (cause 6), including the offending chunk.
+                buffer cause;
+                integer(cause, 2, 6);
+                integer(cause, 2, body.size() + 8);
+                append(cause, octets(192, flags));
+                integer(cause, 2, body.size() + 4);
+                append(cause, body);
+                if (cause.size() <= dtls_session::max_payload - 19)
+                {
+                    output.push_back(packet(9, 0, cause));
+                }
+            }
+            break;
         case 130:
             if (reconfig_)
             {
@@ -330,7 +361,7 @@ void sctp_engine::ingest(bytes value, time now)
             reject("excessive SCTP control backlog");
         }
         chunk(type, flags, body, now);
-        if (type == 0 && established)
+        if ((type == 0 || (type == 192 && stats.partial_reliability)) && established)
         {
             ack = true;
         }
@@ -359,10 +390,36 @@ sctp_engine::time sctp_engine::advance(time now)
         }
         return handshake_.due;
     }
+    expire(now);
     resets(now);
     transmit(now);
-    const auto data_due = sent_ ? tx_.front().sent + rto_ : time::max();
-    return std::min({reset_timer_.due, data_due, probe_due_});
+    forward(now);
+    const auto data_due = sent_ && !tx_.front().abandoned() ? tx_.front().sent + rto_ : time::max();
+    return std::min({reset_timer_.due, data_due, probe_due_, next_expiry_, forward_timer_.due});
+}
+
+void sctp_engine::stop() noexcept
+{
+    stopped = true;
+    // Handles may outlive the pump. Preserve their completed inboxes only.
+    for (auto& [id, channel] : channels_)
+    {
+        channel->closing = channel->retired = channel->incoming_reset = true;
+    }
+    channels_.clear();
+    incoming.clear();
+    tx_.clear();
+    output.clear();
+    gaps_.clear();
+    partial_.clear();
+    unordered_.clear();
+    pending_reset_.reset();
+    sent_reset_.reset();
+    reset_timer_ = {};
+    forward_timer_ = {};
+    handshake_ = {};
+    sent_ = messages_ = fragments_ = 0;
+    stats.buffered_bytes = stats.received_bytes = stats.open_channels = 0;
 }
 
 void sctp_engine::respond(std::uint32_t number, unsigned result)
@@ -458,10 +515,13 @@ void sctp_engine::resets(time now)
         auto& ch = *it->second;
         if (ch.outgoing_reset && ch.incoming_reset)
         {
-            // An old handle can drain its inbox after the ID has been reused.
-            // Its unread messages must no longer consume the new stream's window.
-            stats.received_bytes -= ch.queued_bytes;
-            messages_ -= ch.inbox.size();
+            // Accepted handles may drain after stream reuse. Unaccepted
+            // streams still belong to our backlog and share its byte limit.
+            if (!ch.pending_accept)
+            {
+                stats.received_bytes -= ch.queued_bytes;
+                messages_ -= ch.inbox.size();
+            }
             ch.retired = true;
             const auto id = it->first;
             if (ch.opened)

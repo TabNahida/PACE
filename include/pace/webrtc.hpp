@@ -19,14 +19,17 @@ using p2p::check_pair;
 using p2p::connect;
 using p2p::credentials;
 using p2p::gather;
+using p2p::ice_options;
 using p2p::ice_role;
 using p2p::make_credentials;
+using p2p::open_ice;
 using p2p::open_turn;
 using p2p::open_udp;
 using p2p::remote_candidates;
 using p2p::turn_allocation;
 using p2p::turn_server;
 using p2p::udp_session;
+using p2p::with_relay;
 
 /// One active application m-line, with a SHA-256 certificate fingerprint.
 struct data_description
@@ -140,13 +143,26 @@ struct channel_state;
 
 using channel_message = std::variant<std::string, std::vector<std::byte>>;
 
+/// DCEP user-message delivery. Choose at most one limit. A zero retry
+/// budget sends each fragment once. Lifetime starts at queue admission.
+struct data_channel_options
+{
+    bool ordered = true;
+    std::optional<std::uint32_t> max_retransmits{};
+    std::optional<std::chrono::milliseconds> max_packet_lifetime{};
+
+    friend bool operator==(const data_channel_options&, const data_channel_options&) = default;
+};
+
 struct sctp_stats
 {
     std::uint64_t data_sent = 0, data_received = 0, retransmissions = 0;
     std::size_t buffered_bytes = 0, received_bytes = 0, open_channels = 0;
+    std::uint64_t abandoned_messages = 0, forward_tsns_sent = 0, forward_tsns_received = 0;
+    bool partial_reliability = false;
 };
 
-/// One reliable, ordered, in-band negotiated stream pair. Keep the handle
+/// One in-band negotiated stream pair. Keep the handle
 /// alive during operations. Send borrows the input until queued and waits
 /// for space. The association owns retransmission after send returns.
 class data_channel
@@ -155,6 +171,7 @@ public:
     [[nodiscard]] std::uint16_t id() const noexcept;
     [[nodiscard]] std::string_view label() const noexcept;
     [[nodiscard]] std::string_view protocol() const noexcept;
+    [[nodiscard]] data_channel_options options() const noexcept;
     [[nodiscard]] task<void> send_text(std::string_view text);
     [[nodiscard]] task<void> send_binary(std::span<const std::byte> bytes);
     /// Drains queued messages before returning nullopt on closure.
@@ -183,6 +200,8 @@ public:
     [[nodiscard]] task<void> run();
     /// Wait for association establishment and the peer's DCEP acknowledgement.
     [[nodiscard]] task<data_channel> open(std::string label, std::string protocol = {});
+    /// Require the negotiated PR-SCTP extension when a delivery limit is set.
+    [[nodiscard]] task<data_channel> open(std::string label, std::string protocol, data_channel_options options);
     [[nodiscard]] task<std::optional<data_channel>> accept();
     [[nodiscard]] std::size_t max_send_size() const noexcept;
     [[nodiscard]] sctp_stats stats() const noexcept;

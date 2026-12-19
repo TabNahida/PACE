@@ -588,6 +588,227 @@ TEST_CASE("TURN allocation ignores unsigned and forged replies, retries a stale 
     );
 }
 
+// A local TURN server that answers a peer's ICE checks through indications.
+// The direct peer is deliberately silent in the fallback cases.
+struct relay_fixture
+{
+    socket server{pace::this_context(), {"127.0.0.1", 0}};
+    socket mapped{pace::this_context(), {"127.0.0.1", 0}};
+    ice_role role;
+    bool transferred = false, deleted = false, permission = false, silent = false;
+
+    explicit relay_fixture(ice_role role)
+        : role(role)
+    {
+    }
+
+    pace::task<void> serve(const description& local, const description& peer)
+    {
+        namespace wire = pace::p2p::stun_wire;
+        namespace protocol = pace::p2p::detail;
+        const auto key = pace::crypto::legacy::md5(pace::as_bytes("alice:lab:pass"));
+        bool challenged = false;
+        std::array<std::byte, 2048> data;
+        const auto tie = protocol::random_id(8);
+        const auto& target = peer.candidates.front();
+        protocol::turn_path path({server.local_endpoint(), "alice", "pass"});
+        while (!deleted)
+        {
+            const auto msg = co_await pace::with_deadline(pace::deadline::after(3s), server.receive_from(data));
+            const auto req = pace::as_string_view(std::span(data).first(msg.size));
+            const auto method = wire::get(req, 0);
+            if (method == 4)
+            {
+                require(wire::get(req, 20) == 0xd && wire::get(req, 24, 4) == 0, "delete unused relay");
+                deleted = true;
+                co_return;
+            }
+            if (method == 0x16)
+            {
+                require(permission, "relay permission first");
+                require(wire::get(req, 20) == 0x12 && wire::get(req, 32) == 0x13, "send indication");
+                const auto inner = req.substr(36, wire::get(req, 34));
+                if (inner == "relayed")
+                {
+                    transferred = true;
+                    continue;
+                }
+                const auto check = protocol::authenticate(inner, peer.ice.password);
+                if (!check || !check->role)
+                {
+                    continue;
+                }
+                require(check->role == role, "one local ICE role");
+                auto reply = protocol::reply(mapped.local_endpoint(), check->transaction, peer.ice.password, false);
+                const auto controlling = role == ice_role::controlled;
+                auto inbound = protocol::probe(
+                    protocol::random_id(12),
+                    peer.ice,
+                    local.ice,
+                    controlling ? ice_role::controlling : ice_role::controlled,
+                    tie,
+                    controlling
+                );
+                for (const auto* packet : {&reply, &inbound})
+                {
+                    auto indication = path.wrap({target.address, target.port}, *packet);
+                    indication[1] = 0x17;
+                    co_await server.send_to(pace::as_bytes(indication), msg.sender);
+                }
+                continue;
+            }
+            require(method == 3 || method == 8, "allocation or permission");
+            auto response = wire::header(challenged ? method | 0x100 : 0x113, req.substr(8, 12));
+            if (!challenged)
+            {
+                std::string error;
+                wire::put(error, 0x401, 4);
+                wire::attribute(response, 9, error);
+                wire::attribute(response, 0x14, "lab");
+                wire::attribute(response, 0x15, "nonce");
+                wire::length(response, 0);
+                challenged = true;
+            }
+            else
+            {
+                if (method == 3)
+                {
+                    std::string ttl;
+                    wire::put(ttl, 600, 4);
+                    wire::attribute(response, 0xd, ttl);
+                    wire::attribute(response, 0x16, wire::xor_address(mapped.local_endpoint(), response));
+                }
+                else
+                {
+                    permission = true;
+                    if (silent)
+                    {
+                        continue;
+                    }
+                }
+                wire::finish(response, pace::as_string_view(key));
+            }
+            co_await server.send_to(pace::as_bytes(response), msg.sender);
+        }
+    }
+};
+
+enum class attempt
+{
+    direct,
+    conflict,
+    fallback,
+    invalid,
+    timeout,
+    cancel
+};
+
+pace::task<void> check_automatic(ice_role role, attempt mode)
+{
+    auto& io = pace::this_context();
+    relay_fixture relay(role);
+    const bool fallback = mode == attempt::fallback;
+    socket direct(io, {"127.0.0.1", 0}), reserved(io, {"127.0.0.1", 0}), peer(io, {"127.0.0.1", 0});
+    auto local = co_await gather(direct);
+    auto remote = co_await gather(peer);
+    turn_server config{relay.server.local_endpoint(), "alice", "pass"};
+    co_await pace::with_task_group(
+        [&](pace::task_group& group) -> pace::task<void>
+        {
+            auto server = group.spawn(relay.serve(local, remote));
+            auto backup = co_await allocate_turn(std::move(reserved), config);
+            auto combined = with_relay(local, backup);
+            require(combined.candidates.size() == 2 && combined.ice.ufrag == local.ice.ufrag, "one ICE generation");
+            CHECK_THROWS_AS((void)with_relay(combined, backup), std::invalid_argument);
+            if (mode == attempt::invalid)
+            {
+                ++combined.candidates.back().port;
+                CHECK_THROWS_AS(
+                    (void)co_await open_ice(std::move(direct), combined, std::move(backup), remote, role),
+                    std::invalid_argument
+                );
+                co_return;
+            }
+            ice_options options{.relay_delay = 125ms, .timeout = 1800ms};
+            if (mode == attempt::timeout || mode == attempt::cancel)
+            {
+                relay.silent = true;
+                options.relay_delay = 10ms;
+                options.timeout = mode == attempt::timeout ? 80ms : 1500ms;
+                pace::cancellation_source cancel;
+                if (mode == attempt::cancel)
+                {
+                    (void)group.spawn(
+                        [cancel, &io]() -> pace::task<void>
+                        {
+                            co_await io.sleep_for(40ms);
+                            cancel.request_cancellation();
+                        }
+                    );
+                }
+                try
+                {
+                    (void)co_await pace::with_cancellation(
+                        cancel.token(),
+                        open_ice(std::move(direct), combined, std::move(backup), remote, role, options)
+                    );
+                    require(false, "silent peer selected");
+                }
+                catch (const std::system_error& e)
+                {
+                    const auto expected =
+                        mode == attempt::timeout ? std::errc::timed_out : std::errc::operation_canceled;
+                    require(e.code() == expected && relay.permission, "both checks stopped");
+                }
+                co_return;
+            }
+            const auto start = std::chrono::steady_clock::now();
+            auto selected =
+                group.spawn(open_ice(std::move(direct), combined, std::move(backup), remote, role, options));
+            if (!fallback)
+            {
+                const auto other = mode == attempt::conflict
+                                       ? role
+                                       : (role == ice_role::controlled ? ice_role::controlling : ice_role::controlled);
+                auto answer = co_await open_udp(std::move(peer), remote, combined, other, 1500ms);
+                require(answer.pair().remote.type == "host", "peer picked direct");
+            }
+            auto session = co_await std::move(selected);
+            require(session.matches_generation(local.ice, remote.ice), "direct credentials retained");
+            require(session.pair().local.type == (fallback ? "relay" : "host"), "selected route");
+            if (fallback)
+            {
+                require(std::chrono::steady_clock::now() - start >= options.relay_delay, "direct first");
+                co_await session.send(pace::as_bytes("relayed"));
+            }
+            co_await session.shutdown();
+            co_await std::move(server);
+        }
+    );
+    require(relay.deleted && relay.transferred == fallback, "allocation lifecycle");
+}
+
+TEST_CASE("automatic ICE prefers direct and releases TURN on selection or invalid signaling")
+{
+    pace::run(check_automatic(ice_role::controlling, attempt::direct));
+    pace::run(check_automatic(ice_role::controlled, attempt::direct));
+    pace::run(check_automatic(ice_role::controlling, attempt::invalid));
+}
+
+TEST_CASE("automatic ICE shares its role across sockets and releases the allocation after timeout or cancellation")
+{
+    pace::run(check_automatic(ice_role::controlling, attempt::conflict));
+    pace::run(check_automatic(ice_role::controlled, attempt::conflict));
+    pace::run(check_automatic(ice_role::controlling, attempt::timeout));
+    pace::run(check_automatic(ice_role::controlled, attempt::cancel));
+}
+
+TEST_CASE("automatic ICE falls back to the allocated relay under both nomination roles")
+{
+    pace::run(check_automatic(ice_role::controlling, attempt::fallback));
+    pace::run(check_automatic(ice_role::controlled, attempt::fallback));
+}
+
 TEST_CASE("TURN allocation observes the total deadline on a silent server")
 {
     pace::run(

@@ -8,14 +8,32 @@ namespace pace::webrtc::detail
 using namespace tls::wire;
 using namespace std::chrono_literals;
 
-void sctp_engine::enqueue(channel_state& channel, std::uint32_t ppid, bytes payload)
+bool sctp_engine::can_queue(std::size_t size) const
 {
-    const auto ssn = channel.next_send++;
+    return stats.buffered_bytes + size <= capacity && tx_.size() + (size + mtu - 1) / mtu <= queue_limit;
+}
+
+void sctp_engine::enqueue(channel_state& channel, std::uint32_t ppid, bytes payload, time now)
+{
+    // OPEN and ACK always use ordered, fully reliable DATA, independent
+    // of the user-data policy advertised in OPEN (RFC 8832 section 6).
+    const auto& options = channel.options;
+    const bool ordered = ppid == 50 || options.ordered;
+    const std::uint16_t ssn = ordered ? channel.next_send++ : 0;
+    std::shared_ptr<policy> delivery;
+    if (ppid != 50 && (options.max_packet_lifetime || options.max_retransmits))
+    {
+        const auto expiry = options.max_packet_lifetime ? now + *options.max_packet_lifetime : time::max();
+        const auto last = next_ + static_cast<std::uint32_t>((payload.size() - 1) / mtu);
+        delivery =
+            std::make_shared<policy>(policy{channel.id, ssn, ordered, options.max_retransmits, expiry, next_, last});
+        next_expiry_ = std::min(next_expiry_, expiry);
+    }
     std::size_t offset = 0;
     while (offset < payload.size())
     {
         auto part = payload.subspan(offset, std::min(mtu, payload.size() - offset));
-        const auto flags = (offset ? 0 : 2) | (offset + part.size() == payload.size() ? 1 : 0);
+        const auto flags = (ordered ? 0 : 4) | (offset ? 0 : 2) | (offset + part.size() == payload.size() ? 1 : 0);
         buffer data;
         integer(data, 4, next_);
         integer(data, 2, channel.id);
@@ -24,6 +42,7 @@ void sctp_engine::enqueue(channel_state& channel, std::uint32_t ppid, bytes payl
         append(data, part);
         channel.last_assigned = next_;
         tx_.push_back({next_++, part.size(), packet(0, flags, data)});
+        tx_.back().delivery = delivery;
         stats.buffered_bytes += part.size();
         offset += part.size();
     }
@@ -31,6 +50,12 @@ void sctp_engine::enqueue(channel_state& channel, std::uint32_t ppid, bytes payl
 
 void sctp_engine::retransmit(transmission& data, time now)
 {
+    if (data.delivery
+        && ((data.delivery->retries && data.retries >= *data.delivery->retries) || data.delivery->deadline <= now))
+    {
+        abandon(*data.delivery);
+        return;
+    }
     if (++data.retries > 8)
     {
         throw std::system_error(std::make_error_code(std::errc::timed_out), "SCTP data");
@@ -43,7 +68,7 @@ void sctp_engine::retransmit(transmission& data, time now)
 
 void sctp_engine::transmit(time now)
 {
-    if (sent_ && tx_.front().sent + rto_ <= now)
+    if (sent_ && !tx_.front().abandoned() && tx_.front().sent + rto_ <= now)
     {
         threshold_ = std::max(cwnd_ / 2, 4 * mtu);
         cwnd_ = mtu;
@@ -65,6 +90,11 @@ void sctp_engine::transmit(time now)
     while (sent_ < tx_.size() && sent_ < flight_limit)
     {
         auto& chunk = tx_[sent_];
+        if (chunk.abandoned())
+        {
+            ++sent_;
+            continue;
+        }
         if (flight + chunk.size > std::min(peer_window_, cwnd_))
         {
             if (flight)
@@ -89,6 +119,10 @@ void sctp_engine::transmit(time now)
         ++sent_;
         ++stats.data_sent;
     }
+    if (sent_ == tx_.size() || sent_ >= flight_limit)
+    {
+        probe_due_ = time::max();
+    }
 }
 
 void sctp_engine::acknowledge(bytes body, time now)
@@ -105,7 +139,7 @@ void sctp_engine::acknowledge(bytes body, time now)
     {
         return; // stale or acknowledges data we never sent
     }
-    std::array<bool, flight_limit> gaps{};
+    std::array<bool, queue_limit> gaps{};
     unsigned highest = 0;
     for (unsigned i = 0; i < ranges; ++i)
     {
@@ -129,7 +163,7 @@ void sctp_engine::acknowledge(bytes body, time now)
         {
             acknowledged += entry.size;
         }
-        if (!i && !entry.retries && !entry.gap)
+        if (!i && !entry.retries && !entry.gap && !entry.abandoned())
         {
             const auto elapsed = std::max(1ms, std::chrono::duration_cast<std::chrono::milliseconds>(now - entry.sent));
             if (!srtt_.count())
@@ -154,6 +188,10 @@ void sctp_engine::acknowledge(bytes body, time now)
     for (std::size_t i = sent_; i > 0; --i)
     {
         auto& data = tx_[i - 1];
+        if (data.abandoned())
+        {
+            continue;
+        }
         if (gaps[i - 1] && !data.gap)
         {
             acknowledged += data.size;
@@ -252,15 +290,7 @@ void sctp_engine::data(unsigned flags, bytes body)
     }
     if (flags & 4)
     {
-        // Unordered channels are outside this profile.
-        if (auto it = channels_.find(id); it != channels_.end())
-        {
-            reset(*it->second);
-        }
-        else
-        {
-            reject("unordered SCTP DATA on unknown stream");
-        }
+        unordered_data(tsn, id, flags, ppid, payload);
         return;
     }
 
@@ -305,28 +335,53 @@ void sctp_engine::data(unsigned flags, bytes body)
     assemble(id);
 }
 
-void sctp_engine::assemble(std::uint16_t id)
+void sctp_engine::assemble(std::uint16_t id, std::optional<std::uint16_t> through)
 {
     for (;;)
     {
+        const bool skipping = through && static_cast<std::uint16_t>(*through - expected_[id]) < 0x8000;
         auto next = partial_.find({id, expected_[id]});
         if (next == partial_.end())
         {
-            break;
+            if (!skipping)
+            {
+                break;
+            }
+            // Jump across empty ranges, including SSN wrap. The work done
+            // for a FORWARD TSN depends on buffered entries, not the gap.
+            const auto start = expected_[id];
+            auto pending = partial_.lower_bound({id, start});
+            if (*through < start && (pending == partial_.end() || pending->first.first != id))
+            {
+                pending = partial_.lower_bound({id, 0});
+            }
+            expected_[id] = static_cast<std::uint16_t>(*through + 1);
+            if (pending != partial_.end() && pending->first.first == id
+                && static_cast<std::uint16_t>(pending->first.second - start)
+                       <= static_cast<std::uint16_t>(*through - start))
+            {
+                expected_[id] = pending->first.second;
+            }
+            continue;
         }
         auto& entry = next->second;
-        if (!entry.first || !entry.last)
-        {
-            break;
-        }
-        const auto count = *entry.last - *entry.first;
-        if (count >= 4096 || entry.pieces.size() > count + 1)
+        const bool ends = entry.first && entry.last;
+        const auto count = ends ? *entry.last - *entry.first : 0;
+        if (ends && (count >= 4096 || entry.pieces.size() > count + 1))
         {
             reject("invalid SCTP fragment range");
         }
-        if (entry.pieces.size() != count + 1)
+        if (!ends || entry.pieces.size() != count + 1)
         {
-            break;
+            if (!skipping)
+            {
+                break;
+            }
+            fragments_ -= entry.pieces.size();
+            stats.received_bytes -= entry.size;
+            partial_.erase(next);
+            ++expected_[id];
+            continue;
         }
         buffer joined;
         joined.reserve(entry.size);

@@ -53,6 +53,46 @@ task<void> check_channel(rtc::data_channel channel)
     std::cout << "verified " << channel.label() << " id=" << channel.id() << " binary=65536" << std::endl;
 }
 
+// Optional interop checks. Negotiate each additional DCEP type in both
+// directions and echo one multi-fragment message per channel.
+task<void> check_profiles(pace::websocket::stream& ws, rtc::sctp_association& association)
+{
+    if (!association.stats().partial_reliability)
+    {
+        throw std::runtime_error("peer did not offer PR-SCTP");
+    }
+    const std::array<rtc::data_channel_options, 5> modes{{
+        {.ordered = false},
+        {.max_retransmits = 2},
+        {.ordered = false, .max_retransmits = 0},
+        {.max_packet_lifetime = 3000ms},
+        {.ordered = false, .max_packet_lifetime = 3000ms},
+    }};
+    for (std::size_t index = 0; index < modes.size(); ++index)
+    {
+        const auto suffix = std::to_string(index);
+        co_await ws.send_text("profile " + suffix);
+        auto incoming = co_await association.accept();
+        if (!incoming || incoming->options() != modes[index] || incoming->label() != "browser-" + suffix
+            || incoming->protocol() != "delivery")
+        {
+            throw std::runtime_error("unexpected browser delivery policy");
+        }
+        auto outgoing = co_await association.open("pace-" + suffix, "delivery", modes[index]);
+        for (auto* channel : {&outgoing, &*incoming})
+        {
+            std::vector<std::byte> block(4097, std::byte(index + 1));
+            co_await channel->send_binary(block);
+            block.back() = std::byte{0x7f};
+            if (co_await channel->receive() != rtc::channel_message(block))
+            {
+                throw std::runtime_error("partial delivery echo mismatch");
+            }
+        }
+        std::cout << "profile " << suffix << " verified" << std::endl;
+    }
+}
+
 // The Linux integration harness passes an already-bound socket from the
 // other NAT namespace. WebSocket signaling stays on the browser's loopback.
 pace::udp::socket open_socket(const std::string& address, const char* inherited)
@@ -92,7 +132,8 @@ task<void> exchange(pace::websocket::stream& ws, std::string address)
     }
     const bool offer = mode == "pace-offer";
     const char* lab = std::getenv("PACE_WEBRTC_LAB_FD");
-    const bool relay = lab && std::getenv("PACE_WEBRTC_LAB_RELAY");
+    const auto* backup = lab ? std::getenv("PACE_WEBRTC_BACKUP_FD") : nullptr;
+    const bool relay = lab && !backup && std::getenv("PACE_WEBRTC_LAB_RELAY");
     auto socket = open_socket(address, lab);
     const auto base = socket.local_endpoint();
     const std::string allowed = lab ? "192.0.2.2" : base.address;
@@ -117,6 +158,13 @@ task<void> exchange(pace::websocket::stream& ws, std::string address)
         {
             throw std::runtime_error("missing reflexive mapping");
         }
+    }
+    if (backup)
+    {
+        auto other = open_socket(address, backup);
+        rtc::turn_server config{server, "pace", "lab-only"};
+        allocation.emplace(co_await rtc::allocate_turn(std::move(other), std::move(config)));
+        local = rtc::with_relay(std::move(local), *allocation);
     }
     auto identity = pace::crypto::credentials::self_signed_p256();
     rtc::data_description data{
@@ -193,9 +241,18 @@ task<void> exchange(pace::websocket::stream& ws, std::string address)
     // A browser can still initiate a verified peer-reflexive check if its
     // privacy hostname has no usable answer. Do not send it to unicast DNS.
     const auto role = offer ? rtc::ice_role::controlling : rtc::ice_role::controlled;
-    auto nomination =
-        (relay ? rtc::open_turn(std::move(*allocation), authorized, role, 8s)
-               : rtc::open_udp(std::move(socket), local, feed, role, 8s));
+    auto nomination = [&]
+    {
+        if (backup)
+        {
+            return rtc::open_ice(std::move(socket), local, std::move(*allocation), authorized, role);
+        }
+        if (relay)
+        {
+            return rtc::open_turn(std::move(*allocation), authorized, role, 8s);
+        }
+        return rtc::open_udp(std::move(socket), local, feed, role, 8s);
+    }();
     auto session = co_await std::move(nomination);
     if (session.pair().remote.address != allowed)
     {
@@ -227,6 +284,10 @@ task<void> exchange(pace::websocket::stream& ws, std::string address)
                     }
                     std::cout << "DCEP opened" << std::endl;
                     co_await ws.send_text("DCEP opened");
+                    if (std::getenv("PACE_WEBRTC_PROFILES"))
+                    {
+                        co_await check_profiles(ws, association);
+                    }
                     if (!offer && std::getenv("PACE_WEBRTC_RESTART"))
                     {
                         co_await ws.send_text("restart");
@@ -267,7 +328,12 @@ task<void> exchange(pace::websocket::stream& ws, std::string address)
                     }
                     if (relay && !offer)
                     {
-                        co_await pace::this_context().sleep_for(6500ms);
+                        const bool long_run = std::getenv("PACE_WEBRTC_PERMISSION_CYCLE");
+                        co_await pace::this_context().sleep_for(long_run ? 305s : 6500ms);
+                        if (long_run)
+                        {
+                            std::cout << "TURN permission cycle completed" << std::endl;
+                        }
                     }
                     (void)co_await ws.close_gracefully(1000, "DataChannels ready", 1s);
                     auto other = channels.spawn(check_channel(*incoming));
@@ -338,7 +404,8 @@ task<void> serve(std::string address, std::uint16_t http_port)
         pace::deadline::after(5s),
         pace::websocket::accept(std::move(transport), {}, authorize, limits)
     );
-    co_await pace::with_deadline(pace::deadline::after(30s), exchange(ws, std::move(address)));
+    const bool long_run = std::getenv("PACE_WEBRTC_LAB_FD") && std::getenv("PACE_WEBRTC_PERMISSION_CYCLE");
+    co_await pace::with_deadline(pace::deadline::after(long_run ? 345s : 30s), exchange(ws, std::move(address)));
 }
 } // namespace
 

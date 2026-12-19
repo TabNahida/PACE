@@ -59,11 +59,39 @@ async function start(mode) {
     pc.close();
     ws.close();
   };
+  const profiles = [
+    {ordered: false},
+    {ordered: true, maxRetransmits: 2},
+    {ordered: false, maxRetransmits: 0},
+    {ordered: true, maxPacketLifeTime: 3000},
+    {ordered: false, maxPacketLifeTime: 3000}
+  ];
   function watch(channel) {
     channel.binaryType = 'arraybuffer';
     const name = channel.label;
     let count = 0;
     channel.onerror = e => fail('Channel error on ' + name + ' ' + (e.error?.message ?? ''));
+    if (channel.protocol === 'delivery') {
+      const match = /^(pace|browser)-([0-4])$/.exec(name);
+      if (!match) return fail('Invalid delivery channel');
+      const index = Number(match[2]);
+      const profile = profiles[index];
+      if (channel.ordered !== profile.ordered ||
+          channel.maxRetransmits !== (profile.maxRetransmits ?? null) ||
+          channel.maxPacketLifeTime !== (profile.maxPacketLifeTime ?? null)) {
+        return fail('DCEP options mismatch on ' + name);
+      }
+      channel.onmessage = ({data}) => {
+        const bytes = new Uint8Array(data);
+        if (count++ || bytes.length !== 4097 || !bytes.every(b => b === index + 1)) {
+          return fail('Delivery message mismatch on ' + name);
+        }
+        bytes[4096] = 127;
+        channel.send(bytes);
+        log('Delivery verified ' + name);
+      };
+      return;
+    }
     if (name === 'pace') {
       // A lost or reordered reset response may keep this ID busy on the
       // browser even after PACE has retired it. Confirm over the other stream.
@@ -167,6 +195,10 @@ async function start(mode) {
       } else {
         log(data);
         if (data === 'DCEP opened') ready = true;
+        if (/^profile [0-4]$/.test(data)) {
+          const index = Number(data.slice(-1));
+          watch(pc.createDataChannel('browser-' + index, {protocol: 'delivery', ...profiles[index]}));
+        }
         if (data === 'restart') await sendLocal(await pc.createOffer({iceRestart: true}));
         if (data.startsWith('DTLS verified ')) { verified = true; done(); }
       }

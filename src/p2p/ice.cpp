@@ -1,4 +1,5 @@
 #include <pace/runtime/operation.hpp>
+#include <pace/runtime/task_group.hpp>
 #include "net/socket_address.hpp"
 #include "p2p/checks.hpp"
 #include "p2p/stun.hpp"
@@ -218,6 +219,18 @@ struct pair_check
     deadline::clock::time_point confirmed{};
 };
 
+// Both readers run on the same context. Share pacing, role and the single
+// nomination decision, without sharing per-socket checks or STUN transactions.
+struct route_checks
+{
+    ice_role role;
+    deadline prefer_direct, expires;
+    std::string tie = detail::random_id(8);
+    deadline pace = deadline::after(0ms);
+    bool claimed = false;
+    std::size_t sent = 0, retries = 0;
+};
+
 struct checklist
 {
     const description& local;
@@ -228,12 +241,33 @@ struct checklist
     std::size_t sent = 0, retries = 0;
     unsigned switches = 0;
     bool nominating = false;
+    route_checks* routes;
+    bool relayed;
 
-    checklist(const description& a, const description& b, ice_role r, const endpoint& base, bool relay)
+    bool deferred(const pair_check& pair) const
+    {
+        return routes && !routes->prefer_direct.expired() && (relayed || pair.remote.type == "relay")
+               && !pair.nominated;
+    }
+
+    checklist(
+        const description& a,
+        const description& b,
+        ice_role r,
+        const endpoint& base,
+        bool relay,
+        route_checks* shared
+    )
         : local(a)
         , remote(b)
-        , role(r)
+        , role(shared ? shared->role : r)
+        , routes(shared)
+        , relayed(relay)
     {
+        if (routes)
+        {
+            tie = routes->tie;
+        }
         detail::validate(local.ice);
         detail::validate(remote.ice);
         if ((role != ice_role::controlling && role != ice_role::controlled) || local.candidates.empty()
@@ -305,11 +339,24 @@ struct checklist
         }
         role = role == ice_role::controlling ? ice_role::controlled : ice_role::controlling;
         nominating = false;
+        if (routes && routes->role != role)
+        {
+            routes->role = role;
+            routes->claimed = false;
+        }
         for (auto& pair : pairs)
         {
             pair.tx = transaction{};
             pair.nominated = pair.nominating = false;
             pair.mapped.reset();
+        }
+    }
+
+    void synchronize()
+    {
+        if (routes && routes->role != role)
+        {
+            switch_role();
         }
     }
 
@@ -376,9 +423,13 @@ struct checklist
             {
                 return &pair;
             }
-            if (role == ice_role::controlling && !nominating)
+            if (role == ice_role::controlling && !nominating && (!routes || !routes->claimed) && !deferred(pair))
             {
                 // A regular nomination is a fresh authenticated transaction on a valid pair.
+                if (routes)
+                {
+                    routes->claimed = true;
+                }
                 nominating = pair.nominating = true;
                 pair.tx = transaction{};
             }
@@ -391,6 +442,11 @@ struct checklist
         pair_check* next = nullptr;
         for (auto& pair : pairs)
         {
+            if (deferred(pair))
+            {
+                wake = earlier(wake, routes->prefer_direct);
+                continue;
+            }
             if (nominating && !pair.nominating)
             {
                 continue;
@@ -456,12 +512,13 @@ task<selection> run_checks(
     bool select,
     const remote_candidates* feed = nullptr,
     cancellation_source* changed = nullptr,
-    detail::turn_path* via = nullptr
+    detail::turn_path* via = nullptr,
+    route_checks* routes = nullptr
 )
 {
-    const auto expires = detail::limit(timeout);
+    const auto expires = routes ? routes->expires : detail::limit(timeout);
     const auto base = via ? via->relay : concrete(socket.local_endpoint());
-    checklist checks(local, remote, role, base, via != nullptr);
+    checklist checks(local, remote, role, base, via != nullptr, routes);
     if (via)
     {
         checks.update(base, true);
@@ -474,7 +531,8 @@ task<selection> run_checks(
         }
         co_await via->permit(socket, expires);
     }
-    auto pace = deadline::after(0ms);
+    auto own_pace = deadline::after(0ms);
+    auto& pace = routes ? routes->pace : own_pace;
     std::array<std::byte, 2048> buffer{};
     while (!expires.expired())
     {
@@ -482,6 +540,7 @@ task<selection> run_checks(
         {
             *changed = cancellation_source{};
         }
+        checks.synchronize();
         checks.update(base, !feed || feed->complete());
         if (auto* pair = checks.ready(select))
         {
@@ -496,6 +555,7 @@ task<selection> run_checks(
         {
             wake = earlier(wake, co_await with_deadline(expires, via->maintain(socket)));
         }
+        checks.synchronize();
         if (auto* pair = checks.due(wake, pace))
         {
             auto& tx = pair->tx;
@@ -504,6 +564,7 @@ task<selection> run_checks(
                 tx.id = detail::random_id(12);
                 tx.packet = detail::probe(tx.id, local.ice, remote.ice, checks.role, checks.tie, pair->nominating);
             }
+            pace = deadline::after(50ms);
             try
             {
                 co_await with_deadline(expires, send_check(socket, pair->target, tx.packet, via));
@@ -517,8 +578,12 @@ task<selection> run_checks(
             }
             ++checks.sent;
             checks.retries += tx.attempts != 0;
+            if (routes)
+            {
+                ++routes->sent;
+                routes->retries += tx.attempts != 0;
+            }
             tx.sent();
-            pace = deadline::after(50ms);
             continue;
         }
         auto data = co_await receive(socket, buffer, wake, changed ? changed->token() : cancellation_token{});
@@ -531,6 +596,7 @@ task<selection> run_checks(
         {
             continue;
         }
+        checks.synchronize();
         const bool request = packet.starts_with(std::string_view("\0\1", 2));
         auto* pair = checks.find(data->sender);
         if (!pair && (!request || !select || checks.pairs.size() >= max_candidates))
@@ -714,7 +780,7 @@ task<udp_session> open_turn(turn_allocation allocation, description remote, ice_
     }
     if (error)
     {
-        co_await allocation.release();
+        co_await shield(allocation.release());
         std::rethrow_exception(error);
     }
     // Renew only the selected permission. Discard other peers immediately.
@@ -727,6 +793,131 @@ task<udp_session> open_turn(turn_allocation allocation, description remote, ice_
         std::move(result.tie),
         result.confirmed,
         std::move(allocation.path_)
+    );
+}
+
+description with_relay(description direct, const turn_allocation& allocation)
+{
+    const auto& relay = allocation.local().candidates;
+    if (relay.size() != 1 || direct.candidates.empty() || direct.candidates.size() >= max_candidates
+        || direct.candidates.front().type != "host"
+        || std::ranges::any_of(direct.candidates, [](const candidate& c) { return c.type == "relay"; }))
+    {
+        throw std::invalid_argument("invalid combined ICE description");
+    }
+    direct.candidates.push_back(relay.front());
+    return direct;
+}
+
+task<udp_session> open_ice(
+    udp::socket direct,
+    description local,
+    turn_allocation allocation,
+    description remote,
+    ice_role role,
+    ice_options options
+)
+{
+    std::optional<selection> selected;
+    bool use_relay = false;
+    std::array<std::exception_ptr, 2> errors;
+    std::exception_ptr failure;
+    try
+    {
+        if (!allocation.path_ || &allocation.socket_.context() != &direct.context()
+            || &direct.context() != &this_context() || options.relay_delay < 0ms
+            || options.relay_delay >= options.timeout
+            || concrete(direct.local_endpoint()).family != address_family::ipv4 || local.candidates.size() < 2
+            || local.candidates.back() != allocation.local_.candidates.front())
+        {
+            throw std::invalid_argument("invalid direct and TURN/UDP paths");
+        }
+        local.candidates.pop_back();
+        if (std::ranges::any_of(local.candidates, [](const candidate& c) { return c.type == "relay"; }))
+        {
+            throw std::invalid_argument("unexpected extra relay");
+        }
+        allocation.local_.ice = local.ice;
+        route_checks routes{role, deadline::after(options.relay_delay), detail::limit(options.timeout)};
+        // Validate the direct base and complete remote candidate set before
+        // either child sends its first packet. The allocation owns the other base.
+        const auto base = concrete(direct.local_endpoint());
+        checklist(local, remote, role, base, false, nullptr).update(base, true);
+        co_await with_task_group(
+            [&](task_group& group) -> task<void>
+            {
+                for (bool relay : {false, true})
+                {
+                    (void)group.spawn(
+                        [&, relay]() -> task<void>
+                        {
+                            try
+                            {
+                                auto result = co_await run_checks(
+                                    relay ? allocation.socket_ : direct,
+                                    relay ? allocation.local_ : local,
+                                    remote,
+                                    role,
+                                    options.timeout,
+                                    true,
+                                    nullptr,
+                                    nullptr,
+                                    relay ? allocation.path_.get() : nullptr,
+                                    &routes
+                                );
+                                if (!selected)
+                                {
+                                    use_relay = relay;
+                                    selected.emplace(std::move(result));
+                                    group.cancel();
+                                }
+                            }
+                            catch (...)
+                            {
+                                // One path failing must not cancel a viable sibling.
+                                errors[relay] = std::current_exception();
+                            }
+                        }
+                    );
+                }
+                co_return;
+            }
+        );
+        if (!selected)
+        {
+            if (errors[1] || errors[0])
+            {
+                std::rethrow_exception(errors[1] ? errors[1] : errors[0]);
+            }
+            throw std::system_error(std::make_error_code(std::errc::operation_canceled));
+        }
+        selected->pair.checks_sent = routes.sent;
+        selected->pair.retransmissions = routes.retries;
+    }
+    catch (...)
+    {
+        failure = std::current_exception();
+    }
+    if (failure || !use_relay)
+    {
+        co_await shield(allocation.release());
+        if (failure)
+        {
+            std::rethrow_exception(failure);
+        }
+    }
+    else
+    {
+        allocation.path_->peers = {{selected->pair.remote.address, selected->pair.remote.port, address_family::ipv4}};
+    }
+    co_return udp_session(
+        use_relay ? std::move(allocation.socket_) : std::move(direct),
+        std::move(selected->pair),
+        std::move(local.ice),
+        std::move(remote.ice),
+        std::move(selected->tie),
+        selected->confirmed,
+        use_relay ? std::move(allocation.path_) : nullptr
     );
 }
 

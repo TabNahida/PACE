@@ -23,6 +23,7 @@ using ::pace::webrtc::check_pair;
 using ::pace::webrtc::connect;
 using ::pace::webrtc::credentials;
 using ::pace::webrtc::data_channel;
+using ::pace::webrtc::data_channel_options;
 using ::pace::webrtc::data_description;
 using ::pace::webrtc::dtls_client_hello;
 using ::pace::webrtc::dtls_session;
@@ -31,10 +32,12 @@ using ::pace::webrtc::format_description;
 using ::pace::webrtc::format_gathered;
 using ::pace::webrtc::format_trickle;
 using ::pace::webrtc::gather;
+using ::pace::webrtc::ice_options;
 using ::pace::webrtc::ice_role;
 using ::pace::webrtc::make_credentials;
 using ::pace::webrtc::matches_fingerprint;
 using ::pace::webrtc::open_dtls;
+using ::pace::webrtc::open_ice;
 using ::pace::webrtc::open_turn;
 using ::pace::webrtc::open_udp;
 using ::pace::webrtc::receive_client_hello;
@@ -46,5 +49,6 @@ using ::pace::webrtc::sctp_stats;
 using ::pace::webrtc::turn_allocation;
 using ::pace::webrtc::turn_server;
 using ::pace::webrtc::udp_session;
+using ::pace::webrtc::with_relay;
 } // namespace pace::webrtc
 #endif

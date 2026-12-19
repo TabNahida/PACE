@@ -56,6 +56,11 @@ struct association_state
             {
                 while (!engine.stopped && !engine.output.empty())
                 {
+                    engine.expire(clock::now());
+                    if (engine.output.empty())
+                    {
+                        break;
+                    }
                     auto packet = std::move(engine.output.front());
                     engine.output.pop_front();
                     co_await transport.send(packet);
@@ -72,7 +77,7 @@ struct association_state
 
     task<void> send(channel_state& channel, bytes data, bool is_text)
     {
-        while (!engine.send(channel, data, is_text))
+        while (!engine.send(channel, data, is_text, clock::now()))
         {
             co_await changed.wait();
         }
@@ -119,7 +124,7 @@ task<void> sctp_association::run()
 
 void sctp_association::stop() noexcept
 {
-    state_->engine.stopped = true;
+    state_->engine.stop();
     state_->wake.notify();
     state_->changed.notify();
 }
@@ -136,6 +141,11 @@ sctp_stats sctp_association::stats() const noexcept
 
 task<data_channel> sctp_association::open(std::string label, std::string protocol)
 {
+    return open(std::move(label), std::move(protocol), {});
+}
+
+task<data_channel> sctp_association::open(std::string label, std::string protocol, data_channel_options options)
+{
     auto& state = *state_;
     while (!state.engine.established)
     {
@@ -143,7 +153,7 @@ task<data_channel> sctp_association::open(std::string label, std::string protoco
         co_await state.changed.wait();
     }
     state.check();
-    auto channel = state.engine.open(std::move(label), std::move(protocol));
+    auto channel = state.engine.open(std::move(label), std::move(protocol), options);
     state.wake.notify();
     try
     {
@@ -178,8 +188,8 @@ task<std::optional<data_channel>> sctp_association::accept()
         }
         co_await state.changed.wait();
     }
-    auto stream = std::move(state.engine.incoming.front());
-    state.engine.incoming.pop_front();
+    auto stream = state.engine.accept();
+    state.wake.notify();
     co_return data_channel(state_, std::move(stream));
 }
 
@@ -202,6 +212,11 @@ std::string_view data_channel::label() const noexcept
 std::string_view data_channel::protocol() const noexcept
 {
     return stream_->protocol;
+}
+
+data_channel_options data_channel::options() const noexcept
+{
+    return stream_->options;
 }
 
 task<void> data_channel::send_text(std::string_view value)

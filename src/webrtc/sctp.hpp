@@ -17,8 +17,9 @@ struct channel_state
 {
     std::uint16_t id = 0, next_send = 0;
     std::string label, protocol;
+    data_channel_options options{};
     bool opened = false, closing = false, incoming_reset = false, outgoing_reset = false;
-    bool retired = false;
+    bool retired = false, pending_accept = false;
     std::optional<std::uint32_t> last_assigned;
     std::size_t queued_bytes = 0;
     std::deque<channel_message> inbox;
@@ -41,14 +42,29 @@ public:
     sctp_stats stats;
     const std::size_t send_limit;
 
-    stream open(std::string label, std::string protocol);
-    bool send(channel_state& channel, bytes payload, bool text);
+    stream open(std::string label, std::string protocol, data_channel_options options = {});
+    bool send(channel_state& channel, bytes payload, bool text, time now = {});
+    stream accept();
+    void expire(time now);
+    void stop() noexcept;
     std::optional<channel_message> receive(channel_state& channel);
     void reset(channel_state& channel);
 
 private:
-    static constexpr std::size_t mtu = 1120, capacity = 512 * 1024, flight_limit = 24;
+    static constexpr std::size_t mtu = 1120, capacity = 512 * 1024, flight_limit = 24, queue_limit = 1024;
     static constexpr std::uint16_t streams = 128;
+
+    // A retransmission decision applies to the whole fragmented message.
+    // DCEP and fully reliable DATA do not allocate this state.
+    struct policy
+    {
+        std::uint16_t id, ssn;
+        bool ordered;
+        std::optional<std::uint32_t> retries;
+        time deadline;
+        std::uint32_t first, last;
+        bool abandoned = false;
+    };
 
     struct transmission
     {
@@ -58,6 +74,12 @@ private:
         time sent{};
         unsigned retries = 0, missing = 0;
         bool gap = false;
+        std::shared_ptr<policy> delivery{};
+
+        bool abandoned() const noexcept
+        {
+            return delivery && delivery->abandoned;
+        }
     };
 
     struct part
@@ -66,6 +88,14 @@ private:
         std::optional<std::uint32_t> first, last;
         std::map<std::uint32_t, buffer> pieces;
         std::size_t size = 0;
+    };
+
+    struct unordered_piece
+    {
+        std::uint16_t id;
+        unsigned flags;
+        std::uint32_t ppid;
+        buffer payload;
     };
 
     struct timer
@@ -87,14 +117,19 @@ private:
     void chunk(unsigned type, unsigned flags, bytes body, time now);
     void start(timer& control, buffer packet, time now);
     void retry(timer& control, time now);
-    void enqueue(channel_state& channel, std::uint32_t ppid, bytes payload);
+    bool can_queue(std::size_t size) const;
+    void enqueue(channel_state& channel, std::uint32_t ppid, bytes payload, time now = {});
+    void abandon(policy& delivery);
+    void forward(time now);
+    void skip(bytes body);
+    void unordered_data(std::uint32_t tsn, std::uint16_t id, unsigned flags, std::uint32_t ppid, bytes payload);
     void acknowledge(bytes body, time now);
     void sack();
     void transmit(time now);
     void retransmit(transmission& data, time now);
     void data(unsigned flags, bytes body);
-    void assemble(std::uint16_t id);
-    void deliver(std::uint16_t id, std::uint32_t ppid, buffer message);
+    void assemble(std::uint16_t id, std::optional<std::uint16_t> through = {});
+    void deliver(std::uint16_t id, std::uint32_t ppid, buffer message, bool unordered = false);
     void reconfigure(bytes payload);
     void resets(time now);
     void respond(std::uint32_t number, unsigned result);
@@ -107,7 +142,9 @@ private:
     std::uint32_t local_tag_, peer_tag_ = 0, first_, next_, cumulative_, received_ = 0;
     std::array<std::byte, 32> cookie_{};
     bool echoing_ = false, cookie_issued_ = false, reconfig_ = false;
-    timer handshake_, reset_timer_;
+    timer handshake_, reset_timer_, forward_timer_;
+    std::uint32_t forwarded_ = 0;
+    time next_expiry_ = time::max();
     time probe_due_ = time::max();
     std::map<std::uint16_t, stream> channels_;
     std::array<std::uint16_t, streams> expected_{};
@@ -116,6 +153,7 @@ private:
     std::chrono::milliseconds rto_{1000}, srtt_{}, variation_{};
     std::set<std::uint32_t> gaps_;
     std::map<std::pair<std::uint16_t, std::uint16_t>, part> partial_;
+    std::map<std::uint32_t, unordered_piece> unordered_;
     std::size_t fragments_ = 0, messages_ = 0;
     std::uint32_t reset_next_, reset_peer_ = 0;
     std::optional<reset_request> sent_reset_, pending_reset_;

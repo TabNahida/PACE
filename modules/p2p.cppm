@@ -24,8 +24,10 @@ using ::pace::p2p::credentials;
 using ::pace::p2p::description;
 using ::pace::p2p::dial_tcp;
 using ::pace::p2p::gather;
+using ::pace::p2p::ice_options;
 using ::pace::p2p::ice_role;
 using ::pace::p2p::make_credentials;
+using ::pace::p2p::open_ice;
 using ::pace::p2p::open_turn;
 using ::pace::p2p::open_udp;
 using ::pace::p2p::remote_candidates;
@@ -35,5 +37,6 @@ using ::pace::p2p::session_stats;
 using ::pace::p2p::turn_allocation;
 using ::pace::p2p::turn_server;
 using ::pace::p2p::udp_session;
+using ::pace::p2p::with_relay;
 } // namespace pace::p2p
 #endif

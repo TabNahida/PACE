@@ -3,6 +3,7 @@
 #include "webrtc/sctp.hpp"
 
 #include <algorithm>
+#include <limits>
 
 namespace pace::webrtc::detail
 {
@@ -18,7 +19,7 @@ bool valid_name(std::string_view value)
 }
 } // namespace
 
-stream sctp_engine::open(std::string label, std::string protocol)
+stream sctp_engine::open(std::string label, std::string protocol, data_channel_options options)
 {
     if (!established || stopped)
     {
@@ -27,6 +28,17 @@ stream sctp_engine::open(std::string label, std::string protocol)
     if (!valid_name(label) || !valid_name(protocol))
     {
         throw std::invalid_argument("invalid DCEP label or protocol");
+    }
+    const auto lifetime = options.max_packet_lifetime;
+    if (lifetime
+        && (options.max_retransmits || lifetime->count() < 0
+            || lifetime->count() > std::numeric_limits<std::uint32_t>::max()))
+    {
+        throw std::invalid_argument("invalid DataChannel delivery limits");
+    }
+    if ((lifetime || options.max_retransmits) && !stats.partial_reliability)
+    {
+        throw std::system_error(std::make_error_code(std::errc::not_supported), "PR-SCTP not negotiated");
     }
     std::uint16_t id = active_ ? 0 : 1;
     while (id < negotiated_ && channels_.contains(id))
@@ -41,12 +53,15 @@ stream sctp_engine::open(std::string label, std::string protocol)
     channel->id = id;
     channel->label = std::move(label);
     channel->protocol = std::move(protocol);
-    auto message = buffer_of(3, 0, 1, 0, 0, 0, 0, 0);
+    channel->options = options;
+    const auto type = (options.ordered ? 0 : 0x80) | (lifetime ? 2 : (options.max_retransmits ? 1 : 0));
+    auto message = buffer_of(3, type, 1, 0);
+    integer(message, 4, lifetime ? lifetime->count() : options.max_retransmits.value_or(0));
     integer(message, 2, channel->label.size());
     integer(message, 2, channel->protocol.size());
     append(message, text(channel->label));
     append(message, text(channel->protocol));
-    if (stats.buffered_bytes + message.size() > capacity || tx_.size() >= 1024)
+    if (!can_queue(message.size()))
     {
         throw std::system_error(std::make_error_code(std::errc::no_buffer_space), "DCEP OPEN");
     }
@@ -64,7 +79,7 @@ void sctp_engine::reset(channel_state& channel)
     channel.closing = true;
 }
 
-void sctp_engine::deliver(std::uint16_t id, std::uint32_t ppid, buffer message)
+void sctp_engine::deliver(std::uint16_t id, std::uint32_t ppid, buffer message, bool unordered)
 {
     auto [it, inserted] = channels_.try_emplace(id);
     if (inserted)
@@ -77,9 +92,17 @@ void sctp_engine::deliver(std::uint16_t id, std::uint32_t ppid, buffer message)
     {
         return;
     }
+    // Chromium marks ACK unordered for unordered channels. Accept only
+    // the exact ACK of our pending OPEN. Never relax OPEN or ordered streams.
+    const bool ack = ppid == control && !inserted && !channel.opened && std::ranges::equal(message, octets(2));
+    if (unordered && ((ppid == control && !ack) || inserted || channel.options.ordered))
+    {
+        reset(channel);
+        return;
+    }
     if (ppid == control)
     {
-        if (!inserted && !channel.opened && std::ranges::equal(message, octets(2)))
+        if (ack)
         {
             channel.opened = true;
             ++stats.open_channels;
@@ -87,12 +110,29 @@ void sctp_engine::deliver(std::uint16_t id, std::uint32_t ppid, buffer message)
         }
         // Unsupported channel types are rejected with a stream reset and no ACK.
         if (!inserted || (id % 2) != (active_ ? 1 : 0) || message.size() < 12 || message[0] != std::byte{3}
-            || message[1] != std::byte{} || incoming.size() >= streams)
+            || incoming.size() >= streams || !can_queue(1))
         {
             reset(channel);
             return;
         }
-        reader fields(bytes(message).subspan(8));
+        const auto type = as_uint(message[1]);
+        const auto mode = type & 0x7f;
+        if (mode > 2 || (mode && !stats.partial_reliability))
+        {
+            reset(channel);
+            return;
+        }
+        reader fields(bytes(message).subspan(4));
+        const auto parameter = fields.integer(4);
+        channel.options.ordered = !(type & 0x80);
+        if (mode == 1)
+        {
+            channel.options.max_retransmits = parameter;
+        }
+        else if (mode == 2)
+        {
+            channel.options.max_packet_lifetime = std::chrono::milliseconds(parameter);
+        }
         const auto label_size = fields.integer(2), protocol_size = fields.integer(2);
         if (label_size + protocol_size != fields.remaining())
         {
@@ -111,10 +151,14 @@ void sctp_engine::deliver(std::uint16_t id, std::uint32_t ppid, buffer message)
         channel.opened = true;
         ++stats.open_channels;
         enqueue(channel, control, octets(2));
+        channel.pending_accept = true;
         incoming.push_back(it->second);
         return;
     }
-    if (!channel.opened || (ppid != string_data && ppid != binary_data && ppid != empty_binary && ppid != empty_string)
+    // User DATA from an unordered peer can overtake its reliable ACK.
+    // A locally pending OPEN already has a stream and delivery policy.
+    if ((!channel.opened && !unordered)
+        || (ppid != string_data && ppid != binary_data && ppid != empty_binary && ppid != empty_string)
         || (ppid == string_data && !pace::detail::valid_utf8(chars(message))))
     {
         reset(channel);
@@ -137,7 +181,7 @@ void sctp_engine::deliver(std::uint16_t id, std::uint32_t ppid, buffer message)
     }
 }
 
-bool sctp_engine::send(channel_state& channel, bytes payload, bool is_text)
+bool sctp_engine::send(channel_state& channel, bytes payload, bool is_text, time now)
 {
     if (stopped || channel.closing || !channel.opened)
     {
@@ -147,7 +191,7 @@ bool sctp_engine::send(channel_state& channel, bytes payload, bool is_text)
     {
         throw std::length_error("DataChannel message exceeds negotiated limit");
     }
-    if (stats.buffered_bytes + std::max<std::size_t>(1, payload.size()) > capacity || tx_.size() >= 1024)
+    if (!can_queue(std::max<std::size_t>(1, payload.size())))
     {
         return false;
     }
@@ -157,13 +201,29 @@ bool sctp_engine::send(channel_state& channel, bytes payload, bool is_text)
     }
     if (payload.empty())
     {
-        enqueue(channel, is_text ? empty_string : empty_binary, octets(0));
+        enqueue(channel, is_text ? empty_string : empty_binary, octets(0), now);
     }
     else
     {
-        enqueue(channel, is_text ? string_data : binary_data, payload);
+        enqueue(channel, is_text ? string_data : binary_data, payload, now);
     }
     return true;
+}
+
+stream sctp_engine::accept()
+{
+    auto channel = std::move(incoming.front());
+    incoming.pop_front();
+    channel->pending_accept = false;
+    if (channel->retired && !channel->inbox.empty())
+    {
+        // A reset can complete before the application calls accept(). The
+        // completed inbox now belongs entirely to the caller.
+        stats.received_bytes -= channel->queued_bytes;
+        messages_ -= channel->inbox.size();
+        sack();
+    }
+    return channel;
 }
 
 std::optional<channel_message> sctp_engine::receive(channel_state& channel)
@@ -175,7 +235,7 @@ std::optional<channel_message> sctp_engine::receive(channel_state& channel)
     const auto before = window();
     auto result = std::move(channel.inbox.front());
     channel.inbox.pop_front();
-    if (!channel.retired)
+    if (!stopped && (!channel.retired || channel.pending_accept))
     {
         --messages_;
         const auto size = std::visit([](auto& value) { return value.size(); }, result);

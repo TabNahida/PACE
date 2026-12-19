@@ -22,6 +22,8 @@ class Page(BaseHTTPRequestHandler):
         body = (Path(__file__).resolve().parents[2] / "examples/webrtc/index.html").read_bytes()
         if os.getenv("PACE_WEBRTC_LAB_FD"):
             body = body.replace(b"iceServers: []", b"iceServers: [{urls: 'stun:192.0.2.1:3478'}]")
+        if os.getenv("PACE_WEBRTC_PERMISSION_CYCLE"):
+            body = body.replace(b", 30000);", b", 345000);")
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
@@ -40,7 +42,8 @@ def run(binary, address, port, browser, mode, lab_fd=None, next_fd=None):
     if lab_fd is not None:
         env["PACE_WEBRTC_LAB_FD"] = str(lab_fd)
     if next_fd is not None:
-        env["PACE_WEBRTC_NEXT_FD"] = str(next_fd)
+        key = "PACE_WEBRTC_BACKUP_FD" if env.get("PACE_WEBRTC_AUTOMATIC") else "PACE_WEBRTC_NEXT_FD"
+        env[key] = str(next_fd)
     peer = subprocess.Popen([binary, address, str(port)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                             env=env, pass_fds=tuple(fd for fd in (lab_fd, next_fd) if fd is not None))
     try:
@@ -56,7 +59,11 @@ def run(binary, address, port, browser, mode, lab_fd=None, next_fd=None):
         })
         start = time.monotonic()
         page.locator("#" + mode).click()
-        page.wait_for_function("() => document.body.dataset.result", timeout=35000)
+        timeout = 350 if env.get("PACE_WEBRTC_PERMISSION_CYCLE") else 35
+        while not page.locator("body").get_attribute("data-result"):
+            if peer.poll() not in (None, 0) or time.monotonic() - start > timeout:
+                break
+            page.wait_for_timeout(40)
         elapsed = time.monotonic() - start
         log = page.locator("#events").inner_text()
         if page.locator("body").get_attribute("data-result") != "passed" or errors:
@@ -72,13 +79,21 @@ def run(binary, address, port, browser, mode, lab_fd=None, next_fd=None):
                 raise RuntimeError(f"wrong path {result}")
         if mode == "browser-offer" and os.getenv("PACE_WEBRTC_RESTART") and "ICE restarted" not in result:
             raise RuntimeError("missing ICE restart")
-        if next_fd is not None and "ICE restarted relay" not in result:
+        if mode == "browser-offer" and env.get("PACE_WEBRTC_PERMISSION_CYCLE") and (
+                elapsed < 305 or "TURN permission cycle completed" not in result):
+            raise RuntimeError("missing post-renewal transfer")
+        if next_fd is not None and not env.get("PACE_WEBRTC_AUTOMATIC") and "ICE restarted relay" not in result:
             raise RuntimeError("restart did not switch to TURN")
         role = "active" if mode == "browser-offer" else "passive"
         if "Browser DTLS connected" not in log or "selected " not in result or (
             f"DTLS verified role={role}" not in result
         ):
             raise RuntimeError("missing nomination or mutual DTLS")
+        if env.get("PACE_WEBRTC_PROFILES"):
+            for index in range(5):
+                if f"profile {index} verified" not in result or any(
+                        f"Delivery verified {side}-{index}" not in log for side in ("pace", "browser")):
+                    raise RuntimeError(f"missing delivery profile {index}")
         for label in ("pace", "browser"):
             if not re.search(rf"Verified {label} id=\d+ binary=65536", log) or not re.search(
                 rf"verified {label} id=\d+ binary=65536", result
@@ -99,6 +114,11 @@ def run(binary, address, port, browser, mode, lab_fd=None, next_fd=None):
         if peer.poll() is None:
             peer.kill()
         peer.wait()
+        # The first stdout line is the single-use URL. Never include it in a failure report.
+        if "url" in locals():
+            progress = peer.stdout.read()
+            if progress:
+                print(progress.strip(), flush=True)
         diagnostics = peer.stderr.read()
         if diagnostics:
             print(diagnostics.strip(), flush=True)
@@ -112,7 +132,10 @@ def main():
                         help="Local interface shared by the browser and PACE")
     parser.add_argument("--browser", choices=("chromium", "firefox"), action="append")
     parser.add_argument("--require-mdns", action="store_true", help="Require a real mDNS answer in at least one run")
+    parser.add_argument("--profiles", action="store_true", help="Also check unordered and partial delivery from both peers")
     args = parser.parse_args()
+    if args.profiles:
+        os.environ["PACE_WEBRTC_PROFILES"] = "1"
     sockets = iter(map(int, os.getenv("PACE_WEBRTC_LAB_FD", "").split()))
     resolved = False
     failures = []
@@ -130,7 +153,8 @@ def main():
                     for mode in ("browser-offer", "pace-offer"):
                         try:
                             lab = os.getenv("PACE_WEBRTC_LAB_FD")
-                            migrate = lab and mode == "browser-offer" and os.getenv("PACE_WEBRTC_RESTART")
+                            migrate = lab and (os.getenv("PACE_WEBRTC_AUTOMATIC") or
+                                               (mode == "browser-offer" and os.getenv("PACE_WEBRTC_RESTART")))
                             resolved |= run(args.binary.resolve(), str(args.address), server.server_port, browser, mode,
                                             next(sockets) if lab else None, next(sockets) if migrate else None)
                         except Exception as exc:
