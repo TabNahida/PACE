@@ -57,7 +57,7 @@ Adjust the local interface and binary path. With `PACE_WEBRTC_RESTART=1` the ori
 
 `--relay` blocks direct UDP between routers and requires PACE to allocate, renew and release a TURN relay. `--weak` adds 25 ms delay with 5 ms jitter, 1% loss and 5% reordering on each WAN egress. During channel reuse the browser confirms closure on the surviving stream before PACE reopens the ID.
 
-Use `--restart` in place of `--relay` to interrupt the old direct mapping when PACE starts its new TURN allocation. Both offer directions must migrate the existing channels to the relay. Add `--keep-direct` for the separate diagnostic where the old path remains available and a controlling browser can take longer to nominate a relay.
+Use `--restart` in place of `--relay` to interrupt the old direct mapping when PACE starts its new TURN allocation. Both offer directions must migrate the existing channels to the relay. Add `--keep-direct` for the separate diagnostic where the old path remains available and a controlling browser can take longer to nominate a relay. See the [test report](../../tests/results/webrtc-1.3.0/README.md).
 
 ## Delivery modes and timings
 
@@ -69,8 +69,8 @@ The default reliable channels still exercise empty, large and binary messages, r
 ```sh
 PACE_WEBRTC_RESTART=1 python3 tests/interop/webrtc_browser.py "$peer" \
   --address 192.168.1.20 --profiles --require-mdns --repeat 3 --report local.json
-sudo "$(command -v python3)" tests/interop/webrtc_nat.py "$peer" --automatic --profiles --report direct.json
-sudo "$(command -v python3)" tests/interop/webrtc_nat.py "$peer" --automatic --relay --profiles --report fallback.json
+sudo "$(command -v python3)" tests/interop/webrtc_nat.py "$peer" --automatic --profiles --repeat 3 --report direct.json
+sudo "$(command -v python3)" tests/interop/webrtc_nat.py "$peer" --automatic --relay --profiles --repeat 3 --report fallback.json
 sudo "$(command -v python3)" tests/interop/webrtc_nat.py "$peer" --relay --permission-cycle --report renewal.json
 ```
 
@@ -78,6 +78,12 @@ sudo "$(command -v python3)" tests/interop/webrtc_nat.py "$peer" --relay --permi
 working path and automatic relay selection with `--relay`. The latter blocks the direct mapping. The
 longer forced relay test keeps a Chromium browser offer alive for 305 s and verifies data after permission
 renewal. Namespace commands need a disposable Linux host. Each report is written as the invoking user.
+
+Both drivers accept `--repeat` for each browser and offer direction. The namespace driver supports
+1–10 repetitions, allocating fresh sockets for every direct path, relay or restart. To regenerate the
+[measurements](../../tests/results/webrtc-1.3.0/measurements.md) from your own runs, place only browser
+reports in a directory and run `python3 scripts/report_webrtc.py DIRECTORY`. Use lowercase scenario names
+such as `direct.json`. Add `--check` to compare an existing table against its source data.
 
 The JSON `attempts` include browser and version, offerer, backend, selected PACE-local and remote candidate
 types, mDNS counts, retransmissions, outcome and the phase reached. `elapsed_ms` entries are cumulative from

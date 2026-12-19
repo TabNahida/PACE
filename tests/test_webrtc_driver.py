@@ -37,6 +37,20 @@ class BrowserDriver(unittest.TestCase):
             with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 BROWSER.parse_options(self.local + self.remote)
 
+    def test_lab_requires_fresh_sockets_for_each_direction_browser_trial_and_path(self):
+        for layout, count in [({}, 12), ({"PACE_WEBRTC_AUTOMATIC": "1"}, 24), ({"PACE_WEBRTC_RESTART": "1"}, 24)]:
+            fds = list(map(str, range(7, 7 + count)))
+            with self.subTest(layout=layout), mock.patch.dict(os.environ, layout):
+                args = self.local + ["--repeat", "3"]
+                os.environ["PACE_WEBRTC_LAB_FD"] = " ".join(fds)
+                self.assertEqual(BROWSER.parse_options(args).repeat, 3)
+                for bad in [fds[1:], fds + ["99"], [*fds[:-1], "07"], [*fds[:-1], "invalid"]]:
+                    os.environ["PACE_WEBRTC_LAB_FD"] = " ".join(bad)
+                    with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                        BROWSER.parse_options(args)
+        with mock.patch.dict(os.environ, {"PACE_WEBRTC_LAB_FD": "7 8"}):
+            BROWSER.parse_options(self.local + ["--browser", "chromium"])
+
     def test_ssh_uses_loopback_and_only_forwards_selected_settings(self):
         args = BROWSER.parse_options(self.local + self.remote + ["--stun", "192.0.2.1:3478"])
         with mock.patch.object(BROWSER.socket, "socket") as sock:

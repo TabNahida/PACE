@@ -1,4 +1,4 @@
-<!-- source-hash: 0f1d4d69c0dd -->
+<!-- source-hash: 20bd37ef5de2 -->
 # 本机 WebRTC DataChannel 检查
 
 [English](README.md)
@@ -58,7 +58,7 @@ sudo env PACE_IO_BACKEND=io_uring "$(command -v python3)" tests/interop/webrtc_n
 
 `--relay` 阻断路由器之间的 UDP 直连，要求 PACE 分配、续期并释放 TURN 中继。`--weak` 在两个 WAN 出口分别加入 25 ms 延迟、5 ms 抖动、1% 丢包和 5% 乱序。复用流 ID 前，浏览器通过另一条通道确认旧通道已关闭。
 
-用 `--restart` 替换 `--relay`，让路由器在 PACE 开始新 TURN 分配时中断旧直连映射。两种发起方向都要求原通道迁移到中继。额外加上 `--keep-direct` 可单独诊断保留旧直连的情况，此时控制提名的浏览器可能推迟提名中继。
+用 `--restart` 替换 `--relay`，让路由器在 PACE 开始新 TURN 分配时中断旧直连映射。两种发起方向都要求原通道迁移到中继。额外加上 `--keep-direct` 可单独诊断保留旧直连的情况，此时控制提名的浏览器可能推迟提名中继。详见[测试报告](../../tests/results/webrtc-1.3.0/README.md)。
 
 ## 传输模式与计时
 
@@ -69,14 +69,19 @@ sudo env PACE_IO_BACKEND=io_uring "$(command -v python3)" tests/interop/webrtc_n
 ```sh
 PACE_WEBRTC_RESTART=1 python3 tests/interop/webrtc_browser.py "$peer" \
   --address 192.168.1.20 --profiles --require-mdns --repeat 3 --report local.json
-sudo "$(command -v python3)" tests/interop/webrtc_nat.py "$peer" --automatic --profiles --report direct.json
-sudo "$(command -v python3)" tests/interop/webrtc_nat.py "$peer" --automatic --relay --profiles --report fallback.json
+sudo "$(command -v python3)" tests/interop/webrtc_nat.py "$peer" --automatic --profiles --repeat 3 --report direct.json
+sudo "$(command -v python3)" tests/interop/webrtc_nat.py "$peer" --automatic --relay --profiles --repeat 3 --report fallback.json
 sudo "$(command -v python3)" tests/interop/webrtc_nat.py "$peer" --relay --permission-cycle --report renewal.json
 ```
 
 `--automatic` 预分配中继并同时发送两条路径的候选。直连可用时验证优先直连，叠加 `--relay`
 阻断直连映射后验证自动选用中继。较长的强制中继测试保持 Chromium 发起的会话 305 s，
 再实际传输数据验证权限续期。命名空间命令需要可丢弃的 Linux 环境。报告由调用者身份写入。
+
+两个驱动均可用 `--repeat` 为每种浏览器与发起方向指定重复次数。命名空间驱动支持 1–10 轮，
+直连、中继和重启的每条路径都使用新套接字。将浏览器报告单独放在一个目录中，文件名用小写，
+例如 `direct.json`。运行 `python3 scripts/report_webrtc.py DIRECTORY` 可按自己的数据生成
+[统计表](../../tests/results/webrtc-1.3.0/measurements.md)。加 `--check` 核对已有表格。
 
 JSON 的 `attempts` 包含浏览器和版本、发起方、实际后端、从 PACE 视角看到的双方候选类型、
 mDNS 计数、重传次数、结果及所处阶段。`elapsed_ms` 以点击按钮为起点，记录各阶段累计用时。

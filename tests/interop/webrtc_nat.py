@@ -37,7 +37,7 @@ table ip handover{i} {{
 
 
 def exercise(start, wan, clients, router, binary, relay, *, restart, keep_direct, automatic, permission_cycle,
-             profiles, report):
+             profiles, report, repeat):
     with contextlib.ExitStack() as stack:
         log = stack.enter_context(tempfile.TemporaryFile(mode="w+t"))
         home = pwd.getpwuid(int(os.environ["SUDO_UID"])).pw_dir
@@ -62,7 +62,8 @@ def exercise(start, wan, clients, router, binary, relay, *, restart, keep_direct
         with open("/proc/self/ns/net") as original, open("/var/run/netns/" + clients[1]) as target:
             os.setns(target.fileno(), 0)
             try:
-                count = 8 if automatic or restart else 4
+                attempts = (2 if permission_cycle else 4) * repeat
+                count = attempts * (2 if automatic or restart else 1)
                 sockets = [stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_DGRAM)) for _ in range(count)]
                 for sock in sockets:
                     sock.bind(("10.12.0.2", 0))
@@ -82,10 +83,11 @@ def exercise(start, wan, clients, router, binary, relay, *, restart, keep_direct
         if permission_cycle:
             args.append("PACE_WEBRTC_PERMISSION_CYCLE=1")
         test = start(clients[0], *args, sys.executable, str(Path(__file__).with_name("webrtc_browser.py")),
-                     binary, "--address", "10.12.0.2", *(["--browser", "chromium"] if permission_cycle else []),
+                     binary, "--address", "10.12.0.2", "--repeat", str(repeat),
+                     *(["--browser", "chromium"] if permission_cycle else []),
                      *(["--profiles"] if profiles else []),
                      *(["--report", str(report)] if report else []), pass_fds=fds, output=None)
-        result = test.wait(timeout=420 if permission_cycle else 180)
+        result = test.wait(timeout=repeat * (420 if permission_cycle else 180))
         time.sleep(.25)
         server.terminate()
         server.wait(timeout=5)
@@ -95,13 +97,13 @@ def exercise(start, wan, clients, router, binary, relay, *, restart, keep_direct
             raise RuntimeError("browser test failed\n" + output[-1500:])
         if relay or restart or automatic:
             events = [line for line in output.splitlines() if "lifetime=" in line]
-            print("\n".join(events), flush=True)
             created = sum("allocation new" in line for line in events)
             releases = sum("lifetime=0 " in line for line in events)
             refreshed = sum("allocation refreshed" in line for line in events) - releases
-            expected = 2 if permission_cycle else 4
-            if created != expected or (relay and not automatic and refreshed < 2) or releases != expected:
-                raise RuntimeError(f"TURN lifecycle {created=} {refreshed=} {releases=}")
+            summary = f"TURN lifecycle {created=} {refreshed=} {releases=}"
+            print(summary, flush=True)
+            if created != attempts or (relay and not automatic and refreshed < attempts // 2) or releases != attempts:
+                raise RuntimeError(summary + "\n" + "\n".join(events[-10:]))
 
 
 if __name__ == "__main__":
@@ -117,6 +119,8 @@ if __name__ == "__main__":
     parser.add_argument("--automatic", action="store_true", help="Supply both paths. Combine with --relay to block direct UDP")
     parser.add_argument("--permission-cycle", action="store_true", help="With --relay, send again after 305 s on Chromium")
     parser.add_argument("--report", type=Path, help="Write per-attempt browser timings as the invoking user")
+    parser.add_argument("--repeat", type=int, default=1, choices=range(1, 11),
+                        help="Repeat each browser and offer direction, with fresh sockets for every ICE path")
     options = parser.parse_args()
     if options.automatic and options.restart:
         parser.error("automatic checks and the restart control use different socket layouts")
@@ -126,5 +130,5 @@ if __name__ == "__main__":
         parser.error("--keep-direct requires --restart")
     browser = partial(exercise, restart=options.restart, keep_direct=options.keep_direct,
                       automatic=options.automatic, permission_cycle=options.permission_cycle, profiles=options.profiles,
-                      report=options.report)
+                      report=options.report, repeat=options.repeat)
     lab(str(options.binary.resolve()), browser=browser, relay=options.relay, weak=options.weak)

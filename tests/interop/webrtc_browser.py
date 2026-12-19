@@ -45,8 +45,15 @@ def parse_options(argv=None):
     parser.add_argument("--stun", type=stun_address, help="Explicit STUN IPv4:port for both peers in a cross-NAT test")
     args = parser.parse_args(argv)
     lab = bool(os.getenv("PACE_WEBRTC_LAB_FD"))
-    if not 1 <= args.repeat <= 100 or (lab and args.repeat != 1):
-        parser.error("use --repeat 1 to 100, or 1 with inherited sockets")
+    if not 1 <= args.repeat <= 100:
+        parser.error("use --repeat 1 to 100")
+    if lab:
+        paths = 2 if os.getenv("PACE_WEBRTC_AUTOMATIC") or os.getenv("PACE_WEBRTC_RESTART") else 1
+        needed = args.repeat * len(args.browser or ("chromium", "firefox")) * 2 * paths
+        sockets = os.environ["PACE_WEBRTC_LAB_FD"].split()
+        if (len(sockets) != needed or any(not re.fullmatch(r"[0-9]{1,10}", n) for n in sockets)
+                or len(set(map(int, sockets))) != needed):
+            parser.error(f"expected {needed} distinct inherited sockets for the requested trials")
     if args.report and args.report.exists() and not args.report.is_file():
         parser.error("--report requires a file path")
     if args.peer_host is not None:
