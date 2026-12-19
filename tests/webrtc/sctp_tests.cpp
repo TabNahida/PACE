@@ -187,6 +187,38 @@ TEST_CASE("SCTP bounded windows stall and resume when a slow consumer drains mes
     CHECK(a.send(*channel, large, false));
 }
 
+TEST_CASE("SCTP draining a full inbox coalesces receive credit without dropping an in-flight message")
+{
+    link_pair pair;
+    auto channel = pair.open();
+    auto& a = pair.left;
+    auto& b = pair.right;
+    auto receiver = b.accept();
+    const buffer message(1024, std::byte{71});
+    for (int i = 0; i < 400; ++i)
+    {
+        REQUIRE(a.send(*channel, message, false));
+    }
+    pair.pump();
+    REQUIRE(a.stats.buffered_bytes == 0);
+    REQUIRE(a.send(*channel, pace::as_bytes("in flight"), true));
+    a.advance(pair.now);
+    REQUIRE(a.output.size() == 1);
+    // The application can consume the whole inbox without yielding to the
+    // transport writer. This is local credit, not a burst from the peer.
+    for (int i = 0; i < 400; ++i)
+    {
+        REQUIRE(b.receive(*receiver) == channel_message(message));
+    }
+    CHECK(b.stats.received_bytes == 0);
+    CHECK(b.output.size() == 1);
+    pair.transfer(a, b);
+    CHECK(b.receive(*receiver) == channel_message(std::string("in flight")));
+    pair.pump();
+    CHECK(a.stats.buffered_bytes == 0);
+    CHECK(a.stats.retransmissions == 0);
+}
+
 TEST_CASE("DCEP validates parity, channel type and UTF-8 before acknowledging")
 {
     for (unsigned pos : {21, 29, 40})

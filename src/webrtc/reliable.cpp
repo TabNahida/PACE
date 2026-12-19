@@ -229,6 +229,18 @@ std::size_t sctp_engine::window() const
     return used < capacity ? capacity - used : 0;
 }
 
+void sctp_engine::update_window()
+{
+    // A burst of local reads changes only the advertised credit. Replace
+    // the last unsent SACK with the same gap information and fresh credit.
+    // DATA arrivals still queue separate loss reports for fast retransmit.
+    if (!output.empty() && output.back()[12] == std::byte{3})
+    {
+        output.pop_back();
+    }
+    sack();
+}
+
 void sctp_engine::sack()
 {
     std::vector<std::uint32_t> distances;

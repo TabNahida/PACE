@@ -125,6 +125,7 @@ private:
     void unordered_data(std::uint32_t tsn, std::uint16_t id, unsigned flags, std::uint32_t ppid, bytes payload);
     void acknowledge(bytes body, time now);
     void sack();
+    void update_window();
     void transmit(time now);
     void retransmit(transmission& data, time now);
     void data(unsigned flags, bytes body);

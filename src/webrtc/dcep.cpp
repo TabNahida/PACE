@@ -221,7 +221,7 @@ stream sctp_engine::accept()
         // completed inbox now belongs entirely to the caller.
         stats.received_bytes -= channel->queued_bytes;
         messages_ -= channel->inbox.size();
-        sack();
+        update_window();
     }
     return channel;
 }
@@ -244,7 +244,7 @@ std::optional<channel_message> sctp_engine::receive(channel_state& channel)
     }
     if (!stopped && (before < mtu || window() - before >= mtu))
     {
-        sack();
+        update_window();
     }
     return result;
 }
