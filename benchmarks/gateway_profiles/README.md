@@ -139,6 +139,28 @@ connection setup and certificate exchange. The slow-reader delay is part of the 
 time. The two file-cache implementations cache different objects. The minimal Pingora proxy has
 no static or response-cache implementation and appears only in forwarding profiles.
 
+### Checking a change to the HTTP/2 server
+
+The recorded experiments first ran all nine workloads with the HTTP/2 reader and writer from
+`feebcd0d`. The server change in `938ae31f` enables `TCP_NODELAY` for both plain TCP and TLS
+over TCP. To reproduce this comparison use separate build directories for the two revisions.
+Keep the original Go client, nginx, Pingora and measurement scripts. After the initial report,
+supply the path to the newly built server in `new_paced` and repeat only the affected workload.
+
+```sh
+python3 scripts/run_paced_profiles.py --paced "$new_paced" --traffic build/traffic \
+  --pingora build/pingora-tls/release/pingora-peer --profiles h2 --seconds 20 --workers 4 \
+  --repeats 3 --resume --output build/h2-recheck.json
+python3 scripts/report_paced_profiles.py --source build/gateway-profiles.json \
+  --h2-recheck build/h2-recheck.json --output build/gateway-report
+python3 scripts/report_paced_profiles.py --check --output build/gateway-report
+```
+
+The reporter checks the runner, build features, client and reference proxy hashes and allows
+only the server executable hash and selected profile list to change. Each row retains the
+original median beside the new median. A fresh benchmark with the current code only needs
+the regular commands above.
+
 ## Isolating the HTTP/1 fixed-length read change
 
 To reproduce the [paired comparison](compare_forwarding.py), first build the HTTP/1.1 binaries

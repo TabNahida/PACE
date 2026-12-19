@@ -53,11 +53,11 @@ def validate_trial(row, job, seconds):
         require(row["descriptors"] is None, "unexpected PACE descriptor counts")
 
 
-def validate(data):
+def validate_run(data, profiles):
     plan = data["plan"]
     selected = plan["workers"], plan["seconds"], plan["repeats"]
     require(plan["local"] is False and selected in (([1, 4], 30, 5), ([4], 20, 3)) and
-            plan["profiles"] == list(PROFILES), "incomplete Linux plan")
+            plan["profiles"] == list(profiles), "incomplete Linux plan")
     require(plan["affinity"] == {"frontend": [0, 1, 2, 3], "clients": [8, 9, 10, 11],
                                  "origins": [[4, 5], [6, 7]]}, "incorrect affinity")
     require(plan["platform"].startswith("Linux") and plan["go_version"].startswith("go") and
@@ -70,6 +70,44 @@ def validate(data):
     require(len(data["trials"]) == len(jobs), "wrong trial count")
     for job, row in zip(jobs, data["trials"]):
         validate_trial(row, job, plan["seconds"])
+
+
+def validate(data):
+    validate_run(data, PROFILES)
+    if "h2_recheck" in data:
+        repeat = data["h2_recheck"]
+        validate_run(repeat, ["h2"])
+        before, after = data["plan"], repeat["plan"]
+        replacement = after["sha256"]["paced"]
+        require(before["sha256"]["paced"] != replacement, "same paced executable in HTTP/2 recheck")
+        expected = before | {"profiles": ["h2"], "sha256": before["sha256"] | {"paced": replacement}}
+        require(after == expected, "HTTP/2 recheck changed other binaries or settings")
+
+
+def h2_comparison(data):
+    repeat = data["h2_recheck"]
+    count = sum(row["completed"] for row in repeat["trials"])
+    lines = ["", "## HTTP/2 recheck", "",
+             f"The {len(repeat['trials'])} additional trials verified {count:,} requests with zero errors and "
+             "no client reconnections. Only the paced executable changed. These trials ran after the original "
+             "series. The unchanged nginx and Pingora rows show run-to-run variation. The initial HTTP/2 "
+             "measurements below remain separate.", "",
+             "| Workers | Front end | Req/s | Service p50 µs | Service p99 µs | Scheduled p99 µs |",
+             "|--:|:--|--:|--:|--:|--:|"]
+    for workers in data["plan"]["workers"]:
+        for backend in backend_list("h2"):
+            def measure(run, key):
+                return median(key(r) for r in run["trials"] if r["profile"] == "h2" and
+                              r["frontend"] == backend and r["workers"] == workers)
+
+            def change(key, fmt=","):
+                return f"{measure(data, key):{fmt}} → {measure(repeat, key):{fmt}}"
+
+            fields = [change(lambda r: r["completed"] / r["elapsed"], ",.1f"),
+                      change(lambda r: r["service_us"]["p50"]), change(lambda r: r["service_us"]["p99"]),
+                      change(lambda r: r["scheduled_us"]["p99"])]
+            lines.append(f"| {workers} | `{backend}` | " + " | ".join(fields) + " |")
+    return lines
 
 
 def upstream(rows):
@@ -104,6 +142,8 @@ def render(data):
              "RSS adds process high-water marks. The CPU accounting tick is "
              f"{1000 / plan['clock_ticks_per_second']:g} ms, which limits precision at low rates. "
              "See [setup and limitations](README.md)."]
+    if "h2_recheck" in data:
+        lines.extend(h2_comparison(data))
     for name, config in PROFILES.items():
         count = 4 * config["connections"]
         offered = 1000 * count * config["streams"] / config["period_ms"]
@@ -131,11 +171,16 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--source", type=Path, help="File from run_paced_profiles.py")
     mode.add_argument("--check", action="store_true")
+    parser.add_argument("--h2-recheck", type=Path, help="Additional run with --profiles h2 and a new paced executable")
     parser.add_argument("--output", type=Path, default=RESULTS)
     args = parser.parse_args()
+    if args.h2_recheck and not args.source:
+        parser.error("--h2-recheck requires --source")
     archive = args.output / "profiles.json.gz"
     table = args.output / "profiles.md"
     data = json.loads(args.source.read_bytes() if args.source else gzip.decompress(archive.read_bytes()))
+    if args.h2_recheck:
+        data["h2_recheck"] = json.loads(args.h2_recheck.read_bytes())
     text = render(data)
     if args.check:
         if text != table.read_text(encoding="utf-8"):

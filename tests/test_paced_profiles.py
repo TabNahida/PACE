@@ -73,6 +73,25 @@ class ControlledProfiles(unittest.TestCase):
                        trials=[sample(j, 20) for j in runner.sequence(runner.PROFILES, [4], 3, False)])
         self.assertIn("99 trials", report.render(focused))
         self.assertIn("3 trials of 20 s", report.render(focused))
+        repeat = dict(plan=focused["plan"] | dict(profiles=["h2"]),
+                      trials=[sample(j, 20) for j in runner.sequence(["h2"], [4], 3, False)])
+        measured = focused | dict(h2_recheck=repeat)
+        with self.assertRaisesRegex(ValueError, "same paced executable"):
+            report.validate(measured)
+        repeat["plan"]["sha256"] = plan["sha256"] | {"paced": "b" * 64}
+        for row in repeat["trials"]:
+            row["service_us"]["p99"] = 235
+        table = report.render(measured)
+        self.assertIn("12 additional trials", table)
+        self.assertEqual(table.count("270 → 235"), 4)
+        self.assertIn("99 trials", table)
+        repeat["plan"]["sha256"]["traffic"] = "c" * 64
+        with self.assertRaisesRegex(ValueError, "other binaries"):
+            report.validate(measured)
+        repeat["plan"]["sha256"]["traffic"] = "a" * 64
+        repeat["trials"].pop()
+        with self.assertRaisesRegex(ValueError, "wrong trial count"):
+            report.validate(measured)
         with self.assertRaisesRegex(ValueError, "incomplete Linux plan"):
             report.validate(dict(plan=focused["plan"] | dict(repeats=1), trials=focused["trials"]))
         data["trials"].pop()
