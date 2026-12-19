@@ -1,4 +1,5 @@
 #include <pace/gateway.hpp>
+#include <pace/version.hpp>
 #include "http/host_pattern.hpp"
 #include "observe.hpp"
 
@@ -501,9 +502,14 @@ void configure(http::app& app, http::run_options& options, const fs::path& path,
 int main(int argc, char** argv)
 {
     const std::string_view action = argc > 1 ? argv[1] : "";
+    if (argc == 2 && action == "--version")
+    {
+        std::cout << "paced " << PACE_VERSION_STRING << " crypto=" << paced::crypto_backend() << '\n';
+        return 0;
+    }
     if (argc != 4 || (action != "check" && action != "run") || std::string_view(argv[2]) != "-c")
     {
-        std::cerr << "usage: paced (check|run) -c FILE.toml\n";
+        std::cerr << "usage: paced --version | (check|run) -c FILE.toml\n";
         return 2;
     }
     try

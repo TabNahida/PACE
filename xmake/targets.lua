@@ -81,7 +81,7 @@ end
 
 module("net", {files = "src/net/*.cpp", deps = {"runtime"}})
 module("http", {files = "src/http/*.cpp", deps = {"net"}})
-if tls_enabled then
+if tls_enabled or has_config("webrtc") then
     local aws = get_config("crypto") == "aws-lc"
     local provider = aws and "aws-lc" or get_config("crypto") == "openssl4" and "openssl4" or "openssl3"
     module("crypto", {files = "src/crypto/*.cpp", feature = "CRYPTO",
@@ -97,8 +97,17 @@ if tls_enabled then
                          path.join(pace_root, "src/crypto/vendor/(blake2/LICENSE-CC0)"),
                          path.join(pace_root, "src/crypto/vendor/(blake3/LICENSE-CC0)"),
                          {prefixdir = "share/licenses/pace"})
+        if get_config("mldsa_backend") == "botan" then
+            add_packages("pace-botan")
+            add_defines("PACE_MLDSA_BOTAN")
+        end
         add_packages(provider, {public = true, links = is_plat("windows") and not aws and "libcrypto" or "crypto"})
     target_end()
+end
+if has_config("webrtc") then
+    module("webrtc", {files = "src/webrtc/*.cpp", deps = {"net", "crypto"}, feature = "WEBRTC"})
+end
+if tls_enabled then
     module("tls", {files = "src/tls/*.cpp", deps = {"net", "crypto"}, feature = "TLS"})
     -- Certificate compression codecs in the server's order of preference, as RFC 8879 algorithm IDs.
     local codec_ids = {zlib = 1, brotli = 2, zstd = 3}

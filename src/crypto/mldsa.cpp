@@ -7,6 +7,11 @@
 #include <string>
 #include <system_error>
 
+#ifdef PACE_MLDSA_BOTAN
+#include <botan/ml_dsa.h>
+#include <botan/pubkey.h>
+#include <botan/system_rng.h>
+#endif
 #include <openssl/err.h>
 #include <openssl/evp.h>
 #ifndef OPENSSL_IS_AWSLC
@@ -60,7 +65,7 @@ key_ptr seed_key(std::span<const std::byte, 32> seed)
 #endif
 }
 
-[[noreturn]] void unsupported(const std::string& what)
+[[maybe_unused, noreturn]] void unsupported(const std::string& what)
 {
     ERR_clear_error();
     throw std::system_error(std::make_error_code(std::errc::operation_not_supported), what);
@@ -82,6 +87,40 @@ void require_settable(EVP_PKEY_CTX* ctx, std::initializer_list<const char*> name
 }
 #endif
 } // namespace
+
+bool supports_mldsa65_signing(mldsa_signing mode) noexcept
+{
+#ifdef PACE_MLDSA_BOTAN
+    if (mode == mldsa_signing::deterministic)
+    {
+        return true;
+    }
+#endif
+#ifdef OPENSSL_IS_AWSLC
+    return mode == mldsa_signing::hedged;
+#else
+    if (mode != mldsa_signing::hedged && mode != mldsa_signing::deterministic)
+    {
+        return false;
+    }
+    const bool marked = ERR_set_mark() == 1;
+    const std::unique_ptr<EVP_SIGNATURE, decltype(&EVP_SIGNATURE_free)> algorithm(
+        EVP_SIGNATURE_fetch(nullptr, "ML-DSA-65", nullptr),
+        EVP_SIGNATURE_free
+    );
+    const auto* params = algorithm ? EVP_SIGNATURE_settable_ctx_params(algorithm.get()) : nullptr;
+    if (marked)
+    {
+        ERR_pop_to_mark();
+    }
+    else
+    {
+        ERR_clear_error();
+    }
+    return params && OSSL_PARAM_locate_const(params, OSSL_SIGNATURE_PARAM_CONTEXT_STRING)
+           && (mode == mldsa_signing::hedged || OSSL_PARAM_locate_const(params, OSSL_SIGNATURE_PARAM_DETERMINISTIC));
+#endif
+}
 
 std::vector<std::byte> mldsa65_public(std::span<const std::byte, 32> seed)
 {
@@ -108,7 +147,30 @@ std::vector<std::byte> mldsa65_sign(
     {
         throw std::invalid_argument("unknown ML-DSA signing mode");
     }
-#ifdef OPENSSL_IS_AWSLC
+#ifdef PACE_MLDSA_BOTAN
+    if (mode == mldsa_signing::deterministic)
+    {
+        try
+        {
+            auto& rng = Botan::system_rng();
+            const Botan::ML_DSA_PrivateKey key({raw(seed.data()), seed.size()}, Botan::ML_DSA_Mode::ML_DSA_6x5);
+            const auto options = Botan::PK_Signature_Options()
+                                     .with_context(std::span(raw(context.data()), context.size()))
+                                     .with_deterministic_signature();
+            Botan::PK_Signer signer(key, rng, options);
+            const auto signature = signer.sign_message(std::span(raw(message.data()), message.size()), rng);
+            if (signature.size() != signature_size)
+            {
+                throw std::runtime_error("invalid Botan ML-DSA-65 signature size");
+            }
+            return detail::copy(std::as_bytes(std::span(signature)));
+        }
+        catch (const Botan::Exception& error)
+        {
+            throw std::runtime_error(error.what());
+        }
+    }
+#elif defined(OPENSSL_IS_AWSLC)
     // AWS-LC's public interface signs ML-DSA only with fresh randomness.
     if (mode == mldsa_signing::deterministic)
     {

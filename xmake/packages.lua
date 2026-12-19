@@ -10,7 +10,19 @@ if tls_enabled and compression and compression ~= "none" then
     end
 end
 if has_config("uring") and is_plat("linux") then add_requires("liburing 2.12") end
-if tls_enabled then
+if get_config("mldsa_backend") == "botan" then
+    if not tls_enabled and not has_config("webrtc") then
+        raise("--mldsa_backend=botan requires TLS, QUIC or WebRTC")
+    end
+    -- 3.14 introduced public signature options with ML-DSA application contexts.
+    package("pace-botan")
+        set_base("botan")
+        set_urls("https://botan.randombit.net/releases/Botan-$(version).tar.xz")
+        add_versions("3.14.0", "c22d66a08cd3c6dae683bdcb8384beaa9e2cbd75821e19a270047030fbe81ac7")
+    package_end()
+    add_requires("pace-botan 3.14.0", {system = false, configs = {minimal = true, modules = {"ml_dsa", "system_rng", "hex"}}})
+end
+if tls_enabled or has_config("webrtc") then
     if get_config("crypto") == "aws-lc" then
         add_requires("aws-lc v5.12.0", {system = false})
     elseif get_config("crypto") == "openssl4" then

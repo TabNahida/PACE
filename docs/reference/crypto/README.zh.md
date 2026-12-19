@@ -1,10 +1,10 @@
-<!-- source-hash: 4a13f72d0bfe -->
+<!-- source-hash: 26eb06f13b0a -->
 # 密码学
 
 [English](README.md) · [参考](../README.zh.md)
 
 `<pace/crypto.hpp>` 在 `pace::crypto` 中提供同步密码学原语。在 `pace` 包中设置 `tls = true` 即可使用此模块。
-QUIC 和 HTTP/3 也会启用它。`crypto = "openssl"`（OpenSSL 3.5）、`crypto = "openssl4"`（OpenSSL 4.0）和
+QUIC、HTTP/3 和源码构建的实验选项 `--webrtc=y` 也会启用它。`crypto = "openssl"`（OpenSSL 3.5）、`crypto = "openssl4"`（OpenSSL 4.0）和
 `crypto = "aws-lc"` 提供相同的 API。使用具名模块时，
 写作 `import pace.crypto;`。
 
@@ -16,13 +16,13 @@ QUIC 和 HTTP/3 也会启用它。`crypto = "openssl"`（OpenSSL 3.5）、`crypt
 | `<pace/crypto/hpke.hpp>` | `hpke` |
 | `<pace/crypto/certificates.hpp>` | `credentials`、`trust_store`、`trust_roots`、`certificate_chain`、`certificates_from_pem`、`matches_identity`、`spki_sha256`、`verify_signature`、`signature_scheme` |
 | `<pace/crypto/ed25519.hpp>` | `ed25519_public`、`ed25519_sign`、`ed25519_verify` |
-| `<pace/crypto/mldsa.hpp>` | `mldsa65_public`、`mldsa65_sign`、`mldsa65_verify`、`mldsa_signing` |
+| `<pace/crypto/mldsa.hpp>` | `mldsa65_public`、`mldsa65_sign`、`mldsa65_verify`、`mldsa_signing`、`supports_mldsa65_signing` |
 
 头文件中同样声明的 `crypto::provider_access` 是 TLS 和 QUIC 模块的实现支持，不属于 API。
 
 ## 提供方
 
-`crypto` 包 config（源码构建中为 `--crypto=`）选择所有原语、所有 X.509 操作以及 PACE TLS 握手背后的库。构建第一次
+`crypto` 包 config（源码构建中为 `--crypto=`）选择默认密码学原语、X.509 操作以及 PACE TLS 握手背后的库。构建第一次
 需要时，xmake 会获取固定的版本。
 
 | `crypto` | 库 | 适用场景 |
@@ -329,7 +329,7 @@ ML-DSA-65 是 FIPS 204 规定的后量子签名，例如 REALITY 可选的 `mlds
 | `mldsa_signing` | 随机数 | 提供方 |
 |:--|:--|:--|
 | `hedged`（默认） | 提供方随机数生成器给出的 32 个新随机字节，与密钥混合 | OpenSSL 3.5、OpenSSL 4、AWS-LC |
-| `deterministic` | 32 个零字节 | OpenSSL 3.5、OpenSSL 4 |
+| `deterministic` | 32 个零字节 | OpenSSL 3.5、OpenSSL 4、可选 Botan 3.14.0 |
 
 FIPS 204 推荐对冲（hedged）变体：每个签名都不同，即使对同一消息签名也是如此；签名方在签名时被诱发故障，也不会重复
 同一计算，攻击者无法拿它与之前的签名比较来推出密钥。确定性变体对相同的种子、消息和上下文给出相同的签名，与 Go 的
@@ -346,8 +346,22 @@ FIPS 204 推荐对冲（hedged）变体：每个签名都不同，即使对同�
 `OSSL_PKEY_PARAM_ML_DSA_SEED` 导入种子，传入上下文字符串，`deterministic` 时还传入 `OSSL_SIGNATURE_PARAM_DETERMINISTIC`；
 如果实现 ML-DSA-65 的提供方不接受 PACE 传入的某个参数，签名（以及带上下文的验证）会抛出
 `std::system_error(operation_not_supported)`，而不会悄悄地使用随机数签名或忽略上下文。AWS-LC 的公开接口只能用新生成的
-随机数对 ML-DSA 签名，因此使用 AWS-LC 时 `deterministic` 抛出 `std::system_error(operation_not_supported)`；需要确定性
-签名的应用请用 OpenSSL 构建 PACE。
+随机数对 ML-DSA 签名。在默认 `--mldsa_backend=native` 下，AWS-LC 收到 `deterministic` 请求会抛出 `std::system_error(operation_not_supported)`。
+
+### 可选的确定性签名实现
+
+`provider_name()` 返回主密码学提供方。启用需要确定性签名的功能前，可用
+`supports_mldsa65_signing(mldsa_signing::deterministic)` 查询当前实现声明的能力。具体签名操作仍可能失败。
+保留 AWS-LC 处理 TLS、公钥推导、随机化签名和验签时，可从源码构建以下组合。
+
+```sh
+xmake f -m release --tls=y --crypto=aws-lc --mldsa_backend=botan --tests=y -y
+xmake build pace_crypto_tests
+xmake run pace_crypto_tests
+```
+
+只有显式请求确定性签名时才使用 [Botan 3.14.0](https://botan.randombit.net/handbook/api_ref/pubkey.html)。
+它的公开签名选项支持二进制上下文。适配器导入同一份 32 字节种子，失败时不会切换签名模式。默认构建不依赖 Botan。
 
 ## 旧协议互操作
 

@@ -1824,6 +1824,10 @@
           "requires": null
         },
         {
+          "name": "pace::crypto::provider_name",
+          "requires": null
+        },
+        {
           "name": "pace::crypto::random_bytes",
           "requires": null
         },
@@ -1841,6 +1845,10 @@
         },
         {
           "name": "pace::crypto::spki_sha256",
+          "requires": null
+        },
+        {
+          "name": "pace::crypto::supports_mldsa65_signing",
           "requires": null
         },
         {
@@ -2277,6 +2285,48 @@
         },
         {
           "name": "pace::proxy::socks5::wire::udp_fragment",
+          "requires": null
+        }
+      ]
+    },
+    "webrtc": {
+      "header": "webrtc.hpp",
+      "deps": [
+        "net",
+        "crypto"
+      ],
+      "feature": "PACE_HAS_WEBRTC",
+      "exports": [
+        {
+          "name": "pace::webrtc::candidate",
+          "requires": null
+        },
+        {
+          "name": "pace::webrtc::check_pair",
+          "requires": null
+        },
+        {
+          "name": "pace::webrtc::credentials",
+          "requires": null
+        },
+        {
+          "name": "pace::webrtc::data_description",
+          "requires": null
+        },
+        {
+          "name": "pace::webrtc::format_description",
+          "requires": null
+        },
+        {
+          "name": "pace::webrtc::ice_role",
+          "requires": null
+        },
+        {
+          "name": "pace::webrtc::make_credentials",
+          "requires": null
+        },
+        {
+          "name": "pace::webrtc::remote_session",
           "requires": null
         }
       ]

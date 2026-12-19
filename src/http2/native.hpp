@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <charconv>
 #include <chrono>
 #include <concepts>
@@ -398,10 +399,23 @@ struct engine_state
         local_goaway = true;
     }
 
+    std::atomic<std::uint64_t>* parse_errors = nullptr;
+
+    void note_error(std::uint32_t code) const noexcept
+    {
+        if (parse_errors
+            && (code == protocol_error || code == frame_size_error || code == compression_error
+                || code == flow_control_error || code == stream_closed || code == enhance_your_calm))
+        {
+            parse_errors->fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+
     void fail(std::uint32_t code)
     {
         if (!failed)
         {
+            note_error(code);
             error = code;
             failed = true;
             queued.clear();
@@ -1111,6 +1125,7 @@ public:
     using engine_state::next_stream_id;
     using engine_state::open_streams;
     using engine_state::output_blocked;
+    using engine_state::parse_errors;
     using engine_state::peer_concurrency_limit;
     using engine_state::resume_data;
     using engine_state::sent_data_bytes;
@@ -1228,6 +1243,10 @@ private:
         if (failed || (peer_error && !allow(reset_rate, bounds.max_resets_per_window)))
         {
             return;
+        }
+        if (peer_error)
+        {
+            note_error(code);
         }
         std::string body;
         append_uint(body, code, 4);

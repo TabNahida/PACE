@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -8,6 +9,17 @@
 
 namespace pace::http
 {
+namespace detail
+{
+// The app owns these counters across all its worker contexts and drains.
+struct connection_counts
+{
+    std::atomic<std::uint64_t> active{}, accepted{}, rejected{};
+    std::atomic<std::uint64_t> quic_active{}, quic_accepted{}, quic_accept_errors{};
+    std::atomic<std::uint64_t> http1_errors{}, http2_errors{}, http3_errors{}, tls_failures{};
+};
+} // namespace detail
+
 // A graceful-stop request shared by the listeners and connections of one context (http::app). Listeners stop
 // accepting, HTTP/1 closes idle connections and answers the request in flight with Connection: close, HTTP/2 and
 // HTTP/3 send GOAWAY and finish their open streams. Use on the owning context only.
@@ -63,6 +75,8 @@ public:
         drain_signal* signal_ = nullptr;
         std::uint64_t id_ = 0;
     };
+
+    detail::connection_counts* counts = nullptr;
 
     drain_signal() = default;
     drain_signal(const drain_signal&) = delete;

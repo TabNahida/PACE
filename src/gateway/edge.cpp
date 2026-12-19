@@ -213,7 +213,18 @@ struct gateway_dispatch
         if (options.tls)
         {
             tls::stream secure(std::move(stream), *options.tls, pace::as_bytes(prefix));
-            co_await handshake(secure, expires);
+            try
+            {
+                co_await handshake(secure, expires);
+            }
+            catch (...)
+            {
+                if (drain && drain->counts && !drain->requested())
+                {
+                    drain->counts->tls_failures.fetch_add(1, std::memory_order_relaxed);
+                }
+                throw;
+            }
             co_await serve_secure_http(std::move(secure), expires);
         }
 #else

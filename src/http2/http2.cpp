@@ -2431,6 +2431,7 @@ task<void> serve_impl(
     validate_server_options(options);
     const auto bounds = options.bounds;
     session state(true, bounds);
+    state.engine.parse_errors = drain && drain->counts ? &drain->counts->http2_errors : nullptr;
     state.idle_timeout = options.idle_timeout;
     state.request_timeout = options.request_timeout;
     state.send_timeout = options.send_timeout;

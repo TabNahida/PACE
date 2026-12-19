@@ -3,7 +3,7 @@
 [简体中文](README.zh.md) · [Reference](../README.md)
 
 `<pace/crypto.hpp>` exposes synchronous cryptographic primitives in `pace::crypto`. Enable `tls = true` in the
-`pace` package to use the module. QUIC and HTTP/3 also enable it. `crypto = "openssl"` (OpenSSL 3.5),
+`pace` package to use the module. QUIC, HTTP/3 and the experimental `--webrtc=y` source build also enable it. `crypto = "openssl"` (OpenSSL 3.5),
 `crypto = "openssl4"` (OpenSSL 4.0) and `crypto = "aws-lc"` provide the same API. With named modules, use `import pace.crypto;`.
 
 | Header | Contents |
@@ -14,15 +14,15 @@
 | `<pace/crypto/hpke.hpp>` | `hpke` |
 | `<pace/crypto/certificates.hpp>` | `credentials`, `trust_store`, `trust_roots`, `certificate_chain`, `certificates_from_pem`, `matches_identity`, `spki_sha256`, `verify_signature`, `signature_scheme` |
 | `<pace/crypto/ed25519.hpp>` | `ed25519_public`, `ed25519_sign`, `ed25519_verify` |
-| `<pace/crypto/mldsa.hpp>` | `mldsa65_public`, `mldsa65_sign`, `mldsa65_verify`, `mldsa_signing` |
+| `<pace/crypto/mldsa.hpp>` | `mldsa65_public`, `mldsa65_sign`, `mldsa65_verify`, `mldsa_signing`, `supports_mldsa65_signing` |
 
 `crypto::provider_access`, which the headers also declare, is implementation support for the TLS and QUIC modules
 and not part of the API.
 
 ## Providers
 
-The `crypto` package config (`--crypto=` in a source build) chooses the library behind every primitive, every X.509
-operation and the PACE TLS handshakes. xmake fetches the pinned version the first time a build needs it.
+The `crypto` package config (`--crypto=` in a source build) chooses the library behind the default primitives, X.509
+operations and PACE TLS handshakes. xmake fetches the pinned version the first time a build needs it.
 
 | `crypto` | Library | Choose it when |
 |:--|:--|:--|
@@ -359,7 +359,7 @@ proof. A private key is its 32-byte key generation seed (ξ), the same seed that
 | `mldsa_signing` | Randomness | Providers |
 |:--|:--|:--|
 | `hedged` (default) | 32 fresh random bytes from the provider's generator, mixed with the key | OpenSSL 3.5, OpenSSL 4, AWS-LC |
-| `deterministic` | 32 zero bytes | OpenSSL 3.5, OpenSSL 4 |
+| `deterministic` | 32 zero bytes | OpenSSL 3.5, OpenSSL 4, optional Botan 3.14.0 |
 
 FIPS 204 recommends the hedged variant: every signature differs, even of the same message, and a signer that is made
 to fault while signing does not repeat the computation an attacker could compare against an earlier signature to
@@ -381,8 +381,25 @@ signatures. OpenSSL imports the seed with `OSSL_PKEY_PARAM_ML_DSA_SEED`, passes 
 `deterministic`, `OSSL_SIGNATURE_PARAM_DETERMINISTIC`; if the provider that implements ML-DSA-65 cannot take a
 parameter PACE passes, signing (and verifying with a context) throws `std::system_error(operation_not_supported)`
 instead of silently signing with randomness or without the context. AWS-LC's public interface signs ML-DSA only
-with fresh randomness, so with AWS-LC `deterministic` throws `std::system_error(operation_not_supported)`; an
-application that needs deterministic signatures builds PACE with OpenSSL.
+with fresh randomness. With the default `--mldsa_backend=native`, AWS-LC rejects
+`deterministic` with `std::system_error(operation_not_supported)`.
+
+### Optional deterministic signer
+
+`provider_name()` identifies the primary library. Check
+`supports_mldsa65_signing(mldsa_signing::deterministic)` before enabling a feature
+that needs reproducible signatures. The query reports advertised support. Calls can still fail.
+To keep AWS-LC for TLS, key derivation, randomized signatures and verification, configure a source build with
+
+```sh
+xmake f -m release --tls=y --crypto=aws-lc --mldsa_backend=botan --tests=y -y
+xmake build pace_crypto_tests
+xmake run pace_crypto_tests
+```
+
+Only an explicit deterministic request uses [Botan 3.14.0](https://botan.randombit.net/handbook/api_ref/pubkey.html).
+Its public signature options support a binary context. The adapter imports the same 32-byte seed
+and never retries with a different mode. The default build has no Botan dependency.
 
 ## Legacy interoperability
 

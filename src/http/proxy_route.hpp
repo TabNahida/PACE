@@ -4,6 +4,7 @@
 #include <pace/runtime/ascii.hpp>
 
 #include <algorithm>
+#include <atomic>
 
 namespace pace::http1
 {
@@ -15,8 +16,14 @@ namespace pace::http
 {
 namespace detail
 {
+struct pool_counts
+{
+    std::atomic<std::uint64_t> open{}, idle{}, created{};
+};
+
 struct proxy_observation
 {
+    pool_counts* pool = nullptr;
     virtual ~proxy_observation() = default;
     virtual void selected(std::string_view prefix, std::size_t upstream) noexcept = 0;
     bool reused = false;

@@ -1621,6 +1621,35 @@ struct reverse_proxy::implementation
         std::unique_ptr<http1::secure_connection> secure;
 #endif
         clock_type::time_point used{};
+        // The paced registry outlives all worker pools. A dropped idle socket releases
+        // both gauges, including eviction, cooldown and worker shutdown.
+        http::detail::pool_counts* pool = nullptr;
+        bool idle = false;
+
+        void set_idle(bool value) noexcept
+        {
+            if (pool && idle != value)
+            {
+                idle = value;
+                if (idle)
+                {
+                    pool->idle.fetch_add(1, std::memory_order_relaxed);
+                }
+                else
+                {
+                    pool->idle.fetch_sub(1, std::memory_order_relaxed);
+                }
+            }
+        }
+
+        ~connection()
+        {
+            if (pool)
+            {
+                set_idle(false);
+                pool->open.fetch_sub(1, std::memory_order_relaxed);
+            }
+        }
 
         bool open() const
         {
@@ -2051,6 +2080,7 @@ struct reverse_proxy::implementation
             }
             transport = std::move(*slot);
             state.idle.erase(std::prev(slot.base()));
+            transport->set_idle(false);
             if (now - transport->used < options.idle_timeout && transport->reusable())
             {
                 break;
@@ -2067,6 +2097,12 @@ struct reverse_proxy::implementation
                 try
                 {
                     transport = co_await with_deadline(expires, dial_http1(worker, index, req, route));
+                    if (req.observation && req.observation->pool)
+                    {
+                        transport->pool = req.observation->pool;
+                        transport->pool->created.fetch_add(1, std::memory_order_relaxed);
+                        transport->pool->open.fetch_add(1, std::memory_order_relaxed);
+                    }
                 }
                 catch (const std::system_error& error)
                 {
@@ -2136,6 +2172,7 @@ struct reverse_proxy::implementation
             }
             transport->used = clock_type::now();
             state.idle.push_back(std::move(transport));
+            state.idle.back()->set_idle(true);
         }
     }
 

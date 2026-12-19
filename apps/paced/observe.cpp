@@ -213,6 +213,7 @@ struct alignas(64) totals
     std::array<counter, limits.size() + 1> latency{};
     std::array<counter, 6> statuses{};
     counter active{}, duration{}, reused{}, hits{}, aborted{};
+    http::detail::pool_counts pool;
 
     void finish(unsigned status, std::uint64_t elapsed, bool reuse, bool cached, bool failed)
     {
@@ -249,6 +250,9 @@ struct alignas(64) totals
         if (upstream)
         {
             add("reuses_total", reused);
+            add("connections_open", pool.open);
+            add("connections_idle", pool.idle);
+            add("connections_created_total", pool.created);
         }
         else
         {
@@ -292,6 +296,19 @@ struct registry
                           + "\npaced_tcp_connections_total " + std::to_string(connections.accepted.load(relaxed))
                           + "\npaced_tcp_connections_rejected_total "
                           + std::to_string(connections.rejected.load(relaxed)) + "\n";
+        auto add = [&](std::string_view name, const counter& value)
+        {
+            out += name;
+            out += " " + std::to_string(value.load(relaxed)) + "\n";
+        };
+        out += "paced_build_info{crypto=\"" + std::string(crypto_backend()) + "\"} 1\n";
+        add("paced_quic_connections_active", connections.quic_active);
+        add("paced_quic_connections_total", connections.quic_accepted);
+        add("paced_quic_accept_errors_total", connections.quic_accept_errors);
+        add("paced_tls_handshake_failures_total", connections.tls_failures);
+        add("paced_protocol_errors_total{protocol=\"http1\"}", connections.http1_errors);
+        add("paced_protocol_errors_total{protocol=\"http2\"}", connections.http2_errors);
+        add("paced_protocol_errors_total{protocol=\"http3\"}", connections.http3_errors);
         out += "# TYPE paced_request_duration_seconds histogram\n"
                "# TYPE paced_upstream_request_duration_seconds histogram\n";
         for (const auto& site : sites)
@@ -349,10 +366,12 @@ struct observation final : http::detail::proxy_observation
             upstream->active.fetch_sub(1, relaxed);
             upstream = nullptr;
         }
+        pool = nullptr;
         const auto route = site.proxies.find(prefix);
         if (route != site.proxies.end() && index < route->second.size())
         {
             upstream = &route->second[index];
+            pool = &upstream->pool;
             upstream->active.fetch_add(1, relaxed);
             row.upstream = index + 1;
             if (log)

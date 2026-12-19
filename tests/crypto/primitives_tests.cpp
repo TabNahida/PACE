@@ -739,6 +739,24 @@ TEST_CASE("RFC 8032 Ed25519 seed, public key and detached signature")
     }
 }
 
+TEST_CASE("ML-DSA-65 signing capability matches the public provider interface")
+{
+    const auto prior_error = ERR_peek_error();
+    CHECK(supports_mldsa65_signing(mldsa_signing::hedged));
+    CHECK_FALSE(supports_mldsa65_signing(static_cast<mldsa_signing>(42)));
+#ifdef OPENSSL_IS_AWSLC
+    CHECK(provider_name() == "aws-lc");
+#else
+    CHECK(provider_name().starts_with("openssl"));
+#endif
+#if defined(OPENSSL_IS_AWSLC) && !defined(PACE_MLDSA_BOTAN)
+    CHECK_FALSE(supports_mldsa65_signing(mldsa_signing::deterministic));
+#else
+    CHECK(supports_mldsa65_signing(mldsa_signing::deterministic));
+#endif
+    CHECK(ERR_peek_error() == prior_error);
+}
+
 bool mldsa_unsupported(std::span<const std::byte, 32> seed, std::span<const std::byte> context)
 {
     try
@@ -755,8 +773,8 @@ bool mldsa_unsupported(std::span<const std::byte, 32> seed, std::span<const std:
 TEST_CASE("ML-DSA-65 keys, deterministic signatures and contexts match Go's crypto/mldsa")
 {
     // Expected values from Go 1.27 crypto/mldsa: NewPrivateKey(MLDSA65(), seed), PublicKey().Bytes() and
-    // SignDeterministic(message, &Options{Context: ...}), compared through their SHA-256. AWS-LC signs only hedged:
-    // there the checks below use hedged signatures.
+    // SignDeterministic(message, &Options{Context: ...}), compared through their SHA-256. AWS-LC without
+    // the optional Botan signer uses hedged signatures here.
     buffer seed(32);
     buffer message(64);
     for (std::size_t i = 0; i < seed.size(); ++i)
@@ -773,7 +791,7 @@ TEST_CASE("ML-DSA-65 keys, deterministic signatures and contexts match Go's cryp
     const auto public_key = mldsa65_public(key);
     REQUIRE(public_key.size() == 1952);
     CHECK(digest(hash::sha256, public_key) == hex("d666806e11cee19a7c989f7445f90dd419cf4d2d51db8c0fdb4c0f0a542238c9"));
-#ifdef OPENSSL_IS_AWSLC
+#if defined(OPENSSL_IS_AWSLC) && !defined(PACE_MLDSA_BOTAN)
     CHECK(mldsa_unsupported(key, {}));
     CHECK(mldsa_unsupported(key, context));
     CHECK(ERR_peek_error() == 0);
@@ -785,7 +803,7 @@ TEST_CASE("ML-DSA-65 keys, deterministic signatures and contexts match Go's cryp
     REQUIRE(plain.size() == 3309);
     const auto bound = mldsa65_sign(key, message, context, mode);
     REQUIRE(bound.size() == 3309);
-#ifndef OPENSSL_IS_AWSLC
+#if !defined(OPENSSL_IS_AWSLC) || defined(PACE_MLDSA_BOTAN)
     CHECK(digest(hash::sha256, plain) == hex("12485c99767f65f94065201bc5f553fbd3793cd0cfdfaa8781805a9054c4bc19"));
     CHECK(digest(hash::sha256, bound) == hex("6a319974970ff498f840ee7447be3b788f5d664afbaf3089967937e6b72bc029"));
     CHECK(mldsa65_sign(key, message, {}, mode) == plain);
@@ -869,7 +887,7 @@ TEST_CASE("ML-DSA-65 signs hedged by default")
     const buffer longest(255, std::byte{0x5a});
     CHECK(mldsa65_verify(public_key, message, mldsa65_sign(key, message, longest), longest));
 
-#ifdef OPENSSL_IS_AWSLC
+#if defined(OPENSSL_IS_AWSLC) && !defined(PACE_MLDSA_BOTAN)
     CHECK(mldsa_unsupported(key, context));
 #else
     const auto deterministic = mldsa65_sign(key, message, {}, mldsa_signing::deterministic);

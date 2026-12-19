@@ -761,6 +761,7 @@ void bind_listeners(
     {
         auto entry = std::make_unique<worker>();
         entry->io = &context(index);
+        entry->drain.counts = self.plans.front()->cap.counts;
         entry->listeners.reserve(self.plans.size() * 2);
         self.workers.push_back(std::move(entry));
     }

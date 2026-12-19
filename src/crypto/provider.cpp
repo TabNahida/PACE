@@ -22,6 +22,17 @@
 
 namespace pace::crypto
 {
+std::string_view provider_name() noexcept
+{
+#ifdef OPENSSL_IS_AWSLC
+    return "aws-lc";
+#elif OPENSSL_VERSION_MAJOR >= 4
+    return "openssl4";
+#else
+    return "openssl";
+#endif
+}
+
 using detail::buffer;
 using detail::bytes;
 using detail::raw;

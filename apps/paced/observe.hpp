@@ -1,6 +1,9 @@
 #pragma once
 
 #include <pace/http/app.hpp>
+#ifdef PACE_HAS_CRYPTO
+#include <pace/crypto/primitives.hpp>
+#endif
 
 #include <filesystem>
 #include <memory>
@@ -8,6 +11,15 @@
 
 namespace paced
 {
+inline std::string_view crypto_backend() noexcept
+{
+#ifdef PACE_HAS_CRYPTO
+    return pace::crypto::provider_name();
+#else
+    return "none";
+#endif
+}
+
 struct settings
 {
     std::optional<pace::tcp::endpoint> listen;

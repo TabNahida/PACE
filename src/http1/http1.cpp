@@ -2947,6 +2947,10 @@ task<void> process_connection(
                 if (!rejected)
                 {
                     error_status = http::detail::route_authority_status(handle, message);
+                    if (error_status == 400 && drain && drain->counts)
+                    {
+                        drain->counts->http1_errors.fetch_add(1, std::memory_order_relaxed);
+                    }
                 }
             }
             std::optional<std::size_t> admitted_body_limit;
@@ -3102,6 +3106,10 @@ task<void> process_connection(
         catch (const parse_failure& error)
         {
             error_status = error.status;
+            if (drain && drain->counts && error_status != 500 && error_status != 501)
+            {
+                drain->counts->http1_errors.fetch_add(1, std::memory_order_relaxed);
+            }
         }
         // The request has arrived (or failed); the handler and the response are not bounded by its deadlines.
         deadline.pause();

@@ -1,16 +1,10 @@
 #pragma once
 
 #include <pace/http/app.hpp>
-
-#include <atomic>
+#include "http/drain.hpp"
 
 namespace pace::http::detail
 {
-struct connection_counts
-{
-    std::atomic<std::uint64_t> active{}, accepted{}, rejected{};
-};
-
 // Optional site decoration at startup. No wrapper or callback on unobserved sites.
 struct app_access
 {

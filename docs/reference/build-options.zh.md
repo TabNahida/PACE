@@ -1,4 +1,4 @@
-<!-- source-hash: a18cfa9b655f -->
+<!-- source-hash: 5042258c5123 -->
 # 构建选项
 
 [English](build-options.md) · [参考](README.zh.md)
@@ -105,6 +105,7 @@ xmake test -v
 | `--http_client=y/n` | `y` | 构建统一 HTTP 客户端 |
 | `--http1=y/n` | `y` | HTTP/1.0 与 HTTP/1.1 模块，包括 `http1::app` 和网关服务（`pace_http1`） |
 | `--websocket=y/n` | `y` | WebSocket 模块（`pace_websocket`） |
+| `--webrtc=y/n` | `n` | 实验性数据通道 SDP 和单对 UDP 连通性检查，启用密码学模块，独立于 TLS 和 HTTP |
 | `--webtransport=y/n` | `y` | WebTransport 模块（`pace_webtransport`），在 `--http3=y` 时构建 |
 | `--tls=y/n` | `n` | PACE TLS 1.2/1.3、ECH 与 HTTPS（`pace_tls`）；同时启用 HTTP/1、HTTP/2 和 WebSocket 的 TLS 形式 |
 | `--dns=y/n` | `n` | 原生异步 DNS（`pace_dns`）；URL 客户端随之能解析主机名 |
@@ -113,6 +114,7 @@ xmake test -v
 | `--http3=y/n` | `n` | HTTP/3（`pace_http3`）；会启用 QUIC |
 | `--proxy=y/n` | `n` | SOCKS5 服务端和出站代理链（`pace_proxy`）；会启用 DNS |
 | `--socks5_gssapi=y/n` | `n` | SOCKS5 的 Kerberos GSS-API 或 SSPI 认证；会启用代理 |
+| `--mldsa_backend=native/botan` | `native` | 仅切换 ML-DSA-65 确定性签名实现。需要 TLS、QUIC 或 WebRTC |
 | `--crypto=openssl/openssl4/aws-lc` | `openssl` | PACE TLS 使用的密码学提供方（`pace_crypto`） |
 | `--certificate_compression=none/<codecs>` | `none` | TLS 1.3 证书压缩算法，按服务端偏好顺序用逗号分隔：`zlib`、`brotli`、`zstd` |
 | `--cxxstandard=cxx20/cxx23/cxxlatest` | `cxx20` | C++ 语言标准 |
@@ -147,6 +149,7 @@ xmake f -c -m release --tls=y --dns=y --quic=y --http2=y --http3=y -y
 
 | 包 | 版本 | 使用者 |
 |:--|:--|:--|
+| Botan | 3.14.0 | 显式指定 `--mldsa_backend=botan` 时才引入 |
 | OpenSSL、AWS-LC | 3.5.7（`openssl4` 为 4.0.3）、5.12.0 | 提供 PACE TLS 的密码学原语和 X.509，由 `crypto` 选择 |
 | liburing | 2.12 | Linux 上的 `--uring` |
 | zlib、Brotli、Zstandard | 1.3.2、1.2.1、1.5.7 | `--certificate_compression` 中列出的压缩算法 |
@@ -177,6 +180,7 @@ xmake f -c -m release --tls=y --dns=y --quic=y --http2=y --http3=y -y
 | `pace_proxy` | static | SOCKS5、HTTP CONNECT、CONNECT-UDP、CONNECT-IP、出站代理链，以及支持代理的 HTTP/2 和 HTTP/3 URL 适配器 | `pace_net`、`pace_dns`、`pace_http`，启用时加 `pace_tls`、`pace_http2`、`pace_http3` | — |
 | `pace_http_client` | static | 统一 URL 客户端与按源站复用连接 | `pace_net`、`pace_http`，以及已启用的 HTTP、DNS、TLS 和代理模块 | — |
 | `pace_websocket` | static | WebSocket | `pace_net`、`pace_http`，启用时加 `pace_proxy`、`pace_tls`、`pace_http2`、`pace_http3` | — |
+| `pace_webrtc` | static | WebRTC 信令与 UDP 检查 | `pace_net`、`pace_crypto` | — |
 | `pace_webtransport` | static | 基于 HTTP/3 的 WebTransport | `pace_net`、`pace_http`、`pace_quic`、`pace_http3`，启用时加 `pace_proxy`、`pace_tls`、`pace_dns` | — |
 | `pace` | 仅头文件 | 所有启用的模块，以及 `<pace/pace.hpp>` | 上述已启用的全部目标 | — |
 | `pace_module` | static | C++ 命名模块（`--modules=y` 时） | `pace` | — |
@@ -241,7 +245,7 @@ xmake test -v
 
 `--modules=y` 构建 `pace_module`，它为每个库模块提供一个命名模块：`pace.runtime`、`pace.net`、`pace.crypto`、
 `pace.tls`、`pace.dns`、`pace.quic`、`pace.http`、`pace.http1`、`pace.http2`、`pace.http3`、`pace.http_client`、`pace.websocket`、
-`pace.proxy`、`pace.gateway`，以及包含全部模块的 `pace`。每个模块只导出自己的名称，因此使用 TCP 的程序要同时导入两者：
+`pace.webrtc`、`pace.webtransport`、`pace.proxy`、`pace.gateway`，以及包含全部模块的 `pace`。每个模块只导出自己的名称，因此使用 TCP 的程序要同时导入两者：
 
 ```cpp
 import pace.runtime;

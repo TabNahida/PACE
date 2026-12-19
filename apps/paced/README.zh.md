@@ -1,4 +1,4 @@
-<!-- source-hash: 77a1fa887446 -->
+<!-- source-hash: 4075c4009bf4 -->
 # paced 配置与运行
 
 [English](README.md) · [示例配置](pace.toml) · [网关行为](../../docs/reference/gateway/README.zh.md)
@@ -11,6 +11,8 @@ xmake build paced
 xmake run -w . paced check -c apps/paced/pace.toml
 xmake run -w . paced run -c apps/paced/pace.toml
 ```
+
+构建 TLS 版本时可选 `--crypto=openssl`（默认）、`--crypto=openssl4` 或 `--crypto=aws-lc`。`paced --version` 显示 PACE 版本和主密码学提供方，未启用密码学模块时显示 `none`。[可选的 Botan 签名实现](../../docs/reference/crypto/README.zh.md)不改变 TLS 提供方。
 
 示例在 `127.0.0.1:8080` 监听。先在本机 9001、9002 端口启动两个 HTTP 源站，在另一个终端请求 `curl -H 'Host: localhost' 'http://127.0.0.1:8080/api/items?q=1'`。重复请求时，两个源站轮流收到 `/api/items?q=1`。没有源站时可将示例中的整个 `[[site.proxy]]` 段替换为下方的静态目录配置，在配置旁建立 `public/index.html`，然后请求 `/`。
 
@@ -106,6 +108,11 @@ curl http://127.0.0.1:9090/metrics
 | 指标 | 说明 |
 |:--|:--|
 | `paced_tcp_connections_active`、`paced_tcp_connections_total`、`paced_tcp_connections_rejected_total` | 业务 TCP 当前连接数、累计接纳数和达到容量上限的拒绝数，不含 QUIC 和管理监听器 |
+| `paced_build_info{crypto="…"}` | 当前构建的主密码学提供方，值为 1 |
+| `paced_upstream_connections_open`、`paced_upstream_connections_idle`、`paced_upstream_connections_created_total` | 按上游汇总所有 worker 持有、空闲和累计成功建立的 HTTP/1 连接。持有数包含空闲数，空闲连接在借出或清理前一直计入池中 |
+| `paced_quic_connections_active`、`paced_quic_connections_total`、`paced_quic_accept_errors_total` | HTTP/3 当前处理及累计接纳的 QUIC 连接数，以及监听器报告的可恢复接纳错误。不含握手中的连接和被静默丢弃的数据包 |
+| `paced_tls_handshake_failures_total` | 正常排空期间以外的 TCP TLS 握手失败次数 |
+| `paced_protocol_errors_total{protocol="http1"}` | 标签为 `http1`、`http2`、`http3`。统计 HTTP/1 解析和大小限制拒绝，以及 HTTP/2、HTTP/3 的流和连接协议错误。应用返回的错误状态和正常断开不计入 |
 | `paced_requests_total`、`paced_requests_active`、`paced_aborted_total` | 按状态码类别统计的已结束请求、处理中请求及异常中断数 |
 | `paced_request_duration_seconds` | 累计耗时直方图，桶边界从 100 µs 到 10 秒，另含 +Inf |
 | `paced_upstream_requests_total`、`paced_upstream_requests_active`、`paced_upstream_aborted_total`、`paced_upstream_request_duration_seconds` | 按选中的上游汇总同一请求的处理指标。命中缓存或选站后未分配上游的请求不计入上游统计 |
@@ -126,4 +133,4 @@ curl http://127.0.0.1:9090/metrics
 
 [systemd 服务样例](paced.service)使用 `/usr/local/bin/paced` 和 `/etc/pace/pace.toml`，启动前检查配置，用动态用户在非特权端口运行。将文件放在家目录之外并保证该账户可读。私钥可通过 `SupplementaryGroups=` 指定专用组并限制读取权限。`TimeoutStopSec` 应大于排空时长。仅在部署 TLS 时取消 `ExecReload` 的注释，此后 `systemctl reload paced` 发送 SIGHUP，证书重载结果见服务日志。未编入 TLS 的程序收到此信号会退出。
 
-运行 `python3 tests/gateway/paced.py /path/to/paced` 验证最小构建。启用 TLS 的构建需追加 `--tls`，使用链接 OpenSSL 的 Python。macOS 自带 LibreSSL 2.8.3 在本机未通过 PACE 的 TLS 1.2 EMS 和安全重协商检查。启用 HTTP/3 时追加 `--http3`。可追加 `--curl /path/to/curl`，使用支持相应协议的 curl 验证实际协商的 HTTP/2 以及选用的 HTTP/3。
+运行 `python3 tests/gateway/paced.py /path/to/paced` 验证最小构建。启用 TLS 的构建需追加 `--tls`，使用链接 OpenSSL 的 Python。macOS 自带 LibreSSL 2.8.3 在本机未通过 PACE 的 TLS 1.2 EMS 和安全重协商检查。启用 HTTP/2 时追加 `--http2` 验证帧解析错误，启用 HTTP/3 时追加 `--http3`。安装 aioquic 1.9.3 后再加 `--aioquic` 可验证 QUIC 连接和 HTTP/3 协议错误。可追加 `--curl /path/to/curl`，使用支持相应协议的 curl 验证实际协商的 HTTP/2 以及选用的 HTTP/3。

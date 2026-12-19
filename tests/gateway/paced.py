@@ -1,4 +1,4 @@
-"""Process tests. Run python3 tests/gateway/paced.py PATH_TO_PACED [--tls] [--http3] [--curl PATH]."""
+"""Process tests. Run python3 tests/gateway/paced.py PATH_TO_PACED [--tls] [--http2] [--http3] [--aioquic] [--curl PATH]."""
 import argparse
 import contextlib
 import http.client
@@ -204,6 +204,100 @@ class Paced(unittest.TestCase):
                 self.check(content, message)
         self.check(good + 'balance = "least_connections"')
         self.check(good.replace("127.0.0.1:", "[::1]:", 1))
+
+    def admin(self):
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        client = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+        self.addCleanup(client.close)
+        return f'[observability]\nlisten = "127.0.0.1:{port}"\n', client
+
+    def test_provider_and_protocol_errors(self):
+        version = subprocess.check_output([BINARY, "--version"], text=True, timeout=5).strip()
+        backend = version.split("crypto=")[-1]
+        self.assertIn(backend, ("openssl", "openssl4", "aws-lc") if TLS else ("none",))
+        if PROVIDER:
+            self.assertEqual(backend, PROVIDER)
+        options, admin = self.admin()
+        with self.run_server(self.listen + options + self.site + self.proxy):
+            def send(data):
+                with socket.create_connection(("127.0.0.1", self.port), timeout=3) as sock:
+                    sock.sendall(data)
+                    return sock.recv(4096)
+
+            self.get(self.client(), "/missing", expected=404)
+            self.assertIn(b"400", send(b"GET / HTTP/1.1\r\nBad Header\r\n\r\n"))
+            if HTTP2:
+                # HTTP/2 connection preface followed by a SETTINGS frame of invalid length.
+                send(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n" + bytes.fromhex("00000104000000000000"))
+            response = self.get(admin, "/metrics")
+            self.assertIn(f'paced_build_info{{crypto="{backend}"}} 1\n', response)
+            self.assertIn('paced_protocol_errors_total{protocol="http1"} 1\n', response)
+            if HTTP2:
+                self.assertIn('paced_protocol_errors_total{protocol="http2"} 1\n', response)
+            self.assertIn("paced_quic_connections_active 0\n", response)
+            self.assertIn("paced_quic_connections_total 0\n", response)
+
+    def test_quic_metrics(self):
+        if not AIOQUIC:
+            self.skipTest("requires --http3 --aioquic")
+        import asyncio
+        from aioquic.asyncio import connect
+        from aioquic.quic.configuration import QuicConfiguration
+
+        options, metrics = self.admin()
+        for name in ("localhost.pem", "localhost-key.pem"):
+            shutil.copy(CERTS / name, self.path.parent)
+        config = ("http3 = true\n" + self.listen + options +
+                  '[tls]\ncertificate = "localhost.pem"\nkey = "localhost-key.pem"\n' + self.site + self.proxy)
+
+        async def wait_for(sample):
+            deadline = time.monotonic() + 3
+            while sample not in (snapshot := self.get(metrics, "/metrics")):
+                self.assertLess(time.monotonic(), deadline, snapshot)
+                await asyncio.sleep(.02)
+
+        async def check():
+            quic = QuicConfiguration(is_client=True, alpn_protocols=["h3"], server_name="localhost")
+            quic.load_verify_locations(cafile=str(CERTS / "ca.pem"))
+            async with connect("127.0.0.1", self.port, configuration=quic) as peer:
+                await wait_for("paced_quic_connections_active 1\n")
+                # A control stream must begin with SETTINGS. DATA is invalid here.
+                _, stream = await peer.create_stream(is_unidirectional=True)
+                stream.write(b"\x00\x00\x00")
+                await wait_for('paced_protocol_errors_total{protocol="http3"} 1\n')
+            await wait_for("paced_quic_connections_active 0\n")
+            self.assertIn("paced_quic_connections_total 1\n", self.get(metrics, "/metrics"))
+
+        with self.run_server(config):
+            asyncio.run(asyncio.wait_for(check(), 10))
+
+    def test_pool_gauges(self):
+        with origin() as a:
+            options, admin = self.admin()
+            config = self.listen + options + self.site + self.proxy.replace("9001", str(a.server_port))
+            peer = '{site="localhost",prefix="/api",upstream="1"}'
+            def check(opened, idle, created):
+                response = self.get(admin, "/metrics")
+                for key, value in (("open", opened), ("idle", idle), ("created_total", created)):
+                    self.assertIn(f"paced_upstream_connections_{key}{peer} {value}\n", response)
+            with self.run_server(config):
+                check(0, 0, 0)
+                client = self.client()
+                self.get(client, "/api/items")
+                check(1, 1, 1)
+                client.request("GET", "/api/slow", headers={"Host": "localhost"})
+                self.assertTrue(a.started.wait(3))
+                try:
+                    check(1, 0, 1)
+                finally:
+                    a.release.set()
+                client.getresponse().read()
+                check(1, 1, 1)
+                a.failed.set()
+                self.get(client, "/api", expected=502)
+                check(0, 0, 2)
 
     def test_observability(self):
         with socket.socket() as admin:
@@ -520,7 +614,8 @@ upstreams = ["http://127.0.0.1:{port}", "http://127.0.0.1:{healthy.server_port}"
         with self.run_server(self.listen + self.site + files):
             self.assertEqual(self.get(self.client(), "/"), "OK")
         tls = '[tls]\ncertificate = "localhost.pem"\nkey = "localhost-key.pem"\n'
-        config = self.listen + self.log_config + tls + self.site + files
+        admin_config, metrics = self.admin()
+        config = self.listen + admin_config + 'access_log = "access.jsonl"\n' + tls + self.site + files
         if not TLS:
             self.check(config, "--tls=y")
             return
@@ -542,6 +637,12 @@ upstreams = ["http://127.0.0.1:{port}", "http://127.0.0.1:{healthy.server_port}"
             if HTTP3:
                 self.assertIn(f'h3=":{self.port}"', reply.getheader("Alt-Svc", ""))
             client.close()
+            with socket.create_connection(("127.0.0.1", self.port), timeout=3) as sock:
+                sock.sendall(bytes.fromhex("160303000401000000"))
+                sock.shutdown(socket.SHUT_WR)
+                with contextlib.suppress(ConnectionResetError):
+                    sock.recv(1024)
+            self.assertIn("paced_tls_handshake_failures_total 1\n", self.get(metrics, "/metrics"))
             if CURL:
                 for version in (["2", "3"] if HTTP3 else ["2"]):
                     command = [CURL, "--http3-only" if version == "3" else "--http2", "--noproxy", "*",
@@ -554,6 +655,8 @@ upstreams = ["http://127.0.0.1:{port}", "http://127.0.0.1:{healthy.server_port}"
                     result = subprocess.run(command, capture_output=True, text=True, timeout=10)
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertTrue(result.stdout.endswith(" /api/items?q=1 " + version), result.stdout)
+                if HTTP3:
+                    self.assertIn("paced_quic_connections_total 2\n", self.get(metrics, "/metrics"))
 
         rows = [json.loads(line) for line in self.log_path.read_text().splitlines()]
         self.assertEqual(rows[0]["status"], 200)
@@ -624,10 +727,18 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("--tls", action="store_true")
+    parser.add_argument("--aioquic", action="store_true")
+    parser.add_argument("--http2", action="store_true")
     parser.add_argument("--http3", action="store_true")
+    parser.add_argument("--crypto", choices=("openssl", "openssl4", "aws-lc", "none"))
     parser.add_argument("--curl", help="curl executable with HTTP/2 and optionally HTTP/3")
     args, remaining = parser.parse_known_args()
     BINARY = args.binary.resolve()
+    PROVIDER = args.crypto
+    AIOQUIC = args.aioquic
+    if AIOQUIC and not args.http3:
+        parser.error("--aioquic requires --http3")
+    HTTP2 = args.http2
     HTTP3 = args.http3
     TLS = args.tls or HTTP3
     CURL = args.curl

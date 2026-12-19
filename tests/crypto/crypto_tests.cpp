@@ -743,7 +743,7 @@ TEST_CASE("Wycheproof X25519, ECDH, signatures, HMAC, HKDF and ML-DSA-65")
             const auto seed = bytes(mldsa_seed).first<32>();
             if (valid)
             {
-#ifdef OPENSSL_IS_AWSLC
+#if defined(OPENSSL_IS_AWSLC) && !defined(PACE_MLDSA_BOTAN)
                 // AWS-LC signs only hedged: check that a hedged signature verifies instead of the expected one.
                 const auto signature = mldsa65_sign(seed, message, context);
                 static_cast<void>(signature_hash);

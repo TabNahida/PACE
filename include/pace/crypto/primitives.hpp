@@ -15,6 +15,9 @@ namespace pace::crypto
 /// Implementation support for the TLS and QUIC modules; not part of the API.
 struct provider_access;
 
+/// The libcrypto implementation selected when building pace_crypto.
+[[nodiscard]] std::string_view provider_name() noexcept;
+
 /// Overwrites `data` with zeros in a way the compiler cannot remove.
 void erase(std::span<std::byte> data) noexcept;
 

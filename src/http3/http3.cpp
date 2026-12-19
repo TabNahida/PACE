@@ -678,6 +678,8 @@ struct session
         ++reset_count;
     }
 
+    std::atomic<std::uint64_t>* parse_errors = nullptr;
+
     // A stream error the engine found.
     void on_reset(wire::stream_id id, std::uint64_t code)
     {
@@ -688,6 +690,12 @@ struct session
     {
         if (resets.try_emplace(id, pending_reset{code, peer_induced}).second)
         {
+            if (parse_errors && peer_induced
+                && (code == wire::message_error || code == wire::frame_unexpected || code == wire::frame_error
+                    || code == wire::excessive_load))
+            {
+                parse_errors->fetch_add(1, std::memory_order_relaxed);
+            }
             if (auto found = streams.find(id); found != streams.end())
             {
                 found->second.reset_pending = true;
@@ -2360,6 +2368,7 @@ task<bool> run_server(
 )
 {
     require_h3(transport);
+    state.parse_errors = drain && drain->counts ? &drain->counts->http3_errors : nullptr;
     const bool handoff = mode == server_mode::handoff;
     const bool until_handoff = mode == server_mode::until_handoff;
     bool dispatched = false;
@@ -2688,6 +2697,10 @@ task<bool> run_server(
     }
     catch (const wire::connection_error& error)
     {
+        if (state.parse_errors && error.code != wire::internal_error && error.code != wire::no_error)
+        {
+            state.parse_errors->fetch_add(1, std::memory_order_relaxed);
+        }
         transport.close(error.code);
         failure = std::current_exception();
     }
@@ -3873,8 +3886,31 @@ task<void> serve(transport_listener& listener, http::handler handle, server_opti
 namespace
 {
 // Counts a connection of serve_drained until it ends.
-task<void> tracked(task<void> work, std::size_t& open, const std::function<void()>& ended)
+task<void> tracked(
+    task<void> work,
+    std::size_t& open,
+    const std::function<void()>& ended,
+    http::detail::connection_counts* counts
+)
 {
+    struct active_connection
+    {
+        http::detail::connection_counts* counts;
+
+        ~active_connection()
+        {
+            if (counts)
+            {
+                counts->quic_active.fetch_sub(1, std::memory_order_relaxed);
+            }
+        }
+    } active{counts};
+
+    if (counts)
+    {
+        counts->quic_active.fetch_add(1, std::memory_order_relaxed);
+        counts->quic_accepted.fetch_add(1, std::memory_order_relaxed);
+    }
     co_await std::move(work);
     --open;
     ended();
@@ -3911,7 +3947,9 @@ task<void> serve_drained(
                     auto connection =
                         co_await with_cancellation(stop_accepting.token(), quic::detail::driver::accept(listener));
                     ++open;
-                    (void)group.spawn(tracked(isolated(std::move(connection), handle, options, &drain), open, check));
+                    (void)group.spawn(
+                        tracked(isolated(std::move(connection), handle, options, &drain), open, check, drain.counts)
+                    );
                 }
                 catch (const std::system_error& error)
                 {
@@ -3925,6 +3963,10 @@ task<void> serve_drained(
                         token.throw_if_cancelled();
                         if (listener.is_open())
                         {
+                            if (drain.counts && !drain.requested())
+                            {
+                                drain.counts->quic_accept_errors.fetch_add(1, std::memory_order_relaxed);
+                            }
                             continue;
                         }
                         if (listener.context().stopped())

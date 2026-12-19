@@ -13,6 +13,11 @@ xmake run -w . paced check -c apps/paced/pace.toml
 xmake run -w . paced run -c apps/paced/pace.toml
 ```
 
+For TLS, select `--crypto=openssl` (default), `--crypto=openssl4` or `--crypto=aws-lc`
+when configuring xmake. `paced --version` shows the PACE version and primary crypto
+provider. A build without crypto reports `none`. [Optional Botan signing](../../docs/reference/crypto/README.md)
+does not change the TLS provider.
+
 Start two HTTP origins on local ports 9001 and 9002. From another terminal, repeat
 `curl -H 'Host: localhost' 'http://127.0.0.1:8080/api/items?q=1'`. The origins take turns
 receiving `/api/items?q=1`. To try the server without origins, replace the entire
@@ -142,6 +147,11 @@ mount. Request paths, arbitrary Host values and client addresses never become la
 | Series | Meaning |
 |:--|:--|
 | `paced_tcp_connections_active`, `paced_tcp_connections_total`, `paced_tcp_connections_rejected_total` | Open and admitted application TCP connections and refusals due to capacity. Excludes QUIC and the admin listener. |
+| `paced_build_info{crypto="…"}` | Primary crypto provider of this executable, value 1 |
+| `paced_upstream_connections_open`, `paced_upstream_connections_idle`, `paced_upstream_connections_created_total` | HTTP/1 connections held, idle and successfully established across workers for each upstream. Open includes idle. An idle socket remains counted until checked out or discarded. |
+| `paced_quic_connections_active`, `paced_quic_connections_total`, `paced_quic_accept_errors_total` | Active and cumulative QUIC connections admitted to HTTP/3, and recoverable accept errors surfaced by the listener. Excludes pending handshakes and silently discarded packets. |
+| `paced_tls_handshake_failures_total` | Failed TCP TLS handshakes outside graceful shutdown |
+| `paced_protocol_errors_total{protocol="http1"}` | Labels are `http1`, `http2` or `http3`. HTTP/1 parser and size rejections, HTTP/2 and HTTP/3 protocol errors on streams and connections. Application response codes and normal peer disconnects are excluded. |
 | `paced_requests_total`, `paced_requests_active`, `paced_aborted_total` | Completed handlers by status class, active handlers and exceptional exits |
 | `paced_request_duration_seconds` | Cumulative histogram with buckets from 100 µs to 10 s and +Inf |
 | `paced_upstream_requests_total`, `paced_upstream_requests_active`, `paced_upstream_aborted_total`, `paced_upstream_request_duration_seconds` | The same handler measurements attributed to the selected upstream. No peer is attributed to a cache hit or refusal before selection. |
@@ -190,5 +200,5 @@ Check the journal for the result of the certificate reload.
 Run `python3 tests/gateway/paced.py /path/to/paced` for a minimal build. Append `--tls` for a
 TLS build and use Python linked with OpenSSL. The macOS system LibreSSL 2.8.3 client failed
 PACE's TLS 1.2 EMS and secure renegotiation checks in local testing.
-Add `--http3` for a build with HTTP/3. Add `--curl /path/to/curl` to verify negotiated HTTP/2
+Add `--http2` to check HTTP/2 frame rejections. With aioquic 1.9.3 installed, `--http3 --aioquic` also checks active QUIC connections and HTTP/3 errors. Add `--http3` for a build with HTTP/3. Add `--curl /path/to/curl` to verify negotiated HTTP/2
 and, when selected, HTTP/3 with a curl build supporting those protocols.

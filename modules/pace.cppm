@@ -23,3 +23,4 @@ export import pace.webtransport;
 export import pace.crypto;
 export import pace.http_client;
 export import pace.proxy;
+export import pace.webrtc;

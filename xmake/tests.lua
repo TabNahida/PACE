@@ -24,7 +24,7 @@ local test_modules = {
     runtime = "runtime", backend = "runtime", structured = "runtime", handles = "runtime", signal = "runtime",
     cross_context = "runtime", file_watch = "runtime", version = "runtime",
     proxy = "proxy", network = "net", udp = "net", direct_client = "net", any_stream = "net",
-    crypto = "crypto", native = "tls", tls = "tls", dns = "dns", quic = "quic",
+    webrtc = "webrtc", crypto = "crypto", native = "tls", tls = "tls", dns = "dns", quic = "quic",
     unified_client = "http", http_extended = "http1", http_services = "gateway", http_app = "gateway",
     customization = "customization",
     http2 = "http2", http3 = "http3", websocket = "websocket", webtransport = "webtransport",
@@ -65,6 +65,7 @@ if has_config("tests") then
         table.insert(test_names, "http_services")
         table.insert(test_names, "http_app")
     end
+    if has_config("webrtc") then table.insert(test_names, "webrtc") end
     if has_config("websocket") then table.insert(test_names, "websocket") end
     if tls_enabled then
         table.insert(test_names, "crypto")
@@ -82,6 +83,7 @@ if has_config("tests") then
             add_files(test_file(name))
             if name == "crypto" then
                 add_files(path.join(pace_root, "tests/crypto/primitives_tests.cpp"))
+                if get_config("mldsa_backend") == "botan" then add_defines("PACE_MLDSA_BOTAN") end
             end
             if name == "runtime" then
                 add_files(path.join(pace_root, "tests/runtime/base64_tests.cpp"))
@@ -250,6 +252,15 @@ if has_config("tests") and is_plat("windows") then
         add_files(path.join(pace_root, "tests/runtime/iocp_diagnostic.cpp"))
         add_syslinks("ws2_32")
         add_tests("default")
+    target_end()
+end
+
+if has_config("tests") and has_config("webrtc") then
+    target("pace_webrtc_peer")
+        set_kind("binary")
+        set_default(false)
+        add_files(path.join(pace_root, "tests/interop/webrtc_peer.cpp"))
+        add_deps("pace_webrtc")
     target_end()
 end
 

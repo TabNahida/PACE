@@ -11,9 +11,12 @@ enum class mldsa_signing
     /// Fresh random bytes from the provider's generator, the variant FIPS 204 recommends.
     hedged,
     /// 32 zero bytes (Go's SignDeterministic): the same key, message and context always give the same signature.
-    /// Not supported with AWS-LC.
+    /// With AWS-LC this requires --mldsa_backend=botan.
     deterministic
 };
+
+/// Whether the provider advertises this signing mode with context support.
+[[nodiscard]] bool supports_mldsa65_signing(mldsa_signing mode) noexcept;
 
 /// ML-DSA-65 (FIPS 204) with a 32-byte private seed, the key generation seed ξ (Go's crypto/mldsa
 /// NewPrivateKey(MLDSA65(), seed)). Returns the 1952-byte encoded public key.
