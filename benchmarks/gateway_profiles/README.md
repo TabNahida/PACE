@@ -12,7 +12,7 @@ peer in its default target directory. Only the feature experiment below needs it
 
 ```sh
 set -e
-bin=build/linux/arm64/release
+bin=build/linux/x86_64/release
 xmake f -c -m release --paced=y --http1=y --tests=n --examples=n --uring=y \
   --protocol_benchmarks=y --tls=n --websocket=n --dns=n -y
 for target in pace_http_gateway pace_http_load paced
@@ -21,11 +21,17 @@ do
 done
 cargo build --manifest-path benchmarks/pingora/Cargo.toml --release --locked
 sh benchmarks/run_paced_matrix.sh "$bin" build/gateway-trials
-python3 scripts/report_paced_matrix.py --import-dir build/gateway-trials --repeat-bin "$bin" \
-  --output build/gateway-report --html build/gateway-report/matrix.html
-python3 scripts/report_paced_matrix.py --check --output build/gateway-report \
-  --html build/gateway-report/matrix.html
+python3 scripts/report_paced_matrix.py --focused --import-dir build/gateway-trials \
+  --output build/gateway-report --html build/gateway-report/focused.html
+python3 scripts/report_paced_matrix.py --focused --check --output build/gateway-report \
+  --html build/gateway-report/focused.html
 ```
+
+The default run takes about 42 minutes. It compares `paced` on epoll and io_uring with nginx
+and Pingora. From a base of four workers, 32 connections and 4 KiB, change one variable at a
+time to one worker, 256 connections or 64 KiB. Four workloads × four front ends × five rotations
+give 80 measurements of 30 seconds each. Six short runs check headroom. To inspect the archived
+results without running any servers, use [the report checks](../results/paced-1.3.0-linux/README.md).
 
 The front end uses CPU 0 or CPUs 0–3. Two independent PACE HTTP/1.1 origins use epoll on 4–5
 and 6–7. Each of four independent Linux epoll clients uses one CPU from 8–11. The runner checks worker
@@ -35,6 +41,19 @@ waits at a barrier before steady state and at another before teardown. All conne
 200 warmup requests each. Closed-loop trials keep one outstanding request per connection.
 Scheduled trials charge the delay from the planned arrival, including time waiting for a free
 connection. The clients drain the final responses and wait for the full interval.
+
+## Extended controls
+
+Only request the full sweep to investigate routing, buffering or tail latency. It takes at least
+5 hours 40 minutes plus startup, warmup and any flagged repeats. Use a separate directory.
+
+```sh
+sh benchmarks/run_paced_matrix.sh "$bin" build/gateway-full --full
+python3 scripts/report_paced_matrix.py --import-dir build/gateway-full --repeat-bin "$bin" \
+  --output build/gateway-report --html build/gateway-report/matrix.html
+python3 scripts/report_paced_matrix.py --check --output build/gateway-report \
+  --html build/gateway-report/matrix.html
+```
 
 - `proxy_site` compares `paced`, an equivalent hand-written `http::app`, nginx and a two-origin
   [Pingora service](../pingora/src/main.rs). The positive request uses `Host: localhost` and
@@ -49,7 +68,7 @@ connection. The clients drain the final responses and wait for the full interval
 
 The runner resumes only matching trials in the same order. Reuse the commands after interruption.
 Keep source, builds, machine and output directory unchanged until all rechecks finish.
-The report keeps per-trial records and common metadata in `trials.json.gz`. Pass `--html PATH`
+The report keeps per-trial records and common metadata in `trials.json.gz` or `focused.json.gz`. Pass `--html PATH`
 to generate an offline comparison with adjustable routing, worker count, connections and payload.
 Without `--import-dir` the renderer reads the existing archive.
 
@@ -68,12 +87,14 @@ cargo build --manifest-path benchmarks/pingora/Cargo.toml --release --locked \
   --features tls --target-dir build/pingora-tls
 CGO_ENABLED=0 go build -trimpath -o build/traffic benchmarks/gateway_profiles/traffic.go
 python3 scripts/run_paced_profiles.py --paced "$bin/paced" --traffic build/traffic \
-  --pingora build/pingora-tls/release/pingora-peer --seconds 30 --workers 1 4 \
-  --repeats 5 --resume --output build/gateway-profiles.json
+  --pingora build/pingora-tls/release/pingora-peer --seconds 20 --workers 4 \
+  --repeats 3 --resume --output build/gateway-profiles.json
 python3 scripts/report_paced_profiles.py --source build/gateway-profiles.json --output build/gateway-report
 python3 scripts/report_paced_profiles.py --check --output build/gateway-report
 ```
 
+These supplementary trials use four workers and three 20 s rotations. The report also accepts
+`--seconds 30 --workers 1 4 --repeats 5` for extended measurements in another directory.
 For a loopback functional check, use `--local --seconds 1 --repeats 1` with a separate output
 file. That mode runs only `paced`, drops CPU pinning and shortens the idle profile. It cannot
 produce a publishable report.
@@ -107,15 +128,18 @@ no static or response-cache implementation and appears only in forwarding profil
 
 To reproduce the [paired comparison](compare_forwarding.py), first build the HTTP/1.1 binaries
 as above. Build another copy with the same configuration and the pre-change `src/http1/http1.cpp`
-from `caecdc84`. Leave the other sources unchanged. Pass the old `paced` as `before`.
+from `168202bd`. Leave the other sources unchanged. Pass the old `paced` as `before`.
 The runner always uses the new `pace_http_gateway` origins and `pace_http_load` clients.
 Within each cell only the front end changes. Each executable runs six times for 30 seconds each,
 three times first and three times second. A repeat with the same command resumes after the last
 verified trial. Use `--preview` in a separate output directory for two short pairs.
 
 ```sh
-bin=build/linux/arm64/release
+bin=build/linux/x86_64/release
 python3 benchmarks/gateway_profiles/compare_forwarding.py --bin "$bin" --baseline "$before" \
-  --output build/gateway-report
-python3 benchmarks/gateway_profiles/compare_forwarding.py --output build/gateway-report --check
+  --focused --output build/gateway-report
+python3 benchmarks/gateway_profiles/compare_forwarding.py --focused --output build/gateway-report --check
 ```
+
+The focused comparison tests the split response path with 64 KiB, four workers and 32 connections.
+It takes about 12 minutes for the two I/O backends together.

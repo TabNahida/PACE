@@ -64,7 +64,7 @@
 </style>
 <main>
   <header>
-    <small>PACE 1.3.0 · LINUX ARM64</small>
+    <small>PACE 1.3.0 · {{PLATFORM}}</small>
     <h1>HTTP/1.1 反向代理实测</h1>
     <div class="muted">双源站轮询 · 长连接 · 无缓存 · 每组 5 轮，每轮 30 秒</div>
   </header>
@@ -102,6 +102,15 @@
 <script>
   const el = id => document.getElementById(id);
   const input = JSON.parse(el('measurements').textContent);
+  const focused = input.every(g => g.mode === 'proxy_site');
+  if (focused) {
+    const options = input.map((g, i) =>
+      '<option value="' + i + '">' + g.workers + ' worker · ' + g.connections + ' 连接 · ' +
+      (g.size / 1024) + ' KiB</option>').join('');
+    el('filters').innerHTML = '<label style="grid-column:1/-1">Host 选站<select id="workload">' +
+      options + '</select></label>';
+    el('workload').value = '1';
+  }
   const names = {
     'paced-epoll': 'paced · epoll', 'paced-io_uring': 'paced · io_uring',
     'epoll': 'http1::app · epoll', 'io_uring': 'http1::app · io_uring',
@@ -119,7 +128,8 @@
       '<div class="axis" aria-hidden="true"><i class="range" style="left:' + pos(low) + ';width:' + pos(high - low) +
       '"></i><i class="point" style="left:' + pos(value) + '"></i></div></div>';
   }
-  function update() {
+  function selectedGroup() {
+    if (focused) return input[+el('workload').value];
     const mode = el('mode').value;
     const sizes = el('size'), conns = el('connections');
     sizes.disabled = conns.disabled = mode === 'scheduled' || mode === 'buffering';
@@ -127,8 +137,11 @@
       sizes.value = mode === 'scheduled' ? '4096' : '65536';
       conns.value = '32';
     }
-    const group = input.find(g => g.mode === mode && g.workers === +el('workers').value &&
+    return input.find(g => g.mode === mode && g.workers === +el('workers').value &&
       g.size === +sizes.value && g.connections === +conns.value);
+  }
+  function update() {
+    const group = selectedGroup(), mode = group.mode;
     const data = group.series;
     const rows = Object.values(data);
     const ceiling = key => Math.max(...rows.map(r => r[key]));

@@ -15,9 +15,11 @@ from report_paced_matrix import pack, require, stats, validate_trial
 sys.path.pop(0)
 
 
-def sequence(repeats):
+def sequence(repeats, focused=False):
     for size in (65536, 4096):
         for workers, connections in ((1, 32), (4, 32), (4, 256)):
+            if focused and (size, workers, connections) != (65536, 4, 32):
+                continue
             for backend in ("paced-epoll", "paced-io_uring"):
                 for i in range(repeats):
                     for variant in (("after", "before") if i % 2 else ("before", "after")):
@@ -37,7 +39,7 @@ def collect(args, archive):
     hashes.update(runner=gateway.digest(gateway.__file__), comparison=gateway.digest(__file__))
     require(hashes["before"] != hashes["after"], "expected distinct builds")
     seconds, repeats = (3, 2) if args.preview else (30, 6)
-    plan = dict(sha256=hashes, seconds=seconds, repeats=repeats, platform=platform.platform())
+    plan = dict(sha256=hashes, seconds=seconds, repeats=repeats, platform=platform.platform(), focused=args.focused)
     data = {"plan": plan, "trials": []}
     if archive.exists():
         data = json.loads(gzip.decompress(archive.read_bytes()))
@@ -45,7 +47,7 @@ def collect(args, archive):
     cfg = SimpleNamespace(pace=binaries["pace"], load=binaries["load"], warmup=200, iterations=5000, timeout=120,
                           load_processes=4, seconds=seconds, frontend_cpus=[0, 1, 2, 3],
                           origin_cpus=[[4, 5], [6, 7]], load_cpus=[8, 9, 10, 11])
-    jobs = list(sequence(repeats))
+    jobs = list(sequence(repeats, args.focused))
     for i, job in enumerate(jobs):
         if i < len(data["trials"]):
             check(data["trials"][i], job, seconds)
@@ -63,10 +65,11 @@ def collect(args, archive):
     return data
 
 
-def render(data, preview=False):
+def render(data, preview=False, focused=False):
     seconds, repeats = (3, 2) if preview else (30, 6)
-    jobs = list(sequence(repeats))
+    jobs = list(sequence(repeats, focused))
     plan = data["plan"]
+    require(plan.get("focused", False) is focused, "wrong workload selection")
     require(plan["platform"].startswith("Linux-") and (plan["seconds"], plan["repeats"]) == (seconds, repeats),
             "wrong measurement settings")
     require(all(re.fullmatch("[a-f0-9]{64}", plan["sha256"][name])
@@ -102,18 +105,19 @@ def main():
     parser.add_argument("--baseline", type=Path, help="Previous paced executable")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--preview", action="store_true", help="Run a short functional check in a separate directory")
+    parser.add_argument("--focused", action="store_true", help="Only 64 KiB, four workers and 32 connections")
     parser.add_argument("--check", action="store_true", help="Check existing records and table without launching processes")
     args = parser.parse_args()
     archive = args.output / "forwarding.json.gz"
     report = args.output / "forwarding.md"
     if args.check:
-        require(render(json.loads(gzip.decompress(archive.read_bytes())), args.preview) ==
+        require(render(json.loads(gzip.decompress(archive.read_bytes())), args.preview, args.focused) ==
                 report.read_text(encoding="utf-8"), "outdated forwarding comparison")
     else:
         if not args.bin or not args.baseline:
             parser.error("pass --bin and --baseline to run the measurements")
         args.output.mkdir(parents=True, exist_ok=True)
-        report.write_text(render(collect(args, archive), args.preview), encoding="utf-8")
+        report.write_text(render(collect(args, archive), args.preview, args.focused), encoding="utf-8")
 
 
 if __name__ == "__main__":

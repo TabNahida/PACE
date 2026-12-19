@@ -55,8 +55,9 @@ def validate_trial(row, job, seconds):
 
 def validate(data):
     plan = data["plan"]
-    require(plan["local"] is False and plan["seconds"] == 30 and plan["repeats"] == 5 and
-            plan["workers"] == [1, 4] and plan["profiles"] == list(PROFILES), "incomplete Linux plan")
+    selected = plan["workers"], plan["seconds"], plan["repeats"]
+    require(plan["local"] is False and selected in (([1, 4], 30, 5), ([4], 20, 3)) and
+            plan["profiles"] == list(PROFILES), "incomplete Linux plan")
     require(plan["affinity"] == {"frontend": [0, 1, 2, 3], "clients": [8, 9, 10, 11],
                                  "origins": [[4, 5], [6, 7]]}, "incorrect affinity")
     require(plan["platform"].startswith("Linux") and plan["go_version"].startswith("go") and
@@ -93,7 +94,8 @@ def render(data):
     plan = data["plan"]
     lines = ["# Controlled-load feature trials", "",
              f"{len(data['trials'])} trials completed {total:,} verified requests with zero errors and no "
-             "client reconnections. Each row gives medians over five 30 s trials. Range is the minimum and "
+             f"client reconnections. Each row gives medians over {plan['repeats']} trials of {plan['seconds']} s. "
+             "Range is the minimum and "
              "maximum completed requests per elapsed second. Compare cost and latency at the offered rate. "
              "These rates do not estimate capacity.", "",
              "Service time starts when a client dispatches a request and ends after it checks the entire response. "

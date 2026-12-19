@@ -62,17 +62,35 @@ def synthetic_case(spec, repeats=5, seconds=30):
     return dict(schema=3, workload=workload, trials=rows)
 
 
-def synthetic_matrix():
+def synthetic_matrix(focused=False):
     sha = "a" * 64
     return dict(schema=1, environment=dict(
-        platform="Linux-test", compiler="test", nginx="nginx/test", runner_sha256=sha,
-        source_sha256=dict.fromkeys(report.SOURCES, sha),
+        platform="Linux-test-x86_64", compiler="test", nginx="nginx/test", runner_sha256=sha,
+        source_sha256=dict.fromkeys(report.SOURCES | {"xmake.lua", "src/http1/http1.cpp"}, sha),
         binary_sha256=dict.fromkeys(("pace", "load", "paced", "pingora", "nginx"), sha)),
-        preflight={name: synthetic_case(spec, 1, 3) for name, spec in report.preflight()},
-        cases={name: synthetic_case(spec) for name, spec in report.cases()}, rechecks={})
+        preflight={name: synthetic_case(spec, 1, 3) for name, spec in report.preflight(focused)},
+        cases={name: synthetic_case(spec) for name, spec in report.cases(focused)}, rechecks={})
 
 
 class GatewayReport(unittest.TestCase):
+    def test_focused_cases_do_not_silently_mix_with_full_runs(self):
+        raw = synthetic_matrix(True)
+        table, reviews = report.render(raw, True)
+        self.assertIn("All 80 trials", table)
+        self.assertNotIn("Configuration overhead", table)
+        self.assertEqual(reviews, [])
+        page = report.explorer(raw, True)
+        self.assertIn("Linux x86_64", page)
+        groups = json.loads(page.split('id="measurements">', 1)[1].split("</script>", 1)[0])
+        self.assertEqual([(g["size"], g["workers"], g["connections"]) for g in groups],
+                         [(4096, 1, 32), (4096, 4, 32), (4096, 4, 256), (65536, 4, 32)])
+        self.assertTrue(all(tuple(g["series"]) == report.FOCUSED for g in groups))
+        with self.assertRaisesRegex(ValueError, "matrix cases"):
+            report.render(raw)
+        raw["environment"]["source_sha256"].pop("xmake.lua")
+        with self.assertRaisesRegex(ValueError, "source"):
+            report.render(raw, True)
+
     def test_response_comparison_requires_balanced_order_and_distinct_builds(self):
         path = Path(__file__).resolve().parents[1] / "benchmarks/gateway_profiles/compare_forwarding.py"
         module = importlib.util.spec_from_file_location("compare_forwarding", path)
@@ -86,6 +104,11 @@ class GatewayReport(unittest.TestCase):
             data["trials"].append(case["trials"][index - 1] | dict(variant=variant))
         self.assertEqual([r["variant"] for r in data["trials"][:4]], ["before", "after", "after", "before"])
         self.assertIn("144 trials", paired.render(data))
+        selected = dict(plan=data["plan"] | {"focused": True}, trials=[
+            r for r in data["trials"] if (r["payload_bytes"], r["workers"], r["connections"]) == (65536, 4, 32)])
+        self.assertIn("24 trials", paired.render(selected, focused=True))
+        with self.assertRaisesRegex(ValueError, "selection"):
+            paired.render(selected)
         with self.assertRaisesRegex(ValueError, "measurement settings"):
             paired.render(data, preview=True)
         hashes["after"] = hashes["before"]

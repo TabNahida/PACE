@@ -16,6 +16,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 RESULTS = ROOT / "benchmarks/results/paced-1.3.0-linux"
 SITE = ("paced-epoll", "app-epoll", "paced-io_uring", "app-io_uring", "nginx", "pingora")
+FOCUSED = ("paced-epoll", "paced-io_uring", "nginx", "pingora")
 FIXED = ("epoll", "io_uring", "nginx", "pingora")
 BUFFERS = ("nginx", "nginx-stream")
 REPEATS = 6  # Three paired comparisons in each order, separate from the original rotation.
@@ -24,12 +25,16 @@ SOURCES = {"apps/paced/main.cpp", "benchmarks/http_gateway.cpp", "benchmarks/htt
            "xmake/options.lua", "xmake/targets.lua"}
 
 
-def preflight():
-    for size in (4096, 64, 65536):
+def preflight(focused=False):
+    for size in ((4096, 65536) if focused else (4096, 64, 65536)):
         yield f"headroom4-{size}", ("proxy_site", ("paced-epoll", "paced-io_uring", "nginx"), size, 256, (4,), 0)
 
 
-def cases():
+def cases(focused=False):
+    if focused:
+        for size, connections, workers in [(4096, 32, (1, 4)), (4096, 256, (4,)), (65536, 32, (4,))]:
+            yield f"site-{size}-{connections}", ("proxy_site", FOCUSED, size, connections, workers, 0)
+        return
     for size in (4096, 64, 65536):
         for connections in (32, 256):
             for scenario, names in (("proxy_site", SITE), ("proxy_fixed", FIXED)):
@@ -121,11 +126,11 @@ def read_case(file, raw, expected, repeats=5, seconds=30):
     return case
 
 
-def read_runs(directory):
+def read_runs(directory, focused=False):
     raw = {"schema": 1, "cases": {}, "preflight": {}}
-    for name, expected in preflight():
+    for name, expected in preflight(focused):
         raw["preflight"][name] = read_case(directory / f"{name}.json", raw, expected, 1, 3)
-    for name, expected in cases():
+    for name, expected in cases(focused):
         raw["cases"][name] = read_case(directory / f"{name}.json", raw, expected)
     return raw
 
@@ -194,10 +199,10 @@ def delta(paced, app):
     }
 
 
-def explorer(raw):
+def explorer(raw, focused=False):
     """Embed only verified aggregates, so the file works without a server or a network."""
     groups = []
-    for name, spec in cases():
+    for name, spec in cases(focused):
         scenario, peers, size, connections, workers, rate = spec
         case = raw["cases"][name]
         validate_case(case, spec)
@@ -214,16 +219,19 @@ def explorer(raw):
     template = (ROOT / "benchmarks/gateway_profiles/matrix.html").read_text(encoding="utf-8")
     require(template.count("{{MEASUREMENTS}}") == 1, "missing chart data slot")
     data = json.dumps(groups, separators=(",", ":"), allow_nan=False).replace("<", "\\u003c")
-    return template.replace("{{MEASUREMENTS}}", data)
+    platform = raw["environment"]["platform"]
+    arch = "x86_64" if "x86_64" in platform else "ARM64" if "aarch64" in platform else ""
+    title = "四组等价选站" if focused else "完整矩阵"
+    return template.replace("{{PLATFORM}}", f"Linux {arch} · {title}").replace("{{MEASUREMENTS}}", data)
 
 
-def render_preflight(samples):
-    require(set(samples) == set(dict(preflight())), "incomplete preflight")
+def render_preflight(samples, focused=False):
+    require(set(samples) == set(dict(preflight(focused))), "incomplete preflight")
     lines = ["", "## Origin and client headroom", "",
-             "These nine 3 s preflight trials used four front-end workers and 256 connections. "
+             f"These {len(samples) * 3} preflight trials ran for 3 s with four front-end workers and 256 connections. "
              "They are excluded from the main results. Utilization refers to the busiest origin and load process.",
              "", "| Body B | Front end | Origin % | Client % |", "|--:|:--|--:|--:|"]
-    for name, expected in preflight():
+    for name, expected in preflight(focused):
         case = samples[name]
         validate_case(case, expected, 1, 3)
         for row in case["trials"]:
@@ -257,20 +265,21 @@ def render_rechecks(raw, flagged):
     return lines
 
 
-def render(raw):
-    require(raw["schema"] == 1 and set(raw["cases"]) == set(dict(cases())), "matrix cases differ")
+def render(raw, focused=False):
+    require(raw["schema"] == 1 and set(raw["cases"]) == set(dict(cases(focused))), "matrix cases differ")
     env = raw["environment"]
     require(all(re.fullmatch(r"[a-f0-9]{64}", env["binary_sha256"][name])
                 for name in ("pace", "load", "paced", "pingora", "nginx")), "missing binary hashes")
     require(env["platform"].startswith("Linux-") and env["compiler"] and "nginx/" in env["nginx"],
             "missing runtime versions")
-    require(SOURCES <= env["source_sha256"].keys() and all(
+    required_sources = SOURCES | {"xmake.lua", "src/http1/http1.cpp"} if focused else SOURCES
+    require(required_sources <= env["source_sha256"].keys() and all(
         re.fullmatch("[a-f0-9]{64}", value) for value in [env["runner_sha256"], *env["source_sha256"].values()]),
         "missing source or runner hashes")
     tables, comparisons, reviews, limits = [], [], [], []
     requests = trials = 0
     max_origin = max_load = max_skew = 0
-    for name, expected in cases():
+    for name, expected in cases(focused):
         case = raw["cases"][name]
         validate_case(case, expected)
         scenario, names, size, connections, workers, rate = expected
@@ -311,9 +320,11 @@ def render(raw):
                                    f"{'review' if check else ''} |")
                 if check:
                     reviews.append((name, n, backend))
-    require(trials == 680, "expected 680 valid measurements")
+    require(trials == (80 if focused else 680), "incorrect number of measurements")
+    topic = "Four Host routing workloads" if focused else "Full routing matrix"
     header = [
-        "# Linux HTTP/1.1 proxy measurements", "",
+        f"# Linux HTTP/1.1 proxy measurements · {topic}", "",
+        f"Measured on `{env['platform']}`. See [builds, limitations and scope](README.md).", "",
         f"All {trials} trials verified {requests:,} measured responses. There were zero recorded errors. "
         f"The largest deviation of either origin from a 50% request share was {max_skew:.4f} percentage points.",
         "",
@@ -329,7 +340,10 @@ def render(raw):
     if limits:
         header += ["", "Treat comparisons involving these groups cautiously. A client or origin reached at least 90%.",
                    "", *limits]
-    header += render_preflight(raw["preflight"])
+    header += render_preflight(raw["preflight"], focused)
+    if focused:
+        require(not raw.get("rechecks"), "unexpected rechecks for the focused comparison")
+        return "\n".join([*header, *tables]) + "\n", []
     header += ["", "## Configuration overhead", "",
                "Changes are `paced` relative to the equivalent `http::app`, using ratios of medians. "
                "A negative throughput change or a positive p99 change is a regression. The two counts show how "
@@ -349,6 +363,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--import-dir", type=Path, help="Directory created by benchmarks/run_paced_matrix.sh")
     parser.add_argument("--output", type=Path, default=RESULTS)
+    parser.add_argument("--focused", action="store_true", help="Use only the four representative Host workloads")
     parser.add_argument("--repeat-bin", type=Path, help="Rerun flagged comparisons with the original Linux binaries")
     parser.add_argument("--check", action="store_true", help="Check committed trials against the rendered table")
     parser.add_argument("--html", type=Path, help="Also render a self-contained interactive comparison")
@@ -357,10 +372,16 @@ def main():
         parser.error("--check reads the committed archive. Omit --import-dir")
     if args.repeat_bin and not args.import_dir:
         parser.error("--repeat-bin requires the original --import-dir")
-    archive, table = args.output / "trials.json.gz", args.output / "matrix.md"
-    raw = read_runs(args.import_dir) if args.import_dir else json.loads(gzip.decompress(archive.read_bytes()))
-    body, flagged = render(raw)
+    if args.focused and args.repeat_bin:
+        parser.error("--repeat-bin is for the full comparison with http::app")
+    archive = args.output / ("focused.json.gz" if args.focused else "trials.json.gz")
+    table = args.output / ("focused.md" if args.focused else "matrix.md")
     if args.import_dir:
+        raw = read_runs(args.import_dir, args.focused)
+    else:
+        raw = json.loads(gzip.decompress(archive.read_bytes()))
+    body, flagged = render(raw, args.focused)
+    if args.import_dir and not args.focused:
         raw["rechecks"] = {}
         for name, expected in rechecks(flagged):
             if args.repeat_bin:
@@ -371,7 +392,7 @@ def main():
     if args.check:
         require(table.read_text(encoding="utf-8") == body, "stale matrix.md")
         if args.html:
-            require(args.html.read_text(encoding="utf-8") == explorer(raw), "stale comparison chart")
+            require(args.html.read_text(encoding="utf-8") == explorer(raw, args.focused), "stale comparison chart")
     else:
         args.output.mkdir(parents=True, exist_ok=True)
         if args.import_dir:
@@ -379,8 +400,9 @@ def main():
         table.write_text(body, encoding="utf-8")
         if args.html:
             args.html.parent.mkdir(parents=True, exist_ok=True)
-            args.html.write_text(explorer(raw), encoding="utf-8")
-    print(f"Validated 680 trials and {len(flagged) * REPEATS * 2} follow-up trials.")
+            args.html.write_text(explorer(raw, args.focused), encoding="utf-8")
+    trials = sum(len(case["trials"]) for case in raw["cases"].values())
+    print(f"Validated {trials} trials and {len(flagged) * REPEATS * 2} follow-up trials.")
     for item in flagged:
         print(*item)
 

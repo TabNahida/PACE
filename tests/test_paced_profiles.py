@@ -14,11 +14,11 @@ def counts(n, connections):
     return {"requests": n, "connections": connections}
 
 
-def sample(job):
+def sample(job, seconds=30):
     name, backend, workers, index = job
     settings = runner.PROFILES[name]
     warm = settings["connections"] * settings["streams"]
-    per_client = warm * 30000 // settings["period_ms"]
+    per_client = warm * seconds * 1000 // settings["period_ms"]
     cached = name == "proxy_cached"
     usage = {role: {"cpu_seconds": .3, "peak_rss_bytes": 8 << 20, "processes": 1}
              for role in ("frontend", "client0", "client1", "client2", "client3", "origin0", "origin1")}
@@ -32,10 +32,10 @@ def sample(job):
         start = end = []
         del usage["origin0"], usage["origin1"]
     return {"profile": name, "frontend": backend, "workers": workers, "trial": index,
-            "settings": settings, "elapsed": 30.0, "validated": True, "errors": 0,
+            "settings": settings, "elapsed": float(seconds), "validated": True, "errors": 0,
             "dials": 4 * settings["connections"], "completed": 4 * per_client,
             "origin_warmup": start, "origin_totals": end, "proxy_hit_rate": 1.0 if cached else None,
-            "clients": [dict(completed=per_client, dials=settings["connections"], seconds=30.0) for _ in range(4)],
+            "clients": [dict(completed=per_client, dials=settings["connections"], seconds=seconds) for _ in range(4)],
             "usage": usage, "descriptors": {backend + "_fds": workers} if backend in ("epoll", "io_uring") else None,
             "service_us": dict(p50=120, p95=200, p99=270), "scheduled_us": dict(p50=150, p95=250, p99=340)}
 
@@ -62,6 +62,12 @@ class ControlledProfiles(unittest.TestCase):
         self.assertIn("512 connections, 51.2 scheduled", table)
         self.assertIn("| 120 | 200 | 270 | 340 | 2.50 | 8.00 | 99.9983 | — |", table)
         self.assertIn("| — | 100.0000 |", table)
+        focused = dict(plan=plan | dict(workers=[4], seconds=20, repeats=3),
+                       trials=[sample(j, 20) for j in runner.sequence(runner.PROFILES, [4], 3, False)])
+        self.assertIn("99 trials", report.render(focused))
+        self.assertIn("3 trials of 20 s", report.render(focused))
+        with self.assertRaisesRegex(ValueError, "incomplete Linux plan"):
+            report.validate(dict(plan=focused["plan"] | dict(repeats=1), trials=focused["trials"]))
         data["trials"].pop()
         with self.assertRaises(ValueError):
             report.validate(data)

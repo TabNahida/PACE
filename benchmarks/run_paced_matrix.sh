@@ -1,9 +1,15 @@
 #!/bin/sh
-# From the repository root in a Linux guest with twelve or more available CPUs.
+# From the repository root on a Linux host with twelve or more available CPUs.
 # Pass the directory containing the three PACE executables and a results directory.
 set -eu
 bin=${1:?pass the release bin directory}
 out=${2:?pass a results directory}
+scope=${3:---focused}
+case "$scope" in
+    --focused) sizes="4096 65536" ;;
+    --full) sizes="4096 64 65536" ;;
+    *) echo "expected --focused or --full" >&2; exit 2 ;;
+esac
 mkdir -p "$out"
 measure() {
     scenario=$1
@@ -22,10 +28,22 @@ measure() {
 }
 
 # Short controls to check client and origin CPU headroom before the long trials.
-for bytes in 4096 64 65536; do
+for bytes in $sizes; do
     measure proxy_site --workers 4 --connections 256 --bytes "$bytes" --seconds 3 --repeats 1 \
         --backends paced-epoll,paced-io_uring,nginx --output "$out/headroom4-$bytes.json"
 done
+
+# Change one variable at a time from the four-worker, 4 KiB, 32-connection case.
+if [ "$scope" = --focused ]; then
+    site() {
+        measure proxy_site --backends paced-epoll,paced-io_uring,nginx,pingora \
+            --bytes "$1" --connections "$2" --workers "$3" --output "$out/site-$1-$2.json"
+    }
+    site 4096 32 1,4
+    site 4096 256 4
+    site 65536 32 4
+    exit 0
+fi
 
 for bytes in 4096 64 65536; do
     for connections in 32 256; do
