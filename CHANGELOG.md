@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.3.0 — unreleased
+## 1.3.0 — 2026-12-19
 
 - Build the optional [paced server](apps/paced/README.md) with `--paced=y`. Check TOML before
   listening, serve sites and small files, forward requests to pooled upstreams and inspect
