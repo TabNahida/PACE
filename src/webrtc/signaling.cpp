@@ -1,7 +1,8 @@
 #include <pace/crypto/primitives.hpp>
 #include <pace/runtime/ascii.hpp>
+#include <pace/webrtc.hpp>
 #include "net/socket_address.hpp"
-#include "webrtc/checks.hpp"
+#include "p2p/checks.hpp"
 
 #include <array>
 #include <charconv>
@@ -62,33 +63,25 @@ bool mdns(std::string_view address)
     return !label.starts_with('-') && !label.ends_with('-')
            && std::ranges::all_of(
                label,
-               [](char c) { return c == '-' || (detail::ice_char(c) && c != '+' && c != '/'); }
+               [](char c) { return c == '-' || (p2p::detail::ice_char(c) && c != '+' && c != '/'); }
            );
 }
 } // namespace
 
-credentials make_credentials()
-{
-    std::array<std::byte, 40> bytes{};
-    crypto::random_bytes(bytes);
-    std::string text;
-    for (auto b : bytes)
-    {
-        text += "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"[std::to_integer<unsigned>(b) & 63];
-    }
-    return {text.substr(0, 8), text.substr(8)};
-}
-
 std::string format_description(const data_description& local, const udp::endpoint& host)
 {
-    detail::validate(local.ice);
-    require(
-        host.port && !host.scope_id && printable(local.mid) && local.mid.size() <= 64 && printable(local.setup)
-        && printable(local.fingerprint)
-    );
-    const auto address = net::parse_socket_address(host.address, host.port, host.family);
-    const auto endpoint = net::socket_endpoint<udp::endpoint>(address.data(), address.length);
-    require(endpoint.address != "0.0.0.0" && endpoint.address != "::");
+    const p2p::description gathered{local.ice, {{"1", host.address, "host", {}, 2130706431, host.port}}};
+    require(!host.scope_id);
+    (void)net::parse_socket_address(host.address, host.port, host.family);
+    return format_gathered(local, gathered);
+}
+
+namespace
+{
+std::string media_section(const data_description& local)
+{
+    p2p::detail::validate(local.ice);
+    require(printable(local.mid) && local.mid.size() <= 64 && printable(local.setup) && printable(local.fingerprint));
     std::uint64_t id = 0;
     crypto::random_bytes(std::as_writable_bytes(std::span(&id, 1)));
     auto result =
@@ -96,8 +89,73 @@ std::string format_description(const data_description& local, const udp::endpoin
         + "\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=mid:" + local.mid
         + "\r\na=ice-ufrag:" + local.ice.ufrag + "\r\na=ice-pwd:" + local.ice.password + "\r\na=fingerprint:sha-256 "
         + local.fingerprint + "\r\na=setup:" + local.setup + "\r\na=sctp-port:" + std::to_string(local.sctp_port)
-        + "\r\na=max-message-size:" + std::to_string(local.max_message_size) + "\r\na=candidate:1 1 UDP 2130706431 "
-        + endpoint.address + " " + std::to_string(host.port) + " typ host\r\na=end-of-candidates\r\n";
+        + "\r\na=max-message-size:" + std::to_string(local.max_message_size) + "\r\n";
+    if (local.trickle)
+    {
+        result += "a=ice-options:trickle\r\n";
+    }
+    return result;
+}
+
+udp::endpoint base_endpoint(const p2p::description& gathered)
+{
+    require(
+        !gathered.candidates.empty() && gathered.candidates.size() <= 64 && gathered.candidates.front().type == "host"
+    );
+    const udp::endpoint host{gathered.candidates.front().address, gathered.candidates.front().port};
+    require(host.port != 0);
+    const auto address = net::parse_socket_address(host.address, host.port, host.family);
+    const auto endpoint = net::socket_endpoint<udp::endpoint>(address.data(), address.length);
+    require(endpoint.address != "0.0.0.0" && endpoint.address != "::");
+    return endpoint;
+}
+
+std::string encode_candidate(const candidate& item, const udp::endpoint& endpoint, const credentials& ice)
+{
+    require(item.priority && item.priority <= 0x7fffffff && (item.ufrag.empty() || item.ufrag == ice.ufrag));
+    require(
+        (item.type == "host" || item.type == "srflx") && !item.foundation.empty() && item.foundation.size() <= 32
+        && std::ranges::all_of(item.foundation, p2p::detail::ice_char)
+    );
+    const auto parsed = net::parse_socket_address(item.address, item.port, endpoint.family);
+    const auto target = net::socket_endpoint<udp::endpoint>(parsed.data(), parsed.length);
+    require(target.port && target.address != "0.0.0.0" && target.address != "::");
+    auto result = "candidate:" + item.foundation + " 1 UDP " + std::to_string(item.priority) + " " + target.address
+                  + " " + std::to_string(target.port) + " typ " + item.type;
+    if (item.type == "srflx")
+    {
+        result += " raddr " + endpoint.address + " rport " + std::to_string(endpoint.port);
+    }
+    return result;
+}
+} // namespace
+
+std::string format_trickle(data_description local)
+{
+    local.trickle = true;
+    auto result = media_section(local);
+    remote_session{}.set_description(result);
+    return result;
+}
+
+std::string format_candidate(const p2p::description& gathered, std::size_t index)
+{
+    p2p::detail::validate(gathered.ice);
+    const auto base = base_endpoint(gathered);
+    require(index < gathered.candidates.size());
+    return encode_candidate(gathered.candidates[index], base, gathered.ice) + " ufrag " + gathered.ice.ufrag;
+}
+
+std::string format_gathered(data_description local, const p2p::description& gathered)
+{
+    local.ice = gathered.ice;
+    auto result = media_section(local);
+    const auto base = base_endpoint(gathered);
+    for (const auto& item : gathered.candidates)
+    {
+        result += "a=" + encode_candidate(item, base, gathered.ice) + "\r\n";
+    }
+    result += "a=end-of-candidates\r\n";
     // Apply the same token, fingerprint and media validation on both paths.
     remote_session{}.set_description(result);
     return result;
@@ -122,7 +180,7 @@ bool remote_session::add_candidate(std::string_view line)
     line.remove_prefix(10);
     candidate value;
     value.foundation = word(line);
-    require(value.foundation.size() <= 32 && std::ranges::all_of(value.foundation, detail::ice_char));
+    require(value.foundation.size() <= 32 && std::ranges::all_of(value.foundation, p2p::detail::ice_char));
     require(word(line) == "1");
     const auto transport = word(line);
     if (ascii::iequals(transport, "tcp"))
@@ -147,7 +205,7 @@ bool remote_session::add_candidate(std::string_view line)
         const auto data = word(line);
         if (key == "ufrag")
         {
-            require(data.size() >= 4 && data.size() <= 256 && std::ranges::all_of(data, detail::ice_char));
+            require(data.size() >= 4 && data.size() <= 256 && std::ranges::all_of(data, p2p::detail::ice_char));
             assign(value.ufrag, data);
         }
     }
@@ -198,6 +256,14 @@ void remote_session::set_description(std::string_view sdp)
             require(!media && word(line) == "m=application" && number<std::uint16_t>(word(line)) != 0);
             require(word(line) == "UDP/DTLS/SCTP" && line == "webrtc-datachannel");
             media = true;
+        }
+        else if (line.starts_with("a=ice-options:"))
+        {
+            line.remove_prefix(14);
+            while (!line.empty())
+            {
+                data.trickle |= ascii::iequals(word(line), "trickle");
+            }
         }
         else if (line.starts_with("a=ice-ufrag:"))
         {
@@ -251,7 +317,7 @@ void remote_session::set_description(std::string_view sdp)
             next.add_candidate(line);
         }
     }
-    detail::validate(data.ice);
+    p2p::detail::validate(data.ice);
     require(media && data.sctp_port && !data.mid.empty() && !data.setup.empty() && !data.fingerprint.empty());
     for (const auto& item : next.candidates_)
     {
@@ -260,6 +326,15 @@ void remote_session::set_description(std::string_view sdp)
     next.description_ = std::move(data);
     next.complete_ |= complete_;
     *this = std::move(next);
+}
+
+p2p::description remote_session::peer() const
+{
+    if (!description_)
+    {
+        throw std::logic_error("missing remote description");
+    }
+    return {description_->ice, candidates_};
 }
 
 void remote_session::close() noexcept

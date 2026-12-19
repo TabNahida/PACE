@@ -3,8 +3,8 @@
 #include <pace/runtime/task_group.hpp>
 #include <pace/webrtc.hpp>
 #include "crypto/hex.hpp"
+#include "p2p/stun.hpp"
 #include "support/pace_test.hpp"
-#include "webrtc/stun.hpp"
 
 #include <array>
 #include <chrono>
@@ -76,6 +76,49 @@ TEST_CASE("WebRTC host description round-trips IPv6 and rejects line injection")
     CHECK_THROWS_AS((void)format_description(local, {"127.0.0.1", 9000}), std::invalid_argument);
 }
 
+TEST_CASE("WebRTC candidate exchange preserves the gathered ICE generation and mapped endpoint")
+{
+    remote_session local, remote;
+    CHECK_THROWS_AS((void)remote.peer(), std::logic_error);
+    local.set_description(description());
+    pace::p2p::description gathered{
+        make_credentials(),
+        {{"1", "10.0.0.1", "host", {}, 2130706431, 4000}, {"2", "192.0.2.2", "srflx", {}, 1694498815, 5000}}
+    };
+    auto sdp = format_gathered(*local.description(), gathered);
+    CHECK(sdp.find("typ srflx raddr 10.0.0.1 rport 4000") != std::string::npos);
+    remote.set_description(sdp);
+    auto peer = remote.peer();
+    CHECK(remote.complete());
+    CHECK(peer.ice.password == gathered.ice.password);
+    CHECK(peer.ice.ufrag == gathered.ice.ufrag);
+    CHECK(peer.candidates == gathered.candidates);
+}
+
+TEST_CASE("WebRTC trickles a host after signaling fresh credentials and rejects a stale generation")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            remote_session origin, peer;
+            origin.set_description(description());
+            auto data = *origin.description();
+            data.ice = make_credentials();
+            peer.set_description(format_trickle(data));
+            require(peer.description()->trickle && !peer.complete() && peer.candidates().empty(), "early SDP");
+            pace::udp::socket socket(io, {"127.0.0.1", 0});
+            auto gathered = co_await gather(socket, {}, 1s, data.ice);
+            const auto line = format_candidate(gathered, 0);
+            require(peer.add_candidate(line) && !peer.add_candidate(line), "single trickle event");
+            require(peer.candidates().front().ufrag == data.ice.ufrag, "early ICE credentials preserved");
+            require(peer.add_candidate("") && peer.complete(), "end of candidates");
+            gathered.candidates.front().ufrag = "oldgen";
+            CHECK_THROWS_AS((void)format_candidate(gathered, 0), std::invalid_argument);
+            CHECK_THROWS_AS((void)format_candidate(gathered, 1), std::invalid_argument);
+        }
+    );
+}
+
 TEST_CASE("WebRTC rejects invalid SDP atomically and bounds candidates")
 {
     remote_session session;
@@ -108,17 +151,17 @@ TEST_CASE("ICE Binding request matches RFC 5769 section 2.1")
     );
     const auto packet = pace::as_string_view(bytes);
     const auto password = "VOkJxbRl1RmTxUk/WvJxBt";
-    const auto request = detail::authenticate(packet, password);
+    const auto request = pace::p2p::detail::authenticate(packet, password);
     REQUIRE(request);
     CHECK(request->username == "evtj:h6vY");
     CHECK(request->role == ice_role::controlled);
-    CHECK_FALSE(detail::authenticate(packet, "incorrect"));
+    CHECK_FALSE(pace::p2p::detail::authenticate(packet, "incorrect"));
     for (std::size_t i = 0; i < packet.size(); ++i)
     {
-        CHECK_FALSE(detail::authenticate(packet.substr(0, i), password));
+        CHECK_FALSE(pace::p2p::detail::authenticate(packet.substr(0, i), password));
     }
     bytes.back() ^= std::byte{1};
-    CHECK_FALSE(detail::authenticate(packet, password));
+    CHECK_FALSE(pace::p2p::detail::authenticate(packet, password));
 }
 
 TEST_CASE("PACE peers authenticate both directions over a single UDP pair")

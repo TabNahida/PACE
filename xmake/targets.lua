@@ -1,5 +1,6 @@
 local quic = has_config("quic") or has_config("http3")
 local tls_enabled = has_config("tls") or quic
+local p2p = has_config("p2p") or has_config("webrtc")
 -- Paths stay anchored to PACE when included by another project.
 local pace_root = path.directory(os.scriptdir())
 
@@ -81,7 +82,7 @@ end
 
 module("net", {files = "src/net/*.cpp", deps = {"runtime"}})
 module("http", {files = "src/http/*.cpp", deps = {"net"}})
-if tls_enabled or has_config("webrtc") then
+if tls_enabled or p2p then
     local aws = get_config("crypto") == "aws-lc"
     local provider = aws and "aws-lc" or get_config("crypto") == "openssl4" and "openssl4" or "openssl3"
     module("crypto", {files = "src/crypto/*.cpp", feature = "CRYPTO",
@@ -104,8 +105,11 @@ if tls_enabled or has_config("webrtc") then
         add_packages(provider, {public = true, links = is_plat("windows") and not aws and "libcrypto" or "crypto"})
     target_end()
 end
+if p2p then
+    module("p2p", {files = "src/p2p/*.cpp", deps = {"net", "crypto"}, feature = "P2P"})
+end
 if has_config("webrtc") then
-    module("webrtc", {files = "src/webrtc/*.cpp", deps = {"net", "crypto"}, feature = "WEBRTC"})
+    module("webrtc", {files = "src/webrtc/*.cpp", deps = {"p2p"}, feature = "WEBRTC"})
 end
 if tls_enabled then
     module("tls", {files = "src/tls/*.cpp", deps = {"net", "crypto"}, feature = "TLS"})

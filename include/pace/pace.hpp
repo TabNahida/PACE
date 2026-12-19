@@ -32,6 +32,9 @@
 #ifdef PACE_HAS_WEBSOCKET
 #include <pace/websocket.hpp>
 #endif
+#ifdef PACE_HAS_P2P
+#include <pace/p2p.hpp>
+#endif
 #ifdef PACE_HAS_WEBRTC
 #include <pace/webrtc.hpp>
 #endif

@@ -359,8 +359,9 @@ jobs:
           python-version: '3.13'
       - name: Build optional providers and protocol checks
         run: |
+          python -m pip install setuptools wheel
           xmake f -c -m release --tls=y --crypto=aws-lc --mldsa_backend=botan --webrtc=y --http2=y --http3=y --paced=y --tests=y --examples=n -y
-          for target in pace_crypto_tests pace_webrtc_tests pace_webrtc_peer paced; do
+          for target in pace_crypto_tests pace_p2p_tests pace_p2p_peer pace_webrtc_tests pace_webrtc_peer paced; do
             xmake build -y "$target"
           done
       - name: Verify signatures, signaling, ICE checks and QUIC metrics
@@ -368,9 +369,15 @@ jobs:
           python -m pip install --only-binary=:all: aiortc==1.17.2 aioice==0.15.1 aioquic==1.9.3
           bins=build/linux/x86_64/release
           "$bins/pace_crypto_tests"
+          "$bins/pace_p2p_tests"
           "$bins/pace_webrtc_tests"
-          python tests/interop/webrtc_peers.py "$bins/pace_webrtc_peer"
+          python tests/interop/webrtc_peers.py "$bins/pace_webrtc_peer" --consent
           python tests/gateway/paced.py "$bins/paced" --crypto aws-lc --tls --http2 --http3 --aioquic
+      - name: Exercise dual NAT UDP and forwarded TCP in isolated namespaces
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y iproute2 nftables
+          sudo python3 tests/interop/p2p_nat.py build/linux/x86_64/release/pace_p2p_peer
   native-tls:
     name: Native TLS / ${{ matrix.crypto }}
     runs-on: ubuntu-24.04

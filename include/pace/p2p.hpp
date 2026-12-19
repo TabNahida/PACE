@@ -1,0 +1,235 @@
+#pragma once
+#ifdef PACE_HAS_P2P
+#include <pace/net/tcp.hpp>
+#include <pace/net/udp.hpp>
+
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace pace::p2p
+{
+struct credentials
+{
+    std::string ufrag, password;
+};
+
+/// Fresh short-term credentials for one ICE generation. Exchange over authenticated signaling.
+[[nodiscard]] credentials make_credentials();
+
+struct candidate
+{
+    std::string foundation, address, type, ufrag;
+    std::uint32_t priority = 0;
+    std::uint16_t port = 0;
+
+    bool operator==(const candidate&) const = default;
+};
+
+enum class ice_role
+{
+    controlling,
+    controlled
+};
+
+/// Check one explicitly authorized numeric UDP peer using authenticated STUN Binding.
+/// Both peers run this on exclusively borrowed bound sockets with opposite roles.
+/// Returns the local endpoint as observed by the peer. Does not nominate a pair or start DTLS.
+[[nodiscard]] task<udp::endpoint> check_pair(
+    udp::socket& socket,
+    udp::endpoint peer,
+    credentials local,
+    credentials remote,
+    ice_role role,
+    std::chrono::milliseconds timeout = std::chrono::seconds(3)
+);
+
+/// A single ICE generation, exchanged over application-authenticated signaling.
+struct description
+{
+    credentials ice;
+    std::vector<candidate> candidates;
+};
+
+struct selected_pair
+{
+    candidate local, remote;
+    ice_role role;
+    std::size_t checks_sent;
+    std::size_t retransmissions;
+};
+
+/// Gather the host of a concretely bound socket and distinct mappings from up to
+/// eight numeric STUN servers. Missing replies leave the host usable.
+/// Supply a fresh generation if credentials were already sent before gathering.
+[[nodiscard]] task<description> gather(
+    udp::socket& socket,
+    std::vector<udp::endpoint> servers = {},
+    std::chrono::milliseconds timeout = std::chrono::seconds(2),
+    std::optional<credentials> generation = std::nullopt
+);
+
+/// Check authorized numeric UDP candidates and perform regular nomination.
+/// Keep the same socket from gather through application traffic. No relay,
+/// encryption or background receiver is installed. One reader owns it at a time.
+[[nodiscard]] task<selected_pair> connect(
+    udp::socket& socket,
+    description local,
+    description remote,
+    ice_role role,
+    std::chrono::milliseconds timeout = std::chrono::seconds(8)
+);
+
+class udp_session;
+
+/// Incremental, application-authorized remote candidates for one generation.
+/// Use on one io_context. The feed must outlive one connect() or open_udp()
+/// attempt. Completion, cancellation and errors all seal it.
+class remote_candidates
+{
+public:
+    explicit remote_candidates(credentials ice);
+    remote_candidates(const remote_candidates&) = delete;
+    remote_candidates& operator=(const remote_candidates&) = delete;
+
+    /// Reject unsupported, duplicate or post-completion candidates with false.
+    /// Invalid numeric addresses, generations and excess candidates throw.
+    bool add(candidate value);
+    void finish() noexcept;
+
+    [[nodiscard]] bool complete() const noexcept
+    {
+        return complete_;
+    }
+
+    [[nodiscard]] const credentials& ice() const noexcept
+    {
+        return remote_.ice;
+    }
+
+private:
+    friend task<selected_pair> connect(
+        udp::socket&,
+        description,
+        remote_candidates&,
+        ice_role,
+        std::chrono::milliseconds
+    );
+    friend task<udp_session> open_udp(
+        udp::socket,
+        description,
+        remote_candidates&,
+        ice_role,
+        std::chrono::milliseconds
+    );
+    description remote_;
+    cancellation_source changed_;
+    bool complete_ = false, started_ = false;
+};
+
+/// Can start before the first candidate arrives. finish() with no usable
+/// candidate fails immediately. Successful nomination also seals the feed.
+[[nodiscard]] task<selected_pair> connect(
+    udp::socket& socket,
+    description local,
+    remote_candidates& remote,
+    ice_role role,
+    std::chrono::milliseconds timeout = std::chrono::seconds(8)
+);
+
+struct session_stats
+{
+    std::size_t consent_requests = 0, consent_responses = 0, dropped_datagrams = 0;
+};
+
+/// An optional single-context owner for a nominated UDP socket. Payloads
+/// are plain datagrams. STUN frames are reserved and never reach receive().
+class udp_session
+{
+public:
+    udp_session(udp_session&&) noexcept;
+    ~udp_session();
+
+    /// Spawn once in the application's task group. Handles both incoming
+    /// packets and consent timers. On failure or cancellation the session closes.
+    /// Do not move/destroy the session until all operations have unwound.
+    [[nodiscard]] task<void> run();
+    /// Borrows the buffer. Checks consent again at actual send time.
+    [[nodiscard]] task<void> send(std::span<const std::byte> payload);
+    /// A queue of 32 datagrams drops new arrivals on overflow. Empty optional
+    /// means closed and drained. An empty vector is a real datagram.
+    [[nodiscard]] task<std::optional<std::vector<std::byte>>> receive();
+    [[nodiscard]] const selected_pair& pair() const noexcept;
+    [[nodiscard]] session_stats stats() const noexcept;
+    [[nodiscard]] bool writable() const noexcept;
+    void close() noexcept;
+
+private:
+    friend task<udp_session> open_udp(
+        udp::socket,
+        description,
+        remote_candidates&,
+        ice_role,
+        std::chrono::milliseconds
+    );
+    friend task<udp_session> open_udp(udp::socket, description, description, ice_role, std::chrono::milliseconds);
+    udp_session(udp::socket, selected_pair, credentials, credentials, std::string, deadline::clock::time_point);
+    struct state;
+    std::unique_ptr<state> state_;
+};
+
+/// Like connect(), but takes ownership of the socket and enforces UDP consent.
+/// Use fresh credentials for every generation, including after expiry.
+[[nodiscard]] task<udp_session> open_udp(
+    udp::socket socket,
+    description local,
+    description remote,
+    ice_role role,
+    std::chrono::milliseconds timeout = std::chrono::seconds(8)
+);
+[[nodiscard]] task<udp_session> open_udp(
+    udp::socket socket,
+    description local,
+    remote_candidates& remote,
+    ice_role role,
+    std::chrono::milliseconds timeout = std::chrono::seconds(8)
+);
+
+/// After connect(), the application's UDP reader can resend a lost check or
+/// nomination acknowledgement. Returns a packet to send to sender only for a
+/// verified Binding request from the selected peer. Does not authenticate payloads.
+[[nodiscard]] std::optional<std::string> reply_to_check(
+    const selected_pair& pair,
+    const credentials& local,
+    const credentials& remote,
+    const udp::endpoint& sender,
+    std::string_view packet
+);
+
+/// PACE-to-PACE direct TCP with an explicitly authorized reachable listener.
+/// Exchange fresh credentials first. Only the STUN handshake uses length frames.
+/// After mutual checks and nomination, the caller owns a plain, unframed TCP stream.
+/// No TLS, background reader, simultaneous open or TCP candidate SDP negotiation.
+[[nodiscard]] task<tcp::stream> dial_tcp(
+    tcp::endpoint peer,
+    credentials local,
+    credentials remote,
+    std::chrono::milliseconds timeout = std::chrono::seconds(8)
+);
+
+/// Accept and authenticate one connection. A failed handshake closes only that
+/// stream. The listener stays available to accept the next peer.
+[[nodiscard]] task<tcp::stream> accept_tcp(
+    tcp::listener& listener,
+    credentials local,
+    credentials remote,
+    std::chrono::milliseconds timeout = std::chrono::seconds(8)
+);
+} // namespace pace::p2p
+#endif

@@ -1,5 +1,6 @@
 local quic = has_config("quic") or has_config("http3")
 local tls_enabled = has_config("tls") or quic
+local p2p = has_config("p2p") or has_config("webrtc")
 -- Third-party packages, pinned. The runtime and net modules need none of them.
 -- Certificate compression codecs, a comma-separated list checked by the option (xmake/options.lua).
 local codec_versions = {zlib = "zlib v1.3.2", brotli = "brotli v1.2.1", zstd = "zstd v1.5.7"}
@@ -11,8 +12,8 @@ if tls_enabled and compression and compression ~= "none" then
 end
 if has_config("uring") and is_plat("linux") then add_requires("liburing 2.12") end
 if get_config("mldsa_backend") == "botan" then
-    if not tls_enabled and not has_config("webrtc") then
-        raise("--mldsa_backend=botan requires TLS, QUIC or WebRTC")
+    if not tls_enabled and not p2p then
+        raise("--mldsa_backend=botan requires TLS, QUIC, P2P or WebRTC")
     end
     -- 3.14 introduced public signature options with ML-DSA application contexts.
     package("pace-botan")
@@ -22,7 +23,7 @@ if get_config("mldsa_backend") == "botan" then
     package_end()
     add_requires("pace-botan 3.14.0", {system = false, configs = {minimal = true, modules = {"ml_dsa", "system_rng", "hex"}}})
 end
-if tls_enabled or has_config("webrtc") then
+if tls_enabled or p2p then
     if get_config("crypto") == "aws-lc" then
         add_requires("aws-lc v5.12.0", {system = false})
     elseif get_config("crypto") == "openssl4" then

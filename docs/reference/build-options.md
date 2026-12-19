@@ -110,7 +110,8 @@ third-party library; each optional module adds only its own packages.
 | `--http_client=y/n` | `y` | Build the unified HTTP client |
 | `--http1=y/n` | `y` | HTTP/1.0 and HTTP/1.1 module, including `http1::app` and the gateway services (`pace_http1`) |
 | `--websocket=y/n` | `y` | WebSocket module (`pace_websocket`) |
-| `--webrtc=y/n` | `n` | Experimental data channel SDP and single-pair UDP checks. Enables crypto independently of TLS and HTTP. |
+| `--p2p=y/n` | `n` | Standalone UDP ICE and PACE-to-PACE TCP. Checks use crypto. Application traffic can be plaintext. |
+| `--webrtc=y/n` | `n` | Experimental data channel SDP and UDP candidate exchange. Enables P2P without requiring TLS or HTTP. |
 | `--webtransport=y/n` | `y` | WebTransport module (`pace_webtransport`), built when `--http3=y` |
 | `--tls=y/n` | `n` | PACE TLS 1.2/1.3, ECH and HTTPS (`pace_tls`); also adds the TLS forms of HTTP/1, HTTP/2 and WebSocket |
 | `--dns=y/n` | `n` | Asynchronous native DNS (`pace_dns`); the URL clients then resolve host names |
@@ -119,8 +120,8 @@ third-party library; each optional module adds only its own packages.
 | `--http3=y/n` | `n` | HTTP/3 (`pace_http3`), enables QUIC |
 | `--proxy=y/n` | `n` | SOCKS5 server and outbound proxy chains (`pace_proxy`), enables DNS |
 | `--socks5_gssapi=y/n` | `n` | Kerberos GSS-API or SSPI authentication for SOCKS5, enables the proxy |
-| `--mldsa_backend=native/botan` | `native` | Selects only the deterministic ML-DSA-65 signer. Requires TLS, QUIC or WebRTC. |
-| `--crypto=openssl/openssl4/aws-lc` | `openssl` | Cryptography provider for PACE TLS (`pace_crypto`) |
+| `--mldsa_backend=native/botan` | `native` | Selects only the deterministic ML-DSA-65 signer. Requires TLS, QUIC, P2P or WebRTC. |
+| `--crypto=openssl/openssl4/aws-lc` | `openssl` | Cryptography provider for PACE TLS and P2P (`pace_crypto`) |
 | `--certificate_compression=none/<codecs>` | `none` | TLS 1.3 certificate compression codecs, comma-separated in the server's order of preference: `zlib`, `brotli`, `zstd` |
 | `--cxxstandard=cxx20/cxx23/cxxlatest` | `cxx20` | C++ language standard |
 | `--modules=y/n` | `n` | Build the C++ named modules (`pace_module`) |
@@ -188,7 +189,8 @@ These are the targets of a source build. Package users link `add_packages("pace"
 | `pace_proxy` | static | SOCKS5, HTTP CONNECT, CONNECT-UDP, CONNECT-IP, outbound proxy chains, and the proxy-aware HTTP/2 and HTTP/3 URL adapters | `pace_net`, `pace_dns`, `pace_http`, and `pace_tls`, `pace_http2`, `pace_http3` when enabled | — |
 | `pace_http_client` | static | Unified URL client and per-origin pooling | `pace_net`, `pace_http`, and the enabled HTTP, DNS, TLS and proxy modules | — |
 | `pace_websocket` | static | WebSocket | `pace_net`, `pace_http`, and `pace_proxy`, `pace_tls`, `pace_http2`, `pace_http3` when enabled | — |
-| `pace_webrtc` | static | WebRTC signaling and UDP checks | `pace_net`, `pace_crypto` | — |
+| `pace_p2p` | static | UDP candidate gathering, checks and nomination, direct TCP | `pace_net`, `pace_crypto` | — |
+| `pace_webrtc` | static | WebRTC signaling and UDP checks | `pace_p2p` | — |
 | `pace_webtransport` | static | WebTransport over HTTP/3 | `pace_net`, `pace_http`, `pace_quic`, `pace_http3`, and `pace_proxy`, `pace_tls`, `pace_dns` when enabled | — |
 | `pace` | header-only | Every enabled module, and `<pace/pace.hpp>` | all of the above that are enabled | — |
 | `pace_module` | static | C++ named modules (with `--modules=y`) | `pace` | — |
@@ -256,7 +258,7 @@ Unset `XMAKE_CONFIGDIR` to return to the default configuration.
 
 `--modules=y` builds `pace_module`, which provides one named module per library module: `pace.runtime`,
 `pace.net`, `pace.crypto`, `pace.tls`, `pace.dns`, `pace.quic`, `pace.http`, `pace.http1`, `pace.http2`,
-`pace.http3`, `pace.http_client`, `pace.websocket`, `pace.webrtc`, `pace.webtransport`, `pace.proxy`, `pace.gateway`, and `pace` for all of them. Each module exports only its own names, so a program
+`pace.http3`, `pace.http_client`, `pace.websocket`, `pace.p2p`, `pace.webrtc`, `pace.webtransport`, `pace.proxy`, `pace.gateway`, and `pace` for all of them. Each module exports only its own names, so a program
 that uses TCP imports both:
 
 ```cpp

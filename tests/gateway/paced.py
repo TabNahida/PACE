@@ -116,9 +116,12 @@ class Paced(unittest.TestCase):
         work = tempfile.TemporaryDirectory()
         self.addCleanup(work.cleanup)
         self.path = Path(work.name) / "config.toml"
-        with socket.socket() as sock:
+        # Hold both bindings while choosing ports so the OS cannot reuse one for the other.
+        with socket.socket() as sock, socket.socket() as admin:
             sock.bind(("127.0.0.1", 0))
+            admin.bind(("127.0.0.1", 0))
             self.port = sock.getsockname()[1]
+            self.admin_port = admin.getsockname()[1]
         self.listen = f'listen = "127.0.0.1:{self.port}"\n'
         self.site = '[[site]]\nhosts = ["localhost"]\n'
         self.log_config = '[observability]\naccess_log = "access.jsonl"\n'
@@ -206,9 +209,7 @@ class Paced(unittest.TestCase):
         self.check(good.replace("127.0.0.1:", "[::1]:", 1))
 
     def admin(self):
-        with socket.socket() as sock:
-            sock.bind(("127.0.0.1", 0))
-            port = sock.getsockname()[1]
+        port = self.admin_port
         client = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
         self.addCleanup(client.close)
         return f'[observability]\nlisten = "127.0.0.1:{port}"\n', client
@@ -300,9 +301,7 @@ class Paced(unittest.TestCase):
                 check(0, 0, 2)
 
     def test_observability(self):
-        with socket.socket() as admin:
-            admin.bind(("127.0.0.1", 0))
-            port = admin.getsockname()[1]
+        port = self.admin_port
         options = f'[observability]\nlisten = "127.0.0.1:{port}"\naccess_log = "access.jsonl"\n'
         log = self.path.parent / "access.jsonl"
         with origin() as a:
@@ -375,7 +374,7 @@ class Paced(unittest.TestCase):
 
     def test_admin_port_in_use(self):
         with socket.socket() as admin:
-            admin.bind(("127.0.0.1", 0))
+            admin.bind(("127.0.0.1", self.admin_port))
             admin.listen()
             admin_port = admin.getsockname()[1]
             config = self.listen + f'[observability]\nlisten = "127.0.0.1:{admin_port}"\n' + self.site + self.proxy
@@ -385,9 +384,7 @@ class Paced(unittest.TestCase):
             self.assertNotIn("listening on", result.stdout)
 
     def test_log_queue_accounting(self):
-        with socket.socket() as admin:
-            admin.bind(("127.0.0.1", 0))
-            port = admin.getsockname()[1]
+        port = self.admin_port
         config = self.listen + self.log_config + f'queue_capacity = 1\nlisten = "127.0.0.1:{port}"\n'
         with self.run_server(config + self.site + self.proxy):
             client = self.client()
@@ -406,9 +403,7 @@ class Paced(unittest.TestCase):
     @unittest.skipUnless(os.name == "posix", "requires POSIX file size limits")
     def test_log_write_failure(self):
         import resource
-        with socket.socket() as admin:
-            admin.bind(("127.0.0.1", 0))
-            port = admin.getsockname()[1]
+        port = self.admin_port
         config = self.listen + self.log_config + f'listen = "127.0.0.1:{port}"\n'
         self.check(config + self.site + self.proxy)
 

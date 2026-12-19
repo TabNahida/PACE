@@ -2289,11 +2289,84 @@
         }
       ]
     },
-    "webrtc": {
-      "header": "webrtc.hpp",
+    "p2p": {
+      "header": "p2p.hpp",
       "deps": [
         "net",
         "crypto"
+      ],
+      "feature": "PACE_HAS_P2P",
+      "exports": [
+        {
+          "name": "pace::p2p::accept_tcp",
+          "requires": null
+        },
+        {
+          "name": "pace::p2p::candidate",
+          "requires": null
+        },
+        {
+          "name": "pace::p2p::check_pair",
+          "requires": null
+        },
+        {
+          "name": "pace::p2p::connect",
+          "requires": null
+        },
+        {
+          "name": "pace::p2p::credentials",
+          "requires": null
+        },
+        {
+          "name": "pace::p2p::description",
+          "requires": null
+        },
+        {
+          "name": "pace::p2p::dial_tcp",
+          "requires": null
+        },
+        {
+          "name": "pace::p2p::gather",
+          "requires": null
+        },
+        {
+          "name": "pace::p2p::ice_role",
+          "requires": null
+        },
+        {
+          "name": "pace::p2p::make_credentials",
+          "requires": null
+        },
+        {
+          "name": "pace::p2p::open_udp",
+          "requires": null
+        },
+        {
+          "name": "pace::p2p::remote_candidates",
+          "requires": null
+        },
+        {
+          "name": "pace::p2p::reply_to_check",
+          "requires": null
+        },
+        {
+          "name": "pace::p2p::selected_pair",
+          "requires": null
+        },
+        {
+          "name": "pace::p2p::session_stats",
+          "requires": null
+        },
+        {
+          "name": "pace::p2p::udp_session",
+          "requires": null
+        }
+      ]
+    },
+    "webrtc": {
+      "header": "webrtc.hpp",
+      "deps": [
+        "p2p"
       ],
       "feature": "PACE_HAS_WEBRTC",
       "exports": [
@@ -2306,6 +2379,10 @@
           "requires": null
         },
         {
+          "name": "pace::webrtc::connect",
+          "requires": null
+        },
+        {
           "name": "pace::webrtc::credentials",
           "requires": null
         },
@@ -2314,7 +2391,23 @@
           "requires": null
         },
         {
+          "name": "pace::webrtc::format_candidate",
+          "requires": null
+        },
+        {
           "name": "pace::webrtc::format_description",
+          "requires": null
+        },
+        {
+          "name": "pace::webrtc::format_gathered",
+          "requires": null
+        },
+        {
+          "name": "pace::webrtc::format_trickle",
+          "requires": null
+        },
+        {
+          "name": "pace::webrtc::gather",
           "requires": null
         },
         {
@@ -2326,7 +2419,19 @@
           "requires": null
         },
         {
+          "name": "pace::webrtc::open_udp",
+          "requires": null
+        },
+        {
+          "name": "pace::webrtc::remote_candidates",
+          "requires": null
+        },
+        {
           "name": "pace::webrtc::remote_session",
+          "requires": null
+        },
+        {
+          "name": "pace::webrtc::udp_session",
           "requires": null
         }
       ]

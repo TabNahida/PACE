@@ -1,5 +1,6 @@
 local quic = has_config("quic") or has_config("http3")
 local tls_enabled = has_config("tls") or quic
+local p2p = has_config("p2p") or has_config("webrtc")
 option("tests", {default = true, showmenu = true, description = "Build correctness tests"})
 option("libssl_test_peers", {default = true, showmenu = true,
                             description = "Enable test-only libssl peers and diagnostics when tests are built"})
@@ -24,7 +25,7 @@ local test_modules = {
     runtime = "runtime", backend = "runtime", structured = "runtime", handles = "runtime", signal = "runtime",
     cross_context = "runtime", file_watch = "runtime", version = "runtime",
     proxy = "proxy", network = "net", udp = "net", direct_client = "net", any_stream = "net",
-    webrtc = "webrtc", crypto = "crypto", native = "tls", tls = "tls", dns = "dns", quic = "quic",
+    p2p = "p2p", webrtc = "webrtc", crypto = "crypto", native = "tls", tls = "tls", dns = "dns", quic = "quic",
     unified_client = "http", http_extended = "http1", http_services = "gateway", http_app = "gateway",
     customization = "customization",
     http2 = "http2", http3 = "http3", websocket = "websocket", webtransport = "webtransport",
@@ -65,6 +66,7 @@ if has_config("tests") then
         table.insert(test_names, "http_services")
         table.insert(test_names, "http_app")
     end
+    if p2p then table.insert(test_names, "p2p") end
     if has_config("webrtc") then table.insert(test_names, "webrtc") end
     if has_config("websocket") then table.insert(test_names, "websocket") end
     if tls_enabled then
@@ -252,6 +254,15 @@ if has_config("tests") and is_plat("windows") then
         add_files(path.join(pace_root, "tests/runtime/iocp_diagnostic.cpp"))
         add_syslinks("ws2_32")
         add_tests("default")
+    target_end()
+end
+
+if has_config("tests") and p2p then
+    target("pace_p2p_peer")
+        set_kind("binary")
+        set_default(false)
+        add_files(path.join(pace_root, "tests/interop/p2p_peer.cpp"))
+        add_deps("pace_p2p")
     target_end()
 end
 
