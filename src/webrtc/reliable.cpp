@@ -1,0 +1,350 @@
+#include "tls/wire.hpp"
+#include "webrtc/sctp.hpp"
+
+#include <algorithm>
+
+namespace pace::webrtc::detail
+{
+using namespace tls::wire;
+using namespace std::chrono_literals;
+
+void sctp_engine::enqueue(channel_state& channel, std::uint32_t ppid, bytes payload)
+{
+    const auto ssn = channel.next_send++;
+    std::size_t offset = 0;
+    while (offset < payload.size())
+    {
+        auto part = payload.subspan(offset, std::min(mtu, payload.size() - offset));
+        const auto flags = (offset ? 0 : 2) | (offset + part.size() == payload.size() ? 1 : 0);
+        buffer data;
+        integer(data, 4, next_);
+        integer(data, 2, channel.id);
+        integer(data, 2, ssn);
+        integer(data, 4, ppid);
+        append(data, part);
+        channel.last_assigned = next_;
+        tx_.push_back({next_++, part.size(), packet(0, flags, data)});
+        stats.buffered_bytes += part.size();
+        offset += part.size();
+    }
+}
+
+void sctp_engine::retransmit(transmission& data, time now)
+{
+    if (++data.retries > 8)
+    {
+        throw std::system_error(std::make_error_code(std::errc::timed_out), "SCTP data");
+    }
+    data.sent = now;
+    data.missing = 0;
+    ++stats.retransmissions;
+    output.push_back(data.packet);
+}
+
+void sctp_engine::transmit(time now)
+{
+    if (sent_ && tx_.front().sent + rto_ <= now)
+    {
+        threshold_ = std::max(cwnd_ / 2, 4 * mtu);
+        cwnd_ = mtu;
+        credit_ = 0;
+        rto_ = std::min(60000ms, rto_ * 2);
+        retransmit(tx_.front(), now);
+        return;
+    }
+    // Limit each flight to the ICE datagram queue. Selectively acknowledged
+    // chunks stay in memory until the cumulative ACK passes them.
+    std::size_t flight = 0;
+    for (std::size_t i = 0; i < sent_; ++i)
+    {
+        if (!tx_[i].gap)
+        {
+            flight += tx_[i].size;
+        }
+    }
+    while (sent_ < tx_.size() && sent_ < flight_limit)
+    {
+        auto& chunk = tx_[sent_];
+        if (flight + chunk.size > std::min(peer_window_, cwnd_))
+        {
+            if (flight)
+            {
+                break;
+            }
+            // Allow the receiver to advertise a larger window before probing.
+            // Probe on timeout in case that window update was lost.
+            if (probe_due_ == time::max())
+            {
+                probe_due_ = now + rto_;
+            }
+            if (now < probe_due_)
+            {
+                break;
+            }
+        }
+        probe_due_ = time::max();
+        flight += chunk.size;
+        chunk.sent = now;
+        output.push_back(chunk.packet);
+        ++sent_;
+        ++stats.data_sent;
+    }
+}
+
+void sctp_engine::acknowledge(bytes body, time now)
+{
+    reader input(body);
+    const auto cumulative = input.integer(4), window = input.integer(4);
+    const auto ranges = input.integer(2), duplicates = input.integer(2);
+    if (input.remaining() != 4 * (ranges + duplicates))
+    {
+        reject("invalid SCTP SACK length");
+    }
+    const auto advance = cumulative - cumulative_;
+    if (advance > sent_)
+    {
+        return; // stale or acknowledges data we never sent
+    }
+    std::array<bool, flight_limit> gaps{};
+    unsigned highest = 0;
+    for (unsigned i = 0; i < ranges; ++i)
+    {
+        auto start = input.integer(2), end = input.integer(2);
+        if (start <= highest || end < start || end > sent_ - advance)
+        {
+            return;
+        }
+        highest = end;
+        for (auto n = start; n <= end; ++n)
+        {
+            gaps[n - 1] = true;
+        }
+    }
+    peer_window_ = window;
+    std::size_t acknowledged = 0;
+    for (std::size_t i = 0; i < advance; ++i)
+    {
+        auto& entry = tx_.front();
+        if (!entry.gap)
+        {
+            acknowledged += entry.size;
+        }
+        if (!i && !entry.retries && !entry.gap)
+        {
+            const auto elapsed = std::max(1ms, std::chrono::duration_cast<std::chrono::milliseconds>(now - entry.sent));
+            if (!srtt_.count())
+            {
+                srtt_ = elapsed;
+                variation_ = elapsed / 2;
+            }
+            else
+            {
+                variation_ = (3 * variation_ + std::chrono::abs(srtt_ - elapsed)) / 4;
+                srtt_ = (7 * srtt_ + elapsed) / 8;
+            }
+            rto_ = std::clamp(srtt_ + 4 * variation_, 1000ms, 60000ms);
+        }
+        stats.buffered_bytes -= entry.size;
+        tx_.pop_front();
+    }
+    cumulative_ = cumulative;
+    sent_ -= advance;
+    // Only new gap acknowledgements count as loss reports.
+    bool later = false, loss = false;
+    for (std::size_t i = sent_; i > 0; --i)
+    {
+        auto& data = tx_[i - 1];
+        if (gaps[i - 1] && !data.gap)
+        {
+            acknowledged += data.size;
+            later = true;
+        }
+        else if (!gaps[i - 1] && later && ++data.missing == 3)
+        {
+            retransmit(data, now);
+            loss = true;
+        }
+        data.gap = gaps[i - 1];
+    }
+    if (loss)
+    {
+        cwnd_ = threshold_ = std::max(4 * mtu, cwnd_ / 2);
+        credit_ = 0;
+    }
+    else if (advance && cwnd_ < capacity)
+    {
+        if (cwnd_ <= threshold_)
+        {
+            cwnd_ += std::min(mtu, acknowledged);
+        }
+        else if ((credit_ += acknowledged) >= cwnd_)
+        {
+            credit_ -= cwnd_;
+            cwnd_ += mtu;
+        }
+    }
+}
+
+std::size_t sctp_engine::window() const
+{
+    const auto used = stats.received_bytes + messages_ * 128;
+    return used < capacity ? capacity - used : 0;
+}
+
+void sctp_engine::sack()
+{
+    std::vector<std::uint32_t> distances;
+    for (auto tsn : gaps_)
+    {
+        distances.push_back(tsn - received_);
+    }
+    std::ranges::sort(distances);
+    buffer ranges;
+    for (std::size_t i = 0; i < distances.size() && ranges.size() < 1100;)
+    {
+        const auto start = distances[i++];
+        while (i < distances.size() && distances[i] == distances[i - 1] + 1)
+        {
+            ++i;
+        }
+        integer(ranges, 2, start);
+        integer(ranges, 2, distances[i - 1]);
+    }
+    buffer body;
+    integer(body, 4, received_);
+    integer(body, 4, window());
+    integer(body, 2, ranges.size() / 4);
+    integer(body, 2, 0);
+    append(body, ranges);
+    output.push_back(packet(3, 0, body));
+}
+
+void sctp_engine::data(unsigned flags, bytes body)
+{
+    reader input(body);
+    const auto tsn = input.integer(4);
+    const auto id = static_cast<std::uint16_t>(input.integer(2));
+    const auto ssn = static_cast<std::uint16_t>(input.integer(2));
+    const auto ppid = input.integer(4);
+    auto payload = input.take(input.remaining());
+    const auto distance = tsn - received_;
+    if (!distance || distance > 4096 || gaps_.contains(tsn))
+    {
+        return;
+    }
+    if (id >= negotiated_ || payload.empty())
+    {
+        reject("invalid SCTP DATA");
+    }
+    if (payload.size() > window() || fragments_ >= 4096)
+    {
+        return;
+    }
+    if (distance > 1 && payload.size() + mtu > window())
+    {
+        return;
+    }
+    ++stats.data_received;
+    gaps_.insert(tsn);
+    while (gaps_.erase(received_ + 1))
+    {
+        ++received_;
+    }
+    if (flags & 4)
+    {
+        // Unordered channels are outside this profile.
+        if (auto it = channels_.find(id); it != channels_.end())
+        {
+            reset(*it->second);
+        }
+        else
+        {
+            reject("unordered SCTP DATA on unknown stream");
+        }
+        return;
+    }
+
+    // Reassembly is independent for each stream and SSN. With classic DATA,
+    // all fragments of a user message must occupy consecutive TSNs.
+    if (static_cast<std::uint16_t>(ssn - expected_[id]) >= 4096)
+    {
+        reject("SCTP stream sequence outside receive window");
+    }
+    auto [it, inserted] = partial_.try_emplace({id, ssn});
+    auto& message = it->second;
+    if (inserted)
+    {
+        message.ppid = ppid;
+    }
+    if (message.ppid != ppid || ((flags & 2) && message.first) || ((flags & 1) && message.last))
+    {
+        reject("conflicting SCTP fragments");
+    }
+    if (flags & 2)
+    {
+        message.first = tsn;
+    }
+    if (flags & 1)
+    {
+        message.last = tsn;
+    }
+    message.size += payload.size();
+    if (message.size > (ppid == 50 ? 131082 : receive_limit_))
+    {
+        reject("SCTP message exceeds limit");
+    }
+    message.pieces.emplace(tsn, copy(payload));
+    stats.received_bytes += payload.size();
+    ++fragments_;
+    // A new OPEN can overtake the response to our reciprocal reset. Keep
+    // these SSNs for the next generation until the old handle is retired.
+    if (auto current = channels_.find(id); current != channels_.end() && current->second->incoming_reset)
+    {
+        return;
+    }
+    assemble(id);
+}
+
+void sctp_engine::assemble(std::uint16_t id)
+{
+    for (;;)
+    {
+        auto next = partial_.find({id, expected_[id]});
+        if (next == partial_.end())
+        {
+            break;
+        }
+        auto& entry = next->second;
+        if (!entry.first || !entry.last)
+        {
+            break;
+        }
+        const auto count = *entry.last - *entry.first;
+        if (count >= 4096 || entry.pieces.size() > count + 1)
+        {
+            reject("invalid SCTP fragment range");
+        }
+        if (entry.pieces.size() != count + 1)
+        {
+            break;
+        }
+        buffer joined;
+        joined.reserve(entry.size);
+        for (std::uint32_t n = 0; n <= count; ++n)
+        {
+            auto piece = entry.pieces.find(*entry.first + n);
+            if (piece == entry.pieces.end())
+            {
+                reject("nonconsecutive SCTP fragments");
+            }
+            append(joined, piece->second);
+        }
+        const auto kind = entry.ppid;
+        fragments_ -= entry.pieces.size();
+        stats.received_bytes -= entry.size;
+        partial_.erase(next);
+        ++expected_[id];
+        deliver(id, kind, std::move(joined));
+    }
+}
+} // namespace pace::webrtc::detail

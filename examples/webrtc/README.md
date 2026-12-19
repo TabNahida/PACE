@@ -1,8 +1,10 @@
-# Local WebRTC ICE and DTLS check
+# Local WebRTC DataChannel check
 
 [中文](README.zh.md)
 
-Run a browser and PACE on the **same machine**. They exchange an offer and answer for one data section over a loopback WebSocket. The example closes once both sides complete ICE and mutual DTLS 1.2 authentication and PACE decrypts the browser’s SCTP INIT. It stops before establishing an SCTP association or opening a DataChannel.
+Run a browser and PACE on the **same machine**. They exchange an offer and answer for one data section over a loopback WebSocket. Each peer opens a reliable, ordered channel over SCTP and authenticated DTLS 1.2. The WebSocket closes before the data checks. Each channel carries UTF-8 text, empty text, empty binary and a 64 KiB binary message in both directions.
+
+PACE then closes its channel, reuses the stream ID and requests a file from the browser. Optionally select a local file up to 65536 bytes before starting, or let the page generate a 49153-byte sample. PACE processes the bytes in memory and returns the length and SHA-256 digest over the new channel. The browser compares both values and confirms the result.
 
 ## Run
 
@@ -27,7 +29,8 @@ Open the single-use URL printed by PACE. Choose **Browser offers** or **PACE off
 - `host/host mdns=1/1` means one privacy hostname was resolved. The signaling server only dials a host candidate matching the chosen local interface. A browser may also provide a numeric host directly.
 - `host/prflx` means an authenticated inbound ICE request revealed the peer address. This can work even when multicast is unavailable.
 - `DTLS verified role=active` means the browser offered and PACE initiated DTLS. When PACE offers, the browser initiates DTLS and PACE reports `role=passive`.
-- `SCTP INIT bytes=...` reports the size of the first SCTP packet decrypted by PACE. The page also requires the browser to report a connected state.
+- `DCEP opened` means each peer has opened a channel. The DTLS client uses even IDs and the server uses odd IDs.
+- `Bidirectional DataChannel passed` in the page and `DataChannel passed reopened=...` in PACE confirm both transfers and the file check on the reopened stream. The driver also calculates the digest independently.
 
 The [browser driver](../../tests/interop/webrtc_browser.py) serves this page on a random loopback port and checks both offer directions. It requires Python 3.10+ and Playwright. Install the browser dependencies in a test environment.
 

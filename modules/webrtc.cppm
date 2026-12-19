@@ -17,9 +17,11 @@ export namespace pace::webrtc
 {
 using ::pace::webrtc::candidate;
 using ::pace::webrtc::certificate_fingerprint;
+using ::pace::webrtc::channel_message;
 using ::pace::webrtc::check_pair;
 using ::pace::webrtc::connect;
 using ::pace::webrtc::credentials;
+using ::pace::webrtc::data_channel;
 using ::pace::webrtc::data_description;
 using ::pace::webrtc::dtls_client_hello;
 using ::pace::webrtc::dtls_session;
@@ -37,6 +39,8 @@ using ::pace::webrtc::receive_client_hello;
 using ::pace::webrtc::remote_candidates;
 using ::pace::webrtc::remote_session;
 using ::pace::webrtc::resolve_mdns;
+using ::pace::webrtc::sctp_association;
+using ::pace::webrtc::sctp_stats;
 using ::pace::webrtc::udp_session;
 } // namespace pace::webrtc
 #endif

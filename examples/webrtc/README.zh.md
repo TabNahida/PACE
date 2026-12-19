@@ -1,8 +1,10 @@
-# 本机 WebRTC ICE 和 DTLS 检查
+# 本机 WebRTC DataChannel 检查
 
 [English](README.md)
 
-在**同一台机器**上启动浏览器和 PACE，通过回环 WebSocket 交换单个数据媒体段的 offer 和 answer。示例在双方完成 ICE 和 DTLS 1.2 双向认证、PACE 解密浏览器的 SCTP INIT 后关闭。当前尚未建立 SCTP 关联或打开 DataChannel。
+在**同一台机器**上启动浏览器和 PACE，通过回环 WebSocket 交换单个数据媒体段的 offer 和 answer。双方完成 ICE 和 DTLS 1.2 双向认证后，在同一条 SCTP 关联上各开一条可靠有序通道。关闭 WebSocket 后，每条通道双向收发 UTF-8 文本、空文本、空二进制和 64 KiB 二进制消息。
+
+随后 PACE 关闭自己发起的通道，复用流 ID 重开，并向浏览器请求一份文件。开始前可选择不超过 65536 字节的本机文件。留空时页面会生成 49153 字节的随机样本。PACE 只在内存中处理文件，通过新通道返回长度和 SHA-256 摘要，由浏览器核对并回复确认。
 
 ## 运行
 
@@ -27,7 +29,8 @@ xmake run webrtc_signaling 192.168.1.20 8000
 - `host/host mdns=1/1` 表示成功解析了一个隐私主机名。示例只会主动连接与所选本机地址一致的 host 候选。浏览器也可能直接给出数字地址。
 - `host/prflx` 表示 PACE 从通过认证的入站 ICE 请求学到了对端地址。组播不可用时仍可能通过此路径连通。
 - `DTLS verified role=active` 表示浏览器发起 SDP 协商，PACE 主动握手。由 PACE 发起协商时，浏览器主动握手，PACE 显示 `role=passive`。
-- `SCTP INIT bytes=...` 表示 PACE 收到并解密了浏览器的首个 SCTP 数据报。页面还要求浏览器报告连接成功。
+- `DCEP opened` 表示双方各自打开了一条通道。DTLS 主动方使用偶数流 ID，被动方使用奇数流 ID。
+- 页面显示 `Bidirectional DataChannel passed` 且 PACE 输出 `DataChannel passed reopened=...`，表示双向传输和重开后的文件校验通过。自动化驱动还会独立计算摘要。
 
 [浏览器驱动](../../tests/interop/webrtc_browser.py)会在随机回环端口提供此页面并测试两个发起方向。需要 Python 3.10 以上和 Playwright。请在测试环境中安装浏览器依赖。
 

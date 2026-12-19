@@ -85,6 +85,7 @@ if has_config("tests") then
             add_files(test_file(name))
             if name == "webrtc" then
                 add_files(path.join(pace_root, "tests/webrtc/dtls_tests.cpp"))
+                add_files(path.join(pace_root, "tests/webrtc/sctp_tests.cpp"))
             end
             if name == "crypto" then
                 add_files(path.join(pace_root, "tests/crypto/primitives_tests.cpp"))

@@ -2380,6 +2380,10 @@
           "requires": null
         },
         {
+          "name": "pace::webrtc::channel_message",
+          "requires": null
+        },
+        {
           "name": "pace::webrtc::check_pair",
           "requires": null
         },
@@ -2389,6 +2393,10 @@
         },
         {
           "name": "pace::webrtc::credentials",
+          "requires": null
+        },
+        {
+          "name": "pace::webrtc::data_channel",
           "requires": null
         },
         {
@@ -2457,6 +2465,14 @@
         },
         {
           "name": "pace::webrtc::resolve_mdns",
+          "requires": null
+        },
+        {
+          "name": "pace::webrtc::sctp_association",
+          "requires": null
+        },
+        {
+          "name": "pace::webrtc::sctp_stats",
           "requires": null
         },
         {

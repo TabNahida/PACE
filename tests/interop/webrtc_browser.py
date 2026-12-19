@@ -1,5 +1,6 @@
-"""Local browser ICE and mutual DTLS test. No external signaling or STUN."""
+"""Local browser bidirectional DataChannel test. No external signaling or STUN."""
 import argparse
+import hashlib
 import ipaddress
 import os
 import re
@@ -41,6 +42,10 @@ def run(binary, address, port, browser, mode):
         if not url.startswith(f"http://127.0.0.1:{port}/#127.0.0.1:"):
             raise RuntimeError("unexpected signaling URL")
         page.goto(url)
+        sample = os.urandom(49153)
+        page.locator("#file").set_input_files({
+            "name": "check.bin", "mimeType": "application/octet-stream", "buffer": sample
+        })
         start = time.monotonic()
         page.locator("#" + mode).click()
         page.wait_for_function("() => document.body.dataset.result", timeout=35000)
@@ -55,9 +60,20 @@ def run(binary, address, port, browser, mode):
         result = peer.stdout.read()
         role = "active" if mode == "browser-offer" else "passive"
         if "Browser DTLS connected" not in log or "selected " not in result or (
-            f"DTLS verified role={role} SCTP INIT bytes=" not in result
+            f"DTLS verified role={role}" not in result
         ):
-            raise RuntimeError("missing nomination, mutual DTLS or authenticated SCTP INIT")
+            raise RuntimeError("missing nomination or mutual DTLS")
+        for label in ("pace", "browser"):
+            if not re.search(rf"Verified {label} id=\d+ binary=65536", log) or not re.search(
+                rf"verified {label} id=\d+ binary=65536", result
+            ):
+                raise RuntimeError(f"missing transfer on {label}")
+        if ("Signaling closed" not in log or "Bidirectional DataChannel passed" not in log
+                or "DataChannel passed reopened=" not in result):
+            raise RuntimeError("missing signaling shutdown or reopened channel")
+        digest = f"file bytes={len(sample)} sha256={hashlib.sha256(sample).hexdigest()}"
+        if digest not in log or digest not in result:
+            raise RuntimeError("browser, PACE and driver did not agree on file length and digest")
         requested = os.getenv("PACE_IO_BACKEND", "automatic")
         if requested != "automatic" and not result.startswith(requested + " selected "):
             raise RuntimeError(f"backend mismatch: {requested}, {result}")

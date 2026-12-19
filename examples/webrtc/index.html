@@ -2,7 +2,7 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>PACE DTLS check</title>
+<title>PACE DataChannel check</title>
 <style>
   :root { color-scheme: light dark; font: 17px/1.55 system-ui, sans-serif; }
   body { margin: 10vh auto; max-width: 38rem; padding: 0 1.5rem; }
@@ -14,9 +14,10 @@
   pre { font: .89rem/1.8 ui-monospace, monospace; white-space: pre-wrap; border-left: 3px solid #398c82; padding-left: 1rem; }
 </style>
 <small>PACE / WEBRTC</small>
-<h1>Check local ICE and DTLS</h1>
-<p>Choose which peer sends the offer. Both peers verify certificate fingerprints. PACE decrypts the first SCTP INIT.
-It does not open a data channel.</p>
+<h1>Check local WebRTC DataChannels</h1>
+<p>Choose which peer sends the offer. Each peer opens a channel. After signaling closes, both peers check text, empty messages and 64 KiB binary transfers, then reopen a channel and compare a file digest.</p>
+<p><label>Optional local file, up to 64 KiB<br><input id="file" type="file"></label><br>
+Leave blank to generate a sample. PACE checks the bytes in memory.</p>
 <button id="browser-offer">Browser offers</button>
 <button id="pace-offer">PACE offers</button>
 <pre id="events" role="log"></pre>
@@ -31,14 +32,23 @@ if (!/^127\.0\.0\.1:\d+\/ice\/[a-f0-9]{32}$/.test(signal)) {
 }
 async function start(mode) {
   disable();
+  const input = document.querySelector('#file');
+  input.disabled = true;
+  const file = input.files[0] ?? new File([crypto.getRandomValues(new Uint8Array(49153))], 'sample.bin');
+  if (file.size > 65536) {
+    log('Choose a file no larger than 65536 bytes and restart the check.');
+    document.body.dataset.result = 'failed';
+    return;
+  }
   const ws = new WebSocket('ws://' + signal);
   const pc = new RTCPeerConnection({iceServers: []});
   let verified = false, secure = false, connected = false, finished = false;
+  let ready = false, offline = false, reopened = false;
+  const checked = new Set();
   const done = () => {
-    if (finished || !connected || !verified || !secure) return;
+    if (finished || !connected || !verified || !secure || !offline || checked.size !== 2 || !reopened) return;
     finished = true;
-    ws.send('done');
-    log('ICE and DTLS verified');
+    log('Bidirectional DataChannel passed');
     document.body.dataset.result = 'passed';
   };
   const fail = error => {
@@ -49,6 +59,57 @@ async function start(mode) {
     pc.close();
     ws.close();
   };
+  function watch(channel) {
+    channel.binaryType = 'arraybuffer';
+    const name = channel.label;
+    let count = 0;
+    channel.onerror = () => fail('Channel error on ' + name);
+    let expected;
+    channel.onmessage = async ({data}) => {
+      try {
+        if (!channel.ordered || channel.protocol !== 'check') throw Error('Unexpected DCEP options');
+        if (name === 'reopened') {
+          if (!expected) {
+            if (data !== 'file' || checked.size !== 2) throw Error('Reopen mismatch');
+            log('Stream reopened ' + channel.id);
+            const bytes = await file.arrayBuffer();
+            const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+            expected = 'file bytes=' + bytes.byteLength + ' sha256=' +
+              Array.from(hash, n => n.toString(16).padStart(2, '0')).join('');
+            channel.send(bytes);
+            return;
+          }
+          if (data !== expected) throw Error('File digest mismatch');
+          log(data);
+          channel.send('confirmed');
+          reopened = true;
+          done();
+          return;
+        }
+        if (name !== 'browser' && name !== 'pace') throw Error('Unexpected label');
+        if (count === 0 && data !== 'PACE ✓') throw Error('Text mismatch');
+        if (count === 1 && data !== '') throw Error('Empty text mismatch');
+        if (count === 2 && (!(data instanceof ArrayBuffer) || data.byteLength)) throw Error('Empty binary mismatch');
+        if (count === 3) {
+          if (!(data instanceof ArrayBuffer) || data.byteLength !== 65536) throw Error('File length mismatch');
+          const bytes = new Uint8Array(data);
+          for (let i = 0; i < bytes.length; i++) {
+            if (bytes[i] !== ((i * 31 + 7) & 255)) throw Error('File mismatch at ' + i);
+            bytes[i] ^= 255;
+          }
+          channel.send('browser ✓');
+          channel.send('');
+          channel.send(new Uint8Array(0));
+          channel.send(bytes);
+          checked.add(name);
+          log('Verified ' + name + ' id=' + channel.id + ' binary=65536');
+        }
+        if (++count > 4) throw Error('Duplicate message');
+      } catch (e) { fail(e); }
+    };
+  }
+  pc.ondatachannel = ({channel}) => watch(channel);
+  watch(pc.createDataChannel('browser', {protocol: 'check'}));
   pc.oniceconnectionstatechange = () => {
     const state = pc.iceConnectionState;
     log('Browser ICE ' + state);
@@ -77,7 +138,6 @@ async function start(mode) {
     try {
       ws.send(mode);
       if (mode === 'browser-offer') {
-        pc.createDataChannel('ice-check');
         await sendLocal(await pc.createOffer());
       }
     } catch (e) { fail(e); }
@@ -91,13 +151,19 @@ async function start(mode) {
         if (type === 'offer') await sendLocal(await pc.createAnswer());
       } else {
         log(data);
+        if (data === 'DCEP opened') ready = true;
         if (data.startsWith('DTLS verified ')) { verified = true; done(); }
       }
     } catch (e) { fail(e); }
   };
   ws.onerror = () => fail('Signaling connection failed');
-  ws.onclose = () => { pc.close(); if (!finished) fail('Signaling ended early'); };
-  setTimeout(() => fail('ICE or DTLS timed out'), 30000);
+  ws.onclose = () => {
+    if (!ready) return fail('Signaling ended early');
+    offline = true;
+    log('Signaling closed');
+    done();
+  };
+  setTimeout(() => fail('DataChannel timed out'), 30000);
 }
 for (const b of buttons) b.onclick = () => start(b.id);
 </script>

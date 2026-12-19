@@ -25,6 +25,33 @@ task<std::string> text(pace::websocket::stream& ws)
     co_return std::get<std::string>(std::move(message->payload));
 }
 
+task<void> check_channel(rtc::data_channel channel)
+{
+    std::vector<std::byte> file(65536);
+    for (std::size_t i = 0; i < file.size(); ++i)
+    {
+        file[i] = std::byte(i * 31 + 7);
+    }
+    co_await channel.send_text("PACE ✓");
+    co_await channel.send_text("");
+    co_await channel.send_binary({});
+    co_await channel.send_binary(file);
+    for (auto& b : file)
+    {
+        b ^= std::byte{0xff};
+    }
+    const std::array<rtc::channel_message, 4>
+        expected{std::string("browser ✓"), std::string{}, std::vector<std::byte>{}, std::move(file)};
+    for (const auto& item : expected)
+    {
+        if (co_await channel.receive() != item)
+        {
+            throw std::runtime_error("DataChannel message mismatch");
+        }
+    }
+    std::cout << "verified " << channel.label() << " id=" << channel.id() << " binary=65536" << std::endl;
+}
+
 task<void> exchange(pace::websocket::stream& ws, std::string address)
 {
     const auto mode = co_await text(ws);
@@ -120,27 +147,61 @@ task<void> exchange(pace::websocket::stream& ws, std::string address)
         {
             auto run = tasks.spawn(session.run());
             auto secure = co_await rtc::open_dtls(session, identity, data, peer, 10s);
-            // Both WebRTC SCTP endpoints initiate. Observe the authenticated
-            // first chunk without implementing an SCTP association in the demo.
-            auto packet = co_await pace::with_deadline(pace::deadline::after(8s), secure.receive());
-            if (!packet || packet->size() < 32 || (*packet)[12] != std::byte{1})
-            {
-                throw std::runtime_error("expected encrypted SCTP INIT");
-            }
-            const auto status = std::string("DTLS verified role=") + (secure.active() ? "active" : "passive")
-                                + " SCTP INIT bytes=" + std::to_string(packet->size());
+            const auto status = std::string("DTLS verified role=") + (secure.active() ? "active" : "passive");
             std::cout << status << std::endl;
             co_await ws.send_text(status);
-            if (co_await text(ws) != "done")
-            {
-                throw std::runtime_error("browser did not confirm DTLS");
-            }
+            rtc::sctp_association association(secure, data, peer);
+            co_await pace::with_task_group(
+                [&](pace::task_group& channels) -> task<void>
+                {
+                    auto pump = channels.spawn(association.run());
+                    auto outgoing = co_await association.open("pace", "check");
+                    auto incoming = co_await association.accept();
+                    if (!incoming || incoming->label() != "browser" || incoming->protocol() != "check"
+                        || outgoing.id() % 2 != (secure.active() ? 0 : 1) || incoming->id() % 2 == outgoing.id() % 2)
+                    {
+                        throw std::runtime_error("unexpected DCEP stream");
+                    }
+                    std::cout << "DCEP opened" << std::endl;
+                    co_await ws.send_text("DCEP opened");
+                    (void)co_await ws.close_gracefully(1000, "DataChannels ready", 1s);
+                    auto other = channels.spawn(check_channel(*incoming));
+                    co_await check_channel(outgoing);
+                    co_await std::move(other);
+                    co_await outgoing.close();
+                    auto again = co_await association.open("reopened", "check");
+                    co_await again.send_text("file");
+                    auto message = co_await again.receive();
+                    if (!message || !std::holds_alternative<std::vector<std::byte>>(*message))
+                    {
+                        throw std::runtime_error("expected a binary file");
+                    }
+                    const auto& file = std::get<std::vector<std::byte>>(*message);
+                    std::string digest = "file bytes=" + std::to_string(file.size()) + " sha256=";
+                    constexpr std::string_view hex = "0123456789abcdef";
+                    for (auto byte : pace::crypto::digest(pace::crypto::hash::sha256, file))
+                    {
+                        const auto n = std::to_integer<unsigned>(byte);
+                        digest += hex[n >> 4];
+                        digest += hex[n & 15];
+                    }
+                    std::cout << digest << std::endl;
+                    co_await again.send_text(digest);
+                    if (co_await again.receive() != rtc::channel_message(std::string("confirmed")))
+                    {
+                        throw std::runtime_error("reopened channel failed");
+                    }
+                    std::cout << "DataChannel passed reopened=" << again.id()
+                              << " retransmissions=" << association.stats().retransmissions << std::endl;
+                    association.stop();
+                    co_await std::move(pump);
+                }
+            );
             co_await secure.close();
             session.close();
             co_await std::move(run);
         }
     );
-    (void)co_await ws.close_gracefully(1000, "DTLS checked", 1s);
 }
 
 task<void> serve(std::string address, std::uint16_t http_port)

@@ -8,6 +8,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <variant>
 #include <vector>
 
 namespace pace::webrtc
@@ -123,6 +124,67 @@ private:
     data_description peer,
     std::chrono::milliseconds timeout = std::chrono::seconds(10)
 );
+
+namespace detail
+{
+struct association_state;
+struct channel_state;
+} // namespace detail
+
+using channel_message = std::variant<std::string, std::vector<std::byte>>;
+
+struct sctp_stats
+{
+    std::uint64_t data_sent = 0, data_received = 0, retransmissions = 0;
+    std::size_t buffered_bytes = 0, received_bytes = 0, open_channels = 0;
+};
+
+/// One reliable, ordered, in-band negotiated stream pair. Keep the handle
+/// alive during operations. Send borrows the input until queued and waits
+/// for space. The association owns retransmission after send returns.
+class data_channel
+{
+public:
+    [[nodiscard]] std::uint16_t id() const noexcept;
+    [[nodiscard]] std::string_view label() const noexcept;
+    [[nodiscard]] std::string_view protocol() const noexcept;
+    [[nodiscard]] task<void> send_text(std::string_view text);
+    [[nodiscard]] task<void> send_binary(std::span<const std::byte> bytes);
+    /// Drains queued messages before returning nullopt on closure.
+    [[nodiscard]] task<std::optional<channel_message>> receive();
+    /// Wait for a two-way stream reset. Other streams remain usable.
+    [[nodiscard]] task<void> close();
+
+private:
+    friend class sctp_association;
+    data_channel(std::shared_ptr<detail::association_state>, std::shared_ptr<detail::channel_state>);
+    std::shared_ptr<detail::association_state> owner_;
+    std::shared_ptr<detail::channel_state> stream_;
+};
+
+/// One SCTP association per authenticated DTLS connection. Spawn run() once
+/// in a task group on the owning context. The association and the borrowed
+/// DTLS session must outlive run(). Do not mix with direct DTLS I/O.
+class sctp_association
+{
+public:
+    sctp_association(dtls_session& transport, const data_description& local, const data_description& peer);
+    ~sctp_association();
+    sctp_association(const sctp_association&) = delete;
+    sctp_association& operator=(const sctp_association&) = delete;
+
+    [[nodiscard]] task<void> run();
+    /// Wait for association establishment and the peer's DCEP acknowledgement.
+    [[nodiscard]] task<data_channel> open(std::string label, std::string protocol = {});
+    [[nodiscard]] task<std::optional<data_channel>> accept();
+    [[nodiscard]] std::size_t max_send_size() const noexcept;
+    [[nodiscard]] sctp_stats stats() const noexcept;
+    /// Stop the pump and discard unsent data. Close channels first to drain.
+    void stop() noexcept;
+
+private:
+    std::shared_ptr<detail::association_state> state_;
+};
 
 /// Single remote ICE generation. Accepts trickle before SDP, with at most 64 distinct UDP candidates.
 /// Use on the owning context. Parsing never resolves or connects to an address.
