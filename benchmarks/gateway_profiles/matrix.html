@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PACE 1.3.0 · Linux HTTP/1.1 反向代理</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --muted: color-mix(in srgb, CanvasText 68%, Canvas);
+    --rule: color-mix(in srgb, CanvasText 16%, Canvas);
+    --track: color-mix(in srgb, CanvasText 7%, Canvas);
+    --epoll: light-dark(#225bac, #78b8ff);
+    --uring: light-dark(#006f63, #4fd7bb);
+    --peer: light-dark(#6f538c, #cfadf8);
+    --library: light-dark(#59646e, #a5b2be);
+  }
+  * { box-sizing: border-box }
+  body { margin: 0; font: 15px/1.5 system-ui, sans-serif; font-variant-numeric: tabular-nums }
+  main { width: min(100% - 32px, 980px); margin: 4vw auto }
+  h1 { font-size: clamp(22px, 3.2vw, 34px); margin: 4px 0; letter-spacing: -.025em }
+  small, .muted { font-size: 13px; color: var(--muted) }
+  header small { color: var(--uring); font-weight: 650; letter-spacing: .07em }
+  form { display: flex; flex-wrap: wrap; gap: 12px; margin: 26px 0 14px }
+  label { flex: 1 1 110px; font-size: 13px; color: var(--muted) }
+  label:first-child { flex-basis: 190px; flex-grow: 1.4 }
+  select { display: block; width: 100%; margin-top: 5px; min-height: 44px; font: 500 16px system-ui;
+           padding: 4px 10px; color: CanvasText; background: Canvas; border: 1px solid var(--rule); border-radius: 6px }
+  article { display: grid; grid-template-columns: 1fr 1.7fr 1.35fr; align-items: center;
+            column-gap: 4%; padding: 14px 0; border-top: 1px solid var(--rule) }
+  .head { font-size: 13px; color: var(--muted); border: 0; padding: 4px 0 10px }
+  .name { font-weight: 600; font-size: 15px; overflow-wrap: anywhere }
+  .value { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 8px; justify-content: space-between }
+  strong { font-size: 19px; font-weight: 580 }
+  .axis { position: relative; height: 4px; background: var(--track); margin: 9px 6px 5px 0 }
+  .range { position: absolute; height: 100%; background: var(--ink); opacity: .58 }
+  .point { position: absolute; width: 12px; height: 12px; border-radius: 50%; top: 50%;
+           transform: translate(-50%, -50%); background: var(--ink) }
+  .mobile { display: none }
+  #note { min-height: 1.6em; margin: 0 0 18px; line-height: 1.65 }
+  #chart { border-bottom: 1px solid var(--rule); margin-bottom: 15px }
+  p { margin: 8px 0 }
+  details { margin: 22px 0 }
+  summary { font-weight: 580; padding: 10px 0; cursor: pointer }
+  .scroll { overflow: auto }
+  table { width: 100%; border-collapse: collapse; text-align: right; font-size: 14px; white-space: nowrap }
+  th, td { padding: 10px 8px; border-bottom: 1px solid var(--rule); font-weight: 400 }
+  th { color: var(--muted) }
+  th:first-child, td:first-child { padding-left: 0; text-align: left }
+  @media(max-width: 760px) {
+    article { grid-template-columns: 1fr 1fr; gap: 6px 18px }
+    .head { display: none }
+    .name { grid-column: 1/-1 }
+    .mobile { display: block; color: var(--muted); font-size: 12px }
+    .value { display: grid }
+    label, label:first-child { flex: 1 1 calc(50% - 8px); min-width: 0 }
+    select { padding: 4px }
+    .value small { font-size: 12px }
+  }
+  @media(max-width: 365px) {
+    .value small { font-size: 11px }
+    select { font-size: 15px }
+    main { width: calc(100% - 24px) }
+  }
+</style>
+<main>
+  <header>
+    <small>PACE 1.3.0 · LINUX ARM64</small>
+    <h1>HTTP/1.1 反向代理实测</h1>
+    <div class="muted">双源站轮询 · 长连接 · 无缓存 · 每组 5 轮，每轮 30 秒</div>
+  </header>
+  <form id="filters">
+    <label>场景<select id="mode">
+      <option value="proxy_site">Host 选站</option>
+      <option value="proxy_fixed">固定路由</option>
+      <option value="scheduled">固定到达率</option>
+      <option value="buffering">nginx 缓冲</option>
+    </select></label>
+    <label>前端 worker<select id="workers"><option>1</option><option selected>4</option></select></label>
+    <label>连接数<select id="connections"><option>32</option><option>256</option></select></label>
+    <label>响应正文<select id="size">
+      <option value="64">64 B</option><option value="4096" selected>4 KiB</option><option value="65536">64 KiB</option>
+    </select></label>
+  </form>
+  <div id="note" aria-live="polite"></div>
+  <article class="head"><span>前端</span><span>吞吐量 · 请求/秒 ↑</span><span>p99 延迟 · µs ↓</span></article>
+  <section id="chart" aria-label="吞吐与延迟对照"></section>
+  <p class="muted">圆点为五轮中位数，线段为最小值至最大值。两列各用独立的零起点刻度，同列各行刻度一致。</p>
+  <p class="muted" id="headroom"></p>
+  <details>
+    <summary>延迟分布、CPU、内存与连接复用</summary>
+    <div class="scroll">
+      <table>
+        <thead><tr><th>前端</th><th>p50 µs</th><th>p95 µs</th><th>p99 µs</th><th>CPU µs/请求</th>
+          <th>RSS MiB</th><th>上游复用 %</th></tr></thead>
+        <tbody id="metrics"></tbody>
+      </table>
+    </div>
+    <p class="muted">CPU 为前端处理每个请求的平均 CPU 时间，RSS 为各进程内存高水位之和，可能重复统计共享页。连接复用率含预热。各列均取五轮中位数。</p>
+  </details>
+</main>
+<script type="application/json" id="measurements">{{MEASUREMENTS}}</script>
+<script>
+  const el = id => document.getElementById(id);
+  const input = JSON.parse(el('measurements').textContent);
+  const names = {
+    'paced-epoll': 'paced · epoll', 'paced-io_uring': 'paced · io_uring',
+    'epoll': 'http1::app · epoll', 'io_uring': 'http1::app · io_uring',
+    'nginx': 'nginx', 'nginx-stream': 'nginx · 关闭缓冲', 'pingora': 'Pingora',
+    'app-epoll': 'http::app · epoll', 'app-io_uring': 'http::app · io_uring'
+  };
+  const number = n => Math.round(n).toLocaleString('en-US');
+  const delta = (x, y) => ((x / y - 1) * 100).toLocaleString('en-US', {
+    signDisplay: 'exceptZero', minimumFractionDigits: 1, maximumFractionDigits: 1
+  }) + '%';
+  function metric(label, value, low, high, scale) {
+    const pos = n => (100 * n / scale) + '%';
+    return '<div><span class="mobile">' + label + '</span><div class="value"><strong>' + number(value) +
+      '</strong><small>' + number(low) + '–' + number(high) + '</small></div>' +
+      '<div class="axis" aria-hidden="true"><i class="range" style="left:' + pos(low) + ';width:' + pos(high - low) +
+      '"></i><i class="point" style="left:' + pos(value) + '"></i></div></div>';
+  }
+  function update() {
+    const mode = el('mode').value;
+    const sizes = el('size'), conns = el('connections');
+    sizes.disabled = conns.disabled = mode === 'scheduled' || mode === 'buffering';
+    if (sizes.disabled) {
+      sizes.value = mode === 'scheduled' ? '4096' : '65536';
+      conns.value = '32';
+    }
+    const group = input.find(g => g.mode === mode && g.workers === +el('workers').value &&
+      g.size === +sizes.value && g.connections === +conns.value);
+    const data = group.series;
+    const rows = Object.values(data);
+    const ceiling = key => Math.max(...rows.map(r => r[key]));
+    const maxRate = ceiling('max'), maxLatency = Math.max(ceiling('p99max'), 1);
+    const epoll = data['paced-epoll'] || data.epoll;
+    const uring = data['paced-io_uring'] || data.io_uring;
+    const scope = mode === 'proxy_fixed' ? '固定路由使用 http1::app。' :
+      mode === 'scheduled' ? '每秒计划 ' + number(group.rate) + ' 个请求，延迟含调度等待。' :
+      mode === 'buffering' ? '两组 nginx 使用相同的 64 KiB 正文，分别开启和关闭响应缓冲。' : '按 localhost 和路径前缀 / 转发。';
+    el('note').textContent = scope + (epoll ? '相对 epoll，io_uring 的吞吐量变化为 ' +
+        delta(uring.rps, epoll.rps) + '，p99 变化为 ' + delta(uring.p99, epoll.p99) + '。' : '');
+    const limit = Math.max(ceiling('origin'), ceiling('load')) >= 90;
+    el('headroom').textContent = '最高 CPU 利用率为源站 ' + ceiling('origin').toFixed(1) +
+      '%、压测端 ' + ceiling('load').toFixed(1) + '%。' + (limit ? '有一端超过或达到 90%，比较时需考虑其影响。' : '');
+    let chart = '', table = '';
+    for (const [id, name] of Object.entries(names)) {
+      const row = data[id];
+      if (!row) continue;
+      const color = id.startsWith('app-') ? 'library' : id.endsWith('epoll') ? 'epoll' :
+        id.endsWith('io_uring') ? 'uring' : 'peer';
+      const label = id === 'nginx' && mode === 'buffering' ? 'nginx · 开启缓冲' : name;
+      chart += '<article style="--ink:var(--' + color + ')"><span class="name">' + label + '</span>' +
+        metric('请求/秒 ↑', row.rps, row.min, row.max, maxRate) +
+        metric('p99 µs ↓', row.p99, row.p99min, row.p99max, maxLatency) + '</article>';
+      table += '<tr><td>' + [label, number(row.p50), number(row.p95), number(row.p99),
+        row.cpu.toFixed(2), row.rss.toFixed(2), row.reuse.toFixed(5)].join('</td><td>') + '</td></tr>';
+    }
+    el('chart').innerHTML = chart;
+    el('metrics').innerHTML = table;
+  }
+  el('filters').addEventListener('change', update);
+  update();
+</script>
+</html>

@@ -3,12 +3,16 @@
 import importlib.util
 import copy
 import contextlib
+import http.server
 import io
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 from types import SimpleNamespace
 import unittest
 from unittest import mock
@@ -32,6 +36,15 @@ with mock.patch.object(sys, "path", [str(RUNNER_PATH.parent), *sys.path]):
 
 
 class GatewaySourceRevisionTests(unittest.TestCase):
+    def test_root_build_file_is_included_alongside_module_rules(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            (root / "xmake").mkdir()
+            (root / "xmake/options.lua").write_text("options")
+            (root / "xmake.lua").write_text("project")
+            self.assertEqual(GATEWAY.source_hashes(root), {
+                name: GATEWAY.digest(root / name) for name in ("xmake.lua", "xmake/options.lua")})
+
     def test_records_the_commit_at_the_requested_root(self):
         root = Path("/checkout").resolve()
         with mock.patch.object(GATEWAY.subprocess, "check_output", side_effect=[str(root) + "\n", "abcd\n"]) as git:
@@ -227,6 +240,50 @@ class GatewayCpuAffinityTests(unittest.TestCase):
 
 @unittest.skipIf(sys.platform == "win32", "gateway load uses POSIX pipe readiness")
 class GatewayMeasurementBarrierTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "linux" and shutil.which("c++"), "requires the Linux epoll load client")
+    def test_fixed_rate_waits_for_the_last_slot_before_signaling_completion(self):
+        class Origin(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Length", "1")
+                self.end_headers()
+                self.wfile.write(b"x")
+
+            def log_message(self, *args):
+                pass
+
+        with tempfile.TemporaryDirectory() as tmp, http.server.ThreadingHTTPServer(("127.0.0.1", 0), Origin) as origin:
+            client = Path(tmp) / "load"
+            source = RUNNER_PATH.parents[1] / "benchmarks/http_load.cpp"
+            subprocess.run(["c++", "-std=c++20", "-pthread", source, "-o", client], check=True, timeout=60)
+            thread = threading.Thread(target=origin.serve_forever, args=(.02,), daemon=True)
+            thread.start()
+            try:
+                command = [client, str(origin.server_port), "1", "1", "1", "1", "--measurement-barriers", "1", "1"]
+                with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE, text=True) as load:
+                    try:
+                        GATEWAY.wait_load_barrier(load, "READY", 5)
+                        start = time.monotonic()
+                        load.stdin.write("G")
+                        load.stdin.flush()
+                        GATEWAY.wait_load_barrier(load, "MEASURED", 5)
+                        wall = time.monotonic() - start
+                        stdout, error = load.communicate("F", timeout=5)
+                    finally:
+                        if load.poll() is None:
+                            load.kill()
+                    self.assertEqual(load.returncode, 0, error)
+                    data = json.loads(stdout)
+                    self.assertEqual(data["completed_requests"], 1)
+                    self.assertGreaterEqual(wall, 1)
+                    self.assertLessEqual(data["elapsed_seconds"], wall + .001)
+            finally:
+                origin.shutdown()
+                thread.join()
+
     def test_frontend_is_sampled_before_the_load_generator_can_tear_down(self):
         client = """
 import sys

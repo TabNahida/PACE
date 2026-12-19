@@ -1,0 +1,150 @@
+#!/usr/bin/env python3
+"""Check and render the separate Linux gateway feature trials."""
+import argparse
+from collections import defaultdict
+import gzip
+import json
+import math
+from pathlib import Path
+import re
+from statistics import median
+
+from report_paced_matrix import RESULTS, pack, require
+from run_paced_profiles import PROFILES, backend_list, check_counts, sequence
+
+
+def validate_trial(row, job, seconds):
+    name, backend, workers, index = job
+    require((row["profile"], row["frontend"], row["workers"], row["trial"]) == job,
+            "missing, duplicate or out-of-order trial")
+    config = PROFILES[name]
+    require(row["settings"] == config and row["validated"] is True and row["errors"] == 0,
+            "wrong settings or failed trial")
+    require(math.isfinite(row["elapsed"]) and row["elapsed"] >= seconds, "trial too short")
+    dials = config["connections"]
+    expected = dials * config["streams"] * seconds * 1000 // config["period_ms"]
+    require(row["dials"] == 4 * dials and row["completed"] == 4 * expected, "unexpected reconnection or load")
+    require(len(row["clients"]) == 4, "missing load process")
+    for client in row["clients"]:
+        require(client["completed"] == expected and client["dials"] == dials and
+                seconds <= client["seconds"] <= row["elapsed"] + .001, "incorrect client counters")
+    prev = 0
+    for key in ("p50", "p95", "p99"):
+        measured, scheduled = row["service_us"][key], row["scheduled_us"][key]
+        require(0 < measured <= scheduled and prev <= scheduled and math.isfinite(scheduled), "incorrect latency")
+        prev = scheduled
+    timings = row["service_us"]
+    require(timings["p50"] <= timings["p95"] <= timings["p99"], "unordered service percentiles")
+    rate = check_counts(name, config, row["completed"], row["origin_warmup"], row["origin_totals"])
+    require(row["proxy_hit_rate"] == rate, "incorrect cache hit fraction")
+    expected_roles = {"frontend", "client0", "client1", "client2", "client3"}
+    if not name.startswith("static"):
+        expected_roles.update(("origin0", "origin1"))
+    require(set(row["usage"]) == expected_roles, "missing resource counters")
+    for role, item in row["usage"].items():
+        minimum = workers + 1 if role == "frontend" and backend == "nginx" else 1
+        require(item["processes"] >= minimum and 0 <= item["cpu_seconds"] <= row["elapsed"] * 4 + .1 and
+                item["peak_rss_bytes"] > 0, "invalid resource counters")
+    if backend in ("epoll", "io_uring"):
+        descriptors = row["descriptors"]
+        require(descriptors[backend + "_fds"] == workers and sum(descriptors.values()) == workers,
+                "unexpected I/O backend")
+    else:
+        require(row["descriptors"] is None, "unexpected PACE descriptor counts")
+
+
+def validate(data):
+    plan = data["plan"]
+    require(plan["local"] is False and plan["seconds"] == 30 and plan["repeats"] == 5 and
+            plan["workers"] == [1, 4] and plan["profiles"] == list(PROFILES), "incomplete Linux plan")
+    require(plan["affinity"] == {"frontend": [0, 1, 2, 3], "clients": [8, 9, 10, 11],
+                                 "origins": [[4, 5], [6, 7]]}, "incorrect affinity")
+    require(plan["platform"].startswith("Linux") and plan["go_version"].startswith("go") and
+            plan["clock_ticks_per_second"] > 0, "incomplete runtime metadata")
+    require(all(re.fullmatch("[a-f0-9]{64}", plan["sha256"][name])
+                for name in ("paced", "nginx", "pingora", "traffic", "runner", "load_source", "shared")),
+            "missing binary or source hashes")
+    require({"http1", "tls", "http2", "io_uring"} <= set(plan["paced"]["features"]), "missing PACE features")
+    jobs = list(sequence(plan["profiles"], plan["workers"], plan["repeats"], False))
+    require(len(data["trials"]) == len(jobs), "wrong trial count")
+    for job, row in zip(jobs, data["trials"]):
+        validate_trial(row, job, plan["seconds"])
+
+
+def upstream(rows):
+    new = forwarded = 0
+    for row in rows:
+        for start, end in zip(row["origin_warmup"], row["origin_totals"]):
+            new += end["connections"] - start["connections"]
+            forwarded += end["requests"] - start["requests"]
+    percent = f"{100 * (1 - new / forwarded):.4f}" if forwarded else "—"
+    if rows[0]["proxy_hit_rate"] is None:
+        return percent, "—"
+    return percent, f"{100 * (1 - forwarded / sum(r['completed'] for r in rows)):.4f}"
+
+
+def render(data):
+    validate(data)
+    groups = defaultdict(list)
+    total = 0
+    for row in data["trials"]:
+        groups[row["profile"], row["workers"], row["frontend"]].append(row)
+        total += row["completed"]
+    plan = data["plan"]
+    lines = ["# Controlled-load feature trials", "",
+             f"{len(data['trials'])} trials completed {total:,} verified requests with zero errors and no "
+             "client reconnections. Each row gives medians over five 30 s trials. Range is the minimum and "
+             "maximum completed requests per elapsed second. Compare cost and latency at the offered rate. "
+             "These rates do not estimate capacity.", "",
+             "Service time starts when a client dispatches a request and ends after it checks the entire response. "
+             "Scheduled p99 also includes late dispatch. Reuse and proxy hit percentages pool the measured "
+             "origin counts after warmup. A dash means the metric does not apply or no request reached an origin. "
+             "RSS adds process high-water marks. The CPU accounting tick is "
+             f"{1000 / plan['clock_ticks_per_second']:g} ms, which limits precision at low rates. "
+             "See [setup and limitations](README.md)."]
+    for name, config in PROFILES.items():
+        count = 4 * config["connections"]
+        offered = 1000 * count * config["streams"] / config["period_ms"]
+        lines.extend(["", f"## `{name}`, {count} connections, {offered:g} scheduled requests/s", "",
+                      "| Workers | Front end | Req/s | Range | p50 µs | p95 µs | p99 µs | Scheduled p99 µs | "
+                      "CPU µs/req | RSS MiB | Reuse % | Proxy hit % |",
+                      "|--:|:--|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|"])
+        for workers in plan["workers"]:
+            for backend in backend_list(name):
+                rows = groups[name, workers, backend]
+                rps = [r["completed"] / r["elapsed"] for r in rows]
+                service = [median(r["service_us"][k] for r in rows) for k in ("p50", "p95", "p99")]
+                tail = median(r["scheduled_us"]["p99"] for r in rows)
+                cpu = median(r["usage"]["frontend"]["cpu_seconds"] * 1e6 / r["completed"] for r in rows)
+                rss = median(r["usage"]["frontend"]["peak_rss_bytes"] for r in rows) / 2**20
+                reuse, hits = upstream(rows)
+                lines.append(f"| {workers} | `{backend}` | {median(rps):,.1f} | {min(rps):,.1f}–{max(rps):,.1f} | "
+                             f"{service[0]:,} | {service[1]:,} | {service[2]:,} | {tail:,} | {cpu:.2f} | "
+                             f"{rss:.2f} | {reuse} | {hits} |")
+    return "\n".join(lines) + "\n"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--source", type=Path, help="File from run_paced_profiles.py")
+    mode.add_argument("--check", action="store_true")
+    parser.add_argument("--output", type=Path, default=RESULTS)
+    args = parser.parse_args()
+    archive = args.output / "profiles.json.gz"
+    table = args.output / "profiles.md"
+    data = json.loads(args.source.read_bytes() if args.source else gzip.decompress(archive.read_bytes()))
+    text = render(data)
+    if args.check:
+        if text != table.read_text(encoding="utf-8"):
+            raise SystemExit("profiles.md is stale")
+    else:
+        args.output.mkdir(parents=True, exist_ok=True)
+        if args.source:
+            archive.write_bytes(pack(data))
+        table.write_text(text, encoding="utf-8")
+    print(text.splitlines()[2])
+
+
+if __name__ == "__main__":
+    main()

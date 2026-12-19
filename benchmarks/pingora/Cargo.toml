@@ -4,6 +4,9 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 
+[features]
+tls = ["pingora/rustls"]
+
 [dependencies]
 pingora = { version = "=0.9.1", default-features = false, features = ["proxy"] }
 async-trait = "0.1"

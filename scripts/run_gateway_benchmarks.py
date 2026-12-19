@@ -158,9 +158,12 @@ def digest(path):
 
 
 def source_hashes(source):
-    return {path.relative_to(source).as_posix(): digest(path)
-            for root in ("src", "include", "benchmarks", "xmake", "apps") for path in sorted((source / root).rglob("*"))
-            if path.suffix in (".cpp", ".hpp", ".lua", ".rs", ".toml", ".lock") and "target" not in path.parts}
+    paths = {path.relative_to(source).as_posix(): digest(path)
+             for root in ("src", "include", "benchmarks", "xmake", "apps") for path in sorted((source / root).rglob("*"))
+             if path.suffix in (".cpp", ".hpp", ".lua", ".rs", ".toml", ".lock") and "target" not in path.parts}
+    if (source / "xmake.lua").is_file():
+        paths["xmake.lua"] = digest(source / "xmake.lua")
+    return paths
 
 
 def validate_worker_backends(line, requested, workers, legacy=False):

@@ -21,6 +21,12 @@ measure() {
         --scenarios "$scenario" --backends "$peers" "$@"
 }
 
+# Short controls to check client and origin CPU headroom before the long trials.
+for bytes in 4096 64 65536; do
+    measure proxy_site --workers 4 --connections 256 --bytes "$bytes" --seconds 3 --repeats 1 \
+        --backends paced-epoll,paced-io_uring,nginx --output "$out/headroom4-$bytes.json"
+done
+
 for bytes in 4096 64 65536; do
     for connections in 32 256; do
         for scenario in proxy_site proxy_fixed; do

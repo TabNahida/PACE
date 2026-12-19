@@ -180,7 +180,12 @@ each asynchronous write is outstanding, preserving that buffer until completion;
 PACE and Asio likewise await each write before reading again. Library-internal
 allocation and scheduling strategies remain part of the comparison.
 
-## HTTP gateway versus nginx
+## HTTP gateway, paced, nginx and Pingora
+
+The [1.3.0 Linux measurement guide](gateway_profiles/README.md) covers the four-client HTTP/1.1
+matrix, the equivalent hand-written app, the pinned Pingora proxy, automatic paired rechecks
+and the TLS, HTTP/2, upload, slow-reader, idle and cache profiles. It also explains how to
+rebuild the tables and the offline comparison from individual trials.
 
 [Gateway results and reproduction](../docs/performance/http-gateway.md) cover directory mounts, static caching, two-upstream proxies and response caching with 1/4 workers. `run_gateway_benchmarks.py` uses an independent Linux epoll client and preserves all trials; `plot_gateway_benchmarks.py` renders the complete throughput chart. `--baseline /path/to/alternate-pace --backends baseline,epoll` supports controlled PACE A/B experiments.
 

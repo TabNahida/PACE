@@ -4,11 +4,13 @@
 #include <array>
 #include <charconv>
 #include <chrono>
+#include <cstdint>
 #include <cstring>
 #include <deque>
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <fcntl.h>
@@ -353,10 +355,14 @@ int main(int argc, char** argv)
                     }
                 }
             }
-            return std::max(
-                scheduled ? static_cast<double>(seconds) : 0.0,
-                std::chrono::duration<double>(timer::now() - started).count()
-            );
+            if (scheduled)
+            {
+                // Arrival zero is due immediately. A fast final response can
+                // precede the end of the last slot, especially at low rates.
+                // Keep the cohort and its CPU measurement open for that slot.
+                std::this_thread::sleep_until(stop);
+            }
+            return std::chrono::duration<double>(timer::now() - started).count();
         };
         phase(warmup, false);
         bool end_barrier = false;
