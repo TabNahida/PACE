@@ -217,6 +217,17 @@ struct pair_check
     std::optional<candidate> mapped;
     bool inbound = false, nominated = false, nominating = false;
     deadline::clock::time_point confirmed{};
+    std::string superseded{};
+
+    bool accepts(const detail::binding& response) const
+    {
+        if (tx.attempts && response.transaction == tx.id)
+        {
+            return true;
+        }
+        // A late success can still validate this path, but cannot answer a nomination.
+        return !superseded.empty() && response.transaction == superseded && !response.mapped.empty();
+    }
 };
 
 // Both readers run on the same context. Share pacing, role and the single
@@ -347,6 +358,7 @@ struct checklist
         for (auto& pair : pairs)
         {
             pair.tx = transaction{};
+            pair.superseded.clear();
             pair.nominated = pair.nominating = false;
             pair.mapped.reset();
         }
@@ -392,6 +404,13 @@ struct checklist
             );
             pair = &pairs.back();
         }
+        if (!pair->inbound && !pair->mapped && pair->tx.attempts)
+        {
+            // RFC 8445 §7.3.1.4. The first request may have preceded the peer's NAT mapping.
+            // Trigger a fresh, paced check now. Duplicates must not keep resetting its backoff.
+            pair->superseded = std::move(pair->tx.id);
+            pair->tx = transaction{};
+        }
         pair->inbound = true;
         pair->nominated |= message.nominate;
     }
@@ -407,6 +426,7 @@ struct checklist
             pair.nominated = true;
         }
         pair.confirmed = deadline::clock::now();
+        pair.superseded.clear();
         pair.tx.id.clear();
         pair.tx.next = deadline{};
     }
@@ -622,7 +642,7 @@ task<selection> run_checks(
                 checks.incoming(data->sender, *message, select);
             }
         }
-        else if (pair && pair->tx.attempts && message->transaction == pair->tx.id)
+        else if (pair && pair->accepts(*message))
         {
             if (message->forbidden)
             {

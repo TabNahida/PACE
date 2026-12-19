@@ -1,4 +1,4 @@
-<!-- source-hash: a9a4bf6aa893 -->
+<!-- source-hash: 25a1a6730410 -->
 # 点对点连接
 
 [English](README.md) · [参考](../README.zh.md)
@@ -42,6 +42,11 @@
 5. 重启 ICE 时，**双方**都用新套接字和全新凭据收集候选。先完成新会话提名，再调用
    `co_await session.restart(std::move(next))`。保持同一上下文和最终角色，无需再启动驱动任务。
    切换后重新获取 `pair()`。`matches_generation` 可检查双方凭据。
+
+如果首次探测发出时对端还没有建立 NAT 映射，探测报文可能丢失。在原事务仍等待应答时，首次收到对端经认证的检查，
+PACE 会在下一个可发送时刻发起[触发式检查](https://www.rfc-editor.org/rfc/rfc8445.html#section-7.3.1.4)。
+这次检查使用新事务并计入 `checks_sent`。原事务的迟到应答仍可验证路径，提名需要单独确认。
+重复发送同一事务才计入 `retransmissions`。
 
 ### TURN/UDP
 

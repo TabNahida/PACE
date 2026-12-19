@@ -48,6 +48,12 @@ offers can change the final role.
    before calling `co_await session.restart(std::move(next))`. Use the same context and final role. Do not
    start a second pump. Reacquire `pair()` after the switch. `matches_generation` checks both sets of credentials.
 
+A NAT may drop the first outgoing check before its peer opens a mapping. When the first authenticated
+check from the peer arrives while that transaction is outstanding, PACE schedules a
+[triggered check](https://www.rfc-editor.org/rfc/rfc8445.html#section-7.3.1.4) at the next pacing slot.
+This uses a fresh transaction and increases `checks_sent`. A late response can still validate the path.
+Nomination requires its own transaction. A retry of the same transaction counts toward `retransmissions`.
+
 ### TURN/UDP
 
 Use a dedicated bound IPv4 socket and a `turn_server` with an authorized numeric endpoint and long-term

@@ -245,7 +245,11 @@ TEST_CASE("P2P retransmits a lost UDP probe and answers repeated nominations onl
                 {
                     auto pending = group.spawn(connect(a, local, remote, ice_role::controlling, 3s));
                     std::array<std::byte, 2048> buffer{};
-                    (void)co_await b.receive_from(buffer); // Lose the first request.
+                    const auto first = co_await b.receive_from(buffer);
+                    const std::string lost(pace::as_string_view(std::span(buffer).first(first.size)));
+                    // With no traffic at all from B, A still needs a normal same-ID retransmission.
+                    const auto retry = co_await pace::with_deadline(pace::deadline::after(2s), b.receive_from(buffer));
+                    require(lost == pace::as_string_view(std::span(buffer).first(retry.size)), "same transaction");
                     const auto selected = co_await connect(b, remote, local, ice_role::controlled, 3s);
                     const auto controller = co_await std::move(pending);
                     require(controller.retransmissions > 0, "lost probe did not trigger retransmission");
@@ -260,6 +264,57 @@ TEST_CASE("P2P retransmits a lost UDP probe and answers repeated nominations onl
                     require(message && message->transaction == id, "wrong repeated nomination response");
                     packet.back() ^= 1;
                     require(!answer(a.local_endpoint()), "invalid check");
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("P2P triggers a fresh check on inbound traffic and accepts a late success from the first transaction")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            socket a(io, {"127.0.0.1", 0}), b(io, {"127.0.0.1", 0});
+            const auto local = co_await gather(a);
+            const auto remote = co_await gather(b);
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    auto pending = group.spawn(connect(a, local, remote, ice_role::controlling, 3s));
+                    std::array<std::byte, 2048> buffer{};
+                    auto receive = [&](const credentials& receiver) -> pace::task<detail::binding>
+                    {
+                        const auto packet =
+                            co_await pace::with_deadline(pace::deadline::after(2s), b.receive_from(buffer));
+                        const auto data = pace::as_string_view(std::span(buffer).first(packet.size));
+                        auto check = detail::authenticate(data, receiver.password);
+                        require(check.has_value(), "authenticated STUN packet");
+                        co_return *check;
+                    };
+                    const std::string first((co_await receive(remote.ice)).transaction);
+                    const auto inbound = detail::random_id(12);
+                    const auto probe = detail::probe(
+                        inbound,
+                        remote.ice,
+                        local.ice,
+                        ice_role::controlled,
+                        detail::random_id(8),
+                        false
+                    );
+                    co_await b.send_to(pace::as_bytes(probe), a.local_endpoint());
+                    require((co_await receive(local.ice)).transaction == inbound, "inbound check acknowledged");
+                    const auto triggered = co_await receive(remote.ice);
+                    require(triggered.role && !triggered.nominate && triggered.transaction != first, "fresh check");
+                    const auto late = detail::reply(a.local_endpoint(), first, remote.ice.password, false);
+                    co_await b.send_to(pace::as_bytes(late), a.local_endpoint());
+                    const auto nomination = co_await receive(remote.ice);
+                    require(nomination.nominate && nomination.transaction != first, "separate nomination");
+                    const auto ack =
+                        detail::reply(a.local_endpoint(), nomination.transaction, remote.ice.password, false);
+                    co_await b.send_to(pace::as_bytes(ack), a.local_endpoint());
+                    const auto selected = co_await std::move(pending);
+                    require(selected.checks_sent == 3 && !selected.retransmissions, "no retry timeout");
                 }
             );
         }
@@ -696,6 +751,7 @@ struct relay_fixture
 enum class attempt
 {
     direct,
+    lost_first_check,
     conflict,
     fallback,
     invalid,
@@ -733,6 +789,10 @@ pace::task<void> check_automatic(ice_role role, attempt mode)
                 co_return;
             }
             ice_options options{.relay_delay = 125ms, .timeout = 1800ms};
+            if (mode == attempt::lost_first_check)
+            {
+                options.relay_delay = 350ms;
+            }
             if (mode == attempt::timeout || mode == attempt::cancel)
             {
                 relay.silent = true;
@@ -770,6 +830,12 @@ pace::task<void> check_automatic(ice_role role, attempt mode)
                 group.spawn(open_ice(std::move(direct), combined, std::move(backup), remote, role, options));
             if (!fallback)
             {
+                if (mode == attempt::lost_first_check)
+                {
+                    // Simulate a NAT discarding the probe that preceded the peer's first outbound packet.
+                    std::array<std::byte, 2048> buffer{};
+                    (void)co_await pace::with_deadline(pace::deadline::after(1s), peer.receive_from(buffer));
+                }
                 const auto other = mode == attempt::conflict
                                        ? role
                                        : (role == ice_role::controlled ? ice_role::controlling : ice_role::controlled);
@@ -833,6 +899,11 @@ TEST_CASE("automatic ICE shares its role across sockets and releases the allocat
     pace::run(check_automatic(ice_role::controlled, attempt::conflict));
     pace::run(check_automatic(ice_role::controlling, attempt::timeout));
     pace::run(check_automatic(ice_role::controlled, attempt::cancel));
+}
+
+TEST_CASE("automatic ICE keeps the direct route when the first probe precedes the NAT mapping")
+{
+    pace::run(check_automatic(ice_role::controlling, attempt::lost_first_check));
 }
 
 TEST_CASE("automatic ICE falls back to the allocated relay under both nomination roles")

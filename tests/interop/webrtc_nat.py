@@ -90,7 +90,9 @@ def exercise(start, wan, clients, router, binary, relay, *, restart, keep_direct
         result = test.wait(timeout=repeat * (420 if permission_cycle else 180))
         time.sleep(.25)
         server.terminate()
-        server.wait(timeout=5)
+        # coturn shutdown can take over five seconds after the last successful
+        # transfer. Keep this wait separate from all protocol deadlines.
+        server.wait(timeout=15)
         log.seek(0)
         output = log.read()
         if result:
