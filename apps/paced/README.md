@@ -4,6 +4,24 @@
 
 `paced` is a foreground HTTP server configured with TOML. The target is off by default.
 Only the executable depends on toml++ 3.4.0. The libraries keep their C++20 build.
+## Run an unpacked binary
+
+Open `manifest.json` to see the target architecture, library requirements and checksums.
+From the unpacked directory, try the included [static site](static.toml).
+
+```sh
+./paced --version
+./paced --features
+./paced check -c static.toml
+./paced run -c static.toml
+```
+
+Visit `http://127.0.0.1:8080/` and stop the server with Ctrl-C. To forward to two origins,
+edit `pace.toml` and use that filename for both `check` and `run`. The JSON from `--features`
+lists the protocol modules in the binary. Enabling a feature in TOML still requires its build option.
+
+## Build from source
+
 From the repository root, run the following commands.
 
 ```sh
@@ -34,7 +52,8 @@ directory = "public"
 
 - Set `listen` to one numeric address and port, such as `127.0.0.1:8080` or `[::1]:8080`.
   Ports range from 1 to 65535. Wildcards may listen on both IPv4 and IPv6.
-  `workers` defaults to 1 (1–256). HTTP/1 `max_requests_per_connection` defaults to 1000 (1–10000000).
+  `workers` defaults to 1 (1–256). `max_requests_per_connection` defaults to 1000 (1–10000000)
+  and applies to each HTTP/1, HTTP/2 or HTTP/3 connection.
 - Each `[[site]]` needs a nonempty array of `hosts` and at least one route. Use exact names,
   IP addresses or patterns like `*.example.com`, without ports. Unmatched hosts reach an
   empty default site (404). TLS requests outside the certificate coverage may receive 421 first.
@@ -202,3 +221,22 @@ TLS build and use Python linked with OpenSSL. The macOS system LibreSSL 2.8.3 cl
 PACE's TLS 1.2 EMS and secure renegotiation checks in local testing.
 Add `--http2` to check HTTP/2 frame rejections. With aioquic 1.9.3 installed, `--http3 --aioquic` also checks active QUIC connections and HTTP/3 errors. Add `--http3` for a build with HTTP/3. Add `--curl /path/to/curl` to verify negotiated HTTP/2
 and, when selected, HTTP/3 with a curl build supporting those protocols.
+
+
+## Package a local build
+
+On Linux ARM64, Linux x86-64 or macOS, run `python3 scripts/package_paced.py /path/to/paced` in
+the checkout that built the program. It stages the executable, checks its build information and
+both sample configurations, inspects the dynamic libraries, then writes a tarball and SHA-256
+sidecar to `build/distributions/`. Use `--notice PATH` for notices of extra linked libraries.
+The archive includes the program, local static site, proxy configuration, bilingual manuals and
+license texts. The systemd unit is for Linux. Use a matching OS, architecture and system runtime.
+Check a Linux archive with `sha256sum -c FILE.tar.gz.sha256` from its directory or on macOS with
+`shasum -a 256 -c FILE.tar.gz.sha256`.
+
+To test an archive as the build workflow does, run
+`sh scripts/check_paced_bundle.sh /path/to/paced build/distributions --crypto openssl --tls --http2 --http3`
+from the checkout. Pass the expected provider and only the protocols built. For HTTP/1 alone, use
+`--crypto none` after the output directory. The script verifies the checksum, extracts the archive
+and runs the process tests against that copy. Manual runs of the build workflow retain these
+archives as job artifacts.

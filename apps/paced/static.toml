@@ -1,0 +1,10 @@
+# Run from the unpacked bundle with ./paced run -c static.toml
+listen = "127.0.0.1:8080"
+workers = 1
+
+[[site]]
+hosts = ["localhost", "127.0.0.1"]
+
+[[site.files]]
+prefix = "/"
+directory = "public"

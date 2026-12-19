@@ -5,6 +5,8 @@
 - Build the optional [paced server](apps/paced/README.md) with `--paced=y`. Check TOML before
   listening, serve sites and small files, forward requests to pooled upstreams and inspect
   Prometheus metrics and bounded JSON access logs. TLS, HTTP/2 and HTTP/3 follow the build flags.
+  Set `max_requests_per_connection` for all three HTTP versions. Check `paced --features`
+  or [package a local build](apps/paced/README.md#package-a-local-build) with its examples and notices.
 - Speed up HTTP Host recognition and exact-site dispatch. Preserve malformed numeric host errors
   and IPv6 authority handling. The [Host benchmark](benchmarks/results/paced-linux-2026-12-19/README.md)
   measures local parsing and routing.

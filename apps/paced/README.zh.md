@@ -1,9 +1,28 @@
-<!-- source-hash: 4075c4009bf4 -->
+<!-- source-hash: 99d116c1c8d6 -->
 # paced 配置与运行
 
 [English](README.md) · [示例配置](pace.toml) · [网关行为](../../docs/reference/gateway/README.zh.md)
 
-`paced` 是使用 TOML 配置的前台 HTTP 服务器。构建默认关闭。启用时仅程序依赖 toml++ 3.4.0，PACE 库仍使用原有的 C++20 构建。请在仓库根目录运行以下命令。
+`paced` 是使用 TOML 配置的前台 HTTP 服务器。构建默认关闭。启用时仅程序依赖 toml++ 3.4.0，PACE 库仍使用原有的 C++20 构建。
+
+## 解包后运行
+
+先查看 `manifest.json` 中的目标架构、所需运行库和校验值。在解包目录中试运行随附的[静态站点](static.toml)。
+
+```sh
+./paced --version
+./paced --features
+./paced check -c static.toml
+./paced run -c static.toml
+```
+
+访问 `http://127.0.0.1:8080/`，按 Ctrl-C 停止服务。如需向两个源站转发，编辑 `pace.toml`，
+将 `check` 和 `run` 使用的文件名都改为 `pace.toml`。`--features` 输出的 JSON 列出程序编入的协议。
+TOML 中启用的功能仍需要相应的构建选项。
+
+## 源码构建
+
+请在仓库根目录运行以下命令。
 
 ```sh
 xmake f -m release --paced=y --http1=y -y
@@ -24,7 +43,7 @@ directory = "public"
 
 ## 配置规则
 
-- 顶层 `listen` 必填，支持单个数字地址和端口，如 `127.0.0.1:8080` 或 `[::1]:8080`。端口范围为 1–65535。通配地址可能同时开放 IPv4 和 IPv6。可选 `workers` 默认 1，范围 1–256。HTTP/1 的 `max_requests_per_connection` 默认 1000，范围 1–10000000。
+- 顶层 `listen` 必填，支持单个数字地址和端口，如 `127.0.0.1:8080` 或 `[::1]:8080`。端口范围为 1–65535。通配地址可能同时开放 IPv4 和 IPv6。可选 `workers` 默认 1，范围 1–256。`max_requests_per_connection` 默认 1000，范围 1–10000000，对每个 HTTP/1、HTTP/2 或 HTTP/3 连接分别生效。
 - 每个 `[[site]]` 都需要非空的 `hosts` 字符串数组和至少一个路由。支持精确主机名、IP 和 `*.example.com`。主机名不写端口。未匹配时使用空的默认站点，普通请求返回 404。TLS 证书不覆盖请求主机时可能先返回 421。
 - `[[site.proxy]]` 需要 `prefix` 和非空的 `upstreams` URL 数组。按完整路径段匹配，最长前缀优先。`strip_prefix` 默认 false，`balance` 默认 `round_robin`，可选 `least_connections`。每个 worker 对每个上游的 `max_connections` 默认 64，范围 1–1000000。空闲池上限默认为 16 与该值中的较小值。`timeout_ms` 默认 30000，范围 1–86400000，限制缓冲交换或流式响应头。响应缓存默认关闭。
 - `[[site.files]]` 需要 `prefix` 和 `directory`。只挂载可公开的小文件目录。程序同步读取文件，默认单文件上限 8 MiB。所有相对路径以配置文件目录为基准。
@@ -134,3 +153,19 @@ curl http://127.0.0.1:9090/metrics
 [systemd 服务样例](paced.service)使用 `/usr/local/bin/paced` 和 `/etc/pace/pace.toml`，启动前检查配置，用动态用户在非特权端口运行。将文件放在家目录之外并保证该账户可读。私钥可通过 `SupplementaryGroups=` 指定专用组并限制读取权限。`TimeoutStopSec` 应大于排空时长。仅在部署 TLS 时取消 `ExecReload` 的注释，此后 `systemctl reload paced` 发送 SIGHUP，证书重载结果见服务日志。未编入 TLS 的程序收到此信号会退出。
 
 运行 `python3 tests/gateway/paced.py /path/to/paced` 验证最小构建。启用 TLS 的构建需追加 `--tls`，使用链接 OpenSSL 的 Python。macOS 自带 LibreSSL 2.8.3 在本机未通过 PACE 的 TLS 1.2 EMS 和安全重协商检查。启用 HTTP/2 时追加 `--http2` 验证帧解析错误，启用 HTTP/3 时追加 `--http3`。安装 aioquic 1.9.3 后再加 `--aioquic` 可验证 QUIC 连接和 HTTP/3 协议错误。可追加 `--curl /path/to/curl`，使用支持相应协议的 curl 验证实际协商的 HTTP/2 以及选用的 HTTP/3。
+
+
+## 为本机构建打包
+
+在 Linux ARM64、Linux x86-64 或 macOS 上，进入构建该程序的源码目录，运行
+`python3 scripts/package_paced.py /path/to/paced`。脚本在临时目录中检查程序构建信息、两份样例配置和动态库，
+然后将压缩包和 SHA-256 校验文件写入 `build/distributions/`。额外链接的库可以用 `--notice 路径` 添加声明文件。
+包内包含程序、本地静态站点、代理配置、中英文手册和许可文本。systemd 单元供 Linux 使用。
+运行时请匹配操作系统、架构及系统运行库。进入压缩包所在目录，在 Linux 上用
+`sha256sum -c 文件名.tar.gz.sha256` 校验，在 macOS 上用 `shasum -a 256 -c 文件名.tar.gz.sha256`。
+
+在源码目录运行
+`sh scripts/check_paced_bundle.sh /path/to/paced build/distributions --crypto openssl --tls --http2 --http3`
+可按构建工作流的方式验证压缩包。请传入预期的密码学提供方及已启用的协议。仅支持明文 HTTP/1 时，
+输出目录后面只需要 `--crypto none`。脚本核对校验值、解包并对解包后的程序运行进程测试。
+手动触发构建工作流时，任务会保留通过验证的压缩包和校验文件。

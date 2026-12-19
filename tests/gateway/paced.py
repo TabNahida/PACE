@@ -1,6 +1,7 @@
 """Process tests. Run python3 tests/gateway/paced.py PATH_TO_PACED [--tls] [--http2] [--http3] [--aioquic] [--curl PATH]."""
 import argparse
 import contextlib
+import hashlib
 import http.client
 import http.server
 import json
@@ -188,6 +189,8 @@ class Paced(unittest.TestCase):
             (good + 'timeout_ms = -1', "timeout_ms"),
             ("http3 = true\n" + good, "requires a top-level tls"),
             ("max_connections = 0\n" + good, "max_connections"),
+            ("max_requests_per_connection = 0\n" + good, "max_requests_per_connection"),
+            ("max_requests_per_connection = 10000001\n" + good, "max_requests_per_connection"),
             ("max_request_bytes = -1\n" + good, "max_request_bytes"),
             ("drain_timeout_ms = 86400001\n" + good, "drain_timeout_ms"),
             (good + "max_connections = 2\nmax_idle_connections = 3", "max_idle_connections"),
@@ -213,6 +216,72 @@ class Paced(unittest.TestCase):
         client = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
         self.addCleanup(client.close)
         return f'[observability]\nlisten = "127.0.0.1:{port}"\n', client
+
+    def after_tcp_drain(self, admin):
+        # A TLS alert or a protocol error response can reach the client before
+        # the worker has recorded the failure and released its connection slot.
+        deadline = time.monotonic() + 3
+        while "paced_tcp_connections_active 0\n" not in (snapshot := self.get(admin, "/metrics")):
+            self.assertLess(time.monotonic(), deadline, snapshot)
+            time.sleep(.01)
+        return snapshot
+
+    def test_request_limit_per_connection(self):
+        # Each connection carries exactly two requests. Curl reports how
+        # many new connections each successive transfer needed.
+        root = self.path.parent / "public"
+        root.mkdir()
+        (root / "index.html").write_text("OK")
+        listen = self.listen + "max_requests_per_connection = 2\n"
+        files = self.site + '[[site.files]]\nprefix = "/"\ndirectory = "public"\n'
+        with self.run_server(listen + files):
+            client = self.client()
+            for _ in range(2):
+                self.assertEqual(self.get(client, "/"), "OK")
+                self.assertIsNotNone(client.sock)
+                self.assertEqual(self.get(client, "/"), "OK")
+                self.assertIsNone(client.sock)
+        if not (TLS and CURL):
+            return
+        for filename in ("localhost.pem", "localhost-key.pem"):
+            shutil.copy(CERTS / filename, self.path.parent)
+        tls = '[tls]\ncertificate = "localhost.pem"\nkey = "localhost-key.pem"\n'
+        with self.run_server(listen + ("http3 = true\n" if HTTP3 else "") + tls + files):
+            for version, option in (("2", "--http2"), ("3", "--http3-only")):
+                if not (HTTP2 if version == "2" else HTTP3):
+                    continue
+                with self.subTest(protocol=version):
+                    reuse = (1, 0) * 6
+                    command = [CURL, option, "--noproxy", "*", "--cacert", CERTS / "ca.pem",
+                               "--resolve", f"localhost:{self.port}:127.0.0.1", "-fsS", "--fail-early",
+                               "-w", " %{http_version} %{num_connects}\\n",
+                               *([f"https://localhost:{self.port}/"] * len(reuse))]
+                    result = subprocess.run(command, capture_output=True, text=True, timeout=15)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout.splitlines(), [f"OK {version} {n}" for n in reuse])
+
+    def test_ready_to_run_static_site(self):
+        files = BUNDLE or Path(__file__).resolve().parents[2] / "apps" / "paced"
+        if BUNDLE:
+            self.assertEqual(BINARY, (files / "paced").resolve())
+            manifest = json.loads((files / "manifest.json").read_text())
+            self.assertEqual(manifest["build"], json.loads(subprocess.check_output([BINARY, "--features"], timeout=5)))
+            expected = manifest["sha256"]
+            self.assertEqual(set(expected), {p.relative_to(files).as_posix() for p in files.rglob("*")
+                                             if p.is_file() and p.name != "manifest.json"})
+            for name, digest in expected.items():
+                self.assertEqual(hashlib.sha256((files / name).read_bytes()).hexdigest(), digest, name)
+        shutil.copytree(files / "public", self.path.parent / "public")
+        page = (files / "public" / "index.html").read_text(encoding="utf-8")
+        config = (files / "static.toml").read_text().replace("127.0.0.1:8080", f"127.0.0.1:{self.port}")
+        with self.run_server(config):
+            client = self.client()
+            self.assertEqual(self.get(client, "/"), page)
+            self.assertEqual(self.get(client, "/", host="127.0.0.1"), page)
+            self.get(client, "/pace.toml", expected=404)
+            self.get(client, "/manifest.json", expected=404)
+            self.get(client, "/", host="other.invalid", expected=404)
+            client.close()
 
     def test_tutorial(self):
         # Exercise exactly the published example except for ephemeral ports.
@@ -248,6 +317,17 @@ class Paced(unittest.TestCase):
         self.assertEqual([row["status"] for row in rows], [200, 200, 404, 200, 502])
         self.assertEqual(rows[1]["path"], "/api/index.html")
 
+    def test_build_features(self):
+        features = json.loads(subprocess.check_output([BINARY, "--features"], text=True, timeout=5))
+        version = subprocess.check_output([BINARY, "--version"], text=True, timeout=5).strip()
+        self.assertEqual(version, f"paced {features['version']} crypto={features['crypto']}")
+        enabled = features["features"]
+        self.assertIn("http1", enabled)
+        self.assertEqual(len(enabled), len(set(enabled)))
+        self.assertEqual("tls" in enabled, TLS)
+        self.assertEqual("http2" in enabled, HTTP2)
+        self.assertEqual("http3" in enabled, HTTP3)
+
     def test_provider_and_protocol_errors(self):
         version = subprocess.check_output([BINARY, "--version"], text=True, timeout=5).strip()
         backend = version.split("crypto=")[-1]
@@ -261,12 +341,14 @@ class Paced(unittest.TestCase):
                     sock.sendall(data)
                     return sock.recv(4096)
 
-            self.get(self.client(), "/missing", expected=404)
+            client = self.client()
+            self.get(client, "/missing", expected=404)
+            client.close()
             self.assertIn(b"400", send(b"GET / HTTP/1.1\r\nBad Header\r\n\r\n"))
             if HTTP2:
                 # HTTP/2 connection preface followed by a SETTINGS frame of invalid length.
                 send(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n" + bytes.fromhex("00000104000000000000"))
-            response = self.get(admin, "/metrics")
+            response = self.after_tcp_drain(admin)
             self.assertIn(f'paced_build_info{{crypto="{backend}"}} 1\n', response)
             self.assertIn('paced_protocol_errors_total{protocol="http1"} 1\n', response)
             if HTTP2:
@@ -671,7 +753,7 @@ upstreams = ["http://127.0.0.1:{port}", "http://127.0.0.1:{healthy.server_port}"
                 sock.shutdown(socket.SHUT_WR)
                 with contextlib.suppress(ConnectionResetError):
                     sock.recv(1024)
-            self.assertIn("paced_tls_handshake_failures_total 1\n", self.get(metrics, "/metrics"))
+            self.assertIn("paced_tls_handshake_failures_total 1\n", self.after_tcp_drain(metrics))
             if CURL:
                 for version in (["2", "3"] if HTTP3 else ["2"]):
                     command = [CURL, "--http3-only" if version == "3" else "--http2", "--noproxy", "*",
@@ -755,6 +837,7 @@ directory = "public"
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
+    parser.add_argument("--bundle", type=Path, help="Check an extracted distribution and its manifest")
     parser.add_argument("--tls", action="store_true")
     parser.add_argument("--aioquic", action="store_true")
     parser.add_argument("--http2", action="store_true")
@@ -763,6 +846,7 @@ if __name__ == "__main__":
     parser.add_argument("--curl", help="curl executable with HTTP/2 and optionally HTTP/3")
     args, remaining = parser.parse_known_args()
     BINARY = args.binary.resolve()
+    BUNDLE = args.bundle.resolve() if args.bundle else None
     PROVIDER = args.crypto
     AIOQUIC = args.aioquic
     if AIOQUIC and not args.http3:

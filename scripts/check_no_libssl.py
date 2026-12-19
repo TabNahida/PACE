@@ -22,6 +22,7 @@ def main():
     parser.add_argument("build_dir", type=Path)
     args = parser.parse_args()
     examples = {path.stem for path in (Path(__file__).resolve().parents[1] / "examples").glob("*.cpp")}
+    examples.update({"paced", "webrtc_signaling"})
     libraries, executables = set(), set()
     for path in args.build_dir.rglob("*"):
         if not path.is_file():
@@ -45,7 +46,7 @@ def main():
         print(f"{path} links libssl", file=sys.stderr)
     if failures:
         return 1
-    print(f"Checked {len(libraries)} PACE libraries and {len(executables)} examples or benchmarks")
+    print(f"Checked {len(libraries)} PACE libraries and {len(executables)} executables")
     return 0
 
 

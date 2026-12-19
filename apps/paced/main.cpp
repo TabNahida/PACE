@@ -364,6 +364,8 @@ void configure_site(http::app& app, const toml::node& node, const fs::path& base
 template <class Server>
 void set_request_limits(Server& server, const toml::table& root)
 {
+    auto& limit = server.bounds.max_requests_per_connection;
+    limit = number(root, "max_requests_per_connection", limit, 10000000);
     if (root.contains("max_request_bytes"))
     {
         const auto bytes = number(root, "max_request_bytes", 0, 2147483647);
@@ -390,8 +392,6 @@ void configure_listener(Listener& listener, const toml::table& root)
     {
         listener.max_connections = number(root, "max_connections", 0, 10000000);
     }
-    auto& limit = listener.http1.bounds.max_requests_per_connection;
-    limit = number(root, "max_requests_per_connection", limit, 10000000);
     set_request_limits(listener.http1, root);
 #ifdef PACE_HAS_HTTP2
     set_request_limits(listener.http2, root);
@@ -507,9 +507,35 @@ int main(int argc, char** argv)
         std::cout << "paced " << PACE_VERSION_STRING << " crypto=" << paced::crypto_backend() << '\n';
         return 0;
     }
+    if (argc == 2 && action == "--features")
+    {
+        // Only build-time constants and known provider names enter this JSON.
+        std::cout << R"({"version":")" << PACE_VERSION_STRING << R"(","crypto":")" << paced::crypto_backend()
+                  << R"(","features":["http1")"
+#ifdef PACE_HAS_TLS
+                  << R"(,"tls")"
+#endif
+#ifdef PACE_HAS_HTTP2
+                  << R"(,"http2")"
+#endif
+#ifdef PACE_HAS_HTTP3
+                  << R"(,"http3")"
+#endif
+#ifdef PACE_HAS_DNS
+                  << R"(,"dns")"
+#endif
+#ifdef PACE_HAS_IO_URING
+                  << R"(,"io_uring")"
+#endif
+#if defined(PACE_HAS_CRYPTO) && defined(PACED_MLDSA_BOTAN)
+                  << R"(,"mldsa_botan")"
+#endif
+                  << "]}\n";
+        return 0;
+    }
     if (argc != 4 || (action != "check" && action != "run") || std::string_view(argv[2]) != "-c")
     {
-        std::cerr << "usage: paced --version | (check|run) -c FILE.toml\n";
+        std::cerr << "usage: paced --version | --features | (check|run) -c FILE.toml\n";
         return 2;
     }
     try
