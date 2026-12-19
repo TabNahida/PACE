@@ -56,10 +56,11 @@ void sctp_engine::retransmit(transmission& data, time now)
         abandon(*data.delivery);
         return;
     }
-    if (++data.retries > 8)
+    if (++data.unanswered > 8)
     {
         throw std::system_error(std::make_error_code(std::errc::timed_out), "SCTP data");
     }
+    ++data.retries;
     data.sent = now;
     data.missing = 0;
     ++stats.retransmissions;
@@ -68,6 +69,23 @@ void sctp_engine::retransmit(transmission& data, time now)
 
 void sctp_engine::transmit(time now)
 {
+    // An outstanding window probe is the only packet in flight. Back off
+    // independently of congestion control and resume on fresh credit.
+    if (sent_ && !tx_.front().abandoned() && tx_.front().probe_interval.count())
+    {
+        auto& probe = tx_.front();
+        if (peer_window_ >= probe.size)
+        {
+            probe.probe_interval = {};
+            retransmit(probe, now);
+        }
+        else if (probe.sent + probe.probe_interval <= now)
+        {
+            probe.probe_interval = std::min(60000ms, probe.probe_interval * 2);
+            retransmit(probe, now);
+        }
+        return;
+    }
     if (sent_ && !tx_.front().abandoned() && tx_.front().sent + rto_ <= now)
     {
         threshold_ = std::max(cwnd_ / 2, 4 * mtu);
@@ -97,8 +115,9 @@ void sctp_engine::transmit(time now)
         }
         if (flight + chunk.size > std::min(peer_window_, cwnd_))
         {
-            if (flight)
+            if (sent_ || chunk.size > cwnd_)
             {
+                probe_due_ = time::max();
                 break;
             }
             // Allow the receiver to advertise a larger window before probing.
@@ -111,6 +130,7 @@ void sctp_engine::transmit(time now)
             {
                 break;
             }
+            chunk.probe_interval = std::min(60000ms, rto_ * 2);
         }
         probe_due_ = time::max();
         flight += chunk.size;
@@ -155,6 +175,12 @@ void sctp_engine::acknowledge(bytes body, time now)
         }
     }
     peer_window_ = window;
+    if (!advance && sent_ && tx_.front().probe_interval.count())
+    {
+        // RFC 9260 section 6.1. A SACK with a closed window confirms
+        // liveness, but cannot replenish a PR-SCTP retransmission budget.
+        tx_.front().unanswered = 0;
+    }
     std::size_t acknowledged = 0;
     for (std::size_t i = 0; i < advance; ++i)
     {

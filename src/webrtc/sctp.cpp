@@ -394,7 +394,8 @@ sctp_engine::time sctp_engine::advance(time now)
     resets(now);
     transmit(now);
     forward(now);
-    const auto data_due = sent_ && !tx_.front().abandoned() ? tx_.front().sent + rto_ : time::max();
+    const auto data_due =
+        sent_ && !tx_.front().abandoned() ? tx_.front().sent + std::max(rto_, tx_.front().probe_interval) : time::max();
     return std::min({reset_timer_.due, data_due, probe_due_, next_expiry_, forward_timer_.due});
 }
 

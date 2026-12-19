@@ -72,7 +72,8 @@ private:
         std::size_t size;
         buffer packet;
         time sent{};
-        unsigned retries = 0, missing = 0;
+        std::chrono::milliseconds probe_interval{};
+        unsigned retries = 0, unanswered = 0, missing = 0;
         bool gap = false;
         std::shared_ptr<policy> delivery{};
 

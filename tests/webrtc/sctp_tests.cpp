@@ -187,6 +187,108 @@ TEST_CASE("SCTP bounded windows stall and resume when a slow consumer drains mes
     CHECK(a.send(*channel, large, false));
 }
 
+TEST_CASE("SCTP zero-window probes distinguish a responsive slow reader from a silent path")
+{
+    link_pair pair;
+    auto channel = pair.open();
+    auto& a = pair.left;
+    auto& b = pair.right;
+    auto reader = b.accept();
+    const buffer message(65536, std::byte{17});
+    for (int i = 0; i < 8; ++i)
+    {
+        REQUIRE(a.send(*channel, message, false));
+    }
+    pair.pump();
+    REQUIRE(a.stats.buffered_bytes > 0);
+    const auto closed = a.stats.buffered_bytes;
+    auto interval = 1s;
+    for (int i = 0; i < 12; ++i)
+    {
+        const auto due = a.advance(pair.now);
+        CHECK(due == pair.now + interval);
+        REQUIRE(due > pair.now);
+        REQUIRE(due != sctp_engine::time::max());
+        pair.now = due;
+        interval = std::min(60s, interval * 2);
+        a.advance(pair.now);
+        REQUIRE(a.output.size() == 1);
+        pair.transfer(a, b);
+        REQUIRE(b.output.size() == 1);
+        pair.transfer(b, a);
+        CHECK(a.stats.buffered_bytes == closed);
+    }
+    SUBCASE("reading resumes after a long pause")
+    {
+        REQUIRE(b.receive(*reader) == channel_message(message));
+        SUBCASE("fresh credit resumes the outstanding probe without another timeout")
+        {
+            pair.pump();
+        }
+        SUBCASE("a lost window update recovers on the next probe")
+        {
+            REQUIRE_FALSE(b.output.empty());
+            b.output.clear();
+            pair.now += interval;
+            pair.pump();
+        }
+        CHECK(a.stats.buffered_bytes == 0);
+        for (int i = 0; i < 7; ++i)
+        {
+            REQUIRE(b.receive(*reader) == channel_message(message));
+        }
+        CHECK_FALSE(b.receive(*reader));
+    }
+    SUBCASE("a peer that stops acknowledging probes still times out")
+    {
+        for (int i = 0; i < 8; ++i)
+        {
+            pair.now += 60s;
+            a.advance(pair.now);
+            REQUIRE(a.output.size() == 1);
+            a.output.clear();
+        }
+        pair.now += 60s;
+        CHECK_THROWS_AS(a.advance(pair.now), std::system_error);
+    }
+}
+
+TEST_CASE("SCTP closed-window SACKs do not extend a partial message's retry budget")
+{
+    link_pair pair;
+    pair.pump();
+    auto& a = pair.left;
+    auto& b = pair.right;
+    auto channel = a.open("updates", "", {.max_retransmits = 1});
+    pair.pump();
+    auto reader = b.accept();
+    const buffer message(65536, std::byte{17});
+    for (int i = 0; i < 8; ++i)
+    {
+        REQUIRE(a.send(*channel, message, false));
+    }
+    pair.pump();
+    REQUIRE(a.stats.buffered_bytes > 0);
+    for (auto interval : {1s, 2s, 4s})
+    {
+        pair.now += interval;
+        pair.pump();
+    }
+    CHECK(a.stats.retransmissions == 1);
+    CHECK(a.stats.abandoned_messages == 1);
+    CHECK(a.stats.buffered_bytes == 0);
+    CHECK(b.stats.forward_tsns_received == 1);
+    for (int i = 0; i < 7; ++i)
+    {
+        REQUIRE(b.receive(*reader) == channel_message(message));
+    }
+    CHECK_FALSE(b.receive(*reader));
+    CHECK(b.stats.received_bytes == 0);
+    REQUIRE(a.send(*channel, pace::as_bytes("fresh"), true));
+    pair.pump();
+    CHECK(b.receive(*reader) == channel_message(std::string("fresh")));
+}
+
 TEST_CASE("SCTP draining a full inbox coalesces receive credit without dropping an in-flight message")
 {
     link_pair pair;
