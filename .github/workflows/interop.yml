@@ -366,8 +366,18 @@ jobs:
           python -m pip install playwright==1.66.1
           python -m playwright install --with-deps --only-shell chromium firefox
           address=$(ip -o -4 addr show scope global | awk 'NR==1 {split($4, ip, "/"); print ip[1]}')
-          python tests/interop/webrtc_browser.py build/linux/x86_64/release/webrtc_signaling \
-            --address "$address" --require-mdns
+          PACE_WEBRTC_RESTART=1 python tests/interop/webrtc_browser.py build/linux/x86_64/release/webrtc_signaling \
+            --address "$address" --require-mdns --profiles
+      - name: Check automatic ICE failover and restart in isolated networks
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y iproute2 nftables coturn
+          sudo systemctl stop coturn
+          peer=build/linux/x86_64/release/webrtc_signaling
+          sudo "$(command -v python)" tests/interop/webrtc_nat.py "$peer" --automatic --profiles
+          sudo "$(command -v python)" tests/interop/webrtc_nat.py "$peer" --automatic --relay --profiles
+          sudo "$(command -v python)" tests/interop/webrtc_nat.py "$peer" --restart
   webrtc-and-botan:
     name: WebRTC checks and AWS-LC with Botan
     runs-on: ubuntu-24.04

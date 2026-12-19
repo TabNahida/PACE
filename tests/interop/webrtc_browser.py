@@ -1,17 +1,129 @@
-"""Local browser bidirectional DataChannel test. No external signaling or STUN."""
+"""Bidirectional DataChannels with loopback WebSocket signaling. Optional SSH-forwarded peer."""
 import argparse
 import hashlib
 import ipaddress
+import json
 import os
 import re
 import select
+import shlex
+import socket
 import subprocess
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from playwright.sync_api import sync_playwright
+
+def ipv4(value):
+    ip = ipaddress.IPv4Address(value)
+    if ip.packed[0] == 0 or ip.packed[0] >= 224:
+        raise ValueError("expected a unicast IPv4 address")
+    return ip
+
+
+def stun_address(value):
+    ip, sep, port = value.partition(":")
+    if not sep or not port.isascii() or not port.isdigit() or not 1 <= int(port) <= 65535:
+        raise ValueError("expected a numeric IPv4 address and port")
+    return ipv4(ip), int(port)
+
+
+def parse_options(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary", type=Path, help="Local binary or absolute path to the peer binary on the SSH host")
+    parser.add_argument("--address", required=True, type=ipv4,
+                        help="Browser's permitted IPv4 address as seen by PACE, public address if using STUN")
+    parser.add_argument("--browser", choices=("chromium", "firefox"), action="append")
+    parser.add_argument("--require-mdns", action="store_true", help="Require a multicast answer in at least one run")
+    parser.add_argument("--profiles", action="store_true", help="Check unordered and partial delivery from both peers")
+    parser.add_argument("--report", type=Path, help="Write a JSON report without addresses, credentials or file data")
+    parser.add_argument("--repeat", type=int, default=1, help="Repeat each offer direction with fresh connections")
+    parser.add_argument("--peer-host", help="Explicit SSH alias for a trusted peer, with a preverified host key")
+    parser.add_argument("--peer-bind", type=ipv4, help="Local IPv4 interface on the SSH peer")
+    parser.add_argument("--ssh-config", type=Path, help="Optional SSH configuration for the trusted host")
+    parser.add_argument("--stun", type=stun_address, help="Explicit STUN IPv4:port for both peers in a cross-NAT test")
+    args = parser.parse_args(argv)
+    lab = bool(os.getenv("PACE_WEBRTC_LAB_FD"))
+    if not 1 <= args.repeat <= 100 or (lab and args.repeat != 1):
+        parser.error("use --repeat 1 to 100, or 1 with inherited sockets")
+    if args.report and args.report.exists() and not args.report.is_file():
+        parser.error("--report requires a file path")
+    if args.peer_host is not None:
+        if lab or not args.peer_bind or not args.binary.is_absolute():
+            parser.error("--peer-host needs --peer-bind and an absolute binary path, without inherited sockets")
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", args.peer_host):
+            parser.error("specify an SSH host alias")
+    elif args.peer_bind or args.ssh_config or args.stun:
+        parser.error("--peer-bind, --ssh-config and --stun require --peer-host")
+    if args.require_mdns and (lab or args.stun):
+        parser.error("mDNS is only used for host candidates")
+    return args
+
+
+def command(args, port, env):
+    if not args.peer_host:
+        return [str(args.binary.resolve()), str(args.address), str(port)]
+    # A fixed port on both loopbacks preserves the WebSocket Host check.
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        forward = sock.getsockname()[1]
+    remote = ["env"]
+    for flag in ("PACE_IO_BACKEND", "PACE_WEBRTC_PROFILES", "PACE_WEBRTC_RESTART"):
+        if env.get(flag):
+            remote.append(f"{flag}={env[flag]}")
+    remote += [str(args.binary), str(args.peer_bind), str(port), str(args.address), str(forward)]
+    if args.stun:
+        remote += list(map(str, args.stun))
+    config = ["-F", str(args.ssh_config)] if args.ssh_config else []
+    # A shared SSH master would retain the forwarded port after the test exits.
+    return ["ssh", "-T", "-S", "none", "-o", "ControlMaster=no", *config, "-o", "StrictHostKeyChecking=yes", "-o", "BatchMode=yes",
+            "-o", "ExitOnForwardFailure=yes", "-o", "ConnectTimeout=8",
+            "-L", f"127.0.0.1:{forward}:127.0.0.1:{forward}", args.peer_host, shlex.join(remote)]
+
+
+def summarize(row, progress, timings):
+    # Only explicit protocol fields go into the report. The URL includes a
+    # single-use secret and exceptions may include the URL or SDP.
+    pair = re.search(r"^(\w+) selected (host|prflx|srflx|relay)/(host|prflx|srflx|relay) mdns=(\d+)/(\d+)",
+                     progress, re.MULTILINE)
+    if pair:
+        row.update(backend=pair[1], local=pair[2], remote=pair[3], mdns=int(pair[4]), mdns_lookups=int(pair[5]))
+    restart = re.search(r"^ICE restarted (host|prflx|srflx|relay)/(host|prflx|srflx|relay) mdns=(\d+)/(\d+)",
+                        progress, re.MULTILINE)
+    if restart:
+        row.update(restart=restart[1], restart_remote=restart[2], restart_mdns=int(restart[3]),
+                   restart_lookups=int(restart[4]))
+    retransmissions = re.search(r"retransmissions=(\d+)", progress)
+    if retransmissions:
+        row["retransmissions"] = int(retransmissions[1])
+    stages = ("websocket", "signaled", "ice", "dtls", "dcep", "restart", "restarted", "offline", "transfer")
+    row["elapsed_ms"] = {k: timings[k] for k in stages if isinstance(timings.get(k), (int, float))}
+    if row.get("ok"):
+        row["phase"] = "complete"
+    elif "transfer" in timings:
+        row["phase"] = "verification"
+    elif "offline" in timings:
+        row["phase"] = "transfer"
+    elif "restarted" in timings:
+        row["phase"] = "signaling-close"
+    elif "restart" in timings:
+        row["phase"] = "restart"
+    elif "dcep" in timings:
+        row["phase"] = "delivery" if row.get("profiles") else "signaling-close"
+    elif "dtls" in timings:
+        row["phase"] = "sctp-dcep"
+    elif pair or "ice" in timings:
+        row["phase"] = "dtls"
+    elif "signaled" in timings:
+        row["phase"] = "ice"
+    elif "websocket" in timings:
+        row["phase"] = "sdp"
+
+
+def safe_message(message):
+    return re.sub(r"/ice/[a-f0-9]{32}", "/ice/[redacted]", str(message))
+
 
 
 class Page(BaseHTTPRequestHandler):
@@ -20,8 +132,10 @@ class Page(BaseHTTPRequestHandler):
             self.send_error(404)
             return
         body = (Path(__file__).resolve().parents[2] / "examples/webrtc/index.html").read_bytes()
-        if os.getenv("PACE_WEBRTC_LAB_FD"):
-            body = body.replace(b"iceServers: []", b"iceServers: [{urls: 'stun:192.0.2.1:3478'}]")
+        if self.server.stun:
+            host, port = self.server.stun
+            setting = "iceServers: " + json.dumps([{"urls": f"stun:{host}:{port}"}])
+            body = body.replace(b"iceServers: []", setting.encode("ascii"))
         if os.getenv("PACE_WEBRTC_PERMISSION_CYCLE"):
             body = body.replace(b", 30000);", b", 345000);")
         self.send_response(200)
@@ -34,24 +148,35 @@ class Page(BaseHTTPRequestHandler):
         pass
 
 
-def run(binary, address, port, browser, mode, lab_fd=None, next_fd=None):
+def run(args, port, browser, row, lab_fd=None, next_fd=None):
+    mode = row["offer"]
     page = browser.new_page()
     errors = []
     page.on("pageerror", lambda e: errors.append(str(e)))
     env = os.environ.copy()
+    if args.profiles:
+        env["PACE_WEBRTC_PROFILES"] = "1"
     if lab_fd is not None:
         env["PACE_WEBRTC_LAB_FD"] = str(lab_fd)
     if next_fd is not None:
         key = "PACE_WEBRTC_BACKUP_FD" if env.get("PACE_WEBRTC_AUTOMATIC") else "PACE_WEBRTC_NEXT_FD"
         env[key] = str(next_fd)
-    peer = subprocess.Popen([binary, address, str(port)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                            env=env, pass_fds=tuple(fd for fd in (lab_fd, next_fd) if fd is not None))
+    result = ""
+    timings = {}
+    peer = None
+    consumed_url = False
     try:
-        if not select.select([peer.stdout], [], [], 5)[0]:
+        peer = subprocess.Popen(command(args, port, env), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True, env=env,
+                                pass_fds=tuple(fd for fd in (lab_fd, next_fd) if fd is not None))
+        if not select.select([peer.stdout], [], [], 15 if args.peer_host else 5)[0]:
             raise RuntimeError("signaling listener did not start")
         url = peer.stdout.readline().strip()
-        if not url.startswith(f"http://127.0.0.1:{port}/#127.0.0.1:"):
+        consumed_url = True
+        origin = re.escape(f"http://127.0.0.1:{port}/#127.0.0.1:")
+        if not re.fullmatch(origin + r"\d+/ice/[a-f0-9]{32}", url):
             raise RuntimeError("unexpected signaling URL")
+        row["phase"] = "signaling"
         page.goto(url)
         sample = os.urandom(49153)
         page.locator("#file").set_input_files({
@@ -65,6 +190,7 @@ def run(binary, address, port, browser, mode, lab_fd=None, next_fd=None):
                 break
             page.wait_for_timeout(40)
         elapsed = time.monotonic() - start
+        timings = json.loads(page.locator("body").get_attribute("data-timings") or "{}")
         log = page.locator("#events").inner_text()
         if page.locator("body").get_attribute("data-result") != "passed" or errors:
             raise RuntimeError(f"{mode} peer={peer.poll()} {errors} {log}")
@@ -73,11 +199,12 @@ def run(binary, address, port, browser, mode, lab_fd=None, next_fd=None):
         if peer.wait(timeout=5):
             raise RuntimeError("PACE peer failed")
         result = peer.stdout.read()
-        if lab_fd is not None:
+        if lab_fd is not None or args.stun:
             expected = "relay" if os.getenv("PACE_WEBRTC_LAB_RELAY") else "srflx"
             if f"selected {expected}/" not in result:
                 raise RuntimeError(f"wrong path {result}")
-        if mode == "browser-offer" and os.getenv("PACE_WEBRTC_RESTART") and "ICE restarted" not in result:
+        if os.getenv("PACE_WEBRTC_RESTART") and ("ICE restarted" not in result or
+                                                 not {"restart", "restarted"} <= timings.keys()):
             raise RuntimeError("missing ICE restart")
         if mode == "browser-offer" and env.get("PACE_WEBRTC_PERMISSION_CYCLE") and (
                 elapsed < 305 or "TURN permission cycle completed" not in result):
@@ -108,57 +235,60 @@ def run(binary, address, port, browser, mode, lab_fd=None, next_fd=None):
         requested = os.getenv("PACE_IO_BACKEND", "automatic")
         if requested != "automatic" and not result.startswith(requested + " selected "):
             raise RuntimeError(f"backend mismatch: {requested}, {result}")
+        if not {"websocket", "signaled", "ice", "dtls", "dcep", "offline", "transfer"} <= timings.keys():
+            raise RuntimeError("missing browser phase timing")
+        row["ok"] = True
         print(mode, f"{elapsed:.2f}s", result.strip().replace("\n", " "), flush=True)
         return bool(re.search(r"mdns=[1-9]", result))
     finally:
-        if peer.poll() is None:
-            peer.kill()
-        peer.wait()
-        # The first stdout line is the single-use URL. Never include it in a failure report.
-        if "url" in locals():
-            progress = peer.stdout.read()
-            if progress:
-                print(progress.strip(), flush=True)
-        diagnostics = peer.stderr.read()
-        if diagnostics:
-            print(diagnostics.strip(), flush=True)
+        if peer is not None:
+            if peer.poll() is None:
+                peer.kill()
+            progress, diagnostics = peer.communicate()
+            if consumed_url and progress:
+                print(safe_message(progress.strip()), flush=True)
+                result += progress
+            if diagnostics:
+                print(safe_message(diagnostics.strip()), flush=True)
+        summarize(row, result, timings)
         page.close()
 
 
 def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("binary", type=Path)
-    parser.add_argument("--address", required=True, type=ipaddress.IPv4Address,
-                        help="Local interface shared by the browser and PACE")
-    parser.add_argument("--browser", choices=("chromium", "firefox"), action="append")
-    parser.add_argument("--require-mdns", action="store_true", help="Require a real mDNS answer in at least one run")
-    parser.add_argument("--profiles", action="store_true", help="Also check unordered and partial delivery from both peers")
-    args = parser.parse_args()
-    if args.profiles:
-        os.environ["PACE_WEBRTC_PROFILES"] = "1"
+    args = parse_options()
+    from playwright.sync_api import sync_playwright
+
+    lab = bool(os.getenv("PACE_WEBRTC_LAB_FD"))
     sockets = iter(map(int, os.getenv("PACE_WEBRTC_LAB_FD", "").split()))
     resolved = False
     failures = []
+    rows = []
     with ThreadingHTTPServer(("127.0.0.1", 0), Page) as server, sync_playwright() as pw:
+        server.stun = ("192.0.2.1", 3478) if lab else args.stun
         worker = threading.Thread(target=server.serve_forever, daemon=True)
         worker.start()
         try:
             for name in args.browser or ("chromium", "firefox"):
                 flags = []
-                if name == "chromium" and os.getenv("PACE_WEBRTC_LAB_FD"):
+                if name == "chromium" and lab:
                     flags = ["--disable-features=WebRtcHideLocalIpsWithMdns", "--no-proxy-server"]
                 browser = getattr(pw, name).launch(headless=True, args=flags)
                 print(name, browser.version, flush=True)
                 try:
-                    for mode in ("browser-offer", "pace-offer"):
-                        try:
-                            lab = os.getenv("PACE_WEBRTC_LAB_FD")
-                            migrate = lab and (os.getenv("PACE_WEBRTC_AUTOMATIC") or
-                                               (mode == "browser-offer" and os.getenv("PACE_WEBRTC_RESTART")))
-                            resolved |= run(args.binary.resolve(), str(args.address), server.server_port, browser, mode,
-                                            next(sockets) if lab else None, next(sockets) if migrate else None)
-                        except Exception as exc:
-                            failures.append(f"{name} {mode} {exc}")
+                    for index in range(1, args.repeat + 1):
+                        for mode in ("browser-offer", "pace-offer"):
+                            row = dict(browser=name, version=browser.version, offer=mode, trial=index, ok=False,
+                                       phase="listener", profiles=args.profiles or bool(os.getenv("PACE_WEBRTC_PROFILES")))
+                            rows.append(row)
+                            try:
+                                migrate = lab and (os.getenv("PACE_WEBRTC_AUTOMATIC") or os.getenv("PACE_WEBRTC_RESTART"))
+                                resolved |= run(args, server.server_port, browser, row, next(sockets) if lab else None,
+                                                next(sockets) if migrate else None)
+                            except Exception as exc:
+                                failures.append(f"{name} {mode} {row['phase']}: {safe_message(exc)}")
+                            if args.report:
+                                args.report.write_text(json.dumps({"schema": 1, "attempts": rows}, indent=2) + "\n",
+                                                       encoding="utf-8")
                 finally:
                     browser.close()
         finally:

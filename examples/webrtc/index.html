@@ -32,6 +32,13 @@ if (!/^127\.0\.0\.1:\d+\/ice\/[a-f0-9]{32}$/.test(signal)) {
 }
 async function start(mode) {
   disable();
+  const startTime = performance.now();
+  const marks = {};
+  function mark(name) {
+    if (!(name in marks)) marks[name] = Math.round((performance.now() - startTime) * 10) / 10;
+    document.body.dataset.timings = JSON.stringify(marks);
+  }
+  mark('start');
   const input = document.querySelector('#file');
   input.disabled = true;
   const file = input.files[0] ?? new File([crypto.getRandomValues(new Uint8Array(49153))], 'sample.bin');
@@ -48,6 +55,7 @@ async function start(mode) {
   const done = () => {
     if (finished || !connected || !verified || !secure || !offline || checked.size !== 2 || !reopened) return;
     finished = true;
+    mark('transfer');
     log('Bidirectional DataChannel passed');
     document.body.dataset.result = 'passed';
   };
@@ -149,7 +157,7 @@ async function start(mode) {
   pc.oniceconnectionstatechange = () => {
     const state = pc.iceConnectionState;
     log('Browser ICE ' + state);
-    if (state === 'connected' || state === 'completed') { connected = true; done(); }
+    if (state === 'connected' || state === 'completed') { mark('ice'); connected = true; done(); }
     if (state === 'failed') fail('Browser ICE failed');
   };
   pc.onconnectionstatechange = () => {
@@ -175,10 +183,12 @@ async function start(mode) {
       await gathered;
     }
     ws.send(pc.localDescription.sdp);
+    mark('signaled');
     log('Sent ' + description.type);
   }
   ws.onopen = async () => {
     try {
+      mark('websocket');
       ws.send(mode);
       if (mode === 'browser-offer') {
         await sendLocal(await pc.createOffer());
@@ -194,19 +204,22 @@ async function start(mode) {
         if (type === 'offer') await sendLocal(await pc.createAnswer());
       } else {
         log(data);
-        if (data === 'DCEP opened') ready = true;
+        if (data === 'DCEP opened') { mark('dcep'); ready = true; }
         if (/^profile [0-4]$/.test(data)) {
           const index = Number(data.slice(-1));
           watch(pc.createDataChannel('browser-' + index, {protocol: 'delivery', ...profiles[index]}));
         }
+        if (data === 'restart' || data === 'restart-offer') mark('restart');
         if (data === 'restart') await sendLocal(await pc.createOffer({iceRestart: true}));
-        if (data.startsWith('DTLS verified ')) { verified = true; done(); }
+        if (data === 'ICE restarted') mark('restarted');
+        if (data.startsWith('DTLS verified ')) { mark('dtls'); verified = true; done(); }
       }
     } catch (e) { fail(e); }
   };
   ws.onerror = () => fail('Signaling connection failed');
   ws.onclose = () => {
     if (!ready) return fail('Signaling ended early');
+    mark('offline');
     offline = true;
     log('Signaling closed');
     done();
