@@ -3,6 +3,7 @@
 import argparse
 from contextlib import nullcontext
 import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
@@ -158,8 +159,8 @@ def digest(path):
 
 def source_hashes(source):
     return {path.relative_to(source).as_posix(): digest(path)
-            for root in ("src", "include", "benchmarks", "xmake") for path in sorted((source / root).rglob("*"))
-            if path.suffix in (".cpp", ".hpp", ".lua")}
+            for root in ("src", "include", "benchmarks", "xmake", "apps") for path in sorted((source / root).rglob("*"))
+            if path.suffix in (".cpp", ".hpp", ".lua", ".rs", ".toml", ".lock") and "target" not in path.parts}
 
 
 def validate_worker_backends(line, requested, workers, legacy=False):
@@ -203,6 +204,9 @@ http {{
     keepalive_requests 10000000;
     client_body_temp_path {directory}/body;
     proxy_temp_path {directory}/proxy_temp;
+    fastcgi_temp_path {directory}/fastcgi_temp;
+    uwsgi_temp_path {directory}/uwsgi_temp;
+    scgi_temp_path {directory}/scgi_temp;
 '''
     if proxy:
         head += "    upstream origin {\n" + "".join(f"        server 127.0.0.1:{p} max_fails=1 fail_timeout=1s;\n" for p in upstreams) + "        keepalive 256;\n    }\n"
@@ -224,7 +228,58 @@ http {{
         location = f"root {directory}/public;"
         if cache:
             location += "\n            open_file_cache max=1024 inactive=60s;\n            open_file_cache_valid 60s;"
+    if scenario == "proxy_site":
+        head += f"    server {{ listen 127.0.0.1:{listen} default_server reuseport; return 404; }}\n"
+        return head + f"    server {{ listen 127.0.0.1:{listen}; server_name localhost; location / {{ {location} }} }}\n}}\n"
     return head + f"    server {{ listen 127.0.0.1:{listen} reuseport; location / {{ {location} }} }}\n}}\n"
+
+
+def paced_config(listen, workers, origins):
+    urls = [f"http://127.0.0.1:{port}" for port in origins]
+    return f"""listen = "127.0.0.1:{listen}"
+workers = {workers}
+max_requests_per_connection = 10000000
+
+[[site]]
+hosts = ["localhost"]
+[[site.proxy]]
+prefix = "/"
+upstreams = {json.dumps(urls)}
+max_connections = 1024
+max_idle_connections = 256
+"""
+
+
+def probe(port, host, path, status):
+    client = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        client.request("GET", path, headers={"Host": host})
+        reply = client.getresponse()
+        if reply.status != status:
+            raise ValueError(f"{host}{path} expected {status}, got {reply.status}")
+        return reply.read()
+    finally:
+        client.close()
+
+
+def check_origins(counts, expected):
+    if len(counts) != 2 or min(counts) <= 0 or sum(counts) != expected:
+        raise ValueError(f"origin request counts {counts}, expected {expected} across two origins")
+
+
+def check_paced_backend(pid, requested, workers):
+    # Verify descriptors in the serving process. Do not mistake a requested ring for an active one.
+    links = []
+    for fd in Path(f"/proc/{pid}/fd").iterdir():
+        try:
+            links.append(os.readlink(fd))
+        except FileNotFoundError:
+            continue
+    rings = sum("io_uring" in link for link in links)
+    polls = sum("eventpoll" in link for link in links)
+    if (requested == "io_uring" and rings < workers) or (requested == "epoll" and (rings or polls < workers)):
+        raise ValueError(f"expected {workers} {requested} workers, saw {rings} io_uring and {polls} epoll FDs")
+    return {"io_uring_fds": rings, "epoll_fds": polls}
 
 
 def wait_load_barrier(load, expected, timeout):
@@ -262,7 +317,10 @@ def run_trial(args, backend, scenario, workers, profile=None):
     load = None
     origins, origin_backends = [], []
     requested = getattr(args, "baseline_backend", "epoll") if backend == "baseline" else backend
-    transport = {"frontend": {} if backend == "nginx" else {**PACE_TRANSPORT, "PACE_IO_BACKEND": requested},
+    site = scenario == "proxy_site"
+    if backend.startswith("paced-"):
+        requested = backend.removeprefix("paced-")
+    transport = {"frontend": {} if backend in ("nginx", "pingora") else {**PACE_TRANSPORT, "PACE_IO_BACKEND": requested},
                  "origin": PACE_TRANSPORT if scenario.startswith("proxy") else None, "load": {}}
     affinity = cpu_affinity(args, workers, transport["origin"] is not None)
 
@@ -282,7 +340,7 @@ def run_trial(args, backend, scenario, workers, profile=None):
             if transport["origin"] is not None:
                 for index in range(2):
                     upstream = port()
-                    p = start([getattr(args, "origin", None) or args.pace, "origin", str(upstream), "2", "-", "0", str(args.bytes)], directory,
+                    p = start([getattr(args, "origin", None) or args.pace, "counted-origin" if site else "origin", str(upstream), "2", "-", "0", str(args.bytes)], directory,
                               transport["origin"], affinity["origins"][index] if affinity else None)
                     origin_backends.append(wait_worker_backends(p, logs[-1], "epoll", 2))
                     wait_listening(p, upstream)
@@ -295,6 +353,16 @@ def run_trial(args, backend, scenario, workers, profile=None):
                 p = start([args.nginx, "-p", str(directory), "-c", str(conf)], directory,
                           transport["frontend"], affinity["frontend"] if affinity else None)
                 config = conf.read_text()
+            elif backend == "pingora":
+                p = start([args.pingora, str(listen), str(workers), *map(str, origins)], directory,
+                          transport["frontend"], affinity["frontend"] if affinity else None)
+                config = {"workers": workers, "hosts": ["localhost"], "pool": 256, "origins": origins}
+            elif backend.startswith("paced-"):
+                config = paced_config(listen, workers, origins)
+                conf = directory / "pace.toml"
+                conf.write_text(config)
+                p = start([args.paced, "run", "-c", str(conf)], directory,
+                          transport["frontend"], affinity["frontend"] if affinity else None)
             else:
                 mode = "proxy" if origins else "static"
                 resource = ",".join(f"http://127.0.0.1:{n}" for n in origins) if origins else str(directory / "public")
@@ -304,14 +372,27 @@ def run_trial(args, backend, scenario, workers, profile=None):
                 server_backends = wait_worker_backends(p, logs[-1], requested, workers, legacy=backend == "baseline")
                 config = {"mode": mode, "workers": workers, "cache_bytes": capacity, "upstreams": 2 if origins else 0}
             wait_listening(p, listen)
+            descriptors = None
+            if site:
+                probe(listen, "unmatched.invalid", "/data.bin", 404)
+                if backend.startswith("paced-"):
+                    descriptors = check_paced_backend(p.pid, requested, workers)
+            seconds = getattr(args, "seconds", 0)
             load = subprocess.Popen(taskset([args.load, str(listen), str(args.connections), str(args.iterations),
-                                             str(args.warmup), str(args.bytes), "--measurement-barriers"],
+                                             str(args.warmup), str(args.bytes), "--measurement-barriers", *([str(seconds)] if seconds else [])],
                                             affinity["load"] if affinity else None),
                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                     env=process_environment(transport["load"]))
             record, before, after, host_before, host_after = measure_load(load, p.pid, args.timeout, profile)
-            if record.get("validated") is not True or record["completed_requests"] != args.connections * args.iterations:
+            completed = record["completed_requests"]
+            if (record.get("validated") is not True or completed < args.connections
+                    or (seconds and record["elapsed_seconds"] < seconds)
+                    or (not seconds and completed != args.connections * args.iterations)):
                 raise ValueError("unvalidated/incomplete trial")
+            if site:
+                counts = [int(probe(origin, "localhost", "/count", 200)) for origin in origins]
+                check_origins(counts, completed + args.connections * args.warmup)
+                record.update(origin_requests_including_warmup=counts, frontend_descriptors=descriptors)
             record.update(host_before=host_before, host_after=host_after, backend=backend, scenario=scenario, workers=workers, server_config=config,
                           server_worker_backends=server_backends, origin_worker_backends=origin_backends,
                           transport_environment=transport, cpu_affinity=affinity,
@@ -343,6 +424,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("pace", "nginx", "load"):
         parser.add_argument("--" + name, required=True)
+    parser.add_argument("--paced", help="paced executable for proxy_site")
+    parser.add_argument("--pingora", help="benchmarks/pingora release executable for proxy_site")
+    parser.add_argument("--seconds", type=int, default=0, help="Timed steady state per trial, overrides iterations")
     parser.add_argument("--baseline", help="Optional alternate PACE binary")
     parser.add_argument("--baseline-backend", default="epoll", choices=("epoll", "io_uring"))
     parser.add_argument("--origin", help="Optional PACE binary hosting the proxy origins")
@@ -365,12 +449,29 @@ def main():
     if not (1 <= args.connections <= 4096 and 1 <= args.iterations <= 1000000 and 0 <= args.warmup <= 100000 and
             1 <= args.bytes <= 16*1024*1024 and 1 <= args.repeats <= 100 and args.timeout > 0): parser.error("invalid workload")
     backends = args.backends.split(","); workers = list(map(int, args.workers.split(","))); scenarios = args.scenarios.split(",")
-    if not set(backends) <= {"epoll", "io_uring", "nginx", "baseline"} or not set(scenarios) <= {"static", "static_cached", "proxy", "proxy_cached"} or not all(1 <= n <= 64 for n in workers): parser.error("invalid cases")
+    site_backends = {"paced-epoll", "paced-io_uring", "pingora", "nginx"}
+    if not 0 <= args.seconds <= 600 or args.seconds >= args.timeout:
+        parser.error("seconds must be 0-600 and below timeout")
+    if not all(1 <= n <= 64 for n in workers):
+        parser.error("invalid worker count")
+    if scenarios == ["proxy_site"]:
+        if not set(backends) <= site_backends:
+            parser.error("proxy_site requires paced-epoll, paced-io_uring, pingora or nginx")
+        if "pingora" in backends and not args.pingora:
+            parser.error("pingora backend requires --pingora")
+        if any(b.startswith("paced-") for b in backends) and not args.paced:
+            parser.error("paced backend requires --paced")
+    elif (not set(backends) <= {"epoll", "io_uring", "nginx", "baseline"} or
+          not set(scenarios) <= {"static", "static_cached", "proxy", "proxy_cached"}):
+        parser.error("use proxy_site separately from the classic matrix")
     if "baseline" in backends and not args.baseline: parser.error("baseline backend requires --baseline")
     try:
         cpu_affinity(args, max(workers), any(s.startswith("proxy") for s in scenarios))
     except ValueError as error:
         parser.error(str(error))
+    for name in ("paced", "pingora"):
+        if getattr(args, name):
+            setattr(args, name, str(Path(getattr(args, name)).resolve(strict=True)))
     if args.baseline: args.baseline = str(Path(args.baseline).resolve(strict=True))
     if args.origin: args.origin = str(Path(args.origin).resolve(strict=True))
     for name in ("pace", "nginx", "load"):
@@ -381,7 +482,7 @@ def main():
                "compiler": subprocess.check_output(["c++", "--version"], text=True),
                "source_sha256": source_hashes(source),
                "runner_sha256": digest(__file__),
-               "binary_sha256": {name: digest(getattr(args, name)) for name in ("pace", "nginx", "load", "baseline", "origin") if getattr(args, name)}},
+               "binary_sha256": {name: digest(getattr(args, name)) for name in ("pace", "nginx", "load", "baseline", "origin", "paced", "pingora") if getattr(args, name)}},
               "workload": {key: str(value) if isinstance(value, Path) else value for key, value in vars(args).items()}, "trials": []}
     args.output.parent.mkdir(parents=True, exist_ok=True)
     for scenario in scenarios:

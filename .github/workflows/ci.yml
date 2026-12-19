@@ -55,7 +55,7 @@ jobs:
         run: xmake -y
       - name: Check paced configuration and loopback proxying
         if: matrix.id == 'linux-x86_64-gcc'
-        run: python tests/gateway/paced.py build/ci/linux/x86_64/release/paced --tls
+        run: python tests/gateway/paced.py build/ci/linux/x86_64/release/paced --tls --http3
       - name: Verify executable architecture (including 32-bit and ARM Windows)
         run: python scripts/ci_portability.py --build-dir build/ci --target ${{ matrix.arch }} --mode native --metadata-only --output ci-results/architecture.json
       - name: Isolate OpenSSL crypto, BIO, TLS versions and key exchange on Windows ARM64

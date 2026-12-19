@@ -1,0 +1,22 @@
+[Unit]
+Description=PACE HTTP gateway
+After=network.target
+
+[Service]
+Type=exec
+DynamicUser=yes
+ExecStartPre=/usr/local/bin/paced check -c /etc/pace/pace.toml
+ExecStart=/usr/local/bin/paced run -c /etc/pace/pace.toml
+# Uncomment only for a TLS build serving certificates.
+# ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=3s
+TimeoutStopSec=45s
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

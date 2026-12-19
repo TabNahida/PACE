@@ -122,6 +122,49 @@ class GatewayTransportEnvironmentTests(unittest.TestCase):
                                  [{"PATH": "/bin", **env} for env in (pinned, pinned, settings, {})])
 
 
+class GatewaySiteTests(unittest.TestCase):
+    def test_both_configs_limit_the_host_and_disable_response_caching(self):
+        nginx = GATEWAY.nginx_config(Path("/tmp/site"), 8000, 4, "proxy_site", [9001, 9002])
+        self.assertIn("worker_processes 4;", nginx)
+        self.assertIn("default_server reuseport; return 404;", nginx)
+        self.assertIn("server_name localhost; location /", nginx)
+        self.assertNotIn("proxy_cache", nginx)
+        paced = GATEWAY.paced_config(8000, 4, [9001, 9002])
+        self.assertIn("workers = 4", paced)
+        self.assertIn('hosts = ["localhost"]', paced)
+        self.assertIn('prefix = "/"', paced)
+        self.assertNotIn("cache_bytes", paced)
+        for port in (9001, 9002):
+            self.assertIn(f"127.0.0.1:{port}", nginx)
+            self.assertIn(f"http://127.0.0.1:{port}", paced)
+
+    def test_rejects_incomplete_or_duplicate_forwarding(self):
+        GATEWAY.check_origins([5, 6], 11)
+        for counts in ([0, 11], [11], [5, 5], [6, 6]):
+            with self.subTest(counts=counts), self.assertRaises(ValueError):
+                GATEWAY.check_origins(counts, 11)
+
+    def test_timed_run_counts_warmup_and_requires_a_full_interval(self):
+        args = SimpleNamespace(pace="origin", pingora="peer", load="load", bytes=4, seconds=30,
+                               connections=2, iterations=1, warmup=3, timeout=45)
+        record = {"validated": True, "completed_requests": 20, "elapsed_seconds": 30}
+        with mock.patch.object(GATEWAY.subprocess, "Popen") as popen, \
+             mock.patch.object(GATEWAY, "wait_listening"), \
+             mock.patch.object(GATEWAY, "wait_worker_backends"), \
+             mock.patch.object(GATEWAY, "probe", side_effect=[b"", b"13", b"13", b""]) as probe, \
+             mock.patch.object(GATEWAY, "measure_load", return_value=(record, {}, {}, {}, {})):
+            popen.return_value.poll.return_value = 0
+            row = GATEWAY.run_trial(args, "pingora", "proxy_site", 4)
+            self.assertEqual(row["origin_requests_including_warmup"], [13, 13])
+            self.assertEqual(probe.call_args_list[0].args[1:], ("unmatched.invalid", "/data.bin", 404))
+            self.assertEqual(popen.call_args_list[0].args[0][1], "counted-origin")
+            self.assertEqual(popen.call_args_list[2].args[0][2], "4")
+            self.assertEqual(popen.call_args_list[3].args[0][-2:], ["--measurement-barriers", "30"])
+            record["elapsed_seconds"] = 29
+            with self.assertRaisesRegex(ValueError, "incomplete"):
+                GATEWAY.run_trial(args, "pingora", "proxy_site", 4)
+
+
 class GatewayCpuAffinityTests(unittest.TestCase):
     def test_each_child_inherits_its_own_recorded_mask(self):
         args = SimpleNamespace(pace="candidate", origin="origin", load="load", bytes=4,

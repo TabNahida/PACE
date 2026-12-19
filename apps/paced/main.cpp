@@ -11,6 +11,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -67,12 +68,12 @@ const toml::array& items(const toml::table& fields, std::string_view name)
     return *array;
 }
 
-std::string text(const toml::node& node, std::string_view name)
+std::string text(const toml::node& node, std::string_view name, bool allow_empty = false)
 {
     auto value = node.value_exact<std::string>();
-    if (!value || value->empty() || value->find('\0') != std::string::npos)
+    if (!value || (!allow_empty && value->empty()) || value->find('\0') != std::string::npos)
     {
-        invalid(node, name, "expected a nonempty string without NUL");
+        invalid(node, name, allow_empty ? "expected a string without NUL" : "expected a nonempty string without NUL");
     }
     return std::move(*value);
 }
@@ -92,7 +93,27 @@ std::vector<std::string> strings(const toml::table& fields, std::string_view nam
     return values;
 }
 
-std::size_t positive(const toml::table& fields, std::string_view name, std::size_t fallback, std::size_t maximum)
+bool flag(const toml::table& fields, std::string_view name, bool fallback = false)
+{
+    const auto* node = fields.get(name);
+    if (!node)
+    {
+        return fallback;
+    }
+    if (!node->is_boolean())
+    {
+        invalid(*node, name, "expected a boolean");
+    }
+    return node->as_boolean()->get();
+}
+
+std::size_t number(
+    const toml::table& fields,
+    std::string_view name,
+    std::size_t fallback,
+    std::size_t maximum,
+    std::size_t minimum = 1
+)
 {
     const auto* node = fields.get(name);
     if (!node)
@@ -100,11 +121,17 @@ std::size_t positive(const toml::table& fields, std::string_view name, std::size
         return fallback;
     }
     const auto value = node->value_exact<std::int64_t>();
-    if (!value || *value <= 0 || static_cast<std::uint64_t>(*value) > maximum)
+    if (!value || *value < 0 || static_cast<std::uint64_t>(*value) < minimum
+        || static_cast<std::uint64_t>(*value) > maximum)
     {
-        invalid(*node, name, "expected an integer from 1 to " + std::to_string(maximum));
+        invalid(*node, name, "expected an integer from " + std::to_string(minimum) + " to " + std::to_string(maximum));
     }
     return static_cast<std::size_t>(*value);
+}
+
+std::chrono::milliseconds duration(const toml::table& fields, std::string_view name, std::chrono::milliseconds fallback)
+{
+    return std::chrono::milliseconds(number(fields, name, fallback.count(), 86400000));
 }
 
 pace::tcp::endpoint endpoint(const toml::table& root)
@@ -127,19 +154,80 @@ pace::tcp::endpoint endpoint(const toml::table& root)
     return {address.name, *address.port};
 }
 
-void proxy(http::site& site, const toml::node& node)
+void proxy(http::site& site, const toml::node& node, const fs::path& base)
 {
-    const auto& fields =
-        table(node, "proxy", {"prefix", "upstreams", "balance", "strip_prefix", "timeout_ms", "max_connections"});
+    const auto& fields = table(
+        node,
+        "proxy",
+        {"prefix",
+         "upstreams",
+         "balance",
+         "strip_prefix",
+         "timeout_ms",
+         "max_connections",
+         "max_idle_connections",
+         "max_tunnels",
+         "max_response_bytes",
+         "idle_timeout_ms",
+         "stream_idle_timeout_ms",
+         "stream_timeout_ms",
+         "tunnel_idle_timeout_ms",
+         "tunnel_timeout_ms",
+         "fail_timeout_ms",
+         "preserve_host",
+         "forwarded",
+         "trusted_proxies",
+         "upstream_ca",
+         "cache_bytes"}
+    );
     gateway::reverse_proxy_options options;
-    options.strip_prefix = false;
-    if (const auto* strip = fields.get("strip_prefix"))
+    options.strip_prefix = flag(fields, "strip_prefix");
+    options.preserve_host = flag(fields, "preserve_host");
+    if (fields.contains("forwarded"))
     {
-        if (!strip->is_boolean())
+        const auto mode = field(fields, "forwarded");
+        using enum gateway::forwarded_headers;
+        if (mode == "forwarded")
         {
-            invalid(*strip, "strip_prefix", "expected a boolean");
+            options.forwarded = forwarded;
         }
-        options.strip_prefix = strip->as_boolean()->get();
+        else if (mode == "x_forwarded")
+        {
+            options.forwarded = x_forwarded;
+        }
+        else if (mode == "both")
+        {
+            options.forwarded = both;
+        }
+        else if (mode != "none")
+        {
+            invalid(required(fields, "forwarded"), "forwarded", "expected none, forwarded, x_forwarded or both");
+        }
+    }
+    if (fields.contains("trusted_proxies"))
+    {
+        if (options.forwarded == gateway::forwarded_headers::none)
+        {
+            invalid(required(fields, "trusted_proxies"), "trusted_proxies", "select forwarded headers first");
+        }
+        options.trusted_proxies = strings(fields, "trusted_proxies");
+    }
+    if (const auto* ca = fields.get("upstream_ca"))
+    {
+#ifdef PACE_HAS_TLS
+        const auto path = base / text(*ca, "upstream_ca");
+        try
+        {
+            pace::tls::load_verify_file(options.upstream_tls.emplace(), path);
+        }
+        catch (const std::exception& e)
+        {
+            invalid(*ca, "upstream_ca", e.what());
+        }
+#else
+        (void)base;
+        invalid(*ca, "upstream_ca", "rebuild with --tls=y");
+#endif
     }
     if (fields.contains("balance"))
     {
@@ -153,9 +241,30 @@ void proxy(http::site& site, const toml::node& node)
             invalid(required(fields, "balance"), "balance", "expected round_robin or least_connections");
         }
     }
-    options.max_connections = positive(fields, "max_connections", options.max_connections, 1000000);
-    options.max_idle_connections = std::min(options.max_idle_connections, options.max_connections);
-    options.timeout = std::chrono::milliseconds(positive(fields, "timeout_ms", options.timeout.count(), 86400000));
+    options.max_connections = number(fields, "max_connections", options.max_connections, 1000000);
+    options.max_idle_connections = number(
+        fields,
+        "max_idle_connections",
+        std::min(options.max_idle_connections, options.max_connections),
+        options.max_connections,
+        0
+    );
+    options.max_tunnels = number(fields, "max_tunnels", options.max_tunnels, 1000000, 0);
+    options.max_response_bytes = number(fields, "max_response_bytes", options.max_response_bytes, 2147483647);
+    options.cache.max_bytes = number(fields, "cache_bytes", 0, 2147483647, 0);
+    options.timeout = duration(fields, "timeout_ms", options.timeout);
+    options.idle_timeout = duration(fields, "idle_timeout_ms", options.idle_timeout);
+    options.stream_idle_timeout = duration(fields, "stream_idle_timeout_ms", *options.stream_idle_timeout);
+    options.tunnel_idle_timeout = duration(fields, "tunnel_idle_timeout_ms", *options.tunnel_idle_timeout);
+    if (fields.contains("stream_timeout_ms"))
+    {
+        options.stream_timeout = duration(fields, "stream_timeout_ms", {});
+    }
+    if (fields.contains("tunnel_timeout_ms"))
+    {
+        options.tunnel_timeout = duration(fields, "tunnel_timeout_ms", {});
+    }
+    options.fail_timeout = duration(fields, "fail_timeout_ms", options.fail_timeout);
     auto prefix = field(fields, "prefix");
     auto upstreams = strings(fields, "upstreams");
     try
@@ -165,6 +274,33 @@ void proxy(http::site& site, const toml::node& node)
     catch (const std::exception& e)
     {
         invalid(node, "site.proxy", e.what());
+    }
+}
+
+void mount_files(http::site& site, const toml::node& node, const fs::path& base)
+{
+    const auto& files =
+        table(node, "files", {"prefix", "directory", "index", "max_file_bytes", "cache_control", "cache_bytes"});
+    const auto directory = base / field(files, "directory");
+    auto prefix = field(files, "prefix");
+    gateway::static_files_options options;
+    if (const auto* index = files.get("index"))
+    {
+        options.index = text(*index, "index", true);
+    }
+    if (const auto* control = files.get("cache_control"))
+    {
+        options.cache_control = text(*control, "cache_control", true);
+    }
+    options.max_file_bytes = number(files, "max_file_bytes", options.max_file_bytes, 2147483647);
+    options.cache.max_bytes = number(files, "cache_bytes", 0, 2147483647, 0);
+    try
+    {
+        site.mount(std::move(prefix), directory, std::move(options));
+    }
+    catch (const std::exception& e)
+    {
+        invalid(node, "site.files", e.what());
     }
 }
 
@@ -209,43 +345,98 @@ void configure_site(http::app& app, const toml::node& node, const fs::path& base
     {
         for (const auto& route : items(fields, "proxy"))
         {
-            proxy(site, route);
+            proxy(site, route, base);
         }
     }
     if (fields.contains("files"))
     {
         for (const auto& route : items(fields, "files"))
         {
-            const auto& files = table(route, "files", {"prefix", "directory"});
-            const auto directory = base / field(files, "directory");
-            const auto prefix = field(files, "prefix");
-            try
-            {
-                site.mount(prefix, directory);
-            }
-            catch (const std::exception& e)
-            {
-                invalid(route, "site.files", e.what());
-            }
+            mount_files(site, route, base);
         }
     }
+}
+
+template <class Server>
+void set_request_limits(Server& server, const toml::table& root)
+{
+    if (root.contains("max_request_bytes"))
+    {
+        const auto bytes = number(root, "max_request_bytes", 0, 2147483647);
+        server.bounds.max_body_bytes = bytes;
+        if constexpr (std::is_same_v<Server, pace::http1::server_options>)
+        {
+            // HTTP/1's streamed limit also caps outgoing responses. Admission limits only the request.
+            server.admit = [bytes](const pace::http1::request_head&) { return pace::http1::admission::accept(bytes); };
+        }
+        else
+        {
+            server.bounds.max_streamed_body_bytes = bytes;
+        }
+    }
+    server.request_timeout = duration(root, "request_timeout_ms", *server.request_timeout);
+    server.send_timeout = duration(root, "send_timeout_ms", *server.send_timeout);
+}
+
+template <class Listener>
+void configure_listener(Listener& listener, const toml::table& root)
+{
+    listener.accept_timeout = duration(root, "accept_timeout_ms", listener.accept_timeout);
+    if (root.contains("max_connections"))
+    {
+        listener.max_connections = number(root, "max_connections", 0, 10000000);
+    }
+    auto& limit = listener.http1.bounds.max_requests_per_connection;
+    limit = number(root, "max_requests_per_connection", limit, 10000000);
+    set_request_limits(listener.http1, root);
+#ifdef PACE_HAS_HTTP2
+    set_request_limits(listener.http2, root);
+#endif
 }
 
 void configure(http::app& app, http::run_options& options, const fs::path& path)
 {
     const auto base = fs::absolute(path).parent_path();
     const auto config = toml::parse_file(path.string());
-    const auto& root = table(config, "config", {"listen", "workers", "max_requests_per_connection", "site", "tls"});
+    const auto& root = table(
+        config,
+        "config",
+        {"listen",
+         "workers",
+         "max_requests_per_connection",
+         "site",
+         "tls",
+         "accept_timeout_ms",
+         "request_timeout_ms",
+         "send_timeout_ms",
+         "drain_timeout_ms",
+         "max_request_bytes",
+         "max_connections",
+         "http3"}
+    );
     const auto listen = endpoint(root);
-    options.workers = positive(root, "workers", 1, 256);
-    pace::http1::server_options server;
-    auto& limit = server.bounds.max_requests_per_connection;
-    limit = positive(root, "max_requests_per_connection", limit, 10000000);
+    options.workers = number(root, "workers", 1, 256);
+    options.drain_timeout = duration(root, "drain_timeout_ms", *options.drain_timeout);
+    const bool http3 = flag(root, "http3");
+    if (http3 && !root.contains("tls"))
+    {
+        invalid(required(root, "http3"), "http3", "requires a top-level tls table");
+    }
     if (const auto* tls = root.get("tls"))
     {
 #ifdef PACE_HAS_TLS
         certificate(app.default_site(), *tls, base);
-        app.listen_tls(listen, {.http1 = server});
+        http::tls_listen_options listener;
+        configure_listener(listener, root);
+        if (http3)
+        {
+#ifdef PACE_HAS_HTTP3
+            set_request_limits(listener.http3.emplace().server, root);
+#else
+            invalid(required(root, "http3"), "http3", "rebuild with --http3=y");
+#endif
+        }
+        app.listen_tls(listen, std::move(listener));
         options.on_reload = [](std::exception_ptr error)
         {
             std::cerr
@@ -257,7 +448,9 @@ void configure(http::app& app, http::run_options& options, const fs::path& path)
     }
     else
     {
-        app.listen(listen, {.http1 = server});
+        http::listen_options listener;
+        configure_listener(listener, root);
+        app.listen(listen, std::move(listener));
     }
     for (const auto& site : items(root, "site"))
     {

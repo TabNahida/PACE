@@ -59,10 +59,10 @@ int main(int argc, char** argv)
     std::vector<connection> clients;
     try
     {
-        if (argc != 6 && argc != 7)
+        if (argc < 6 || argc > 8)
         {
             throw std::invalid_argument(
-                "usage: http_load PORT CONNECTIONS ITERATIONS WARMUP PAYLOAD_BYTES [--measurement-barriers]"
+                "usage: http_load PORT CONNECTIONS ITERATIONS WARMUP PAYLOAD_BYTES [--measurement-barriers [SECONDS]]"
             );
         }
         const auto port = std::stoul(argv[1]);
@@ -70,6 +70,11 @@ int main(int argc, char** argv)
         const auto iterations = std::stoul(argv[3]);
         const auto warmup = std::stoul(argv[4]);
         const auto bytes = std::stoul(argv[5]);
+        const auto seconds = argc == 8 ? std::stoul(argv[7]) : 0;
+        if (argc == 8 && (!seconds || seconds > 600))
+        {
+            throw std::invalid_argument("expected 1-600 seconds");
+        }
         if (!count || count > 4096 || !iterations || bytes > 16 * 1024 * 1024)
         {
             throw std::invalid_argument("invalid workload");
@@ -116,7 +121,7 @@ int main(int argc, char** argv)
             interest(i, EPOLLIN, EPOLL_CTL_ADD);
         }
         std::vector<double> latency;
-        latency.reserve(count * iterations);
+        latency.reserve(seconds ? seconds * 200000 : count * iterations);
         auto phase = [&](std::size_t rounds, bool measure)
         {
             if (!rounds)
@@ -124,6 +129,8 @@ int main(int argc, char** argv)
                 return 0.0;
             }
             const auto started = timer::now();
+            const bool timed = measure && seconds;
+            const auto stop = started + std::chrono::seconds(seconds);
             for (std::size_t i = 0; i < count; ++i)
             {
                 clients[i].sent = clients[i].completed = clients[i].header = 0;
@@ -131,10 +138,10 @@ int main(int argc, char** argv)
                 clients[i].begin = started;
                 interest(i, EPOLLIN | EPOLLOUT);
             }
-            std::size_t total = 0;
+            std::size_t active = count;
             std::array<epoll_event, 256> events{};
             std::array<char, 65536> buffer{};
-            while (total < count * rounds)
+            while (active)
             {
                 const int n = epoll_wait(ep.value, events.data(), events.size(), 15000);
                 if (n < 0 && errno == EINTR)
@@ -256,12 +263,17 @@ int main(int argc, char** argv)
                         {
                             latency.push_back(std::chrono::duration<double, std::micro>(now - c.begin).count());
                         }
-                        ++total;
                         ++c.completed;
                         finished = true;
+                        // Drain the last outstanding response on each socket before ending the phase.
+                        if (timed ? now >= stop : c.completed == rounds)
+                        {
+                            --active;
+                            finished = false;
+                        }
                         break;
                     }
-                    if (finished && c.completed < rounds)
+                    if (finished)
                     {
                         c.input.clear();
                         c.sent = c.header = 0;
@@ -274,7 +286,7 @@ int main(int argc, char** argv)
         };
         phase(warmup, false);
         bool end_barrier = false;
-        if (argc == 7)
+        if (argc >= 7)
         {
             const std::string_view option(argv[6]);
             end_barrier = option == "--measurement-barriers";
@@ -302,9 +314,9 @@ int main(int argc, char** argv)
         }
         std::sort(latency.begin(), latency.end());
         auto percentile = [&](double p) { return latency[static_cast<std::size_t>((latency.size() - 1) * p)]; };
-        std::cout << "{\"validated\":true,\"connections\":" << count << ",\"completed_requests\":" << count * iterations
+        std::cout << "{\"validated\":true,\"connections\":" << count << ",\"completed_requests\":" << latency.size()
                   << ",\"payload_bytes\":" << bytes << ",\"elapsed_seconds\":" << elapsed
-                  << ",\"requests_per_second\":" << count * iterations / elapsed << ",\"p50_us\":" << percentile(.5)
+                  << ",\"requests_per_second\":" << latency.size() / elapsed << ",\"p50_us\":" << percentile(.5)
                   << ",\"p95_us\":" << percentile(.95) << ",\"p99_us\":" << percentile(.99)
                   << ",\"client_cpu_seconds\":" << cpu << "}\n";
         for (auto& c : clients)

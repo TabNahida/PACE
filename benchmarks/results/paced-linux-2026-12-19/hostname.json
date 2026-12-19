@@ -1,0 +1,1158 @@
+{
+  "binary_sha256": {
+    "before": "0d3d925277b9c6c6bf9462c032171e5e29aa41d88d24ca4e62e2f0993ac7fa5f",
+    "after": "ab0897ee5303f292aec072b6df4dce5a2e03cbc6f3b2d5d5ec0db37bbf45bcf1",
+    "pace": "1cf0fe3a8b93d845dd889e8a8270bc692f2a9a5b9a022a7d047ad405e26a6526",
+    "load": "bb94952b46325cf786320ef47a9d6c0085c548cbd78d17c8bbeac0076aad79e2"
+  },
+  "sources": {
+    "apps/paced/main.cpp": "1799f11045041d5ac9a3d5d9dc167741db81122573c88b48718fa27aec6e93d9",
+    "src/http/url.hpp": "d45cf8d8aacf0de082e86adb9a193944ed9d78d47afe66188b8ec590e0df91f4",
+    "scripts/run_gateway_benchmarks.py": "a5348714d2cc6784600c882f423b980bbe0f468fe4e5f7b2325d818a7bdc6079"
+  },
+  "before_url_header": "4e1653e82be7cf5743bda26916ad67d9c8da9e0d:src/http/url.hpp",
+  "seconds": 3,
+  "warmup": 200,
+  "trials": [
+    {
+      "validated": true,
+      "connections": 32,
+      "completed_requests": 347092,
+      "payload_bytes": 4096,
+      "elapsed_seconds": 3.0002,
+      "requests_per_second": 115689,
+      "p50_us": 263.416,
+      "p95_us": 371.624,
+      "p99_us": 397.207,
+      "client_cpu_seconds": 1.12813,
+      "origin_requests_including_warmup": [
+        176746,
+        176746
+      ],
+      "frontend_descriptors": {
+        "io_uring_fds": 0,
+        "epoll_fds": 1
+      },
+      "host_before": {
+        "load_average": [
+          4.271484375,
+          6.568359375,
+          4.87158203125
+        ],
+        "total_ticks": 1352843,
+        "idle_ticks": 798818
+      },
+      "host_after": {
+        "load_average": [
+          4.330078125,
+          6.5419921875,
+          4.87255859375
+        ],
+        "total_ticks": 1355534,
+        "idle_ticks": 800855
+      },
+      "backend": "paced-epoll",
+      "scenario": "proxy_site",
+      "workers": 1,
+      "server_config": "listen = \"127.0.0.1:52743\"\nworkers = 1\nmax_requests_per_connection = 10000000\n\n[[site]]\nhosts = [\"localhost\"]\n[[site.proxy]]\nprefix = \"/\"\nupstreams = [\"http://127.0.0.1:42865\", \"http://127.0.0.1:57531\"]\nmax_connections = 1024\nmax_idle_connections = 256\n",
+      "server_worker_backends": null,
+      "origin_worker_backends": [
+        [
+          "epoll",
+          "epoll"
+        ],
+        [
+          "epoll",
+          "epoll"
+        ]
+      ],
+      "transport_environment": {
+        "frontend": {
+          "PACE_IO_BACKEND": "epoll",
+          "PACE_URING_MODE": "completion",
+          "PACE_URING_ACCEPT": "multishot",
+          "PACE_TCP_ZEROCOPY": "off",
+          "PACE_QUIC_UDP": "offload",
+          "PACE_IOCP_MODE": "completion"
+        },
+        "origin": {
+          "PACE_IO_BACKEND": "epoll",
+          "PACE_URING_MODE": "completion",
+          "PACE_URING_ACCEPT": "multishot",
+          "PACE_TCP_ZEROCOPY": "off",
+          "PACE_QUIC_UDP": "offload",
+          "PACE_IOCP_MODE": "completion"
+        },
+        "load": {}
+      },
+      "cpu_affinity": {
+        "frontend": [
+          0
+        ],
+        "origins": [
+          [
+            4,
+            5
+          ],
+          [
+            6,
+            7
+          ]
+        ],
+        "load": [
+          8
+        ]
+      },
+      "resource_measurement": {
+        "valid": true,
+        "before": {
+          "30478": {
+            "start_ticks": 151745,
+            "cpu_ticks": 4,
+            "reaped_cpu_ticks": 0,
+            "high_water_rss_bytes": 7819264
+          }
+        },
+        "after": {
+          "30478": {
+            "start_ticks": 151745,
+            "cpu_ticks": 305,
+            "reaped_cpu_ticks": 0,
+            "high_water_rss_bytes": 7819264
+          }
+        },
+        "clock_ticks_per_second": 100
+      },
+      "server_cpu_seconds": 3.01,
+      "server_process_high_water_rss_bytes": 7819264,
+      "trial": 1,
+      "variant": "before"
+    },
+    {
+      "validated": true,
+      "connections": 32,
+      "completed_requests": 464538,
+      "payload_bytes": 4096,
+      "elapsed_seconds": 3.00018,
+      "requests_per_second": 154837,
+      "p50_us": 205.624,
+      "p95_us": 268.124,
+      "p99_us": 289.291,
+      "client_cpu_seconds": 1.54645,
+      "origin_requests_including_warmup": [
+        235469,
+        235469
+      ],
+      "frontend_descriptors": {
+        "io_uring_fds": 0,
+        "epoll_fds": 1
+      },
+      "host_before": {
+        "load_average": [
+          4.330078125,
+          6.5419921875,
+          4.87255859375
+        ],
+        "total_ticks": 1355646,
+        "idle_ticks": 800954
+      },
+      "host_after": {
+        "load_average": [
+          4.330078125,
+          6.5419921875,
+          4.87255859375
+        ],
+        "total_ticks": 1358361,
+        "idle_ticks": 802914
+      },
+      "backend": "paced-epoll",
+      "scenario": "proxy_site",
+      "workers": 1,
+      "server_config": "listen = \"127.0.0.1:45955\"\nworkers = 1\nmax_requests_per_connection = 10000000\n\n[[site]]\nhosts = [\"localhost\"]\n[[site.proxy]]\nprefix = \"/\"\nupstreams = [\"http://127.0.0.1:58619\", \"http://127.0.0.1:60427\"]\nmax_connections = 1024\nmax_idle_connections = 256\n",
+      "server_worker_backends": null,
+      "origin_worker_backends": [
+        [
+          "epoll",
+          "epoll"
+        ],
+        [
+          "epoll",
+          "epoll"
+        ]
+      ],
+      "transport_environment": {
+        "frontend": {
+          "PACE_IO_BACKEND": "epoll",
+          "PACE_URING_MODE": "completion",
+          "PACE_URING_ACCEPT": "multishot",
+          "PACE_TCP_ZEROCOPY": "off",
+          "PACE_QUIC_UDP": "offload",
+          "PACE_IOCP_MODE": "completion"
+        },
+        "origin": {
+          "PACE_IO_BACKEND": "epoll",
+          "PACE_URING_MODE": "completion",
+          "PACE_URING_ACCEPT": "multishot",
+          "PACE_TCP_ZEROCOPY": "off",
+          "PACE_QUIC_UDP": "offload",
+          "PACE_IOCP_MODE": "completion"
+        },
+        "load": {}
+      },
+      "cpu_affinity": {
+        "frontend": [
+          0
+        ],
+        "origins": [
+          [
+            4,
+            5
+          ],
+          [
+            6,
+            7
+          ]
+        ],
+        "load": [
+          8
+        ]
+      },
+      "resource_measurement": {
+        "valid": true,
+        "before": {
+          "30484": {
+            "start_ticks": 152059,
+            "cpu_ticks": 3,
+            "reaped_cpu_ticks": 0,
+            "high_water_rss_bytes": 7999488
+          }
+        },
+        "after": {
+          "30484": {
+            "start_ticks": 152059,
+            "cpu_ticks": 304,
+            "reaped_cpu_ticks": 0,
+            "high_water_rss_bytes": 7999488
+          }
+        },
+        "clock_ticks_per_second": 100
+      },
+      "server_cpu_seconds": 3.01,
+      "server_process_high_water_rss_bytes": 7999488,
+      "trial": 1,
+      "variant": "after"
+    },
+    {
+      "validated": true,
+      "connections": 32,
+      "completed_requests": 467554,
+      "payload_bytes": 4096,
+      "elapsed_seconds": 3.00015,
+      "requests_per_second": 155843,
+      "p50_us": 202.666,
+      "p95_us": 268.416,
+      "p99_us": 295.041,
+      "client_cpu_seconds": 1.5852,
+      "origin_requests_including_warmup": [
+        236977,
+        236977
+      ],
+      "frontend_descriptors": {
+        "io_uring_fds": 0,
+        "epoll_fds": 1
+      },
+      "host_before": {
+        "load_average": [
+          4.330078125,
+          6.5419921875,
+          4.87255859375
+        ],
+        "total_ticks": 1358478,
+        "idle_ticks": 803017
+      },
+      "host_after": {
+        "load_average": [
+          4.3837890625,
+          6.51611328125,
+          4.87353515625
+        ],
+        "total_ticks": 1361185,
+        "idle_ticks": 804966
+      },
+      "backend": "paced-epoll",
+      "scenario": "proxy_site",
+      "workers": 1,
+      "server_config": "listen = \"127.0.0.1:47803\"\nworkers = 1\nmax_requests_per_connection = 10000000\n\n[[site]]\nhosts = [\"localhost\"]\n[[site.proxy]]\nprefix = \"/\"\nupstreams = [\"http://127.0.0.1:58347\", \"http://127.0.0.1:49567\"]\nmax_connections = 1024\nmax_idle_connections = 256\n",
+      "server_worker_backends": null,
+      "origin_worker_backends": [
+        [
+          "epoll",
+          "epoll"
+        ],
+        [
+          "epoll",
+          "epoll"
+        ]
+      ],
+      "transport_environment": {
+        "frontend": {
+          "PACE_IO_BACKEND": "epoll",
+          "PACE_URING_MODE": "completion",
+          "PACE_URING_ACCEPT": "multishot",
+          "PACE_TCP_ZEROCOPY": "off",
+          "PACE_QUIC_UDP": "offload",
+          "PACE_IOCP_MODE": "completion"
+        },
+        "origin": {
+          "PACE_IO_BACKEND": "epoll",
+          "PACE_URING_MODE": "completion",
+          "PACE_URING_ACCEPT": "multishot",
+          "PACE_TCP_ZEROCOPY": "off",
+          "PACE_QUIC_UDP": "offload",
+          "PACE_IOCP_MODE": "completion"
+        },
+        "load": {}
+      },
+      "cpu_affinity": {
+        "frontend": [
+          0
+        ],
+        "origins": [
+          [
+            4,
+            5
+          ],
+          [
+            6,
+            7
+          ]
+        ],
+        "load": [
+          8
+        ]
+      },
+      "resource_measurement": {
+        "valid": true,
+        "before": {
+          "30492": {
+            "start_ticks": 152372,
+            "cpu_ticks": 3,
+            "reaped_cpu_ticks": 0,
+            "high_water_rss_bytes": 7725056
+          }
+        },
+        "after": {
+          "30492": {
+            "start_ticks": 152372,
+            "cpu_ticks": 303,
+            "reaped_cpu_ticks": 0,
+            "high_water_rss_bytes": 7725056
+          }
+        },
+        "clock_ticks_per_second": 100
+      },
+      "server_cpu_seconds": 3.0,
+      "server_process_high_water_rss_bytes": 7725056,
+      "trial": 2,
+      "variant": "after"
+    },
+    {
+      "validated": true,
+      "connections": 32,
+      "completed_requests": 349538,
+      "payload_bytes": 4096,
+      "elapsed_seconds": 3.00019,
+      "requests_per_second": 116505,
+      "p50_us": 261.374,
+      "p95_us": 372.208,
+      "p99_us": 408.624,
+      "client_cpu_seconds": 1.16275,
+      "origin_requests_including_warmup": [
+        177969,
+        177969
+      ],
+      "frontend_descriptors": {
+        "io_uring_fds": 0,
+        "epoll_fds": 1
+      },
+      "host_before": {
+        "load_average": [
+          4.3837890625,
+          6.51611328125,
+          4.87353515625
+        ],
+        "total_ticks": 1361318,
+        "idle_ticks": 805082
+      },
+      "host_after": {
+        "load_average": [
+          4.3837890625,
+          6.51611328125,
+          4.87353515625
+        ],
+        "total_ticks": 1363997,
+        "idle_ticks": 807101
+      },
+      "backend": "paced-epoll",
+      "scenario": "proxy_site",
+      "workers": 1,
+      "server_config": "listen = \"127.0.0.1:50525\"\nworkers = 1\nmax_requests_per_connection = 10000000\n\n[[site]]\nhosts = [\"localhost\"]\n[[site.proxy]]\nprefix = \"/\"\nupstreams = [\"http://127.0.0.1:42063\", \"http://127.0.0.1:38881\"]\nmax_connections = 1024\nmax_idle_connections = 256\n",
+      "server_worker_backends": null,
+      "origin_worker_backends": [
+        [
+          "epoll",
+          "epoll"
+        ],
+        [
+          "epoll",
+          "epoll"
+        ]
+      ],
+      "transport_environment": {
+        "frontend": {
+          "PACE_IO_BACKEND": "epoll",
+          "PACE_URING_MODE": "completion",
+          "PACE_URING_ACCEPT": "multishot",
+          "PACE_TCP_ZEROCOPY": "off",
+          "PACE_QUIC_UDP": "offload",
+          "PACE_IOCP_MODE": "completion"
+        },
+        "origin": {
+          "PACE_IO_BACKEND": "epoll",
+          "PACE_URING_MODE": "completion",
+          "PACE_URING_ACCEPT": "multishot",
+          "PACE_TCP_ZEROCOPY": "off",
+          "PACE_QUIC_UDP": "offload",
+          "PACE_IOCP_MODE": "completion"
+        },
+        "load": {}
+      },
+      "cpu_affinity": {
+        "frontend": [
+          0
+        ],
+        "origins": [
+          [
+            4,
+            5
+          ],
+          [
+            6,
+            7
+          ]
+        ],
+        "load": [
+          8
+        ]
+      },
+      "resource_measurement": {
+        "valid": true,
+        "before": {
+          "30498": {
+            "start_ticks": 152686,
+            "cpu_ticks": 5,
+            "reaped_cpu_ticks": 0,
+            "high_water_rss_bytes": 6324224
+          }
+        },
+        "after": {
+          "30498": {
+            "start_ticks": 152686,
+            "cpu_ticks": 305,
+            "reaped_cpu_ticks": 0,
+            "high_water_rss_bytes": 6324224
+          }
+        },
+        "clock_ticks_per_second": 100
+      },
+      "server_cpu_seconds": 3.0,
+      "server_process_high_water_rss_bytes": 6324224,
+      "trial": 2,
+      "variant": "before"
+    },
+    {
+      "validated": true,
+      "connections": 32,
+      "completed_requests": 343376,
+      "payload_bytes": 4096,
+      "elapsed_seconds": 3.00025,
+      "requests_per_second": 114449,
+      "p50_us": 266.124,
+      "p95_us": 375.874,
+      "p99_us": 403.374,
+      "client_cpu_seconds": 1.11431,
+      "origin_requests_including_warmup": [
+        174888,
+        174888
+      ],
+      "frontend_descriptors": {
+        "io_uring_fds": 0,
+        "epoll_fds": 1
+      },
+      "host_before": {
+        "load_average": [
+          4.3837890625,
+          6.51611328125,
+          4.87353515625
+        ],
+        "total_ticks": 1364126,
+        "idle_ticks": 807214
+      },
+      "host_after": {
+        "load_average": [
+          4.43359375,
+          6.49072265625,
+          4.87451171875
+        ],
+        "total_ticks": 1366821,
+        "idle_ticks": 809254
+      },
+      "backend": "paced-epoll",
+      "scenario": "proxy_site",
+      "workers": 1,
+      "server_config": "listen = \"127.0.0.1:38783\"\nworkers = 1\nmax_requests_per_connection = 10000000\n\n[[site]]\nhosts = [\"localhost\"]\n[[site.proxy]]\nprefix = \"/\"\nupstreams = [\"http://127.0.0.1:54561\", \"http://127.0.0.1:55199\"]\nmax_connections = 1024\nmax_idle_connections = 256\n",
+      "server_worker_backends": null,
+      "origin_worker_backends": [
+        [
+          "epoll",
+          "epoll"
+        ],
+        [
+          "epoll",
+          "epoll"
+        ]
+      ],
+      "transport_environment": {
+        "frontend": {
+          "PACE_IO_BACKEND": "epoll",
+          "PACE_URING_MODE": "completion",
+          "PACE_URING_ACCEPT": "multishot",
+          "PACE_TCP_ZEROCOPY": "off",
+          "PACE_QUIC_UDP": "offload",
+          "PACE_IOCP_MODE": "completion"
+        },
+        "origin": {
+          "PACE_IO_BACKEND": "epoll",
+          "PACE_URING_MODE": "completion",
+          "PACE_URING_ACCEPT": "multishot",
+          "PACE_TCP_ZEROCOPY": "off",
+          "PACE_QUIC_UDP": "offload",
+          "PACE_IOCP_MODE": "completion"
+        },
+        "load": {}
+      },
+      "cpu_affinity": {
+        "frontend": [
+          0
+        ],
+        "origins": [
+          [
+            4,
+            5
+          ],
+          [
+            6,
+            7
+          ]
+        ],
+        "load": [
+          8
+        ]
+      },
+      "resource_measurement": {
+        "valid": true,
+        "before": {
+          "30506": {
+            "start_ticks": 153000,
+            "cpu_ticks": 5,
+            "reaped_cpu_ticks": 0,
+            "high_water_rss_bytes": 7589888
+          }
+        },
+        "after": {
+          "30506": {
+            "start_ticks": 153000,
+            "cpu_ticks": 305,
+            "reaped_cpu_ticks": 0,
+            "high_water_rss_bytes": 7589888
+          }
+        },
+        "clock_ticks_per_second": 100
+      },
+      "server_cpu_seconds": 3.0,
+      "server_process_high_water_rss_bytes": 7589888,
+      "trial": 3,
+      "variant": "before"
+    },
+    {
+      "validated": true,
+      "connections": 32,
+      "completed_requests": 479497,
+      "payload_bytes": 4096,
+      "elapsed_seconds": 3.00018,
+      "requests_per_second": 159823,
+      "p50_us": 198.791,
+      "p95_us": 260.833,
+      "p99_us": 283.582,
+      "client_cpu_seconds": 1.57907,
+      "origin_requests_including_warmup": [
+        242949,
+        242948
+      ],
+      "frontend_descriptors": {
+        "io_uring_fds": 0,
+        "epoll_fds": 1
+      },
+      "host_before": {
+        "load_average": [
+          4.43359375,
+          6.49072265625,
+          4.87451171875
+        ],
+        "total_ticks": 1366936,
+        "idle_ticks": 809355
+      },
+      "host_after": {
+        "load_average": [
+          4.47900390625,
+          6.4658203125,
+          4.87548828125
+        ],
+        "total_ticks": 1369648,
+        "idle_ticks": 811305
+      },
+      "backend": "paced-epoll",
+      "scenario": "proxy_site",
+      "workers": 1,
+      "server_config": "listen = \"127.0.0.1:38687\"\nworkers = 1\nmax_requests_per_connection = 10000000\n\n[[site]]\nhosts = [\"localhost\"]\n[[site.proxy]]\nprefix = \"/\"\nupstreams = [\"http://127.0.0.1:55953\", \"http://127.0.0.1:47017\"]\nmax_connections = 1024\nmax_idle_connections = 256\n",
+      "server_worker_backends": null,
+      "origin_worker_backends": [
+        [
+          "epoll",
+          "epoll"
+        ],
+        [
+          "epoll",
+          "epoll"
+        ]
+      ],
+      "transport_environment": {
+        "frontend": {
+          "PACE_IO_BACKEND": "epoll",
+          "PACE_URING_MODE": "completion",
+          "PACE_URING_ACCEPT": "multishot",
+          "PACE_TCP_ZEROCOPY": "off",
+          "PACE_QUIC_UDP": "offload",
+          "PACE_IOCP_MODE": "completion"
+        },
+        "origin": {
+          "PACE_IO_BACKEND": "epoll",
+          "PACE_URING_MODE": "completion",
+          "PACE_URING_ACCEPT": "multishot",
+          "PACE_TCP_ZEROCOPY": "off",
+          "PACE_QUIC_UDP": "offload",
+          "PACE_IOCP_MODE": "completion"
+        },
+        "load": {}
+      },
+      "cpu_affinity": {
+        "frontend": [
+          0
+        ],
+        "origins": [
+          [
+            4,
+            5
+          ],
+          [
+            6,
+            7
+          ]
+        ],
+        "load": [
+          8
+        ]
+      },
+      "resource_measurement": {
+        "valid": true,
+        "before": {
+          "30514": {
+            "start_ticks": 153315,
+            "cpu_ticks": 3,
+            "reaped_cpu_ticks": 0,
+            "high_water_rss_bytes": 6324224
+          }
+        },
+        "after": {
+          "30514": {
+            "start_ticks": 153315,
+            "cpu_ticks": 303,
+            "reaped_cpu_ticks": 0,
+            "high_water_rss_bytes": 6332416
+          }
+        },
+        "clock_ticks_per_second": 100
+      },
+      "server_cpu_seconds": 3.0,
+      "server_process_high_water_rss_bytes": 6332416,
+      "trial": 3,
+      "variant": "after"
+    },
+    {
+      "validated": true,
+      "connections": 32,
+      "completed_requests": 481632,
+      "payload_bytes": 4096,
+      "elapsed_seconds": 3.00013,
+      "requests_per_second": 160537,
+      "p50_us": 196.999,
+      "p95_us": 258.958,
+      "p99_us": 287.291,
+      "client_cpu_seconds": 1.59715,
+      "origin_requests_including_warmup": [
+        244016,
+        244016
+      ],
+      "frontend_descriptors": {
+        "io_uring_fds": 0,
+        "epoll_fds": 1
+      },
+      "host_before": {
+        "load_average": [
+          4.47900390625,
+          6.4658203125,
+          4.87548828125
+        ],
+        "total_ticks": 1369767,
+        "idle_ticks": 811410
+      },
+      "host_after": {
+        "load_average": [
+          4.47900390625,
+          6.4658203125,
+          4.87548828125
+        ],
+        "total_ticks": 1372478,
+        "idle_ticks": 813363
+      },
+      "backend": "paced-epoll",
+      "scenario": "proxy_site",
+      "workers": 1,
+      "server_config": "listen = \"127.0.0.1:37359\"\nworkers = 1\nmax_requests_per_connection = 10000000\n\n[[site]]\nhosts = [\"localhost\"]\n[[site.proxy]]\nprefix = \"/\"\nupstreams = [\"http://127.0.0.1:58425\", \"http://127.0.0.1:33945\"]\nmax_connections = 1024\nmax_idle_connections = 256\n",
+      "server_worker_backends": null,
+      "origin_worker_backends": [
+        [
+          "epoll",
+          "epoll"
+        ],
+        [
+          "epoll",
+          "epoll"
+        ]
+      ],
+      "transport_environment": {
+        "frontend": {
+          "PACE_IO_BACKEND": "epoll",
+          "PACE_URING_MODE": "completion",
+          "PACE_URING_ACCEPT": "multishot",
+          "PACE_TCP_ZEROCOPY": "off",
+          "PACE_QUIC_UDP": "offload",
+          "PACE_IOCP_MODE": "completion"
+        },
+        "origin": {
+          "PACE_IO_BACKEND": "epoll",
+          "PACE_URING_MODE": "completion",
+          "PACE_URING_ACCEPT": "multishot",
+          "PACE_TCP_ZEROCOPY": "off",
+          "PACE_QUIC_UDP": "offload",
+          "PACE_IOCP_MODE": "completion"
+        },
+        "load": {}
+      },
+      "cpu_affinity": {
+        "frontend": [
+          0
+        ],
+        "origins": [
+          [
+            4,
+            5
+          ],
+          [
+            6,
+            7
+          ]
+        ],
+        "load": [
+          8
+        ]
+      },
+      "resource_measurement": {
+        "valid": true,
+        "before": {
+          "30520": {
+            "start_ticks": 153628,
+            "cpu_ticks": 4,
+            "reaped_cpu_ticks": 0,
+            "high_water_rss_bytes": 6316032
+          }
+        },
+        "after": {
+          "30520": {
+            "start_ticks": 153628,
+            "cpu_ticks": 302,
+            "reaped_cpu_ticks": 0,
+            "high_water_rss_bytes": 6340608
+          }
+        },
+        "clock_ticks_per_second": 100
+      },
+      "server_cpu_seconds": 2.98,
+      "server_process_high_water_rss_bytes": 6340608,
+      "trial": 4,
+      "variant": "after"
+    },
+    {
+      "validated": true,
+      "connections": 32,
+      "completed_requests": 344511,
+      "payload_bytes": 4096,
+      "elapsed_seconds": 3.00018,
+      "requests_per_second": 114830,
+      "p50_us": 265.916,
+      "p95_us": 375.458,
+      "p99_us": 403.082,
+      "client_cpu_seconds": 1.11682,
+      "origin_requests_including_warmup": [
+        175456,
+        175455
+      ],
+      "frontend_descriptors": {
+        "io_uring_fds": 0,
+        "epoll_fds": 1
+      },
+      "host_before": {
+        "load_average": [
+          4.47900390625,
+          6.4658203125,
+          4.87548828125
+        ],
+        "total_ticks": 1372612,
+        "idle_ticks": 813482
+      },
+      "host_after": {
+        "load_average": [
+          4.4404296875,
+          6.4248046875,
+          4.87060546875
+        ],
+        "total_ticks": 1375303,
+        "idle_ticks": 815521
+      },
+      "backend": "paced-epoll",
+      "scenario": "proxy_site",
+      "workers": 1,
+      "server_config": "listen = \"127.0.0.1:58305\"\nworkers = 1\nmax_requests_per_connection = 10000000\n\n[[site]]\nhosts = [\"localhost\"]\n[[site.proxy]]\nprefix = \"/\"\nupstreams = [\"http://127.0.0.1:40459\", \"http://127.0.0.1:46205\"]\nmax_connections = 1024\nmax_idle_connections = 256\n",
+      "server_worker_backends": null,
+      "origin_worker_backends": [
+        [
+          "epoll",
+          "epoll"
+        ],
+        [
+          "epoll",
+          "epoll"
+        ]
+      ],
+      "transport_environment": {
+        "frontend": {
+          "PACE_IO_BACKEND": "epoll",
+          "PACE_URING_MODE": "completion",
+          "PACE_URING_ACCEPT": "multishot",
+          "PACE_TCP_ZEROCOPY": "off",
+          "PACE_QUIC_UDP": "offload",
+          "PACE_IOCP_MODE": "completion"
+        },
+        "origin": {
+          "PACE_IO_BACKEND": "epoll",
+          "PACE_URING_MODE": "completion",
+          "PACE_URING_ACCEPT": "multishot",
+          "PACE_TCP_ZEROCOPY": "off",
+          "PACE_QUIC_UDP": "offload",
+          "PACE_IOCP_MODE": "completion"
+        },
+        "load": {}
+      },
+      "cpu_affinity": {
+        "frontend": [
+          0
+        ],
+        "origins": [
+          [
+            4,
+            5
+          ],
+          [
+            6,
+            7
+          ]
+        ],
+        "load": [
+          8
+        ]
+      },
+      "resource_measurement": {
+        "valid": true,
+        "before": {
+          "30528": {
+            "start_ticks": 153941,
+            "cpu_ticks": 5,
+            "reaped_cpu_ticks": 0,
+            "high_water_rss_bytes": 7823360
+          }
+        },
+        "after": {
+          "30528": {
+            "start_ticks": 153941,
+            "cpu_ticks": 305,
+            "reaped_cpu_ticks": 0,
+            "high_water_rss_bytes": 7823360
+          }
+        },
+        "clock_ticks_per_second": 100
+      },
+      "server_cpu_seconds": 3.0,
+      "server_process_high_water_rss_bytes": 7823360,
+      "trial": 4,
+      "variant": "before"
+    },
+    {
+      "validated": true,
+      "connections": 32,
+      "completed_requests": 347825,
+      "payload_bytes": 4096,
+      "elapsed_seconds": 3.00025,
+      "requests_per_second": 115932,
+      "p50_us": 263.416,
+      "p95_us": 369.665,
+      "p99_us": 395.29,
+      "client_cpu_seconds": 1.13203,
+      "origin_requests_including_warmup": [
+        177113,
+        177112
+      ],
+      "frontend_descriptors": {
+        "io_uring_fds": 0,
+        "epoll_fds": 1
+      },
+      "host_before": {
+        "load_average": [
+          4.4404296875,
+          6.4248046875,
+          4.87060546875
+        ],
+        "total_ticks": 1375432,
+        "idle_ticks": 815635
+      },
+      "host_after": {
+        "load_average": [
+          4.40478515625,
+          6.38427734375,
+          4.86572265625
+        ],
+        "total_ticks": 1378125,
+        "idle_ticks": 817670
+      },
+      "backend": "paced-epoll",
+      "scenario": "proxy_site",
+      "workers": 1,
+      "server_config": "listen = \"127.0.0.1:52209\"\nworkers = 1\nmax_requests_per_connection = 10000000\n\n[[site]]\nhosts = [\"localhost\"]\n[[site.proxy]]\nprefix = \"/\"\nupstreams = [\"http://127.0.0.1:52991\", \"http://127.0.0.1:39457\"]\nmax_connections = 1024\nmax_idle_connections = 256\n",
+      "server_worker_backends": null,
+      "origin_worker_backends": [
+        [
+          "epoll",
+          "epoll"
+        ],
+        [
+          "epoll",
+          "epoll"
+        ]
+      ],
+      "transport_environment": {
+        "frontend": {
+          "PACE_IO_BACKEND": "epoll",
+          "PACE_URING_MODE": "completion",
+          "PACE_URING_ACCEPT": "multishot",
+          "PACE_TCP_ZEROCOPY": "off",
+          "PACE_QUIC_UDP": "offload",
+          "PACE_IOCP_MODE": "completion"
+        },
+        "origin": {
+          "PACE_IO_BACKEND": "epoll",
+          "PACE_URING_MODE": "completion",
+          "PACE_URING_ACCEPT": "multishot",
+          "PACE_TCP_ZEROCOPY": "off",
+          "PACE_QUIC_UDP": "offload",
+          "PACE_IOCP_MODE": "completion"
+        },
+        "load": {}
+      },
+      "cpu_affinity": {
+        "frontend": [
+          0
+        ],
+        "origins": [
+          [
+            4,
+            5
+          ],
+          [
+            6,
+            7
+          ]
+        ],
+        "load": [
+          8
+        ]
+      },
+      "resource_measurement": {
+        "valid": true,
+        "before": {
+          "30536": {
+            "start_ticks": 154256,
+            "cpu_ticks": 5,
+            "reaped_cpu_ticks": 0,
+            "high_water_rss_bytes": 8167424
+          }
+        },
+        "after": {
+          "30536": {
+            "start_ticks": 154256,
+            "cpu_ticks": 305,
+            "reaped_cpu_ticks": 0,
+            "high_water_rss_bytes": 8167424
+          }
+        },
+        "clock_ticks_per_second": 100
+      },
+      "server_cpu_seconds": 3.0,
+      "server_process_high_water_rss_bytes": 8167424,
+      "trial": 5,
+      "variant": "before"
+    },
+    {
+      "validated": true,
+      "connections": 32,
+      "completed_requests": 477233,
+      "payload_bytes": 4096,
+      "elapsed_seconds": 3.0002,
+      "requests_per_second": 159067,
+      "p50_us": 200.291,
+      "p95_us": 261,
+      "p99_us": 281.207,
+      "client_cpu_seconds": 1.57668,
+      "origin_requests_including_warmup": [
+        241817,
+        241816
+      ],
+      "frontend_descriptors": {
+        "io_uring_fds": 0,
+        "epoll_fds": 1
+      },
+      "host_before": {
+        "load_average": [
+          4.40478515625,
+          6.38427734375,
+          4.86572265625
+        ],
+        "total_ticks": 1378239,
+        "idle_ticks": 817772
+      },
+      "host_after": {
+        "load_average": [
+          4.40478515625,
+          6.38427734375,
+          4.86572265625
+        ],
+        "total_ticks": 1380952,
+        "idle_ticks": 819725
+      },
+      "backend": "paced-epoll",
+      "scenario": "proxy_site",
+      "workers": 1,
+      "server_config": "listen = \"127.0.0.1:39431\"\nworkers = 1\nmax_requests_per_connection = 10000000\n\n[[site]]\nhosts = [\"localhost\"]\n[[site.proxy]]\nprefix = \"/\"\nupstreams = [\"http://127.0.0.1:38769\", \"http://127.0.0.1:33333\"]\nmax_connections = 1024\nmax_idle_connections = 256\n",
+      "server_worker_backends": null,
+      "origin_worker_backends": [
+        [
+          "epoll",
+          "epoll"
+        ],
+        [
+          "epoll",
+          "epoll"
+        ]
+      ],
+      "transport_environment": {
+        "frontend": {
+          "PACE_IO_BACKEND": "epoll",
+          "PACE_URING_MODE": "completion",
+          "PACE_URING_ACCEPT": "multishot",
+          "PACE_TCP_ZEROCOPY": "off",
+          "PACE_QUIC_UDP": "offload",
+          "PACE_IOCP_MODE": "completion"
+        },
+        "origin": {
+          "PACE_IO_BACKEND": "epoll",
+          "PACE_URING_MODE": "completion",
+          "PACE_URING_ACCEPT": "multishot",
+          "PACE_TCP_ZEROCOPY": "off",
+          "PACE_QUIC_UDP": "offload",
+          "PACE_IOCP_MODE": "completion"
+        },
+        "load": {}
+      },
+      "cpu_affinity": {
+        "frontend": [
+          0
+        ],
+        "origins": [
+          [
+            4,
+            5
+          ],
+          [
+            6,
+            7
+          ]
+        ],
+        "load": [
+          8
+        ]
+      },
+      "resource_measurement": {
+        "valid": true,
+        "before": {
+          "30542": {
+            "start_ticks": 154571,
+            "cpu_ticks": 3,
+            "reaped_cpu_ticks": 0,
+            "high_water_rss_bytes": 6324224
+          }
+        },
+        "after": {
+          "30542": {
+            "start_ticks": 154571,
+            "cpu_ticks": 303,
+            "reaped_cpu_ticks": 0,
+            "high_water_rss_bytes": 6340608
+          }
+        },
+        "clock_ticks_per_second": 100
+      },
+      "server_cpu_seconds": 3.0,
+      "server_process_high_water_rss_bytes": 6340608,
+      "trial": 5,
+      "variant": "after"
+    }
+  ]
+}

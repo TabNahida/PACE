@@ -2,6 +2,7 @@
 #include <pace/http1.hpp>
 #include <pace/runtime/runtime.hpp>
 
+#include <atomic>
 #include <iostream>
 
 int main(int argc, char** argv)
@@ -47,13 +48,23 @@ int main(int argc, char** argv)
             }
             app.proxy("/", std::move(upstreams), options);
         }
-        else if (mode == "origin")
+        else if (mode == "origin" || mode == "counted-origin")
         {
             const std::string payload(std::stoul(argv[6]), 'x');
+            std::shared_ptr<std::atomic<std::uint64_t>> requests;
+            if (mode == "counted-origin")
+            {
+                requests = std::make_shared<std::atomic<std::uint64_t>>(0);
+                app.get("/count", [requests] { return pace::http::text(std::to_string(requests->load())); });
+            }
             app.get(
                 "/data.bin",
-                [payload]
+                [payload, requests]
                 {
+                    if (requests)
+                    {
+                        requests->fetch_add(1, std::memory_order_relaxed);
+                    }
                     return pace::http::response{
                         .body = payload,
                         .content_type = "application/octet-stream",
