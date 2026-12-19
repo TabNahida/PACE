@@ -185,6 +185,37 @@ std::vector<buffer> dtls_engine::drain()
     return std::exchange(outbound_, {});
 }
 
+std::vector<buffer> dtls_engine::drain_datagrams()
+{
+    // RFC 6347 §4.1.1. Keep whole records in wire order. Reserve space for the
+    // Finished following ChangeCipherSpec so the network cannot reorder them.
+    constexpr auto limit = 13 + tag_overhead + dtls_session::max_payload;
+    auto records = drain();
+    if (records.size() < 2)
+    {
+        return records;
+    }
+    std::vector<buffer> packets;
+    for (std::size_t i = 0; i < records.size(); ++i)
+    {
+        auto& current = records[i];
+        auto needed = current.size();
+        if (current.front() == std::byte{20} && i + 1 < records.size())
+        {
+            needed += records[i + 1].size();
+        }
+        if (packets.empty() || packets.back().size() + needed > limit)
+        {
+            packets.push_back(std::move(current));
+        }
+        else
+        {
+            append(packets.back(), current);
+        }
+    }
+    return packets;
+}
+
 buffer dtls_engine::write(bytes data)
 {
     if (!ready() || closed_)

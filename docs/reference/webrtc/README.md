@@ -54,6 +54,10 @@ For an application connection start with `open_dtls` on a fresh path. It authent
 returns a session with `active()` and `peer_certificates()`. The DTLS client opens even stream IDs, the
 server odd. This depends on the DTLS role, independently of the ICE role.
 
+Following [RFC 6347 Section 4.1.1](https://www.rfc-editor.org/rfc/rfc6347.html#section-4.1.1), PACE groups
+complete handshake records into UDP datagrams of at most 1200 bytes. Keeping `ChangeCipherSpec` and
+`Finished` together avoids reordering them on the wire. Each record retains its own sequence number.
+
 For raw encrypted datagrams, use `dtls_session::send` and `receive` with one reader and one writer.
 For [DataChannels](https://www.rfc-editor.org/rfc/rfc8831.html), give the connection exclusively to
 `sctp_association`. Spawn `run()` once in a task group. `open(label, protocol)` waits for the peer's

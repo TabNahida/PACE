@@ -29,6 +29,7 @@ public:
     buffer fail(tls::wire::alert_description description);
     std::optional<buffer> read();
     std::vector<buffer> drain();
+    std::vector<buffer> drain_datagrams();
 
     bool ready() const noexcept
     {

@@ -86,6 +86,9 @@ class BrowserDriver(unittest.TestCase):
                 row = {"profiles": True}
                 BROWSER.summarize(row, "", {mark: 101})
                 self.assertEqual(row["phase"], phase)
+        row = {"ok": False, "profiles": False}
+        BROWSER.summarize(row, "", {"dcep": 10, "restart": 15, "offline": 19015})
+        self.assertEqual(row["phase"], "restart")
         row = {"ok": True}
         BROWSER.summarize(row, "kqueue selected host/host mdns=1/2", {"transfer": 430})
         self.assertEqual(row["phase"], "complete")

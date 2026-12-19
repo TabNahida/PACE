@@ -67,6 +67,22 @@ async function start(mode) {
     pc.close();
     ws.close();
   };
+  // A message can arrive while the local channel is still waiting for its
+  // DCEP acknowledgement. Keep the reply until the browser allows sends.
+  async function reply(channel, ...messages) {
+    if (channel.readyState === 'connecting') {
+      await new Promise(resolve => {
+        const pending = new AbortController();
+        const finish = () => { pending.abort(); resolve(); };
+        channel.addEventListener('open', finish, {signal: pending.signal});
+        channel.addEventListener('close', finish, {signal: pending.signal});
+      });
+    }
+    if (channel.readyState !== 'open') {
+      throw Error('Cannot reply on ' + channel.label + ' (' + channel.readyState + ')');
+    }
+    for (const message of messages) channel.send(message);
+  }
   const profiles = [
     {ordered: false},
     {ordered: true, maxRetransmits: 2},
@@ -95,8 +111,7 @@ async function start(mode) {
           return fail('Delivery message mismatch on ' + name);
         }
         bytes[4096] = 127;
-        channel.send(bytes);
-        log('Delivery verified ' + name);
+        reply(channel, bytes).then(() => log('Delivery verified ' + name), fail);
       };
       return;
     }
@@ -104,7 +119,7 @@ async function start(mode) {
       // A lost or reordered reset response may keep this ID busy on the
       // browser even after PACE has retired it. Confirm over the other stream.
       channel.onclose = () => {
-        if (!finished && control.readyState === 'open') control.send('closed');
+        if (!finished) reply(control, 'closed').catch(fail);
       };
     }
     let expected;
@@ -119,35 +134,33 @@ async function start(mode) {
             const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
             expected = 'file bytes=' + bytes.byteLength + ' sha256=' +
               Array.from(hash, n => n.toString(16).padStart(2, '0')).join('');
-            channel.send(bytes);
+            await reply(channel, bytes);
             return;
           }
           if (data !== expected) throw Error('File digest mismatch');
           log(data);
-          channel.send('confirmed');
+          await reply(channel, 'confirmed');
           reopened = true;
           done();
           return;
         }
         if (name !== 'browser' && name !== 'pace') throw Error('Unexpected label');
-        if (count === 0 && data !== 'PACE ✓') throw Error('Text mismatch');
-        if (count === 1 && data !== '') throw Error('Empty text mismatch');
-        if (count === 2 && (!(data instanceof ArrayBuffer) || data.byteLength)) throw Error('Empty binary mismatch');
-        if (count === 3) {
+        const index = count++;
+        if (index === 0 && data !== 'PACE ✓') throw Error('Text mismatch');
+        if (index === 1 && data !== '') throw Error('Empty text mismatch');
+        if (index === 2 && (!(data instanceof ArrayBuffer) || data.byteLength)) throw Error('Empty binary mismatch');
+        if (index === 3) {
           if (!(data instanceof ArrayBuffer) || data.byteLength !== 65536) throw Error('File length mismatch');
           const bytes = new Uint8Array(data);
           for (let i = 0; i < bytes.length; i++) {
             if (bytes[i] !== ((i * 31 + 7) & 255)) throw Error('File mismatch at ' + i);
             bytes[i] ^= 255;
           }
-          channel.send('browser ✓');
-          channel.send('');
-          channel.send(new Uint8Array(0));
-          channel.send(bytes);
+          await reply(channel, 'browser ✓', '', new Uint8Array(0), bytes);
           checked.add(name);
           log('Verified ' + name + ' id=' + channel.id + ' binary=65536');
         }
-        if (++count > 4) throw Error('Duplicate message');
+        if (index >= 4) throw Error('Duplicate message');
       } catch (e) { fail(e); }
     };
   }
@@ -219,6 +232,7 @@ async function start(mode) {
   ws.onerror = () => fail('Signaling connection failed');
   ws.onclose = () => {
     if (!ready) return fail('Signaling ended early');
+    if ('restart' in marks && !('restarted' in marks)) return fail('Signaling closed during ICE restart');
     mark('offline');
     offline = true;
     log('Signaling closed');

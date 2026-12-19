@@ -1,4 +1,4 @@
-<!-- source-hash: 9cf93f289bc0 -->
+<!-- source-hash: 1c3780109eaf -->
 # WebRTC 数据通道
 
 [English](README.md) · [参考](../README.zh.md)
@@ -49,6 +49,10 @@
 `receive_client_hello` 消耗被动端的第一轮握手报文，返回用于诊断的 `dtls_client_hello`。
 应用连接应在全新路径上直接调用 `open_dtls`。它认证双方，返回的会话提供 `active()` 和 `peer_certificates()`。
 DTLS 客户端打开偶数流，服务端打开奇数流。该选择取决于 DTLS 角色，与 ICE 角色相互独立。
+
+按照 [RFC 6347 第 4.1.1 节](https://www.rfc-editor.org/rfc/rfc6347.html#section-4.1.1)，PACE 把完整的握手记录
+按顺序装入不超过 1200 字节的 UDP 数据报。`ChangeCipherSpec` 和 `Finished` 放在同一个数据报里，
+避免两者在网络中乱序。每条记录仍有独立序号。
 
 收发原始加密数据报时用 `dtls_session::send` 和 `receive`，最多同时一个读和一个写。
 使用 [DataChannel](https://www.rfc-editor.org/rfc/rfc8831.html) 时，把该连接交给 `sctp_association` 独占。

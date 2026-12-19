@@ -197,6 +197,48 @@ TEST_CASE("DTLS requires EMS and rejects a plaintext Finished")
     CHECK_FALSE(q.server.ready());
 }
 
+TEST_CASE("DTLS groups complete handshake records into bounded datagrams and recovers a lost final flight")
+{
+    peers p;
+    const auto flight = [](dtls_engine& engine)
+    {
+        auto packets = engine.drain_datagrams();
+        REQUIRE(packets.size() == 1);
+        CHECK(packets.front().size() <= 1200);
+        return std::move(packets.front());
+    };
+    p.server.ingest(flight(p.client));
+    p.client.ingest(flight(p.server));
+    p.server.ingest(flight(p.client));
+    REQUIRE(p.server.ready());
+    auto lost = flight(p.server);
+    REQUIRE(lost.size() > 14);
+    CHECK(lost[0] == std::byte{20});
+    CHECK(lost[14] == std::byte{22});
+    p.client.retransmit();
+    p.server.ingest(flight(p.client));
+    auto retry = flight(p.server);
+    CHECK(retry != lost);
+    p.client.ingest(retry);
+    REQUIRE(p.client.ready());
+    // Several complete server flights can be queued before the next flush.
+    for (int i = 0; i < 24; ++i)
+    {
+        p.server.retransmit();
+    }
+    auto packets = p.server.drain_datagrams();
+    REQUIRE(packets.size() > 1);
+    std::size_t total = 0;
+    for (const auto& packet : packets)
+    {
+        CHECK(packet.size() <= 1200);
+        CHECK(packet.size() % lost.size() == 0);
+        total += packet.size();
+    }
+    CHECK(total == 24 * lost.size());
+    CHECK(p.server.drain_datagrams().empty());
+}
+
 TEST_CASE("DTLS reorders handshake records and retries the lost final flight with fresh nonces")
 {
     peers p;

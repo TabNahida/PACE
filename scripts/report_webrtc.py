@@ -83,6 +83,15 @@ def counts(values):
     return ", ".join(f"{name} × {n}" for name, n in sorted(Counter(values).items())) or "–"
 
 
+def failure_stage(row):
+    # Early harnesses also marked signaling "offline" when an ICE restart
+    # timed out. Keep the original record and identify its unfinished stage.
+    timings = row["elapsed_ms"]
+    if "restart" in timings and "restarted" not in timings:
+        return "restart"
+    return row["phase"]
+
+
 def table(name, data):
     rows = validate(data)
     backend = next((r["backend"] for r in rows if "backend" in r), "unknown")
@@ -108,7 +117,7 @@ def table(name, data):
         cells = [f"{browser} {version}", offer.split("-")[0], f"{len(passed)}/{len(attempts)}",
                  *(duration(stage) for stage in ("ice", "dtls", "dcep", "restarted", "transfer")),
                  str(sum(r["retransmissions"] for r in passed)) if passed else "–", counts(map(path, passed)),
-                 counts(r["phase"] for r in attempts if not r["ok"])]
+                 counts(failure_stage(r) for r in attempts if not r["ok"])]
         lines.append("| " + " | ".join(cells) + " |")
     return lines
 

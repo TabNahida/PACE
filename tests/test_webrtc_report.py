@@ -22,6 +22,15 @@ def sample():
 
 
 class BrowserMeasurements(unittest.TestCase):
+    def test_closing_signaling_during_restart_does_not_imply_data_transfer(self):
+        data = sample()
+        attempt = data["attempts"][1]
+        attempt.update(phase="transfer", elapsed_ms={"restart": 190, "offline": 19190})
+        self.assertIn("restart × 1", "\n".join(REPORT.table(Path("nat.json"), data)))
+        self.assertEqual(attempt["phase"], "transfer")
+        attempt["elapsed_ms"]["restarted"] = 310
+        self.assertEqual(REPORT.failure_stage(attempt), "transfer")
+
     def test_restart_counts_only_the_final_path_and_preserves_failures(self):
         text = "\n".join(REPORT.table(Path("nat.json"), sample()))
         self.assertIn("0 direct and 1 relayed successes. 1 failed.", text)

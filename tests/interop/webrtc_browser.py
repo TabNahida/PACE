@@ -108,14 +108,16 @@ def summarize(row, progress, timings):
     row["elapsed_ms"] = {k: timings[k] for k in stages if isinstance(timings.get(k), (int, float))}
     if row.get("ok"):
         row["phase"] = "complete"
+    elif "restart" in timings and "restarted" not in timings:
+        # The signaling socket also closes on failure, even if the replacement
+        # was never nominated and transfer on the new path never began.
+        row["phase"] = "restart"
     elif "transfer" in timings:
         row["phase"] = "verification"
     elif "offline" in timings:
         row["phase"] = "transfer"
     elif "restarted" in timings:
         row["phase"] = "signaling-close"
-    elif "restart" in timings:
-        row["phase"] = "restart"
     elif "dcep" in timings:
         row["phase"] = "delivery" if row.get("profiles") else "signaling-close"
     elif "dtls" in timings:

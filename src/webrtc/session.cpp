@@ -12,7 +12,7 @@ using namespace std::chrono_literals;
 
 task<void> flush(udp_session& session, detail::dtls_engine& engine)
 {
-    for (auto& packet : engine.drain())
+    for (auto& packet : engine.drain_datagrams())
     {
         co_await session.send(packet);
     }
