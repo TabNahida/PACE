@@ -9,9 +9,9 @@ and ends with something that runs.
 
 ## Tutorial versions
 
-This edition targets **1.2.3**. The site offers a version switch on every chapter. For older projects, choose a tagged edition. The three 1.1 releases share one tutorial.
+This edition targets **1.3.0**. The site offers a version switch on every chapter. For older projects, choose a tagged edition. The three 1.1 releases share one tutorial.
 
-[1.2.2](https://github.com/TabNahida/PACE/blob/v1.2.2/docs/tutorial/README.md) · [1.2.1](https://github.com/TabNahida/PACE/blob/v1.2.1/docs/tutorial/README.md) · [1.2.0](https://github.com/TabNahida/PACE/blob/v1.2.0/docs/tutorial/README.md) · [1.1.2](https://github.com/TabNahida/PACE/blob/v1.1.2/docs/tutorial/README.md) · [1.0.0](https://github.com/TabNahida/PACE/blob/v1.0.0/docs/tutorial/README.md) · [0.6.1](https://github.com/TabNahida/PACE/blob/v0.6.1/docs/tutorial/README.md)
+[1.2.3](https://github.com/TabNahida/PACE/blob/v1.2.3/docs/tutorial/README.md) · [1.2.2](https://github.com/TabNahida/PACE/blob/v1.2.2/docs/tutorial/README.md) · [1.2.1](https://github.com/TabNahida/PACE/blob/v1.2.1/docs/tutorial/README.md) · [1.2.0](https://github.com/TabNahida/PACE/blob/v1.2.0/docs/tutorial/README.md) · [1.1.2](https://github.com/TabNahida/PACE/blob/v1.1.2/docs/tutorial/README.md) · [1.0.0](https://github.com/TabNahida/PACE/blob/v1.0.0/docs/tutorial/README.md) · [0.6.1](https://github.com/TabNahida/PACE/blob/v0.6.1/docs/tutorial/README.md)
 
 ## Learning path
 
@@ -35,6 +35,8 @@ This edition targets **1.2.3**. The site offers a version switch on every chapte
 | [16. An edge gateway](16-edge-gateway.md) | Virtual hosts behind HAProxy, a CONNECT listener, streaming upstreams, SOCKS5 and HTTP on one port | |
 | [17. WebTransport](17-webtransport.md) | A WebTransport session over HTTP/3: a stream, a datagram, an orderly close | |
 | [18. Choose a resource profile](18-resource-profiles.md) | Set defaults, override a context and read the benchmark matrix | `chapter18_profiles` |
+| [19. Run a gateway with paced](19-paced.md) | TOML, sites, proxying, health checks and access logs | `paced` |
+| [20. Connect peers and a browser](20-peers.md) | UDP paths, ICE, two-way DataChannels and delivery guarantees | `webrtc_signaling` |
 
 Apart from the HTTPS section of chapter 2, chapters 1 to 9 use only what the default build contains. Your own programs live in the practice project of
 chapter 1 and run from there. The companion programs are complete, self-checking versions of the exercises in PACE's
@@ -74,3 +76,5 @@ Once a chapter's exercise works, its reference page gives the defaults, limits a
 [guides](../guides/README.md) hold task-oriented recipes, such as [HTTP recipes](../guides/http-recipes.md) and
 [protocol tuning](../guides/protocol-tuning.md). For the reasoning behind the short client, entry and routing forms,
 read [API design](../explanation/api-design.md).
+
+Chapters 19 and 20 use source builds with `--paced=y` and `--webrtc=y --websocket=y --examples=y` respectively.

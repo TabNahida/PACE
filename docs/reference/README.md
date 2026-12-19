@@ -21,6 +21,8 @@ defaults. Headers under `src/` are internal and not documented here.
 | HTTP/3 | `<pace/http3.hpp>` | `http3 = true` | [HTTP/3](http3/README.md) |
 | WebSocket | `<pace/websocket.hpp>` | `websocket` (on by default) | [WebSocket](websocket/README.md) |
 | WebTransport | `<pace/webtransport.hpp>` | `webtransport` (on by default), with `http3 = true` | [WebTransport](webtransport/README.md) |
+| P2P | `<pace/p2p.hpp>` | source `--p2p=y` | [Peer connections](p2p/README.md) |
+| WebRTC | `<pace/webrtc.hpp>` | source `--webrtc=y` | [DataChannels](webrtc/README.md) |
 | Gateway | `<pace/gateway.hpp>` | `http1` (on by default) | [gateway](gateway/README.md) |
 
 `<pace/pace.hpp>` includes the umbrella header of every enabled module.

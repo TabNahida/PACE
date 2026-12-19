@@ -214,6 +214,40 @@ class Paced(unittest.TestCase):
         self.addCleanup(client.close)
         return f'[observability]\nlisten = "127.0.0.1:{port}"\n', client
 
+    def test_tutorial(self):
+        # Exercise exactly the published example except for ephemeral ports.
+        docs = Path(__file__).resolve().parents[2] / "docs" / "tutorial"
+
+        def lesson(suffix):
+            text = (docs / f"19-paced{suffix}.md").read_text(encoding="utf-8")
+            return text.split("```toml\n", 1)[1].split("```", 1)[0]
+
+        config = lesson("")
+        self.assertEqual(config, lesson(".zh"))
+        public = self.path.parent / "public"
+        public.mkdir()
+        (public / "index.html").write_text("hello from paced\n")
+        _, admin = self.admin()
+        with origin() as upstream:
+            for old, new in [(8080, self.port), (9090, self.admin_port), (9001, upstream.server_port)]:
+                config = config.replace(f"127.0.0.1:{old}", f"127.0.0.1:{new}")
+            with self.run_server(config):
+                client = self.client()
+                self.assertEqual(self.get(client, "/"), "hello from paced\n")
+                self.assertTrue(self.get(client, "/api/index.html?q=1").endswith(" /index.html?q=1"))
+                self.get(client, "/", host="other.invalid", expected=404)
+                self.assertEqual(self.get(admin, "/healthz").strip(), "ok")
+                self.assertIn("paced_requests_total", self.get(admin, "/metrics"))
+                upstream.failed.set()
+                self.assertEqual(self.get(client, "/"), "hello from paced\n")
+                self.get(client, "/api/index.html?q=1", expected=502)
+                self.assertEqual(self.get(admin, "/healthz").strip(), "ok")
+                client.close()
+                admin.close()
+        rows = [json.loads(line) for line in self.log_path.read_text().splitlines()]
+        self.assertEqual([row["status"] for row in rows], [200, 200, 404, 200, 502])
+        self.assertEqual(rows[1]["path"], "/api/index.html")
+
     def test_provider_and_protocol_errors(self):
         version = subprocess.check_output([BINARY, "--version"], text=True, timeout=5).strip()
         backend = version.split("crypto=")[-1]

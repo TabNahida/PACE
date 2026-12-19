@@ -1,4 +1,4 @@
-<!-- source-hash: b09645242069 -->
+<!-- source-hash: 6bbb7ab86b96 -->
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/banner-dark.svg">
@@ -92,6 +92,8 @@ int main()
 
 使用 `--paced=y` 构建可选的 [paced 服务端](apps/paced/README.zh.md)，即可用 TOML 配置反向代理和静态目录。
 
+从源码启用 [P2P](docs/reference/p2p/README.zh.md) 可单独使用 UDP ICE、TURN/UDP 和 TCP 直连。与浏览器交换消息请用[实验性 WebRTC 数据通道](docs/tutorial/20-peers.zh.md)。
+
 ## 模块
 
 只启用需要的部分。每个模块都有自己的伞头，并且是 `pace` 包的一个 config，和 Boost 各个库的用法一样；
@@ -111,6 +113,8 @@ int main()
 | [HTTP/3](docs/reference/http3/README.zh.md) | `<pace/http3.hpp>` | quic、http | `http3 = true` | PACE 自研 |
 | [WebSocket](docs/reference/websocket/README.zh.md) | `<pace/websocket.hpp>` | net | `websocket`，默认开启 | PACE |
 | [WebTransport](docs/reference/webtransport/README.zh.md) | `<pace/webtransport.hpp>` | http3 | `webtransport`，启用 `http3` 时默认开启 | PACE：draft-ietf-webtrans-http3-17 |
+| [P2P](docs/reference/p2p/README.zh.md) | `<pace/p2p.hpp>` | net, crypto | 源码 `--p2p=y` | UDP ICE, TURN/UDP, TCP |
+| [WebRTC](docs/reference/webrtc/README.zh.md) | `<pace/webrtc.hpp>` | p2p, dns | 源码 `--webrtc=y` | DTLS 1.2, SCTP, DCEP, DataChannel |
 | [HTTP 客户端](docs/reference/http/clients.zh.md) | `<pace/http_client.hpp>` | 已启用的 HTTP 模块 | `http_client`，默认开启 | PACE：URL 调用、按源站复用连接、升级到 h2/h3 |
 | [代理](docs/reference/proxy/README.zh.md) | `<pace/proxy.hpp>` | net、dns | `proxy = true` | PACE：SOCKS5 客户端与服务端、HTTP CONNECT、CONNECT-UDP、CONNECT-IP |
 | [网关](docs/reference/gateway/README.zh.md) | `<pace/gateway.hpp>` | http1 | 随 HTTP/1.1 | PACE：多协议服务器 `http::app`、静态文件、反向代理、缓存、负载均衡 |

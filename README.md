@@ -93,6 +93,8 @@ on the calling thread and stops gracefully on Ctrl+C. Both programs need only th
 
 To deploy a reverse proxy or serve a directory from TOML, build the optional [paced server](apps/paced/README.md) with `--paced=y`.
 
+Use [P2P](docs/reference/p2p/README.md) for standalone UDP ICE, TURN/UDP and direct TCP. For browser messaging, try the [experimental WebRTC DataChannels](docs/tutorial/20-peers.md).
+
 ## Modules
 
 Enable only what you use. Every module has its own umbrella header and is a config of the `pace` package, the
@@ -112,6 +114,8 @@ way Boost's libraries are; `<pace/pace.hpp>` brings in every enabled module.
 | [HTTP/3](docs/reference/http3/README.md) | `<pace/http3.hpp>` | quic, http | `http3 = true` | PACE |
 | [WebSocket](docs/reference/websocket/README.md) | `<pace/websocket.hpp>` | net | `websocket`, default on | PACE |
 | [WebTransport](docs/reference/webtransport/README.md) | `<pace/webtransport.hpp>` | http3 | `webtransport`, default on with `http3` | PACE: draft-ietf-webtrans-http3-17 |
+| [P2P](docs/reference/p2p/README.md) | `<pace/p2p.hpp>` | net, crypto | source `--p2p=y` | UDP ICE, TURN/UDP, TCP |
+| [WebRTC](docs/reference/webrtc/README.md) | `<pace/webrtc.hpp>` | p2p, dns | source `--webrtc=y` | DTLS 1.2, SCTP, DCEP, DataChannel |
 | [HTTP client](docs/reference/http/clients.md) | `<pace/http_client.hpp>` | the enabled HTTP modules | `http_client`, default on | PACE: URL calls, per-origin pooling, h2/h3 upgrade |
 | [Proxy](docs/reference/proxy/README.md) | `<pace/proxy.hpp>` | net, dns | `proxy = true` | PACE: SOCKS5 client and server, HTTP CONNECT, CONNECT-UDP, CONNECT-IP |
 | [Gateway](docs/reference/gateway/README.md) | `<pace/gateway.hpp>` | http1 | with HTTP/1.1 | PACE: multi-protocol server `http::app`, static files, reverse proxy, cache, balancing |

@@ -6,7 +6,7 @@ PACE is a C++20 coroutine networking library: a runtime of reactors and tasks, T
 HTTP/1.1, HTTP/2, HTTP/3, WebSocket and WebTransport, proxies and an HTTP gateway. The documentation is organized by
 what you want to do.
 
-**New in 1.2** · [Resource profiles](tutorial/18-resource-profiles.md) · [Performance matrix](performance/resource-profiles.md) · [Earlier tutorials](tutorial/README.md#tutorial-versions)
+**New in 1.3** · [Run paced](tutorial/19-paced.md) · [Peers and browsers](tutorial/20-peers.md) · [Resource profiles](tutorial/18-resource-profiles.md) · [Performance matrix](performance/resource-profiles.md) · [Earlier tutorials](tutorial/README.md#tutorial-versions)
 
 ## I want to…
 
@@ -36,6 +36,8 @@ what you want to do.
 | HTTP client | `<pace/http_client.hpp>` | [URL clients](reference/http/clients.md) | [client](tutorial/02-http-client.md) |
 | WebSocket | `<pace/websocket.hpp>` | [WebSocket](reference/websocket/README.md) | [WebSocket](tutorial/11-websocket.md) |
 | WebTransport | `<pace/webtransport.hpp>` | [WebTransport](reference/webtransport/README.md) | [WebTransport](tutorial/17-webtransport.md) |
+| P2P | `<pace/p2p.hpp>` | [P2P](reference/p2p/README.md) | [UDP ICE](tutorial/20-peers.md) |
+| WebRTC | `<pace/webrtc.hpp>` | [WebRTC](reference/webrtc/README.md) | [DataChannel](tutorial/20-peers.md) |
 | Proxy | `<pace/proxy.hpp>` | [proxy](reference/proxy/README.md) | [SOCKS5](tutorial/15-socks5.md) |
 | Gateway, `http::app` | `<pace/gateway.hpp>` | [gateway](reference/gateway/README.md), [multi-protocol server](reference/http/app.md) | [server](tutorial/03-http-server.md), [files and proxies](tutorial/14-gateway.md), [edge gateway](tutorial/16-edge-gateway.md) |
 

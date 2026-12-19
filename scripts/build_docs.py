@@ -12,11 +12,13 @@ import sys
 import tarfile
 import tempfile
 
+from check_version import xmake_version
+
 
 ROOT = Path(__file__).resolve().parents[1]
 # The 1.1.0, 1.1.1 and 1.1.2 tutorial trees are identical.
-ARCHIVES = ("1.2.2", "1.2.1", "1.2.0", "1.1.2", "1.0.0", "0.6.1")
-CURRENT = "1.2.3"
+ARCHIVES = ("1.2.3", "1.2.2", "1.2.1", "1.2.0", "1.1.2", "1.0.0", "0.6.1")
+CURRENT = xmake_version()
 REPO = "https://github.com/TabNahida/PACE"
 
 

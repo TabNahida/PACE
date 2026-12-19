@@ -1,4 +1,4 @@
-<!-- source-hash: 18346d89dff3 -->
+<!-- source-hash: 4e2e287625e1 -->
 # 构建选项
 
 [English](build-options.md) · [参考](README.zh.md)
@@ -105,8 +105,9 @@ xmake test -v
 | `--http_client=y/n` | `y` | 构建统一 HTTP 客户端 |
 | `--http1=y/n` | `y` | HTTP/1.0 与 HTTP/1.1 模块，包括 `http1::app` 和网关服务（`pace_http1`） |
 | `--websocket=y/n` | `y` | WebSocket 模块（`pace_websocket`） |
-| `--p2p=y/n` | `n` | 独立 UDP ICE 和 PACE 对端间的 TCP 直连。检查使用密码学模块，业务数据可用明文 |
-| `--webrtc=y/n` | `n` | 实验性 SDP、mDNS、ICE、DTLS 1.2 和可靠有序 DataChannel。自动构建 P2P 和 DNS，无需 TLS 或 HTTP。参见[本机浏览器示例](../../examples/webrtc/README.zh.md) |
+| `--paced=y/n` | `n` | 独立的 [paced 服务端](../../apps/paced/README.zh.md)。需要 `--http1=y`，仅应用引入 toml++ |
+| `--p2p=y/n` | `n` | [独立 P2P](p2p/README.zh.md) 提供 UDP ICE、TURN/UDP 和 TCP 直连。检查使用密码学模块，业务数据可用明文 |
+| `--webrtc=y/n` | `n` | 实验性 SDP、mDNS、ICE、DTLS 1.2 以及[有序、无序和部分可靠的数据通道](webrtc/README.zh.md)。自动构建 P2P 和 DNS，无需 TLS 或 HTTP。参见[本机浏览器示例](../../examples/webrtc/README.zh.md) |
 | `--webtransport=y/n` | `y` | WebTransport 模块（`pace_webtransport`），在 `--http3=y` 时构建 |
 | `--tls=y/n` | `n` | PACE TLS 1.2/1.3、ECH 与 HTTPS（`pace_tls`）；同时启用 HTTP/1、HTTP/2 和 WebSocket 的 TLS 形式 |
 | `--dns=y/n` | `n` | 原生异步 DNS（`pace_dns`）；URL 客户端随之能解析主机名 |

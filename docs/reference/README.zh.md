@@ -1,4 +1,4 @@
-<!-- source-hash: 7fe8dd28e74b -->
+<!-- source-hash: 9bcc7389fe31 -->
 # 参考
 
 [English](README.md) · [文档](../README.zh.md)
@@ -21,6 +21,8 @@
 | HTTP/3 | `<pace/http3.hpp>` | `http3 = true` | [HTTP/3](http3/README.zh.md) |
 | WebSocket | `<pace/websocket.hpp>` | `websocket`（默认开启） | [WebSocket](websocket/README.zh.md) |
 | WebTransport | `<pace/webtransport.hpp>` | `webtransport`（默认开启），需 `http3 = true` | [WebTransport](webtransport/README.zh.md) |
+| P2P | `<pace/p2p.hpp>` | 源码 `--p2p=y` | [点对点连接](p2p/README.zh.md) |
+| WebRTC | `<pace/webrtc.hpp>` | 源码 `--webrtc=y` | [数据通道](webrtc/README.zh.md) |
 | 网关 | `<pace/gateway.hpp>` | `http1`（默认开启） | [网关](gateway/README.zh.md) |
 
 `<pace/pace.hpp>` 包含所有已启用模块的伞头。

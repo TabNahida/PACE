@@ -1,4 +1,4 @@
-<!-- source-hash: 846557d756d3 -->
+<!-- source-hash: 2375d8966fc5 -->
 # 教程
 
 [English](README.md) · [文档首页](../README.zh.md) · [API 参考](../reference/README.zh.md)
@@ -7,9 +7,9 @@
 
 ## 教程版本
 
-当前教程对应 **1.2.3**。文档站每一章顶部都可切换版本。旧项目请按依赖版本选择对应的发布快照，1.1 的三个正式版共用一套教程。
+当前教程对应 **1.3.0**。文档站每一章顶部都可切换版本。旧项目请按依赖版本选择对应的发布快照，1.1 的三个正式版共用一套教程。
 
-[1.2.2](https://github.com/TabNahida/PACE/blob/v1.2.2/docs/tutorial/README.zh.md) · [1.2.1](https://github.com/TabNahida/PACE/blob/v1.2.1/docs/tutorial/README.zh.md) · [1.2.0](https://github.com/TabNahida/PACE/blob/v1.2.0/docs/tutorial/README.zh.md) · [1.1.2](https://github.com/TabNahida/PACE/blob/v1.1.2/docs/tutorial/README.zh.md) · [1.0.0](https://github.com/TabNahida/PACE/blob/v1.0.0/docs/tutorial/README.zh.md) · [0.6.1](https://github.com/TabNahida/PACE/blob/v0.6.1/docs/tutorial/README.zh-CN.md)
+[1.2.3](https://github.com/TabNahida/PACE/blob/v1.2.3/docs/tutorial/README.zh.md) · [1.2.2](https://github.com/TabNahida/PACE/blob/v1.2.2/docs/tutorial/README.zh.md) · [1.2.1](https://github.com/TabNahida/PACE/blob/v1.2.1/docs/tutorial/README.zh.md) · [1.2.0](https://github.com/TabNahida/PACE/blob/v1.2.0/docs/tutorial/README.zh.md) · [1.1.2](https://github.com/TabNahida/PACE/blob/v1.1.2/docs/tutorial/README.zh.md) · [1.0.0](https://github.com/TabNahida/PACE/blob/v1.0.0/docs/tutorial/README.zh.md) · [0.6.1](https://github.com/TabNahida/PACE/blob/v0.6.1/docs/tutorial/README.zh-CN.md)
 
 ## 学习路线
 
@@ -33,6 +33,8 @@
 | [16. 搭建边缘网关](16-edge-gateway.zh.md) | HAProxy 之后的虚拟主机、CONNECT 监听器、流式上游、SOCKS5 与 HTTP 共用端口 | |
 | [17. WebTransport](17-webtransport.zh.md) | 基于 HTTP/3 的 WebTransport 会话：一条流、一个数据报、有序关闭 | |
 | [18. 选择资源档位](18-resource-profiles.zh.md) | 设置构建默认值、覆盖单个上下文、阅读性能矩阵 | `chapter18_profiles` |
+| [19. 用 paced 运行网关](19-paced.zh.md) | TOML、站点、代理、健康检查和访问日志 | `paced` |
+| [20. 点对点连接与浏览器通信](20-peers.zh.md) | UDP 路径、ICE、双向 DataChannel 和传递保证 | `webrtc_signaling` |
 
 除了第 2 章的 HTTPS 一节，第 1 到 9 章只用到默认构建包含的内容。你自己的程序放在第 1 章的练习项目中，并在那里运行。配套程序是各章练习的完整、可自检的版本，位于 PACE 的 `examples/` 目录；在 PACE 源码目录中以 `--examples=y` 配置后构建，再用 `xmake run <名称>` 运行。它们会自行结束；保持监听的服务器（`tutorial_http serve`、`tutorial_tcp serve`、`tutorial_websocket serve`）用 Ctrl-C 停止。
 
@@ -59,3 +61,5 @@ QUIC 和 HTTP/3 可在 Linux、macOS、FreeBSD 和 Windows 上运行。TLS 和 Q
 ## 学完教程之后
 
 某一章的练习跑通之后，它对应的参考页给出默认值、限制和生命周期规则。[实用指南](../guides/README.zh.md)收录面向任务的配方，例如 [HTTP 实用配方](../guides/http-recipes.zh.md)和[协议调优](../guides/protocol-tuning.zh.md)。想了解简短的客户端、入口和路由写法背后的考虑，请阅读 [API 设计](../explanation/api-design.zh.md)。
+
+第 19 和 20 章使用源码构建选项，分别启用 `--paced=y` 和 `--webrtc=y --websocket=y --examples=y`。

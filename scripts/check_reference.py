@@ -28,6 +28,7 @@ REFERENCE = ROOT / "docs" / "reference"
 ALLOWLIST = ROOT / "scripts" / "reference_allowlist.txt"
 # The reference section of each module, relative to docs/reference/.
 SECTIONS = {
+    "p2p": ["p2p"], "webrtc": ["webrtc"],
     "runtime": ["runtime"], "net": ["net"], "http": ["http"], "http1": ["http1"], "http2": ["http2"],
     "http3": ["http3"], "http_client": ["http"], "gateway": ["gateway", "http"], "tls": ["tls"], "crypto": ["crypto"],
     "dns": ["dns"], "quic": ["quic"], "proxy": ["proxy"], "websocket": ["websocket"], "webtransport": ["webtransport"],

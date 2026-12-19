@@ -1,4 +1,4 @@
-<!-- source-hash: bb7fb3ee2645 -->
+<!-- source-hash: 57c80238fc83 -->
 # PACE 文档
 
 [English](README.md) · [项目主页](../README.zh.md)
@@ -6,7 +6,7 @@
 PACE 是一个 C++20 协程网络库：由反应器和任务构成的运行时，TCP 与 UDP，TLS、DNS、QUIC、HTTP/1.1、HTTP/2、HTTP/3、
 WebSocket 和 WebTransport，以及代理和 HTTP 网关。文档按你想做的事情来组织。
 
-**1.2 新增** · [资源档位](tutorial/18-resource-profiles.zh.md) · [性能矩阵](performance/resource-profiles.zh.md) · [历史教程](tutorial/README.zh.md#教程版本)
+**1.3 新增** · [运行 paced](tutorial/19-paced.zh.md) · [点对点连接与浏览器通信](tutorial/20-peers.zh.md) · [资源档位](tutorial/18-resource-profiles.zh.md) · [性能矩阵](performance/resource-profiles.zh.md) · [历史教程](tutorial/README.zh.md#教程版本)
 
 ## 我想……
 
@@ -36,6 +36,8 @@ WebSocket 和 WebTransport，以及代理和 HTTP 网关。文档按你想做的
 | HTTP 客户端 | `<pace/http_client.hpp>` | [URL 客户端](reference/http/clients.zh.md) | [客户端](tutorial/02-http-client.zh.md) |
 | WebSocket | `<pace/websocket.hpp>` | [WebSocket](reference/websocket/README.zh.md) | [WebSocket](tutorial/11-websocket.zh.md) |
 | WebTransport | `<pace/webtransport.hpp>` | [WebTransport](reference/webtransport/README.zh.md) | [WebTransport](tutorial/17-webtransport.zh.md) |
+| P2P | `<pace/p2p.hpp>` | [P2P](reference/p2p/README.zh.md) | [UDP ICE](tutorial/20-peers.zh.md) |
+| WebRTC | `<pace/webrtc.hpp>` | [WebRTC](reference/webrtc/README.zh.md) | [DataChannel](tutorial/20-peers.zh.md) |
 | 代理 | `<pace/proxy.hpp>` | [代理](reference/proxy/README.zh.md) | [SOCKS5](tutorial/15-socks5.zh.md) |
 | 网关、`http::app` | `<pace/gateway.hpp>` | [网关](reference/gateway/README.zh.md)、[多协议服务器](reference/http/app.zh.md) | [服务端](tutorial/03-http-server.zh.md)、[静态文件与代理](tutorial/14-gateway.zh.md)、[边缘网关](tutorial/16-edge-gateway.zh.md) |
 

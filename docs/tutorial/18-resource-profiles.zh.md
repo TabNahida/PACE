@@ -1,4 +1,4 @@
-<!-- source-hash: c235c844eac2 -->
+<!-- source-hash: f0f24f3622bf -->
 # 18. 选择资源档位
 
 [English](18-resource-profiles.md) · [学习路线](README.zh.md) · [WebTransport](17-webtransport.zh.md)
@@ -7,11 +7,11 @@
 
 ## 设置项目默认值
 
-将第 1 章的包依赖替换为以下两行。在 Xmake 官方索引更新前，可以从作者维护的仓库获取 1.2.3。
+将第 1 章的包依赖替换为以下两行。仓库收录 1.3.0 后即可固定该版本。第 19 和 20 章可以直接使用本版源码。
 
 ```lua
 add_repositories("tab-repo https://github.com/TabNahida/repo-xmake.git")
-add_requires("pace 1.2.3", {configs = {resource_profile = "low-cpu"}})
+add_requires("pace 1.3.0", {configs = {resource_profile = "low-cpu"}})
 ```
 
 源码构建时执行 `xmake f -m release --resource_profile=low-cpu -y` 并重新编译。`pace::run` 使用编译时默认值，可通过 `pace::default_resource_profile()` 查看。
@@ -50,3 +50,5 @@ int main()
 - **低 CPU 档**批量收发已排队的 DNS 请求，减少多余唤醒。在就绪后端上，立即写完的 HTTP/1 短响应可省去发送计时器操作。
 
 在[性能矩阵](../performance/resource-profiles.zh.md)中对照同样大小的请求。先用 P99 筛选符合延迟目标的档位，再比较每次操作的 CPU 时间和突发后的内存。另见[各项预算](../reference/runtime/io-context.zh.md#资源档位)和[实用指南](../guides/README.zh.md)。
+
+下一章介绍[用 paced 运行网关](19-paced.zh.md)。

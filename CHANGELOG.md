@@ -1,13 +1,28 @@
 # Changelog
 
-## Unreleased
+## 1.3.0 — unreleased
 
+- Build the optional [paced server](apps/paced/README.md) with `--paced=y`. Check TOML before
+  listening, serve sites and small files, forward requests to pooled upstreams and inspect
+  Prometheus metrics and bounded JSON access logs. TLS, HTTP/2 and HTTP/3 follow the build flags.
+- Speed up HTTP Host recognition and exact-site dispatch. Preserve malformed numeric host errors
+  and IPv6 authority handling. The [Host benchmark](benchmarks/results/paced-linux-2026-12-19/README.md)
+  measures local parsing and routing.
+- Enable [standalone P2P](docs/reference/p2p/README.md) with `--p2p=y`. Use direct TCP or UDP ICE,
+  incremental candidates, consent checks, TURN/UDP and live ICE restart. Application data on
+  these transports is plaintext unless the caller adds encryption.
+- Enable experimental [WebRTC DataChannels](docs/reference/webrtc/README.md) with `--webrtc=y`.
+  Exchange authenticated SDP, resolve mDNS candidates and run mutual DTLS 1.2, SCTP and DCEP.
+  Channels support ordered and unordered messages, optional retry or lifetime limits and stream reuse.
+- For deterministic ML-DSA-65 signatures, optionally build `--mldsa_backend=botan` alongside the
+  selected crypto provider. Query `supports_mldsa65_signing` for availability.
+- [Rebuild all consumers](docs/migration/1.2-to-1.3.md) against matching headers and libraries.
+  Both `http::request` and `relay_options` have new fields.
 - Accept application fields on HTTP/1.1 and HTTP/2 CONNECT and expose refusal status via
   `proxy::connect_refused::status()` (#67). Existing `reply::denied` checks still work.
 - Bind a SOCKS5 UDP association to a named relay on a custom path with explicit sender
   verification and no local lookup (#68).
 - Configure copy buffers per relay direction (#69). The default stays at 16 KiB.
-  Rebuild consumers because the layout of `relay_options` changed.
   See the [Linux measurements](benchmarks/results/relay-buffers-linux/README.md).
 - Opt into server-side SOCKS4/4a CONNECT with separate parsing and reply helpers (#70).
   USERID is unverified and SOCKS5 listeners keep their existing behavior.
