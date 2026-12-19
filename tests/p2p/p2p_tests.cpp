@@ -3,6 +3,8 @@
 #include <pace/runtime/task_group.hpp>
 #include "p2p/consent.hpp"
 #include "p2p/stun.hpp"
+#include "p2p/stun_wire.hpp"
+#include "p2p/turn.hpp"
 #include "support/pace_test.hpp"
 
 #include <array>
@@ -417,6 +419,190 @@ TEST_CASE("P2P TCP rejects an invalid check and bounds the passive handshake")
                 {
                     require(e.code() == (silent ? std::errc::timed_out : std::errc::protocol_error), "handshake error");
                 }
+            }
+        }
+    );
+}
+
+TEST_CASE("P2P restart preserves a pending reader, rejects reused credentials and switches sockets")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            socket a(io, {"127.0.0.1", 0}), b(io, {"127.0.0.1", 0});
+            auto x = co_await gather(a);
+            auto y = co_await gather(b);
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    auto start = group.spawn(open_udp(std::move(a), x, y, ice_role::controlling, 2s));
+                    auto right = co_await open_udp(std::move(b), y, x, ice_role::controlled, 2s);
+                    auto left = co_await std::move(start);
+                    co_await pace::with_task_group(
+                        [&](pace::task_group& pumps) -> pace::task<void>
+                        {
+                            auto rx = pumps.spawn(left.run());
+                            auto tx = pumps.spawn(right.run());
+                            for (bool reuse : {true, false})
+                            {
+                                auto pending =
+                                    pumps.spawn(pace::with_deadline(pace::deadline::after(2s), left.receive()));
+                                socket c(io, {"127.0.0.1", 0}), d(io, {"127.0.0.1", 0});
+                                auto u = co_await gather(c);
+                                auto v = co_await gather(d);
+                                if (reuse)
+                                {
+                                    u.ice.password = x.ice.password;
+                                }
+                                auto opening = pumps.spawn(open_udp(std::move(c), u, v, ice_role::controlling, 2s));
+                                auto replacement = co_await open_udp(std::move(d), v, u, ice_role::controlled, 2s);
+                                try
+                                {
+                                    co_await left.restart(co_await std::move(opening));
+                                    require(!reuse, "partial credential rotation accepted");
+                                    co_await right.restart(std::move(replacement));
+                                    require(
+                                        left.matches_generation(u.ice, v.ice)
+                                            && left.pair().remote.port == v.candidates[0].port,
+                                        "new generation"
+                                    );
+                                }
+                                catch (const std::invalid_argument&)
+                                {
+                                    require(
+                                        reuse && left.matches_generation(x.ice, y.ice),
+                                        "old generation still usable"
+                                    );
+                                }
+                                co_await right.send(pace::as_bytes("still open"));
+                                auto data = co_await std::move(pending);
+                                require(data && pace::as_string_view(*data) == "still open", "pending reader survives");
+                            }
+                            co_await left.shutdown();
+                            co_await right.shutdown();
+                            co_await std::move(rx);
+                            co_await std::move(tx);
+                        }
+                    );
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("TURN indications require the allocation server, exact framing and a permitted IP")
+{
+    namespace wire = pace::p2p::stun_wire;
+    pace::p2p::detail::turn_path path({{"127.0.0.1", 3478}, "test", "test"});
+    pace::udp::endpoint peer{"192.0.2.5", 40000};
+    auto packet = path.wrap(peer, "hi");
+    CHECK(wire::get(packet, 0) == 0x16);
+    packet[1] = 0x17;
+    auto sender = path.server;
+    std::string_view body = packet;
+    CHECK_FALSE(path.unwrap(sender, body));
+    path.peers.push_back(peer);
+    sender.port = 3456;
+    CHECK_FALSE(path.unwrap(sender, body));
+    sender = path.server;
+    body.remove_suffix(1);
+    CHECK_FALSE(path.unwrap(sender, body));
+    body = packet;
+    REQUIRE(path.unwrap(sender, body));
+    CHECK(body == "hi");
+    CHECK(sender.address == peer.address);
+    CHECK(sender.port == peer.port);
+    CHECK_THROWS_AS((void)path.wrap(peer, std::string(65500, 'a')), std::length_error);
+}
+
+TEST_CASE("TURN allocation ignores unsigned and forged replies, retries a stale nonce and sends lifetime zero")
+{
+    namespace wire = pace::p2p::stun_wire;
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            socket server(io, {"127.0.0.1", 0}), client(io, {"127.0.0.1", 0});
+            turn_server config{server.local_endpoint(), "alice", "pass"};
+            const auto key = pace::crypto::legacy::md5(pace::as_bytes("alice:lab:pass"));
+            co_await pace::with_task_group(
+                [&](pace::task_group& tasks) -> pace::task<void>
+                {
+                    auto start = tasks.spawn(allocate_turn(std::move(client), config, 2s));
+                    std::array<std::byte, 2048> buffer;
+                    for (int stage = 0; stage < 3; ++stage)
+                    {
+                        auto msg = co_await pace::with_deadline(pace::deadline::after(1s), server.receive_from(buffer));
+                        auto req = pace::as_string_view(std::span(buffer).first(msg.size));
+                        require(wire::get(req, 0) == 3, "allocate request");
+                        require(
+                            !stage || req.find(stage == 1 ? "first" : "second") != std::string_view::npos,
+                            "nonce changed"
+                        );
+                        auto reply = wire::header(stage == 2 ? 0x103 : 0x113, req.substr(8, 12));
+                        if (stage == 2)
+                        {
+                            std::string ttl;
+                            wire::put(ttl, 600, 4);
+                            wire::attribute(reply, 0xd, ttl);
+                            wire::attribute(reply, 0x16, wire::xor_address({"192.0.2.7", 4567}, reply));
+                            auto bad = reply;
+                            bad.back() ^= 1; // A different relayed IP must never be accepted.
+                            wire::length(bad, 0);
+                            co_await server.send_to(pace::as_bytes(bad), msg.sender);
+                            wire::finish(bad, "wrong");
+                            co_await server.send_to(pace::as_bytes(bad), msg.sender);
+                            co_await io.sleep_for(5ms);
+                            wire::finish(reply, pace::as_string_view(key));
+                        }
+                        else
+                        {
+                            std::string error;
+                            wire::put(error, stage ? 0x426 : 0x401, 4);
+                            wire::attribute(reply, 9, error);
+                            wire::attribute(reply, 0x14, "lab");
+                            wire::attribute(reply, 0x15, stage ? "second" : "first");
+                            if (stage)
+                            {
+                                wire::finish(reply, pace::as_string_view(key));
+                            }
+                            else
+                            {
+                                wire::length(reply, 0);
+                            }
+                        }
+                        co_await server.send_to(pace::as_bytes(reply), msg.sender);
+                    }
+                    auto allocation = co_await std::move(start);
+                    const auto& c = allocation.local().candidates.at(0);
+                    require(c.type == "relay" && c.address == "192.0.2.7" && c.port == 4567, "only relay address");
+                    co_await allocation.release();
+                    auto msg = co_await pace::with_deadline(pace::deadline::after(1s), server.receive_from(buffer));
+                    auto req = pace::as_string_view(std::span(buffer).first(msg.size));
+                    require(
+                        wire::get(req, 0) == 4 && wire::get(req, 20) == 0xd && wire::get(req, 24, 4) == 0,
+                        "explicit release"
+                    );
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("TURN allocation observes the total deadline on a silent server")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            socket server(io, {"127.0.0.1", 0}), client(io, {"127.0.0.1", 0});
+            turn_server config{server.local_endpoint(), "alice", "pass"};
+            try
+            {
+                (void)co_await allocate_turn(std::move(client), config, 25ms);
+                require(false, "silent server accepted");
+            }
+            catch (const std::system_error& e)
+            {
+                require(e.code() == std::errc::timed_out, "TURN timeout");
             }
         }
     );

@@ -400,4 +400,40 @@ TEST_CASE("Unresponsive ICE peer respects the deadline")
         }
     );
 }
+
+TEST_CASE("WebRTC ICE restart stages a clean generation and preserves DTLS and SCTP identity")
+{
+    remote_session current;
+    current.set_description(description());
+    current.add_candidate("candidate:1 1 UDP 100 192.0.2.1 3456 typ host");
+    current.add_candidate("");
+    auto local = *current.description();
+    local.session_id = 123;
+    local.session_version = 2;
+    local.ice = make_credentials();
+    const auto valid = format_trickle(local);
+    CHECK(valid.find("o=- 123 2 IN IP4") != std::string::npos);
+    auto next = current.restart(valid);
+    CHECK_FALSE(next.complete());
+    CHECK(next.candidates().empty());
+    CHECK_THROWS_AS(
+        next.add_candidate("candidate:1 1 UDP 100 192.0.2.1 3456 typ host ufrag abcd"),
+        std::invalid_argument
+    );
+    CHECK_THROWS_AS((void)current.restart(description()), std::invalid_argument);
+    auto wrong = local;
+    wrong.ice.password = current.description()->ice.password;
+    CHECK_THROWS_AS((void)current.restart(format_trickle(wrong)), std::invalid_argument);
+    wrong = local;
+    wrong.fingerprint[0] = '1';
+    CHECK_THROWS_AS((void)current.restart(format_trickle(wrong)), std::invalid_argument);
+    CHECK(current.complete());
+    CHECK(current.candidates().size() == 1);
+    pace::p2p::description relay{local.ice, {{"r", "192.0.2.9", "relay", {}, 16777215, 49000}}};
+    auto sdp = format_gathered(local, relay);
+    CHECK(sdp.find("typ relay raddr 0.0.0.0 rport 0") != std::string::npos);
+    auto forced = current.restart(sdp);
+    REQUIRE(forced.candidates().size() == 1);
+    CHECK(forced.candidates()[0].type == "relay");
+}
 } // namespace

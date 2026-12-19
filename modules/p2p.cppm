@@ -16,6 +16,7 @@ export module pace.p2p;
 export namespace pace::p2p
 {
 using ::pace::p2p::accept_tcp;
+using ::pace::p2p::allocate_turn;
 using ::pace::p2p::candidate;
 using ::pace::p2p::check_pair;
 using ::pace::p2p::connect;
@@ -25,11 +26,14 @@ using ::pace::p2p::dial_tcp;
 using ::pace::p2p::gather;
 using ::pace::p2p::ice_role;
 using ::pace::p2p::make_credentials;
+using ::pace::p2p::open_turn;
 using ::pace::p2p::open_udp;
 using ::pace::p2p::remote_candidates;
 using ::pace::p2p::reply_to_check;
 using ::pace::p2p::selected_pair;
 using ::pace::p2p::session_stats;
+using ::pace::p2p::turn_allocation;
+using ::pace::p2p::turn_server;
 using ::pace::p2p::udp_session;
 } // namespace pace::p2p
 #endif

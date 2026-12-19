@@ -1,0 +1,111 @@
+"""Run as sudo in a disposable Linux VM. No external network or public TURN."""
+import argparse
+import contextlib
+from functools import partial
+import os
+from pathlib import Path
+import pwd
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+from p2p_nat import lab
+
+
+def interrupt(router, sockets):
+    # A browser-offer run uses two sockets. The following PACE-offer
+    # control uses one. Break only the old port once the new one sends.
+    for i in (0, 3):
+        old, new = (sock.getsockname()[1] for sock in sockets[i:i+2])
+        subprocess.run(["ip", "netns", "exec", router, "nft", "-f", "-"], text=True, check=True, input=f"""
+table ip handover{i} {{
+    set switched {{
+        type ipv4_addr
+        flags dynamic
+        size 1
+    }}
+    chain forward {{
+        type filter hook forward priority -10; policy accept;
+        iifname "lan" udp sport {new} add @switched {{ ip saddr }}
+        iifname "lan" udp sport {old} ip saddr @switched drop
+        iifname "wan" udp dport {old} ip daddr @switched drop
+    }}
+}}
+""")
+
+
+def exercise(start, wan, clients, router, binary, relay, *, restart, keep_direct):
+    with contextlib.ExitStack() as stack:
+        log = stack.enter_context(tempfile.TemporaryFile(mode="w+t"))
+        home = pwd.getpwuid(int(os.environ["SUDO_UID"])).pw_dir
+        server = start(wan, "turnserver", "-n", "--no-tls", "--no-tcp",
+                       "--no-tcp-relay", "--no-multicast-peers", "--log-file=stdout", "--pidfile=",
+                       "--realm=pace.test", "--lt-cred-mech", "--user=pace:lab-only",
+                       "--listening-ip=192.0.2.1", "--relay-ip=192.0.2.1", "--min-port=45000",
+                       "--max-port=45100", "--max-allocate-lifetime=5", "--relay-threads=1", "-v", output=log)
+        for _ in range(50):
+            if server.poll() is not None:
+                log.seek(0)
+                raise RuntimeError(log.read()[-1000:])
+            ports = subprocess.check_output(["ip", "netns", "exec", wan, "ss", "-uln"], text=True)
+            if "192.0.2.1:3478" in ports:
+                break
+            time.sleep(.1)
+        else:
+            raise RuntimeError("coturn startup timed out")
+
+        # Each socket retains its creation namespace after passing the fd.
+        # Only the WebSocket and test UI use the browser's loopback.
+        with open("/proc/self/ns/net") as original, open("/var/run/netns/" + clients[1]) as target:
+            os.setns(target.fileno(), 0)
+            try:
+                sockets = [stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_DGRAM)) for _ in range(6 if restart else 4)]
+                for sock in sockets:
+                    sock.bind(("10.12.0.2", 0))
+            finally:
+                os.setns(original.fileno(), 0)
+        fds = tuple(sock.fileno() for sock in sockets)
+        if restart and not keep_direct:
+            interrupt(router, sockets)
+        args = ["env", "HOME=" + home, "PACE_WEBRTC_LAB_FD=" + " ".join(map(str, fds)),
+                "PACE_IO_BACKEND=" + os.environ.get("PACE_IO_BACKEND", "automatic")]
+        if relay:
+            args.append("PACE_WEBRTC_LAB_RELAY=1")
+        if restart:
+            args.append("PACE_WEBRTC_RESTART=1")
+        test = start(clients[0], *args, sys.executable, str(Path(__file__).with_name("webrtc_browser.py")),
+                     binary, "--address", "10.12.0.2", pass_fds=fds, output=None)
+        result = test.wait(timeout=180)
+        time.sleep(.25)
+        server.terminate()
+        server.wait(timeout=5)
+        log.seek(0)
+        output = log.read()
+        if result:
+            raise RuntimeError("browser test failed\n" + output[-1500:])
+        if relay or restart:
+            events = [line for line in output.splitlines() if "lifetime=" in line]
+            print("\n".join(events), flush=True)
+            created = sum("allocation new" in line for line in events)
+            releases = sum("lifetime=0 " in line for line in events)
+            refreshed = sum("allocation refreshed" in line for line in events) - releases
+            expected = 4 if relay else 2
+            if created != expected or (relay and refreshed < 2) or releases != expected:
+                raise RuntimeError(f"TURN lifecycle {created=} {refreshed=} {releases=}")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("binary", type=Path)
+    path = parser.add_mutually_exclusive_group()
+    path.add_argument("--relay", action="store_true")
+    path.add_argument("--restart", action="store_true", help="Migrate browser offers from direct to TURN")
+    parser.add_argument("--weak", action="store_true")
+    parser.add_argument("--keep-direct", action="store_true", help="Leave the previous path usable during restart")
+    options = parser.parse_args()
+    if options.keep_direct and not options.restart:
+        parser.error("--keep-direct requires --restart")
+    lab(str(options.binary.resolve()), browser=partial(exercise, restart=options.restart, keep_direct=options.keep_direct),
+        relay=options.relay, weak=options.weak)

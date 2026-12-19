@@ -15,6 +15,7 @@ export module pace.webrtc;
 #if defined(PACE_HAS_WEBRTC)
 export namespace pace::webrtc
 {
+using ::pace::webrtc::allocate_turn;
 using ::pace::webrtc::candidate;
 using ::pace::webrtc::certificate_fingerprint;
 using ::pace::webrtc::channel_message;
@@ -34,6 +35,7 @@ using ::pace::webrtc::ice_role;
 using ::pace::webrtc::make_credentials;
 using ::pace::webrtc::matches_fingerprint;
 using ::pace::webrtc::open_dtls;
+using ::pace::webrtc::open_turn;
 using ::pace::webrtc::open_udp;
 using ::pace::webrtc::receive_client_hello;
 using ::pace::webrtc::remote_candidates;
@@ -41,6 +43,8 @@ using ::pace::webrtc::remote_session;
 using ::pace::webrtc::resolve_mdns;
 using ::pace::webrtc::sctp_association;
 using ::pace::webrtc::sctp_stats;
+using ::pace::webrtc::turn_allocation;
+using ::pace::webrtc::turn_server;
 using ::pace::webrtc::udp_session;
 } // namespace pace::webrtc
 #endif

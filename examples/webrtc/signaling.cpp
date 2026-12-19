@@ -7,6 +7,7 @@
 
 #include <array>
 #include <charconv>
+#include <cstdlib>
 #include <iostream>
 
 namespace
@@ -52,6 +53,36 @@ task<void> check_channel(rtc::data_channel channel)
     std::cout << "verified " << channel.label() << " id=" << channel.id() << " binary=65536" << std::endl;
 }
 
+// The Linux integration harness passes an already-bound socket from the
+// other NAT namespace. WebSocket signaling stays on the browser's loopback.
+pace::udp::socket open_socket(const std::string& address, const char* inherited)
+{
+#ifdef __linux__
+    if (inherited)
+    {
+        int fd = -1;
+        std::string_view input(inherited);
+        const auto [end, ec] = std::from_chars(input.data(), input.data() + input.size(), fd);
+        if (ec != std::errc{} || end != input.data() + input.size() || fd < 3)
+        {
+            throw std::invalid_argument("invalid lab socket");
+        }
+        auto socket = pace::udp::socket::adopt(pace::this_context(), fd);
+        if (socket.local_endpoint().address != "10.12.0.2")
+        {
+            throw std::invalid_argument("invalid lab address");
+        }
+        return socket;
+    }
+#else
+    if (inherited)
+    {
+        throw std::invalid_argument("lab requires Linux");
+    }
+#endif
+    return pace::udp::socket(pace::this_context(), {address, 0});
+}
+
 task<void> exchange(pace::websocket::stream& ws, std::string address)
 {
     const auto mode = co_await text(ws);
@@ -60,9 +91,33 @@ task<void> exchange(pace::websocket::stream& ws, std::string address)
         throw std::invalid_argument("expected an offer direction");
     }
     const bool offer = mode == "pace-offer";
-    pace::udp::socket socket(pace::this_context(), {address, 0});
+    const char* lab = std::getenv("PACE_WEBRTC_LAB_FD");
+    const bool relay = lab && std::getenv("PACE_WEBRTC_LAB_RELAY");
+    auto socket = open_socket(address, lab);
     const auto base = socket.local_endpoint();
-    auto local = co_await rtc::gather(socket);
+    const std::string allowed = lab ? "192.0.2.2" : base.address;
+    const pace::udp::endpoint server{"192.0.2.1", 3478};
+    std::optional<rtc::turn_allocation> allocation;
+    pace::p2p::description local;
+    if (relay)
+    {
+        rtc::turn_server config{server, "pace", "lab-only"};
+        allocation.emplace(co_await rtc::allocate_turn(std::move(socket), std::move(config)));
+        local = allocation->local();
+    }
+    else
+    {
+        std::vector<pace::udp::endpoint> servers;
+        if (lab)
+        {
+            servers.push_back(server);
+        }
+        local = co_await rtc::gather(socket, servers);
+        if (lab && local.candidates.size() != 2)
+        {
+            throw std::runtime_error("missing reflexive mapping");
+        }
+    }
     auto identity = pace::crypto::credentials::self_signed_p256();
     rtc::data_description data{
         local.ice,
@@ -71,6 +126,8 @@ task<void> exchange(pace::websocket::stream& ws, std::string address)
         offer ? "actpass" : "active",
         5000
     };
+    pace::crypto::random_bytes(std::as_writable_bytes(std::span(&data.session_id, 1)));
+    data.session_id >>= 1;
     if (offer)
     {
         co_await ws.send_text("offer\n" + rtc::format_gathered(data, local));
@@ -90,10 +147,12 @@ task<void> exchange(pace::websocket::stream& ws, std::string address)
         co_await ws.send_text("answer\n" + rtc::format_gathered(data, local));
     }
     rtc::remote_candidates feed(peer.ice);
+    auto authorized = remote.peer();
+    authorized.candidates.clear();
     unsigned lookups = 0, resolved = 0;
     for (auto item : remote.candidates())
     {
-        if (item.type != "host")
+        if (item.type != (lab ? "srflx" : "host"))
         {
             continue;
         }
@@ -125,18 +184,22 @@ task<void> exchange(pace::websocket::stream& ws, std::string address)
             }
         }
         // Never dial a different machine based on browser-supplied signaling.
-        if (item.address == base.address)
+        if (item.address == allowed)
         {
+            authorized.candidates.push_back(item);
             feed.add(std::move(item));
         }
     }
     // A browser can still initiate a verified peer-reflexive check if its
     // privacy hostname has no usable answer. Do not send it to unicast DNS.
     const auto role = offer ? rtc::ice_role::controlling : rtc::ice_role::controlled;
-    auto session = co_await rtc::open_udp(std::move(socket), local, feed, role, 8s);
-    if (session.pair().remote.address != base.address)
+    auto nomination =
+        (relay ? rtc::open_turn(std::move(*allocation), authorized, role, 8s)
+               : rtc::open_udp(std::move(socket), local, feed, role, 8s));
+    auto session = co_await std::move(nomination);
+    if (session.pair().remote.address != allowed)
     {
-        throw std::runtime_error("only same-host peers are supported");
+        throw std::runtime_error("unexpected peer address");
     }
     const std::string selected = "selected " + session.pair().local.type + "/" + session.pair().remote.type
                                  + " mdns=" + std::to_string(resolved) + "/" + std::to_string(lookups);
@@ -164,11 +227,57 @@ task<void> exchange(pace::websocket::stream& ws, std::string address)
                     }
                     std::cout << "DCEP opened" << std::endl;
                     co_await ws.send_text("DCEP opened");
+                    if (!offer && std::getenv("PACE_WEBRTC_RESTART"))
+                    {
+                        co_await ws.send_text("restart");
+                        auto next = remote.restart(co_await text(ws));
+                        auto fresh = open_socket(address, lab ? std::getenv("PACE_WEBRTC_NEXT_FD") : nullptr);
+                        pace::p2p::description gathered;
+                        if (lab)
+                        {
+                            rtc::turn_server config{server, "pace", "lab-only"};
+                            allocation.emplace(co_await rtc::allocate_turn(std::move(fresh), std::move(config)));
+                            gathered = allocation->local();
+                        }
+                        else
+                        {
+                            gathered = co_await rtc::gather(fresh);
+                        }
+                        ++data.session_version;
+                        co_await ws.send_text("answer\n" + rtc::format_gathered(data, gathered));
+                        rtc::remote_candidates candidates(next.description()->ice);
+                        pace::p2p::description targets{next.description()->ice, {}};
+                        for (auto item : next.candidates())
+                        {
+                            if (item.type == (lab ? "srflx" : "host") && item.address == allowed)
+                            {
+                                targets.candidates.push_back(item);
+                                candidates.add(std::move(item));
+                            }
+                        }
+                        auto switching = lab ? rtc::open_turn(std::move(*allocation), targets, role, 19s)
+                                             : rtc::open_udp(std::move(fresh), gathered, candidates, role, 8s);
+                        auto replacement = co_await std::move(switching);
+                        if (replacement.pair().remote.address != allowed)
+                        {
+                            throw std::runtime_error("unexpected restart peer");
+                        }
+                        co_await session.restart(std::move(replacement));
+                        std::cout << "ICE restarted " << session.pair().local.type << std::endl;
+                    }
+                    if (relay && !offer)
+                    {
+                        co_await pace::this_context().sleep_for(6500ms);
+                    }
                     (void)co_await ws.close_gracefully(1000, "DataChannels ready", 1s);
                     auto other = channels.spawn(check_channel(*incoming));
                     co_await check_channel(outgoing);
                     co_await std::move(other);
                     co_await outgoing.close();
+                    if (co_await incoming->receive() != rtc::channel_message(std::string("closed")))
+                    {
+                        throw std::runtime_error("missing browser stream reset");
+                    }
                     auto again = co_await association.open("reopened", "check");
                     co_await again.send_text("file");
                     auto message = co_await again.receive();
@@ -198,7 +307,7 @@ task<void> exchange(pace::websocket::stream& ws, std::string address)
                 }
             );
             co_await secure.close();
-            session.close();
+            co_await session.shutdown();
             co_await std::move(run);
         }
     );

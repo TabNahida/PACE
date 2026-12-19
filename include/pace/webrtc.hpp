@@ -13,6 +13,7 @@
 
 namespace pace::webrtc
 {
+using p2p::allocate_turn;
 using p2p::candidate;
 using p2p::check_pair;
 using p2p::connect;
@@ -20,8 +21,11 @@ using p2p::credentials;
 using p2p::gather;
 using p2p::ice_role;
 using p2p::make_credentials;
+using p2p::open_turn;
 using p2p::open_udp;
 using p2p::remote_candidates;
+using p2p::turn_allocation;
+using p2p::turn_server;
 using p2p::udp_session;
 
 /// One active application m-line, with a SHA-256 certificate fingerprint.
@@ -32,6 +36,9 @@ struct data_description
     std::uint16_t sctp_port = 0;
     std::uint64_t max_message_size = 65536;
     bool trickle = false;
+    /// Local SDP origin. Keep a nonzero ID and increment the version on restart.
+    /// Zero ID chooses a fresh random origin when formatting.
+    std::uint64_t session_id = 0, session_version = 1;
 };
 
 /// Encode a single host candidate for a concrete bound address. Supply the SHA-256
@@ -192,6 +199,9 @@ class remote_session
 {
 public:
     void set_description(std::string_view sdp);
+    /// Validate a new remote ICE generation without disturbing the live one.
+    /// Commit the returned session only after successful nomination and restart.
+    [[nodiscard]] remote_session restart(std::string_view sdp) const;
     /// Empty input signals end of candidates. Duplicate or non-UDP candidates return false.
     bool add_candidate(std::string_view line);
     void close() noexcept;

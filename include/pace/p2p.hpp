@@ -88,6 +88,54 @@ struct selected_pair
 
 class udp_session;
 
+namespace detail
+{
+class turn_path;
+} // namespace detail
+
+struct turn_server
+{
+    udp::endpoint endpoint;
+    std::string username, password;
+};
+
+/// Move-only IPv4 TURN/UDP allocation on a dedicated socket. Signal local()
+/// and consume promptly with open_turn(), or release before abandoning.
+class turn_allocation
+{
+public:
+    [[nodiscard]] const description& local() const noexcept
+    {
+        return local_;
+    }
+
+    [[nodiscard]] task<void> release();
+
+private:
+    friend task<turn_allocation> allocate_turn(udp::socket, turn_server, std::chrono::milliseconds);
+    friend task<udp_session> open_turn(turn_allocation, description, ice_role, std::chrono::milliseconds);
+    turn_allocation(udp::socket, std::shared_ptr<detail::turn_path>);
+    udp::socket socket_;
+    std::shared_ptr<detail::turn_path> path_;
+    description local_;
+};
+
+/// Long-term credentials on an explicitly authorized numeric IPv4 server.
+[[nodiscard]] task<turn_allocation> allocate_turn(
+    udp::socket socket,
+    turn_server server,
+    std::chrono::milliseconds timeout = std::chrono::seconds(8)
+);
+
+/// Force relay. Only supply authorized, numeric IPv4 peer candidates.
+/// Permissions are IP-scoped. ICE still verifies and pins the selected port.
+[[nodiscard]] task<udp_session> open_turn(
+    turn_allocation allocation,
+    description remote,
+    ice_role role,
+    std::chrono::milliseconds timeout = std::chrono::seconds(8)
+);
+
 /// Incremental, application-authorized remote candidates for one generation.
 /// Use on one io_context. The feed must outlive one connect() or open_udp()
 /// attempt. Completion, cancellation and errors all seal it.
@@ -170,6 +218,11 @@ public:
     [[nodiscard]] bool matches_generation(const credentials& local, const credentials& remote) const noexcept;
     [[nodiscard]] session_stats stats() const noexcept;
     [[nodiscard]] bool writable() const noexcept;
+    /// Install a fresh nominated session on this context. Keep run(), DTLS and
+    /// SCTP alive. Both peers must rotate both credentials. Reacquire pair() after.
+    [[nodiscard]] task<void> restart(udp_session next);
+    /// Send a best-effort TURN deletion before closing. close() alone is immediate.
+    [[nodiscard]] task<void> shutdown();
     void close() noexcept;
 
 private:
@@ -181,7 +234,16 @@ private:
         std::chrono::milliseconds
     );
     friend task<udp_session> open_udp(udp::socket, description, description, ice_role, std::chrono::milliseconds);
-    udp_session(udp::socket, selected_pair, credentials, credentials, std::string, deadline::clock::time_point);
+    friend task<udp_session> open_turn(turn_allocation, description, ice_role, std::chrono::milliseconds);
+    udp_session(
+        udp::socket,
+        selected_pair,
+        credentials,
+        credentials,
+        std::string,
+        deadline::clock::time_point,
+        std::shared_ptr<detail::turn_path> = {}
+    );
     struct state;
     std::unique_ptr<state> state_;
 };

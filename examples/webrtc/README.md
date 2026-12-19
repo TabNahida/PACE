@@ -41,3 +41,20 @@ python3 tests/interop/webrtc_browser.py build/linux/x86_64/release/webrtc_signal
 ```
 
 Adjust the binary path to match the build. The optional `--require-mdns` flag requires at least one successful multicast lookup across the runs. No public signaling, STUN or TURN service is needed.
+
+## Linux network tests
+
+Use a disposable Linux VM with Python 3.12+, Playwright browsers, iproute2, nftables, setpriv and coturn. The NAT driver requires sudo for namespaces and traffic shaping. It drops privileges before starting the browsers, PACE and coturn. Run it with the same Python interpreter used to install Playwright.
+
+```sh
+peer=build/linux/arm64/release/webrtc_signaling
+PACE_WEBRTC_RESTART=1 python3 tests/interop/webrtc_browser.py "$peer" --address 192.168.5.15 --require-mdns
+sudo env PACE_IO_BACKEND=epoll "$(command -v python3)" tests/interop/webrtc_nat.py "$peer"
+sudo env PACE_IO_BACKEND=io_uring "$(command -v python3)" tests/interop/webrtc_nat.py "$peer" --relay --weak
+```
+
+Adjust the local interface and binary path. The local restart check keeps both DataChannels open through a browser ICE restart. The NAT driver uses separate UDP network namespaces behind two routers. Only signaling and the test page use shared loopback. The driver supplies isolated STUN, passes pre-bound UDP sockets to PACE and allows only the lab peer's public address. Chromium disables host obfuscation for this isolated test. The regular local test still exercises mDNS.
+
+`--relay` blocks direct UDP between routers and requires PACE to allocate, renew and release a TURN relay. `--weak` adds 25 ms delay with 5 ms jitter, 1% loss and 5% reordering on each WAN egress. During channel reuse the browser confirms closure on the surviving stream before PACE reopens the ID.
+
+Use `--restart` in place of `--relay` to interrupt the old direct mapping when PACE starts its new TURN allocation. Browser offers must migrate the existing channels to the relay. PACE offers serve as direct controls. Add `--keep-direct` to reproduce the known Chromium timeout when the higher-priority direct path remains usable.

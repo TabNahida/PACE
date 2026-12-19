@@ -2,8 +2,10 @@
 #include "net/socket_address.hpp"
 #include "p2p/checks.hpp"
 #include "p2p/stun.hpp"
+#include "p2p/turn.hpp"
 
 #include <array>
+#include <exception>
 #include <system_error>
 #include <utility>
 
@@ -192,12 +194,12 @@ namespace
 {
 std::optional<endpoint> normalize(candidate& c, const credentials& ice)
 {
-    if (c.type == "relay" || c.address.ends_with(".local"))
+    if (c.address.ends_with(".local"))
     {
         return {};
     }
-    if ((c.type != "host" && c.type != "srflx" && c.type != "prflx") || !c.priority || c.priority > 0x7fffffff
-        || (!c.ufrag.empty() && c.ufrag != ice.ufrag))
+    if ((c.type != "host" && c.type != "srflx" && c.type != "prflx" && c.type != "relay") || !c.priority
+        || c.priority > 0x7fffffff || (!c.ufrag.empty() && c.ufrag != ice.ufrag))
     {
         throw std::invalid_argument("invalid remote ICE candidate");
     }
@@ -227,7 +229,7 @@ struct checklist
     unsigned switches = 0;
     bool nominating = false;
 
-    checklist(const description& a, const description& b, ice_role r, const endpoint& base)
+    checklist(const description& a, const description& b, ice_role r, const endpoint& base, bool relay)
         : local(a)
         , remote(b)
         , role(r)
@@ -236,7 +238,7 @@ struct checklist
         detail::validate(remote.ice);
         if ((role != ice_role::controlling && role != ice_role::controlled) || local.candidates.empty()
             || local.candidates.size() > max_candidates || remote.candidates.size() > max_candidates
-            || local.candidates.front().type != "host" || !matches(local.candidates.front(), base))
+            || local.candidates.front().type != (relay ? "relay" : "host") || !matches(local.candidates.front(), base))
         {
             throw std::invalid_argument("invalid ICE generation or socket");
         }
@@ -432,6 +434,19 @@ struct selection
     deadline::clock::time_point confirmed;
 };
 
+task<void> send_check(udp::socket& socket, const endpoint& dest, std::string_view packet, detail::turn_path* via)
+{
+    if (via)
+    {
+        auto wrapped = via->wrap(dest, packet);
+        co_await socket.send_to(as_bytes(wrapped), via->server);
+    }
+    else
+    {
+        co_await socket.send_to(as_bytes(packet), dest);
+    }
+}
+
 task<selection> run_checks(
     udp::socket& socket,
     const description& local,
@@ -440,12 +455,25 @@ task<selection> run_checks(
     milliseconds timeout,
     bool select,
     const remote_candidates* feed = nullptr,
-    cancellation_source* changed = nullptr
+    cancellation_source* changed = nullptr,
+    detail::turn_path* via = nullptr
 )
 {
     const auto expires = detail::limit(timeout);
-    const auto base = concrete(socket.local_endpoint());
-    checklist checks(local, remote, role, base);
+    const auto base = via ? via->relay : concrete(socket.local_endpoint());
+    checklist checks(local, remote, role, base, via != nullptr);
+    if (via)
+    {
+        checks.update(base, true);
+        for (const auto& pair : checks.pairs)
+        {
+            if (!std::ranges::any_of(via->peers, [&](const auto& p) { return p.address == pair.target.address; }))
+            {
+                via->peers.push_back(pair.target);
+            }
+        }
+        co_await via->permit(socket, expires);
+    }
     auto pace = deadline::after(0ms);
     std::array<std::byte, 2048> buffer{};
     while (!expires.expired())
@@ -464,6 +492,10 @@ task<selection> run_checks(
             };
         }
         auto wake = expires;
+        if (via)
+        {
+            wake = earlier(wake, co_await with_deadline(expires, via->maintain(socket)));
+        }
         if (auto* pair = checks.due(wake, pace))
         {
             auto& tx = pair->tx;
@@ -474,7 +506,7 @@ task<selection> run_checks(
             }
             try
             {
-                co_await with_deadline(expires, socket.send_to(as_bytes(tx.packet), pair->target));
+                co_await with_deadline(expires, send_check(socket, pair->target, tx.packet, via));
             }
             catch (const std::system_error& error)
             {
@@ -489,12 +521,16 @@ task<selection> run_checks(
             pace = deadline::after(50ms);
             continue;
         }
-        const auto data = co_await receive(socket, buffer, wake, changed ? changed->token() : cancellation_token{});
+        auto data = co_await receive(socket, buffer, wake, changed ? changed->token() : cancellation_token{});
         if (!data || data->sender.family != base.family || data->sender.scope_id)
         {
             continue;
         }
-        const auto packet = as_string_view(std::span(buffer).first(data->size));
+        auto packet = as_string_view(std::span(buffer).first(data->size));
+        if (via && !via->unwrap(data->sender, packet))
+        {
+            continue;
+        }
         const bool request = packet.starts_with(std::string_view("\0\1", 2));
         auto* pair = checks.find(data->sender);
         if (!pair && (!request || !select || checks.pairs.size() >= max_candidates))
@@ -514,7 +550,7 @@ task<selection> run_checks(
             }
             const bool conflict = checks.conflict(*message);
             const auto reply = detail::reply(data->sender, message->transaction, local.ice.password, conflict);
-            co_await with_deadline(expires, socket.send_to(as_bytes(reply), data->sender));
+            co_await with_deadline(expires, send_check(socket, data->sender, reply, via));
             if (!conflict)
             {
                 checks.incoming(data->sender, *message, select);
@@ -646,6 +682,51 @@ task<udp_session> open_udp(
         remote.ice(),
         std::move(result.tie),
         result.confirmed
+    );
+}
+
+task<udp_session> open_turn(turn_allocation allocation, description remote, ice_role role, milliseconds timeout)
+{
+    if (!allocation.path_)
+    {
+        throw std::invalid_argument("missing TURN allocation");
+    }
+    auto& local = allocation.local_;
+    std::exception_ptr error;
+    selection result;
+    try
+    {
+        result = co_await run_checks(
+            allocation.socket_,
+            local,
+            remote,
+            role,
+            timeout,
+            true,
+            nullptr,
+            nullptr,
+            allocation.path_.get()
+        );
+    }
+    catch (...)
+    {
+        error = std::current_exception();
+    }
+    if (error)
+    {
+        co_await allocation.release();
+        std::rethrow_exception(error);
+    }
+    // Renew only the selected permission. Discard other peers immediately.
+    allocation.path_->peers = {{result.pair.remote.address, result.pair.remote.port, address_family::ipv4}};
+    co_return udp_session(
+        std::move(allocation.socket_),
+        std::move(result.pair),
+        std::move(local.ice),
+        std::move(remote.ice),
+        std::move(result.tie),
+        result.confirmed,
+        std::move(allocation.path_)
     );
 }
 

@@ -2302,6 +2302,10 @@
           "requires": null
         },
         {
+          "name": "pace::p2p::allocate_turn",
+          "requires": null
+        },
+        {
           "name": "pace::p2p::candidate",
           "requires": null
         },
@@ -2338,6 +2342,10 @@
           "requires": null
         },
         {
+          "name": "pace::p2p::open_turn",
+          "requires": null
+        },
+        {
           "name": "pace::p2p::open_udp",
           "requires": null
         },
@@ -2358,6 +2366,14 @@
           "requires": null
         },
         {
+          "name": "pace::p2p::turn_allocation",
+          "requires": null
+        },
+        {
+          "name": "pace::p2p::turn_server",
+          "requires": null
+        },
+        {
           "name": "pace::p2p::udp_session",
           "requires": null
         }
@@ -2371,6 +2387,10 @@
       ],
       "feature": "PACE_HAS_WEBRTC",
       "exports": [
+        {
+          "name": "pace::webrtc::allocate_turn",
+          "requires": null
+        },
         {
           "name": "pace::webrtc::candidate",
           "requires": null
@@ -2448,6 +2468,10 @@
           "requires": null
         },
         {
+          "name": "pace::webrtc::open_turn",
+          "requires": null
+        },
+        {
           "name": "pace::webrtc::open_udp",
           "requires": null
         },
@@ -2473,6 +2497,14 @@
         },
         {
           "name": "pace::webrtc::sctp_stats",
+          "requires": null
+        },
+        {
+          "name": "pace::webrtc::turn_allocation",
+          "requires": null
+        },
+        {
+          "name": "pace::webrtc::turn_server",
           "requires": null
         },
         {

@@ -63,7 +63,14 @@ async function start(mode) {
     channel.binaryType = 'arraybuffer';
     const name = channel.label;
     let count = 0;
-    channel.onerror = () => fail('Channel error on ' + name);
+    channel.onerror = e => fail('Channel error on ' + name + ' ' + (e.error?.message ?? ''));
+    if (name === 'pace') {
+      // A lost or reordered reset response may keep this ID busy on the
+      // browser even after PACE has retired it. Confirm over the other stream.
+      channel.onclose = () => {
+        if (!finished && control.readyState === 'open') control.send('closed');
+      };
+    }
     let expected;
     channel.onmessage = async ({data}) => {
       try {
@@ -109,7 +116,8 @@ async function start(mode) {
     };
   }
   pc.ondatachannel = ({channel}) => watch(channel);
-  watch(pc.createDataChannel('browser', {protocol: 'check'}));
+  const control = pc.createDataChannel('browser', {protocol: 'check'});
+  watch(control);
   pc.oniceconnectionstatechange = () => {
     const state = pc.iceConnectionState;
     log('Browser ICE ' + state);
@@ -125,11 +133,18 @@ async function start(mode) {
     }
   };
   async function sendLocal(description) {
+    // On restart, iceGatheringState can still say "complete" for the
+    // previous credentials when setLocalDescription resolves.
+    const gathered = new Promise(resolve => {
+      pc.onicecandidate = ({candidate}) => {
+        if (candidate) log('Gathered ' + candidate.type);
+        else resolve();
+      };
+    });
     await pc.setLocalDescription(description);
-    if (pc.iceGatheringState !== 'complete') {
-      await new Promise(resolve => {
-        pc.onicegatheringstatechange = () => { if (pc.iceGatheringState === 'complete') resolve(); };
-      });
+    log('Gathering ' + description.type);
+    if (pc.iceGatheringState !== 'complete' || !pc.localDescription.sdp.includes('a=candidate:')) {
+      await gathered;
     }
     ws.send(pc.localDescription.sdp);
     log('Sent ' + description.type);
@@ -152,6 +167,7 @@ async function start(mode) {
       } else {
         log(data);
         if (data === 'DCEP opened') ready = true;
+        if (data === 'restart') await sendLocal(await pc.createOffer({iceRestart: true}));
         if (data.startsWith('DTLS verified ')) { verified = true; done(); }
       }
     } catch (e) { fail(e); }

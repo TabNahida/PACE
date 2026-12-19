@@ -32,7 +32,7 @@ def read(proc):
     return line.strip()
 
 
-def lab(binary):
+def lab(binary, browser=None, relay=False, weak=False):
     namespaces, children = [], []
 
     def run(*args, **kwargs):
@@ -49,12 +49,13 @@ def lab(binary):
         run("ip", "-n", ns, "addr", "add", ip + "/24", "dev", dev)
         run("ip", "-n", ns, "link", "set", dev, "up")
 
-    def start(ns, *args):
+    def start(ns, *args, pass_fds=(), output=subprocess.PIPE):
         command = ["ip", "netns", "exec", ns]
         if "SUDO_UID" in os.environ:
             command.extend(["setpriv", "--reuid", os.environ["SUDO_UID"], "--regid", os.environ["SUDO_GID"],
                             "--clear-groups"])
-        child = subprocess.Popen([*command, *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        child = subprocess.Popen([*command, *args], stdin=subprocess.PIPE, stdout=output, text=True,
+                                 pass_fds=pass_fds)
         children.append(child)
         return child
 
@@ -62,10 +63,11 @@ def lab(binary):
         wan = net("wan")
         run("ip", "-n", wan, "link", "add", "br0", "type", "bridge")
         addr(wan, "br0", "192.0.2.1")
-        clients = []
+        clients, routers = [], []
         for i in (2, 3):
             router, client = net(f"r{i}"), net(f"c{i}")
             clients.append(client)
+            routers.append(router)
             private, public = f"10.{9+i}.0", f"192.0.2.{i}"
             for dev, other, peer in (("lan", client, "eth0"), ("wan", wan, f"r{i}")):
                 run("ip", "-n", router, "link", "add", dev, "type", "veth", "peer", "name", peer, "netns", other)
@@ -75,6 +77,31 @@ def lab(binary):
             addr(client, "eth0", private + ".2")
             run("ip", "-n", client, "route", "add", "default", "via", private + ".1")
             run("ip", "netns", "exec", router, "sysctl", "-qw", "net.ipv4.ip_forward=1")
+            if browser:
+                # No route to the other private network. In relay mode even
+                # peer public mappings are blocked, only coturn is reachable.
+                destinations = "192.0.2.1" if relay else "{ 192.0.2.1, 192.0.2." + str(5 - i) + " }"
+                run("ip", "netns", "exec", router, "nft", "-f", "-", text=True, input=f"""
+table ip lab {{
+    chain input {{
+        type filter hook input priority 0; policy accept;
+        iifname "wan" meta l4proto udp drop
+    }}
+    chain forward {{
+        type filter hook forward priority 0; policy drop;
+        iifname "lan" oifname "wan" ip daddr {destinations} meta l4proto udp accept
+        ct state established,related accept
+    }}
+    chain postrouting {{
+        type nat hook postrouting priority srcnat; policy accept;
+        oifname "wan" ip saddr {private}.2 meta l4proto udp snat to {public}
+    }}
+}}
+""")
+                if weak:
+                    run("ip", "netns", "exec", router, "tc", "qdisc", "add", "dev", "wan", "root",
+                        "netem", "delay", "25ms", "5ms", "loss", "1%", "reorder", "5%", "seed", str(8100 + i))
+                continue
             # Endpoint-independent UDP mapping. No inbound UDP forwarding rule:
             # conntrack must see an outbound packet to this exact peer first.
             tcp = """
@@ -107,6 +134,8 @@ table ip lab {{
     }}
 }}
 """)
+        if browser:
+            return browser(start, wan, clients, routers[1], binary, relay)
         server = start(wan, sys.executable, str(Path(__file__).resolve()), "--stun")
         if read(server) != "ready":
             raise RuntimeError("STUN startup failed")

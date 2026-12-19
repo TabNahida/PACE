@@ -20,6 +20,8 @@ class Page(BaseHTTPRequestHandler):
             self.send_error(404)
             return
         body = (Path(__file__).resolve().parents[2] / "examples/webrtc/index.html").read_bytes()
+        if os.getenv("PACE_WEBRTC_LAB_FD"):
+            body = body.replace(b"iceServers: []", b"iceServers: [{urls: 'stun:192.0.2.1:3478'}]")
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
@@ -30,11 +32,17 @@ class Page(BaseHTTPRequestHandler):
         pass
 
 
-def run(binary, address, port, browser, mode):
+def run(binary, address, port, browser, mode, lab_fd=None, next_fd=None):
     page = browser.new_page()
     errors = []
     page.on("pageerror", lambda e: errors.append(str(e)))
-    peer = subprocess.Popen([binary, address, str(port)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    env = os.environ.copy()
+    if lab_fd is not None:
+        env["PACE_WEBRTC_LAB_FD"] = str(lab_fd)
+    if next_fd is not None:
+        env["PACE_WEBRTC_NEXT_FD"] = str(next_fd)
+    peer = subprocess.Popen([binary, address, str(port)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                            env=env, pass_fds=tuple(fd for fd in (lab_fd, next_fd) if fd is not None))
     try:
         if not select.select([peer.stdout], [], [], 5)[0]:
             raise RuntimeError("signaling listener did not start")
@@ -52,12 +60,20 @@ def run(binary, address, port, browser, mode):
         elapsed = time.monotonic() - start
         log = page.locator("#events").inner_text()
         if page.locator("body").get_attribute("data-result") != "passed" or errors:
-            raise RuntimeError(f"{mode} {errors} {log}")
+            raise RuntimeError(f"{mode} peer={peer.poll()} {errors} {log}")
         if not re.search(r"Browser ICE (connected|completed)", log):
             raise RuntimeError("browser never confirmed ICE")
         if peer.wait(timeout=5):
             raise RuntimeError("PACE peer failed")
         result = peer.stdout.read()
+        if lab_fd is not None:
+            expected = "relay" if os.getenv("PACE_WEBRTC_LAB_RELAY") else "srflx"
+            if f"selected {expected}/" not in result:
+                raise RuntimeError(f"wrong path {result}")
+        if mode == "browser-offer" and os.getenv("PACE_WEBRTC_RESTART") and "ICE restarted" not in result:
+            raise RuntimeError("missing ICE restart")
+        if next_fd is not None and "ICE restarted relay" not in result:
+            raise RuntimeError("restart did not switch to TURN")
         role = "active" if mode == "browser-offer" else "passive"
         if "Browser DTLS connected" not in log or "selected " not in result or (
             f"DTLS verified role={role}" not in result
@@ -97,6 +113,7 @@ def main():
     parser.add_argument("--browser", choices=("chromium", "firefox"), action="append")
     parser.add_argument("--require-mdns", action="store_true", help="Require a real mDNS answer in at least one run")
     args = parser.parse_args()
+    sockets = iter(map(int, os.getenv("PACE_WEBRTC_LAB_FD", "").split()))
     resolved = False
     failures = []
     with ThreadingHTTPServer(("127.0.0.1", 0), Page) as server, sync_playwright() as pw:
@@ -104,12 +121,18 @@ def main():
         worker.start()
         try:
             for name in args.browser or ("chromium", "firefox"):
-                browser = getattr(pw, name).launch(headless=True)
+                flags = []
+                if name == "chromium" and os.getenv("PACE_WEBRTC_LAB_FD"):
+                    flags = ["--disable-features=WebRtcHideLocalIpsWithMdns", "--no-proxy-server"]
+                browser = getattr(pw, name).launch(headless=True, args=flags)
                 print(name, browser.version, flush=True)
                 try:
                     for mode in ("browser-offer", "pace-offer"):
                         try:
-                            resolved |= run(args.binary.resolve(), str(args.address), server.server_port, browser, mode)
+                            lab = os.getenv("PACE_WEBRTC_LAB_FD")
+                            migrate = lab and mode == "browser-offer" and os.getenv("PACE_WEBRTC_RESTART")
+                            resolved |= run(args.binary.resolve(), str(args.address), server.server_port, browser, mode,
+                                            next(sockets) if lab else None, next(sockets) if migrate else None)
                         except Exception as exc:
                             failures.append(f"{name} {mode} {exc}")
                 finally:

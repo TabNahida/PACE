@@ -41,3 +41,20 @@ python3 tests/interop/webrtc_browser.py build/linux/x86_64/release/webrtc_signal
 ```
 
 按本机构建平台调整二进制路径。可选参数 `--require-mdns` 要求本次运行中至少一次成功解析组播地址。无需公共信令、STUN 或 TURN 服务。
+
+## Linux 网络测试
+
+在一次性 Linux 虚拟机中安装 Python 3.12+、Playwright 浏览器、iproute2、nftables、setpriv 和 coturn。双 NAT 驱动使用 sudo 创建网络命名空间并设置流量控制，降权后运行浏览器、PACE 和 coturn。请使用安装 Playwright 时的 Python 解释器。
+
+```sh
+peer=build/linux/arm64/release/webrtc_signaling
+PACE_WEBRTC_RESTART=1 python3 tests/interop/webrtc_browser.py "$peer" --address 192.168.5.15 --require-mdns
+sudo env PACE_IO_BACKEND=epoll "$(command -v python3)" tests/interop/webrtc_nat.py "$peer"
+sudo env PACE_IO_BACKEND=io_uring "$(command -v python3)" tests/interop/webrtc_nat.py "$peer" --relay --weak
+```
+
+按实际情况替换网卡地址和程序路径。同机测试在两个 DataChannel 打开后由浏览器发起 ICE restart。双 NAT 驱动把两端的 UDP 套接字放在两个路由器后的不同网络命名空间，仅信令与测试页使用共享回环。驱动提供隔离的 STUN 服务，把已绑定的套接字交给 PACE，只允许实验对端的公网映射。隔离测试关闭 Chromium 主机地址隐藏，同机测试仍覆盖 mDNS。
+
+`--relay` 阻断路由器之间的 UDP 直连，要求 PACE 分配、续期并释放 TURN 中继。`--weak` 在两个 WAN 出口分别加入 25 ms 延迟、5 ms 抖动、1% 丢包和 5% 乱序。复用流 ID 前，浏览器通过另一条通道确认旧通道已关闭。
+
+用 `--restart` 替换 `--relay`，让路由器在 PACE 开始新 TURN 分配时中断旧直连映射。浏览器发起时要求原有通道迁移到中继，PACE 发起时保留直连作为对照。额外加上 `--keep-direct` 可复现旧直连可用时 Chromium 提名中继超时的问题。

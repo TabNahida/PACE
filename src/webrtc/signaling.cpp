@@ -84,14 +84,19 @@ std::string media_section(const data_description& local)
 {
     p2p::detail::validate(local.ice);
     require(printable(local.mid) && local.mid.size() <= 64 && printable(local.setup) && printable(local.fingerprint));
-    std::uint64_t id = 0;
-    crypto::random_bytes(std::as_writable_bytes(std::span(&id, 1)));
-    auto result =
-        "v=0\r\no=- " + std::to_string(id >> 1) + " 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE " + local.mid
-        + "\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=mid:" + local.mid
-        + "\r\na=ice-ufrag:" + local.ice.ufrag + "\r\na=ice-pwd:" + local.ice.password + "\r\na=fingerprint:sha-256 "
-        + local.fingerprint + "\r\na=setup:" + local.setup + "\r\na=sctp-port:" + std::to_string(local.sctp_port)
-        + "\r\na=max-message-size:" + std::to_string(local.max_message_size) + "\r\n";
+    auto id = local.session_id;
+    if (!id)
+    {
+        crypto::random_bytes(std::as_writable_bytes(std::span(&id, 1)));
+        id >>= 1;
+    }
+    auto result = "v=0\r\no=- " + std::to_string(id) + " " + std::to_string(local.session_version)
+                  + " IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE " + local.mid
+                  + "\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=mid:" + local.mid
+                  + "\r\na=ice-ufrag:" + local.ice.ufrag + "\r\na=ice-pwd:" + local.ice.password
+                  + "\r\na=fingerprint:sha-256 " + local.fingerprint + "\r\na=setup:" + local.setup
+                  + "\r\na=sctp-port:" + std::to_string(local.sctp_port)
+                  + "\r\na=max-message-size:" + std::to_string(local.max_message_size) + "\r\n";
     if (local.trickle)
     {
         result += "a=ice-options:trickle\r\n";
@@ -102,7 +107,9 @@ std::string media_section(const data_description& local)
 udp::endpoint base_endpoint(const p2p::description& gathered)
 {
     require(
-        !gathered.candidates.empty() && gathered.candidates.size() <= 64 && gathered.candidates.front().type == "host"
+        !gathered.candidates.empty() && gathered.candidates.size() <= 64
+        && (gathered.candidates.front().type == "host"
+            || (gathered.candidates.size() == 1 && gathered.candidates.front().type == "relay"))
     );
     const udp::endpoint host{gathered.candidates.front().address, gathered.candidates.front().port};
     require(host.port != 0);
@@ -116,15 +123,19 @@ std::string encode_candidate(const candidate& item, const udp::endpoint& endpoin
 {
     require(item.priority && item.priority <= 0x7fffffff && (item.ufrag.empty() || item.ufrag == ice.ufrag));
     require(
-        (item.type == "host" || item.type == "srflx") && !item.foundation.empty() && item.foundation.size() <= 32
-        && std::ranges::all_of(item.foundation, p2p::detail::ice_char)
+        (item.type == "host" || item.type == "srflx" || item.type == "relay") && !item.foundation.empty()
+        && item.foundation.size() <= 32 && std::ranges::all_of(item.foundation, p2p::detail::ice_char)
     );
     const auto parsed = net::parse_socket_address(item.address, item.port, endpoint.family);
     const auto target = net::socket_endpoint<udp::endpoint>(parsed.data(), parsed.length);
     require(target.port && target.address != "0.0.0.0" && target.address != "::");
     auto result = "candidate:" + item.foundation + " 1 UDP " + std::to_string(item.priority) + " " + target.address
                   + " " + std::to_string(target.port) + " typ " + item.type;
-    if (item.type == "srflx")
+    if (item.type == "relay")
+    {
+        result += " raddr 0.0.0.0 rport 0";
+    }
+    else if (item.type == "srflx")
     {
         result += " raddr " + endpoint.address + " rport " + std::to_string(endpoint.port);
     }
@@ -234,7 +245,7 @@ void remote_session::set_description(std::string_view sdp)
 {
     if (closed_ || description_)
     {
-        throw std::logic_error("ICE restart requires a new session");
+        throw std::logic_error("use restart for a new ICE generation");
     }
     require(sdp.size() <= 65536);
     // Commit only after validating all in-band and early candidates against the same generation.
@@ -333,6 +344,24 @@ void remote_session::set_description(std::string_view sdp)
     next.description_ = std::move(data);
     next.complete_ |= complete_;
     *this = std::move(next);
+}
+
+remote_session remote_session::restart(std::string_view sdp) const
+{
+    if (!description_)
+    {
+        throw std::logic_error("restart requires an existing description");
+    }
+    remote_session next;
+    next.set_description(sdp);
+    const auto& a = *description_;
+    const auto& b = *next.description_;
+    require(
+        a.ice.ufrag != b.ice.ufrag && a.ice.password != b.ice.password && a.mid == b.mid
+        && a.fingerprint == b.fingerprint && a.setup == b.setup && a.sctp_port == b.sctp_port
+        && a.max_message_size == b.max_message_size
+    );
+    return next;
 }
 
 p2p::description remote_session::peer() const
