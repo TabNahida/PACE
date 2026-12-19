@@ -2400,6 +2400,10 @@
           "requires": null
         },
         {
+          "name": "pace::webrtc::dtls_session",
+          "requires": null
+        },
+        {
           "name": "pace::webrtc::format_candidate",
           "requires": null
         },
@@ -2429,6 +2433,10 @@
         },
         {
           "name": "pace::webrtc::matches_fingerprint",
+          "requires": null
+        },
+        {
+          "name": "pace::webrtc::open_dtls",
           "requires": null
         },
         {

@@ -174,6 +174,12 @@ session_stats udp_session::stats() const noexcept
     return state_->counters;
 }
 
+bool udp_session::matches_generation(const credentials& local, const credentials& remote) const noexcept
+{
+    return state_ && state_->local.ufrag == local.ufrag && state_->remote.ufrag == remote.ufrag
+           && state_->local.password == local.password && state_->remote.password == remote.password;
+}
+
 bool udp_session::writable() const noexcept
 {
     return state_ && state_->writable();

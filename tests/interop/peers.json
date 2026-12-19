@@ -4,6 +4,7 @@
   "peers": [
     {"name": "Playwright Chromium and Firefox", "version": "1.66.1", "source": "https://pypi.org/project/playwright/1.66.1/", "suite": ["webrtc_browser.py"], "phase": "1.3"},
     {"name": "aiortc", "version": "1.17.2", "source": "https://pypi.org/project/aiortc/1.17.2/", "suite": ["webrtc_peers.py"], "phase": "1.3"},
+    {"name": "pyOpenSSL", "version": "26.5.1", "source": "https://pypi.org/project/pyOpenSSL/26.5.1/", "suite": ["webrtc_peers.py"], "phase": "1.3"},
     {"name": "aioice", "version": "0.15.1", "source": "https://pypi.org/project/aioice/0.15.1/", "suite": ["webrtc_peers.py"], "phase": "1.3"},
     {"name": "curl", "version": "distribution", "source": "ubuntu-24.04 package", "suite": ["curl-http1", "curl-https1", "curl-h2c", "curl-h2", "curl-h3"], "phase": "P0"},
     {"name": "openssl s_client", "version": "distribution", "source": "ubuntu-24.04 package", "suite": ["openssl-tls"], "phase": "P0"},

@@ -83,6 +83,9 @@ if has_config("tests") then
         target("pace_" .. name .. "_tests")
             set_kind("binary")
             add_files(test_file(name))
+            if name == "webrtc" then
+                add_files(path.join(pace_root, "tests/webrtc/dtls_tests.cpp"))
+            end
             if name == "crypto" then
                 add_files(path.join(pace_root, "tests/crypto/primitives_tests.cpp"))
                 if get_config("mldsa_backend") == "botan" then add_defines("PACE_MLDSA_BOTAN") end

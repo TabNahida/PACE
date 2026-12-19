@@ -36,12 +36,12 @@ task<void> exchange(pace::websocket::stream& ws, std::string address)
     pace::udp::socket socket(pace::this_context(), {address, 0});
     const auto base = socket.local_endpoint();
     auto local = co_await rtc::gather(socket);
-    // Public tests/certs/localhost.pem fingerprint. This demo stops before the certificate exchange.
+    auto identity = pace::crypto::credentials::self_signed_p256();
     rtc::data_description data{
         local.ice,
         "0",
-        "C3:68:4A:2F:2B:70:36:53:8C:59:84:64:18:52:CB:BA:CD:67:92:3D:0C:ED:6D:36:E1:CB:36:0B:19:35:D2:DD",
-        offer ? "actpass" : "passive",
+        rtc::certificate_fingerprint(identity->chain().front()),
+        offer ? "actpass" : "active",
         5000
     };
     if (offer)
@@ -53,7 +53,7 @@ task<void> exchange(pace::websocket::stream& ws, std::string address)
     const auto& peer = *remote.description();
     if (peer.setup != (offer ? "active" : "actpass") || (offer && peer.mid != data.mid))
     {
-        throw std::runtime_error("expected the browser to initiate DTLS");
+        throw std::runtime_error("unexpected SDP setup role or mid");
     }
 
     // Some browsers only start responding to mDNS after they have a remote description.
@@ -119,20 +119,28 @@ task<void> exchange(pace::websocket::stream& ws, std::string address)
         [&](pace::task_group& tasks) -> task<void>
         {
             auto run = tasks.spawn(session.run());
-            const auto hello = co_await rtc::receive_client_hello(session, 8s);
-            const auto status = "ClientHello suites=" + std::to_string(hello.cipher_suites.size())
-                                + " fragments=" + std::to_string(hello.fragments);
+            auto secure = co_await rtc::open_dtls(session, identity, data, peer, 10s);
+            // Both WebRTC SCTP endpoints initiate. Observe the authenticated
+            // first chunk without implementing an SCTP association in the demo.
+            auto packet = co_await pace::with_deadline(pace::deadline::after(8s), secure.receive());
+            if (!packet || packet->size() < 32 || (*packet)[12] != std::byte{1})
+            {
+                throw std::runtime_error("expected encrypted SCTP INIT");
+            }
+            const auto status = std::string("DTLS verified role=") + (secure.active() ? "active" : "passive")
+                                + " SCTP INIT bytes=" + std::to_string(packet->size());
             std::cout << status << std::endl;
             co_await ws.send_text(status);
             if (co_await text(ws) != "done")
             {
-                throw std::runtime_error("browser did not confirm ICE");
+                throw std::runtime_error("browser did not confirm DTLS");
             }
+            co_await secure.close();
             session.close();
             co_await std::move(run);
         }
     );
-    (void)co_await ws.close_gracefully(1000, "ICE checked", 1s);
+    (void)co_await ws.close_gracefully(1000, "DTLS checked", 1s);
 }
 
 task<void> serve(std::string address, std::uint16_t http_port)

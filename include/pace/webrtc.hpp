@@ -1,5 +1,6 @@
 #pragma once
 #ifdef PACE_HAS_WEBRTC
+#include <pace/crypto/certificates.hpp>
 #include <pace/p2p.hpp>
 
 #include <chrono>
@@ -72,6 +73,55 @@ struct dtls_client_hello
 [[nodiscard]] task<dtls_client_hello> receive_client_hello(
     udp_session& session,
     std::chrono::milliseconds timeout = std::chrono::seconds(5)
+);
+
+namespace detail
+{
+class dtls_engine;
+} // namespace detail
+
+/// Authenticated DTLS 1.2 datagrams over a borrowed, nominated ICE session.
+/// Keep udp_session::run() alive. Use one reader and one writer on its owning
+/// context and do not move either session during an operation. Only receive()
+/// processes incoming retransmissions and alerts. Never mix with raw UDP I/O.
+class dtls_session
+{
+public:
+    dtls_session(dtls_session&&) noexcept;
+    ~dtls_session();
+
+    [[nodiscard]] bool active() const noexcept;
+    [[nodiscard]] const crypto::certificate_chain& peer_certificates() const noexcept;
+    /// One application record per datagram. DTLS packets are at most 1200 bytes.
+    static constexpr std::size_t max_payload = 1163;
+    [[nodiscard]] task<void> send(std::span<const std::byte> payload);
+    /// An empty optional indicates closure. No ordering or delivery guarantees.
+    [[nodiscard]] task<std::optional<std::vector<std::byte>>> receive();
+    /// Send an encrypted close_notify. Does not close the underlying ICE session.
+    [[nodiscard]] task<void> close();
+
+private:
+    friend task<dtls_session> open_dtls(
+        udp_session&,
+        std::shared_ptr<const crypto::credentials>,
+        data_description,
+        data_description,
+        std::chrono::milliseconds
+    );
+    dtls_session(udp_session&, std::unique_ptr<detail::dtls_engine>);
+    udp_session* transport_;
+    std::unique_ptr<detail::dtls_engine> engine_;
+};
+
+/// Use authenticated SDP for this ICE generation. One side offers actpass, the
+/// other answers active or passive. Both endpoints must have P-256 identities.
+/// Requires exclusive access to UDP application data from the first packet.
+[[nodiscard]] task<dtls_session> open_dtls(
+    udp_session& session,
+    std::shared_ptr<const crypto::credentials> identity,
+    data_description local,
+    data_description peer,
+    std::chrono::milliseconds timeout = std::chrono::seconds(10)
 );
 
 /// Single remote ICE generation. Accepts trickle before SDP, with at most 64 distinct UDP candidates.

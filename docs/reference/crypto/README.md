@@ -257,6 +257,7 @@ public:
     credentials(certificate_chain chain, std::span<const std::byte> private_key, std::string password);
     using signing_callback = std::function<std::vector<std::byte>(signature_scheme, std::span<const std::byte>)>;
     credentials(certificate_chain chain, signing_callback sign);
+    static std::shared_ptr<const credentials> self_signed_p256();
     static std::shared_ptr<const credentials> from_pem_files(const std::filesystem::path& chain,
                                                              const std::filesystem::path& key);
     const certificate_chain& chain() const noexcept;
@@ -264,6 +265,8 @@ public:
     std::vector<std::byte> sign(signature_scheme scheme, std::span<const std::byte> message) const;
 };
 ```
+
+`self_signed_p256()` generates a new P-256 key and a one-day self-signed leaf on each call. Use it for WebRTC sessions that exchange certificate fingerprints over authenticated signaling.
 
 A certificate chain, leaf first, and what proves possession of the leaf's key. The private key is unencrypted PEM or
 DER; the second constructor takes an encrypted PEM key (for example PKCS#8 with PBES2) and its password, and wipes

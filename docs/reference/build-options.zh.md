@@ -1,4 +1,4 @@
-<!-- source-hash: 0a5e821611bd -->
+<!-- source-hash: 340897e669d9 -->
 # 构建选项
 
 [English](build-options.md) · [参考](README.zh.md)
@@ -106,7 +106,7 @@ xmake test -v
 | `--http1=y/n` | `y` | HTTP/1.0 与 HTTP/1.1 模块，包括 `http1::app` 和网关服务（`pace_http1`） |
 | `--websocket=y/n` | `y` | WebSocket 模块（`pace_websocket`） |
 | `--p2p=y/n` | `n` | 独立 UDP ICE 和 PACE 对端间的 TCP 直连。检查使用密码学模块，业务数据可用明文 |
-| `--webrtc=y/n` | `n` | 实验性 SDP、mDNS、ICE 和 DTLS ClientHello 解析。自动构建 P2P 和 DNS，无需 TLS 或 HTTP。参见[本机浏览器示例](../../examples/webrtc/README.zh.md) |
+| `--webrtc=y/n` | `n` | 实验性 SDP、mDNS、ICE 和 DTLS 1.2 双向认证。自动构建 P2P 和 DNS，无需 TLS 或 HTTP。参见[本机浏览器示例](../../examples/webrtc/README.zh.md) |
 | `--webtransport=y/n` | `y` | WebTransport 模块（`pace_webtransport`），在 `--http3=y` 时构建 |
 | `--tls=y/n` | `n` | PACE TLS 1.2/1.3、ECH 与 HTTPS（`pace_tls`）；同时启用 HTTP/1、HTTP/2 和 WebSocket 的 TLS 形式 |
 | `--dns=y/n` | `n` | 原生异步 DNS（`pace_dns`）；URL 客户端随之能解析主机名 |
@@ -182,7 +182,7 @@ xmake f -c -m release --tls=y --dns=y --quic=y --http2=y --http3=y -y
 | `pace_http_client` | static | 统一 URL 客户端与按源站复用连接 | `pace_net`、`pace_http`，以及已启用的 HTTP、DNS、TLS 和代理模块 | — |
 | `pace_websocket` | static | WebSocket | `pace_net`、`pace_http`，启用时加 `pace_proxy`、`pace_tls`、`pace_http2`、`pace_http3` | — |
 | `pace_p2p` | static | UDP 候选收集、检查和提名，TCP 直连 | `pace_net`、`pace_crypto` | — |
-| `pace_webrtc` | static | WebRTC 信令、mDNS、ICE 与 DTLS 首个握手消息 | `pace_p2p`、`pace_dns` | — |
+| `pace_webrtc` | static | WebRTC 信令、mDNS、ICE 与 DTLS 加密数据报 | `pace_p2p`、`pace_dns` | — |
 | `pace_webtransport` | static | 基于 HTTP/3 的 WebTransport | `pace_net`、`pace_http`、`pace_quic`、`pace_http3`，启用时加 `pace_proxy`、`pace_tls`、`pace_dns` | — |
 | `pace` | 仅头文件 | 所有启用的模块，以及 `<pace/pace.hpp>` | 上述已启用的全部目标 | — |
 | `pace_module` | static | C++ 命名模块（`--modules=y` 时） | `pace` | — |

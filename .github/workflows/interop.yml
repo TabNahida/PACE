@@ -346,7 +346,7 @@ jobs:
           TMPDIR="$dns_tmp" python3 tests/interop/dns_peers.py \
             build/dns-interop/linux/x86_64/debug/pace_dns_client --coredns "$RUNNER_TEMP/coredns" --encrypted
   webrtc-browsers:
-    name: Browser ICE and DTLS ClientHello
+    name: Browser ICE and mutual DTLS 1.2
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -361,7 +361,7 @@ jobs:
         run: |
           xmake f -c -m release --webrtc=y --websocket=y --http1=n --tls=n --crypto=aws-lc --tests=n --examples=y -y
           xmake build -y webrtc_signaling
-      - name: Check both offer directions in Chromium and Firefox
+      - name: Verify both DTLS roles and encrypted SCTP INIT in Chromium and Firefox
         run: |
           python -m pip install playwright==1.66.1
           python -m playwright install --with-deps --only-shell chromium firefox
@@ -389,7 +389,7 @@ jobs:
           done
       - name: Verify signatures, signaling, ICE checks and QUIC metrics
         run: |
-          python -m pip install --only-binary=:all: aiortc==1.17.2 aioice==0.15.1 aioquic==1.9.3
+          python -m pip install --only-binary=:all: aiortc==1.17.2 aioice==0.15.1 pyOpenSSL==26.5.1 aioquic==1.9.3
           bins=build/linux/x86_64/release
           "$bins/pace_crypto_tests"
           "$bins/pace_p2p_tests"

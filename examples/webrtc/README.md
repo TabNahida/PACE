@@ -1,8 +1,8 @@
-# Local WebRTC ICE check
+# Local WebRTC ICE and DTLS check
 
 [中文](README.zh.md)
 
-Use a browser and a PACE process on the **same machine**. The page exchanges a single data-section offer and answer over a loopback WebSocket. The test succeeds when the browser reports connected or completed, PACE nominates a pair and receives a DTLS ClientHello. The example then closes. No encrypted channel or SCTP data transfer is available yet.
+Run a browser and PACE on the **same machine**. They exchange an offer and answer for one data section over a loopback WebSocket. The example closes once both sides complete ICE and mutual DTLS 1.2 authentication and PACE decrypts the browser’s SCTP INIT. It stops before establishing an SCTP association or opening a DataChannel.
 
 ## Run
 
@@ -20,13 +20,14 @@ In another terminal, substitute your machine's active IPv4 address for the examp
 xmake run webrtc_signaling 192.168.1.20 8000
 ```
 
-Open the single-use URL printed by PACE. Choose **Browser offers** or **PACE offers**. Restart the C++ program and open its new URL for another attempt. Use the same page port in both commands. The example requires the exact page origin, WebSocket Host and random path. Do not share the URL. The SDP fingerprint belongs to the public test fixture in `tests/certs/localhost.pem`. The example never uses its private key.
+Open the single-use URL printed by PACE. Choose **Browser offers** or **PACE offers**. Restart the C++ program and open its new URL for another attempt. Use the same page port in both commands. The example requires the exact page origin, WebSocket Host and random path. Do not share the URL. PACE generates a fresh P-256 key and self-signed certificate for every run. The peers exchange SHA-256 fingerprints over signaling. For remote deployments, use confidential, authenticated signaling.
 
 ## Interpret the result
 
 - `host/host mdns=1/1` means one privacy hostname was resolved. The signaling server only dials a host candidate matching the chosen local interface. A browser may also provide a numeric host directly.
 - `host/prflx` means an authenticated inbound ICE request revealed the peer address. This can work even when multicast is unavailable.
-- A ClientHello count confirms the first inbound DTLS flight. The browser initiates DTLS in both offer directions. PACE does not send a ServerHello or authenticate the browser certificate yet.
+- `DTLS verified role=active` means the browser offered and PACE initiated DTLS. When PACE offers, the browser initiates DTLS and PACE reports `role=passive`.
+- `SCTP INIT bytes=...` reports the size of the first SCTP packet decrypted by PACE. The page also requires the browser to report a connected state.
 
 The [browser driver](../../tests/interop/webrtc_browser.py) serves this page on a random loopback port and checks both offer directions. It requires Python 3.10+ and Playwright. Install the browser dependencies in a test environment.
 

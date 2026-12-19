@@ -2,7 +2,7 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>PACE ICE check</title>
+<title>PACE DTLS check</title>
 <style>
   :root { color-scheme: light dark; font: 17px/1.55 system-ui, sans-serif; }
   body { margin: 10vh auto; max-width: 38rem; padding: 0 1.5rem; }
@@ -14,8 +14,8 @@
   pre { font: .89rem/1.8 ui-monospace, monospace; white-space: pre-wrap; border-left: 3px solid #398c82; padding-left: 1rem; }
 </style>
 <small>PACE / WEBRTC</small>
-<h1>Check a local ICE connection</h1>
-<p>Choose which peer sends the offer. This test stops after the first DTLS ClientHello.
+<h1>Check local ICE and DTLS</h1>
+<p>Choose which peer sends the offer. Both peers verify certificate fingerprints. PACE decrypts the first SCTP INIT.
 It does not open a data channel.</p>
 <button id="browser-offer">Browser offers</button>
 <button id="pace-offer">PACE offers</button>
@@ -33,12 +33,12 @@ async function start(mode) {
   disable();
   const ws = new WebSocket('ws://' + signal);
   const pc = new RTCPeerConnection({iceServers: []});
-  let hello = false, connected = false, finished = false;
+  let verified = false, secure = false, connected = false, finished = false;
   const done = () => {
-    if (finished || !connected || !hello) return;
+    if (finished || !connected || !verified || !secure) return;
     finished = true;
     ws.send('done');
-    log('ICE verified');
+    log('ICE and DTLS verified');
     document.body.dataset.result = 'passed';
   };
   const fail = error => {
@@ -54,6 +54,14 @@ async function start(mode) {
     log('Browser ICE ' + state);
     if (state === 'connected' || state === 'completed') { connected = true; done(); }
     if (state === 'failed') fail('Browser ICE failed');
+  };
+  pc.onconnectionstatechange = () => {
+    if (pc.connectionState === 'failed') fail('Browser DTLS failed');
+    if (pc.connectionState === 'connected') {
+      log('Browser DTLS connected');
+      secure = true;
+      done();
+    }
   };
   async function sendLocal(description) {
     await pc.setLocalDescription(description);
@@ -83,13 +91,13 @@ async function start(mode) {
         if (type === 'offer') await sendLocal(await pc.createAnswer());
       } else {
         log(data);
-        if (data.startsWith('ClientHello ')) { hello = true; done(); }
+        if (data.startsWith('DTLS verified ')) { verified = true; done(); }
       }
     } catch (e) { fail(e); }
   };
   ws.onerror = () => fail('Signaling connection failed');
   ws.onclose = () => { pc.close(); if (!finished) fail('Signaling ended early'); };
-  setTimeout(() => fail('ICE timed out'), 30000);
+  setTimeout(() => fail('ICE or DTLS timed out'), 30000);
 }
 for (const b of buttons) b.onclick = () => start(b.id);
 </script>

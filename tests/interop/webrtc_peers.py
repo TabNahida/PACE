@@ -1,6 +1,6 @@
-"""Exercise aiortc SDP and independent aioice STUN framing against pace_webrtc_peer.
+"""Exercise aiortc SDP, aioice ICE and OpenSSL DTLS against pace_webrtc_peer.
 
-Install aiortc==1.17.2 and aioice==0.15.1 in a test venv. Only loopback is used.
+Install aiortc==1.17.2, aioice==0.15.1 and pyOpenSSL==26.5.1 in a test venv. Only loopback is used.
 """
 import asyncio
 import importlib.metadata
@@ -8,7 +8,9 @@ import socket
 import sys
 from aioice import Candidate, Connection, stun
 from aiortc import RTCConfiguration, RTCPeerConnection
+from aiortc.rtcdtlstransport import RTCCertificate, SRTP_PROFILES, pack_dtls_records
 from aiortc.sdp import SessionDescription
+from OpenSSL import SSL
 
 
 class LoopbackConnection(Connection):
@@ -17,8 +19,62 @@ class LoopbackConnection(Connection):
         return await super().get_component_candidates(component, ["127.0.0.1"], timeout)
 
 
-async def independent_agent(binary, description):
-    ice = SessionDescription.parse(description.sdp).media[0].ice
+async def encrypted_exchange(conn, identity, remote, server):
+    # Use the pinned aiortc peer's DTLS context directly so no SCTP or SRTP
+    # association is required. Authenticate its peer against the signaled leaf.
+    tls = SSL.Connection(identity._create_ssl_context(SRTP_PROFILES), None)
+    tls.set_ciphertext_mtu(1200)
+    if server:
+        tls.set_accept_state()
+    else:
+        tls.set_connect_state()
+
+    async def flush():
+        outgoing = bytearray()
+        try:
+            while True:
+                outgoing.extend(tls.bio_read(65536))
+        except SSL.WantReadError:
+            pass
+        for packet in pack_dtls_records(bytes(outgoing)):
+            await conn.send(packet)
+
+    lost = False
+    while True:
+        try:
+            tls.do_handshake()
+            await flush()
+            break
+        except SSL.WantReadError:
+            await flush()
+            packet = await conn.recv()
+            # Drop PACE's initial ClientHello or ServerHello. Only PACE runs
+            # a retransmission timer in this test.
+            if not lost:
+                assert packet[0] == 22 and packet[13] == (1 if server else 2)
+                lost = True
+                continue
+            tls.bio_write(packet)
+    assert lost and tls.get_protocol_version_name() == "DTLSv1.2"
+    assert tls.get_cipher_name() == "ECDHE-ECDSA-AES128-GCM-SHA256"
+    fingerprint, = [f.value for f in remote.fingerprints if f.algorithm == "sha-256"]
+    assert tls.get_peer_certificate().digest("sha256").decode() == fingerprint
+    tls.send(b"from OpenSSL")
+    await flush()
+    while True:
+        try:
+            assert tls.recv(1200) == b"from PACE"
+            break
+        except SSL.WantReadError:
+            tls.bio_write(await conn.recv())
+
+
+async def independent_agent(binary, description, dtls=False):
+    parsed = SessionDescription.parse(description.sdp)
+    ice = parsed.media[0].ice
+    if dtls:
+        identity = RTCCertificate.generateCertificate()
+        parsed.media[0].dtls.fingerprints = identity.getFingerprints()
     conn = LoopbackConnection(ice_controlling=description.type == "offer", use_ipv6=False,
                               local_username=ice.usernameFragment, local_password=ice.password)
     peer = None
@@ -26,8 +82,8 @@ async def independent_agent(binary, description):
         await conn.gather_candidates()
         host, = conn.local_candidates
         assert host.host == "127.0.0.1"
-        sdp = description.sdp + f"a=candidate:{host.to_sdp()}\r\n"
-        peer = await asyncio.create_subprocess_exec(binary, "--echo", stdin=asyncio.subprocess.PIPE,
+        sdp = (str(parsed) if dtls else description.sdp) + f"a=candidate:{host.to_sdp()}\r\n"
+        peer = await asyncio.create_subprocess_exec(binary, "--dtls" if dtls else "--echo", stdin=asyncio.subprocess.PIPE,
                                                      stdout=asyncio.subprocess.PIPE)
         peer.stdin.write(sdp.encode())
         peer.stdin.close()
@@ -46,6 +102,11 @@ async def independent_agent(binary, description):
         await conn.add_remote_candidate(candidate)
         await conn.add_remote_candidate(None)
         await conn.connect()
+        if dtls:
+            await encrypted_exchange(conn, identity, media.dtls, description.type == "offer")
+            assert await peer.wait() == 0
+            print(description.type, "OpenSSL mutual DTLS with flight loss and bidirectional data passed")
+            return
         assert await conn.recv() == b"ready"
         await conn.send(b"from aioice")
         assert await conn.recv() == b"from PACE"
@@ -175,7 +236,7 @@ async def exchange(binary, description, mode=None):
 
 
 async def main(binary):
-    for name in ("aiortc", "aioice"):
+    for name in ("aiortc", "aioice", "pyOpenSSL"):
         print(name, importlib.metadata.version(name))
     a, b = (RTCPeerConnection(RTCConfiguration(iceServers=[])) for _ in range(2))
     try:
@@ -186,6 +247,7 @@ async def main(binary):
         for description in (offer, answer):
             await asyncio.wait_for(exchange(binary, description), 6)
             await asyncio.wait_for(independent_agent(binary, description), 8)
+            await asyncio.wait_for(independent_agent(binary, description, dtls=True), 12)
         if "--consent" in sys.argv:
             await asyncio.wait_for(asyncio.gather(exchange(binary, offer, "--expiry"),
                                                   exchange(binary, answer, "--revoke")), 38)

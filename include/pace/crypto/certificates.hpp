@@ -36,6 +36,8 @@ public:
     /// The chain is leaf first, in DER. The private key may be unencrypted PEM or DER. Throws
     /// std::invalid_argument for an empty chain, unparsable input or a key that does not match the leaf.
     credentials(certificate_chain chain, std::span<const std::byte> private_key);
+    /// Fresh P-256 key and one-day self-signed certificate for fingerprint-authenticated sessions.
+    [[nodiscard]] static std::shared_ptr<const credentials> self_signed_p256();
     /// Loads a PEM chain and its unencrypted PEM private key from files. Throws std::system_error with the
     /// operating system's code for an unreadable file and std::invalid_argument for invalid PEM or a mismatched key.
     [[nodiscard]] static std::shared_ptr<const credentials> from_pem_files(
@@ -60,6 +62,7 @@ public:
 private:
     friend struct provider_access;
     struct implementation;
+    explicit credentials(std::unique_ptr<implementation> identity);
     std::unique_ptr<implementation> impl_;
 };
 

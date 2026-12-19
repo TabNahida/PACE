@@ -1,4 +1,4 @@
-"""Local browser ICE and DTLS first-flight test. No external signaling or STUN."""
+"""Local browser ICE and mutual DTLS test. No external signaling or STUN."""
 import argparse
 import ipaddress
 import os
@@ -53,8 +53,11 @@ def run(binary, address, port, browser, mode):
         if peer.wait(timeout=5):
             raise RuntimeError("PACE peer failed")
         result = peer.stdout.read()
-        if "selected " not in result or "ClientHello suites=" not in result:
-            raise RuntimeError("PACE did not see nomination and DTLS ClientHello")
+        role = "active" if mode == "browser-offer" else "passive"
+        if "Browser DTLS connected" not in log or "selected " not in result or (
+            f"DTLS verified role={role} SCTP INIT bytes=" not in result
+        ):
+            raise RuntimeError("missing nomination, mutual DTLS or authenticated SCTP INIT")
         requested = os.getenv("PACE_IO_BACKEND", "automatic")
         if requested != "automatic" and not result.startswith(requested + " selected "):
             raise RuntimeError(f"backend mismatch: {requested}, {result}")

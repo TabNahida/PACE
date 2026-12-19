@@ -166,6 +166,8 @@ public:
     /// means closed and drained. An empty vector is a real datagram.
     [[nodiscard]] task<std::optional<std::vector<std::byte>>> receive();
     [[nodiscard]] const selected_pair& pair() const noexcept;
+    /// Check that signaling describes this pair's ICE generation without exporting its credentials.
+    [[nodiscard]] bool matches_generation(const credentials& local, const credentials& remote) const noexcept;
     [[nodiscard]] session_stats stats() const noexcept;
     [[nodiscard]] bool writable() const noexcept;
     void close() noexcept;

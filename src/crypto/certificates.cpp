@@ -21,6 +21,7 @@
 #include <utility>
 
 #include <openssl/crypto.h>
+#include <openssl/ec.h>
 #include <openssl/err.h>
 #include <openssl/ocsp.h>
 #include <openssl/pem.h>
@@ -965,6 +966,12 @@ struct credentials::implementation
 
     signing_callback external;
 
+    implementation(buffer leaf, decltype(key) signing_key)
+        : key(std::move(signing_key))
+    {
+        chain.push_back(std::move(leaf));
+    }
+
     implementation(certificate_chain certificates, signing_callback callback)
         : chain(std::move(certificates))
         , key(nullptr, EVP_PKEY_free)
@@ -1067,6 +1074,37 @@ std::shared_ptr<const credentials> credentials::from_pem_files(
         throw std::invalid_argument("empty PEM key file " + key.string());
     }
     return std::make_shared<credentials>(std::move(certificates), pem);
+}
+
+credentials::credentials(std::unique_ptr<implementation> identity)
+    : impl_(std::move(identity))
+{
+}
+
+std::shared_ptr<const credentials> credentials::self_signed_p256()
+{
+    auto context = own<EVP_PKEY_CTX_free>(EVP_PKEY_CTX_new_id(EVP_PKEY_EC, nullptr));
+    check(EVP_PKEY_keygen_init(context.get()) == 1);
+    check(EVP_PKEY_CTX_set_ec_paramgen_curve_nid(context.get(), NID_X9_62_prime256v1) == 1);
+    EVP_PKEY* generated = nullptr;
+    check(EVP_PKEY_keygen(context.get(), &generated) == 1);
+    auto key = own<EVP_PKEY_free>(generated);
+    auto certificate = own<X509_free>(X509_new());
+    auto* leaf = certificate.get();
+    check(X509_set_version(leaf, 2) == 1);
+    // Each issuer key signs exactly one certificate.
+    check(ASN1_INTEGER_set(X509_get_serialNumber(leaf), 1) == 1);
+    check(X509_gmtime_adj(X509_getm_notBefore(leaf), -60) != nullptr);
+    check(X509_gmtime_adj(X509_getm_notAfter(leaf), 86400) != nullptr);
+    auto* subject = X509_get_subject_name(leaf);
+    static constexpr unsigned char name[] = "WebRTC";
+    check(subject && X509_NAME_add_entry_by_txt(subject, "CN", MBSTRING_ASC, name, -1, -1, 0) == 1);
+    check(X509_set_issuer_name(leaf, subject) == 1);
+    check(X509_set_pubkey(leaf, key.get()) == 1);
+    check(X509_sign(leaf, key.get(), EVP_sha256()) > 0);
+    return std::shared_ptr<const credentials>(
+        new credentials(std::make_unique<implementation>(der(leaf), std::move(key)))
+    );
 }
 
 credentials::~credentials() = default;

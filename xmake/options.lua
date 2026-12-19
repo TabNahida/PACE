@@ -10,7 +10,7 @@ option("http_client", {default = true, showmenu = true, description = "Build the
 option("http1", {default = true, showmenu = true, description = "Enable the HTTP/1.0 and HTTP/1.1 application module"})
 option("websocket", {default = true, showmenu = true, description = "Enable the WebSocket application module"})
 option("p2p", {default = false, showmenu = true, description = "Standalone UDP ICE and direct TCP peers"})
-option("webrtc", {default = false, showmenu = true, description = "Experimental WebRTC signaling, mDNS, ICE and DTLS ClientHello inspection"})
+option("webrtc", {default = false, showmenu = true, description = "Experimental WebRTC signaling, mDNS, ICE and mutual DTLS 1.2"})
 option("webtransport", {default = true, showmenu = true, description = "Enable WebTransport over HTTP/3 when http3 is enabled"})
 option("mldsa_backend", {default = "native", values = {"native", "botan"}, showmenu = true, description = "Provider for deterministic ML-DSA-65 signing only"})
 option("crypto", {default = "openssl", values = {"openssl", "openssl4", "aws-lc"}, showmenu = true, description = "Compile-time cryptographic provider"})

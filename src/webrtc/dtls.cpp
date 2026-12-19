@@ -63,6 +63,44 @@ dtls_client_hello decode(std::span<const std::byte> body)
 }
 } // namespace
 
+void detail::handshake_message::add(
+    unsigned kind,
+    std::size_t length,
+    std::size_t offset,
+    std::span<const std::byte> part
+)
+{
+    if (!kind || length > tls::wire::hello_size_limit || offset > length || part.size() > length - offset
+        || (length && part.empty()))
+    {
+        reject("invalid DTLS handshake fragment");
+    }
+    if (!type)
+    {
+        type = kind;
+        body.resize(length);
+        present.resize(length);
+    }
+    if (kind != type || body.size() != length)
+    {
+        reject("changed DTLS handshake header");
+    }
+    for (std::size_t i = 0; i < part.size(); ++i)
+    {
+        const auto pos = offset + i;
+        if (!present[pos])
+        {
+            body[pos] = part[i];
+            present[pos] = true;
+            ++received;
+        }
+        else if (body[pos] != part[i])
+        {
+            reject("conflicting DTLS handshake fragments");
+        }
+    }
+}
+
 std::optional<dtls_client_hello> detail::hello_assembler::push(std::span<const std::byte> datagram)
 {
     reader records(datagram);
@@ -85,41 +123,18 @@ std::optional<dtls_client_hello> detail::hello_assembler::push(std::span<const s
             const auto sequence = record.integer(2);
             const auto offset = record.integer(3);
             const auto bytes = record.vector(3);
-            if (message != 1 || sequence != 0 || length > tls::wire::hello_size_limit || bytes.empty()
-                || offset > length || bytes.size() > length - offset || ++fragments_ > 256)
+            if (message != 1 || sequence != 0 || ++fragments_ > 256)
             {
                 reject("invalid DTLS ClientHello fragment");
             }
-            if (body_.empty())
-            {
-                body_.resize(length);
-                present_.resize(length);
-            }
-            if (body_.size() != length)
-            {
-                reject("DTLS fragment length changed");
-            }
-            for (std::size_t i = 0; i < bytes.size(); ++i)
-            {
-                const auto pos = offset + i;
-                if (!present_[pos])
-                {
-                    present_[pos] = true;
-                    body_[pos] = bytes[i];
-                    ++received_;
-                }
-                else if (body_[pos] != bytes[i])
-                {
-                    reject("conflicting DTLS fragments");
-                }
-            }
+            hello_.add(message, length, offset, bytes);
         }
     }
-    if (!received_ || received_ != body_.size())
+    if (!hello_.complete())
     {
         return {};
     }
-    auto hello = decode(body_);
+    auto hello = decode(hello_.body);
     hello.fragments = fragments_;
     return hello;
 }

@@ -1,4 +1,4 @@
-<!-- source-hash: 26eb06f13b0a -->
+<!-- source-hash: 1ba4c60d4720 -->
 # 密码学
 
 [English](README.md) · [参考](../README.zh.md)
@@ -237,6 +237,7 @@ public:
     credentials(certificate_chain chain, std::span<const std::byte> private_key, std::string password);
     using signing_callback = std::function<std::vector<std::byte>(signature_scheme, std::span<const std::byte>)>;
     credentials(certificate_chain chain, signing_callback sign);
+    static std::shared_ptr<const credentials> self_signed_p256();
     static std::shared_ptr<const credentials> from_pem_files(const std::filesystem::path& chain,
                                                              const std::filesystem::path& key);
     const certificate_chain& chain() const noexcept;
@@ -244,6 +245,8 @@ public:
     std::vector<std::byte> sign(signature_scheme scheme, std::span<const std::byte> message) const;
 };
 ```
+
+`self_signed_p256()` 为每次调用生成新的 P-256 密钥和一天有效的自签名叶证书。适用于通过已认证信令交换证书指纹的 WebRTC 会话。
 
 证书链（叶证书在前）以及证明持有叶证书密钥的手段。私钥可以是未加密的 PEM 或 DER；第二个构造函数接受加密的 PEM 私钥
 （例如使用 PBES2 的 PKCS#8）及其口令，加载后擦除自己持有的口令副本（调用方的字符串由调用方自行擦除）。证书链为空、

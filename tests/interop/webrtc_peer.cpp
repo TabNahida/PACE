@@ -25,16 +25,17 @@ int main(int argc, char** argv)
                 const auto& data = *remote.description();
                 const auto role = data.setup == "actpass" ? ice_role::controlled : ice_role::controlling;
                 const auto port = socket.local_endpoint().port;
-                // SHA-256 of tests/certs/localhost.pem. This fixture only exercises signaling.
+                const bool dtls = argc == 2 && std::string_view(argv[1]) == "--dtls";
+                auto identity = pace::crypto::credentials::self_signed_p256();
                 data_description offer{
                     local.ice,
                     data.mid,
-                    "C3:68:4A:2F:2B:70:36:53:8C:59:84:64:18:52:CB:BA:CD:67:92:3D:0C:ED:6D:36:E1:CB:36:0B:19:35:D2:DD",
+                    certificate_fingerprint(identity->chain().front()),
                     role == ice_role::controlling ? "actpass" : "active",
                     5000
                 };
                 const bool echo = argc == 2 && std::string_view(argv[1]) == "--echo";
-                if (echo)
+                if (echo || dtls)
                 {
                     std::cout << format_trickle(offer) << std::endl;
                     std::cout << format_candidate(local, 0) << std::endl;
@@ -53,12 +54,26 @@ int main(int argc, char** argv)
                 {
                     co_return;
                 }
-                if (echo)
+                if (echo || dtls)
                 {
                     co_await pace::with_task_group(
                         [&](pace::task_group& group) -> pace::task<void>
                         {
                             auto reader = group.spawn(session.run());
+                            if (dtls)
+                            {
+                                auto channel = co_await open_dtls(session, identity, offer, data);
+                                auto bytes = co_await channel.receive();
+                                if (!bytes || pace::as_string_view(*bytes) != "from OpenSSL")
+                                {
+                                    throw std::runtime_error("unexpected DTLS application record");
+                                }
+                                co_await channel.send(pace::as_bytes("from PACE"));
+                                co_await channel.close();
+                                session.close();
+                                co_await std::move(reader);
+                                co_return;
+                            }
                             co_await session.send(pace::as_bytes("ready"));
                             auto bytes = co_await session.receive();
                             if (!bytes || pace::as_string_view(*bytes) != "from aioice")
