@@ -1,6 +1,7 @@
 #pragma once
 
 #include <pace/gateway/edge.hpp>
+#include "gateway/observe.hpp"
 #include "http/drain.hpp"
 
 #include <atomic>
@@ -14,6 +15,7 @@ struct connection_cap
 {
     std::atomic<std::size_t> open{0};
     std::size_t limit = 0;
+    http::detail::connection_counts* counts = nullptr;
 };
 
 // One place under a connection_cap, given back on destruction. A connection's task takes it as a parameter, so
@@ -27,13 +29,22 @@ public:
     /// Takes a place if `cap` has one left; test the result.
     explicit connection_slot(connection_cap& cap) noexcept
     {
-        if (cap.open.fetch_add(1, std::memory_order_relaxed) < cap.limit)
+        if (!cap.limit || cap.open.fetch_add(1, std::memory_order_relaxed) < cap.limit)
         {
             cap_ = &cap;
+            if (cap.counts)
+            {
+                cap.counts->accepted.fetch_add(1, std::memory_order_relaxed);
+                cap.counts->active.fetch_add(1, std::memory_order_relaxed);
+            }
         }
         else
         {
             cap.open.fetch_sub(1, std::memory_order_relaxed);
+            if (cap.counts)
+            {
+                cap.counts->rejected.fetch_add(1, std::memory_order_relaxed);
+            }
         }
     }
 
@@ -70,7 +81,14 @@ private:
     {
         if (auto* cap = std::exchange(cap_, nullptr))
         {
-            cap->open.fetch_sub(1, std::memory_order_relaxed);
+            if (cap->limit)
+            {
+                cap->open.fetch_sub(1, std::memory_order_relaxed);
+            }
+            if (cap->counts)
+            {
+                cap->counts->active.fetch_sub(1, std::memory_order_relaxed);
+            }
         }
     }
 

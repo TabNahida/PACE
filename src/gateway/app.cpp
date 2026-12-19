@@ -8,6 +8,7 @@
 #include <pace/runtime/signal.hpp>
 #include <pace/runtime/task_group.hpp>
 #include "gateway/drained.hpp"
+#include "gateway/observe.hpp"
 #include "http/body_writer.hpp"
 #include "http/host_pattern.hpp"
 #include "http/stream_exchange.hpp"
@@ -26,6 +27,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <map>
 #include <mutex>
 #include <stdexcept>
 #include <string_view>
@@ -45,13 +47,18 @@ struct site_table
 
     std::vector<handler> handlers;
     std::vector<bool> has_certificate;
-    std::vector<host> hosts;
+    std::map<std::string, std::size_t, std::less<>> exact;
+    std::vector<host> wildcards;
     bool streams = false;
 
     // The site for a normalized host name; the default site when none claims it.
     [[nodiscard]] std::size_t select(std::string_view name) const
     {
-        const auto* match = best_host(hosts, name, 0, &host::pattern);
+        if (const auto it = exact.find(name); it != exact.end())
+        {
+            return it->second;
+        }
+        const auto* match = best_host(wildcards, name, 0, &host::pattern);
         return match ? match->site : 0;
     }
 
@@ -269,11 +276,23 @@ private:
                 return 0;
             }
             const auto host = incoming.header(header_names::host);
-            std::string name;
+            std::string normalized;
+            std::string_view name = host;
             if (!host.empty())
             {
-                name = parse_authority(host).name;
-                site = table_->select(name);
+                // An exact match with a validated DNS or IPv4 name is already canonical.
+                // IPv6 keys have lost their brackets, so never match a raw colon this way.
+                const auto it = host.find(':') == host.npos ? table_->exact.find(host) : table_->exact.end();
+                if (it != table_->exact.end())
+                {
+                    site = it->second;
+                }
+                else
+                {
+                    normalized = parse_authority(host).name;
+                    name = normalized;
+                    site = table_->select(name);
+                }
             }
             if (secure_ && connection && connection->secure && !covered(site, server_name, name))
             {
@@ -299,7 +318,7 @@ private:
 
     // Whether the certificate this connection negotiated (by SNI) serves `site`: it is that site's own certificate,
     // or it is valid for the requested host name (HTTP/2 connection reuse).
-    [[nodiscard]] bool covered(std::size_t site, std::string_view server_name, const std::string& name) const
+    [[nodiscard]] bool covered(std::size_t site, std::string_view server_name, std::string_view name) const
     {
 #ifdef PACE_HAS_TLS
         const auto negotiated = table_->certificate_owner(identity_site(server_name));
@@ -594,6 +613,8 @@ namespace detail
 {
 struct app_state
 {
+    app_access::decorator decorate;
+    connection_counts* connections = nullptr;
     std::vector<std::unique_ptr<http::site>> sites;
 
     struct listener
@@ -614,6 +635,12 @@ struct app_state
         std::optional<std::chrono::milliseconds> drain_timeout
     ) const;
 };
+
+void app_access::decorate(app& server, decorator wrap, connection_counts* connections)
+{
+    server.state_->decorate = std::move(wrap);
+    server.state_->connections = connections;
+}
 } // namespace detail
 
 namespace
@@ -926,7 +953,7 @@ task<void> serve_listeners(app_instance& self, worker& target)
                         plan.handle,
                         plan.gateway,
                         target.drain,
-                        plan.cap.limit ? &plan.cap : nullptr
+                        plan.cap.limit || plan.cap.counts ? &plan.cap : nullptr
                     )
                 );
 #ifdef PACE_HAS_HTTP3
@@ -1093,6 +1120,11 @@ std::shared_ptr<app_instance> detail::app_state::start(
     {
         const auto& current = *all[index];
         table->handlers.emplace_back(current.routes_);
+        if (decorate)
+        {
+            auto& handle = table->handlers.back();
+            handle = decorate(index, std::move(handle));
+        }
         table->streams = table->streams || detail::handler_access::get(table->handlers.back())->streams();
 #ifdef PACE_HAS_TLS
         table->has_certificate.push_back(current.identity_ || !current.chain_.empty());
@@ -1103,8 +1135,14 @@ std::shared_ptr<app_instance> detail::app_state::start(
         {
             // normalize_names already validated the pattern and removed IPv6 brackets.
             // A canonical address such as ::1 is no longer an HTTP authority.
-            const bool wildcard = name.starts_with("*.");
-            table->hosts.push_back({{wildcard ? name.substr(2) : name, std::nullopt, wildcard}, index});
+            if (name.starts_with("*."))
+            {
+                table->wildcards.push_back({{name.substr(2), std::nullopt, true}, index});
+            }
+            else
+            {
+                table->exact.emplace(name, index);
+            }
         }
     }
     self->table = table;
@@ -1149,6 +1187,7 @@ std::shared_ptr<app_instance> detail::app_state::start(
     for (const auto& entry : listeners)
     {
         auto plan = std::make_unique<listener_plan>();
+        plan->cap.counts = connections;
         plan->endpoint = entry.endpoint;
         if (entry.cleartext)
         {

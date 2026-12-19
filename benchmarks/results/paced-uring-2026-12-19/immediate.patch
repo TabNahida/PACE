@@ -1,0 +1,84 @@
+--- a/apps/paced/observe.cpp
++++ b/apps/paced/observe.cpp
+@@ -28 +28 @@
+-void append_json(std::string& out, std::string_view value, bool utf8 = false)
++std::string quoted_json(std::string_view value, bool utf8 = false)
+@@ -30 +30 @@
+-    out += '"';
++    std::string out = "\"";
+@@ -50 +50 @@
+-    out += '"';
++    return out + '"';
+@@ -53,7 +52,0 @@
+-std::string quoted_json(std::string_view value, bool utf8)
+-{
+-    std::string out;
+-    append_json(out, value, utf8);
+-    return out;
+-}
+-
+@@ -76 +69 @@
+-    std::size_t capacity_ = 0, batch_size_ = 1;
++    std::size_t capacity_ = 0;
+@@ -84,2 +76,0 @@
+-        std::string output;
+-        output.reserve(64 * 1024);
+@@ -95,5 +85,0 @@
+-                // Coalesce small writes without delaying shutdown or waiting for a full queue.
+-                if (!closed_ && queue_.size() < batch_size_)
+-                {
+-                    ready_.wait_for(lock, milliseconds(10), [&] { return closed_ || queue_.size() >= batch_size_; });
+-                }
+@@ -104 +90 @@
+-                output += '{';
++                file_ << "{";
+@@ -107,3 +93 @@
+-                    output += "\"client_ip\":";
+-                    append_json(output, row.peer);
+-                    output += ',';
++                    file_ << "\"client_ip\":" << quoted_json(row.peer) << ',';
+@@ -111,26 +95,6 @@
+-                output += "\"time_ms\":";
+-                output += std::to_string(row.timestamp);
+-                output += ",\"site\":";
+-                append_json(output, row.site, true);
+-                output += ",\"method\":";
+-                append_json(output, row.method);
+-                output += ",\"path\":";
+-                append_json(output, row.path);
+-                output += ",\"protocol\":";
+-                append_json(output, row.version);
+-                output += ",\"status\":";
+-                output += std::to_string(row.status);
+-                output += ",\"duration_us\":";
+-                output += std::to_string(row.duration);
+-                output += ",\"prefix\":";
+-                append_json(output, row.prefix, true);
+-                output += ",\"upstream\":";
+-                output += std::to_string(row.upstream);
+-                output += row.reused ? ",\"reused\":true" : ",\"reused\":false";
+-                output += row.hit ? ",\"cache_hit\":true" : ",\"cache_hit\":false";
+-                output += row.aborted ? ",\"aborted\":true}\n" : ",\"aborted\":false}\n";
+-                if (output.size() >= 64 * 1024 || &row == &batch.back())
+-                {
+-                    file_.write(output.data(), static_cast<std::streamsize>(output.size()));
+-                    output.clear();
+-                }
++                file_ << "\"time_ms\":" << row.timestamp << ",\"site\":" << quoted_json(row.site, true)
++                      << ",\"method\":" << quoted_json(row.method) << ",\"path\":" << quoted_json(row.path)
++                      << ",\"protocol\":" << quoted_json(row.version) << ",\"status\":" << row.status
++                      << ",\"duration_us\":" << row.duration << ",\"prefix\":" << quoted_json(row.prefix, true)
++                      << ",\"upstream\":" << row.upstream << ",\"reused\":" << std::boolalpha << row.reused
++                      << ",\"cache_hit\":" << row.hit << ",\"aborted\":" << row.aborted << "}\n";
+@@ -160 +123,0 @@
+-        batch_size_ = std::clamp<std::size_t>(capacity_ / 2, 1, 64);
+@@ -168 +130,0 @@
+-            bool wake;
+@@ -177 +138,0 @@
+-                wake = queue_.size() == 1 || queue_.size() == batch_size_;
+@@ -179,4 +140 @@
+-            if (wake)
+-            {
+-                ready_.notify_one();
+-            }
++            ready_.notify_one();

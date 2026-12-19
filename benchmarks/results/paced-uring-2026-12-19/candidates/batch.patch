@@ -1,0 +1,24 @@
+--- a/src/runtime/poller_uring.cpp
++++ b/src/runtime/poller_uring.cpp
+@@ -373 +373,2 @@
+-        for (std::size_t processed = 0; processed < 4096; ++processed)
++        io_uring_cqe* entries[64];
++        for (unsigned processed = 0; processed < 4096;)
+@@ -375,7 +376,5 @@
+-            io_uring_cqe* cqe = nullptr;
+-            const auto peek = io_uring_peek_cqe(&ring_, &cqe);
+-            if (peek == -EAGAIN || peek == -EBUSY || peek == -EINTR)
+-            {
+-                break;
+-            }
+-            check_ring(peek, "io_uring_peek_cqe");
++            const auto available = io_uring_peek_batch_cqe(&ring_, entries, std::min(64u,4096u-processed));
++            if (!available) break;
++            processed += available;
++            for(unsigned i=0; i<available; ++i){
++            auto* cqe = entries[i];
+@@ -385 +383,0 @@
+-            io_uring_cqe_seen(&ring_, cqe);
+@@ -424 +422 @@
+-        check_ring(0, "io_uring_peek_cqe");
++        io_uring_cq_advance(&ring_,available); } check_ring(0, "io_uring_peek_cqe");

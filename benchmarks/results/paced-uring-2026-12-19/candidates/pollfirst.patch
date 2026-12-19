@@ -1,0 +1,4 @@
+--- a/src/runtime/poller_uring.cpp
++++ b/src/runtime/poller_uring.cpp
+@@ -689,0 +690 @@
++                sqe->ioprio |= IORING_RECVSEND_POLL_FIRST;

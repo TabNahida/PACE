@@ -1,0 +1,1541 @@
+{
+  "seconds": 3,
+  "binary_sha256": {
+    "new": "9c498509e0d99d6f430862ab00a89bfe3c572ded4e31ae29fda632cfa48cbd8a",
+    "short": "6aa65d57d162284f1f85f54cf3bb07905f1414019146dca4b52b935fe2a2e1fa",
+    "pace": "1cf0fe3a8b93d845dd889e8a8270bc692f2a9a5b9a022a7d047ad405e26a6526",
+    "load": "bb94952b46325cf786320ef47a9d6c0085c548cbd78d17c8bbeac0076aad79e2"
+  },
+  "trials": [
+    {
+      "name": "new",
+      "workers": 4,
+      "connections": 32,
+      "clients": [
+        {
+          "validated": true,
+          "connections": 16,
+          "completed_requests": 361469,
+          "payload_bytes": 4096,
+          "elapsed_seconds": 3.0001,
+          "requests_per_second": 120486,
+          "p50_us": 126.917,
+          "p95_us": 209.791,
+          "p99_us": 256.875,
+          "client_cpu_seconds": 2.05824
+        },
+        {
+          "validated": true,
+          "connections": 16,
+          "completed_requests": 357374,
+          "payload_bytes": 4096,
+          "elapsed_seconds": 3.0001,
+          "requests_per_second": 119121,
+          "p50_us": 127.916,
+          "p95_us": 212.791,
+          "p99_us": 260,
+          "client_cpu_seconds": 2.03829
+        }
+      ],
+      "elapsed": 3.0002748619999693,
+      "requests": 718843,
+      "rps": 239592.38171959438,
+      "origin_counts": [
+        362622,
+        362621
+      ],
+      "thread_cpu": [
+        2.22,
+        2.77,
+        2.8,
+        2.68
+      ],
+      "cpu_us": 14.565071928084436,
+      "rings": [],
+      "fds": {
+        "io_uring_fds": 4,
+        "epoll_fds": 0
+      },
+      "scrape": {},
+      "trial": 1
+    },
+    {
+      "name": "short",
+      "workers": 4,
+      "connections": 32,
+      "clients": [
+        {
+          "validated": true,
+          "connections": 16,
+          "completed_requests": 366928,
+          "payload_bytes": 4096,
+          "elapsed_seconds": 3.00016,
+          "requests_per_second": 122303,
+          "p50_us": 125.958,
+          "p95_us": 212.541,
+          "p99_us": 274.083,
+          "client_cpu_seconds": 2.00888
+        },
+        {
+          "validated": true,
+          "connections": 16,
+          "completed_requests": 371293,
+          "payload_bytes": 4096,
+          "elapsed_seconds": 3.00015,
+          "requests_per_second": 123758,
+          "p50_us": 124.541,
+          "p95_us": 209.874,
+          "p99_us": 270.541,
+          "client_cpu_seconds": 2.04428
+        }
+      ],
+      "elapsed": 3.0002734459999374,
+      "requests": 738221,
+      "rps": 246051.2394242666,
+      "origin_counts": [
+        372312,
+        372309
+      ],
+      "thread_cpu": [
+        2.21,
+        2.4,
+        2.31,
+        2.97
+      ],
+      "cpu_us": 13.397072150480682,
+      "rings": [],
+      "fds": {
+        "io_uring_fds": 4,
+        "epoll_fds": 0
+      },
+      "scrape": {},
+      "trial": 1
+    },
+    {
+      "name": "short",
+      "workers": 4,
+      "connections": 32,
+      "clients": [
+        {
+          "validated": true,
+          "connections": 16,
+          "completed_requests": 399228,
+          "payload_bytes": 4096,
+          "elapsed_seconds": 3.00013,
+          "requests_per_second": 133070,
+          "p50_us": 114.083,
+          "p95_us": 193.208,
+          "p99_us": 232.458,
+          "client_cpu_seconds": 2.13753
+        },
+        {
+          "validated": true,
+          "connections": 16,
+          "completed_requests": 400411,
+          "payload_bytes": 4096,
+          "elapsed_seconds": 3.00013,
+          "requests_per_second": 133464,
+          "p50_us": 114.082,
+          "p95_us": 192.624,
+          "p99_us": 231.832,
+          "client_cpu_seconds": 2.14306
+        }
+      ],
+      "elapsed": 3.00023601700002,
+      "requests": 799639,
+      "rps": 266525.3651609618,
+      "origin_counts": [
+        403020,
+        403019
+      ],
+      "thread_cpu": [
+        2.81,
+        2.15,
+        2.73,
+        2.61
+      ],
+      "cpu_us": 12.880812466625565,
+      "rings": [],
+      "fds": {
+        "io_uring_fds": 4,
+        "epoll_fds": 0
+      },
+      "scrape": {},
+      "trial": 2
+    },
+    {
+      "name": "new",
+      "workers": 4,
+      "connections": 32,
+      "clients": [
+        {
+          "validated": true,
+          "connections": 16,
+          "completed_requests": 402445,
+          "payload_bytes": 4096,
+          "elapsed_seconds": 3.00014,
+          "requests_per_second": 134142,
+          "p50_us": 114,
+          "p95_us": 191.625,
+          "p99_us": 229.958,
+          "client_cpu_seconds": 2.15606
+        },
+        {
+          "validated": true,
+          "connections": 16,
+          "completed_requests": 401364,
+          "payload_bytes": 4096,
+          "elapsed_seconds": 3.00014,
+          "requests_per_second": 133782,
+          "p50_us": 114.082,
+          "p95_us": 192.25,
+          "p99_us": 230.749,
+          "client_cpu_seconds": 2.15341
+        }
+      ],
+      "elapsed": 3.00024251800005,
+      "requests": 803809,
+      "rps": 267914.6752895882,
+      "origin_counts": [
+        405105,
+        405104
+      ],
+      "thread_cpu": [
+        2.52,
+        2.82,
+        2.34,
+        2.75
+      ],
+      "cpu_us": 12.97571935621522,
+      "rings": [],
+      "fds": {
+        "io_uring_fds": 4,
+        "epoll_fds": 0
+      },
+      "scrape": {},
+      "trial": 2
+    },
+    {
+      "name": "new",
+      "workers": 4,
+      "connections": 32,
+      "clients": [
+        {
+          "validated": true,
+          "connections": 16,
+          "completed_requests": 395819,
+          "payload_bytes": 4096,
+          "elapsed_seconds": 3.00011,
+          "requests_per_second": 131935,
+          "p50_us": 116.624,
+          "p95_us": 193.499,
+          "p99_us": 234.291,
+          "client_cpu_seconds": 2.15017
+        },
+        {
+          "validated": true,
+          "connections": 16,
+          "completed_requests": 387510,
+          "payload_bytes": 4096,
+          "elapsed_seconds": 3.00009,
+          "requests_per_second": 129166,
+          "p50_us": 118.708,
+          "p95_us": 198.666,
+          "p99_us": 243.833,
+          "client_cpu_seconds": 2.09863
+        }
+      ],
+      "elapsed": 3.000204477000011,
+      "requests": 783329,
+      "rps": 261091.87090583664,
+      "origin_counts": [
+        394866,
+        394863
+      ],
+      "thread_cpu": [
+        2.18,
+        2.64,
+        2.92,
+        2.53
+      ],
+      "cpu_us": 13.11071082520882,
+      "rings": [],
+      "fds": {
+        "io_uring_fds": 4,
+        "epoll_fds": 0
+      },
+      "scrape": {},
+      "trial": 3
+    },
+    {
+      "name": "short",
+      "workers": 4,
+      "connections": 32,
+      "clients": [
+        {
+          "validated": true,
+          "connections": 16,
+          "completed_requests": 408836,
+          "payload_bytes": 4096,
+          "elapsed_seconds": 3.00007,
+          "requests_per_second": 136276,
+          "p50_us": 111.999,
+          "p95_us": 189.041,
+          "p99_us": 226.333,
+          "client_cpu_seconds": 2.16738
+        },
+        {
+          "validated": true,
+          "connections": 16,
+          "completed_requests": 409419,
+          "payload_bytes": 4096,
+          "elapsed_seconds": 3.00009,
+          "requests_per_second": 136469,
+          "p50_us": 111.624,
+          "p95_us": 189.541,
+          "p99_us": 226.625,
+          "client_cpu_seconds": 2.15265
+        }
+      ],
+      "elapsed": 3.0001856850000195,
+      "requests": 818255,
+      "rps": 272734.78574710106,
+      "origin_counts": [
+        412328,
+        412327
+      ],
+      "thread_cpu": [
+        2.73,
+        2.63,
+        2.33,
+        2.74
+      ],
+      "cpu_us": 12.746637661853578,
+      "rings": [],
+      "fds": {
+        "io_uring_fds": 4,
+        "epoll_fds": 0
+      },
+      "scrape": {},
+      "trial": 3
+    },
+    {
+      "name": "short",
+      "workers": 4,
+      "connections": 32,
+      "clients": [
+        {
+          "validated": true,
+          "connections": 16,
+          "completed_requests": 396893,
+          "payload_bytes": 4096,
+          "elapsed_seconds": 3.00013,
+          "requests_per_second": 132292,
+          "p50_us": 115.749,
+          "p95_us": 192.833,
+          "p99_us": 237.707,
+          "client_cpu_seconds": 2.14083
+        },
+        {
+          "validated": true,
+          "connections": 16,
+          "completed_requests": 390886,
+          "payload_bytes": 4096,
+          "elapsed_seconds": 3.00013,
+          "requests_per_second": 130290,
+          "p50_us": 117.083,
+          "p95_us": 196.665,
+          "p99_us": 241.749,
+          "client_cpu_seconds": 2.09948
+        }
+      ],
+      "elapsed": 3.000249810000014,
+      "requests": 787779,
+      "rps": 262571.1357015289,
+      "origin_counts": [
+        397090,
+        397089
+      ],
+      "thread_cpu": [
+        2.39,
+        2.93,
+        2.84,
+        1.94
+      ],
+      "cpu_us": 12.820854579774277,
+      "rings": [],
+      "fds": {
+        "io_uring_fds": 4,
+        "epoll_fds": 0
+      },
+      "scrape": {},
+      "trial": 4
+    },
+    {
+      "name": "new",
+      "workers": 4,
+      "connections": 32,
+      "clients": [
+        {
+          "validated": true,
+          "connections": 16,
+          "completed_requests": 397194,
+          "payload_bytes": 4096,
+          "elapsed_seconds": 3.00011,
+          "requests_per_second": 132393,
+          "p50_us": 114.833,
+          "p95_us": 194.833,
+          "p99_us": 234.416,
+          "client_cpu_seconds": 2.13158
+        },
+        {
+          "validated": true,
+          "connections": 16,
+          "completed_requests": 399644,
+          "payload_bytes": 4096,
+          "elapsed_seconds": 3.0001,
+          "requests_per_second": 133210,
+          "p50_us": 115.042,
+          "p95_us": 192.665,
+          "p99_us": 231.166,
+          "client_cpu_seconds": 2.14869
+        }
+      ],
+      "elapsed": 3.000212852000004,
+      "requests": 796838,
+      "rps": 265593.8226078897,
+      "origin_counts": [
+        401620,
+        401618
+      ],
+      "thread_cpu": [
+        2.82,
+        2.74,
+        2.35,
+        2.52
+      ],
+      "cpu_us": 13.089235202136445,
+      "rings": [],
+      "fds": {
+        "io_uring_fds": 4,
+        "epoll_fds": 0
+      },
+      "scrape": {},
+      "trial": 4
+    },
+    {
+      "name": "new",
+      "workers": 4,
+      "connections": 32,
+      "clients": [
+        {
+          "validated": true,
+          "connections": 16,
+          "completed_requests": 397804,
+          "payload_bytes": 4096,
+          "elapsed_seconds": 3.00007,
+          "requests_per_second": 132598,
+          "p50_us": 115.791,
+          "p95_us": 193.874,
+          "p99_us": 231.957,
+          "client_cpu_seconds": 2.17765
+        },
+        {
+          "validated": true,
+          "connections": 16,
+          "completed_requests": 395009,
+          "payload_bytes": 4096,
+          "elapsed_seconds": 3.00006,
+          "requests_per_second": 131667,
+          "p50_us": 115.958,
+          "p95_us": 195.749,
+          "p99_us": 234.457,
+          "client_cpu_seconds": 2.14979
+        }
+      ],
+      "elapsed": 3.0001743520000446,
+      "requests": 792813,
+      "rps": 264255.64216675505,
+      "origin_counts": [
+        399607,
+        399606
+      ],
+      "thread_cpu": [
+        2.65,
+        2.81,
+        2.53,
+        2.53
+      ],
+      "cpu_us": 13.269207240547267,
+      "rings": [],
+      "fds": {
+        "io_uring_fds": 4,
+        "epoll_fds": 0
+      },
+      "scrape": {},
+      "trial": 5
+    },
+    {
+      "name": "short",
+      "workers": 4,
+      "connections": 32,
+      "clients": [
+        {
+          "validated": true,
+          "connections": 16,
+          "completed_requests": 400722,
+          "payload_bytes": 4096,
+          "elapsed_seconds": 3.00015,
+          "requests_per_second": 133567,
+          "p50_us": 114.958,
+          "p95_us": 191.291,
+          "p99_us": 231.083,
+          "client_cpu_seconds": 2.16763
+        },
+        {
+          "validated": true,
+          "connections": 16,
+          "completed_requests": 396911,
+          "payload_bytes": 4096,
+          "elapsed_seconds": 3.00012,
+          "requests_per_second": 132298,
+          "p50_us": 114.916,
+          "p95_us": 195.458,
+          "p99_us": 236.624,
+          "client_cpu_seconds": 2.11305
+        }
+      ],
+      "elapsed": 3.000264725999955,
+      "requests": 797633,
+      "rps": 265854.20715972246,
+      "origin_counts": [
+        402017,
+        402016
+      ],
+      "thread_cpu": [
+        2.75,
+        2.53,
+        2.16,
+        2.88
+      ],
+      "cpu_us": 12.938281139320965,
+      "rings": [],
+      "fds": {
+        "io_uring_fds": 4,
+        "epoll_fds": 0
+      },
+      "scrape": {},
+      "trial": 5
+    },
+    {
+      "name": "new",
+      "workers": 4,
+      "connections": 128,
+      "clients": [
+        {
+          "validated": true,
+          "connections": 64,
+          "completed_requests": 676149,
+          "payload_bytes": 4096,
+          "elapsed_seconds": 3.00027,
+          "requests_per_second": 225363,
+          "p50_us": 269.082,
+          "p95_us": 440.706,
+          "p99_us": 545.206,
+          "client_cpu_seconds": 2.78568
+        },
+        {
+          "validated": true,
+          "connections": 64,
+          "completed_requests": 681109,
+          "payload_bytes": 4096,
+          "elapsed_seconds": 3.00027,
+          "requests_per_second": 227016,
+          "p50_us": 266.707,
+          "p95_us": 438.748,
+          "p99_us": 546.039,
+          "client_cpu_seconds": 2.79564
+        }
+      ],
+      "elapsed": 3.000385434000009,
+      "requests": 1357258,
+      "rps": 452361.214869168,
+      "origin_counts": [
+        691430,
+        691428
+      ],
+      "thread_cpu": [
+        2.98,
+        2.95,
+        2.95,
+        2.94
+      ],
+      "cpu_us": 8.70873481681449,
+      "rings": [],
+      "fds": {
+        "io_uring_fds": 4,
+        "epoll_fds": 0
+      },
+      "scrape": {},
+      "trial": 1
+    },
+    {
+      "name": "short",
+      "workers": 4,
+      "connections": 128,
+      "clients": [
+        {
+          "validated": true,
+          "connections": 64,
+          "completed_requests": 664376,
+          "payload_bytes": 4096,
+          "elapsed_seconds": 3.00022,
+          "requests_per_second": 221443,
+          "p50_us": 283.124,
+          "p95_us": 464.79,
+          "p99_us": 561.29,
+          "client_cpu_seconds": 2.79694
+        },
+        {
+          "validated": true,
+          "connections": 64,
+          "completed_requests": 677864,
+          "payload_bytes": 4096,
+          "elapsed_seconds": 3.00019,
+          "requests_per_second": 225940,
+          "p50_us": 275.458,
+          "p95_us": 459.665,
+          "p99_us": 555.123,
+          "client_cpu_seconds": 2.79442
+        }
+      ],
+      "elapsed": 3.0003161429999636,
+      "requests": 1342240,
+      "rps": 447366.1894369297,
+      "origin_counts": [
+        683921,
+        683919
+      ],
+      "thread_cpu": [
+        2.98,
+        2.87,
+        2.99,
+        2.99
+      ],
+      "cpu_us": 8.813624985099535,
+      "rings": [],
+      "fds": {
+        "io_uring_fds": 4,
+        "epoll_fds": 0
+      },
+      "scrape": {},
+      "trial": 1
+    },
+    {
+      "name": "short",
+      "workers": 4,
+      "connections": 128,
+      "clients": [
+        {
+          "validated": true,
+          "connections": 64,
+          "completed_requests": 681462,
+          "payload_bytes": 4096,
+          "elapsed_seconds": 3.0004,
+          "requests_per_second": 227124,
+          "p50_us": 270.124,
+          "p95_us": 446.415,
+          "p99_us": 530.998,
+          "client_cpu_seconds": 2.80991
+        },
+        {
+          "validated": true,
+          "connections": 64,
+          "completed_requests": 662048,
+          "payload_bytes": 4096,
+          "elapsed_seconds": 3.00033,
+          "requests_per_second": 220659,
+          "p50_us": 282.457,
+          "p95_us": 450.54,
+          "p99_us": 532.956,
+          "client_cpu_seconds": 2.80496
+        }
+      ],
+      "elapsed": 3.0005055999999968,
+      "requests": 1343510,
+      "rps": 447761.2039784233,
+      "origin_counts": [
+        684556,
+        684554
+      ],
+      "thread_cpu": [
+        2.98,
+        2.98,
+        2.99,
+        2.96
+      ],
+      "cpu_us": 8.864839115451318,
+      "rings": [],
+      "fds": {
+        "io_uring_fds": 4,
+        "epoll_fds": 0
+      },
+      "scrape": {},
+      "trial": 2
+    },
+    {
+      "name": "new",
+      "workers": 4,
+      "connections": 128,
+      "clients": [
+        {
+          "validated": true,
+          "connections": 64,
+          "completed_requests": 685257,
+          "payload_bytes": 4096,
+          "elapsed_seconds": 3.00025,
+          "requests_per_second": 228400,
+          "p50_us": 267.249,
+          "p95_us": 435.123,
+          "p99_us": 515.164,
+          "client_cpu_seconds": 2.82322
+        },
+        {
+          "validated": true,
+          "connections": 64,
+          "completed_requests": 676607,
+          "payload_bytes": 4096,
+          "elapsed_seconds": 3.0002,
+          "requests_per_second": 225521,
+          "p50_us": 272.791,
+          "p95_us": 436.415,
+          "p99_us": 515.331,
+          "client_cpu_seconds": 2.81204
+        }
+      ],
+      "elapsed": 3.0003669339999988,
+      "requests": 1361864,
+      "rps": 453899.1496564735,
+      "origin_counts": [
+        693733,
+        693731
+      ],
+      "thread_cpu": [
+        2.96,
+        2.98,
+        2.98,
+        2.98
+      ],
+      "cpu_us": 8.738023767424647,
+      "rings": [],
+      "fds": {
+        "io_uring_fds": 4,
+        "epoll_fds": 0
+      },
+      "scrape": {},
+      "trial": 2
+    },
+    {
+      "name": "new",
+      "workers": 4,
+      "connections": 128,
+      "clients": [
+        {
+          "validated": true,
+          "connections": 64,
+          "completed_requests": 683255,
+          "payload_bytes": 4096,
+          "elapsed_seconds": 3.00031,
+          "requests_per_second": 227728,
+          "p50_us": 270.499,
+          "p95_us": 448.957,
+          "p99_us": 539.789,
+          "client_cpu_seconds": 2.81344
+        },
+        {
+          "validated": true,
+          "connections": 64,
+          "completed_requests": 682940,
+          "payload_bytes": 4096,
+          "elapsed_seconds": 3.00022,
+          "requests_per_second": 227630,
+          "p50_us": 270.749,
+          "p95_us": 449.081,
+          "p99_us": 539.79,
+          "client_cpu_seconds": 2.81966
+        }
+      ],
+      "elapsed": 3.0004243920000135,
+      "requests": 1366195,
+      "rps": 455333.9199756758,
+      "origin_counts": [
+        695899,
+        695896
+      ],
+      "thread_cpu": [
+        2.96,
+        2.98,
+        3.0,
+        2.98
+      ],
+      "cpu_us": 8.724962395558467,
+      "rings": [],
+      "fds": {
+        "io_uring_fds": 4,
+        "epoll_fds": 0
+      },
+      "scrape": {},
+      "trial": 3
+    },
+    {
+      "name": "short",
+      "workers": 4,
+      "connections": 128,
+      "clients": [
+        {
+          "validated": true,
+          "connections": 64,
+          "completed_requests": 690143,
+          "payload_bytes": 4096,
+          "elapsed_seconds": 3.00022,
+          "requests_per_second": 230031,
+          "p50_us": 265.457,
+          "p95_us": 430.331,
+          "p99_us": 503.998,
+          "client_cpu_seconds": 2.82292
+        },
+        {
+          "validated": true,
+          "connections": 64,
+          "completed_requests": 687020,
+          "payload_bytes": 4096,
+          "elapsed_seconds": 3.00027,
+          "requests_per_second": 228986,
+          "p50_us": 268.957,
+          "p95_us": 430.124,
+          "p99_us": 503.082,
+          "client_cpu_seconds": 2.82723
+        }
+      ],
+      "elapsed": 3.000332684,
+      "requests": 1377163,
+      "rps": 459003.4323007095,
+      "origin_counts": [
+        701382,
+        701381
+      ],
+      "thread_cpu": [
+        2.98,
+        2.97,
+        2.99,
+        2.98
+      ],
+      "cpu_us": 8.655475059960223,
+      "rings": [],
+      "fds": {
+        "io_uring_fds": 4,
+        "epoll_fds": 0
+      },
+      "scrape": {},
+      "trial": 3
+    },
+    {
+      "name": "short",
+      "workers": 4,
+      "connections": 128,
+      "clients": [
+        {
+          "validated": true,
+          "connections": 64,
+          "completed_requests": 666089,
+          "payload_bytes": 4096,
+          "elapsed_seconds": 3.00029,
+          "requests_per_second": 222008,
+          "p50_us": 279.624,
+          "p95_us": 444.082,
+          "p99_us": 531.956,
+          "client_cpu_seconds": 2.8226
+        },
+        {
+          "validated": true,
+          "connections": 64,
+          "completed_requests": 682741,
+          "payload_bytes": 4096,
+          "elapsed_seconds": 3.00026,
+          "requests_per_second": 227561,
+          "p50_us": 267.79,
+          "p95_us": 440.456,
+          "p99_us": 525.706,
+          "client_cpu_seconds": 2.82357
+        }
+      ],
+      "elapsed": 3.0003921850000097,
+      "requests": 1348830,
+      "rps": 449551.23091683286,
+      "origin_counts": [
+        687216,
+        687214
+      ],
+      "thread_cpu": [
+        2.96,
+        2.97,
+        2.99,
+        2.99
+      ],
+      "cpu_us": 8.829874780365206,
+      "rings": [],
+      "fds": {
+        "io_uring_fds": 4,
+        "epoll_fds": 0
+      },
+      "scrape": {},
+      "trial": 4
+    },
+    {
+      "name": "new",
+      "workers": 4,
+      "connections": 128,
+      "clients": [
+        {
+          "validated": true,
+          "connections": 64,
+          "completed_requests": 651639,
+          "payload_bytes": 4096,
+          "elapsed_seconds": 3.00032,
+          "requests_per_second": 217190,
+          "p50_us": 288.332,
+          "p95_us": 448.498,
+          "p99_us": 531.331,
+          "client_cpu_seconds": 2.81983
+        },
+        {
+          "validated": true,
+          "connections": 64,
+          "completed_requests": 670654,
+          "payload_bytes": 4096,
+          "elapsed_seconds": 3.00033,
+          "requests_per_second": 223527,
+          "p50_us": 276.124,
+          "p95_us": 444.831,
+          "p99_us": 529.54,
+          "client_cpu_seconds": 2.8123
+        }
+      ],
+      "elapsed": 3.0004222680000794,
+      "requests": 1322293,
+      "rps": 440702.30184012384,
+      "origin_counts": [
+        673948,
+        673945
+      ],
+      "thread_cpu": [
+        2.95,
+        2.98,
+        2.98,
+        2.99
+      ],
+      "cpu_us": 8.999518261081318,
+      "rings": [],
+      "fds": {
+        "io_uring_fds": 4,
+        "epoll_fds": 0
+      },
+      "scrape": {},
+      "trial": 4
+    },
+    {
+      "name": "new",
+      "workers": 4,
+      "connections": 128,
+      "clients": [
+        {
+          "validated": true,
+          "connections": 64,
+          "completed_requests": 673989,
+          "payload_bytes": 4096,
+          "elapsed_seconds": 3.00019,
+          "requests_per_second": 224649,
+          "p50_us": 275.124,
+          "p95_us": 436.332,
+          "p99_us": 513.956,
+          "client_cpu_seconds": 2.83695
+        },
+        {
+          "validated": true,
+          "connections": 64,
+          "completed_requests": 683152,
+          "payload_bytes": 4096,
+          "elapsed_seconds": 3.00018,
+          "requests_per_second": 227704,
+          "p50_us": 269.874,
+          "p95_us": 432.332,
+          "p99_us": 509.039,
+          "client_cpu_seconds": 2.82462
+        }
+      ],
+      "elapsed": 3.00028997600009,
+      "requests": 1357141,
+      "rps": 452336.61107960826,
+      "origin_counts": [
+        691371,
+        691370
+      ],
+      "thread_cpu": [
+        2.99,
+        2.97,
+        2.96,
+        2.98
+      ],
+      "cpu_us": 8.768433051539965,
+      "rings": [],
+      "fds": {
+        "io_uring_fds": 4,
+        "epoll_fds": 0
+      },
+      "scrape": {},
+      "trial": 5
+    },
+    {
+      "name": "short",
+      "workers": 4,
+      "connections": 128,
+      "clients": [
+        {
+          "validated": true,
+          "connections": 64,
+          "completed_requests": 669931,
+          "payload_bytes": 4096,
+          "elapsed_seconds": 3.00027,
+          "requests_per_second": 223290,
+          "p50_us": 281.04,
+          "p95_us": 448.248,
+          "p99_us": 531.623,
+          "client_cpu_seconds": 2.81903
+        },
+        {
+          "validated": true,
+          "connections": 64,
+          "completed_requests": 663545,
+          "payload_bytes": 4096,
+          "elapsed_seconds": 3.00031,
+          "requests_per_second": 221159,
+          "p50_us": 284.291,
+          "p95_us": 450.207,
+          "p99_us": 532.207,
+          "client_cpu_seconds": 2.79478
+        }
+      ],
+      "elapsed": 3.000369726000031,
+      "requests": 1333476,
+      "rps": 444437.2266673065,
+      "origin_counts": [
+        679539,
+        679537
+      ],
+      "thread_cpu": [
+        3.0,
+        2.99,
+        2.91,
+        3.0
+      ],
+      "cpu_us": 8.924045127171393,
+      "rings": [],
+      "fds": {
+        "io_uring_fds": 4,
+        "epoll_fds": 0
+      },
+      "scrape": {},
+      "trial": 5
+    },
+    {
+      "name": "new",
+      "workers": 1,
+      "connections": 32,
+      "clients": [
+        {
+          "validated": true,
+          "connections": 16,
+          "completed_requests": 243286,
+          "payload_bytes": 4096,
+          "elapsed_seconds": 3.00012,
+          "requests_per_second": 81092,
+          "p50_us": 190.499,
+          "p95_us": 262.624,
+          "p99_us": 335.415,
+          "client_cpu_seconds": 1.00476
+        },
+        {
+          "validated": true,
+          "connections": 16,
+          "completed_requests": 243235,
+          "payload_bytes": 4096,
+          "elapsed_seconds": 3.00009,
+          "requests_per_second": 81076,
+          "p50_us": 190.457,
+          "p95_us": 262.166,
+          "p99_us": 334.249,
+          "client_cpu_seconds": 1.00631
+        }
+      ],
+      "elapsed": 3.000249226000051,
+      "requests": 486521,
+      "rps": 162160.19515439807,
+      "origin_counts": [
+        246461,
+        246460
+      ],
+      "thread_cpu": [
+        2.99
+      ],
+      "cpu_us": 6.145675109604724,
+      "rings": [],
+      "fds": {
+        "io_uring_fds": 1,
+        "epoll_fds": 0
+      },
+      "scrape": {},
+      "trial": 1
+    },
+    {
+      "name": "short",
+      "workers": 1,
+      "connections": 32,
+      "clients": [
+        {
+          "validated": true,
+          "connections": 16,
+          "completed_requests": 242599,
+          "payload_bytes": 4096,
+          "elapsed_seconds": 3.00011,
+          "requests_per_second": 80863.5,
+          "p50_us": 191.124,
+          "p95_us": 263.291,
+          "p99_us": 333.457,
+          "client_cpu_seconds": 1.00591
+        },
+        {
+          "validated": true,
+          "connections": 16,
+          "completed_requests": 242550,
+          "payload_bytes": 4096,
+          "elapsed_seconds": 3.00009,
+          "requests_per_second": 80847.5,
+          "p50_us": 191.166,
+          "p95_us": 262.624,
+          "p99_us": 332.665,
+          "client_cpu_seconds": 1.00255
+        }
+      ],
+      "elapsed": 3.0001978519999284,
+      "requests": 485149,
+      "rps": 161705.66873668024,
+      "origin_counts": [
+        245775,
+        245774
+      ],
+      "thread_cpu": [
+        3.0
+      ],
+      "cpu_us": 6.183667285720469,
+      "rings": [],
+      "fds": {
+        "io_uring_fds": 1,
+        "epoll_fds": 0
+      },
+      "scrape": {},
+      "trial": 1
+    },
+    {
+      "name": "short",
+      "workers": 1,
+      "connections": 32,
+      "clients": [
+        {
+          "validated": true,
+          "connections": 16,
+          "completed_requests": 248815,
+          "payload_bytes": 4096,
+          "elapsed_seconds": 3.00012,
+          "requests_per_second": 82935.1,
+          "p50_us": 186.54,
+          "p95_us": 254.665,
+          "p99_us": 320.249,
+          "client_cpu_seconds": 1.02586
+        },
+        {
+          "validated": true,
+          "connections": 16,
+          "completed_requests": 248846,
+          "payload_bytes": 4096,
+          "elapsed_seconds": 3.00009,
+          "requests_per_second": 82946.1,
+          "p50_us": 186.541,
+          "p95_us": 254.499,
+          "p99_us": 321.082,
+          "client_cpu_seconds": 1.02322
+        }
+      ],
+      "elapsed": 3.0002403009999625,
+      "requests": 497661,
+      "rps": 165873.71346026266,
+      "origin_counts": [
+        252031,
+        252030
+      ],
+      "thread_cpu": [
+        3.0
+      ],
+      "cpu_us": 6.028199919222121,
+      "rings": [],
+      "fds": {
+        "io_uring_fds": 1,
+        "epoll_fds": 0
+      },
+      "scrape": {},
+      "trial": 2
+    },
+    {
+      "name": "new",
+      "workers": 1,
+      "connections": 32,
+      "clients": [
+        {
+          "validated": true,
+          "connections": 16,
+          "completed_requests": 241208,
+          "payload_bytes": 4096,
+          "elapsed_seconds": 3.00016,
+          "requests_per_second": 80398.4,
+          "p50_us": 192.248,
+          "p95_us": 262.998,
+          "p99_us": 327.497,
+          "client_cpu_seconds": 0.99921
+        },
+        {
+          "validated": true,
+          "connections": 16,
+          "completed_requests": 241171,
+          "payload_bytes": 4096,
+          "elapsed_seconds": 3.00017,
+          "requests_per_second": 80385.8,
+          "p50_us": 192.123,
+          "p95_us": 262.873,
+          "p99_us": 327.664,
+          "client_cpu_seconds": 0.996883
+        }
+      ],
+      "elapsed": 3.000260947000015,
+      "requests": 482379,
+      "rps": 160779.0150661177,
+      "origin_counts": [
+        244390,
+        244389
+      ],
+      "thread_cpu": [
+        2.99
+      ],
+      "cpu_us": 6.1984456205597676,
+      "rings": [],
+      "fds": {
+        "io_uring_fds": 1,
+        "epoll_fds": 0
+      },
+      "scrape": {},
+      "trial": 2
+    },
+    {
+      "name": "new",
+      "workers": 1,
+      "connections": 32,
+      "clients": [
+        {
+          "validated": true,
+          "connections": 16,
+          "completed_requests": 245768,
+          "payload_bytes": 4096,
+          "elapsed_seconds": 3.0001,
+          "requests_per_second": 81919.9,
+          "p50_us": 188.749,
+          "p95_us": 259.081,
+          "p99_us": 324.622,
+          "client_cpu_seconds": 1.01692
+        },
+        {
+          "validated": true,
+          "connections": 16,
+          "completed_requests": 245724,
+          "payload_bytes": 4096,
+          "elapsed_seconds": 3.00011,
+          "requests_per_second": 81905,
+          "p50_us": 188.665,
+          "p95_us": 259.748,
+          "p99_us": 327.122,
+          "client_cpu_seconds": 1.01866
+        }
+      ],
+      "elapsed": 3.000211530999991,
+      "requests": 491492,
+      "rps": 163819.11572621093,
+      "origin_counts": [
+        248946,
+        248946
+      ],
+      "thread_cpu": [
+        2.98
+      ],
+      "cpu_us": 6.0631709163119645,
+      "rings": [],
+      "fds": {
+        "io_uring_fds": 1,
+        "epoll_fds": 0
+      },
+      "scrape": {},
+      "trial": 3
+    },
+    {
+      "name": "short",
+      "workers": 1,
+      "connections": 32,
+      "clients": [
+        {
+          "validated": true,
+          "connections": 16,
+          "completed_requests": 244605,
+          "payload_bytes": 4096,
+          "elapsed_seconds": 3.00015,
+          "requests_per_second": 81531,
+          "p50_us": 189.54,
+          "p95_us": 260.623,
+          "p99_us": 331.788,
+          "client_cpu_seconds": 1.0153
+        },
+        {
+          "validated": true,
+          "connections": 16,
+          "completed_requests": 244372,
+          "payload_bytes": 4096,
+          "elapsed_seconds": 3.00015,
+          "requests_per_second": 81453.3,
+          "p50_us": 189.582,
+          "p95_us": 261.831,
+          "p99_us": 328.539,
+          "client_cpu_seconds": 1.02526
+        }
+      ],
+      "elapsed": 3.000242573000037,
+      "requests": 488977,
+      "rps": 162979.155219125,
+      "origin_counts": [
+        247689,
+        247688
+      ],
+      "thread_cpu": [
+        3.0
+      ],
+      "cpu_us": 6.1352578955656405,
+      "rings": [],
+      "fds": {
+        "io_uring_fds": 1,
+        "epoll_fds": 0
+      },
+      "scrape": {},
+      "trial": 3
+    },
+    {
+      "name": "short",
+      "workers": 1,
+      "connections": 32,
+      "clients": [
+        {
+          "validated": true,
+          "connections": 16,
+          "completed_requests": 240669,
+          "payload_bytes": 4096,
+          "elapsed_seconds": 3.00015,
+          "requests_per_second": 80219,
+          "p50_us": 192.915,
+          "p95_us": 263.414,
+          "p99_us": 327.372,
+          "client_cpu_seconds": 1.00105
+        },
+        {
+          "validated": true,
+          "connections": 16,
+          "completed_requests": 240802,
+          "payload_bytes": 4096,
+          "elapsed_seconds": 3.00012,
+          "requests_per_second": 80264.1,
+          "p50_us": 192.749,
+          "p95_us": 263.164,
+          "p99_us": 328.413,
+          "client_cpu_seconds": 0.996174
+        }
+      ],
+      "elapsed": 3.0002423649999628,
+      "requests": 481471,
+      "rps": 160477.36863418564,
+      "origin_counts": [
+        243936,
+        243935
+      ],
+      "thread_cpu": [
+        2.98
+      ],
+      "cpu_us": 6.189365506956805,
+      "rings": [],
+      "fds": {
+        "io_uring_fds": 1,
+        "epoll_fds": 0
+      },
+      "scrape": {},
+      "trial": 4
+    },
+    {
+      "name": "new",
+      "workers": 1,
+      "connections": 32,
+      "clients": [
+        {
+          "validated": true,
+          "connections": 16,
+          "completed_requests": 243265,
+          "payload_bytes": 4096,
+          "elapsed_seconds": 3.00018,
+          "requests_per_second": 81083.4,
+          "p50_us": 190.707,
+          "p95_us": 260.122,
+          "p99_us": 326.372,
+          "client_cpu_seconds": 1.00632
+        },
+        {
+          "validated": true,
+          "connections": 16,
+          "completed_requests": 243163,
+          "payload_bytes": 4096,
+          "elapsed_seconds": 3.00015,
+          "requests_per_second": 81050.2,
+          "p50_us": 190.707,
+          "p95_us": 260.623,
+          "p99_us": 326.289,
+          "client_cpu_seconds": 1.00121
+        }
+      ],
+      "elapsed": 3.0002809469999647,
+      "requests": 486428,
+      "rps": 162127.48358995785,
+      "origin_counts": [
+        246414,
+        246414
+      ],
+      "thread_cpu": [
+        2.99
+      ],
+      "cpu_us": 6.146850099089691,
+      "rings": [],
+      "fds": {
+        "io_uring_fds": 1,
+        "epoll_fds": 0
+      },
+      "scrape": {},
+      "trial": 4
+    },
+    {
+      "name": "new",
+      "workers": 1,
+      "connections": 32,
+      "clients": [
+        {
+          "validated": true,
+          "connections": 16,
+          "completed_requests": 239990,
+          "payload_bytes": 4096,
+          "elapsed_seconds": 3.00022,
+          "requests_per_second": 79990.9,
+          "p50_us": 189.914,
+          "p95_us": 277.331,
+          "p99_us": 363.872,
+          "client_cpu_seconds": 1.00875
+        },
+        {
+          "validated": true,
+          "connections": 16,
+          "completed_requests": 239796,
+          "payload_bytes": 4096,
+          "elapsed_seconds": 3.00019,
+          "requests_per_second": 79926.8,
+          "p50_us": 189.998,
+          "p95_us": 277.247,
+          "p99_us": 367.163,
+          "client_cpu_seconds": 1.00562
+        }
+      ],
+      "elapsed": 3.0003202799999826,
+      "requests": 479786,
+      "rps": 159911.59450483826,
+      "origin_counts": [
+        243093,
+        243093
+      ],
+      "thread_cpu": [
+        2.98
+      ],
+      "cpu_us": 6.211102449842222,
+      "rings": [],
+      "fds": {
+        "io_uring_fds": 1,
+        "epoll_fds": 0
+      },
+      "scrape": {},
+      "trial": 5
+    },
+    {
+      "name": "short",
+      "workers": 1,
+      "connections": 32,
+      "clients": [
+        {
+          "validated": true,
+          "connections": 16,
+          "completed_requests": 243459,
+          "payload_bytes": 4096,
+          "elapsed_seconds": 3.00013,
+          "requests_per_second": 81149.6,
+          "p50_us": 190.29,
+          "p95_us": 263.331,
+          "p99_us": 332.83,
+          "client_cpu_seconds": 1.0129
+        },
+        {
+          "validated": true,
+          "connections": 16,
+          "completed_requests": 243593,
+          "payload_bytes": 4096,
+          "elapsed_seconds": 3.00017,
+          "requests_per_second": 81193.1,
+          "p50_us": 189.998,
+          "p95_us": 262.872,
+          "p99_us": 335.039,
+          "client_cpu_seconds": 1.01055
+        }
+      ],
+      "elapsed": 3.000250322999932,
+      "requests": 487052,
+      "rps": 162337.12109494905,
+      "origin_counts": [
+        246726,
+        246726
+      ],
+      "thread_cpu": [
+        2.99
+      ],
+      "cpu_us": 6.13897489385117,
+      "rings": [],
+      "fds": {
+        "io_uring_fds": 1,
+        "epoll_fds": 0
+      },
+      "scrape": {},
+      "trial": 5
+    }
+  ]
+}

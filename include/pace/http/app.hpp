@@ -36,6 +36,7 @@ namespace detail
 {
 /// An app's listeners, sites and running servers. Not part of the API.
 struct app_state;
+struct app_access;
 } // namespace detail
 
 /// Where a cleartext listener sends its requests instead of serving them: a 308 Permanent Redirect to the same host
@@ -386,6 +387,7 @@ public:
 #endif
 
 private:
+    friend struct detail::app_access;
     std::unique_ptr<http::site> default_site_;
     std::unique_ptr<detail::app_state> state_;
 };

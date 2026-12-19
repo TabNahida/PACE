@@ -1,0 +1,16 @@
+--- a/src/runtime/poller_uring.cpp
++++ b/src/runtime/poller_uring.cpp
+@@ -0,0 +1 @@
++#include <cstdio>
+@@ -55,0 +57 @@
++    unsigned long batches=0,sqes=0,waits=0,empty=0;
+@@ -520,0 +523 @@
++        std::fprintf(stderr, "ring %lu %lu %lu %lu\n", batches, sqes, waits, empty);
+@@ -807 +810,4 @@
+-        const bool busy = submit_entries() == -EBUSY;
++        const int result_count = submit_entries();
++        const bool busy = result_count == -EBUSY;
++        if(result_count > 0){++batches; sqes+=result_count;}
++
+@@ -809,0 +816 @@
++            ++waits; if(!io_uring_cq_ready(&ring_)) ++empty;

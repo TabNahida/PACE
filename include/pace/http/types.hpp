@@ -19,6 +19,11 @@
 // Transport-independent messages shared by HTTP/1.1, HTTP/2 and HTTP/3.
 namespace pace::http
 {
+namespace detail
+{
+struct proxy_observation;
+} // namespace detail
+
 /// The URI scheme a connection serves: plain http or https over TLS.
 enum class scheme
 {
@@ -86,6 +91,8 @@ struct request
     /// Absolute form only: the target's authority as received (case and an explicit port kept), which replaces any
     /// Host field; empty otherwise.
     std::string target_authority{};
+    /// Internal request-local gateway instrumentation. Empty on ordinary requests.
+    std::shared_ptr<detail::proxy_observation> observation{};
 
     /// The first header whose name matches ignoring ASCII case, or an empty view. Borrows from this request.
     [[nodiscard]] std::string_view header(std::string_view name) const noexcept

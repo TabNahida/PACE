@@ -1,0 +1,4 @@
+--- a/src/runtime/poller_uring.cpp
++++ b/src/runtime/poller_uring.cpp
+@@ -374,0 +375 @@
++            if(processed && !io_uring_cq_ready(&ring_)) break;

@@ -1,5 +1,6 @@
 #include <pace/gateway.hpp>
 #include "http/host_pattern.hpp"
+#include "observe.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -154,7 +155,7 @@ pace::tcp::endpoint endpoint(const toml::table& root)
     return {address.name, *address.port};
 }
 
-void proxy(http::site& site, const toml::node& node, const fs::path& base)
+void proxy(http::site& site, const toml::node& node, const fs::path& base, paced::monitor& monitor)
 {
     const auto& fields = table(
         node,
@@ -267,6 +268,7 @@ void proxy(http::site& site, const toml::node& node, const fs::path& base)
     options.fail_timeout = duration(fields, "fail_timeout_ms", options.fail_timeout);
     auto prefix = field(fields, "prefix");
     auto upstreams = strings(fields, "upstreams");
+    monitor.proxy(prefix, upstreams.size());
     try
     {
         site.proxy(std::move(prefix), std::move(upstreams), std::move(options));
@@ -312,7 +314,7 @@ void certificate(http::site& site, const toml::node& node, const fs::path& base)
 }
 #endif
 
-void configure_site(http::app& app, const toml::node& node, const fs::path& base, bool secure)
+void configure_site(http::app& app, const toml::node& node, const fs::path& base, bool secure, paced::monitor& monitor)
 {
     const auto& fields = table(node, "site", {"hosts", "proxy", "files", "tls"});
     auto names = strings(fields, "hosts");
@@ -327,6 +329,7 @@ void configure_site(http::app& app, const toml::node& node, const fs::path& base
             invalid(required(fields, "hosts"), "hosts", e.what());
         }
     }();
+    monitor.site(site.names().front());
     if (const auto* tls = fields.get("tls"))
     {
         if (!secure)
@@ -345,7 +348,7 @@ void configure_site(http::app& app, const toml::node& node, const fs::path& base
     {
         for (const auto& route : items(fields, "proxy"))
         {
-            proxy(site, route, base);
+            proxy(site, route, base, monitor);
         }
     }
     if (fields.contains("files"))
@@ -394,7 +397,7 @@ void configure_listener(Listener& listener, const toml::table& root)
 #endif
 }
 
-void configure(http::app& app, http::run_options& options, const fs::path& path)
+void configure(http::app& app, http::run_options& options, const fs::path& path, paced::monitor& monitor)
 {
     const auto base = fs::absolute(path).parent_path();
     const auto config = toml::parse_file(path.string());
@@ -412,9 +415,45 @@ void configure(http::app& app, http::run_options& options, const fs::path& path)
          "drain_timeout_ms",
          "max_request_bytes",
          "max_connections",
+         "observability",
          "http3"}
     );
     const auto listen = endpoint(root);
+    if (const auto* node = root.get("observability"))
+    {
+        const auto& fields = table(*node, "observability", {"listen", "access_log", "queue_capacity", "log_client_ip"});
+        paced::settings settings;
+        if (const auto* address = fields.get("listen"))
+        {
+            auto admin = endpoint(fields);
+            if (admin.address != "127.0.0.1" && admin.address != "::1")
+            {
+                invalid(*address, "observability.listen", "expected 127.0.0.1 or [::1]");
+            }
+            if (admin.port == listen.port)
+            {
+                invalid(*address, "observability.listen", "use a separate port");
+            }
+            settings.listen = std::move(admin);
+        }
+        if (const auto* log = fields.get("access_log"))
+        {
+            settings.access_log = base / text(*log, "access_log");
+            const auto& file = settings.access_log;
+            if (!fs::is_directory(file.parent_path()) || (fs::exists(file) && !fs::is_regular_file(file))
+                || (fs::exists(file) && fs::equivalent(file, path)))
+            {
+                invalid(*log, "observability.access_log", "expected a regular log file in an existing directory");
+            }
+            settings.client_ip = flag(fields, "log_client_ip");
+            settings.capacity = number(fields, "queue_capacity", settings.capacity, 65536);
+        }
+        else if (fields.contains("queue_capacity") || fields.contains("log_client_ip") || !settings.listen)
+        {
+            invalid(*node, "observability", "enable listen or access_log, logging options require access_log");
+        }
+        monitor.configure(app, std::move(settings));
+    }
     options.workers = number(root, "workers", 1, 256);
     options.drain_timeout = duration(root, "drain_timeout_ms", *options.drain_timeout);
     const bool http3 = flag(root, "http3");
@@ -454,7 +493,7 @@ void configure(http::app& app, http::run_options& options, const fs::path& path)
     }
     for (const auto& site : items(root, "site"))
     {
-        configure_site(app, site, base, root.contains("tls"));
+        configure_site(app, site, base, root.contains("tls"), monitor);
     }
 }
 } // namespace
@@ -469,9 +508,10 @@ int main(int argc, char** argv)
     }
     try
     {
+        paced::monitor monitor;
         http::app app;
         http::run_options options;
-        configure(app, options, argv[3]);
+        configure(app, options, argv[3], monitor);
         if (action == "check")
         {
             // serve() validates and loads certificates synchronously. Only starting the task binds sockets.
@@ -479,8 +519,9 @@ int main(int argc, char** argv)
             std::cout << "configuration OK\n";
             return 0;
         }
-        options.on_listening = [](std::span<const pace::tcp::endpoint> bound)
+        options.on_listening = [&monitor](std::span<const pace::tcp::endpoint> bound)
         {
+            monitor.start();
             for (const auto& address : bound)
             {
                 const bool v6 = address.address.find(':') != std::string::npos;

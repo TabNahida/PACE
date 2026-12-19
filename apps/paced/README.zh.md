@@ -1,4 +1,4 @@
-<!-- source-hash: c5e8cdcffbbb -->
+<!-- source-hash: 77a1fa887446 -->
 # paced 配置与运行
 
 [English](README.md) · [示例配置](pace.toml) · [网关行为](../../docs/reference/gateway/README.zh.md)
@@ -81,6 +81,44 @@ forwarded = "x_forwarded"
 ```
 
 `[[site.files]]` 支持 `index`（默认 `"index.html"`，空串禁用目录首页）、`max_file_bytes`（默认 8388608）、`cache_control`（默认 `"no-cache"`，空串省略此头）和 `cache_bytes`（默认 0）。本地缓存与发给客户端的 Cache-Control 独立。两类本地缓存最长保存 60 秒，单个对象上限为 1 MiB。文件修改或删除后仍可能命中旧内容。缓存预算仅计算条目占用，不限制进程总内存。
+
+## 指标和访问日志
+
+两项默认关闭。将可选的配置表放在顶层选项之后、第一个站点之前。仅需指标时保留表内的 `listen` 即可，仅需日志时删除表内的 `listen`。
+
+```toml
+[observability]
+listen = "127.0.0.1:9090"
+access_log = "access.jsonl"
+queue_capacity = 4096
+log_client_ip = false
+```
+
+管理监听器使用独立的 I/O 上下文，最多允许 32 条 TCP 连接，仅接受 `127.0.0.1` 或 `[::1]`，端口必须与业务端口不同。绑定失败会终止启动。管理端点没有认证，请仅在本机访问，不要通过公开路由转发。
+
+```sh
+curl http://127.0.0.1:9090/healthz
+curl http://127.0.0.1:9090/metrics
+```
+
+`/healthz` 在管理监听器运行时返回 `ok`，不探测源站。`/metrics` 提供 Prometheus 文本，抓取请求不计入业务指标。站点标签使用配置中第一个规范化主机名或 `_default`。上游标签另含配置前缀及从 1 开始的挂载点内上游序号。请求路径、任意 Host 和客户端地址不会成为指标标签。
+
+| 指标 | 说明 |
+|:--|:--|
+| `paced_tcp_connections_active`、`paced_tcp_connections_total`、`paced_tcp_connections_rejected_total` | 业务 TCP 当前连接数、累计接纳数和达到容量上限的拒绝数，不含 QUIC 和管理监听器 |
+| `paced_requests_total`、`paced_requests_active`、`paced_aborted_total` | 按状态码类别统计的已结束请求、处理中请求及异常中断数 |
+| `paced_request_duration_seconds` | 累计耗时直方图，桶边界从 100 µs 到 10 秒，另含 +Inf |
+| `paced_upstream_requests_total`、`paced_upstream_requests_active`、`paced_upstream_aborted_total`、`paced_upstream_request_duration_seconds` | 按选中的上游汇总同一请求的处理指标。命中缓存或选站后未分配上游的请求不计入上游统计 |
+| `paced_cache_hits_total`、`paced_upstream_reuses_total` | 反代缓存命中数及最后一次尝试复用 HTTP/1 上游连接的次数 |
+| `paced_access_log_dropped_total`、`paced_access_log_write_failures_total` | 入队前丢弃的记录数，以及写入或刷新失败的批次所含记录数 |
+
+按站点估算 p99 可用 `histogram_quantile(0.99, sum by (le, site) (rate(paced_request_duration_seconds_bucket[5m])))`。指标保存在内存中，重启清零。
+
+访问日志按追加模式写入，每个处理过的请求一行 JSON。字段包含结束时间（Unix 毫秒）、站点、方法（最多 32 字节）、原路径（最多 2048 字节）、协议、状态码、处理耗时（微秒）、前缀、上游序号（未分配时为 0）、连接复用、缓存命中和中断标志。默认不记录请求头、查询参数、正文和客户端 IP。`log_client_ip = true` 可记录套接字对端地址，不读取转发头。路径本身可能包含敏感信息，请将日志保存在静态目录之外并限制读取权限。
+
+计时范围是站点处理器的执行时间。缓冲响应不含最后向客户端写出的时间，流式响应与隧道计时持续到处理器结束。响应头发出前中断记为状态 0。进入站点处理器之前的解析失败、准入拒绝和 TLS 握手失败不生成访问日志。
+
+队列容量为 1–65536 条，后台线程写上一批时可继续接收下一批，队列满时丢弃新记录。为合并小批次，线程最多等待 10 毫秒，积累到队列容量的一半或 64 条时提前写入。正常停机会排空并刷新日志，不调用 `fsync`。`check` 不创建文件，`run` 需要写入权限。使用 systemd 时可启用样例中的 `LogsDirectory` 并设置 `access_log = "/var/log/paced/access.jsonl"`。轮转文件后需重启以重新打开日志。
 
 ## 校验和停机
 

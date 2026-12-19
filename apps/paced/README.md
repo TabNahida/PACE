@@ -110,6 +110,67 @@ and `cache_bytes` (default 0). The local cache is independent of the outgoing Ca
 Both cache types have a maximum lifetime of 60 seconds and a 1 MiB object limit. Cached files can
 remain visible after edits or removal. Cache budgets cover entries, not total process memory.
 
+## Metrics and access logs
+
+Both outputs are off by default. Place this optional table after the top-level
+settings and before the first site. For metrics only, keep just `listen`.
+For logs only, omit the table's `listen`.
+
+```toml
+[observability]
+listen = "127.0.0.1:9090"
+access_log = "access.jsonl"
+queue_capacity = 4096
+log_client_ip = false
+```
+
+The admin listener runs on a separate context, accepts at most 32 TCP connections
+and requires a different port on `127.0.0.1` or `[::1]`. A bind failure stops startup.
+It has no authentication. Keep it local and out of public proxy routes.
+
+```sh
+curl http://127.0.0.1:9090/healthz
+curl http://127.0.0.1:9090/metrics
+```
+
+`/healthz` returns `ok` while the admin listener is serving. It does not check origins.
+`/metrics` serves Prometheus text. Scrapes are independent of application traffic.
+The site label is the first normalized name in the configuration or `_default`.
+Upstream labels add the configured prefix and the one-based upstream index in that
+mount. Request paths, arbitrary Host values and client addresses never become labels.
+
+| Series | Meaning |
+|:--|:--|
+| `paced_tcp_connections_active`, `paced_tcp_connections_total`, `paced_tcp_connections_rejected_total` | Open and admitted application TCP connections and refusals due to capacity. Excludes QUIC and the admin listener. |
+| `paced_requests_total`, `paced_requests_active`, `paced_aborted_total` | Completed handlers by status class, active handlers and exceptional exits |
+| `paced_request_duration_seconds` | Cumulative histogram with buckets from 100 µs to 10 s and +Inf |
+| `paced_upstream_requests_total`, `paced_upstream_requests_active`, `paced_upstream_aborted_total`, `paced_upstream_request_duration_seconds` | The same handler measurements attributed to the selected upstream. No peer is attributed to a cache hit or refusal before selection. |
+| `paced_cache_hits_total`, `paced_upstream_reuses_total` | Proxy cache hits and HTTP/1 upstream connection reuse on the final attempt |
+| `paced_access_log_dropped_total`, `paced_access_log_write_failures_total` | Records lost before enqueue and records in batches with write or flush errors |
+
+Use `histogram_quantile(0.99, sum by (le, site) (rate(paced_request_duration_seconds_bucket[5m])))`
+for an estimate of the p99 per site. Counters are in-memory and reset on restart.
+
+The access log appends one JSON object per handled request. Each entry includes
+Unix completion time in milliseconds, site, method (32 bytes), original path (2048 bytes),
+protocol, status, handler duration in microseconds, prefix, upstream index (0 when
+unassigned), connection reuse, cache hit and abort flags. The log omits headers,
+query, body and client IP by default. `log_client_ip = true` adds the socket peer,
+independent of forwarded headers. Paths can contain sensitive information. Keep logs
+outside served directories and restrict file permissions.
+
+The measurements cover site handler work. For buffered responses this ends before
+the final client write. For streams and tunnels it includes the time until the handler
+exits. An abort before a response head uses status 0. Parser failures, admission
+rejections and TLS failures before site dispatch do not generate access records.
+The log queue accepts 1–65536 pending records. A separate thread writes one batch
+while the next fills. It waits up to 10 ms for a small batch to grow, waking at
+half the queue capacity or 64 entries, whichever is smaller. On overflow new entries
+are dropped. On normal shutdown the writer drains and flushes without an fsync.
+`check` does not create files. `run` needs a writable file.
+Under systemd, enable the sample's `LogsDirectory` and set `access_log` to
+`/var/log/paced/access.jsonl`. Restart to reopen a rotated file.
+
 ## Validation and shutdown
 
 `check` validates configuration, directories, certificates and compiled features without binding

@@ -373,6 +373,7 @@ TEST_CASE("http::app serves HTTP/1.1 and h2c on a cleartext listener and selects
     app.site({"a.example"}).get("/", [] { return h::text("a"); });
     app.site({"123.example", "127.0.0.1", "[2001:db8::1]"}).get("/", [] { return h::text("numeric"); });
     app.site({"*.b.example", "B2.Example."}).get("/", [] { return h::text("b"); });
+    app.site({"api.b.example"}).get("/", [] { return h::text("exact"); });
     app.listen({"127.0.0.1", 0});
     require(app.site({"c.example"}).names() == std::vector<std::string>{"c.example"}, "normalized name");
     with_server(
@@ -387,6 +388,10 @@ TEST_CASE("http::app serves HTTP/1.1 and h2c on a cleartext listener and selects
             }
             require((co_await client.request(get("A.EXAMPLE:8080"))).body == "a", "case and port ignored");
             require((co_await client.request(get("x.y.b.example"))).body == "b", "wildcard host");
+            for (const auto* name : {"api.b.example", "Api.B.Example.:8080"})
+            {
+                require((co_await client.request(get(name))).body == "exact", "exact site before wildcard");
+            }
             require((co_await client.request(get("b2.example"))).body == "b", "second host name");
             require((co_await client.request(get("b.example"))).body == "default", "a wildcard needs a label");
             require((co_await client.request(get("other.example"))).body == "default", "default site");
@@ -422,6 +427,11 @@ TEST_CASE("http::app serves HTTP/1.1 and h2c on a cleartext listener and selects
                 (co_await status_of("GET / HTTP/1.1\r\nHost: my_host\r\nConnection: close\r\n\r\n"))
                     .starts_with("HTTP/1.1 400"),
                 "a Host that is not a DNS name or an IP address"
+            );
+            require(
+                (co_await status_of("GET / HTTP/1.1\r\nHost: 2001:db8::1\r\nConnection: close\r\n\r\n"))
+                    .starts_with("HTTP/1.1 400"),
+                "unbracketed IPv6 must not match a normalized site key"
             );
             require((co_await body_of("GET / HTTP/1.0\r\n\r\n")) == "default", "HTTP/1.0 without Host");
             require((co_await body_of("GET / HTTP/1.0\r\nHost: a.example\r\n\r\n")) == "a", "HTTP/1.0 with Host");

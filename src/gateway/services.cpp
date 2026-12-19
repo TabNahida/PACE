@@ -2075,6 +2075,10 @@ struct reverse_proxy::implementation
                 }
             }
             bool started = false;
+            if (req.observation)
+            {
+                req.observation->reused = pooled;
+            }
             auto sending =
                 transport->send(req, result, started, informational, parsed ? &parsed->head : nullptr, streaming);
             try
@@ -3140,6 +3144,10 @@ struct reverse_proxy::implementation
         }
         auto& state = worker.upstreams[chosen];
         reservation active(state, false);
+        if (req.observation)
+        {
+            req.observation->selected(self->prefix, chosen);
+        }
         worker.cursor = (chosen + 1) % worker.upstreams.size();
         const auto& destination = self->upstreams[chosen];
         self->rewrite_target(req, destination);
@@ -3313,6 +3321,10 @@ struct reverse_proxy::implementation
                 age += std::chrono::seconds(initial);
                 result.headers.erase_if([](const header_field& f) { return iequals(f.name, "Age"); });
                 result.headers.push_back({"Age", std::to_string(age.count())});
+                if (req.observation)
+                {
+                    req.observation->cache_hit = true;
+                }
                 co_return result;
             }
         }
@@ -3359,6 +3371,10 @@ struct reverse_proxy::implementation
                 }
                 auto& state = worker->upstreams[chosen];
                 active.emplace(state, upgrade);
+                if (req.observation)
+                {
+                    req.observation->selected(self->prefix, chosen);
+                }
 #if defined(PACE_HAS_HTTP2) || defined(PACE_HAS_HTTP3)
                 if (self->upstreams[chosen].protocol != upstream_protocol::http1 && (!upgrade || extended))
                 {

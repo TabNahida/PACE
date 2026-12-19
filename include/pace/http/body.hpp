@@ -372,6 +372,24 @@ struct body_access
     {
         return {inner, std::move(start)};
     }
+
+    // Upgrades bypass start(). Keep the original takeover operation and its ownership policy.
+    template <class Observe>
+    static void observe_tunnel(body_writer& writer, Observe observe)
+    {
+        if (writer.takeover_)
+        {
+            writer.takeover_ =
+                [claim = std::move(writer.takeover_), observe](std::optional<response> head, tunnel_ownership ownership)
+            {
+                if (head)
+                {
+                    observe(head->status);
+                }
+                return claim(std::move(head), ownership);
+            };
+        }
+    }
 };
 } // namespace detail
 } // namespace pace::http

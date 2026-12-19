@@ -1,0 +1,17 @@
+--- a/src/runtime/poller_uring.cpp
++++ b/src/runtime/poller_uring.cpp
+@@ -806,0 +807,14 @@
++        if (timeout != 0 && !cancellation_head_ && (draining_ || !wake_needs_arm_) && !ready_head_
++            && (ring_.features & IORING_FEAT_EXT_ARG) && io_uring_sq_ready(&ring_) && !io_uring_cq_ready(&ring_))
++        {
++            __kernel_timespec t{.tv_sec = timeout / 1000, .tv_nsec = (timeout % 1000) * 1000000LL};
++            io_uring_cqe* cqe = nullptr;
++            int rc = timeout < 0 ? io_uring_submit_and_wait(&ring_, 1)
++                                 : io_uring_submit_and_wait_timeout(&ring_, &cqe, 1, &t, nullptr);
++            if (rc != -EINTR && rc != -ETIME && rc != -EAGAIN && rc != -EBUSY)
++            {
++                check_ring(rc, "io_uring_submit_and_wait_timeout");
++            }
++            reap();
++            return take_ready(output);
++        }

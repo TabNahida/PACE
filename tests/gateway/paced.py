@@ -3,6 +3,8 @@ import argparse
 import contextlib
 import http.client
 import http.server
+import json
+import os
 from pathlib import Path
 import select
 import shutil
@@ -119,6 +121,8 @@ class Paced(unittest.TestCase):
             self.port = sock.getsockname()[1]
         self.listen = f'listen = "127.0.0.1:{self.port}"\n'
         self.site = '[[site]]\nhosts = ["localhost"]\n'
+        self.log_config = '[observability]\naccess_log = "access.jsonl"\n'
+        self.log_path = self.path.parent / "access.jsonl"
         self.proxy = '[[site.proxy]]\nprefix = "/api"\nupstreams = ["http://127.0.0.1:9001"]\n'
 
     def check(self, content, error=None):
@@ -201,6 +205,143 @@ class Paced(unittest.TestCase):
         self.check(good + 'balance = "least_connections"')
         self.check(good.replace("127.0.0.1:", "[::1]:", 1))
 
+    def test_observability(self):
+        with socket.socket() as admin:
+            admin.bind(("127.0.0.1", 0))
+            port = admin.getsockname()[1]
+        options = f'[observability]\nlisten = "127.0.0.1:{port}"\naccess_log = "access.jsonl"\n'
+        log = self.path.parent / "access.jsonl"
+        with origin() as a:
+            config = self.listen + 'workers = 2\n' + options + self.site + self.proxy.replace("9001", str(a.server_port))
+            self.check(config)
+            self.assertFalse(log.exists())
+            for setting in ('listen = "0.0.0.0:8000"', 'listen = "[::]:8000"',
+                            f'listen = "127.0.0.1:{self.port}"', 'access_log = "config.toml"',
+                            'access_log = "missing/log"', 'queue_capacity = 2', 'access_log = "x"\nqueue_capacity = 0'):
+                self.check(config.replace(options, "[observability]\n" + setting + "\n"),
+                           "queue_capacity" if " = 0" in setting else "observability")
+            with self.run_server(config):
+                metrics = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+                self.addCleanup(metrics.close)
+                client = self.client()
+                self.get(client, "/metrics", expected=404)
+                self.assertEqual(self.get(metrics, "/healthz"), "ok\n")
+                self.get(metrics, "/api", expected=404)
+                client.request("GET", "/api/slow", headers={"Host": "localhost", "Authorization": "secret"})
+                self.assertTrue(a.started.wait(3))
+                peer = 'site="localhost",prefix="/api",upstream="1"'
+                pending = self.get(metrics, "/metrics")
+                self.assertIn('paced_upstream_requests_active{' + peer + '} 1\n', pending)
+                self.assertRegex(pending, r"paced_tcp_connections_active [1-9]")
+                self.assertIn("paced_tcp_connections_rejected_total 0\n", pending)
+                a.release.set()
+                reply = client.getresponse()
+                self.assertEqual(reply.status, 200)
+                reply.read()
+                client.close()
+                self.get(client, "/api/items?key=secret")
+                self.get(client, "/api/items", host="unmatched.test", expected=404)
+                response = self.get(metrics, "/metrics")
+                self.assertIn('paced_upstream_requests_total{' + peer + ',status="2xx"} 2\n', response)
+                self.assertIn('paced_requests_total{site="_default",status="4xx"} 1\n', response)
+                self.assertIn('paced_upstream_requests_active{' + peer + '} 0\n', response)
+                self.assertIn('paced_upstream_request_duration_seconds_count{' + peer + '} 2\n', response)
+                self.assertIn('paced_request_duration_seconds_bucket{site="localhost",le="+Inf"} 3\n', response)
+                self.assertIn('paced_access_log_dropped_total 0\n', response)
+                self.assertNotIn("unmatched.test", response)
+                metrics.close()
+                deadline = time.monotonic() + 3
+                while log.read_text().count("\n") < 4:
+                    self.assertLess(time.monotonic(), deadline, "log was not flushed while serving")
+                    time.sleep(.02)
+            raw = log.read_text()
+            self.assertNotIn("secret", raw)
+            self.assertNotIn("client_ip", raw)
+            rows = [json.loads(line) for line in raw.splitlines()]
+            self.assertEqual([row["status"] for row in rows], [404, 200, 200, 404])
+            self.assertEqual(rows[2]["path"], "/api/items")
+            self.assertEqual(rows[2]["upstream"], 1)
+            self.assertGreater(rows[1]["duration_us"], 0)
+            self.assertFalse(rows[1]["aborted"])
+
+    def test_log_only(self):
+        with origin() as a:
+            config = self.listen + self.log_config + "log_client_ip = true\n"
+            config += self.site + self.proxy.replace("9001", str(a.server_port))
+            for extra in ("", "cache_bytes = 1048576"):
+                with self.run_server(config + extra):
+                    client = self.client()
+                    self.get(client, "/api/cached")
+                    self.get(client, "/api/cached")
+            rows = [json.loads(line) for line in (self.path.parent / "access.jsonl").read_text().splitlines()]
+            self.assertEqual(len(rows), 4)
+            self.assertEqual(rows[0]["client_ip"], "127.0.0.1")
+            self.assertEqual([r["reused"] for r in rows], [False, True, False, False])
+            self.assertEqual([r["cache_hit"] for r in rows], [False, False, False, True])
+
+    def test_admin_port_in_use(self):
+        with socket.socket() as admin:
+            admin.bind(("127.0.0.1", 0))
+            admin.listen()
+            admin_port = admin.getsockname()[1]
+            config = self.listen + f'[observability]\nlisten = "127.0.0.1:{admin_port}"\n' + self.site + self.proxy
+            self.check(config)
+            result = subprocess.run([BINARY, "run", "-c", self.path], capture_output=True, text=True, timeout=5)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertNotIn("listening on", result.stdout)
+
+    def test_log_queue_accounting(self):
+        with socket.socket() as admin:
+            admin.bind(("127.0.0.1", 0))
+            port = admin.getsockname()[1]
+        config = self.listen + self.log_config + f'queue_capacity = 1\nlisten = "127.0.0.1:{port}"\n'
+        with self.run_server(config + self.site + self.proxy):
+            client = self.client()
+            for _ in range(200):
+                self.get(client, "/unmatched", expected=404)
+            metrics = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+            self.addCleanup(metrics.close)
+            response = self.get(metrics, "/metrics")
+            line = next(s for s in response.splitlines() if s.startswith("paced_access_log_dropped_total "))
+            dropped = int(line.split()[1])
+            self.assertIn('paced_requests_total{site="localhost",status="4xx"} 200\n', response)
+        written = [json.loads(line) for line in self.log_path.read_text().splitlines()]
+        self.assertTrue(written)
+        self.assertEqual(len(written) + dropped, 200)
+
+    @unittest.skipUnless(os.name == "posix", "requires POSIX file size limits")
+    def test_log_write_failure(self):
+        import resource
+        with socket.socket() as admin:
+            admin.bind(("127.0.0.1", 0))
+            port = admin.getsockname()[1]
+        config = self.listen + self.log_config + f'listen = "127.0.0.1:{port}"\n'
+        self.check(config + self.site + self.proxy)
+
+        def deny_file_writes():
+            signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+            resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
+
+        with subprocess.Popen([BINARY, "run", "-c", self.path], stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, preexec_fn=deny_file_writes) as process:
+            try:
+                self.assertTrue(select.select([process.stdout], [], [], 5)[0])
+                self.assertIn(b"listening", process.stdout.readline())
+                client = self.client()
+                self.get(client, "/missing", expected=404)
+                metrics = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+                self.addCleanup(metrics.close)
+                deadline = time.monotonic() + 3
+                while "paced_access_log_write_failures_total 1\n" not in self.get(metrics, "/metrics"):
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(.02)
+                self.get(client, "/still-serving", expected=404)
+                process.terminate()
+                self.assertEqual(process.wait(timeout=5), 0)
+            finally:
+                if process.poll() is None:
+                    process.kill()
+
     def test_headers_and_cache(self):
         with origin() as a:
             config = self.listen + self.site + self.proxy.replace("9001", str(a.server_port))
@@ -221,7 +362,7 @@ class Paced(unittest.TestCase):
 
     def test_streaming(self):
         with origin() as a:
-            config = self.listen + self.site + self.proxy.replace("9001", str(a.server_port))
+            config = self.listen + self.log_config + self.site + self.proxy.replace("9001", str(a.server_port))
             with self.run_server(config):
                 client = self.client()
                 client.request("GET", "/api/events", headers={"Host": "localhost", "Accept": "text/event-stream"})
@@ -237,6 +378,8 @@ class Paced(unittest.TestCase):
                 self.assertTrue(a.started.wait(3), "origin did not receive the partial upload")
                 client.send(b"y")
                 self.assertEqual(client.getresponse().read(), b"x" * 65536 + b"y")
+        rows = [json.loads(line) for line in self.log_path.read_text().splitlines()]
+        self.assertEqual([r["status"] for r in rows], [200, 200])
 
     def test_limits(self):
         with origin() as a:
@@ -256,7 +399,7 @@ class Paced(unittest.TestCase):
 
     def test_websocket(self):
         with origin() as a:
-            config = self.listen + self.site + self.proxy.replace("9001", str(a.server_port))
+            config = self.listen + self.log_config + self.site + self.proxy.replace("9001", str(a.server_port))
             for limit, status in [(1, b"101"), (0, b"503")]:
                 with self.run_server(config + f"max_tunnels = {limit}"), \
                         socket.create_connection(("127.0.0.1", self.port), timeout=3) as sock, \
@@ -270,6 +413,8 @@ class Paced(unittest.TestCase):
                             pass
                         sock.sendall(b"\x81\x82\x01\x02\x03\x04ik")
                         self.assertEqual(stream.read(4), b"\x81\x02hi")
+        rows = [json.loads(line) for line in self.log_path.read_text().splitlines()]
+        self.assertEqual([r["status"] for r in rows], [101, 503])
 
     def test_sites_and_pool(self):
         with origin() as a, origin() as b:
@@ -375,7 +520,7 @@ upstreams = ["http://127.0.0.1:{port}", "http://127.0.0.1:{healthy.server_port}"
         with self.run_server(self.listen + self.site + files):
             self.assertEqual(self.get(self.client(), "/"), "OK")
         tls = '[tls]\ncertificate = "localhost.pem"\nkey = "localhost-key.pem"\n'
-        config = self.listen + tls + self.site + files
+        config = self.listen + self.log_config + tls + self.site + files
         if not TLS:
             self.check(config, "--tls=y")
             return
@@ -409,6 +554,13 @@ upstreams = ["http://127.0.0.1:{port}", "http://127.0.0.1:{healthy.server_port}"
                     result = subprocess.run(command, capture_output=True, text=True, timeout=10)
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertTrue(result.stdout.endswith(" /api/items?q=1 " + version), result.stdout)
+
+        rows = [json.loads(line) for line in self.log_path.read_text().splitlines()]
+        self.assertEqual(rows[0]["status"], 200)
+        if CURL:
+            versions = ["HTTP/2", "HTTP/3"] if HTTP3 else ["HTTP/2"]
+            self.assertEqual([r["protocol"] for r in rows if r["upstream"]], versions)
+            self.assertTrue(all(r["path"] in ("/", "/api/items") for r in rows))
 
     def test_tls_origin(self):
         if not TLS:

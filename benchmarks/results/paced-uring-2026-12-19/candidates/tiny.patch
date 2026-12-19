@@ -1,0 +1,4 @@
+--- a/src/runtime/poller_uring.cpp
++++ b/src/runtime/poller_uring.cpp
+@@ -625,0 +626 @@
++        if (operation.opcode == socket_opcode::send && operation.size <= 512 && operation.size < 64 * 1024) return false;

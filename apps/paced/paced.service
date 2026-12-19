@@ -16,6 +16,10 @@ NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
+# Enable for access_log = "/var/log/paced/access.jsonl".
+# LogsDirectory=paced
+# LogsDirectoryMode=0750
+UMask=0027
 LimitNOFILE=65536
 
 [Install]

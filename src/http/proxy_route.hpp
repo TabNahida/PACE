@@ -13,6 +13,17 @@ struct forwarded_head;
 
 namespace pace::http
 {
+namespace detail
+{
+struct proxy_observation
+{
+    virtual ~proxy_observation() = default;
+    virtual void selected(std::string_view prefix, std::size_t upstream) noexcept = 0;
+    bool reused = false;
+    bool cache_hit = false;
+};
+} // namespace detail
+
 inline bool wants_event_stream(const request& incoming)
 {
     return std::ranges::any_of(
