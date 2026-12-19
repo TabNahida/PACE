@@ -93,8 +93,8 @@ class Origin(http.server.BaseHTTPRequestHandler):
 
 
 @contextlib.contextmanager
-def origin(tls=False):
-    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Origin) as server:
+def origin(tls=False, handler=Origin):
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
         if tls:
             context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             context.load_cert_chain(CERTS / "localhost.pem", CERTS / "localhost-key.pem")
@@ -601,6 +601,51 @@ class Paced(unittest.TestCase):
                 client = self.client()
                 client.request("POST", "/api/upload", b"12345678", {"Host": "localhost"})
                 self.assertEqual(client.getresponse().read(), b"12345678")
+
+    def test_forwarded_fixed_body(self):
+        data = bytes(range(256)) * 768 + b"odd tail"
+
+        class Segmented(Origin):
+            def do_GET(self):
+                target = self.path.rsplit("/", 1)[1]
+                length = len(data) if target == "eof" else int(target)
+                self.send_response(200)
+                self.send_header("Content-Length", str(length))
+                self.send_header("X-Connection", str(self.client_address[1]))
+                self.end_headers()
+                if length > len(data):
+                    # A limit violation must be rejected from the header alone.
+                    return
+                if target == "eof":
+                    self.wfile.write(data[:65537])
+                    self.close_connection = True
+                    return
+                if length == 8192:
+                    time.sleep(.015)
+                for offset in range(0, length, 11329):
+                    self.wfile.write(data[offset:min(length, offset + 11329)])
+
+        for tls in ([False, True] if TLS else [False]):
+            with self.subTest(tls=tls), origin(tls=tls, handler=Segmented) as server:
+                config = self.listen + self.site + self.proxy.replace("9001", str(server.server_port))
+                config += f"max_response_bytes = {len(data)}\n"
+                if tls:
+                    shutil.copy(CERTS / "ca.pem", self.path.parent)
+                    config = config.replace("http:", "https:") + 'upstream_ca = "ca.pem"\n'
+                with self.run_server(config):
+                    client = self.client()
+                    ports = set()
+                    for size in (8192, 65536, len(data), 0, 8191, 65537, 16385, 64):
+                        client.request("GET", f"/api/{size}", headers={"Host": "localhost"})
+                        reply = client.getresponse()
+                        self.assertEqual(reply.status, 200)
+                        self.assertEqual(reply.getheader("Content-Length"), str(size))
+                        self.assertEqual(reply.read(), data[:size])
+                        ports.add(int(reply.getheader("X-Connection")))
+                    self.assertEqual(len(ports), 1)
+                    self.get(client, "/api/eof", expected=502)
+                with self.run_server(config):
+                    self.get(self.client(), f"/api/{len(data) + 1}", expected=502)
 
     def test_websocket(self):
         with origin() as a:

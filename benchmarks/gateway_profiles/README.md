@@ -102,3 +102,20 @@ The fixed-rate table measures cost and latency at a specified load. The TLS rows
 connection setup and certificate exchange. The slow-reader delay is part of the reported service
 time. The two file-cache implementations cache different objects. The minimal Pingora proxy has
 no static or response-cache implementation and appears only in forwarding profiles.
+
+## Isolating the HTTP/1 fixed-length read change
+
+To reproduce the [paired comparison](compare_forwarding.py), first build the HTTP/1.1 binaries
+as above. Build another copy with the same configuration and the pre-change `src/http1/http1.cpp`
+from `caecdc84`. Leave the other sources unchanged. Pass the old `paced` as `before`.
+The runner always uses the new `pace_http_gateway` origins and `pace_http_load` clients.
+Within each cell only the front end changes. Each executable runs six times for 30 seconds each,
+three times first and three times second. A repeat with the same command resumes after the last
+verified trial. Use `--preview` in a separate output directory for two short pairs.
+
+```sh
+bin=build/linux/arm64/release
+python3 benchmarks/gateway_profiles/compare_forwarding.py --bin "$bin" --baseline "$before" \
+  --output build/gateway-report
+python3 benchmarks/gateway_profiles/compare_forwarding.py --output build/gateway-report --check
+```

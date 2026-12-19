@@ -73,6 +73,29 @@ def synthetic_matrix():
 
 
 class GatewayReport(unittest.TestCase):
+    def test_response_comparison_requires_balanced_order_and_distinct_builds(self):
+        path = Path(__file__).resolve().parents[1] / "benchmarks/gateway_profiles/compare_forwarding.py"
+        module = importlib.util.spec_from_file_location("compare_forwarding", path)
+        paired = importlib.util.module_from_spec(module)
+        module.loader.exec_module(paired)
+        hashes = dict.fromkeys(("before", "after", "pace", "load", "runner", "comparison"), "a" * 64)
+        hashes["after"] = "b" * 64
+        data = dict(plan=dict(platform="Linux-test", seconds=30, repeats=6, sha256=hashes), trials=[])
+        for size, workers, connections, backend, index, variant in paired.sequence(6):
+            case = synthetic_case(("proxy_site", [backend], size, connections, [workers], 0), repeats=6)
+            data["trials"].append(case["trials"][index - 1] | dict(variant=variant))
+        self.assertEqual([r["variant"] for r in data["trials"][:4]], ["before", "after", "after", "before"])
+        self.assertIn("144 trials", paired.render(data))
+        with self.assertRaisesRegex(ValueError, "measurement settings"):
+            paired.render(data, preview=True)
+        hashes["after"] = hashes["before"]
+        with self.assertRaisesRegex(ValueError, "identical"):
+            paired.render(data)
+        hashes["after"] = "b" * 64
+        data["trials"][2]["variant"] = "before"
+        with self.assertRaisesRegex(ValueError, "out-of-order"):
+            paired.render(data)
+
     def test_table_and_chart_agree_and_preserve_trial_ranges(self):
         raw = synthetic_matrix()
         table, flagged = report.render(raw)
