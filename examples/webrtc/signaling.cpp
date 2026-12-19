@@ -371,6 +371,7 @@ task<void> exchange(pace::websocket::stream& ws, std::string address, field_test
                         {
                             rtc::turn_server config{server, "pace", "lab-only"};
                             allocation.emplace(co_await rtc::allocate_turn(std::move(fresh), std::move(config)));
+                            allocation->prefer_for_restart();
                             gathered = allocation->local();
                         }
                         else

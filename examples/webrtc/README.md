@@ -57,7 +57,7 @@ Adjust the local interface and binary path. With `PACE_WEBRTC_RESTART=1` the ori
 
 `--relay` blocks direct UDP between routers and requires PACE to allocate, renew and release a TURN relay. `--weak` adds 25 ms delay with 5 ms jitter, 1% loss and 5% reordering on each WAN egress. During channel reuse the browser confirms closure on the surviving stream before PACE reopens the ID.
 
-Use `--restart` in place of `--relay` to interrupt the old direct mapping when PACE starts its new TURN allocation. Both offer directions must migrate the existing channels to the relay. Add `--keep-direct` for the separate diagnostic where the old path remains available and a controlling browser can take longer to nominate a relay. See the [test report](../../tests/results/webrtc-1.3.0/README.md).
+Use `--restart` in place of `--relay` to interrupt the old direct mapping when PACE starts its new TURN allocation. Both offer directions must migrate the existing channels to the relay. Add `--keep-direct` to leave the old path available. For this relay-only restart the example calls `prefer_for_restart()` before building SDP so the browser can prioritize the new relay over the old server-reflexive candidate. Ordinary relay fallback keeps its lower preference. See the [test report](../../tests/results/webrtc-1.3.0/README.md).
 
 ## Delivery modes and timings
 

@@ -413,6 +413,17 @@ turn_allocation::turn_allocation(udp::socket socket, std::shared_ptr<detail::tur
 {
 }
 
+void turn_allocation::prefer_for_restart()
+{
+    if (!path_)
+    {
+        throw std::logic_error("TURN allocation is no longer active");
+    }
+    // A peer may keep its old writable pair during a restart. Use a type
+    // preference above srflx (100) but below prflx (110) and host (126).
+    local_.candidates.front().priority = (105u << 24) | 0x00ffffffu;
+}
+
 task<void> turn_allocation::release()
 {
     if (path_)

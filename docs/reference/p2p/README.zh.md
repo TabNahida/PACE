@@ -1,4 +1,4 @@
-<!-- source-hash: 25a1a6730410 -->
+<!-- source-hash: 690188feed1a -->
 # 点对点连接
 
 [English](README.md) · [参考](../README.zh.md)
@@ -56,6 +56,11 @@ PACE 会在下一个可发送时刻发起[触发式检查](https://www.rfc-edito
 控制方优先检查直连，选出一个有效候选对进行提名，被控方遵从提名。`ice_options` 默认给直连 500 ms 的优先时间，
 包括这段时间在内的检查总超时为 8 s。备用中继需要预先分配。分配失败时应用仍可选择发送直连描述。
 提名后会释放未用的中继。运行中换路需要重启 ICE。
+
+如果重启时要主动把仍可用的 srflx 路径换成中继，**先**调用 `allocation.prefer_for_restart()`，
+然后再复制或发送 `allocation.local()`。它把这次分配的中继[类型偏好值](https://www.rfc-editor.org/rfc/rfc8445.html#section-5.1.2.1)
+从 0 提高到 105，高于 srflx 的 100，低于 prflx 的 110 和 host 的 126。最终仍由控制方提名。
+用 `with_relay` 添加备用路径时保留默认值。重复调用的结果相同。对已经释放或移走的分配调用会抛出 `std::logic_error`。
 
 权限按 IP 生效，ICE 进一步锁定选定端口。`run()` 刷新所选中继的分配和权限。未使用的分配调用 `release()`，
 托管会话用 `shutdown()` 尝试主动删除。`run()` 失败或取消时也会尝试删除分配。

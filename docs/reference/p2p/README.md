@@ -66,6 +66,13 @@ The backup is allocated up front. Its failure at allocation time is visible to t
 signal the direct description. After nomination an unused allocation is released. Switching a live path
 requires a restart.
 
+If a restart deliberately replaces a working server-reflexive path with a relay, call
+`allocation.prefer_for_restart()` **before** copying or signaling `allocation.local()`. It changes that
+relay's [type preference](https://www.rfc-editor.org/rfc/rfc8445.html#section-5.1.2.1) from 0 to 105,
+above server-reflexive (100) and below peer-reflexive (110) and host (126). The controlling agent
+still chooses the pair. Leave the default for a backup used with `with_relay`. Calling the method
+again has no effect. A released or moved-from allocation throws `std::logic_error`.
+
 Permissions are IP-scoped. ICE pins the selected port. `run()` refreshes the selected allocation and permission.
 Use `release()` for an unused allocation and `shutdown()` on a managed session for best-effort deletion.
 If `run()` fails or is cancelled, it also attempts to delete the allocation. A rejected `restart()`

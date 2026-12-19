@@ -117,6 +117,10 @@ public:
         return local_;
     }
 
+    /// Before signaling a relay-only ICE restart, prefer the replacement
+    /// candidate over an existing server-reflexive path. Idempotent.
+    void prefer_for_restart();
+
     [[nodiscard]] task<void> release();
 
 private:

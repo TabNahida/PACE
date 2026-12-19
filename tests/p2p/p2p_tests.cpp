@@ -630,7 +630,12 @@ TEST_CASE("TURN allocation ignores unsigned and forged replies, retries a stale 
                     auto allocation = co_await std::move(start);
                     const auto& c = allocation.local().candidates.at(0);
                     require(c.type == "relay" && c.address == "192.0.2.7" && c.port == 4567, "only relay address");
+                    require(c.priority == 0x00ffffffu, "relay defaults to lowest preference");
+                    allocation.prefer_for_restart();
+                    allocation.prefer_for_restart();
+                    require(c.priority == 0x69ffffffu && c.type == "relay", "explicit restart preference");
                     co_await allocation.release();
+                    CHECK_THROWS_AS(allocation.prefer_for_restart(), std::logic_error);
                     auto msg = co_await pace::with_deadline(pace::deadline::after(1s), server.receive_from(buffer));
                     auto req = pace::as_string_view(std::span(buffer).first(msg.size));
                     require(
