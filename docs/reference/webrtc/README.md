@@ -79,6 +79,12 @@ their type. Closure is `std::nullopt` after draining. Check `max_send_size()` be
 `stats()` returns `sctp_stats` with DATA counts, retransmissions, queue sizes, open channels, negotiated
 partial reliability, abandoned messages and FORWARD TSN counts in each direction.
 
+The association buffers up to 512 KiB of outbound DATA across at most 1,024 chunks.
+The receive window starts at 512 KiB and accounts for queued messages. When the peer runs out of
+space, [window probes](https://www.rfc-editor.org/rfc/rfc9260.html#section-6.1) back off to at most 60 s.
+A peer that keeps acknowledging probes can pause reads without triggering a disconnect. Delivery
+limits still apply. Bound sends with a deadline if waiting indefinitely is unacceptable.
+
 ## Errors, threads and lifetime
 
 Use a single owning context. Keep inputs alive while awaiting sends. Keep each borrowed transport at a

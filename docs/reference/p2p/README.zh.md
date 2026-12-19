@@ -1,4 +1,4 @@
-<!-- source-hash: 55dfb458a656 -->
+<!-- source-hash: a9a4bf6aa893 -->
 # 点对点连接
 
 [English](README.md) · [参考](../README.zh.md)
@@ -53,7 +53,10 @@
 提名后会释放未用的中继。运行中换路需要重启 ICE。
 
 权限按 IP 生效，ICE 进一步锁定选定端口。`run()` 刷新所选中继的分配和权限。未使用的分配调用 `release()`，
-托管会话用 `shutdown()` 尝试主动删除。`close()` 立即关闭。本版通过 UDP 使用外部 TURN 服务的 Send 和 Data 指示，
+托管会话用 `shutdown()` 尝试主动删除。`run()` 失败或取消时也会尝试删除分配。
+`restart()` 拒绝切换时仍会接管传入的新会话，并在同一上下文上释放其新中继，原路径继续工作。
+每次删除只尝试发送一次，限时 250 毫秒。删除报文丢失时由服务端到期回收。
+`close()` 立即关闭。本版通过 UDP 使用外部 TURN 服务的 Send 和 Data 指示，
 尚未实现经 TCP 或 TLS 连接 TURN 服务、IPv6 中继或 TCP 中继分配。
 
 ### TCP 直连

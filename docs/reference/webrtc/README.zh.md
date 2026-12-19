@@ -1,4 +1,4 @@
-<!-- source-hash: e604a5ec4496 -->
+<!-- source-hash: 9cf93f289bc0 -->
 # WebRTC 数据通道
 
 [English](README.md) · [参考](../README.zh.md)
@@ -72,6 +72,11 @@ DTLS 客户端打开偶数流，服务端打开奇数流。该选择取决于 DT
 `channel_message`，内含 `std::string` 或 `std::vector<std::byte>`。空消息保留类型。关闭并排空后返回
 `std::nullopt`。入队前可查询 `max_send_size()`。`stats()` 返回 `sctp_stats`，包含 DATA 收发数、重传数、
 队列字节数、已打开通道数、是否协商部分可靠传输、已放弃的消息数和双向 FORWARD TSN 计数。
+
+每个关联最多缓冲 512 KiB 待发送 DATA，最多 1024 个分片。接收窗口初始为 512 KiB，
+已排队的消息也会占用窗口。对端窗口不足时，[窗口探测](https://www.rfc-editor.org/rfc/rfc9260.html#section-6.1)
+间隔逐步延长到最多 60 秒。对端继续确认探测时，暂停读取不会触发断线，消息的传输限制仍然生效。
+若发送不能一直等待，请设置截止时间。
 
 ## 错误、线程与生命周期
 

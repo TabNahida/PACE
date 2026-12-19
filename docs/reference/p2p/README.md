@@ -62,6 +62,9 @@ requires a restart.
 
 Permissions are IP-scoped. ICE pins the selected port. `run()` refreshes the selected allocation and permission.
 Use `release()` for an unused allocation and `shutdown()` on a managed session for best-effort deletion.
+If `run()` fails or is cancelled, it also attempts to delete the allocation. A rejected `restart()`
+consumes the replacement and releases its fresh relay on the same context. The previous path stays active.
+Each deletion attempts one send with a 250 ms deadline. A lost packet leaves cleanup to server expiry.
 `close()` closes immediately. This version uses Send and Data indications over UDP and an external TURN
 server. TURN over TCP or TLS, IPv6 relay and TCP relay allocations are outside this implementation.
 

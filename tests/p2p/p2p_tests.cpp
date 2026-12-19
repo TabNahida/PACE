@@ -700,14 +700,17 @@ enum class attempt
     fallback,
     invalid,
     timeout,
-    cancel
+    cancel,
+    cancel_session,
+    reject_restart
 };
 
 pace::task<void> check_automatic(ice_role role, attempt mode)
 {
     auto& io = pace::this_context();
     relay_fixture relay(role);
-    const bool fallback = mode == attempt::fallback;
+    const bool fallback =
+        mode == attempt::fallback || mode == attempt::cancel_session || mode == attempt::reject_restart;
     socket direct(io, {"127.0.0.1", 0}), reserved(io, {"127.0.0.1", 0}), peer(io, {"127.0.0.1", 0});
     auto local = co_await gather(direct);
     auto remote = co_await gather(peer);
@@ -781,7 +784,36 @@ pace::task<void> check_automatic(ice_role role, attempt mode)
                 require(std::chrono::steady_clock::now() - start >= options.relay_delay, "direct first");
                 co_await session.send(pace::as_bytes("relayed"));
             }
-            co_await session.shutdown();
+            if (mode == attempt::cancel_session)
+            {
+                try
+                {
+                    co_await pace::with_deadline(pace::deadline::after(40ms), session.run());
+                    require(false, "session should have timed out");
+                }
+                catch (const std::system_error& error)
+                {
+                    require(error.code() == std::errc::timed_out && !session.writable(), "session cancellation");
+                }
+            }
+            else if (mode == attempt::reject_restart)
+            {
+                socket x(io, {"127.0.0.1", 0}), y(io, {"127.0.0.1", 0});
+                auto a = co_await gather(x);
+                auto b = co_await gather(y);
+                a.ice.password = local.ice.password;
+                auto start_old = group.spawn(open_udp(std::move(x), a, b, role, 1500ms));
+                auto other = co_await open_udp(std::move(y), b, a, ice_role::controlled, 1500ms);
+                auto old = co_await std::move(start_old);
+                CHECK_THROWS_AS(co_await old.restart(std::move(session)), std::invalid_argument);
+                require(old.writable() && old.matches_generation(a.ice, b.ice), "previous session still active");
+                co_await old.shutdown();
+                co_await other.shutdown();
+            }
+            else
+            {
+                co_await session.shutdown();
+            }
             co_await std::move(server);
         }
     );
@@ -807,6 +839,18 @@ TEST_CASE("automatic ICE falls back to the allocated relay under both nomination
 {
     pace::run(check_automatic(ice_role::controlling, attempt::fallback));
     pace::run(check_automatic(ice_role::controlled, attempt::fallback));
+}
+
+TEST_CASE("TURN releases a nominated allocation after session cancellation or rejected restart")
+{
+    SUBCASE("session cancellation")
+    {
+        pace::run(check_automatic(ice_role::controlled, attempt::cancel_session));
+    }
+    SUBCASE("reused ICE credentials")
+    {
+        pace::run(check_automatic(ice_role::controlling, attempt::reject_restart));
+    }
 }
 
 TEST_CASE("TURN allocation observes the total deadline on a silent server")

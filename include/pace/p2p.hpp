@@ -230,7 +230,8 @@ public:
     ~udp_session();
 
     /// Spawn once in the application's task group. Handles both incoming
-    /// packets and consent timers. On failure or cancellation the session closes.
+    /// packets and consent timers. On failure or cancellation the session
+    /// attempts bounded TURN deletion before closing.
     /// Do not move/destroy the session until all operations have unwound.
     [[nodiscard]] task<void> run();
     /// Borrows the buffer. Checks consent again at actual send time.
@@ -245,6 +246,8 @@ public:
     [[nodiscard]] bool writable() const noexcept;
     /// Install a fresh nominated session on this context. Keep run(), DTLS and
     /// SCTP alive. Both peers must rotate both credentials. Reacquire pair() after.
+    /// Consumes next even on rejection. A rejected fresh relay on the owning
+    /// context is released without changing the current path.
     [[nodiscard]] task<void> restart(udp_session next);
     /// Send a best-effort TURN deletion before closing. close() alone is immediate.
     [[nodiscard]] task<void> shutdown();

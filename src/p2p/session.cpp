@@ -5,6 +5,7 @@
 #include "p2p/turn.hpp"
 
 #include <array>
+#include <exception>
 #include <system_error>
 #include <utility>
 
@@ -235,20 +236,32 @@ bool udp_session::writable() const noexcept
 
 task<void> udp_session::restart(udp_session next)
 {
-    if (!state_ || state_->closed || !next.writable() || next.state_->started)
+    const bool ready = state_ && !state_->closed && next.writable() && !next.state_->started;
+    if (ready)
+    {
+        auto old = state_->active;
+        const auto& fresh = *next.state_->active;
+        if (&old->socket.context() == &fresh.socket.context() && old->pair.role == fresh.pair.role
+            && old->local.ufrag != fresh.local.ufrag && old->remote.ufrag != fresh.remote.ufrag
+            && old->local.password != fresh.local.password && old->remote.password != fresh.remote.password)
+        {
+            state_->active = std::move(next.state_->active);
+            co_await shield(old->retire());
+            co_return;
+        }
+    }
+    // The caller has transferred ownership and cannot release the rejected
+    // allocation. Clean up a fresh replacement on its owning context only.
+    if (next.state_ && !next.state_->closed && !next.state_->started
+        && &next.state_->active->socket.context() == &this_context())
+    {
+        co_await shield(next.shutdown());
+    }
+    if (!ready)
     {
         throw std::logic_error("restart requires a fresh nominated session");
     }
-    auto old = state_->active;
-    const auto& fresh = *next.state_->active;
-    if (&old->socket.context() != &fresh.socket.context() || old->pair.role != fresh.pair.role
-        || old->local.ufrag == fresh.local.ufrag || old->remote.ufrag == fresh.remote.ufrag
-        || old->local.password == fresh.local.password || old->remote.password == fresh.remote.password)
-    {
-        throw std::invalid_argument("incompatible ICE restart");
-    }
-    state_->active = std::move(next.state_->active);
-    co_await old->retire();
+    throw std::invalid_argument("incompatible ICE restart");
 }
 
 task<void> udp_session::shutdown()
@@ -279,6 +292,7 @@ task<void> udp_session::run()
         throw std::logic_error("UDP session already running");
     }
     const auto parent = co_await this_task::cancellation();
+    std::exception_ptr failure;
     try
     {
         while (!state_->closed)
@@ -304,13 +318,18 @@ task<void> udp_session::run()
         {
             co_return;
         }
-        close();
-        throw;
+        failure = std::current_exception();
     }
     catch (...)
     {
-        close();
-        throw;
+        failure = std::current_exception();
+    }
+    if (failure)
+    {
+        // Use the allocation's bounded deletion attempt even if the pump
+        // lost consent or its parent cancelled. Preserve the original error.
+        co_await shield(shutdown());
+        std::rethrow_exception(failure);
     }
     close();
 }
