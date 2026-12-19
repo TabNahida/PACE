@@ -1299,6 +1299,43 @@ std::string_view encode_request(
     return {};
 }
 
+// A split, fixed-length proxy response already owns its destination. Read into
+// it instead of retaining a second body-sized string on the pooled connection.
+// An origin that sends just a header gets only the usual 8 KiB read window.
+template <class Transport>
+task<void> read_forwarded_body(
+    Transport& stream,
+    const received_head& head,
+    std::string& pending,
+    std::size_t length,
+    std::string& body
+)
+{
+    constexpr std::size_t block = 64 * 1024;
+    auto offset = head.bytes.size() - head.size;
+    const auto first = offset ? block : std::size_t{8192};
+    auto end = offset + std::min(first, length - offset);
+    http::response_body_buffer::acquire(body, length);
+    body.reserve(end);
+    body.assign(head.bytes.substr(head.size));
+    head.consume(pending, offset); // Release any borrowed TLS view before the next read.
+    while (offset < length)
+    {
+        body.resize(end);
+        while (offset < end)
+        {
+            const auto count = co_await stream.read_some(pace::as_writable_bytes(std::span(body).subspan(offset)));
+            if (!count)
+            {
+                throw parse_failure{400};
+            }
+            offset += count;
+        }
+        // Bound growth by actual progress, even for a very large Content-Length.
+        end += std::min(block, length - end);
+    }
+}
+
 template <class Transport>
 task<void> read_close_delimited_body(Transport& stream, std::string& pending, std::size_t maximum, std::string& body)
 {
@@ -1436,20 +1473,24 @@ task<void> read_response(
             }
             co_return;
         }
+        if (frame.length && *frame.length > bounds.max_body_bytes)
+        {
+            throw parse_failure{413};
+        }
         if (frame.length && *frame.length <= received->bytes.size() - received->size)
         {
             // Both arrived in one read. Copy directly from behind the head, then consume them
             // together so the body is never slid through pending. Preserve any surplus.
-            if (*frame.length > bounds.max_body_bytes)
-            {
-                throw parse_failure{413};
-            }
             if (forwarding)
             {
                 http::response_body_buffer::acquire(result.body, *frame.length);
             }
             result.body.assign(received->bytes.substr(received->size, *frame.length));
             received->consume(pending, *frame.length);
+        }
+        else if (forwarding && frame.length)
+        {
+            co_await read_forwarded_body(stream, *received, pending, *frame.length, result.body);
         }
         else
         {
