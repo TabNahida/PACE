@@ -93,19 +93,27 @@ inline destination parse_url(std::string_view url)
         result.port = static_cast<std::uint16_t>(parsed);
     }
     result.host = host;
-    try
+    // Host dispatch parses an authority on every request. Only a bracketed literal or a
+    // digits-and-dots host needs numeric parsing. Never fall back to DNS for either.
+    if (bracketed || host.find_first_not_of("0123456789.") == std::string_view::npos)
     {
-        const auto address = net::parse_socket_address(result.host, result.port);
-        if (bracketed != (address.family() == address_family::ipv6))
+        try
         {
-            throw std::invalid_argument("IPv6 URL hosts require brackets");
+            (void)net::parse_socket_address(
+                result.host,
+                result.port,
+                bracketed ? address_family::ipv6 : address_family::ipv4
+            );
+        }
+        catch (const std::invalid_argument&)
+        {
+            throw std::invalid_argument("invalid URL host");
         }
         result.numeric = true;
     }
-    catch (const std::invalid_argument&)
+    else
     {
-        if (bracketed || host.empty() || host.size() > 253
-            || host.find_first_not_of("0123456789.") == std::string_view::npos)
+        if (host.size() > 253)
         {
             throw std::invalid_argument("invalid URL host");
         }

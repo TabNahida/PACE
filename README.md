@@ -91,6 +91,8 @@ multi-protocol server: this listener speaks HTTP/1.1, and also HTTP/2 without TL
 on the calling thread and stops gracefully on Ctrl+C. Both programs need only the package's default modules.
 [Write them step by step →](docs/tutorial/02-http-client.md)
 
+To deploy a reverse proxy or serve a directory from TOML, build the optional [paced server](apps/paced/README.md) with `--paced=y`.
+
 ## Modules
 
 Enable only what you use. Every module has its own umbrella header and is a config of the `pace` package, the

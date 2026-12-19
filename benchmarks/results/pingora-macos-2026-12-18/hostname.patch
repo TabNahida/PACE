@@ -1,0 +1,24 @@
+--- a/pace/src/http/url.hpp
++++ b/pace/src/http/url.hpp
+@@ -93,7 +93,7 @@
+         result.port = static_cast<std::uint16_t>(parsed);
+     }
+     result.host = host;
+-    try
++    if (bracketed || host.find_first_not_of("0123456789.") == std::string_view::npos)
+     {
+         const auto address = net::parse_socket_address(result.host, result.port);
+         if (bracketed != (address.family() == address_family::ipv6))
+@@ -102,10 +102,9 @@
+         }
+         result.numeric = true;
+     }
+-    catch (const std::invalid_argument&)
++    else
+     {
+-        if (bracketed || host.empty() || host.size() > 253
+-            || host.find_first_not_of("0123456789.") == std::string_view::npos)
++        if (host.empty() || host.size() > 253)
+         {
+             throw std::invalid_argument("invalid URL host");
+         }

@@ -1,4 +1,4 @@
-<!-- source-hash: 2a2f52443c1a -->
+<!-- source-hash: b09645242069 -->
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/banner-dark.svg">
@@ -89,6 +89,8 @@ int main()
 这个监听器使用 HTTP/1.1，包启用 `http2` 时还支持不加密的 HTTP/2（h2c）。`listen_tls` 可以添加支持 HTTP/2 的 TLS
 监听器，启用 `http3` 后还会在同一端口号上提供 HTTP/3。`run` 在调用线程上提供服务，按 Ctrl+C 时平滑停止。
 两个程序都只用到包的默认模块。[一步步写出这两个程序 →](docs/tutorial/02-http-client.zh.md)
+
+使用 `--paced=y` 构建可选的 [paced 服务端](apps/paced/README.zh.md)，即可用 TOML 配置反向代理和静态目录。
 
 ## 模块
 

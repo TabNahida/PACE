@@ -28,5 +28,5 @@ add_includedirs("src")
 -- Library targets, one per module.
 includes("xmake/targets.lua")
 -- Everything else keeps its options and dependencies in its own file.
-includes("xmake/modules.lua", "xmake/tests.lua", "xmake/examples.lua", "xmake/benchmarks.lua", "xmake/fuzz.lua",
-         "xmake/checks.lua")
+includes("xmake/paced.lua", "xmake/modules.lua", "xmake/tests.lua", "xmake/examples.lua", "xmake/benchmarks.lua",
+         "xmake/fuzz.lua", "xmake/checks.lua")

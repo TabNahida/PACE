@@ -1,0 +1,30 @@
+--- a/run.py
++++ b/run.py
+@@ -50,9 +50,9 @@
+             stack.enter_context(server([PACE, "origin", origin, "1", "-", "0", BODY], origin))
+             origins.append(origin)
+         listen = port()
+-        if name in ("pace", "site"):
++        if name == "pace":
+             urls = ",".join(f"http://127.0.0.1:{p}" for p in origins)
+-            stack.enter_context(server([PACE, "site" if name == "site" else "proxy", listen, "1", urls, "0", BODY], listen))
++            stack.enter_context(server([PACE, "proxy", listen, "1", urls, "0", BODY], listen))
+         elif name == "pingora":
+             stack.enter_context(server([PINGORA, listen, *origins], listen))
+         else:
+@@ -75,11 +75,11 @@
+                 sha256={Path(f).name: hashlib.sha256(Path(f).read_bytes()).hexdigest()
+                         for f in [PACE, PINGORA, LOAD, "Cargo.lock", "src/main.rs", "run.py", "http_load.cpp"]},
+                 warmup_per_connection=200, trials=[])
+-    for i in range(1 if smoke else 8):
+-        order = ["pace", "pingora", "site", "direct"]
+-        if i >= 4:
++    for i in range(1 if smoke else 6):
++        order = ["pace", "pingora"]
++        if i % 2:
+             order.reverse()
+-        order = order[i % 4:] + order[:i % 4]
++        order.insert(i % 3, "direct")
+         for name in order:
+             record = trial(name, 100 if smoke else 5000)
+             print(name, record["requests_per_second"], record["p99_us"], flush=True)

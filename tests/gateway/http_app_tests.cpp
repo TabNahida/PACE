@@ -1,6 +1,8 @@
 #include <pace/pace.hpp>
 #include <pace/runtime/operation.hpp>
 #include <pace/runtime/task_group.hpp>
+#include "http/host_pattern.hpp"
+#include "http/url.hpp"
 #include "support/pace_test.hpp"
 
 #include <algorithm>
@@ -317,11 +319,59 @@ TEST_CASE("app wildcard fixed-port conflict releases the other family")
     );
 }
 
+TEST_CASE("HTTP authorities distinguish DNS labels from numeric literals without DNS fallback")
+{
+    for (const auto* name : {"localhost", "1api.example", "127.0.0.1.example", "1.2.a.", "xn--bcher-kva.example"})
+    {
+        CAPTURE(name);
+        const auto url = h::http_url::parse_url(std::string("https://") + name + ":8443/a?q=1");
+        CHECK_FALSE(url.numeric);
+        CHECK(url.host == name);
+        CHECK(url.port == 8443);
+        CHECK(url.target == "/a?q=1");
+    }
+    const auto dns = h::parse_authority("123.Example.:80");
+    CHECK(dns.name == "123.example");
+    CHECK(dns.port == 80);
+    CHECK_FALSE(dns.numeric);
+    const auto v4 = h::parse_authority("192.0.2.1:8080");
+    CHECK(v4.numeric);
+    CHECK(v4.name == "192.0.2.1");
+    CHECK(v4.port == 8080);
+    const auto v6 = h::parse_authority("[2001:db8:0:0:0:0:0:1]:443");
+    CHECK(v6.numeric);
+    CHECK(v6.name == "2001:db8::1");
+    CHECK(v6.port == 443);
+    for (const auto* invalid :
+         {":80",
+          ".",
+          "123",
+          "127.0.0.999",
+          "127.0.0.1.",
+          "[]",
+          "[127.0.0.1]",
+          "[example.org]",
+          "[fe80::1%eth0]",
+          "::1",
+          "a..example",
+          "-a.test",
+          "a-.test",
+          "a_b.test",
+          "a.test:0",
+          "a.test:65536"})
+    {
+        CAPTURE(invalid);
+        CHECK_THROWS_AS((void)h::parse_authority(invalid), std::invalid_argument);
+    }
+    CHECK_THROWS_AS((void)h::parse_authority(std::string(64, 'a') + ".test"), std::invalid_argument);
+}
+
 TEST_CASE("http::app serves HTTP/1.1 and h2c on a cleartext listener and selects sites by Host")
 {
     h::app app;
     app.get("/", [] { return h::text("default"); });
     app.site({"a.example"}).get("/", [] { return h::text("a"); });
+    app.site({"123.example", "127.0.0.1", "[2001:db8::1]"}).get("/", [] { return h::text("numeric"); });
     app.site({"*.b.example", "B2.Example."}).get("/", [] { return h::text("b"); });
     app.listen({"127.0.0.1", 0});
     require(app.site({"c.example"}).names() == std::vector<std::string>{"c.example"}, "normalized name");
@@ -331,6 +381,10 @@ TEST_CASE("http::app serves HTTP/1.1 and h2c on a cleartext listener and selects
         {
             h1::connection client(co_await tcp::connect(bound[0]));
             require((co_await client.request(get("a.example"))).body == "a", "exact host");
+            for (const auto* host : {"123.EXAMPLE.:8080", "127.0.0.1", "[2001:db8::1]:8080"})
+            {
+                require((co_await client.request(get(host))).body == "numeric", "numeric and digit-leading sites");
+            }
             require((co_await client.request(get("A.EXAMPLE:8080"))).body == "a", "case and port ignored");
             require((co_await client.request(get("x.y.b.example"))).body == "b", "wildcard host");
             require((co_await client.request(get("b2.example"))).body == "b", "second host name");

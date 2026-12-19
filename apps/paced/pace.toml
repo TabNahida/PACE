@@ -1,0 +1,11 @@
+listen = "127.0.0.1:8080"
+workers = 1
+
+[[site]]
+hosts = ["localhost"]
+
+[[site.proxy]]
+prefix = "/api"
+strip_prefix = false
+upstreams = ["http://127.0.0.1:9001", "http://127.0.0.1:9002"]
+balance = "round_robin"

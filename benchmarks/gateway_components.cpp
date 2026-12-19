@@ -1,6 +1,7 @@
 #include <pace/gateway/services.hpp>
 #include <pace/runtime/run.hpp>
 #include "gateway/content_hash.hpp"
+#include "http/host_pattern.hpp"
 
 #include <barrier>
 #include <chrono>
@@ -17,12 +18,14 @@ int main(int argc, char** argv)
     {
         if (argc != 4)
         {
-            throw std::invalid_argument("usage: pace_gateway_components shared|local|fnv|xxh WORKERS ITERATIONS");
+            throw std::invalid_argument(
+                "usage: pace_gateway_components shared|local|fnv|xxh|authority WORKERS ITERATIONS"
+            );
         }
         const std::string mode = argv[1];
         const auto workers = std::stoul(argv[2]), iterations = std::stoul(argv[3]);
         if (!workers || workers > 64 || !iterations || iterations > 10000000
-            || (mode != "shared" && mode != "local" && mode != "fnv" && mode != "xxh"))
+            || (mode != "shared" && mode != "local" && mode != "fnv" && mode != "xxh" && mode != "authority"))
         {
             throw std::invalid_argument("invalid workload");
         }
@@ -59,7 +62,16 @@ int main(int argc, char** argv)
                             start.arrive_and_wait();
                             for (std::size_t i = 0; i < iterations; ++i)
                             {
-                                if (mode == "shared" || mode == "local")
+                                if (mode == "authority")
+                                {
+                                    const auto host = pace::http::parse_authority("Api.Example.:8080");
+                                    if (host.numeric || host.name != "api.example" || host.port != 8080)
+                                    {
+                                        ++results[n].failures;
+                                    }
+                                    results[n].checksum += host.name.size();
+                                }
+                                else if (mode == "shared" || mode == "local")
                                 {
                                     std::optional<pace::http::response> value;
                                     if (mode == "local")

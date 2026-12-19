@@ -50,9 +50,12 @@ jobs:
         with:
           python-version: '3.13'
       - name: Configure supported protocols and tutorials for the explicit target architecture
-        run: xmake f -c -m release --resource_profile=${{ matrix.profile || 'throughput' }} --uring=${{ matrix.uring || 'n' }} -a ${{ matrix.arch }} --toolchain=${{ matrix.toolchain }} -o build/ci --cxxstandard=${{ matrix.standard }} --http1=y --websocket=y --tls=y --dns=y --proxy=y --http2=y --quic=y --http3=y --benchmarks=${{ matrix.smoke }} --components=${{ matrix.smoke }} --scaling=${{ matrix.smoke }} --profiling=n --sanitizers=n --examples=y --tests=y -y
+        run: xmake f -c -m release --resource_profile=${{ matrix.profile || 'throughput' }} --uring=${{ matrix.uring || 'n' }} -a ${{ matrix.arch }} --toolchain=${{ matrix.toolchain }} -o build/ci --cxxstandard=${{ matrix.standard }} --paced=${{ matrix.id == 'linux-x86_64-gcc' && 'y' || 'n' }} --http1=y --websocket=y --tls=y --dns=y --proxy=y --http2=y --quic=y --http3=y --benchmarks=${{ matrix.smoke }} --components=${{ matrix.smoke }} --scaling=${{ matrix.smoke }} --profiling=n --sanitizers=n --examples=y --tests=y -y
       - name: Build
         run: xmake -y
+      - name: Check paced configuration and loopback proxying
+        if: matrix.id == 'linux-x86_64-gcc'
+        run: python tests/gateway/paced.py build/ci/linux/x86_64/release/paced --tls
       - name: Verify executable architecture (including 32-bit and ARM Windows)
         run: python scripts/ci_portability.py --build-dir build/ci --target ${{ matrix.arch }} --mode native --metadata-only --output ci-results/architecture.json
       - name: Isolate OpenSSL crypto, BIO, TLS versions and key exchange on Windows ARM64

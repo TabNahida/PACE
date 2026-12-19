@@ -1101,7 +1101,10 @@ std::shared_ptr<app_instance> detail::app_state::start(
 #endif
         for (const auto& name : current.names_)
         {
-            table->hosts.push_back({host_pattern::parse(name), index});
+            // normalize_names already validated the pattern and removed IPv6 brackets.
+            // A canonical address such as ::1 is no longer an HTTP authority.
+            const bool wildcard = name.starts_with("*.");
+            table->hosts.push_back({{wildcard ? name.substr(2) : name, std::nullopt, wildcard}, index});
         }
     }
     self->table = table;
