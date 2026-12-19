@@ -2,7 +2,9 @@
 import gzip
 import importlib.util
 import json
+import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 
@@ -73,6 +75,33 @@ def synthetic_matrix(focused=False):
 
 
 class GatewayReport(unittest.TestCase):
+    @unittest.skipUnless(os.name == "posix", "the Linux launcher uses a POSIX shell")
+    def test_launcher_keeps_quick_and_extended_runs_opt_in(self):
+        script = report.ROOT / "benchmarks/run_paced_matrix.sh"
+        # Capture the launcher's arguments without starting servers or load generators.
+        trace = r'python3() { printf "%s\n" "$@" END; }; file=$1; shift; . "$file"'
+
+        def jobs(*scope):
+            with tempfile.TemporaryDirectory() as work:
+                result = subprocess.check_output(
+                    ["sh", "-c", trace, "sh", script, "bin", "results", *scope], cwd=work, text=True)
+            output = []
+            for chunk in result.split("END\n")[:-1]:
+                tokens = chunk.splitlines()
+                args = {k: v for k, v in zip(tokens, tokens[1:]) if k.startswith("--")}
+                output.append((Path(args["--output"]).stem, args["--backends"], args.get("--workers", "1,4"),
+                               args["--connections"], args["--bytes"], args["--seconds"], args["--repeats"]))
+            return output
+
+        self.assertEqual(jobs("--quick"), [("quick", ",".join(report.FOCUSED), "4", "32", "4096", "5", "3")])
+        for scope, focused in [((), True), (("--focused",), True), (("--full",), False)]:
+            expected = []
+            for name, (_, peers, size, connections, workers, _) in [*report.preflight(focused), *report.cases(focused)]:
+                duration = ("3", "1") if name.startswith("headroom") else ("30", "5")
+                expected.append((name, ",".join(peers), ",".join(map(str, workers)),
+                                 str(connections), str(size), *duration))
+            self.assertEqual(jobs(*scope), expected)
+
     def test_focused_cases_do_not_silently_mix_with_full_runs(self):
         raw = synthetic_matrix(True)
         table, reviews = report.render(raw, True)

@@ -6,9 +6,10 @@ bin=${1:?pass the release bin directory}
 out=${2:?pass a results directory}
 scope=${3:---focused}
 case "$scope" in
+    --quick) sizes="" ;;
     --focused) sizes="4096 65536" ;;
     --full) sizes="4096 64 65536" ;;
-    *) echo "expected --focused or --full" >&2; exit 2 ;;
+    *) echo "expected --quick, --focused or --full" >&2; exit 2 ;;
 esac
 mkdir -p "$out"
 measure() {
@@ -26,6 +27,14 @@ measure() {
         --detailed --seconds 30 --warmup 200 --repeats 5 --resume \
         --scenarios "$scenario" --backends "$peers" "$@"
 }
+
+# A short local comparison. Keep it separate from the 30-second reports.
+if [ "$scope" = --quick ]; then
+    measure proxy_site --backends paced-epoll,paced-io_uring,nginx,pingora \
+        --bytes 4096 --connections 32 --workers 4 --seconds 5 --repeats 3 \
+        --output "$out/quick.json"
+    exit 0
+fi
 
 # Short controls to check client and origin CPU headroom before the long trials.
 for bytes in $sizes; do

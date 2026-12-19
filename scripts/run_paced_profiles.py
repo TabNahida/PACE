@@ -268,7 +268,7 @@ def sequence(names, workers, repeats, local):
                     yield name, backend, count, index + 1
 
 
-def main():
+def arguments(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--paced", type=Path, required=True, help="Build with TLS, HTTP/2 and Linux io_uring")
     parser.add_argument("--traffic", type=Path, required=True)
@@ -278,12 +278,12 @@ def main():
                         help="Use cargo build --locked --release --features tls for the HTTPS profiles")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--profiles", nargs="+", default=list(PROFILES), choices=PROFILES)
-    parser.add_argument("--workers", type=int, choices=(1, 4), nargs="+", default=[1, 4])
-    parser.add_argument("--seconds", type=int, default=30)
-    parser.add_argument("--repeats", type=int, default=5)
+    parser.add_argument("--workers", type=int, choices=(1, 4), nargs="+", default=[4])
+    parser.add_argument("--seconds", type=int, default=20)
+    parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--local", action="store_true", help="Functional smoke test with only paced and no affinity")
     parser.add_argument("--resume", action="store_true")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.repeats < 1 or args.seconds < 1 or args.seconds > 45:
         parser.error("require positive repeats and 1 to 45 seconds per run")
     if len(set(args.profiles)) != len(args.profiles) or len(set(args.workers)) != len(args.workers):
@@ -292,6 +292,11 @@ def main():
         parser.error("use a Linux guest with CPUs 0 to 11 or --local")
     if not args.local and "persistent" in args.profiles and args.seconds % 10:
         parser.error("persistent connections require a duration divisible by ten")
+    return args
+
+
+def main():
+    args = arguments()
     binaries = ["paced", "traffic"]
     if not args.local:
         binaries.append("nginx")

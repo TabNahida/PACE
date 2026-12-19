@@ -41,6 +41,13 @@ def sample(job, seconds=30):
 
 
 class ControlledProfiles(unittest.TestCase):
+    def test_short_defaults_allow_an_explicit_extended_run(self):
+        flags = ["--paced", "paced", "--traffic", "traffic", "--output", "stats.json", "--local"]
+        args = runner.arguments(flags)
+        self.assertEqual((args.workers, args.seconds, args.repeats), ([4], 20, 3))
+        args = runner.arguments(flags + ["--workers", "1", "4", "--seconds", "30", "--repeats", "5"])
+        self.assertEqual((args.workers, args.seconds, args.repeats), ([1, 4], 30, 5))
+
     def test_run_groups_and_rotation(self):
         jobs = list(runner.sequence(runner.PROFILES, [1, 4], 5, False))
         self.assertEqual(len(jobs), 330)

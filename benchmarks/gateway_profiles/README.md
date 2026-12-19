@@ -20,6 +20,21 @@ do
     xmake build -y "$target"
 done
 cargo build --manifest-path benchmarks/pingora/Cargo.toml --release --locked
+```
+
+For a quick local comparison, run one Host workload with four workers, 32 connections and
+4 KiB responses. Each front end runs three times for five seconds. Allow about a minute plus
+startup and warmup. Use a fresh output directory for each new comparison. The runner resumes
+an interrupted run in the same directory. Inspect `quick.json` directly. Short samples are
+excluded from both longer reports.
+
+```sh
+sh benchmarks/run_paced_matrix.sh "$bin" build/gateway-quick --quick
+```
+
+For the four-workload report, use the default scope instead.
+
+```sh
 sh benchmarks/run_paced_matrix.sh "$bin" build/gateway-trials
 python3 scripts/report_paced_matrix.py --focused --import-dir build/gateway-trials \
   --output build/gateway-report --html build/gateway-report/focused.html
@@ -93,7 +108,7 @@ python3 scripts/report_paced_profiles.py --source build/gateway-profiles.json --
 python3 scripts/report_paced_profiles.py --check --output build/gateway-report
 ```
 
-These supplementary trials use four workers and three 20 s rotations. The report also accepts
+These supplementary trials default to four workers and three 20 s rotations. The report also accepts
 `--seconds 30 --workers 1 4 --repeats 5` for extended measurements in another directory.
 For a loopback functional check, use `--local --seconds 1 --repeats 1` with a separate output
 file. That mode runs only `paced`, drops CPU pinning and shortens the idle profile. It cannot
