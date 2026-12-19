@@ -1,9 +1,51 @@
-# HTTP gateway: PACE and nginx
+# HTTP gateway benchmarks
 
 [简体中文](http-gateway.zh.md) · [Performance](README.md)
 
 PACE's [gateway](../reference/gateway/README.md) and nginx serve the same static files and reverse-proxy
 workloads. The tables below cover one and four frontend workers with and without caching.
+
+## PACE 1.3.0 on Linux x86-64
+
+Each cell gives **requests per second / p99 in microseconds**. These are medians of five 30-second
+runs on a single Debian 13 host with a Xeon E5-2683 v4. Four clients check every response byte.
+All four front ends match the Host and path, balance over two local origins, reuse HTTP/1.1
+connections and run without caching or access logging. Pingora is the [benchmark proxy](../../benchmarks/pingora/src/main.rs)
+built on Pingora 0.9.1. The 80 trials verified 182,096,949 responses with zero recorded errors.
+
+| Workers | Connections | Body | `paced` epoll | `paced` io_uring | nginx 1.26.3 | Pingora |
+|--:|--:|--:|--:|--:|--:|--:|
+| 1 | 32 | 4 KiB | 34,965 / 1,320 | **43,976 / 794** | 32,164 / 1,155 | 11,757 / 3,306 |
+| 4 | 32 | 4 KiB | 134,014 / 406 | **142,853 / 323** | 115,875 / 423 | 39,659 / 1,273 |
+| 4 | 256 | 4 KiB | 132,811 / 2,987 | **178,540 / 1,799** | 117,593 / 2,732 | 40,492 / 11,542 |
+| 4 | 32 | 64 KiB | 61,330 / 921 | 52,293 / 924 | **63,374 / 723** | 16,056 / 3,184 |
+
+With four workers and 4 KiB responses, io_uring served 6.6% more requests per second than epoll at
+32 connections and 34.4% more at 256. At 256 connections, front-end CPU time per request was
+22.38 µs on io_uring and 30.11 µs on epoll. For 64 KiB at 32 connections nginx had the highest median
+throughput and the lowest p99. Its throughput range overlapped that of `paced` on epoll.
+
+A [separate paired experiment](../../benchmarks/results/paced-1.3.0-linux/forwarding.md) alternated the
+old and new fixed-length response readers on the same 64 KiB workload. Reading split responses
+directly into the destination body increased median throughput by 38.02% on epoll and 35.83% on
+io_uring. Both improved in all six pairs. These percentages compare builds of `paced`.
+
+The [earlier ARM64 experiment](../../benchmarks/results/paced-uring-2026-12-19/README.md) observed
+smaller submissions per ring when 32 connections were split across four workers. More connections
+can improve batching, but response size also changes the result. Measure both on the target machine.
+
+[Trial ranges, client and origin CPU, memory, reuse and headers](../../benchmarks/results/paced-1.3.0-linux/focused.md)
+· [Builds and limitations](../../benchmarks/results/paced-1.3.0-linux/README.md)
+
+## HTTP/2 tail latency on Linux ARM64
+
+A separate [controlled-load test](../../benchmarks/results/paced-1.3.0-linux/profiles.md#http2-recheck)
+scheduled 4,000 requests/s across four TLS connections, with eight streams per connection and four
+workers. Each value is the median of three 20-second runs. Enabling `TCP_NODELAY` on HTTP/2 server
+sockets brought service p99 down from 41.41 to 2.50 ms on epoll and from 45.19 to 2.59 ms on io_uring.
+The io_uring service p50 rose from 0.88 to 1.21 ms. The corresponding p99 in the later run was 2.02 ms
+for nginx and 2.52 ms for Pingora. Service time starts at request dispatch and includes reading and
+validating the response. The report also shows lateness from the scheduled arrival time.
 
 ## December 2026 performance campaign
 

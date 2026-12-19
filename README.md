@@ -92,6 +92,7 @@ on the calling thread and stops gracefully on Ctrl+C. Both programs need only th
 [Write them step by step →](docs/tutorial/02-http-client.md)
 
 To deploy a reverse proxy or serve a directory from TOML, build the optional [paced server](apps/paced/README.md) with `--paced=y`.
+Compare [Linux throughput and p99 latency](docs/performance/http-gateway.md) for `paced`, nginx and a Pingora proxy.
 
 Use [P2P](docs/reference/p2p/README.md) for standalone UDP ICE, TURN/UDP and direct TCP. For browser messaging, try the [experimental WebRTC DataChannels](docs/tutorial/20-peers.md).
 

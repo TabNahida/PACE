@@ -1,10 +1,47 @@
-<!-- source-hash: 8528786bade1 -->
-# HTTP 网关：PACE 与 nginx
+<!-- source-hash: f4715760a986 -->
+# HTTP 网关性能对比
 
 [English](http-gateway.md) · [性能](README.zh.md)
 
 PACE 的[网关](../reference/gateway/README.zh.md)与 nginx 处理相同的静态文件和反向代理负载。下表分别列出一个和四个
 前端工作线程在启用及禁用缓存时的结果。
+
+## PACE 1.3.0 在 Linux x86-64 上的结果
+
+每格为**每秒请求数 / p99 延迟（微秒）**，均取五轮、每轮 30 秒的中位数。测试在一台使用 Xeon E5-2683 v4
+的 Debian 13 主机上运行。四个压测进程逐字节校验响应。四个前端均按 Host 和路径匹配，轮询两个本机源站，
+复用 HTTP/1.1 连接，关闭缓存和访问日志。Pingora 一列使用基于 Pingora 0.9.1 的[测试代理](../../benchmarks/pingora/src/main.rs)。
+80 次测量共验证 182,096,949 个响应，记录错误数为 0。
+
+| Worker 数 | 连接数 | 正文 | `paced` epoll | `paced` io_uring | nginx 1.26.3 | Pingora |
+|--:|--:|--:|--:|--:|--:|--:|
+| 1 | 32 | 4 KiB | 34,965 / 1,320 | **43,976 / 794** | 32,164 / 1,155 | 11,757 / 3,306 |
+| 4 | 32 | 4 KiB | 134,014 / 406 | **142,853 / 323** | 115,875 / 423 | 39,659 / 1,273 |
+| 4 | 256 | 4 KiB | 132,811 / 2,987 | **178,540 / 1,799** | 117,593 / 2,732 | 40,492 / 11,542 |
+| 4 | 32 | 64 KiB | 61,330 / 921 | 52,293 / 924 | **63,374 / 723** | 16,056 / 3,184 |
+
+在 4 个 worker 和 4 KiB 正文下，io_uring 比 epoll 多处理 6.6% 的请求（32 连接）和 34.4% 的请求（256 连接）。
+256 连接时，前端每请求 CPU 时间分别为 22.38 和 30.11 微秒。换成 32 连接、64 KiB 正文后，nginx 的吞吐中位数
+最高、p99 最低。它与 `paced` epoll 的吞吐范围有重叠。
+
+[单独的配对实验](../../benchmarks/results/paced-1.3.0-linux/forwarding.md)在相同的 64 KiB 负载下交替运行优化前后的 `paced`。
+把分段到达的定长响应直接读入目标缓冲区后，epoll 与 io_uring 吞吐中位数分别提高 38.02% 和 35.83%。
+两种后端各 6 对试验中，新版吞吐均高于旧版。
+
+[早期 ARM64 实验](../../benchmarks/results/paced-uring-2026-12-19/README.md)发现，将 32 条连接分散到 4 个 worker 后，
+每个 ring 的平均提交批量变小。提高并发有利于形成较大的批次，响应大小也会改变结果。选择后端前应在目标机器上同时考虑这两个因素。
+
+[逐轮范围、压测与源站 CPU、内存、复用率及响应头](../../benchmarks/results/paced-1.3.0-linux/focused.md)
+· [构建配置和适用范围](../../benchmarks/results/paced-1.3.0-linux/README.md)
+
+## Linux ARM64 上的 HTTP/2 尾延迟
+
+[固定到达率测试](../../benchmarks/results/paced-1.3.0-linux/profiles.md#http2-recheck)使用 4 个 worker、4 条 TLS 连接，
+每条连接 8 个流，每秒合计发起 4,000 个请求。各项取 3 轮、每轮 20 秒的中位数。
+在 HTTP/2 服务端套接字启用 `TCP_NODELAY` 后，服务 p99 在 epoll 下从 41.41 ms 降至 2.50 ms，
+在 io_uring 下从 45.19 ms 降至 2.59 ms。io_uring 的服务 p50 从 0.88 ms 上升到 1.21 ms。
+同轮 nginx 和 Pingora 的服务 p99 分别为 2.02 和 2.52 ms。服务时间从客户端发起请求算到读取并校验完整响应，
+报告另列了从计划到达时间开始计算的延迟。
 
 ## 2026 年 12 月性能测量
 

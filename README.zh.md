@@ -1,4 +1,4 @@
-<!-- source-hash: 6bbb7ab86b96 -->
+<!-- source-hash: 9588f4671a25 -->
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/banner-dark.svg">
@@ -91,6 +91,7 @@ int main()
 两个程序都只用到包的默认模块。[一步步写出这两个程序 →](docs/tutorial/02-http-client.zh.md)
 
 使用 `--paced=y` 构建可选的 [paced 服务端](apps/paced/README.zh.md)，即可用 TOML 配置反向代理和静态目录。
+可查看 `paced`、nginx 和 Pingora 代理的 [Linux 吞吐与 p99 延迟对比](docs/performance/http-gateway.zh.md)。
 
 从源码启用 [P2P](docs/reference/p2p/README.zh.md) 可单独使用 UDP ICE、TURN/UDP 和 TCP 直连。与浏览器交换消息请用[实验性 WebRTC 数据通道](docs/tutorial/20-peers.zh.md)。
 

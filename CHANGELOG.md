@@ -10,12 +10,19 @@
 - Speed up HTTP Host recognition and exact-site dispatch. Preserve malformed numeric host errors
   and IPv6 authority handling. The [Host benchmark](benchmarks/results/paced-linux-2026-12-19/README.md)
   measures local parsing and routing.
+- Read split, fixed-length HTTP/1 responses into the destination body in bounded windows.
+  See the [Linux comparisons](benchmarks/results/paced-1.3.0-linux/README.md) for measurements
+  against the previous read path, nginx and a Pingora proxy.
+- Enable `TCP_NODELAY` on HTTP/2 server sockets for both cleartext TCP and TLS. This allows a
+  response to follow a small frame on another stream without waiting for a delayed acknowledgement.
 - Enable [standalone P2P](docs/reference/p2p/README.md) with `--p2p=y`. Use direct TCP or UDP ICE,
   incremental candidates, consent checks, TURN/UDP and live ICE restart. Application data on
   these transports is plaintext unless the caller adds encryption.
 - Enable experimental [WebRTC DataChannels](docs/reference/webrtc/README.md) with `--webrtc=y`.
   Exchange authenticated SDP, resolve mDNS candidates and run mutual DTLS 1.2, SCTP and DCEP.
   Channels support ordered and unordered messages, optional retry or lifetime limits and stream reuse.
+  The [browser interoperability report](tests/results/webrtc-1.3.0/README.md) includes ICE restarts
+  with a working direct path, two isolated NATs, packet loss and TURN permission renewal.
 - For deterministic ML-DSA-65 signatures, optionally build `--mldsa_backend=botan` alongside the
   selected crypto provider. Query `supports_mldsa65_signing` for availability.
 - [Rebuild all consumers](docs/migration/1.2-to-1.3.md) against matching headers and libraries.

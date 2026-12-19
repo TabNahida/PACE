@@ -31,6 +31,13 @@ jobs:
         run: python scripts/check_reference.py
       - name: Check that the README figures match their data
         run: python scripts/render_readme_figures.py --check
+      - name: Check browser and gateway reports against recorded measurements
+        run: |
+          python scripts/report_webrtc.py --check
+          python scripts/report_paced_matrix.py --focused --check
+          python benchmarks/gateway_profiles/compare_forwarding.py --focused --check --output benchmarks/results/paced-1.3.0-linux
+          python scripts/report_paced_matrix.py --check
+          python scripts/report_paced_profiles.py --check
       - name: Build the site
         run: python scripts/build_docs.py --site-dir site
       - uses: actions/upload-pages-artifact@v3
