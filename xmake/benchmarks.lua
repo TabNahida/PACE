@@ -60,6 +60,12 @@ if has_config("protocol_benchmarks") then
         target_end()
     end
     if is_plat("linux", "macosx") and (has_config("quic") or has_config("http3")) then
+        target("pace_relay_buffers")
+            set_kind("binary")
+            set_rundir(pace_root)
+            add_files(path.join(pace_root, "benchmarks/relay_buffers.cpp"))
+            add_deps("pace_quic", "pace_tls", "pace_net")
+        target_end()
         target("pace_quic_transport")
             set_kind("binary")
             add_files(path.join(pace_root, "benchmarks/quic_transport.cpp"))

@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- Accept application fields on HTTP/1.1 and HTTP/2 CONNECT and expose refusal status via
+  `proxy::connect_refused::status()` (#67). Existing `reply::denied` checks still work.
+- Bind a SOCKS5 UDP association to a named relay on a custom path with explicit sender
+  verification and no local lookup (#68).
+- Configure copy buffers per relay direction (#69). The default stays at 16 KiB.
+  Rebuild consumers because the layout of `relay_options` changed.
+  See the [Linux measurements](benchmarks/results/relay-buffers-linux/README.md).
+- Opt into server-side SOCKS4/4a CONNECT with separate parsing and reply helpers (#70).
+  USERID is unverified and SOCKS5 listeners keep their existing behavior.
+
 ## 1.2.3 — 2026-12-18
 
 - Allow applications to authorize every reverse proxy request before pool selection and supply the

@@ -3,9 +3,11 @@
 #include <pace/net/tcp.hpp>
 #include <pace/runtime/task_group.hpp>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <optional>
 
@@ -16,6 +18,14 @@ class stream;
 
 namespace pace
 {
+/// Copy read capacities in bytes. Full reads double the next capacity up to
+/// maximum. Short reads are forwarded immediately. Equal sizes disable growth.
+struct relay_buffer_options
+{
+    std::size_t initial = 16 * 1024;
+    std::size_t maximum = 16 * 1024;
+};
+
 /// Unset durations disable the respective limit; a set duration must be positive (std::invalid_argument).
 struct relay_options
 {
@@ -25,6 +35,8 @@ struct relay_options
     std::optional<std::chrono::milliseconds> linger{};
     /// Request Linux splice for two TCP streams with the default observer. Copy is the portable fallback.
     bool splice = false;
+    /// Copy path only, including fallback after splice. Each pump grows independently.
+    relay_buffer_options a_to_b{}, b_to_a{};
 };
 
 enum class relay_direction
@@ -216,7 +228,11 @@ task<void> relay_direction_copy(
                                 && std::same_as<Observer, relay_access::no_observer>;
     bool try_splice = state.options.splice && spliceable;
 #endif
-    std::optional<relay_access::lease> buffer;
+    const auto sizing = direction == relay_direction::a_to_b ? state.options.a_to_b : state.options.b_to_a;
+    auto capacity = sizing.initial;
+    std::optional<relay_access::lease> pooled;
+    std::unique_ptr<std::byte[]> large;
+    std::span<std::byte> buffer;
     std::size_t quantum = 0;
     for (;;)
     {
@@ -248,18 +264,34 @@ task<void> relay_direction_copy(
             }
         }
 #endif
-        if (!buffer)
+        if (buffer.size() != capacity)
         {
-            buffer.emplace(relay_access::buffers(state.io));
+            if (capacity <= sizeof(relay_access::buffer))
+            {
+                if (!pooled)
+                {
+                    pooled.emplace(relay_access::buffers(state.io));
+                }
+                buffer = std::span(*pooled->data).first(capacity);
+            }
+            else
+            {
+                // No payload survives a write. Release the smaller allocation
+                // before growing and never cache large buffers on the context.
+                pooled.reset();
+                large.reset();
+                large = std::make_unique_for_overwrite<std::byte[]>(capacity);
+                buffer = {large.get(), capacity};
+            }
         }
-        const auto count = co_await from.read_some(*buffer->data);
+        const auto count = co_await from.read_some(buffer);
         if (!count)
         {
             state.eof();
             co_await to.shutdown_write();
             co_return;
         }
-        if (count > buffer->data->size())
+        if (count > buffer.size())
         {
             throw std::length_error("relay read exceeded its buffer");
         }
@@ -268,7 +300,11 @@ task<void> relay_direction_copy(
         {
             co_await observer.before_write(direction, count);
         }
-        co_await to.write_all(std::span(*buffer->data).first(count));
+        co_await to.write_all(buffer.first(count));
+        if (count == capacity && capacity < sizing.maximum)
+        {
+            capacity += std::min(capacity, sizing.maximum - capacity);
+        }
         transferred += count;
         state.progress();
         quantum += count;
@@ -310,6 +346,14 @@ task<relay_result> relay(A& a, B& b, relay_options options = {}, Observer observ
         || (options.linger && options.linger->count() <= 0))
     {
         throw std::invalid_argument("relay timeouts must be positive");
+    }
+    for (const auto& sizes : {options.a_to_b, options.b_to_a})
+    {
+        if (!sizes.initial || sizes.initial > sizes.maximum
+            || sizes.maximum > static_cast<std::size_t>(std::numeric_limits<std::ptrdiff_t>::max()))
+        {
+            throw std::invalid_argument("invalid relay copy buffer sizes");
+        }
     }
     // An adapted endpoint holds its exclusive protocol session until both pumps have joined.
     decltype(auto) left = relay_access::endpoint(a);

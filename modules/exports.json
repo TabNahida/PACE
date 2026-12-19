@@ -297,6 +297,10 @@
           "requires": null
         },
         {
+          "name": "pace::relay_buffer_options",
+          "requires": null
+        },
+        {
           "name": "pace::relay_direction",
           "requires": null
         },
@@ -2000,6 +2004,10 @@
           "requires": null
         },
         {
+          "name": "pace::proxy::accept_socks4",
+          "requires": null
+        },
+        {
           "name": "pace::proxy::access_decision",
           "requires": null
         },
@@ -2069,6 +2077,10 @@
         },
         {
           "name": "pace::proxy::connect_udp_template",
+          "requires": null
+        },
+        {
+          "name": "pace::proxy::connect_refused",
           "requires": null
         },
         {
@@ -2188,6 +2200,10 @@
           "requires": null
         },
         {
+          "name": "pace::proxy::send_socks4_reply",
+          "requires": null
+        },
+        {
           "name": "pace::proxy::server_options",
           "requires": null
         },
@@ -2197,6 +2213,14 @@
         },
         {
           "name": "pace::proxy::server_udp_association",
+          "requires": null
+        },
+        {
+          "name": "pace::proxy::socks4_options",
+          "requires": null
+        },
+        {
+          "name": "pace::proxy::socks4_request",
           "requires": null
         },
         {
@@ -2217,6 +2241,10 @@
         },
         {
           "name": "pace::proxy::udp_path",
+          "requires": null
+        },
+        {
+          "name": "pace::proxy::udp_relay_route",
           "requires": null
         },
         {

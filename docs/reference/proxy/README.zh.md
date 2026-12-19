@@ -1,4 +1,4 @@
-<!-- source-hash: 30a97dc0d9f9 -->
+<!-- source-hash: e0e45a67c23f -->
 # SOCKS5 与出站代理链
 
 [English](README.md) · [参考手册](../README.zh.md) · [客户端与服务端教程](../../tutorial/15-socks5.zh.md)
@@ -121,11 +121,21 @@ task<connection> open(any_stream transport, command cmd, address target, Auth au
                       handshake_options options = {});
 task<stream> http_connect(any_stream transport, address target, std::optional<credentials> login = {},
                           handshake_options options = {});
+task<stream> http_connect(any_stream transport, address target, std::optional<credentials> login,
+                          handshake_options options, http::header_map fields);
+
+struct udp_relay_route
+{
+    address relay;
+    std::vector<address> trusted_senders{};
+    bool path_verifies_name = false;
+};
 
 class udp_association
 {
 public:
     static task<udp_association> attach(connection control, any_datagram_transport<address> path);
+    static task<udp_association> attach(connection control, any_datagram_transport<address> path, udp_relay_route route);
     task<received_datagram<address>> receive_from(std::span<std::byte> buffer);
     [[nodiscard]] io_context& context() const noexcept;
     // ... and the members above
@@ -172,6 +182,13 @@ CONNECT（需要 `http2` 模块；没有该模块时，或传输层的 `supports
 （包括 407）抛出 `std::system_error(reply::denied)`，消息为 `proxy returned <status>`，HTTP/1.1 与 HTTP/2 相同；格式错误的
 响应头抛出 `std::system_error(std::errc::protocol_error)`，过大的响应头抛出 `message_size`。
 
+可用第五个参数 `http::header_map` 添加仅发给当前代理的字段。两种 HTTP 版本都在发送前校验字段名和值。伪头、Host、Proxy-Authorization、连接控制和分帧字段、TE、Trailer、Expect 均由库保留，冲突时抛出 `std::invalid_argument`。HTTP/2 保留 `never_index` 和 HPACK 敏感字段处理。捕获派生自 `std::system_error` 的 `connect_refused`，用 `status()` 读取最终拒绝状态。其 `code()` 仍为 `reply::denied`，超时和协议错误沿用各自的错误码。
+
+```cpp
+pace::http::header_map fields{{"X-Test", "yes", true}};
+auto tunnel = co_await pace::proxy::http_connect(std::move(transport), target, login, {}, std::move(fields));
+```
+
 **基于任意传输层的 `proxy::stream`。** 上面两个函数构造的就是 `stream(any_stream, pre_read)`；也可以自己构造一个，手动
 运行策略的 `negotiate()` 或 `receive_reply`。它只接受 `any_stream`（先把流移入其中），这样 `proxy::stream` 仍是
 `any_stream` 能够持有的 `byte_stream`。被包装的是 `tcp::stream` 时，`remote_endpoint()` 和 `local_endpoint()` 取自它，
@@ -192,6 +209,14 @@ context 上提供 `send_to(bytes, address)`、`receive_from(buffer)`、`close()`
 例如另一个关联，需要给这些头部留出空间的 `mtu`），`receive_from` 重组分片，发送方不是中继的数据包被丢弃（按地址比较，
 IP 字面量按数值比较），关闭控制连接任一端都会结束关联。关联拥有路径，并在自身结束时关闭它。`local_endpoint()` 取自
 `udp_path` 或内层关联，其他路径则为空。
+
+域名中继可显式调用 `attach(control, path, route)`。应用提供与 BND.ADDR 相同的名称和端口。通配地址允许传入配置的代理主机名，端口仍需一致。数据报通过自定义路径发往该逻辑地址。选择一种验证方式，提供完整可信的数值回复端点列表，或仅在路径自行验证对端并返回逻辑名称和端口时设置 `path_verifies_name = true`。先检查外层来源，再解帧和重组。此重载拒绝本地 `udp_path`，不查询本机 DNS，也不会回退到直连。
+
+```cpp
+pace::proxy::udp_relay_route route{{"relay.example", 5300}, {{"192.0.2.42", 5300}}};
+auto association = co_await pace::proxy::udp_association::attach(
+    std::move(control), std::move(path), std::move(route));
+```
 
 `udp_path` 是基于 `udp::socket` 的路径，例如绑定到出口网卡的套接字。`send_to` 对数值地址直接发送，对主机名在首次使用时
 用 `dns::async_resolve` 和系统的解析器配置解析（查询不会经由该套接字的网卡发出），优先取与套接字当前地址族相同的地址，否则取第一个（双栈 IPv6 套接字可以发往 IPv4 地址，地址族自动选择的未绑定
@@ -290,6 +315,16 @@ TLS 或 GSS 保护的流使用复制转发。设置 `relay.splice = false` 可�
 端口提供 HTTP/1.1、先验知识 HTTP/2 和 HTTPS。网关先解析必需的 PROXY 头部，再读取应用首字节。SOCKS5 的命令、
 访问检查、认证策略和可信客户端信息沿用 `proxy::serve()` 的实现。SOCKS5 连接上限适用于整个监听器。将
 SOCKS5 选项和认证策略直接交给 `serve_gateway()`，由它负责协议移交。[网关参考](../gateway/README.zh.md)
+
+## 可选 SOCKS4/4a 入站
+
+混合端口识别版本 4 后，可以显式调用 `accept_socks4(client, pre_read, options)`。支持 TCP 和 `any_stream`，只接受 CONNECT，保留预读载荷。返回的 `socks4_request` 拥有控制流、目的地和未验证的 `userid`。域名交由应用选路。默认各字段最多 255 字节，整个握手限时 10 秒。需要认证时设置 `socks4_options::require_authentication`，握手回复 91 并抛出拒绝错误。默认 SOCKS5 监听器不自动降级。授权后调用 `send_socks4_reply`，允许时发送 90，拒绝时发送 91。可选第三个参数为绑定的 IPv4 地址和端口。
+
+```cpp
+auto request = co_await pace::proxy::accept_socks4(std::move(client), pre_read, options);
+bool grant = co_await authorize_and_connect(request.target);
+co_await pace::proxy::send_socks4_reply(request.control, grant);
+```
 
 ## SOCKS5 入站
 

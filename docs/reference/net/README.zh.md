@@ -1,4 +1,4 @@
-<!-- source-hash: 0ff8739f25fe -->
+<!-- source-hash: d0bf97f408e4 -->
 # 网络（`pace/net.hpp`）
 
 [English](README.md) · [参考手册](../README.zh.md)
@@ -23,7 +23,7 @@ net 模块在 PACE 反应器之上提供非阻塞的 TCP 与 UDP 套接字、TCP
 | `<pace/net/datagram_transport.hpp>` | `pace::datagram_transport`、`datagram_receipt`、`received_datagram`、`any_datagram_transport` | [传输层](transports.zh.md) |
 | `<pace/net/socket_options.hpp>` | `pace::socket_options`，TCP 与 UDP 共用的原生选项 | 本页 |
 | `<pace/net/client_options.hpp>` | `pace::client_options`、`pace::tcp::connect_options` | 本页 |
-| `<pace/net/relay.hpp>` | `pace::relay`、`relay_options`、`relay_result`、`relay_direction`、`relay_observer` | 本页 |
+| `<pace/net/relay.hpp>` | `pace::relay`、`relay_options`、`relay_buffer_options`、`relay_result`、`relay_direction`、`relay_observer` | 本页 |
 | `<pace/net/tcp.hpp>` | `pace::tcp`：`endpoint`、`stream`、`listener`、`listen_options`、`proxy_protocol_options`、`connect`、`listen`、`exchange` | [TCP](tcp.zh.md) |
 | `<pace/net/udp.hpp>` | `pace::udp`：`endpoint`、`socket`、`bind_options`、`packet_info`、`datagram`、`packet`、`outgoing_datagram`、`incoming_datagram`、`open`、`bind`、`exchange`、`send` | [UDP](udp.zh.md) |
 | `<pace/net/proxy_protocol.hpp>` | `pace::proxy_protocol`：`header`、`tlv`、`parsed_header`、`version`、`parse`、`encode`、`forward` | [TCP](tcp.zh.md#proxy-协议) |
@@ -424,11 +424,18 @@ span 重载借用调用方的缓冲区。`<pace/net/buffer.hpp>` 的视图借用
 // <pace/net/relay.hpp>
 namespace pace
 {
+struct relay_buffer_options
+{
+    std::size_t initial = 16 * 1024;
+    std::size_t maximum = 16 * 1024;
+};
+
 struct relay_options
 {
     std::optional<std::chrono::milliseconds> idle_timeout{};
     std::optional<std::chrono::milliseconds> linger{};
     bool splice = false;
+    relay_buffer_options a_to_b{}, b_to_a{};
 };
 
 enum class relay_direction
@@ -454,6 +461,16 @@ task<relay_result> relay(A& a, B& b, relay_options options = {}, Observer observ
 ```
 
 `co_await pace::relay(a, b, options)` 在两个流共同的 context 上双向转发。TCP 流、QUIC 双向流和已完成握手的 TLS 流可以任意配对。转发期间，relay 独占 TLS 会话。自定义传输须允许一次读和一次写同时进行。收到 EOF 时，relay 向另一端发送 TCP FIN、QUIC FIN 或 TLS `close_notify`，对端仍可回传数据。两个方向均结束后返回字节数 `a_to_b` 和 `b_to_a`。运行中出错、取消或超时会关闭两端。流属于其他 context 时抛出 `std::logic_error`；同一个流传入两次时抛出 `std::invalid_argument`。
+
+每个方向的复制缓冲独立配置。默认使用固定的 16 KiB 池。初始值必须大于零且不超过上限，上限必须能用 `ptrdiff_t` 表示，参数无效时在开始读写前抛出 `std::invalid_argument`。一次满读写完后，下次读容量翻倍，最多增长至上限。短读立即写入，不等待填满。最多保留每个 context 原有的 16 个 16 KiB 池槽，超过 16 KiB 的缓冲在该方向结束时释放。Linux splice 可用时沿用原路径，回退到复制时应用这些大小。
+
+下面为从源站到客户端的写入预留 7 字节帧头，反向使用默认值。实际帧头由应用处理。
+
+```cpp
+pace::relay_options options;
+options.b_to_a = {16 * 1024 - 7, 64 * 1024 - 7};
+auto totals = co_await pace::relay(client, origin, options);
+```
 
 `relay_options::idle_timeout` 限制无进展时间，`linger` 限制第一次 EOF 后等待反向结束的时间。默认不设置，表示不限制；设置的时长必须为正（否则抛出 `std::invalid_argument`）。到期时以 `std::errc::timed_out` 结束转发。默认没有观察者。第四个参数可以是满足 `relay_observer` 的观察者，其 `before_write(direction, size)` 返回 `task<void>`，可在写入前限速。在 Linux 上，两个普通 TCP 流可用 `.splice = true` 请求经管道转发。网关的明文 HTTP/1 升级隧道在转发完已缓冲的数据后使用该路径，
 SOCKS5 默认启用。涉及 TLS、带帧的流或观察者时走复制路径。遇到 TCP 紧急数据标记时，该方向切换为复制。

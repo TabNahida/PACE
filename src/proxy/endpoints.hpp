@@ -3,10 +3,27 @@
 #include <pace/proxy/server.hpp>
 #include "net/socket_address.hpp"
 
+#include <algorithm>
 #include <array>
 
 namespace pace::proxy
 {
+inline bool valid_domain(std::string_view host)
+{
+    if (host.empty() || host.size() > 255 || host.front() == '.' || host.find("..") != std::string_view::npos)
+    {
+        return false;
+    }
+    return std::ranges::all_of(
+        host,
+        [](char ch)
+        {
+            return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-'
+                   || ch == '_' || ch == '.';
+        }
+    );
+}
+
 struct ip_literal
 {
     std::array<unsigned char, 16> bytes{};

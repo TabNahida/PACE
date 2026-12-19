@@ -767,4 +767,128 @@ TEST_CASE("concurrent sends leave in order and a failing application control str
         }
     );
 }
+
+TEST_CASE("SOCKS4 and SOCKS4a CONNECT preserve fragmented requests and payload after the last NUL")
+{
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            auto listener = tcp::listen(io, {"127.0.0.1", 0});
+            for (bool domain : {false, true})
+            {
+                const std::string head = domain ? std::string("\x04\x01\x01\xbb\0\0\0\x09", 8)
+                                                : std::string("\x04\x01\x01\xbb\xc0\0\x02\x0a", 8);
+                auto client = co_await tcp::connect(listener.local_endpoint(), {.context = &io});
+                auto server = co_await listener.accept();
+                co_await pace::write(client, head.substr(0, 1));
+                auto prefix = co_await server.read_exact(1);
+                co_await with_task_group(
+                    [&](task_group& group) -> task<void>
+                    {
+                        auto work = domain ? accept_socks4(any_stream(std::move(server)), prefix)
+                                           : accept_socks4(std::move(server), prefix);
+                        auto accepting = group.spawn(std::move(work));
+                        co_await pace::write(client, head.substr(1, 4));
+                        co_await io.sleep_for(2ms);
+                        co_await pace::write(client, head.substr(5) + "alic");
+                        co_await io.sleep_for(2ms);
+                        std::string last("e\0", 2);
+                        if (domain)
+                        {
+                            last += std::string("relay.example\0", 14);
+                        }
+                        co_await pace::write(client, last + "payload");
+                        auto req = co_await std::move(accepting);
+                        CHECK(req.userid == "alice");
+                        CHECK(req.target.port == 443);
+                        CHECK(req.target.host == (domain ? "relay.example" : "192.0.2.10"));
+                        const address bound{"127.0.0.1", 1234};
+                        co_await send_socks4_reply(req.control, true, bound);
+                        CHECK(text_of(co_await client.read_exact(8)) == std::string("\0\x5a\x04\xd2\x7f\0\0\1", 8));
+                        CHECK(text_of(co_await pace::read_exact(req.control, 7)) == "payload");
+                        co_await pace::write(client, "!");
+                        CHECK(text_of(co_await pace::read_exact(req.control, 1)) == "!");
+                    }
+                );
+            }
+        }
+    );
+}
+
+TEST_CASE("SOCKS4 handoff keeps the preread tail, supports delayed denial and rejects mandatory authentication")
+{
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            auto listener = tcp::listen(io, {"127.0.0.1", 0});
+            const std::string request("\x04\x01\0\x50\x7f\0\0\1admin\0data", 18);
+            for (bool auth : {false, true})
+            {
+                auto client = co_await tcp::connect(listener.local_endpoint(), {.context = &io});
+                auto socket = co_await listener.accept();
+                auto work = accept_socks4(std::move(socket), as_bytes(request), {.require_authentication = auth});
+                if (auth)
+                {
+                    CHECK(co_await failure_of(std::move(work)) == reply::denied);
+                }
+                else
+                {
+                    auto req = co_await std::move(work);
+                    CHECK(text_of(co_await pace::read_exact(req.control, 4)) == "data");
+                    co_await send_socks4_reply(req.control, false);
+                }
+                CHECK(text_of(co_await client.read_exact(8)) == std::string("\0\x5b\0\0\0\0\0\0", 8));
+            }
+        }
+    );
+}
+
+TEST_CASE("SOCKS4 bounds both fields and rejects invalid headers, EOF, timeout and cancellation")
+{
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            auto listener = tcp::listen(io, {"127.0.0.1", 0});
+            using namespace std::string_literals;
+            const auto marker = "\x04\x01\0\x50\0\0\0\1"s;
+            const std::vector<std::string> invalid{
+                "\x04\x02\0\x50\x7f\0\0\1\0"s,
+                "\x05\x01\0\x50\x7f\0\0\1\0"s,
+                "\x04\x01\0\0\x7f\0\0\1\0"s,
+                marker + "\0\0"s,
+                marker + "12345\0a\0"s,
+                marker + "\0abcde\0"s,
+                marker + "abc",
+                marker + "\0abc"s
+            };
+            for (const auto& wire : invalid)
+            {
+                auto client = co_await tcp::connect(listener.local_endpoint(), {.context = &io});
+                auto socket = co_await listener.accept();
+                co_await client.shutdown_write();
+                const socks4_options bounds{.max_userid = 4, .max_domain = 4};
+                CHECK(co_await failure_of(accept_socks4(std::move(socket), as_bytes(wire), bounds)));
+            }
+            for (bool cancel : {false, true})
+            {
+                auto client = co_await tcp::connect(listener.local_endpoint(), {.context = &io});
+                auto socket = co_await listener.accept();
+                cancellation_source stop;
+                auto timer = io.call_after(
+                    10ms,
+                    [&]
+                    {
+                        if (cancel)
+                        {
+                            stop.request_cancellation();
+                        }
+                    }
+                );
+                auto work = accept_socks4(std::move(socket), as_bytes(marker), {.timeout = 50ms});
+                auto code = co_await failure_of(with_cancellation(stop.token(), std::move(work)));
+                CHECK(code == (cancel ? std::errc::operation_canceled : std::errc::timed_out));
+            }
+        }
+    );
+}
 } // namespace

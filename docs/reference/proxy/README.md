@@ -146,11 +146,21 @@ task<connection> open(any_stream transport, command cmd, address target, Auth au
                       handshake_options options = {});
 task<stream> http_connect(any_stream transport, address target, std::optional<credentials> login = {},
                           handshake_options options = {});
+task<stream> http_connect(any_stream transport, address target, std::optional<credentials> login,
+                          handshake_options options, http::header_map fields);
+
+struct udp_relay_route
+{
+    address relay;
+    std::vector<address> trusted_senders{};
+    bool path_verifies_name = false;
+};
 
 class udp_association
 {
 public:
     static task<udp_association> attach(connection control, any_datagram_transport<address> path);
+    static task<udp_association> attach(connection control, any_datagram_transport<address> path, udp_relay_route route);
     task<received_datagram<address>> receive_from(std::span<std::byte> buffer);
     [[nodiscard]] io_context& context() const noexcept;
     // ... and the members above
@@ -203,6 +213,13 @@ status other than 2xx, 407 included, throws `std::system_error(reply::denied)` w
 <status>`, over HTTP/1.1 and HTTP/2 alike; a malformed head throws `std::system_error(std::errc::protocol_error)`, an
 oversized one `message_size`.
 
+Pass an `http::header_map` as the fifth argument for application fields on this hop. Both versions validate names and values before writing. Pseudo-fields, Host, Proxy-Authorization, connection and framing fields, TE, Trailer and Expect are reserved. Invalid fields throw `std::invalid_argument`. HTTP/2 preserves `never_index` and the normal HPACK sensitive-field policy. Catch `connect_refused`, derived from `std::system_error`, and use `status()` for the final refusal status. Its `code()` remains `reply::denied`. Timeouts and protocol errors retain their own codes.
+
+```cpp
+pace::http::header_map fields{{"X-Test", "yes", true}};
+auto tunnel = co_await pace::proxy::http_connect(std::move(transport), target, login, {}, std::move(fields));
+```
+
 **`proxy::stream` over any transport.** `stream(any_stream, pre_read)` is what both functions build; construct one
 yourself to run a policy's `negotiate()` or `receive_reply` by hand. It takes only an `any_stream`
 (move a stream into one first), so that `proxy::stream` stays a `byte_stream` an `any_stream` can hold.
@@ -229,6 +246,14 @@ own, such as another association, needs an `mtu` that leaves room for them), `re
 packets whose sender is not the relay (compared as addresses, numerically for IP literals) are dropped, and closing
 either end of the control connection ends the association. The association owns the path and closes it with
 itself. `local_endpoint()` is that of a `udp_path` or of an inner association, and empty for other paths.
+
+Use `attach(control, path, route)` for a named relay on a custom path. Supply the exact BND.ADDR name and port. For a wildcard, supply the configured proxy name and retain the port. Datagrams go to this logical address. Supply complete trusted numeric reply endpoints, or set `path_verifies_name = true` only when the bound path authenticates the peer itself and reports its logical name and port. Choose exactly one mode. Filtering precedes decoding and reassembly. This overload rejects local `udp_path` and never performs local DNS or direct fallback.
+
+```cpp
+pace::proxy::udp_relay_route route{{"relay.example", 5300}, {{"192.0.2.42", 5300}}};
+auto association = co_await pace::proxy::udp_association::attach(
+    std::move(control), std::move(path), std::move(route));
+```
 
 `udp_path` is the path over a `udp::socket`, for example one bound to an egress interface. `send_to` sends to a
 numeric address directly and resolves a host name on its first use with `dns::async_resolve` and the system's
@@ -350,6 +375,16 @@ application byte. SOCKS5 commands, access checks, authentication policies and tr
 the same server as `proxy::serve()`. The SOCKS5 connection limit covers the whole shared listener. Pass the
 SOCKS5 options and authentication policy directly to `serve_gateway()`; it owns the protocol handoff.
 [Gateway reference](../gateway/README.md#shared-tcp-listener)
+
+## Optional SOCKS4/4a inbound
+
+After a mixed listener recognizes version 4, call `accept_socks4(client, pre_read, options)` explicitly. It accepts TCP or `any_stream`, supports CONNECT only and preserves payload read ahead. The returned `socks4_request` owns the control stream, target and unverified `userid`. The application routes names. Defaults limit each field to 255 bytes and the handshake to ten seconds. Set `socks4_options::require_authentication` to send 91 and throw a denial when authentication is mandatory. SOCKS5 listeners never downgrade automatically. After authorization, `send_socks4_reply` sends 90 for a grant or 91 for a rejection. The optional third argument is a bound IPv4 address and port.
+
+```cpp
+auto request = co_await pace::proxy::accept_socks4(std::move(client), pre_read, options);
+bool grant = co_await authorize_and_connect(request.target);
+co_await pace::proxy::send_socks4_reply(request.control, grant);
+```
 
 ## SOCKS5 inbounds
 

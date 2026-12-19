@@ -2,6 +2,7 @@
 #include <pace/runtime/ascii.hpp>
 #include <pace/runtime/base64.hpp>
 #include "http/datagram.hpp"
+#include "http/multiplex_fields.hpp"
 #include "http/url.hpp"
 #include "net/client_operation.hpp"
 #include "proxy/connect_ip.hpp"
@@ -103,7 +104,12 @@ struct h2_proxy_stream
     }
 };
 
-task<http::tunnel> h2_connect(stream transport, const address& destination, const std::optional<credentials>& login)
+task<http::tunnel> h2_connect(
+    stream transport,
+    const address& destination,
+    const std::optional<credentials>& login,
+    const http::header_map& fields
+)
 {
     http2::connection connection(
         http::tunnel::own(std::move(transport)),
@@ -114,6 +120,10 @@ task<http::tunnel> h2_connect(stream transport, const address& destination, cons
     if (login)
     {
         request.headers.push_back({"Proxy-Authorization", "Basic " + basic(*login), true});
+    }
+    for (const auto& field : fields)
+    {
+        request.headers.push_back(field);
     }
     // The forwarding form reports a refused CONNECT's response instead of throwing, so its status maps to
     // reply::denied as over HTTP/1.1.
@@ -127,7 +137,7 @@ task<http::tunnel> h2_connect(stream transport, const address& destination, cons
     );
     if (!inner)
     {
-        throw std::system_error(make_error_code(reply::denied), "proxy returned " + std::to_string(head.status));
+        throw connect_refused(head.status);
     }
     co_return http::tunnel::own(h2_proxy_stream{std::move(connection), std::move(*inner)});
 }
@@ -146,13 +156,22 @@ void require_running_context(const client_options& options)
 }
 
 // The HTTP/1.1 CONNECT exchange: replays bytes read past the final 2xx head.
-task<void> http1_connect(stream& conn, const address& dest, const std::optional<credentials>& login)
+task<void> http1_connect(
+    stream& conn,
+    const address& dest,
+    const std::optional<credentials>& login,
+    const http::header_map& fields
+)
 {
     auto authority = connect_authority(dest);
     auto request = "CONNECT " + authority + " HTTP/1.1\r\nHost: " + authority + "\r\n";
     if (login)
     {
         request += "Proxy-Authorization: Basic " + basic(*login) + "\r\n";
+    }
+    for (const auto& field : fields)
+    {
+        request += field.name + ": " + field.value + "\r\n";
     }
     co_await pace::write(conn, request + "\r\n");
     constexpr std::size_t maximum = 16384;
@@ -186,7 +205,7 @@ task<void> http1_connect(stream& conn, const address& dest, const std::optional<
             }
             if (status / 100 != 1 || status == 101)
             {
-                throw std::system_error(make_error_code(reply::denied), "proxy returned " + std::to_string(status));
+                throw connect_refused(status);
             }
             head.erase(0, end);
         }
@@ -205,10 +224,21 @@ task<stream> connect_hop(
     stream transport,
     const address& next,
     const std::optional<credentials>& login,
-    std::chrono::milliseconds timeout
+    std::chrono::milliseconds timeout,
+    http::header_map fields = {}
 )
 {
     const auto expires = deadline::after(timeout);
+    for (const auto& field : fields)
+    {
+        const auto name = ascii::to_lower(field.name);
+        if (!http::multiplex_fields::valid_regular_field(name, field.value)
+            || !http::multiplex_fields::valid_field_value(field.value) || name == "host" || name == "content-length"
+            || name == "te" || name == "trailer" || name == "proxy-authorization" || name == "expect")
+        {
+            throw std::invalid_argument("invalid or reserved CONNECT field");
+        }
+    }
     if (transport.selected_protocol() == "h2")
     {
 #if defined(PACE_HAS_HTTP2) && defined(PACE_HAS_TLS)
@@ -222,7 +252,7 @@ task<stream> connect_hop(
         }
         auto local = transport.local_endpoint();
         auto peer = transport.remote_endpoint();
-        auto tunnel = co_await with_deadline(expires, h2_connect(std::move(transport), next, login));
+        auto tunnel = co_await with_deadline(expires, h2_connect(std::move(transport), next, login, fields));
         co_return detail::stream_access::tunnel(std::move(tunnel), std::move(local), std::move(peer));
 #else
         throw std::system_error(
@@ -231,7 +261,7 @@ task<stream> connect_hop(
         );
 #endif
     }
-    co_await with_deadline(expires, http1_connect(transport, next, login));
+    co_await with_deadline(expires, http1_connect(transport, next, login, fields));
     co_return transport;
 }
 
@@ -512,8 +542,19 @@ task<stream> http_connect(
     handshake_options options
 )
 {
+    return http_connect(std::move(transport), std::move(target), std::move(login), options, {});
+}
+
+task<stream> http_connect(
+    any_stream transport,
+    address target,
+    std::optional<credentials> login,
+    handshake_options options,
+    http::header_map fields
+)
+{
     stream conn(std::move(transport));
-    co_return co_await connect_hop(std::move(conn), target, login, options.request_timeout);
+    co_return co_await connect_hop(std::move(conn), target, login, options.request_timeout, std::move(fields));
 }
 
 task<stream> chain::connect(address destination, client_options options) const

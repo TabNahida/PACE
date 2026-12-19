@@ -22,7 +22,7 @@ TCP, TLS and QUIC streams share, generic helpers for any byte stream, and zero-c
 | `<pace/net/datagram_transport.hpp>` | `pace::datagram_transport`, `datagram_receipt`, `received_datagram`, `any_datagram_transport` | [Transports](transports.md) |
 | `<pace/net/socket_options.hpp>` | `pace::socket_options`, native options shared by TCP and UDP | this page |
 | `<pace/net/client_options.hpp>` | `pace::client_options`, `pace::tcp::connect_options` | this page |
-| `<pace/net/relay.hpp>` | `pace::relay`, `relay_options`, `relay_result`, `relay_direction`, `relay_observer` | this page |
+| `<pace/net/relay.hpp>` | `pace::relay`, `relay_options`, `relay_buffer_options`, `relay_result`, `relay_direction`, `relay_observer` | this page |
 | `<pace/net/tcp.hpp>` | `pace::tcp`: `endpoint`, `stream`, `listener`, `listen_options`, `proxy_protocol_options`, `connect`, `listen`, `exchange` | [TCP](tcp.md) |
 | `<pace/net/udp.hpp>` | `pace::udp`: `endpoint`, `socket`, `bind_options`, `packet_info`, `datagram`, `packet`, `outgoing_datagram`, `incoming_datagram`, `open`, `bind`, `exchange`, `send` | [UDP](udp.md) |
 | `<pace/net/proxy_protocol.hpp>` | `pace::proxy_protocol`: `header`, `tlv`, `parsed_header`, `version`, `parse`, `encode`, `forward` | [TCP](tcp.md#proxy-protocol) |
@@ -440,11 +440,18 @@ completed.
 // <pace/net/relay.hpp>
 namespace pace
 {
+struct relay_buffer_options
+{
+    std::size_t initial = 16 * 1024;
+    std::size_t maximum = 16 * 1024;
+};
+
 struct relay_options
 {
     std::optional<std::chrono::milliseconds> idle_timeout{};
     std::optional<std::chrono::milliseconds> linger{};
     bool splice = false;
+    relay_buffer_options a_to_b{}, b_to_a{};
 };
 
 enum class relay_direction
@@ -470,6 +477,16 @@ task<relay_result> relay(A& a, B& b, relay_options options = {}, Observer observ
 ```
 
 `co_await pace::relay(a, b, options)` forwards both directions on the streams' common context. TCP streams, bidirectional QUIC streams and handshaken TLS streams can be paired in any combination. The relay owns the TLS session for the duration of the transfer. Custom transports must permit one concurrent read and write. EOF half-closes the opposite writer using TCP FIN, QUIC FIN or TLS `close_notify`, so the peer can still send a reply. Completion returns the byte counts `a_to_b` and `b_to_a`. An error, cancellation or timeout during the transfer closes both endpoints. Streams of another context throw `std::logic_error`; passing one stream twice throws `std::invalid_argument`.
+
+Each direction has its own copy buffer. Both default to a fixed 16 KiB pool slot. Sizes must satisfy `0 < initial <= maximum <= PTRDIFF_MAX`. Invalid settings throw `std::invalid_argument` before I/O. After a full read is written, the next read capacity doubles up to the maximum. Short reads are written immediately. The pool keeps up to sixteen 16 KiB slots per context. Larger allocations are released when that direction ends. Linux splice keeps its existing path and the fallback copy loop uses the configured sizes.
+
+This example reserves seven bytes for an application frame header on downloads. The application supplies the framing. Uploads retain their default size.
+
+```cpp
+pace::relay_options options;
+options.b_to_a = {16 * 1024 - 7, 64 * 1024 - 7};
+auto totals = co_await pace::relay(client, origin, options);
+```
 
 `relay_options::idle_timeout` bounds time without progress. `linger` bounds the reverse direction after the first EOF. Unset, the default, disables the limit; a set duration must be positive (`std::invalid_argument`). Expiry ends the relay with `std::errc::timed_out`. The default observer is none. An optional fourth argument owns an observer satisfying `relay_observer`, whose `before_write(direction, size)` returns `task<void>` and can rate-limit writes. On Linux, `.splice = true` requests pipe-based forwarding for two plain TCP streams. The gateway uses it for
 plain HTTP/1 upgrade tunnels after forwarding buffered upgrade bytes, and SOCKS5 enables it by default. Relays

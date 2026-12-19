@@ -30,6 +30,7 @@ using ::pace::datagram_transport;
 using ::pace::read_exact;
 using ::pace::received_datagram;
 using ::pace::relay;
+using ::pace::relay_buffer_options;
 using ::pace::relay_direction;
 using ::pace::relay_observer;
 using ::pace::relay_options;

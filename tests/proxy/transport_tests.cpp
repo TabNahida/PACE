@@ -321,15 +321,33 @@ TEST_CASE("HTTP CONNECT runs over a caller's stream and replays bytes past the r
                     const address target{"example.com", 443};
 
                     // Over a caller's TCP stream: an interim response, then 200 and tunnel bytes in the same write.
-                    (void)group.spawn(answer("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nX: y\r\n\r\nearly"));
+                    (void)group.spawn(answer("HTTP/1.1 103 Early Hints\r\n\r\nHTTP/1.1 200 OK\r\nX: y\r\n\r\nearly"));
                     auto socket = co_await tcp::connect(listener.local_endpoint(), {.context = &io});
                     std::optional<credentials> login = credentials{"user", "pass"};
-                    auto tunnel = co_await http_connect(std::move(socket), target, login);
+                    http::header_map fields{{"X-Test", "yes"}};
+                    auto tunnel = co_await http_connect(std::move(socket), target, login, {}, fields);
+                    CHECK(request.find("X-Test: yes\r\n") != std::string::npos);
                     CHECK(request.starts_with("CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n"));
                     CHECK(request.find("Proxy-Authorization: Basic dXNlcjpwYXNz\r\n") != std::string::npos);
                     CHECK(text_of(co_await pace::read_exact(tunnel, 5)) == "early");
                     CHECK(tunnel.remote_endpoint().port == listener.local_endpoint().port);
                     tunnel.close();
+
+                    auto split = [&]() -> task<void>
+                    {
+                        auto peer = co_await listener.accept();
+                        co_await read_http_head(peer, request);
+                        co_await pace::write(peer, "HTTP/1.1 103 Early Hints\r\n\r");
+                        co_await io.sleep_for(5ms);
+                        co_await pace::write(peer, "\nHTTP/1.1 200 OK\r\n\r\nonce");
+                        co_await peer.shutdown_write();
+                    };
+                    (void)group.spawn(split());
+                    auto split_socket = co_await tcp::connect(listener.local_endpoint(), {.context = &io});
+                    auto split_tunnel = co_await http_connect(std::move(split_socket), target);
+                    CHECK(text_of(co_await pace::read_exact(split_tunnel, 4)) == "once");
+                    std::array<std::byte, 1> tail{};
+                    CHECK(co_await split_tunnel.read_some(tail) == 0);
 
                     // Over a SOCKS tunnel, to an IPv6 literal, without credentials.
                     (void)group.spawn(answer("HTTP/1.0 200\r\n\r\nz"));
@@ -346,12 +364,20 @@ TEST_CASE("HTTP CONNECT runs over a caller's stream and replays bytes past the r
                     through.close();
 
                     // 407 and other final statuses are denials; a malformed head is a protocol error.
-                    for (std::string_view status : {"407 Proxy Authentication Required", "502 Bad Gateway"})
+                    for (unsigned status : {403u, 407u, 502u})
                     {
-                        (void)group.spawn(answer("HTTP/1.1 " + std::string(status) + "\r\n\r\n"));
+                        (void)group.spawn(answer("HTTP/1.1 " + std::to_string(status) + " Denied\r\n\r\n"));
                         auto peer = co_await tcp::connect(listener.local_endpoint(), {.context = &io});
-                        const auto result = co_await as_result(http_connect(std::move(peer), target));
-                        CHECK(result.error() == reply::denied);
+                        try
+                        {
+                            (void)co_await http_connect(std::move(peer), target);
+                            FAIL("refusal accepted");
+                        }
+                        catch (const connect_refused& e)
+                        {
+                            CHECK(e.code() == reply::denied);
+                            CHECK(e.status() == status);
+                        }
                     }
                     (void)group.spawn(answer("HTTP/1.1 200OK\r\n\r\n"));
                     auto malformed = co_await tcp::connect(listener.local_endpoint(), {.context = &io});
@@ -400,6 +426,8 @@ TEST_CASE("HTTP CONNECT over a caller's TLS stream that selected h2 uses an HTTP
             tls::load_verify_file(trust, (certs / "ca.pem").string());
             std::string authority;
             std::string authorization;
+            std::string extra;
+            bool never_index = false;
             http::router routes;
             routes.add(
                 "CONNECT",
@@ -408,9 +436,17 @@ TEST_CASE("HTTP CONNECT over a caller's TLS stream that selected h2 uses an HTTP
                 {
                     authority = request.target;
                     authorization = request.header("Proxy-Authorization");
+                    extra = request.header("X-Test");
+                    for (const auto& field : request.headers)
+                    {
+                        if (field.name == "x-test")
+                        {
+                            never_index = field.never_index;
+                        }
+                    }
                     if (request.target.starts_with("denied-"))
                     {
-                        const unsigned status = request.target.starts_with("denied-407") ? 407 : 403;
+                        const unsigned status = std::stoul(request.target.substr(7, 3));
                         http::response head{.status = status};
                         co_await writer.start(std::move(head), 0);
                         co_return;
@@ -448,14 +484,17 @@ TEST_CASE("HTTP CONNECT over a caller's TLS stream that selected h2 uses an HTTP
                     REQUIRE(secure.selected_protocol() == "h2");
                     const address target{"example.com", 443};
                     std::optional<credentials> login = credentials{"user", "pass"};
-                    auto tunnel = co_await http_connect(std::move(secure), target, login);
+                    http::header_map fields{{"X-Test", "yes", true}};
+                    auto tunnel = co_await http_connect(std::move(secure), target, login, {}, fields);
+                    CHECK(extra == "yes");
+                    CHECK(never_index);
                     CHECK(text_of(co_await pace::read_exact(tunnel, 6)) == "via h2");
                     CHECK(authority == "example.com:443");
                     CHECK(authorization == "Basic dXNlcjpwYXNz");
                     tunnel.close();
 
                     // A refused HTTP/2 CONNECT is reply::denied with the status, as over HTTP/1.1.
-                    for (const std::string host : {"denied-407.example", "denied-403.example"})
+                    for (const std::string host : {"denied-407.example", "denied-403.example", "denied-502.example"})
                     {
                         auto refused = co_await secure_dial(true);
                         const address denied_target{host, 443};
@@ -464,11 +503,9 @@ TEST_CASE("HTTP CONNECT over a caller's TLS stream that selected h2 uses an HTTP
                         {
                             (void)co_await http_connect(std::move(refused), denied_target);
                         }
-                        catch (const std::system_error& error)
+                        catch (const connect_refused& error)
                         {
-                            denied =
-                                error.code() == reply::denied
-                                && std::string_view(error.what()).starts_with("proxy returned " + host.substr(7, 3));
+                            denied = error.code() == reply::denied && error.status() == std::stoul(host.substr(7, 3));
                         }
                         CHECK(denied);
                     }
@@ -916,6 +953,159 @@ TEST_CASE("an association over another association reaches a named relay the cal
                     group.cancel();
                 }
             );
+        }
+    );
+}
+
+TEST_CASE("CONNECT rejects application framing, authority and invalid fields before writing")
+{
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            auto listener = tcp::listen(io, {"127.0.0.1", 0});
+            const std::vector<http::header_field> invalid{
+                {"Host", "host"},
+                {":authority", "host"},
+                {"cOnTenT-leNgTh", "1"},
+                {"Connection", "close"},
+                {"Transfer-Encoding", "chunked"},
+                {"Proxy-Authorization", "Basic x"},
+                {"Bad Name", "yes"},
+                {"X-Test", "yes\r\nOther: value"},
+                {"TE", "trailers"},
+                {"Trailer", "secret"},
+                {"X", " bad"}
+            };
+            for (const auto& field : invalid)
+            {
+                auto socket = co_await tcp::connect(listener.local_endpoint(), {.context = &io});
+                auto peer = co_await listener.accept();
+                const address target{"example.com", 443};
+                http::header_map extras{field};
+                CHECK_THROWS_AS(
+                    (void)co_await http_connect(std::move(socket), target, {}, {}, extras),
+                    std::invalid_argument
+                );
+                std::array<std::byte, 1> byte{};
+                CHECK(co_await peer.read_some(byte) == 0);
+            }
+        }
+    );
+}
+
+TEST_CASE("UDP ASSOCIATE uses the authorized detour name and authenticates full outer reply endpoints")
+{
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            auto listener = tcp::listen(io, {"127.0.0.1", 0});
+            const address named{"relay.example", 5300}, allowed{"198.51.100.6", 5300};
+            const udp_relay_route route{named, {allowed}};
+            for (bool wildcard : {false, true})
+            {
+                channel<packet> sent(io, 32), incoming(io, 32);
+                const address reply_address = wildcard ? address{"0.0.0.0", 5300} : named;
+                auto peer = co_await tcp::connect(listener.local_endpoint(), {.context = &io});
+                half_duplex detour(std::move(peer), true);
+                auto [conn, control] = co_await associate_with(listener, reply_address, any_stream(std::move(detour)));
+                REQUIRE(conn.transport.remote_endpoint().address.empty());
+                auto assoc =
+                    co_await udp_association::attach(std::move(conn), scripted_path(io, sent, incoming), route);
+                const std::array<address, 2> targets{{{"192.0.2.8", 53}, {"inner.example", 123}}};
+                for (auto& target : targets)
+                {
+                    const std::string payload(75, 'p');
+                    CHECK(co_await assoc.send_to(as_bytes(payload), target, 36) == payload.size());
+                    (void)incoming.try_send(
+                        packet{{"198.51.100.7", 5300}, encode_udp(target, as_bytes("wrong ip")).front()}
+                    );
+                    (void)incoming.try_send(
+                        packet{{allowed.host, 5301}, encode_udp(target, as_bytes("wrong port")).front()}
+                    );
+                    (void)incoming.try_send(packet{named, encode_udp(target, as_bytes("unverified name")).front()});
+                    int fragments = 0;
+                    while (auto item = sent.try_receive())
+                    {
+                        REQUIRE(item->peer == named);
+                        ++fragments;
+                        (void)incoming.try_send(packet{allowed, std::move(item->data)});
+                    }
+                    CHECK(fragments > 1);
+                    auto answer = co_await with_deadline(deadline::after(1s), assoc.receive_from());
+                    CHECK(answer.target == target);
+                    CHECK(text_of(answer.data) == payload);
+                }
+                co_await with_task_group(
+                    [&](task_group& group) -> task<void>
+                    {
+                        auto wait = group.spawn(as_result(assoc.receive_from()));
+                        co_await io.yield();
+                        control.close();
+                        auto ended = co_await std::move(wait);
+                        CHECK(ended.error() == std::errc::operation_canceled);
+                        CHECK(incoming.closed());
+                    }
+                );
+            }
+            const std::vector<udp_relay_route> invalid{
+                {named, {}},
+                {named, {{"0.0.0.0", 5300}}},
+                {named, {{allowed.host, 0}}},
+                {named, {named}},
+                {{"other.example", 5300}, {allowed}},
+                {{named.host, 5301}, {allowed}}
+            };
+            for (const auto& bad : invalid)
+            {
+                auto [conn, control] = co_await associate_with(listener, named);
+                channel<packet> sent(io, 1), incoming(io, 1);
+                CHECK_THROWS_AS(
+                    (void)co_await udp_association::attach(std::move(conn), scripted_path(io, sent, incoming), bad),
+                    std::invalid_argument
+                );
+                CHECK(incoming.closed());
+                std::array<std::byte, 1> end{};
+                CHECK(co_await control.read_some(end) == 0);
+            }
+        }
+    );
+}
+
+TEST_CASE("a route-bound path can attest the name without exposing DNS and setup cancellation releases both sides")
+{
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            auto listener = tcp::listen(io, {"127.0.0.1", 0});
+            const address relay{"remote.example", 5300};
+            const udp_relay_route bound{.relay = relay, .path_verifies_name = true};
+            for (bool cancel : {false, true})
+            {
+                auto [conn, control] = co_await associate_with(listener, relay);
+                channel<packet> sent(io, 2), incoming(io, 2);
+                auto work = udp_association::attach(std::move(conn), scripted_path(io, sent, incoming), bound);
+                if (cancel)
+                {
+                    cancellation_source stop;
+                    stop.request_cancellation();
+                    const auto result = co_await as_result(with_cancellation(stop.token(), std::move(work)));
+                    CHECK(result.error() == std::errc::operation_canceled);
+                    CHECK(incoming.closed());
+                    std::array<std::byte, 1> end{};
+                    CHECK(co_await control.read_some(end) == 0);
+                }
+                else
+                {
+                    auto association = co_await std::move(work);
+                    const address target{"site.example", 443};
+                    (void)incoming.try_send(
+                        packet{{"unrelated.example", 5300}, encode_udp(target, as_bytes("wrong")).front()}
+                    );
+                    (void)incoming.try_send(packet{relay, encode_udp(target, as_bytes("verified")).front()});
+                    const auto result = co_await with_deadline(deadline::after(1s), association.receive_from());
+                    CHECK(text_of(result.data) == "verified");
+                }
+            }
         }
     );
 }

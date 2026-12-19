@@ -652,7 +652,10 @@ pace::task<void> relay_cancel(pace::io_context& io)
     bool cancelled = false;
     try
     {
-        (void)co_await pace::with_cancellation(source.token(), pace::relay(left, right));
+        (void)co_await pace::with_cancellation(
+            source.token(),
+            pace::relay(left, right, {.a_to_b = {32768, 65536}, .b_to_a = {16377, 65529}})
+        );
     }
     catch (const std::system_error& error)
     {
@@ -2163,7 +2166,7 @@ TEST_CASE("splice relay switches to copying at a TCP urgent mark")
         co_await with_task_group(
             [&](task_group& group) -> task<void>
             {
-                auto forwarding = group.spawn(relay(left, right, {.splice = true}));
+                auto forwarding = group.spawn(relay(left, right, {.splice = true, .a_to_b = {512, 32768}}));
                 CHECK(pace::as_string_view(co_await read_exact(sink, 12)) == "before!after");
                 std::array<std::byte, 1> byte{};
                 CHECK(co_await sink.read_some(byte) == 0);
@@ -2273,4 +2276,128 @@ TEST_CASE("socket options reject non-positive durations and TCP-only options on 
         CHECK_FALSE(left.is_open());
     };
     pace::run([&](io_context& io) { return with_deadline(deadline::after(2s), exercise(io)); });
+}
+
+namespace
+{
+struct recorded_stream
+{
+    pace::io_context& io;
+    std::vector<std::string> chunks;
+    std::vector<std::size_t> reads{}, writes{};
+    std::string output{};
+    bool fin = false, closed = false;
+
+    pace::task<std::size_t> read_some(std::span<std::byte> data)
+    {
+        auto index = reads.size();
+        reads.push_back(data.size());
+        if (index == chunks.size())
+        {
+            co_return 0;
+        }
+        const auto bytes = pace::as_bytes(chunks.at(index));
+        require(bytes.size() <= data.size(), "read capacity");
+        std::ranges::copy(bytes, data.begin());
+        co_return bytes.size();
+    }
+
+    pace::task<void> write_all(std::span<const std::byte> bytes)
+    {
+        require(!fin, "write after half-close");
+        output += pace::as_string_view(bytes);
+        writes.push_back(bytes.size());
+        co_return;
+    }
+
+    pace::task<void> shutdown_write()
+    {
+        fin = true;
+        co_return;
+    }
+
+    void close() noexcept
+    {
+        closed = true;
+    }
+
+    pace::io_context& context() const noexcept
+    {
+        return io;
+    }
+};
+} // namespace
+
+TEST_CASE("relay grows only on full reads in the configured direction and never pads a short write")
+{
+    using namespace pace;
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            for (bool reverse : {false, true})
+            {
+                recorded_stream fixed{io, {"1234", "5"}};
+                recorded_stream growing{
+                    io,
+                    {"hi", std::string(16377, 'a'), std::string(32754, 'b'), std::string(65508, 'c'), "!"}
+                };
+                std::vector<std::size_t> observed[2];
+                struct record
+                {
+                    std::vector<std::size_t>* events;
+                    task<void> before_write(relay_direction direction, std::size_t n)
+                    {
+                        events[direction == relay_direction::a_to_b ? 0 : 1].push_back(n);
+                        co_return;
+                    }
+                };
+                relay_options options{.splice = true};
+                (reverse ? options.a_to_b : options.b_to_a) = {16377, 65529};
+                auto result =
+                    co_await relay(reverse ? growing : fixed, reverse ? fixed : growing, options, record{observed});
+                CHECK(growing.reads == std::vector<std::size_t>{16377, 16377, 32754, 65508, 65529, 65529});
+                CHECK(fixed.reads == std::vector<std::size_t>{16384, 16384, 16384});
+                CHECK(fixed.writes == std::vector<std::size_t>{2, 16377, 32754, 65508, 1});
+                CHECK(growing.writes == std::vector<std::size_t>{4, 1});
+                CHECK(observed[reverse ? 0 : 1] == fixed.writes);
+                CHECK(observed[reverse ? 1 : 0] == growing.writes);
+                CHECK(growing.output == "12345");
+                CHECK(
+                    fixed.output
+                    == "hi" + std::string(16377, 'a') + std::string(32754, 'b') + std::string(65508, 'c') + "!"
+                );
+                CHECK((reverse ? result.a_to_b : result.b_to_a) == fixed.output.size());
+                CHECK((reverse ? result.b_to_a : result.a_to_b) == growing.output.size());
+                CHECK(fixed.fin);
+                CHECK(growing.fin);
+                CHECK_FALSE(fixed.closed);
+                CHECK_FALSE(growing.closed);
+            }
+        }
+    );
+}
+
+TEST_CASE("invalid relay sizes fail before either stream is touched")
+{
+    using namespace pace;
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            recorded_stream a{io, {}}, b{io, {}};
+            for (const auto sizing :
+                 {relay_buffer_options{0, 16}, relay_buffer_options{8, 0}, relay_buffer_options{4, 3}})
+            {
+                relay_options options;
+                options.a_to_b = sizing;
+                CHECK_THROWS_AS((void)co_await relay(a, b, options), std::invalid_argument);
+                options.a_to_b = {};
+                options.b_to_a = sizing;
+                CHECK_THROWS_AS((void)co_await relay(a, b, options), std::invalid_argument);
+            }
+            CHECK(a.reads.empty());
+            CHECK(b.reads.empty());
+            CHECK_FALSE(a.closed);
+            CHECK_FALSE(b.closed);
+        }
+    );
 }

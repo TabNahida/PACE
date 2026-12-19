@@ -222,6 +222,38 @@ task<server_request> accept_request(
 /// error. BIND sends a second reply for its peer. A failure reply leaves the connection open; close it after.
 task<void> send_reply(stream& control, reply status, address bound = {});
 
+/// Explicit legacy CONNECT handshake only. SOCKS5 listeners never select it automatically.
+struct socks4_options
+{
+    std::chrono::milliseconds timeout{10000};
+    std::size_t max_userid = 255, max_domain = 255;
+    /// Reject every legacy request with code 91. USERID cannot authenticate a user.
+    bool require_authentication = false;
+};
+
+struct socks4_request
+{
+    stream control;
+    address target;
+    /// Unverified metadata. Never an authenticated identity.
+    std::string userid;
+};
+
+/// Owns the connected stream. The borrowed prefix is copied when the task starts.
+/// On success, the application authorizes and sends the reply. No DNS or dialing.
+task<socks4_request> accept_socks4(
+    tcp::stream client,
+    std::span<const std::byte> pre_read = {},
+    socks4_options options = {}
+);
+task<socks4_request> accept_socks4(
+    any_stream client,
+    std::span<const std::byte> pre_read = {},
+    socks4_options options = {}
+);
+/// Send an eight-byte grant (90) or rejection (91). Optional bound address must be IPv4.
+task<void> send_socks4_reply(stream& control, bool grant, address bound = {});
+
 /// Settings of a server_udp_association.
 struct udp_relay_options
 {

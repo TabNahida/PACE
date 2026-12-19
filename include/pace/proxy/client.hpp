@@ -1,5 +1,6 @@
 #pragma once
 #ifdef PACE_HAS_PROXY
+#include <pace/http/header_map.hpp>
 #include <pace/net/any_stream.hpp>
 #include <pace/net/datagram_transport.hpp>
 #include <pace/net/udp.hpp>
@@ -90,13 +91,32 @@ task<connection> open(
     );
 }
 
+/// A final CONNECT refusal. Retains reply::denied for std::system_error handlers.
+class connect_refused : public std::system_error
+{
+public:
+    explicit connect_refused(unsigned status)
+        : std::system_error(make_error_code(reply::denied), "proxy returned " + std::to_string(status))
+        , status_(status)
+    {
+    }
+
+    [[nodiscard]] unsigned status() const noexcept
+    {
+        return status_;
+    }
+
+private:
+    unsigned status_;
+};
+
 /// Sends an HTTP/1.1 CONNECT for `target` over `transport`, an established connection to an HTTP proxy (TLS to an
 /// HTTPS proxy is the caller's: pass the tls::stream), with Basic proxy authorization when `login` is set, and
 /// returns the tunnel. A transport whose ALPN selected h2 gets an HTTP/2 CONNECT instead (with the http2 module; a
 /// transport without concurrent I/O then throws std::system_error(operation_not_supported)). Bytes the proxy sent
 /// after the final response head are replayed first. Basic credentials are cleartext unless the transport is TLS. The
 /// exchange is bounded by `options.request_timeout` and 16 KiB of response heads; a status other than 2xx throws
-/// std::system_error(reply::denied), a malformed head std::system_error(protocol_error). Any failure closes the
+/// connect_refused (reply::denied), a malformed head std::system_error(protocol_error). Any failure closes the
 /// transport.
 task<stream> http_connect(
     any_stream transport,
@@ -104,6 +124,27 @@ task<stream> http_connect(
     std::optional<credentials> login = {},
     handshake_options options = {}
 );
+
+/// Additional application fields for this hop only. Authority, framing, connection
+/// fields and Proxy-Authorization are reserved. Invalid fields throw before I/O.
+task<stream> http_connect(
+    any_stream transport,
+    address target,
+    std::optional<credentials> login,
+    handshake_options options,
+    http::header_map fields
+);
+
+/// A named SOCKS relay reachable through an application path. The application
+/// vouches for each complete numeric reply endpoint under its own routing policy.
+struct udp_relay_route
+{
+    address relay;
+    std::vector<address> trusted_senders{};
+    /// Instead of listing numeric peers, a path bound to this relay may itself
+    /// verify the sender and report its logical address. Never use on a raw socket.
+    bool path_verifies_name = false;
+};
 
 /// A SOCKS UDP association or a CONNECT-UDP tunnel. It owns its control connections and its local socket or datagram
 /// path; closing either end of a control connection ends it. A moved-from association may only be destroyed, assigned
@@ -127,6 +168,14 @@ public:
     /// std::invalid_argument as well. Only packets whose sender is the relay are accepted. The association owns
     /// `path` and closes it when it ends.
     static task<udp_association> attach(connection control, any_datagram_transport<address> path);
+    /// Send the original name through a custom path, never a local udp_path.
+    /// A wildcard reply uses route.relay.host. The bound port must match.
+    /// Select exactly one of trusted_senders and path_verifies_name.
+    static task<udp_association> attach(
+        connection control,
+        any_datagram_transport<address> path,
+        udp_relay_route route
+    );
     ~udp_association();
     udp_association(udp_association&&) noexcept = default;
     udp_association& operator=(udp_association&&) noexcept;
@@ -162,8 +211,11 @@ private:
         std::vector<connection> controls,
         bool resolve_local,
         any_datagram_transport<address> path,
-        address relay
+        address relay,
+        std::vector<address> trusted_senders = {}
     );
+    struct pending_route;
+    static task<udp_association> attach_named(pending_route pending, udp_relay_route route);
     struct masque_state;
     explicit udp_association(std::shared_ptr<masque_state> tunnel);
     std::shared_ptr<masque_state> masque_;

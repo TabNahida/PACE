@@ -77,6 +77,7 @@ struct udp_association::state
     any_datagram_transport<address> path;
     address relay;
     std::vector<fragment_queue> assemblies;
+    std::vector<address> trusted_senders;
 
     void close() noexcept
     {
@@ -105,14 +106,20 @@ udp_association::udp_association(
     std::vector<connection> controls,
     bool resolve_local,
     any_datagram_transport<address> path,
-    address relay
+    address relay,
+    std::vector<address> trusted_senders
 )
     : io_(&path.context())
 {
     auto count = controls.size();
-    state_ = std::make_shared<state>(
-        state{std::move(controls), resolve_local, std::move(path), std::move(relay), std::vector<fragment_queue>(count)}
-    );
+    state_ = std::make_shared<state>(state{
+        std::move(controls),
+        resolve_local,
+        std::move(path),
+        std::move(relay),
+        std::vector<fragment_queue>(count),
+        std::move(trusted_senders)
+    });
     try
     {
         for (std::size_t i = 0; i < count; ++i)
@@ -225,6 +232,72 @@ task<udp_association> udp_association::attach(connection control, any_datagram_t
     std::vector<connection> controls;
     controls.push_back(std::move(control));
     co_return udp_association(std::move(controls), false, std::move(path), std::move(relay));
+}
+
+// Close even when the caller cancels before the lazy setup task starts.
+// The erased transport's destructor alone need not call close().
+struct udp_association::pending_route
+{
+    connection control;
+    any_datagram_transport<address> path;
+
+    pending_route(connection c, any_datagram_transport<address> p)
+        : control(std::move(c))
+        , path(std::move(p))
+    {
+    }
+
+    pending_route(pending_route&&) noexcept = default;
+
+    ~pending_route()
+    {
+        path.close();
+        control.transport.close();
+    }
+};
+
+task<udp_association> udp_association::attach(
+    connection control,
+    any_datagram_transport<address> path,
+    udp_relay_route route
+)
+{
+    return attach_named(pending_route{std::move(control), std::move(path)}, std::move(route));
+}
+
+task<udp_association> udp_association::attach_named(pending_route pending, udp_relay_route route)
+{
+    auto& [control, path] = pending;
+    (co_await this_task::cancellation()).throw_if_cancelled();
+    auto& relay = route.relay;
+    if (&path.context() != &control.transport.context() || path.target<udp_path>() || !relay.port
+        || relay.port != control.bound.port || wildcard(relay.host) || numeric(relay.host)
+        || (!wildcard(control.bound.host) && !same_peer(control.bound, relay))
+        || (route.trusted_senders.empty() != route.path_verifies_name))
+    {
+        throw std::invalid_argument("invalid named UDP relay route");
+    }
+    if (!valid_domain(relay.host))
+    {
+        throw std::invalid_argument("invalid named UDP relay");
+    }
+    for (const auto& sender : route.trusted_senders)
+    {
+        const auto ip = parse_ip(sender.host);
+        if (!sender.port || ip.family == AF_UNSPEC || ip.bytes == ip_literal{}.bytes)
+        {
+            throw std::invalid_argument("expected a concrete UDP relay reply endpoint");
+        }
+    }
+    std::vector<connection> controls;
+    controls.push_back(std::move(control));
+    co_return udp_association(
+        std::move(controls),
+        false,
+        std::move(path),
+        std::move(route.relay),
+        std::move(route.trusted_senders)
+    );
 }
 
 task<udp_association> udp_association::attach(
@@ -347,7 +420,13 @@ task<datagram> udp_association::receive_from()
     for (;;)
     {
         const auto packet = co_await owner->path.receive_from(buffer);
-        if (packet.truncated || !same_peer(packet.sender, owner->relay))
+        if (packet.truncated
+            || (owner->trusted_senders.empty()
+                    ? !same_peer(packet.sender, owner->relay)
+                    : !std::ranges::any_of(
+                          owner->trusted_senders,
+                          [&](const address& allowed) { return same_peer(packet.sender, allowed); }
+                      )))
         {
             continue;
         }
