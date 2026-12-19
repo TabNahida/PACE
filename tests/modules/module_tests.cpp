@@ -15,6 +15,9 @@ import pace;
 pace::task<int> module_header_task(pace::io_context&);
 pace::http::response module_header_response(pace::http::request);
 bool module_version_matches();
+#ifdef PACE_HAS_WEBRTC
+pace::webrtc::data_channel_options module_header_delivery();
+#endif
 
 int main()
 {
@@ -97,6 +100,25 @@ int main()
                 .client_auth = pace::tls::client_authentication::request
             };
             static_assert(std::derived_from<pace::tls::ech_retry_error, std::system_error>);
+#endif
+#ifdef PACE_HAS_P2P
+            auto ice = pace::p2p::make_credentials();
+            pace::p2p::remote_candidates trickle(ice);
+            trickle.finish();
+            if (!trickle.complete() || trickle.ice().ufrag != ice.ufrag)
+            {
+                throw std::runtime_error("P2P module");
+            }
+#endif
+#ifdef PACE_HAS_WEBRTC
+            static_assert(std::is_same_v<pace::webrtc::ice_options, pace::p2p::ice_options>);
+            auto delivery = module_header_delivery();
+            pace::webrtc::remote_session peer;
+            peer.close();
+            if (delivery.ordered || delivery.max_retransmits != 0 || delivery.max_packet_lifetime || !peer.closed())
+            {
+                throw std::runtime_error("WebRTC module ABI");
+            }
 #endif
 #ifdef PACE_HAS_DNS
             pace::dns::resolver dns(io, {.servers = {"127.0.0.1:53"}, .tries = 2});

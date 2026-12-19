@@ -12,6 +12,24 @@ concurrency:
 # Performance evidence is collected only on local Linux. CI runs bounded
 # correctness checks and discards benchmark timings; it publishes no rankings.
 jobs:
+  build-profiles:
+    name: Linux isolated build / ${{ matrix.profile }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [default, p2p, paced-min, paced-h2]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: xmake-io/github-action-setup-xmake@v1
+        with:
+          xmake-version: '3.1.1'
+          actions-cache-folder: '.xmake-cache'
+          package-cache: true
+          package-cache-key: profile-${{ matrix.profile }}
+      - name: Build and run the selected library and process tests
+        run: sh scripts/check_build_profile.sh "${{ matrix.profile }}"
   native:
     name: ${{ matrix.id }} / native / supported protocols
     runs-on: ${{ matrix.os }}
@@ -20,14 +38,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {id: linux-x86_64-gcc, os: ubuntu-24.04, arch: x86_64, toolchain: gcc, standard: cxx20, smoke: 'y'}
+          - {id: linux-x86_64-gcc, paced: 'y', os: ubuntu-24.04, arch: x86_64, toolchain: gcc, standard: cxx20, smoke: 'y'}
           - {id: linux-io-uring, os: ubuntu-24.04, arch: x86_64, toolchain: gcc, standard: cxx20, smoke: 'n', uring: 'y', backend: io_uring}
           - {id: linux-x86_64-cxx23, os: ubuntu-24.04, arch: x86_64, toolchain: gcc, standard: cxx23, smoke: 'n', profile: low-cpu}
           - {id: linux-x86_64-clang, os: ubuntu-24.04, arch: x86_64, toolchain: clang, standard: cxx20, smoke: 'n', profile: low-memory}
-          - {id: linux-aarch64, os: ubuntu-24.04-arm, arch: arm64, toolchain: gcc, standard: cxx20, smoke: 'n', profile: balanced}
+          - {id: linux-aarch64, paced: 'y', os: ubuntu-24.04-arm, arch: arm64, toolchain: gcc, standard: cxx20, smoke: 'n', profile: balanced}
           - {id: linux-i386, os: ubuntu-24.04, arch: i386, toolchain: gcc, standard: cxx20, smoke: 'n'}
-          - {id: macos-x86_64, os: macos-15-intel, arch: x86_64, toolchain: xcode, standard: cxx20, smoke: 'y'}
-          - {id: macos-arm64, os: macos-15, arch: arm64, toolchain: xcode, standard: cxx20, smoke: 'n'}
+          - {id: macos-x86_64, paced: 'y', os: macos-15-intel, arch: x86_64, toolchain: xcode, standard: cxx20, smoke: 'y'}
+          - {id: macos-arm64, paced: 'y', os: macos-15, arch: arm64, toolchain: xcode, standard: cxx20, smoke: 'n'}
           - {id: windows-x64, os: windows-2025, arch: x64, toolchain: msvc, standard: cxx20, smoke: 'y', backend: iocp}
           - {id: windows-x86, os: windows-2025, arch: x86, toolchain: msvc, standard: cxx20, smoke: 'n', backend: wsapoll}
           - {id: windows-arm64, os: windows-11-arm, arch: arm64, toolchain: msvc, standard: cxx20, smoke: 'n', backend: iocp}
@@ -50,12 +68,22 @@ jobs:
         with:
           python-version: '3.13'
       - name: Configure supported protocols and tutorials for the explicit target architecture
-        run: xmake f -c -m release --resource_profile=${{ matrix.profile || 'throughput' }} --uring=${{ matrix.uring || 'n' }} -a ${{ matrix.arch }} --toolchain=${{ matrix.toolchain }} -o build/ci --cxxstandard=${{ matrix.standard }} --paced=${{ matrix.id == 'linux-x86_64-gcc' && 'y' || 'n' }} --http1=y --websocket=y --tls=y --dns=y --proxy=y --http2=y --quic=y --http3=y --benchmarks=${{ matrix.smoke }} --components=${{ matrix.smoke }} --scaling=${{ matrix.smoke }} --profiling=n --sanitizers=n --examples=y --tests=y -y
+        run: xmake f -c -m release --resource_profile=${{ matrix.profile || 'throughput' }} --uring=${{ matrix.uring || 'n' }} -a ${{ matrix.arch }} --toolchain=${{ matrix.toolchain }} -o build/ci --cxxstandard=${{ matrix.standard }} --paced=${{ matrix.paced || 'n' }} --http1=y --websocket=y --tls=y --dns=y --proxy=y --http2=y --quic=y --http3=y --benchmarks=${{ matrix.smoke }} --components=${{ matrix.smoke }} --scaling=${{ matrix.smoke }} --profiling=n --sanitizers=n --examples=y --tests=y -y
       - name: Build
         run: xmake -y
-      - name: Check paced configuration and loopback proxying
-        if: matrix.id == 'linux-x86_64-gcc'
-        run: python tests/gateway/paced.py build/ci/linux/x86_64/release/paced --tls --http2 --http3 --crypto openssl
+      - name: Check the standalone paced archive and loopback proxy
+        if: matrix.paced == 'y'
+        run: |
+          binary=$(find build/ci -type f -name paced)
+          test -x "$binary"
+          sh scripts/check_paced_bundle.sh "$binary" build/distributions --tls --http2 --http3 --crypto openssl
+      - name: Keep tested paced archives from manual runs
+        if: github.event_name == 'workflow_dispatch' && matrix.paced == 'y'
+        uses: actions/upload-artifact@v4
+        with:
+          name: paced-${{ matrix.id }}
+          path: build/distributions/*.tar.gz*
+          if-no-files-found: error
       - name: Verify executable architecture (including 32-bit and ARM Windows)
         run: python scripts/ci_portability.py --build-dir build/ci --target ${{ matrix.arch }} --mode native --metadata-only --output ci-results/architecture.json
       - name: Isolate OpenSSL crypto, BIO, TLS versions and key exchange on Windows ARM64
