@@ -288,6 +288,10 @@ otherwise it throws `std::invalid_argument`. A handler exception becomes a 500 r
 returns when the peer ends the connection, or once a connection idle past `idle_timeout` has closed after
 GOAWAY. Transport errors, peer protocol errors and cancellation propagate to the caller.
 
+The server sets `TCP_NODELAY` on the accepted TCP connection, including TCP underneath TLS. A short
+control frame can then be followed by a response on another stream without waiting for the peer's
+delayed acknowledgement. TLS over other transports keeps its existing behavior.
+
 ```cpp
 task<void> serve(tcp::listener& listener, http::handler handle, server_options options = {});
 task<void> serve(tcp::listener& listener, const tls::config& configuration, http::handler handle,

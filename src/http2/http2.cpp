@@ -11,6 +11,9 @@
 #include "net/proxy_protocol.hpp"
 #include "runtime/owned_wait.hpp"
 #include "runtime/resource_limits.hpp"
+#ifdef PACE_HAS_TLS
+#include "tls/protocol_driver.hpp"
+#endif
 #ifdef PACE_HAS_HTTP2
 #include "http2/native.hpp"
 
@@ -2449,13 +2452,22 @@ task<void> serve_impl(
     std::exception_ptr failure;
     try
     {
+        // A small control frame must not hold up responses on other streams
+        // until the peer's delayed ACK arrives. Leave non-TCP transports alone.
         if constexpr (std::same_as<Stream, tcp::stream>)
         {
+            transport.set_no_delay();
             if (detail::proxy_policy::pending(transport))
             {
                 co_await transport.prepare_proxy_header();
             }
         }
+#ifdef PACE_HAS_TLS
+        else if (auto* socket = tls::detail::driver::tcp_transport(transport))
+        {
+            socket->set_no_delay();
+        }
+#endif
         dispatch->connection = http::describe_connection(transport);
         if (!pre_read.empty())
         {

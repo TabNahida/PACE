@@ -1,4 +1,4 @@
-<!-- source-hash: 9990d206ad31 -->
+<!-- source-hash: 6e9db322407b -->
 # HTTP/2
 
 [English](README.md) · [参考](../README.zh.md)
@@ -257,6 +257,9 @@ task<void> serve_connection(tls::stream transport, http::handler handle, server_
 服务一条连接。调用接管 `transport`。TLS 形式要求握手已完成并协商出 `h2`，否则抛出 `std::invalid_argument`。
 handler 抛出的异常在其所在流上变为 500 响应。对端结束连接时，或空闲超过 `idle_timeout` 的连接在 GOAWAY 后关闭时，
 调用返回。传输错误、对端协议错误和取消会传播给调用方。
+
+服务端在接入的 TCP 连接上启用 `TCP_NODELAY`，包括 TLS 使用的底层 TCP 连接。
+这样，发出短控制帧之后可以立即发送其他流的响应，无需等待对端延迟确认。TLS 使用其他传输时保持原有行为。
 
 ```cpp
 task<void> serve(tcp::listener& listener, http::handler handle, server_options options = {});

@@ -9,6 +9,7 @@
 #include <pace/runtime/run.hpp>
 #include <pace/runtime/task_group.hpp>
 #include "http2_diagnostics.hpp"
+#include "net/socket_address.hpp"
 #include "support/pace_test.hpp"
 
 #include <algorithm>
@@ -19,6 +20,7 @@
 #include <iostream>
 #include <utility>
 #if !defined(_WIN32)
+#include <netinet/tcp.h>
 #include <sys/socket.h>
 #endif
 
@@ -129,9 +131,25 @@ void check_responses(const std::vector<pace::http::response>& replies)
     require(replies[4].body == "ok", "batch input ordering");
 }
 
+// Check the accepted socket at dispatch, before any response is written.
+// A wall-clock test would depend on the peer's delayed ACK timer.
+auto checked_echo(pace::native_socket_type socket)
+{
+    return [socket](pace::http::request request)
+    {
+        int enabled = 0;
+        pace::net::socket_address_length length = sizeof(enabled);
+        CHECK(::getsockopt(socket, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<char*>(&enabled), &length) == 0);
+        CHECK(enabled != 0);
+        return echo(std::move(request));
+    };
+}
+
 pace::task<void> server(pace::tcp::listener& listener, completion& done)
 {
-    co_await pace::http2::serve_connection(co_await listener.accept(), echo);
+    auto stream = co_await listener.accept();
+    auto handle = checked_echo(stream.native_handle());
+    co_await pace::http2::serve_connection(std::move(stream), handle);
     done.arrive();
 }
 
@@ -935,9 +953,11 @@ void half_close()
 #ifdef PACE_HAS_TLS
 pace::task<void> secure_server(pace::tcp::listener& listener, const pace::tls::config& config, completion& done)
 {
-    pace::tls::stream stream(co_await listener.accept(), config);
+    auto tcp = co_await listener.accept();
+    auto handle = checked_echo(tcp.native_handle());
+    pace::tls::stream stream(std::move(tcp), config);
     co_await stream.handshake();
-    co_await pace::http2::serve_connection(std::move(stream), echo);
+    co_await pace::http2::serve_connection(std::move(stream), handle);
     done.arrive();
 }
 
