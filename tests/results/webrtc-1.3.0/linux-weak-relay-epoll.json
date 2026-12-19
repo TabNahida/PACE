@@ -1,0 +1,192 @@
+{
+  "schema": 1,
+  "attempts": [
+    {
+      "browser": "chromium",
+      "version": "161.0.8219.4",
+      "offer": "browser-offer",
+      "trial": 1,
+      "ok": true,
+      "phase": "complete",
+      "profiles": false,
+      "backend": "epoll",
+      "local": "relay",
+      "remote": "srflx",
+      "mdns": 0,
+      "mdns_lookups": 0,
+      "retransmissions": 13,
+      "elapsed_ms": {
+        "websocket": 12.5,
+        "signaled": 139.8,
+        "ice": 261.4,
+        "dtls": 1308.1,
+        "dcep": 1423.3,
+        "offline": 7925.7,
+        "transfer": 10028.7
+      }
+    },
+    {
+      "browser": "chromium",
+      "version": "161.0.8219.4",
+      "offer": "pace-offer",
+      "trial": 1,
+      "ok": true,
+      "phase": "complete",
+      "profiles": false,
+      "backend": "epoll",
+      "local": "relay",
+      "remote": "srflx",
+      "mdns": 0,
+      "mdns_lookups": 0,
+      "retransmissions": 7,
+      "elapsed_ms": {
+        "websocket": 13.7,
+        "signaled": 192.7,
+        "ice": 297.7,
+        "dtls": 474.5,
+        "dcep": 626.2,
+        "offline": 627.3,
+        "transfer": 2540.8
+      }
+    },
+    {
+      "browser": "chromium",
+      "version": "161.0.8219.4",
+      "offer": "browser-offer",
+      "trial": 2,
+      "ok": true,
+      "phase": "complete",
+      "profiles": false,
+      "backend": "epoll",
+      "local": "relay",
+      "remote": "srflx",
+      "mdns": 0,
+      "mdns_lookups": 0,
+      "retransmissions": 2,
+      "elapsed_ms": {
+        "websocket": 10.7,
+        "signaled": 130,
+        "ice": 221.3,
+        "dtls": 314.9,
+        "dcep": 916.7,
+        "offline": 7418.9,
+        "transfer": 9839.2
+      }
+    },
+    {
+      "browser": "chromium",
+      "version": "161.0.8219.4",
+      "offer": "pace-offer",
+      "trial": 2,
+      "ok": true,
+      "phase": "complete",
+      "profiles": false,
+      "backend": "epoll",
+      "local": "relay",
+      "remote": "srflx",
+      "mdns": 0,
+      "mdns_lookups": 0,
+      "retransmissions": 6,
+      "elapsed_ms": {
+        "websocket": 17.7,
+        "signaled": 195.6,
+        "ice": 247.9,
+        "dtls": 438.8,
+        "dcep": 702.4,
+        "offline": 702.7,
+        "transfer": 2121.4
+      }
+    },
+    {
+      "browser": "firefox",
+      "version": "162.0.1",
+      "offer": "browser-offer",
+      "trial": 1,
+      "ok": true,
+      "phase": "complete",
+      "profiles": false,
+      "backend": "epoll",
+      "local": "relay",
+      "remote": "srflx",
+      "mdns": 0,
+      "mdns_lookups": 0,
+      "retransmissions": 8,
+      "elapsed_ms": {
+        "websocket": 6,
+        "signaled": 44,
+        "ice": 145,
+        "dtls": 3237,
+        "dcep": 3340,
+        "offline": 9859,
+        "transfer": 12268
+      }
+    },
+    {
+      "browser": "firefox",
+      "version": "162.0.1",
+      "offer": "pace-offer",
+      "trial": 1,
+      "ok": false,
+      "phase": "dtls",
+      "profiles": false,
+      "backend": "epoll",
+      "local": "relay",
+      "remote": "srflx",
+      "mdns": 0,
+      "mdns_lookups": 0,
+      "elapsed_ms": {
+        "websocket": 22,
+        "signaled": 131,
+        "ice": 239
+      }
+    },
+    {
+      "browser": "firefox",
+      "version": "162.0.1",
+      "offer": "browser-offer",
+      "trial": 2,
+      "ok": true,
+      "phase": "complete",
+      "profiles": false,
+      "backend": "epoll",
+      "local": "relay",
+      "remote": "srflx",
+      "mdns": 0,
+      "mdns_lookups": 0,
+      "retransmissions": 8,
+      "elapsed_ms": {
+        "websocket": 14,
+        "signaled": 49,
+        "ice": 137,
+        "dtls": 7230,
+        "dcep": 7835,
+        "offline": 14337,
+        "transfer": 16334
+      }
+    },
+    {
+      "browser": "firefox",
+      "version": "162.0.1",
+      "offer": "pace-offer",
+      "trial": 2,
+      "ok": true,
+      "phase": "complete",
+      "profiles": false,
+      "backend": "epoll",
+      "local": "relay",
+      "remote": "srflx",
+      "mdns": 0,
+      "mdns_lookups": 0,
+      "retransmissions": 7,
+      "elapsed_ms": {
+        "websocket": 19,
+        "signaled": 122,
+        "ice": 226,
+        "dtls": 3317,
+        "dcep": 3475,
+        "offline": 3480,
+        "transfer": 5459
+      }
+    }
+  ]
+}

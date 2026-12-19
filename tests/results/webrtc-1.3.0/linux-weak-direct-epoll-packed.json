@@ -1,0 +1,101 @@
+{
+  "schema": 1,
+  "attempts": [
+    {
+      "browser": "chromium",
+      "version": "161.0.8219.4",
+      "offer": "browser-offer",
+      "trial": 1,
+      "ok": true,
+      "phase": "complete",
+      "profiles": false,
+      "backend": "epoll",
+      "local": "srflx",
+      "remote": "srflx",
+      "mdns": 0,
+      "mdns_lookups": 0,
+      "retransmissions": 9,
+      "elapsed_ms": {
+        "websocket": 14,
+        "signaled": 143,
+        "ice": 252.4,
+        "dtls": 346.7,
+        "dcep": 451.2,
+        "offline": 451.4,
+        "transfer": 2296.3
+      }
+    },
+    {
+      "browser": "chromium",
+      "version": "161.0.8219.4",
+      "offer": "pace-offer",
+      "trial": 1,
+      "ok": true,
+      "phase": "complete",
+      "profiles": false,
+      "backend": "epoll",
+      "local": "srflx",
+      "remote": "srflx",
+      "mdns": 0,
+      "mdns_lookups": 0,
+      "retransmissions": 8,
+      "elapsed_ms": {
+        "websocket": 14.4,
+        "signaled": 162,
+        "ice": 270.5,
+        "dtls": 445.6,
+        "dcep": 591.3,
+        "offline": 591.5,
+        "transfer": 2173.2
+      }
+    },
+    {
+      "browser": "firefox",
+      "version": "162.0.1",
+      "offer": "browser-offer",
+      "trial": 1,
+      "ok": true,
+      "phase": "complete",
+      "profiles": false,
+      "backend": "epoll",
+      "local": "srflx",
+      "remote": "srflx",
+      "mdns": 0,
+      "mdns_lookups": 0,
+      "retransmissions": 4,
+      "elapsed_ms": {
+        "websocket": 8,
+        "signaled": 45,
+        "ice": 152,
+        "dtls": 272,
+        "dcep": 388,
+        "offline": 389,
+        "transfer": 2518
+      }
+    },
+    {
+      "browser": "firefox",
+      "version": "162.0.1",
+      "offer": "pace-offer",
+      "trial": 1,
+      "ok": true,
+      "phase": "complete",
+      "profiles": false,
+      "backend": "epoll",
+      "local": "srflx",
+      "remote": "srflx",
+      "mdns": 0,
+      "mdns_lookups": 0,
+      "retransmissions": 10,
+      "elapsed_ms": {
+        "websocket": 4,
+        "signaled": 57,
+        "ice": 133,
+        "dtls": 210,
+        "dcep": 371,
+        "offline": 372,
+        "transfer": 2204
+      }
+    }
+  ]
+}

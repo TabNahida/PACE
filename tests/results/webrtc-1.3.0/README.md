@@ -19,3 +19,42 @@ PACE_WEBRTC_RESTART=1 python3 tests/interop/webrtc_browser.py \
 ```
 
 20 次初次提名均解析了 mDNS 并选中 host/host。重启时 mDNS 解析与 ICE 检查可以并行，已认证的检查可以先完成。Chromium 的 10 次重启选中 host/prflx，Firefox 的 10 次选中 host/host。四组均未发生 PACE 端 SCTP DATA 重传。结果仅描述本机环境，未测试真实跨设备局域网或运营商 NAT。
+
+## Linux 双后端与隔离双 NAT
+
+Ubuntu 26.10 ARM64 虚拟机使用 Linux 7.3.0-9、AWS-LC 5.12.0、coturn 4.18.0 和 Playwright 1.66.1。Chromium 161.0.8219.4 和 Firefox 162.0.1 都以真实浏览器引擎运行。表内计数已合并两种发起方向。Linux 上除注明外均覆盖 epoll 和 io_uring。各阶段使用不同的程序版本，不能把次数相加估算实网成功率。
+
+| 环境和场景 | 记录名中的标记 | 成功 / 尝试 | 实际观测 |
+|:--|:--|--:|:--|
+| Linux 同机、mDNS 和 ICE 重启 | `host` | 24 / 24 | 初始 host/host，重启后各半为 host/host 和 host/prflx |
+| 双 NAT，直连、强制中继和切断直连后重启 | `direct`、`relay`、`restart` | 48 / 48 | 三种场景各 16，含双向六种传输模式 |
+| 直连和中继同时可用，另设阻断直连的对照 | `auto-*` | 30 / 32 | 两次 Firefox 由 PACE 发起时获得中继，未满足应选直连的断言 |
+| 调整触发检查后重复自动选路 | `auto-*-trigger` | 32 / 32 | 允许直连的 24 次均选中直连，阻断的 8 次均选中中继 |
+| Chromium 强制中继，跨越权限寿命 | `permission` | 4 / 4 | 两后端各有 1 次浏览器发起后等 305 秒再传，反向为即时对照 |
+| 弱网，直连、中继和断路切换 | `weak-*` 无后缀 | 45 / 48 | 3 次 Firefox 在 DTLS 阶段超时 |
+| 触发检查后重复弱网三场景，仅 epoll | `weak-*-trigger` | 24 / 24 | PACE 共重传 181 个 SCTP DATA 块 |
+| 调整 DTLS 发包与通道就绪顺序后 | `host-*-packed`、`kqueue-packed` | 24 / 24 | Linux 同机 16，macOS 同机 8 |
+| 调整后弱网三场景 | `weak-*-packed` | 40 / 40 | 直连 8、中继 16、断路切换 16，共重传 330 个 DATA 块 |
+| 旧直连仍可用，默认中继优先级 | `keep-direct` 无后缀 | 4 / 8 | Firefox 4 次成功，Chromium 两个发起方向在两种后端均超时 |
+| 旧直连仍可用，主动提高替代路径优先级 | `keep-direct-*-priority` | 16 / 16 | 全部从 srflx/srflx 切换到 relay/srflx |
+| 切断旧直连后迁移 | `restart-*-priority` | 8 / 8 | 原通道在新路径继续双向收发 |
+| 弱网下切断旧直连后迁移 | `weak-restart-*-priority` | 16 / 16 | 共重传 125 个 DATA 块 |
+
+### 如何判断问题
+
+- **自动选路**。第一包到达时远端 NAT 映射可能还没建立。若已经有未完成的请求，收到经过认证的对端检查后，在下一个可发送时刻发起新的事务。保留对原事务迟到响应的处理，提名仍需独立确认。
+- **弱网**。每个 WAN 出口施加 25 ms 延迟、5 ms 抖动、1% 丢包与 5% 乱序。复测前将完整 DTLS 记录按发送顺序装入最多 1200 字节的数据报，避免 `ChangeCipherSpec` 和 `Finished` 分开乱序。页面等待数据通道打开再回复。复测结果不能排除低概率超时。一次旧驱动在数据全部通过后等待 coturn 退出超时，现将清理等待从 5 秒放宽到 15 秒，建连和传输期限不变。
+- **保留旧直连**。对照中 Chromium 能回答新路径的检查，仍使用原来的可写候选对。示例在明确迁往 TURN 的新一代中使用 [`prefer_for_restart()`](../../../docs/reference/p2p/README.zh.md)，中继类型偏好值改为 105，原 srflx 为 100。保留旧直连时，Chromium 和 Firefox 各 8 次成功，切换耗时中位数分别约 210 和 74 ms。此选项不替代控制方的提名。旧记录里页面关闭导致的 `transfer` 若已有 `restart` 而没有 `restarted`，汇总按重启阶段计，原始记录保持不变。
+
+### 复现
+
+[环境准备](../../../examples/webrtc/README.zh.md#linux-网络测试)包括浏览器、Python 虚拟环境、coturn 和命名空间工具。以下命令在专用 Linux 测试机上运行。驱动使用隔离路由和临时 TURN 服务。只向浏览器与被测程序传递需要的本地地址和套接字。每次运行应选择单独的输出文件。
+
+```sh
+backend=epoll
+bin="$PWD/build/linux/arm64/release/webrtc_signaling"
+sudo env PACE_IO_BACKEND="$backend" "$VIRTUAL_ENV/bin/python" tests/interop/webrtc_nat.py \
+    "$bin" --restart --keep-direct --profiles --repeat 2 --report "keep-direct-$backend.json"
+```
+
+将后端改为 `io_uring` 可验证另一条 I/O 路径。用 `--weak --restart` 测弱网切换，用 `--automatic --profiles` 测自动直连，追加 `--relay` 会阻断直连。`--relay --permission-cycle` 单独检查权限续期。以上结果不覆盖真实跨设备局域网、运营商 NAT 或外部 TURN 服务。

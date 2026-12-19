@@ -1,0 +1,53 @@
+{
+  "schema": 1,
+  "attempts": [
+    {
+      "browser": "chromium",
+      "version": "161.0.8219.4",
+      "offer": "browser-offer",
+      "trial": 1,
+      "ok": true,
+      "phase": "complete",
+      "profiles": false,
+      "backend": "epoll",
+      "local": "relay",
+      "remote": "srflx",
+      "mdns": 0,
+      "mdns_lookups": 0,
+      "retransmissions": 0,
+      "elapsed_ms": {
+        "websocket": 9.9,
+        "signaled": 135.6,
+        "ice": 142.6,
+        "dtls": 640.6,
+        "dcep": 648.5,
+        "offline": 305650.6,
+        "transfer": 305691.1
+      }
+    },
+    {
+      "browser": "chromium",
+      "version": "161.0.8219.4",
+      "offer": "pace-offer",
+      "trial": 1,
+      "ok": true,
+      "phase": "complete",
+      "profiles": false,
+      "backend": "epoll",
+      "local": "relay",
+      "remote": "srflx",
+      "mdns": 0,
+      "mdns_lookups": 0,
+      "retransmissions": 0,
+      "elapsed_ms": {
+        "websocket": 13.1,
+        "signaled": 133.6,
+        "ice": 196.9,
+        "dtls": 199.9,
+        "dcep": 202.7,
+        "offline": 203,
+        "transfer": 234.8
+      }
+    }
+  ]
+}

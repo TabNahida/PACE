@@ -1,0 +1,53 @@
+{
+  "schema": 1,
+  "attempts": [
+    {
+      "browser": "chromium",
+      "version": "161.0.8219.4",
+      "offer": "browser-offer",
+      "trial": 1,
+      "ok": true,
+      "phase": "complete",
+      "profiles": false,
+      "backend": "io_uring",
+      "local": "relay",
+      "remote": "srflx",
+      "mdns": 0,
+      "mdns_lookups": 0,
+      "retransmissions": 0,
+      "elapsed_ms": {
+        "websocket": 15.4,
+        "signaled": 139.2,
+        "ice": 145,
+        "dtls": 645.8,
+        "dcep": 647.2,
+        "offline": 305655.7,
+        "transfer": 305710.1
+      }
+    },
+    {
+      "browser": "chromium",
+      "version": "161.0.8219.4",
+      "offer": "pace-offer",
+      "trial": 1,
+      "ok": true,
+      "phase": "complete",
+      "profiles": false,
+      "backend": "io_uring",
+      "local": "relay",
+      "remote": "srflx",
+      "mdns": 0,
+      "mdns_lookups": 0,
+      "retransmissions": 0,
+      "elapsed_ms": {
+        "websocket": 12.6,
+        "signaled": 134.2,
+        "ice": 197.9,
+        "dtls": 200.9,
+        "dcep": 204.6,
+        "offline": 204.7,
+        "transfer": 237.4
+      }
+    }
+  ]
+}

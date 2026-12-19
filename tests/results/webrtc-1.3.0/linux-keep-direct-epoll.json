@@ -1,0 +1,111 @@
+{
+  "schema": 1,
+  "attempts": [
+    {
+      "browser": "chromium",
+      "version": "161.0.8219.4",
+      "offer": "browser-offer",
+      "trial": 1,
+      "ok": false,
+      "phase": "transfer",
+      "profiles": false,
+      "backend": "epoll",
+      "local": "srflx",
+      "remote": "srflx",
+      "mdns": 0,
+      "mdns_lookups": 0,
+      "elapsed_ms": {
+        "websocket": 14.4,
+        "signaled": 135.5,
+        "ice": 198.6,
+        "dtls": 199.6,
+        "dcep": 200.2,
+        "restart": 200.3,
+        "offline": 19326.2
+      }
+    },
+    {
+      "browser": "chromium",
+      "version": "161.0.8219.4",
+      "offer": "pace-offer",
+      "trial": 1,
+      "ok": false,
+      "phase": "transfer",
+      "profiles": false,
+      "backend": "epoll",
+      "local": "srflx",
+      "remote": "srflx",
+      "mdns": 0,
+      "mdns_lookups": 0,
+      "elapsed_ms": {
+        "websocket": 13.1,
+        "signaled": 134.8,
+        "ice": 197.9,
+        "dtls": 199.8,
+        "dcep": 200.9,
+        "restart": 200.9,
+        "offline": 19326.1
+      }
+    },
+    {
+      "browser": "firefox",
+      "version": "162.0.1",
+      "offer": "browser-offer",
+      "trial": 1,
+      "ok": true,
+      "phase": "complete",
+      "profiles": false,
+      "backend": "epoll",
+      "local": "srflx",
+      "remote": "srflx",
+      "mdns": 0,
+      "mdns_lookups": 0,
+      "restart": "relay",
+      "restart_remote": "srflx",
+      "restart_mdns": 0,
+      "restart_lookups": 0,
+      "retransmissions": 0,
+      "elapsed_ms": {
+        "websocket": 5,
+        "signaled": 11,
+        "ice": 33,
+        "dtls": 65,
+        "dcep": 66,
+        "restart": 66,
+        "restarted": 140,
+        "offline": 141,
+        "transfer": 150
+      }
+    },
+    {
+      "browser": "firefox",
+      "version": "162.0.1",
+      "offer": "pace-offer",
+      "trial": 1,
+      "ok": true,
+      "phase": "complete",
+      "profiles": false,
+      "backend": "epoll",
+      "local": "srflx",
+      "remote": "srflx",
+      "mdns": 0,
+      "mdns_lookups": 0,
+      "restart": "relay",
+      "restart_remote": "srflx",
+      "restart_mdns": 0,
+      "restart_lookups": 0,
+      "retransmissions": 0,
+      "elapsed_ms": {
+        "websocket": 5,
+        "signaled": 10,
+        "ice": 112,
+        "dtls": 154,
+        "dcep": 154,
+        "restart": 155,
+        "restarted": 232,
+        "offline": 272,
+        "transfer": 285
+      }
+    }
+  ]
+}
