@@ -171,6 +171,13 @@ argument:
 
 An empty timeout sets no limit. A set timeout must be positive; otherwise the call throws `std::invalid_argument`.
 
+When a server reaches `max_requests_per_connection` it sends
+[GOAWAY](https://www.rfc-editor.org/rfc/rfc9114.html#section-5.2) with the first refused stream ID.
+Admitted responses can finish. After they drain, the server allows one smoothed round trip (5–25 ms)
+for the peer to retire the connection and rejects racing requests with `H3_REQUEST_REJECTED`.
+New requests cannot extend this interval. A listener shutdown or peer GOAWAY ends it early.
+The handoff APIs have separate rules when a protocol switch is pending.
+
 ### Message fields on HTTP/3
 
 The shared message types map to HTTP/3 as they do to [HTTP/2](../http2/README.md#types): received messages have

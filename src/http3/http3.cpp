@@ -1838,12 +1838,6 @@ struct session
                 }
             }
         }
-        if (draining && !goaway_queued)
-        {
-            engine.submit_goaway(highest_accepted + 4);
-            goaway_queued = true;
-            drain_webtransport();
-        }
         if (peer_goaway)
         {
             stop_datagram_tunnels();
@@ -1870,6 +1864,14 @@ struct session
 
     bool flush()
     {
+        // Idle expiry and a listener drain can both start after receive(). Queue
+        // GOAWAY before drained() can decide that an empty connection is done.
+        if (draining && !goaway_queued)
+        {
+            engine.submit_goaway(highest_accepted + 4);
+            goaway_queued = true;
+            drain_webtransport();
+        }
         bool progress = false;
         if (std::exchange(output_blocked, false))
         {
@@ -2421,6 +2423,8 @@ task<bool> run_server(
     bool send_due = false;
     // A graceful stop drains like an idle timeout: GOAWAY, then close once the open streams finish.
     bool drain_due = drain && drain->requested();
+    bool retire_due = false;
+    std::optional<io_context::timer_handle> retire_timer;
     http::drain_signal::subscription drain_subscription;
     if (drain)
     {
@@ -2650,10 +2654,24 @@ task<bool> run_server(
                 handed_off = true;
                 break;
             }
-            if (state.draining && state.drained())
+            if (state.draining && (retire_timer || state.drained()))
             {
-                transport.close(wire::no_error);
-                break;
+                if (drain_due || state.peer_goaway || state.accepted < state.bounds.max_requests_per_connection
+                    || retire_due)
+                {
+                    transport.close(wire::no_error);
+                    break;
+                }
+                if (!retire_timer)
+                {
+                    // The transport can ACK the last response before the peer's
+                    // pool has acted on GOAWAY. Keep rejecting raced requests for
+                    // one bounded RTT instead of racing them with CONNECTION_CLOSE.
+                    // New arrivals never extend the window. Shutdown bypasses it.
+                    using namespace std::chrono;
+                    const auto grace = std::clamp<microseconds>(transport.statistics().smoothed_rtt, 5ms, 25ms);
+                    retire_timer.emplace(flag_at(transport, steady_clock::now() + grace, retire_due));
+                }
             }
             if (handoff && dispatched && state.streams.empty())
             {

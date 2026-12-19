@@ -2066,6 +2066,40 @@ std::string request_head()
     return bytes({1, 16, 0, 0, 0xd1, 0xd7, 0xc1, 0x50, 9}) + "localhost";
 }
 
+pace::task<std::uint64_t> read_server_goaway(pace::quic::connection& client, std::vector<pace::quic::stream>& retained)
+{
+    using namespace pace::http3::wire;
+    // Keep both QPACK streams alive if they arrive before the control stream.
+    do
+    {
+        retained.emplace_back(co_await client.accept_stream());
+    } while (retained.back().id() != 3);
+    std::array<char, 128> buffer{};
+    std::string input;
+    for (;;)
+    {
+        auto n = co_await retained.back().read_some(pace::as_writable_bytes(buffer));
+        require(n && input.size() < 4096, "missing GOAWAY on the HTTP/3 control stream");
+        input.append(buffer.data(), n);
+        std::string_view rest(input);
+        std::uint64_t id = 0;
+        require(read_varint(rest, id) && id == 0, "expected control stream");
+        frame_header frame{};
+        bool settings = false;
+        while (read_frame_header(rest, frame) && frame.length <= rest.size())
+        {
+            auto value = rest.substr(0, frame.length);
+            rest.remove_prefix(frame.length);
+            if (frame.type == 7)
+            {
+                require(settings && read_varint(value, id) && value.empty(), "invalid GOAWAY after SETTINGS");
+                co_return id;
+            }
+            settings = settings || frame.type == 4;
+        }
+    }
+}
+
 void priority_update(std::string& output, std::uint64_t id, std::string_view value)
 {
     std::string payload;
@@ -2674,6 +2708,87 @@ TEST_CASE("HTTP/3 keeps the encoder static when its dynamic table is disabled")
     }
     CHECK(encoder == bytes({2}));
     CHECK(frame_error_for(conn, 10, bytes({3, 1})) == 0x202);
+}
+
+TEST_CASE("HTTP/3 request limit sends GOAWAY, rejects a racing request and retires the connection")
+{
+    using namespace pace;
+    fixture test(certificates());
+    channel<bool> entered(test.io, 1), release(test.io, 1);
+    int calls = 0;
+    const auto handle = http::make_handler(
+        [&]() -> task<http::response>
+        {
+            ++calls;
+            (void)entered.try_send(true);
+            (void)co_await release.receive();
+            co_return http::text("last");
+        }
+    );
+    bool complete = false;
+    auto run = [&]() -> task<void>
+    {
+        co_await with_task_group(
+            {.deadline = deadline::after(5s)},
+            [&](task_group& group) -> task<void>
+            {
+                auto client = co_await quic::connect(test.client, test.listener->local_endpoint(), "localhost");
+                http3::server_options options;
+                options.bounds.max_requests_per_connection = 1;
+                auto server = group.spawn(http3::serve_connection(co_await test.listener->accept(), handle, options));
+                auto controls = co_await raw_controls(client);
+                const auto request = request_head();
+                auto first = co_await client.open_stream();
+                co_await first.write_all(as_bytes(request));
+                first.finish_write();
+                (void)co_await entered.receive();
+                auto extra = co_await client.open_stream();
+                co_await extra.write_all(as_bytes(request));
+                extra.finish_write();
+                require((co_await read_server_goaway(client, controls)) == extra.id(), "wrong first refused stream");
+                require(!(co_await as_result(read_all(extra))), "request beyond the limit received a response");
+                require(quic::detail::driver::peer_reset(extra) == http3::wire::request_rejected, "wrong rejection");
+                (void)release.try_send(true);
+                require((co_await read_all(first)).ends_with("last"), "last admitted response lost");
+                co_await std::move(server);
+                complete = true;
+            }
+        );
+        test.io.stop();
+    };
+    test.io.spawn(run());
+    test.io.run();
+    REQUIRE(complete);
+    CHECK(calls == 1);
+}
+
+TEST_CASE("HTTP/3 idle drain sends GOAWAY even without an in-flight stream")
+{
+    using namespace pace;
+    fixture test(certificates());
+    bool complete = false;
+    auto run = [&]() -> task<void>
+    {
+        co_await with_task_group(
+            {.deadline = deadline::after(5s)},
+            [&](task_group& group) -> task<void>
+            {
+                auto client = co_await quic::connect(test.client, test.listener->local_endpoint(), "localhost");
+                const auto handle = http::make_handler([] { return http::text("unexpected"); });
+                auto server = group.spawn(
+                    http3::serve_connection(co_await test.listener->accept(), handle, {.idle_timeout = 100ms})
+                );
+                auto controls = co_await raw_controls(client);
+                require((co_await read_server_goaway(client, controls)) == 0, "idle GOAWAY admitted a request");
+                co_await std::move(server);
+                complete = true;
+            }
+        );
+        test.io.stop();
+    };
+    test.io.spawn(run());
+    test.io.run();
+    REQUIRE(complete);
 }
 
 TEST_CASE("HTTP/3 servers close idle connections and reset requests that do not arrive in time")

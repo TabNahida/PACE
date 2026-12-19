@@ -1,4 +1,4 @@
-<!-- source-hash: 70f2f15d9ff4 -->
+<!-- source-hash: 4f6965421d9d -->
 # HTTP/3
 
 [English](README.md) · [参考](../README.zh.md)
@@ -156,6 +156,12 @@ struct server_options
   会话；`CONNECT` 路由上的 `webtransport::accept_handler` 接受会话。默认关闭，需要 `webtransport` 模块。
 
 超时为空表示不限制。设置的超时必须大于零，否则调用抛出 `std::invalid_argument`。
+
+服务端达到 `max_requests_per_connection` 时会发送
+[GOAWAY](https://www.rfc-editor.org/rfc/rfc9114.html#section-5.2)，携带第一个被拒绝的流 ID。
+已接受的响应可以正常完成。排空后服务端会等待一个平滑往返时间（限制在 5–25 毫秒），
+让对端从连接池中移除这条连接。期间新到的请求会收到 `H3_REQUEST_REJECTED`，无法延长等待。
+监听器停机或收到对端 GOAWAY 时会提前结束等待。等待协议切换时，移交接口另有规则。
 
 ### HTTP/3 上的消息字段
 
