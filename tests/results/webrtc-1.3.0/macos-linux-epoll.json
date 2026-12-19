@@ -1,0 +1,93 @@
+{
+  "schema": 1,
+  "attempts": [
+    {
+      "browser": "chromium",
+      "version": "161.0.8219.4",
+      "offer": "browser-offer",
+      "trial": 1,
+      "ok": true,
+      "phase": "complete",
+      "profiles": true,
+      "backend": "epoll",
+      "local": "host",
+      "remote": "prflx",
+      "mdns": 0,
+      "mdns_lookups": 1,
+      "restart": "host",
+      "restart_remote": "prflx",
+      "restart_mdns": 0,
+      "restart_lookups": 1,
+      "retransmissions": 0,
+      "elapsed_ms": {
+        "websocket": 30.3,
+        "signaled": 149,
+        "ice": 1656.7,
+        "dtls": 1660.7,
+        "dcep": 1662.4,
+        "restart": 1674.4,
+        "restarted": 1838.5,
+        "offline": 1839.2,
+        "transfer": 1854.4
+      }
+    },
+    {
+      "browser": "chromium",
+      "version": "161.0.8219.4",
+      "offer": "pace-offer",
+      "trial": 1,
+      "ok": true,
+      "phase": "complete",
+      "profiles": true,
+      "backend": "epoll",
+      "local": "host",
+      "remote": "prflx",
+      "mdns": 0,
+      "mdns_lookups": 1,
+      "restart": "host",
+      "restart_remote": "prflx",
+      "restart_mdns": 0,
+      "restart_lookups": 1,
+      "retransmissions": 0,
+      "elapsed_ms": {
+        "websocket": 31.9,
+        "signaled": 153.6,
+        "ice": 1667.9,
+        "dtls": 2076.8,
+        "dcep": 2077.8,
+        "restart": 2083.9,
+        "restarted": 2300.2,
+        "offline": 2301.6,
+        "transfer": 2318.6
+      }
+    },
+    {
+      "browser": "firefox",
+      "version": "162.0.1",
+      "offer": "browser-offer",
+      "trial": 1,
+      "ok": false,
+      "phase": "dtls",
+      "profiles": true,
+      "elapsed_ms": {
+        "websocket": 4,
+        "signaled": 82,
+        "ice": 1590
+      }
+    },
+    {
+      "browser": "firefox",
+      "version": "162.0.1",
+      "offer": "pace-offer",
+      "trial": 1,
+      "ok": false,
+      "phase": "dtls",
+      "profiles": true,
+      "elapsed_ms": {
+        "websocket": 3,
+        "signaled": 6,
+        "ice": 1563
+      }
+    }
+  ]
+}

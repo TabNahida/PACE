@@ -1,4 +1,4 @@
-<!-- source-hash: 1a01c7eca9f8 -->
+<!-- source-hash: 8c407ec65be4 -->
 # 本机 WebRTC DataChannel 检查
 
 [English](README.md)
@@ -105,6 +105,10 @@ python3 tests/interop/webrtc_browser.py /opt/pace/webrtc_signaling \
 
 替换 `pace-test` 和两个地址。`--peer-bind` 对应远端 PACE 的本地接口。`--address` 是 PACE 唯一允许的
 浏览器 IPv4 地址。可以通过 `--ssh-config` 指定 SSH 配置文件。
+在多网卡主机上，Chromium 和 Firefox 可能选择不同的源地址。遇到这种情况，用 `--browser chromium`
+和 `--browser firefox` 分开运行，分别指定获准使用的源地址和不同的 `--report` 路径。浏览器显示
+ICE 已连接时，PACE 可能尚未接受对端地址。排查 DTLS 前，先确认 PACE 日志中出现了 `selected`。
+
 跨 NAT 测试时用 `--stun IPv4:端口` 指定双方都有权使用的 STUN 服务，将 `--address` 设置为预期的浏览器
 **公网** IPv4 地址。两端都需要收集到区别于本地地址的映射。此项验证直连能力，没有默认公共服务，
 也不会自动退回 TURN。请单独记录网络类型，报告中避免写入联系方式或凭据。

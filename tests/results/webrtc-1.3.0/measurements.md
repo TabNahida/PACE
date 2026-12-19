@@ -494,3 +494,43 @@ kqueue, all six delivery modes. Final paths across 20 attempts included 20 direc
 | chromium 161.0.8219.4 | pace | 5/5 | 159.6 | 332.5 | 333.2 | 201.7 | 549.5 | 0 | host/host → host/prflx × 5 | – |
 | firefox 162.0.1 | browser | 5/5 | 1,008.0 | 1,010.0 | 1,010.0 | 2.0 | 1,028.0 | 0 | host/host → host/host × 5 | – |
 | firefox 162.0.1 | pace | 5/5 | 78.0 | 79.0 | 80.0 | 53.0 | 150.0 | 0 | host/host → host/host × 5 | – |
+
+## [macos-linux-epoll-firefox](macos-linux-epoll-firefox.json)
+
+epoll, all six delivery modes. Final paths across 2 attempts included 2 direct and 0 relayed successes. 0 failed.
+
+| Browser | Offer | Passed | ICE | DTLS | DCEP | Restart | Total | Retransmits | Selected pairs | Failures |
+|:--|:--|--:|--:|--:|--:|--:|--:|--:|:--|:--|
+| firefox 162.0.1 | browser | 1/1 | 1,514.0 | 1,525.0 | 1,530.0 | 46.0 | 1,607.0 | 0 | host/prflx → host/prflx × 1 | – |
+| firefox 162.0.1 | pace | 1/1 | 1,565.0 | 1,611.0 | 1,612.0 | 60.0 | 1,743.0 | 0 | host/prflx → host/prflx × 1 | – |
+
+## [macos-linux-epoll](macos-linux-epoll.json)
+
+epoll, all six delivery modes. Final paths across 4 attempts included 2 direct and 0 relayed successes. 2 failed.
+
+| Browser | Offer | Passed | ICE | DTLS | DCEP | Restart | Total | Retransmits | Selected pairs | Failures |
+|:--|:--|--:|--:|--:|--:|--:|--:|--:|:--|:--|
+| chromium 161.0.8219.4 | browser | 1/1 | 1,656.7 | 1,660.7 | 1,662.4 | 164.1 | 1,854.4 | 0 | host/prflx → host/prflx × 1 | – |
+| chromium 161.0.8219.4 | pace | 1/1 | 1,667.9 | 2,076.8 | 2,077.8 | 216.3 | 2,318.6 | 0 | host/prflx → host/prflx × 1 | – |
+| firefox 162.0.1 | browser | 0/1 | – | – | – | – | – | – | – | ice × 1 |
+| firefox 162.0.1 | pace | 0/1 | – | – | – | – | – | – | – | ice × 1 |
+
+## [macos-linux-io_uring-firefox](macos-linux-io_uring-firefox.json)
+
+io_uring, all six delivery modes. Final paths across 2 attempts included 2 direct and 0 relayed successes. 0 failed.
+
+| Browser | Offer | Passed | ICE | DTLS | DCEP | Restart | Total | Retransmits | Selected pairs | Failures |
+|:--|:--|--:|--:|--:|--:|--:|--:|--:|:--|:--|
+| firefox 162.0.1 | browser | 1/1 | 1,592.0 | 1,594.0 | 1,595.0 | 41.0 | 1,656.0 | 0 | host/prflx → host/prflx × 1 | – |
+| firefox 162.0.1 | pace | 1/1 | 1,565.0 | 1,607.0 | 1,608.0 | 56.0 | 1,728.0 | 0 | host/prflx → host/prflx × 1 | – |
+
+## [macos-linux-io_uring](macos-linux-io_uring.json)
+
+io_uring, all six delivery modes. Final paths across 4 attempts included 2 direct and 0 relayed successes. 2 failed.
+
+| Browser | Offer | Passed | ICE | DTLS | DCEP | Restart | Total | Retransmits | Selected pairs | Failures |
+|:--|:--|--:|--:|--:|--:|--:|--:|--:|:--|:--|
+| chromium 161.0.8219.4 | browser | 1/1 | 1,662.2 | 1,665.9 | 1,666.9 | 169.2 | 1,866.0 | 0 | host/prflx → host/prflx × 1 | – |
+| chromium 161.0.8219.4 | pace | 1/1 | 1,665.2 | 2,078.2 | 2,079.9 | 212.2 | 2,324.5 | 0 | host/prflx → host/prflx × 1 | – |
+| firefox 162.0.1 | browser | 0/1 | – | – | – | – | – | – | – | ice × 1 |
+| firefox 162.0.1 | pace | 0/1 | – | – | – | – | – | – | – | ice × 1 |

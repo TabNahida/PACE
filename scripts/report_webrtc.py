@@ -89,6 +89,10 @@ def failure_stage(row):
     timings = row["elapsed_ms"]
     if "restart" in timings and "restarted" not in timings:
         return "restart"
+    # Older drivers inferred DTLS from browser ICE alone. The backend is
+    # recorded when PACE confirms the selected pair and its peer address.
+    if row["phase"] == "dtls" and "ice" in timings and "backend" not in row:
+        return "ice"
     return row["phase"]
 
 

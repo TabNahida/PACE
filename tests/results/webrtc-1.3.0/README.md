@@ -20,6 +20,12 @@ PACE_WEBRTC_RESTART=1 python3 tests/interop/webrtc_browser.py \
 
 20 次初次提名均解析了 mDNS 并选中 host/host。重启时 mDNS 解析与 ICE 检查可以并行，已认证的检查可以先完成。Chromium 的 10 次重启选中 host/prflx，Firefox 的 10 次选中 host/host。四组均未发生 PACE 端 SCTP DATA 重传。结果仅描述本机环境，未测试真实跨设备局域网或运营商 NAT。
 
+## macOS 浏览器与 Linux 来宾
+
+浏览器运行在 macOS 宿主机，PACE 运行在同一台机器的 Ubuntu 虚拟机内。按[跨机示例](../../../examples/webrtc/README.zh.md)转发回环 WebSocket，数据通道直接走虚拟网络。启用 `PACE_WEBRTC_RESTART=1` 和 `--profiles`，Chromium 与 Firefox 在 epoll、io_uring 下各由两侧分别发起一次。按浏览器指定获准使用的源地址后，8 个组合全部通过。初次和重启均选中 host/prflx，mDNS 各查询一次，均无命中。六种传输模式、重启后原通道双向收发与重开通道后的文件校验均通过，PACE 端 SCTP DATA 重传为 0。
+
+首轮 [epoll](macos-linux-epoll.json) 和 [io_uring](macos-linux-io_uring.json) 指定了宿主机虚拟网桥的地址，Chromium 通过 4 次。Firefox 使用了主接口地址，4 次均在 PACE 校验对端地址时停止。旧驱动根据浏览器的 ICE 状态标为 `dtls`，原始记录保留该字段。汇总时，缺少 PACE 的 `selected` 记录就归到 `ice`。保持单地址限制和相同程序，单独指定 Firefox 的实际源地址后，[epoll](macos-linux-epoll-firefox.json) 和 [io_uring](macos-linux-io_uring-firefox.json) 各通过两次。
+
 ## Linux 双后端与隔离双 NAT
 
 Ubuntu 26.10 ARM64 虚拟机使用 Linux 7.3.0-9、AWS-LC 5.12.0、coturn 4.18.0 和 Playwright 1.66.1。Chromium 161.0.8219.4 和 Firefox 162.0.1 都以真实浏览器引擎运行。表内计数已合并两种发起方向。Linux 上除注明外均覆盖 epoll 和 io_uring。各阶段使用不同的程序版本，不能把次数相加估算实网成功率。

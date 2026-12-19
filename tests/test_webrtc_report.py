@@ -22,7 +22,11 @@ def sample():
 
 
 class BrowserMeasurements(unittest.TestCase):
-    def test_closing_signaling_during_restart_does_not_imply_data_transfer(self):
+    def test_historical_failures_use_the_last_confirmed_stage(self):
+        attempt = {"phase": "dtls", "elapsed_ms": {"ice": 150}}
+        self.assertEqual(REPORT.failure_stage(attempt), "ice")
+        self.assertEqual(REPORT.failure_stage(dict(attempt, backend="epoll")), "dtls")
+        self.assertEqual(attempt["phase"], "dtls")
         data = sample()
         attempt = data["attempts"][1]
         attempt.update(phase="transfer", elapsed_ms={"restart": 190, "offline": 19190})

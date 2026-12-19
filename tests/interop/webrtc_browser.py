@@ -122,9 +122,10 @@ def summarize(row, progress, timings):
         row["phase"] = "delivery" if row.get("profiles") else "signaling-close"
     elif "dtls" in timings:
         row["phase"] = "sctp-dcep"
-    elif pair or "ice" in timings:
+    elif pair:
         row["phase"] = "dtls"
-    elif "signaled" in timings:
+    elif "ice" in timings or "signaled" in timings:
+        # The browser can connect before PACE accepts the selected address.
         row["phase"] = "ice"
     elif "websocket" in timings:
         row["phase"] = "sdp"

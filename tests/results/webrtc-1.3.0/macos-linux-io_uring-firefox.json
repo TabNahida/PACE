@@ -1,0 +1,65 @@
+{
+  "schema": 1,
+  "attempts": [
+    {
+      "browser": "firefox",
+      "version": "162.0.1",
+      "offer": "browser-offer",
+      "trial": 1,
+      "ok": true,
+      "phase": "complete",
+      "profiles": true,
+      "backend": "io_uring",
+      "local": "host",
+      "remote": "prflx",
+      "mdns": 0,
+      "mdns_lookups": 1,
+      "restart": "host",
+      "restart_remote": "prflx",
+      "restart_mdns": 0,
+      "restart_lookups": 1,
+      "retransmissions": 0,
+      "elapsed_ms": {
+        "websocket": 5,
+        "signaled": 88,
+        "ice": 1592,
+        "dtls": 1594,
+        "dcep": 1595,
+        "restart": 1605,
+        "restarted": 1646,
+        "offline": 1646,
+        "transfer": 1656
+      }
+    },
+    {
+      "browser": "firefox",
+      "version": "162.0.1",
+      "offer": "pace-offer",
+      "trial": 1,
+      "ok": true,
+      "phase": "complete",
+      "profiles": true,
+      "backend": "io_uring",
+      "local": "host",
+      "remote": "prflx",
+      "mdns": 0,
+      "mdns_lookups": 1,
+      "restart": "host",
+      "restart_remote": "prflx",
+      "restart_mdns": 0,
+      "restart_lookups": 1,
+      "retransmissions": 0,
+      "elapsed_ms": {
+        "websocket": 2,
+        "signaled": 7,
+        "ice": 1565,
+        "dtls": 1607,
+        "dcep": 1608,
+        "restart": 1619,
+        "restarted": 1675,
+        "offline": 1718,
+        "transfer": 1728
+      }
+    }
+  ]
+}

@@ -79,13 +79,16 @@ class BrowserDriver(unittest.TestCase):
         self.assertNotIn(token, BROWSER.safe_message(log))
 
     def test_reports_distinguish_setup_and_data_failure(self):
-        for mark, phase in [("websocket", "sdp"), ("signaled", "ice"), ("ice", "dtls"), ("dtls", "sctp-dcep"),
+        for mark, phase in [("websocket", "sdp"), ("signaled", "ice"), ("ice", "ice"), ("dtls", "sctp-dcep"),
                             ("dcep", "delivery"), ("restarted", "signaling-close"), ("offline", "transfer"),
                             ("transfer", "verification")]:
             with self.subTest(mark=mark):
                 row = {"profiles": True}
                 BROWSER.summarize(row, "", {mark: 101})
                 self.assertEqual(row["phase"], phase)
+        row = {"ok": False}
+        BROWSER.summarize(row, "kqueue selected host/host mdns=1/2", {"ice": 101})
+        self.assertEqual(row["phase"], "dtls")
         row = {"ok": False, "profiles": False}
         BROWSER.summarize(row, "", {"dcep": 10, "restart": 15, "offline": 19015})
         self.assertEqual(row["phase"], "restart")

@@ -111,6 +111,11 @@ python3 tests/interop/webrtc_browser.py /opt/pace/webrtc_signaling \
 
 Replace `pace-test` and both addresses. `--peer-bind` is the interface on the remote PACE host.
 `--address` is the only browser IPv4 address PACE may use. The driver accepts an optional `--ssh-config`.
+On a host with multiple interfaces, Chromium and Firefox may choose different source addresses.
+Run `--browser chromium` and `--browser firefox` separately in that case, specifying the authorized
+source address for each and a different `--report` path. A browser can report ICE connected before
+PACE accepts the peer address. Look for the `selected` line in the PACE log before diagnosing DTLS.
+
 For a cross-NAT test, add `--stun IPv4:port` for a STUN server both hosts are authorized to use and
 set `--address` to the browser's expected **public** IPv4 address. Both endpoints must gather distinct
 reflexive mappings. This test measures direct connectivity. There is no default public service or
