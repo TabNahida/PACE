@@ -1096,10 +1096,13 @@ std::shared_ptr<const credentials> credentials::self_signed_p256()
     check(ASN1_INTEGER_set(X509_get_serialNumber(leaf), 1) == 1);
     check(X509_gmtime_adj(X509_getm_notBefore(leaf), -60) != nullptr);
     check(X509_gmtime_adj(X509_getm_notAfter(leaf), 86400) != nullptr);
-    auto* subject = X509_get_subject_name(leaf);
+    // OpenSSL 4 exposes a read-only subject. Build the name independently
+    // and let the certificate own copies for both subject and issuer.
+    auto subject = own<X509_NAME_free>(X509_NAME_new());
     static constexpr unsigned char name[] = "WebRTC";
-    check(subject && X509_NAME_add_entry_by_txt(subject, "CN", MBSTRING_ASC, name, -1, -1, 0) == 1);
-    check(X509_set_issuer_name(leaf, subject) == 1);
+    check(X509_NAME_add_entry_by_txt(subject.get(), "CN", MBSTRING_ASC, name, -1, -1, 0) == 1);
+    check(X509_set_subject_name(leaf, subject.get()) == 1);
+    check(X509_set_issuer_name(leaf, subject.get()) == 1);
     check(X509_set_pubkey(leaf, key.get()) == 1);
     check(X509_sign(leaf, key.get(), EVP_sha256()) > 0);
     return std::shared_ptr<const credentials>(

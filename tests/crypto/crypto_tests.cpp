@@ -16,12 +16,14 @@
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <memory>
 #include <random>
 #include <sstream>
 #include <stdexcept>
 #include <system_error>
 
 #include <openssl/crypto.h>
+#include <openssl/x509.h>
 
 namespace
 {
@@ -309,6 +311,34 @@ TEST_CASE("HPKE base recipient opens the first two RFC 9180 A.1.1 messages")
         CHECK(receiver.open(info, sender.seal(info, expected)) == expected);
         CHECK(receiver.export_secret(info, 32) == sender.export_secret(info, 32));
     }
+}
+
+TEST_CASE("fresh P-256 WebRTC identities have matching self-signed certificates across providers")
+{
+    auto first = credentials::self_signed_p256();
+    auto other = credentials::self_signed_p256();
+    REQUIRE(first->chain().size() == 1);
+    REQUIRE(other->chain().size() == 1);
+    const auto& der = first->chain().front();
+    REQUIRE_FALSE(der.empty());
+    const auto* begin = reinterpret_cast<const unsigned char*>(der.data());
+    const auto* cursor = begin;
+    std::unique_ptr<X509, decltype(&X509_free)> leaf(
+        d2i_X509(nullptr, &cursor, static_cast<long>(der.size())),
+        X509_free
+    );
+    REQUIRE(leaf);
+    REQUIRE(cursor == begin + der.size());
+    CHECK(X509_NAME_entry_count(X509_get_subject_name(leaf.get())) == 1);
+    CHECK(X509_NAME_cmp(X509_get_subject_name(leaf.get()), X509_get_issuer_name(leaf.get())) == 0);
+    auto* key = X509_get0_pubkey(leaf.get());
+    REQUIRE(key);
+    CHECK(X509_verify(leaf.get(), key) == 1);
+    const auto scheme = signature_scheme::ecdsa_p256_sha256;
+    const auto message = hex("12345678");
+    const auto proof = first->sign(scheme, message);
+    CHECK(verify_signature(der, scheme, message, proof));
+    CHECK_FALSE(verify_signature(other->chain().front(), scheme, message, proof));
 }
 
 TEST_CASE("X.509 chain, host, IP, signature, key matching and OCSP validation")
