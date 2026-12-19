@@ -93,3 +93,12 @@ class PacedPackage(unittest.TestCase):
             self.assertTrue(notices[f"licenses/{name}.txt"])
         with self.assertRaises(ValueError):
             bundle.notice_files(self.base, [bundle.APP / "licenses/tomlplusplus.txt"])
+
+    def test_liburing_notice_follows_the_backend_independently_of_tls(self):
+        path = "licenses/liburing.txt"
+        self.assertNotIn(path, bundle.notice_files(self.base, []))
+        for crypto, features in (("none", ["http1"]), ("openssl", ["http1", "tls"])):
+            info = {"crypto": crypto, "features": [*features, "io_uring"]}
+            self.assertEqual(bundle.notice_files(info, [])[path], (bundle.APP / path).read_bytes())
+            with self.assertRaises(ValueError):
+                bundle.notice_files(info, [bundle.APP / path])

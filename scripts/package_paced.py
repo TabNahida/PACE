@@ -84,6 +84,8 @@ def dependencies(binary):
 
 def notice_files(info, extra):
     notices = {"tomlplusplus.txt": APP / "licenses/tomlplusplus.txt"}
+    if "io_uring" in info["features"]:
+        notices["liburing.txt"] = APP / "licenses/liburing.txt"
     if info["crypto"] != "none":
         vendor = ROOT / "src/crypto/vendor"
         notices.update({"bearssl.txt": vendor / "bearssl/LICENSE.txt", "blake3.txt": vendor / "blake3/LICENSE-CC0"})
@@ -151,6 +153,6 @@ if __name__ == "__main__":
     parser.add_argument("binary", type=Path, help="Path to the locally built executable")
     parser.add_argument("--output", type=Path, default=ROOT / "build/distributions")
     parser.add_argument("--notice", type=Path, action="append", default=[],
-                        help="Include a notice for another linked dependency, such as liburing")
+                        help="Include a notice for another linked dependency")
     arguments = parser.parse_args()
     print(package(arguments.binary, arguments.output, arguments.notice))
