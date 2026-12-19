@@ -2366,12 +2366,17 @@
     "webrtc": {
       "header": "webrtc.hpp",
       "deps": [
-        "p2p"
+        "p2p",
+        "dns"
       ],
       "feature": "PACE_HAS_WEBRTC",
       "exports": [
         {
           "name": "pace::webrtc::candidate",
+          "requires": null
+        },
+        {
+          "name": "pace::webrtc::certificate_fingerprint",
           "requires": null
         },
         {
@@ -2388,6 +2393,10 @@
         },
         {
           "name": "pace::webrtc::data_description",
+          "requires": null
+        },
+        {
+          "name": "pace::webrtc::dtls_client_hello",
           "requires": null
         },
         {
@@ -2419,7 +2428,15 @@
           "requires": null
         },
         {
+          "name": "pace::webrtc::matches_fingerprint",
+          "requires": null
+        },
+        {
           "name": "pace::webrtc::open_udp",
+          "requires": null
+        },
+        {
+          "name": "pace::webrtc::receive_client_hello",
           "requires": null
         },
         {
@@ -2428,6 +2445,10 @@
         },
         {
           "name": "pace::webrtc::remote_session",
+          "requires": null
+        },
+        {
+          "name": "pace::webrtc::resolve_mdns",
           "requires": null
         },
         {

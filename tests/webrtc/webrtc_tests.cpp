@@ -1,13 +1,19 @@
+#include <pace/crypto/certificates.hpp>
 #include <pace/runtime/operation.hpp>
 #include <pace/runtime/run.hpp>
 #include <pace/runtime/task_group.hpp>
 #include <pace/webrtc.hpp>
 #include "crypto/hex.hpp"
+#include "dns/wire.hpp"
 #include "p2p/stun.hpp"
 #include "support/pace_test.hpp"
+#include "tls/wire.hpp"
+#include "webrtc/dtls.hpp"
 
 #include <array>
 #include <chrono>
+#include <fstream>
+#include <iterator>
 
 namespace
 {
@@ -24,6 +30,156 @@ std::string description(std::string setup = "actpass")
            "00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF\r\n"
            "a=setup:"
            + setup + "\r\na=mid:0\r\na=sctp-port:5000\r\na=max-message-size:262144\r\n";
+}
+
+TEST_CASE("WebRTC multicast DNS accepts exact A and AAAA answers and rejects malformed or ambiguous replies")
+{
+    namespace wire = pace::dns::wire;
+    using pace::dns::record_type;
+    using namespace std::string_literals;
+    const auto q = wire::encode("peer.local", record_type::a, false, false);
+    const auto v6 = wire::encode("peer.local", record_type::aaaa, false, false);
+    const auto header = "\x00\x00\x84\x00\x00\x00\x00\x01\x00\x00\x00\x00"s;
+    const auto name = "\x04PEER\x05local\x00"s;
+    const auto a = "\x00\x01\x80\x01\x00\x00\x00\x78\x00\x04\xc0\x00\x02\x01"s;
+    const auto aaaa = "\x00\x1c\x00\x01\x00\x00\x00\x78\x00\x10"s
+                      + "\x20\x01\x0d\xb8\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01"s;
+    auto packet = header + name + a;
+    CHECK(wire::mdns_address(packet, q) == "192.0.2.1");
+    CHECK(wire::mdns_address(header + name + aaaa, v6) == "2001:db8::1");
+    CHECK_FALSE(wire::mdns_address(packet, v6));
+    CHECK_FALSE(wire::mdns_address(header + name + aaaa, q));
+    CHECK_FALSE(wire::decode_reply(packet, q, false, false));
+    for (std::size_t i = 0; i < packet.size(); ++i)
+    {
+        CHECK_FALSE(wire::mdns_address(std::string_view(packet).substr(0, i), q));
+    }
+    auto compressed = header + q.packet.substr(12) + "\xc0\x0c"s + a;
+    compressed[5] = 1;
+    CHECK(wire::mdns_address(compressed, q) == "192.0.2.1");
+    CHECK_FALSE(wire::mdns_address(header + "\xc0\x0c"s + a, q));
+    packet[13] = 'x';
+    CHECK_FALSE(wire::mdns_address(packet, q));
+    packet = header + name + a;
+    packet[header.size() + name.size() + 7] = 0;
+    CHECK_FALSE(wire::mdns_address(packet, q));
+    packet = header + name + a + name + a;
+    packet[7] = 2;
+    packet.back() = 2;
+    CHECK_FALSE(wire::mdns_address(packet, q));
+}
+
+TEST_CASE("WebRTC limits mDNS lookups to single-label host candidates on explicit interfaces")
+{
+    remote_session remote;
+    REQUIRE(remote.add_candidate("candidate:1 1 UDP 123 Peer.LOCAL 5555 typ host"));
+    CHECK(remote.candidates().front().address == "peer.local");
+    CHECK_THROWS_AS(remote.add_candidate("candidate:1 1 UDP 123 x.y.local 5555 typ host"), std::invalid_argument);
+    CHECK_THROWS_AS(remote.add_candidate("candidate:1 1 UDP 123 x.local 5555 typ srflx"), std::invalid_argument);
+    pace::run(
+        [&](pace::io_context&) -> pace::task<void>
+        {
+            auto item = remote.candidates().front();
+            try
+            {
+                (void)co_await resolve_mdns(item, {"0.0.0.0", 0});
+                require(false, "wildcard mDNS interface accepted");
+            }
+            catch (const std::invalid_argument&)
+            {
+            }
+            item.address = "example.org";
+            try
+            {
+                (void)co_await resolve_mdns(item, {"127.0.0.1", 0});
+                require(false, "non-local name queried");
+            }
+            catch (const std::invalid_argument&)
+            {
+            }
+        }
+    );
+}
+
+std::vector<std::byte> fragment(std::span<const std::byte> body, std::size_t offset, std::size_t size)
+{
+    using namespace pace::tls::wire;
+    auto packet = pace::test::hex("16feff0000000000000000");
+    integer(packet, 2, size + 12);
+    integer(packet, 1, 1);
+    integer(packet, 3, body.size());
+    integer(packet, 2, 0);
+    integer(packet, 3, offset);
+    vector(packet, 3, body.subspan(offset, size));
+    return packet;
+}
+
+std::vector<std::byte> hello_body()
+{
+    auto body = pace::test::hex("fefd");
+    body.resize(34);
+    const auto fields = pace::test::hex("00000004c02bc02f0100000400170000");
+    body.insert(body.end(), fields.begin(), fields.end());
+    return body;
+}
+
+TEST_CASE("DTLS first flight reassembles out-of-order, overlapping and coalesced fragments")
+{
+    const auto body = hello_body();
+    auto first = fragment(body, 0, 30);
+    auto last = fragment(body, 28, body.size() - 28);
+    detail::hello_assembler assembler;
+    CHECK_FALSE(assembler.push(last));
+    CHECK_FALSE(assembler.push(last));
+    const auto hello = assembler.push(first);
+    REQUIRE(hello);
+    CHECK(hello->fragments == 3);
+    CHECK(hello->cipher_suites == std::vector<std::uint16_t>{0xc02b, 0xc02f});
+    CHECK(hello->extensions == std::vector<std::uint16_t>{23});
+    first.insert(first.end(), last.begin(), last.end());
+    CHECK(detail::hello_assembler{}.push(first).has_value());
+}
+
+TEST_CASE("DTLS first flight bounds input and rejects conflicting fragments")
+{
+    auto body = hello_body();
+    const auto packet = fragment(body, 0, body.size());
+    for (std::size_t i = 1; i < packet.size(); ++i)
+    {
+        CHECK_THROWS_AS((void)detail::hello_assembler{}.push(std::span(packet).first(i)), std::system_error);
+    }
+    for (const auto index : {0, 1, 4, 13, 14, 18, 19, 22, 25})
+    {
+        auto invalid = packet;
+        invalid[index] ^= std::byte{0x40};
+        CHECK_THROWS_AS((void)detail::hello_assembler{}.push(invalid), std::system_error);
+    }
+    detail::hello_assembler assembler;
+    const auto prefix = fragment(body, 0, 30);
+    CHECK_FALSE(assembler.push(prefix));
+    body[28] ^= std::byte{1};
+    CHECK_THROWS_AS((void)assembler.push(fragment(body, 28, body.size() - 28)), std::system_error);
+    detail::hello_assembler bounded;
+    for (int i = 0; i < 256; ++i)
+    {
+        REQUIRE_FALSE(bounded.push(prefix));
+    }
+    CHECK_THROWS_AS((void)bounded.push(prefix), std::system_error);
+}
+
+TEST_CASE("WebRTC verifies the SHA-256 SDP fingerprint against the DER leaf")
+{
+    std::ifstream input(pace::test::certificates() / "localhost-chain.pem");
+    const auto chain = pace::crypto::certificates_from_pem(std::string(std::istreambuf_iterator<char>(input), {}));
+    REQUIRE(chain.size() >= 2);
+    data_description data;
+    data.fingerprint =
+        "c3:68:4A:2F:2B:70:36:53:8C:59:84:64:18:52:CB:BA:CD:67:92:3D:0C:ED:6D:36:E1:CB:36:0B:19:35:D2:DD";
+    CHECK(matches_fingerprint(data, chain.front()));
+    CHECK_FALSE(matches_fingerprint(data, chain.back()));
+    data.fingerprint[1] = '4';
+    CHECK_FALSE(matches_fingerprint(data, chain.front()));
+    CHECK_THROWS_AS((void)certificate_fingerprint({}), std::invalid_argument);
 }
 
 TEST_CASE("WebRTC one data media section and trickle in either order")

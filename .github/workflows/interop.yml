@@ -345,6 +345,29 @@ jobs:
           sudo chown "$(id -u)" "$dns_tmp"
           TMPDIR="$dns_tmp" python3 tests/interop/dns_peers.py \
             build/dns-interop/linux/x86_64/debug/pace_dns_client --coredns "$RUNNER_TEMP/coredns" --encrypted
+  webrtc-browsers:
+    name: Browser ICE and DTLS ClientHello
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: xmake-io/github-action-setup-xmake@v1
+        with:
+          xmake-version: '3.1.1'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Build local WebSocket signaling example
+        run: |
+          xmake f -c -m release --webrtc=y --websocket=y --http1=n --tls=n --crypto=aws-lc --tests=n --examples=y -y
+          xmake build -y webrtc_signaling
+      - name: Check both offer directions in Chromium and Firefox
+        run: |
+          python -m pip install playwright==1.66.1
+          python -m playwright install --with-deps --only-shell chromium firefox
+          address=$(ip -o -4 addr show scope global | awk 'NR==1 {split($4, ip, "/"); print ip[1]}')
+          python tests/interop/webrtc_browser.py build/linux/x86_64/release/webrtc_signaling \
+            --address "$address" --require-mdns
   webrtc-and-botan:
     name: WebRTC checks and AWS-LC with Botan
     runs-on: ubuntu-24.04

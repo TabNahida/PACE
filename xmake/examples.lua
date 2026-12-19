@@ -15,6 +15,14 @@ if has_config("examples") then
             add_deps("pace")
         target_end()
     end
+    if has_config("webrtc") and has_config("websocket") then
+        target("webrtc_signaling")
+            set_kind("binary")
+            add_files(path.join(pace_root, "examples/webrtc/signaling.cpp"))
+            add_deps("pace_webrtc", "pace_websocket")
+            set_rundir(pace_root)
+        target_end()
+    end
     local tutorials = {"tutorial_tasks", "tutorial_structured", "tutorial_tcp", "tutorial_udp", "tutorial_workers", "tutorial_shutdown"}
     if has_config("http1") and has_config("http_client") then
         table.insert(tutorials, "tutorial_http")

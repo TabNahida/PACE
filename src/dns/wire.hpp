@@ -70,6 +70,9 @@ std::string dot_packet(const question& q);
 question encrypted_question(const question& q);
 bool matches(const message& msg, const question& q, bool strict);
 message decode(std::string_view packet);
+/// A multicast answer often omits the question and sets the cache-flush bit.
+/// Keep these rules isolated from normal DNS replies.
+std::optional<std::string> mdns_address(std::string_view packet, const question& expected);
 std::optional<message> decode_reply(std::string_view packet, const question& expected, bool strict, bool truncated);
 void append16(std::string& data, std::uint16_t value);
 [[noreturn]] void malformed();

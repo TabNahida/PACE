@@ -842,6 +842,64 @@ bool decode_into(message& m, std::string_view packet, const question* expected, 
 }
 } // namespace
 
+std::optional<std::string> mdns_address(std::string_view packet, const question& expected)
+{
+    if (packet.size() < 12 || packet.size() > 9000
+        || (expected.type != record_type::a && expected.type != record_type::aaaa))
+    {
+        return {};
+    }
+    try
+    {
+        std::vector<std::uint16_t> names(packet.size());
+        reader r{packet, names, 0, packet.size(), {}};
+        if (r.u16() != 0 || (r.u16() & 0xfa0f) != 0x8000)
+        {
+            return {};
+        }
+        const unsigned questions = r.u16(), answers = r.u16();
+        const unsigned authority = r.u16(), additional = r.u16();
+        if (questions > 4 || answers + authority + additional > 128)
+        {
+            return {};
+        }
+        for (unsigned i = 0; i < questions; ++i)
+        {
+            (void)r.name();
+            r.take(4);
+        }
+        std::optional<std::string> result;
+        for (unsigned i = 0; i < answers + authority + additional; ++i)
+        {
+            const auto owner = r.name();
+            const auto type = static_cast<record_type>(r.u16());
+            const auto klass = r.u16() & 0x7fff;
+            const auto ttl = r.u32();
+            const auto data = r.take(r.u16());
+            if (i >= answers || type != expected.type || klass != 1 || !ttl || !ascii::iequals(owner, expected.name))
+            {
+                continue;
+            }
+            const bool ipv4 = type == record_type::a;
+            if (data.size() != (ipv4 ? 4u : 16u))
+            {
+                return {};
+            }
+            const auto address = address_text(data, ipv4);
+            if (result && *result != address)
+            {
+                return {};
+            }
+            result = address;
+        }
+        return r.pos == r.end ? result : std::nullopt;
+    }
+    catch (const std::system_error&)
+    {
+        return {};
+    }
+}
+
 message decode(std::string_view packet)
 {
     message result{};

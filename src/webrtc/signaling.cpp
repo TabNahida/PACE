@@ -3,6 +3,7 @@
 #include <pace/webrtc.hpp>
 #include "net/socket_address.hpp"
 #include "p2p/checks.hpp"
+#include "webrtc/mdns.hpp"
 
 #include <array>
 #include <charconv>
@@ -53,9 +54,11 @@ void assign(std::string& target, std::string_view value)
     target = value;
 }
 
-bool mdns(std::string_view address)
+} // namespace
+
+bool detail::mdns_name(std::string_view address)
 {
-    if (!address.ends_with(".local") || address.size() > 69 || address.size() < 7)
+    if (address.size() > 69 || address.size() < 7 || !ascii::iequals(address.substr(address.size() - 6), ".local"))
     {
         return false;
     }
@@ -66,7 +69,6 @@ bool mdns(std::string_view address)
                [](char c) { return c == '-' || (p2p::detail::ice_char(c) && c != '+' && c != '/'); }
            );
 }
-} // namespace
 
 std::string format_description(const data_description& local, const udp::endpoint& host)
 {
@@ -194,7 +196,12 @@ bool remote_session::add_candidate(std::string_view line)
     require(value.port && value.priority && value.priority <= 0x7fffffff && word(line) == "typ");
     value.type = word(line);
     require(value.type == "host" || value.type == "srflx" || value.type == "prflx" || value.type == "relay");
-    if (!mdns(value.address))
+    if (detail::mdns_name(value.address))
+    {
+        require(value.type == "host");
+        value.address = ascii::to_lower(std::move(value.address));
+    }
+    else
     {
         const auto parsed = net::parse_socket_address(value.address, value.port);
         value.address = net::socket_endpoint<udp::endpoint>(parsed.data(), parsed.length).address;

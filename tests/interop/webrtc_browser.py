@@ -1,0 +1,108 @@
+"""Local browser ICE and DTLS first-flight test. No external signaling or STUN."""
+import argparse
+import ipaddress
+import os
+import re
+import select
+import subprocess
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from playwright.sync_api import sync_playwright
+
+
+class Page(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path != "/":
+            self.send_error(404)
+            return
+        body = (Path(__file__).resolve().parents[2] / "examples/webrtc/index.html").read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+def run(binary, address, port, browser, mode):
+    page = browser.new_page()
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    peer = subprocess.Popen([binary, address, str(port)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        if not select.select([peer.stdout], [], [], 5)[0]:
+            raise RuntimeError("signaling listener did not start")
+        url = peer.stdout.readline().strip()
+        if not url.startswith(f"http://127.0.0.1:{port}/#127.0.0.1:"):
+            raise RuntimeError("unexpected signaling URL")
+        page.goto(url)
+        start = time.monotonic()
+        page.locator("#" + mode).click()
+        page.wait_for_function("() => document.body.dataset.result", timeout=35000)
+        elapsed = time.monotonic() - start
+        log = page.locator("#events").inner_text()
+        if page.locator("body").get_attribute("data-result") != "passed" or errors:
+            raise RuntimeError(f"{mode} {errors} {log}")
+        if not re.search(r"Browser ICE (connected|completed)", log):
+            raise RuntimeError("browser never confirmed ICE")
+        if peer.wait(timeout=5):
+            raise RuntimeError("PACE peer failed")
+        result = peer.stdout.read()
+        if "selected " not in result or "ClientHello suites=" not in result:
+            raise RuntimeError("PACE did not see nomination and DTLS ClientHello")
+        requested = os.getenv("PACE_IO_BACKEND", "automatic")
+        if requested != "automatic" and not result.startswith(requested + " selected "):
+            raise RuntimeError(f"backend mismatch: {requested}, {result}")
+        print(mode, f"{elapsed:.2f}s", result.strip().replace("\n", " "), flush=True)
+        return bool(re.search(r"mdns=[1-9]", result))
+    finally:
+        if peer.poll() is None:
+            peer.kill()
+        peer.wait()
+        diagnostics = peer.stderr.read()
+        if diagnostics:
+            print(diagnostics.strip(), flush=True)
+        page.close()
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("binary", type=Path)
+    parser.add_argument("--address", required=True, type=ipaddress.IPv4Address,
+                        help="Local interface shared by the browser and PACE")
+    parser.add_argument("--browser", choices=("chromium", "firefox"), action="append")
+    parser.add_argument("--require-mdns", action="store_true", help="Require a real mDNS answer in at least one run")
+    args = parser.parse_args()
+    resolved = False
+    failures = []
+    with ThreadingHTTPServer(("127.0.0.1", 0), Page) as server, sync_playwright() as pw:
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            for name in args.browser or ("chromium", "firefox"):
+                browser = getattr(pw, name).launch(headless=True)
+                print(name, browser.version, flush=True)
+                try:
+                    for mode in ("browser-offer", "pace-offer"):
+                        try:
+                            resolved |= run(args.binary.resolve(), str(args.address), server.server_port, browser, mode)
+                        except Exception as exc:
+                            failures.append(f"{name} {mode} {exc}")
+                finally:
+                    browser.close()
+        finally:
+            server.shutdown()
+            worker.join()
+    if failures:
+        raise RuntimeError("\n".join(failures))
+    if args.require_mdns and not resolved:
+        raise RuntimeError("no host name was resolved via multicast")
+
+
+if __name__ == "__main__":
+    main()

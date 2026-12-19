@@ -111,7 +111,7 @@ third-party library; each optional module adds only its own packages.
 | `--http1=y/n` | `y` | HTTP/1.0 and HTTP/1.1 module, including `http1::app` and the gateway services (`pace_http1`) |
 | `--websocket=y/n` | `y` | WebSocket module (`pace_websocket`) |
 | `--p2p=y/n` | `n` | Standalone UDP ICE and PACE-to-PACE TCP. Checks use crypto. Application traffic can be plaintext. |
-| `--webrtc=y/n` | `n` | Experimental data channel SDP and UDP candidate exchange. Enables P2P without requiring TLS or HTTP. |
+| `--webrtc=y/n` | `n` | Experimental SDP, mDNS, ICE and DTLS ClientHello inspection. Builds P2P and DNS without requiring TLS or HTTP. See the [local browser example](../../examples/webrtc/README.md). |
 | `--webtransport=y/n` | `y` | WebTransport module (`pace_webtransport`), built when `--http3=y` |
 | `--tls=y/n` | `n` | PACE TLS 1.2/1.3, ECH and HTTPS (`pace_tls`); also adds the TLS forms of HTTP/1, HTTP/2 and WebSocket |
 | `--dns=y/n` | `n` | Asynchronous native DNS (`pace_dns`); the URL clients then resolve host names |
@@ -190,7 +190,7 @@ These are the targets of a source build. Package users link `add_packages("pace"
 | `pace_http_client` | static | Unified URL client and per-origin pooling | `pace_net`, `pace_http`, and the enabled HTTP, DNS, TLS and proxy modules | — |
 | `pace_websocket` | static | WebSocket | `pace_net`, `pace_http`, and `pace_proxy`, `pace_tls`, `pace_http2`, `pace_http3` when enabled | — |
 | `pace_p2p` | static | UDP candidate gathering, checks and nomination, direct TCP | `pace_net`, `pace_crypto` | — |
-| `pace_webrtc` | static | WebRTC signaling and UDP checks | `pace_p2p` | — |
+| `pace_webrtc` | static | WebRTC signaling, mDNS, ICE and DTLS first flight | `pace_p2p`, `pace_dns` | — |
 | `pace_webtransport` | static | WebTransport over HTTP/3 | `pace_net`, `pace_http`, `pace_quic`, `pace_http3`, and `pace_proxy`, `pace_tls`, `pace_dns` when enabled | — |
 | `pace` | header-only | Every enabled module, and `<pace/pace.hpp>` | all of the above that are enabled | — |
 | `pace_module` | static | C++ named modules (with `--modules=y`) | `pace` | — |

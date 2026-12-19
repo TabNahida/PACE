@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PACE ICE check</title>
+<style>
+  :root { color-scheme: light dark; font: 17px/1.55 system-ui, sans-serif; }
+  body { margin: 10vh auto; max-width: 38rem; padding: 0 1.5rem; }
+  h1 { letter-spacing: -.04em; margin: .3em 0; }
+  small { font: 600 .8rem ui-monospace, monospace; letter-spacing: .1em; }
+  button { font: inherit; padding: .55rem 1rem; margin: 0 .4rem .6rem 0; border-radius: .45rem; border: 1px solid #87949c; cursor: pointer; }
+  button:first-of-type { color: white; background: #095d56; border-color: #095d56; }
+  button:disabled { opacity: .55; cursor: default; }
+  pre { font: .89rem/1.8 ui-monospace, monospace; white-space: pre-wrap; border-left: 3px solid #398c82; padding-left: 1rem; }
+</style>
+<small>PACE / WEBRTC</small>
+<h1>Check a local ICE connection</h1>
+<p>Choose which peer sends the offer. This test stops after the first DTLS ClientHello.
+It does not open a data channel.</p>
+<button id="browser-offer">Browser offers</button>
+<button id="pace-offer">PACE offers</button>
+<pre id="events" role="log"></pre>
+<script>
+const log = message => document.querySelector('#events').textContent += message + '\n';
+const signal = location.hash.slice(1);
+const buttons = document.querySelectorAll('button');
+function disable() { for (const b of buttons) b.disabled = true; }
+if (!/^127\.0\.0\.1:\d+\/ice\/[a-f0-9]{32}$/.test(signal)) {
+  disable();
+  log('Open the single-use URL printed by webrtc_signaling.');
+}
+async function start(mode) {
+  disable();
+  const ws = new WebSocket('ws://' + signal);
+  const pc = new RTCPeerConnection({iceServers: []});
+  let hello = false, connected = false, finished = false;
+  const done = () => {
+    if (finished || !connected || !hello) return;
+    finished = true;
+    ws.send('done');
+    log('ICE verified');
+    document.body.dataset.result = 'passed';
+  };
+  const fail = error => {
+    if (finished) return;
+    finished = true;
+    log(String(error));
+    document.body.dataset.result = 'failed';
+    pc.close();
+    ws.close();
+  };
+  pc.oniceconnectionstatechange = () => {
+    const state = pc.iceConnectionState;
+    log('Browser ICE ' + state);
+    if (state === 'connected' || state === 'completed') { connected = true; done(); }
+    if (state === 'failed') fail('Browser ICE failed');
+  };
+  async function sendLocal(description) {
+    await pc.setLocalDescription(description);
+    if (pc.iceGatheringState !== 'complete') {
+      await new Promise(resolve => {
+        pc.onicegatheringstatechange = () => { if (pc.iceGatheringState === 'complete') resolve(); };
+      });
+    }
+    ws.send(pc.localDescription.sdp);
+    log('Sent ' + description.type);
+  }
+  ws.onopen = async () => {
+    try {
+      ws.send(mode);
+      if (mode === 'browser-offer') {
+        pc.createDataChannel('ice-check');
+        await sendLocal(await pc.createOffer());
+      }
+    } catch (e) { fail(e); }
+  };
+  ws.onmessage = async ({data}) => {
+    try {
+      if (data.startsWith('offer\n') || data.startsWith('answer\n')) {
+        const [type, sdp] = [data.slice(0, data.indexOf('\n')), data.slice(data.indexOf('\n') + 1)];
+        await pc.setRemoteDescription({type, sdp});
+        log('Received ' + type);
+        if (type === 'offer') await sendLocal(await pc.createAnswer());
+      } else {
+        log(data);
+        if (data.startsWith('ClientHello ')) { hello = true; done(); }
+      }
+    } catch (e) { fail(e); }
+  };
+  ws.onerror = () => fail('Signaling connection failed');
+  ws.onclose = () => { pc.close(); if (!finished) fail('Signaling ended early'); };
+  setTimeout(() => fail('ICE timed out'), 30000);
+}
+for (const b of buttons) b.onclick = () => start(b.id);
+</script>
+</html>

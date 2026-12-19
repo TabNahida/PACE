@@ -16,10 +16,12 @@ export module pace.webrtc;
 export namespace pace::webrtc
 {
 using ::pace::webrtc::candidate;
+using ::pace::webrtc::certificate_fingerprint;
 using ::pace::webrtc::check_pair;
 using ::pace::webrtc::connect;
 using ::pace::webrtc::credentials;
 using ::pace::webrtc::data_description;
+using ::pace::webrtc::dtls_client_hello;
 using ::pace::webrtc::format_candidate;
 using ::pace::webrtc::format_description;
 using ::pace::webrtc::format_gathered;
@@ -27,9 +29,12 @@ using ::pace::webrtc::format_trickle;
 using ::pace::webrtc::gather;
 using ::pace::webrtc::ice_role;
 using ::pace::webrtc::make_credentials;
+using ::pace::webrtc::matches_fingerprint;
 using ::pace::webrtc::open_udp;
+using ::pace::webrtc::receive_client_hello;
 using ::pace::webrtc::remote_candidates;
 using ::pace::webrtc::remote_session;
+using ::pace::webrtc::resolve_mdns;
 using ::pace::webrtc::udp_session;
 } // namespace pace::webrtc
 #endif

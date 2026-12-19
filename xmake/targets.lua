@@ -109,7 +109,7 @@ if p2p then
     module("p2p", {files = "src/p2p/*.cpp", deps = {"net", "crypto"}, feature = "P2P"})
 end
 if has_config("webrtc") then
-    module("webrtc", {files = "src/webrtc/*.cpp", deps = {"p2p"}, feature = "WEBRTC"})
+    module("webrtc", {files = "src/webrtc/*.cpp", deps = {"p2p", "dns"}, feature = "WEBRTC"})
 end
 if tls_enabled then
     module("tls", {files = "src/tls/*.cpp", deps = {"net", "crypto"}, feature = "TLS"})
@@ -129,7 +129,7 @@ if tls_enabled then
     end
 end
 local proxy = has_config("proxy") or has_config("socks5_gssapi")
-if has_config("dns") or proxy then
+if has_config("dns") or proxy or has_config("webrtc") then
     module("dns", {files = "src/dns/*.cpp", deps = {"net"}, feature = "DNS",
                    frameworks = when(is_plat("macosx"), "SystemConfiguration", "CoreFoundation"),
                    syslinks = join(when(is_plat("windows", "mingw"), "iphlpapi", "advapi32"),
