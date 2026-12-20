@@ -3,7 +3,7 @@
 [中文](19-paced.zh.md) · [Learning path](README.md) · [Resource profiles](18-resource-profiles.md)
 
 This chapter uses one TOML file to serve a directory, forward an API request and inspect the result.
-Use a shell at the root of a PACE 1.3.0 checkout. The commands bind only to loopback. If you have the
+Use a shell at the root of a PACE 1.3.1 checkout. The commands bind only to loopback. If you have the
 standalone executable, skip the two build commands and replace `xmake run -w . paced` with its path.
 
 ```sh

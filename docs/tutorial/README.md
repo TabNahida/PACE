@@ -9,9 +9,9 @@ and ends with something that runs.
 
 ## Tutorial versions
 
-This edition targets **1.3.0**. The site offers a version switch on every chapter. For older projects, choose a tagged edition. The three 1.1 releases share one tutorial.
+This edition targets **1.3.1**. The site offers a version switch on every chapter. For older projects, choose a tagged edition. The three 1.1 releases share one tutorial.
 
-[1.2.3](https://github.com/TabNahida/PACE/blob/v1.2.3/docs/tutorial/README.md) · [1.2.2](https://github.com/TabNahida/PACE/blob/v1.2.2/docs/tutorial/README.md) · [1.2.1](https://github.com/TabNahida/PACE/blob/v1.2.1/docs/tutorial/README.md) · [1.2.0](https://github.com/TabNahida/PACE/blob/v1.2.0/docs/tutorial/README.md) · [1.1.2](https://github.com/TabNahida/PACE/blob/v1.1.2/docs/tutorial/README.md) · [1.0.0](https://github.com/TabNahida/PACE/blob/v1.0.0/docs/tutorial/README.md) · [0.6.1](https://github.com/TabNahida/PACE/blob/v0.6.1/docs/tutorial/README.md)
+[1.3.0](https://github.com/TabNahida/PACE/blob/v1.3.0/docs/tutorial/README.md) · [1.2.3](https://github.com/TabNahida/PACE/blob/v1.2.3/docs/tutorial/README.md) · [1.2.2](https://github.com/TabNahida/PACE/blob/v1.2.2/docs/tutorial/README.md) · [1.2.1](https://github.com/TabNahida/PACE/blob/v1.2.1/docs/tutorial/README.md) · [1.2.0](https://github.com/TabNahida/PACE/blob/v1.2.0/docs/tutorial/README.md) · [1.1.2](https://github.com/TabNahida/PACE/blob/v1.1.2/docs/tutorial/README.md) · [1.0.0](https://github.com/TabNahida/PACE/blob/v1.0.0/docs/tutorial/README.md) · [0.6.1](https://github.com/TabNahida/PACE/blob/v0.6.1/docs/tutorial/README.md)
 
 ## Learning path
 

@@ -17,12 +17,14 @@ export namespace pace::p2p
 {
 using ::pace::p2p::accept_tcp;
 using ::pace::p2p::allocate_turn;
+using ::pace::p2p::binding_transaction;
 using ::pace::p2p::candidate;
 using ::pace::p2p::check_pair;
 using ::pace::p2p::connect;
 using ::pace::p2p::credentials;
 using ::pace::p2p::description;
 using ::pace::p2p::dial_tcp;
+using ::pace::p2p::endpoint_policy;
 using ::pace::p2p::gather;
 using ::pace::p2p::ice_options;
 using ::pace::p2p::ice_role;

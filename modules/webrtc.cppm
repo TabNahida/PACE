@@ -16,6 +16,7 @@ export module pace.webrtc;
 export namespace pace::webrtc
 {
 using ::pace::webrtc::allocate_turn;
+using ::pace::webrtc::binding_transaction;
 using ::pace::webrtc::candidate;
 using ::pace::webrtc::certificate_fingerprint;
 using ::pace::webrtc::channel_message;
@@ -27,6 +28,7 @@ using ::pace::webrtc::data_channel_options;
 using ::pace::webrtc::data_description;
 using ::pace::webrtc::dtls_client_hello;
 using ::pace::webrtc::dtls_session;
+using ::pace::webrtc::endpoint_policy;
 using ::pace::webrtc::format_candidate;
 using ::pace::webrtc::format_description;
 using ::pace::webrtc::format_gathered;

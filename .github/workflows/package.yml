@@ -25,6 +25,10 @@ jobs:
           - {id: linux-modules, os: ubuntu-24.04, toolchain: clang, configs: 'proxy=true,tls=true,dns=true,http2=true,http3=true,modules=true'}
           - {id: macos-aws-lc, os: macos-15, configs: 'proxy=true,tls=true,dns=true,http2=true,http3=true,crypto=aws-lc'}
           - {id: windows-openssl, os: windows-2025, configs: 'proxy=true,tls=true,dns=true,http2=true,http3=true'}
+          # Issue 72: the optimized dependency and its debug consumer share the release CRT.
+          - id: windows-msvc1452-cxx23
+            os: windows-2025
+            configs: 'debug=false,runtimes=MD,cxxstandard=cxx23,tls=true,crypto=openssl,certificate_compression=brotli,quic=true,http2=true,http3=true,websocket=true,dns=true,proxy=true,p2p=true'
           - {id: android-arm64, os: ubuntu-24.04, plat: android, arch: arm64-v8a, configs: 'tls=true,quic=true,proxy=true,dns=true'}
           - {id: iphoneos-arm64, os: macos-15, plat: iphoneos, arch: arm64, configs: 'tls=true,quic=true,proxy=true,dns=true'}
     env:
@@ -55,8 +59,20 @@ jobs:
         with:
           xmake-version: '3.1.1'
           actions-cache-folder: '.xmake-cache'
+      - name: Build optimized PACE with MSVC 14.52 and link a C++23 debug consumer
+        if: matrix.id == 'windows-msvc1452-cxx23'
+        working-directory: tests/package
+        shell: pwsh
+        run: |
+          $vs = & "C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          $cl = Get-Item "$vs\VC\Tools\MSVC\14.52.*\bin\Hostx64\x64\cl.exe" -ErrorAction Stop | Select-Object -Last 1
+          if (!$cl) { throw "MSVC 14.52 x64 is required" }
+          Write-Host $cl.FullName $cl.VersionInfo.FileVersion
+          xmake f -P . -c -p windows -a x64 --vs_toolset=14.52 -m debug -y -vD
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          xmake -P . -y -v
       - name: Install PACE as a package and build the consumer
-        if: ${{ !matrix.plat }}
+        if: ${{ !matrix.plat && matrix.id != 'windows-msvc1452-cxx23' }}
         working-directory: tests/package
         run: |
           xmake f -P . -c -m release ${{ matrix.toolchain && format('--toolchain={0}', matrix.toolchain) || '' }} -y

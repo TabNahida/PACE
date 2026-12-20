@@ -3,7 +3,7 @@
 -- PACE_PACKAGE_SOURCEDIR builds the checked-out commit; PACE_PACKAGE_CONFIGS selects modules, for
 -- example "tls=true,dns=true,quic=true".
 set_project("pace_package_consumer")
-add_rules("mode.release")
+add_rules("mode.debug", "mode.release")
 add_repositories("tab-repo " .. (os.getenv("PACE_PACKAGE_REPO") or "https://github.com/TabNahida/repo-xmake.git"))
 
 local configs = {}
@@ -17,6 +17,7 @@ for item in (os.getenv("PACE_PACKAGE_CONFIGS") or ""):gmatch("[^,]+") do
 end
 -- The main consumer uses the package's language mode.
 set_languages(configs.cxxstandard or "cxx20")
+if configs.runtimes then set_runtimes(configs.runtimes) end
 local version = os.getenv("PACE_PACKAGE_VERSION")
 add_requires(version and ("pace " .. version) or "pace", {configs = configs})
 
@@ -24,6 +25,9 @@ target("consumer")
     set_kind("binary")
     add_files("main.cpp")
     add_packages("pace")
+    if is_plat("windows") and configs.runtimes == "MD" and configs.cxxstandard == "cxx23" then
+        add_defines("PACE_TEST_MSVC_PROXY")
+    end
     -- The checked-out commit and the releases from 1.0.0-rc.1 on have the frozen 1.0 API.
     local frozen = version and (version:match("^[1-9]%d*%.%d+%.%d+%-rc%.%d+$") or version:match("^[1-9]%d*%.%d+%.%d+$"))
     if os.getenv("PACE_PACKAGE_SOURCEDIR") or frozen then add_defines("PACE_PACKAGE_CURRENT") end

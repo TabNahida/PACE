@@ -1,4 +1,4 @@
-<!-- source-hash: 1c3780109eaf -->
+<!-- source-hash: f322a2b42011 -->
 # WebRTC 数据通道
 
 [English](README.md) · [参考](../README.zh.md)
@@ -37,7 +37,7 @@
   重复和非 UDP 候选返回 false。`peer()` 返回快照。解析过程没有网络 I/O。用 `resolve_mdns` 在指定接口解析
   单标签 `.local` 地址，超时返回 `std::nullopt`。开始检查前必须筛选**所有**目标。
 - 本命名空间重新导出 [P2P](../p2p/README.zh.md) 的 `credentials`、`make_credentials`、`candidate`、
-  `remote_candidates`、`gather`、`check_pair`、`connect`、`ice_role`、`udp_session`、`open_udp`，
+  `binding_transaction`、`endpoint_policy`、`remote_candidates`、`gather`、`check_pair`、`connect`、`ice_role`、`udp_session`、`open_udp`，
   以及中继接口 `turn_server`、`allocate_turn`、`turn_allocation`、`open_turn`、`ice_options`、
   `with_relay`、`open_ice`。DTLS 需要托管会话。握手前先启动它的 `run()` 任务。
 - 重启时保持本地 SDP 源 ID 并递增版本。`remote_session::restart` 会返回单独的新一代描述。

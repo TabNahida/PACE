@@ -39,7 +39,7 @@ leaf DER hash with `certificate_fingerprint`. `matches_fingerprint` compares a c
   performs no network I/O. Use `resolve_mdns` on a chosen interface for a single-label `.local` address.
   A timeout returns `std::nullopt`. Filter **all** destinations before initiating checks.
 - The namespace re-exports the [P2P](../p2p/README.md) names `credentials`, `make_credentials`, `candidate`,
-  `remote_candidates`, `gather`, `check_pair`, `connect`, `ice_role`, `udp_session` and `open_udp`, and the
+  `binding_transaction`, `endpoint_policy`, `remote_candidates`, `gather`, `check_pair`, `connect`, `ice_role`, `udp_session` and `open_udp`, and the
   relay APIs `turn_server`, `allocate_turn`, `turn_allocation`, `open_turn`, `ice_options`, `with_relay` and
   `open_ice`. For DTLS use a managed session. Start its `run()` task before the handshake.
 - On restart keep the local origin ID and increment the SDP version. `remote_session::restart` returns a

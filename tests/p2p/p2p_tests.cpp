@@ -35,9 +35,20 @@ pace::task<void> roundtrip(std::string address, ice_role a, ice_role b, bool lea
     co_await pace::with_task_group(
         [&](pace::task_group& group) -> pace::task<void>
         {
-            auto left = group.spawn(connect(first, local, signaled, a, 2s));
+            bool permitted_mapping = false;
+            endpoint_policy policy;
+            if (learn)
+            {
+                policy = [&](const pace::udp::endpoint& dest)
+                {
+                    permitted_mapping |= dest.port == second.local_endpoint().port;
+                    return true;
+                };
+            }
+            auto left = group.spawn(connect(first, local, signaled, a, 2s, policy));
             auto right = co_await connect(second, other, local, b, 2s);
             auto pair = co_await std::move(left);
+            require(!learn || permitted_mapping, "new peer-reflexive address passed policy");
             require(right.role != pair.role, "exactly one controller");
             require(
                 pair.remote.port == second.local_endpoint().port && right.remote.port == first.local_endpoint().port,
@@ -144,7 +155,7 @@ TEST_CASE("P2P trickle preserves parent cancellation and rejects reuse of a canc
             {
                 (void)co_await pace::with_cancellation(
                     stop.token(),
-                    connect(a, local, feed, ice_role::controlling, 1s)
+                    connect(a, local, feed, ice_role::controlling, 1s, [](const auto&) { return false; })
                 );
                 require(false, "cancelled check succeeded");
             }
@@ -163,6 +174,209 @@ TEST_CASE("P2P trickle preserves parent cancellation and rejects reuse of a canc
             }
         }
     );
+}
+
+TEST_CASE("ICE filters signed requests and trickled destinations before sending while a permitted pair wins")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            socket local(io, {"127.0.0.1", 0}), blocked(io, {"127.0.0.1", 0}), peer(io, {"127.0.0.1", 0});
+            auto a = co_await gather(local);
+            auto b = co_await gather(peer);
+            remote_candidates feed(b.ice);
+            const auto denied = blocked.local_endpoint();
+            unsigned rejections = 0;
+            auto policy = [&](const pace::udp::endpoint& ep)
+            {
+                require(ep.address == "127.0.0.1" && ep.family == pace::address_family::ipv4, "normalized endpoint");
+                if (ep.port == denied.port)
+                {
+                    ++rejections;
+                    return false;
+                }
+                return true;
+            };
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    auto selected = group.spawn(connect(local, a, feed, ice_role::controlled, 2s, policy));
+                    // With an empty feed this is an authenticated, previously unknown nomination.
+                    const auto request = detail::probe(
+                        detail::random_id(12),
+                        b.ice,
+                        a.ice,
+                        ice_role::controlling,
+                        detail::random_id(8),
+                        true
+                    );
+                    co_await blocked.send_to(pace::as_bytes(request), local.local_endpoint());
+                    std::array<std::byte, 2048> buffer{};
+                    auto quiet = [&]() -> pace::task<void>
+                    {
+                        try
+                        {
+                            (void)co_await pace::with_deadline(
+                                pace::deadline::after(100ms),
+                                blocked.receive_from(buffer)
+                            );
+                            require(false, "denied peer received a response or a check");
+                        }
+                        catch (const std::system_error& e)
+                        {
+                            require(e.code() == std::errc::timed_out, "no outgoing datagram");
+                        }
+                    };
+                    co_await quiet();
+                    require(rejections > 0, "authenticated peer-reflexive request filtered");
+                    auto bad = b.candidates.front();
+                    bad.port = denied.port;
+                    require(feed.add(bad), "candidate queued");
+                    const auto previous = rejections;
+                    co_await quiet();
+                    require(rejections > previous, "trickle filtered");
+                    require(feed.add(b.candidates.front()), "permitted candidate queued");
+                    feed.finish();
+                    auto other = co_await connect(peer, b, a, ice_role::controlling, 2s);
+                    auto pair = co_await std::move(selected);
+                    require(
+                        pair.remote.port == peer.local_endpoint().port
+                            && other.remote.port == local.local_endpoint().port,
+                        "permitted pair nominated"
+                    );
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("ICE reports an exhausted endpoint policy and releases the borrowed socket")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            socket a(io, {"::1", 0}), b(io, {"::1", 0});
+            auto local = co_await gather(a);
+            auto remote = co_await gather(b);
+            remote.candidates.front().address = "0:0:0:0:0:0:0:1";
+            auto deny = [](const pace::udp::endpoint& ep)
+            {
+                require(ep.family == pace::address_family::ipv6 && ep.address == "::1", "canonical IPv6");
+                return false;
+            };
+            try
+            {
+                (void)co_await connect(a, local, remote, ice_role::controlling, 1s, deny);
+                require(false, "denied path selected");
+            }
+            catch (const std::system_error& e)
+            {
+                require(e.code() == std::errc::permission_denied, "policy distinct from network timeout");
+            }
+            co_await a.send_to(pace::as_bytes("released"), b.local_endpoint());
+            std::array<std::byte, 1024> data{};
+            const auto msg = co_await pace::with_deadline(pace::deadline::after(500ms), b.receive_from(data));
+            require(pace::as_string_view(std::span(data).first(msg.size)) == "released", "no connectivity probe");
+        }
+    );
+}
+
+std::string mapping_reply(const binding_transaction& tx, const pace::udp::endpoint& mapped)
+{
+    auto reply = stun_wire::header(stun_wire::success, tx.request().substr(8, 12));
+    stun_wire::attribute(reply, stun_wire::mapped, stun_wire::xor_address(mapped, reply));
+    stun_wire::length(reply, 0);
+    return reply;
+}
+
+pace::task<void> refresh_mapping(std::string address)
+{
+    auto& io = pace::this_context();
+    socket client(io, {address, 0}), server(io, {address, 0}), other(io, {address, 0});
+    const auto local = client.local_endpoint();
+    const auto source = server.local_endpoint();
+    std::array<std::byte, 2048> buffer{};
+    std::string stale;
+    for (const std::uint16_t port : {32001, 32002})
+    {
+        binding_transaction tx(source, 1s);
+        require(tx.pending() && !tx.expires().expired() && !tx.mapped(), "fresh discovery");
+        co_await client.send_to(pace::as_bytes(tx.request()), tx.server());
+        const auto req = co_await server.receive_from(buffer);
+        require(
+            req.sender.port == local.port && pace::as_string_view(std::span(buffer).first(req.size)) == tx.request(),
+            "same socket for refresh"
+        );
+        auto mapped = local;
+        mapped.port = port;
+        const auto reply = mapping_reply(tx, mapped);
+        if (stale.empty())
+        {
+            stale = mapping_reply(binding_transaction(source), mapped);
+        }
+        require(
+            !tx.consume(source, stale) && !tx.consume(source, reply.substr(0, reply.size() - 1)),
+            "wrong id or truncated"
+        );
+        require(!tx.consume(source, std::string(4096, 'x')), "oversize");
+        auto wrong_family = mapped;
+        const bool v4 = mapped.family == pace::address_family::ipv4;
+        wrong_family.family = v4 ? pace::address_family::ipv6 : pace::address_family::ipv4;
+        wrong_family.address = v4 ? "::1" : "127.0.0.1";
+        require(!tx.consume(source, mapping_reply(tx, wrong_family)), "wrong mapped family");
+        // Only the application's reader receives. QUIC short header and rendezvous
+        // payloads are delivered intact even when sent from the STUN endpoint.
+        const std::string quic("\x40\0payload", 9);
+        co_await server.send_to(pace::as_bytes(quic), local);
+        co_await other.send_to(pace::as_bytes(reply), local);
+        co_await server.send_to(pace::as_bytes("rendezvous"), local);
+        co_await server.send_to(pace::as_bytes(reply), local);
+        unsigned forwarded = 0;
+        for (unsigned i = 0; i < 4; ++i)
+        {
+            const auto msg = co_await pace::with_deadline(tx.expires(), client.receive_from(buffer));
+            const auto bytes = pace::as_string_view(std::span(buffer).first(msg.size));
+            if (tx.consume(msg.sender, bytes))
+            {
+                require(bytes == reply && msg.sender.port == source.port, "only matching reply claimed");
+            }
+            else
+            {
+                require(
+                    bytes == quic || bytes == "rendezvous" || msg.sender.port == other.local_endpoint().port,
+                    "other protocols preserved"
+                );
+                ++forwarded;
+            }
+        }
+        require(
+            forwarded == 3 && !tx.pending() && tx.mapped() && tx.mapped()->port == port
+                && tx.mapped()->address == local.address && tx.mapped()->family == local.family,
+            "new mapping"
+        );
+        require(!tx.consume(source, reply), "duplicate reply ignored");
+        stale = reply;
+    }
+    binding_transaction cancelled(source);
+    const auto late = mapping_reply(cancelled, local);
+    cancelled.cancel();
+    require(!cancelled.pending() && !cancelled.consume(source, late) && !cancelled.mapped(), "cancelled");
+    binding_transaction expired(source, 2ms);
+    co_await io.sleep_for(10ms);
+    require(
+        !expired.pending() && !expired.consume(source, mapping_reply(expired, local)) && !expired.mapped(),
+        "expired"
+    );
+}
+
+TEST_CASE("P2P application reader refreshes STUN alongside QUIC and rendezvous on IPv4 and IPv6")
+{
+    CHECK_THROWS_AS(binding_transaction({"127.0.0.1", 0}), std::invalid_argument);
+    CHECK_THROWS_AS(binding_transaction({"example.org", 3478}), std::invalid_argument);
+    CHECK_THROWS_AS(binding_transaction({"::1", 3478}, 0ms), std::invalid_argument);
+    CHECK_THROWS_AS(binding_transaction({"::1", 3478}, 61s), std::invalid_argument);
+    pace::run(refresh_mapping("127.0.0.1"));
+    pace::run(refresh_mapping("::1"));
 }
 
 TEST_CASE("P2P STUN discovery checks server, transaction, framing and duplicates")
@@ -509,12 +723,19 @@ TEST_CASE("P2P restart preserves a pending reader, rejects reused credentials an
                                 {
                                     u.ice.password = x.ice.password;
                                 }
-                                auto opening = pumps.spawn(open_udp(std::move(c), u, v, ice_role::controlling, 2s));
+                                bool checked = false;
+                                auto next_policy = [&](const pace::udp::endpoint& ep)
+                                {
+                                    checked = true;
+                                    return ep.port == v.candidates.front().port && ep.port != y.candidates.front().port;
+                                };
+                                auto opening =
+                                    pumps.spawn(open_udp(std::move(c), u, v, ice_role::controlling, 2s, next_policy));
                                 auto replacement = co_await open_udp(std::move(d), v, u, ice_role::controlled, 2s);
                                 try
                                 {
                                     co_await left.restart(co_await std::move(opening));
-                                    require(!reuse, "partial credential rotation accepted");
+                                    require(checked && !reuse, "fresh generation applied its own policy");
                                     co_await right.restart(std::move(replacement));
                                     require(
                                         left.matches_generation(u.ice, v.ice)
@@ -657,6 +878,8 @@ struct relay_fixture
     ice_role role;
     bool transferred = false, deleted = false, permission = false, silent = false;
 
+    bool inject_other_port = false;
+
     explicit relay_fixture(ice_role role)
         : role(role)
     {
@@ -687,6 +910,10 @@ struct relay_fixture
             {
                 require(permission, "relay permission first");
                 require(wire::get(req, 20) == 0x12 && wire::get(req, 32) == 0x13, "send indication");
+                require(
+                    (wire::get(req, 26) ^ (wire::cookie >> 16)) == target.port,
+                    "TURN send targets the allowed port"
+                );
                 const auto inner = req.substr(36, wire::get(req, 34));
                 if (inner == "relayed")
                 {
@@ -709,6 +936,12 @@ struct relay_fixture
                     tie,
                     controlling
                 );
+                if (inject_other_port)
+                {
+                    auto indication = path.wrap({target.address, server.local_endpoint().port}, inbound);
+                    indication[1] = 0x17;
+                    co_await server.send_to(pace::as_bytes(indication), msg.sender);
+                }
                 for (const auto* packet : {&reply, &inbound})
                 {
                     auto indication = path.wrap({target.address, target.port}, *packet);
@@ -763,7 +996,9 @@ enum class attempt
     timeout,
     cancel,
     cancel_session,
-    reject_restart
+    reject_restart,
+    deny,
+    deny_turn
 };
 
 pace::task<void> check_automatic(ice_role role, attempt mode)
@@ -784,6 +1019,30 @@ pace::task<void> check_automatic(ice_role role, attempt mode)
             auto combined = with_relay(local, backup);
             require(combined.candidates.size() == 2 && combined.ice.ufrag == local.ice.ufrag, "one ICE generation");
             CHECK_THROWS_AS((void)with_relay(combined, backup), std::invalid_argument);
+            if (mode == attempt::deny || mode == attempt::deny_turn)
+            {
+                auto deny = [](const pace::udp::endpoint&) { return false; };
+                try
+                {
+                    if (mode == attempt::deny)
+                    {
+                        (void)co_await open_ice(std::move(direct), combined, std::move(backup), remote, role, {}, deny);
+                    }
+                    else
+                    {
+                        (void)co_await open_turn(std::move(backup), remote, role, 1s, deny);
+                    }
+                    require(false, "blocked relay selected");
+                }
+                catch (const std::system_error& e)
+                {
+                    require(
+                        e.code() == std::errc::permission_denied && !relay.permission,
+                        "denied before TURN permission"
+                    );
+                }
+                co_return;
+            }
             if (mode == attempt::invalid)
             {
                 ++combined.candidates.back().port;
@@ -831,8 +1090,23 @@ pace::task<void> check_automatic(ice_role role, attempt mode)
                 co_return;
             }
             const auto start = std::chrono::steady_clock::now();
+            endpoint_policy policy;
+            bool filtered = false;
+            if (mode == attempt::fallback)
+            {
+                relay.inject_other_port = true;
+                policy = [&](const pace::udp::endpoint& ep)
+                {
+                    if (ep.port == remote.candidates.front().port)
+                    {
+                        return true;
+                    }
+                    filtered = true;
+                    return false;
+                };
+            }
             auto selected =
-                group.spawn(open_ice(std::move(direct), combined, std::move(backup), remote, role, options));
+                group.spawn(open_ice(std::move(direct), combined, std::move(backup), remote, role, options, policy));
             if (!fallback)
             {
                 if (mode == attempt::lost_first_check)
@@ -848,6 +1122,7 @@ pace::task<void> check_automatic(ice_role role, attempt mode)
                 require(answer.pair().remote.type == "host", "peer picked direct");
             }
             auto session = co_await std::move(selected);
+            require(!relay.inject_other_port || filtered, "policy checked inner TURN port");
             require(session.matches_generation(local.ice, remote.ice), "direct credentials retained");
             require(session.pair().local.type == (fallback ? "relay" : "host"), "selected route");
             if (fallback)
@@ -889,6 +1164,12 @@ pace::task<void> check_automatic(ice_role role, attempt mode)
         }
     );
     require(relay.deleted && relay.transferred == fallback, "allocation lifecycle");
+}
+
+TEST_CASE("ICE filters denied endpoints before TURN permissions and releases both allocation modes")
+{
+    pace::run(check_automatic(ice_role::controlled, attempt::deny_turn));
+    pace::run(check_automatic(ice_role::controlling, attempt::deny));
 }
 
 TEST_CASE("automatic ICE prefers direct and releases TURN on selection or invalid signaling")

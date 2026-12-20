@@ -6,11 +6,11 @@ A DNS resolver with many queued queries spends CPU on socket calls. A server wit
 
 ## Set a project default
 
-Replace the package requirement in chapter 1 with the following lines. Use the pin once the chosen repository lists 1.3.0. Chapters 19 and 20 can run directly from this checkout.
+Replace the package requirement in chapter 1 with the following lines. Use the pin once the chosen repository lists 1.3.1. Chapters 19 and 20 can run directly from this checkout.
 
 ```lua
 add_repositories("tab-repo https://github.com/TabNahida/repo-xmake.git")
-add_requires("pace 1.3.0", {configs = {resource_profile = "low-cpu"}})
+add_requires("pace 1.3.1", {configs = {resource_profile = "low-cpu"}})
 ```
 
 For a source checkout, run `xmake f -m release --resource_profile=low-cpu -y` and rebuild. `pace::run` uses the compiled default. Inspect it with `pace::default_resource_profile()`.

@@ -3298,6 +3298,40 @@ struct reverse_proxy::implementation
         }
     }
 
+#if defined(PACE_HAS_HTTP2) || defined(PACE_HAS_HTTP3)
+    // As for stream_http1, keep the address-taken timers and duplex state in the
+    // child frame. MSVC 14.52 x64 otherwise fails symmetric transfer in forward.
+    task<response> stream_multiplex(
+        worker_state& worker,
+        std::size_t chosen,
+        request& req,
+        body_reader& reader,
+        body_writer& writer,
+        bool& committed,
+        deadline expires,
+        bool http1,
+        bool head,
+        std::optional<std::size_t> length,
+        std::shared_ptr<upstream_session> initial,
+        const response_head_handler& informational,
+        const upstream_route* route
+    )
+    {
+        const auto parent = co_await this_task::cancellation();
+        stream_budget budget(options, expires, parent);
+        stream_response duplex{&reader, writer, committed, http1, head, response_limit(route), budget, route};
+        auto sending =
+            exchange_multiplex(worker, chosen, req, &duplex, length, std::move(initial), informational, expires, route);
+        auto bound = task_access::bind(std::move(sending), budget.stop.token());
+        auto result = co_await std::move(bound);
+        if (committed && !duplex.upload_complete)
+        {
+            reader.abandon();
+        }
+        co_return result;
+    }
+#endif
+
     static task<response> forward(
         const std::shared_ptr<implementation>& self,
         request& req,
@@ -3584,27 +3618,24 @@ struct reverse_proxy::implementation
                 }
                 if (reader)
                 {
-                    stream_budget budget(self->options, expires, parent);
-                    stream_response
-                        duplex{reader, *writer, *committed, http1, head, self->response_limit(route), budget, route};
-                    auto exchange = self->exchange_multiplex(
+                    auto sending = self->stream_multiplex(
                         *worker,
                         chosen,
                         req,
-                        &duplex,
+                        *reader,
+                        *writer,
+                        *committed,
+                        expires,
+                        http1,
+                        head,
                         length,
                         std::move(initial),
                         informational,
-                        expires,
                         route
                     );
-                    result = co_await task_access::bind(std::move(exchange), budget.stop.token());
+                    result = co_await std::move(sending);
                     if (*committed)
                     {
-                        if (!duplex.upload_complete)
-                        {
-                            reader->abandon();
-                        }
                         co_return response{};
                     }
                 }

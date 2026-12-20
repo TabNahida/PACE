@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.3.1 — 2026-12-20
+
+- Filter remote ICE endpoints before checks, responses and nomination, including trickle and TURN (#71).
+- Isolate multiplexed reverse proxy streaming to avoid MSVC 14.52 x64 C4737 in optimized builds (#72).
+- Refresh STUN mappings from an application's single UDP reader with
+  [`binding_transaction`](docs/reference/p2p/README.md#sharing-a-udp-reader-with-stun) (#73).
+- Keep HTTP clients and their callers in sync when WebRTC or proxy support enables DNS implicitly.
+
 ## 1.3.0 — 2026-12-19
 
 - Build the optional [paced server](apps/paced/README.md) with `--paced=y`. Check TOML before

@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -65,6 +66,59 @@ struct selected_pair
     std::size_t retransmissions = 0;
 };
 
+/// One unauthenticated STUN Binding discovery on an application-owned UDP socket.
+/// Send request() to server() on the socket being measured. Only its single reader
+/// calls consume(). Retransmit the same bytes while pending, refresh with a new object.
+class binding_transaction
+{
+public:
+    explicit binding_transaction(
+        const udp::endpoint& server,
+        std::chrono::milliseconds timeout = std::chrono::seconds(2)
+    );
+
+    [[nodiscard]] const udp::endpoint& server() const noexcept
+    {
+        return server_;
+    }
+
+    [[nodiscard]] std::string_view request() const noexcept
+    {
+        return request_;
+    }
+
+    [[nodiscard]] deadline expires() const noexcept
+    {
+        return expires_;
+    }
+
+    [[nodiscard]] bool pending() const noexcept
+    {
+        return !done_ && !expires_.expired();
+    }
+
+    void cancel() noexcept
+    {
+        done_ = true;
+    }
+
+    /// True exactly once for a matching success. Pass a complete datagram.
+    /// False leaves the datagram available for other protocols.
+    [[nodiscard]] bool consume(const udp::endpoint& sender, std::string_view packet);
+
+    [[nodiscard]] const std::optional<udp::endpoint>& mapped() const noexcept
+    {
+        return mapped_;
+    }
+
+private:
+    udp::endpoint server_;
+    deadline expires_;
+    std::string request_;
+    std::optional<udp::endpoint> mapped_;
+    bool done_ = false;
+};
+
 /// Gather the host of a concretely bound socket and distinct mappings from up to
 /// eight numeric STUN servers. Missing replies leave the host usable.
 /// Supply a fresh generation if credentials were already sent before gathering.
@@ -75,6 +129,11 @@ struct selected_pair
     std::optional<credentials> generation = std::nullopt
 );
 
+/// Synchronous per-generation filter of canonical numeric remote IPs and ports.
+/// Keep decisions stable during checks. False silently drops that destination.
+/// When a completed checklist has only denied pairs, checks fail with permission_denied.
+using endpoint_policy = std::function<bool(const udp::endpoint&)>;
+
 /// Check authorized numeric UDP candidates and perform regular nomination.
 /// Keep the same socket from gather through application traffic. No relay,
 /// encryption or background receiver is installed. One reader owns it at a time.
@@ -84,6 +143,14 @@ struct selected_pair
     description remote,
     ice_role role,
     std::chrono::milliseconds timeout = std::chrono::seconds(8)
+);
+[[nodiscard]] task<selected_pair> connect(
+    udp::socket& socket,
+    description local,
+    description remote,
+    ice_role role,
+    std::chrono::milliseconds timeout,
+    endpoint_policy allow_peer
 );
 
 class udp_session;
@@ -125,8 +192,22 @@ public:
 
 private:
     friend task<turn_allocation> allocate_turn(udp::socket, turn_server, std::chrono::milliseconds);
-    friend task<udp_session> open_turn(turn_allocation, description, ice_role, std::chrono::milliseconds);
-    friend task<udp_session> open_ice(udp::socket, description, turn_allocation, description, ice_role, ice_options);
+    friend task<udp_session> open_turn(
+        turn_allocation,
+        description,
+        ice_role,
+        std::chrono::milliseconds,
+        endpoint_policy
+    );
+    friend task<udp_session> open_ice(
+        udp::socket,
+        description,
+        turn_allocation,
+        description,
+        ice_role,
+        ice_options,
+        endpoint_policy
+    );
     turn_allocation(udp::socket, std::shared_ptr<detail::turn_path>);
     udp::socket socket_;
     std::shared_ptr<detail::turn_path> path_;
@@ -148,6 +229,13 @@ private:
     ice_role role,
     std::chrono::milliseconds timeout = std::chrono::seconds(8)
 );
+[[nodiscard]] task<udp_session> open_turn(
+    turn_allocation allocation,
+    description remote,
+    ice_role role,
+    std::chrono::milliseconds timeout,
+    endpoint_policy allow_peer
+);
 
 /// Append the allocation's relay candidate under the direct generation's
 /// credentials. Signal this combined description, then use it with open_ice.
@@ -163,6 +251,15 @@ private:
     description remote,
     ice_role role,
     ice_options options = {}
+);
+[[nodiscard]] task<udp_session> open_ice(
+    udp::socket direct,
+    description local,
+    turn_allocation allocation,
+    description remote,
+    ice_role role,
+    ice_options options,
+    endpoint_policy allow_peer
 );
 
 /// Incremental, application-authorized remote candidates for one generation.
@@ -197,14 +294,16 @@ private:
         description,
         remote_candidates&,
         ice_role,
-        std::chrono::milliseconds
+        std::chrono::milliseconds,
+        endpoint_policy
     );
     friend task<udp_session> open_udp(
         udp::socket,
         description,
         remote_candidates&,
         ice_role,
-        std::chrono::milliseconds
+        std::chrono::milliseconds,
+        endpoint_policy
     );
     description remote_;
     cancellation_source changed_;
@@ -219,6 +318,14 @@ private:
     remote_candidates& remote,
     ice_role role,
     std::chrono::milliseconds timeout = std::chrono::seconds(8)
+);
+[[nodiscard]] task<selected_pair> connect(
+    udp::socket& socket,
+    description local,
+    remote_candidates& remote,
+    ice_role role,
+    std::chrono::milliseconds timeout,
+    endpoint_policy allow_peer
 );
 
 struct session_stats
@@ -264,11 +371,33 @@ private:
         description,
         remote_candidates&,
         ice_role,
-        std::chrono::milliseconds
+        std::chrono::milliseconds,
+        endpoint_policy
     );
-    friend task<udp_session> open_udp(udp::socket, description, description, ice_role, std::chrono::milliseconds);
-    friend task<udp_session> open_turn(turn_allocation, description, ice_role, std::chrono::milliseconds);
-    friend task<udp_session> open_ice(udp::socket, description, turn_allocation, description, ice_role, ice_options);
+    friend task<udp_session> open_udp(
+        udp::socket,
+        description,
+        description,
+        ice_role,
+        std::chrono::milliseconds,
+        endpoint_policy
+    );
+    friend task<udp_session> open_turn(
+        turn_allocation,
+        description,
+        ice_role,
+        std::chrono::milliseconds,
+        endpoint_policy
+    );
+    friend task<udp_session> open_ice(
+        udp::socket,
+        description,
+        turn_allocation,
+        description,
+        ice_role,
+        ice_options,
+        endpoint_policy
+    );
     udp_session(
         udp::socket,
         selected_pair,
@@ -294,9 +423,25 @@ private:
 [[nodiscard]] task<udp_session> open_udp(
     udp::socket socket,
     description local,
+    description remote,
+    ice_role role,
+    std::chrono::milliseconds timeout,
+    endpoint_policy allow_peer
+);
+[[nodiscard]] task<udp_session> open_udp(
+    udp::socket socket,
+    description local,
     remote_candidates& remote,
     ice_role role,
     std::chrono::milliseconds timeout = std::chrono::seconds(8)
+);
+[[nodiscard]] task<udp_session> open_udp(
+    udp::socket socket,
+    description local,
+    remote_candidates& remote,
+    ice_role role,
+    std::chrono::milliseconds timeout,
+    endpoint_policy allow_peer
 );
 
 /// After connect(), the application's UDP reader can resend a lost check or

@@ -1,4 +1,4 @@
-<!-- source-hash: 690188feed1a -->
+<!-- source-hash: 2c1d29fbbcba -->
 # 点对点连接
 
 [English](README.md) · [参考](../README.zh.md)
@@ -47,6 +47,45 @@
 PACE 会在下一个可发送时刻发起[触发式检查](https://www.rfc-editor.org/rfc/rfc8445.html#section-7.3.1.4)。
 这次检查使用新事务并计入 `checks_sent`。原事务的迟到应答仍可验证路径，提名需要单独确认。
 重复发送同一事务才计入 `retransmissions`。
+
+### 过滤远端端点
+
+可在 `connect`、`open_udp`、`open_turn` 的超时参数后，或 `open_ice` 的 `ice_options` 后，
+传入可选的 `endpoint_policy`。省略时沿用原有 ICE 行为。下面的示例只允许本代信令已授权的规范化 IP 和端口。
+
+```cpp
+pace::p2p::endpoint_policy allow = [authorized](const pace::udp::endpoint& peer) {
+    return peer.address == authorized.address && peer.port == authorized.port;
+};
+auto session = co_await pace::p2p::open_udp(
+    std::move(socket), local, remote, role, std::chrono::seconds(8), allow);
+```
+
+同步回调在所属上下文执行，接收规范化的数值地址、明确的地址族和端口。回调可能执行多次，应快速返回并在同一代内保持决策一致。
+策略覆盖信令候选、增量候选、已认证的对端反射请求和 TURN 指示中的实际对端。被拒端点收不到响应和检查，也不会被提名。
+只允许已信令端点可能排除合法的新 NAT 映射。信令结束后，如果策略拒绝所有可用候选对，连接会报告
+`std::errc::permission_denied`。已放行但不可达的对端仍可能超时。重启时给新会话传入新策略，原会话继续向已选定的对端检查同意状态。
+
+### STUN 与应用共用 UDP 接收循环
+
+如果应用已经在读取套接字，每轮发现或刷新都创建一个 `binding_transaction`，指定与套接字地址族一致的数值服务器地址。
+该对象不执行 I/O。用需要测量映射的套接字发送请求，保持对象存活到发送完成。
+
+```cpp
+pace::p2p::binding_transaction binding(server);
+co_await socket.send_to(pace::as_bytes(binding.request()), binding.server());
+// 在已有接收循环中逐个处理完整数据报
+if (binding.consume(sender, packet)) {
+    update_mapping(*binding.mapped());
+} else {
+    dispatch_packet(sender, packet);
+}
+```
+
+`packet` 是指向收到字节的 `std::string_view`。跳过被截断的数据报。每个事务只接收一次来源和事务 ID 都匹配的有效成功响应，
+其余包留给应用分发。报文上限为 2048 字节。`pending()` 为真时可在 `expires()` 前重发相同请求。
+默认超时 2 秒，可指定 1 毫秒至 60 秒。调用 `cancel()` 后忽略迟到的响应。
+每次刷新在**同一套接字**上新建事务，获得新的事务 ID。公共 STUN 只能观测映射，不能认证对端身份。
 
 ### TURN/UDP
 

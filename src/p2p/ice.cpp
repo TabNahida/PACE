@@ -46,9 +46,8 @@ candidate host(const endpoint& address)
     return {"1", address.address, "host", {}, host_priority, address.port};
 }
 
-struct transaction
+struct retry_schedule
 {
-    std::string id, packet;
     deadline next = deadline::after(0ms);
     milliseconds delay = 500ms;
     unsigned attempts = 0;
@@ -59,6 +58,11 @@ struct transaction
         next = deadline::after(delay);
         delay = std::min(delay * 2, 4000ms);
     }
+};
+
+struct transaction : retry_schedule
+{
+    std::string id, packet;
 };
 
 bool unreachable(const std::system_error& error)
@@ -102,6 +106,30 @@ task<std::optional<udp::datagram>> receive(
 }
 } // namespace
 
+binding_transaction::binding_transaction(const udp::endpoint& server, milliseconds timeout)
+    : server_(concrete(server))
+    , expires_(detail::limit(timeout))
+    , request_(detail::discovery(detail::random_id(12)))
+{
+}
+
+bool binding_transaction::consume(const udp::endpoint& sender, std::string_view packet)
+{
+    if (!pending() || packet.size() > 2048 || request_.size() < 20 || !matches(sender, server_)
+        || (sender.family != address_family::unspecified && sender.family != server_.family))
+    {
+        return false;
+    }
+    auto result = detail::mapping(packet, std::string_view(request_).substr(8, 12));
+    if (!result || result->family != server_.family)
+    {
+        return false;
+    }
+    mapped_ = std::move(result);
+    done_ = true;
+    return true;
+}
+
 task<description> gather(
     udp::socket& socket,
     std::vector<endpoint> servers,
@@ -120,8 +148,8 @@ task<description> gather(
 
     struct query
     {
-        endpoint server;
-        transaction tx;
+        binding_transaction binding;
+        retry_schedule retry;
     };
 
     std::vector<query> queries;
@@ -129,24 +157,23 @@ task<description> gather(
     {
         const auto address = concrete(server);
         if (address.family != base.family
-            || std::ranges::any_of(queries, [&](const auto& q) { return matches(q.server, address); }))
+            || std::ranges::any_of(queries, [&](const auto& q) { return matches(q.binding.server(), address); }))
         {
             continue;
         }
-        const auto id = detail::random_id(12);
-        queries.push_back({address, {id, detail::discovery(id)}});
+        queries.push_back({binding_transaction(address, timeout), {}});
     }
     std::array<std::byte, 2048> buffer{};
     while (!queries.empty() && !expires.expired())
     {
         auto wake = expires;
-        for (auto& [server, tx] : queries)
+        for (auto& [binding, tx] : queries)
         {
             if (tx.next.expired())
             {
                 try
                 {
-                    co_await with_deadline(expires, socket.send_to(as_bytes(tx.packet), server));
+                    co_await with_deadline(expires, socket.send_to(as_bytes(binding.request()), binding.server()));
                 }
                 catch (const std::system_error& error)
                 {
@@ -164,18 +191,17 @@ task<description> gather(
         {
             continue;
         }
-        auto q = std::ranges::find_if(queries, [&](const auto& entry) { return matches(entry.server, data->sender); });
-        if (q == queries.end())
-        {
-            continue;
-        }
         const auto packet = as_string_view(std::span(buffer).first(data->size));
-        const auto mapped = detail::mapping(packet, q->tx.id);
-        if (!mapped || mapped->family != base.family)
+        auto q = std::ranges::find_if(
+            queries,
+            [&](const auto& entry) { return matches(entry.binding.server(), data->sender); }
+        );
+        if (q == queries.end() || !q->binding.consume(data->sender, packet))
         {
             continue;
         }
-        if (!std::ranges::any_of(local.candidates, [&](const auto& c) { return matches(c, *mapped); }))
+        const auto& mapped = q->binding.mapped();
+        if (mapped && !std::ranges::any_of(local.candidates, [&](const auto& c) { return matches(c, *mapped); }))
         {
             local.candidates.push_back(
                 {std::to_string(local.candidates.size() + 1),
@@ -254,6 +280,18 @@ struct checklist
     bool nominating = false;
     route_checks* routes;
     bool relayed;
+    const endpoint_policy* policy;
+    bool rejected = false;
+
+    bool allowed(const endpoint& peer)
+    {
+        if (policy && *policy && !(*policy)(peer))
+        {
+            rejected = true;
+            return false;
+        }
+        return true;
+    }
 
     bool deferred(const pair_check& pair) const
     {
@@ -267,13 +305,15 @@ struct checklist
         ice_role r,
         const endpoint& base,
         bool relay,
-        route_checks* shared
+        route_checks* shared,
+        const endpoint_policy* filter = nullptr
     )
         : local(a)
         , remote(b)
         , role(shared ? shared->role : r)
         , routes(shared)
         , relayed(relay)
+        , policy(filter)
     {
         if (routes)
         {
@@ -298,7 +338,7 @@ struct checklist
         {
             auto c = remote.candidates[processed++];
             const auto address = normalize(c, remote.ice);
-            if (!address || address->family != base.family || matches(*address, base))
+            if (!address || address->family != base.family || matches(*address, base) || !allowed(*address))
             {
                 continue;
             }
@@ -319,6 +359,10 @@ struct checklist
         }
         if (complete && pairs.empty())
         {
+            if (rejected)
+            {
+                throw std::system_error(std::make_error_code(std::errc::permission_denied), "ICE endpoint policy");
+            }
             throw std::invalid_argument("no usable ICE pair");
         }
         if (!changed)
@@ -431,6 +475,19 @@ struct checklist
         pair.tx.next = deadline{};
     }
 
+    void discard(pair_check& pair)
+    {
+        if (pair.nominating)
+        {
+            nominating = false;
+            if (routes)
+            {
+                routes->claimed = false;
+            }
+        }
+        pairs.erase(std::ranges::find_if(pairs, [&](const auto& entry) { return &entry == &pair; }));
+    }
+
     pair_check* ready(bool select)
     {
         for (auto& pair : pairs)
@@ -438,6 +495,11 @@ struct checklist
             if (!pair.mapped || !pair.inbound)
             {
                 continue;
+            }
+            if (!allowed(pair.target))
+            {
+                discard(pair);
+                return nullptr;
             }
             if (!select || pair.nominated)
             {
@@ -538,6 +600,7 @@ task<selection> run_checks(
     ice_role role,
     milliseconds timeout,
     bool select,
+    const endpoint_policy* policy = nullptr,
     const remote_candidates* feed = nullptr,
     cancellation_source* changed = nullptr,
     detail::turn_path* via = nullptr,
@@ -546,7 +609,7 @@ task<selection> run_checks(
 {
     const auto expires = routes ? routes->expires : detail::limit(timeout);
     const auto base = via ? via->relay : concrete(socket.local_endpoint());
-    checklist checks(local, remote, role, base, via != nullptr, routes);
+    checklist checks(local, remote, role, base, via != nullptr, routes, policy);
     if (via)
     {
         checks.update(base, true);
@@ -570,6 +633,7 @@ task<selection> run_checks(
         }
         checks.synchronize();
         checks.update(base, !feed || feed->complete());
+        const auto count = checks.pairs.size();
         if (auto* pair = checks.ready(select); pair && pair->mapped)
         {
             co_return selection{
@@ -577,6 +641,10 @@ task<selection> run_checks(
                 std::move(checks.tie),
                 pair->confirmed
             };
+        }
+        if (checks.pairs.size() != count)
+        {
+            continue; // A denied pair was removed. Reconsider other confirmed pairs immediately.
         }
         auto wake = expires;
         if (via)
@@ -586,6 +654,11 @@ task<selection> run_checks(
         checks.synchronize();
         if (auto* pair = checks.due(wake, pace))
         {
+            if (!checks.allowed(pair->target))
+            {
+                checks.discard(*pair);
+                continue;
+            }
             auto& tx = pair->tx;
             if (tx.id.empty())
             {
@@ -638,7 +711,9 @@ task<selection> run_checks(
         }
         if (request)
         {
-            if (message->username != local.ice.ufrag + ":" + remote.ice.ufrag)
+            // TURN permissions cover an IP, not a port. Check the inner peer before
+            // role changes, replies (even conflicts), or learning a triggered pair.
+            if (message->username != local.ice.ufrag + ":" + remote.ice.ufrag || !checks.allowed(data->sender))
             {
                 continue;
             }
@@ -680,7 +755,19 @@ task<selected_pair> connect(
     milliseconds timeout
 )
 {
-    auto result = co_await run_checks(socket, local, remote, role, timeout, true);
+    return connect(socket, std::move(local), std::move(remote), role, timeout, {});
+}
+
+task<selected_pair> connect(
+    udp::socket& socket,
+    description local,
+    description remote,
+    ice_role role,
+    milliseconds timeout,
+    endpoint_policy allow_peer
+)
+{
+    auto result = co_await run_checks(socket, local, remote, role, timeout, true, &allow_peer);
     co_return std::move(result.pair);
 }
 
@@ -727,12 +814,25 @@ task<selected_pair> connect(
     milliseconds timeout
 )
 {
+    return connect(socket, std::move(local), remote, role, timeout, {});
+}
+
+task<selected_pair> connect(
+    udp::socket& socket,
+    description local,
+    remote_candidates& remote,
+    ice_role role,
+    milliseconds timeout,
+    endpoint_policy allow_peer
+)
+{
     if (std::exchange(remote.started_, true))
     {
         throw std::logic_error("ICE feed already used");
     }
     const feed_scope seal{remote};
-    auto result = co_await run_checks(socket, local, remote.remote_, role, timeout, true, &remote, &remote.changed_);
+    auto result =
+        co_await run_checks(socket, local, remote.remote_, role, timeout, true, &allow_peer, &remote, &remote.changed_);
     co_return std::move(result.pair);
 }
 
@@ -744,7 +844,19 @@ task<udp_session> open_udp(
     milliseconds timeout
 )
 {
-    auto result = co_await run_checks(socket, local, remote, role, timeout, true);
+    return open_udp(std::move(socket), std::move(local), std::move(remote), role, timeout, {});
+}
+
+task<udp_session> open_udp(
+    udp::socket socket,
+    description local,
+    description remote,
+    ice_role role,
+    milliseconds timeout,
+    endpoint_policy allow_peer
+)
+{
+    auto result = co_await run_checks(socket, local, remote, role, timeout, true, &allow_peer);
     co_return udp_session(
         std::move(socket),
         std::move(result.pair),
@@ -763,12 +875,25 @@ task<udp_session> open_udp(
     milliseconds timeout
 )
 {
+    return open_udp(std::move(socket), std::move(local), remote, role, timeout, {});
+}
+
+task<udp_session> open_udp(
+    udp::socket socket,
+    description local,
+    remote_candidates& remote,
+    ice_role role,
+    milliseconds timeout,
+    endpoint_policy allow_peer
+)
+{
     if (std::exchange(remote.started_, true))
     {
         throw std::logic_error("ICE feed already used");
     }
     const feed_scope seal{remote};
-    auto result = co_await run_checks(socket, local, remote.remote_, role, timeout, true, &remote, &remote.changed_);
+    auto result =
+        co_await run_checks(socket, local, remote.remote_, role, timeout, true, &allow_peer, &remote, &remote.changed_);
     co_return udp_session(
         std::move(socket),
         std::move(result.pair),
@@ -780,6 +905,17 @@ task<udp_session> open_udp(
 }
 
 task<udp_session> open_turn(turn_allocation allocation, description remote, ice_role role, milliseconds timeout)
+{
+    return open_turn(std::move(allocation), std::move(remote), role, timeout, {});
+}
+
+task<udp_session> open_turn(
+    turn_allocation allocation,
+    description remote,
+    ice_role role,
+    milliseconds timeout,
+    endpoint_policy allow_peer
+)
 {
     if (!allocation.path_)
     {
@@ -797,6 +933,7 @@ task<udp_session> open_turn(turn_allocation allocation, description remote, ice_
             role,
             timeout,
             true,
+            &allow_peer,
             nullptr,
             nullptr,
             allocation.path_.get()
@@ -846,6 +983,19 @@ task<udp_session> open_ice(
     ice_options options
 )
 {
+    return open_ice(std::move(direct), std::move(local), std::move(allocation), std::move(remote), role, options, {});
+}
+
+task<udp_session> open_ice(
+    udp::socket direct,
+    description local,
+    turn_allocation allocation,
+    description remote,
+    ice_role role,
+    ice_options options,
+    endpoint_policy allow_peer
+)
+{
     std::optional<selection> selected;
     bool use_relay = false;
     std::array<std::exception_ptr, 2> errors;
@@ -888,6 +1038,7 @@ task<udp_session> open_ice(
                                     role,
                                     options.timeout,
                                     true,
+                                    &allow_peer,
                                     nullptr,
                                     nullptr,
                                     relay ? allocation.path_.get() : nullptr,

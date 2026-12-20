@@ -54,6 +54,52 @@ check from the peer arrives while that transaction is outstanding, PACE schedule
 This uses a fresh transaction and increases `checks_sent`. A late response can still validate the path.
 Nomination requires its own transaction. A retry of the same transaction counts toward `retransmissions`.
 
+### Filtering remote endpoints
+
+Pass an optional `endpoint_policy` after the timeout in `connect`, `open_udp` or `open_turn`, or after
+`ice_options` in `open_ice`. Omit it to keep the usual ICE behavior. For example, to allow only the
+canonical IP and port authorized by your signaling service for this generation, use
+
+```cpp
+pace::p2p::endpoint_policy allow = [authorized](const pace::udp::endpoint& peer) {
+    return peer.address == authorized.address && peer.port == authorized.port;
+};
+auto session = co_await pace::p2p::open_udp(
+    std::move(socket), local, remote, role, std::chrono::seconds(8), allow);
+```
+
+The synchronous callback runs on the owning context with a numeric address, concrete family and port.
+It may run repeatedly. Keep it fast and stable for one generation. It covers signaled and trickled
+candidates, authenticated peer-reflexive requests and the inner peer of a TURN indication. A rejected
+peer gets no reply, check or nomination. A strict allowlist can exclude legitimate new NAT mappings.
+If all usable pairs are denied once signaling completes, the attempt reports `std::errc::permission_denied`.
+An allowed but unreachable peer can still time out. Supply a fresh policy when opening the replacement
+session for a restart. The existing session continues consent checks on its pinned peer.
+
+### Sharing a UDP reader with STUN
+
+For an application that already reads the socket, create a `binding_transaction` for each discovery or
+refresh. Use a numeric server of the socket's family. Keep the object alive until the send completes.
+The transaction performs no I/O. Send its request from the socket whose mapping you want to measure.
+
+```cpp
+pace::p2p::binding_transaction binding(server);
+co_await socket.send_to(pace::as_bytes(binding.request()), binding.server());
+// In the existing reader, for each complete datagram:
+if (binding.consume(sender, packet)) {
+    update_mapping(*binding.mapped());
+} else {
+    dispatch_packet(sender, packet);
+}
+```
+
+Here `packet` is a `std::string_view` of the received bytes. Skip truncated datagrams. Only one valid
+success from the expected source and transaction is consumed. Other packets remain available to the
+application. The limit is 2048 bytes. While `pending()`, the caller may resend the same request until
+`expires()` (default 2 s, configurable from 1 ms to 60 s). Call `cancel()` to ignore late replies.
+Use a new transaction ID by constructing a new object on the **same socket** for each refresh.
+Public STUN mappings are observations and do not authenticate peers.
+
 ### TURN/UDP
 
 Use a dedicated bound IPv4 socket and a `turn_server` with an authorized numeric endpoint and long-term

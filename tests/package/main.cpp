@@ -10,6 +10,13 @@
 #include <stdexcept>
 #include <utility>
 
+#ifdef PACE_TEST_MSVC_PROXY
+static_assert(_MSVC_LANG > 202002L && _M_X64 && _MSC_VER == 1952);
+#if !defined(_DLL) || defined(_DEBUG)
+#error Expected the release DLL runtime (/MD)
+#endif
+#endif
+
 #ifdef PACE_TEST_CXX23
 static_assert(__cplusplus > 202002L, "the application must use a newer language mode than the package");
 #endif
@@ -23,6 +30,15 @@ int main()
     }
     pace::io_context reduced({}, pace::resource_profile::low_memory);
     if (reduced.profile() != pace::resource_profile::low_memory)
+    {
+        return 1;
+    }
+#endif
+#ifdef PACE_TEST_MSVC_PROXY
+    // Link and enter the optimized forward coroutine without relying on an external upstream.
+    pace::gateway::reverse_proxy proxy("/api", {"h2c://127.0.0.1:80"});
+    pace::http::request miss{.method = "GET", .target = "/outside", .version = "HTTP/1.1", .body = {}};
+    if (pace::run(proxy(std::move(miss))).status != 404)
     {
         return 1;
     }

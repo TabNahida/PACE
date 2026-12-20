@@ -14,10 +14,12 @@
 namespace pace::webrtc
 {
 using p2p::allocate_turn;
+using p2p::binding_transaction;
 using p2p::candidate;
 using p2p::check_pair;
 using p2p::connect;
 using p2p::credentials;
+using p2p::endpoint_policy;
 using p2p::gather;
 using p2p::ice_options;
 using p2p::ice_role;
