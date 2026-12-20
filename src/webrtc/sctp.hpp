@@ -34,7 +34,7 @@ class sctp_engine
 public:
     using time = clock::time_point;
     sctp_engine(bool active, const data_description& local, const data_description& peer);
-    void ingest(bytes packet, time now);
+    void ingest(bytes value, time now);
     time advance(time now);
     std::deque<buffer> output;
     bool established = false, stopped = false;
@@ -51,18 +51,18 @@ public:
     void reset(channel_state& channel);
 
 private:
-    static constexpr std::size_t mtu = 1120, capacity = 512 * 1024, flight_limit = 24, queue_limit = 1024;
+    static constexpr std::size_t mtu = 1120, capacity = std::size_t{512} * 1024, flight_limit = 24, queue_limit = 1024;
     static constexpr std::uint16_t streams = 128;
 
     // A retransmission decision applies to the whole fragmented message.
     // DCEP and fully reliable DATA do not allocate this state.
     struct policy
     {
-        std::uint16_t id, ssn;
-        bool ordered;
+        std::uint16_t id = 0, ssn = 0;
+        bool ordered = false;
         std::optional<std::uint32_t> retries;
         time deadline;
-        std::uint32_t first, last;
+        std::uint32_t first = 0, last = 0;
         bool abandoned = false;
     };
 
@@ -85,7 +85,7 @@ private:
 
     struct part
     {
-        std::uint32_t ppid;
+        std::uint32_t ppid = 0;
         std::optional<std::uint32_t> first, last;
         std::map<std::uint32_t, buffer> pieces;
         std::size_t size = 0;
@@ -116,7 +116,7 @@ private:
     buffer initiate(bool reply) const;
     void init(bytes body, bool reply, time now);
     void chunk(unsigned type, unsigned flags, bytes body, time now);
-    void start(timer& control, buffer packet, time now);
+    void start(timer& control, buffer value, time now);
     void retry(timer& control, time now);
     bool can_queue(std::size_t size) const;
     void enqueue(channel_state& channel, std::uint32_t ppid, bytes payload, time now = {});

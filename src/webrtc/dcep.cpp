@@ -133,7 +133,8 @@ void sctp_engine::deliver(std::uint16_t id, std::uint32_t ppid, buffer message, 
         {
             channel.options.max_packet_lifetime = std::chrono::milliseconds(parameter);
         }
-        const auto label_size = fields.integer(2), protocol_size = fields.integer(2);
+        const auto label_size = fields.integer(2);
+        const auto protocol_size = fields.integer(2);
         if (label_size + protocol_size != fields.remaining())
         {
             reset(channel);

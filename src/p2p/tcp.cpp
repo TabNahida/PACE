@@ -59,10 +59,11 @@ struct handshake
     {
         const auto packet = co_await read_frame(stream);
         const auto request = detail::authenticate(packet, local.password);
-        verify(
-            request && request->role && request->role != role && request->nominate == nominate
-            && request->username == local.ufrag + ":" + remote.ufrag
-        );
+        if (!request || !request->role || request->role == role || request->nominate != nominate
+            || request->username != local.ufrag + ":" + remote.ufrag)
+        {
+            throw std::system_error(std::make_error_code(std::errc::protocol_error), "P2P TCP handshake");
+        }
         const auto peer = stream.remote_endpoint();
         const udp::endpoint observed{peer.address, peer.port, peer.family, peer.scope_id};
         co_await send_frame(stream, detail::reply(observed, request->transaction, local.password, false));

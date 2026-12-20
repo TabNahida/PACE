@@ -39,7 +39,7 @@ std::uint32_t random_word()
 
 std::size_t limit(std::uint64_t advertised)
 {
-    constexpr std::size_t maximum = 256 * 1024;
+    constexpr std::size_t maximum = std::size_t{256} * 1024;
     return advertised ? std::min<std::uint64_t>(maximum, advertised) : maximum;
 }
 
@@ -60,7 +60,8 @@ void parameters(bytes block, Visit visit)
     reader input(block);
     while (!input.empty())
     {
-        const auto kind = input.integer(2), size = input.integer(2);
+        const auto kind = input.integer(2);
+        const auto size = input.integer(2);
         if (size < 4)
         {
             reject("invalid SCTP parameter length");
@@ -171,8 +172,11 @@ void sctp_engine::retry(timer& control, time now)
 void sctp_engine::init(bytes body, bool reply, time now)
 {
     reader input(body);
-    const auto tag = input.integer(4), rwnd = input.integer(4);
-    const auto outgoing = input.integer(2), inbound = input.integer(2), tsn = input.integer(4);
+    const auto tag = input.integer(4);
+    const auto rwnd = input.integer(4);
+    const auto outgoing = input.integer(2);
+    const auto inbound = input.integer(2);
+    const auto tsn = input.integer(4);
     if (!tag || rwnd < 1500 || !outgoing || !inbound)
     {
         reject("invalid SCTP INIT");
@@ -213,7 +217,7 @@ void sctp_engine::init(bytes body, bool reply, time now)
     peer_tag_ = tag;
     received_ = tsn - 1;
     reset_peer_ = tsn;
-    negotiated_ = static_cast<std::uint16_t>(std::min({unsigned(streams), inbound, outgoing}));
+    negotiated_ = static_cast<std::uint16_t>(std::min({static_cast<unsigned>(streams), inbound, outgoing}));
     peer_window_ = rwnd;
     if (reply)
     {
@@ -252,6 +256,8 @@ void sctp_engine::chunk(unsigned type, unsigned flags, bytes body, time now)
             return;
         case 6:
             throw std::system_error(std::make_error_code(std::errc::connection_reset), "SCTP ABORT");
+        default:
+            break;
     }
     if (!established)
     {
@@ -310,6 +316,8 @@ void sctp_engine::chunk(unsigned type, unsigned flags, bytes body, time now)
                 reconfigure(body);
             }
             break;
+        default:
+            break;
     }
 }
 
@@ -341,7 +349,9 @@ void sctp_engine::ingest(bytes value, time now)
     bool ack = false;
     while (!input.empty())
     {
-        const auto type = input.integer(1), flags = input.integer(1), size = input.integer(2);
+        const auto type = input.integer(1);
+        const auto flags = input.integer(1);
+        const auto size = input.integer(2);
         if (size < 4)
         {
             reject("invalid SCTP chunk size");
@@ -425,7 +435,8 @@ void sctp_engine::stop() noexcept
 
 void sctp_engine::respond(std::uint32_t number, unsigned result)
 {
-    buffer body, out;
+    buffer body;
+    buffer out;
     integer(body, 4, number);
     integer(body, 4, result);
     parameter(out, 16, body);
@@ -467,14 +478,15 @@ void sctp_engine::reconfigure(bytes payload)
                     }
                 }
                 pending_reset_ = std::move(request);
-                if (std::int32_t(last - received_) > 0)
+                if (static_cast<std::int32_t>(last - received_) > 0)
                 {
                     respond(number, 6);
                 }
             }
             else if (kind == 16 && sent_reset_)
             {
-                const auto number = input.integer(4), result = input.integer(4);
+                const auto number = input.integer(4);
+                const auto result = input.integer(4);
                 if (number != sent_reset_->number || result == 6)
                 {
                     return;
@@ -496,7 +508,7 @@ void sctp_engine::reconfigure(bytes payload)
 
 void sctp_engine::resets(time now)
 {
-    if (pending_reset_ && std::int32_t(pending_reset_->last - received_) <= 0)
+    if (pending_reset_ && static_cast<std::int32_t>(pending_reset_->last - received_) <= 0)
     {
         for (auto id : pending_reset_->ids)
         {
@@ -535,7 +547,7 @@ void sctp_engine::resets(time now)
         }
         // Do not wait for unrelated streams to empty before issuing a reset.
         if (ch.closing && !ch.outgoing_reset
-            && (!ch.last_assigned || std::int32_t(cumulative_ - *ch.last_assigned) >= 0))
+            && (!ch.last_assigned || static_cast<std::int32_t>(cumulative_ - *ch.last_assigned) >= 0))
         {
             ids.push_back(it->first);
         }
@@ -547,7 +559,8 @@ void sctp_engine::resets(time now)
     }
     else if (!ids.empty())
     {
-        buffer body, out;
+        buffer body;
+        buffer out;
         integer(body, 4, reset_next_);
         integer(body, 4, reset_peer_ - 1);
         const auto last = static_cast<std::uint32_t>(cumulative_ + sent_);

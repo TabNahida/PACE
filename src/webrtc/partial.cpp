@@ -102,10 +102,10 @@ void sctp_engine::forward(time now)
     integer(body, 4, target);
     for (std::size_t i = 0; i < last.size(); ++i)
     {
-        if (last[i])
+        if (const auto& sequence = last[i])
         {
             integer(body, 2, i);
-            integer(body, 2, *last[i]);
+            integer(body, 2, *sequence);
         }
     }
     sent_ = std::max(sent_, count);
@@ -137,9 +137,10 @@ void sctp_engine::skip(bytes body)
             reject("invalid FORWARD TSN stream");
         }
         const auto distance = static_cast<std::uint16_t>(ssn - expected_[id]);
-        if (distance < 0x8000 && (!through[id] || distance > static_cast<std::uint16_t>(*through[id] - expected_[id])))
+        auto& latest = through[id];
+        if (distance < 0x8000 && (!latest || distance > static_cast<std::uint16_t>(*latest - expected_[id])))
         {
-            through[id] = ssn;
+            latest = ssn;
         }
     }
 

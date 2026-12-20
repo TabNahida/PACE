@@ -69,14 +69,8 @@ task<void> handshake(udp_session& session, detail::dtls_engine& engine)
                 auto packet = engine.fail(alert);
                 if (!packet.empty())
                 {
-                    try
-                    {
-                        co_await session.send(packet);
-                    }
-                    catch (const std::system_error&)
-                    {
-                        // Reporting a protocol failure is best effort. Keep the original error.
-                    }
+                    // Reporting a protocol failure is best effort. Keep the original error.
+                    (void)co_await as_result(session.send(packet));
                 }
                 std::rethrow_exception(failure);
             }

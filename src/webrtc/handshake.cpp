@@ -158,7 +158,11 @@ void dtls_engine::server_flight(bytes hello)
     require(input.vector(1).size() <= 32 && input.vector(1).empty(), "unexpected DTLS cookie or session ID");
     const auto suites = input.vector(2);
     require(contains(suites, 2, suite) && contains(input.vector(1), 1, 0), "no compatible DTLS cipher");
-    bool ems = false, curve = false, signature = false, formats = false, protocol = false;
+    bool ems = false;
+    bool curve = false;
+    bool signature = false;
+    bool formats = false;
+    bool protocol = false;
     bool renegotiation = contains(suites, 2, 0xff);
     extensions(
         input,
@@ -243,8 +247,9 @@ void dtls_engine::send_certificate()
     {
         throw std::length_error("too many DTLS certificates");
     }
-    buffer chain, body;
-    for (auto& entry : identity_->chain())
+    buffer chain;
+    buffer body;
+    for (const auto& entry : identity_->chain())
     {
         if (entry.size() > hello_size_limit || chain.size() + entry.size() + 6 > hello_size_limit)
         {
@@ -273,6 +278,10 @@ void dtls_engine::client_flight()
 
 void dtls_engine::derive(bytes share)
 {
+    if (!exchange_)
+    {
+        reject("missing DTLS key exchange");
+    }
     auto secret = exchange_->finish(share);
     exchange_.reset();
     // RFC 7627 session_hash includes ClientKeyExchange, excludes CertificateVerify.
@@ -292,7 +301,7 @@ void dtls_engine::derive(bytes share)
 
 buffer dtls_engine::proof(bool client) const
 {
-    const auto label = client ? "client finished" : "server finished";
+    const auto* const label = client ? "client finished" : "server finished";
     return copy(crypto::tls12_prf(hash, master_, label, crypto::digest(hash, transcript_), 12));
 }
 

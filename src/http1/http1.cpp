@@ -1311,7 +1311,7 @@ task<void> read_forwarded_body(
     std::string& body
 )
 {
-    constexpr std::size_t block = 64 * 1024;
+    constexpr std::size_t block = std::size_t{64} * 1024;
     auto offset = head.bytes.size() - head.size;
     const auto first = offset ? block : std::size_t{8192};
     auto end = offset + std::min(first, length - offset);

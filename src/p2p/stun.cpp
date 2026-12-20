@@ -93,7 +93,8 @@ std::optional<detail::binding> detail::authenticate(view packet, view password)
         {
             return {};
         }
-        const auto kind = get(packet, i), n = get(packet, i + 2);
+        const auto kind = get(packet, i);
+        const auto n = get(packet, i + 2);
         i += 4;
         const auto padded = (n + 3u) & ~3u;
         if (padded > end - i)
@@ -248,7 +249,8 @@ std::optional<udp::endpoint> detail::mapping(view packet, view id)
         {
             return {};
         }
-        const auto kind = get(packet, i), n = get(packet, i + 2);
+        const auto kind = get(packet, i);
+        const auto n = get(packet, i + 2);
         const auto padded = (n + 3u) & ~3u;
         if (padded > packet.size() - i - 4)
         {

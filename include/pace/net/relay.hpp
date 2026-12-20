@@ -22,8 +22,8 @@ namespace pace
 /// maximum. Short reads are forwarded immediately. Equal sizes disable growth.
 struct relay_buffer_options
 {
-    std::size_t initial = 16 * 1024;
-    std::size_t maximum = 16 * 1024;
+    std::size_t initial = std::size_t{16} * 1024;
+    std::size_t maximum = std::size_t{16} * 1024;
 };
 
 /// Unset durations disable the respective limit; a set duration must be positive (std::invalid_argument).

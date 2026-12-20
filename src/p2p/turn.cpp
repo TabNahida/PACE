@@ -39,7 +39,8 @@ std::optional<attributes> parse(view packet, view key)
     attributes out;
     for (std::size_t i = 20; i < packet.size();)
     {
-        auto type = get(packet, i), n = get(packet, i + 2);
+        auto type = get(packet, i);
+        auto n = get(packet, i + 2);
         if (n > packet.size() - i - 4)
         {
             return {};
@@ -110,6 +111,8 @@ std::optional<attributes> parse(view packet, view key)
                     return {};
                 }
                 out.data = value;
+                break;
+            default:
                 break;
         }
         i += 4 + ((n + 3) & ~3u);
@@ -274,7 +277,7 @@ task<void> turn_path::submit(udp::socket& socket)
 
 task<void> turn_path::transact(udp::socket& socket, deadline limit)
 {
-    std::array<std::byte, 4096> buffer;
+    std::array<std::byte, 4096> buffer{};
     const auto parent = co_await this_task::cancellation();
     while (method_ && !limit.expired())
     {

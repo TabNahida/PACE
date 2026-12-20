@@ -495,6 +495,14 @@ struct checklist
 // Once checks start a feed belongs to that attempt, including on timeout or cancellation.
 struct feed_scope
 {
+    explicit feed_scope(remote_candidates& source)
+        : feed(source)
+    {
+    }
+
+    feed_scope(const feed_scope&) = delete;
+    feed_scope& operator=(const feed_scope&) = delete;
+
     remote_candidates& feed;
 
     ~feed_scope()
@@ -562,7 +570,7 @@ task<selection> run_checks(
         }
         checks.synchronize();
         checks.update(base, !feed || feed->complete());
-        if (auto* pair = checks.ready(select))
+        if (auto* pair = checks.ready(select); pair && pair->mapped)
         {
             co_return selection{
                 {*pair->mapped, pair->remote, checks.role, checks.sent, checks.retries},
@@ -903,16 +911,11 @@ task<udp_session> open_ice(
                 co_return;
             }
         );
-        if (!selected)
+        if (selected)
         {
-            if (errors[1] || errors[0])
-            {
-                std::rethrow_exception(errors[1] ? errors[1] : errors[0]);
-            }
-            throw std::system_error(std::make_error_code(std::errc::operation_canceled));
+            selected->pair.checks_sent = routes.sent;
+            selected->pair.retransmissions = routes.retries;
         }
-        selected->pair.checks_sent = routes.sent;
-        selected->pair.retransmissions = routes.retries;
     }
     catch (...)
     {
@@ -921,12 +924,20 @@ task<udp_session> open_ice(
     if (failure || !use_relay)
     {
         co_await shield(allocation.release());
-        if (failure)
-        {
-            std::rethrow_exception(failure);
-        }
     }
-    else
+    if (failure)
+    {
+        std::rethrow_exception(failure);
+    }
+    if (!selected)
+    {
+        if (errors[1] || errors[0])
+        {
+            std::rethrow_exception(errors[1] ? errors[1] : errors[0]);
+        }
+        throw std::system_error(std::make_error_code(std::errc::operation_canceled));
+    }
+    if (use_relay)
     {
         allocation.path_->peers = {{selected->pair.remote.address, selected->pair.remote.port, address_family::ipv4}};
     }

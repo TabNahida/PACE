@@ -282,7 +282,8 @@ private:
             {
                 // An exact match with a validated DNS or IPv4 name is already canonical.
                 // IPv6 keys have lost their brackets, so never match a raw colon this way.
-                const auto it = host.find(':') == host.npos ? table_->exact.find(host) : table_->exact.end();
+                const auto it =
+                    host.find(':') == std::string_view::npos ? table_->exact.find(host) : table_->exact.end();
                 if (it != table_->exact.end())
                 {
                     site = it->second;

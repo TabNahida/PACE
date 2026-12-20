@@ -3913,6 +3913,19 @@ task<void> tracked(
 {
     struct active_connection
     {
+        explicit active_connection(http::detail::connection_counts* counters)
+            : counts(counters)
+        {
+            if (counts)
+            {
+                counts->quic_active.fetch_add(1, std::memory_order_relaxed);
+                counts->quic_accepted.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+
+        active_connection(const active_connection&) = delete;
+        active_connection& operator=(const active_connection&) = delete;
+
         http::detail::connection_counts* counts;
 
         ~active_connection()
@@ -3924,11 +3937,6 @@ task<void> tracked(
         }
     } active{counts};
 
-    if (counts)
-    {
-        counts->quic_active.fetch_add(1, std::memory_order_relaxed);
-        counts->quic_accepted.fetch_add(1, std::memory_order_relaxed);
-    }
     co_await std::move(work);
     --open;
     ended();

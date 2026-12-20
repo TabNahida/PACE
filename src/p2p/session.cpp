@@ -115,7 +115,7 @@ struct transport
 
     task<void> pump(channel<std::vector<std::byte>>& inbox, session_stats& counters)
     {
-        std::array<std::byte, 65536> buffer;
+        std::array<std::byte, 65536> buffer{};
         const auto parent = co_await this_task::cancellation();
         while (!closed)
         {

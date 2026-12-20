@@ -219,14 +219,14 @@ data_channel_options data_channel::options() const noexcept
     return stream_->options;
 }
 
-task<void> data_channel::send_text(std::string_view value)
+task<void> data_channel::send_text(std::string_view text)
 {
-    co_await owner_->send(*stream_, crypto::detail::text(value), true);
+    co_await owner_->send(*stream_, crypto::detail::text(text), true);
 }
 
-task<void> data_channel::send_binary(std::span<const std::byte> data)
+task<void> data_channel::send_binary(std::span<const std::byte> bytes)
 {
-    co_await owner_->send(*stream_, data, false);
+    co_await owner_->send(*stream_, bytes, false);
 }
 
 task<std::optional<channel_message>> data_channel::receive()

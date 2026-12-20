@@ -37,8 +37,10 @@ template <class T>
 T number(std::string_view value)
 {
     T result{};
-    const auto end = value.data() + value.size();
-    const auto [last, error] = std::from_chars(value.data(), end, result);
+    require(!value.empty());
+    const auto* const begin = value.data();
+    const auto* const end = begin + value.size();
+    const auto [last, error] = std::from_chars(begin, end, result);
     require(error == std::errc{} && last == end);
     return result;
 }
@@ -50,7 +52,7 @@ bool printable(std::string_view line)
 
 void assign(std::string& target, std::string_view value)
 {
-    require(target.empty() && !value.empty() && value.find(' ') == value.npos);
+    require(target.empty() && !value.empty() && value.find(' ') == std::string_view::npos);
     target = value;
 }
 
@@ -252,12 +254,14 @@ void remote_session::set_description(std::string_view sdp)
     auto next = *this;
     next.complete_ = false;
     data_description data;
-    bool media = false, size_seen = false, first = true;
+    bool media = false;
+    bool size_seen = false;
+    bool first = true;
     while (!sdp.empty())
     {
         const auto end = sdp.find('\n');
         auto line = sdp.substr(0, end);
-        sdp.remove_prefix(end == sdp.npos ? sdp.size() : end + 1);
+        sdp.remove_prefix(end == std::string_view::npos ? sdp.size() : end + 1);
         if (line.ends_with('\r'))
         {
             line.remove_suffix(1);
@@ -313,7 +317,8 @@ void remote_session::set_description(std::string_view sdp)
             for (std::size_t i = 0; i < line.size(); ++i)
             {
                 require(
-                    i % 3 == 2 ? line[i] == ':' : std::string_view("0123456789abcdefABCDEF").find(line[i]) != line.npos
+                    i % 3 == 2 ? line[i] == ':'
+                               : std::string_view("0123456789abcdefABCDEF").find(line[i]) != std::string_view::npos
                 );
             }
             assign(data.fingerprint, line);
@@ -355,6 +360,10 @@ remote_session remote_session::restart(std::string_view sdp) const
     remote_session next;
     next.set_description(sdp);
     const auto& a = *description_;
+    if (!next.description_)
+    {
+        throw std::logic_error("missing restart description");
+    }
     const auto& b = *next.description_;
     require(
         a.ice.ufrag != b.ice.ufrag && a.ice.password != b.ice.password && a.mid == b.mid

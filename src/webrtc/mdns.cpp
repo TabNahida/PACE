@@ -72,7 +72,7 @@ task<std::optional<candidate>> resolve_mdns(
     const auto expires = deadline::after(timeout);
     auto next = deadline::after(0ms);
     auto delay = 1s;
-    std::array<std::byte, 9000> buffer;
+    std::array<std::byte, 9000> buffer{};
     while (!expires.expired())
     {
         if (next.expired())

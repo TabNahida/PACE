@@ -857,8 +857,10 @@ std::optional<std::string> mdns_address(std::string_view packet, const question&
         {
             return {};
         }
-        const unsigned questions = r.u16(), answers = r.u16();
-        const unsigned authority = r.u16(), additional = r.u16();
+        const unsigned questions = r.u16();
+        const unsigned answers = r.u16();
+        const unsigned authority = r.u16();
+        const unsigned additional = r.u16();
         if (questions > 4 || answers + authority + additional > 128)
         {
             return {};

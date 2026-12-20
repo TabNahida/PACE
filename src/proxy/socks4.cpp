@@ -8,7 +8,7 @@ namespace
 {
 task<std::string> string_field(stream& control, std::size_t maximum)
 {
-    std::array<std::byte, 256> input;
+    std::array<std::byte, 256> input{};
     std::string field;
     for (;;)
     {
@@ -25,7 +25,7 @@ task<std::string> string_field(stream& control, std::size_t maximum)
             throw std::system_error(std::make_error_code(std::errc::message_size), "SOCKS4 field too long");
         }
         field += part;
-        if (end != text.npos)
+        if (end != std::string_view::npos)
         {
             if (end + 1 < count)
             {
@@ -38,7 +38,7 @@ task<std::string> string_field(stream& control, std::size_t maximum)
 
 task<socks4_request> parse(stream control, socks4_options options)
 {
-    std::array<std::byte, 8> head;
+    std::array<std::byte, 8> head{};
     co_await read_exact(control, head);
     if (head[0] != std::byte{4})
     {

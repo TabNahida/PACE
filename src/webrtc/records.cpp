@@ -48,6 +48,10 @@ buffer dtls_engine::encode(unsigned type, unsigned epoch, bytes payload)
     result.resize(13 + tag_overhead + payload.size());
     std::copy_n(result.begin() + 3, 8, result.begin() + 13);
     std::ranges::copy(payload, result.begin() + 21);
+    if (!tx_)
+    {
+        throw std::logic_error("missing DTLS transmit keys");
+    }
     tx_->cipher.seal(
         nonce(tx_->salt, bytes(result).subspan(13, 8)),
         aad(result, payload.size()),
@@ -58,7 +62,7 @@ buffer dtls_engine::encode(unsigned type, unsigned epoch, bytes payload)
 
 void dtls_engine::decrypt(bytes packet)
 {
-    if (packet.size() < 13 + tag_overhead || packet.size() > 13 + tag_overhead + 16384)
+    if (!rx_ || packet.size() < 13 + tag_overhead || packet.size() > 13 + tag_overhead + 16384)
     {
         return;
     }

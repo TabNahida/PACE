@@ -95,7 +95,7 @@ inline std::string xor_address(const udp::endpoint& peer, view packet)
     }
     for (std::size_t i = 0; i < address.size(); ++i)
     {
-        address[i] ^= packet[4 + i];
+        address[i] = static_cast<char>(address[i] ^ packet[4 + i]);
     }
     std::string value;
     put(value, ipv6 ? 2 : 1);

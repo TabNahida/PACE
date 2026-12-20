@@ -148,9 +148,11 @@ void sctp_engine::transmit(time now)
 void sctp_engine::acknowledge(bytes body, time now)
 {
     reader input(body);
-    const auto cumulative = input.integer(4), window = input.integer(4);
-    const auto ranges = input.integer(2), duplicates = input.integer(2);
-    if (input.remaining() != 4 * (ranges + duplicates))
+    const auto cumulative = input.integer(4);
+    const auto window = input.integer(4);
+    const auto ranges = input.integer(2);
+    const auto duplicates = input.integer(2);
+    if (input.remaining() != std::size_t{4} * (ranges + duplicates))
     {
         reject("invalid SCTP SACK length");
     }
@@ -163,7 +165,8 @@ void sctp_engine::acknowledge(bytes body, time now)
     unsigned highest = 0;
     for (unsigned i = 0; i < ranges; ++i)
     {
-        auto start = input.integer(2), end = input.integer(2);
+        auto start = input.integer(2);
+        auto end = input.integer(2);
         if (start <= highest || end < start || end > sent_ - advance)
         {
             return;
@@ -210,7 +213,8 @@ void sctp_engine::acknowledge(bytes body, time now)
     cumulative_ = cumulative;
     sent_ -= advance;
     // Only new gap acknowledgements count as loss reports.
-    bool later = false, loss = false;
+    bool later = false;
+    bool loss = false;
     for (std::size_t i = sent_; i > 0; --i)
     {
         auto& data = tx_[i - 1];
@@ -241,10 +245,14 @@ void sctp_engine::acknowledge(bytes body, time now)
         {
             cwnd_ += std::min(mtu, acknowledged);
         }
-        else if ((credit_ += acknowledged) >= cwnd_)
+        else
         {
-            credit_ -= cwnd_;
-            cwnd_ += mtu;
+            credit_ += acknowledged;
+            if (credit_ >= cwnd_)
+            {
+                credit_ -= cwnd_;
+                cwnd_ += mtu;
+            }
         }
     }
 }
@@ -270,6 +278,7 @@ void sctp_engine::update_window()
 void sctp_engine::sack()
 {
     std::vector<std::uint32_t> distances;
+    distances.reserve(gaps_.size());
     for (auto tsn : gaps_)
     {
         distances.push_back(tsn - received_);

@@ -60,9 +60,9 @@ struct description
 struct selected_pair
 {
     candidate local, remote;
-    ice_role role;
-    std::size_t checks_sent;
-    std::size_t retransmissions;
+    ice_role role{};
+    std::size_t checks_sent = 0;
+    std::size_t retransmissions = 0;
 };
 
 /// Gather the host of a concretely bound socket and distinct mappings from up to
@@ -172,6 +172,7 @@ class remote_candidates
 {
 public:
     explicit remote_candidates(credentials ice);
+    ~remote_candidates() = default;
     remote_candidates(const remote_candidates&) = delete;
     remote_candidates& operator=(const remote_candidates&) = delete;
 
