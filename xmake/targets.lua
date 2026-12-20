@@ -129,7 +129,8 @@ if tls_enabled then
     end
 end
 local proxy = has_config("proxy") or has_config("socks5_gssapi")
-if has_config("dns") or proxy or has_config("webrtc") then
+local dns_enabled = has_config("dns") or proxy or has_config("webrtc")
+if dns_enabled then
     module("dns", {files = "src/dns/*.cpp", deps = {"net"}, feature = "DNS",
                    frameworks = when(is_plat("macosx"), "SystemConfiguration", "CoreFoundation"),
                    syslinks = join(when(is_plat("windows", "mingw"), "iphlpapi", "advapi32"),
@@ -144,7 +145,7 @@ if quic then
 end
 local outbound = when(proxy, "proxy")
 local tls = when(tls_enabled, "tls")
-local dns = when(has_config("dns"), "dns")
+local dns = when(dns_enabled, "dns")
 if has_config("http2") then
     module("http2", {
         files = join({"src/http2/http2.cpp", "src/http2/native.cpp", "src/http2/hpack.cpp"},
