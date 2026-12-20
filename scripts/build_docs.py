@@ -43,7 +43,8 @@ def snapshot(directory, version):
 
 
 def prepare(root):
-    shutil.copytree(ROOT / "docs", root / "docs", ignore=shutil.ignore_patterns("plan_v1.md"))
+    shutil.copytree(ROOT / "docs", root / "docs",
+                    ignore=shutil.ignore_patterns("plan", "plans", "plan*.md", "*-plan.md", "*_plan.md"))
     shutil.copy(ROOT / "mkdocs.yml", root)
     (root / "scripts").mkdir()
     shutil.copy(ROOT / "scripts/mkdocs_hooks.py", root / "scripts")

@@ -14,4 +14,9 @@ __pycache__/
 /ci-results/
 
 # Internal planning
-/docs/plan_v1.md
+[Pp][Ll][Aa][Nn]/
+[Pp][Ll][Aa][Nn][Ss]/
+[Pp][Ll][Aa][Nn].md
+[Pp][Ll][Aa][Nn][Ss].md
+[Pp][Ll][Aa][Nn][-_.]*.md
+*[-_.][Pp][Ll][Aa][Nn].md
