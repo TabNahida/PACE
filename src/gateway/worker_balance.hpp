@@ -14,7 +14,7 @@ namespace pace::tcp
 struct accepted_socket
 {
     explicit accepted_socket(stream&& socket) noexcept
-        : value(std::move(socket))
+        : value_(std::move(socket))
     {
     }
 
@@ -25,20 +25,20 @@ struct accepted_socket
 
     ~accepted_socket()
     {
-        if (value.fd_ != invalid_socket)
+        if (value_.fd_ != invalid_socket)
         {
-            net::close_socket(std::exchange(value.fd_, invalid_socket));
+            net::close_socket(std::exchange(value_.fd_, invalid_socket));
         }
     }
 
     stream take(io_context& io) && noexcept
     {
-        value.context_ = &io;
-        return std::move(value);
+        value_.context_ = &io;
+        return std::move(value_);
     }
 
 private:
-    stream value;
+    stream value_;
 };
 } // namespace pace::tcp
 
@@ -53,6 +53,13 @@ struct worker_balance
         tcp::accepted_socket socket;
         deadline expires;
         connection_slot slot;
+
+        // try_send leaves this delivery intact on full or closed, so the acceptor can serve it locally.
+        bool try_enqueue(channel<delivery>& queue)
+        {
+            const auto status = queue.try_send(std::move(*this));
+            return status == send_status::sent || status == send_status::dropped_oldest;
+        }
     };
 
     explicit worker_balance(std::size_t workers)
@@ -76,7 +83,7 @@ struct worker_balance
             return false;
         }
         delivery item{tcp::accepted_socket(std::move(socket)), expires, std::move(slot)};
-        if (inbox[target].try_send(std::move(item)) == send_status::sent)
+        if (item.try_enqueue(inbox[target]))
         {
             return true;
         }

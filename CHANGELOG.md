@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- Expose `http::parse_listen_endpoint` and `http::app::observe` so applications such as
+  [paced](apps/paced/README.md) can parse numeric listener addresses and track requests,
+  upstream pools and connection counts through public headers.
+- Balance newly accepted TCP connections across gateway workers sharing a listener.
+  Avoid redundant epoll reads after draining a connection.
+- Reduce allocations on HTTP/2 and HTTP/3 streams and avoid starting an HTTP/1 upload
+  for a completed request with no body or trailers.
+- Reuse buffered HTTP/1 response storage and grow the read window for fixed-length uploads.
+  Complete ready TCP writes inline and yield between large transfers so other requests
+  on the same worker can make progress.
+
 ## 1.3.1 — 2026-12-20
 
 - Filter remote ICE endpoints before checks, responses and nomination, including trickle and TURN (#71).

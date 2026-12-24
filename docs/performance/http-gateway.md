@@ -69,6 +69,33 @@ With one worker and eight connections, two five-second trials per build showed t
 rising from 15,597 to 16,500 requests/s and CPU falling from 63.66 to 60.12 µs/request.
 The single-worker improvement does not establish a gain across four workers.
 
+### TCP response scheduling on epoll
+
+The [TCP trials](../../benchmarks/results/paced-1.3.2-linux/tcp.csv) compare `070a0b46` with
+inline nonblocking writes and a 256 KiB scheduling budget for buffered HTTP/1 TCP transfers.
+Both builds used the same host and CPU layout as above, with eight connections per worker.
+The clients verified response bodies and upstream request counts. Each column shows the median
+of three runs per build in alternating order. Latency starts when a client sends the request.
+
+| Workload | Requests/s | p99 (ms) | Proxy CPU (µs/request) |
+|---|---:|---:|---:|
+| 64 KiB, next request on completion | 65,237 → 66,838 | 1.464 → 1.436 | 59.77 → 58.08 |
+| 64 KiB, 40,000 requests/s offered | 39,993 → 39,992 | 0.816 → 0.884 | 75.55 → 76.80 |
+| 4 KiB and 4 MiB, 28,200 requests/s offered | 28,187 → 28,188 | 4.064 → 2.279 | 77.30 → 79.50 |
+
+The first workload ran for seven seconds, the others for five. In the mixed workload, 28 connections
+each requested 4 KiB every millisecond and four each requested 4 MiB every 20 ms. The p99 for the
+small requests alone fell from 3.424 to 1.711 ms, at a 2.8% increase in proxy CPU per request overall.
+The p99 ranges overlapped for the first workload.
+
+At 40,000 requests/s, two additional eight-second runs per build in reverse order gave
+p99 values of 0.681 and 0.862 ms for the baseline and 0.951 and 0.679 ms for the candidate.
+Across all five pairs the candidate had higher p99 in four. Median p99 rose 8.3%.
+Including delays from the scheduled start on each connection, median p99 rose from
+1.169 to 1.984 ms. One candidate run reached 68.280 ms by this measure. It includes
+client scheduling and waiting for the previous response on that connection.
+All 6,096,935 requests across the three workloads and the repeat passed validation.
+
 ## PACE 1.3.0 on Linux x86-64
 
 Each cell gives **requests per second / p99 in microseconds**. These are medians of five 30-second

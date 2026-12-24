@@ -1299,6 +1299,9 @@ std::string_view encode_request(
     return {};
 }
 
+// Bound uninterrupted TCP work on either side of a buffered HTTP exchange.
+constexpr std::size_t tcp_quantum = std::size_t{256} * 1024;
+
 // A split, fixed-length proxy response already owns its destination. Read into
 // it instead of retaining a second body-sized string on the pooled connection.
 // An origin that sends just a header gets only the usual 8 KiB read window.
@@ -1325,6 +1328,7 @@ task<void> read_forwarded_body(
     }
     head.bytes.copy(body.data(), offset, head.size);
     head.consume(pending, offset); // Release any borrowed TLS view before the next read.
+    auto turn_start = offset;
     while (offset < length)
     {
         while (offset < end)
@@ -1354,6 +1358,14 @@ task<void> read_forwarded_body(
         // Bound growth by actual progress, even for a very large Content-Length.
         if (end < length)
         {
+            if constexpr (std::is_same_v<Transport, tcp::stream>)
+            {
+                if (offset - turn_start >= tcp_quantum)
+                {
+                    co_await stream.context().yield();
+                    turn_start = offset;
+                }
+            }
             end += std::min(block, length - end);
             body.resize(end);
         }
@@ -1757,20 +1769,6 @@ public:
         }
     }
 
-    // On a readiness backend a short nonblocking TCP write can finish before any timer could fire.
-    bool defer_tcp() const
-    {
-        if (!ticker_ || !ticker_->cancel_when_idle || socket_completion_access::enabled(ticker_->io, false))
-        {
-            return false;
-        }
-        if (linked_)
-        {
-            throw std::logic_error("another TCP write is pending");
-        }
-        return true;
-    }
-
     /// A write starts.
     void begin()
     {
@@ -1924,19 +1922,28 @@ std::size_t send_now(tcp::stream& socket, std::string_view first, std::string_vi
             throw std::system_error(error, std::system_category(), "HTTP/1 TCP write");
         }
 #else
-        // Socket send APIs borrow read-only storage.
-        std::array<iovec, 2> buffers{
-            iovec{const_cast<char*>(first.data()), first.size()},
-            iovec{const_cast<char*>(second.data()), second.size()}
-        };
-        msghdr message{};
-        message.msg_iov = buffers.data();
-        message.msg_iovlen = 2;
-        int flags = 0;
 #if defined(MSG_NOSIGNAL)
-        flags = MSG_NOSIGNAL;
+        constexpr int flags = MSG_NOSIGNAL;
+#else
+        constexpr int flags = 0;
 #endif
-        const auto count = ::sendmsg(socket.native_handle(), &message, flags);
+        const auto count = [&]
+        {
+            if (first.empty() || second.empty())
+            {
+                const auto bytes = first.empty() ? second : first;
+                return ::send(socket.native_handle(), bytes.data(), bytes.size(), flags);
+            }
+            // Socket send APIs borrow read-only storage.
+            std::array<iovec, 2> buffers{
+                iovec{const_cast<char*>(first.data()), first.size()},
+                iovec{const_cast<char*>(second.data()), second.size()}
+            };
+            msghdr message{};
+            message.msg_iov = buffers.data();
+            message.msg_iovlen = buffers.size();
+            return ::sendmsg(socket.native_handle(), &message, flags);
+        }();
         if (count >= 0)
         {
             return static_cast<std::size_t>(count);
@@ -1953,111 +1960,121 @@ std::size_t send_now(tcp::stream& socket, std::string_view first, std::string_vi
     }
 }
 
-// Writes a response too large for one write so that the send timeout sees its progress. On TCP every byte the
-// socket takes counts, with as few sends as the socket allows; other transports report no partial progress and
-// are written one step at a time.
+// Bound the syscall itself: a writable TCP socket can accept several MiB in one send.
+struct tcp_write
+{
+    std::string_view head;
+    std::string_view body;
+    std::size_t budget = tcp_quantum;
+
+    bool empty() const noexcept
+    {
+        return head.empty() && body.empty();
+    }
+
+    bool advance(tcp::stream& stream)
+    {
+        if (auto error = net::socket_state(stream.context(), stream.native_handle()))
+        {
+            throw std::system_error(error.code(), "HTTP/1 TCP write");
+        }
+        const auto first = head.substr(0, budget);
+        const auto second = body.substr(0, budget - first.size());
+        const auto sent = profiling::measure(profiling::stage::send, [&] { return send_now(stream, first, second); });
+        const auto leading = std::min(sent, head.size());
+        head.remove_prefix(leading);
+        body.remove_prefix(sent - leading);
+        budget -= sent;
+        return sent != 0;
+    }
+};
+
+// Only a partial or blocked write needs a coroutine and a place on the stall ticker.
+task<void> resume_tcp(tcp::stream& stream, tcp_write pending, bool blocked, send_stall& stall)
+{
+    while (!pending.empty())
+    {
+        if (blocked)
+        {
+            if (auto reason = co_await net::socket_wait{stream.context(), stream.native_handle(), true})
+            {
+                throw std::system_error(reason.code(), "HTTP/1 TCP write");
+            }
+            pending.budget = tcp_quantum;
+        }
+        else if (!pending.budget)
+        {
+            co_await stream.context().yield();
+            pending.budget = tcp_quantum;
+        }
+        blocked = !pending.advance(stream);
+        if (!blocked)
+        {
+            stall.progress();
+        }
+    }
+}
+
+// Other transports report no partial progress. Write one step at a time.
 template <class Transport>
 task<void> write_watched(Transport& stream, std::string_view head, std::string_view body, send_stall& stall)
 {
-    if constexpr (std::is_same_v<Transport, tcp::stream>)
+    while (head.size() > send_stall::step)
     {
-        // Yield to the other connections after this much went out without a wait, like tcp::stream::write_all.
-        constexpr std::size_t quantum = std::size_t{1024} * 1024;
-        auto budget = quantum;
-        while (!head.empty() || !body.empty())
-        {
-            if (!stream.is_open())
-            {
-                throw std::system_error(std::make_error_code(std::errc::bad_file_descriptor), "HTTP/1 TCP write");
-            }
-            auto count = send_now(stream, head, body);
-            if (count == 0)
-            {
-                co_await stream.context().wait_writable(stream.native_handle());
-                budget = quantum;
-                continue;
-            }
-            stall.progress();
-            budget -= std::min(budget, count);
-            const auto leading = std::min(count, head.size());
-            head.remove_prefix(leading);
-            body.remove_prefix(count - leading);
-            if (budget == 0 && (!head.empty() || !body.empty()))
-            {
-                co_await stream.context().yield();
-                budget = quantum;
-            }
-        }
+        co_await stream.write_all(pace::as_bytes(head.substr(0, send_stall::step)));
+        head.remove_prefix(send_stall::step);
+        stall.progress();
     }
-    else
+    const auto first = send_stall::step - head.size();
+    if (!head.empty() || !body.empty())
     {
-        while (head.size() > send_stall::step)
-        {
-            co_await stream.write_all(pace::as_bytes(head.substr(0, send_stall::step)));
-            head.remove_prefix(send_stall::step);
-            stall.progress();
-        }
-        const auto first = send_stall::step - head.size();
-        if (!head.empty() || !body.empty())
-        {
-            co_await write_parts(stream, head, body.substr(0, first));
-        }
-        body.remove_prefix(std::min(first, body.size()));
-        while (!body.empty())
-        {
-            stall.progress();
-            const auto part = body.substr(0, send_stall::step);
-            co_await stream.write_all(pace::as_bytes(part));
-            body.remove_prefix(part.size());
-        }
+        co_await write_parts(stream, head, body.substr(0, first));
     }
-}
-
-// Try one short write before linking the writer. On backpressure start the normal timeout before suspending.
-task<void> write_ready(tcp::stream& stream, std::string_view head, std::string_view body, send_stall& stall)
-{
-    if (auto error = net::socket_state(stream.context(), stream.native_handle()))
+    body.remove_prefix(std::min(first, body.size()));
+    while (!body.empty())
     {
-        throw std::system_error(error.code(), "TCP write_all");
+        stall.progress();
+        const auto part = body.substr(0, send_stall::step);
+        co_await stream.write_all(pace::as_bytes(part));
+        body.remove_prefix(part.size());
     }
-    if (head.empty() && body.empty())
-    {
-        co_return;
-    }
-    const auto count = profiling::measure(profiling::stage::send, [&] { return send_now(stream, head, body); });
-    if (count == head.size() + body.size())
-    {
-        co_return;
-    }
-    stall.begin();
-    if (!count)
-    {
-        if (auto reason = co_await net::socket_wait{stream.context(), stream.native_handle(), true})
-        {
-            throw std::system_error(reason.code(), "TCP write_all");
-        }
-        if (!stream.is_open())
-        {
-            throw std::system_error(std::make_error_code(std::errc::operation_canceled), "TCP write_all");
-        }
-    }
-    const auto leading = std::min(count, head.size());
-    co_await write_watched(stream, head.substr(leading), body.substr(count - leading), stall);
 }
 
 template <class Transport>
-task<void> start_write(Transport& stream, std::string_view head, std::string_view body, send_stall& stall)
+std::optional<task<void>> start_write(
+    Transport& stream,
+    std::string_view head,
+    std::string_view body,
+    send_stall& stall
+)
 {
     const bool small = head.size() + body.size() <= send_stall::step;
     if constexpr (std::is_same_v<Transport, tcp::stream>)
     {
-        if (small && stall.defer_tcp())
+        // Keep small writes on the completion backend when available.
+        if (!small || !socket_completion_access::enabled(stream.context(), false))
         {
-            return write_ready(stream, head, body, stall);
+            tcp_write pending{head, body};
+            if (pending.empty())
+            {
+                return std::nullopt;
+            }
+            const bool blocked = !pending.advance(stream);
+            if (pending.empty())
+            {
+                return std::nullopt;
+            }
+            stall.begin();
+            return resume_tcp(stream, pending, blocked, stall);
         }
     }
+    else if (!small)
+    {
+        stall.begin();
+        return write_watched(stream, head, body, stall);
+    }
     stall.begin();
-    return small ? write_parts(stream, head, body) : write_watched(stream, head, body, stall);
+    return write_parts(stream, head, body);
 }
 
 void validate_options(const server_options& options)
@@ -2116,7 +2133,10 @@ task<bool> write_response(
 #endif
     try
     {
-        co_await start_write(stream, head, body, stall);
+        if (auto write = start_write(stream, head, body, stall))
+        {
+            co_await std::move(*write);
+        }
     }
     catch (const std::system_error&)
     {
@@ -2589,21 +2609,19 @@ task<bool> serve_stream(
         suppress = head || metadata.status == 204 || metadata.status == 205 || metadata.status == 304;
         committed = true;
         net::pending_operation guard(writing, "another HTTP response write is pending");
-        stall.begin();
         try
         {
-            if (encoded.bytes.size() + tail.size() <= send_stall::step)
+            if (auto write = start_write(stream, encoded.bytes, tail, stall))
             {
-                co_await write_parts(stream, encoded.bytes, tail);
-            }
-            else
-            {
-                co_await write_watched(stream, encoded.bytes, tail, stall);
+                co_await std::move(*write);
             }
             if (!suppress && !body.empty())
             {
                 stall.progress();
-                co_await write_watched(stream, body, {}, stall);
+                if (auto write = start_write(stream, body, {}, stall))
+                {
+                    co_await std::move(*write);
+                }
             }
         }
         catch (...)
@@ -2668,7 +2686,7 @@ task<bool> serve_stream(
             {
                 co_return;
             }
-            if (chunked || !std::is_same_v<Transport, tcp::stream>)
+            if (chunked)
             {
                 stall.begin();
             }
@@ -2686,17 +2704,9 @@ task<bool> serve_stream(
                         stall.progress();
                     }
                 }
-                else if constexpr (std::is_same_v<Transport, tcp::stream>)
+                else if (auto write = start_write(stream, bytes, {}, stall))
                 {
-                    co_await start_write(stream, bytes, {}, stall);
-                }
-                else if (bytes.size() <= send_stall::step)
-                {
-                    co_await stream.write_all(pace::as_bytes(bytes));
-                }
-                else
-                {
-                    co_await write_watched(stream, bytes, {}, stall);
+                    co_await std::move(*write);
                 }
             }
             catch (const std::system_error&)

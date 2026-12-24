@@ -2794,6 +2794,56 @@ TEST_CASE("HTTP/1 send timeout closes a connection whose client stops reading a 
     );
 }
 
+TEST_CASE("HTTP/1 yields during a large TCP response and preserves the next pipelined response")
+{
+    run_test(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            auto client = co_await pace::tcp::connect(listener.local_endpoint());
+            auto server = co_await listener.accept();
+            // Even a socket that accepts the whole response must give queued work a turn.
+            auto posted = std::make_shared<bool>(false);
+            std::string body(1024 * 1024 + 137, 'x');
+            for (std::size_t i = 0; i < body.size(); ++i)
+            {
+                body[i] = static_cast<char>('a' + i % 23);
+            }
+            const auto handle = pace::http::make_handler(
+                [&](const request& incoming)
+                {
+                    if (incoming.target == "/large")
+                    {
+                        io.post([posted] { *posted = true; });
+                        return response{.body = body};
+                    }
+                    return response{.body = *posted ? "after" : "early"};
+                }
+            );
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(pace::http1::serve_connection(std::move(server), handle, {.send_timeout = 2s}));
+                    co_await client.write_all(
+                        pace::as_bytes(
+                            "GET /large HTTP/1.1\r\nHost: test\r\n\r\n"
+                            "GET /next HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n"
+                        )
+                    );
+                    const auto wire = co_await read_to_end(client);
+                    const auto end = wire.find("\r\n\r\n");
+                    require(wire.starts_with("HTTP/1.1 200") && end != wire.npos, "missing first response head");
+                    auto rest = std::string_view(wire).substr(end + 4);
+                    require(rest.starts_with(body), "corrupted response across TCP write turns");
+                    rest.remove_prefix(body.size());
+                    require(rest.starts_with("HTTP/1.1 200"), "incorrect end of large response");
+                    require(rest.ends_with("\r\n\r\nafter"), "large TCP write starved queued work");
+                }
+            );
+        }
+    );
+}
+
 TEST_CASE("HTTP/1 low CPU resumes short pipelined TCP writes without repeating a prefix")
 {
     run_test(
