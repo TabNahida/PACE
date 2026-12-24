@@ -1336,7 +1336,10 @@ TEST_CASE("buffered reverse proxy overwrites reused response storage and rejects
         {
             pace::tcp::listener origin(io, {"127.0.0.1", 0}), gateway(io, {"127.0.0.1", 0});
             g::reverse_proxy proxy("/", {url(origin)});
-            const std::array<std::size_t, 5> sizes{65536, 65535, 65537, 65536, 65536};
+            const std::array<std::size_t, 8> sizes{65536, 65535, 65537, 4096, 65536, 4096, 65536, 65536};
+            // Split the last CRLF at the compact first read on a reused connection.
+            const auto padded = "HTTP/1.1 200 OK\r\nContent-Length: " + std::to_string(sizes[1]) + "\r\nX-Pad: ";
+            const std::string padding(1025 - padded.size() - 4, 'z');
             auto serve = [&]() -> pace::task<void>
             {
                 auto socket = co_await origin.accept();
@@ -1350,7 +1353,15 @@ TEST_CASE("buffered reverse proxy overwrites reused response storage and rejects
                         require(n > 0 && wire.size() < block.size(), "origin received request");
                         wire.append(block.data(), n);
                     }
-                    const auto head = "HTTP/1.1 200 OK\r\nContent-Length: " + std::to_string(sizes[i]) + "\r\n\r\n";
+                    auto head = "HTTP/1.1 200 OK\r\nContent-Length: " + std::to_string(sizes[i]) + "\r\n\r\n";
+                    if (i == 1)
+                    {
+                        head = padded + padding + "\r\n\r\n";
+                    }
+                    if (i == 5)
+                    {
+                        head.insert(0, "HTTP/1.1 103 Early Hints\r\n\r\n");
+                    }
                     const std::string body(sizes[i], static_cast<char>('a' + i));
                     const auto prefix = head + body.substr(0, 1024);
                     co_await pace::write(socket, prefix);
@@ -1372,6 +1383,7 @@ TEST_CASE("buffered reverse proxy overwrites reused response storage and rejects
                     for (std::size_t i = 0; i + 1 < sizes.size(); ++i)
                     {
                         auto reply = co_await client.request(request("/"));
+                        require(reply.header("X-Pad") == (i == 1 ? padding : ""), "split or stale forwarded header");
                         require(reply.body == std::string(sizes[i], static_cast<char>('a' + i)), "exact split body");
                     }
                     auto failed = co_await client.request(request("/"));

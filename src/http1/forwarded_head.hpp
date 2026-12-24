@@ -65,6 +65,8 @@ struct forwarded_head
     bool accepted = false;
     // The forwarded fields carry a Date, so the server adds none.
     bool dated = false;
+    // The gateway passes the last exchange's hint in and keeps the next one only on success.
+    bool compact_read = false;
 
 private:
     static constexpr std::size_t prefix_space = 160;

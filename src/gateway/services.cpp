@@ -1641,6 +1641,7 @@ struct reverse_proxy::implementation
         // The socket may outlive the request that created its pool counters.
         std::shared_ptr<pool_counts> pool;
         bool idle = false;
+        bool compact_read = false;
 
         void set_idle(bool value) noexcept
         {
@@ -2137,7 +2138,9 @@ struct reverse_proxy::implementation
             {
                 if (parsed && transport->plain)
                 {
+                    parsed->head.compact_read = transport->compact_read;
                     co_await parsed->io.run(transport->plain->transport(), std::move(sending), expires);
+                    transport->compact_read = parsed->head.compact_read;
                 }
                 else
                 {

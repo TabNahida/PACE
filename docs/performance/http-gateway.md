@@ -96,6 +96,55 @@ Including delays from the scheduled start on each connection, median p99 rose fr
 client scheduling and waiting for the previous response on that connection.
 All 6,096,935 requests across the three workloads and the repeat passed validation.
 
+### Adaptive HTTP/1 reads and standalone paced
+
+On a reused plain TCP connection, the proxy starts with a 1 KiB read if the last forwarded
+response had a head of at most 1 KiB and a fixed body larger than 8 KiB. More of the body
+then goes directly into its destination. Longer heads can continue in 8 KiB windows.
+
+The [follow-up trials](../../benchmarks/results/paced-1.3.2-linux/standalone.csv) used the same
+host, CPU layout and 32 connections. With 64 KiB responses at 40,000 requests/s, three
+six-second trials per build rotated the order of three `releasedbg` binaries.
+The control used the HTTP/1 implementation from `070a0b46` with the rest of `3bf17974`.
+The other two builds were `3bf17974` and that commit with adaptive reads.
+
+| HTTP/1 implementation | p99 per run (µs) | Median p99 (µs) | Median scheduled p99 (µs) | CPU (µs/request) |
+|---|---|---:|---:|---:|
+| Control | 779, 779, 823 | 779 | 1,213 | 76.00 |
+| `3bf17974` | 715, 801, 1,483 | 801 | 1,126 | 76.04 |
+| Adaptive | 660, 797, 691 | 691 | 1,101 | 73.71 |
+
+Adaptive reads reduced median p99 by 13.7% against `3bf17974`. The second pair differed
+by only 4 µs. In the last run of `3bf17974`, p99 measured from scheduled arrival reached
+115.977 ms including client queuing. All runs are included.
+
+We also compared two `release` builds of the same revised sources. The standalone build
+linked the installed package. Each case ran twice for four seconds in reverse order
+on the second pass. Each cell gives the mean requests/s and the mean of the two
+p99 values in µs. Clients sent the next request immediately after each response.
+
+| Body | Observability | In-tree | Standalone |
+|---|---|---:|---:|
+| 4 KiB | Off | 98,255 / 1,367 | 97,444 / 1,341 |
+| 4 KiB | Metrics and JSON access log | 96,871 / 1,292 | 98,628 / 1,237 |
+| 64 KiB | Off | 66,169 / 1,685 | 65,467 / 1,566.5 |
+| 64 KiB | Metrics and JSON access log | 61,745 / 1,253 | 61,385 / 1,335 |
+
+Across these four cases, standalone throughput stayed within 2% of the in-tree build.
+Enabling observability reduced standalone 64 KiB throughput by 6.2%. Logging used a
+65,536-entry queue and a file on tmpfs. We scraped counters outside the timed interval
+and counted lines after shutdown. Disk logging and frequent scraping can cost more.
+
+At a fixed 40,000 requests/s for 64 KiB on the standalone build, mean p99 was 0.815 ms
+with observability off, 0.807 ms with metrics alone and 1.155 ms with metrics and logging.
+Proxy CPU per request was 76.15, 77.60 and 78.90 µs respectively. These are two five-second
+runs per setting, with the order reversed in the second pass. Metrics alone were within the
+run-to-run variation. Both runs with logging had higher p99 than any run without logging.
+
+All 8,811,034 measured requests passed validation, including one mixed-load check per
+revised and baseline build. The logging runs produced 2,950,941 lines including warm-up,
+with no reported drops or write failures.
+
 ## PACE 1.3.0 on Linux x86-64
 
 Each cell gives **requests per second / p99 in microseconds**. These are medians of five 30-second

@@ -1,4 +1,4 @@
-<!-- source-hash: af0576aa0573 -->
+<!-- source-hash: 71236e7ab459 -->
 # 持续集成与架构覆盖
 
 [English](ci.md) · [参与贡献](README.zh.md)
@@ -24,7 +24,7 @@ PACE 的 CI 把原生执行、模拟执行和针对外部 SDK 的编译区分开
 | 互通测试 | `interop.yml` | curl、`openssl s_client` 和 h2spec 对接 PACE 服务端；BoGo 与 tlsfuzzer TLS 一致性测试 |
 | QUIC 互通矩阵 | `quic-interop.yml` | 推送到 main 和 PR 跑 6 项 HTTP/3 互通。手动运行覆盖 220 项，结果见任务摘要 |
 | QUIC 分组对照 | `quic-interop-controls.yml` | 手动运行，交叉验证连接迁移、重绑定和 0-RTT 的判定 |
-| 包安装 | `package.yml` | 验证默认 C++20 包、使用默认包的 C++23 应用、显式 C++23 构建和命名模块 |
+| 包安装 | `package.yml` | 验证默认 C++20 包、使用默认包的 C++23 应用、显式 C++23 构建、命名模块以及[独立构建的 paced](../../apps/paced/README.zh.md#在独立构建中使用-pace) 最小版和完整版 |
 | 基准基线 | `baseline.yml` | 手动：为某个版本运行全部基准套件，原始结果作为产物上传 |
 | 网络与运行时性能 | `network-performance.yml`、`runtime-performance.yml` | 手动或在测量分支上：在托管 runner 上做配对比较 |
 

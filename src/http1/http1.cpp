@@ -475,6 +475,9 @@ struct received_head
     }
 };
 
+constexpr std::size_t head_window = 8192;
+constexpr std::size_t compact_head_window = 1024;
+
 template <class Transport>
 task<std::optional<received_head>> read_head(
     Transport& stream,
@@ -482,7 +485,8 @@ task<std::optional<received_head>> read_head(
     std::string& window,
     limits bounds,
     bool* head_request = nullptr,
-    bool* response_started = nullptr
+    bool* response_started = nullptr,
+    bool compact = false
 )
 {
     std::string_view input = pending;
@@ -516,7 +520,8 @@ task<std::optional<received_head>> read_head(
             pending.assign(input);
         }
         search = pending.size() > 3 ? pending.size() - 3 : 0;
-        const auto wanted = std::min<std::size_t>(8192, bounds.max_header_bytes - pending.size());
+        const auto block = compact && pending.empty() ? compact_head_window : head_window;
+        const auto wanted = std::min(block, bounds.max_header_bytes - pending.size());
         std::string_view chunk;
         if constexpr (requires(Transport& input) { input.read_view(std::size_t{}); })
         {
@@ -1427,7 +1432,8 @@ task<void> read_response(
     auto& window = connection_window ? *connection_window : temporary_window;
     for (std::size_t informational = 0;;)
     {
-        auto received = co_await read_head(stream, pending, window, bounds, nullptr, response_started);
+        const bool compact = forwarding && std::exchange(forwarding->compact_read, false);
+        auto received = co_await read_head(stream, pending, window, bounds, nullptr, response_started, compact);
         if (!received)
         {
             throw parse_failure{400};
@@ -1526,6 +1532,9 @@ task<void> read_response(
         }
         else if (forwarding && frame.length)
         {
+            // With a short head and a large body, read more bytes directly into their final storage
+            // on the next exchange. A longer head still gets the normal window on its second read.
+            forwarding->compact_read = received->size <= compact_head_window && *frame.length > head_window;
             co_await read_forwarded_body(stream, *received, pending, *frame.length, result.body);
         }
         else

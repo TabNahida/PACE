@@ -54,6 +54,22 @@ Compile `main.cpp` and `observe.cpp` with C++20, toml++ and the installed PACE h
 Link `pace_http1` and its dependencies with the same feature flags as the library.
 The application needs only its own `observe.hpp` and public headers.
 
+To reproduce the [standalone package checks](../../.github/workflows/package.yml), run these commands
+from the PACE root on Linux or macOS with a local [repo-xmake](https://github.com/TabNahida/repo-xmake)
+checkout. The full process tests use `aioquic` (CI pins 1.9.3).
+
+```sh
+export PACE_PACKAGE_REPO=/path/to/repo-xmake
+work=$(mktemp -d)
+sh scripts/check_paced_standalone.sh minimal "$work/minimal"
+sh scripts/check_paced_standalone.sh full "$work/full"
+```
+
+Each run installs the current PACE sources into a fresh package directory and builds the
+[consumer](../../tests/package/paced.lua) with toml++. The minimal server exposes HTTP/1 only.
+The full server also enables OpenSSL, HTTP/2, HTTP/3, DNS and, on Linux, io_uring.
+The tests check the exact feature list and exercise the running server.
+
 Use `pace::http::parse_listen_endpoint` to parse a numeric listener without DNS.
 Before serving, call `app.observe(sink)` with a shared [gateway observer](../../include/pace/gateway/observer.hpp).
 Workers can call `start` concurrently. Copy borrowed values before returning and keep callbacks nonblocking.

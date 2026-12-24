@@ -25,7 +25,7 @@ The workflows live in `.github/workflows/`. The table lists their main triggers.
 | Interop | `interop.yml` | curl, `openssl s_client` and h2spec against PACE servers; BoGo and tlsfuzzer TLS conformance |
 | QUIC interop matrix | `quic-interop.yml` | Six HTTP/3 checks on main pushes and PRs. Manual runs cover 220 cases. See the job summary for verdicts |
 | QUIC interop controls | `quic-interop-controls.yml` | Manual cross-checks for migration, rebinding and 0-RTT across multiple peers |
-| Package installation | `package.yml` | Default C++20 package, C++23 application using that package, explicit C++23 build and named modules |
+| Package installation | `package.yml` | Default C++20 package, C++23 application using that package, explicit C++23 build, named modules and [standalone paced](../../apps/paced/README.md#using-pace-from-a-separate-build) in minimal and full configurations |
 | Benchmark baseline | `baseline.yml` | Manual: every benchmark suite for one revision, raw results as artifacts |
 | Network and runtime performance | `network-performance.yml`, `runtime-performance.yml` | Manual or on measurement branches: paired comparisons on hosted runners |
 

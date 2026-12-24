@@ -12,6 +12,10 @@
 - Reuse buffered HTTP/1 response storage and grow the read window for fixed-length uploads.
   Complete ready TCP writes inline and yield between large transfers so other requests
   on the same worker can make progress.
+- Reduce copying on pooled HTTP/1 upstream connections by adapting the first read
+  to the previous response's header and body sizes.
+- Check [minimal and full standalone paced builds](apps/paced/README.md#using-pace-from-a-separate-build)
+  against the installed PACE package in CI.
 
 ## 1.3.1 — 2026-12-20
 

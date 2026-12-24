@@ -1,4 +1,4 @@
-<!-- source-hash: 5a55105faa2b -->
+<!-- source-hash: 5c199f9ed158 -->
 # paced 配置与运行
 
 [English](README.md) · [示例配置](pace.toml) · [网关行为](../../docs/reference/gateway/README.zh.md)
@@ -44,6 +44,17 @@ directory = "public"
 ## 在独立构建中使用 PACE
 
 用 C++20、toml++ 和已安装的 PACE 头文件编译 `main.cpp` 和 `observe.cpp`，链接 `pace_http1` 及其依赖，功能宏与库保持一致。应用只需要自己的 `observe.hpp` 和公开头文件。
+
+在 Linux 或 macOS 上准备一份 [repo-xmake](https://github.com/TabNahida/repo-xmake) 本地检出，在 PACE 根目录执行以下命令即可复现[独立构建检查](../../.github/workflows/package.yml)。完整版进程测试需要 `aioquic`，CI 固定使用 1.9.3。
+
+```sh
+export PACE_PACKAGE_REPO=/path/to/repo-xmake
+work=$(mktemp -d)
+sh scripts/check_paced_standalone.sh minimal "$work/minimal"
+sh scripts/check_paced_standalone.sh full "$work/full"
+```
+
+脚本每次都用当前 PACE 源码在新目录中安装包，再用 toml++ 编译[独立应用](../../tests/package/paced.lua)。最小版只提供 HTTP/1。完整版还启用 OpenSSL、HTTP/2、HTTP/3 和 DNS，在 Linux 上额外启用 io_uring。测试逐项核对功能列表并实际启动服务。
 
 `pace::http::parse_listen_endpoint` 解析数字监听地址，不查询 DNS。启动服务前，将[网关观察器](../../include/pace/gateway/observer.hpp)的共享指针传给 `app.observe(sink)`。多个 worker 可以并发调用 `start`。回调应避免阻塞，需要保留的借用数据应在返回前复制。每次选择上游时调用请求记录的 `selected`，处理函数退出时调用一次 `finish`。完成状态只描述处理结果，无法确认客户端是否收到数据。分发前的解析失败计入连接统计。
 

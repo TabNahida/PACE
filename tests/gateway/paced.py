@@ -322,6 +322,8 @@ class Paced(unittest.TestCase):
         version = subprocess.check_output([BINARY, "--version"], text=True, timeout=5).strip()
         self.assertEqual(version, f"paced {features['version']} crypto={features['crypto']}")
         enabled = features["features"]
+        if EXPECT_FEATURES:
+            self.assertCountEqual(enabled, EXPECT_FEATURES.split(","))
         self.assertIn("http1", enabled)
         self.assertEqual(len(enabled), len(set(enabled)))
         self.assertEqual("tls" in enabled, TLS)
@@ -888,11 +890,13 @@ if __name__ == "__main__":
     parser.add_argument("--http2", action="store_true")
     parser.add_argument("--http3", action="store_true")
     parser.add_argument("--crypto", choices=("openssl", "openssl4", "aws-lc", "none"))
+    parser.add_argument("--expect-features", help="Exact comma-separated list of build features")
     parser.add_argument("--curl", help="curl executable with HTTP/2 and optionally HTTP/3")
     args, remaining = parser.parse_known_args()
     BINARY = args.binary.resolve()
     BUNDLE = args.bundle.resolve() if args.bundle else None
     PROVIDER = args.crypto
+    EXPECT_FEATURES = args.expect_features
     AIOQUIC = args.aioquic
     if AIOQUIC and not args.http3:
         parser.error("--aioquic requires --http3")

@@ -10,6 +10,35 @@ on:
 permissions:
   contents: read
 jobs:
+  paced:
+    name: Standalone paced (${{ matrix.profile }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [minimal, full]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: TabNahida/repo-xmake
+          path: repo-xmake
+      - uses: xmake-io/github-action-setup-xmake@v1
+        with:
+          xmake-version: '3.1.1'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install the HTTP/3 test peer
+        if: matrix.profile == 'full'
+        run: |
+          python3 -m pip install --only-binary=:all: aioquic==1.9.3
+      - name: Build against the installed package and run the process tests
+        env:
+          PACE_PACKAGE_REPO: ${{ github.workspace }}/repo-xmake
+        run: sh scripts/check_paced_standalone.sh "${{ matrix.profile }}" "$RUNNER_TEMP/paced"
+
   consumer:
     name: ${{ matrix.id }}
     runs-on: ${{ matrix.os }}
