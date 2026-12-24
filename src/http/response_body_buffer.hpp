@@ -12,22 +12,40 @@ struct response_body_buffer
 
     static void acquire(std::string& body, std::size_t size)
     {
-        if (size > body.capacity() && size <= maximum && spare().capacity() >= size)
+        if (take(body, size))
         {
-            body.swap(spare());
+            body.clear();
         }
+    }
+
+    // Only for a private destination that will be completely overwritten before
+    // publication. Keeping its size avoids clearing the entire receive window.
+    static void prepare_overwrite(std::string& body, std::size_t size)
+    {
+        take(body, size);
+        body.resize(size);
     }
 
     static void release(std::string& body)
     {
         if (body.capacity() <= maximum && body.capacity() > spare().capacity())
         {
-            body.clear();
             body.swap(spare());
+            body.clear();
         }
     }
 
 private:
+    static bool take(std::string& body, std::size_t size)
+    {
+        if (size > body.capacity() && size <= maximum && spare().capacity() >= size)
+        {
+            body.swap(spare());
+            return true;
+        }
+        return false;
+    }
+
     static std::string& spare()
     {
         thread_local std::string buffer;

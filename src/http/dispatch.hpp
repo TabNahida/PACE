@@ -2,6 +2,7 @@
 #include <pace/runtime/operation.hpp>
 #include "http/request_transport.hpp"
 #include "http/stream_exchange.hpp"
+#include "runtime/reactor_allocator.hpp"
 
 #include <cstdint>
 #include <limits>
@@ -251,7 +252,8 @@ struct http_dispatch : std::enable_shared_from_this<http_dispatch>
         {
             return {};
         }
-        auto stream = std::make_shared<stream_exchange>(
+        auto stream = std::allocate_shared<stream_exchange>(
+            reactor_allocator<stream_exchange>{},
             io,
             *route,
             [this]

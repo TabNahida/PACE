@@ -3674,7 +3674,7 @@ struct reverse_proxy::implementation
                         route
                     );
                     co_await std::move(sending);
-                    co_return response{};
+                    co_return result;
                 }
                 co_await with_deadline(
                     expires,

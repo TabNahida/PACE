@@ -2534,11 +2534,11 @@ task<bool> run_server(
                     }
                     auto& flow = *stream.flow;
                     state.credit(id, std::exchange(flow.credit, 0));
-                    while (!flow.informational.empty())
+                    for (const auto& interim : flow.informational)
                     {
-                        state.inform(id, flow.informational.front());
-                        flow.informational.pop_front();
+                        state.inform(id, interim);
                     }
+                    flow.informational.clear();
                     if (flow.head && (!flow.suppress || flow.finished))
                     {
                         state.respond(id, *flow.head, true);

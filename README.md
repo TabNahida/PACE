@@ -44,7 +44,7 @@ handled 258,567 TCP echoes/s, and the WebSocket probe completed 101,504 round tr
 
 The upper panel shows selected workloads where PACE bb662d2a had the highest median throughput on the Debian 13 Xeon E5-2683 v4 guest. Each group has its own scale and includes the fastest peer measured on that workload. The TLS group shows PACE 94d9c5a6 built with AWS-LC, the cryptography library rustls uses. With its default OpenSSL provider, PACE trailed rustls in every handshake case. The [full comparison](docs/performance/comparisons.md) gives every case, implementation and trial range.
 
-The lower panel compares `paced` 1.3.1 with 1.3.2-dev using four pinned workers. HTTP/2 throughput on io_uring rose 35.6% while CPU time per request fell 26.2%. On epoll, 64 KiB responses lost 3.0% throughput and varied more in longer trials. See the [gateway measurements and trial data](docs/performance/http-gateway.md).
+The lower panel compares `paced` 1.3.1 with 1.3.2-dev (ba504557) using four pinned workers. HTTP/2 throughput on io_uring rose 35.6% while CPU time per request fell 26.2%. The 3.0% drop for 64 KiB responses on epoll prompted a [follow-up on buffer reuse, allocations and tail latency](docs/performance/http-gateway.md).
 
 ## 30-second example
 

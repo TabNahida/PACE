@@ -2,10 +2,11 @@
 
 #include <pace/http/router.hpp>
 #include <pace/runtime/channel.hpp>
+#include <pace/runtime/sync.hpp>
 #include "http/body_writer.hpp"
 #include "http/datagram.hpp"
 
-#include <deque>
+#include <vector>
 
 namespace pace::http
 {
@@ -42,14 +43,16 @@ struct stream_exchange
 
     detail::streaming_function handle;
     std::function<void()> wake;
-    channel<bool> readable, writable;
+    // A stream has one reader and one writer on the owning context. Keep the
+    // wakeups inline, with EOF, shutdown and failure carried by the flow itself.
+    async_event readable, writable;
     cancellation_source cancellation;
     header_map trailers;
     header_map outgoing_trailers;
     std::string input, output;
     static constexpr std::size_t max_informational = 8;
     std::optional<response> head;
-    std::deque<response> informational;
+    std::vector<response> informational;
     std::size_t sent_informational = 0;
     std::optional<std::size_t> buffered_limit;
     std::exception_ptr failure;
@@ -73,8 +76,8 @@ struct stream_exchange
     )
         : handle(std::move(route))
         , wake(std::move(notify))
-        , readable(io, 1)
-        , writable(io, 1)
+        , readable(io)
+        , writable(io)
         , cancellation(expires)
         , limit(maximum)
     {
@@ -102,8 +105,7 @@ struct stream_exchange
             return;
         }
         input.append(reinterpret_cast<const char*>(data), size);
-        // A one-slot wake-up signal: when full, the reader is already due to wake and finds the appended input.
-        (void)readable.try_send(true);
+        readable.set();
     }
 
     void end_input()
@@ -113,7 +115,7 @@ struct stream_exchange
         {
             datagrams->end_input();
         }
-        readable.close();
+        readable.set();
     }
 
     void close()
@@ -130,8 +132,8 @@ struct stream_exchange
         {
             cancellation.request_cancellation();
         }
-        readable.close();
-        writable.close();
+        readable.set();
+        writable.set();
         if (response_head)
         {
             response_head->close();
@@ -166,7 +168,7 @@ struct stream_exchange
     {
         while (input.empty() && !eof && !closed)
         {
-            (void)co_await readable.receive();
+            co_await readable.wait();
         }
         check_failure();
         if (!response_head || !eof)
@@ -206,7 +208,7 @@ struct stream_exchange
             offset = 0;
             resume = true;
             wake();
-            (void)co_await writable.receive();
+            co_await writable.wait();
             check_open();
         }
     }
@@ -249,7 +251,7 @@ struct stream_exchange
         {
             while (!bytes.empty() && owner.input.empty() && !owner.eof && !owner.closed)
             {
-                (void)co_await owner.readable.receive();
+                co_await owner.readable.wait();
             }
             owner.check_failure();
             if (!owner.response_head || !owner.eof)
@@ -412,8 +414,7 @@ struct stream_exchange
     {
         output.clear();
         offset = 0;
-        // A one-slot wake-up signal: when full, the writer is already due to wake.
-        (void)writable.try_send(true);
+        writable.set();
     }
 };
 } // namespace pace::http

@@ -31,6 +31,44 @@ The README chart uses the `bench` rows only. Two additional ten-second epoll run
 (`check`) measured 61,551–63,127 requests/s for 1.3.1 and 53,447–60,962 for 1.3.2-dev on
 64 KiB responses. This suggests a regression. The size of the drop varied across trials.
 
+### Buffer reuse and stream allocation follow-up
+
+The [follow-up trials](../../benchmarks/results/paced-1.3.2-linux/forwarding.csv) compare the
+README chart's development build (ba504557) with the revised forwarding path (`followup`).
+The same host and CPU layout ran three six-second trials per case. All 11,975,655 requests passed
+validation. In this run v1.3.1 also served 59,052 requests/s on epoll with a 64 KiB response.
+The earlier drop against v1.3.1 did not reproduce consistently. Compare within each run.
+
+| Response | Backend | Requests/s | p99 (ms) | CPU (µs/request) |
+|---|---|---:|---:|---:|
+| HTTP/1.1 64 KiB | epoll | 60,520 → 64,517 | 1.370 → 1.511 | 64.71 → 59.66 |
+| HTTP/1.1 64 KiB | io_uring | 58,666 → 59,171 | 1.396 → 1.357 | 66.58 → 65.22 |
+| HTTP/2 TLS 1 KiB | epoll | 82,307 → 92,224 | 12.809 → 10.356 | 48.53 → 43.27 |
+| HTTP/2 TLS 1 KiB | io_uring | 93,297 → 100,162 | 8.786 → 9.339 | 42.84 → 39.88 |
+
+The proxy now retains the size of a completed response buffer for a full overwrite. A split
+response can reuse that storage without zeroing it again. HTTP/2 and HTTP/3 use inline wakeups
+and allocate storage for informational responses only when needed.
+
+The [allocation counts](../../benchmarks/results/paced-1.3.2-linux/allocations.csv) come from
+separate instrumented runs. For HTTP/2 on io_uring, calls to glibc malloc, calloc and realloc
+fell from 50.82 to 41.33 per request. Requested bytes fell from 20,662 to 17,676 per request.
+These process-wide totals include startup and warm-up and measure cumulative allocation volume.
+
+Two additional ten-second trials per build (`confirm`, followup / base / base / followup)
+validated 6,243,349 requests. For HTTP/2 on io_uring, throughput rose from 93,080 to 101,293
+requests/s and p99 fell from 10.678 to 9.662 ms. For 64 KiB on epoll, throughput fell from
+60,949 to 56,585 requests/s and p99 changed from 1.527 to 1.518 ms. The four-worker epoll
+throughput gain in the shorter trials did not hold in this repeat.
+
+In a separate [epoll diagnostic](../../benchmarks/results/paced-1.3.2-linux/epoll-workers.csv),
+the same baseline served 55,333 requests/s with 3/7/10/12 connections per worker and 64,152
+with 7/8/8/9. With that second distribution the revised build served 63,057 requests/s.
+These eight-second trials recorded connection counts and thread CPU times independently.
+With one worker and eight connections, two five-second trials per build showed throughput
+rising from 15,597 to 16,500 requests/s and CPU falling from 63.66 to 60.12 µs/request.
+The single-worker improvement does not establish a gain across four workers.
+
 ## PACE 1.3.0 on Linux x86-64
 
 Each cell gives **requests per second / p99 in microseconds**. These are medians of five 30-second

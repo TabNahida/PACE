@@ -2108,11 +2108,11 @@ task<void> drive_server(
                 auto& flow = *stream.flow;
                 state.return_credit(id, stream);
 
-                while (!flow.informational.empty())
+                for (const auto& interim : flow.informational)
                 {
-                    state.inform(id, flow.informational.front());
-                    flow.informational.pop_front();
+                    state.inform(id, interim);
                 }
+                flow.informational.clear();
                 if (flow.head)
                 {
                     state.respond(id, stream, *flow.head, true);

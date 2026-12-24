@@ -1315,13 +1315,18 @@ task<void> read_forwarded_body(
     auto offset = head.bytes.size() - head.size;
     const auto first = offset ? block : std::size_t{8192};
     auto end = offset + std::min(first, length - offset);
-    http::response_body_buffer::acquire(body, length);
-    body.reserve(end);
-    body.assign(head.bytes.substr(head.size));
+    if (length <= http::response_body_buffer::maximum)
+    {
+        http::response_body_buffer::prepare_overwrite(body, end);
+    }
+    else
+    {
+        body.resize(end);
+    }
+    head.bytes.copy(body.data(), offset, head.size);
     head.consume(pending, offset); // Release any borrowed TLS view before the next read.
     while (offset < length)
     {
-        body.resize(end);
         while (offset < end)
         {
             const auto destination = pace::as_writable_bytes(std::span(body).subspan(offset));
@@ -1347,7 +1352,11 @@ task<void> read_forwarded_body(
             offset += count;
         }
         // Bound growth by actual progress, even for a very large Content-Length.
-        end += std::min(block, length - end);
+        if (end < length)
+        {
+            end += std::min(block, length - end);
+            body.resize(end);
+        }
     }
 }
 
@@ -2366,6 +2375,14 @@ struct body_cursor
                     window = 16384;
                 }
             }
+        }
+        else if (
+            pending.size() == remaining && remaining <= wanted && pending.capacity() <= max_coalesced_response_body
+        )
+        {
+            // No pipelined bytes follow this chunk. Transfer the small buffer
+            // directly to the reader rather than copying it into a second string.
+            bytes.swap(pending);
         }
         else
         {

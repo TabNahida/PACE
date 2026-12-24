@@ -1144,6 +1144,13 @@ void session::write_into(bytes& head, std::span<const std::string_view>& tail, s
         {
             result = impl_->update(false);
         }
+        // Gathered TCP writes may cover several records. Reserve the bounded
+        // batch once instead of growing the output at every record boundary.
+        if (!impl_->tls12 && length <= 65536 && length > impl_->send_limit())
+        {
+            const auto records = 1 + (length - 1) / impl_->send_limit();
+            result.reserve(result.size() + length + records * server_hello_builder::record_overhead);
+        }
         while (length != 0)
         {
             if (!impl_->tls12 && impl_->write.protection().needs_rekey())

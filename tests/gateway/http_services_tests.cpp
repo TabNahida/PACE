@@ -10,6 +10,7 @@
 
 #include <atomic>
 #include <barrier>
+#include <cstdint>
 #include <fstream>
 #include <thread>
 
@@ -1276,6 +1277,111 @@ TEST_CASE("HTTP response body storage reuses a bounded allocation only after rel
     std::string large(h::response_body_buffer::maximum + 1, 'x');
     h::response_body_buffer::release(large);
     require(!large.empty(), "oversized allocation stays with the caller");
+}
+
+TEST_CASE("stream wakeups survive early signals, backpressure and a peer close")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            h::stream_exchange flow(io, {}, [] {}, {});
+            const std::uint8_t bytes[]{'a', 'b'};
+            flow.append(bytes, 1);
+            flow.append(bytes + 1, 1);
+            require((co_await flow.read()) == "ab", "coalesced input");
+            flow.start_output(h::text(""), 16385, false);
+            const std::string body(16385, 'x');
+            auto write_until_closed = [&]() -> pace::task<bool>
+            {
+                try
+                {
+                    co_await flow.write(body);
+                    co_return false;
+                }
+                catch (const std::system_error& error)
+                {
+                    co_return error.code() == std::errc::operation_canceled;
+                }
+            };
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    auto writing = group.spawn(write_until_closed());
+                    auto reading = group.spawn(flow.read());
+                    while (flow.output.empty())
+                    {
+                        co_await io.yield();
+                    }
+                    require(flow.output.size() == 16384, "first output window");
+                    flow.release_output();
+                    flow.end_input();
+                    require((co_await std::move(reading)).empty(), "EOF wakes the waiting reader");
+                    while (flow.output.empty())
+                    {
+                        co_await io.yield();
+                    }
+                    require(flow.output == "x", "writer resumed exactly once");
+                    flow.close();
+                    require(co_await std::move(writing), "close wakes the waiting writer");
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("buffered reverse proxy overwrites reused response storage and rejects truncated bodies")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            pace::tcp::listener origin(io, {"127.0.0.1", 0}), gateway(io, {"127.0.0.1", 0});
+            g::reverse_proxy proxy("/", {url(origin)});
+            const std::array<std::size_t, 5> sizes{65536, 65535, 65537, 65536, 65536};
+            auto serve = [&]() -> pace::task<void>
+            {
+                auto socket = co_await origin.accept();
+                for (std::size_t i = 0; i < sizes.size(); ++i)
+                {
+                    std::string wire;
+                    std::array<char, 2048> block{};
+                    while (wire.find("\r\n\r\n") == std::string::npos)
+                    {
+                        const auto n = co_await socket.read_some(pace::as_writable_bytes(block));
+                        require(n > 0 && wire.size() < block.size(), "origin received request");
+                        wire.append(block.data(), n);
+                    }
+                    const auto head = "HTTP/1.1 200 OK\r\nContent-Length: " + std::to_string(sizes[i]) + "\r\n\r\n";
+                    const std::string body(sizes[i], static_cast<char>('a' + i));
+                    const auto prefix = head + body.substr(0, 1024);
+                    co_await pace::write(socket, prefix);
+                    if (i + 1 == sizes.size())
+                    {
+                        socket.close();
+                        co_return;
+                    }
+                    co_await io.yield();
+                    co_await pace::write(socket, body.substr(1024));
+                }
+            };
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(serve());
+                    (void)group.spawn(h1::serve(gateway, proxy));
+                    h1::connection client(co_await pace::tcp::connect(gateway.local_endpoint()));
+                    for (std::size_t i = 0; i + 1 < sizes.size(); ++i)
+                    {
+                        auto reply = co_await client.request(request("/"));
+                        require(reply.body == std::string(sizes[i], static_cast<char>('a' + i)), "exact split body");
+                    }
+                    auto failed = co_await client.request(request("/"));
+                    require(failed.status == 502 && failed.body.size() < 1024, "no stale bytes after short read");
+                    client.close();
+                    group.cancel();
+                }
+            );
+        }
+    );
 }
 
 TEST_CASE("reverse proxy pooling, caching, balancing and deadlines")
