@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        profile: [default, p2p, paced-min, paced-h2]
+        profile: [default, p2p, paced-min, paced-h2, http-regex]
     steps:
       - uses: actions/checkout@v4
       - uses: xmake-io/github-action-setup-xmake@v1

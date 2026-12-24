@@ -367,6 +367,48 @@ TEST_CASE("HTTP authorities distinguish DNS labels from numeric literals without
     CHECK_THROWS_AS((void)h::parse_authority(std::string(64, 'a') + ".test"), std::invalid_argument);
 }
 
+TEST_CASE("http::app binds route parameters on persistent and multiplexed requests")
+{
+    h::app app;
+    auto& site = app.site({"a.example"});
+    site.get("/users/{id}", [](const h::request& req) { return h::text(std::string(req.path_param("id"))); });
+#ifdef PACE_HAS_HTTP_REGEX
+    app.get_regex("/items/([0-9]+)", [](h::request req) { return h::text(std::string(req.path_capture(1))); });
+    site.get_regex(
+        "/files/(?P<name>.+)",
+        [](h::request req, h::body_reader&, h::body_writer& writer) -> task<void>
+        {
+            co_await pace::yield();
+            auto value = std::string(req.path_param("name"));
+            co_await writer.start({}, value.size());
+            co_await writer.write(value);
+        }
+    );
+#endif
+    app.listen({"127.0.0.1", 0});
+    with_server(
+        app,
+        [](io_context&, std::span<const tcp::endpoint> bound) -> task<void>
+        {
+            h1::connection client(co_await tcp::connect(bound[0]));
+            require((co_await client.request(get("a.example", "/users/2?x=a"))).body == "2", "parameter");
+            require((co_await client.request(get("a.example", "/users/3"))).body == "3", "next request");
+#ifdef PACE_HAS_HTTP_REGEX
+            require((co_await client.request(get("a.example", "/files/a/b?x=x"))).body == "a/b", "stream capture");
+            require((co_await client.request(get("localhost", "/items/12"))).body == "12", "default site");
+#endif
+#ifdef PACE_HAS_HTTP2
+            http2::connection h2c(co_await tcp::connect(bound[0]), "a.example");
+            require((co_await h2c.request({.method = "GET", .target = "/users/5"})).body == "5", "h2c parameter");
+#ifdef PACE_HAS_HTTP_REGEX
+            require((co_await h2c.request({.method = "GET", .target = "/files/foo"})).body == "foo", "h2c capture");
+#endif
+            co_await h2c.close_gracefully();
+#endif
+        }
+    );
+}
+
 TEST_CASE("http::app serves HTTP/1.1 and h2c on a cleartext listener and selects sites by Host")
 {
     h::app app;

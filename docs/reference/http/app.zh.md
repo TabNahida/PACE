@@ -1,4 +1,4 @@
-<!-- source-hash: 37ea8d827ae0 -->
+<!-- source-hash: 46f3d3b720db -->
 # 多协议服务器
 
 [English](app.md) · [HTTP](README.zh.md)
@@ -146,7 +146,8 @@ public:
 
 | 成员 | 作用 |
 |:--|:--|
-| `route`、`get`、`post` | 在站点的路由上调用 `router::add`：一条精确路由，处理器可以是 [`make_handler`](router.zh.md#make_handler) 接受的任何东西 |
+| `route_regex`、`get_regex` | 用 `--http_regex=y` 构建后可注册 [RE2 路由](router.zh.md#reserved-characters) |
+| `route`、`get`、`post` | 在站点的路由上调用 `router::add`：支持字面路径和参数路径，处理器可以是 [`make_handler`](router.zh.md#make_handler) 接受的任何东西 |
 | `mount(prefix, directory, options)` | 在 `prefix` 下挂载一个 [`static_files`](../gateway/README.zh.md#static_files) 服务 |
 | `proxy(prefix, upstreams, options)` | 在 `prefix` 下挂载一个指向一个或多个上游基础 URL 的 [`reverse_proxy`](../gateway/README.zh.md#reverse_proxy) |
 | `certificate(chain, key)` | 站点的 TLS 证书：PEM 证书链（叶证书在前）及其未加密的 PEM 私钥，开始服务时读取，每次重新加载时再读取 |

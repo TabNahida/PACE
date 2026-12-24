@@ -10,6 +10,7 @@ if tls_enabled and compression and compression ~= "none" then
         if codec_versions[codec] then add_requires(codec_versions[codec]) end
     end
 end
+if has_config("http_regex") then add_requires("re2 2026.12.08", {system = false}) end
 if has_config("uring") and is_plat("linux") then add_requires("liburing 2.12") end
 if get_config("mldsa_backend") == "botan" then
     if not tls_enabled and not p2p then

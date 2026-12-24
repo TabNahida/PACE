@@ -5,7 +5,10 @@
 For the November router and inbox changes, see the
 [paired hot-path measurements](results/module-hotpaths-2026-11-16/README.md).
 `--components=y` also builds `pace_router_bench` and `pace_inbox_allocations`;
-the latter counts allocations separately from timing measurements. It also builds `pace_cross_context`, which times
+the latter counts allocations separately from timing measurements.
+Use `pace_router_bench 128 200000 param` for a final-segment capture or replace `param` with
+`regex` in an `--http_regex=y` build. Both read the captured value and return it as the response.
+Omit the last argument for the original literal path benchmark. It also builds `pace_cross_context`, which times
 channel send/receive across threads, `on()` round trips and `snapshot::get()`
 (`pace_cross_context <workload> <iterations> <trials> [capacity]`; the workloads are listed at the top of
 `cross_context_bench.cpp`).

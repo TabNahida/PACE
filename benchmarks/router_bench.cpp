@@ -4,6 +4,7 @@
 #include <chrono>
 #include <iostream>
 #include <string>
+#include <string_view>
 #include <thread>
 
 // Isolates route lookup and handler ownership from network and parser costs.
@@ -16,14 +17,44 @@ int main(int argc, char** argv)
     {
         return 2;
     }
+    const std::string_view mode = argc > 3 ? argv[3] : "literal";
+    if (
+        mode != "literal" && mode != "param"
+#ifdef PACE_HAS_HTTP_REGEX
+        && mode != "regex"
+#endif
+    )
+    {
+        return 2;
+    }
     // Activate the standard library's multithreaded reference-counting path.
     std::thread([] {}).join();
     pace::http::router routes;
     for (std::size_t i = 0; i < routes_count; ++i)
     {
-        routes.get("/route/" + std::to_string(i), [](pace::http::request) { return pace::http::text("ok"); });
+        auto prefix = "/route/" + std::to_string(i);
+        if (mode == "literal")
+        {
+            routes.get(prefix, [](pace::http::request) { return pace::http::text("ok"); });
+        }
+        else if (mode == "param")
+        {
+            routes.get(
+                prefix + "/:id",
+                [](const pace::http::request& req) { return pace::http::text(std::string(req.path_param("id"))); }
+            );
+        }
+#ifdef PACE_HAS_HTTP_REGEX
+        else
+        {
+            routes.get_regex(
+                prefix + "/(?P<id>[^/]+)",
+                [](const pace::http::request& req) { return pace::http::text(std::string(req.path_param("id"))); }
+            );
+        }
+#endif
     }
-    const auto target = "/route/" + std::to_string(routes_count - 1);
+    const auto target = "/route/" + std::to_string(routes_count - 1) + (mode == "literal" ? "" : "/ok");
     pace::run(
         [&]() -> pace::task<void>
         {
@@ -44,7 +75,12 @@ int main(int argc, char** argv)
             }
             const auto ns =
                 std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count();
-            std::cout << "{\"routes\":" << routes_count << ",\"iterations\":" << completed
+            std::cout << "{";
+            if (mode != "literal")
+            {
+                std::cout << "\"mode\":\"" << mode << "\",";
+            }
+            std::cout << "\"routes\":" << routes_count << ",\"iterations\":" << completed
                       << ",\"ns_per_operation\":" << static_cast<double>(ns) / completed << "}\n";
         }
     );

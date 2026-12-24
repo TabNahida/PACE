@@ -7,6 +7,7 @@ option("uring", {default = false, showmenu = true, description = "Build the opti
 option("profiling", {default = false, description = "Enable intrusive per-thread stage timings (diagnostics only)"})
 option("fuzz", {default = "none", values = {"none", "libfuzzer", "replay"}, showmenu = true, description = "Build fuzz targets with libFuzzer (Clang) or a corpus replay driver"})
 option("http_client", {default = true, showmenu = true, description = "Build the unified client when an HTTP protocol is enabled"})
+option("http_regex", {default = false, showmenu = true, description = "Enable explicit HTTP regex routes with RE2"})
 option("http1", {default = true, showmenu = true, description = "Enable the HTTP/1.0 and HTTP/1.1 application module"})
 option("websocket", {default = true, showmenu = true, description = "Enable the WebSocket application module"})
 option("p2p", {default = false, showmenu = true, description = "Standalone UDP ICE, TURN/UDP and direct TCP peers"})

@@ -22,6 +22,7 @@ namespace pace::http
 namespace detail
 {
 struct proxy_observation;
+struct path_binding;
 } // namespace detail
 
 /// The URI scheme a connection serves: plain http or https over TLS.
@@ -93,6 +94,16 @@ struct request
     std::string target_authority{};
     /// Internal request-local gateway instrumentation. Empty on ordinary requests.
     std::shared_ptr<detail::proxy_observation> observation{};
+
+    /// Matched server route metadata. Shared across copies without borrowing the router or request buffer.
+    std::shared_ptr<const detail::path_binding> matched_path{};
+
+    /// Raw, undecoded segment or named regular expression capture. Borrows from target.
+    /// An unknown or unmatched name returns an empty view.
+    [[nodiscard]] std::string_view path_param(std::string_view name) const;
+
+    /// One-based parameter or group in declaration order. Zero denotes the whole matched path.
+    [[nodiscard]] std::string_view path_capture(std::size_t index) const;
 
     /// The first header whose name matches ignoring ASCII case, or an empty view. Borrows from this request.
     [[nodiscard]] std::string_view header(std::string_view name) const noexcept

@@ -5,15 +5,15 @@
 ## Overview
 
 `make_handler` turns an ordinary callable into an [`http::handler`](README.md#handler), and `router` dispatches
-requests to such handlers by exact method and path, optionally per virtual host. Both work with the HTTP/1, HTTP/2
+requests to such handlers by method and path, optionally per virtual host. Both work with the HTTP/1, HTTP/2
 and HTTP/3 servers.
 
 | Header | Package config |
 |:--|:--|
-| `<pace/http.hpp>` (content in `<pace/http/router.hpp>`) | always included (header-only) |
+| `<pace/http.hpp>` (content in `<pace/http/router.hpp>`) | always included |
 
-`<pace/http1.hpp>` includes it too. The router is a small exact-match dispatcher: there are no path parameters,
-wildcards, regular expressions, URL decoding, middleware or automatic `OPTIONS` replies. The header also declares
+`<pace/http1.hpp>` includes it too. Routes accept literal paths and named segments. RE2 is optional.
+The router leaves escapes intact and does not implement middleware or automatic `OPTIONS` replies. The header also declares
 implementation support for `handler`, `make_handler`, `router` and the servers in `pace::http::detail`; those
 names are not part of the API.
 
@@ -71,7 +71,7 @@ that calls the router is a buffered handler instead. A default-constructed route
 | Member | Effect |
 |:--|:--|
 | `host(pattern, routes)` | Registers the route table `routes` for an exact authority or a wildcard such as `*.example.com`, with an optional port; see [virtual hosts](#virtual-hosts). Returns `*this` |
-| `add(method, path, function)` | Registers `function` for an exact method and path; see [reserved characters](#reserved-characters). Returns `*this` |
+| `add(method, path, function)` | Registers `function` for a method and a literal or [parameterized path](#reserved-characters). Returns `*this` |
 | `get(path, function)` | `add("GET", path, function)` |
 | `post(path, function)` | `add("POST", path, function)` |
 | `mount(prefix, function)` | Registers `function` for every method and for every path under `prefix` |
@@ -86,21 +86,32 @@ with `/` and contain no space, control character, `?`, `#` or `\`; trailing slas
 `/static` are the same prefix, and mounting the same prefix twice throws.
 
 <a id="reserved-characters"></a>
-**Reserved characters.** Route paths and mount prefixes reserve the syntax of path patterns (parameters and
-wildcards) that a later 1.x version may add: `{` and `}` anywhere, and `:` or `*` at the start of a path segment,
-as in `/users/{id}`, `/users/:id` and `/files/*`. `add`, `get`, `post` and `mount` throw `std::invalid_argument`
-for such a path or prefix, so that no literal route can change its meaning later. A `:` or `*` inside a segment
-is an ordinary character: `/v1/items:batchGet` is a valid route. A request whose path contains these characters
-is matched like any other, by a mount for example.
+**Path parameters.** `/users/:id` and `/users/{id}` each bind one nonempty segment. Both accept
+`/users/42`, where `req.path_param("id")` yields `"42"`. A parameter name must match
+`[A-Za-z_][A-Za-z0-9_]*` and be unique in the pattern. The first differing segment favors a literal.
+Registering two equivalent shapes with the same method throws, even with different names.
+`mount` still requires a literal prefix. A segment starting with `*` remains reserved.
+Inside a literal segment, `:` and `*` remain ordinary characters.
+
+**Optional RE2.** Configure a source build with `xmake f --http_regex=y` to enable
+`PACE_HAS_HTTP_REGEX`. The default build needs no regex library. Use `router.add_regex(method, pattern, fn)`
+or `router.get_regex(pattern, fn)`. On an app or site, use `route_regex` or `get_regex`.
+For example, `R"(/files/(?P<name>.+))"` captures `a/b` in `/files/a/b`. The router compiles each
+expression at registration and tries full path matches in registration order using RE2's byte mode.
+Invalid expressions throw `std::invalid_argument`. Ordinary routes never interpret a dot as a regex operator.
+
+Both forms expose `req.path_param("name")` and one-based `req.path_capture(1)`.
+Index zero gives the matched path. Missing or unmatched captures give an empty view. Read the
+views before changing or moving `req.target`. The query is excluded and `%2F` stays encoded.
 
 **Matching.** The request target's query (from the first `?`) is ignored for matching, but the handler receives
 the target unchanged. Methods and paths compare case-sensitively and byte for byte; percent escapes are not
 decoded, so `/%68ello` does not match `/hello`. For a request:
 
-1. If a route has the request's exact path and method, it runs.
+1. Choose the path first. Literal paths win, followed by named segments and then explicit regex routes. Run the handler for the requested method on that path.
 2. A `HEAD` request with no `HEAD` route on that path runs the path's `GET` route. The handler sees method
    `HEAD`; the protocol writes the response headers and drops the body.
-3. If no route has that exact path, the mount with the longest matching prefix runs. A prefix matches whole path
+3. If no route matches the path, the mount with the longest matching prefix runs. A prefix matches whole path
    segments: `/api` matches `/api` and `/api/x`, not `/apix`. Prefix `/` matches every path. The mounted handler
    receives the full, unstripped target.
 4. If no route and no mount matches, the reply is 404 with body `Not Found\n`.
@@ -108,7 +119,7 @@ decoded, so `/%68ello` does not match `/hello`. For a request:
    an `Allow` field listing the path's methods in registration order, with `HEAD` added after `GET` when there
    is no explicit `HEAD` route.
 
-An exact path therefore always wins over a mount, even when its method does not match.
+A matching path with the wrong method produces 405 without trying a less specific route or mount.
 
 **Copies.** Copying a router is cheap: copies share one route table. The first registration on a copy gives that
 copy its own table, so routes added to a copy never change the original. The callables themselves stay shared
@@ -155,7 +166,7 @@ on the router directly to keep it streaming.
 
 | Situation | Result |
 |:--|:--|
-| Invalid method, path or prefix (including one with [reserved](#reserved-characters) pattern syntax), duplicate route or duplicate mount | `add`/`get`/`post`/`mount` throw `std::invalid_argument`; the router is unchanged |
+| Invalid method, path or prefix (including invalid [parameter syntax](#reserved-characters)), duplicate route or duplicate mount | `add`/`get`/`post`/`mount` throw `std::invalid_argument`; the router is unchanged |
 | Callable with the wrong return type | Compile error |
 | Exception from the selected handler | Propagates out of the returned task. A server answers 500 if no response head has been sent |
 | No match | 404 or 405 response, not an exception |
@@ -176,8 +187,9 @@ value holds its own copy, so the original may be destroyed or changed afterwards
 
 | Item | Value |
 |:--|:--|
-| Path lookup | One binary search over the sorted paths, then a scan of that path's methods |
-| Mount lookup | Linear scan of the mounts, only when no exact path exists |
+| Literal path lookup | One binary search over the sorted paths, then a scan of that path's methods |
+| Parameter and regex lookup | Filter by fixed prefix and test candidates. Expressions without a fixed prefix may require a full scan |
+| Mount lookup | Linear scan of the mounts, only when no route matches the path |
 | Default response for an empty router | 404 `Not Found\n` |
 | Default methods of `get` / `post` | `GET` / `POST` |
 

@@ -468,7 +468,7 @@ handler adapt_handler(Function&& function)
 }
 } // namespace detail
 
-/// Exact, case-sensitive method and path routing for HTTP/1, HTTP/2 and HTTP/3; usable as a `handler`.
+/// Case-sensitive method and path routing for HTTP/1, HTTP/2 and HTTP/3; usable as a `handler`.
 /// The query is ignored for matching and percent escapes are not decoded. Register every route before serving.
 /// Copies share one table until a registration on a copy detaches it; the callables stay shared, so state they
 /// share across worker threads must be synchronized.
@@ -485,6 +485,11 @@ class router
     // there instead of allocating/copying every route string on each accept.
     std::shared_ptr<std::vector<route>> routes_ = std::make_shared<std::vector<route>>();
     std::shared_ptr<std::vector<route>> mounts_;
+
+    struct pattern_table;
+    std::shared_ptr<pattern_table> patterns_;
+    router& add_pattern(std::string method, std::string path, handler handle, bool regex);
+    [[nodiscard]] std::span<const route> match_pattern(std::string_view path, request* bind) const;
 
     bool streaming_ = false;
 
@@ -541,22 +546,17 @@ public:
     /// serve as the default host. Register all virtual hosts before serving.
     router& host(std::string_view pattern, router routes);
 
-    /// Registers `function` (adapted with make_handler) for an exact method and path. Throws
-    /// std::invalid_argument for a method that is not a token, a path that does not start with '/' or contains
-    /// spaces, controls, '?', '#' or a backslash, or a duplicate method and path. Matching is exact. Reserved for
-    /// path patterns of a later version, and also throwing std::invalid_argument: '{' and '}' anywhere, and ':' or
-    /// '*' at the start of a path segment ("/users/:id", "/files/*"). "/v1/items:batchGet" is an ordinary path.
-    template <class Function>
-    router& add(std::string method, std::string path, Function&& function)
+private:
+    static void check_method(std::string_view method)
     {
         const auto token = [](unsigned char c)
         {
             return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
                    || std::string_view("!#$%&'*+-.^_`|~").find(static_cast<char>(c)) != std::string_view::npos;
         };
-        if (method.empty() || path.empty() || path.front() != '/')
+        if (method.empty())
         {
-            throw std::invalid_argument("route needs a method and an absolute path");
+            throw std::invalid_argument("route needs a method");
         }
         for (unsigned char c : method)
         {
@@ -564,6 +564,19 @@ public:
             {
                 throw std::invalid_argument("invalid route method");
             }
+        }
+    }
+
+public:
+    /// Register a literal path or whole-segment parameters such as /users/:id or /users/{id}.
+    /// Invalid patterns or duplicate methods for the same path shape throw std::invalid_argument.
+    template <class Function>
+    router& add(std::string method, std::string path, Function&& function)
+    {
+        check_method(method);
+        if (path.empty() || path.front() != '/')
+        {
+            throw std::invalid_argument("route needs an absolute path");
         }
         for (unsigned char c : path)
         {
@@ -574,7 +587,12 @@ public:
         }
         if (reserved_pattern(path))
         {
-            throw std::invalid_argument("'{' and '}', and ':' or '*' at the start of a segment, are reserved in paths");
+            return add_pattern(
+                std::move(method),
+                std::move(path),
+                detail::adapt_handler(std::forward<Function>(function)),
+                false
+            );
         }
         std::size_t position = 0;
         if (routes_)
@@ -620,10 +638,30 @@ public:
         return add("POST", std::move(path), std::forward<Function>(function));
     }
 
-    /// Registers `function` for every method on paths under `prefix`, matched by whole segments. Exact paths win;
-    /// otherwise the longest prefix wins. The handler receives the full target. Trailing slashes are dropped.
-    /// Throws std::invalid_argument for an invalid or duplicate prefix, and for one with a character sequence that
-    /// add reserves.
+#ifdef PACE_HAS_HTTP_REGEX
+    /// Compile an RE2 expression once and match it against the entire path without the query.
+    template <class Function>
+    router& add_regex(std::string method, std::string pattern, Function&& function)
+    {
+        check_method(method);
+        return add_pattern(
+            std::move(method),
+            std::move(pattern),
+            detail::adapt_handler(std::forward<Function>(function)),
+            true
+        );
+    }
+
+    template <class Function>
+    router& get_regex(std::string pattern, Function&& function)
+    {
+        return add_regex("GET", std::move(pattern), std::forward<Function>(function));
+    }
+#endif
+
+    /// Match the longest literal prefix by whole segments when no registered path matches.
+    /// The handler receives the full target for every method. Trailing slashes on the prefix are dropped.
+    /// An invalid or duplicate prefix, parameter or wildcard syntax throws std::invalid_argument.
     template <class Function>
     router& mount(std::string prefix, Function&& function)
     {
@@ -640,7 +678,9 @@ public:
         }
         if (reserved_pattern(prefix))
         {
-            throw std::invalid_argument("'{' and '}', and ':' or '*' at the start of a segment, are reserved in paths");
+            throw std::invalid_argument(
+                "'{' and '}', and ':' or '*' at the start of a segment, are reserved in mount prefixes"
+            );
         }
         while (prefix.size() > 1 && prefix.back() == '/')
         {
@@ -690,7 +730,8 @@ private:
     const handler* select(
         const request& incoming,
         std::string_view target,
-        std::span<const route>* other_methods = nullptr
+        std::span<const route>* other_methods = nullptr,
+        request* bind = nullptr
     ) const
     {
         if (!routes_)
@@ -698,12 +739,23 @@ private:
             return nullptr;
         }
         const auto path = target.substr(0, target.find('?'));
-        const handler* get_fallback = nullptr;
         const auto first = routes_->size() == 1 ? routes_->begin() : first_path(*routes_, path);
-        auto last = first;
-        for (; last != routes_->end() && last->path == path; ++last)
+        // Keep exact hits on the existing one-pass lookup, including the single-route case.
+        auto candidates = std::span<const route>(first, routes_->end());
+        const bool dynamic = patterns_ && (candidates.empty() || candidates.front().path != path);
+        if (dynamic)
         {
-            const auto& entry = *last;
+            candidates = match_pattern(path, bind);
+        }
+        const handler* get_fallback = nullptr;
+        std::size_t count = 0;
+        for (const auto& entry : candidates)
+        {
+            if (!dynamic && entry.path != path)
+            {
+                break;
+            }
+            ++count;
             if (entry.method == incoming.method)
             {
                 return &entry.handle;
@@ -719,9 +771,9 @@ private:
         }
         if (other_methods)
         {
-            *other_methods = std::span<const route>(first, last);
+            *other_methods = candidates.first(count);
         }
-        if (first == last && mounts_)
+        if (count == 0 && mounts_)
         {
             const route* match = nullptr;
             for (const auto& entry : *mounts_)
@@ -768,7 +820,7 @@ private:
     task<response> route_request(request& incoming, bool borrowed) const
     {
         std::span<const route> methods;
-        if (const auto* selected = select(incoming, incoming.target, &methods))
+        if (const auto* selected = select(incoming, incoming.target, &methods, &incoming))
         {
             return detail::handler_access::run(*selected, incoming, borrowed);
         }

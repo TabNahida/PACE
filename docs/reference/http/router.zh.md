@@ -1,17 +1,17 @@
-<!-- source-hash: ea094b0b036e -->
+<!-- source-hash: 6f265e3bedd3 -->
 # HTTP 路由
 
 [English](router.md) · [HTTP](README.zh.md)
 
 ## 概述
 
-`make_handler` 把普通的可调用对象转换为 [`http::handler`](README.zh.md#handler)，`router` 按精确的方法和路径（也可以按虚拟主机）把请求分派给这类处理器。两者都可用于 HTTP/1、HTTP/2 和 HTTP/3 服务器。
+`make_handler` 把普通的可调用对象转换为 [`http::handler`](README.zh.md#handler)，`router` 按方法和路径（也可以按虚拟主机）把请求分派给这类处理器。两者都可用于 HTTP/1、HTTP/2 和 HTTP/3 服务器。
 
 | 头文件 | 包 config |
 |:--|:--|
-| `<pace/http.hpp>`（内容在 `<pace/http/router.hpp>`） | 始终包含（仅头文件） |
+| `<pace/http.hpp>`（内容在 `<pace/http/router.hpp>`） | 始终包含 |
 
-`<pace/http1.hpp>` 也包含它。这个路由器只是一个精确匹配的分派器：没有路径参数、通配符、正则表达式、URL 解码、中间件，也不会自动应答 `OPTIONS`。该头文件还在 `pace::http::detail` 中声明了 `handler`、`make_handler`、`router` 和各服务器所需的实现辅助，这些名字不属于 API。
+`<pace/http1.hpp>` 也包含它。路由支持字面路径和命名参数，还可选用 RE2。路由器保留原始转义，不提供中间件或自动应答 `OPTIONS`。该头文件还在 `pace::http::detail` 中声明了 `handler`、`make_handler`、`router` 和各服务器所需的实现辅助，这些名字不属于 API。
 
 ## 概要
 
@@ -65,7 +65,7 @@ public:
 | 成员 | 作用 |
 |:--|:--|
 | `host(pattern, routes)` | 为精确的 authority 或 `*.example.com` 这样的通配模式（可带端口）注册路由表 `routes`，见[虚拟主机](#虚拟主机)。返回 `*this` |
-| `add(method, path, function)` | 为精确的方法和路径注册 `function`，见[保留字符](#reserved-characters)。返回 `*this` |
+| `add(method, path, function)` | 为方法和字面路径或[参数路径](#reserved-characters)注册 `function`。返回 `*this` |
 | `get(path, function)` | `add("GET", path, function)` |
 | `post(path, function)` | `add("POST", path, function)` |
 | `mount(prefix, function)` | 为 `prefix` 之下的所有路径、所有方法注册 `function` |
@@ -76,17 +76,21 @@ public:
 **注册规则。** `method` 必须是非空的 HTTP token；`path` 必须以 `/` 开头，且不含空格、控制字符、`?`、`#` 或 `\`。同一方法和路径重复注册会抛出异常。挂载前缀必须以 `/` 开头，且不含空格、控制字符、`?`、`#` 或 `\`；末尾的斜杠会被去掉，所以 `/static/` 与 `/static` 是同一个前缀，重复挂载同一前缀会抛出异常。
 
 <a id="reserved-characters"></a>
-**保留字符。** 路由路径和挂载前缀保留了 1.x 后续版本可能加入的路径模式（参数和通配符）的语法：任意位置的 `{` 和 `}`，以及位于路径段开头的 `:` 或 `*`，例如 `/users/{id}`、`/users/:id` 和 `/files/*`。遇到这样的路径或前缀，`add`、`get`、`post` 和 `mount` 抛出 `std::invalid_argument`，这样已有的字面路由以后不会改变含义。路径段内部的 `:` 或 `*` 是普通字符：`/v1/items:batchGet` 是合法路由。路径中含有这些字符的请求照常匹配，例如由挂载处理。
+**路径参数。** `/users/:id` 和 `/users/{id}` 都匹配一个非空路径段。收到 `/users/42` 时，`req.path_param("id")` 返回 `"42"`。参数名必须符合 `[A-Za-z_][A-Za-z0-9_]*`，同一模式内不能重名。两个模式同时匹配时，从左到右第一个不同的路径段以字面量优先。同一方法下，形状相同的路径即使参数名不同也不能重复注册。`mount` 仍然只接受字面前缀。段首的 `*` 仍保留，段内的 `:` 和 `*` 是普通字符。
+
+**可选 RE2。** 源码构建时执行 `xmake f --http_regex=y` 可启用 `PACE_HAS_HTTP_REGEX`，默认无需正则库。路由器提供 `router.add_regex(method, pattern, fn)` 和 `router.get_regex(pattern, fn)`，app 和 site 提供 `route_regex` 和 `get_regex`。例如 `R"(/files/(?P<name>.+))"` 可以从 `/files/a/b` 捕获 `a/b`。正则在注册时编译，按注册顺序使用 RE2 字节模式匹配整条路径，非法表达式抛出 `std::invalid_argument`。普通路由中的点始终按字面匹配。
+
+两种路由都可使用 `req.path_param("name")` 按名取值，或通过 `req.path_capture(1)` 从 1 开始按序号取值。序号 0 表示完整匹配路径。参数不存在或捕获组未匹配时返回空视图。请在修改或移动 `req.target` 前读取视图。匹配时排除查询串，保留 `%2F` 等原始转义。
 
 **匹配。** 匹配时忽略请求目标中的查询串（从第一个 `?` 开始），但处理器收到的目标保持原样。方法和路径逐字节、区分大小写地比较；百分号转义不会被解码，因此 `/%68ello` 不匹配 `/hello`。对于一个请求：
 
-1. 如果某条路由的路径和方法都与请求一致，就运行它。
+1. 先选路径，优先级依次为字面路径、参数路径、显式正则。选定路径后运行对应方法的处理器。
 2. 对 `HEAD` 请求，如果该路径没有 `HEAD` 路由，就运行该路径的 `GET` 路由。处理器看到的方法是 `HEAD`；协议层写出响应头并丢弃正文。
-3. 如果没有路由的路径与请求完全一致，就运行前缀匹配最长的挂载。前缀按完整路径段匹配：`/api` 匹配 `/api` 和 `/api/x`，不匹配 `/apix`。前缀 `/` 匹配所有路径。挂载的处理器收到完整的、未裁剪的目标。
+3. 如果没有路由匹配请求路径，就运行前缀匹配最长的挂载。前缀按完整路径段匹配：`/api` 匹配 `/api` 和 `/api/x`，不匹配 `/apix`。前缀 `/` 匹配所有路径。挂载的处理器收到完整的、未裁剪的目标。
 4. 如果既没有路由也没有挂载匹配，应答 404，正文为 `Not Found\n`。
 5. 如果该路径有路由但没有这个方法的，应答 405，正文为 `Method Not Allowed\n`，并带 `Allow` 字段，按注册顺序列出该路径的方法；没有显式 `HEAD` 路由时，在 `GET` 之后补上 `HEAD`。
 
-因此精确路径总是优先于挂载，即使方法不匹配也是如此。
+路径匹配但方法不匹配时直接返回 405，不会继续尝试其他路径或挂载。
 
 **复制。** 复制路由器的代价很小：副本共享同一张路由表。在副本上第一次注册时，该副本会得到自己的表，所以在副本上添加的路由不会改变原路由器。可调用对象本身仍在副本之间共享。服务器会为每个连接复制一次处理器，共享路由表使这次复制无需分配内存。
 
@@ -118,7 +122,7 @@ template <class Function>
 
 | 情况 | 结果 |
 |:--|:--|
-| 方法、路径或前缀无效（包括含有[保留](#reserved-characters)的模式语法），路由或挂载重复 | `add`/`get`/`post`/`mount` 抛出 `std::invalid_argument`；路由器保持不变 |
+| 方法、路径或前缀无效（包括无效的[参数语法](#reserved-characters)），路由或挂载重复 | `add`/`get`/`post`/`mount` 抛出 `std::invalid_argument`；路由器保持不变 |
 | 可调用对象的返回类型不对 | 编译错误 |
 | 所选处理器抛出异常 | 从返回的 task 中传播出去。尚未发送响应头时，服务器应答 500 |
 | 没有匹配 | 404 或 405 响应，而不是异常 |
@@ -135,8 +139,9 @@ template <class Function>
 
 | 项目 | 值 |
 |:--|:--|
-| 路径查找 | 在排好序的路径上做一次二分查找，再扫描该路径的方法 |
-| 挂载查找 | 线性扫描挂载，仅在没有精确路径时进行 |
+| 字面路径查找 | 在排好序的路径上做一次二分查找，再扫描该路径的方法 |
+| 参数和正则查找 | 按固定前缀筛选，再检查候选路径。无固定前缀的正则可能需要全部尝试 |
+| 挂载查找 | 线性扫描挂载，仅在没有路由匹配路径时进行 |
 | 空路由器的默认响应 | 404 `Not Found\n` |
 | `get` / `post` 的方法 | `GET` / `POST` |
 

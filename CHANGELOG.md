@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Match named path segments with `/users/:id` and `/users/{id}` in the HTTP router, app and sites.
+  Read raw captures through `request::path_param` and `request::path_capture`.
+- Enable explicit [RE2 routes](docs/reference/http/router.md#reserved-characters) with
+  `--http_regex=y`. Literal and parameterized routes work with the default dependency set.
+  Rebuild HTTP consumers because the layouts of `request` and `router` changed.
+
 ## 1.3.2 — 2026-12-24
 
 - Expose `http::parse_listen_endpoint` and `http::app::observe` so applications such as

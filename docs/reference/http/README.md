@@ -28,7 +28,7 @@ Pages of this module:
 | Page | Contents |
 |:--|:--|
 | This page | Messages (`request`, `response`, `header_map`, `connection_info`, `scheme`, `target_form`), `text`/`html`/`json`, Basic credentials, `protocol_error`, `handler`, `body_reader`/`body_writer`, `tunnel_ownership`, `request_stream`, `tunnel`, `datagram_tunnel` |
-| [Routing](router.md) | `make_handler`, `router`: handler adaptation and exact routing |
+| [Routing](router.md) | `make_handler`, `router`: handler adaptation, literal paths, named parameters and optional RE2 |
 | [URL clients](clients.md) | The unified client: `client`, `pool_options` and the URL calls `http::get`/`post`/`fetch` and `async_get`/`async_post`/`async_fetch` (`<pace/http_client.hpp>`) |
 | [Multi-protocol server](app.md) | `app`, `site` and their options: listeners for HTTP/1.1, HTTP/2 and HTTP/3, virtual hosts, certificates, graceful stop (`<pace/http/app.hpp>`, module `pace.gateway`) |
 

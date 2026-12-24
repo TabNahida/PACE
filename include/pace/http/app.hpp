@@ -184,13 +184,30 @@ public:
     site& operator=(const site&) = delete;
     ~site();
 
-    /// Registers an exact route (router::add). Throws std::invalid_argument for an invalid or duplicate route.
+    /// Registers a literal or parameterized route (router::add). Throws std::invalid_argument for an invalid or
+    /// duplicate route.
     template <class Function>
     site& route(std::string method, std::string path, Function&& function)
     {
         routes_.add(std::move(method), std::move(path), std::forward<Function>(function));
         return *this;
     }
+
+#ifdef PACE_HAS_HTTP_REGEX
+    /// Register a method and a full-path RE2 pattern.
+    template <class Function>
+    site& route_regex(std::string method, std::string pattern, Function&& function)
+    {
+        routes_.add_regex(std::move(method), std::move(pattern), std::forward<Function>(function));
+        return *this;
+    }
+
+    template <class Function>
+    site& get_regex(std::string pattern, Function&& function)
+    {
+        return route_regex("GET", std::move(pattern), std::forward<Function>(function));
+    }
+#endif
 
     /// route("GET", path, function).
     template <class Function>
@@ -286,14 +303,30 @@ public:
     app(const app&) = delete;
     app& operator=(const app&) = delete;
 
-    /// Registers an exact route on the default site (router::add). Throws std::invalid_argument for an invalid or
-    /// duplicate route.
+    /// Registers a literal or parameterized route on the default site (router::add). Throws std::invalid_argument for
+    /// an invalid or duplicate route.
     template <class Function>
     app& route(std::string method, std::string path, Function&& function)
     {
         default_site_->route(std::move(method), std::move(path), std::forward<Function>(function));
         return *this;
     }
+
+#ifdef PACE_HAS_HTTP_REGEX
+    /// Register a method and a full-path RE2 pattern.
+    template <class Function>
+    app& route_regex(std::string method, std::string pattern, Function&& function)
+    {
+        default_site_->route_regex(std::move(method), std::move(pattern), std::forward<Function>(function));
+        return *this;
+    }
+
+    template <class Function>
+    app& get_regex(std::string pattern, Function&& function)
+    {
+        return route_regex("GET", std::move(pattern), std::forward<Function>(function));
+    }
+#endif
 
     /// route("GET", path, function) on the default site.
     template <class Function>

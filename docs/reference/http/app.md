@@ -150,7 +150,8 @@ A site is created by `app::site` and owned by the app; it cannot be copied or cr
 
 | Member | Effect |
 |:--|:--|
-| `route`, `get`, `post` | `router::add` on the site's routes: an exact route, with any handler [`make_handler`](router.md#make_handler) accepts |
+| `route_regex`, `get_regex` | Explicit [RE2 routes](router.md#reserved-characters) when built with `--http_regex=y` |
+| `route`, `get`, `post` | `router::add` on the site's routes: a literal or parameterized route, with any handler [`make_handler`](router.md#make_handler) accepts |
 | `mount(prefix, directory, options)` | A [`static_files`](../gateway/README.md#static_files) service under `prefix` |
 | `proxy(prefix, upstreams, options)` | A [`reverse_proxy`](../gateway/README.md#reverse_proxy) to one or more upstream base URLs under `prefix` |
 | `certificate(chain, key)` | The site's TLS certificate from a PEM chain (leaf first) and its unencrypted PEM key, read when serving starts and again by every reload |
