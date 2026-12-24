@@ -1,5 +1,6 @@
 """Process tests. Run python3 tests/gateway/paced.py PATH_TO_PACED [--tls] [--http2] [--http3] [--aioquic] [--curl PATH]."""
 import argparse
+import concurrent.futures
 import contextlib
 import hashlib
 import http.client
@@ -500,6 +501,25 @@ class Paced(unittest.TestCase):
             result = subprocess.run([BINARY, "run", "-c", self.path], capture_output=True, text=True, timeout=5)
             self.assertEqual(result.returncode, 1, result.stderr)
             self.assertNotIn("listening on", result.stdout)
+
+    def test_concurrent_log_batches(self):
+        config = self.listen + "workers = 4\n" + self.log_config + "queue_capacity = 1024\n"
+        clients = [self.client() for _ in range(8)]
+        # Exercise owned paths, JSON escapes and ordering across batches.
+        paths = [[f'/missing/{i}/"quoted"\\path/{j}' for j in range(81)] for i in range(len(clients))]
+
+        def send(client, requests):
+            for path in requests:
+                self.get(client, path + "?key=secret", expected=404)
+
+        with self.run_server(config + self.site + self.proxy):
+            with concurrent.futures.ThreadPoolExecutor(len(clients)) as pool:
+                list(pool.map(send, clients, paths))
+            self.get(clients[0], "/last", expected=404)
+        rows = [json.loads(line) for line in self.log_path.read_text().splitlines()]
+        self.assertCountEqual([r["path"] for r in rows], [p for group in paths for p in group] + ["/last"])
+        for i, group in enumerate(paths):
+            self.assertEqual([r["path"] for r in rows if r["path"].startswith(f"/missing/{i}/")], group)
 
     def test_log_queue_accounting(self):
         port = self.admin_port

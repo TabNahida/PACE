@@ -145,6 +145,34 @@ All 8,811,034 measured requests passed validation, including one mixed-load chec
 revised and baseline build. The logging runs produced 2,950,941 lines including warm-up,
 with no reported drops or write failures.
 
+### Access log scheduling
+
+We repeated the fixed-rate test with two in-tree `release` builds, epoll, metrics
+and a JSON log on tmpfs. The queue held 65,536 entries. The candidate reserves
+two buffers and waits up to 10 ms or 512 entries per batch. The writer sleeps
+indefinitely after an empty window. Both builds used the default OS scheduler.
+
+The [16 runs](../../benchmarks/results/paced-1.3.2-linux/logging.csv) include three
+alternating pairs at 40,000 requests/s with 64 KiB responses. Each run lasted five
+seconds. The last column sums runnable time spent waiting for a CPU across the four
+busiest proxy threads from Linux `schedstat`. Times in the last three columns are
+medians across runs.
+
+| Build | Service p99 by run (µs) | Service p99 (µs) | p99 from scheduled arrival (µs) | CPU wait (ms) |
+|---|---|---:|---:|---:|
+| `7a17c419` | 1,148, 1,177, 1,540 | 1,177 | 2,290 | 601 |
+| 1.3.2 candidate | 936, 918, 1,038 | 936 | 2,294 | 289 |
+
+Service p99 fell 20.5%. Including client queuing, median p99 barely changed.
+The last baseline run reached 44.756 ms from scheduled arrival. With metrics alone,
+the candidate recorded 889 and 830 µs service p99.
+
+In two four-second closed-loop runs per case with metrics and logs, mean throughput
+went from 96,657 to 97,430 requests/s at 4 KiB and from 62,688 to 62,576 at 64 KiB.
+All 4,155,481 timed requests passed validation. The logs contained 3,757,273 lines
+including warm-up, with no reported drops or write failures. These results exclude
+disk latency.
+
 ## PACE 1.3.0 on Linux x86-64
 
 Each cell gives **requests per second / p99 in microseconds**. These are medians of five 30-second

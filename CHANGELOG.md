@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.3.2 — 2026-12-24
 
 - Expose `http::parse_listen_endpoint` and `http::app::observe` so applications such as
   [paced](apps/paced/README.md) can parse numeric listener addresses and track requests,
@@ -14,6 +14,8 @@
   on the same worker can make progress.
 - Reduce copying on pooled HTTP/1 upstream connections by adapting the first read
   to the previous response's header and body sizes.
+- Reduce interference from access logging by reusing two bounded buffers and waking
+  the writer less often under load. Keep the 10 ms coalescing window and drain on shutdown.
 - Check [minimal and full standalone paced builds](apps/paced/README.md#using-pace-from-a-separate-build)
   against the installed PACE package in CI.
 

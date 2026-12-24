@@ -1,9 +1,9 @@
-<!-- source-hash: 7cb7192288d8 -->
+<!-- source-hash: 81988c530f52 -->
 # 19. 用 paced 运行网关
 
 [English](19-paced.md) · [学习路径](README.zh.md) · [资源档位](18-resource-profiles.zh.md)
 
-本章用一份 TOML 配置提供静态目录、转发 API 请求并查看结果。在 PACE 1.3.1 源码根目录运行命令。
+本章用一份 TOML 配置提供静态目录、转发 API 请求并查看结果。在 PACE 1.3.2 源码根目录运行命令。
 所有监听器都只绑定回环地址。已有独立程序时跳过前两条构建命令，把 `xmake run -w . paced` 换成程序路径。
 
 ```sh

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <charconv>
 #include <chrono>
 #include <condition_variable>
 #include <deque>
@@ -14,6 +15,7 @@
 #include <map>
 #include <mutex>
 #include <thread>
+#include <vector>
 
 namespace paced
 {
@@ -27,26 +29,38 @@ constexpr auto relaxed = std::memory_order_relaxed;
 void append_json(std::string& out, std::string_view value, bool utf8 = false)
 {
     out += '"';
-    for (const unsigned char c : value)
+    std::size_t start = 0;
+    for (std::size_t i = 0; i < value.size(); ++i)
     {
+        const auto c = static_cast<unsigned char>(value[i]);
+        if (c != '"' && c != '\\' && c >= 32 && (utf8 || c < 127))
+        {
+            continue;
+        }
+        out += value.substr(start, i - start);
+        start = i + 1;
         if (c == '"' || c == '\\')
         {
             out += '\\';
-            out += c;
+            out += value[i];
         }
-        else if (c < 32 || (!utf8 && c >= 127))
+        else
         {
             constexpr char digits[] = "0123456789abcdef";
             out += "\\u00";
             out += digits[c / 16];
             out += digits[c % 16];
         }
-        else
-        {
-            out += c;
-        }
     }
+    out += value.substr(start);
     out += '"';
+}
+
+void append_number(std::string& out, auto value)
+{
+    std::array<char, 32> digits{};
+    const auto end = std::to_chars(digits.data(), digits.data() + digits.size(), value).ptr;
+    out.append(digits.data(), end);
 }
 
 std::string quoted_json(std::string_view value, bool utf8)
@@ -71,34 +85,46 @@ class access_log
 {
     std::mutex mutex_;
     std::condition_variable ready_;
-    std::deque<entry> queue_;
+    // Both buffers retain their storage across swaps. Enqueue never allocates under the lock.
+    std::vector<entry> queue_, batch_;
     std::size_t capacity_ = 0, batch_size_ = 1;
+    std::size_t wake_at_ = 1;
     bool closed_ = false;
     std::ofstream file_;
     std::thread thread_;
 
+    bool take_batch()
+    {
+        std::unique_lock lock(mutex_);
+        // After a write, wait for the threshold without a second wakeup on
+        // the first entry. One empty window puts the writer back to sleep.
+        while (!closed_ && queue_.size() < batch_size_)
+        {
+            if (wake_at_ == 1 && queue_.empty())
+            {
+                ready_.wait(lock, [&] { return closed_ || !queue_.empty(); });
+                continue;
+            }
+            wake_at_ = batch_size_;
+            ready_.wait_for(lock, milliseconds(10), [&] { return closed_ || queue_.size() >= batch_size_; });
+            if (!queue_.empty())
+            {
+                break;
+            }
+            wake_at_ = 1;
+        }
+        wake_at_ = 0; // No producer notification needed while writing.
+        batch_.swap(queue_);
+        return !batch_.empty();
+    }
+
     void run()
     {
-        std::deque<entry> batch;
         std::string output;
         output.reserve(64 * 1024);
-        for (;;)
+        while (take_batch())
         {
-            {
-                std::unique_lock lock(mutex_);
-                ready_.wait(lock, [&] { return closed_ || !queue_.empty(); });
-                if (queue_.empty())
-                {
-                    return;
-                }
-                // Coalesce small writes without delaying shutdown or waiting for a full queue.
-                if (!closed_ && queue_.size() < batch_size_)
-                {
-                    ready_.wait_for(lock, milliseconds(10), [&] { return closed_ || queue_.size() >= batch_size_; });
-                }
-                batch.swap(queue_);
-            }
-            for (const auto& row : batch)
+            for (const auto& row : batch_)
             {
                 output += '{';
                 if (!row.peer.empty())
@@ -108,7 +134,7 @@ class access_log
                     output += ',';
                 }
                 output += "\"time_ms\":";
-                output += std::to_string(row.timestamp);
+                append_number(output, row.timestamp);
                 output += ",\"site\":";
                 append_json(output, row.site, true);
                 output += ",\"method\":";
@@ -118,17 +144,17 @@ class access_log
                 output += ",\"protocol\":";
                 append_json(output, row.version);
                 output += ",\"status\":";
-                output += std::to_string(row.status);
+                append_number(output, row.status);
                 output += ",\"duration_us\":";
-                output += std::to_string(row.duration);
+                append_number(output, row.duration);
                 output += ",\"prefix\":";
                 append_json(output, row.prefix, true);
                 output += ",\"upstream\":";
-                output += std::to_string(row.upstream);
+                append_number(output, row.upstream);
                 output += row.reused ? ",\"reused\":true" : ",\"reused\":false";
                 output += row.hit ? ",\"cache_hit\":true" : ",\"cache_hit\":false";
                 output += row.aborted ? ",\"aborted\":true}\n" : ",\"aborted\":false}\n";
-                if (output.size() >= 64 * 1024 || &row == &batch.back())
+                if (output.size() >= 64 * 1024 || &row == &batch_.back())
                 {
                     file_.write(output.data(), static_cast<std::streamsize>(output.size()));
                     output.clear();
@@ -137,9 +163,9 @@ class access_log
             file_.flush();
             if (!file_)
             {
-                failed.fetch_add(batch.size(), relaxed);
+                failed.fetch_add(batch_.size(), relaxed);
             }
-            batch.clear();
+            batch_.clear();
         }
     }
 
@@ -156,7 +182,9 @@ public:
             throw std::runtime_error("cannot open access_log: " + options.access_log.string());
         }
         capacity_ = options.capacity;
-        batch_size_ = std::clamp<std::size_t>(capacity_ / 2, 1, 64);
+        batch_size_ = std::clamp<std::size_t>(capacity_ / 2, 1, 512);
+        queue_.reserve(capacity_);
+        batch_.reserve(capacity_);
         thread_ = std::thread([this] { run(); });
     }
 
@@ -173,7 +201,7 @@ public:
                     return;
                 }
                 queue_.push_back(std::move(row));
-                wake = queue_.size() == 1 || queue_.size() == batch_size_;
+                wake = queue_.size() == wake_at_;
             }
             if (wake)
             {

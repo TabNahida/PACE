@@ -221,9 +221,11 @@ The measurements cover site handler work. For buffered responses this ends befor
 the final client write. For streams and tunnels it includes the time until the handler
 exits. An abort before a response head uses status 0. Parser failures, admission
 rejections and TLS failures before site dispatch do not generate access records.
-The log queue accepts 1–65536 pending records. A separate thread writes one batch
-while the next fills. It waits up to 10 ms for a small batch to grow, waking at
-half the queue capacity or 64 entries, whichever is smaller. On overflow new entries
+The log queue accepts 1–65536 pending records. At startup paced reserves space for
+two batches so workers can fill one while the writer drains the other. The writer
+waits up to 10 ms to coalesce entries. It wakes early at half the queue capacity
+(rounded down, minimum 1, maximum 512). After an empty window it sleeps until the
+next entry or shutdown. On overflow new entries
 are dropped. On normal shutdown the writer drains and flushes without an fsync.
 `check` does not create files. `run` needs a writable file.
 Under systemd, enable the sample's `LogsDirectory` and set `access_log` to
