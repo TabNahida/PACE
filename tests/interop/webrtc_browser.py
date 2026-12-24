@@ -12,7 +12,7 @@ import subprocess
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 
 def ipv4(value):
@@ -31,7 +31,7 @@ def stun_address(value):
 
 def parse_options(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("binary", type=Path, help="Local binary or absolute path to the peer binary on the SSH host")
+    parser.add_argument("binary", help="Local binary or absolute POSIX path to the peer binary on the SSH host")
     parser.add_argument("--address", required=True, type=ipv4,
                         help="Browser's permitted IPv4 address as seen by PACE, public address if using STUN")
     parser.add_argument("--browser", choices=("chromium", "firefox"), action="append")
@@ -44,6 +44,8 @@ def parse_options(argv=None):
     parser.add_argument("--ssh-config", type=Path, help="Optional SSH configuration for the trusted host")
     parser.add_argument("--stun", type=stun_address, help="Explicit STUN IPv4:port for both peers in a cross-NAT test")
     args = parser.parse_args(argv)
+    # Interpret the remote shell's path before the local OS can rewrite its separators.
+    args.binary = PurePosixPath(args.binary) if args.peer_host is not None else Path(args.binary)
     lab = bool(os.getenv("PACE_WEBRTC_LAB_FD"))
     if not 1 <= args.repeat <= 100:
         parser.error("use --repeat 1 to 100")

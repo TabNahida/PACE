@@ -4,7 +4,7 @@ import importlib.util
 import io
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import shlex
 import unittest
 from unittest import mock
@@ -50,6 +50,17 @@ class BrowserDriver(unittest.TestCase):
                         BROWSER.parse_options(args)
         with mock.patch.dict(os.environ, {"PACE_WEBRTC_LAB_FD": "7 8"}):
             BROWSER.parse_options(self.local + ["--browser", "chromium"])
+
+    def test_remote_binary_uses_posix_paths_even_on_windows(self):
+        with mock.patch.object(BROWSER, "Path", PureWindowsPath):
+            local = BROWSER.parse_options(self.local)
+            self.assertIsInstance(local.binary, PureWindowsPath)
+            remote = BROWSER.parse_options(self.local + self.remote)
+            self.assertIsInstance(remote.binary, PurePosixPath)
+            self.assertEqual(str(remote.binary), self.local[0])
+            for invalid in ("relative/peer", r"C:\tools\peer.exe"):
+                with self.subTest(path=invalid), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                    BROWSER.parse_options([invalid, *self.local[1:], *self.remote])
 
     def test_ssh_uses_loopback_and_only_forwards_selected_settings(self):
         args = BROWSER.parse_options(self.local + self.remote + ["--stun", "192.0.2.1:3478"])
