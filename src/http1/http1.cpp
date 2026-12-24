@@ -1324,7 +1324,22 @@ task<void> read_forwarded_body(
         body.resize(end);
         while (offset < end)
         {
-            const auto count = co_await stream.read_some(pace::as_writable_bytes(std::span(body).subspan(offset)));
+            const auto destination = pace::as_writable_bytes(std::span(body).subspan(offset));
+            auto read = [&]
+            {
+                if constexpr (std::is_same_v<Transport, tcp::stream>)
+                {
+                    // When the head filled its window, the rest is often already
+                    // queued. Try the nonblocking read before another ring trip.
+                    if (destination.size() >= 16384 && offset != 0
+                        && stream.context().backend() == io_backend::io_uring)
+                    {
+                        return pace::detail::interruptible_access::read(stream, destination);
+                    }
+                }
+                return stream.read_some(destination);
+            };
+            const auto count = co_await read();
             if (!count)
             {
                 throw parse_failure{400};
@@ -2211,6 +2226,7 @@ struct body_cursor
     limits bounds;
     phase_deadline& deadline;
     std::size_t remaining = 0, total = 0, chunks = 0;
+    std::size_t window = 16384;
     // Set while the request expects 100 Continue and no response has started: the first read that needs the
     // transport announces it.
     const bool* announce = nullptr;
@@ -2326,7 +2342,7 @@ struct body_cursor
             eof = true;
             co_return std::string{};
         }
-        const auto wanted = std::min<std::size_t>(remaining, 16384);
+        const auto wanted = std::min(remaining, window);
         std::string bytes;
         if (pending.empty())
         {
@@ -2337,6 +2353,19 @@ struct body_cursor
                 throw parse_failure{400};
             }
             bytes.resize(count);
+            if constexpr (std::is_same_v<Transport, tcp::stream>)
+            {
+                // Grow only after a full read of a long fixed-length body. Never
+                // wait for a full window or read into a pipelined request.
+                if (!frame.chunked && count == window && remaining - count >= 65536)
+                {
+                    window = 65536;
+                }
+                else if (count < 16384)
+                {
+                    window = 16384;
+                }
+            }
         }
         else
         {

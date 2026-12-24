@@ -713,6 +713,10 @@
           "requires": null
         },
         {
+          "name": "pace::gateway::connection_counts",
+          "requires": null
+        },
+        {
           "name": "pace::gateway::ech_backend_route",
           "requires": "PACE_HAS_TLS"
         },
@@ -730,6 +734,22 @@
         },
         {
           "name": "pace::gateway::load_balance",
+          "requires": null
+        },
+        {
+          "name": "pace::gateway::observer",
+          "requires": null
+        },
+        {
+          "name": "pace::gateway::pool_counts",
+          "requires": null
+        },
+        {
+          "name": "pace::gateway::request_observer",
+          "requires": null
+        },
+        {
+          "name": "pace::gateway::request_outcome",
           "requires": null
         },
         {
@@ -790,6 +810,10 @@
         },
         {
           "name": "pace::http::listen_options",
+          "requires": null
+        },
+        {
+          "name": "pace::http::parse_listen_endpoint",
           "requires": null
         },
         {

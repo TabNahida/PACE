@@ -1,4 +1,4 @@
-<!-- source-hash: 9588f4671a25 -->
+<!-- source-hash: 9fe8f7d1f64c -->
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/banner-dark.svg">
@@ -37,12 +37,14 @@ WebSocket 探针每秒完成 101,504 次 64 字节消息往返。[macOS 基线](
   <a href="docs/performance/comparisons.zh.md">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/comparisons-dark.svg">
-      <img src="docs/assets/readme/comparisons-light.svg" alt="PACE bb662d2a 在 Linux 上吞吐量中位数领先的用例，包括TCP 回显、使用 AWS-LC 构建的 PACE 的 TLS 1.3 恢复握手、HTTP/1.1、网关、HTTP/2、HTTP/3；每组均展示最快的外部实现" width="100%">
+      <img src="docs/assets/readme/comparisons-light.svg" alt="Linux 吞吐对比。上图为 PACE 和其他实现的部分用例，下图为 paced 1.3.1 和 1.3.2-dev 在 io_uring 与 epoll 上的反向代理测试。" width="100%">
     </picture>
   </a>
 </p>
 
-图中列出 PACE bb662d2a 在 Debian 13、Xeon E5-2683 v4 虚拟机上吞吐量中位数最高的部分用例。每组独立缩放，均包含同一工作负载下最快的外部实现。TLS 一组为使用 AWS-LC 构建的 PACE 94d9c5a6，rustls 使用的也是这一密码库。使用默认的 OpenSSL 后端时，PACE 在所有握手用例中均落后于 rustls。[完整对比](docs/performance/comparisons.zh.md)列出所有用例、实现和各轮范围。
+上图列出 PACE bb662d2a 在 Debian 13、Xeon E5-2683 v4 虚拟机上吞吐量中位数最高的部分用例。每组独立缩放，均包含同一工作负载下最快的外部实现。TLS 一组为使用 AWS-LC 构建的 PACE 94d9c5a6，rustls 使用的也是这一密码库。使用默认的 OpenSSL 后端时，PACE 在所有握手用例中均落后于 rustls。[完整对比](docs/performance/comparisons.zh.md)列出所有用例、实现和各轮范围。
+
+下图对比了 `paced` 1.3.1 和 1.3.2-dev，两个版本都使用四个绑核的 worker。io_uring 下 HTTP/2 吞吐提高 35.6%，每请求 CPU 时间降低 26.2%。epoll 下 64 KiB 响应吞吐降低 3.0%，延长测试时波动更大。详见[网关测试方法和逐轮数据](docs/performance/http-gateway.zh.md)。
 
 ## 30 秒示例
 

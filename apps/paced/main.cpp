@@ -1,6 +1,5 @@
 #include <pace/gateway.hpp>
 #include <pace/version.hpp>
-#include "http/host_pattern.hpp"
 #include "observe.hpp"
 
 #include <algorithm>
@@ -140,20 +139,14 @@ pace::tcp::endpoint endpoint(const toml::table& root)
 {
     const auto& node = required(root, "listen");
     const auto value = text(node, "listen");
-    http::parsed_authority address;
     try
     {
-        address = http::parse_authority(value);
+        return http::parse_listen_endpoint(value);
     }
     catch (const std::invalid_argument& e)
     {
         invalid(node, "listen", e.what());
     }
-    if (!address.numeric || !address.port)
-    {
-        invalid(node, "listen", "expected an IP address and port, e.g. 127.0.0.1:8080 or [::1]:8080");
-    }
-    return {address.name, *address.port};
 }
 
 void proxy(http::site& site, const toml::node& node, const fs::path& base, paced::monitor& monitor)

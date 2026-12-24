@@ -5,6 +5,32 @@
 PACE's [gateway](../reference/gateway/README.md) and nginx serve the same static files and reverse-proxy
 workloads. The tables below cover one and four frontend workers with and without caching.
 
+## paced 1.3.1 and 1.3.2-dev on Linux
+
+On 2026-12-24 we compared v1.3.1 (b831e341) and the development build with the empty-stream,
+upload and buffered response changes. Both used GCC 14.2, `releasedbg` with frame pointers and
+OpenSSL on Debian 13, Linux 7.3.4, Xeon E5-2683 v4. Four proxy workers shared CPUs 0–3, two
+HTTP/1.1 origins used 4–9 and two Go clients used 10–15. All traffic stayed on loopback.
+The proxy used keep-alive without caching or access logs. Each run used 32 persistent connections
+and 16 streams per connection for HTTP/2. The 1 MiB POST returned 4 KiB.
+
+The [individual trials](../../benchmarks/results/paced-1.3.2-linux/trials.csv) alternate build order.
+Each column shows the median of three four-second runs after warm-up, with 1.3.1 first.
+All 6,790,523 requests passed validation. CPU includes user and kernel time for the proxy only.
+
+| Workload | Backend | Requests/s | p99 (ms) | CPU (µs/request) |
+|---|---|---:|---:|---:|
+| HTTP/2 TLS GET 1 KiB | io_uring | 70,341 → 95,361 | 12.867 → 9.838 | 56.76 → 41.87 |
+| HTTP/2 TLS GET 1 KiB | epoll | 68,174 → 85,515 | 11.923 → 9.941 | 58.60 → 46.73 |
+| HTTP/1.1 POST 1 MiB | io_uring | 3,555 → 4,614 | 15.109 → 9.418 | 1110.73 → 866.98 |
+| HTTP/1.1 POST 1 MiB | epoll | 3,914 → 5,442 | 17.338 → 13.338 | 1021.11 → 734.47 |
+| HTTP/1.1 GET 64 KiB | io_uring | 47,078 → 59,179 | 1.200 → 1.174 | 80.02 → 65.21 |
+| HTTP/1.1 GET 64 KiB | epoll | 62,887 → 61,019 | 1.342 → 1.357 | 62.04 → 63.48 |
+
+The README chart uses the `bench` rows only. Two additional ten-second epoll runs per build
+(`check`) measured 61,551–63,127 requests/s for 1.3.1 and 53,447–60,962 for 1.3.2-dev on
+64 KiB responses. This suggests a regression. The size of the drop varied across trials.
+
 ## PACE 1.3.0 on Linux x86-64
 
 Each cell gives **requests per second / p99 in microseconds**. These are medians of five 30-second

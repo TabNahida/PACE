@@ -1621,9 +1621,8 @@ struct reverse_proxy::implementation
         std::unique_ptr<http1::secure_connection> secure;
 #endif
         clock_type::time_point used{};
-        // The paced registry outlives all worker pools. A dropped idle socket releases
-        // both gauges, including eviction, cooldown and worker shutdown.
-        http::detail::pool_counts* pool = nullptr;
+        // The socket may outlive the request that created its pool counters.
+        std::shared_ptr<pool_counts> pool;
         bool idle = false;
 
         void set_idle(bool value) noexcept
@@ -2113,7 +2112,7 @@ struct reverse_proxy::implementation
             bool started = false;
             if (req.observation)
             {
-                req.observation->reused = pooled;
+                req.observation->outcome.reused = pooled;
             }
             auto sending =
                 transport->send(req, result, started, informational, parsed ? &parsed->head : nullptr, streaming);
@@ -3394,7 +3393,7 @@ struct reverse_proxy::implementation
                 result.headers.push_back({"Age", std::to_string(age.count())});
                 if (req.observation)
                 {
-                    req.observation->cache_hit = true;
+                    req.observation->outcome.cache_hit = true;
                 }
                 co_return result;
             }
@@ -3669,7 +3668,7 @@ struct reverse_proxy::implementation
                         *writer,
                         *committed,
                         expires,
-                        upload,
+                        upload && (http1 || !stream_exchange::empty_request(*reader)),
                         http1,
                         length,
                         route

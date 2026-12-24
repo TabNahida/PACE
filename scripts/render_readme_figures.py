@@ -2,7 +2,8 @@
 """Render the README's banner, headline numbers and comparison chart as SVG, from raw benchmark results.
 
 The headline cards use the macOS baseline. The comparison chart and the TCP latency figure use the Linux peer
-campaign. All displayed rates are medians from the same host and workload within a group.
+campaign. A separate panel compares two paced builds on Linux. All displayed rates are medians
+from the same host and workload within a group.
     python3 scripts/render_readme_figures.py            # regenerate docs/assets/readme/
     python3 scripts/render_readme_figures.py --check    # check figures and README versions
 """
@@ -19,6 +20,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 RESULTS = ROOT / "benchmarks/results/perf-2026-12-macos-arm64"
 COMPARISONS = ROOT / "benchmarks/results/external-peers-2026-12"
+PACED = ROOT / "benchmarks/results/paced-1.3.2-linux"
 OUTPUT = ROOT / "docs/assets/readme"
 READMES = (ROOT / "README.md", ROOT / "README.zh.md")
 
@@ -317,7 +319,59 @@ def rate_labels(bars):
     raise ValueError("chart values cannot be distinguished at the displayed precision")
 
 
-def comparison_chart(theme, data):
+def paced_rates():
+    """Keep the longer epoll follow-up separate from the three paired trials."""
+    with (PACED / "trials.csv").open() as stream:
+        rows = [row for row in csv.DictReader(stream) if row["series"] == "bench"]
+    rates = {}
+    for row in rows:
+        key = (row["workload"], row["backend"], row["version"])
+        trials = rates.setdefault(key, {})
+        trial, count, elapsed = int(row["trial"]), int(row["completed"]), float(row["elapsed_s"])
+        if trial in trials or count <= 0 or int(row["errors"]) or not 3.9 <= elapsed <= 4.5:
+            raise ValueError(f"invalid paced trial {key} / {trial}")
+        trials[trial] = count / elapsed
+    if len(rates) != 12 or any(set(group) != {1, 2, 3} for group in rates.values()):
+        raise ValueError("paced comparison requires three trials per version, backend and workload")
+    return {key: statistics.median(group.values()) for key, group in rates.items()}
+
+
+def paced_panel(theme, rates):
+    t = THEMES[theme]
+    versions = ("1.3.1", "1.3.2-dev")
+    body = [text(28, 40, "paced reverse proxy on Linux", 23, t["text"], 700),
+            text(28, 66, "Median req/s · 4 pinned workers · 32 connections · 3 × 4 s · independent scales",
+                 15, t["muted"])]
+    for i, version in enumerate(versions):
+        x = 1006 + i * 112
+        body.append(f'<rect x="{x}" y="28" width="18" height="12" rx="3" '
+                    f'fill="{t["bar"] if i else t["other"]}"/>\n')
+        body.append(text(x + 26, 40, version, 16, t["text"], 600))
+    labels = []
+    for column, (case, title) in enumerate((("h2", "HTTP/2 TLS · 1 KiB response"),
+                                          ("upload", "HTTP/1.1 · 1 MiB upload"),
+                                          ("large", "HTTP/1.1 · 64 KiB response"))):
+        x = 28 + column * 416
+        body.append(text(x, 107, title, 18, t["text"], 700))
+        peak = max(rate for (workload, _, _), rate in rates.items() if workload == case)
+        for row, backend in enumerate(("io_uring", "epoll")):
+            y = 144 + 58 * row
+            pair = [rates[case, backend, version] for version in versions]
+            body.append(text(x, y + 6, backend, 15, t["text"], 500, "start", MONO))
+            for i, value in enumerate(pair):
+                length = 165 * value / peak
+                body.append(f'<rect x="{x+85}" y="{y-16+20*i}" width="{length:.2f}" height="13" rx="3" '
+                            f'fill="{t["bar"] if i else t["other"]}"/>\n')
+                body.append(text(x + 316, y - 4 + 20*i, f"{value:,.0f}", 15, t["text"],
+                                 700 if i else 400, "end", MONO))
+            delta = pair[1] / pair[0] - 1
+            body.append(text(x + 391, y + 6, f"{delta:+.1%}", 16,
+                             t["accent"] if delta >= 0 else t["text"], 700, "end", MONO))
+            labels.append(f"{title} ({backend}) {pair[0]:,.0f} to {pair[1]:,.0f} req/s")
+    return "".join(body), "paced 1.3.1 to 1.3.2-dev. " + ". ".join(labels)
+
+
+def comparison_chart(theme, data, rates):
     groups, commit, date, trials = data
     middle = (len(groups) + 1) // 2
     lines = (groups[:middle], groups[middle:])
@@ -376,19 +430,24 @@ def comparison_chart(theme, data):
           f"{trials[0]}–{trials[1]} valid trials per bar · gateway unpinned", 14, t["faint"], available, align="start")
     summary = "; ".join(f"{title} ({detail}): " + ", ".join(f"{name} {v:,.0f} {unit}" for name,v in bars)
                         for title,detail,unit,bars in groups)
-    return svg(width, height, f"PACE {commit} on Linux: {summary}", "".join(body))
+    panel, description = paced_panel(theme, rates)
+    body.append(f'<g transform="translate(0 {height+16})">\n'
+                f'<rect x="0.5" y="0.5" width="{width-1}" height="246" rx="14" fill="{t["card"]}" '
+                f'stroke="{t["border"]}"/>\n{panel}</g>\n')
+    return svg(width, height + 263, f"PACE {commit} on Linux: {summary}. {description}", "".join(body))
 
 
 def figures():
     data = measurements()
     campaign = comparisons()
+    rates = paced_rates()
     echo = linux_echo()
     result = {}
     for theme in THEMES:
         result[f"banner-{theme}.svg"] = banner(theme)
         result[f"numbers-{theme}.svg"] = cards(theme, data)
         result[f"tcp-echo-{theme}.svg"] = tcp_chart(theme, echo)
-        result[f"comparisons-{theme}.svg"] = comparison_chart(theme, campaign)
+        result[f"comparisons-{theme}.svg"] = comparison_chart(theme, campaign, rates)
     return (data["version"], echo["version"], campaign[1]), result
 
 
@@ -397,7 +456,7 @@ def main():
     parser.add_argument("--check", action="store_true", help="verify instead of writing")
     arguments = parser.parse_args()
     versions, files = figures()
-    sources = f"{RESULTS.name} and {COMPARISONS.name}"
+    sources = f"{RESULTS.name}, {COMPARISONS.name} and {PACED.name}"
     if arguments.check:
         problems = []
         for name, content in files.items():

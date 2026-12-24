@@ -1,7 +1,6 @@
 #pragma once
 
 #include <pace/gateway/edge.hpp>
-#include "gateway/observe.hpp"
 #include "http/drain.hpp"
 
 #include <atomic>

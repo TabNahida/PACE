@@ -1,5 +1,6 @@
 #pragma once
 
+#include <pace/gateway/observer.hpp>
 #include <pace/http/body.hpp>
 #include <pace/runtime/ascii.hpp>
 
@@ -16,18 +17,19 @@ namespace pace::http
 {
 namespace detail
 {
-struct pool_counts
-{
-    std::atomic<std::uint64_t> open{}, idle{}, created{};
-};
-
 struct proxy_observation
 {
-    pool_counts* pool = nullptr;
-    virtual ~proxy_observation() = default;
-    virtual void selected(std::string_view prefix, std::size_t upstream) noexcept = 0;
-    bool reused = false;
-    bool cache_hit = false;
+    std::unique_ptr<gateway::request_observer> record;
+    std::shared_ptr<gateway::pool_counts> pool;
+    gateway::request_outcome outcome;
+
+    void selected(std::string_view prefix, std::size_t index) noexcept
+    {
+        if (record)
+        {
+            pool = record->selected(prefix, index);
+        }
+    }
 };
 } // namespace detail
 

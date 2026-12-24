@@ -1,5 +1,7 @@
 #pragma once
 
+#include <pace/gateway/observer.hpp>
+
 #include <atomic>
 #include <cstdint>
 #include <functional>
@@ -11,13 +13,7 @@ namespace pace::http
 {
 namespace detail
 {
-// The app owns these counters across all its worker contexts and drains.
-struct connection_counts
-{
-    std::atomic<std::uint64_t> active{}, accepted{}, rejected{};
-    std::atomic<std::uint64_t> quic_active{}, quic_accepted{}, quic_accept_errors{};
-    std::atomic<std::uint64_t> http1_errors{}, http2_errors{}, http3_errors{}, tls_failures{};
-};
+using connection_counts = gateway::connection_counts;
 } // namespace detail
 
 // A graceful-stop request shared by the listeners and connections of one context (http::app). Listeners stop

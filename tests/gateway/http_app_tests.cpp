@@ -590,6 +590,173 @@ TEST_CASE("http::app redirects a cleartext listener to https")
     );
 }
 
+TEST_CASE("gateway listener parsing requires a numeric address and an explicit port")
+{
+    const auto v4 = h::parse_listen_endpoint("127.0.0.1:8080");
+    CHECK(v4.address == "127.0.0.1");
+    CHECK(v4.port == 8080);
+    const auto v6 = h::parse_listen_endpoint("[::1]:443");
+    CHECK(v6.address == "::1");
+    CHECK(v6.port == 443);
+    for (const auto* invalid : {"localhost:80", "127.0.0.1", "::1:80", "127.0.0.1:80/path", "[::1]:65536"})
+    {
+        CHECK_THROWS_AS((void)h::parse_listen_endpoint(invalid), std::invalid_argument);
+    }
+}
+
+struct gateway_probe final : g::observer
+{
+    std::shared_ptr<g::pool_counts> pool = std::make_shared<g::pool_counts>();
+    std::size_t started = 0, finished = 0, selected = 0;
+    bool valid = true;
+    g::request_outcome last;
+
+    struct record final : g::request_observer
+    {
+        gateway_probe& owner;
+
+        explicit record(gateway_probe& probe)
+            : owner(probe)
+        {
+        }
+
+        std::shared_ptr<g::pool_counts> selected(std::string_view prefix, std::size_t index) noexcept override
+        {
+            ++owner.selected;
+            owner.valid = owner.valid && prefix == "/api" && index == 0;
+            return owner.pool;
+        }
+
+        void finish(g::request_outcome outcome) noexcept override
+        {
+            ++owner.finished;
+            owner.last = outcome;
+        }
+    };
+
+    std::unique_ptr<g::request_observer> start(std::size_t site, const h::request& req) override
+    {
+        if (site == 0)
+        {
+            return {};
+        }
+        ++started;
+        valid = valid && site == 1 && req.target.starts_with("/api/");
+        return std::make_unique<record>(*this);
+    }
+};
+
+TEST_CASE("gateway observer completes once on handler failure and can be detached")
+{
+    h::app app;
+    auto probe = std::make_shared<gateway_probe>();
+    app.observe(probe).listen({"127.0.0.1", 0});
+    app.site({"api.example"}).get("/api/fail", []() -> h::response { throw std::runtime_error("failed"); });
+    auto request = [](io_context&, std::span<const tcp::endpoint> bound) -> task<void>
+    {
+        h1::connection client(co_await tcp::connect(bound[0]));
+        const auto reply = co_await client.request(get("api.example", "/api/fail"));
+        require(reply.status == 500, "server catches handler failure");
+    };
+    with_server(app, request);
+    CHECK(probe->started == 1);
+    CHECK(probe->finished == 1);
+    CHECK(probe->last.aborted);
+    CHECK(probe->last.status == 0);
+    app.observe(nullptr);
+    with_server(app, request);
+    CHECK(probe->started == 1);
+    CHECK(probe->connections.accepted == 1);
+}
+
+TEST_CASE("gateway observes pooled HTTP/1 and multiplexed requests once without losing data or trailers")
+{
+    auto probe = std::make_shared<gateway_probe>();
+    pace::run(
+        [&](io_context& io) -> task<void>
+        {
+            tcp::listener origin(io, {"127.0.0.1", 0});
+            h::router upstream;
+            upstream.get(
+                "/inspect",
+                [](const h::request& req)
+                {
+                    if (!req.trailers.empty())
+                    {
+                        return h::text(std::string(req.trailers.get("x-end")));
+                    }
+                    return h::text(req.body.empty() ? (req.chunked ? "chunked" : "empty") : req.body);
+                }
+            );
+            upstream.post("/echo", [](h::request req) { return h::text(std::move(req.body)); });
+            h::app app;
+            app.observe(probe).listen({"127.0.0.1", 0});
+            app.site({"api.example"}).proxy("/api", "http://127.0.0.1:" + std::to_string(origin.local_endpoint().port));
+            std::vector<tcp::endpoint> bound;
+            co_await with_task_group(
+                [&](task_group& group) -> task<void>
+                {
+                    (void)group.spawn(h1::serve(origin, upstream));
+                    auto server = group.spawn(app.serve(
+                        {.on_listening = [&](std::span<const tcp::endpoint> endpoints)
+                         { bound.assign(endpoints.begin(), endpoints.end()); }}
+                    ));
+                    while (bound.empty())
+                    {
+                        co_await io.sleep_for(1ms);
+                    }
+                    h1::connection client(co_await tcp::connect(bound[0]));
+                    require((co_await client.request(get("other.example"))).status == 404, "unobserved default site");
+                    auto reply = co_await client.request(get("api.example", "/api/inspect"));
+                    require(reply.body == "empty" && !probe->last.reused, "first request dials");
+                    require(probe->pool->created == 1 && probe->pool->idle == 1, "idle pool");
+                    for (const auto size : {65535, 65536, 65537, 1048576})
+                    {
+                        auto post = get("api.example", "/api/echo");
+                        post.method = "POST";
+                        post.body = std::string(size, 'A');
+                        post.body[16384] = '\0';
+                        post.body.back() = 'Z';
+                        reply = co_await client.request(post);
+                        require(reply.body == post.body, "exact bytes across read windows " + std::to_string(size));
+                        require(probe->last.reused, "pooled HTTP/1 connection after upload");
+                    }
+                    std::size_t expected = 5;
+#ifdef PACE_HAS_HTTP2
+                    http2::connection two(co_await tcp::connect(bound[0]), "api.example");
+                    for (const auto& payload : {std::string{}, std::string("data")})
+                    {
+                        h::request req{.method = "GET", .target = "/api/inspect"};
+                        req.body = payload;
+                        reply = co_await two.request(std::move(req));
+                        require(reply.body == (payload.empty() ? "empty" : payload), "HTTP/2 end stream or DATA");
+                        ++expected;
+                    }
+                    h::request trailers{.method = "GET", .target = "/api/inspect"};
+                    trailers.trailers.push_back({"x-end", "preserved"});
+                    reply = co_await two.request(std::move(trailers));
+                    require(reply.body == "preserved", "HTTP/2 trailers without DATA");
+                    ++expected;
+                    co_await two.close_gracefully();
+#endif
+                    require(
+                        probe->started == expected && probe->finished == expected && probe->selected == expected,
+                        "one record per observed request"
+                    );
+                    require(probe->valid && probe->last.status == 200 && !probe->last.aborted, "observer fields");
+                    app.stop();
+                    co_await std::move(server);
+                    group.cancel();
+                }
+            );
+        }
+    );
+    CHECK(probe->connections.accepted > 0);
+    CHECK(probe->connections.active == 0);
+    CHECK(probe->pool->open == 0);
+    CHECK(probe->pool->idle == 0);
+}
+
 TEST_CASE("http::app mounts static files and proxies through a site")
 {
     const auto directory =

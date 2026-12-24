@@ -473,6 +473,28 @@ struct cache_statistics
 Hits (including `get_copy` hits from every context, live or destroyed), misses, evictions, current entries and
 accounted bytes. Counters are summed shard by shard, so a sample taken during traffic is not one atomic snapshot.
 
+## Listener addresses and observation
+
+`pace::http::parse_listen_endpoint` accepts a numeric address such as `127.0.0.1:8080` or
+`[::1]:8080` without DNS. It throws `std::invalid_argument` on invalid input.
+
+Pass a shared `pace::gateway::observer` from `<pace/gateway/observer.hpp>` to `http::app::observe`
+before serving. Each run retains its observer until workers stop. Pass `nullptr` to disable it
+for subsequent runs. Its `connection_counts` holds independent atomic gauges for active TCP and QUIC
+connections and cumulative counters for accepts, rejections and protocol failures.
+
+Workers call `start(site, request)` concurrently. Site 0 is the default. Named sites follow in
+registration order. Copy any borrowed fields you retain and avoid blocking the worker.
+Return null to skip a request or return a unique `request_observer`.
+Its `selected(prefix, index)` may run again on retry. Return the same shared `pool_counts` for
+each route and zero-based upstream index to count open, idle and newly created HTTP/1 sockets.
+Idle sockets count as open and retain the counters until closed.
+
+Each record receives one `finish(request_outcome)` at handler exit. The outcome reports the
+status (zero if no final head was observed), connection reuse, cache hit and whether the handler
+aborted. A completed handler cannot guarantee delivery. Parse failures before dispatch have no
+request record.
+
 ## Errors
 
 | Situation | Result |

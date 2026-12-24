@@ -285,27 +285,51 @@ struct stream_exchange
         }
     };
 
+    // The reader and its callback borrow the invoke frame. A completed, empty stream
+    // needs neither a concurrent upload task nor chunked framing on an HTTP/1 upstream.
+    struct request_input
+    {
+        stream_exchange& owner;
+        bool claimed = false;
+        bool read = false;
+    };
+
+    struct read_request
+    {
+        request_input* state;
+
+        task<std::string> operator()() const
+        {
+            if (state->claimed)
+            {
+                throw std::logic_error("HTTP stream taken over");
+            }
+            state->read = true;
+            return state->owner.read();
+        }
+    };
+
+    static bool empty_request(const body_reader& reader) noexcept
+    {
+        const auto* input = reader.read_.target<read_request>();
+        if (!input || input->state->claimed || input->state->read)
+        {
+            return false;
+        }
+        const auto& owner = input->state->owner;
+        return owner.eof && !owner.closed && !owner.failure && owner.input.empty() && owner.trailers.empty();
+    }
+
     task<void> invoke(request incoming)
     {
         const bool head_request = incoming.method == "HEAD";
         const bool connect = incoming.method == "CONNECT";
-        bool claimed = false;
-        bool body_read = false;
+        request_input source{*this};
+        auto& claimed = source.claimed;
+        auto& body_read = source.read;
         tunnel_stream stream{*this, this_context()};
-        auto reader = detail::body_access::reader(
-            [&]
-            {
-                if (claimed)
-                {
-                    throw std::logic_error("HTTP stream taken over");
-                }
-                body_read = true;
-                return read();
-            },
-            trailers,
-            std::function<void()>{},
-            buffered_limit
-        );
+        auto reader =
+            detail::body_access::reader(read_request{&source}, trailers, std::function<void()>{}, buffered_limit);
         auto writer = detail::body_access::writer(
             [&](response metadata, std::optional<std::size_t> size) -> task<void>
             {

@@ -504,6 +504,7 @@ struct worker
 // A run or serve in progress.
 struct app_instance : std::enable_shared_from_this<app_instance>
 {
+    std::shared_ptr<gateway::observer> observer;
     std::shared_ptr<const site_table> table;
 #ifdef PACE_HAS_TLS
     std::shared_ptr<identity_store> store;
@@ -614,8 +615,7 @@ namespace detail
 {
 struct app_state
 {
-    app_access::decorator decorate;
-    connection_counts* connections = nullptr;
+    std::shared_ptr<gateway::observer> observer;
     std::vector<std::unique_ptr<http::site>> sites;
 
     struct listener
@@ -636,12 +636,6 @@ struct app_state
         std::optional<std::chrono::milliseconds> drain_timeout
     ) const;
 };
-
-void app_access::decorate(app& server, decorator wrap, connection_counts* connections)
-{
-    server.state_->decorate = std::move(wrap);
-    server.state_->connections = connections;
-}
 } // namespace detail
 
 namespace
@@ -1111,6 +1105,7 @@ std::shared_ptr<app_instance> detail::app_state::start(
     check_timeout(drain_timeout, "http::app drain timeout must be positive");
     auto self = std::make_shared<app_instance>();
     self->drain_timeout = drain_timeout;
+    self->observer = observer;
 
     auto table = std::make_shared<site_table>();
     std::vector<const http::site*> all{&default_site};
@@ -1122,10 +1117,10 @@ std::shared_ptr<app_instance> detail::app_state::start(
     {
         const auto& current = *all[index];
         table->handlers.emplace_back(current.routes_);
-        if (decorate)
+        if (observer)
         {
             auto& handle = table->handlers.back();
-            handle = decorate(index, std::move(handle));
+            handle = observe_handler(observer, index, std::move(handle));
         }
         table->streams = table->streams || detail::handler_access::get(table->handlers.back())->streams();
 #ifdef PACE_HAS_TLS
@@ -1189,7 +1184,7 @@ std::shared_ptr<app_instance> detail::app_state::start(
     for (const auto& entry : listeners)
     {
         auto plan = std::make_unique<listener_plan>();
-        plan->cap.counts = connections;
+        plan->cap.counts = observer ? &observer->connections : nullptr;
         plan->endpoint = entry.endpoint;
         if (entry.cleartext)
         {
@@ -1379,6 +1374,22 @@ site& site::certificate(std::shared_ptr<const crypto::credentials> identity)
     return *this;
 }
 #endif
+
+tcp::endpoint parse_listen_endpoint(std::string_view value)
+{
+    auto address = parse_authority(value);
+    if (!address.numeric || !address.port)
+    {
+        throw std::invalid_argument("expected an IP address and port, e.g. 127.0.0.1:8080 or [::1]:8080");
+    }
+    return {std::move(address.name), *address.port};
+}
+
+app& app::observe(std::shared_ptr<gateway::observer> sink)
+{
+    state_->observer = std::move(sink);
+    return *this;
+}
 
 app::app()
     : default_site_(new http::site({}))

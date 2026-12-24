@@ -1,7 +1,6 @@
 #include "observe.hpp"
 
-#include "gateway/observe.hpp"
-#include "http/proxy_route.hpp"
+#include <pace/gateway/observer.hpp>
 
 #include <algorithm>
 #include <array>
@@ -213,7 +212,7 @@ struct alignas(64) totals
     std::array<counter, limits.size() + 1> latency{};
     std::array<counter, 6> statuses{};
     counter active{}, duration{}, reused{}, hits{}, aborted{};
-    http::detail::pool_counts pool;
+    std::shared_ptr<pace::gateway::pool_counts> pool;
 
     void finish(unsigned status, std::uint64_t elapsed, bool reuse, bool cached, bool failed)
     {
@@ -250,9 +249,9 @@ struct alignas(64) totals
         if (upstream)
         {
             add("reuses_total", reused);
-            add("connections_open", pool.open);
-            add("connections_idle", pool.idle);
-            add("connections_created_total", pool.created);
+            add("connections_open", pool->open);
+            add("connections_idle", pool->idle);
+            add("connections_created_total", pool->created);
         }
         else
         {
@@ -284,10 +283,10 @@ struct site_metrics
     std::map<std::string, std::vector<totals>, std::less<>> proxies;
 };
 
-struct registry
+struct registry final : pace::gateway::observer
 {
     std::deque<site_metrics> sites;
-    http::detail::connection_counts connections;
+    std::unique_ptr<pace::gateway::request_observer> start(std::size_t site, const http::request& req) override;
     std::unique_ptr<access_log> log;
 
     http::response metrics() const
@@ -333,7 +332,7 @@ struct registry
     }
 };
 
-struct observation final : http::detail::proxy_observation
+struct observation final : pace::gateway::request_observer
 {
     site_metrics& site;
     access_log* log;
@@ -359,30 +358,32 @@ struct observation final : http::detail::proxy_observation
         site.requests.active.fetch_add(1, relaxed);
     }
 
-    void selected(std::string_view prefix, std::size_t index) noexcept override
+    std::shared_ptr<pace::gateway::pool_counts> selected(std::string_view prefix, std::size_t index) noexcept override
     {
         if (upstream)
         {
             upstream->active.fetch_sub(1, relaxed);
             upstream = nullptr;
         }
-        pool = nullptr;
         const auto route = site.proxies.find(prefix);
         if (route != site.proxies.end() && index < route->second.size())
         {
             upstream = &route->second[index];
-            pool = &upstream->pool;
             upstream->active.fetch_add(1, relaxed);
             row.upstream = index + 1;
             if (log)
             {
                 row.prefix = route->first;
             }
+            return upstream->pool;
         }
+        return {};
     }
 
-    void finish(bool aborted)
+    void finish(pace::gateway::request_outcome outcome) noexcept override
     {
+        const auto [status, reused, cache_hit, aborted] = outcome;
+        row.status = status;
         row.duration = duration_cast<microseconds>(steady_clock::now() - start).count();
         site.requests.finish(row.status, row.duration, false, cache_hit, aborted);
         if (upstream)
@@ -400,119 +401,16 @@ struct observation final : http::detail::proxy_observation
     }
 };
 
-// Finish at handler completion, even if the HTTP/1 parser retains its request until the next read.
-struct exchange
+std::unique_ptr<pace::gateway::request_observer> registry::start(std::size_t site, const http::request& req)
 {
-    std::shared_ptr<observation> record;
-    bool completed = false;
-
-    exchange(registry& registry, std::size_t site, http::request& request)
-        : record(std::make_shared<observation>(registry.sites.at(site), registry.log.get(), request))
-    {
-        request.observation = record;
-    }
-
-    ~exchange()
-    {
-        record->finish(!completed);
-    }
-};
-
-class observed_handler final : public http::detail::handler_base
-{
-    registry& registry_;
-    std::size_t site_;
-    http::handler inner_;
-    http::detail::streaming_function stream_, direct_;
-
-    static pace::task<http::response> buffered(std::shared_ptr<const observed_handler> self, http::request req)
-    {
-        exchange scope(self->registry_, self->site_, req);
-        auto reply = co_await http::detail::handler_access::run(self->inner_, req, true);
-        scope.record->row.status = reply.status;
-        scope.completed = true;
-        co_return reply;
-    }
-
-    pace::task<void> forward(http::request& req, http::response& reply, const http::proxy_request_fields& fields) const
-    {
-        exchange scope(registry_, site_, req);
-        const auto* route = http::detail::select_stream(inner_, req)->target<http::proxy_route>();
-        co_await route->forward(req, reply, fields);
-        scope.record->row.status = reply.status;
-        scope.completed = true;
-    }
-
-    pace::task<void> stream(http::request req, http::body_reader& reader, http::body_writer& writer) const
-    {
-        exchange scope(registry_, site_, req);
-        const auto* route = http::detail::select_stream(inner_, req);
-        if (!route)
-        {
-            // Another worker may have filled the GET cache between selection and invocation.
-            auto reply = co_await http::detail::handler_access::run(inner_, req, true);
-            scope.record->row.status = reply.status;
-            auto body = std::exchange(reply.body, {});
-            co_await writer.start(std::move(reply), body.size());
-            co_await writer.write(body);
-        }
-        else
-        {
-            auto decorated = http::detail::body_access::with_start(
-                writer,
-                [&](http::response head, std::optional<std::size_t> length)
-                {
-                    scope.record->row.status = head.status;
-                    return writer.start(std::move(head), length);
-                }
-            );
-            http::detail::body_access::observe_tunnel(
-                decorated,
-                [&](unsigned status) { scope.record->row.status = status; }
-            );
-            co_await (*route)(std::move(req), reader, decorated);
-        }
-        scope.completed = true;
-    }
-
-public:
-    observed_handler(registry& stats, std::size_t site, http::handler inner)
-        : handler_base(http::detail::handler_access::get(inner)->streams())
-        , registry_(stats)
-        , site_(site)
-        , inner_(std::move(inner))
-    {
-        stream_ = [this](http::request req, http::body_reader& reader, http::body_writer& writer)
-        { return stream(std::move(req), reader, writer); };
-        direct_ = http::proxy_route{
-            stream_,
-            [this](http::request& req, http::response& result, const http::proxy_request_fields& fields)
-            { return forward(req, result, fields); }
-        };
-    }
-
-    pace::task<http::response> call(http::request& req, bool) const override
-    {
-        return buffered(std::static_pointer_cast<const observed_handler>(shared_from_this()), std::move(req));
-    }
-
-    const http::detail::streaming_function* stream_for(const http::request& req) const override
-    {
-        const auto* route = http::detail::select_stream(inner_, req);
-        return !route ? nullptr : route->target<http::proxy_route>() ? &direct_ : &stream_;
-    }
-
-    unsigned authority_status(const http::request& req) const override
-    {
-        return http::detail::route_authority_status(inner_, req);
-    }
-};
+    return std::make_unique<observation>(sites.at(site), log.get(), req);
+}
 } // namespace
 
 struct monitor::state
 {
     settings options;
-    registry data;
+    std::shared_ptr<registry> data = std::make_shared<registry>();
     std::unique_ptr<pace::io_context> io;
     std::thread thread;
 
@@ -534,23 +432,14 @@ void monitor::configure(http::app& server, settings options)
     state_ = std::make_unique<state>();
     state_->options = std::move(options);
     site("_default");
-    http::detail::app_access::decorate(
-        server,
-        [this](std::size_t index, http::handler inner)
-        {
-            return http::detail::handler_access::make(
-                std::make_shared<observed_handler>(state_->data, index, std::move(inner))
-            );
-        },
-        &state_->data.connections
-    );
+    server.observe(state_->data);
 }
 
 void monitor::site(const std::string& name)
 {
     if (state_)
     {
-        state_->data.sites.emplace_back(name);
+        state_->data->sites.emplace_back(name);
     }
 }
 
@@ -564,7 +453,14 @@ void monitor::proxy(std::string prefix, std::size_t upstreams)
     {
         prefix.pop_back();
     }
-    state_->data.sites.back().proxies.try_emplace(std::move(prefix), upstreams);
+    auto [route, inserted] = state_->data->sites.back().proxies.try_emplace(std::move(prefix), upstreams);
+    if (inserted)
+    {
+        for (auto& peer : route->second)
+        {
+            peer.pool = std::make_shared<pace::gateway::pool_counts>();
+        }
+    }
 }
 
 void monitor::start()
@@ -576,8 +472,8 @@ void monitor::start()
     auto& s = *state_;
     if (!s.options.access_log.empty())
     {
-        s.data.log = std::make_unique<access_log>();
-        s.data.log->start(s.options);
+        s.data->log = std::make_unique<access_log>();
+        s.data->log->start(s.options);
     }
     if (!s.options.listen)
     {
@@ -590,7 +486,7 @@ void monitor::start()
     options.http1.bounds.max_body_bytes = 0;
     admin.listen(*s.options.listen, options);
     admin.get("/healthz", [] { return http::text("ok\n"); });
-    admin.get("/metrics", [&s] { return s.data.metrics(); });
+    admin.get("/metrics", [&s] { return s.data->metrics(); });
     auto bound = std::make_shared<std::promise<void>>();
     auto ready = bound->get_future();
     http::serve_options serve;

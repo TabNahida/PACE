@@ -48,6 +48,19 @@ prefix = "/"
 directory = "public"
 ```
 
+## Using PACE from a separate build
+
+Compile `main.cpp` and `observe.cpp` with C++20, toml++ and the installed PACE headers.
+Link `pace_http1` and its dependencies with the same feature flags as the library.
+The application needs only its own `observe.hpp` and public headers.
+
+Use `pace::http::parse_listen_endpoint` to parse a numeric listener without DNS.
+Before serving, call `app.observe(sink)` with a shared [gateway observer](../../include/pace/gateway/observer.hpp).
+Workers can call `start` concurrently. Copy borrowed values before returning and keep callbacks nonblocking.
+Each returned record receives `selected` on upstream selection and `finish` once when the handler exits.
+Completion describes the handler outcome. It cannot confirm delivery to the client.
+Parse failures before dispatch appear in the connection counters.
+
 ## Configuration
 
 - Set `listen` to one numeric address and port, such as `127.0.0.1:8080` or `[::1]:8080`.

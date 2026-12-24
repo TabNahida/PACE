@@ -1,14 +1,9 @@
 #pragma once
 
-#include <pace/http/app.hpp>
-#include "http/drain.hpp"
+#include <pace/gateway/observer.hpp>
+#include <pace/http/router.hpp>
 
 namespace pace::http::detail
 {
-// Optional site decoration at startup. No wrapper or callback on unobserved sites.
-struct app_access
-{
-    using decorator = std::function<handler(std::size_t, handler)>;
-    static void decorate(app& server, decorator wrap, connection_counts* connections);
-};
+handler observe_handler(std::shared_ptr<gateway::observer> sink, std::size_t site, handler inner);
 } // namespace pace::http::detail

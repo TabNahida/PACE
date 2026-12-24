@@ -19,6 +19,7 @@ using ::pace::gateway::cache_copy;
 using ::pace::gateway::cache_hit;
 using ::pace::gateway::cache_options;
 using ::pace::gateway::cache_statistics;
+using ::pace::gateway::connection_counts;
 } // namespace pace::gateway
 #endif
 
@@ -36,6 +37,10 @@ export namespace pace::gateway
 using ::pace::gateway::forwarded_headers;
 using ::pace::gateway::gateway_options;
 using ::pace::gateway::load_balance;
+using ::pace::gateway::observer;
+using ::pace::gateway::pool_counts;
+using ::pace::gateway::request_observer;
+using ::pace::gateway::request_outcome;
 using ::pace::gateway::response_cache;
 using ::pace::gateway::reverse_proxy;
 using ::pace::gateway::reverse_proxy_options;
@@ -69,6 +74,7 @@ export namespace pace::http
 using ::pace::http::https_redirect_options;
 using ::pace::http::listen_family;
 using ::pace::http::listen_options;
+using ::pace::http::parse_listen_endpoint;
 using ::pace::http::run_options;
 using ::pace::http::serve_options;
 using ::pace::http::site;

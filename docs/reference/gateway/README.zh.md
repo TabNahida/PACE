@@ -1,4 +1,4 @@
-<!-- source-hash: 5aa0240716c6 -->
+<!-- source-hash: 117f08df369a -->
 # 网关服务
 
 [English](README.md) · [参考](../README.zh.md)
@@ -398,6 +398,16 @@ struct cache_statistics
 ```
 
 命中数（包括所有 context 上的 `get_copy` 命中，无论 context 是否已销毁）、未命中数、淘汰数、当前条目数和计入的字节数。计数器逐分片累加，因此在有流量时取得的样本不是一个原子快照。
+
+## 监听地址与观测
+
+`pace::http::parse_listen_endpoint` 接受 `127.0.0.1:8080`、`[::1]:8080` 等数字地址，不查询 DNS。输入无效时抛出 `std::invalid_argument`。
+
+启动服务前，将 `<pace/gateway/observer.hpp>` 中的 `pace::gateway::observer` 共享指针传给 `http::app::observe`。每次运行都会保留观察器直到 worker 停止。传入 `nullptr` 可以为之后的运行关闭观测。`connection_counts` 用独立的原子计数器记录当前活跃的 TCP 和 QUIC 连接数，以及累计接受、拒绝和协议失败次数。
+
+多个 worker 可以并发调用 `start(site, request)`。默认站点编号为 0，命名站点按注册顺序依次编号。需要保留的借用字段应在回调返回前复制，回调应避免阻塞。返回空指针可跳过请求，也可返回由该请求独占的 `request_observer`。重试时可能再次调用 `selected(prefix, index)`。对同一路由和从 0 开始的上游编号，返回同一份共享的 `pool_counts`，统计打开、空闲和累计新建的 HTTP/1 连接数。空闲连接计入打开数，并持有计数器直到关闭。
+
+每份记录在处理函数退出时收到一次 `finish(request_outcome)`。结果包含状态码（未观察到最终响应头时为 0）、是否复用连接、是否命中缓存、处理是否中止。处理完成无法保证客户端已收到数据。分发前解析失败不会创建请求记录。
 
 ## 错误
 

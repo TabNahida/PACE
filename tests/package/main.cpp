@@ -7,6 +7,7 @@
 #endif
 
 #include <iostream>
+#include <memory>
 #include <stdexcept>
 #include <utility>
 
@@ -79,6 +80,13 @@ int main()
 #if defined(PACE_HAS_HTTP1) && defined(PACE_PACKAGE_CURRENT)
     // The multi-protocol app validates before it binds: without a listener, serve() throws at once.
     pace::http::app server;
+#if __has_include(<pace/gateway/observer.hpp>)
+    server.observe(std::make_shared<pace::gateway::observer>());
+    if (pace::http::parse_listen_endpoint("[::1]:8443").port != 8443)
+    {
+        return 1;
+    }
+#endif
     server.site({"example.test"}).get("/", [] { return pace::http::text("ok"); });
     try
     {

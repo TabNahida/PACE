@@ -77,6 +77,7 @@ public:
 
 private:
     friend struct detail::body_access;
+    friend struct stream_exchange;
 
     body_reader(
         std::function<task<std::string>()> read,

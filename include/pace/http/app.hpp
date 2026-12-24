@@ -1,5 +1,6 @@
 #pragma once
 
+#include <pace/gateway/observer.hpp>
 #include <pace/gateway/services.hpp>
 #include <pace/http1/protocol.hpp>
 #include <pace/net/tcp.hpp>
@@ -32,11 +33,14 @@ namespace pace::http
 {
 class app;
 
+/// Parses a numeric IPv4:port or [IPv6]:port listener. Throws std::invalid_argument
+/// for a missing port, a host name, or an invalid address. Never performs DNS.
+[[nodiscard]] tcp::endpoint parse_listen_endpoint(std::string_view value);
+
 namespace detail
 {
 /// An app's listeners, sites and running servers. Not part of the API.
 struct app_state;
-struct app_access;
 } // namespace detail
 
 /// Where a cleartext listener sends its requests instead of serving them: a 308 Permanent Redirect to the same host
@@ -346,6 +350,10 @@ public:
     /// a port, or a name another site already has.
     http::site& site(std::vector<std::string> names);
 
+    /// Install an observer for subsequent runs, or pass null to disable observation.
+    /// Configure before serving. Each run retains the observer through worker shutdown.
+    app& observe(std::shared_ptr<gateway::observer> sink);
+
     /// Adds a cleartext TCP listener on `endpoint` (port 0 picks a free port when serving starts).
     app& listen(tcp::endpoint endpoint, listen_options options = {});
 #ifdef PACE_HAS_TLS
@@ -387,7 +395,6 @@ public:
 #endif
 
 private:
-    friend struct detail::app_access;
     std::unique_ptr<http::site> default_site_;
     std::unique_ptr<detail::app_state> state_;
 };

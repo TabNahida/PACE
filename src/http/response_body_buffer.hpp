@@ -8,7 +8,7 @@ namespace pace::http
 // producer on the same worker. Suspended writes keep exclusive ownership.
 struct response_body_buffer
 {
-    static constexpr std::size_t maximum = 16384;
+    static constexpr std::size_t maximum = 65536;
 
     static void acquire(std::string& body, std::size_t size)
     {
