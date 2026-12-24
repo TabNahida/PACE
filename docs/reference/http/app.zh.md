@@ -1,4 +1,4 @@
-<!-- source-hash: f5112ef5367d -->
+<!-- source-hash: 37ea8d827ae0 -->
 # 多协议服务器
 
 [English](app.md) · [HTTP](README.zh.md)
@@ -355,8 +355,13 @@ HTTP/3 连接收到 GOAWAY 并完成已打开的流；保持连接（keep-alive�
 
 ## 工作线程与 HTTP/3
 
-`workers` 大于一时，每个工作线程为每个 TCP 监听器以 `SO_REUSEPORT`（FreeBSD 上为 `SO_REUSEPORT_LB`）绑定自己的套接字，
-由内核把连接分散到它们上面；没有 `SO_REUSEPORT` 的系统（Windows）上，多个工作线程的 `run` 会抛出异常。
+`workers` 大于一时，每个工作线程为每个 TCP 监听器以 `SO_REUSEPORT`（FreeBSD 上为 `SO_REUSEPORT_LB`）绑定自己的套接字。
+两种选项均不可用的系统（Windows）上，多个工作线程的 `run` 会抛出异常。
+
+内核先选择监听套接字。接收连接的工作线程在首次读取前，比较同一绑定地址和端口下各线程正在服务及排队的连接总数。
+本线程连接数最少时优先留在本地，否则转交给连接数更少的线程。每个线程在每个绑定端点最多排队接收 64 条转交连接。
+队列已满或关闭时由本线程直接处理。转交保留原接收截止时间，仍受监听器全局连接上限约束。
+已开始服务的连接固定在同一线程。HTTP/2 连接无论承载多少个流都只计为一条连接。
 
 除非 `http3_listen_options::workers` 另有指定，HTTP/3 也在每个工作线程上运行：每个 HTTP/3
 端口是跨工作线程的 [`quic::listener_group`](../quic/README.zh.md#监听器组)。内核按地址对 UDP 做哈希，而客户端的 NAT

@@ -9,6 +9,7 @@
 #include <pace/runtime/task_group.hpp>
 #include "gateway/drained.hpp"
 #include "gateway/observe.hpp"
+#include "gateway/worker_balance.hpp"
 #include "http/body_writer.hpp"
 #include "http/host_pattern.hpp"
 #include "http/stream_exchange.hpp"
@@ -513,6 +514,7 @@ struct app_instance : std::enable_shared_from_this<app_instance>
     std::vector<std::unique_ptr<listener_plan>> plans;
     // Both sockets of a wildcard share their handler, certificates and connection cap.
     std::vector<listener_plan*> bound_plans;
+    std::vector<std::unique_ptr<gateway::worker_balance>> balances;
     std::vector<std::unique_ptr<worker>> workers;
 #ifdef PACE_HAS_HTTP3
     // Per plan, the listener group that serves HTTP/3 on every worker, if any.
@@ -684,6 +686,7 @@ public:
 
     ~listener_release()
     {
+        instance_.balances.clear();
         instance_.workers.clear();
 #ifdef PACE_HAS_HTTP3
         instance_.quic_groups.clear();
@@ -922,6 +925,17 @@ void bind_listeners(
         }
         configure_handlers(self, plan, self.endpoints.back().port);
     }
+    if (count > 1)
+    {
+        for (std::size_t i = 0; i < self.bound_plans.size(); ++i)
+        {
+            auto& balance = self.balances.emplace_back(std::make_unique<gateway::worker_balance>(count));
+            for (const auto& entry : self.workers)
+            {
+                balance->add(*entry->io);
+            }
+        }
+    }
 }
 
 #ifdef PACE_HAS_HTTP3
@@ -935,7 +949,7 @@ task<void> serve_quic(quic::listener& listener, const listener_plan& plan, drain
 }
 #endif
 
-task<void> serve_listeners(app_instance& self, worker& target)
+task<void> serve_listeners(app_instance& self, worker& target, std::size_t worker_index)
 {
     co_await with_task_group(
         [&](task_group& group) -> task<void>
@@ -949,7 +963,9 @@ task<void> serve_listeners(app_instance& self, worker& target)
                         plan.handle,
                         plan.gateway,
                         target.drain,
-                        plan.cap.limit || plan.cap.counts ? &plan.cap : nullptr
+                        plan.cap.limit || plan.cap.counts ? &plan.cap : nullptr,
+                        self.balances.empty() ? nullptr : self.balances[index].get(),
+                        worker_index
                     )
                 );
 #ifdef PACE_HAS_HTTP3
@@ -970,7 +986,7 @@ task<void> serve_worker(std::shared_ptr<app_instance> self, std::size_t index)
     auto& target = *self->workers[index];
     try
     {
-        co_await with_cancellation(target.abort.token(), [&] { return serve_listeners(*self, target); });
+        co_await with_cancellation(target.abort.token(), [&] { return serve_listeners(*self, target, index); });
     }
     catch (const std::system_error& error)
     {

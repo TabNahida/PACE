@@ -2,6 +2,7 @@
 #include <pace/net/stream_io.hpp>
 #include "gateway/drained.hpp"
 #include "gateway/listener.hpp"
+#include "gateway/worker_balance.hpp"
 #include "http/serve_group.hpp"
 #include "net/edge_protocol.hpp"
 #include "net/proxy_protocol.hpp"
@@ -285,21 +286,50 @@ struct gateway_dispatch
         co_await serve_one(std::move(stream), {}, expires);
     }
 
-    void spawn(task_group& group, tcp::stream&& socket, connection_cap* cap) const
+    task<void> receive(channel<worker_balance::delivery>& inbox) const
     {
-        if (!cap)
+        co_await with_task_group(
+            [&](task_group& group) -> task<void>
+            {
+                while (auto item = co_await inbox.receive())
+                {
+                    (void)group.spawn(serve_counted(
+                        std::move(item->socket).take(this_context()),
+                        item->expires,
+                        std::move(item->slot)
+                    ));
+                }
+            }
+        );
+    }
+
+    void spawn(
+        task_group& group,
+        tcp::stream&& socket,
+        connection_cap* cap,
+        worker_balance* balance,
+        std::size_t worker
+    ) const
+    {
+        if (!cap && !balance)
         {
             spawn(group, std::move(socket));
             return;
         }
-        connection_slot slot(*cap);
-        if (!slot)
+        connection_slot slot;
+        if (cap)
         {
-            // Over the limit: `socket` closes as it goes out of scope.
-            const auto refused = std::move(socket);
-            return;
+            slot = connection_slot(*cap);
+            if (!slot)
+            {
+                return;
+            }
         }
         const auto expires = pace::detail::proxy_policy::accept_deadline(socket, options.accept_timeout);
+        if (balance && balance->handoff(worker, socket, expires, slot))
+        {
+            return;
+        }
         (void)group.spawn(serve_counted(std::move(socket), expires, std::move(slot)));
     }
 };
@@ -340,7 +370,9 @@ task<void> serve_gateway_drained(
     handler handle,
     gateway_options options,
     http::drain_signal& drain,
-    connection_cap* cap
+    connection_cap* cap,
+    worker_balance* balance,
+    std::size_t worker
 )
 {
     const gateway_dispatch dispatch(std::move(handle), std::move(options), &drain);
@@ -354,12 +386,16 @@ task<void> serve_gateway_drained(
     co_await with_task_group(
         [&](task_group& group) -> task<void>
         {
+            if (balance)
+            {
+                (void)group.spawn(dispatch.receive(balance->inbox[worker]));
+            }
             try
             {
                 for (;;)
                 {
                     auto socket = co_await listener.accept();
-                    dispatch.spawn(group, std::move(socket), cap);
+                    dispatch.spawn(group, std::move(socket), cap, balance, worker);
                 }
             }
             catch (const std::system_error& error)
@@ -368,6 +404,10 @@ task<void> serve_gateway_drained(
                 {
                     throw;
                 }
+            }
+            if (balance)
+            {
+                balance->inbox[worker].close();
             }
         }
     );

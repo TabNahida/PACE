@@ -379,8 +379,14 @@ a TLS 1.3 handshake (ECDSA, RSA-PSS or Ed25519 keys), when serving starts and at
 ## Workers and HTTP/3
 
 With `workers` greater than one, every worker binds its own socket for each TCP listener with `SO_REUSEPORT`
-(`SO_REUSEPORT_LB` on FreeBSD), and the kernel spreads connections across them; where `SO_REUSEPORT` does not
-exist (Windows), `run` with several workers throws.
+(`SO_REUSEPORT_LB` on FreeBSD). Where neither option exists (Windows), `run` with several workers throws.
+
+The kernel chooses a listening socket. Before reading from a new connection, the accepting worker checks
+the number of open and queued connections on each worker for that bound TCP endpoint. It keeps the connection
+on a tie, or hands it to a less loaded worker. Each worker can queue 64 handoffs per endpoint. If the queue
+is full or closed, the accepting worker serves the connection locally. The original accept deadline and
+listener-wide connection limit still apply. Established connections stay on one worker. A busy HTTP/2
+connection counts as one connection regardless of its stream count.
 
 HTTP/3 runs on every worker too, unless `http3_listen_options::workers` says otherwise: each HTTP/3 port is a
 [`quic::listener_group`](../quic/README.md#listener-groups) across the workers. The kernel hashes UDP by addresses, which change when a client's NAT rebinds or the client migrates, so the group routes by

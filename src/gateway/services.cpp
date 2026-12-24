@@ -40,6 +40,42 @@
 #include <unistd.h>
 #endif
 
+namespace pace::tcp
+{
+struct idle_probe
+{
+    // Whether an idle connection has input waiting or has reached end of stream. Either makes it unusable for a new
+    // request: an HTTP/1 origin sends nothing between exchanges, so this is nearly always its FIN.
+    static bool has_input(stream& socket)
+    {
+        char byte = 0;
+        for (;;)
+        {
+            if (::recv(socket.native_handle(), &byte, 1, MSG_PEEK) >= 0)
+            {
+                return true;
+            }
+            const auto error = net::last_socket_error();
+            if (!net::interrupted(error))
+            {
+                if (!net::would_block(error))
+                {
+                    return true;
+                }
+                // A full final body read leaves the speculative read hint set. The
+                // idle probe just observed an empty queue. Wait for level readiness
+                // on the next exchange instead of repeating recv before the reply.
+                if (socket.context().backend() == io_backend::epoll)
+                {
+                    socket.read_may_be_ready_ = false;
+                }
+                return false;
+            }
+        }
+    }
+};
+} // namespace pace::tcp
+
 namespace pace::gateway
 {
 using http::body_reader;
@@ -1584,25 +1620,6 @@ bool replayable(std::string_view method) noexcept
            || method == "TRACE";
 }
 
-// Whether an idle connection has input waiting or has reached end of stream. Either makes it unusable for a new
-// request: an HTTP/1 origin sends nothing between exchanges, so this is nearly always its FIN.
-bool peer_input(tcp::stream& stream)
-{
-    char byte = 0;
-    for (;;)
-    {
-        if (::recv(stream.native_handle(), &byte, 1, MSG_PEEK) >= 0)
-        {
-            return true;
-        }
-        const auto error = net::last_socket_error();
-        if (!net::interrupted(error))
-        {
-            return !net::would_block(error);
-        }
-    }
-}
-
 // A pooled connection failed before any response byte arrived and the request cannot be replayed. The origin
 // most likely closed the connection while it was idle, which says nothing about its health.
 struct stale_connection
@@ -1666,7 +1683,7 @@ struct reverse_proxy::implementation
         // the redial in exchange().
         bool reusable() const
         {
-            return open() && (!plain || !peer_input(plain->transport()));
+            return open() && (!plain || !tcp::idle_probe::has_input(plain->transport()));
         }
 
         // `started` reports whether any response byte arrived.

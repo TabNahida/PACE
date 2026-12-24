@@ -208,6 +208,8 @@ private:
     // The TCP peer from getpeername, ignoring any PROXY header.
     [[nodiscard]] endpoint socket_peer() const;
     friend class listener;
+    friend struct accepted_socket;
+    friend struct idle_probe;
     friend class pace::tls::stream;
     friend class pace::proxy::stream;
     friend struct detail::proxy_policy;

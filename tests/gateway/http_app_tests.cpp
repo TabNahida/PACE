@@ -15,6 +15,7 @@
 #include <fstream>
 #include <future>
 #include <iterator>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -1023,6 +1024,68 @@ TEST_CASE("http::app::run serves on several workers and stop() ends it")
     running_app again(app, {});
     again.join();
 }
+
+#ifndef _WIN32
+TEST_CASE("http::app balances persistent TCP connections and refills the idle worker")
+{
+    h::app app;
+    auto probe = std::make_shared<g::observer>();
+    std::mutex mutex;
+    std::map<std::thread::id, std::size_t> ids;
+    app.get(
+        "/",
+        [&]
+        {
+            const std::scoped_lock lock(mutex);
+            auto id = ids.try_emplace(std::this_thread::get_id(), ids.size()).first->second;
+            return h::text(std::to_string(id));
+        }
+    );
+    app.observe(probe).listen({"127.0.0.1", 0}, {.max_connections = 32});
+    running_app server(app, {.workers = 4});
+    const auto endpoint = server.endpoints().front();
+    pace::run(
+        [&](io_context& io) -> task<void>
+        {
+            std::array<std::vector<std::unique_ptr<h1::connection>>, 4> held;
+            auto connect_one = [&]() -> task<void>
+            {
+                auto client = std::make_unique<h1::connection>(co_await tcp::connect(endpoint));
+                const auto id = (co_await client->request(get("x"))).body;
+                require((co_await client->request(get("x"))).body == id, "connection stays on its worker");
+                held.at(std::stoul(id)).push_back(std::move(client));
+            };
+            for (int i = 0; i < 32; ++i)
+            {
+                co_await connect_one();
+            }
+            for (const auto& group : held)
+            {
+                require(group.size() == 8, "eight connections per worker");
+            }
+            auto rejected = co_await tcp::connect(endpoint);
+            std::array<std::byte, 1> buffer{};
+            const auto read = co_await rejected.read_some(as_result, buffer);
+            require(!read || read.value() == 0, "shared cap refused an extra connection");
+            held[1].clear();
+            while (probe->connections.active != 24)
+            {
+                co_await io.sleep_for(1ms);
+            }
+            for (int i = 0; i < 8; ++i)
+            {
+                co_await connect_one();
+            }
+            require(held[1].size() == 8, "idle worker took the replacements");
+            app.stop();
+            server.join();
+        }
+    );
+    CHECK(probe->connections.active == 0);
+    CHECK(probe->connections.accepted == 40);
+    CHECK(probe->connections.rejected == 1);
+}
+#endif
 
 TEST_CASE("http::app rejects misconfiguration before binding")
 {

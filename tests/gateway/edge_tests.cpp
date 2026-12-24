@@ -2,6 +2,7 @@
 #include <pace/runtime/operation.hpp>
 #include <pace/runtime/task_group.hpp>
 #include "gateway/drained.hpp"
+#include "gateway/worker_balance.hpp"
 #include "http/url.hpp"
 #include "support/pace_test.hpp"
 
@@ -1753,4 +1754,44 @@ TEST_CASE("a connection slot returns its place when its task is destroyed, start
         CHECK(cap.open.load() == 1);
     }
     CHECK(cap.open.load() == 0);
+}
+
+TEST_CASE("gateway reserves queued accepts and falls back locally when the destination stops")
+{
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            tcp::listener listener(io, {"127.0.0.1", 0});
+            g::connection_cap cap;
+            cap.limit = 3;
+            {
+                g::worker_balance balance(2);
+                balance.add(io);
+                balance.add(io);
+                auto first = co_await tcp::connect(listener.local_endpoint());
+                auto local = co_await listener.accept();
+                g::connection_slot held(cap);
+                require(!balance.handoff(0, local, {}, held), "tie stays local");
+                auto second = co_await tcp::connect(listener.local_endpoint());
+                auto remote = co_await listener.accept();
+                g::connection_slot sent(cap);
+                const auto expires = deadline::after(5s);
+                require(balance.handoff(0, remote, expires, sent), "lighter worker reserved");
+                require(!remote.is_open() && !sent && cap.open == 2, "queue owns socket and cap slot");
+                auto item = balance.inbox[1].try_receive();
+                require(item && item->expires.time() == expires.time(), "deadline preserved");
+                item.reset();
+                require(cap.open == 1 && balance.active[1] == 0, "abandoned delivery released both slots");
+                balance.inbox[1].close();
+                auto third = co_await tcp::connect(listener.local_endpoint());
+                auto retry = co_await listener.accept();
+                g::connection_slot kept(cap);
+                require(!balance.handoff(0, retry, {}, kept), "closed receiver falls back");
+                require(retry.is_open() && kept && balance.active[0] == 2 && balance.active[1] == 0, "local ownership");
+                co_await retry.write_all(as_bytes("x"));
+                require(as_string_view(co_await third.read_exact(1)) == "x", "fallback remains usable");
+            }
+            require(cap.open == 0, "all places returned");
+        }
+    );
 }

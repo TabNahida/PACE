@@ -49,6 +49,7 @@ public:
 
     connection_slot(connection_slot&& other) noexcept
         : cap_(std::exchange(other.cap_, nullptr))
+        , load_(std::exchange(other.load_, nullptr))
     {
     }
 
@@ -58,6 +59,7 @@ public:
         {
             release();
             cap_ = std::exchange(other.cap_, nullptr);
+            load_ = std::exchange(other.load_, nullptr);
         }
         return *this;
     }
@@ -76,8 +78,24 @@ public:
     }
 
 private:
+    friend struct worker_balance;
+
+    // The worker reservation includes connections waiting for delivery.
+    void assign(std::atomic_size_t& reserved) noexcept
+    {
+        if (load_)
+        {
+            load_->fetch_sub(1, std::memory_order_relaxed);
+        }
+        load_ = &reserved;
+    }
+
     void release() noexcept
     {
+        if (auto* load = std::exchange(load_, nullptr))
+        {
+            load->fetch_sub(1, std::memory_order_relaxed);
+        }
         if (auto* cap = std::exchange(cap_, nullptr))
         {
             if (cap->limit)
@@ -92,7 +110,10 @@ private:
     }
 
     connection_cap* cap_ = nullptr;
+    std::atomic_size_t* load_ = nullptr;
 };
+
+struct worker_balance;
 
 // serve_gateway that stops gracefully on `drain` (http::app): the listener closes, so new connections are refused,
 // and the accepted connections finish as drain_signal describes. Returns once they have all ended. `drain` belongs
@@ -103,6 +124,8 @@ task<void> serve_gateway_drained(
     http::handler handle,
     gateway_options options,
     http::drain_signal& drain,
-    connection_cap* cap = nullptr
+    connection_cap* cap = nullptr,
+    worker_balance* balance = nullptr,
+    std::size_t worker = 0
 );
 } // namespace pace::gateway
