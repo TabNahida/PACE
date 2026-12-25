@@ -5,9 +5,11 @@
 #include <algorithm>
 #include <concepts>
 #include <cstddef>
+#include <functional>
 #include <memory>
 #include <span>
 #include <type_traits>
+#include <unordered_map>
 #include <utility>
 
 namespace pace::http
@@ -67,13 +69,51 @@ private:
 /// Invokes a handler callable with or without the request, and reaches a handler's implementation.
 struct handler_access
 {
-    /// Calls `function` with the request when it accepts one, else with no arguments.
-    template <class Function>
-    static auto call(Function& function, request&& incoming)
+    // A by-value handler also accepts a const lvalue, but would copy the entire
+    // body. Prefer a real const-reference overload, including generic references.
+    template <class Function, class... Args>
+    static consteval bool reads_request()
     {
-        if constexpr (std::is_invocable_v<Function&, request>)
+        if constexpr (!std::is_invocable_v<Function&, const request&, Args&...>)
         {
-            return std::invoke(function, std::move(incoming));
+            return false;
+        }
+        else
+        {
+            using result = std::invoke_result_t<Function&, const request&, Args&...>;
+            using callable = std::remove_cvref_t<std::unwrap_reference_t<Function>>;
+            if constexpr (std::is_class_v<callable>)
+            {
+                // An auto-by-value lambda also has an explicit specialization taking
+                // const request&. Check for the value signature before borrowing.
+                using value = result (callable::*)(request, Args&...);
+                using immutable = result (callable::*)(request, Args&...) const;
+                using lvalue = result (callable::*)(request, Args&...) &;
+                using const_lvalue = result (callable::*)(request, Args&...) const&;
+                return !(
+                    requires { static_cast<value>(&callable::operator()); }
+                    || requires { static_cast<immutable>(&callable::operator()); }
+                    || requires { static_cast<lvalue>(&callable::operator()); }
+                    || requires { static_cast<const_lvalue>(&callable::operator()); }
+                );
+            }
+            else
+            {
+                return std::is_convertible_v<callable, result (*)(const request&, Args&...)>;
+            }
+        }
+    }
+
+    template <class Function, class... Args>
+    static auto call(Function& function, request&& incoming, Args&... args)
+    {
+        if constexpr (reads_request<Function, Args...>())
+        {
+            return std::invoke(function, std::as_const(incoming), args...);
+        }
+        else if constexpr (std::is_invocable_v<Function&, request, Args&...>)
+        {
+            return std::invoke(function, std::move(incoming), args...);
         }
         else
         {
@@ -241,7 +281,7 @@ task<void> invoke_shared_stream(
     body_writer& writer
 )
 {
-    co_await std::invoke(*function, std::move(incoming), reader, writer);
+    co_await handler_access::call(*function, std::move(incoming), reader, writer);
 }
 
 /// A service that adapts itself to a handler, such as gateway::reverse_proxy with its upgrade paths.
@@ -252,11 +292,13 @@ concept handler_service = requires(const Service& service) {
 
 /// A callable that streams: task<void>(request, body_reader&, body_writer&).
 template <class Function>
-concept streaming_callable = std::is_invocable_r_v<task<void>, Function&, request, body_reader&, body_writer&>;
+concept streaming_callable = std::is_invocable_r_v<task<void>, Function&, const request&, body_reader&, body_writer&>
+                             || std::is_invocable_r_v<task<void>, Function&, request, body_reader&, body_writer&>;
 
 /// A callable taking `request` (or nothing) and returning anything; make_handler checks the result type.
 template <class Function>
-concept buffered_callable = std::is_invocable_v<Function&, request> || std::is_invocable_v<Function&>;
+concept buffered_callable = std::is_invocable_v<Function&, const request&> || std::is_invocable_v<Function&, request>
+                            || std::is_invocable_v<Function&>;
 
 /// What handler can be built from.
 template <class Function>
@@ -466,6 +508,25 @@ handler adapt_handler(Function&& function)
         return handler{};
     }
 }
+
+inline void check_path_literal(std::string_view text)
+{
+    for (unsigned char c : text)
+    {
+        if (c <= 32 || c == 127 || c == '?' || c == '#' || c == '\\')
+        {
+            throw std::invalid_argument("invalid route path");
+        }
+    }
+}
+
+// Only borrowed while registering. Compiled patterns own all needed text.
+struct route_spec
+{
+    std::string_view path;
+    bool regex = false;
+    std::string_view prefix{}, suffix{};
+};
 } // namespace detail
 
 /// Case-sensitive method and path routing for HTTP/1, HTTP/2 and HTTP/3; usable as a `handler`.
@@ -476,19 +537,35 @@ class router
 {
     struct route
     {
-        std::string method, path;
+        std::string method;
         handler handle;
-        bool prefix = false;
     };
 
-    // HTTP servers copy their handler per connection. Share the read-only table
-    // there instead of allocating/copying every route string on each accept.
-    std::shared_ptr<std::vector<route>> routes_ = std::make_shared<std::vector<route>>();
-    std::shared_ptr<std::vector<route>> mounts_;
+    struct mount_entry
+    {
+        std::string path;
+        handler handle;
+    };
+
+    struct path_hash
+    {
+        using is_transparent = void;
+
+        std::size_t operator()(std::string_view path) const noexcept
+        {
+            return std::hash<std::string_view>{}(path);
+        }
+    };
+
+    // Look up a borrowed path once. Each group preserves registration order for Allow.
+    // Connections share all tables until a registration detaches a copy.
+    using route_table = std::unordered_map<std::string, std::vector<route>, path_hash, std::equal_to<>>;
+    std::shared_ptr<route_table> routes_;
+    std::shared_ptr<std::vector<mount_entry>> mounts_;
 
     struct pattern_table;
     std::shared_ptr<pattern_table> patterns_;
-    router& add_pattern(std::string method, std::string path, handler handle, bool regex);
+    router& add_pattern(std::string method, detail::route_spec spec, handler handle);
     [[nodiscard]] std::span<const route> match_pattern(std::string_view path, request* bind) const;
 
     bool streaming_ = false;
@@ -506,25 +583,6 @@ class router
     unsigned select_host(const request& incoming, const router*& selected) const;
     task<response> route_virtual_host(request& incoming, bool borrowed) const;
     friend class detail::routing_handler;
-
-    // Group paths in sorted order, retaining registration order within a path
-    // for Allow. Registration is cold; requests perform one binary search.
-    static auto first_path(const std::vector<route>& routes, std::string_view path)
-    {
-        return std::lower_bound(
-            routes.begin(),
-            routes.end(),
-            path,
-            [](const route& entry, std::string_view key)
-            {
-                // Paths of different lengths can be ordered without reading their characters.
-                const auto size = entry.path.size();
-                return size < key.size()
-                       || (size == key.size()
-                           && std::char_traits<char>::compare(entry.path.data(), key.data(), key.size()) < 0);
-            }
-        );
-    }
 
     // '{' or '}' anywhere, or ':' or '*' at the start of a path segment.
     static bool reserved_pattern(std::string_view path) noexcept
@@ -569,6 +627,8 @@ private:
 
 public:
     /// Register a literal path or whole-segment parameters such as /users/:id or /users/{id}.
+    /// With RE2 enabled, a named segment can have a constraint such as /users/{id:[0-9]+}.
+    /// A final /* captures the rest of the path, including embedded slashes, under the name "*".
     /// Invalid patterns or duplicate methods for the same path shape throw std::invalid_argument.
     template <class Function>
     router& add(std::string method, std::string path, Function&& function)
@@ -578,49 +638,43 @@ public:
         {
             throw std::invalid_argument("route needs an absolute path");
         }
-        for (unsigned char c : path)
-        {
-            if (c <= 32 || c == 127 || c == '?' || c == '#' || c == '\\')
-            {
-                throw std::invalid_argument("invalid route path");
-            }
-        }
         if (reserved_pattern(path))
         {
-            return add_pattern(
-                std::move(method),
-                std::move(path),
-                detail::adapt_handler(std::forward<Function>(function)),
-                false
-            );
+            return add_pattern(std::move(method), {path}, detail::adapt_handler(std::forward<Function>(function)));
         }
-        std::size_t position = 0;
-        if (routes_)
-        {
-            auto it = first_path(*routes_, path);
-            for (; it != routes_->end() && it->path == path; ++it)
-            {
-                if (it->method == method)
-                {
-                    throw std::invalid_argument("duplicate route");
-                }
-            }
-            position = static_cast<std::size_t>(it - routes_->begin());
-        }
+        detail::check_path_literal(path);
         if (!routes_)
         {
-            routes_ = std::make_shared<std::vector<route>>();
+            routes_ = std::make_shared<route_table>();
         }
         else if (routes_.use_count() != 1)
         {
-            routes_ = std::make_shared<std::vector<route>>(*routes_);
+            routes_ = std::make_shared<route_table>(*routes_);
+        }
+        auto it = routes_->find(path);
+        if (it != routes_->end()
+            && std::any_of(
+                it->second.begin(),
+                it->second.end(),
+                [&](const route& entry) { return entry.method == method; }
+            ))
+        {
+            throw std::invalid_argument("duplicate route");
         }
         auto adapted = detail::adapt_handler(std::forward<Function>(function));
-        streaming_ = streaming_ || (adapted && detail::handler_access::get(adapted)->streams());
-        routes_->insert(
-            routes_->begin() + static_cast<std::ptrdiff_t>(position),
-            {std::move(method), std::move(path), std::move(adapted)}
-        );
+        const bool streams = adapted && detail::handler_access::get(adapted)->streams();
+        route entry{std::move(method), std::move(adapted)};
+        if (it == routes_->end())
+        {
+            std::vector<route> group;
+            group.push_back(std::move(entry));
+            routes_->emplace(std::move(path), std::move(group));
+        }
+        else
+        {
+            it->second.push_back(std::move(entry));
+        }
+        streaming_ = streaming_ || streams;
         return *this;
     }
 
@@ -643,19 +697,37 @@ public:
     template <class Function>
     router& add_regex(std::string method, std::string pattern, Function&& function)
     {
-        check_method(method);
-        return add_pattern(
-            std::move(method),
-            std::move(pattern),
-            detail::adapt_handler(std::forward<Function>(function)),
-            true
-        );
+        return add_regex(std::move(method), {}, pattern, {}, std::forward<Function>(function));
     }
 
     template <class Function>
     router& get_regex(std::string pattern, Function&& function)
     {
         return add_regex("GET", std::move(pattern), std::forward<Function>(function));
+    }
+
+    /// Match the literal ends first. Only the remaining bytes are input to RE2.
+    template <class Function>
+    router& add_regex(
+        std::string method,
+        std::string_view prefix,
+        std::string_view pattern,
+        std::string_view suffix,
+        Function&& function
+    )
+    {
+        check_method(method);
+        return add_pattern(
+            std::move(method),
+            {pattern, true, prefix, suffix},
+            detail::adapt_handler(std::forward<Function>(function))
+        );
+    }
+
+    template <class Function>
+    router& get_regex(std::string_view prefix, std::string_view pattern, std::string_view suffix, Function&& function)
+    {
+        return add_regex("GET", prefix, pattern, suffix, std::forward<Function>(function));
     }
 #endif
 
@@ -686,28 +758,24 @@ public:
         {
             prefix.pop_back();
         }
-        if (!routes_)
-        {
-            routes_ = std::make_shared<std::vector<route>>();
-        }
         if (!mounts_)
         {
-            mounts_ = std::make_shared<std::vector<route>>();
+            mounts_ = std::make_shared<std::vector<mount_entry>>();
         }
         for (const auto& entry : *mounts_)
         {
-            if (entry.prefix && entry.path == prefix)
+            if (entry.path == prefix)
             {
                 throw std::invalid_argument("duplicate mount");
             }
         }
         if (mounts_.use_count() != 1)
         {
-            mounts_ = std::make_shared<std::vector<route>>(*mounts_);
+            mounts_ = std::make_shared<std::vector<mount_entry>>(*mounts_);
         }
         auto adapted = detail::adapt_handler(std::forward<Function>(function));
         streaming_ = streaming_ || (adapted && detail::handler_access::get(adapted)->streams());
-        mounts_->push_back({{}, std::move(prefix), std::move(adapted), true});
+        mounts_->push_back({std::move(prefix), std::move(adapted)});
         return *this;
     }
 
@@ -734,28 +802,30 @@ private:
         request* bind = nullptr
     ) const
     {
-        if (!routes_)
-        {
-            return nullptr;
-        }
         const auto path = target.substr(0, target.find('?'));
-        const auto first = routes_->size() == 1 ? routes_->begin() : first_path(*routes_, path);
-        // Keep exact hits on the existing one-pass lookup, including the single-route case.
-        auto candidates = std::span<const route>(first, routes_->end());
-        const bool dynamic = patterns_ && (candidates.empty() || candidates.front().path != path);
-        if (dynamic)
+        std::span<const route> methods;
+        if (routes_)
         {
-            candidates = match_pattern(path, bind);
+            if (routes_->size() == 1)
+            {
+                const auto& only = *routes_->begin();
+                if (only.first == path)
+                {
+                    methods = only.second;
+                }
+            }
+            else if (const auto it = routes_->find(path); it != routes_->end())
+            {
+                methods = it->second;
+            }
+        }
+        if (methods.empty() && patterns_)
+        {
+            methods = match_pattern(path, bind);
         }
         const handler* get_fallback = nullptr;
-        std::size_t count = 0;
-        for (const auto& entry : candidates)
+        for (const auto& entry : methods)
         {
-            if (!dynamic && entry.path != path)
-            {
-                break;
-            }
-            ++count;
             if (entry.method == incoming.method)
             {
                 return &entry.handle;
@@ -771,11 +841,11 @@ private:
         }
         if (other_methods)
         {
-            *other_methods = candidates.first(count);
+            *other_methods = methods;
         }
-        if (count == 0 && mounts_)
+        if (methods.empty() && mounts_)
         {
-            const route* match = nullptr;
+            const mount_entry* match = nullptr;
             for (const auto& entry : *mounts_)
             {
                 if (path.starts_with(entry.path)

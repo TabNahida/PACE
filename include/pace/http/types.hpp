@@ -23,6 +23,45 @@ namespace detail
 {
 struct proxy_observation;
 struct path_binding;
+
+// Each nonempty handle owns one reference. The count lives in the binding,
+// keeping request down to one pointer even when a copy outlives its router.
+class path_match
+{
+    struct release
+    {
+        void operator()(const path_binding* binding) const noexcept;
+    };
+
+    std::unique_ptr<const path_binding, release> ptr_;
+
+public:
+    path_match() noexcept = default;
+    explicit path_match(std::unique_ptr<path_binding> binding) noexcept;
+    path_match(const path_match& other) noexcept;
+    path_match(path_match&&) noexcept = default;
+    ~path_match() = default;
+    path_match& operator=(path_match&&) noexcept = default;
+
+    path_match& operator=(const path_match& other) noexcept
+    {
+        if (ptr_ != other.ptr_)
+        {
+            *this = path_match(other);
+        }
+        return *this;
+    }
+
+    explicit operator bool() const noexcept
+    {
+        return ptr_ != nullptr;
+    }
+
+    const path_binding* operator->() const noexcept
+    {
+        return ptr_.get();
+    }
+};
 } // namespace detail
 
 /// The URI scheme a connection serves: plain http or https over TLS.
@@ -96,9 +135,9 @@ struct request
     std::shared_ptr<detail::proxy_observation> observation{};
 
     /// Matched server route metadata. Shared across copies without borrowing the router or request buffer.
-    std::shared_ptr<const detail::path_binding> matched_path{};
+    detail::path_match matched_path{};
 
-    /// Raw, undecoded segment or named regular expression capture. Borrows from target.
+    /// Raw, undecoded segment, wildcard tail ("*") or named regular expression capture. Borrows from target.
     /// An unknown or unmatched name returns an empty view.
     [[nodiscard]] std::string_view path_param(std::string_view name) const;
 

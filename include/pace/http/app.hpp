@@ -26,6 +26,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -207,6 +208,26 @@ public:
     {
         return route_regex("GET", std::move(pattern), std::forward<Function>(function));
     }
+
+    /// Match the literal ends first. Only the remaining bytes are input to RE2.
+    template <class Function>
+    site& route_regex(
+        std::string method,
+        std::string_view prefix,
+        std::string_view pattern,
+        std::string_view suffix,
+        Function&& function
+    )
+    {
+        routes_.add_regex(std::move(method), prefix, pattern, suffix, std::forward<Function>(function));
+        return *this;
+    }
+
+    template <class Function>
+    site& get_regex(std::string_view prefix, std::string_view pattern, std::string_view suffix, Function&& function)
+    {
+        return route_regex("GET", prefix, pattern, suffix, std::forward<Function>(function));
+    }
 #endif
 
     /// route("GET", path, function).
@@ -325,6 +346,26 @@ public:
     app& get_regex(std::string pattern, Function&& function)
     {
         return route_regex("GET", std::move(pattern), std::forward<Function>(function));
+    }
+
+    /// Match the literal ends first. Only the remaining bytes are input to RE2.
+    template <class Function>
+    app& route_regex(
+        std::string method,
+        std::string_view prefix,
+        std::string_view pattern,
+        std::string_view suffix,
+        Function&& function
+    )
+    {
+        default_site_->route_regex(std::move(method), prefix, pattern, suffix, std::forward<Function>(function));
+        return *this;
+    }
+
+    template <class Function>
+    app& get_regex(std::string_view prefix, std::string_view pattern, std::string_view suffix, Function&& function)
+    {
+        return route_regex("GET", prefix, pattern, suffix, std::forward<Function>(function));
     }
 #endif
 

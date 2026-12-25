@@ -7,7 +7,9 @@ For the November router and inbox changes, see the
 `--components=y` also builds `pace_router_bench` and `pace_inbox_allocations`;
 the latter counts allocations separately from timing measurements.
 Use `pace_router_bench 128 200000 param` for a final-segment capture or replace `param` with
-`regex` in an `--http_regex=y` build. Both read the captured value and return it as the response.
+`wildcard` for a terminal `/*` or `regex` in an `--http_regex=y` build. Each reads the capture and returns it as the response.
+Use `pace_router_bench 1024 200000 prefix` to hit a short parameter route among many longer
+prefixes, exercising the lookup that skips impossible lengths.
 Omit the last argument for the original literal path benchmark. It also builds `pace_cross_context`, which times
 channel send/receive across threads, `on()` round trips and `snapshot::get()`
 (`pace_cross_context <workload> <iterations> <trials> [capacity]`; the workloads are listed at the top of

@@ -3,10 +3,15 @@
 ## Unreleased
 
 - Match named path segments with `/users/:id` and `/users/{id}` in the HTTP router, app and sites.
+  Capture the rest of a path with `/files/*` and read it with `request::path_param("*")`.
   Read raw captures through `request::path_param` and `request::path_capture`.
 - Enable explicit [RE2 routes](docs/reference/http/router.md#reserved-characters) with
-  `--http_regex=y`. Literal and parameterized routes work with the default dependency set.
+  `--http_regex=y`. Literal, named and wildcard routes run before RE2 and need no extra dependency.
+  Use `/users/{id:[0-9]{2,4}}` to constrain a named segment or
+  `get_regex(prefix, pattern, suffix, fn)` to run RE2 only on the middle of a path.
   Rebuild HTTP consumers because the layouts of `request` and `router` changed.
+- Prefer read-only request references for generic reference handlers and overloaded handlers.
+  By-value and explicit rvalue handlers can still move the request body.
 
 ## 1.3.2 — 2026-12-24
 

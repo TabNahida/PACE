@@ -106,7 +106,7 @@ unsigned router::select_host(const request& incoming, const router*& selected) c
         {
             selected = match->routes.get();
         }
-        else if ((routes_ && !routes_->empty()) || (mounts_ && !mounts_->empty()))
+        else if ((routes_ && !routes_->empty()) || patterns_ || (mounts_ && !mounts_->empty()))
         {
             selected = this;
         }

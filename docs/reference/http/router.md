@@ -12,7 +12,7 @@ and HTTP/3 servers.
 |:--|:--|
 | `<pace/http.hpp>` (content in `<pace/http/router.hpp>`) | always included |
 
-`<pace/http1.hpp>` includes it too. Routes accept literal paths and named segments. RE2 is optional.
+`<pace/http1.hpp>` includes it too. Routes accept literal paths, named segments and terminal wildcards. RE2 is optional.
 The router leaves escapes intact and does not implement middleware or automatic `OPTIONS` replies. The header also declares
 implementation support for `handler`, `make_handler`, `router` and the servers in `pace::http::detail`; those
 names are not part of the API.
@@ -71,7 +71,7 @@ that calls the router is a buffered handler instead. A default-constructed route
 | Member | Effect |
 |:--|:--|
 | `host(pattern, routes)` | Registers the route table `routes` for an exact authority or a wildcard such as `*.example.com`, with an optional port; see [virtual hosts](#virtual-hosts). Returns `*this` |
-| `add(method, path, function)` | Registers `function` for a method and a literal or [parameterized path](#reserved-characters). Returns `*this` |
+| `add(method, path, function)` | Registers `function` for a method and a literal or [patterned path](#reserved-characters). Returns `*this` |
 | `get(path, function)` | `add("GET", path, function)` |
 | `post(path, function)` | `add("POST", path, function)` |
 | `mount(prefix, function)` | Registers `function` for every method and for every path under `prefix` |
@@ -90,8 +90,15 @@ with `/` and contain no space, control character, `?`, `#` or `\`; trailing slas
 `/users/42`, where `req.path_param("id")` yields `"42"`. A parameter name must match
 `[A-Za-z_][A-Za-z0-9_]*` and be unique in the pattern. The first differing segment favors a literal.
 Registering two equivalent shapes with the same method throws, even with different names.
-`mount` still requires a literal prefix. A segment starting with `*` remains reserved.
 Inside a literal segment, `:` and `*` remain ordinary characters.
+
+**Terminal wildcards.** With `/files/*`, a request for `/files/a/b?download=1` gives `"a/b"` from
+`req.path_param("*")`. The slash is required. `/files/` matches with an empty tail, while `/files`
+and `/filesx/a` do not match. Repeated slashes and percent escapes are preserved.
+Use `/*` to include the root, or `/users/:id/files/*` to bind both `id` and the tail (capture 2).
+A wildcard must occupy the entire final segment. `/*name` and `/*/more` are invalid.
+More specific wildcard routes win, with literal segments ahead of parameters and parameters ahead
+of the tail. `mount` still requires a literal prefix.
 
 **Optional RE2.** Configure a source build with `xmake f --http_regex=y` to enable
 `PACE_HAS_HTTP_REGEX`. The default build needs no regex library. Use `router.add_regex(method, pattern, fn)`
@@ -100,15 +107,45 @@ For example, `R"(/files/(?P<name>.+))"` captures `a/b` in `/files/a/b`. The rout
 expression at registration and tries full path matches in registration order using RE2's byte mode.
 Invalid expressions throw `std::invalid_argument`. Ordinary routes never interpret a dot as a regex operator.
 
-Both forms expose `req.path_param("name")` and one-based `req.path_capture(1)`.
+**Inline constraints.** With RE2 enabled, `get`, `post` and general method registration on routers,
+apps and sites accept `{name:regex}`. For example, `/users/{id:[0-9]{2,4}}/avatar` binds two to four
+digits to `id`. In `/v{ver:[0-9]+}/file-{name:[^/]+}.json`, the path `/v2/file-abc.json` binds
+`ver` to `2` and `name` to `abc`.
+
+Each constraint matches a nonempty part of one path segment. A segment can contain one constraint
+with a literal prefix and suffix. Different segments may mix constraints, plain parameters and a final
+wildcard. Captures follow route parameter order. Parentheses inside a constraint add no path captures.
+Use `get_regex` for captures spanning slashes or individually numbered regex groups.
+
+Registration compiles each constraint once. Quantifiers such as `{2,4}`, character classes such as
+`[^{}]`, escaped braces and `\Q...\E` quoted text are recognized when locating the closing brace.
+For example, `R"(/literal/{id:\{[0-9]+\}})"` matches literal braces around digits. Matching uses the
+raw path, so encoded braces stay encoded. Invalid constraints or registration without RE2 throw
+`std::invalid_argument`.
+
+**Literal ends with a regex in the middle.** For an unconstrained segment, `/users/:id/avatar`
+already works in the default build. To restrict the ID to digits, use the four-argument overload
+`get_regex("/users/", R"((?P<id>[0-9]+))", "/avatar", fn)` on a router, app or site.
+For other methods, use `add_regex(method, prefix, pattern, suffix, fn)` on a router or
+`route_regex(method, prefix, pattern, suffix, fn)` on an app or site.
+
+The prefix and suffix are literal, may be empty and must not overlap. A nonempty prefix starts with
+`/`. The router checks both ends before sending only the middle to RE2 for a full match. Anchors
+refer to the middle. In `/users/42/avatar?v=1`, capture zero is `/users/42/avatar` and the named
+capture `id` is `42`. Inline constraints and both explicit regex forms share registration order.
+
+All pattern routes expose `req.path_param("name")` and one-based `req.path_capture(1)`.
 Index zero gives the matched path. Missing or unmatched captures give an empty view. Read the
-views before changing or moving `req.target`. The query is excluded and `%2F` stays encoded.
+views before changing or moving `req.target`. A saved copy of the request retains its captures
+after the router is destroyed. Obtain fresh views from the copy. The query is excluded and `%2F` stays encoded.
 
 **Matching.** The request target's query (from the first `?`) is ignored for matching, but the handler receives
 the target unchanged. Methods and paths compare case-sensitively and byte for byte; percent escapes are not
 decoded, so `/%68ello` does not match `/hello`. For a request:
 
-1. Choose the path first. Literal paths win, followed by named segments and then explicit regex routes. Run the handler for the requested method on that path.
+1. Choose the path first. Literal paths win, followed by named segments, terminal wildcards
+   and finally routes with inline constraints or explicit regexes. Run the handler for the requested method on that path.
+   A catch-all `/*` shadows regex routes. Use `mount("/", fn)` to fall back after RE2.
 2. A `HEAD` request with no `HEAD` route on that path runs the path's `GET` route. The handler sees method
    `HEAD`; the protocol writes the response headers and drops the body.
 3. If no route matches the path, the mount with the longest matching prefix runs. A prefix matches whole path
@@ -145,6 +182,13 @@ implicitly. `function` is one of:
   [reading and writing a body incrementally](#reading-and-writing-a-body-incrementally).
 - A `router`, whose streaming routes stay streaming.
 - An existing `http::handler`, which is returned as is.
+
+For both buffered and streaming handlers, use `const http::request&` to read the request. The adapter
+prefers that overload when a callable also accepts `http::request&&`. Generic reference handlers such
+as `[](auto&& req)` receive a const reference by default. The reference stays valid until the handler
+completes. To retain an independent request, copy it with `auto saved = req;` and obtain views from
+`saved`. A handler taking `http::request` by value or `http::request&&` can still move the body.
+For an rvalue reference, move the request into owned storage before retaining it past completion.
 
 The adapter takes ownership of the callable, including one with move-only captures. Copies of the resulting
 handler share that one callable. An invocation's task keeps its callable alive from creation through completion,
@@ -187,8 +231,9 @@ value holds its own copy, so the original may be destroyed or changed afterwards
 
 | Item | Value |
 |:--|:--|
-| Literal path lookup | One binary search over the sorted paths, then a scan of that path's methods |
-| Parameter and regex lookup | Filter by fixed prefix and test candidates. Expressions without a fixed prefix may require a full scan |
+| Literal path lookup | Direct comparison for one path, otherwise a hash lookup using the borrowed path, then a scan of its methods |
+| Parameter and wildcard lookup | Registration stores prefix lengths in descending order in a vector. Lookup skips lengths too long for the path and checks only the suffix after a prefix hit |
+| Regex lookup | Filter by fixed prefix and test candidates. Expressions without a fixed prefix may require a full scan |
 | Mount lookup | Linear scan of the mounts, only when no route matches the path |
 | Default response for an empty router | 404 `Not Found\n` |
 | Default methods of `get` / `post` | `GET` / `POST` |

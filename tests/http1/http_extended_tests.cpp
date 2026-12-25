@@ -1752,7 +1752,7 @@ pace::task<void> router_contracts(pace::io_context& io)
     {
         require(
             (co_await indexed(message("GET", "/indexed/" + std::to_string(i)))).body == std::to_string(i),
-            "sorted route lookup lost a route"
+            "indexed route lookup lost a route"
         );
     }
     auto indexed_denied = co_await indexed(message("DELETE", "/indexed/64"));
@@ -2358,6 +2358,59 @@ TEST_CASE("HTTP handler around a router retains its routes after destruction")
             }
         }
     );
+}
+
+TEST_CASE("HTTP handlers prefer a const request and preserve ownership for explicit value and rvalue arguments")
+{
+    struct overloaded
+    {
+        response operator()(const request&) const
+        {
+            return response{.body = "read"};
+        }
+
+        response operator()(request&&) const
+        {
+            return response{.body = "moved"};
+        }
+    };
+
+    pace::http::router routes;
+    routes.get("/either", overloaded{});
+    routes.get(
+        "/generic",
+        [](auto&& req)
+        {
+            static_assert(std::is_same_v<decltype(req), const request&>);
+            return response{.body = req.target};
+        }
+    );
+    routes.get(
+        "/stream",
+        [](auto&& req, pace::http::body_reader&, pace::http::body_writer& writer) -> pace::task<void>
+        {
+            static_assert(std::is_same_v<decltype(req), const request&>);
+            co_await pace::yield();
+            co_await writer.start({}, req.target.size());
+            co_await writer.write(req.target);
+        }
+    );
+    CHECK(pace::run(routes(message("GET", "/either"))).body == "read");
+    CHECK(pace::run(routes(message("GET", "/generic"))).body == "/generic");
+    CHECK(pace::run(routes(message("GET", "/stream"))).body == "/stream");
+
+    routes.post("/auto-value", [](auto req) { return response{.body = std::move(req.body)}; });
+    routes.post("/value", [](request req) { return response{.body = std::move(req.body)}; });
+    routes.post("/rvalue", [](request&& req) { return response{.body = std::move(req.body)}; });
+    for (const auto* path : {"/value", "/auto-value", "/rvalue"})
+    {
+        auto req = message("POST", path);
+        req.body.assign(1024 * 1024, 'a');
+        const auto* data = req.body.data();
+        const auto reply = pace::run(routes(std::move(req)));
+        CHECK(reply.body.data() == data);
+        CHECK(reply.body.size() == 1024 * 1024);
+    }
 }
 
 TEST_CASE("HTTP streaming adapters retain a request passed by reference")
@@ -3206,7 +3259,20 @@ TEST_CASE("HTTP route parameters match whole segments, preserve methods and bind
     {
         CHECK_THROWS_AS(routes.mount(path, handle), std::invalid_argument);
     }
-    for (const char* path : {"/a{b", "/a}b", "/{}", "/:", "/:x/{x}", "/:0", "/{a}b", "/:a:b", "/files/*", "/*"})
+    for (const char* path :
+         {"/a{b",
+          "/a}b",
+          "/{}",
+          "/:",
+          "/:x/{x}",
+          "/:0",
+          "/{a}b",
+          "/:a:b",
+          "/files/*/x",
+          "/files/*name",
+          "/files/**",
+          "/*/*",
+          "/files/*/"})
     {
         CHECK_THROWS_AS(routes.get(path, handle), std::invalid_argument);
     }
@@ -3265,6 +3331,131 @@ TEST_CASE("HTTP route parameters match whole segments, preserve methods and bind
     CHECK(pace::run(std::move(pending)).body == "short");
 }
 
+TEST_CASE("HTTP prefix index skips long prefixes and preserves equal lengths and detached copies")
+{
+    pace::http::router routes;
+    const auto echo = [](const request& req) { return response{.body = std::string(req.path_param("id"))}; };
+    routes.get("/aa/:id", echo);
+    routes.get("/:id", echo);
+    routes.get("/bb/:id", echo);
+    for (std::size_t length = 2; length < 80; ++length)
+    {
+        routes.get("/" + std::string(length, 'x') + "/:id", echo);
+    }
+    auto copy = routes;
+    copy.get("/z/:id", echo);
+    CHECK(pace::run(routes(message("GET", "/aa/3"))).body == "3");
+    CHECK(pace::run(routes(message("GET", "/bb/4"))).body == "4");
+    CHECK(pace::run(routes(message("GET", "/5"))).body == "5");
+    CHECK(pace::run(routes(message("GET", "/"))).status == 404);
+    CHECK(pace::run(routes(message("GET", "/z/6"))).status == 404);
+    CHECK(pace::run(copy(message("GET", "/z/6"))).body == "6");
+    CHECK(pace::run(copy(message("GET", "/" + std::string(79, 'x') + "/7"))).body == "7");
+}
+
+TEST_CASE("HTTP terminal wildcards capture raw tails and preserve method and path priority")
+{
+    pace::http::router routes;
+    const auto tail = [](const request& req)
+    {
+        require(req.path_capture(1) == req.path_param("*"), "wildcard ordinal");
+        return response{.body = "tail=" + std::string(req.path_param("*"))};
+    };
+    routes.get("/files/*", tail);
+    CHECK_THROWS_AS(routes.get("/files/*", tail), std::invalid_argument);
+    CHECK(pace::run(routes(message("GET", "/files"))).status == 404);
+    CHECK(pace::run(routes(message("GET", "/filesx/a"))).status == 404);
+    CHECK(pace::run(routes(message("GET", "/files/?skip=1"))).body == "tail=");
+    CHECK(pace::run(routes(message("GET", "/files//a%2Fb/c/?q=1"))).body == "tail=/a%2Fb/c/");
+    CHECK(pace::run(routes(message("HEAD", "/files/a/b"))).body == "tail=a/b");
+    auto original = routes;
+    routes.add("HEAD", "/files/*", [] { return response{.body = "head"}; });
+    routes.post("/files/*", tail);
+    CHECK(pace::run(routes(message("HEAD", "/files/a/b"))).body == "head");
+    CHECK(pace::run(original(message("HEAD", "/files/a/b"))).body == "tail=a/b");
+    const auto denied = pace::run(routes(message("DELETE", "/files/a/b")));
+    CHECK(denied.status == 405);
+    CHECK(denied.header("Allow") == "GET, HEAD, POST");
+
+    routes.get("/*", tail);
+    routes.mount("/files", [] { return response{.status = 418}; });
+    routes.get("/files/{id}", [] { return response{.body = "parameter"}; });
+    routes.get("/files/index", [] { return response{.body = "literal"}; });
+    routes.get("/files/images/*", [] { return response{.body = "images"}; });
+    CHECK(pace::run(routes(message("GET", "/"))).body == "tail=");
+    CHECK(pace::run(routes(message("GET", "/files"))).body == "tail=files");
+    CHECK(pace::run(routes(message("GET", "/files/a/b"))).body == "tail=a/b");
+    CHECK(pace::run(routes(message("GET", "/files/images/a/b"))).body == "images");
+    CHECK(pace::run(routes(message("GET", "/files/a"))).body == "parameter");
+    CHECK(pace::run(routes(message("GET", "/files/index"))).body == "literal");
+    CHECK(pace::run(routes(message("POST", "/files/a"))).status == 405);
+    CHECK(pace::run(routes(message("POST", "/files/index"))).status == 405);
+}
+
+TEST_CASE("HTTP wildcard routes combine with names and work as the only default host route")
+{
+    pace::http::router routes;
+    routes.host("other.example", {});
+    routes.get("/users/:id/*", [] { return response{.body = "fallback"}; });
+    routes.get("/users/:id/:category/*", [] { return response{.body = "generic"}; });
+    routes.get(
+        "/users/{id}/files/*",
+        [](const request& req)
+        {
+            require(req.path_param("id") == req.path_capture(1), "user");
+            require(req.path_param("*") == req.path_capture(2), "tail");
+            require(req.path_capture(0) == "/users/42/files/a/b", "whole path");
+            return response{.body = std::string(req.path_param("id")) + ":" + std::string(req.path_param("*"))};
+        }
+    );
+    CHECK_THROWS_AS(routes.get("/users/:other/files/*", [] { return response{}; }), std::invalid_argument);
+    CHECK(pace::run(routes(message("GET", "/users/42/files/a/b?x"))).body == "42:a/b");
+    CHECK(pace::run(routes(message("GET", "/users/42/links/a"))).body == "generic");
+    CHECK(pace::run(routes(message("GET", "/users/42/files"))).body == "fallback");
+    CHECK(pace::run(routes(message("GET", "/users//files/a"))).status == 404);
+}
+
+TEST_CASE("HTTP route captures survive handler and router destruction, copies and moves")
+{
+    request saved;
+    request copy;
+    {
+        pace::http::router routes;
+        routes.get(
+            "/u/{id}/*",
+            [&](request req) -> pace::task<response>
+            {
+                co_await pace::yield();
+                saved = req;
+                copy = std::move(req);
+                co_return response{};
+            }
+        );
+        auto pending = routes(message("GET", "/u/42/a/b?q"));
+        routes = {};
+        CHECK(pace::run(std::move(pending)).status == 200);
+    }
+    REQUIRE(saved.path_param("id") == "42");
+    REQUIRE(copy.path_param("*") == "a/b");
+    auto moved = std::move(copy);
+    saved = {};
+    CHECK(saved.path_param("id").empty());
+    CHECK(moved.path_capture(2) == "a/b");
+
+    // Both threads independently copy and drop references to the same binding.
+    std::string result;
+    auto worker = std::thread(
+        [req = moved, &result]
+        {
+            auto retained = req;
+            result = retained.path_param("id");
+        }
+    );
+    moved = {};
+    worker.join();
+    CHECK(result == "42");
+}
+
 TEST_CASE("HTTP route parameters reach a streamed handler through a virtual host")
 {
     pace::http::router site;
@@ -3289,7 +3480,193 @@ TEST_CASE("HTTP route parameters reach a streamed handler through a virtual host
     CHECK(pace::run(std::move(work)).body == "abc");
 }
 
+TEST_CASE("HTTP inline regex constraints reject malformed registration and require RE2")
+{
+    pace::http::router routes;
+    const auto ok = [] { return response{}; };
+    for (const char* pattern :
+         {"/{id:}",
+          "/{:a}",
+          "/{id:(}",
+          "/{id:[abc}",
+          "/{id:[0-9]{2,4}",
+          R"(/{id:\Q})",
+          "/{name:[a-z]+}/{name}",
+          "/:id/{id:.+}",
+          "/{id:a}{x:b}",
+          "/{id:[0-9]+}?",
+          "/bad?/{id:x}",
+          "/{id:[0-9]+}/a#b",
+          "/{id:x}}"})
+    {
+        CHECK_THROWS_AS(routes.get(pattern, ok), std::invalid_argument);
+    }
+#ifndef PACE_HAS_HTTP_REGEX
+    CHECK_THROWS_AS(routes.get("/users/{id:[0-9]{2,4}}", ok), std::invalid_argument);
+    CHECK_THROWS_AS(routes.get("/files/{name:[^/]+}.json", ok), std::invalid_argument);
+#endif
+    routes.get("/users/{id}", ok);
+    CHECK(pace::run(routes(message("GET", "/users/a"))).status == 200);
+}
+
 #ifdef PACE_HAS_HTTP_REGEX
+TEST_CASE("HTTP inline constraints compile once and capture one raw segment per name")
+{
+    request saved;
+    {
+        pace::http::router routes;
+        const auto echo = [](const request& req) { return response{.body = std::string(req.path_param("id"))}; };
+        routes.get("/users/{id:[0-9]{2,4}}", echo);
+        CHECK_THROWS_AS(routes.get("/users/{other:[0-9]{2,4}}", echo), std::invalid_argument);
+        routes.post(
+            "/users/{other:[0-9]{2,4}}",
+            [](const request& req) { return response{.body = std::string(req.path_param("other"))}; }
+        );
+        CHECK(pace::run(routes(message("GET", "/users/7"))).status == 404);
+        CHECK(pace::run(routes(message("GET", "/users/12345"))).status == 404);
+        CHECK(pace::run(routes(message("HEAD", "/users/1234?x=2"))).body == "1234");
+        CHECK(pace::run(routes(message("POST", "/users/01"))).body == "01");
+        const auto denied = pace::run(routes(message("DELETE", "/users/42")));
+        CHECK(denied.status == 405);
+        CHECK(denied.header("Allow") == "GET, HEAD, POST");
+        routes.get(R"(/braces/{id:\{[0-9]{2}\}})", echo);
+        routes.get(R"(/quote/{id:\Q}x{\E})", echo);
+        routes.get(R"(/class/{id:[^{}]+})", echo);
+        routes.get(R"(/posix/{id:[[:digit:]}]+})", echo);
+        routes.get(R"(/opt/{id:(?:ab)?\d+})", echo);
+        CHECK(pace::run(routes(message("GET", "/braces/{42}"))).body == "{42}");
+        CHECK(pace::run(routes(message("GET", "/quote/}x{"))).body == "}x{");
+        CHECK(pace::run(routes(message("GET", "/class/a%2Fb"))).body == "a%2Fb");
+        CHECK(pace::run(routes(message("GET", "/class/a}b"))).status == 404);
+        CHECK(pace::run(routes(message("GET", "/class/a/b"))).status == 404);
+        CHECK(pace::run(routes(message("GET", "/posix/}1"))).body == "}1");
+        CHECK(pace::run(routes(message("GET", "/opt/ab7"))).body == "ab7");
+        routes.get(
+            R"(/:org/v{ver:[0-9]{1,2}}/file-{name:([^/]+)}.json/*)",
+            [&](const request& req)
+            {
+                saved = req;
+                return response{};
+            }
+        );
+        CHECK(pace::run(routes(message("GET", "/ac/v2/file-.json/m"))).status == 404);
+        CHECK(pace::run(routes(message("GET", "/ac/v2/file-x.json/m/n?q=1"))).status == 200);
+    }
+    CHECK(saved.path_capture(0) == "/ac/v2/file-x.json/m/n");
+    CHECK(saved.path_param("org") == "ac");
+    CHECK(saved.path_capture(2) == "2");
+    CHECK(saved.path_param("name") == "x");
+    CHECK(saved.path_capture(3) == "x");
+    CHECK(saved.path_param("*") == "m/n");
+}
+
+TEST_CASE("HTTP inline constraints share regex fallback order with explicit regex routes")
+{
+    pace::http::router routes;
+    const auto constrained = [] { return response{.status = 201}; };
+    const auto plain = [] { return response{.status = 202}; };
+    routes.get("/u/{id:[0-9]+}", constrained);
+    routes.get_regex("/u/.*", plain);
+    CHECK(pace::run(routes(message("GET", "/u/42"))).status == 201);
+    CHECK(pace::run(routes(message("GET", "/u/a"))).status == 202);
+    routes.get("/u/:id", plain);
+    CHECK(pace::run(routes(message("GET", "/u/42"))).status == 202);
+    routes.get_regex("/b/.*", plain);
+    routes.get("/b/{id:.+}", constrained);
+    CHECK(pace::run(routes(message("GET", "/b/a"))).status == 202);
+    routes.get("/c/{id:.+}", constrained);
+    routes.get("/c/*", plain);
+    CHECK(pace::run(routes(message("GET", "/c/a"))).status == 202);
+}
+
+TEST_CASE("HTTP regex captures stay request-local after copying and replacing a saved request")
+{
+    request first;
+    request last;
+    {
+        pace::http::router routes;
+        routes.get_regex(
+            "/r/(?P<id>[0-9]+)",
+            [&](const request& req)
+            {
+                last = req;
+                return response{};
+            }
+        );
+        CHECK(pace::run(routes(message("GET", "/r/7"))).status == 200);
+        first = last;
+        CHECK(pace::run(routes(message("GET", "/r/1234567890123456789012345"))).status == 200);
+    }
+    CHECK(first.path_param("id") == "7");
+    CHECK(last.path_param("id") == "1234567890123456789012345");
+    first = std::move(last);
+    CHECK(first.path_capture(1) == "1234567890123456789012345");
+}
+
+TEST_CASE("HTTP regex middle matches literal ends and binds captures to the copied full target")
+{
+    request saved;
+    {
+        pace::http::router routes;
+        const auto save = [&](const request& req)
+        {
+            saved = req;
+            return response{.body = std::string(req.path_param("id"))};
+        };
+        const auto ok = [] { return response{}; };
+        const auto pattern = R"(^(?P<id>[0-9]+)$)";
+        CHECK_THROWS_AS(routes.get_regex("relative", pattern, ".txt", ok), std::invalid_argument);
+        CHECK_THROWS_AS(routes.get_regex("/u/", pattern, "?x", ok), std::invalid_argument);
+        CHECK_THROWS_AS(routes.get_regex("/u/", "(", ".txt", ok), std::invalid_argument);
+        routes.get_regex("/u/", pattern, ".txt", save);
+        routes.add_regex("PUT", "/u/", pattern, ".txt", save);
+        CHECK_THROWS_AS(routes.get_regex("/u/", pattern, ".txt", ok), std::invalid_argument);
+        routes.get_regex("/u/", pattern, ".raw", ok);
+        CHECK(pace::run(routes(message("GET", "/u/42.raw"))).status == 200);
+        CHECK(pace::run(routes(message("GET", "/u/42xtxt"))).status == 404);
+        CHECK(pace::run(routes(message("GET", "/u/4/2.txt"))).status == 404);
+        CHECK(pace::run(routes(message("GET", "/v/42.txt"))).status == 404);
+        CHECK(pace::run(routes(message("GET", "/u/.txt"))).status == 404);
+        const auto denied = pace::run(routes(message("POST", "/u/42.txt")));
+        CHECK(denied.status == 405);
+        CHECK(denied.header("Allow") == "GET, HEAD, PUT");
+        CHECK(pace::run(routes(message("PUT", "/u/9.txt"))).body == "9");
+        routes.get_regex("/overlap", ".*", "lap", ok);
+        CHECK(pace::run(routes(message("GET", "/overlap"))).status == 404);
+        CHECK(pace::run(routes(message("GET", "/overlaplap"))).status == 200);
+        routes.get_regex("", "/short", ".bin", ok);
+        CHECK(pace::run(routes(message("GET", "/short.bin"))).status == 200);
+        routes.get_regex("/empty", "^$", "", ok);
+        CHECK(pace::run(routes(message("GET", "/empty"))).status == 200);
+        CHECK(pace::run(routes(message("HEAD", "/u/42.txt?x"))).body == "42");
+    }
+    CHECK(saved.path_capture(0) == "/u/42.txt");
+    CHECK(saved.path_capture(1) == "42");
+    CHECK(saved.path_param("id") == "42");
+}
+
+TEST_CASE("HTTP wildcard and method selection precede regex fallback")
+{
+    pace::http::router routes;
+    routes.get_regex("/files/", "(.*)", ".txt", [] { return response{.status = 201}; });
+    routes.add_regex("POST", "/files/.*", [] { return response{.status = 202}; });
+    routes.get(
+        "/files/*",
+        [](const request& req)
+        {
+            require(req.path_param("*") == "42.txt", "wildcard capture");
+            return response{.status = 203};
+        }
+    );
+    CHECK(pace::run(routes(message("GET", "/files/42.txt"))).status == 203);
+    const auto denied = pace::run(routes(message("POST", "/files/42.txt")));
+    CHECK(denied.status == 405);
+    CHECK(denied.header("Allow") == "GET, HEAD");
+    routes.get_regex("/(a|b)/.*", [] { return response{.status = 204}; });
+    routes.get_regex("/a/long/", ".*", ".txt", [] { return response{.status = 205}; });
+    CHECK(pace::run(routes(message("GET", "/a/long/test.txt"))).status == 204);
+}
+
 TEST_CASE("HTTP regex routes use explicit full matches after literal and parameter routes")
 {
     const auto ok = [] { return response{}; };

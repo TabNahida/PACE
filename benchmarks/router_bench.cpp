@@ -19,7 +19,7 @@ int main(int argc, char** argv)
     }
     const std::string_view mode = argc > 3 ? argv[3] : "literal";
     if (
-        mode != "literal" && mode != "param"
+        mode != "literal" && mode != "param" && mode != "prefix" && mode != "wildcard"
 #ifdef PACE_HAS_HTTP_REGEX
         && mode != "regex"
 #endif
@@ -33,15 +33,27 @@ int main(int argc, char** argv)
     for (std::size_t i = 0; i < routes_count; ++i)
     {
         auto prefix = "/route/" + std::to_string(i);
+        // Spread otherwise identical routes over up to 128 padding lengths.
+        if (mode == "prefix")
+        {
+            prefix.append(i % 128, 'x');
+        }
         if (mode == "literal")
         {
             routes.get(prefix, [](pace::http::request) { return pace::http::text("ok"); });
         }
-        else if (mode == "param")
+        else if (mode == "param" || mode == "prefix")
         {
             routes.get(
                 prefix + "/:id",
                 [](const pace::http::request& req) { return pace::http::text(std::string(req.path_param("id"))); }
+            );
+        }
+        else if (mode == "wildcard")
+        {
+            routes.get(
+                prefix + "/*",
+                [](const pace::http::request& req) { return pace::http::text(std::string(req.path_param("*"))); }
             );
         }
 #ifdef PACE_HAS_HTTP_REGEX
@@ -54,7 +66,9 @@ int main(int argc, char** argv)
         }
 #endif
     }
-    const auto target = "/route/" + std::to_string(routes_count - 1) + (mode == "literal" ? "" : "/ok");
+    const auto target = mode == "prefix"
+                            ? "/route/0/ok"
+                            : "/route/" + std::to_string(routes_count - 1) + (mode == "literal" ? "" : "/ok");
     pace::run(
         [&]() -> pace::task<void>
         {

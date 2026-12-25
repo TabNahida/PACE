@@ -371,19 +371,36 @@ TEST_CASE("http::app binds route parameters on persistent and multiplexed reques
 {
     h::app app;
     auto& site = app.site({"a.example"});
-    site.get("/users/{id}", [](const h::request& req) { return h::text(std::string(req.path_param("id"))); });
-#ifdef PACE_HAS_HTTP_REGEX
-    app.get_regex("/items/([0-9]+)", [](h::request req) { return h::text(std::string(req.path_capture(1))); });
-    site.get_regex(
-        "/files/(?P<name>.+)",
+    site.get(
+        "/assets/*",
         [](h::request req, h::body_reader&, h::body_writer& writer) -> task<void>
         {
             co_await pace::yield();
-            auto value = std::string(req.path_param("name"));
+            auto value = req.path_param("*");
             co_await writer.start({}, value.size());
             co_await writer.write(value);
         }
     );
+    site.get("/users/{id}", [](const h::request& req) { return h::text(std::string(req.path_param("id"))); });
+#ifdef PACE_HAS_HTTP_REGEX
+    app.get_regex("/items/([0-9]+)", [](h::request req) { return h::text(std::string(req.path_capture(1))); });
+    app.get_regex(
+        "/part/",
+        "(\\d+)",
+        ".bin",
+        [](const h::request& req) { return h::text(std::string(req.path_capture(1))); }
+    );
+    const auto stream_name = [](h::request req, h::body_reader&, h::body_writer& writer) -> task<void>
+    {
+        co_await pace::yield();
+        auto value = std::string(req.path_param("name"));
+        co_await writer.start({}, value.size());
+        co_await writer.write(value);
+    };
+    site.get("/v{ver:[0-9]+}/{name:[a-z]{2,6}}.json", stream_name);
+    app.get("/users/{id:[0-9]{2}}", [](const h::request& req) { return h::text(std::string(req.path_param("id"))); });
+    site.get_regex("/files/", "(?P<name>.+)", ".raw", stream_name);
+    site.get_regex("/files/(?P<name>.+)", stream_name);
 #endif
     app.listen({"127.0.0.1", 0});
     with_server(
@@ -392,15 +409,23 @@ TEST_CASE("http::app binds route parameters on persistent and multiplexed reques
         {
             h1::connection client(co_await tcp::connect(bound[0]));
             require((co_await client.request(get("a.example", "/users/2?x=a"))).body == "2", "parameter");
+            require((co_await client.request(get("a.example", "/assets/a/b?q=x"))).body == "a/b", "stream tail");
             require((co_await client.request(get("a.example", "/users/3"))).body == "3", "next request");
 #ifdef PACE_HAS_HTTP_REGEX
+            require((co_await client.request(get("a.example", "/v1/photo.json?x"))).body == "photo", "inline stream");
+            require((co_await client.request(get("localhost", "/users/42"))).body == "42", "inline default");
+            require((co_await client.request(get("a.example", "/files/a/b.raw?x=x"))).body == "a/b", "stream middle");
             require((co_await client.request(get("a.example", "/files/a/b?x=x"))).body == "a/b", "stream capture");
+            require((co_await client.request(get("localhost", "/part/23.bin"))).body == "23", "regex middle");
             require((co_await client.request(get("localhost", "/items/12"))).body == "12", "default site");
 #endif
 #ifdef PACE_HAS_HTTP2
             http2::connection h2c(co_await tcp::connect(bound[0]), "a.example");
+            require((co_await h2c.request({.method = "GET", .target = "/assets/v/a"})).body == "v/a", "h2c tail");
             require((co_await h2c.request({.method = "GET", .target = "/users/5"})).body == "5", "h2c parameter");
 #ifdef PACE_HAS_HTTP_REGEX
+            require((co_await h2c.request({.method = "GET", .target = "/v2/img.json"})).body == "img", "h2c inline");
+            require((co_await h2c.request({.method = "GET", .target = "/files/foo.raw"})).body == "foo", "h2c middle");
             require((co_await h2c.request({.method = "GET", .target = "/files/foo"})).body == "foo", "h2c capture");
 #endif
             co_await h2c.close_gracefully();

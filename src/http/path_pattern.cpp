@@ -1,7 +1,7 @@
 #include <pace/http/router.hpp>
 
 #include <array>
-#include <map>
+#include <atomic>
 
 #ifdef PACE_HAS_HTTP_REGEX
 #include <re2/re2.h>
@@ -37,28 +37,180 @@ namespace detail
 {
 namespace
 {
+#ifdef PACE_HAS_HTTP_REGEX
+std::unique_ptr<RE2> compile_expression(std::string_view source)
+{
+    RE2::Options options;
+    options.set_log_errors(false);
+    options.set_encoding(RE2::Options::EncodingLatin1);
+    auto expression = std::make_unique<RE2>(source, options);
+    if (!expression->ok())
+    {
+        throw std::invalid_argument("invalid HTTP route expression: " + expression->error());
+    }
+    return expression;
+}
+
+// Find the end of a character class, including a literal initial ']' and POSIX classes.
+std::size_t class_end(std::string_view text, std::size_t pos)
+{
+    if (text.substr(pos).starts_with('^'))
+    {
+        ++pos;
+    }
+    if (text.substr(pos).starts_with(']'))
+    {
+        ++pos;
+    }
+    for (; pos < text.size(); ++pos)
+    {
+        if (text[pos] == ']')
+        {
+            return pos;
+        }
+        if (text[pos] == '\\')
+        {
+            ++pos;
+        }
+        else if (text.substr(pos).starts_with("[:"))
+        {
+            if (const auto end = text.find(":]", pos + 2); end != std::string_view::npos)
+            {
+                pos = end + 1;
+            }
+        }
+    }
+    throw std::invalid_argument("unterminated HTTP route character class");
+}
+
+// The input starts after "{name:". Quantifiers and Unicode properties can
+// contain balanced braces. Quoted text and character classes do not nest.
+std::size_t expression_end(std::string_view text)
+{
+    std::size_t depth = 1;
+    for (std::size_t pos = 0; pos < text.size(); ++pos)
+    {
+        if (text[pos] == '\\')
+        {
+            if (text.substr(pos).starts_with(R"(\Q)"))
+            {
+                const auto end = text.find(R"(\E)", pos + 2);
+                if (end == std::string_view::npos)
+                {
+                    break;
+                }
+                pos = end + 1;
+            }
+            else
+            {
+                ++pos;
+            }
+        }
+        else if (text[pos] == '[')
+        {
+            pos = class_end(text, pos + 1);
+        }
+        else if (text[pos] == '{')
+        {
+            ++depth;
+        }
+        else if (text[pos] == '}' && --depth == 0)
+        {
+            return pos;
+        }
+    }
+    throw std::invalid_argument("unterminated HTTP route expression");
+}
+
+struct constraint
+{
+    std::string prefix;
+    std::string suffix;
+    std::unique_ptr<RE2> expression;
+
+    std::string_view middle(std::string_view segment) const
+    {
+        if (!segment.starts_with(prefix) || !segment.ends_with(suffix)
+            || segment.size() <= prefix.size() + suffix.size())
+        {
+            return {};
+        }
+        return segment.substr(prefix.size(), segment.size() - prefix.size() - suffix.size());
+    }
+};
+#endif
+
 // Immutable registration data. Never store views into a request or a per-connection match here.
 struct path_pattern
 {
-    std::vector<std::string> parts;
+    // Only the suffix after the indexed prefix needs interpreting. Each capture records
+    // its step number, so a final parameter can borrow the remaining bytes directly.
+    enum class kind
+    {
+        literal,
+        parameter,
+        tail
+    };
+
+    struct step
+    {
+        kind type;
+        std::string literal;
+#ifdef PACE_HAS_HTTP_REGEX
+        std::unique_ptr<const constraint> rule{};
+
+        bool operator==(const step& other) const
+        {
+            return type == other.type && literal == other.literal && (rule != nullptr) == (other.rule != nullptr)
+                   && (!rule
+                       || (rule->prefix == other.rule->prefix && rule->suffix == other.rule->suffix
+                           && rule->expression->pattern() == other.rule->expression->pattern()));
+        }
+#else
+        bool operator==(const step&) const = default;
+#endif
+    };
+
+    std::vector<step> parts;
     std::vector<std::pair<std::string, std::size_t>> names;
     std::string prefix;
+    bool constrained = false;
+
+    void add_name(std::string_view name)
+    {
+        if (!identifier(name)
+            || std::any_of(names.begin(), names.end(), [&](const auto& item) { return item.first == name; }))
+        {
+            throw std::invalid_argument("invalid or repeated HTTP path parameter");
+        }
+        names.emplace_back(name, parts.size());
+    }
+
 #ifdef PACE_HAS_HTTP_REGEX
     std::unique_ptr<RE2> expression;
+    // An inferred prefix is just an index key. Only an explicit prefix is stripped.
+    std::size_t strip = 0;
+    std::string suffix;
 
-    void compile(std::string_view source)
+    void compile(route_spec spec)
     {
-        RE2::Options options;
-        options.set_log_errors(false);
-        options.set_encoding(RE2::Options::EncodingLatin1);
-        expression = std::make_unique<RE2>(source, options);
-        if (!expression->ok())
+        if (!spec.prefix.empty() && !spec.prefix.starts_with('/'))
         {
-            throw std::invalid_argument("invalid HTTP route expression: " + expression->error());
+            throw std::invalid_argument("invalid literal part of HTTP regex route");
         }
+        check_path_literal(spec.prefix);
+        check_path_literal(spec.suffix);
+        expression = compile_expression(spec.path);
         for (const auto& [name, index] : expression->NamedCapturingGroups())
         {
             names.emplace_back(name, static_cast<std::size_t>(index));
+        }
+        suffix = spec.suffix;
+        if (!spec.prefix.empty())
+        {
+            prefix = spec.prefix;
+            strip = prefix.size();
+            return;
         }
         // A prefix common to both ends of the range is mandatory even with alternation.
         std::string low;
@@ -68,32 +220,70 @@ struct path_pattern
             prefix.assign(low.begin(), std::mismatch(low.begin(), low.end(), high.begin(), high.end()).first);
         }
     }
+
+    void add_constraint(std::string_view before, std::string_view rest, std::string_view& path)
+    {
+        const auto end = expression_end(rest);
+        const auto after = rest.substr(end + 1);
+        const auto tail = after.substr(0, after.find('/'));
+        if (end == 0 || before.starts_with(':') || before.starts_with('*')
+            || before.find_first_of("{}") != std::string_view::npos
+            || tail.find_first_of("{}") != std::string_view::npos)
+        {
+            throw std::invalid_argument("invalid HTTP route constraint");
+        }
+        check_path_literal(before);
+        check_path_literal(tail);
+        auto rule = std::make_unique<constraint>();
+        rule->prefix = before;
+        rule->suffix = tail;
+        rule->expression = compile_expression(rest.substr(0, end));
+        parts.push_back({kind::parameter, {}, std::move(rule)});
+        constrained = true;
+        path = after.substr(tail.size());
+    }
 #endif
 
-    explicit path_pattern(std::string_view path, bool regex)
+    explicit path_pattern(route_spec spec)
     {
 #ifdef PACE_HAS_HTTP_REGEX
-        if (regex)
+        if (spec.regex)
         {
-            compile(path);
+            compile(spec);
             return;
         }
-#else
-        (void)regex;
 #endif
+        auto path = spec.path;
         while (!path.empty())
         {
-            auto part = take_segment(path);
+            [[maybe_unused]] const auto remaining = path.substr(1);
+            const auto part = take_segment(path);
+            // A slash inside the expression (for example [^/]) is not a route separator.
+            const auto open = part.find('{');
+            if (open != std::string_view::npos)
+            {
+                const auto colon = part.find(':', open + 1);
+                if (colon != std::string_view::npos)
+                {
+                    add_name(part.substr(open + 1, colon - open - 1));
+#ifdef PACE_HAS_HTTP_REGEX
+                    add_constraint(part.substr(0, open), remaining.substr(colon + 1), path);
+                    continue;
+#else
+                    throw std::invalid_argument("HTTP route constraints require --http_regex=y");
+#endif
+                }
+            }
+            check_path_literal(part);
             if (part.starts_with(':') || (part.starts_with('{') && part.ends_with('}')))
             {
-                auto name = part.starts_with(':') ? part.substr(1) : part.substr(1, part.size() - 2);
-                if (!identifier(name)
-                    || std::any_of(names.begin(), names.end(), [&](const auto& item) { return item.first == name; }))
-                {
-                    throw std::invalid_argument("invalid or repeated HTTP path parameter");
-                }
-                names.emplace_back(name, parts.size());
-                parts.emplace_back(":");
+                add_name(part.starts_with(':') ? part.substr(1) : part.substr(1, part.size() - 2));
+                parts.push_back({kind::parameter, {}});
+            }
+            else if (part == "*" && path.empty())
+            {
+                names.emplace_back("*", parts.size());
+                parts.push_back({kind::tail, {}});
             }
             else
             {
@@ -106,24 +296,63 @@ struct path_pattern
                     prefix += '/';
                     prefix += part;
                 }
-                parts.emplace_back(part);
+                else
+                {
+                    parts.push_back({kind::literal, std::string(part)});
+                }
             }
         }
     }
 
+    bool wildcard() const
+    {
+        return !parts.empty() && parts.back().type == kind::tail;
+    }
+
+    bool same_shape(const path_pattern& other) const
+    {
+#ifdef PACE_HAS_HTTP_REGEX
+        if (expression || other.expression)
+        {
+            return expression && other.expression && strip == other.strip && suffix == other.suffix
+                   && expression->pattern() == other.expression->pattern();
+        }
+#endif
+        return parts == other.parts;
+    }
+
+    // The prefix index has checked the leading slash. A terminal * can consume zero bytes.
     bool matches_segments(std::string_view path) const
     {
+        if (!constrained && parts.size() == 1)
+        {
+            return wildcard() || (path.size() > 1 && path.find('/', 1) == std::string_view::npos);
+        }
         for (const auto& part : parts)
         {
             if (path.empty())
             {
                 return false;
             }
+            if (part.type == kind::tail)
+            {
+                return true;
+            }
             const auto value = take_segment(path);
-            if (part == ":" ? value.empty() : value != part)
+            if (part.type == kind::parameter ? value.empty() : value != part.literal)
             {
                 return false;
             }
+#ifdef PACE_HAS_HTTP_REGEX
+            if (part.rule)
+            {
+                const auto middle = part.rule->middle(value);
+                if (middle.empty() || !RE2::FullMatch(middle, *part.rule->expression))
+                {
+                    return false;
+                }
+            }
+#endif
         }
         return path.empty();
     }
@@ -137,15 +366,47 @@ struct path_binding
 {
     std::shared_ptr<const path_pattern> pattern;
     std::vector<std::pair<std::size_t, std::size_t>> captures;
+    mutable std::atomic<std::size_t> refs{1};
+
+    explicit path_binding(std::shared_ptr<const path_pattern> rule)
+        : pattern(std::move(rule))
+    {
+    }
 };
+
+path_match::path_match(std::unique_ptr<path_binding> binding) noexcept
+    : ptr_(binding.release())
+{
+}
+
+path_match::path_match(const path_match& other) noexcept
+    : ptr_(other.ptr_.get())
+{
+    if (ptr_)
+    {
+        ptr_->refs.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+
+void path_match::release::operator()(const path_binding* binding) const noexcept
+{
+    if (binding->refs.fetch_sub(1, std::memory_order_acq_rel) == 1)
+    {
+        delete binding;
+    }
+}
 
 #ifdef PACE_HAS_HTTP_REGEX
 static bool match_expression(const std::shared_ptr<const path_pattern>& pattern, std::string_view path, request* bind)
 {
-    if (!path.starts_with(pattern->prefix))
+    if (!path.starts_with(pattern->prefix) || pattern->suffix.size() > path.size() - pattern->strip
+        || !path.ends_with(pattern->suffix))
     {
         return false;
     }
+    const auto* origin = path.data();
+    path.remove_prefix(pattern->strip);
+    path.remove_suffix(pattern->suffix.size());
     const auto& expression = *pattern->expression;
     if (!bind || expression.NumberOfCapturingGroups() == 0)
     {
@@ -164,16 +425,15 @@ static bool match_expression(const std::shared_ptr<const path_pattern>& pattern,
     {
         return false;
     }
-    auto binding = std::make_shared<path_binding>();
-    binding->pattern = pattern;
+    auto binding = std::make_unique<path_binding>(pattern);
     binding->captures.reserve(static_cast<std::size_t>(count - 1));
     for (int i = 1; i < count; ++i)
     {
         const auto value = groups[i];
-        const auto offset = value.empty() ? 0 : static_cast<std::size_t>(value.data() - path.data());
+        const auto offset = value.empty() ? 0 : static_cast<std::size_t>(value.data() - origin);
         binding->captures.emplace_back(offset, value.size());
     }
-    bind->matched_path = std::move(binding);
+    bind->matched_path = path_match(std::move(binding));
     return true;
 }
 #endif
@@ -200,21 +460,29 @@ std::string_view request::path_capture(std::size_t index) const
         const auto [offset, length] = groups[index - 1];
         return offset <= path.size() ? path.substr(offset, length) : std::string_view{};
     }
-    const auto& names = matched_path->pattern->names;
-    if (index > names.size())
+    const auto& pattern = *matched_path->pattern;
+    if (index > pattern.names.size() || path.size() <= pattern.prefix.size())
     {
         return {};
     }
-    const auto position = names[index - 1].second;
-    for (std::size_t i = 0; !path.empty(); ++i)
+    path.remove_prefix(pattern.prefix.size());
+    const auto position = pattern.names[index - 1].second;
+    for (std::size_t i = 0; i < position && !path.empty(); ++i)
     {
-        const auto segment = take_segment(path);
-        if (i == position)
-        {
-            return segment;
-        }
+        (void)take_segment(path);
     }
-    return {};
+    if (path.empty())
+    {
+        return {};
+    }
+    const auto value = position + 1 == pattern.parts.size() ? path.substr(1) : take_segment(path);
+#ifdef PACE_HAS_HTTP_REGEX
+    if (const auto& rule = pattern.parts[position].rule)
+    {
+        return rule->middle(value);
+    }
+#endif
+    return value;
 }
 
 std::string_view request::path_param(std::string_view name) const
@@ -240,26 +508,32 @@ namespace
 class pattern_handler final : public detail::handler_base
 {
     handler inner_;
-    std::shared_ptr<const detail::path_binding> binding_;
+    detail::path_match binding_;
     detail::streaming_function stream_;
 
 public:
     pattern_handler(handler inner, std::shared_ptr<const detail::path_pattern> pattern)
         : handler_base(inner && detail::handler_access::get(inner)->streams())
         , inner_(std::move(inner))
-        , binding_(std::make_shared<detail::path_binding>(detail::path_binding{std::move(pattern), {}}))
+        , binding_(std::make_unique<detail::path_binding>(std::move(pattern)))
     {
         if (streams())
         {
             stream_ = [handle = inner_, binding = binding_](request req, body_reader& reader, body_writer& writer)
             {
-                req.matched_path = binding;
 #ifdef PACE_HAS_HTTP_REGEX
                 if (binding->pattern->expression && binding->pattern->expression->NumberOfCapturingGroups() != 0)
                 {
-                    (void)detail::match_expression(binding->pattern, path_of(req), &req);
+                    if (!detail::match_expression(binding->pattern, path_of(req), &req))
+                    {
+                        throw std::logic_error("streaming HTTP regex changed during dispatch");
+                    }
                 }
+                else
 #endif
+                {
+                    req.matched_path = binding;
+                }
                 const auto* route = detail::select_stream(handle, req);
                 if (!route)
                 {
@@ -297,9 +571,43 @@ struct router::pattern_table
 
     // Only probe registered literal prefix lengths. Longer prefixes take precedence
     // for segments, whereas regex groups keep their global registration order.
-    using buckets = std::map<std::string, std::vector<group>, std::less<>>;
-    using index = std::map<std::size_t, buckets, std::greater<>>;
+    using buckets = std::unordered_map<std::string, std::vector<group>, path_hash, std::equal_to<>>;
+
+    struct level
+    {
+        std::size_t length;
+        buckets prefixes;
+    };
+
+    using index = std::vector<level>;
+
+    // Insertions are cold. On dispatch skip the run of lengths too long for this path.
+    static auto locate(auto& levels, std::size_t length)
+    {
+        return std::ranges::lower_bound(levels, length, std::greater<>{}, &level::length);
+    }
+
+    static std::span<const level> candidates(const index& levels, std::size_t max_length)
+    {
+        if (levels.empty() || levels.front().length <= max_length)
+        {
+            return levels;
+        }
+        return {locate(levels, max_length), levels.end()};
+    }
+
+    static std::vector<group>& register_prefix(index& levels, const std::string& prefix)
+    {
+        auto it = locate(levels, prefix.size());
+        if (it == levels.end() || it->length != prefix.size())
+        {
+            it = levels.insert(it, level{prefix.size(), {}});
+        }
+        return it->prefixes[prefix];
+    }
+
     index segments;
+    index wildcards;
     index expressions;
     std::size_t next_order = 0;
 
@@ -309,22 +617,18 @@ struct router::pattern_table
         const auto& b = right.pattern->parts;
         for (std::size_t i = 0; i < std::min(a.size(), b.size()); ++i)
         {
-            if ((a[i] == ":") != (b[i] == ":"))
+            if (a[i].type != b[i].type)
             {
-                return b[i] == ":";
+                return a[i].type < b[i].type;
             }
         }
         return a.size() < b.size();
     }
 };
 
-router& router::add_pattern(std::string method, std::string path, handler handle, bool regex)
+router& router::add_pattern(std::string method, detail::route_spec spec, handler handle)
 {
-    std::shared_ptr<const detail::path_pattern> pattern = std::make_shared<detail::path_pattern>(path, regex);
-    if (!routes_)
-    {
-        routes_ = std::make_shared<std::vector<route>>();
-    }
+    std::shared_ptr<const detail::path_pattern> pattern = std::make_shared<detail::path_pattern>(spec);
     if (!patterns_)
     {
         patterns_ = std::make_shared<pattern_table>();
@@ -333,13 +637,14 @@ router& router::add_pattern(std::string method, std::string path, handler handle
     {
         patterns_ = std::make_shared<pattern_table>(*patterns_);
     }
-    auto& index = regex ? patterns_->expressions : patterns_->segments;
-    auto& groups = index[pattern->prefix.size()][pattern->prefix];
+    auto& segments = pattern->wildcard() ? patterns_->wildcards : patterns_->segments;
+    const bool uses_regex = spec.regex || pattern->constrained;
+    auto& index = uses_regex ? patterns_->expressions : segments;
+    auto& groups = pattern_table::register_prefix(index, pattern->prefix);
     auto found = std::find_if(
         groups.begin(),
         groups.end(),
-        [&](const auto& group)
-        { return regex ? group.methods.front().path == path : group.pattern->parts == pattern->parts; }
+        [&](const auto& group) { return group.pattern->same_shape(*pattern); }
     );
     if (found != groups.end()
         && std::any_of(
@@ -350,13 +655,13 @@ router& router::add_pattern(std::string method, std::string path, handler handle
     {
         throw std::invalid_argument("duplicate route");
     }
-    if (regex && found != groups.end())
+    if (spec.regex && found != groups.end())
     {
         pattern = found->pattern;
     }
     auto adapted = detail::handler_access::make(std::make_shared<pattern_handler>(std::move(handle), pattern));
     streaming_ = streaming_ || detail::handler_access::get(adapted)->streams();
-    route entry{std::move(method), regex ? std::move(path) : std::string{}, std::move(adapted)};
+    route entry{std::move(method), std::move(adapted)};
     if (found != groups.end())
     {
         found->methods.push_back(std::move(entry));
@@ -365,8 +670,8 @@ router& router::add_pattern(std::string method, std::string path, handler handle
     {
         pattern_table::group group{std::move(pattern), {}, patterns_->next_order++};
         group.methods.push_back(std::move(entry));
-        auto pos =
-            regex ? groups.end() : std::upper_bound(groups.begin(), groups.end(), group, pattern_table::more_specific);
+        auto pos = uses_regex ? groups.end()
+                              : std::upper_bound(groups.begin(), groups.end(), group, pattern_table::more_specific);
         groups.insert(pos, std::move(group));
     }
     return *this;
@@ -378,31 +683,39 @@ std::span<const router::route> router::match_pattern(std::string_view path, [[ma
     {
         return {};
     }
-    for (const auto& [length, buckets] : patterns_->segments)
+    const auto match_segments = [path](const pattern_table::index& index) -> std::span<const route>
     {
-        if (path.size() <= length || path[length] != '/')
+        for (const auto& [length, buckets] : pattern_table::candidates(index, path.size() - 1))
         {
-            continue;
-        }
-        if (const auto it = buckets.find(path.substr(0, length)); it != buckets.end())
-        {
-            for (const auto& group : it->second)
+            if (path[length] != '/')
             {
-                if (group.pattern->matches_segments(path))
+                continue;
+            }
+            if (const auto it = buckets.find(path.substr(0, length)); it != buckets.end())
+            {
+                for (const auto& group : it->second)
                 {
-                    return group.methods;
+                    if (group.pattern->matches_segments(path.substr(length)))
+                    {
+                        return group.methods;
+                    }
                 }
             }
         }
+        return {};
+    };
+    if (const auto matches = match_segments(patterns_->segments); !matches.empty())
+    {
+        return matches;
+    }
+    if (const auto matches = match_segments(patterns_->wildcards); !matches.empty())
+    {
+        return matches;
     }
 #ifdef PACE_HAS_HTTP_REGEX
     const pattern_table::group* best = nullptr;
-    for (const auto& [length, buckets] : patterns_->expressions)
+    for (const auto& [length, buckets] : pattern_table::candidates(patterns_->expressions, path.size()))
     {
-        if (length > path.size())
-        {
-            continue;
-        }
         if (const auto it = buckets.find(path.substr(0, length)); it != buckets.end())
         {
             for (const auto& group : it->second)
@@ -411,7 +724,11 @@ std::span<const router::route> router::match_pattern(std::string_view path, [[ma
                 {
                     break;
                 }
-                if (detail::match_expression(group.pattern, path, bind))
+                const auto& rule = group.pattern;
+                const bool matches = rule->constrained ? (length < path.size() && path[length] == '/'
+                                                          && rule->matches_segments(path.substr(length)))
+                                                       : detail::match_expression(rule, path, bind);
+                if (matches)
                 {
                     best = &group;
                     break;

@@ -83,11 +83,12 @@ handler observe the same state. That state is shared across worker contexts, so 
 Router copies share their read-only route table and detach it on registration, so a server can copy its handler for
 each accepted connection without copying routes.
 
-The router deliberately matches exact, case-sensitive method and path pairs, answers 404 and 405 (with `Allow`)
-itself and falls back from HEAD to GET; `mount()` adds segment prefixes with longest-prefix selection. Routes are
-kept sorted by path, so a lookup is one binary search plus a scan of the methods on that path. There are no path
-parameters, middleware or URL normalization: applications that need them keep their own handler, which works with
-all three HTTP servers because they share the message and handler types.
+The router chooses a case-sensitive path before looking up its method. It answers 404 and 405 (with
+`Allow`) and falls back from HEAD to GET. A hash index groups methods by literal path, trading extra
+storage for direct lookups. Only a literal miss triggers pattern matching. Registration indexes fixed
+prefixes and compiles the remaining segments for parameters and terminal wildcards. Optional RE2 support covers
+inline parameter constraints and explicit regex routes. If no path matches, `mount()` chooses the longest matching segment prefix.
+All three HTTP servers use the same handler types and leave URL normalization to the application.
 
 ## Fewer listener declarations when control is unnecessary
 
