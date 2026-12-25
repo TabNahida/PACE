@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 1.3.3 — 2026-12-25
+
+**Upgrade note.** Rebuild HTTP consumers because the layouts of `request` and `router` changed.
 
 - Match named path segments with `/users/:id` and `/users/{id}` in the HTTP router, app and sites.
   Capture the rest of a path with `/files/*` and read it with `request::path_param("*")`.
@@ -9,11 +11,11 @@
   `--http_regex=y`. Literal, named and wildcard routes run before RE2 and need no extra dependency.
   Use `/users/{id:[0-9]{2,4}}` to constrain a named segment or
   `get_regex(prefix, pattern, suffix, fn)` to run RE2 only on the middle of a path.
-  Rebuild HTTP consumers because the layouts of `request` and `router` changed.
 - Prefer read-only request references for generic reference handlers and overloaded handlers.
   By-value and explicit rvalue handlers can still move the request body.
 - Avoid shared reference-count updates when multiple workers dispatch the same pattern
   to read-only buffered handlers. Saved requests retain their captures.
+- Keep construction of 404 and 405 responses out of the successful dispatch path.
 
 ## 1.3.2 — 2026-12-24
 
