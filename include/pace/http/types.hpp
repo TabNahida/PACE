@@ -24,30 +24,61 @@ namespace detail
 struct proxy_observation;
 struct path_binding;
 
-// Each nonempty handle owns one reference. The count lives in the binding,
-// keeping request down to one pointer even when a copy outlives its router.
+// A reference lives either in the binding itself (owned) or in the
+// server coroutine (borrowed). The request needs only one pointer.
+struct path_reference
+{
+    const path_binding* binding;
+    bool borrowed;
+};
+
 class path_match
 {
     struct release
     {
-        void operator()(const path_binding* binding) const noexcept;
+        static void drop(const path_binding* binding) noexcept;
+
+        void operator()(const path_reference* ref) const noexcept
+        {
+            if (!ref->borrowed)
+            {
+                drop(ref->binding);
+            }
+        }
     };
 
-    std::unique_ptr<const path_binding, release> ptr_;
+    std::unique_ptr<const path_reference, release> ptr_;
 
 public:
     path_match() noexcept = default;
     explicit path_match(std::unique_ptr<path_binding> binding) noexcept;
     path_match(const path_match& other) noexcept;
-    path_match(path_match&&) noexcept = default;
+
+    path_match(path_match&& other) noexcept
+        : ptr_(std::move(other.ptr_))
+    {
+        // A handler taking request or request&& may save it beyond the call.
+        if (ptr_ && ptr_->borrowed)
+        {
+            ptr_ = path_match(*this).ptr_;
+        }
+    }
     ~path_match() = default;
-    path_match& operator=(path_match&&) noexcept = default;
+
+    path_match& operator=(path_match&& other) noexcept
+    {
+        if (this != &other)
+        {
+            ptr_ = path_match(std::move(other)).ptr_;
+        }
+        return *this;
+    }
 
     path_match& operator=(const path_match& other) noexcept
     {
-        if (ptr_ != other.ptr_)
+        if (this != &other)
         {
-            *this = path_match(other);
+            ptr_ = path_match(other).ptr_;
         }
         return *this;
     }
@@ -59,8 +90,33 @@ public:
 
     const path_binding* operator->() const noexcept
     {
-        return ptr_.get();
+        return ptr_ ? ptr_->binding : nullptr;
     }
+
+    class scope
+    {
+        path_match& slot_;
+        const path_reference view_;
+
+    public:
+        scope(path_match& slot, const path_match& source) noexcept
+            : slot_(slot)
+            , view_{source.operator->(), true}
+        {
+            slot_.ptr_.reset(&view_);
+        }
+
+        scope(const scope&) = delete;
+        scope& operator=(const scope&) = delete;
+
+        ~scope()
+        {
+            if (slot_.ptr_.get() == &view_)
+            {
+                slot_.ptr_.reset();
+            }
+        }
+    };
 };
 } // namespace detail
 
@@ -134,7 +190,7 @@ struct request
     /// Internal request-local gateway instrumentation. Empty on ordinary requests.
     std::shared_ptr<detail::proxy_observation> observation{};
 
-    /// Matched server route metadata. Shared across copies without borrowing the router or request buffer.
+    /// Matched route metadata. A saved request keeps its captures independently of the router.
     detail::path_match matched_path{};
 
     /// Raw, undecoded segment, wildcard tail ("*") or named regular expression capture. Borrows from target.

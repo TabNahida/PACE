@@ -11,6 +11,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <coroutine>
 #include <cstdio>
 #include <filesystem>
 #include <limits>
@@ -2369,9 +2370,9 @@ TEST_CASE("HTTP handlers prefer a const request and preserve ownership for expli
             return response{.body = "read"};
         }
 
-        response operator()(request&&) const
+        response operator()(request&& req) const
         {
-            return response{.body = "moved"};
+            return response{.body = std::move(req).target};
         }
     };
 
@@ -2401,15 +2402,16 @@ TEST_CASE("HTTP handlers prefer a const request and preserve ownership for expli
 
     routes.post("/auto-value", [](auto req) { return response{.body = std::move(req.body)}; });
     routes.post("/value", [](request req) { return response{.body = std::move(req.body)}; });
-    routes.post("/rvalue", [](request&& req) { return response{.body = std::move(req.body)}; });
+    routes.post("/rvalue", [](request&& req) { return response{.body = std::move(req).body}; });
     for (const auto* path : {"/value", "/auto-value", "/rvalue"})
     {
         auto req = message("POST", path);
-        req.body.assign(1024 * 1024, 'a');
+        constexpr std::size_t body_size = 1U << 20;
+        req.body.assign(body_size, 'a');
         const auto* data = req.body.data();
         const auto reply = pace::run(routes(std::move(req)));
         CHECK(reply.body.data() == data);
-        CHECK(reply.body.size() == 1024 * 1024);
+        CHECK(reply.body.size() == body_size);
     }
 }
 
@@ -3283,6 +3285,7 @@ TEST_CASE("HTTP route parameters match whole segments, preserve methods and bind
         {
             co_await pace::yield();
             auto copy = req;
+            copy.target.reserve(128); // Force the copy out of the short-string buffer.
             require(copy.path_param("id") == copy.path_capture(1), "capture order");
             require(copy.path_param("other").empty() && copy.path_capture(2).empty(), "absent captures");
             co_return response{.body = std::string(copy.path_param("id"))};
@@ -3321,7 +3324,8 @@ TEST_CASE("HTTP route parameters match whole segments, preserve methods and bind
     CHECK(pace::run(original(message("DELETE", "/users/42"))).status == 405);
     CHECK(pace::run(routes(message("DELETE", "/users/42"))).status == 200);
     auto moved = std::move(routes);
-    routes.get("/again/:id", handle);
+    // Re-registering on the moved-from router is the behavior under test.
+    routes.get("/again/:id", handle); // NOLINT(bugprone-use-after-move)
     CHECK(pace::run(routes(message("GET", "/again/2"))).status == 200);
     CHECK_NOTHROW(moved.get("/v1/items:batchGet", handle));
     CHECK_NOTHROW(moved.get("/a*b/c:d", handle));
@@ -3448,12 +3452,137 @@ TEST_CASE("HTTP route captures survive handler and router destruction, copies an
         [req = moved, &result]
         {
             auto retained = req;
+            retained.target.reserve(128);
             result = retained.path_param("id");
         }
     );
     moved = {};
     worker.join();
     CHECK(result == "42");
+}
+
+TEST_CASE("HTTP server scopes a borrowed path to the running handler and retains escaping requests")
+{
+    using pace::http::detail::handler_access;
+    request copy;
+    request moved;
+    request by_value;
+    static_assert(sizeof(pace::http::detail::path_match) == sizeof(void*));
+    auto source = message("GET", "/u/42/a/b");
+    {
+        pace::http::router routes;
+        routes.get(
+            "/u/:id/*",
+            [&](const request& req) -> pace::task<response>
+            {
+                require(&req == &source, "server copied the request");
+                require(req.path_param("id") == "42", "missing borrowed parameter");
+                co_await pace::yield();
+                copy = req;
+                co_return response{.body = std::string(req.path_param("*"))};
+            }
+        );
+        routes.get(
+            "/move/:id",
+            [&](request&& req) -> pace::task<response>
+            {
+                co_await pace::yield();
+                moved = std::move(req);
+                co_return response{};
+            }
+        );
+        routes.get(
+            "/value/:id",
+            [&](request req)
+            {
+                by_value = std::move(req);
+                return response{};
+            }
+        );
+        const auto handle = pace::http::make_handler(std::move(routes));
+        auto work = handler_access::run(handle, source, true);
+        CHECK_FALSE(source.matched_path);
+        CHECK(pace::run(std::move(work)).body == "a/b");
+        CHECK_FALSE(source.matched_path);
+        auto first = message("GET", "/move/7");
+        auto second = message("GET", "/value/999999999999999999999");
+        CHECK(pace::run(handler_access::run(handle, first, true)).status == 200);
+        CHECK(pace::run(handler_access::run(handle, second, true)).status == 200);
+        CHECK_FALSE(first.matched_path);
+        CHECK_FALSE(second.matched_path);
+    }
+    source = {};
+    CHECK(copy.path_param("id") == "42");
+    CHECK(copy.path_param("*") == "a/b");
+    CHECK(moved.path_param("id") == "7");
+    CHECK(by_value.path_param("id") == "999999999999999999999");
+}
+
+TEST_CASE("HTTP borrowed path cleanup covers exceptions and abandoned tasks")
+{
+    using pace::http::detail::handler_access;
+    pace::http::router routes;
+    routes.get("/error/:id", [](const request&) -> response { throw std::runtime_error("failure"); });
+    routes.get(
+        "/pause/:id",
+        [](const request&) -> pace::task<response>
+        {
+            co_await std::suspend_always{};
+            co_return response{};
+        }
+    );
+    const auto handle = pace::http::make_handler(std::move(routes));
+    auto req = message("GET", "/error/1");
+    CHECK_THROWS_AS(pace::run(handler_access::run(handle, req, true)), std::runtime_error);
+    CHECK_FALSE(req.matched_path);
+    req.target = "/pause/2";
+    {
+        const auto unused = handler_access::run(handle, req, true);
+        CHECK_FALSE(req.matched_path);
+    }
+    auto suspended = handler_access::run(handle, req, true).release();
+    suspended.resume();
+    CHECK_FALSE(suspended.done());
+    CHECK(req.path_param("id") == "2");
+    suspended.destroy();
+    CHECK_FALSE(req.matched_path);
+}
+
+TEST_CASE("HTTP workers can retain distinct requests matched by one shared rule")
+{
+    std::array<request, 4> saved;
+    {
+        pace::http::router routes;
+        routes.get(
+            "/worker/:id",
+            [&](const request& req)
+            {
+                const auto index = static_cast<std::size_t>(req.target.back() - '0');
+                saved.at(index) = req;
+                return response{};
+            }
+        );
+        const auto handle = pace::http::make_handler(std::move(routes));
+        std::array<std::thread, 4> workers;
+        for (std::size_t i = 0; i < workers.size(); ++i)
+        {
+            workers[i] = std::thread(
+                [&, i]
+                {
+                    auto req = message("GET", "/worker/" + std::to_string(i));
+                    (void)pace::run(pace::http::detail::handler_access::run(handle, req, true));
+                }
+            );
+        }
+        for (auto& worker : workers)
+        {
+            worker.join();
+        }
+    }
+    for (std::size_t i = 0; i < saved.size(); ++i)
+    {
+        CHECK(saved[i].path_param("id") == std::to_string(i));
+    }
 }
 
 TEST_CASE("HTTP route parameters reach a streamed handler through a virtual host")
@@ -3579,6 +3708,28 @@ TEST_CASE("HTTP inline constraints share regex fallback order with explicit rege
     CHECK(pace::run(routes(message("GET", "/c/a"))).status == 202);
 }
 
+TEST_CASE("HTTP server retains named RE2 captures independently of the selected rule")
+{
+    request saved;
+    {
+        pace::http::router routes;
+        routes.get_regex(
+            "/r/([a-z]+)-(?P<identifier_longer_than_sso>[0-9]+)",
+            [&](const request& req)
+            {
+                saved = req;
+                return response{};
+            }
+        );
+        const auto handle = pace::http::make_handler(std::move(routes));
+        auto req = message("GET", "/r/abc-123?x");
+        CHECK(pace::run(pace::http::detail::handler_access::run(handle, req, true)).status == 200);
+    }
+    CHECK(saved.path_capture(1) == "abc");
+    CHECK(saved.path_param("").empty());
+    CHECK(saved.path_param("identifier_longer_than_sso") == "123");
+}
+
 TEST_CASE("HTTP regex captures stay request-local after copying and replacing a saved request")
 {
     request first;
@@ -3614,7 +3765,7 @@ TEST_CASE("HTTP regex middle matches literal ends and binds captures to the copi
             return response{.body = std::string(req.path_param("id"))};
         };
         const auto ok = [] { return response{}; };
-        const auto pattern = R"(^(?P<id>[0-9]+)$)";
+        constexpr std::string_view pattern = R"(^(?P<id>[0-9]+)$)";
         CHECK_THROWS_AS(routes.get_regex("relative", pattern, ".txt", ok), std::invalid_argument);
         CHECK_THROWS_AS(routes.get_regex("/u/", pattern, "?x", ok), std::invalid_argument);
         CHECK_THROWS_AS(routes.get_regex("/u/", "(", ".txt", ok), std::invalid_argument);
@@ -3683,9 +3834,10 @@ TEST_CASE("HTTP regex routes use explicit full matches after literal and paramet
     routes.add_regex(
         "PUT",
         R"(^/v([12])/items/(?P<id>[0-9]+)$)",
-        [](request req)
+        [](const request& req)
         {
-            const auto copy = req;
+            auto copy = req;
+            copy.target.reserve(128);
             return response{.body = std::string(copy.path_param("id"))};
         }
     );

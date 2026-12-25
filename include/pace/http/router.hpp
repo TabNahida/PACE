@@ -40,9 +40,17 @@ public:
     /// implementation and `incoming` alive until the returned task completes, so the task may refer to both.
     virtual task<response> call(request& incoming, bool borrowed) const = 0;
 
+    // A server keeps the matched route alive across suspension. Adapters
+    // that forward or store the request take ownership before dispatch.
+    virtual task<response> call_matched(request& incoming, const path_match& match) const
+    {
+        incoming.matched_path = match;
+        return call(incoming, true);
+    }
+
     // Used inside a running server handler task that has already checked cancellation. It can start the
     // application task directly because dispatch owns both the implementation and the request across suspension.
-    task<response> (*start_async)(const handler_base&, request&&) = nullptr;
+    task<response> (*start_async)(const handler_base&, request&) = nullptr;
 
     /// The streaming function to run after the head of `incoming`, or null to buffer the request.
     [[nodiscard]] virtual const streaming_function* stream_for(const request&) const
@@ -105,7 +113,7 @@ struct handler_access
     }
 
     template <class Function, class... Args>
-    static auto call(Function& function, request&& incoming, Args&... args)
+    static auto call(Function& function, request& incoming, Args&... args)
     {
         if constexpr (reads_request<Function, Args...>())
         {
@@ -139,42 +147,63 @@ struct handler_access
 // and its exceptions stay inside the returned task.
 inline task<response> invoke_buffered(
     std::shared_ptr<const handler_base> owner,
-    response (*call)(const handler_base&, request&&),
+    response (*call)(const handler_base&, request&),
     request incoming
 )
 {
-    co_return call(*owner, std::move(incoming));
+    co_return call(*owner, incoming);
 }
 
 /// Runs a buffered callable returning `task<response>`; `owner` keeps the callable alive until the task completes.
 inline task<response> invoke_buffered(
     std::shared_ptr<const handler_base> owner,
-    task<response> (*call)(const handler_base&, request&&),
+    task<response> (*call)(const handler_base&, request&),
     request incoming
 )
 {
-    co_return co_await call(*owner, std::move(incoming));
+    co_return co_await call(*owner, incoming);
 }
 
 /// invoke_buffered for a caller that keeps `self` and `incoming` alive until the task completes: a server running
 /// its own handler. The frame refers to both instead of owning them.
 inline task<response> invoke_borrowed(
     const handler_base& self,
-    response (*call)(const handler_base&, request&&),
+    response (*call)(const handler_base&, request&),
     request& incoming
 )
 {
-    co_return call(self, std::move(incoming));
+    co_return call(self, incoming);
 }
 
 /// invoke_borrowed for a callable returning `task<response>`.
 inline task<response> invoke_borrowed(
     const handler_base& self,
-    task<response> (*call)(const handler_base&, request&&),
+    task<response> (*call)(const handler_base&, request&),
     request& incoming
 )
 {
-    co_return co_await call(self, std::move(incoming));
+    co_return co_await call(self, incoming);
+}
+
+// Install the borrowed binding only while the application is running. The
+// guard also clears it on exception or destruction of a suspended coroutine.
+template <class Result>
+task<response> invoke_matched(
+    const handler_base& self,
+    Result (*call)(const handler_base&, request&),
+    request& incoming,
+    const path_match& match
+)
+{
+    const path_match::scope binding(incoming.matched_path, match);
+    if constexpr (std::is_same_v<Result, response>)
+    {
+        co_return call(self, incoming);
+    }
+    else
+    {
+        co_return co_await call(self, incoming);
+    }
 }
 
 /// A task that returns `outgoing`.
@@ -184,7 +213,7 @@ inline task<response> immediate_response(response outgoing)
 }
 
 /// A task that throws because the handler is empty.
-inline task<response> empty_handler(request)
+inline task<response> empty_handler()
 {
     throw std::logic_error("empty HTTP handler");
     co_return response{};
@@ -281,7 +310,7 @@ task<void> invoke_shared_stream(
     body_writer& writer
 )
 {
-    co_await handler_access::call(*function, std::move(incoming), reader, writer);
+    co_await handler_access::call(*function, incoming, reader, writer);
 }
 
 /// A service that adapts itself to a handler, such as gateway::reverse_proxy with its upgrade paths.
@@ -333,7 +362,7 @@ consteval bool check_handler()
     }
     else if constexpr (buffered_callable<owned>)
     {
-        using result = decltype(handler_access::call(std::declval<owned&>(), std::declval<request>()));
+        using result = decltype(handler_access::call(std::declval<owned&>(), std::declval<request&>()));
         constexpr bool returns_response = std::is_same_v<result, response> || std::is_same_v<result, task<response>>;
         static_assert(
             returns_response,
@@ -371,7 +400,7 @@ consteval bool adaptable_handler()
     }
     else
     {
-        using result = decltype(handler_access::call(std::declval<owned&>(), std::declval<request>()));
+        using result = decltype(handler_access::call(std::declval<owned&>(), std::declval<request&>()));
         return std::is_same_v<result, response> || std::is_same_v<result, task<response>>;
     }
 }
@@ -384,7 +413,7 @@ public:
     explicit buffered_handler(Function function)
         : function_(std::move(function))
     {
-        if constexpr (std::is_same_v<decltype(invoke(*this, std::declval<request&&>())), task<response>>)
+        if constexpr (std::is_same_v<decltype(invoke(*this, std::declval<request&>())), task<response>>)
         {
             start_async = &buffered_handler::invoke;
         }
@@ -400,10 +429,15 @@ public:
         return invoke_buffered(shared_from_this(), &buffered_handler::invoke, std::move(incoming));
     }
 
-private:
-    static auto invoke(const handler_base& self, request&& incoming)
+    task<response> call_matched(request& incoming, const path_match& match) const override
     {
-        return handler_access::call(static_cast<const buffered_handler&>(self).function_, std::move(incoming));
+        return invoke_matched(*this, &buffered_handler::invoke, incoming, match);
+    }
+
+private:
+    static auto invoke(const handler_base& self, request& incoming)
+    {
+        return handler_access::call(static_cast<const buffered_handler&>(self).function_, incoming);
     }
 
     mutable Function function_;
@@ -465,7 +499,7 @@ public:
     /// Runs the handler on a complete request. Exceptions are stored in the task.
     task<response> operator()(request incoming) const
     {
-        return impl_ ? impl_->call(incoming, false) : detail::empty_handler(std::move(incoming));
+        return impl_ ? impl_->call(incoming, false) : detail::empty_handler();
     }
 
     /// Whether the handler holds a callable.
@@ -695,15 +729,15 @@ public:
 #ifdef PACE_HAS_HTTP_REGEX
     /// Compile an RE2 expression once and match it against the entire path without the query.
     template <class Function>
-    router& add_regex(std::string method, std::string pattern, Function&& function)
+    router& add_regex(std::string method, std::string_view pattern, Function&& function)
     {
         return add_regex(std::move(method), {}, pattern, {}, std::forward<Function>(function));
     }
 
     template <class Function>
-    router& get_regex(std::string pattern, Function&& function)
+    router& get_regex(std::string_view pattern, Function&& function)
     {
-        return add_regex("GET", std::move(pattern), std::forward<Function>(function));
+        return add_regex("GET", pattern, std::forward<Function>(function));
     }
 
     /// Match the literal ends first. Only the remaining bytes are input to RE2.
@@ -894,29 +928,10 @@ private:
         {
             return detail::handler_access::run(*selected, incoming, borrowed);
         }
-        if (methods.empty())
-        {
-            return detail::immediate_response({.status = 404, .body = "Not Found\n"});
-        }
-        const bool has_head =
-            std::any_of(methods.begin(), methods.end(), [](const route& entry) { return entry.method == "HEAD"; });
-        std::string allow;
-        for (const auto& entry : methods)
-        {
-            if (!allow.empty())
-            {
-                allow += ", ";
-            }
-            allow += entry.method;
-            if (entry.method == "GET" && !has_head)
-            {
-                allow += ", HEAD";
-            }
-        }
-        return detail::immediate_response(
-            {.status = 405, .body = "Method Not Allowed\n", .headers = {{"Allow", std::move(allow)}}}
-        );
+        return unmatched(methods);
     }
+
+    static task<response> unmatched(std::span<const route> methods);
 };
 
 namespace detail
@@ -963,7 +978,7 @@ inline const handler_base* handler_access::get(const handler& handle) noexcept
 
 inline task<response> handler_access::run(const handler& handle, request& incoming, bool borrowed)
 {
-    return handle.impl_ ? handle.impl_->call(incoming, borrowed) : empty_handler(std::move(incoming));
+    return handle.impl_ ? handle.impl_->call(incoming, borrowed) : empty_handler();
 }
 
 inline handler handler_access::make(std::shared_ptr<const handler_base> implementation) noexcept

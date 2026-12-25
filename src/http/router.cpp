@@ -35,6 +35,32 @@ host_pattern host_pattern::parse(std::string_view pattern)
     return {std::move(parsed.name), parsed.port, wildcard};
 }
 
+task<response> router::unmatched(std::span<const route> methods)
+{
+    if (methods.empty())
+    {
+        return detail::immediate_response({.status = 404, .body = "Not Found\n"});
+    }
+    const bool has_head =
+        std::any_of(methods.begin(), methods.end(), [](const route& entry) { return entry.method == "HEAD"; });
+    std::string allow;
+    for (const auto& entry : methods)
+    {
+        if (!allow.empty())
+        {
+            allow += ", ";
+        }
+        allow += entry.method;
+        if (entry.method == "GET" && !has_head)
+        {
+            allow += ", HEAD";
+        }
+    }
+    return detail::immediate_response(
+        {.status = 405, .body = "Method Not Allowed\n", .headers = {{"Allow", std::move(allow)}}}
+    );
+}
+
 router& router::host(std::string_view pattern, router routes)
 {
     if (routes.hosts_)

@@ -12,6 +12,8 @@
   Rebuild HTTP consumers because the layouts of `request` and `router` changed.
 - Prefer read-only request references for generic reference handlers and overloaded handlers.
   By-value and explicit rvalue handlers can still move the request body.
+- Avoid shared reference-count updates when multiple workers dispatch the same pattern
+  to read-only buffered handlers. Saved requests retain their captures.
 
 ## 1.3.2 — 2026-12-24
 

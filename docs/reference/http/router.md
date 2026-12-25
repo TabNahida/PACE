@@ -139,6 +139,10 @@ Index zero gives the matched path. Missing or unmatched captures give an empty v
 views before changing or moving `req.target`. A saved copy of the request retains its captures
 after the router is destroyed. Obtain fresh views from the copy. The query is excluded and `%2F` stays encoded.
 
+For buffered server handlers, read-only requests borrow the matched segment or wildcard rule
+until the handler completes, including across suspension. Copying or moving the request out
+retains the rule. Explicit RE2 group names and offsets belong to the individual request.
+
 **Matching.** The request target's query (from the first `?`) is ignored for matching, but the handler receives
 the target unchanged. Methods and paths compare case-sensitively and byte for byte; percent escapes are not
 decoded, so `/%68ello` does not match `/hello`. For a request:

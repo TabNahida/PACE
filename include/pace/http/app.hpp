@@ -197,16 +197,16 @@ public:
 #ifdef PACE_HAS_HTTP_REGEX
     /// Register a method and a full-path RE2 pattern.
     template <class Function>
-    site& route_regex(std::string method, std::string pattern, Function&& function)
+    site& route_regex(std::string method, std::string_view pattern, Function&& function)
     {
-        routes_.add_regex(std::move(method), std::move(pattern), std::forward<Function>(function));
+        routes_.add_regex(std::move(method), pattern, std::forward<Function>(function));
         return *this;
     }
 
     template <class Function>
-    site& get_regex(std::string pattern, Function&& function)
+    site& get_regex(std::string_view pattern, Function&& function)
     {
-        return route_regex("GET", std::move(pattern), std::forward<Function>(function));
+        return route_regex("GET", pattern, std::forward<Function>(function));
     }
 
     /// Match the literal ends first. Only the remaining bytes are input to RE2.
@@ -336,16 +336,16 @@ public:
 #ifdef PACE_HAS_HTTP_REGEX
     /// Register a method and a full-path RE2 pattern.
     template <class Function>
-    app& route_regex(std::string method, std::string pattern, Function&& function)
+    app& route_regex(std::string method, std::string_view pattern, Function&& function)
     {
-        default_site_->route_regex(std::move(method), std::move(pattern), std::forward<Function>(function));
+        default_site_->route_regex(std::move(method), pattern, std::forward<Function>(function));
         return *this;
     }
 
     template <class Function>
-    app& get_regex(std::string pattern, Function&& function)
+    app& get_regex(std::string_view pattern, Function&& function)
     {
-        return route_regex("GET", std::move(pattern), std::forward<Function>(function));
+        return route_regex("GET", pattern, std::forward<Function>(function));
     }
 
     /// Match the literal ends first. Only the remaining bytes are input to RE2.

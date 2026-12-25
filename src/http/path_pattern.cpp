@@ -364,8 +364,19 @@ struct path_pattern
 // or moving a short target never leaves captures pointing into another request's inline buffer.
 struct path_binding
 {
+    const path_reference owned{this, false};
     std::shared_ptr<const path_pattern> pattern;
-    std::vector<std::pair<std::size_t, std::size_t>> captures;
+
+    // Explicit RE2 captures are request-local. Keep their names alongside
+    // offsets so the compiled expression needs no per-request strong reference.
+    struct capture
+    {
+        std::size_t offset;
+        std::size_t length;
+        std::string name{};
+    };
+
+    std::vector<capture> captures;
     mutable std::atomic<std::size_t> refs{1};
 
     explicit path_binding(std::shared_ptr<const path_pattern> rule)
@@ -375,20 +386,20 @@ struct path_binding
 };
 
 path_match::path_match(std::unique_ptr<path_binding> binding) noexcept
-    : ptr_(binding.release())
+    : ptr_(binding ? &binding.release()->owned : nullptr)
 {
 }
 
 path_match::path_match(const path_match& other) noexcept
-    : ptr_(other.ptr_.get())
+    : ptr_(other ? &other->owned : nullptr)
 {
     if (ptr_)
     {
-        ptr_->refs.fetch_add(1, std::memory_order_relaxed);
+        ptr_->binding->refs.fetch_add(1, std::memory_order_relaxed);
     }
 }
 
-void path_match::release::operator()(const path_binding* binding) const noexcept
+void path_match::release::drop(const path_binding* binding) noexcept
 {
     if (binding->refs.fetch_sub(1, std::memory_order_acq_rel) == 1)
     {
@@ -425,13 +436,17 @@ static bool match_expression(const std::shared_ptr<const path_pattern>& pattern,
     {
         return false;
     }
-    auto binding = std::make_unique<path_binding>(pattern);
+    auto binding = std::make_unique<path_binding>(nullptr);
     binding->captures.reserve(static_cast<std::size_t>(count - 1));
     for (int i = 1; i < count; ++i)
     {
         const auto value = groups[i];
         const auto offset = value.empty() ? 0 : static_cast<std::size_t>(value.data() - origin);
-        binding->captures.emplace_back(offset, value.size());
+        binding->captures.push_back({offset, value.size()});
+    }
+    for (const auto& [name, index] : pattern->names)
+    {
+        binding->captures[index - 1].name = name;
     }
     bind->matched_path = path_match(std::move(binding));
     return true;
@@ -457,8 +472,8 @@ std::string_view request::path_capture(std::size_t index) const
         {
             return {};
         }
-        const auto [offset, length] = groups[index - 1];
-        return offset <= path.size() ? path.substr(offset, length) : std::string_view{};
+        const auto& group = groups[index - 1];
+        return group.offset <= path.size() ? path.substr(group.offset, group.length) : std::string_view{};
     }
     const auto& pattern = *matched_path->pattern;
     if (index > pattern.names.size() || path.size() <= pattern.prefix.size())
@@ -487,16 +502,27 @@ std::string_view request::path_capture(std::size_t index) const
 
 std::string_view request::path_param(std::string_view name) const
 {
-    if (matched_path)
+    if (!matched_path || name.empty())
     {
-        std::size_t ordinal = 0;
-        for (const auto& [key, position] : matched_path->pattern->names)
+        return {};
+    }
+    if (const auto& groups = matched_path->captures; !groups.empty())
+    {
+        for (std::size_t i = 0; i < groups.size(); ++i)
         {
-            ++ordinal;
-            if (key == name)
+            if (groups[i].name == name)
             {
-                return path_capture(matched_path->captures.empty() ? ordinal : position);
+                return path_capture(i + 1);
             }
+        }
+        return {};
+    }
+    const auto& names = matched_path->pattern->names;
+    for (std::size_t i = 0; i < names.size(); ++i)
+    {
+        if (names[i].first == name)
+        {
+            return path_capture(i + 1);
         }
     }
     return {};
@@ -546,6 +572,20 @@ public:
 
     task<response> call(request& incoming, bool borrowed) const override
     {
+#ifdef PACE_HAS_HTTP_REGEX
+        // match_expression already stored the selected groups on the request.
+        if (binding_->pattern->expression && binding_->pattern->expression->NumberOfCapturingGroups() != 0)
+        {
+            return detail::handler_access::run(inner_, incoming, borrowed);
+        }
+#endif
+        if (borrowed && !incoming.matched_path)
+        {
+            if (const auto* impl = detail::handler_access::get(inner_))
+            {
+                return impl->call_matched(incoming, binding_);
+            }
+        }
         if (!incoming.matched_path || incoming.matched_path->pattern != binding_->pattern)
         {
             incoming.matched_path = binding_;

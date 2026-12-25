@@ -383,7 +383,7 @@ TEST_CASE("http::app binds route parameters on persistent and multiplexed reques
     );
     site.get("/users/{id}", [](const h::request& req) { return h::text(std::string(req.path_param("id"))); });
 #ifdef PACE_HAS_HTTP_REGEX
-    app.get_regex("/items/([0-9]+)", [](h::request req) { return h::text(std::string(req.path_capture(1))); });
+    app.get_regex("/items/([0-9]+)", [](const h::request& req) { return h::text(std::string(req.path_capture(1))); });
     app.get_regex(
         "/part/",
         "(\\d+)",
