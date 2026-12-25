@@ -63,6 +63,7 @@ public:
             ptr_ = path_match(*this).ptr_;
         }
     }
+
     ~path_match() = default;
 
     path_match& operator=(path_match&& other) noexcept
