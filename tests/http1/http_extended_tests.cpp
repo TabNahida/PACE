@@ -2378,19 +2378,20 @@ TEST_CASE("HTTP handlers prefer a const request and preserve ownership for expli
 
     pace::http::router routes;
     routes.get("/either", overloaded{});
-    routes.get(
-        "/generic",
-        [](auto&& req)
-        {
-            static_assert(std::is_same_v<decltype(req), const request&>);
-            return response{.body = req.target};
-        }
-    );
+    // MSVC can instantiate a discarded specialization while probing the value
+    // signature. Check the adapter's decision and the type actually delivered.
+    auto generic = [](auto&& req)
+    {
+        require(std::is_same_v<decltype(req), const request&>, "generic handler received a mutable request");
+        return response{.body = req.target};
+    };
+    static_assert(pace::http::detail::handler_access::reads_request<decltype(generic)>());
+    routes.get("/generic", generic);
     routes.get(
         "/stream",
         [](auto&& req, pace::http::body_reader&, pace::http::body_writer& writer) -> pace::task<void>
         {
-            static_assert(std::is_same_v<decltype(req), const request&>);
+            require(std::is_same_v<decltype(req), const request&>, "stream handler received a mutable request");
             co_await pace::yield();
             co_await writer.start({}, req.target.size());
             co_await writer.write(req.target);
