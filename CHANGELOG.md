@@ -3,7 +3,8 @@
 ## 1.3.4 — 2026-12-26
 
 **Upgrade note.** Rebuild HTTP and gateway consumers because the layouts of `router`, `request`,
-`upstream_route` and `request_outcome` changed.
+`upstream_route` and `request_outcome` changed. If an observer unpacks `request_outcome` with a
+four-element structured binding, switch to named fields such as `outcome.status` and `outcome.cache_hit`.
 
 - Enable [dynamic updates](docs/reference/http/router.md#router_options) with `http::router routes({.dynamic = true})`.
   Static routers remain the default. Change individual registrations, apply a batch or publish a complete table.

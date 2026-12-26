@@ -652,15 +652,19 @@ template <class Client>
 task<void> check_multiplexed_cache(Client& client, g::reverse_proxy& proxy)
 {
     http::request req{.method = "GET", .target = "/cached"};
-    require((co_await client.request(req)).body == "shared", "streamed miss");
-    require((co_await client.request(req)).body == "shared", "multiplexed hit");
+    const http::response miss = co_await client.request(req);
+    require(miss.body == "shared", "streamed miss");
+    const http::response hit = co_await client.request(req);
+    require(hit.body == "shared", "multiplexed hit");
     const auto stats = proxy.cache_statistics();
     require(stats.hits == 1 && stats.misses == 1 && stats.entries == 1, "one lookup per multiplexed GET");
     req.body = "data";
-    require((co_await client.request(req)).body == "data", "do not serve a hit to a GET carrying DATA");
+    const http::response data = co_await client.request(req);
+    require(data.body == "data", "do not serve a hit to a GET carrying DATA");
     req.body.clear();
     req.trailers.push_back({"x-end", "trailer"});
-    require((co_await client.request(req)).body == "trailer", "do not serve a hit to a GET carrying trailers");
+    const http::response trailers = co_await client.request(req);
+    require(trailers.body == "trailer", "do not serve a hit to a GET carrying trailers");
     require(proxy.cache_statistics().hits == 1 && proxy.cache_statistics().misses == 1, "body or trailers looked up");
 }
 

@@ -169,11 +169,14 @@ task<void> exercise_live_streams(Client& client, h::router live, task_group& gro
             r.get("/items/:id", [] { return h::text("replacement"); });
         }
     );
-    require((co_await client.request(get("/items/new"))).body == "replacement", "new stream uses new handler");
+    const h::response replacement = co_await client.request(get("/items/new"));
+    require(replacement.body == "replacement", "new stream uses new handler");
     (void)release.try_send(true);
-    require((co_await std::move(first)).body == "old", "suspended stream kept its handler and captures");
+    const h::response original = co_await std::move(first);
+    require(original.body == "old", "suspended stream kept its handler and captures");
     live.publish({});
-    require((co_await client.request(get("/items/new"))).status == 404, "empty table on same connection");
+    const h::response missing = co_await client.request(get("/items/new"));
+    require(missing.status == 404, "empty table on same connection");
 }
 #endif
 

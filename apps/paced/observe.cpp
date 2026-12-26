@@ -410,20 +410,19 @@ struct observation final : pace::gateway::request_observer
 
     void finish(pace::gateway::request_outcome outcome) noexcept override
     {
-        const auto [status, reused, cache_hit, aborted] = outcome;
-        row.status = status;
+        row.status = outcome.status;
         row.duration = duration_cast<microseconds>(steady_clock::now() - start).count();
-        site.requests.finish(row.status, row.duration, false, cache_hit, aborted);
+        site.requests.finish(row.status, row.duration, false, outcome.cache_hit, outcome.aborted);
         if (upstream)
         {
-            upstream->finish(row.status, row.duration, reused, false, aborted);
+            upstream->finish(row.status, row.duration, outcome.reused, false, outcome.aborted);
         }
         if (log)
         {
             row.timestamp = duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
-            row.aborted = aborted;
-            row.reused = reused;
-            row.hit = cache_hit;
+            row.aborted = outcome.aborted;
+            row.reused = outcome.reused;
+            row.hit = outcome.cache_hit;
             log->submit(std::move(row));
         }
     }
