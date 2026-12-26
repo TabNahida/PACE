@@ -3253,6 +3253,313 @@ TEST_CASE("HTTP/1 responses carry one Content-Type and a Date")
     );
 }
 
+TEST_CASE("Router copies detach by default and share updates only when configured")
+{
+    using namespace pace::http;
+    const auto ok = [] { return text("ok"); };
+    router plain;
+    plain.get("/", ok);
+    auto copy = plain;
+    auto bound = make_handler(plain);
+    plain.remove("GET", "/");
+    CHECK(pace::run(plain(message())).status == 404);
+    CHECK(pace::run(copy(message())).body == "ok");
+    CHECK(pace::run(bound(message())).body == "ok");
+
+    router dynamic({.dynamic = true});
+    auto peer = dynamic;
+    auto server = make_handler(dynamic);
+    dynamic.get("/", [value = std::make_unique<std::string>("shared")] { return text(*value); }).post("/", ok);
+    CHECK(pace::run(peer(message())).body == "shared");
+    CHECK(pace::run(server(message("POST"))).body == "ok");
+    auto pending = peer(message());
+    auto frozen = peer.snapshot();
+    CHECK_THROWS_AS(peer.get("/", ok), std::invalid_argument);
+    CHECK(peer.remove("GET", "/"));
+    CHECK_FALSE(peer.remove("GET", "/"));
+    CHECK(pace::run(dynamic(message())).status == 405);
+    CHECK(pace::run(server(message())).status == 405);
+    CHECK(pace::run(std::move(pending)).body == "shared");
+    CHECK(pace::run(frozen(message())).body == "shared");
+    CHECK_THROWS_AS(dynamic.update([&](router&) { peer.remove("POST", "/"); }), std::logic_error);
+    CHECK(pace::run(server(message("POST"))).body == "ok");
+
+    // Whole-table publication copies the source's contents, preserving the destination's mode.
+    plain.publish(dynamic);
+    dynamic.publish(copy);
+    CHECK(pace::run(plain(message())).status == 405);
+    CHECK(pace::run(peer(message())).body == "ok");
+    CHECK(peer.remove("GET", "/"));
+    CHECK(pace::run(server(message())).status == 404);
+    CHECK(pace::run(copy(message())).body == "ok");
+    auto isolated = plain;
+    plain.update([](router& r) { r.remove("POST", "/"); });
+    CHECK(pace::run(isolated(message("POST"))).status == 200);
+    CHECK(pace::run(plain(message("POST"))).status == 404);
+}
+
+TEST_CASE("Dynamic router publishes direct pattern, mount and host changes to a bound handler")
+{
+    using namespace pace::http;
+    router routes({.dynamic = true});
+    auto bound = make_handler(routes);
+    auto fetch = [&](std::string target) { return pace::run(bound(message("GET", std::move(target)))); };
+    routes.mount("/a", [] { return text("mount"); });
+    routes.get("/a/*", [] { return text("tail"); });
+    routes.get("/a/:id", [](const request& req) { return text(std::string(req.path_param("id"))); });
+    CHECK(fetch("/a/42").body == "42");
+    CHECK(routes.remove("GET", "/a/{name}"));
+    CHECK(fetch("/a/42").body == "tail");
+    CHECK(routes.remove("GET", "/a/*"));
+    CHECK(fetch("/a/42").body == "mount");
+    CHECK(routes.unmount("/a/"));
+    CHECK(fetch("/a/42").status == 404);
+    router site({.dynamic = true});
+    routes.host("localhost", site);
+    site.get("/", [] { return text("site"); });
+    CHECK(fetch("/").body == "site");
+    CHECK(routes.remove_host("LOCALHOST"));
+    CHECK(fetch("/").status == 404);
+#ifdef PACE_HAS_HTTP_REGEX
+    routes.get_regex("/r/", "[0-9]+", ".png", [] { return text("regex"); });
+    CHECK(fetch("/r/42.png").body == "regex");
+    CHECK(routes.remove_regex("GET", "/r/", "[0-9]+", ".png"));
+    CHECK_FALSE(routes.remove_regex("GET", "/r/", "[0-9]+", ".png"));
+    CHECK(fetch("/r/42.png").status == 404);
+#endif
+}
+
+TEST_CASE("Dynamic router publishes edits together and preserves detached snapshots")
+{
+    using namespace pace::http;
+    router live({.dynamic = true});
+    const auto handle = make_handler(live);
+    const auto reply = [](unsigned status) { return [status] { return response{.status = status}; }; };
+    live.update(
+        [&](router& routes)
+        {
+            routes.get("/files/a", reply(201)).post("/files/a", reply(202));
+            routes.get("/files/:id", reply(203)).get("/files/*", reply(204));
+            routes.mount("/files/", reply(205));
+            router site;
+            site.get("/", reply(206));
+            routes.host("EXAMPLE.com", std::move(site));
+        }
+    );
+    auto frozen = live.snapshot();
+    CHECK_THROWS_AS(live.update([&](router&) { live.publish({}); }), std::logic_error);
+    auto pending = handle(message("GET", "/files/a"));
+    const auto status = [&](std::string method)
+    { return pace::run(handle(message(std::move(method), "/files/a"))).status; };
+    live.update(
+        [](router& routes)
+        {
+            require(!routes.remove("HEAD", "/files/a"), "implicit HEAD is not a registration");
+            require(routes.remove("GET", "/files/a"), "remove GET");
+        }
+    );
+    CHECK(status("GET") == 405);
+    CHECK(status("POST") == 202);
+    CHECK(pace::run(std::move(pending)).status == 201);
+    CHECK(pace::run(frozen(message("GET", "/files/a"))).status == 201);
+    CHECK_THROWS_AS(
+        live.update(
+            [&](router& routes)
+            {
+                routes.remove("POST", "/files/a");
+                routes.get("/files/{other}", reply(207));
+            }
+        ),
+        std::invalid_argument
+    );
+    CHECK(status("POST") == 202);
+    live.update([](router& r) { r.remove("POST", "/files/a"); });
+    CHECK(status("GET") == 203);
+    live.update([](router& r) { require(r.remove("GET", "/files/{name}"), "remove by shape"); });
+    CHECK(status("GET") == 204);
+    live.update([](router& r) { r.remove("GET", "/files/*"); });
+    CHECK(status("GET") == 205);
+    live.update(
+        [](router& r)
+        {
+            require(r.unmount("/files///") && !r.unmount("/files"), "remove mount");
+            require(r.remove_host("example.com") && !r.remove_host("example.com"), "remove host");
+        }
+    );
+    CHECK(status("GET") == 404);
+    live.publish(frozen);
+    CHECK(status("HEAD") == 201);
+#ifdef PACE_HAS_HTTP_REGEX
+    router expressions;
+    expressions.get_regex("/v/", "[0-9]+", ".txt", reply(207));
+    expressions.get("/v/{id:[0-9]+}", reply(208));
+    live.publish(expressions);
+    live.update(
+        [](router& r)
+        {
+            require(r.remove_regex("GET", "/v/", "[0-9]+", ".txt"), "remove explicit regex");
+            require(r.remove("GET", "/v/{id:[0-9]+}"), "remove constraint");
+        }
+    );
+    CHECK(pace::run(handle(message("GET", "/v/12.txt"))).status == 404);
+    CHECK(pace::run(handle(message("GET", "/v/12"))).status == 404);
+    CHECK(pace::run(expressions(message("GET", "/v/12.txt"))).status == 207);
+#endif
+}
+
+TEST_CASE("Dynamic router pins buffered headers through replacement and releases cancelled handlers")
+{
+    using namespace pace::http;
+    router live({.dynamic = true});
+    const auto handle = make_handler(live);
+    auto owner = std::make_shared<std::string>("old");
+    std::weak_ptr<std::string> retained = owner;
+    live.update(
+        [&](router& r)
+        {
+            r.post(
+                "/item/:id",
+                [owner](const request& req) -> pace::task<response>
+                {
+                    co_await pace::yield();
+                    co_return text(*owner + std::string(req.path_param("id")) + req.body);
+                }
+            );
+        }
+    );
+    owner.reset();
+    pace::run(
+        [&]() -> pace::task<void>
+        {
+            auto old = message("POST", "/item/7");
+            auto cancelled = old;
+            require(
+                !detail::select_stream(handle, old) && !detail::select_stream(handle, cancelled),
+                "buffered at head"
+            );
+            live.publish({});
+            require((co_await handle(message("POST", "/item/7"))).status == 404, "worker refreshed");
+            old.body = "body";
+            auto pending = detail::handler_access::run(handle, cancelled, true);
+            require(
+                (co_await detail::handler_access::run(handle, old, true)).body == "old7body",
+                "same table after upload"
+            );
+            require(!retained.expired(), "pending invocation lost its table");
+        }
+    );
+    CHECK(retained.expired());
+}
+
+TEST_CASE("Dynamic router keeps suspended handlers alive without retaining the table in saved requests")
+{
+    using namespace pace::http;
+    for (const bool matched : {false, true})
+    {
+        router routes({.dynamic = true});
+        auto handle = make_handler(routes);
+        auto owner = std::make_shared<std::string>("old");
+        std::weak_ptr<std::string> retained = owner;
+        request saved;
+        routes.get(
+            matched ? "/a/:id" : "/a/42",
+            [owner, &saved, &routes, &handle](request req) -> pace::task<response>
+            {
+                saved = std::move(req);
+                routes.publish({});
+                require((co_await handle(message("GET", "/a/42"))).status == 404, "worker switched during handler");
+                co_await pace::yield();
+                co_return text(*owner);
+            }
+        );
+        owner.reset();
+        pace::run(
+            [&]() -> pace::task<void>
+            {
+                auto req = message("GET", "/a/42");
+                require(!detail::select_stream(handle, req), "buffered");
+                auto response = co_await detail::handler_access::run(handle, req, true);
+                require(response.body == "old", "moved request released a running handler");
+                require(retained.expired(), "saved request retained an obsolete table");
+            }
+        );
+        CHECK(saved.target == "/a/42");
+        if (matched)
+        {
+            CHECK(saved.path_param("id") == "42");
+        }
+    }
+}
+
+TEST_CASE("Dynamic router concurrent writers preserve all transactions across worker contexts")
+{
+    pace::http::router live({.dynamic = true});
+    live.update([](auto& r) { r.get("/", [] { return response{}; }); });
+    std::array<std::thread, 4> threads;
+    std::atomic<unsigned> ready{0}, errors{0};
+    for (std::size_t i = 0; i < threads.size(); ++i)
+    {
+        threads[i] = std::thread(
+            [&, i, table = live]() mutable
+            {
+                try
+                {
+                    pace::run(
+                        [&]() -> pace::task<void>
+                        {
+                            auto handle = make_handler(table);
+                            if ((co_await handle(message())).status != 200)
+                            {
+                                ++errors;
+                            }
+                            ++ready;
+                            while (ready.load() < threads.size())
+                            {
+                                co_await pace::yield();
+                            }
+                            for (int j = 0; j < 12; ++j)
+                            {
+                                const auto path = "/" + std::to_string(i) + "/" + std::to_string(j);
+                                if (j % 2 == 0)
+                                {
+                                    table.get(path, [path] { return response{.body = path}; });
+                                }
+                                else
+                                {
+                                    table.update([&](auto& r)
+                                                 { r.get(path, [path] { return response{.body = path}; }); });
+                                }
+                                if ((co_await handle(message("GET", path))).body != path)
+                                {
+                                    ++errors;
+                                }
+                            }
+                        }
+                    );
+                }
+                catch (...)
+                {
+                    ++errors;
+                    ready.store(4);
+                }
+            }
+        );
+    }
+    for (auto& t : threads)
+    {
+        t.join();
+    }
+    CHECK(errors == 0);
+    auto all = live.snapshot();
+    for (std::size_t i = 0; i < threads.size(); ++i)
+    {
+        for (int j = 0; j < 12; ++j)
+        {
+            CHECK(all.remove("GET", "/" + std::to_string(i) + "/" + std::to_string(j)));
+        }
+    }
+}
+
 TEST_CASE("HTTP route parameters match whole segments, preserve methods and bind per request")
 {
     using pace::http::router;

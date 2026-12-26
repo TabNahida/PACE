@@ -1,4 +1,4 @@
-<!-- source-hash: 9365140053cd -->
+<!-- source-hash: 8c10ecd6ad41 -->
 # HTTP 路由
 
 [English](router.md) · [HTTP](README.zh.md)
@@ -43,9 +43,22 @@ pace::task<void> serve(pace::tcp::listener& listener)
 ### `router`
 
 ```cpp
+struct router_options
+{
+    bool dynamic = false;
+};
+
 class router
 {
 public:
+    router() = default;
+    explicit router(router_options options);
+    router snapshot() const;
+    void publish(router replacement);
+    void update(const std::function<void(router&)>& edit);
+    bool remove(std::string_view method, std::string_view path);
+    bool unmount(std::string_view prefix);
+    bool remove_host(std::string_view pattern);
     router& host(std::string_view pattern, router routes);
     template <class Function>
     router& add(std::string method, std::string path, Function&& function);
@@ -108,7 +121,7 @@ public:
 
 路径匹配但方法不匹配时直接返回 405，不会继续尝试其他路径或挂载。
 
-**复制。** 复制路由器的代价很小：副本共享同一张路由表。在副本上第一次注册时，该副本会得到自己的表，所以在副本上添加的路由不会改变原路由器。可调用对象本身仍在副本之间共享。服务器会为每个连接复制一次处理器，共享路由表使这次复制无需分配内存。
+**静态副本。** 默认模式下，副本共享同一张路由表。在副本上第一次注册时，该副本会得到自己的表，所以在副本上添加的路由不会改变原路由器。可调用对象本身仍在副本之间共享。服务器会为每个连接复制一次处理器，共享路由表使这次复制无需分配内存。
 
 ## 函数
 
@@ -145,13 +158,55 @@ template <class Function>
 | 所选处理器抛出异常 | 从返回的 task 中传播出去。尚未发送响应头时，服务器应答 500 |
 | 没有匹配 | 404 或 405 响应，而不是异常 |
 
+## `router_options`
+
+默认的 `http::router` 使用静态路由。1.3.4 起，构造时指定 `{.dynamic = true}` 可以在服务期间增删路由。
+两种模式都可以直接传给服务器，也可以通过 `router::mount` 或应用的 `mount_routes` 挂载。
+挂载保留完整路径，外层路由仍按原优先级匹配。
+
+```cpp
+#include <pace/http/app.hpp>
+
+pace::http::router install_routes(pace::http::app& app)
+{
+    pace::http::router routes({.dynamic = true});
+    app.mount_routes("/api", routes);
+    routes.get("/api/status", [] { return pace::http::text("ready"); });
+    return routes;
+}
+
+void refresh_items(pace::http::router& routes)
+{
+    routes.update([](pace::http::router& next) {
+        next.remove("GET", "/api/items/:id");
+        next.get("/api/items/:id", [](const pace::http::request& req) {
+            return pace::http::text(std::string(req.path_param("id")));
+        });
+    });
+}
+```
+
+- 动态路由的副本共享更新。直接调用 `get`、`post`、`add`、`mount`、`host` 和相应的删除接口时，每次成功修改都会单独发布。
+  批量导入或替换已有路径时，建议调用一次 `update`，减少重复复制并避免暴露中间状态。
+- `update(edit)` 在静态副本上同步执行回调，正常返回时一次提交。异常会向调用方传播，原表保持不变。
+  不要保存回调收到的引用。动态模式会串行处理写操作，递归修改同一个动态路由会抛出 `std::logic_error`。
+  处理器捕获的共享状态由应用管理，回滚只涉及路由表。
+- `snapshot()` 返回当前表的静态副本。已挂载的动态子路由继续共享更新。
+  `publish(router)` 用传入表的快照整体替换当前表，保留接收方的模式，可能覆盖其他写入者的改动。并发增量修改使用 `update`。
+- `router::remove(method, path)` 按显式方法和路径形状删除，`:id` 和 `{name}` 等价。删除隐式的 HEAD 不会影响 GET。
+  显式 RE2 路由用 `remove_regex(method, pattern)` 或 `remove_regex(method, prefix, pattern, suffix)`。
+  `unmount(prefix)` 和 `remove_host(pattern)` 分别删除挂载和虚拟主机。找到并删除时返回 `true`，没有匹配项返回 `false`。
+- 动态模式下，每个 worker 在请求头选路时检查版本，仅在版本变化后刷新本地只读快照。已有 HTTP/1 连接的下一次请求和 HTTP/2、HTTP/3 的新流可见新表。
+  正在上传、等待或流式传输的请求继续使用原表。空闲 worker 最多保留上次使用的那一版，直到下次选路或上下文销毁。
+  避免把表直接或间接挂载到自身。
+
 ## 线程与并发
 
-在把路由器交给服务器之前完成所有路由注册。同一路由器（或仍与它共享路由表的副本）正在服务时再注册是不支持的。分派本身只读取路由表，因此同一路由器的多个副本可以在不同工作线程上并发分派。处理器在这些线程之间共享，它们持有或捕获的任何状态都必须由应用自行同步。
+普通 `router` 在交给服务器之前完成注册。不要并发修改正在使用的同一个对象。需要在线更新时，在启动前挂载开启动态更新的 `router`，通过它发布新表。分派本身只读取路由表，因此同一路由器的多个副本可以在不同工作线程上并发分派。处理器在这些线程之间共享，它们持有或捕获的任何状态都必须由应用自行同步。
 
 ## 生命周期与所有权
 
-路由器拥有它的路由和适配后的可调用对象，副本之间共享。按值接收路由器的服务器持有自己的副本，因此之后销毁或修改原路由器不会影响它。
+路由器拥有它的路由和适配后的可调用对象，副本之间共享。按值接收路由器的服务器持有自己的副本，销毁原路由器不会影响服务器。原路由器后续的修改仅在动态模式下对服务器可见。
 
 ## 限制与默认值
 

@@ -47,9 +47,22 @@ pace::task<void> serve(pace::tcp::listener& listener)
 ### `router`
 
 ```cpp
+struct router_options
+{
+    bool dynamic = false;
+};
+
 class router
 {
 public:
+    router() = default;
+    explicit router(router_options options);
+    router snapshot() const;
+    void publish(router replacement);
+    void update(const std::function<void(router&)>& edit);
+    bool remove(std::string_view method, std::string_view path);
+    bool unmount(std::string_view prefix);
+    bool remove_host(std::string_view pattern);
     router& host(std::string_view pattern, router routes);
     template <class Function>
     router& add(std::string method, std::string path, Function&& function);
@@ -162,7 +175,7 @@ decoded, so `/%68ello` does not match `/hello`. For a request:
 
 A matching path with the wrong method produces 405 without trying a less specific route or mount.
 
-**Copies.** Copying a router is cheap: copies share one route table. The first registration on a copy gives that
+**Static copies.** In the default mode, copies share one table. The first registration on a copy gives that
 copy its own table, so routes added to a copy never change the original. The callables themselves stay shared
 between the copies. Servers copy their handler for every connection; sharing the table keeps that copy free of
 allocation.
@@ -219,17 +232,65 @@ on the router directly to keep it streaming.
 | Exception from the selected handler | Propagates out of the returned task. A server answers 500 if no response head has been sent |
 | No match | 404 or 405 response, not an exception |
 
+## `router_options`
+
+A default `http::router` is static. Since 1.3.4, construct it with `{.dynamic = true}` to edit routes during service.
+Pass either mode directly to a server or use `router::mount` or the app's `mount_routes`.
+Mounts keep the full path and follow the outer router's normal precedence.
+
+```cpp
+#include <pace/http/app.hpp>
+
+pace::http::router install_routes(pace::http::app& app)
+{
+    pace::http::router routes({.dynamic = true});
+    app.mount_routes("/api", routes);
+    routes.get("/api/status", [] { return pace::http::text("ready"); });
+    return routes;
+}
+
+void refresh_items(pace::http::router& routes)
+{
+    routes.update([](pace::http::router& next) {
+        next.remove("GET", "/api/items/:id");
+        next.get("/api/items/:id", [](const pace::http::request& req) {
+            return pace::http::text(std::string(req.path_param("id")));
+        });
+    });
+}
+```
+
+- Dynamic copies share updates. Each successful change through `get`, `post`, `add`, `mount`, `host` or the
+  corresponding removal operation publishes immediately. Use a single `update` to import many routes or
+  replace an existing path without repeated table copies or intermediate states.
+- `update(edit)` synchronously edits a private static copy and commits the batch on success.
+  An exception propagates and leaves the previous table in place. Do not retain the callback's reference.
+  Dynamic writers are serialized. Recursive writes to the same dynamic router throw `std::logic_error`.
+  Rollback covers only the table. Handlers and their captured state may still be shared.
+- `snapshot()` returns a static copy of this table. Mounted dynamic children continue to receive updates.
+  `publish(router)` replaces the entire table with a snapshot of its argument, keeping the destination mode.
+  This can overwrite intervening changes. Use `update` for concurrent incremental edits.
+- `router::remove(method, path)` removes an explicit method by path shape. `:id` and `{name}` are equivalent.
+  Removing an implicit HEAD leaves GET intact. Use `remove_regex(method, pattern)` or
+  `remove_regex(method, prefix, pattern, suffix)` for explicit RE2 routes. Use `unmount(prefix)` for a mount
+  and `remove_host(pattern)` for a virtual host. These operations return whether they removed an entry.
+- In dynamic mode each worker checks the version at request head selection and refreshes its read-only snapshot on change.
+  New requests on HTTP/1 keep-alive connections and new HTTP/2 and HTTP/3 streams see the new table.
+  Active uploads, suspended handlers and streaming responses keep their original table. An idle worker retains
+  its last snapshot until the next lookup or context destruction. Avoid mounting a table inside itself.
+
 ## Threads and concurrency
 
-Register every route before the router is handed to a server. Registration while the same router (or a copy that
-still shares its table) is serving is not supported. Dispatch itself only reads the table, so copies of one
+Configure a plain `router` before handing it to the server. Do not mutate the same object concurrently.
+For online updates enable dynamic mode before handing the router to the server.
+Dispatch itself only reads the table, so copies of one
 router may dispatch concurrently on different worker threads. The handlers are shared between those threads;
 any state they hold or capture must be synchronized by the application.
 
 ## Lifetime and ownership
 
 The router owns its routes and the adapted callables, shared between copies. A server that receives a router by
-value holds its own copy, so the original may be destroyed or changed afterwards without affecting it.
+value holds its own copy. Destroying the original is safe. Later edits reach this copy only in dynamic mode.
 
 ## Limits and defaults
 

@@ -1,6 +1,10 @@
 #include <pace/http/router.hpp>
+#include <pace/runtime/io_context.hpp>
 #include "http/host_pattern.hpp"
 #include "http/url.hpp"
+
+#include <atomic>
+#include <mutex>
 
 namespace pace::http
 {
@@ -61,8 +65,100 @@ task<response> router::unmatched(std::span<const route> methods)
     );
 }
 
+bool router::remove(std::string_view method, std::string_view path)
+{
+    if (dynamic_)
+    {
+        return edit_removal([&](router& r) { return r.remove(method, path); });
+    }
+    check_method(method);
+    if (path.empty() || path.front() != '/')
+    {
+        throw std::invalid_argument("route needs an absolute path");
+    }
+    if (reserved_pattern(path))
+    {
+        return remove_pattern(method, {path});
+    }
+    detail::check_path_literal(path);
+    if (!routes_ || !routes_->contains(path))
+    {
+        return false;
+    }
+    if (routes_.use_count() != 1)
+    {
+        routes_ = std::make_shared<route_table>(*routes_);
+    }
+    const auto entry = routes_->find(path);
+    const auto removed = std::erase_if(entry->second, [&](const route& r) { return r.method == method; });
+    if (entry->second.empty())
+    {
+        routes_->erase(entry);
+    }
+    return removed != 0;
+}
+
+bool router::unmount(std::string_view prefix)
+{
+    if (dynamic_)
+    {
+        return edit_removal([&](router& r) { return r.unmount(prefix); });
+    }
+    while (prefix.size() > 1 && prefix.back() == '/')
+    {
+        prefix.remove_suffix(1);
+    }
+    if (!mounts_)
+    {
+        return false;
+    }
+    if (mounts_.use_count() != 1)
+    {
+        mounts_ = std::make_shared<std::vector<mount_entry>>(*mounts_);
+    }
+    return std::erase_if(*mounts_, [&](const mount_entry& entry) { return entry.path == prefix; }) != 0;
+}
+
+bool router::remove_host(std::string_view pattern)
+{
+    if (dynamic_)
+    {
+        return edit_removal([&](router& r) { return r.remove_host(pattern); });
+    }
+    const auto parsed = host_pattern::parse(pattern);
+    if (!hosts_)
+    {
+        return false;
+    }
+    if (hosts_.use_count() != 1)
+    {
+        hosts_ = std::make_shared<std::vector<virtual_host>>(*hosts_);
+    }
+    const auto removed = std::erase_if(
+        *hosts_,
+        [&](const virtual_host& entry)
+        { return entry.name == parsed.name && entry.port == parsed.port && entry.wildcard == parsed.wildcard; }
+    );
+    if (hosts_->empty())
+    {
+        hosts_.reset();
+    }
+    return removed != 0;
+}
+
 router& router::host(std::string_view pattern, router routes)
 {
+    if (dynamic_)
+    {
+        update([&](router& r) { r.host(pattern, std::move(routes)); });
+        return *this;
+    }
+    if (routes.dynamic_)
+    {
+        router child;
+        child.mount("/", std::move(routes));
+        routes = std::move(child);
+    }
     if (routes.hosts_)
     {
         throw std::invalid_argument("a virtual host needs a path router");
@@ -156,5 +252,233 @@ task<response> router::route_virtual_host(request& incoming, bool borrowed) cons
         return detail::immediate_response({.status = status, .body = {}});
     }
     return selected->route_request(incoming, borrowed);
+}
+
+namespace detail
+{
+// Each worker owns its own snapshot. Its requests pin that local wrapper, never a
+// reference count shared by other workers. Only nested live mounts need a chain.
+struct route_snapshot
+{
+    const void* owner;
+    router table;
+    std::shared_ptr<const route_snapshot> outer{};
+};
+} // namespace detail
+
+struct router::dynamic_state final : detail::handler_base
+{
+    using view = std::shared_ptr<const detail::route_snapshot>;
+
+    struct worker
+    {
+        std::uint64_t generation = 0;
+        view current;
+    };
+
+    mutable std::mutex publication;
+    std::recursive_mutex writers;
+    bool editing = false;
+
+    struct writer_guard
+    {
+        std::unique_lock<std::recursive_mutex> lock;
+        bool& active;
+
+        explicit writer_guard(dynamic_state& state)
+            : lock(state.writers)
+            , active(state.editing)
+        {
+            if (std::exchange(active, true))
+            {
+                throw std::logic_error("recursive dynamic router publication");
+            }
+        }
+
+        ~writer_guard()
+        {
+            active = false;
+        }
+    };
+
+    router current;
+    std::atomic<std::uint64_t> generation{1};
+    const std::shared_ptr<int> key = std::make_shared<int>();
+
+    dynamic_state()
+        : handler_base(true)
+    {
+    }
+
+    router snapshot() const
+    {
+        std::scoped_lock lock(publication);
+        return current;
+    }
+
+    void replace(router& next)
+    {
+        std::scoped_lock lock(publication);
+        std::swap(current, next);
+        generation.fetch_add(1, std::memory_order_release);
+    }
+
+    view latest() const
+    {
+        auto* io = io_context::current();
+        if (!io)
+        {
+            return std::make_shared<detail::route_snapshot>(detail::route_snapshot{key.get(), snapshot()});
+        }
+        auto* local = static_cast<worker*>(io->find_local_state(key.get()));
+        if (!local)
+        {
+            local = static_cast<worker*>(io->local_state(key, [] { return std::make_shared<worker>(); }).get());
+        }
+        if (local->generation != generation.load(std::memory_order_acquire))
+        {
+            router copy;
+            std::uint64_t version;
+            {
+                std::scoped_lock lock(publication);
+                copy = current;
+                version = generation.load(std::memory_order_relaxed);
+            }
+            local->current =
+                std::make_shared<detail::route_snapshot>(detail::route_snapshot{key.get(), std::move(copy)});
+            local->generation = version;
+        }
+        return local->current;
+    }
+
+    // The protocol may inspect authority, select a streaming entry and invoke the
+    // handler at different times. All three must see the same table.
+    const detail::route_snapshot& pin(const request& incoming) const
+    {
+        for (const auto* entry = &incoming.route_snapshot; *entry; entry = &(*entry)->outer)
+        {
+            if ((*entry)->owner == key.get())
+            {
+                return **entry;
+            }
+        }
+        auto selected = latest();
+        if (incoming.route_snapshot)
+        {
+            selected = std::make_shared<detail::route_snapshot>(
+                detail::route_snapshot{key.get(), selected->table, incoming.route_snapshot}
+            );
+        }
+        incoming.route_snapshot = std::move(selected);
+        return *incoming.route_snapshot;
+    }
+
+    task<response> call(request& incoming, bool borrowed) const override
+    {
+        if (borrowed)
+        {
+            // A server retains the request through completion. Its buffered adapter
+            // takes the pin before handing the request to application code.
+            return pin(incoming).table.dispatch(incoming, true);
+        }
+        // Standalone calls take ownership at the final handler. Avoid moving the
+        // request through an intermediate handler or pinning it twice.
+        if (!incoming.route_snapshot)
+        {
+            return latest()->table.dispatch(incoming, false);
+        }
+        const auto& selected = pin(incoming);
+        if (&selected != incoming.route_snapshot.get())
+        {
+            return selected.table.dispatch(incoming, false);
+        }
+        auto owner = std::move(incoming.route_snapshot);
+        return owner->table.dispatch(incoming, false);
+    }
+
+    const detail::streaming_function* stream_for(const request& incoming) const override
+    {
+        // Return the original entry, including HTTP/1 direct forwarding when available.
+        return pin(incoming).table.stream_for(incoming);
+    }
+
+    unsigned authority_status(const request& incoming) const override
+    {
+        const auto& table = pin(incoming).table;
+        const router* selected = nullptr;
+        return table.hosts_ ? table.select_host(incoming, selected) : 0;
+    }
+};
+
+router::router(router_options options)
+{
+    if (options.dynamic)
+    {
+        dynamic_ = std::make_shared<dynamic_state>();
+    }
+}
+
+router router::snapshot() const
+{
+    return dynamic_ ? dynamic_->snapshot() : *this;
+}
+
+void router::publish(router replacement)
+{
+    if (replacement.dynamic_)
+    {
+        replacement = replacement.snapshot();
+    }
+    if (!dynamic_)
+    {
+        *this = std::move(replacement);
+        return;
+    }
+    dynamic_state::writer_guard guard(*dynamic_);
+    dynamic_->replace(replacement);
+}
+
+void router::update(const std::function<void(router&)>& edit)
+{
+    if (!dynamic_)
+    {
+        auto next = *this;
+        edit(next);
+        publish(std::move(next));
+        return;
+    }
+    auto state = dynamic_;
+    router next;
+    dynamic_state::writer_guard guard(*state);
+    next = state->snapshot();
+    edit(next);
+    if (next.dynamic_)
+    {
+        next = next.snapshot();
+    }
+    state->replace(next);
+}
+
+bool router::edit_removal(const std::function<bool(router&)>& edit)
+{
+    router next;
+    dynamic_state::writer_guard guard(*dynamic_);
+    next = dynamic_->snapshot();
+    if (!edit(next))
+    {
+        return false;
+    }
+    dynamic_->replace(next);
+    return true;
+}
+
+std::shared_ptr<const detail::handler_base> router::dynamic_handler() const
+{
+    return dynamic_;
+}
+
+task<response> router::dispatch_dynamic(request& incoming) const
+{
+    return dynamic_->call(incoming, false);
 }
 } // namespace pace::http

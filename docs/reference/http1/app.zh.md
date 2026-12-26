@@ -1,4 +1,4 @@
-<!-- source-hash: 6629191e8114 -->
+<!-- source-hash: d7bc8e23a27d -->
 # HTTP/1 应用
 
 [English](app.md) · [HTTP/1](README.zh.md)
@@ -50,6 +50,7 @@ public:
     template <class Function>
     app& post(std::string path, Function&& function);
 
+    app& mount_routes(std::string prefix, http::router routes);
     app& mount(std::string prefix, std::filesystem::path directory);
     app& mount(std::string prefix, std::filesystem::path directory, gateway::static_files_options options);
     app& proxy(std::string prefix, std::vector<std::string> upstreams);
@@ -75,6 +76,7 @@ public:
 |:--|:--|
 | `route(method, path, function)` | 即 `router::add`：一条精确路由。`function` 可以是 [`make_handler`](../http/router.zh.md#make_handler) 接受的任何对象：接收 `request` 或不接收参数、返回 `response` 或 `task<response>` 的可调用对象，或流式可调用对象 `task<void>(request, body_reader&, body_writer&)` |
 | `get(path, function)`、`post(path, function)` | `route("GET", …)`、`route("POST", …)` |
+| `mount_routes(prefix, routes)` | 挂载静态或动态 [`router`](../http/router.zh.md#router_options)，匹配时保留完整路径 |
 | `mount(prefix, directory, options)` | 用挂载到路由器上的 [`static_files`](../gateway/README.zh.md#static_files)，为 `prefix` 之下的路径提供 `directory` 中的文件 |
 | `proxy(prefix, upstreams, options)` | 用挂载到路由器上的 [`reverse_proxy`](../gateway/README.zh.md#reverse_proxy)，把 `prefix` 之下的请求转发到一个或多个上游基础 URL |
 

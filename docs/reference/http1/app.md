@@ -54,6 +54,7 @@ public:
     template <class Function>
     app& post(std::string path, Function&& function);
 
+    app& mount_routes(std::string prefix, http::router routes);
     app& mount(std::string prefix, std::filesystem::path directory);
     app& mount(std::string prefix, std::filesystem::path directory, gateway::static_files_options options);
     app& proxy(std::string prefix, std::vector<std::string> upstreams);
@@ -79,6 +80,7 @@ public:
 |:--|:--|
 | `route(method, path, function)` | `router::add`: an exact route. `function` is anything [`make_handler`](../http/router.md#make_handler) accepts: a callable that takes a `request` or nothing and returns `response` or `task<response>`, or a streaming callable `task<void>(request, body_reader&, body_writer&)` |
 | `get(path, function)`, `post(path, function)` | `route("GET", …)`, `route("POST", …)` |
+| `mount_routes(prefix, routes)` | Mount a static or dynamic [`router`](../http/router.md#router_options) preserving the full path |
 | `mount(prefix, directory, options)` | Serves files under `directory` for paths under `prefix`, with a [`static_files`](../gateway/README.md#static_files) mounted on the router |
 | `proxy(prefix, upstreams, options)` | Forwards requests under `prefix` to one or more upstream base URLs, with a [`reverse_proxy`](../gateway/README.md#reverse_proxy) mounted on the router |
 

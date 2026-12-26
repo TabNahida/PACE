@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.3.4 — 2026-12-26
+
+**Upgrade note.** Rebuild HTTP and gateway consumers because the layouts of `router`, `request`,
+`upstream_route` and `request_outcome` changed.
+
+- Enable [dynamic updates](docs/reference/http/router.md#router_options) with `http::router routes({.dynamic = true})`.
+  Static routers remain the default. Change individual registrations, apply a batch or publish a complete table.
+  Each HTTP/1 request and each HTTP/2 or HTTP/3 stream keeps the table it selected, including on existing connections.
+- Remove individual methods, patterns, mounts and virtual hosts from a router. Mount either type of table
+  on `http::app`, an HTTP site or `http1::app` with `mount_routes`.
+- Enable [response caching for application-routed proxies](docs/reference/gateway/README.md#application-routing-and-connection-reuse)
+  with an explicit `upstream_route::cache_scope` ([#74](https://github.com/TabNahida/PACE/issues/74)).
+  Authorize every request before cache lookup. Keep connection reuse independent and stream misses with bounded fills.
+- Distinguish a cache miss from a bypass in `request_outcome` with the new `cache_miss` flag.
+
 ## 1.3.3 — 2026-12-25
 
 **Upgrade note.** Rebuild HTTP consumers because the layouts of `request` and `router` changed.

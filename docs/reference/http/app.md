@@ -85,6 +85,7 @@ public:
     template <class Function> app& route(std::string method, std::string path, Function&& function);
     template <class Function> app& get(std::string path, Function&& function);
     template <class Function> app& post(std::string path, Function&& function);
+    app& mount_routes(std::string prefix, router routes);
     app& mount(std::string prefix, std::filesystem::path directory);
     app& mount(std::string prefix, std::filesystem::path directory, gateway::static_files_options options);
     app& proxy(std::string prefix, std::vector<std::string> upstreams);   // and the five other proxy overloads
@@ -130,6 +131,7 @@ public:
     template <class Function> site& route(std::string method, std::string path, Function&& function);
     template <class Function> site& get(std::string path, Function&& function);
     template <class Function> site& post(std::string path, Function&& function);
+    site& mount_routes(std::string prefix, router routes);
     site& mount(std::string prefix, std::filesystem::path directory);
     site& mount(std::string prefix, std::filesystem::path directory, gateway::static_files_options options);
     site& proxy(std::string prefix, std::vector<std::string> upstreams);
@@ -152,6 +154,7 @@ A site is created by `app::site` and owned by the app; it cannot be copied or cr
 |:--|:--|
 | `route_regex`, `get_regex` | Explicit [RE2 routes](router.md#reserved-characters) when built with `--http_regex=y` |
 | `route`, `get`, `post` | `router::add` on the site's routes: a literal or parameterized route, with any handler [`make_handler`](router.md#make_handler) accepts |
+| `mount_routes(prefix, routes)` | Mount a static or dynamic [`router`](router.md#router_options) preserving the full path |
 | `mount(prefix, directory, options)` | A [`static_files`](../gateway/README.md#static_files) service under `prefix` |
 | `proxy(prefix, upstreams, options)` | A [`reverse_proxy`](../gateway/README.md#reverse_proxy) to one or more upstream base URLs under `prefix` |
 | `certificate(chain, key)` | The site's TLS certificate from a PEM chain (leaf first) and its unencrypted PEM key, read when serving starts and again by every reload |

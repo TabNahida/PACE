@@ -201,6 +201,47 @@ http::response public_object(std::string body)
     return reply;
 }
 
+TEST_CASE("Routed proxy freezes the selected node and partitions both connections and objects")
+{
+    run(
+        [](io_context& io) -> task<void>
+        {
+            tcp::listener a(io, {"127.0.0.1", 0}), b(io, {"127.0.0.1", 0});
+            const auto traffic = std::make_shared<counters>();
+            bool second = false;
+            g::reverse_proxy_options options;
+            options.cache = {.max_bytes = 65536, .shards = 1};
+            options.route = [&](const http::request&) -> task<g::upstream_route>
+            {
+                ++traffic->decisions;
+                g::upstream_route policy;
+                auto peer = second ? b.local_endpoint() : a.local_endpoint();
+                policy.reuse_scope = second ? "node-b" : "node-a";
+                policy.cache_scope = policy.reuse_scope;
+                policy.connect = [peer, traffic](const g::upstream_target&) { return dial(peer, traffic); };
+                co_return policy;
+            };
+            g::reverse_proxy proxy("/", {"http://routed.invalid"}, std::move(options));
+            co_await with_task_group(
+                {.deadline = deadline::after(10s)},
+                [&](task_group& group) -> task<void>
+                {
+                    (void)group.spawn(http1::serve(a, http::make_handler([] { return public_object("A"); })));
+                    (void)group.spawn(http1::serve(b, http::make_handler([] { return public_object("B"); })));
+                    require((co_await proxy(incoming())).body == "A", "initial node");
+                    second = true;
+                    require((co_await proxy(incoming())).body == "B", "cache and pool isolated after switch");
+                    second = false;
+                    require((co_await proxy(incoming())).body == "A", "reuse original object");
+                    require((co_await proxy(incoming("one.test", "/other"))).body == "A", "reuse original session");
+                    require(traffic->decisions == 4 && traffic->dials == 2, "one connection per node");
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
+
 TEST_CASE("Routed cache isolates representations and bypasses private, partial and stale responses")
 {
     run(
@@ -690,6 +731,7 @@ TEST_CASE("Routed HTTP/3 pools application QUIC connections by scope")
             client.trust = crypto::trust_store::system_default()->with_roots_from_pem_file((certs / "ca.pem").string());
             client.alpn = {"h3"};
             quic::listener origin(io, {"127.0.0.1", 0}, server);
+            quic::listener alternate(io, {"127.0.0.1", 0}, server);
             quic::listener edge(io, {"127.0.0.1", 0}, server);
             int dials = 0, decisions = 0;
             g::reverse_proxy_options options;
@@ -703,11 +745,12 @@ TEST_CASE("Routed HTTP/3 pools application QUIC connections by scope")
                     policy.cache_scope = "site";
                 }
                 policy.reuse_scope = std::string(req.header("Host"));
-                policy.connect_quic = [&](const g::upstream_target& target) -> task<quic::connection_base>
+                auto peer = req.header("Host") == "b.test" ? alternate.local_endpoint() : origin.local_endpoint();
+                policy.connect_quic = [&, peer](const g::upstream_target& target) -> task<quic::connection_base>
                 {
                     require(target.protocol == g::upstream_protocol::http3 && target.secure, "expected HTTP/3");
                     ++dials;
-                    auto transport = co_await quic::connect(io, client, origin.local_endpoint(), "localhost");
+                    auto transport = co_await quic::connect(io, client, peer, "localhost");
                     co_return std::move(transport);
                 };
                 co_return policy;
@@ -719,10 +762,13 @@ TEST_CASE("Routed HTTP/3 pools application QUIC connections by scope")
                 [&](task_group& group) -> task<void>
                 {
                     (void)group.spawn([&] { return http3::serve(origin, backend); });
-                    for (const char* host : {"a.test", "b.test", "a.test"})
+                    (void)group.spawn(
+                        http3::serve(alternate, http::make_handler([] { return http::text("alternate"); }))
+                    );
+                    for (std::string_view host : {"a.test", "b.test", "a.test"})
                     {
-                        const auto reply = co_await proxy(incoming(host));
-                        require(reply.body == "h3", "routed HTTP/3 request");
+                        const auto reply = co_await proxy(incoming(std::string(host)));
+                        require(reply.body == (host == "b.test" ? "alternate" : "h3"), "routed HTTP/3 request");
                     }
                     require(dials == 2, "QUIC session isolation");
                     (void)group.spawn(http3::serve(edge, proxy.as_handler()));

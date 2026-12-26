@@ -367,6 +367,39 @@ TEST_CASE("HTTP authorities distinguish DNS labels from numeric literals without
     CHECK_THROWS_AS((void)h::parse_authority(std::string(64, 'a') + ".test"), std::invalid_argument);
 }
 
+TEST_CASE("Dynamic router switches mounted handlers on the same HTTP/1 keep-alive connection")
+{
+    h::app app;
+    h::router live({.dynamic = true});
+    app.site({"a.example"}).mount_routes("/v", live);
+    app.listen({"127.0.0.1", 0});
+    with_server(
+        app,
+        [&](io_context&, std::span<const tcp::endpoint> bound) -> task<void>
+        {
+            h1::connection client(co_await tcp::connect(bound[0]));
+            const auto fetch = [&] { return client.request(get("a.example", "/v/items/42")); };
+            require((co_await fetch()).status == 404, "empty live mount");
+            live.get("/v/items/:id", [] { return h::text("original"); });
+            require((co_await fetch()).body == "original", "added route");
+            h::router next;
+            next.get(
+                "/v/items/:id",
+                [](h::request req, h::body_reader&, h::body_writer& writer) -> task<void>
+                {
+                    auto value = req.path_param("id");
+                    co_await writer.start({}, value.size());
+                    co_await writer.write(value);
+                }
+            );
+            live.publish(std::move(next));
+            require((co_await fetch()).body == "42", "replacement stream");
+            require(live.remove("GET", "/v/items/:id"), "remove from live mount");
+            require((co_await fetch()).status == 404, "removed route");
+        }
+    );
+}
+
 TEST_CASE("http::app binds route parameters on persistent and multiplexed requests")
 {
     h::app app;

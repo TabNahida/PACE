@@ -139,6 +139,91 @@ task<http3::connection> h3_client(io_context& io, const h3_tls& settings, std::u
 }
 #endif
 
+#if defined(PACE_HAS_HTTP2) || defined(PACE_HAS_HTTP3)
+template <class Client>
+task<void> exercise_live_streams(Client& client, h::router live, task_group& group, io_context& io)
+{
+    channel<bool> started(io, 1), release(io, 1);
+    live.update(
+        [&](h::router& r)
+        {
+            r.get(
+                "/items/:id",
+                [&](h::request req, h::body_reader&, h::body_writer& out) -> task<void>
+                {
+                    (void)started.try_send(true);
+                    (void)co_await release.receive();
+                    auto value = req.path_param("id");
+                    co_await out.start({}, value.size());
+                    co_await out.write(value);
+                }
+            );
+        }
+    );
+    auto first = group.spawn(client.request(get("/items/old")));
+    (void)co_await started.receive();
+    live.update(
+        [](h::router& r)
+        {
+            r.remove("GET", "/items/:id");
+            r.get("/items/:id", [] { return h::text("replacement"); });
+        }
+    );
+    require((co_await client.request(get("/items/new"))).body == "replacement", "new stream uses new handler");
+    (void)release.try_send(true);
+    require((co_await std::move(first)).body == "old", "suspended stream kept its handler and captures");
+    live.publish({});
+    require((co_await client.request(get("/items/new"))).status == 404, "empty table on same connection");
+}
+#endif
+
+#ifdef PACE_HAS_HTTP2
+TEST_CASE("Dynamic router pins overlapping HTTP/2 streams independently")
+{
+    run(
+        [](io_context& io) -> task<void>
+        {
+            tcp::listener edge(io, {"127.0.0.1", 0});
+            h::router live({.dynamic = true});
+            co_await with_task_group(
+                {.deadline = deadline::after(10s)},
+                [&](task_group& group) -> task<void>
+                {
+                    start(group, [&] { return http2::serve(edge, live); });
+                    http2::connection client(co_await tcp::connect(edge.local_endpoint()), "localhost");
+                    co_await exercise_live_streams(client, live, group, io);
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
+#endif
+
+#ifdef PACE_HAS_HTTP3
+TEST_CASE("Dynamic router pins overlapping HTTP/3 streams independently")
+{
+    run(
+        [](io_context& io) -> task<void>
+        {
+            h3_tls settings;
+            quic::listener edge(io, {"127.0.0.1", 0}, settings.server);
+            h::router live({.dynamic = true});
+            co_await with_task_group(
+                {.deadline = deadline::after(10s)},
+                [&](task_group& group) -> task<void>
+                {
+                    start(group, [&] { return http3::serve(edge, live); });
+                    auto client = co_await h3_client(io, settings, edge.local_endpoint().port, "localhost");
+                    co_await exercise_live_streams(client, live, group, io);
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
+#endif
+
 h::handler identify(std::string name, std::uint16_t port)
 {
     return [name = std::move(name), expected = authority(port)](h::request req) -> task<h::response>

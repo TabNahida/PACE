@@ -244,6 +244,13 @@ public:
         return route("POST", std::move(path), std::forward<Function>(function));
     }
 
+    /// Mount a router before serving. The table matches the full path including the prefix.
+    site& mount_routes(std::string prefix, router routes)
+    {
+        routes_.mount(std::move(prefix), std::move(routes));
+        return *this;
+    }
+
     /// Serves files under `directory` for paths under `prefix` with a static_files service. Throws
     /// std::invalid_argument for invalid options or prefix and std::system_error when the directory cannot be opened.
     site& mount(std::string prefix, std::filesystem::path directory);
@@ -381,6 +388,13 @@ public:
     app& post(std::string path, Function&& function)
     {
         return route("POST", std::move(path), std::forward<Function>(function));
+    }
+
+    /// site::mount_routes on the default site.
+    app& mount_routes(std::string prefix, router routes)
+    {
+        default_site_->mount_routes(std::move(prefix), std::move(routes));
+        return *this;
     }
 
     /// site::mount on the default site.

@@ -538,6 +538,10 @@
           "requires": null
         },
         {
+          "name": "pace::http::router_options",
+          "requires": null
+        },
+        {
           "name": "pace::http::scheme",
           "requires": null
         },

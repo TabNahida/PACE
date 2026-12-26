@@ -3109,6 +3109,8 @@ task<void> process_connection(
                 {
                     if (const auto* route = http::detail::select_stream(handle, message))
                     {
+                        // The selected function can borrow a live table even after the handler moves the request.
+                        const auto pinned = message.route_snapshot;
                         bool committed = false;
                         try
                         {

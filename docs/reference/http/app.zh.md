@@ -1,4 +1,4 @@
-<!-- source-hash: 46f3d3b720db -->
+<!-- source-hash: 3ac6ba1470fe -->
 # 多协议服务器
 
 [English](app.md) · [HTTP](README.zh.md)
@@ -83,6 +83,7 @@ public:
     template <class Function> app& route(std::string method, std::string path, Function&& function);
     template <class Function> app& get(std::string path, Function&& function);
     template <class Function> app& post(std::string path, Function&& function);
+    app& mount_routes(std::string prefix, router routes);
     app& mount(std::string prefix, std::filesystem::path directory);
     app& mount(std::string prefix, std::filesystem::path directory, gateway::static_files_options options);
     app& proxy(std::string prefix, std::vector<std::string> upstreams);   // and the five other proxy overloads
@@ -126,6 +127,7 @@ public:
     template <class Function> site& route(std::string method, std::string path, Function&& function);
     template <class Function> site& get(std::string path, Function&& function);
     template <class Function> site& post(std::string path, Function&& function);
+    site& mount_routes(std::string prefix, router routes);
     site& mount(std::string prefix, std::filesystem::path directory);
     site& mount(std::string prefix, std::filesystem::path directory, gateway::static_files_options options);
     site& proxy(std::string prefix, std::vector<std::string> upstreams);
@@ -148,6 +150,7 @@ public:
 |:--|:--|
 | `route_regex`、`get_regex` | 用 `--http_regex=y` 构建后可注册 [RE2 路由](router.zh.md#reserved-characters) |
 | `route`、`get`、`post` | 在站点的路由上调用 `router::add`：支持字面路径和参数路径，处理器可以是 [`make_handler`](router.zh.md#make_handler) 接受的任何东西 |
+| `mount_routes(prefix, routes)` | 挂载静态或动态 [`router`](router.zh.md#router_options)，匹配时保留完整路径 |
 | `mount(prefix, directory, options)` | 在 `prefix` 下挂载一个 [`static_files`](../gateway/README.zh.md#static_files) 服务 |
 | `proxy(prefix, upstreams, options)` | 在 `prefix` 下挂载一个指向一个或多个上游基础 URL 的 [`reverse_proxy`](../gateway/README.zh.md#reverse_proxy) |
 | `certificate(chain, key)` | 站点的 TLS 证书：PEM 证书链（叶证书在前）及其未加密的 PEM 私钥，开始服务时读取，每次重新加载时再读取 |

@@ -35,6 +35,7 @@ using ::pace::http::request_stream;
 using ::pace::http::response;
 using ::pace::http::response_head_handler;
 using ::pace::http::router;
+using ::pace::http::router_options;
 using ::pace::http::scheme;
 using ::pace::http::streamed_response_handler;
 using ::pace::http::target_form;

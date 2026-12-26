@@ -22,6 +22,7 @@ namespace pace::http
 namespace detail
 {
 struct proxy_observation;
+struct route_snapshot;
 struct path_binding;
 
 // A reference lives either in the binding itself (owned) or in the
@@ -193,6 +194,8 @@ struct request
 
     /// Matched route metadata. A saved request keeps its captures independently of the router.
     detail::path_match matched_path{};
+    /// Internal live-router selection, pinned at the request head until dispatch.
+    mutable std::shared_ptr<const detail::route_snapshot> route_snapshot{};
 
     /// Raw, undecoded segment, wildcard tail ("*") or named regular expression capture. Borrows from target.
     /// An unknown or unmatched name returns an empty view.

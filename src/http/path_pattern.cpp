@@ -668,6 +668,11 @@ struct router::pattern_table
 
 router& router::add_pattern(std::string method, detail::route_spec spec, handler handle)
 {
+    if (dynamic_)
+    {
+        update([&](router& r) { r.add_pattern(std::move(method), spec, std::move(handle)); });
+        return *this;
+    }
     std::shared_ptr<const detail::path_pattern> pattern = std::make_shared<detail::path_pattern>(spec);
     if (!patterns_)
     {
@@ -715,6 +720,59 @@ router& router::add_pattern(std::string method, detail::route_spec spec, handler
         groups.insert(pos, std::move(group));
     }
     return *this;
+}
+
+bool router::remove_pattern(std::string_view method, detail::route_spec spec)
+{
+    if (dynamic_)
+    {
+        return edit_removal([&](router& r) { return r.remove_pattern(method, spec); });
+    }
+    const detail::path_pattern pattern(spec);
+    if (!patterns_)
+    {
+        return false;
+    }
+    if (patterns_.use_count() != 1)
+    {
+        patterns_ = std::make_shared<pattern_table>(*patterns_);
+    }
+    auto& segments = pattern.wildcard() ? patterns_->wildcards : patterns_->segments;
+    auto& index = spec.regex || pattern.constrained ? patterns_->expressions : segments;
+    const auto level = pattern_table::locate(index, pattern.prefix.size());
+    if (level == index.end() || level->length != pattern.prefix.size())
+    {
+        return false;
+    }
+    const auto bucket = level->prefixes.find(pattern.prefix);
+    if (bucket == level->prefixes.end())
+    {
+        return false;
+    }
+    auto& groups = bucket->second;
+    const auto group =
+        std::ranges::find_if(groups, [&](const auto& item) { return item.pattern->same_shape(pattern); });
+    if (group == groups.end() || !std::erase_if(group->methods, [&](const route& r) { return r.method == method; }))
+    {
+        return false;
+    }
+    if (group->methods.empty())
+    {
+        groups.erase(group);
+    }
+    if (groups.empty())
+    {
+        level->prefixes.erase(bucket);
+    }
+    if (level->prefixes.empty())
+    {
+        index.erase(level);
+    }
+    if (patterns_->segments.empty() && patterns_->wildcards.empty() && patterns_->expressions.empty())
+    {
+        patterns_.reset();
+    }
+    return true;
 }
 
 std::span<const router::route> router::match_pattern(std::string_view path, [[maybe_unused]] request* bind) const

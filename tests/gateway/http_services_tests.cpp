@@ -3,6 +3,7 @@
 #include <pace/runtime/operation.hpp>
 #include <pace/runtime/task_group.hpp>
 #include "gateway/content_hash.hpp"
+#include "http/proxy_route.hpp"
 #include "http/response_body_buffer.hpp"
 #include "http/stream_exchange.hpp"
 #include "http1/buffered_response.hpp"
@@ -853,6 +854,24 @@ TEST_CASE("reverse proxy strips connection-nominated Content-Type from the respo
             );
         }
     );
+}
+
+TEST_CASE("Dynamic router preserves direct HTTP/1 proxy selection across nested replacements")
+{
+    h::router inner({.dynamic = true}), outer({.dynamic = true});
+    inner.update([](h::router& r) { r.mount("/", g::reverse_proxy("/", {"http://127.0.0.1"})); });
+    outer.update([&](h::router& r) { r.mount("/", inner); });
+    h1::app app;
+    app.mount_routes("/", outer);
+    auto root = h::make_handler(app.routes());
+    auto head = request("/test");
+    auto* selected = h::detail::select_stream(root, head);
+    REQUIRE(selected);
+    CHECK(selected->target<h::proxy_route>() != nullptr);
+    inner.publish({});
+    outer.publish({});
+    CHECK(h::detail::select_stream(root, request("/test")) == nullptr);
+    CHECK(h::detail::select_stream(root, head) == selected);
 }
 
 TEST_CASE("uncached HTTP/1 forwarding applies late Connection nominations in both directions")

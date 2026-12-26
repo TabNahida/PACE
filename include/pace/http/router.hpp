@@ -164,35 +164,39 @@ inline task<response> invoke_buffered(
     co_return co_await call(*owner, incoming);
 }
 
-/// invoke_buffered for a caller that keeps `self` and `incoming` alive until the task completes: a server running
-/// its own handler. The frame refers to both instead of owning them.
-inline task<response> invoke_borrowed(
-    const handler_base& self,
-    response (*call)(const handler_base&, request&),
-    request& incoming
-)
+// Static dispatch keeps the original, smaller frame. For a dynamic table, the
+// coroutine parameter owns the selection even before the first resume.
+struct static_selection
 {
-    co_return call(self, incoming);
-}
+};
 
-/// invoke_borrowed for a callable returning `task<response>`.
-inline task<response> invoke_borrowed(
+template <class Result, class Pin = static_selection>
+task<response> invoke_borrowed(
     const handler_base& self,
-    task<response> (*call)(const handler_base&, request&),
-    request& incoming
+    Result (*call)(const handler_base&, request&),
+    request& incoming,
+    [[maybe_unused]] Pin pin = {}
 )
 {
-    co_return co_await call(self, incoming);
+    if constexpr (std::is_same_v<Result, response>)
+    {
+        co_return call(self, incoming);
+    }
+    else
+    {
+        co_return co_await call(self, incoming);
+    }
 }
 
 // Install the borrowed binding only while the application is running. The
 // guard also clears it on exception or destruction of a suspended coroutine.
-template <class Result>
+template <class Result, class Pin = static_selection>
 task<response> invoke_matched(
     const handler_base& self,
     Result (*call)(const handler_base&, request&),
     request& incoming,
-    const path_match& match
+    const path_match& match,
+    [[maybe_unused]] Pin pin = {}
 )
 {
     const path_match::scope binding(incoming.matched_path, match);
@@ -310,6 +314,8 @@ task<void> invoke_shared_stream(
     body_writer& writer
 )
 {
+    // The server retains the selection. A saved request only needs its own path captures.
+    incoming.route_snapshot.reset();
     co_await handler_access::call(*function, incoming, reader, writer);
 }
 
@@ -423,6 +429,10 @@ public:
     {
         if (borrowed)
         {
+            if (incoming.route_snapshot) [[unlikely]]
+            {
+                return invoke_borrowed(*this, &buffered_handler::invoke, incoming, std::move(incoming.route_snapshot));
+            }
             return invoke_borrowed(*this, &buffered_handler::invoke, incoming);
         }
         // The task keeps this implementation, and so the callable, alive.
@@ -431,6 +441,16 @@ public:
 
     task<response> call_matched(request& incoming, const path_match& match) const override
     {
+        if (incoming.route_snapshot) [[unlikely]]
+        {
+            return invoke_matched(
+                *this,
+                &buffered_handler::invoke,
+                incoming,
+                match,
+                std::move(incoming.route_snapshot)
+            );
+        }
         return invoke_matched(*this, &buffered_handler::invoke, incoming, match);
     }
 
@@ -563,10 +583,15 @@ struct route_spec
 };
 } // namespace detail
 
-/// Case-sensitive method and path routing for HTTP/1, HTTP/2 and HTTP/3; usable as a `handler`.
-/// The query is ignored for matching and percent escapes are not decoded. Register every route before serving.
-/// Copies share one table until a registration on a copy detaches it; the callables stay shared, so state they
-/// share across worker threads must be synchronized.
+struct router_options
+{
+    /// Publish changes to all copies and existing servers at request boundaries.
+    bool dynamic = false;
+};
+
+/// Case-sensitive method and path routing for HTTP/1, HTTP/2 and HTTP/3.
+/// Static copies detach on write. Dynamic copies share a publication handle.
+/// Callables stay shared across workers. Synchronize any shared application state.
 class router
 {
     struct route
@@ -600,6 +625,7 @@ class router
     struct pattern_table;
     std::shared_ptr<pattern_table> patterns_;
     router& add_pattern(std::string method, detail::route_spec spec, handler handle);
+    bool remove_pattern(std::string_view method, detail::route_spec spec);
     [[nodiscard]] std::span<const route> match_pattern(std::string_view path, request* bind) const;
 
     bool streaming_ = false;
@@ -617,6 +643,22 @@ class router
     unsigned select_host(const request& incoming, const router*& selected) const;
     task<response> route_virtual_host(request& incoming, bool borrowed) const;
     friend class detail::routing_handler;
+    friend class handler;
+    struct dynamic_state;
+    std::shared_ptr<dynamic_state> dynamic_;
+    [[nodiscard]] std::shared_ptr<const detail::handler_base> dynamic_handler() const;
+    task<response> dispatch_dynamic(request& incoming) const;
+
+    task<response> dispatch(request& incoming, bool borrowed) const
+    {
+        if (hosts_) [[unlikely]]
+        {
+            return route_virtual_host(incoming, borrowed);
+        }
+        return route_request(incoming, borrowed);
+    }
+
+    bool edit_removal(const std::function<bool(router&)>& edit);
 
     // '{' or '}' anywhere, or ':' or '*' at the start of a path segment.
     static bool reserved_pattern(std::string_view path) noexcept
@@ -633,10 +675,23 @@ class router
     }
 
 public:
+    router() = default;
+    explicit router(router_options options);
+
+    /// A static copy of the current table. Later edits detach on write.
+    [[nodiscard]] router snapshot() const;
+    /// Replace the entire table while preserving this router's mode.
+    void publish(router replacement);
+    /// Edit a private static table synchronously and commit only on success.
+    /// Dynamic writers are serialized. Recursive writes throw std::logic_error.
+    void update(const std::function<void(router&)>& edit);
+
     /// Registers a route table for an exact authority or a wildcard such as "*.example.com".
     /// An optional port restricts the match. The routes registered directly on this router
-    /// serve as the default host. Register all virtual hosts before serving.
+    /// serve as the default host.
     router& host(std::string_view pattern, router routes);
+    /// Removes a virtual host by its registered name and port. Returns false if absent.
+    bool remove_host(std::string_view pattern);
 
 private:
     static void check_method(std::string_view method)
@@ -660,6 +715,9 @@ private:
     }
 
 public:
+    /// Removes one explicit method and path shape. A GET fallback does not register HEAD.
+    bool remove(std::string_view method, std::string_view path);
+
     /// Register a literal path or whole-segment parameters such as /users/:id or /users/{id}.
     /// With RE2 enabled, a named segment can have a constraint such as /users/{id:[0-9]+}.
     /// A final /* captures the rest of the path, including embedded slashes, under the name "*".
@@ -667,6 +725,11 @@ public:
     template <class Function>
     router& add(std::string method, std::string path, Function&& function)
     {
+        if (dynamic_)
+        {
+            update([&](router& r) { r.add(std::move(method), std::move(path), std::forward<Function>(function)); });
+            return *this;
+        }
         check_method(method);
         if (path.empty() || path.front() != '/')
         {
@@ -727,6 +790,23 @@ public:
     }
 
 #ifdef PACE_HAS_HTTP_REGEX
+    /// Removes a full-path regex, or the corresponding fixed-prefix and suffix registration.
+    bool remove_regex(std::string_view method, std::string_view pattern)
+    {
+        return remove_regex(method, {}, pattern, {});
+    }
+
+    bool remove_regex(
+        std::string_view method,
+        std::string_view prefix,
+        std::string_view pattern,
+        std::string_view suffix
+    )
+    {
+        check_method(method);
+        return remove_pattern(method, {pattern, true, prefix, suffix});
+    }
+
     /// Compile an RE2 expression once and match it against the entire path without the query.
     template <class Function>
     router& add_regex(std::string method, std::string_view pattern, Function&& function)
@@ -765,12 +845,20 @@ public:
     }
 #endif
 
+    /// Removes the mount at the given literal prefix, ignoring trailing slashes.
+    bool unmount(std::string_view prefix);
+
     /// Match the longest literal prefix by whole segments when no registered path matches.
     /// The handler receives the full target for every method. Trailing slashes on the prefix are dropped.
     /// An invalid or duplicate prefix, parameter or wildcard syntax throws std::invalid_argument.
     template <class Function>
     router& mount(std::string prefix, Function&& function)
     {
+        if (dynamic_)
+        {
+            update([&](router& r) { r.mount(std::move(prefix), std::forward<Function>(function)); });
+            return *this;
+        }
         if (prefix.empty() || prefix.front() != '/' || prefix.find_first_of("?#\\") != std::string::npos)
         {
             throw std::invalid_argument("invalid mount prefix");
@@ -912,11 +1000,11 @@ public:
     /// Routes `incoming`: the matching handler's response, or 404, or 405 with Allow.
     task<response> operator()(request incoming) const
     {
-        if (hosts_) [[unlikely]]
+        if (dynamic_) [[unlikely]]
         {
-            return route_virtual_host(incoming, false);
+            return dispatch_dynamic(incoming);
         }
-        return route_request(incoming, false);
+        return dispatch(incoming, false);
     }
 
 private:
@@ -948,8 +1036,7 @@ public:
 
     task<response> call(request& incoming, bool borrowed) const override
     {
-        return routes_.hosts_ ? routes_.route_virtual_host(incoming, borrowed)
-                              : routes_.route_request(incoming, borrowed);
+        return routes_.dispatch(incoming, borrowed);
     }
 
     [[nodiscard]] const streaming_function* stream_for(const request& incoming) const override
@@ -1008,7 +1095,8 @@ handler::handler(Function&& function)
     using owned_type = std::decay_t<Function>;
     if constexpr (std::is_same_v<owned_type, router>)
     {
-        impl_ = std::make_shared<detail::routing_handler>(std::forward<Function>(function));
+        impl_ = function.dynamic_ ? function.dynamic_handler()
+                                  : std::make_shared<detail::routing_handler>(std::forward<Function>(function));
     }
     else if constexpr (std::is_same_v<owned_type, detail::streaming_route>)
     {

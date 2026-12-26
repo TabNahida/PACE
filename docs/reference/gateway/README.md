@@ -290,6 +290,11 @@ Since 1.2.3, `reverse_proxy_options::route` can inspect each original request he
 pool selection. Its `upstream_route` lives until the exchange or tunnel ends. Copy fields needed by later
 callbacks because forwarding rewrites the request. Rebuild consumers after upgrading for the new options layout.
 
+For a fixed protocol, authority and base path, select the physical node in `route` and capture its address
+by value in `connect` or `connect_quic`. A pool hit skips dialing. Include the node and transport identity in
+`reuse_scope` or omit it to disable reuse. Decide separately whether objects can be shared across nodes.
+Change `cache_scope` when content or permissions change. The application owns node discovery and scheduling.
+
 - Set `rejection` to return a local response such as 403 unchanged, skipping pool lookup and dialing.
 - Omit `reuse_scope` for a fresh connection. An explicit empty string is a reusable key. Each worker partitions
   reuse by origin and key. HTTP/2 and HTTP/3 also require matching `:authority`. Include downstream session,

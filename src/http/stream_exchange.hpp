@@ -387,6 +387,8 @@ struct stream_exchange
         );
         writer.datagrams_ = datagrams;
         writer.datagram_protocol_ = incoming.connect_protocol.empty() ? nullptr : &datagram_protocol;
+        // An adapter may borrow its live table after moving the request into user code.
+        const auto pinned = incoming.route_snapshot;
         co_await handle(std::move(incoming), reader, writer);
         if (!started || (!suppress && declared && remaining.value_or(0)))
         {
