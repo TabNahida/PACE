@@ -2044,6 +2044,30 @@ TEST_CASE("System entropy retries interruptions and fills the remainder when get
 }
 #endif
 
+TEST_CASE("Service lookups stay local across consecutive runs on the same thread")
+{
+    const auto key = std::make_shared<int>();
+    const auto other = std::make_shared<int>();
+    for (int run = 0; run < 2; ++run)
+    {
+        pace::run(
+            [&]() -> pace::task<void>
+            {
+                auto& io = *pace::io_context::current();
+                require(!io.find_local_state(key.get()), "unexpected service from previous run");
+                const auto first = io.local_state(key, [] { return std::make_shared<int>(); });
+                const auto second = io.local_state(other, [] { return std::make_shared<int>(); });
+                require(io.find_local_state(key.get()) == first.get(), "first service");
+                require(io.find_local_state(key.get()) == first.get(), "repeated lookup");
+                require(io.find_local_state(other.get()) == second.get(), "second service");
+                require(!io.find_local_state(nullptr), "null service");
+                require(io.find_local_state(key.get()) == first.get(), "restored first service");
+                co_return;
+            }
+        );
+    }
+}
+
 TEST_CASE("pace::run entry points drain background work and restore the current context")
 {
     entry_runner_contract();

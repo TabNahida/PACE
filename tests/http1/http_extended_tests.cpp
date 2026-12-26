@@ -3407,6 +3407,53 @@ TEST_CASE("Dynamic router publishes edits together and preserves detached snapsh
 #endif
 }
 
+TEST_CASE("Dynamic router reuses pins only within the same worker and generation")
+{
+    using namespace pace::http;
+    router live({.dynamic = true});
+    router other({.dynamic = true});
+    live.get("/", [] { return text("old"); });
+    other.get("/", [] { return text("other"); });
+    const auto handle = make_handler(live);
+    const auto second = make_handler(other);
+    request saved;
+    const auto fetch = [](const handler& target) -> pace::task<response>
+    {
+        auto req = message();
+        require(!detail::select_stream(target, req), "buffered");
+        co_return co_await detail::handler_access::run(target, req, true);
+    };
+    pace::run(
+        [&]() -> pace::task<void>
+        {
+            for (int i = 0; i < 3; ++i)
+            {
+                require((co_await fetch(handle)).body == "old", "warm up");
+            }
+            saved = message();
+            require(!detail::select_stream(handle, saved), "pinned before replacement");
+            auto overlap = message();
+            auto pending = detail::handler_access::run(handle, overlap, true);
+            require((co_await fetch(second)).body == "other", "different dynamic router");
+            router replacement;
+            replacement.get("/", [] { return text("new"); });
+            live.publish(std::move(replacement));
+            require((co_await fetch(handle)).body == "new", "refreshed");
+            require((co_await std::move(pending)).body == "old", "overlapping request lost its pin");
+            require((co_await fetch(handle)).body == "new", "obsolete pin recycled");
+        }
+    );
+    pace::run(
+        [&]() -> pace::task<void>
+        {
+            require((co_await fetch(handle)).body == "new", "new context");
+            require((co_await fetch(handle)).body == "new", "new context cache");
+            require((co_await detail::handler_access::run(handle, saved, true)).body == "old", "saved request");
+            require((co_await fetch(handle)).body == "new", "foreign pin recycled");
+        }
+    );
+}
+
 TEST_CASE("Dynamic router pins buffered headers through replacement and releases cancelled handlers")
 {
     using namespace pace::http;

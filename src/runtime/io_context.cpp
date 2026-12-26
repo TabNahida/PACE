@@ -122,6 +122,7 @@ void detail::promise_base::operator delete(void* frame, std::size_t size, std::a
 }
 
 constinit thread_local io_context* active_context = nullptr;
+constinit thread_local local_service_cache active_service{};
 
 void throw_foreign_affinity()
 {
@@ -256,8 +257,17 @@ void* io_context::find_local_state(const void* key)
     {
         throw std::system_error(cancelled());
     }
+    if (active_service.key == key)
+    {
+        return active_service.value;
+    }
     const auto it = impl_->services.find(key);
-    return it == impl_->services.end() ? nullptr : it->second.value.get();
+    if (it == impl_->services.end())
+    {
+        return nullptr;
+    }
+    active_service = {key, it->second.value.get()};
+    return active_service.value;
 }
 
 void io_context::spawn(task<void> work)
@@ -387,6 +397,7 @@ void io_context::run()
         ~reset_guard()
         {
             active_frame_cache = nullptr;
+            active_service = {};
             active_context = nullptr;
             p.running.store(false);
         }

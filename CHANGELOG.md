@@ -9,6 +9,8 @@ four-element structured binding, switch to named fields such as `outcome.status`
 - Enable [dynamic updates](docs/reference/http/router.md#router_options) with `http::router routes({.dynamic = true})`.
   Static routers remain the default. Change individual registrations, apply a batch or publish a complete table.
   Each HTTP/1 request and each HTTP/2 or HTTP/3 stream keeps the table it selected, including on existing connections.
+- Reuse a worker-local snapshot reference for sequential buffered requests on dynamic routers.
+  Overlapping requests keep independent references across updates.
 - Remove individual methods, patterns, mounts and virtual hosts from a router. Mount either type of table
   on `http::app`, an HTTP site or `http1::app` with `mount_routes`.
 - Enable [response caching for application-routed proxies](docs/reference/gateway/README.md#application-routing-and-connection-reuse)

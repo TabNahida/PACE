@@ -170,6 +170,32 @@ struct static_selection
 {
 };
 
+struct dynamic_selection
+{
+    std::shared_ptr<const route_snapshot> pin;
+
+    explicit dynamic_selection(request& incoming) noexcept
+        : pin(std::move(incoming.route_snapshot))
+    {
+    }
+
+    dynamic_selection(dynamic_selection&&) noexcept = default;
+    dynamic_selection(const dynamic_selection&) = delete;
+    dynamic_selection& operator=(const dynamic_selection&) = delete;
+    dynamic_selection& operator=(dynamic_selection&&) = delete;
+
+    ~dynamic_selection()
+    {
+        if (pin)
+        {
+            recycle();
+        }
+    }
+
+private:
+    void recycle() noexcept;
+};
+
 template <class Result, class Pin = static_selection>
 task<response> invoke_borrowed(
     const handler_base& self,
@@ -431,7 +457,7 @@ public:
         {
             if (incoming.route_snapshot) [[unlikely]]
             {
-                return invoke_borrowed(*this, &buffered_handler::invoke, incoming, std::move(incoming.route_snapshot));
+                return invoke_borrowed(*this, &buffered_handler::invoke, incoming, dynamic_selection(incoming));
             }
             return invoke_borrowed(*this, &buffered_handler::invoke, incoming);
         }
@@ -443,13 +469,7 @@ public:
     {
         if (incoming.route_snapshot) [[unlikely]]
         {
-            return invoke_matched(
-                *this,
-                &buffered_handler::invoke,
-                incoming,
-                match,
-                std::move(incoming.route_snapshot)
-            );
+            return invoke_matched(*this, &buffered_handler::invoke, incoming, match, dynamic_selection(incoming));
         }
         return invoke_matched(*this, &buffered_handler::invoke, incoming, match);
     }

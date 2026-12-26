@@ -1,7 +1,7 @@
 #include <pace/http/router.hpp>
-#include <pace/runtime/io_context.hpp>
 #include "http/host_pattern.hpp"
 #include "http/url.hpp"
+#include "runtime/active_context.hpp"
 
 #include <atomic>
 #include <mutex>
@@ -260,21 +260,40 @@ namespace detail
 // reference count shared by other workers. Only nested live mounts need a chain.
 struct route_snapshot
 {
-    const void* owner;
+    std::shared_ptr<const void> owner;
     router table;
     std::shared_ptr<const route_snapshot> outer{};
 };
+
+namespace
+{
+struct route_worker
+{
+    std::uint64_t generation = 0;
+    std::shared_ptr<const route_snapshot> current;
+    std::shared_ptr<const route_snapshot> spare;
+};
+} // namespace
+
+void dynamic_selection::recycle() noexcept
+{
+    // A completed task can run on a different context or outlive the worker.
+    // Only return the pin to the exact local snapshot that lent it.
+    if (active_service.key == pin->owner.get())
+    {
+        auto& local = *static_cast<route_worker*>(active_service.value);
+        if (local.current.get() == pin.get() && !local.spare)
+        {
+            local.spare = std::move(pin);
+        }
+    }
+}
 } // namespace detail
 
 struct router::dynamic_state final : detail::handler_base
 {
     using view = std::shared_ptr<const detail::route_snapshot>;
-
-    struct worker
-    {
-        std::uint64_t generation = 0;
-        view current;
-    };
+    using worker = detail::route_worker;
 
     mutable std::mutex publication;
     std::recursive_mutex writers;
@@ -323,53 +342,74 @@ struct router::dynamic_state final : detail::handler_base
         generation.fetch_add(1, std::memory_order_release);
     }
 
-    view latest() const
+    view refresh(io_context* io, worker* local) const
     {
-        auto* io = io_context::current();
         if (!io)
         {
-            return std::make_shared<detail::route_snapshot>(detail::route_snapshot{key.get(), snapshot()});
+            return std::make_shared<detail::route_snapshot>(detail::route_snapshot{key, snapshot()});
         }
-        auto* local = static_cast<worker*>(io->find_local_state(key.get()));
         if (!local)
         {
             local = static_cast<worker*>(io->local_state(key, [] { return std::make_shared<worker>(); }).get());
         }
-        if (local->generation != generation.load(std::memory_order_acquire))
+        router copy;
+        std::uint64_t version;
         {
-            router copy;
-            std::uint64_t version;
-            {
-                std::scoped_lock lock(publication);
-                copy = current;
-                version = generation.load(std::memory_order_relaxed);
-            }
-            local->current =
-                std::make_shared<detail::route_snapshot>(detail::route_snapshot{key.get(), std::move(copy)});
-            local->generation = version;
+            std::scoped_lock lock(publication);
+            copy = current;
+            version = generation.load(std::memory_order_relaxed);
+        }
+        auto selected = std::make_shared<detail::route_snapshot>(detail::route_snapshot{key, std::move(copy)});
+        local->spare.reset();
+        local->generation = version;
+        local->current = selected;
+        return selected;
+    }
+
+    view latest() const
+    {
+        auto* io = active_context;
+        auto* local = io ? static_cast<worker*>(io->find_local_state(key.get())) : nullptr;
+        if (!local || local->generation != generation.load(std::memory_order_acquire)) [[unlikely]]
+        {
+            return refresh(io, local);
+        }
+        // Reuse a single strong reference for sequential buffered requests.
+        // Overlapping requests still acquire independent pins.
+        if (local->spare)
+        {
+            return std::move(local->spare);
         }
         return local->current;
+    }
+
+    const detail::route_snapshot& pin_nested(const request& incoming) const
+    {
+        for (const auto* entry = incoming.route_snapshot->outer.get(); entry; entry = entry->outer.get())
+        {
+            if (entry->owner == key)
+            {
+                return *entry;
+            }
+        }
+        incoming.route_snapshot = std::make_shared<detail::route_snapshot>(
+            detail::route_snapshot{key, latest()->table, incoming.route_snapshot}
+        );
+        return *incoming.route_snapshot;
     }
 
     // The protocol may inspect authority, select a streaming entry and invoke the
     // handler at different times. All three must see the same table.
     const detail::route_snapshot& pin(const request& incoming) const
     {
-        for (const auto* entry = &incoming.route_snapshot; *entry; entry = &(*entry)->outer)
+        if (!incoming.route_snapshot)
         {
-            if ((*entry)->owner == key.get())
-            {
-                return **entry;
-            }
+            incoming.route_snapshot = latest();
         }
-        auto selected = latest();
-        if (incoming.route_snapshot)
+        else if (incoming.route_snapshot->owner != key) [[unlikely]]
         {
-            selected = std::make_shared<detail::route_snapshot>(
-                detail::route_snapshot{key.get(), selected->table, incoming.route_snapshot}
-            );
+            return pin_nested(incoming);
         }
-        incoming.route_snapshot = std::move(selected);
         return *incoming.route_snapshot;
     }
 
