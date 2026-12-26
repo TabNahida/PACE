@@ -110,6 +110,8 @@ if has_config("tests") then
                 add_includedirs(path.join(pace_root, "src"))
             end
             if name == "http_extended" then
+                -- MSVC ARM64 exceeds the standard COFF section limit in http_extended_tests.cpp.
+                if is_plat("windows") then add_cxxflags("/bigobj") end
                 add_files(path.join(pace_root, "tests/http1/forward_proxy_tests.cpp"))
                 add_files(path.join(pace_root, "tests/http1/any_stream_client_tests.cpp"))
             end

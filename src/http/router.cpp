@@ -279,9 +279,9 @@ void dynamic_selection::recycle() noexcept
 {
     // A completed task can run on a different context or outlive the worker.
     // Only return the pin to the exact local snapshot that lent it.
-    if (active_service.key == pin->owner.get())
+    if (active_service_key == pin->owner.get())
     {
-        auto& local = *static_cast<route_worker*>(active_service.value);
+        auto& local = *static_cast<route_worker*>(active_service_value);
         if (local.current.get() == pin.get() && !local.spare)
         {
             local.spare = std::move(pin);

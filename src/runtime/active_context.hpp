@@ -10,11 +10,7 @@ namespace pace
 extern constinit thread_local io_context* active_context;
 
 // Borrowed only during run(). Context services are never erased while it runs.
-struct local_service_cache
-{
-    const void* key = nullptr;
-    void* value = nullptr;
-};
-
-extern constinit thread_local local_service_cache active_service;
+// Use scalar initializers because MSVC 19.38 rejects a constinit thread-local aggregate.
+extern constinit thread_local const void* active_service_key;
+extern constinit thread_local void* active_service_value;
 } // namespace pace
