@@ -3565,6 +3565,123 @@ struct reverse_proxy::implementation
         return cached;
     }
 
+    // Keep protocol negotiation, the WebSocket nonce and tunnel awaits out of
+    // forward's frame so MSVC x64 can emit symmetric transfers (C4737).
+    // A declined HTTP/1 upgrade still needs normal buffered response processing.
+    task<bool> forward_upgrade(
+#if defined(PACE_HAS_HTTP2) || defined(PACE_HAS_HTTP3)
+        std::shared_ptr<upstream_session> initial,
+        const cancellation_token& parent,
+#endif
+        worker_state& worker,
+        std::size_t chosen,
+        request& req,
+        upgrade_request& change,
+        const response_head_handler& informational,
+        deadline expires,
+        body_writer& writer,
+        bool& committed,
+        reservation& active,
+        const upstream_route* route,
+        response& result
+    )
+    {
+        const auto protocols = tokens(change.protocols);
+        const bool websocket = std::ranges::find(protocols, "websocket") != protocols.end();
+        if (websocket && req.header("Sec-WebSocket-Version") != "13")
+        {
+            result = text("Invalid WebSocket version\n", 400);
+            co_return true;
+        }
+#if defined(PACE_HAS_HTTP2) || defined(PACE_HAS_HTTP3)
+        if (upstreams[chosen].protocol != upstream_protocol::http1 && change.extended)
+        {
+            req.headers.erase_if(
+                [](const auto& field)
+                { return iequals(field.name, "Sec-WebSocket-Key") || iequals(field.name, "Sec-WebSocket-Accept"); }
+            );
+            auto reply = co_await exchange_extended(
+                worker,
+                chosen,
+                req,
+                writer,
+                committed,
+                active,
+                expires,
+                parent,
+                std::move(initial),
+                route
+            );
+            if (reply)
+            {
+                result = committed ? response{} : std::move(*reply);
+                co_return true;
+            }
+        }
+#endif
+        if (change.extended)
+        {
+            req.method = "GET";
+            req.connect_protocol.clear();
+            if (websocket)
+            {
+                std::array<unsigned char, 16> nonce{};
+                random_bytes(nonce);
+                change.key = websocket::base64(nonce);
+                req.headers.erase_if([](const auto& field) { return iequals(field.name, "Sec-WebSocket-Key"); });
+                req.headers.push_back({"Sec-WebSocket-Key", change.key});
+            }
+        }
+        else if (websocket)
+        {
+            change.key = req.header("Sec-WebSocket-Key");
+            if (!websocket::valid_key(change.key))
+            {
+                result = text("Invalid WebSocket challenge\n", 400);
+                co_return true;
+            }
+        }
+        req.headers.push_back({"Upgrade", change.protocols});
+        if (req.header("Host").empty())
+        {
+            req.headers.push_back({"Host", upstreams[chosen].authority});
+        }
+        req.version = "HTTP/1.1";
+        req.chunked = false;
+        req.trailers.clear();
+        req.keep_alive = true;
+        result = co_await finish_upgrade(
+            exchange_upgrade(worker, chosen, req, change, informational, expires, route),
+            expires,
+            writer,
+            committed,
+            active,
+            route
+        );
+        co_return committed;
+    }
+
+    void finish_buffered(
+        response& result,
+        const std::string& key,
+        const upstream_route* route,
+        const cancellation_token& parent
+    )
+    {
+        const bool store = !key.empty() && result.body.size() <= options.cache.max_object_bytes
+                           && (!route || routed_cache_response(result));
+        std::chrono::seconds age{};
+        const auto ttl = store ? cache_ttl(result, options.cache.ttl, age) : std::chrono::seconds{};
+        strip_response_headers(result);
+        finish_response(result);
+        if (ttl.count() > 0)
+        {
+            parent.throw_if_cancelled();
+            set_cache_age(result, age);
+            cache.put(key, result, ttl);
+        }
+    }
+
     static task<response> forward(
         const std::shared_ptr<implementation>& self,
         request& req,
@@ -3753,80 +3870,24 @@ struct reverse_proxy::implementation
         {
             if (change)
             {
-                const auto protocols = tokens(change->protocols);
-                const bool websocket = std::ranges::find(protocols, "websocket") != protocols.end();
-                if (websocket && req.header("Sec-WebSocket-Version") != "13")
-                {
-                    co_return text("Invalid WebSocket version\n", 400);
-                }
+                auto negotiation = self->forward_upgrade(
 #if defined(PACE_HAS_HTTP2) || defined(PACE_HAS_HTTP3)
-                if (multiplex && change->extended)
-                {
-                    req.headers.erase_if(
-                        [](const auto& field)
-                        {
-                            return iequals(field.name, "Sec-WebSocket-Key")
-                                   || iequals(field.name, "Sec-WebSocket-Accept");
-                        }
-                    );
-                    auto extended = co_await self->exchange_extended(
-                        *worker,
-                        chosen,
-                        req,
-                        *writer,
-                        *committed,
-                        *active,
-                        expires,
-                        parent,
-                        std::move(initial),
-                        route
-                    );
-                    if (extended)
-                    {
-                        co_return *committed ? response{} : std::move(*extended);
-                    }
-                }
+                    std::move(initial),
+                    parent,
 #endif
-                if (change->extended)
-                {
-                    req.method = "GET";
-                    req.connect_protocol.clear();
-                    if (websocket)
-                    {
-                        std::array<unsigned char, 16> nonce{};
-                        random_bytes(nonce);
-                        change->key = websocket::base64(nonce);
-                        req.headers.erase_if([](const auto& field)
-                                             { return iequals(field.name, "Sec-WebSocket-Key"); });
-                        req.headers.push_back({"Sec-WebSocket-Key", change->key});
-                    }
-                }
-                else if (websocket)
-                {
-                    change->key = req.header("Sec-WebSocket-Key");
-                    if (!websocket::valid_key(change->key))
-                    {
-                        co_return text("Invalid WebSocket challenge\n", 400);
-                    }
-                }
-                req.headers.push_back({"Upgrade", change->protocols});
-                if (req.header("Host").empty())
-                {
-                    req.headers.push_back({"Host", destination.authority});
-                }
-                req.version = "HTTP/1.1";
-                req.chunked = false;
-                req.trailers.clear();
-                req.keep_alive = true;
-                result = co_await self->finish_upgrade(
-                    self->exchange_upgrade(*worker, chosen, req, *change, informational, expires, route),
+                    *worker,
+                    chosen,
+                    req,
+                    *change,
+                    informational,
                     expires,
                     *writer,
                     *committed,
                     *active,
-                    route
+                    route,
+                    result
                 );
-                if (*committed)
+                if (co_await std::move(negotiation))
                 {
                     co_return result;
                 }
@@ -3981,18 +4042,7 @@ struct reverse_proxy::implementation
         {
             result.representation_length = content_length(result.header("Content-Length"));
         }
-        const bool store = !key.empty() && result.body.size() <= self->options.cache.max_object_bytes
-                           && (!route || routed_cache_response(result));
-        std::chrono::seconds age{};
-        const auto ttl = store ? cache_ttl(result, self->options.cache.ttl, age) : std::chrono::seconds{};
-        strip_response_headers(result);
-        finish_response(result);
-        if (ttl.count() > 0)
-        {
-            parent.throw_if_cancelled();
-            set_cache_age(result, age);
-            self->cache.put(key, result, ttl);
-        }
+        self->finish_buffered(result, key, route, parent);
         co_return result;
     }
 
