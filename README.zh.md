@@ -1,4 +1,4 @@
-<!-- source-hash: bbcc8be458b7 -->
+<!-- source-hash: c93a3313df24 -->
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/banner-dark.svg">
@@ -145,6 +145,10 @@ PACE 在 GitHub Actions 中运行 [QUIC Interop Runner](https://github.com/quic-
 覆盖与 quic-go、ngtcp2、quiche 的 6 项双向 HTTP/3 测试。
 
 ## 安装
+
+**PACE 1.x 保持[公开 API](docs/explanation/api-design.zh.md#兼容性) 的源码向后兼容。**
+升级时，请用同一版本的 PACE 重新编译应用和所有使用 PACE 头文件的库。PACE 不保证二进制兼容性（ABI）。
+具体步骤见 [1.3 升级指南](docs/migration/1.2-to-1.3.zh.md)。
 
 需要 [xmake](https://xmake.io/) 和支持 C++20 的编译器；CI 实际测试的编译器与系统见
 [平台支持](docs/reference/platform-support.zh.md)。`pace` 包已收录在 xmake 官方仓库中，无需添加额外仓库：用所需模块作为

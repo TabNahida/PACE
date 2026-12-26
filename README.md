@@ -148,6 +148,10 @@ checks HTTP/3 in both directions with quic-go, ngtcp2 and quiche.
 
 ## Install
 
+**PACE 1.x maintains backward source compatibility** for the [documented public API](docs/explanation/api-design.md#compatibility).
+When upgrading, rebuild your application and all libraries that use PACE headers against the same release.
+Binary compatibility (ABI) is not guaranteed. See the [1.3 upgrade guide](docs/migration/1.2-to-1.3.md).
+
 You need [xmake](https://xmake.io/) and a C++20 compiler; [platform support](docs/reference/platform-support.md)
 lists the compilers and systems CI tests. The `pace` package is in xmake's official repository, so no extra
 repository is needed: require `pace` with the modules you use and link the package.

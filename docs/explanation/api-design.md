@@ -230,9 +230,9 @@ anyway, or a `try_send` status under `overflow_policy::drop_oldest`.
 
 ## Compatibility
 
-From 1.0.0, PACE follows semantic versioning for its **source API**: a program that compiles against a 1.x release
-and uses only the public API compiles, with the same meaning, against every later 1.x release. Breaking changes wait
-for 2.0; a name that will go is marked `[[deprecated]]` first.
+**PACE 1.x maintains backward source compatibility across minor and patch releases.** Code that uses the
+documented public API of an earlier 1.x release can be recompiled against a later 1.x release with the same
+documented behavior. PACE reserves breaking changes for 2.0 and marks names with `[[deprecated]]` before removal.
 
 There is **no ABI promise**. Class layouts, inline functions and symbols may change in any release, and the static
 libraries and packages are built per release: rebuild the application with the PACE version it links.
@@ -250,6 +250,8 @@ members of those types. A header must declare more than that, and these names ar
 CI keeps the two in step: `scripts/check_exports.py` fails when a namespace-scope name in a public header is neither
 exported nor in one of the first two groups.
 
-Using them is unsupported, and they change without notice. As in the standard library, a minor release may add
-overloads, default arguments, members, enumerators and options fields. Code that takes the address of a PACE
-function, declares PACE names itself, or initializes options positionally can need a change when that happens.
+Internal names can change without notice. PACE may add overloads, default arguments, members, enumerators and
+options fields during 1.x. Use named fields for options and explicit parameter types when a specific overload
+matters. Code that relies on the exact number of aggregate members, declares PACE names itself or takes a
+function's address without specifying its type may need changes. See the
+[1.3 upgrade guide](../migration/1.2-to-1.3.md) for an example involving generic HTTP handlers.
