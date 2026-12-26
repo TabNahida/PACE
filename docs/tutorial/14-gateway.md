@@ -111,7 +111,9 @@ app.proxy("/api", "http://127.0.0.1:9000", options);
 The fixed key assumes one local policy. For multiple tenants, authorize first and partition reuse by
 tenant, host and policy revision. Omit `reuse_scope` to dial for each request. This example only handles a
 cleartext numeric address. For encrypted origins your factory must verify the peer and negotiate the protocol.
-See the [gateway reference](../reference/gateway/README.md). Use the caching example separately.
+To share public responses across authorized sessions, enable a cache budget and set `route.cache_scope`
+to a key that identifies the tenant, origin and policy revision. See the
+[gateway reference](../reference/gateway/README.md#application-routing-and-connection-reuse).
 
 ## Turn on bounded caching
 

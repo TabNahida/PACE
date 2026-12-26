@@ -196,6 +196,10 @@ struct upstream_route
     std::optional<std::size_t> max_response_bytes{};
     /// Edit the final downstream fields after proxy filtering and before writing the head.
     std::function<void(unsigned, http::header_map&)> response_headers{};
+    /// Opt in to shared public GET responses for this request. Missing or empty bypasses reads and writes.
+    /// Independent of reuse_scope. Include tenant, selected origin and policy revision, changing it on failover
+    /// or revocation. Only group origins that serve interchangeable representations.
+    std::optional<std::string> cache_scope{};
 };
 
 /// Options of reverse_proxy. Every bound applies per upstream and per worker context. Invalid values throw
@@ -259,9 +263,10 @@ struct reverse_proxy_options
     /// `forwarded` is none.
     std::vector<std::string> trusted_proxies{};
 
-    /// Authorize every request before pool selection. Missing or failing factories never trigger direct dialing.
+    /// Authorize every request before cache lookup or pool selection. Missing or failing factories never trigger
+    /// direct dialing. With a cache budget, each decision must supply cache_scope to participate.
     /// The callback sees the original request head. Copy any fields needed later into the returned route.
-    /// Incompatible with shared caching, upstream_proxy_protocol and upstream_tls.
+    /// Incompatible with upstream_proxy_protocol and upstream_tls.
     std::function<task<upstream_route>(const http::request&)> route{};
 };
 

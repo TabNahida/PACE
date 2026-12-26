@@ -166,7 +166,9 @@ bodies concurrently. The proxy awaits downstream writes before reading more upst
 pass through, including on chunked HTTP/1.1 responses. The gateway uses `max_response_bytes` to bound the
 total response body. Since 1.2.1 a mounted proxy streams uploads to HTTP/1.1 origins, the corresponding
 responses and event streams requested with `Accept: text/event-stream`. Streaming uploads are never replayed.
-Ordinary bodyless HTTP/1 requests still buffer replies, as do cache-enabled GETs and direct `operator()` calls.
+Ordinary bodyless HTTP/1 requests buffer replies by default. Direct `operator()` calls and cache-enabled
+GETs without an application route also buffer replies. A mounted proxy with both `route` and a cache
+budget streams misses.
 The response limit is independent of the downstream request limits. HEAD and 304 responses preserve the
 upstream representation length when supplied. A 204 response has no body framing. The proxy forwards up to
 eight informational heads in order before the final response. A 101 still follows the Upgrade path.
@@ -272,7 +274,7 @@ when this option is set. Configure HTTP/3 upstreams without this option.
 - the response is a 200 whose `Cache-Control` contains `public` or `s-maxage`, without `private`, `no-cache`,
   `no-store` or an unrecognized directive, and without `Set-Cookie`, `Vary`, `Content-Range` or `Pragma`.
 
-The key is the downstream `Host` plus the full target with query. The lifetime is the smaller of the configured
+The default key is the downstream `Host` plus the full target with query. The lifetime is the smaller of the configured
 TTL and the upstream's freshness, reduced by its `Date` and `Age`; cache hits carry an updated `Age`. This is a
 deliberately small subset of HTTP caching, not a full RFC 9111 cache.
 
@@ -310,8 +312,25 @@ callbacks because forwarding rewrites the request. Rebuild consumers after upgra
   streams ordinary HTTP/1 GET replies through the mounted handler. Buffered `operator()` checks the route
   limit after buffering. Use `response_headers(unsigned status, http::header_map& fields)` after proxy
   filtering and before the final head is sent to replace fields such as `Alt-Svc`.
-- With `route`, the constructor rejects enabled shared caching, `upstream_proxy_protocol` or `upstream_tls`.
-  Leaving it unset preserves existing behavior. See the [tutorial example](../../tutorial/14-gateway.md).
+- With `route`, the constructor rejects `upstream_proxy_protocol` and `upstream_tls`.
+  See the [tutorial example](../../tutorial/14-gateway.md).
+
+**Routed caching (1.3.4).** Set a positive `options.cache.max_bytes` and return a nonempty
+`upstream_route::cache_scope` after authorization. An absent or empty scope bypasses reads and writes.
+The proxy runs `route` before every lookup, including on persistent connections and multiplexed streams.
+Rejection, cancellation and per-request limits still apply. A cached body over the current response limit
+returns 502. The proxy applies `response_headers` to each reply without storing the edits.
+
+The scope is an opaque string independent of `reuse_scope`. Two sessions can share an object while using
+separate connections. Include the tenant, logical origin and policy revision in the scope. Change it on
+failover or revocation. Only group interchangeable replicas. A slow fill retains its original key.
+The key also includes the scheme, downstream authority, target with query and `Accept` and `Accept-*` fields.
+
+Only known bodyless GETs qualify. Upgrades, gRPC, requests with trailers and event stream requests bypass
+the cache. For a streamed miss the proxy copies at most `max_object_bytes` of body while forwarding.
+Concurrent fills share a separate reservation budget of `max_bytes`. If a reservation fails or the body
+outgrows its allowance, forwarding continues. The proxy publishes only complete, eligible responses without
+trailers. Rebuild consumers for the new layouts of `upstream_route` and `request_outcome`.
 
 ### `reverse_proxy_options`, `load_balance`, `forwarded_headers`
 
@@ -491,8 +510,9 @@ each route and zero-based upstream index to count open, idle and newly created H
 Idle sockets count as open and retain the counters until closed.
 
 Each record receives one `finish(request_outcome)` at handler exit. The outcome reports the
-status (zero if no final head was observed), connection reuse, cache hit and whether the handler
-aborted. A completed handler cannot guarantee delivery. Parse failures before dispatch have no
+status (zero if no final head was observed), connection reuse and whether the handler aborted.
+`cache_hit` indicates a cached reply and `cache_miss` a lookup with no fresh entry. Both are false on
+bypass or when a policy blocks a hit. A completed handler cannot guarantee delivery. Parse failures before dispatch have no
 request record.
 
 ## Errors

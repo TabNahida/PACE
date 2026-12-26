@@ -1,4 +1,4 @@
-<!-- source-hash: 4e353e238698 -->
+<!-- source-hash: f4ee9b089023 -->
 # 14. 静态文件与反向代理
 
 [English](14-gateway.md) · [学习路线](README.zh.md) · [上一章：QUIC 与 HTTP/3](13-quic-and-http3.zh.md)
@@ -100,7 +100,8 @@ app.proxy("/api", "http://127.0.0.1:9000", options);
 
 这里的固定复用键只适用于单一策略的本地服务。多个租户共用上游时，先验证身份，再按租户、目标主机及策略版本分组。
 省略 `reuse_scope` 可让每个请求独立建连。示例只适用于明文数字地址。加密上游需要应用完成证书验证和协议协商。
-详见[网关参考](../reference/gateway/README.zh.md)。下面的缓存示例单独使用。
+如需在已授权的会话之间共享公共响应，请设置缓存预算，并将 `route.cache_scope` 设为标识租户、源站和策略版本的键。
+详见[网关参考](../reference/gateway/README.zh.md#应用路由与连接复用)。
 
 ## 开启有界缓存
 

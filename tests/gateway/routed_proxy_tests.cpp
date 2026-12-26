@@ -1,6 +1,7 @@
 #include <pace/pace.hpp>
 #include "support/pace_test.hpp"
 
+#include <array>
 #include <chrono>
 #include <memory>
 #include <string>
@@ -193,6 +194,287 @@ TEST_CASE("Routed reverse proxy isolates HTTP/2 sessions and reuses equal scopes
 }
 #endif
 
+http::response public_object(std::string body)
+{
+    auto reply = http::text(std::move(body));
+    reply.headers.push_back({"cache-control", "public, s-maxage=60"});
+    return reply;
+}
+
+TEST_CASE("Routed cache isolates representations and bypasses private, partial and stale responses")
+{
+    run(
+        [](io_context& io) -> task<void>
+        {
+            tcp::listener origin(io, {"127.0.0.1", 0});
+            const auto traffic = std::make_shared<counters>();
+            bool suspend = false;
+            g::reverse_proxy_options options;
+            options.cache = {.max_bytes = 65536, .max_object_bytes = 8, .shards = 1};
+            options.route = [&](const http::request&) -> task<g::upstream_route>
+            {
+                if (suspend)
+                {
+                    co_await io.sleep_for(5s);
+                }
+                g::upstream_route policy;
+                policy.connect = [&](const g::upstream_target&) { return dial(origin.local_endpoint(), traffic); };
+                policy.cache_scope = "site";
+                co_return policy;
+            };
+            g::reverse_proxy proxy("/", {"http://routed.invalid"}, options);
+            auto backend = [](const http::request& req)
+            {
+                auto reply = public_object(req.target == "/oversize" ? "123456789" : "object");
+                if (req.target == "/private" || req.target == "/no-store")
+                {
+                    reply.headers.push_back({"Cache-Control", req.target.substr(1)});
+                }
+                if (req.target == "/vary")
+                {
+                    reply.headers.push_back({"Vary", "Origin"});
+                }
+                if (req.target == "/cookie")
+                {
+                    reply.headers.push_back({"Set-Cookie", "session=one"});
+                }
+                if (req.target == "/grpc")
+                {
+                    reply.content_type = "application/grpc+proto";
+                }
+                if (req.target == "/trailers")
+                {
+                    reply.chunked = true;
+                    reply.trailers.push_back({"x-end", "ok"});
+                }
+                if (req.target == "/ttl")
+                {
+                    reply.headers.push_back({"Age", "59"});
+                }
+                return reply;
+            };
+            co_await with_task_group(
+                {.deadline = deadline::after(10s)},
+                [&](task_group& group) -> task<void>
+                {
+                    (void)group.spawn(http1::serve(origin, http::make_handler(backend)));
+                    const auto fetch = [&](http::request req, bool hit) -> task<void>
+                    {
+                        const auto before = traffic->dials;
+                        const auto reply = co_await proxy(std::move(req));
+                        require(
+                            reply.status == 200 && traffic->dials == before + (hit ? 0U : 1U),
+                            "unexpected origin count"
+                        );
+                    };
+                    co_await fetch(incoming(), false);
+                    co_await fetch(incoming(), true);
+                    suspend = true;
+                    bool cancelled = false;
+                    try
+                    {
+                        (void)co_await with_deadline(deadline::after(30ms), proxy(incoming()));
+                    }
+                    catch (const std::system_error& e)
+                    {
+                        cancelled = e.code() == std::errc::timed_out;
+                    }
+                    suspend = false;
+                    require(cancelled && proxy.cache_statistics().hits == 1, "cancellation must precede lookup");
+                    co_await fetch(incoming("other.test"), false);
+                    co_await fetch(incoming("one.test", "/?v=1"), false);
+                    auto secure = incoming();
+                    auto info = std::make_shared<http::connection_info>();
+                    info->secure = true;
+                    secure.connection = info;
+                    co_await fetch(secure, false);
+                    auto encoded = incoming();
+                    encoded.headers.push_back({"Accept-Encoding", "gzip"});
+                    co_await fetch(encoded, false);
+                    co_await fetch(encoded, true);
+                    for (auto field :
+                         {"Cookie", "Authorization", "Proxy-Authorization", "Range", "If-None-Match", "Cache-Control"})
+                    {
+                        auto req = incoming();
+                        req.headers.push_back({field, "test"});
+                        co_await fetch(std::move(req), false);
+                    }
+                    auto grpc = incoming();
+                    grpc.headers.push_back({"Content-Type", "application/grpc"});
+                    co_await fetch(std::move(grpc), false);
+                    for (const char* path :
+                         {"/private", "/no-store", "/vary", "/cookie", "/grpc", "/oversize", "/trailers"})
+                    {
+                        co_await fetch(incoming("one.test", path), false);
+                        co_await fetch(incoming("one.test", path), false);
+                    }
+                    const auto timed = incoming("one.test", "/ttl");
+                    co_await fetch(timed, false);
+                    const auto before = traffic->dials;
+                    require((co_await proxy(timed)).header("Age") == "59" && traffic->dials == before, "initial Age");
+                    co_await io.sleep_for(1100ms);
+                    co_await fetch(timed, false);
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("Routed cache streams a miss and a late fill stays in its original policy generation")
+{
+    run(
+        [](io_context& io) -> task<void>
+        {
+            tcp::listener edge(io, {"127.0.0.1", 0}), origin(io, {"127.0.0.1", 0});
+            auto traffic = std::make_shared<counters>();
+            std::string revision = "old";
+            channel<bool> release(io, 1);
+            g::reverse_proxy_options options;
+            options.cache = {.max_bytes = 65536, .max_object_bytes = 12, .shards = 1};
+            options.route = [&](const http::request&) -> task<g::upstream_route>
+            {
+                g::upstream_route policy;
+                policy.connect = [&](const g::upstream_target&) { return dial(origin.local_endpoint(), traffic); };
+                policy.cache_scope = revision;
+                co_return policy;
+            };
+            g::reverse_proxy proxy("/", {"http://routed.invalid"}, options);
+            auto backend = [&](const http::request& req, http::body_reader&, http::body_writer& out) -> task<void>
+            {
+                co_await out.start(public_object(""));
+                co_await out.write(revision);
+                if (revision == "old")
+                {
+                    (void)co_await release.receive();
+                }
+                co_await out.write(req.target == "/big" ? "-too-large" : "-body");
+                http::header_map trailers;
+                if (req.target == "/trailers")
+                {
+                    trailers.push_back({"x-end", "yes"});
+                }
+                co_await out.finish(std::move(trailers));
+            };
+            co_await with_task_group(
+                {.deadline = deadline::after(8s)},
+                [&](task_group& group) -> task<void>
+                {
+                    (void)group.spawn(http1::serve(origin, http::make_handler(backend)));
+                    (void)group.spawn(http1::serve(edge, proxy.as_handler()));
+                    http1::connection a(co_await tcp::connect(edge.local_endpoint())),
+                        b(co_await tcp::connect(edge.local_endpoint()));
+                    http::request_stream flow;
+                    flow.receive = [&](const http::response&, http::body_reader& body) -> task<void>
+                    {
+                        require(
+                            (co_await body.read()) == "old" && !proxy.cache_statistics().entries,
+                            "stream before EOF"
+                        );
+                        revision = "new";
+                        require((co_await b.request(incoming())).body == "new-body", "new generation fill");
+                        (void)release.try_send(true);
+                        require((co_await body.read()) == "-body" && (co_await body.read()).empty(), "old tail");
+                    };
+                    (void)co_await a.request(incoming(), std::move(flow));
+                    require(
+                        (co_await b.request(incoming())).body == "new-body" && traffic->dials == 2,
+                        "late publication"
+                    );
+                    for (int i = 0; i < 2; ++i)
+                    {
+                        const auto big = co_await b.request(incoming("one.test", "/big"));
+                        require(big.body == "new-too-large", "forward past copy limit");
+                        const auto end = co_await b.request(incoming("one.test", "/trailers"));
+                        require(end.trailers.get("x-end") == "yes", "uncached trailing fields");
+                    }
+                    require(
+                        traffic->dials == 6 && proxy.cache_statistics().entries == 2,
+                        "publish only complete objects"
+                    );
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("Routed cache discards a truncated stream and releases its fill budget")
+{
+    run(
+        [](io_context& io) -> task<void>
+        {
+            tcp::listener edge(io, {"127.0.0.1", 0}), origin(io, {"127.0.0.1", 0});
+            auto traffic = std::make_shared<counters>();
+            g::reverse_proxy_options options;
+            options.cache = {.max_bytes = 8192, .shards = 1};
+            options.route = [&](const http::request&) -> task<g::upstream_route>
+            {
+                g::upstream_route policy;
+                policy.connect = [&](const g::upstream_target&) { return dial(origin.local_endpoint(), traffic); };
+                policy.cache_scope = "site";
+                co_return policy;
+            };
+            g::reverse_proxy proxy("/", {"http://routed.invalid"}, options);
+            co_await with_task_group(
+                {.deadline = deadline::after(5s)},
+                [&](task_group& group) -> task<void>
+                {
+                    (void)group.spawn(
+                        [&]() -> task<void>
+                        {
+                            for (bool complete : {false, true})
+                            {
+                                auto socket = co_await origin.accept();
+                                std::array<char, 1024> buffer{};
+                                std::string wire;
+                                while (wire.find("\r\n\r\n") == wire.npos)
+                                {
+                                    const auto count = co_await socket.read_some(as_writable_bytes(buffer));
+                                    require(count && wire.size() < buffer.size(), "read request head");
+                                    wire.append(buffer.data(), count);
+                                }
+                                co_await pace::write(
+                                    socket,
+                                    "HTTP/1.1 200 OK\r\nCache-Control: public\r\nTransfer-Encoding: "
+                                    "chunked\r\n\r\n3\r\none\r\n"
+                                );
+                                if (complete)
+                                {
+                                    co_await pace::write(socket, "3\r\ntwo\r\n0\r\n\r\n");
+                                }
+                            }
+                        }
+                    );
+                    (void)group.spawn(http1::serve(edge, proxy.as_handler()));
+                    http1::connection first(co_await tcp::connect(edge.local_endpoint()));
+                    bool interrupted = false;
+                    try
+                    {
+                        (void)co_await first.request(incoming());
+                    }
+                    catch (const http::protocol_error&)
+                    {
+                        interrupted = true;
+                    }
+                    catch (const std::system_error&)
+                    {
+                        interrupted = true;
+                    }
+                    require(interrupted && !proxy.cache_statistics().entries, "partial object published");
+                    http1::connection second(co_await tcp::connect(edge.local_endpoint()));
+                    require((co_await second.request(incoming())).body == "onetwo", "retry after truncation");
+                    require(
+                        (co_await second.request(incoming())).body == "onetwo" && traffic->dials == 2,
+                        "fresh complete entry"
+                    );
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
+
 TEST_CASE("Routed reverse proxy never dials a reachable origin after factory failure")
 {
     run(
@@ -208,9 +490,11 @@ TEST_CASE("Routed reverse proxy never dials a reachable origin after factory fai
             };
             g::reverse_proxy_options options;
             options.timeout = 100ms;
+            options.cache.max_bytes = 65536;
             options.route = [&](const http::request& req) -> task<g::upstream_route>
             {
                 g::upstream_route policy;
+                policy.cache_scope = "test";
                 if (req.target == "/timeout")
                 {
                     policy.connect = [&](const g::upstream_target&) -> task<any_stream>
@@ -269,9 +553,11 @@ TEST_CASE("Routed WebSocket Upgrade keeps metering the tunnel")
             tcp::listener edge(io, {"127.0.0.1", 0}), origin(io, {"127.0.0.1", 0});
             auto traffic = std::make_shared<counters>();
             g::reverse_proxy_options options;
+            options.cache.max_bytes = 65536;
             options.route = [&](const http::request&) -> task<g::upstream_route>
             {
                 g::upstream_route policy;
+                policy.cache_scope = "test";
                 policy.connect = [&](const g::upstream_target& target) -> task<any_stream>
                 {
                     require(target.protocol == g::upstream_protocol::http1, "expected Upgrade over HTTP/1");
@@ -311,6 +597,75 @@ TEST_CASE("Routed WebSocket Upgrade keeps metering the tunnel")
                         "unmetered Upgrade"
                     );
                     (void)co_await socket.close_gracefully();
+                    require(!proxy.cache_statistics().misses, "no upgrade lookup");
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
+#endif
+
+#if defined(PACE_HAS_HTTP2) || defined(PACE_HAS_HTTP3)
+template <class Client>
+task<void> check_multiplexed_cache(Client& client, g::reverse_proxy& proxy)
+{
+    http::request req{.method = "GET", .target = "/cached"};
+    require((co_await client.request(req)).body == "shared", "streamed miss");
+    require((co_await client.request(req)).body == "shared", "multiplexed hit");
+    const auto stats = proxy.cache_statistics();
+    require(stats.hits == 1 && stats.misses == 1 && stats.entries == 1, "one lookup per multiplexed GET");
+    req.body = "data";
+    require((co_await client.request(req)).body == "data", "do not serve a hit to a GET carrying DATA");
+    req.body.clear();
+    req.trailers.push_back({"x-end", "trailer"});
+    require((co_await client.request(req)).body == "trailer", "do not serve a hit to a GET carrying trailers");
+    require(proxy.cache_statistics().hits == 1 && proxy.cache_statistics().misses == 1, "body or trailers looked up");
+}
+
+http::response multiplexed_object(const http::request& req)
+{
+    if (req.target != "/cached")
+    {
+        return http::text("h3");
+    }
+    if (!req.trailers.empty())
+    {
+        return public_object(std::string(req.trailers.get("x-end")));
+    }
+    return public_object(req.body.empty() ? "shared" : req.body);
+}
+#endif
+
+#ifdef PACE_HAS_HTTP2
+TEST_CASE("Routed HTTP/2 cache authorizes each stream before lookup")
+{
+    run(
+        [](io_context& io) -> task<void>
+        {
+            tcp::listener edge(io, {"127.0.0.1", 0}), origin(io, {"127.0.0.1", 0});
+            auto traffic = std::make_shared<counters>();
+            g::reverse_proxy_options options;
+            options.cache = {.max_bytes = 65536, .shards = 1};
+            options.route = [&](const http::request&) -> task<g::upstream_route>
+            {
+                ++traffic->decisions;
+                g::upstream_route route;
+                route.cache_scope = "site";
+                route.connect = [&](const g::upstream_target&) { return dial(origin.local_endpoint(), traffic); };
+                co_return route;
+            };
+            g::reverse_proxy proxy("/", {"h2c://routed.invalid"}, options);
+            co_await with_task_group(
+                {.deadline = deadline::after(10s)},
+                [&](task_group& group) -> task<void>
+                {
+                    (void)group.spawn(http2::serve(origin, http::make_handler(multiplexed_object)));
+                    (void)group.spawn(http2::serve(edge, proxy.as_handler()));
+                    http2::connection client(co_await tcp::connect(edge.local_endpoint()), "one.test");
+                    co_await check_multiplexed_cache(client, proxy);
+                    require(traffic->decisions == 4 && traffic->dials == 3, "authorize cached HTTP/2 before dial");
+                    co_await client.close_gracefully();
                     group.cancel();
                 }
             );
@@ -335,11 +690,18 @@ TEST_CASE("Routed HTTP/3 pools application QUIC connections by scope")
             client.trust = crypto::trust_store::system_default()->with_roots_from_pem_file((certs / "ca.pem").string());
             client.alpn = {"h3"};
             quic::listener origin(io, {"127.0.0.1", 0}, server);
-            int dials = 0;
+            quic::listener edge(io, {"127.0.0.1", 0}, server);
+            int dials = 0, decisions = 0;
             g::reverse_proxy_options options;
+            options.cache = {.max_bytes = 65536, .shards = 1};
             options.route = [&](const http::request& req) -> task<g::upstream_route>
             {
+                ++decisions;
                 g::upstream_route policy;
+                if (req.target == "/cached")
+                {
+                    policy.cache_scope = "site";
+                }
                 policy.reuse_scope = std::string(req.header("Host"));
                 policy.connect_quic = [&](const g::upstream_target& target) -> task<quic::connection_base>
                 {
@@ -351,7 +713,7 @@ TEST_CASE("Routed HTTP/3 pools application QUIC connections by scope")
                 co_return policy;
             };
             g::reverse_proxy proxy("/", {"h3://routed.invalid"}, std::move(options));
-            http::handler backend = [](http::request) -> task<http::response> { co_return http::text("h3"); };
+            auto backend = http::make_handler(multiplexed_object);
             co_await with_task_group(
                 {.deadline = deadline::after(10s)},
                 [&](task_group& group) -> task<void>
@@ -363,6 +725,11 @@ TEST_CASE("Routed HTTP/3 pools application QUIC connections by scope")
                         require(reply.body == "h3", "routed HTTP/3 request");
                     }
                     require(dials == 2, "QUIC session isolation");
+                    (void)group.spawn(http3::serve(edge, proxy.as_handler()));
+                    auto transport = co_await quic::connect(io, client, edge.local_endpoint(), "localhost");
+                    http3::connection downstream(std::move(transport), "one.test");
+                    co_await check_multiplexed_cache(downstream, proxy);
+                    require(decisions == 7 && dials == 3, "authorize each HTTP/3 stream");
                     group.cancel();
                 }
             );

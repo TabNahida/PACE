@@ -737,6 +737,104 @@ TEST_CASE("gateway observer completes once on handler failure and can be detache
     CHECK(probe->connections.accepted == 1);
 }
 
+TEST_CASE("Routed cache authorizes each connection, edits only its reply and observes misses, hits and bypasses")
+{
+    auto probe = std::make_shared<gateway_probe>();
+    run(
+        [&](io_context& io) -> task<void>
+        {
+            tcp::listener origin(io, {"127.0.0.1", 0});
+            int decisions = 0, requests = 0;
+            bool deny = false, limited = false;
+            std::optional<std::string> scope = std::string("site\0v1", 7);
+            g::reverse_proxy_options options;
+            options.cache = {.max_bytes = 65536, .shards = 1};
+            options.route = [&](const h::request&) -> task<g::upstream_route>
+            {
+                const auto id = std::to_string(++decisions);
+                g::upstream_route route;
+                if (deny)
+                {
+                    route.rejection = h::text("denied", 403);
+                    co_return route;
+                }
+                route.cache_scope = scope;
+                route.reuse_scope = id;
+                route.max_request_bytes = 0;
+                if (limited)
+                {
+                    route.max_response_bytes = 1;
+                }
+                route.connect = [&](const g::upstream_target&) -> task<any_stream>
+                { co_return any_stream(co_await tcp::connect(origin.local_endpoint())); };
+                route.response_headers = [id](unsigned, h::header_map& fields)
+                {
+                    require(fields.get("x-client").empty(), "cached a per-client header");
+                    fields.push_back({"x-client", id});
+                };
+                co_return route;
+            };
+            h::app app;
+            app.observe(probe).listen({"127.0.0.1", 0});
+            app.site({"api.example"}).proxy("/api", "http://routed.invalid", options);
+            auto backend = [&](const h::request&)
+            {
+                auto reply = h::text("object-" + std::to_string(++requests));
+                reply.headers.push_back({"Cache-Control", "public, max-age=60"});
+                return reply;
+            };
+            std::vector<tcp::endpoint> bound;
+            co_await with_task_group(
+                {.deadline = deadline::after(10s)},
+                [&](task_group& group) -> task<void>
+                {
+                    (void)group.spawn(h1::serve(origin, h::make_handler(backend)));
+                    auto server = group.spawn(app.serve(
+                        {.on_listening = [&](std::span<const tcp::endpoint> endpoints)
+                         { bound.assign(endpoints.begin(), endpoints.end()); }}
+                    ));
+                    while (bound.empty())
+                    {
+                        co_await io.yield();
+                    }
+                    h1::connection a(co_await tcp::connect(bound[0])), b(co_await tcp::connect(bound[0]));
+                    const auto req = get("api.example", "/api/item");
+                    auto reply = co_await a.request(req);
+                    require(
+                        reply.body == "object-1" && reply.header("x-client") == "1" && probe->last.cache_miss,
+                        "first miss"
+                    );
+                    reply = co_await b.request(req);
+                    require(
+                        reply.body == "object-1" && reply.header("x-client") == "2" && probe->last.cache_hit
+                            && !probe->last.cache_miss && probe->selected == 1 && requests == 1 && decisions == 2,
+                        "shared hit"
+                    );
+                    deny = true;
+                    require((co_await b.request(req)).status == 403 && !probe->last.cache_hit, "denial before lookup");
+                    deny = false;
+                    limited = true;
+                    require((co_await b.request(req)).status == 502 && !probe->last.cache_hit, "new response cap");
+                    limited = false;
+                    auto upload = req;
+                    upload.body = "x";
+                    require((co_await a.request(upload)).status == 413 && requests == 1, "new upload cap");
+                    scope.reset();
+                    reply = co_await b.request(req);
+                    require(reply.body == "object-2" && !probe->last.cache_miss && !probe->last.cache_hit, "no scope");
+                    scope = std::string("site\0v2", 7);
+                    require((co_await b.request(req)).body == "object-3", "binary revision");
+                    scope = std::string("site\0v1", 7);
+                    require((co_await b.request(req)).body == "object-1" && requests == 3, "original scope unchanged");
+                    app.stop();
+                    co_await std::move(server);
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
+
 TEST_CASE("gateway observes pooled HTTP/1 and multiplexed requests once without losing data or trailers")
 {
     auto probe = std::make_shared<gateway_probe>();

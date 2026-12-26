@@ -1,4 +1,4 @@
-<!-- source-hash: 117f08df369a -->
+<!-- source-hash: d9e13648d7f6 -->
 # 网关服务
 
 [English](README.md) · [参考](../README.zh.md)
@@ -132,8 +132,9 @@ HTTP/2。加密上游依据系统根证书验证。需要私有根证书、客�
 HTTP/2 或 HTTP/3 上游支持请求与响应正文的并发流式传输。当前数据写入下游后才继续读取上游。
 请求和响应末尾的 trailer 字段会转发，HTTP/1.1 响应可用分块编码发送。响应正文的总大小受
 `max_response_bytes` 限制。从 1.2.1 起，挂载的代理向 HTTP/1.1 上游分块转发上传，并流式转发相应的响应和
-通过 `Accept: text/event-stream` 请求的事件流。代理不会重放流式上传。普通无正文 HTTP/1 请求的响应、
-启用缓存时的 GET 和直接调用 `operator()` 仍采用缓冲模式。
+通过 `Accept: text/event-stream` 请求的事件流。代理不会重放流式上传。普通无正文 HTTP/1 请求的响应默认采用缓冲模式。
+直接调用 `operator()` 和未配置应用路由时的可缓存 GET 也采用缓冲模式。挂载的代理同时配置 `route` 和缓存预算时，
+未命中的响应会流式转发。
 此响应上限与下游请求的正文限制独立。HEAD 和 304 响应保留上游给出的表示长度，204 响应不带正文分帧字段。
 代理按顺序转发最多八个信息性响应头，再转发最终响应。101 仍按 Upgrade 处理。
 
@@ -218,7 +219,7 @@ CONNECT 路径上也添加。
 - 请求是没有正文的 `GET`，目标不超过 4096 字节，且不带 `Authorization`、`Cookie`、`Range`、任何 `If-*` 字段、`Cache-Control` 或 `Pragma`；
 - 响应是 200，其 `Cache-Control` 含 `public` 或 `s-maxage`，不含 `private`、`no-cache`、`no-store` 或无法识别的指令，并且没有 `Set-Cookie`、`Vary`、`Content-Range` 或 `Pragma`。
 
-键由下游的 `Host` 加上带查询串的完整目标组成。生存时间取配置的 TTL 与上游新鲜度中较小者，并按其 `Date` 和 `Age` 扣减；缓存命中时带有更新后的 `Age`。这是有意保持精简的 HTTP 缓存子集，并非完整的 RFC 9111 缓存。
+默认键由下游的 `Host` 加上带查询串的完整目标组成。生存时间取配置的 TTL 与上游新鲜度中较小者，并按其 `Date` 和 `Age` 扣减。缓存命中时带有更新后的 `Age`。这里只实现了 RFC 9111 的一部分。
 
 在 POSIX 上，未启用缓存和应用路由且上游均为 HTTP/1 时，代理可在下游明文 HTTP/1.1 无正文请求的头部通过校验后直接转发，沿用两端解析出的 Connection 指定字段，并在最终响应头之前转发临时响应。分块请求、升级请求以及配置了下游流式正文上限或写超时的路由仍走流式处理器。
 
@@ -244,8 +245,21 @@ CONNECT 路径上也添加。
   流式上传按块检查，之前的块可能已发出。响应过大且尚未提交时返回 502，提交后中断流。
   显式设置响应上限时，挂载的代理对普通 HTTP/1 GET 也采用流式处理。`operator()` 仍在缓冲后检查路由上限。
   `response_headers(unsigned status, http::header_map& fields)` 在代理过滤后、发出最终响应头前执行，可替换 `Alt-Svc`。
-- 配置 `route` 时，构造函数拒绝启用内置共享缓存、`upstream_proxy_protocol` 或 `upstream_tls`。
-  不设置时保留原有行为。参见[教程示例](../../tutorial/14-gateway.zh.md)。
+- 配置 `route` 时，构造函数拒绝启用 `upstream_proxy_protocol` 或 `upstream_tls`。参见[教程示例](../../tutorial/14-gateway.zh.md)。
+
+**应用路由缓存（1.3.4）。** 将 `options.cache.max_bytes` 设为正数，并在授权通过后返回非空的
+`upstream_route::cache_scope`。省略该字段或返回空字符串时，代理跳过缓存读写。每次查找前都会执行 `route`，
+包括长连接上的后续请求和多路复用的每个流。拒绝、取消和当次请求的限额仍然生效。缓存正文超过当次响应上限时返回
+502。代理对每次回复执行 `response_headers`，不会把这些修改存入缓存。
+
+应用自行定义作用域字符串。它与 `reuse_scope` 独立，两个会话可以使用各自的连接并共享同一份内容。
+建议将租户、逻辑源站和策略版本编码进作用域，切源或撤权时更换。只有内容可互换的副本才应共享作用域。
+慢请求完成时只会回填原来的键。键还包括协议方案、下游主机和端口、含查询串的目标以及 `Accept` 和 `Accept-*` 字段。
+
+只有确认无正文的 GET 才能参与缓存。升级、gRPC、携带尾字段的请求和事件流请求均绕过缓存。
+流式转发未命中的响应时，代理最多复制 `max_object_bytes` 字节正文。并发回填共用一份独立的 `max_bytes` 预留预算。
+预算不足或正文超过额度时，转发继续。代理只存入完整、符合缓存条件且不带尾字段的响应。
+`upstream_route` 和 `request_outcome` 的布局有变化，升级时请重新编译使用方。
 
 ### `reverse_proxy_options`, `load_balance`, `forwarded_headers`
 
@@ -407,7 +421,9 @@ struct cache_statistics
 
 多个 worker 可以并发调用 `start(site, request)`。默认站点编号为 0，命名站点按注册顺序依次编号。需要保留的借用字段应在回调返回前复制，回调应避免阻塞。返回空指针可跳过请求，也可返回由该请求独占的 `request_observer`。重试时可能再次调用 `selected(prefix, index)`。对同一路由和从 0 开始的上游编号，返回同一份共享的 `pool_counts`，统计打开、空闲和累计新建的 HTTP/1 连接数。空闲连接计入打开数，并持有计数器直到关闭。
 
-每份记录在处理函数退出时收到一次 `finish(request_outcome)`。结果包含状态码（未观察到最终响应头时为 0）、是否复用连接、是否命中缓存、处理是否中止。处理完成无法保证客户端已收到数据。分发前解析失败不会创建请求记录。
+每份记录在处理函数退出时收到一次 `finish(request_outcome)`。结果包含状态码（未观察到最终响应头时为 0）、是否复用连接和处理是否中止。
+`cache_hit` 表示使用了缓存响应，`cache_miss` 表示查找时没有新鲜条目。绕过缓存或策略阻止使用命中结果时两者都为假。
+处理完成无法保证客户端已收到数据。分发前解析失败不会创建请求记录。
 
 ## 错误
 

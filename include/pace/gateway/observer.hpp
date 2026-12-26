@@ -32,6 +32,8 @@ struct request_outcome
     bool reused = false;
     bool cache_hit = false;
     bool aborted = false;
+    /// The proxy looked up an eligible request and found no fresh entry. Both cache flags are false on bypass.
+    bool cache_miss = false;
 };
 
 /// One request on its worker. Callbacks must not block. Copy any borrowed fields you retain.

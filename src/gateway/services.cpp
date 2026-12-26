@@ -1414,6 +1414,71 @@ bool cache_request(const request& req)
     );
 }
 
+bool grpc_type(std::string_view type)
+{
+    constexpr std::string_view prefix = "application/grpc";
+    return iequals(trim(type).substr(0, prefix.size()), prefix);
+}
+
+// A route can contain arbitrary bytes, including separators. Frame each component and keep repeated
+// representation fields distinct. Freeze the key before rewriting the target or forwarding fields.
+std::string routed_cache_key(const request& req, const upstream_route& route, const body_reader* reader)
+{
+    if (!route.cache_scope || route.cache_scope->empty() || req.chunked || !req.trailers.empty()
+        || !req.connect_protocol.empty() || http::wants_event_stream(req)
+        || (reader && !req.version.starts_with("HTTP/1.") && !stream_exchange::empty_request(*reader)))
+    {
+        return {};
+    }
+    std::string key;
+    auto append = [&](std::string_view field)
+    {
+        key.append(std::to_string(field.size())).push_back(':');
+        key.append(field);
+    };
+    append(*route.cache_scope);
+    const bool secure = (req.connection && req.connection->secure) || req.version == "HTTP/3";
+    append(req.target_scheme.empty() ? (secure ? "https" : "http") : std::string_view(req.target_scheme));
+    append(req.header("Host"));
+    append(req.target);
+    for (const auto& field : req.headers)
+    {
+        const std::string_view name = field.name;
+        if (iequals(name, "Proxy-Authorization") || iequals(name, "Upgrade") || iequals(name, "Trailer")
+            || iequals(name, "Transfer-Encoding")
+            || (iequals(name, "Content-Length") && content_length(field.value) != 0)
+            || (iequals(name, "Content-Type") && grpc_type(field.value)))
+        {
+            return {};
+        }
+        if (iequals(name, "Accept") || iequals(name.substr(0, 7), "Accept-"))
+        {
+            append(lower(name));
+            append(field.value);
+        }
+    }
+    return key;
+}
+
+bool routed_cache_response(const response& result)
+{
+    return result.trailers.empty() && !grpc_type(result.content_type)
+           && std::ranges::none_of(
+               result.headers,
+               [](const auto& field)
+               {
+                   return iequals(field.name, "Trailer") || iequals(field.name, "grpc-status")
+                          || (iequals(field.name, "Content-Type") && grpc_type(field.value));
+               }
+           );
+}
+
+void set_cache_age(response& result, std::chrono::seconds age)
+{
+    result.headers.erase_if([](const header_field& f) { return iequals(f.name, "Age"); });
+    result.headers.push_back({"Age", std::to_string(age.count())});
+}
+
 std::chrono::seconds origin_age(const response& result)
 {
     std::uint64_t age = 0;
@@ -1454,7 +1519,7 @@ std::chrono::seconds origin_age(const response& result)
     return std::chrono::seconds(age);
 }
 
-std::chrono::seconds cache_ttl(const response& result, std::chrono::seconds configured)
+std::chrono::seconds cache_ttl(const response& result, std::chrono::seconds configured, std::chrono::seconds& age)
 {
     if (result.status != 200 || result.close)
     {
@@ -1508,7 +1573,7 @@ std::chrono::seconds cache_ttl(const response& result, std::chrono::seconds conf
         return {};
     }
     auto ttl = std::min(configured, shared_age.value_or(max_age.value_or(configured)));
-    const auto age = origin_age(result);
+    age = origin_age(result);
     if (age >= ttl)
     {
         return {};
@@ -1809,6 +1874,7 @@ struct reverse_proxy::implementation
     reverse_proxy_options options;
     std::vector<upstream_destination> upstreams;
     response_cache cache;
+    std::atomic<std::size_t> filling_bytes{0};
     // options.trusted_proxies, parsed.
     std::optional<net::proxy_policy> trusted_peers;
 
@@ -1855,13 +1921,13 @@ struct reverse_proxy::implementation
                 throw std::invalid_argument("invalid trusted proxy network");
             }
         }
-        if (options.route && (options.cache.max_bytes || options.upstream_proxy_protocol
+        if (options.route && (options.upstream_proxy_protocol
 #ifdef PACE_HAS_TLS
                               || options.upstream_tls
 #endif
                             ))
         {
-            throw std::invalid_argument("a routed proxy requires application-owned TLS, PROXY headers and caching");
+            throw std::invalid_argument("a routed proxy requires application-owned TLS and PROXY headers");
         }
         for (const auto& url : urls)
         {
@@ -2619,6 +2685,104 @@ struct reverse_proxy::implementation
     {
     };
 
+    // Only a scoped streaming miss owns a fill. Reserve against a separate in-flight budget before
+    // copying the head. A failed exchange drops the tentative copy, even after the last body chunk.
+    struct cache_fill
+    {
+        implementation& owner;
+        const std::string& key;
+        std::optional<response> snapshot;
+        std::size_t charge = 0, limit = 0;
+        std::chrono::seconds ttl{}, age{};
+        clock_type::time_point started{};
+
+        cache_fill(implementation& service, const std::string& frozen_key)
+            : owner(service)
+            , key(frozen_key)
+        {
+        }
+
+        cache_fill(const cache_fill&) = delete;
+        cache_fill& operator=(const cache_fill&) = delete;
+
+        ~cache_fill()
+        {
+            discard();
+        }
+
+        void discard()
+        {
+            snapshot.reset();
+            if (charge)
+            {
+                owner.filling_bytes.fetch_sub(charge, std::memory_order_relaxed);
+                charge = 0;
+            }
+        }
+
+        void begin(const response& head, std::optional<std::uint64_t> length)
+        {
+            const auto& bounds = owner.options.cache;
+            if (!head.body.empty() || !routed_cache_response(head))
+            {
+                return;
+            }
+            ttl = cache_ttl(head, bounds.ttl, age);
+            const auto overhead = cache_cost(key, head);
+            if (ttl.count() <= 0 || overhead >= bounds.max_bytes)
+            {
+                return;
+            }
+            limit = std::min(bounds.max_object_bytes, bounds.max_bytes - overhead);
+            if (length && *length > limit)
+            {
+                return;
+            }
+            limit = static_cast<std::size_t>(length.value_or(limit));
+            const auto bytes = overhead + limit;
+            auto used = owner.filling_bytes.load(std::memory_order_relaxed);
+            do
+            {
+                if (bytes > bounds.max_bytes - used)
+                {
+                    return;
+                }
+            } while (!owner.filling_bytes.compare_exchange_weak(used, used + bytes, std::memory_order_relaxed));
+            charge = bytes;
+            started = clock_type::now();
+            snapshot = head;
+            strip_response_headers(*snapshot);
+            finish_response(*snapshot);
+        }
+
+        void append(std::string_view chunk)
+        {
+            if (snapshot)
+            {
+                if (chunk.size() > limit - snapshot->body.size())
+                {
+                    discard();
+                    return;
+                }
+                snapshot->body.append(chunk);
+            }
+        }
+
+        void publish()
+        {
+            if (!snapshot)
+            {
+                return;
+            }
+            const auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(clock_type::now() - started);
+            if (elapsed < ttl)
+            {
+                set_cache_age(*snapshot, age + elapsed);
+                owner.cache.put(key, std::move(*snapshot), ttl - elapsed);
+            }
+        }
+    };
+
     struct stream_response
     {
         body_reader* input = nullptr;
@@ -2628,6 +2792,7 @@ struct reverse_proxy::implementation
         std::size_t remaining = 0;
         stream_budget& budget;
         const upstream_route* route = nullptr;
+        cache_fill* fill = nullptr;
         std::size_t uploaded = 0;
         bool consumed = false, upload_complete = false;
 
@@ -2676,6 +2841,10 @@ struct reverse_proxy::implementation
                 // HTTP/1.1 streams use chunked framing so trailers can follow the body.
                 length = static_cast<std::size_t>(*declared);
             }
+            if (fill)
+            {
+                fill->begin(metadata, declared);
+            }
             strip_response_headers(metadata);
             metadata.close = false;
             metadata.chunked = false;
@@ -2690,10 +2859,18 @@ struct reverse_proxy::implementation
                     throw stream_failure("upstream response body exceeds the gateway limit");
                 }
                 remaining -= chunk.size();
+                if (fill)
+                {
+                    fill->append(chunk);
+                }
                 co_await output.write(chunk);
                 budget.progress();
             }
             auto fields = body.trailers();
+            if (fill && (!fields.empty() || (declared && fill->snapshot && fill->snapshot->body.size() != *declared)))
+            {
+                fill->discard();
+            }
             sanitize_trailers(fields);
             co_await output.finish(std::move(fields));
         }
@@ -3282,13 +3459,14 @@ struct reverse_proxy::implementation
         bool upload,
         bool http1,
         std::optional<std::size_t> length,
-        const upstream_route* route
+        const upstream_route* route,
+        cache_fill* fill
     )
     {
         const auto parent = co_await this_task::cancellation();
         stream_budget budget(options, expires, parent);
         stream_response
-            duplex{&reader, writer, committed, http1, req.method == "HEAD", response_limit(route), budget, route};
+            duplex{&reader, writer, committed, http1, req.method == "HEAD", response_limit(route), budget, route, fill};
         response result{.body = {}, .content_type = {}};
         http::request_stream streaming;
         if (upload)
@@ -3333,12 +3511,13 @@ struct reverse_proxy::implementation
         std::optional<std::size_t> length,
         std::shared_ptr<upstream_session> initial,
         const response_head_handler& informational,
-        const upstream_route* route
+        const upstream_route* route,
+        cache_fill* fill
     )
     {
         const auto parent = co_await this_task::cancellation();
         stream_budget budget(options, expires, parent);
-        stream_response duplex{&reader, writer, committed, http1, head, response_limit(route), budget, route};
+        stream_response duplex{&reader, writer, committed, http1, head, response_limit(route), budget, route, fill};
         auto sending =
             exchange_multiplex(worker, chosen, req, &duplex, length, std::move(initial), informational, expires, route);
         auto bound = task_access::bind(std::move(sending), budget.stop.token());
@@ -3350,6 +3529,41 @@ struct reverse_proxy::implementation
         co_return result;
     }
 #endif
+
+    // Check the current limit before copying a potentially large body from the immutable entry.
+    std::optional<response> lookup_response(std::string_view key, const request& req, const upstream_route* route) const
+    {
+        auto cached = response_cache::implementation::find_copy(
+            cache.impl_,
+            key,
+            [&](const response& value, std::chrono::seconds resident)
+            {
+                if (route && value.body.size() > response_limit(route))
+                {
+                    return text("Upstream response too large\n", 502);
+                }
+                // Age is normalized on insertion. Resident time uses a monotonic clock.
+                const auto stored = value.header("Age");
+                std::uint64_t initial = 0;
+                if (!stored.empty())
+                {
+                    (void)std::from_chars(stored.data(), stored.data() + stored.size(), initial);
+                }
+                auto result = value;
+                set_cache_age(result, resident + std::chrono::seconds(initial));
+                if (req.observation)
+                {
+                    req.observation->outcome.cache_hit = true;
+                }
+                return result;
+            }
+        );
+        if (!cached && req.observation)
+        {
+            req.observation->outcome.cache_miss = true;
+        }
+        return cached;
+    }
 
     static task<response> forward(
         const std::shared_ptr<implementation>& self,
@@ -3383,39 +3597,28 @@ struct reverse_proxy::implementation
         const auto parent = co_await this_task::cancellation();
         parent.throw_if_cancelled();
         const bool upgrade = writer && wants_upgrade(req);
-        const bool eligible = !reader && !upgrade && self->options.cache.max_bytes && cache_request(req);
-        const std::string key = eligible ? std::string(req.header("Host")) + "\n" + req.target : std::string{};
-        if (eligible)
+        std::string key;
+        if (self->options.cache.max_bytes && !upgrade && cache_request(req))
         {
-            // cache.get_copy() without the cache_copy wrapper: the hit is copied straight into the reply.
-            std::chrono::seconds age{};
-            if (auto cached = response_cache::implementation::find_copy(
-                    self->cache.impl_,
-                    key,
-                    [&](const response& value, std::chrono::seconds resident)
-                    {
-                        age = resident;
-                        return value;
-                    }
-                ))
+            if (route)
             {
-                auto result = std::move(*cached);
-                const auto stored_age = result.header("Age");
-                std::uint64_t initial = 0;
-                if (!stored_age.empty())
-                {
-                    (void)std::from_chars(stored_age.data(), stored_age.data() + stored_age.size(), initial);
-                }
-                // Date/Age were normalized on insertion. Resident time uses a
-                // monotonic clock; do not parse the same Date on every hit.
-                age += std::chrono::seconds(initial);
-                result.headers.erase_if([](const header_field& f) { return iequals(f.name, "Age"); });
-                result.headers.push_back({"Age", std::to_string(age.count())});
-                if (req.observation)
-                {
-                    req.observation->outcome.cache_hit = true;
-                }
-                co_return result;
+                key = routed_cache_key(req, *route, reader);
+            }
+            else if (!reader)
+            {
+                key = std::string(req.header("Host")) + "\n" + req.target;
+            }
+        }
+        std::unique_ptr<cache_fill> fill;
+        if (!key.empty())
+        {
+            if (auto cached = self->lookup_response(key, req, route))
+            {
+                co_return std::move(*cached);
+            }
+            if (reader)
+            {
+                fill = std::make_unique<cache_fill>(*self, key);
             }
         }
         auto* worker = &local_worker(self);
@@ -3650,11 +3853,17 @@ struct reverse_proxy::implementation
                         length,
                         std::move(initial),
                         informational,
-                        route
+                        route,
+                        fill.get()
                     );
                     result = co_await std::move(sending);
                     if (*committed)
                     {
+                        if (fill)
+                        {
+                            parent.throw_if_cancelled();
+                            fill->publish();
+                        }
                         co_return response{};
                     }
                 }
@@ -3678,7 +3887,8 @@ struct reverse_proxy::implementation
             else
             {
                 set_http1_framing(req, destination);
-                if (reader && (upload || events || (route && route->max_response_bytes)))
+                if (reader
+                    && (upload || events || (route && (route->max_response_bytes || self->options.cache.max_bytes))))
                 {
                     auto sending = self->stream_http1(
                         *worker,
@@ -3691,9 +3901,15 @@ struct reverse_proxy::implementation
                         upload && (http1 || !stream_exchange::empty_request(*reader)),
                         http1,
                         length,
-                        route
+                        route,
+                        fill.get()
                     );
                     co_await std::move(sending);
+                    if (fill)
+                    {
+                        parent.throw_if_cancelled();
+                        fill->publish();
+                    }
                     co_return result;
                 }
                 co_await with_deadline(
@@ -3765,14 +3981,16 @@ struct reverse_proxy::implementation
         {
             result.representation_length = content_length(result.header("Content-Length"));
         }
-        const auto ttl = eligible ? cache_ttl(result, self->options.cache.ttl) : std::chrono::seconds{};
+        const bool store = !key.empty() && result.body.size() <= self->options.cache.max_object_bytes
+                           && (!route || routed_cache_response(result));
+        std::chrono::seconds age{};
+        const auto ttl = store ? cache_ttl(result, self->options.cache.ttl, age) : std::chrono::seconds{};
         strip_response_headers(result);
         finish_response(result);
-        if (eligible && ttl.count() > 0)
+        if (ttl.count() > 0)
         {
-            const auto age = origin_age(result);
-            result.headers.erase_if([](const header_field& f) { return iequals(f.name, "Age"); });
-            result.headers.push_back({"Age", std::to_string(age.count())});
+            parent.throw_if_cancelled();
+            set_cache_age(result, age);
             self->cache.put(key, result, ttl);
         }
         co_return result;
@@ -3854,8 +4072,8 @@ struct reverse_proxy::implementation
     // skips the setup of a streamed exchange. If the entry expires in between, serve() forwards the request buffered.
     [[nodiscard]] bool buffered_hit(const request& req) const
     {
-        if (!options.cache.max_bytes || req.method != "GET" || !req.version.starts_with("HTTP/1.") || req.chunked
-            || !req.header("Content-Length").empty() || !req.header("Upgrade").empty()
+        if (options.route || !options.cache.max_bytes || req.method != "GET" || !req.version.starts_with("HTTP/1.")
+            || req.chunked || !req.header("Content-Length").empty() || !req.header("Upgrade").empty()
             || req.target.find('#') != std::string::npos
             || !matches(std::string_view(req.target).substr(0, req.target.find('?')), prefix) || !cache_request(req))
         {
@@ -3917,7 +4135,8 @@ struct reverse_proxy::implementation
     )
     {
         const bool upgrade = wants_upgrade(req);
-        const bool buffer_request = self->options.cache.max_bytes && !upgrade && req.method == "GET";
+        const bool buffer_request =
+            !self->options.route && self->options.cache.max_bytes && !upgrade && req.method == "GET";
         if (buffer_request || (upgrade && req.version.starts_with("HTTP/1.")))
         {
             for (auto chunk = co_await reader.read(); !chunk.empty(); chunk = co_await reader.read())
