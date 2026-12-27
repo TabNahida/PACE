@@ -170,6 +170,7 @@ void proxy(http::site& site, const toml::node& node, const fs::path& base, paced
          "tunnel_timeout_ms",
          "fail_timeout_ms",
          "preserve_host",
+         "upstream_authority",
          "forwarded",
          "trusted_proxies",
          "upstream_ca",
@@ -178,6 +179,10 @@ void proxy(http::site& site, const toml::node& node, const fs::path& base, paced
     gateway::reverse_proxy_options options;
     options.strip_prefix = flag(fields, "strip_prefix");
     options.preserve_host = flag(fields, "preserve_host");
+    if (fields.contains("upstream_authority"))
+    {
+        options.upstream_authority = field(fields, "upstream_authority");
+    }
     if (fields.contains("forwarded"))
     {
         const auto mode = field(fields, "forwarded");

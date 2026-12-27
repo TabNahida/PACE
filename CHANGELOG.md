@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.3.5 — 2026-12-27
+
+**Upgrade note.** Rebuild gateway consumers because the layout of `reverse_proxy_options` changed.
+
+- Read large fixed-length HTTP/1 responses directly into their destination, including through wrapped proxies.
+  Reserve storage for bodies up to 1 MiB only after receiving a substantial prefix ([#75](https://github.com/TabNahida/PACE/issues/75)).
+- Batch streamed HTTP/2 responses over TLS in borrowed slices of up to 64 KiB. Keep DATA frame limits,
+  stream scheduling and flow control in the HTTP/2 engine ([#76](https://github.com/TabNahida/PACE/issues/76)).
+- Set a fixed upstream `Host` or `:authority` with `reverse_proxy_options::upstream_authority` or the
+  [paced proxy setting](apps/paced/README.md). The upstream URL still determines the connection address
+  and TLS peer name ([#77](https://github.com/TabNahida/PACE/issues/77)).
+
 ## 1.3.4 — 2026-12-26
 
 **Upgrade note.** Rebuild HTTP and gateway consumers because the layouts of `router`, `request`,

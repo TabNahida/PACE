@@ -92,6 +92,7 @@ sh scripts/check_paced_standalone.sh full "$work/full"
 | `stream_idle_timeout_ms`、`tunnel_idle_timeout_ms` | 60000、300000 | 流式响应头发出后或隧道建立后允许的空闲时长 |
 | `stream_timeout_ms`、`tunnel_timeout_ms` | 不限 | 流或隧道的总时长，即使活跃也受限 |
 | `preserve_host` | false | 将原始 Host 传给上游，默认使用上游地址 |
+| `upstream_authority` | 未设置 | 固定上游 Host 或 :authority，例如 `"backend:8080"`。不能与 `preserve_host = true` 同用。连接地址和 TLS 验证名称不变 |
 | `forwarded` | `"none"` | 默认剥离传入的身份头，可选 `"forwarded"`、`"x_forwarded"` 或 `"both"` 重新生成 |
 | `trusted_proxies` | 不信任任何对端 | 启用身份头后可填非空 CIDR 数组，仅保留并扩展来自这些对端的所选字段 |
 | `upstream_ca` | 系统根证书 | TLS 上游的 PEM 信任文件，路径相对配置文件，变更后需重启 |

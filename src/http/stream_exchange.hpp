@@ -49,7 +49,8 @@ struct stream_exchange
     cancellation_source cancellation;
     header_map trailers;
     header_map outgoing_trailers;
-    std::string input, output;
+    std::string input, output_storage;
+    std::string_view output;
     static constexpr std::size_t max_informational = 8;
     std::optional<response> head;
     std::vector<response> informational;
@@ -66,6 +67,7 @@ struct stream_exchange
          closed = false;
     bool multiplexed = false, tunneled = false;
     bool write_finished = false, datagram_protocol = false;
+    bool borrow_output = false;
 
     stream_exchange(
         io_context& io,
@@ -200,10 +202,43 @@ struct stream_exchange
         {
             *remaining -= bytes.size();
         }
+
+        // A body_writer's source stays valid through write(). Withdraw a borrowed view even if the writer is
+        // cancelled while waiting for credit. Other backends can retain their owned storage after a reset.
+        struct reset_borrow
+        {
+            stream_exchange& flow;
+
+            explicit reset_borrow(stream_exchange& owner) noexcept
+                : flow(owner)
+            {
+            }
+
+            reset_borrow(const reset_borrow&) = delete;
+            reset_borrow& operator=(const reset_borrow&) = delete;
+
+            ~reset_borrow()
+            {
+                if (flow.borrow_output)
+                {
+                    flow.output = {};
+                    flow.offset = 0;
+                }
+            }
+        } guard{*this};
+
         while (!suppress && !bytes.empty())
         {
-            const auto n = std::min<std::size_t>(16384, bytes.size());
-            output.assign(bytes.substr(0, n));
+            const auto n = std::min<std::size_t>(borrow_output ? 65536 : 16384, bytes.size());
+            if (borrow_output)
+            {
+                output = bytes.substr(0, n);
+            }
+            else
+            {
+                output_storage.assign(bytes.substr(0, n));
+                output = output_storage;
+            }
             bytes.remove_prefix(n);
             offset = 0;
             resume = true;
@@ -414,7 +449,7 @@ struct stream_exchange
 
     void release_output()
     {
-        output.clear();
+        output = {};
         offset = 0;
         writable.set();
     }

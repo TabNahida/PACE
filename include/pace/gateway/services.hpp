@@ -268,6 +268,10 @@ struct reverse_proxy_options
     /// The callback sees the original request head. Copy any fields needed later into the returned route.
     /// Incompatible with upstream_proxy_protocol and upstream_tls.
     std::function<task<upstream_route>(const http::request&)> route{};
+
+    /// Fixed upstream Host or :authority (host and optional port). Validated at construction, incompatible with
+    /// preserve_host. Does not change dialing, TLS peer identity, route input, cache keys or forwarding fields.
+    std::optional<std::string> upstream_authority{};
 };
 
 /// Forwards requests under a prefix to fixed HTTP upstreams: keeps method, body and query, replaces authority (unless

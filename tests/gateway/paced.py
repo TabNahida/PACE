@@ -200,6 +200,8 @@ class Paced(unittest.TestCase):
             (good + "tunnel_timeout_ms = 0", "tunnel_timeout_ms"),
             (good + "stream_timeout_ms = 1.5", "stream_timeout_ms"),
             (good + 'forwarded = "all"', "forwarded"),
+            (good + 'upstream_authority = "a/b"', "site.proxy"),
+            (good + 'preserve_host = true\nupstream_authority = "backend"', "site.proxy"),
             (good + 'trusted_proxies = ["127.0.0.1"]', "trusted_proxies"),
             (good + 'forwarded = "both"\ntrusted_proxies = ["bogus"]', "site.proxy"),
             (good + 'upstream_ca = "missing.pem"', "upstream_ca"),
@@ -568,6 +570,12 @@ class Paced(unittest.TestCase):
             finally:
                 if process.poll() is None:
                     process.kill()
+
+    def test_fixed_upstream_authority(self):
+        with origin() as a:
+            config = self.listen + self.site + self.proxy.replace("9001", str(a.server_port))
+            with self.run_server(config + 'upstream_authority = "backend:8080"\nforwarded = "both"\n'):
+                self.assertEqual(self.get(self.client(), "/api/headers"), "backend:8080 127.0.0.1")
 
     def test_headers_and_cache(self):
         with origin() as a:

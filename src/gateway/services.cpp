@@ -1906,6 +1906,14 @@ struct reverse_proxy::implementation
         {
             throw std::invalid_argument("invalid proxy limits");
         }
+        if (options.upstream_authority)
+        {
+            if (options.preserve_host)
+            {
+                throw std::invalid_argument("upstream_authority and preserve_host are mutually exclusive");
+            }
+            (void)http::parse_authority(*options.upstream_authority);
+        }
         if (static_cast<unsigned>(options.forwarded) > static_cast<unsigned>(forwarded_headers::both))
         {
             throw std::invalid_argument("invalid forwarded_headers");
@@ -3142,10 +3150,13 @@ struct reverse_proxy::implementation
         }
     }
 
-    // The authority of requests to upstream `index`: the client's with preserve_host, else the upstream's. Before
-    // prepare_request_fields and after it, the request's Host is the client's when preserve_host keeps it.
+    // Select the same authority for dialing callbacks and multiplexed sessions, both before and after rewriting Host.
     std::string_view upstream_authority(const request& req, std::size_t index) const
     {
+        if (options.upstream_authority)
+        {
+            return *options.upstream_authority;
+        }
         if (options.preserve_host)
         {
             if (const auto host = req.header("Host"); !host.empty())
@@ -3195,7 +3206,11 @@ struct reverse_proxy::implementation
             const bool secure = (connection && connection->secure) || req.version == "HTTP/3";
             add_client_identity(req, forwarded, x_forwarded, peer, secure ? "https" : "http", host);
         }
-        if (options.preserve_host && !host.empty())
+        if (options.upstream_authority)
+        {
+            req.headers.push_back({"Host", *options.upstream_authority});
+        }
+        else if (options.preserve_host && !host.empty())
         {
             req.headers.push_back({"Host", std::move(host)});
         }

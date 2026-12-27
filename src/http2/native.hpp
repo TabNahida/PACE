@@ -138,11 +138,12 @@ enum class body_status : std::uint8_t
     trailers
 };
 
-// What provide() wrote to the front of the engine's buffer.
+// What provide() wrote to the front of the engine's buffer, or a slice valid through synchronous DATA framing.
 struct body_chunk
 {
     std::size_t size = 0;
     body_status status = body_status::more;
+    const char* borrowed = nullptr;
 };
 
 inline constexpr std::int32_t initial_window = 65535;
@@ -1841,7 +1842,8 @@ private:
                 return;
             }
             status = chunk.status;
-            payload = {reinterpret_cast<const char*>(body_buffer.data()), chunk.size};
+            // Streamed slices always enter the owned frame queue below. Only buffered bodies may outlive this call.
+            payload = {chunk.borrowed ? chunk.borrowed : reinterpret_cast<const char*>(body_buffer.data()), chunk.size};
         }
         const auto count = static_cast<std::int64_t>(payload.size());
         const bool end = status == body_status::end;

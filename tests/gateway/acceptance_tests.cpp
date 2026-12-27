@@ -1038,6 +1038,11 @@ TEST_CASE("Gateway reverse proxy preserves Host and adds Forwarded and X-Forward
             h::router gateway;
             gateway.mount("/default", g::reverse_proxy("/default", {h1_url}));
             gateway.mount("/h1", g::reverse_proxy("/h1", {h1_url}, both));
+            const g::reverse_proxy_options fixed{
+                .forwarded = g::forwarded_headers::both,
+                .upstream_authority = "backend.example:8080"
+            };
+            gateway.mount("/fixed", g::reverse_proxy("/fixed", {h1_url}, fixed));
             gateway.mount("/fwd", g::reverse_proxy("/fwd", {h1_url}, {.forwarded = g::forwarded_headers::forwarded}));
             gateway.mount(
                 "/xfwd",
@@ -1061,6 +1066,10 @@ TEST_CASE("Gateway reverse proxy preserves Host and adds Forwarded and X-Forward
             );
 #ifdef PACE_HAS_HTTP2
             gateway.mount("/h2", g::reverse_proxy("/h2", {origin_url("h2c", origin_h2.local_endpoint().port)}, both));
+            gateway.mount(
+                "/fixed2",
+                g::reverse_proxy("/fixed2", {origin_url("h2c", origin_h2.local_endpoint().port)}, fixed)
+            );
 #endif
 #ifdef PACE_HAS_HTTP3
             gateway.mount(
@@ -1102,6 +1111,22 @@ TEST_CASE("Gateway reverse proxy preserves Host and adds Forwarded and X-Forward
                             "the 1.0 default strips and adds nothing"
                         );
                         const auto fresh = fields(host, ours("http", host), "127.0.0.1", "http", host);
+                        const auto rewritten =
+                            fields("backend.example:8080", ours("http", host), "127.0.0.1", "http", host);
+                        expect_identity(
+                            co_await client.request(spoofed("/fixed/who", host)),
+                            "HTTP/1.1",
+                            rewritten,
+                            "fixed Host"
+                        );
+#ifdef PACE_HAS_HTTP2
+                        expect_identity(
+                            co_await client.request(spoofed("/fixed2/who", host)),
+                            "HTTP/2",
+                            rewritten,
+                            "fixed :authority"
+                        );
+#endif
                         expect_identity(
                             co_await client.request(spoofed("/h1/who", host)),
                             "HTTP/1.1",
@@ -1379,6 +1404,12 @@ TEST_CASE("reverse_proxy validates its forwarding options and names an unknown c
         }
         return false;
     };
+    for (const auto* value : {"", "bad name", "user@host", "a:0", "a:65536", "[::1", "a/b", "a?b", "a#b", "a\r\nX: b"})
+    {
+        require(invalid({.upstream_authority = value}), "invalid fixed authority");
+    }
+    require(!invalid({.upstream_authority = "[::1]:8443"}), "bracketed IPv6 authority");
+    require(invalid({.preserve_host = true, .upstream_authority = "backend"}), "conflicting authority policies");
     g::reverse_proxy_options options;
     options.forwarded = g::forwarded_headers::both;
     options.trusted_proxies = {"not an address"};

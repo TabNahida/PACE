@@ -128,6 +128,7 @@ apply separately to each worker and upstream.
 | `stream_idle_timeout_ms`, `tunnel_idle_timeout_ms` | 60000, 300000 | Inactivity after a streamed response head or tunnel handshake |
 | `stream_timeout_ms`, `tunnel_timeout_ms` | unlimited | Absolute lifetime of a stream or tunnel, even while active |
 | `preserve_host` | false | Pass the original Host instead of the upstream authority |
+| `upstream_authority` | unset | Set a fixed upstream Host or :authority, e.g. `"backend:8080"`. Incompatible with `preserve_host = true`. The dial address and TLS verification name stay unchanged |
 | `forwarded` | `"none"` | Strip incoming identity fields. Generate `"forwarded"`, `"x_forwarded"` or `"both"` if selected. |
 | `trusted_proxies` | no trusted peers | Nonempty CIDR list, only with forwarding enabled. Keep and extend the selected fields from these peers only. |
 | `upstream_ca` | system roots | PEM trust file for TLS upstreams, relative to the TOML file. Restart after changes. |

@@ -1503,8 +1503,23 @@ TEST_CASE("HTTP/2 TLS preserves gathered bodies across partial batches and flow-
         [&](pace::io_context& io) -> pace::task<void>
         {
             pace::tcp::listener listener(io, {"127.0.0.1", 0});
-            auto respond = [](pace::http::request incoming) -> pace::task<pace::http::response>
-            { co_return pace::http::response{.body = std::move(incoming.body)}; };
+            pace::http::router respond;
+            respond.post(
+                "/",
+                [](pace::http::request incoming) { return pace::http::response{.body = std::move(incoming.body)}; }
+            );
+            respond.get(
+                "/stream",
+                [](pace::http::request, pace::http::body_reader&, pace::http::body_writer& writer) -> pace::task<void>
+                {
+                    std::string chunk(131073, 'a');
+                    co_await writer.start({}, 2 * chunk.size());
+                    co_await writer.write(chunk);
+                    chunk.assign(chunk.size(), 'b');
+                    co_await writer.write(chunk);
+                    co_await writer.finish();
+                }
+            );
             co_await pace::with_task_group(
                 {.deadline = pace::deadline::after(10s)},
                 [&](pace::task_group& group) -> pace::task<void>
@@ -1521,6 +1536,8 @@ TEST_CASE("HTTP/2 TLS preserves gathered bodies across partial batches and flow-
                     co_await peer.connect(listener.local_endpoint(), "localhost");
                     std::vector<pace::http::request> batch;
                     std::vector<std::string> expected;
+                    batch.push_back({.method = "GET", .target = "/stream"});
+                    expected.push_back(std::string(131073, 'a') + std::string(131073, 'b'));
                     for (unsigned i = 0; i < 80; ++i)
                     {
                         // Many short bodies fill the segment array. A split body also spans TLS batches.

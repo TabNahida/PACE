@@ -959,6 +959,11 @@ struct session
             first_head_timer.cancel();
             http::join_cookie_fields(state.request.headers);
             state.flow = dispatch->select(state.request, bounds.max_streamed_body_bytes, bounds.max_body_bytes);
+            if (state.flow && dispatch->connection && dispatch->connection->secure && state.request.method != "CONNECT")
+            {
+                // Offer up to one service interval per handoff. DATA still observes both windows and the frame cap.
+                state.flow->borrow_output = true;
+            }
             if (state.flow || state.request.method == "CONNECT")
             {
                 ready.push_back(id);
@@ -1207,14 +1212,19 @@ struct session
                 return {.status = end_body(id, state)};
             }
             const auto count = std::min(buffer.size(), flow.output.size() - flow.offset);
-            // NOLINTNEXTLINE(bugprone-not-null-terminated-result): binary DATA payload
-            std::memcpy(buffer.data(), flow.output.data() + flow.offset, count);
+            const auto* source = flow.output.data() + flow.offset;
+            if (!flow.borrow_output)
+            {
+                // NOLINTNEXTLINE(bugprone-not-null-terminated-result): binary DATA payload
+                std::memcpy(buffer.data(), source, count);
+            }
             flow.offset += count;
             if (flow.offset == flow.output.size())
             {
                 flow.release_output();
             }
-            return {.size = count};
+            // release_output schedules the writer on this owner. The engine copies the slice before yielding.
+            return {.size = count, .borrowed = flow.borrow_output ? source : nullptr};
         }
         const auto count = std::min(buffer.size(), state.outgoing.size() - state.offset);
         if (count)

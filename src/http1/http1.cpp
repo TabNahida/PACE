@@ -1307,11 +1307,11 @@ std::string_view encode_request(
 // Bound uninterrupted TCP work on either side of a buffered HTTP exchange.
 constexpr std::size_t tcp_quantum = std::size_t{256} * 1024;
 
-// A split, fixed-length proxy response already owns its destination. Read into
+// A split, fixed-length response already owns its destination. Read into
 // it instead of retaining a second body-sized string on the pooled connection.
 // An origin that sends just a header gets only the usual 8 KiB read window.
 template <class Transport>
-task<void> read_forwarded_body(
+task<void> read_fixed_response_body(
     Transport& stream,
     const received_head& head,
     std::string& pending,
@@ -1370,6 +1370,13 @@ task<void> read_forwarded_body(
                     co_await stream.context().yield();
                     turn_start = offset;
                 }
+            }
+            // Avoid repeatedly copying a growing string. Only reserve after a full block and at least an
+            // eighth of the body have arrived. Keep the same read windows and incremental growth above 1 MiB.
+            constexpr std::size_t reserve_limit = std::size_t{1024} * 1024;
+            if (length <= reserve_limit && offset >= block && offset >= length / 8 && body.capacity() < length)
+            {
+                body.reserve(length);
             }
             end += std::min(block, length - end);
             body.resize(end);
@@ -1530,12 +1537,14 @@ task<void> read_response(
             result.body.assign(received->bytes.substr(received->size, *frame.length));
             received->consume(pending, *frame.length);
         }
-        else if (forwarding && frame.length)
+        else if (frame.length && (forwarding || *frame.length >= http::response_body_buffer::maximum))
         {
-            // With a short head and a large body, read more bytes directly into their final storage
-            // on the next exchange. A longer head still gets the normal window on its second read.
-            forwarding->compact_read = received->size <= compact_head_window && *frame.length > head_window;
-            co_await read_forwarded_body(stream, *received, pending, *frame.length, result.body);
+            if (forwarding)
+            {
+                // A short head lets the next exchange read more bytes directly into their final storage.
+                forwarding->compact_read = received->size <= compact_head_window && *frame.length > head_window;
+            }
+            co_await read_fixed_response_body(stream, *received, pending, *frame.length, result.body);
         }
         else
         {

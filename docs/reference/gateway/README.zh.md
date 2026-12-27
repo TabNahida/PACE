@@ -1,4 +1,4 @@
-<!-- source-hash: 314814ca76e7 -->
+<!-- source-hash: a9657620e6ff -->
 # 网关服务
 
 [English](README.md) · [参考](../README.zh.md)
@@ -125,7 +125,8 @@ public:
 HTTP/2。加密上游依据系统根证书验证。需要私有根证书、客户端证书、证书固定或其他验证策略时，把 `upstream_tls` 设为一个 `tls::config`；代理复制它，并按方案设置 ALPN。
 
 **转发。** 启用 `strip_prefix` 时，代理删除挂载前缀，再加上上游的基础路径。保留方法和查询串，并把 `Host`
-或 `:authority` 改为上游地址，除非 `preserve_host` 保留客户端的值。代理移除逐跳字段、`Connection` 点名的字段，
+或 `:authority` 默认改为上游地址。可用 `preserve_host` 保留客户端的值，或用 `upstream_authority` 指定固定值。
+代理移除逐跳字段、`Connection` 点名的字段，
 以及 `Forwarded` 和 `X-Forwarded-*`，并添加 `forwarded` 所选的客户端身份字段（见下文）。客户端请求
 `TE: trailers` 时，代理向 HTTP/2 和 HTTP/3 上游转发这一字段。
 响应中的 `Connection` 若点名 `Content-Type`，代理会在转发或缓存前移除该内容类型。挂载的
@@ -165,6 +166,10 @@ HTTP/1.1 上游、目标中带空格的 HTTP/2 请求）得到 400（`Invalid re
 握手占用一个请求名额，并受请求截止时间约束。隧道建立后改用隧道的空闲和总时长限制。通往 HTTP/1 上游的隧道
 独占一条上游连接，因此在关闭前一直计入 `max_connections`；多路复用的 HTTP/2 或 HTTP/3 会话上的隧道只是其中一条流，
 会释放请求名额。`max_tunnels`（默认 32）同时限制握手和已建立的隧道，已建立的隧道连续 `tunnel_idle_timeout`（默认 5 分钟）没有流量就会关闭。应用路由可调用 `body_writer::accept_tunnel()` 接受普通 CONNECT。
+
+**固定上游虚拟主机。** 设置 `options.upstream_authority = "backend.example:8080"` 即可指定虚拟主机，无需包装代理处理函数。
+构造代理时会校验主机名和可选端口，拒绝同时启用 `preserve_host = true`。代理按原样发送配置值。
+连接地址和 TLS 验证名称仍由上游 URL 决定。路由回调、缓存键和转发字段使用下游请求中的主机信息。
 
 **客户端身份。** 默认（`forwarded_headers::none`）上游得不到任何客户端信息：入站的 `Forwarded` 和 `X-Forwarded-*`
 字段被移除，也不添加新的，与 1.0 相同。`preserve_host` 向所有上游协议发送客户端的 `Host` 或 `:authority`，而不是
@@ -301,6 +306,7 @@ struct reverse_proxy_options
     forwarded_headers forwarded = forwarded_headers::none;
     std::vector<std::string> trusted_proxies{};
     std::function<task<upstream_route>(const http::request&)> route{};
+    std::optional<std::string> upstream_authority{};
 };
 
 enum class forwarded_headers
@@ -333,6 +339,7 @@ enum class forwarded_headers
 | `upstream_proxy_protocol` | 发往上游的 PROXY 头部版本，可不设置 |
 | `cache` | 共享的代理缓存。`cache.max_bytes` 为 0 时禁用 |
 | `preserve_host` | 向上游发送客户端的 `Host` 或 `:authority`，而不是上游地址 |
+| `upstream_authority` | 固定上游 `Host` 或 `:authority`，可带端口 |
 | `forwarded` | 要添加的客户端身份字段：`none`、`forwarded`（RFC 7239 `Forwarded`）、`x_forwarded`（`X-Forwarded-For`、`-Proto`、`-Host`）或 `both`；见[客户端身份](#reverse_proxy) |
 | `trusted_proxies` | 下游对端的数字 CIDR 网段，来自这些对端的转发字段会被保留并追加；`forwarded_headers::none` 时忽略 |
 
@@ -481,6 +488,7 @@ struct cache_statistics
 | `reverse_proxy_options::stream_timeout`、`reverse_proxy_options::tunnel_timeout` | 为空（不限） |
 | `reverse_proxy_options::upstream_tls` | 为空（系统根证书，开启验证） |
 | `reverse_proxy_options::preserve_host` | `false`（使用上游地址） |
+| `reverse_proxy_options::upstream_authority` | 空 |
 | `reverse_proxy_options::forwarded` | `forwarded_headers::none`（移除入站转发字段，不添加） |
 | `reverse_proxy_options::trusted_proxies` | 为空（不信任任何对端） |
 | `cache_options::max_bytes` | 0（缓存禁用） |
