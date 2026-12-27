@@ -1468,6 +1468,12 @@ task<void> stream::relay_view::write_all(std::span<const std::byte> bytes)
     return owner_.write_impl(bytes, true);
 }
 
+std::size_t stream::relay_view::inline_write_limit() const
+{
+    auto& current = owner_.state();
+    return current.protocol().stream_write_limit(current.socket.has_value());
+}
+
 task<void> stream::relay_view::write_parts(std::span<const std::string_view> parts)
 {
     return owner_.write_impl({}, true, parts);

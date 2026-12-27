@@ -1499,7 +1499,13 @@ TEST_CASE("HTTP/2 batch exchange over TLS")
 TEST_CASE("HTTP/2 TLS preserves gathered bodies across partial batches and flow-control waits")
 {
     auto configs = tls_configs(certificates());
-    configs.client_config.record_size_limit = 1024;
+    SUBCASE("small negotiated records keep plaintext across suspensions")
+    {
+        configs.client_config.record_size_limit = 1024;
+    }
+    SUBCASE("full records seal borrowed DATA before the producer reuses its buffer")
+    {
+    }
     pace::run(
         [&](pace::io_context& io) -> pace::task<void>
         {
@@ -1516,8 +1522,9 @@ TEST_CASE("HTTP/2 TLS preserves gathered bodies across partial batches and flow-
                     std::string chunk(131073, 'a');
                     co_await writer.start({}, 2 * chunk.size());
                     co_await writer.write(chunk);
-                    chunk.assign(chunk.size(), 'b');
+                    std::ranges::fill(chunk, 'b');
                     co_await writer.write(chunk);
+                    std::ranges::fill(chunk, 'x');
                     co_await writer.finish();
                 }
             );

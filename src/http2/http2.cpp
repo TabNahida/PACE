@@ -340,6 +340,15 @@ public:
         // The pump can continue reading while a transport write is suspended.
         if constexpr (gathered)
         {
+            if constexpr (server)
+            {
+                // A new worker is scheduled, not resumed inline. Never let it
+                // inherit a producer view, even if the previous worker stopped.
+                if (!offset && !writer_.parked)
+                {
+                    output.finish_borrow(0);
+                }
+            }
             const auto count = output.buffers(offset, parts_);
             std::size_t size = 0;
             std::size_t used = 0;
@@ -351,6 +360,15 @@ public:
                 size += part.size();
             }
             submit(writer_, stream_.write_parts(std::span(parts_).first(used)));
+            if constexpr (server)
+            {
+                if (!offset && output.synchronous_write)
+                {
+                    // The parked TLS worker has sealed this prefix. Own any tail
+                    // that did not fit the scatter list or the write budget.
+                    output.finish_borrow(size);
+                }
+            }
             return size;
         }
         else
@@ -435,8 +453,12 @@ private:
                 {
                     if (&slot == &writer_)
                     {
-                        // Read the other ready connections before sealing their queued TLS batches.
-                        co_await stream_.context().yield();
+                        // Borrowed DATA must be sealed in this pump turn. Owned batches
+                        // can still let other ready connections read first.
+                        if (std::ranges::none_of(output.bodies, &wire::output_batch::body::borrowed))
+                        {
+                            co_await stream_.context().yield();
+                        }
                     }
                 }
                 co_await std::move(slot.next);
@@ -448,6 +470,15 @@ private:
                 if (token.cancelled() || stream_.context().stopped())
                 {
                     break;
+                }
+                if constexpr (server && gathered)
+                {
+                    if (&slot == &writer_)
+                    {
+                        // Only a parked worker resumes inline. A smaller negotiated
+                        // record limit may suspend write_impl with plaintext pending.
+                        output.synchronous_write = stream_.inline_write_limit() >= wire::write_budget;
+                    }
                 }
                 co_await slot;
             }
@@ -966,7 +997,7 @@ struct session
             state.flow = dispatch->select(state.request, bounds.max_streamed_body_bytes, bounds.max_body_bytes);
             if (state.flow && dispatch->connection && state.request.method != "CONNECT")
             {
-                // TCP sends synchronously or retains the unsent frames. TLS queues owned bytes.
+                // Borrow only until the driver sends, seals or retains the frames.
                 // CONNECT keeps its separate tunnel lifetime and smaller handoffs.
                 state.flow->borrow_output = true;
                 state.flow->preferred_input = wire::preferred_payload;

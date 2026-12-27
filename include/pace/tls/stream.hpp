@@ -456,6 +456,8 @@ private:
         task<std::size_t> read_some(std::span<std::byte> bytes);
         task<std::span<const std::byte>> read_view(std::size_t limit);
         task<void> write_all(std::span<const std::byte> bytes);
+        // write_parts seals up to this many bytes before its first suspension.
+        [[nodiscard]] std::size_t inline_write_limit() const;
         task<void> write_parts(std::span<const std::string_view> parts);
         task<void> shutdown_write();
         void close() noexcept;
