@@ -59,20 +59,10 @@ class observed_handler final : public http::detail::handler_base
     {
         exchange scope(sink_, site_, req);
         const auto* route = http::detail::select_stream(inner_, req)->target<http::proxy_route>();
-        try
-        {
-            co_await route->forward(req, reply, fields);
-        }
-        catch (...)
-        {
-            if (fields.head.relaying)
-            {
-                scope.status = reply.status;
-            }
-            throw;
-        }
-        scope.status = reply.status;
-        scope.completed = true;
+        // Buffered replies are written after forward returns. Keep the same
+        // record through that write and any suspension in the bounded relay.
+        fields.head.observation = std::move(scope.state);
+        co_await route->forward(req, reply, fields);
     }
 
     pace::task<void> stream(http::request req, http::body_reader& reader, http::body_writer& writer) const

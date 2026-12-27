@@ -203,7 +203,8 @@ private:
     template <bool with_result, bool gathered = false>
     task<result_access::value<with_result, void>> write_impl(
         std::span<const std::byte> bytes,
-        std::span<const std::byte> tail = {}
+        std::span<const std::byte> tail = {},
+        std::size_t* progress = nullptr
     );
     // The TCP peer from getpeername, ignoring any PROXY header.
     [[nodiscard]] endpoint socket_peer() const;

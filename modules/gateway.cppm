@@ -36,6 +36,7 @@ export namespace pace::gateway
 {
 using ::pace::gateway::forwarded_headers;
 using ::pace::gateway::gateway_options;
+using ::pace::gateway::http1_transfer;
 using ::pace::gateway::load_balance;
 using ::pace::gateway::observer;
 using ::pace::gateway::pool_counts;

@@ -737,6 +737,10 @@
           "requires": null
         },
         {
+          "name": "pace::gateway::http1_transfer",
+          "requires": null
+        },
+        {
           "name": "pace::gateway::load_balance",
           "requires": null
         },

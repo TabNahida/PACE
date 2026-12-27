@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.3.7 — 2026-12-27
+
+**Upgrade note.** Rebuild gateway consumers because `reverse_proxy_options` and the
+`request_observer` virtual interface changed. Existing observers can keep implementing `finish`.
+
+- Edit filtered final origin headers with `reverse_proxy_options::http1_response_headers` while retaining
+  bounded relay on the direct POSIX HTTP/1.1 proxy path ([#80](https://github.com/TabNahida/PACE/issues/80)).
+- Observe downstream write completion or abort with `request_observer::finish_http1`. On this path
+  [paced access logs](apps/paced/README.md) now include `bytes_sent`, `body_bytes_sent` and `relayed`.
+  The byte counts include partial writes accepted by TCP and exclude informational responses.
+- Send small fixed-length 200 responses from the connection's header buffer when the complete body
+  arrives with the upstream head. Responses eligible for bounded relay still use it.
+
 ## 1.3.6 — 2026-12-27
 
 **Upgrade note.** Rebuild gateway consumers because the layout of `reverse_proxy_options` changed.

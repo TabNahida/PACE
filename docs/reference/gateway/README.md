@@ -301,6 +301,27 @@ at a time and waits for each downstream write before reading again. After the he
 length still gets 502. Truncation or a timeout after commitment closes the connection and records status 200
 with `aborted` set. Keep buffering if the proxy must replace a truncated reply with a 502.
 
+**Editing response headers.** Set the callback on the proxy and register its native handler directly.
+Wrapping the handler in a forwarding lambda selects the generic streaming path.
+
+```cpp
+pace::gateway::reverse_proxy_options options;
+options.relay_threshold = 131072;
+options.http1_response_headers = [](unsigned status, pace::http::header_map& fields) {
+    if (status == 200) {
+        fields.push_back({"X-Edge", "ok"});
+    }
+};
+app.proxy("/", "http://127.0.0.1:9001", options);
+```
+
+On the direct path described above, the callback runs after validation and hop-by-hop filtering of the final
+origin head, before commitment. It works with both buffering and bounded relay. Informational responses,
+local error replies and the generic streaming path skip this callback. Workers may invoke it concurrently.
+Avoid blocking or retaining references. Exceptions, invalid fields, hop-by-hop fields, framing fields or fields
+named by `Connection` produce a local 500. The body may still fail later. Use the completion callback for
+access logs. Rebuild consumers of the proxy options or observer interface after upgrading.
+
 ### Application routing and connection reuse
 
 Since 1.2.3, `reverse_proxy_options::route` can inspect each original request head asynchronously before
@@ -392,6 +413,7 @@ struct reverse_proxy_options
     std::function<task<upstream_route>(const http::request&)> route{};
     std::optional<std::string> upstream_authority{};
     std::size_t relay_threshold = 0;
+    std::function<void(unsigned, http::header_map&)> http1_response_headers{};
 };
 
 enum class forwarded_headers
@@ -414,6 +436,7 @@ duration disables that limit; a set one must be positive.
 | `max_connections` | Concurrent requests and upgrade handshakes, plus established tunnels to HTTP/1 upstreams. Must be at least 1 |
 | `max_idle_connections` | Idle keep-alive connections kept; at most `max_connections` |
 | `max_tunnels` | Upgrade handshakes and established tunnels to any upstream protocol. 0 refuses every upgrade |
+| `http1_response_headers` | Edit filtered final origin fields on the direct path |
 | `relay_threshold` | Minimum bytes for bounded relay of a fixed-length response. Zero disables it |
 | `max_response_bytes` | Largest upstream body |
 | `timeout` | Positive deadline through the buffered response, streamed response head or upgrade handshake. Expiry gives 504 |
@@ -535,7 +558,12 @@ Its `selected(prefix, index)` may run again on retry. Return the same shared `po
 each route and zero-based upstream index to count open, idle and newly created HTTP/1 sockets.
 Idle sockets count as open and retain the counters until closed.
 
-Each record receives one `finish(request_outcome)` at handler exit. The outcome reports the
+Each record completes once. The direct HTTP/1.1 proxy calls `finish_http1(request_outcome, http1_transfer)`
+after the downstream write finishes or aborts. Its default implementation calls `finish(request_outcome)`.
+Override it to read `bytes_sent`, the final response bytes accepted by downstream TCP, including partial
+writes and headers but excluding 1xx responses. `body_bytes_sent` counts payload only, excluding chunk
+framing and trailers. `relayed` indicates that bounded relay started. Other paths call `finish` at handler exit.
+The outcome reports the
 status (zero if no final head was observed), connection reuse and whether the handler aborted.
 `cache_hit` indicates a cached reply and `cache_miss` a lookup with no fresh entry. Both are false on
 bypass or when a policy blocks a hit. A completed handler cannot guarantee delivery. Parse failures before dispatch have no
@@ -591,6 +619,7 @@ while held, independently of the cache.
 | `reverse_proxy_options::max_connections` | 64 per upstream per context |
 | `reverse_proxy_options::max_idle_connections` | 16 per upstream per context |
 | `reverse_proxy_options::relay_threshold` | 0 |
+| `reverse_proxy_options::http1_response_headers` | `{}` |
 | `reverse_proxy_options::max_response_bytes` | 8 MiB |
 | `reverse_proxy_options::timeout` | 30 s |
 | `reverse_proxy_options::idle_timeout` | 30 s |

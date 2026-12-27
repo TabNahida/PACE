@@ -1,4 +1,4 @@
-<!-- source-hash: cb77de8d0c6d -->
+<!-- source-hash: bd1aa954ac0a -->
 # 网关服务
 
 [English](README.md) · [参考](../README.zh.md)
@@ -237,6 +237,25 @@ CONNECT 路径上也添加。
 超限仍返回 502。响应发出后若上游截断或超时，代理会关闭连接，观测记录保留 200 并标记 `aborted`。
 需要在截断时替换整条响应的服务应保留默认配置。
 
+**修改响应头。** 将回调放在代理选项中，直接注册原生 handler。额外的转发 lambda 会让分发器走通用流式路径。
+
+```cpp
+pace::gateway::reverse_proxy_options options;
+options.relay_threshold = 131072;
+options.http1_response_headers = [](unsigned status, pace::http::header_map& fields) {
+    if (status == 200) {
+        fields.push_back({"X-Edge", "ok"});
+    }
+};
+app.proxy("/", "http://127.0.0.1:9001", options);
+```
+
+在上述直连路径上，代理检查上游最终响应头、移除逐跳字段后，在提交响应之前调用回调。
+缓冲和边读边发都支持。临时响应、代理自己生成的错误和通用流式路径不调用回调。
+多个 worker 可同时调用，回调应避免阻塞，也不要保留字段引用。
+回调抛异常、写入无效字段、逐跳字段、报文定界字段或 `Connection` 指定的字段会得到本地 500。
+正文随后仍可能中断，请用完成回调记录访问日志。升级后请重新编译使用代理选项或观察器的程序。
+
 ### 应用路由与连接复用
 
 1.2.3 新增 `reverse_proxy_options::route`。设置后，代理会在选择连接池之前对每个原始请求头调用该异步函数。
@@ -317,6 +336,7 @@ struct reverse_proxy_options
     std::function<task<upstream_route>(const http::request&)> route{};
     std::optional<std::string> upstream_authority{};
     std::size_t relay_threshold = 0;
+    std::function<void(unsigned, http::header_map&)> http1_response_headers{};
 };
 
 enum class forwarded_headers
@@ -337,6 +357,7 @@ enum class forwarded_headers
 | `max_connections` | 并发请求数和正在进行的升级握手，加上通往 HTTP/1 上游的已建立隧道。至少为 1 |
 | `max_idle_connections` | 保留的空闲 keep-alive 连接数；不超过 `max_connections` |
 | `max_tunnels` | 通往任意上游协议的升级握手与已建立隧道。设为 0 拒绝所有升级 |
+| `http1_response_headers` | 直连路径上修改已过滤的上游最终响应头 |
 | `relay_threshold` | 固定长度响应边读边发的最小字节数，0 表示关闭 |
 | `max_response_bytes` | 上游正文的最大字节数 |
 | `timeout` | 必须为正，涵盖到收到缓冲响应、流式响应头或完成升级握手为止的阶段。到期得到 504 |
@@ -443,7 +464,11 @@ struct cache_statistics
 
 多个 worker 可以并发调用 `start(site, request)`。默认站点编号为 0，命名站点按注册顺序依次编号。需要保留的借用字段应在回调返回前复制，回调应避免阻塞。返回空指针可跳过请求，也可返回由该请求独占的 `request_observer`。重试时可能再次调用 `selected(prefix, index)`。对同一路由和从 0 开始的上游编号，返回同一份共享的 `pool_counts`，统计打开、空闲和累计新建的 HTTP/1 连接数。空闲连接计入打开数，并持有计数器直到关闭。
 
-每份记录在处理函数退出时收到一次 `finish(request_outcome)`。结果包含状态码（未观察到最终响应头时为 0）、是否复用连接和处理是否中止。
+每份记录只完成一次。直连 HTTP/1.1 代理在下游写完或中断时调用
+`finish_http1(request_outcome, http1_transfer)`，默认实现会转调 `finish(request_outcome)`。
+重写前者可获取下游 TCP 已接受的最终响应字节数 `bytes_sent`，包含部分写入和响应头，不含 1xx。
+`body_bytes_sent` 只统计正文，排除分块格式和尾部字段。`relayed` 标记是否已开始边读边发。
+其他路径在处理函数退出时调用 `finish`。结果包含状态码（未观察到最终响应头时为 0）、是否复用连接和处理是否中止。
 `cache_hit` 表示使用了缓存响应，`cache_miss` 表示查找时没有新鲜条目。绕过缓存或策略阻止使用命中结果时两者都为假。
 处理完成无法保证客户端已收到数据。分发前解析失败不会创建请求记录。
 
@@ -490,6 +515,7 @@ struct cache_statistics
 | `reverse_proxy_options::max_connections` | 每个上游、每个 context 64 |
 | `reverse_proxy_options::max_idle_connections` | 每个上游、每个 context 16 |
 | `reverse_proxy_options::relay_threshold` | 0 |
+| `reverse_proxy_options::http1_response_headers` | `{}` |
 | `reverse_proxy_options::max_response_bytes` | 8 MiB |
 | `reverse_proxy_options::timeout` | 30 秒 |
 | `reverse_proxy_options::idle_timeout` | 30 秒 |

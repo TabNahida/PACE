@@ -276,6 +276,11 @@ struct reverse_proxy_options
     /// Minimum Content-Length for bounded relay of a 200 response to a bodyless GET on the direct plain TCP
     /// HTTP/1.1 path. Zero keeps buffering. After the response starts, a failure closes the downstream connection.
     std::size_t relay_threshold = 0;
+
+    /// Edit the filtered final origin fields on the direct HTTP/1.1 proxy path before commitment.
+    /// Does not wrap the handler or disable bounded relay. Called synchronously on the worker.
+    /// Throwing, invalid fields and hop-by-hop or framing fields produce a local 500.
+    std::function<void(unsigned, http::header_map&)> http1_response_headers{};
 };
 
 /// Forwards requests under a prefix to fixed HTTP upstreams: keeps method, body and query, replaces authority (unless

@@ -690,6 +690,51 @@ class Paced(unittest.TestCase):
                         self.assertEqual(subprocess.check_output(command, timeout=15),
                                          b"".join(data[:n] + b"2" for n in sizes))
 
+    def test_small_response_pipeline(self):
+        data = bytes(range(256)) * 9
+
+        class Small(Origin):
+            def do_GET(self):
+                size = int(self.path.split("/")[-1])
+                head = (f"HTTP/1.1 200 OK\r\nContent-Length: {size}\r\n"
+                        "Connection: X-Private\r\nX-Private: omit\r\n"
+                        f"X-Size: {size}\r\n").encode()
+                if size == 1:
+                    head += b"X-Large: " + b"a" * 2500 + b"\r\n"
+                self.wfile.write(head + b"\r\n" + data[:size])
+
+        with origin(handler=Small) as server:
+            base = self.listen + self.log_config + self.site + self.proxy.replace("9001", str(server.server_port))
+            sizes = (1024, 2048, 2049, 0, 1, 1023, 1024)
+            for threshold in (0, 131072, 1024):
+                with self.run_server(base + f"relay_threshold = {threshold}\n"), \
+                        socket.create_connection(("127.0.0.1", self.port), timeout=5) as client:
+                    client.sendall(b"".join(
+                        f"GET /api/{n} HTTP/1.1\r\nHost: localhost\r\nConnection: {mode}\r\n\r\n".encode()
+                        for n, mode in zip(sizes, ["keep-alive"] * (len(sizes) - 1) + ["close"])
+                    ))
+                    with client.makefile("rb") as stream:
+                        wire = stream.read()
+                    lengths = []
+                    for n in sizes:
+                        head, wire = wire.split(b"\r\n\r\n", 1)
+                        lengths.append(len(head) + 4 + n)
+                        self.assertTrue(head.startswith(b"HTTP/1.1 200 "))
+                        fields = head.lower().split(b"\r\n")
+                        self.assertEqual(fields.count(f"content-length: {n}".encode()), 1)
+                        self.assertIn(f"x-size: {n}".encode(), fields)
+                        self.assertNotIn(b"x-private", head.lower())
+                        self.assertEqual(head.lower().count(b"\r\ndate: "), 1)
+                        self.assertEqual(wire[:n], data[:n])
+                        wire = wire[n:]
+                    self.assertEqual(wire, b"")
+                if os.name == "posix":
+                    rows = [json.loads(line) for line in self.log_path.read_text().splitlines()]
+                    self.assertEqual([r["bytes_sent"] for r in rows], lengths)
+                    self.assertEqual([r["body_bytes_sent"] for r in rows], list(sizes))
+                    self.assertEqual([r["relayed"] for r in rows], [0 < threshold <= n for n in sizes])
+                    self.log_path.unlink()
+
     @unittest.skipUnless(os.name == "posix", "direct TCP forwarding requires gather writes")
     def test_bounded_response_relay(self):
         threshold = 128 * 1024
@@ -759,6 +804,11 @@ class Paced(unittest.TestCase):
             rows = [json.loads(line) for line in self.log_path.read_text().splitlines()]
             self.assertEqual((rows[-1]["status"], rows[-1]["aborted"]), (200, True))
             self.assertFalse(rows[0]["aborted"])
+            self.assertEqual([r["relayed"] for r in rows], [True, False, True, True, False, False, False, True])
+            self.assertEqual([r["body_bytes_sent"] for r in rows[:6]],
+                             [threshold, threshold - 1, threshold, threshold + 1, 0, 3])
+            self.assertEqual(rows[-1]["body_bytes_sent"], 1024)
+            self.assertTrue(all(r["bytes_sent"] > r["body_bytes_sent"] for r in rows))
             for extra in ("", "relay_threshold = 0\n", relay + "cache_bytes = 1048576\n",
                           f"relay_threshold = {threshold + 1}\n"):
                 with self.run_server(base + extra):
@@ -805,6 +855,7 @@ class Paced(unittest.TestCase):
 
         with origin(handler=Waiting) as first, origin() as second:
             settings, admin = self.admin()
+            settings += 'access_log = "access.jsonl"\n'
             peers = f'["http://127.0.0.1:{first.server_port}", "http://127.0.0.1:{second.server_port}"]'
             proxy = self.proxy.replace('["http://127.0.0.1:9001"]', peers)
             config = self.listen + "workers = 1\n" + settings + self.site + proxy
@@ -821,6 +872,11 @@ class Paced(unittest.TestCase):
                 client = self.client()
                 for peer in (second, first):
                     self.assertTrue(self.get(client, "/api/ok").startswith(f"{peer.server_port} "))
+            rows = [json.loads(line) for line in self.log_path.read_text().splitlines()]
+            self.assertEqual(len(rows), 3)
+            self.assertTrue(rows[0]["aborted"] and rows[0]["relayed"])
+            self.assertGreaterEqual(rows[0]["body_bytes_sent"], 1)
+            self.assertLess(rows[0]["body_bytes_sent"], 1048576)
 
     def test_websocket(self):
         with origin() as a:

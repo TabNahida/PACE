@@ -773,16 +773,22 @@ task<result<void>> stream::write_all(as_result_t, std::span<const std::byte> byt
 }
 
 #ifndef _WIN32
-task<void> gather_write::send(stream& socket, std::span<const std::byte> first, std::span<const std::byte> second)
+task<void> gather_write::send(
+    stream& socket,
+    std::span<const std::byte> first,
+    std::span<const std::byte> second,
+    std::size_t* progress
+)
 {
-    return socket.write_impl<false, true>(first, second);
+    return socket.write_impl<false, true>(first, second, progress);
 }
 #endif
 
 template <bool with_result, bool gathered>
 task<result_access::value<with_result, void>> stream::write_impl(
     std::span<const std::byte> bytes,
-    std::span<const std::byte> tail
+    std::span<const std::byte> tail,
+    std::size_t* progress
 )
 {
     constexpr std::size_t write_quantum = std::size_t{1024} * 1024;
@@ -852,9 +858,13 @@ task<result_access::value<with_result, void>> stream::write_impl(
                 .flags = flags,
                 .allow_zero_copy = !adopted_
             };
-            // close() cannot cancel a completion the reactor has already dequeued.
+            // A close cannot cancel a positive completion already dequeued by the reactor.
             if (!is_open())
             {
+                if (progress && completion.supported && !completion.error && completion.value > 0)
+                {
+                    *progress += static_cast<std::size_t>(completion.value);
+                }
                 co_return result_access::fail<with_result, void>(
                     std::make_error_code(std::errc::operation_canceled),
                     "TCP write_all"
@@ -894,6 +904,10 @@ task<result_access::value<with_result, void>> stream::write_impl(
             const auto sent = static_cast<std::size_t>(count);
             if constexpr (gathered)
             {
+                if (progress)
+                {
+                    *progress += sent;
+                }
                 if (sent >= bytes.size())
                 {
                     tail = tail.subspan(sent - bytes.size());

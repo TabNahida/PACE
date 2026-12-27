@@ -14,6 +14,7 @@
 #include <iostream>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <thread>
 #include <vector>
 
@@ -79,6 +80,7 @@ struct entry
     unsigned status = 0;
     bool reused = false, hit = false, aborted = false;
     std::int64_t timestamp = 0, duration = 0;
+    std::optional<pace::gateway::http1_transfer> transfer;
 };
 
 class access_log
@@ -120,8 +122,9 @@ class access_log
 
     void run()
     {
+        constexpr std::size_t flush_bytes = std::size_t{64} * 1024;
         std::string output;
-        output.reserve(64 * 1024);
+        output.reserve(flush_bytes);
         while (take_batch())
         {
             for (const auto& row : batch_)
@@ -153,8 +156,16 @@ class access_log
                 append_number(output, row.upstream);
                 output += row.reused ? ",\"reused\":true" : ",\"reused\":false";
                 output += row.hit ? ",\"cache_hit\":true" : ",\"cache_hit\":false";
+                if (row.transfer)
+                {
+                    output += ",\"bytes_sent\":";
+                    append_number(output, row.transfer->bytes_sent);
+                    output += ",\"body_bytes_sent\":";
+                    append_number(output, row.transfer->body_bytes_sent);
+                    output += row.transfer->relayed ? ",\"relayed\":true" : ",\"relayed\":false";
+                }
                 output += row.aborted ? ",\"aborted\":true}\n" : ",\"aborted\":false}\n";
-                if (output.size() >= 64 * 1024 || &row == &batch_.back())
+                if (output.size() >= flush_bytes || &row == &batch_.back())
                 {
                     file_.write(output.data(), static_cast<std::streamsize>(output.size()));
                     output.clear();
@@ -194,7 +205,7 @@ public:
         {
             bool wake;
             {
-                std::lock_guard lock(mutex_);
+                std::scoped_lock lock(mutex_);
                 if (queue_.size() == capacity_)
                 {
                     dropped.fetch_add(1, relaxed);
@@ -219,7 +230,7 @@ public:
         if (thread_.joinable())
         {
             {
-                std::lock_guard lock(mutex_);
+                std::scoped_lock lock(mutex_);
                 closed_ = true;
             }
             ready_.notify_one();
@@ -268,8 +279,11 @@ struct alignas(64) totals
         const std::string prefix = upstream ? "paced_upstream_" : "paced_";
         for (std::size_t i = 0; i < statuses.size(); ++i)
         {
-            out += prefix + "requests_total{" + labels + ",status=\"" + (i ? std::to_string(i) + "xx" : "unknown")
-                   + "\"} " + std::to_string(statuses[i].load(relaxed)) + "\n";
+            out.append(prefix).append("requests_total{").append(labels).append(",status=\"");
+            out += i ? std::to_string(i) + "xx" : "unknown";
+            out += "\"} ";
+            append_number(out, statuses[i].load(relaxed));
+            out += '\n';
         }
         auto add = [&](const std::string& name, const counter& value)
         { out += prefix + name + "{" + labels + "} " + std::to_string(value.load(relaxed)) + "\n"; };
@@ -290,11 +304,14 @@ struct alignas(64) totals
         for (std::size_t i = 0; i < latency.size(); ++i)
         {
             cumulative += latency[i].load(relaxed);
-            const auto upper = i < limits.size() ? std::to_string(limits[i] / 1e6) : "+Inf";
-            out += histogram + "_bucket{" + labels + ",le=\"" + upper + "\"} " + std::to_string(cumulative) + "\n";
+            const auto upper = i < limits.size() ? std::to_string(static_cast<double>(limits[i]) / 1e6) : "+Inf";
+            out.append(histogram).append("_bucket{").append(labels).append(",le=\"").append(upper).append("\"} ");
+            append_number(out, cumulative);
+            out += '\n';
         }
         out += histogram + "_count{" + labels + "} " + std::to_string(cumulative) + "\n";
-        out += histogram + "_sum{" + labels + "} " + std::to_string(duration.load(relaxed) / 1e6) + "\n";
+        out += histogram + "_sum{" + labels + "} " + std::to_string(static_cast<double>(duration.load(relaxed)) / 1e6)
+               + "\n";
         add("aborted_total", aborted);
     }
 };
@@ -406,6 +423,12 @@ struct observation final : pace::gateway::request_observer
             return upstream->pool;
         }
         return {};
+    }
+
+    void finish_http1(pace::gateway::request_outcome outcome, pace::gateway::http1_transfer transfer) noexcept override
+    {
+        row.transfer = transfer;
+        finish(outcome);
     }
 
     void finish(pace::gateway::request_outcome outcome) noexcept override

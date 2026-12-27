@@ -219,9 +219,11 @@ query, body and client IP by default. `log_client_ip = true` adds the socket pee
 independent of forwarded headers. Paths can contain sensitive information. Keep logs
 outside served directories and restrict file permissions.
 
-The measurements cover site handler work. For buffered responses this ends before
-the final client write. For streams and tunnels it includes the time until the handler
-exits. An abort before a response head uses status 0. Parser failures, admission
+Direct plain HTTP/1.1 proxy requests on POSIX are timed through downstream write completion or abort.
+Their records include `bytes_sent` (final response bytes accepted by TCP, including headers and partial
+writes, excluding 1xx), `body_bytes_sent` (payload without chunk framing or trailers) and `relayed`
+(whether bounded relay started). Accepted writes do not guarantee delivery. Other paths omit these
+fields and stop timing at site handler exit. An abort before a response head uses status 0. Parser failures, admission
 rejections and TLS failures before site dispatch do not generate access records.
 The log queue accepts 1–65536 pending records. At startup paced reserves space for
 two batches so workers can fill one while the writer drains the other. The writer

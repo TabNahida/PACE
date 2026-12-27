@@ -24,8 +24,8 @@ struct pool_counts
     std::atomic<std::uint64_t> open{}, idle{}, created{};
 };
 
-/// The final handler outcome. Zero status means no final head was observed.
-/// Aborted indicates that the handler did not complete, not a downstream delivery receipt.
+/// The final request outcome. Zero status means no final head was observed.
+/// Aborted indicates an incomplete operation. Successful writes do not guarantee peer receipt.
 struct request_outcome
 {
     unsigned status = 0;
@@ -34,6 +34,15 @@ struct request_outcome
     bool aborted = false;
     /// The proxy looked up an eligible request and found no fresh entry. Both cache flags are false on bypass.
     bool cache_miss = false;
+};
+
+/// Bytes accepted by downstream TCP for the final response, including partial writes.
+/// Excludes informational responses. Body bytes exclude headers, chunk framing and trailers.
+struct http1_transfer
+{
+    std::size_t bytes_sent = 0;
+    std::size_t body_bytes_sent = 0;
+    bool relayed = false;
 };
 
 /// One request on its worker. Callbacks must not block. Copy any borrowed fields you retain.
@@ -49,8 +58,14 @@ public:
         return {};
     }
 
-    /// Called once at handler exit, including exceptions, cancellation and tunnel completion.
+    /// Called once at handler exit, or by the default finish_http1 after the direct proxy write.
     virtual void finish(request_outcome outcome) noexcept = 0;
+
+    /// Replaces finish on the direct HTTP/1.1 proxy path. Called once after writing or aborting.
+    virtual void finish_http1(request_outcome outcome, http1_transfer) noexcept
+    {
+        finish(outcome);
+    }
 };
 
 /// Register with http::app::observe before serving. Workers may call start concurrently.

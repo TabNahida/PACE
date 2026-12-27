@@ -390,7 +390,7 @@ framing parse_framing(
 // Forwarding needs owned copies only for fields that reach the next hop. Keep
 // views into the received bytes until all Connection nominations are known.
 framing parse_forwarded_fields(
-    const response& result,
+    response& result,
     forwarded_head& forwarded,
     std::string_view text,
     std::size_t maximum,
@@ -423,6 +423,17 @@ framing parse_forwarded_fields(
     const auto fields = overflow.empty() ? std::span(local).first(count) : std::span(overflow);
     auto frame = parse_framing(fields, result.version, false, representation_only);
     forwarded.begin();
+    const auto append = [&](std::string_view name, std::string_view value)
+    {
+        if (forwarded.edit)
+        {
+            result.headers.push_back({std::string(name), std::string(value)});
+        }
+        else
+        {
+            forwarded.append(name, value);
+        }
+    };
     bool have_type = false;
     for (const auto& field : fields)
     {
@@ -436,14 +447,14 @@ framing parse_forwarded_fields(
             {
                 if (!field.value.empty() && result.status != 204)
                 {
-                    forwarded.append("Content-Type", field.value);
+                    append("Content-Type", field.value);
                 }
                 have_type = true;
             }
         }
         else
         {
-            forwarded.append(field.name, field.value);
+            append(field.name, field.value);
         }
     }
     return frame;
@@ -981,6 +992,30 @@ bool managed_field(std::string_view name)
            || iequals(name, "trailer");
 }
 
+// Run application code only after validating framing and size. A decorator cannot
+// change the status, body policy or the framing PACE will generate.
+void edit_forwarded_fields(forwarded_head& output, response& result, const framing& frame)
+{
+    auto fields = std::exchange(result.headers, {});
+    try
+    {
+        (*output.edit)(result.status, fields);
+        for (const auto& field : fields)
+        {
+            validate_output_field(field);
+            if (http::hop_field(field.name) || frame.nominates(field.name))
+            {
+                throw response_header_error{};
+            }
+            output.append(field.name, field.value);
+        }
+    }
+    catch (...)
+    {
+        throw response_header_error{};
+    }
+}
+
 std::string trailer_declaration(const header_map& trailers)
 {
     std::string result;
@@ -1046,7 +1081,12 @@ constexpr bool gather_response = gather_body<Transport>
     ;
 
 template <class Transport>
-task<void> write_parts(Transport& stream, std::string_view head, [[maybe_unused]] std::string_view body)
+task<void> write_parts(
+    Transport& stream,
+    std::string_view head,
+    [[maybe_unused]] std::string_view body,
+    [[maybe_unused]] std::size_t* progress = nullptr
+)
 {
 #ifdef PACE_HAS_TLS
     if constexpr (std::is_base_of_v<tls::stream, Transport>)
@@ -1057,9 +1097,9 @@ task<void> write_parts(Transport& stream, std::string_view head, [[maybe_unused]
 #ifndef _WIN32
     if constexpr (std::is_same_v<Transport, tcp::stream>)
     {
-        if (!body.empty())
+        if (!body.empty() || progress)
         {
-            return tcp::gather_write::send(stream, pace::as_bytes(head), pace::as_bytes(body));
+            return tcp::gather_write::send(stream, pace::as_bytes(head), pace::as_bytes(body), progress);
         }
     }
 #endif
@@ -1504,6 +1544,14 @@ task<void> read_response(
             throw parse_failure{400};
         }
         const bool no_body = method == "HEAD" || result.status == 204 || result.status == 304;
+        if (!no_body && !flow && frame.length && *frame.length > bounds.max_body_bytes)
+        {
+            throw parse_failure{413};
+        }
+        if (forwarding && forwarding->edit)
+        {
+            edit_forwarded_fields(*forwarding, result, frame);
+        }
         if (no_body || flow)
         {
             received->consume(pending);
@@ -1523,14 +1571,11 @@ task<void> read_response(
             }
             co_return;
         }
-        if (frame.length && *frame.length > bounds.max_body_bytes)
-        {
-            throw parse_failure{413};
-        }
         if constexpr (std::is_same_v<Transport, tcp::stream>)
         {
-            if (forwarding && forwarding->relay_threshold && result.status == 200 && result.version == "HTTP/1.1"
-                && !frame.chunked && frame.length && *frame.length >= forwarding->relay_threshold)
+            if (forwarding && forwarding->relay_threshold && frame.length
+                && *frame.length >= forwarding->relay_threshold && result.status == 200 && result.version == "HTTP/1.1"
+                && !frame.chunked)
             {
                 forwarding->compact_read = received->size <= compact_head_window && *frame.length > head_window;
                 received->consume(pending);
@@ -1542,11 +1587,17 @@ task<void> read_response(
         {
             // Both arrived in one read. Copy directly from behind the head, then consume them
             // together so the body is never slid through pending. Preserve any surplus.
+            const auto body = received->bytes.substr(received->size, *frame.length);
+            if (forwarding && result.status == 200 && forwarding->try_append_body(body))
+            {
+                received->consume(pending, *frame.length);
+                co_return;
+            }
             if (forwarding)
             {
                 http::response_body_buffer::acquire(result.body, *frame.length);
             }
-            result.body.assign(received->bytes.substr(received->size, *frame.length));
+            result.body.assign(body);
             received->consume(pending, *frame.length);
         }
         else if (frame.length && (forwarding || *frame.length >= http::response_body_buffer::maximum))
@@ -1995,6 +2046,7 @@ struct tcp_write
 {
     std::string_view head;
     std::string_view body;
+    std::size_t* progress = nullptr;
     std::size_t budget = tcp_quantum;
 
     bool empty() const noexcept
@@ -2011,6 +2063,10 @@ struct tcp_write
         const auto first = head.substr(0, budget);
         const auto second = body.substr(0, budget - first.size());
         const auto sent = profiling::measure(profiling::stage::send, [&] { return send_now(stream, first, second); });
+        if (progress)
+        {
+            *progress += sent;
+        }
         const auto leading = std::min(sent, head.size());
         head.remove_prefix(leading);
         body.remove_prefix(sent - leading);
@@ -2075,7 +2131,8 @@ std::optional<task<void>> start_write(
     Transport& stream,
     std::string_view head,
     std::string_view body,
-    send_stall& stall
+    send_stall& stall,
+    std::size_t* progress = nullptr
 )
 {
     const bool small = head.size() + body.size() <= send_stall::step;
@@ -2084,7 +2141,7 @@ std::optional<task<void>> start_write(
         // Keep small writes on the completion backend when available.
         if (!small || !socket_completion_access::enabled(stream.context(), false))
         {
-            tcp_write pending{head, body};
+            tcp_write pending{head, body, progress};
             if (pending.empty())
             {
                 return std::nullopt;
@@ -2104,7 +2161,7 @@ std::optional<task<void>> start_write(
         return write_watched(stream, head, body, stall);
     }
     stall.begin();
-    return write_parts(stream, head, body);
+    return write_parts(stream, head, body, progress);
 }
 
 void validate_options(const server_options& options)
@@ -2139,7 +2196,7 @@ task<bool> write_response(
             keep_alive,
             head_request,
             http10,
-            {},
+            forwarded ? forwarded->inline_length() : std::nullopt,
             false,
             gather_response<Transport>,
             // A forwarded response keeps the Date of its origin.
@@ -2149,11 +2206,30 @@ task<bool> write_response(
     catch (const std::invalid_argument&)
     {
         keep_alive = false;
-        forwarded = nullptr;
+        if (forwarded)
+        {
+            forwarded->accepted = false;
+        }
         outgoing = response{.status = 500, .body = "Internal Server Error\n"};
-        encode_response(encoded.bytes, outgoing, false, head_request);
+        body = encode_response(
+            encoded.bytes,
+            outgoing,
+            false,
+            head_request,
+            http10,
+            {},
+            false,
+            gather_response<Transport>
+        );
     }
     const auto head = forwarded ? forwarded->finish(encoded.bytes) : std::string_view(encoded.bytes);
+    std::size_t* progress = nullptr;
+    if (forwarded && forwarded->observation)
+    {
+        const auto inlined = forwarded->inline_length().value_or(0);
+        forwarded->observation->outcome.status = outgoing.status;
+        progress = forwarded->observation->segment(head.size() - inlined, body.size() + inlined);
+    }
 #ifdef PACE_HAS_TLS
     if constexpr (std::is_base_of_v<tls::stream, Transport>)
     {
@@ -2163,7 +2239,7 @@ task<bool> write_response(
 #endif
     try
     {
-        if (auto write = start_write(stream, head, body, stall))
+        if (auto write = start_write(stream, head, body, stall, progress))
         {
             co_await std::move(*write);
         }
@@ -2846,12 +2922,18 @@ struct response_relay
         auto head = fields.finish(encoded.bytes);
         committed = true;
         fields.relaying = true;
+        std::size_t* progress = nullptr;
+        if (fields.observation)
+        {
+            fields.observation->outcome.status = reply.status;
+            progress = fields.observation->segment(head.size(), length);
+        }
         for (;;)
         {
             fields.writing_downstream = true;
             try
             {
-                if (auto write = start_write(client, head, chunk, stall))
+                if (auto write = start_write(client, head, chunk, stall, progress))
                 {
                     co_await std::move(*write);
                 }
@@ -2935,6 +3017,7 @@ task<bool> forward_bodyless(
         }
         if (committed)
         {
+            outgoing_head.finish_observation(false);
             if (!keep_alive || (drain && drain->requested()))
             {
                 co_await close_after_response(stream, false);
@@ -2983,7 +3066,13 @@ task<bool> forward_bodyless(
         stall.begin();
         try
         {
-            co_await stream.write_all(pace::as_bytes(outgoing_head.finish(encoded.bytes)));
+            const auto wire = outgoing_head.finish(encoded.bytes);
+            auto* observed = outgoing_head.observation.get();
+            if (observed)
+            {
+                observed->outcome.status = reply.status;
+            }
+            co_await write_parts(stream, wire, {}, observed ? observed->segment(wire.size(), 0) : nullptr);
             if (!head && reply.status != 204 && reply.status != 205 && reply.status != 304)
             {
                 std::string_view remaining = body;
@@ -2993,12 +3082,18 @@ task<bool> forward_bodyless(
                     const auto chunk = remaining.substr(0, 16384);
                     encoded.bytes.clear();
                     append_chunk(encoded.bytes, chunk);
-                    co_await stream.write_all(pace::as_bytes(encoded.bytes));
+                    const auto prefix = encoded.bytes.size() - chunk.size() - 2;
+                    co_await write_parts(
+                        stream,
+                        encoded.bytes,
+                        {},
+                        observed ? observed->segment(prefix, chunk.size()) : nullptr
+                    );
                     remaining.remove_prefix(chunk.size());
                 }
                 (void)trailer_declaration(trailers);
                 auto end = encode_chunks({}, trailers);
-                co_await stream.write_all(pace::as_bytes(end));
+                co_await write_parts(stream, end, {}, observed ? observed->segment(end.size(), 0) : nullptr);
             }
         }
         catch (const std::system_error&)
@@ -3008,6 +3103,7 @@ task<bool> forward_bodyless(
         }
         stall.end();
     }
+    outgoing_head.finish_observation(false);
     if (!keep_alive)
     {
         co_await close_after_response(stream, false);

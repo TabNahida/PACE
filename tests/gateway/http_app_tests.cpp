@@ -711,6 +711,7 @@ struct gateway_probe final : g::observer
     std::size_t started = 0, finished = 0, selected = 0;
     bool valid = true;
     g::request_outcome last;
+    std::optional<g::http1_transfer> transfer;
 
     struct record final : g::request_observer
     {
@@ -733,6 +734,12 @@ struct gateway_probe final : g::observer
             ++owner.finished;
             owner.last = outcome;
         }
+
+        void finish_http1(g::request_outcome outcome, g::http1_transfer transfer) noexcept override
+        {
+            owner.transfer = transfer;
+            finish(outcome);
+        }
     };
 
     std::unique_ptr<g::request_observer> start(std::size_t site, const h::request& req) override
@@ -746,6 +753,151 @@ struct gateway_probe final : g::observer
         return std::make_unique<record>(*this);
     }
 };
+
+#ifndef _WIN32
+TEST_CASE("HTTP/1 proxy decoration preserves early relay and observes the final write once")
+{
+    run(
+        [](io_context& io) -> task<void>
+        {
+            tcp::listener origin(io, {"127.0.0.1", 0});
+            auto probe = std::make_shared<gateway_probe>();
+            bool release = false;
+            unsigned edits = 0;
+            g::reverse_proxy_options options;
+            options.relay_threshold = 131072;
+            options.http1_response_headers = [&](unsigned status, h::header_map& fields)
+            {
+                ++edits;
+                require(status == 200 && fields.get("x-origin") == "yes", "final origin head");
+                require(fields.get("x-private").empty() && fields.get("content-length").empty(), "filtered fields");
+                fields.erase_if([](const auto& field) { return field.name == "X-Origin"; });
+                fields.push_back({"X-Edge", "yes"});
+            };
+            g::reverse_proxy proxy(
+                "/api",
+                {"http://127.0.0.1:" + std::to_string(origin.local_endpoint().port)},
+                options
+            );
+            h::app app;
+            app.observe(probe).listen({"127.0.0.1", 0});
+            app.site({"api.example"}).get("/api/item", proxy.as_handler());
+            auto backend = [&]() -> task<void>
+            {
+                auto socket = co_await origin.accept();
+                std::array<std::byte, 1024> buffer{};
+                std::string request;
+                while (request.find("\r\n\r\n") == request.npos)
+                {
+                    const auto n = co_await socket.read_some(buffer);
+                    require(n != 0, "origin request");
+                    request.append(as_string_view(std::span(buffer).first(n)));
+                }
+                co_await write(
+                    socket,
+                    "HTTP/1.1 103 Early Hints\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 131072\r\n"
+                    "X-Origin: yes\r\nX-Private: omit\r\nConnection: X-Private\r\n\r\nabc"
+                );
+                while (!release)
+                {
+                    co_await io.sleep_for(1ms);
+                }
+                co_await write(socket, std::string(131072 - 3, 'x'));
+            };
+            std::vector<tcp::endpoint> bound;
+            co_await with_task_group(
+                {.deadline = deadline::after(10s)},
+                [&](task_group& group) -> task<void>
+                {
+                    (void)group.spawn(backend());
+                    auto server = group.spawn(app.serve(
+                        {.on_listening = [&](std::span<const tcp::endpoint> endpoints)
+                         { bound.assign(endpoints.begin(), endpoints.end()); }}
+                    ));
+                    while (bound.empty())
+                    {
+                        co_await io.yield();
+                    }
+                    auto client = co_await tcp::connect(bound.front());
+                    co_await write(client, "GET /api/item HTTP/1.1\r\nHost: api.example\r\nConnection: close\r\n\r\n");
+                    std::array<std::byte, 4096> buffer{};
+                    std::string wire;
+                    while (const auto n = co_await client.read_some(buffer))
+                    {
+                        wire.append(as_string_view(std::span(buffer).first(n)));
+                        if (!release && wire.ends_with("\r\n\r\nabc"))
+                        {
+                            require(probe->finished == 0 && edits == 1, "prefix before completion");
+                            release = true;
+                        }
+                    }
+                    const auto pos = wire.find("HTTP/1.1 200 ");
+                    require(release && wire.starts_with("HTTP/1.1 103 ") && pos != wire.npos, "early relay");
+                    require(wire.find("X-Edge: yes") != wire.npos && wire.find("X-Origin") == wire.npos, "edits");
+                    require(wire.substr(wire.find("\r\n\r\n", pos) + 4) == "abc" + std::string(131069, 'x'), "body");
+                    require(probe->finished == 1 && probe->transfer && probe->transfer->relayed, "one completion");
+                    require(
+                        probe->transfer->bytes_sent == wire.size() - pos && probe->transfer->body_bytes_sent == 131072,
+                        "only the final response counts"
+                    );
+                    require(probe->last.status == 200 && !probe->last.aborted, "complete transfer");
+                    app.stop();
+                    co_await std::move(server);
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("HTTP/1 rejects invalid proxy edits before commitment")
+{
+    run(
+        [](io_context&) -> task<void>
+        {
+            auto origin = tcp::listen({"127.0.0.1", 0});
+            auto gateway = tcp::listen({"127.0.0.1", 0});
+            g::reverse_proxy_options options;
+            options.relay_threshold = 1;
+            h::header_field edit;
+            options.http1_response_headers = [&](unsigned, h::header_map& fields)
+            {
+                if (edit.name.empty())
+                {
+                    throw std::runtime_error("failed decorator");
+                }
+                fields.push_back(edit);
+            };
+            g::reverse_proxy proxy("/", {"http://127.0.0.1:" + std::to_string(origin.local_endpoint().port)}, options);
+            co_await with_task_group(
+                {.deadline = deadline::after(10s)},
+                [&](task_group& group) -> task<void>
+                {
+                    (void)group.spawn(h1::serve(origin, h::make_handler([] { return h::text("original"); })));
+                    (void)group.spawn(h1::serve(gateway, proxy));
+                    h1::connection client(co_await tcp::connect(gateway.local_endpoint()));
+                    for (const auto& field : std::vector<h::header_field>{
+                             {"Content-Length", "5"},
+                             {"Transfer-Encoding", "chunked"},
+                             {"Connection", "close"},
+                             {"Bad Name", "x"},
+                             {"X-Edge", "x\r\nInvalid: yes"},
+                             {}
+                         })
+                    {
+                        edit = field;
+                        const auto result = co_await client.request(get("api.example"));
+                        require(result.status == 500 && result.header("X-Edge").empty(), "local failure");
+                    }
+                    edit = {"X-Edge", "ok"};
+                    const auto result = co_await client.request(get("api.example"));
+                    require(result.body == "original" && result.header("X-Edge") == "ok", "clean next exchange");
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
+#endif
 
 TEST_CASE("gateway observer completes once on handler failure and can be detached")
 {

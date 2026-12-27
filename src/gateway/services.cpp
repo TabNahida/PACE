@@ -3449,11 +3449,21 @@ struct reverse_proxy::implementation
         } interim{&parsed, info_budget};
 
         const response_head_handler informational = [&interim](const response& head) { return interim.send(head); };
+        if (self->options.http1_response_headers)
+        {
+            parsed.head.edit = &self->options.http1_response_headers;
+        }
         try
         {
             co_await self->exchange(result, worker, chosen, req, informational, &parsed, expires);
             finish_response(result);
             parsed.head.accepted = true;
+            co_return;
+        }
+        catch (const http1::response_header_error&)
+        {
+            // A local decorator failed before commitment. Do not penalize the origin.
+            result = text("Invalid response headers\n", 500);
             co_return;
         }
         catch (const stale_connection&)

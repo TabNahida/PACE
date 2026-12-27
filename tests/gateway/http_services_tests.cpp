@@ -7,6 +7,7 @@
 #include "http/response_body_buffer.hpp"
 #include "http/stream_exchange.hpp"
 #include "http1/buffered_response.hpp"
+#include "http1/forwarded_head.hpp"
 #include "support/pace_test.hpp"
 
 #include <atomic>
@@ -133,6 +134,50 @@ TEST_CASE("HTTP/1 response buffers retain one small allocation after the write")
     }
     h1::response_buffer small;
     require(small.bytes.capacity() <= h1::max_coalesced_response_body, "large writes leave no oversized spare");
+}
+
+TEST_CASE("HTTP/1 partial writes count only the body bytes accepted within each chunk")
+{
+    h::detail::proxy_observation observation;
+    auto* progress = observation.segment(90, 0);
+    *progress += 90;
+    progress = observation.segment(3, 5);
+    *progress += 10; // 5 CRLF, five payload bytes, CRLF
+    progress = observation.segment(3, 8);
+    *progress += 5; // The write stopped two bytes into the next payload.
+    observation.settle_body();
+    require(observation.transfer.bytes_sent == 105, "include framing in the wire count");
+    require(observation.transfer.body_bytes_sent == 7, "exclude framing and the unsent suffix");
+
+    h::detail::proxy_observation partial;
+    *partial.segment(90, 1024) += 40;
+    partial.settle_body();
+    require(partial.transfer.body_bytes_sent == 0, "partial head has no payload");
+}
+
+TEST_CASE("HTTP/1 keeps a coalesced response private until the exchange succeeds")
+{
+    std::string wire;
+    h1::forwarded_head fields(wire);
+    fields.begin();
+    fields.append("X-Origin", "first");
+    std::string body(1024, '\0');
+    require(fields.try_append_body(body), "coalesce a complete small response");
+    constexpr std::string_view error = "HTTP/1.1 502 Bad Gateway\r\n\r\n";
+    require(!fields.inline_length() && fields.finish(error) == error, "do not expose the rejected response");
+
+    fields.begin();
+    require(!fields.try_append_body({}) && !fields.try_append_body(std::string(2049, 'x')), "buffer bounds");
+    fields.append("X-Origin", "second");
+    require(fields.try_append_body(body), "reuse the wire buffer");
+    body.assign(1024, 'x');
+    fields.accepted = true;
+    require(fields.inline_length() == 1024, "preserve the original length");
+    const auto bytes = fields.finish("HTTP/1.1 200 OK\r\nContent-Length: 1024\r\n\r\n");
+    require(
+        bytes == "HTTP/1.1 200 OK\r\nContent-Length: 1024\r\nX-Origin: second\r\n\r\n" + std::string(1024, '\0'),
+        "the downstream buffer owns the binary body"
+    );
 }
 
 TEST_CASE("HTTP/1 closes when a handler catches a buffered response write timeout")
