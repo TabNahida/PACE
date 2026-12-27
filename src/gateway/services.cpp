@@ -2896,6 +2896,14 @@ struct reverse_proxy::implementation
                 {
                     fill->append(chunk);
                 }
+                else if (
+                    preferred_input && length == chunk.size() && stream_exchange::finish_small_response(output, chunk)
+                )
+                {
+                    // A fixed-length HTTP/1 body has no more reads or trailers.
+                    budget.progress();
+                    co_return;
+                }
                 co_await output.write(chunk);
                 // The writer has finished borrowing the chunk. Return only storage
                 // large enough to cover the next full HTTP/2 gateway read.

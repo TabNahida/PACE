@@ -347,6 +347,45 @@ struct stream_exchange
         }
     };
 
+    struct write_response
+    {
+        request_input* state;
+
+        task<void> operator()(std::string_view bytes) const
+        {
+            if (state->claimed)
+            {
+                throw std::logic_error("HTTP stream taken over");
+            }
+            return state->owner.write(bytes);
+        }
+    };
+
+    // A complete, small HTTP/1 upstream response can travel with its still-pending
+    // HTTP/2 head. The stream owns the bytes even while DATA waits for credit.
+    static bool finish_small_response(body_writer& writer, std::string& body)
+    {
+        const auto* target = writer.write_.target<write_response>();
+        // Bound retained storage as well as payload when a peer stalls its window.
+        if (!target || target->state->claimed || body.empty() || body.size() > 4096 || body.capacity() > 8192)
+        {
+            return false;
+        }
+        auto& flow = target->state->owner;
+        if (!flow.borrow_output || !flow.head || flow.suppress || flow.write_finished || !flow.output.empty()
+            || flow.declared != body.size() || flow.remaining != flow.declared)
+        {
+            return false;
+        }
+        flow.check_open();
+        flow.output_storage = std::move(body);
+        flow.output = flow.output_storage;
+        flow.remaining = 0;
+        flow.write_finished = flow.resume = true;
+        flow.wake();
+        return true;
+    }
+
     static std::size_t preferred_response_input(const body_reader& reader) noexcept
     {
         const auto* input = reader.read_.target<read_request>();
@@ -380,14 +419,7 @@ struct stream_exchange
                 start_output(std::move(metadata), size, head_request);
                 co_return;
             },
-            [&](std::string_view bytes)
-            {
-                if (claimed)
-                {
-                    throw std::logic_error("HTTP stream taken over");
-                }
-                return write(bytes);
-            },
+            write_response{&source},
             [&](std::optional<response> metadata, tunnel_ownership ownership) -> task<tunnel>
             {
                 if (ownership != tunnel_ownership::borrowed)

@@ -407,6 +407,8 @@ TEST_CASE("HTTP/2 proxy resumes short HTTP/1 reads without blocking sibling stre
                 }
             );
             upstream.get("/", [] { return h::text("ready"); });
+            const auto small = std::string(512, '\0') + std::string(512, 'b');
+            upstream.get("/small", [&] { return h::text(small); });
             const std::string sibling(262151, 's');
             upstream.get("/bulk", [&] { return h::text(sibling); });
             gateway.mount("/", g::reverse_proxy("/", {origin_url("http", origin.local_endpoint().port)}));
@@ -443,6 +445,7 @@ TEST_CASE("HTTP/2 proxy resumes short HTTP/1 reads without blocking sibling stre
                     auto pending = group.spawn(client.request(get("/slow"), std::move(slow)));
                     (void)co_await first_read.receive();
                     require((co_await client.request(get())).body == "ready", "pending origin read blocked sibling");
+                    require((co_await client.request(get("/small"))).body == small, "binary response on sibling");
                     (void)resume_origin.try_send(true);
                     require((co_await client.request(get("/bulk"))).body == sibling, "backpressure corrupted sibling");
                     (void)release_reader.try_send(true);

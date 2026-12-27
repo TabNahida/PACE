@@ -1260,6 +1260,12 @@ struct session
             if (flow.offset == flow.output.size())
             {
                 flow.release_output();
+                if (flow.borrow_output && flow.write_finished)
+                {
+                    // The gateway supplied the complete body. End on the last
+                    // credited DATA fragment, including across a window stall.
+                    return {.size = count, .status = end_body(id, state), .borrowed = source};
+                }
             }
             // release_output schedules the writer on this owner. Its slice stays valid until the pump yields.
             return {.size = count, .borrowed = flow.borrow_output ? source : nullptr};

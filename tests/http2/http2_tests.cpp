@@ -2409,6 +2409,65 @@ TEST_CASE("HTTP/2 cleartext streaming releases borrowed writes on reset and pres
     );
 }
 
+TEST_CASE("HTTP/2 owns a complete small response across partial credit and ends on the last DATA")
+{
+    pace::run(
+        []() -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            pace::http::router router;
+            router.get(
+                "/",
+                [](pace::http::request, pace::http::body_reader&, pace::http::body_writer& writer) -> pace::task<void>
+                {
+                    using pace::http::stream_exchange;
+                    co_await writer.start({}, 1024);
+                    std::string partial(512, 'a');
+                    require(!stream_exchange::finish_small_response(writer, partial), "partial body accepted");
+                    std::string body(1024, 'b');
+                    require(stream_exchange::finish_small_response(writer, body), "complete body rejected");
+                    body.assign(1024, 'x');
+                    require(!stream_exchange::finish_small_response(writer, body), "second completion accepted");
+                }
+            );
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(5s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(
+                        [&]() -> pace::task<void>
+                        { co_await pace::http2::serve_connection(co_await listener.accept(), router); }
+                    );
+                    auto peer = co_await pace::tcp::connect(listener.local_endpoint());
+                    const auto setup = std::string(preface) + frame(4, 0, 0, std::string({0, 4, 0, 0, 1, 0}))
+                                       + frame(4, 1, 0) + frame(1, 5, 1, basic_request);
+                    co_await peer.write_all(pace::as_bytes(setup));
+                    bool first = true;
+                    for (;;)
+                    {
+                        const auto reply = co_await next_frame(peer);
+                        require(reply.type != 3 && reply.type != 7, "small response reset");
+                        if (reply.type != 0)
+                        {
+                            continue;
+                        }
+                        require(reply.payload == std::string(first ? 256 : 768, 'b'), "incorrect DATA fragment");
+                        require(bool(reply.flags & 1U) == !first, "incorrect END_STREAM");
+                        if (!first)
+                        {
+                            break;
+                        }
+                        first = false;
+                        const auto credit = frame(8, 0, 1, std::string({0, 0, 3, 0}));
+                        co_await peer.write_all(pace::as_bytes(credit));
+                    }
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
+
 TEST_CASE("HTTP/2 streaming finishes with empty uploads or trailers at zero send credit")
 {
     for (const bool upload : {false, true})

@@ -80,8 +80,8 @@ for outstanding streams and for their buffered response DATA to be consumed, and
 `linger` (100 ms by default) bounds the wait for the transport peer after sending the local close, as in
 `tcp::stream::close_gracefully`; zero sends only the local close, and a negative value throws `std::invalid_argument`.
 HTTP/2 gathers frame headers and body slices for both TCP and TLS. The TLS writer seals up to 64 KiB of gathered
-plaintext per batch and applies the negotiated size limit to each record. The server yields before sealing a batch
-so other ready connections can read.
+plaintext per batch and applies the negotiated size limit to each record. The server yields before sealing
+owned batches so other ready connections can read. It seals borrowed DATA before yielding.
 On reads, the frame parser borrows authenticated plaintext from TLS and consumes it before requesting more input.
 An idle HTTP/2 pool waits for its current TLS write before closing the transport.
 `close()` cancels outstanding calls and closes the connection, including after a peer GOAWAY. GOAWAY
@@ -414,9 +414,15 @@ Plain TCP can send large DATA slices directly with their frame headers. If the s
 of a batch or would block, the server copies any borrowed frames it still needs before yielding.
 After a read would block, up to seven more bulk writes can proceed before another read. A stalled write
 triggers an input check before waiting. CONNECT keeps its separate tunnel handling.
-TLS queues owned DATA and budgets each frame against the remaining 64 KiB
+TLS can borrow large DATA slices when the waiting writer can seal a full batch before suspending.
+It owns any remaining bytes. Each frame must fit the remaining 64 KiB
 plaintext write, including queued control frames, gathered bodies and the next nine-byte frame header.
 Only the payload consumes flow-control credit.
+
+For a fixed-length HTTP/1 upstream response, the gateway can transfer ownership of a complete body of
+up to 4 KiB to the HTTP/2 stream while the response head is pending. This avoids waking the producer
+again. The retained string capacity is limited to 8 KiB. The last DATA frame carries END_STREAM even
+when the peer grants credit in several steps. Partial bodies and cache fills keep the streaming path.
 
 [Streaming routes](../http/router.md) apply the stream's flow control to request reads and response writes.
 A handler failure before starting the response produces a 500. After the response starts, the server sends
