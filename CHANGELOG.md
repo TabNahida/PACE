@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.3.10 — 2026-12-27
+
+- Bound repeated h2c reads after a would-block result during bulk writes. Check input again
+  when output stalls, flow-control credit runs low or the burst limit is reached
+  ([#88](https://github.com/TabNahida/PACE/issues/88)).
+- Keep QUIC BBRv1 probing through sparse delivery rounds and after a download changes
+  direction. A sustained bandwidth plateau still ends startup
+  ([#89](https://github.com/TabNahida/PACE/issues/89)).
+- Share a bounded HTTP/2 write across ready streams. Borrowed DATA is sent, sealed or copied
+  before its producer resumes. OpenSSL can seal large TLS 1.3 records from gathered slices.
+- Reuse 32 KiB origin windows for multiplexed HTTP/2 responses and 64 KiB for a lone stream.
+  Refresh the stream idle deadline on progress without replacing the timer for each chunk.
+- Reduce rounding overhead for coroutine frames and reactor allocator nodes without increasing
+  the per-reactor cache budget.
+
 ## 1.3.9 — 2026-12-27
 
 - Construct an owning `net::ip_address` from 4 or 16 network-order octets with
