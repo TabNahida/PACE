@@ -8,6 +8,7 @@
 #include <pace/runtime/channel.hpp>
 #include <pace/runtime/run.hpp>
 #include <pace/runtime/task_group.hpp>
+#include "http/stream_exchange.hpp"
 #include "http2_diagnostics.hpp"
 #include "net/socket_address.hpp"
 #include "support/pace_test.hpp"
@@ -2218,6 +2219,91 @@ TEST_CASE("HTTP/2 publishes a 204 before reading the rest of a duplex upload")
                     co_await peer.close_gracefully();
                     co_await std::move(server);
                     require(read == "upload after head", "bodyless reply closed the handler's input reader");
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("HTTP/2 cleartext streaming releases borrowed writes on reset and preserves later DATA and trailers")
+{
+    pace::run(
+        []() -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            bool cancelled = false;
+            unsigned started = 0;
+            std::size_t hint = 0;
+            pace::http::router router;
+            router.get(
+                "/",
+                [&](pace::http::request,
+                    pace::http::body_reader& reader,
+                    pace::http::body_writer& writer) -> pace::task<void>
+                {
+                    hint = pace::http::stream_exchange::preferred_response_input(reader);
+                    const auto first = ++started == 1;
+                    std::string source(65537, first ? 'a' : 'b');
+                    co_await writer.start({});
+                    try
+                    {
+                        co_await writer.write(source);
+                    }
+                    catch (const std::system_error& error)
+                    {
+                        cancelled = first && error.code() == std::errc::operation_canceled;
+                        throw;
+                    }
+                    source.assign(source.size(), 'x');
+                    pace::http::header_map trailers{{"x-end", "yes"}};
+                    co_await writer.finish(std::move(trailers));
+                }
+            );
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(5s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(
+                        [&]() -> pace::task<void>
+                        { co_await pace::http2::serve_connection(co_await listener.accept(), router); }
+                    );
+                    auto peer = co_await pace::tcp::connect(listener.local_endpoint());
+                    const auto setup = std::string(preface) + frame(4, 0, 0, std::string({0, 4, 0, 0, 0, 4}))
+                                       + frame(4, 1, 0) + frame(1, 5, 1, basic_request);
+                    co_await peer.write_all(pace::as_bytes(setup));
+                    for (;;)
+                    {
+                        const auto reply = co_await next_frame(peer);
+                        require(reply.type != 3 && reply.type != 7, "first stream failed");
+                        if (reply.type == 0)
+                        {
+                            require(reply.id == 1 && reply.payload == "aaaa", "stream window");
+                            break;
+                        }
+                    }
+                    const std::string credit{0, 1, 0, 0};
+                    const auto next = frame(3, 0, 1, std::string({0, 0, 0, 8})) + frame(8, 0, 0, credit)
+                                      + frame(1, 5, 3, basic_request) + frame(8, 0, 3, credit);
+                    co_await peer.write_all(pace::as_bytes(next));
+                    std::string body;
+                    for (;;)
+                    {
+                        const auto reply = co_await next_frame(peer);
+                        require(reply.type != 3 && reply.type != 7 && reply.id != 1, "reset affected another stream");
+                        if (reply.type == 0)
+                        {
+                            require(reply.payload.size() <= 16384, "peer frame limit");
+                            body += reply.payload;
+                        }
+                        if (reply.id == 3 && (reply.flags & 1U))
+                        {
+                            require(reply.type == 1 && !reply.payload.empty(), "trailing HEADERS");
+                            break;
+                        }
+                    }
+                    require(cancelled && body == std::string(65537, 'b'), "borrow lifetime");
+                    require(hint > 16384 && hint <= 65536, "bounded HTTP/2 origin read hint");
+                    group.cancel();
                 }
             );
         }

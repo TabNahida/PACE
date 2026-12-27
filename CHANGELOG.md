@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.3.8 — 2026-12-27
+
+- Fit multiplexed HTTP/2 DATA into the remaining TLS write budget, accounting for frame headers,
+  queued control bytes and gathered bodies. Only payload consumes flow-control credit
+  ([#81](https://github.com/TabNahida/PACE/issues/81)).
+- Stream cleartext HTTP/2 responses in borrowed slices of up to 64 KiB. The frame queue owns the
+  bytes before the writer resumes, including across partial sends. CONNECT handling is unchanged
+  ([#82](https://github.com/TabNahida/PACE/issues/82)).
+
 ## 1.3.7 — 2026-12-27
 
 **Upgrade note.** Rebuild gateway consumers because `reverse_proxy_options` and the

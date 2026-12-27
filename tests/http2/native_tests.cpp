@@ -5,6 +5,7 @@
 #include "runtime/resource_limits.hpp"
 #include "support/pace_test.hpp"
 
+#include <algorithm>
 #include <array>
 #include <functional>
 #include <memory>
@@ -968,6 +969,124 @@ TEST_CASE("the preferred HTTP/2 payload fits one gathered TLS write including DA
         CHECK(bool(head->flags & wire::flag_end_stream) == input.empty());
     }
     CHECK(decoded == body);
+}
+
+TEST_CASE("HTTP/2 TLS DATA shares a single wire budget across control, gathered and streamed bytes")
+{
+    server h2;
+    wire::output_batch batch;
+    batch.fit_data_to_write = true;
+    h2.receive(
+        frame(wire::ping, 0, 0, "12345678") + frame(wire::headers, 5, 1, get_block)
+        + frame(wire::headers, 5, 3, get_block)
+    );
+    auto& first = h2.engine.open_streams().at(1);
+    first.outgoing.assign(8192, 'a');
+    h2.engine.submit_response(1, {{":status", "200"}}, {.buffered = first.outgoing});
+    h2.engine.submit_response(3, {{":status", "200"}}, {.provided = true});
+    std::string source(65000, 'b');
+    std::string_view remaining(source);
+    h2.events.body = [&](std::int32_t id, std::span<std::uint8_t> buffer)
+    {
+        CHECK(id == 3);
+        const auto part = remaining.substr(0, buffer.size());
+        remaining.remove_prefix(part.size());
+        return wire::body_chunk{
+            part.size(),
+            remaining.empty() ? wire::body_status::end : wire::body_status::more,
+            part.data()
+        };
+    };
+    h2.engine.take_output(batch);
+    REQUIRE(batch.size() == wire::write_budget);
+    CHECK(batch.payload_bytes == 8192);
+    const auto sent = source.size() - remaining.size();
+    CHECK(h2.engine.connection_send_window() == wire::initial_window - 8192 - static_cast<std::int64_t>(sent));
+    CHECK(h2.engine.open_streams().at(3).send_window == wire::initial_window - static_cast<std::int64_t>(sent));
+    // Mutating the producer's released prefix must not change a pending socket write.
+    std::fill_n(source.begin(), sent, 'x');
+    std::string decoded;
+    while (!batch.bytes.empty())
+    {
+        std::array<std::string_view, 16> parts;
+        std::string bytes;
+        const auto count = batch.buffers(0, parts);
+        for (const auto part : std::span(parts).first(count))
+        {
+            bytes += part;
+        }
+        REQUIRE(bytes.size() == batch.size());
+        auto input = std::string_view(bytes);
+        while (!input.empty())
+        {
+            const auto head = wire::read_frame_header(input);
+            REQUIRE(head);
+            REQUIRE(head->length <= wire::default_frame_size);
+            input.remove_prefix(wire::frame_header_size);
+            REQUIRE(head->length <= input.size());
+            if (head->type == wire::data && head->stream_id == 3)
+            {
+                decoded += input.substr(0, head->length);
+            }
+            input.remove_prefix(head->length);
+        }
+        if (!h2.engine.connection_send_window())
+        {
+            h2.receive(frame(wire::window_update, 0, 0, hex("00010000")));
+        }
+        h2.engine.take_output(batch);
+        REQUIRE(batch.size() <= wire::write_budget);
+    }
+    CHECK(decoded == std::string(65000, 'b'));
+    CHECK(h2.engine.open_streams().empty());
+}
+
+TEST_CASE("HTTP/2 TLS DATA handles short tails and empty END_STREAM without credit")
+{
+    for (const bool empty : {false, true})
+    {
+        CAPTURE(empty);
+        for (const auto room : {0U, 8U, 9U, 10U, 17U})
+        {
+            CAPTURE(room);
+            server h2;
+            wire::output_batch batch;
+            batch.fit_data_to_write = true;
+            h2.receive(frame(wire::headers, 5, 1, get_block) + frame(wire::headers, 5, 3, get_block));
+            // Two ten-byte response heads and four DATA frame headers.
+            const std::string body(wire::preferred_payload - 20 - room, 'a');
+            h2.engine.submit_response(1, {{":status", "200"}}, {.buffered = body});
+            if (!empty)
+            {
+                h2.engine.submit_response(3, {{":status", "200"}}, {.buffered = "next payload"});
+                h2.engine.take_output(batch);
+                CHECK(batch.size() == wire::write_budget - room);
+                REQUIRE(h2.engine.want_write());
+                h2.engine.take_output(batch);
+                CHECK(batch.bytes == frame(wire::data, wire::flag_end_stream, 3, "next payload"));
+                CHECK(h2.engine.open_streams().empty());
+                continue;
+            }
+            // An empty END_STREAM only needs room for its header.
+            h2.engine.submit_response(3, {{":status", "200"}}, {.provided = true});
+            h2.engine.open_streams().at(3).send_window = 0;
+            h2.engine.mark_data_finished(3);
+            h2.events.body = [](std::int32_t, std::span<std::uint8_t> buffer)
+            {
+                CHECK(buffer.empty());
+                return wire::body_chunk{0, wire::body_status::end};
+            };
+            h2.engine.take_output(batch);
+            CHECK(batch.size() <= wire::write_budget);
+            if (room < wire::frame_header_size)
+            {
+                REQUIRE(h2.engine.want_write());
+                h2.engine.take_output(batch);
+            }
+            CHECK(batch.bytes.ends_with(frame(wire::data, wire::flag_end_stream, 3)));
+            CHECK(h2.engine.open_streams().empty());
+        }
+    }
 }
 
 TEST_CASE("an HTTP/2 body the handler defers waits for resume_data")

@@ -1,4 +1,4 @@
-<!-- source-hash: 6e9db322407b -->
+<!-- source-hash: 7bb54d7bbc1d -->
 # HTTP/2
 
 [English](README.md) · [参考](../README.zh.md)
@@ -363,6 +363,11 @@ handler 抛出异常时，该流得到 `500 Internal Server Error` 响应，连�
 每批最多保留 64 KiB 正文存储，同时受 `max_queued_output_bytes` 限制。正文分配的空间超过该额度时，将获准发送的部分复制到连续的帧缓冲区。若初始请求字段块的字节完全相同，
 HPACK 解码状态及 END_STREAM 标志也相同，服务端可复用已验证的字段。若连续应答的协议管理字段相同，且编码表仍然有效，
 服务端可以复用这些字段的 HPACK 编码。
+
+对于明文 HTTP/2 和 TLS 上的流式响应，服务端每次从进行中的 `body_writer::write` 借用最多 64 KiB。
+请在写入返回前保持源数据有效且不变。引擎会先将流控允许的字节复制到自己持有的 DATA 帧中，再恢复写入方。
+CONNECT 仍按隧道处理。TLS 服务端按每次写入剩余的 64 KiB 明文额度限制 DATA 帧大小，计算时包括已排队的控制帧、
+聚集写入的正文和下一帧的 9 字节帧头。只有正文消耗流控额度。
 
 [流式路由](../http/router.zh.md)依据流控额度读取请求正文和写入响应。响应开始前 handler 失败会返回 500。
 响应开始后服务端会发送 `RST_STREAM(INTERNAL_ERROR)`。TCP 半关闭后，收到完整请求的流仍可使用已有额度发送响应。

@@ -408,6 +408,13 @@ bytes through the contiguous frame buffer. The server can reuse validated fields
 identical initial request block while the HPACK decoder state and END_STREAM flag match. Repeated responses
 with the same managed fields can reuse their encoding while the encoder table stays valid.
 
+For streamed responses over cleartext HTTP/2 and TLS, the server borrows up to 64 KiB at a time from
+the pending `body_writer::write`. Keep the source alive and unchanged until that write returns.
+The engine copies the granted bytes into its own DATA frames before resuming the writer. CONNECT keeps
+its separate tunnel handling. The TLS server budgets each DATA frame against the remaining 64 KiB
+plaintext write, including queued control frames, gathered bodies and the next nine-byte frame header.
+Only the payload consumes flow-control credit.
+
 [Streaming routes](../http/router.md) apply the stream's flow control to request reads and response writes.
 A handler failure before starting the response produces a 500. After the response starts, the server sends
 `RST_STREAM(INTERNAL_ERROR)`. A TCP half-close still lets completed requests send within existing credit.

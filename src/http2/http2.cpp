@@ -261,6 +261,10 @@ public:
         : stream_(stream)
         , ready_(stream.context(), 1)
     {
+        if constexpr (server && gathered)
+        {
+            output.fit_data_to_write = true;
+        }
     }
 
     task_group* group = nullptr;
@@ -959,9 +963,10 @@ struct session
             first_head_timer.cancel();
             http::join_cookie_fields(state.request.headers);
             state.flow = dispatch->select(state.request, bounds.max_streamed_body_bytes, bounds.max_body_bytes);
-            if (state.flow && dispatch->connection && dispatch->connection->secure && state.request.method != "CONNECT")
+            if (state.flow && dispatch->connection && state.request.method != "CONNECT")
             {
-                // Offer up to one service interval per handoff. DATA still observes both windows and the frame cap.
+                // Both TCP and TLS copy streamed DATA into the owned frame queue before the writer resumes.
+                // CONNECT keeps its separate tunnel lifetime and smaller handoffs.
                 state.flow->borrow_output = true;
                 state.flow->preferred_input = wire::preferred_payload;
             }

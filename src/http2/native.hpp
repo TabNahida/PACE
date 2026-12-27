@@ -269,6 +269,8 @@ struct output_batch
     std::vector<body> bodies;
     std::size_t payload_bytes = 0;
     std::size_t retained_capacity = 0;
+    // Only the gathered TLS server writer splits its output at write_budget.
+    bool fit_data_to_write = false;
 
     std::size_t size() const noexcept
     {
@@ -1807,11 +1809,11 @@ private:
         return consumed;
     }
 
-    void produce_data(std::int32_t id, stream& item, output_batch* batch)
+    void produce_data(std::int32_t id, stream& item, output_batch* batch, std::size_t payload_limit)
     {
         const auto capacity = static_cast<std::size_t>(std::max<std::int64_t>(
             0,
-            std::min({send_window, item.send_window, static_cast<std::int64_t>(body_buffer.size())})
+            std::min({send_window, item.send_window, static_cast<std::int64_t>(payload_limit)})
         ));
         if (data_bytes - last_fair_service >= service_interval)
         {
@@ -1910,7 +1912,19 @@ private:
             {
                 break;
             }
-            produce_data(it->first, it->second, batch);
+            auto limit = body_buffer.size();
+            if (batch && batch->fit_data_to_write)
+            {
+                // The wire budget includes control frames and gathered bodies. Flow control counts payload
+                // only. Leave a short tail unused rather than splitting off less data than another header.
+                const auto room = batch_size - queued.size() - gathered_bytes;
+                if (room < frame_header_size || (room < 2 * frame_header_size && !it->second.data_finished))
+                {
+                    break;
+                }
+                limit = std::min(limit, room - frame_header_size);
+            }
+            produce_data(it->first, it->second, batch, limit);
         }
     }
 
