@@ -44,7 +44,8 @@ jobs:
           - {id: linux-x86_64-clang, os: ubuntu-24.04, arch: x86_64, toolchain: clang, standard: cxx20, smoke: 'n', profile: low-memory}
           - {id: linux-aarch64, paced: 'y', os: ubuntu-24.04-arm, arch: arm64, toolchain: gcc, standard: cxx20, smoke: 'n', profile: balanced}
           - {id: linux-i386, os: ubuntu-24.04, arch: i386, toolchain: gcc, standard: cxx20, smoke: 'n'}
-          - {id: macos-x86_64, paced: 'y', os: macos-15-intel, arch: x86_64, toolchain: xcode, standard: cxx20, smoke: 'y'}
+          # Concurrent suites can starve the 2 MiB gateway upload on Intel runners. Keep its deadline intact.
+          - {id: macos-x86_64, paced: 'y', os: macos-15-intel, arch: x86_64, toolchain: xcode, standard: cxx20, smoke: 'y', test_args: '-j1'}
           - {id: macos-arm64, paced: 'y', os: macos-15, arch: arm64, toolchain: xcode, standard: cxx20, smoke: 'n'}
           - {id: windows-x64, os: windows-2025, arch: x64, toolchain: msvc, standard: cxx20, smoke: 'y', backend: iocp}
           - {id: windows-x86, os: windows-2025, arch: x86, toolchain: msvc, standard: cxx20, smoke: 'n', backend: wsapoll}
@@ -93,7 +94,7 @@ jobs:
         run: python scripts/ci_openssl_diagnostic.py --build-dir build/ci --output-dir ci-results/openssl-diagnostic
       - name: Run all supported protocol tests and tutorials
         id: tests
-        run: xmake test -v
+        run: xmake test -v ${{ matrix.test_args }}
       # The complete programs of the tutorial chapters on their fixed loopback ports, checked as the chapters describe.
       - name: Run the tutorial chapters' programs
         if: runner.os != 'Windows'
