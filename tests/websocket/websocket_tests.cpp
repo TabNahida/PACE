@@ -1155,9 +1155,12 @@ pace::task<void> flooding_client(pace::tcp::endpoint endpoint)
     (void)co_await read_head(socket, pending);
     co_await socket.write_all(pace::as_bytes(frame(2, std::string(1024, 'a'), false)));
     std::string burst;
-    for (int i = 0; i < 64; ++i)
+    // Empty continuations keep the socket busy without hitting the message byte limit before the
+    // deadline on fast loopback connections. Build roughly the same 64 KiB burst once.
+    const auto continuation = frame(0, {}, false);
+    while (burst.size() < 64 * 1024)
     {
-        burst += frame(0, std::string(1024, 'b'), false);
+        burst += continuation;
     }
     try
     {
@@ -1177,7 +1180,7 @@ pace::task<void> deadline_server(pace::tcp::listener& listener, std::error_code&
     ws::stream socket(
         co_await listener.accept(),
         ws::role::server,
-        {.max_frame_bytes = 1024, .max_message_bytes = std::size_t{256} * 1024 * 1024, .max_fragments = 1u << 20}
+        {.max_frame_bytes = 1024, .max_message_bytes = 1024, .max_fragments = 1u << 27}
     );
     co_await socket.accept();
     try
