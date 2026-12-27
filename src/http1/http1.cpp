@@ -510,6 +510,9 @@ struct received_head
 
 constexpr std::size_t head_window = 8192;
 constexpr std::size_t compact_head_window = 1024;
+// Fit a 4 KiB body plus common headers, leaving space for string capacity rounding.
+// Large fixed-length responses switch to a separate DATA window after the head.
+constexpr std::size_t gateway_head_window = 5120 - 16;
 
 template <class Transport>
 task<std::optional<received_head>> read_head(
@@ -519,7 +522,7 @@ task<std::optional<received_head>> read_head(
     limits bounds,
     bool* head_request = nullptr,
     bool* response_started = nullptr,
-    bool compact = false
+    std::size_t initial_window = head_window
 )
 {
     std::string_view input = pending;
@@ -553,7 +556,7 @@ task<std::optional<received_head>> read_head(
             pending.assign(input);
         }
         search = pending.size() > 3 ? pending.size() - 3 : 0;
-        const auto block = compact && pending.empty() ? compact_head_window : head_window;
+        const auto block = pending.empty() ? initial_window : head_window;
         const auto wanted = std::min(block, bounds.max_header_bytes - pending.size());
         std::string_view chunk;
         if constexpr (requires(Transport& input) { input.read_view(std::size_t{}); })
@@ -1472,7 +1475,16 @@ task<void> read_close_delimited_body(Transport& stream, std::string& pending, st
     }
 }
 
-thread_local std::unique_ptr<std::byte[]> spare_gateway_window;
+// A response keeps its size class across all handoffs, including short tails
+// and would-block. Never lend the smaller spare to a full-sized read.
+constexpr std::size_t gateway_capacity = http::response_body_buffer::maximum;
+constexpr std::size_t shared_capacity = gateway_capacity / 2;
+
+std::unique_ptr<std::byte[]>& gateway_spare(std::size_t window)
+{
+    thread_local std::array<std::unique_ptr<std::byte[]>, 2> spares;
+    return spares[window > shared_capacity ? 1 : 0];
+}
 
 struct client_flow
 {
@@ -1505,7 +1517,15 @@ task<void> read_response(
     for (std::size_t informational = 0;;)
     {
         const bool compact = forwarding && std::exchange(forwarding->compact_read, false);
-        auto received = co_await read_head(stream, pending, window, bounds, nullptr, response_started, compact);
+        auto initial_window = compact ? compact_head_window : head_window;
+        if constexpr (std::is_same_v<Transport, tcp::stream>)
+        {
+            if (!compact && flow && flow->gateway && flow->gateway->window)
+            {
+                initial_window = gateway_head_window;
+            }
+        }
+        auto received = co_await read_head(stream, pending, window, bounds, nullptr, response_started, initial_window);
         if (!received)
         {
             throw parse_failure{400};
@@ -2590,7 +2610,7 @@ task<void> deliver_response(
         if (source && source->window >= cursor.window && frame.length && !frame.chunked)
         {
             cursor.probe_after_handoff = stream.context().backend() == io_backend::epoll;
-            if (cursor.remaining >= source->window && source->window <= http::response_body_buffer::maximum)
+            if (cursor.remaining >= source->window && source->window <= gateway_capacity)
             {
                 source->stream = &stream;
                 source->remaining = cursor.remaining;
@@ -2600,7 +2620,7 @@ task<void> deliver_response(
                 co_await flow.body.receive(result, reader);
                 if (source->storage)
                 {
-                    spare_gateway_window = std::move(source->storage);
+                    gateway_spare(source->window) = std::move(source->storage);
                 }
                 source->stream = nullptr;
                 head.consume(pending, ahead);
@@ -3637,8 +3657,8 @@ task<std::string_view> gateway_body::read()
     }
     // The downstream writer released the previous view. Overwrite the same
     // allocation, even for a short tail. Waiting for epoll needs no storage.
-    tcp::read_hint::storage
-        scratch{std::min(remaining, window), spare_gateway_window, storage, http::response_body_buffer::maximum};
+    const auto capacity = window > shared_capacity ? gateway_capacity : shared_capacity;
+    tcp::read_hint::storage scratch{std::min(remaining, window), gateway_spare(window), storage, capacity};
     std::size_t n;
     if (probe)
     {

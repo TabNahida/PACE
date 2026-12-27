@@ -15,7 +15,21 @@ constexpr std::size_t largest_frame = 4096;
 
 constexpr std::size_t frame_class(std::size_t size) noexcept
 {
-    return size <= smallest_frame ? 0 : std::bit_width((size - 1) / smallest_frame);
+    if (size <= smallest_frame)
+    {
+        return 0;
+    }
+    // Split each doubling at its midpoint. Allocation and sized deletion
+    // derive the same class even when the frame changes reactors.
+    const auto order = static_cast<std::size_t>(std::bit_width((size - 1) / smallest_frame));
+    const auto base = smallest_frame << (order - 1);
+    return 2 * order - (size <= base + base / 2 ? 1 : 0);
+}
+
+constexpr std::size_t frame_capacity(std::size_t index) noexcept
+{
+    const auto base = smallest_frame << (index / 2);
+    return base + (index % 2) * (base / 2);
 }
 
 struct frame_cache
@@ -70,7 +84,7 @@ void* detail::promise_base::operator new(std::size_t size)
     if (frame_pool_enabled && size <= largest_frame)
     {
         const auto index = frame_class(size);
-        const auto capacity = smallest_frame << index;
+        const auto capacity = frame_capacity(index);
         if (auto* cache = active_frame_cache; cache && cache->lists[index])
         {
             auto* head = cache->lists[index];
@@ -98,7 +112,7 @@ void detail::promise_base::operator delete(void* frame, std::size_t size) noexce
     if (auto* cache = active_frame_cache; frame_pool_enabled && cache && size <= largest_frame)
     {
         const auto index = frame_class(size);
-        const auto capacity = smallest_frame << index;
+        const auto capacity = frame_capacity(index);
         if (cache->retained + capacity <= cache->limit)
         {
             cache->lists[index] = ::new (frame) frame_cache::node{cache->lists[index]};

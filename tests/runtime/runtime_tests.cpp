@@ -2661,28 +2661,49 @@ TEST_CASE("unique_function preserves inline and over-aligned callables across mo
     CHECK_FALSE(moved);
 }
 
-TEST_CASE("a context can reuse a task frame allocated before run at a larger size in the same class")
+TEST_CASE("frame cache uses the same midpoint classes on and off the reactor")
 {
-    constexpr std::size_t original_size = 129;
-    constexpr std::size_t reused_size = 256;
+    using promise = pace::detail::promise_base;
     constexpr auto alignment = std::align_val_t{__STDCPP_DEFAULT_NEW_ALIGNMENT__};
-    auto* original = pace::detail::promise_base::operator new(original_size);
-    pace::io_context io;
-    io.post(
-        [&]
-        {
-            pace::detail::promise_base::operator delete(original, original_size);
-            auto* reused = pace::detail::promise_base::operator new(reused_size, alignment);
-            if constexpr (pace::frame_pool_enabled)
+    for (const auto& [size, capacity] : {
+             std::pair<std::size_t, std::size_t>{128, 128},
+             {129, 192},
+             {192, 192},
+             {193, 256},
+             {257, 384},
+             {513, 768},
+             {1025, 1536},
+             {1536, 1536},
+             {1537, 2048},
+             {2049, 3072},
+             {3073, 4096},
+             {4097, 0},
+         })
+    {
+        pace::io_context io;
+        auto* frame = promise::operator new(size);
+        io.post(
+            [&]
             {
-                CHECK(reused == original);
+                const auto initial = pace::detail::retained_frame_bytes();
+                promise::operator delete(frame, size);
+                CHECK(pace::detail::retained_frame_bytes() == initial + (pace::frame_pool_enabled ? capacity : 0));
+                if (capacity)
+                {
+                    auto* reused = promise::operator new(capacity, alignment);
+                    if constexpr (pace::frame_pool_enabled)
+                    {
+                        CHECK(reused == frame);
+                    }
+                    std::fill_n(static_cast<std::byte*>(reused), capacity, std::byte{0x55});
+                    CHECK(pace::detail::retained_frame_bytes() == initial);
+                    promise::operator delete(reused, capacity, alignment);
+                }
+                io.stop();
             }
-            std::fill_n(static_cast<std::byte*>(reused), reused_size, std::byte{0x55});
-            pace::detail::promise_base::operator delete(reused, reused_size, alignment);
-            io.stop();
-        }
-    );
-    io.run();
+        );
+        io.run();
+    }
 }
 
 TEST_CASE("reactor allocations respect alignment and weak owners that outlive the reactor")

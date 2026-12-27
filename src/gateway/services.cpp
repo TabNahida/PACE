@@ -2669,7 +2669,7 @@ struct reverse_proxy::implementation
         const reverse_proxy_options& options;
         cancellation_source stop;
         io_context::timer_handle setup, idle, lifetime;
-        bool receiving = false;
+        deadline idle_until;
 
         stream_budget(const reverse_proxy_options& settings, deadline expires, const cancellation_token& parent)
             : options(settings)
@@ -2688,23 +2688,57 @@ struct reverse_proxy::implementation
             return this_context().call_at(expires.time(), [this] { stop.request_timeout(); });
         }
 
-        void progress()
+        // A transfer can make progress thousands of times before its first idle
+        // check. Keep the timer in place and update only the absolute deadline.
+        void progress() noexcept
         {
-            if (receiving && options.stream_idle_timeout)
+            if (options.stream_idle_timeout && idle_until.time() != clock_type::time_point::max())
             {
-                idle = arm(deadline::after(*options.stream_idle_timeout));
+                idle_until = deadline::after(*options.stream_idle_timeout);
             }
+        }
+
+        void arm_idle(io_context& io)
+        {
+            if (idle_until.time() == clock_type::time_point::max())
+            {
+                return;
+            }
+            idle = io.call_at(
+                idle_until.time(),
+                [this, &io]
+                {
+                    if (idle_until.expired())
+                    {
+                        stop.request_timeout();
+                        return;
+                    }
+                    try
+                    {
+                        arm_idle(io);
+                    }
+                    catch (...)
+                    {
+                        // A stopped context or failed registration must not leave
+                        // an unbounded transfer or terminate the reactor.
+                        stop.request_cancellation();
+                    }
+                }
+            );
         }
 
         void response_started()
         {
             setup.cancel();
-            receiving = true;
             if (options.stream_timeout)
             {
                 lifetime = arm(deadline::after(*options.stream_timeout));
             }
-            progress();
+            if (options.stream_idle_timeout)
+            {
+                idle_until = deadline::after(*options.stream_idle_timeout);
+                arm_idle(this_context());
+            }
         }
     };
 

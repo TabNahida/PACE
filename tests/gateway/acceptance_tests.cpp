@@ -410,6 +410,18 @@ TEST_CASE("HTTP/2 proxy resumes short HTTP/1 reads without blocking sibling stre
             const auto small = std::string(512, '\0') + std::string(512, 'b');
             upstream.get("/small", [&] { return h::text(small); });
             const std::string sibling(262151, 's');
+            const std::string wide(6100, 'w');
+            upstream.get(
+                "/wide",
+                [&]
+                {
+                    auto reply = h::text(std::string(32750, 'w'));
+                    reply.headers.push_back({"X-Wide", wide});
+                    return reply;
+                }
+            );
+            upstream.get("/below", [] { return h::text(std::string(32749, 'b')); });
+            upstream.get("/above", [] { return h::text(std::string(32751, 'a')); });
             upstream.get("/bulk", [&] { return h::text(sibling); });
             gateway.mount("/", g::reverse_proxy("/", {origin_url("http", origin.local_endpoint().port)}));
             co_await with_task_group(
@@ -446,6 +458,17 @@ TEST_CASE("HTTP/2 proxy resumes short HTTP/1 reads without blocking sibling stre
                     (void)co_await first_read.receive();
                     require((co_await client.request(get())).body == "ready", "pending origin read blocked sibling");
                     require((co_await client.request(get("/small"))).body == small, "binary response on sibling");
+                    const auto split = co_await client.request(get("/wide"));
+                    require(split.header("X-Wide") == wide, "split upstream response header");
+                    require(split.body == std::string(32750, 'w'), "exact gateway threshold");
+                    require(
+                        (co_await client.request(get("/below"))).body == std::string(32749, 'b'),
+                        "below threshold"
+                    );
+                    require(
+                        (co_await client.request(get("/above"))).body == std::string(32751, 'a'),
+                        "above threshold"
+                    );
                     (void)resume_origin.try_send(true);
                     require((co_await client.request(get("/bulk"))).body == sibling, "backpressure corrupted sibling");
                     (void)release_reader.try_send(true);
@@ -2804,9 +2827,15 @@ TEST_CASE("Gateway times out a silent outer-name ECH backend")
 #ifdef PACE_HAS_HTTP2
 TEST_CASE("Gateway bounds idle and continuously active streams after the response head")
 {
-    for (const bool idle : {true, false})
+    enum class scenario
     {
-        CAPTURE(idle);
+        idle,
+        lifetime,
+        renewed
+    };
+    for (const auto mode : {scenario::idle, scenario::lifetime, scenario::renewed})
+    {
+        CAPTURE(static_cast<int>(mode));
         pace::run(
             [&](io_context& io) -> task<void>
             {
@@ -2820,14 +2849,16 @@ TEST_CASE("Gateway bounds idle and continuously active streams after the respons
                         for (int i = 0; i < 50; ++i)
                         {
                             co_await output.write("x");
-                            co_await io.sleep_for(idle ? 500ms : 15ms);
+                            // Make progress beyond the first idle check, then stall.
+                            const bool stall = mode == scenario::idle || (mode == scenario::renewed && i == 6);
+                            co_await io.sleep_for(stall ? 1500ms : (mode == scenario::renewed ? 50ms : 15ms));
                         }
                     }
                 );
                 g::reverse_proxy_options options;
-                if (idle)
+                if (mode != scenario::lifetime)
                 {
-                    options.stream_idle_timeout = 80ms;
+                    options.stream_idle_timeout = mode == scenario::renewed ? 200ms : 80ms;
                 }
                 else
                 {
@@ -2864,6 +2895,10 @@ TEST_CASE("Gateway bounds idle and continuously active streams after the respons
                             interrupted = true;
                         }
                         require(interrupted && bytes > 0 && bytes < 50, "stream ignored its post-head deadline");
+                        if (mode == scenario::renewed)
+                        {
+                            require(bytes == 7, "progress must extend the idle deadline before the final stall");
+                        }
                         group.cancel();
                     }
                 );

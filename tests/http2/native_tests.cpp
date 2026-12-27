@@ -801,6 +801,14 @@ TEST_CASE("gathered HTTP/2 DATA survives stream retirement and short writes with
 
 TEST_CASE("HTTP/2 synchronous DATA owns the remaining frames before the producer resumes")
 {
+    bool pause = false;
+    SUBCASE("the final slice ends the stream")
+    {
+    }
+    SUBCASE("the producer pauses and reuses its storage")
+    {
+        pause = true;
+    }
     for (const auto sent : {0U, 3U, 9U, 5000U, 16393U, 16395U, 18500U, 32786U})
     {
         server h2;
@@ -818,7 +826,8 @@ TEST_CASE("HTTP/2 synchronous DATA owns the remaining frames before the producer
             remaining.remove_prefix(chunk.size());
             return wire::body_chunk{
                 .size = chunk.size(),
-                .status = remaining.empty() ? wire::body_status::end : wire::body_status::more,
+                .status = !remaining.empty() ? wire::body_status::more
+                                             : (pause ? wire::body_status::pause : wire::body_status::end),
                 .borrowed = chunk.data()
             };
         };
@@ -829,14 +838,21 @@ TEST_CASE("HTTP/2 synchronous DATA owns the remaining frames before the producer
         wire::output_batch batch;
         batch.synchronous_write = true;
         h2.engine.take_output(batch);
-        const auto expected = frame(wire::data, 0, 1, body.substr(0, 16384))
-                              + frame(wire::data, wire::flag_end_stream, 1, body.substr(16384));
+        const auto expected =
+            frame(wire::data, 0, 1, body.substr(0, 16384))
+            + frame(wire::data, pause ? wire::flag_none : wire::flag_end_stream, 1, body.substr(16384));
         REQUIRE(batch.size() == expected.size());
         REQUIRE(batch.bodies.size() == 2);
         CHECK(batch.bodies[0].bytes().data() == body.data());
         CHECK(batch.bodies[1].bytes().data() == body.data() + 16384);
         batch.finish_borrow(sent);
         body.assign(body.size(), 'x');
+        if (pause)
+        {
+            CHECK_FALSE(h2.engine.want_write());
+            h2.engine.resume_data(1);
+            CHECK(h2.engine.want_write());
+        }
         for (const auto& part : batch.bodies)
         {
             CHECK(part.borrowed == nullptr);
@@ -1141,6 +1157,60 @@ TEST_CASE("HTTP/2 TLS DATA handles short tails and empty END_STREAM without cred
             CHECK(h2.engine.open_streams().empty());
         }
     }
+}
+
+TEST_CASE("HTTP/2 sends a paused slice once and continues a ready sibling in the same batch")
+{
+    server h2;
+    int calls = 0;
+    h2.events.respond = [](auto& engine, std::int32_t id)
+    { engine.submit_response(id, {{":status", "200"}}, {.provided = true}); };
+    h2.events.body = [&](std::int32_t id, std::span<std::uint8_t> buffer)
+    {
+        if (id == 1 && ++calls == 1)
+        {
+            buffer[0] = 'a';
+            return wire::body_chunk{1, wire::body_status::pause};
+        }
+        buffer[0] = id == 1 ? 'b' : 'x';
+        return wire::body_chunk{1, wire::body_status::end};
+    };
+    h2.receive(frame(wire::headers, 5, 1, get_block) + frame(wire::headers, 5, 3, get_block));
+    const auto batch = h2.send();
+    CHECK(batch.ends_with(frame(wire::data, 0, 1, "a") + frame(wire::data, wire::flag_end_stream, 3, "x")));
+    CHECK_FALSE(h2.engine.want_write());
+    CHECK(h2.send().empty());
+    CHECK(calls == 1);
+    h2.engine.resume_data(1);
+    CHECK(h2.send() == frame(wire::data, wire::flag_end_stream, 1, "b"));
+    CHECK(calls == 2);
+    CHECK(h2.engine.open_streams().empty());
+}
+
+TEST_CASE("HTTP/2 a deferred provider leaves the fair turn to the next waiting stream")
+{
+    server h2;
+    h2.receive(frame(wire::settings, 0, 0, hex("000400040000")) + frame(wire::window_update, 0, 0, hex("00040000")));
+    std::vector<std::int32_t> order;
+    h2.events.body = [&](std::int32_t id, std::span<std::uint8_t> buffer)
+    {
+        order.push_back(id);
+        if (id == 3)
+        {
+            return wire::body_chunk{.status = wire::body_status::deferred};
+        }
+        return wire::body_chunk{buffer.size(), id == 1 ? wire::body_status::more : wire::body_status::end};
+    };
+    for (int id : {1, 3, 5})
+    {
+        h2.receive(frame(wire::headers, 5, id, get_block));
+        h2.engine.submit_response(id, {{":status", "200"}}, {.provided = true});
+    }
+    (void)h2.send();
+    (void)h2.send();
+    REQUIRE(order.size() >= 6);
+    CHECK(order[4] == 3);
+    CHECK(order[5] == 5);
 }
 
 TEST_CASE("an HTTP/2 body the handler defers waits for resume_data")

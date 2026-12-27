@@ -1000,7 +1000,6 @@ struct session
                 // Borrow only until the driver sends, seals or retains the frames.
                 // CONNECT keeps its separate tunnel lifetime and smaller handoffs.
                 state.flow->borrow_output = true;
-                state.flow->preferred_input = wire::preferred_payload;
             }
             if (state.flow || state.request.method == "CONNECT")
             {
@@ -1260,8 +1259,15 @@ struct session
             if (flow.offset == flow.output.size())
             {
                 flow.release_output();
-                if (flow.borrow_output && flow.write_finished)
+                if (flow.borrow_output)
                 {
+                    if (!flow.write_finished)
+                    {
+                        // The producer cannot publish its next slice until the pump yields.
+                        // Park now, without choosing the same empty stream again.
+                        flow.deferred = true;
+                        return {.size = count, .status = wire::body_status::pause, .borrowed = source};
+                    }
                     // The gateway supplied the complete body. End on the last
                     // credited DATA fragment, including across a window stall.
                     return {.size = count, .status = end_body(id, state), .borrowed = source};
@@ -2378,6 +2384,13 @@ task<void> drive_server(
             if (found == state.streams().end() || found->second.resetting)
             {
                 continue;
+            }
+            // Decide after parsing the input batch. A lone stream can fill a
+            // whole write, while multiplexed streams can each supply half.
+            if (auto& flow = found->second.flow; flow && flow->borrow_output)
+            {
+                flow->preferred_input =
+                    state.streams().size() == 1 ? wire::preferred_payload : wire::preferred_payload / 2;
             }
             dispatch.start(
                 id,

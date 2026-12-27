@@ -428,11 +428,16 @@ up to 4 KiB to the HTTP/2 stream while the response head is pending. This avoids
 again. The retained string capacity is limited to 8 KiB. The last DATA frame carries END_STREAM even
 when the peer grants credit in several steps.
 
-For fixed-length bodies of at least 65,500 bytes from a plain HTTP/1 origin, the gateway forwards
-any bytes read with the head directly. It then reuses a 64 KiB receive window, reading up to
-65,500 bytes at a time to leave room for four DATA headers. A downstream write holds the window
-until it returns. Each worker keeps at most one idle window. On epoll, a read that would block
-returns its window before waiting. The last read stops at the declared length. With no cache fill,
+The HTTP/2 gateway initially reads up to 5,104 bytes from a plain HTTP/1 origin. Larger headers can span
+reads up to the configured header limit. At dispatch, a lone stream gets a 64 KiB receive window with
+up to 65,500 bytes per read. Multiplexed streams get 32 KiB each with up to 32,750 bytes per read.
+Two such slices and four DATA headers fit one 64 KiB write.
+
+For fixed-length bodies at least as large as the selected read limit, the gateway forwards any bytes
+read with the head directly, then reuses the selected window. When a borrowed slice runs out, the
+scheduler can serve a ready sibling. A downstream write holds the window until it returns.
+Each worker keeps at most one idle window per size. On epoll, a read that would block returns its
+window before waiting. The last read stops at the declared length. With no cache fill,
 the last payload can carry END_STREAM. Cache fills copy each slice before the next read.
 
 [Streaming routes](../http/router.md) apply the stream's flow control to request reads and response writes.

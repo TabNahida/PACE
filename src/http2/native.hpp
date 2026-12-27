@@ -132,6 +132,8 @@ enum class body_status : std::uint8_t
     more,
     // Nothing now; resume_data() schedules the stream again.
     deferred,
+    // Send these bytes and wait for resume_data() before choosing this stream again.
+    pause,
     // The bytes end the stream.
     end,
     // The bytes end the body; the trailers given to submit_trailer() end the stream.
@@ -814,7 +816,6 @@ struct engine_state
     stream_table::iterator choose_data()
     {
         const bool give_turn = data_bytes - last_fair_service >= service_interval;
-        auto waiting = streams.end();
         auto chosen = streams.end();
         for (auto it = streams.begin(); it != streams.end(); ++it)
         {
@@ -824,11 +825,15 @@ struct engine_state
                 starved = starved || (item.pending_head.empty() && !item.deferred && item.body.has_body());
                 continue;
             }
-            if (give_turn && (waiting == streams.end() || item.last_service < waiting->second.last_service))
+            if (give_turn)
             {
-                waiting = it;
+                if (chosen == streams.end() || item.last_service < chosen->second.last_service)
+                {
+                    chosen = it;
+                }
+                continue;
             }
-            if (!prioritized && !give_turn)
+            if (!prioritized)
             {
                 return it;
             }
@@ -846,7 +851,7 @@ struct engine_state
                 chosen = it;
             }
         }
-        return waiting == streams.end() ? chosen : waiting;
+        return chosen;
     }
 
     bool gather_data(
@@ -1855,10 +1860,6 @@ private:
             0,
             std::min({send_window, item.send_window, static_cast<std::int64_t>(payload_limit)})
         ));
-        if (data_bytes - last_fair_service >= service_interval)
-        {
-            last_fair_service = data_bytes;
-        }
         auto status = body_status::more;
         const bool buffered = !item.body.buffered.empty();
         bool borrow = false;
@@ -1907,6 +1908,11 @@ private:
         }
         send_window -= count;
         item.send_window -= count;
+        // A provider with no bytes must not consume a waiting stream's turn.
+        if (count != 0 && data_bytes - last_fair_service >= service_interval)
+        {
+            last_fair_service = data_bytes;
+        }
         data_bytes += static_cast<std::uint64_t>(count);
         item.last_service = data_bytes;
         last_incremental[item.priority.urgency] = id;
@@ -1921,7 +1927,7 @@ private:
             item.local_closed = true;
             maybe_retire(id, item);
         }
-        else if (count == 0)
+        else if (count == 0 || status == body_status::pause)
         {
             item.deferred = true;
         }

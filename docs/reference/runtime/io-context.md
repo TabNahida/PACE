@@ -75,7 +75,9 @@ int main()
 | Queued DNS-over-TCP requests per write | 1 | 4 | 1 | 8 |
 | DNS-over-TCP read-ahead for queued replies | off | off | off | 4 KiB |
 
-Small coroutine frames and eligible allocator nodes share the frame cache. Sanitizer builds disable it.
+Small coroutine frames and eligible allocator nodes share the frame cache. The cache uses 11 size classes
+from 128 through 4,096 bytes, including the midpoint between consecutive powers of two. The budget
+counts the rounded capacity of idle blocks. Larger allocations bypass the cache. Sanitizer builds disable it.
 QUIC single-packet and multishot receive paths keep their own buffers. Idle pool budgets do not cap active
 streams, queued packets or flow-control windows. Other allocations also contribute to process memory.
 
