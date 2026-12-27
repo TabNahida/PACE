@@ -1,4 +1,4 @@
-<!-- source-hash: 659783529028 -->
+<!-- source-hash: c8924ae78618 -->
 # 网络（`pace/net.hpp`）
 
 [English](README.md) · [参考手册](../README.zh.md)
@@ -235,7 +235,7 @@ auto network = prefix.network().to_string(); // "192.0.2.0"
 ```cpp
 auto server = pace::local::listen("/run/myservice/control.sock");
 auto client = co_await server.accept();
-auto identity = client.peer_credentials();
+pace::local::credentials identity = client.peer_credentials();
 ```
 
 客户端用 `co_await pace::local::connect(path)` 连接。监听器允许一个在途 `accept()`，关闭会取消等候，

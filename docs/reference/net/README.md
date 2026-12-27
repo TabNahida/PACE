@@ -247,7 +247,7 @@ stale entry after a crash.
 ```cpp
 auto server = pace::local::listen("/run/myservice/control.sock");
 auto client = co_await server.accept();
-auto identity = client.peer_credentials();
+pace::local::credentials identity = client.peer_credentials();
 ```
 
 Clients use `co_await pace::local::connect(path)`. A listener allows one pending `accept()`. Closing it
