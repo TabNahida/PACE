@@ -119,6 +119,8 @@ if has_config("tests") then
                 add_files(path.join(pace_root, "tests/dns/custom_transport_tests.cpp"))
             end
             if name == "http2" then
+                -- MSVC ARM64 exceeds the standard COFF section limit in http2_tests.cpp.
+                if is_plat("windows") then add_cxxflags("/bigobj") end
                 add_files(path.join(pace_root, "tests/http2/native_tests.cpp"))
             end
             if name == "http3" then
