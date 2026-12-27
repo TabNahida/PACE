@@ -338,7 +338,7 @@ public:
             const auto count = output.buffers(offset, parts_);
             std::size_t size = 0;
             std::size_t used = 0;
-            constexpr std::size_t limit = std::size_t{64} * 1024;
+            constexpr auto limit = wire::write_budget;
             while (used < count && size < limit)
             {
                 auto& part = parts_[used++];
@@ -963,6 +963,7 @@ struct session
             {
                 // Offer up to one service interval per handoff. DATA still observes both windows and the frame cap.
                 state.flow->borrow_output = true;
+                state.flow->preferred_input = wire::preferred_payload;
             }
             if (state.flow || state.request.method == "CONNECT")
             {

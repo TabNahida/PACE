@@ -68,6 +68,7 @@ struct stream_exchange
     bool multiplexed = false, tunneled = false;
     bool write_finished = false, datagram_protocol = false;
     bool borrow_output = false;
+    std::size_t preferred_input = 0;
 
     stream_exchange(
         io_context& io,
@@ -345,6 +346,12 @@ struct stream_exchange
             return state->owner.read();
         }
     };
+
+    static std::size_t preferred_response_input(const body_reader& reader) noexcept
+    {
+        const auto* input = reader.read_.target<read_request>();
+        return input ? input->state->owner.preferred_input : 0;
+    }
 
     static bool empty_request(const body_reader& reader) noexcept
     {

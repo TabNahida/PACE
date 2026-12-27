@@ -17,7 +17,8 @@ struct client_access
         const http::response_head_handler& informational = {},
         forwarded_head* forwarded = nullptr,
         http::request_stream* streaming = nullptr,
-        std::optional<http::tunnel>* upgrade = nullptr
+        std::optional<http::tunnel>* upgrade = nullptr,
+        std::size_t preferred_input = 0
     );
 
     template <class Transport>

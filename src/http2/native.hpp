@@ -148,6 +148,11 @@ struct body_chunk
 
 inline constexpr std::int32_t initial_window = 65535;
 inline constexpr std::uint32_t default_frame_size = 16384;
+inline constexpr std::size_t write_budget = std::size_t{64} * 1024;
+// Account for each DATA header in one gathered write. The provider caps frames at default_frame_size even
+// when the peer allows larger frames. Smaller flow-control windows can still split the payload.
+inline constexpr std::size_t preferred_payload =
+    write_budget - ((write_budget + default_frame_size - 1) / default_frame_size) * frame_header_size;
 
 struct receive_credit
 {
@@ -318,7 +323,7 @@ struct engine_state
     static constexpr std::int64_t max_window = stream_id_mask;
     static constexpr std::uint32_t max_frame_size = 0xff'ffff;
     static constexpr std::uint64_t service_interval = std::uint64_t{64} * 1024;
-    static constexpr std::size_t batch_size = std::size_t{64} * 1024;
+    static constexpr std::size_t batch_size = write_budget;
 
     bool server;
     limits bounds;

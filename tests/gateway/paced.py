@@ -13,6 +13,7 @@ import shutil
 import signal
 import socket
 import ssl
+import struct
 import subprocess
 import sys
 import tempfile
@@ -201,6 +202,7 @@ class Paced(unittest.TestCase):
             (good + "stream_timeout_ms = 1.5", "stream_timeout_ms"),
             (good + 'forwarded = "all"', "forwarded"),
             (good + 'upstream_authority = "a/b"', "site.proxy"),
+            (good + "relay_threshold = -1", "relay_threshold"),
             (good + 'preserve_host = true\nupstream_authority = "backend"', "site.proxy"),
             (good + 'trusted_proxies = ["127.0.0.1"]', "trusted_proxies"),
             (good + 'forwarded = "both"\ntrusted_proxies = ["bogus"]', "site.proxy"),
@@ -676,6 +678,149 @@ class Paced(unittest.TestCase):
                     self.get(client, "/api/eof", expected=502)
                 with self.run_server(config):
                     self.get(self.client(), f"/api/{len(data) + 1}", expected=502)
+                if HTTP2 and CURL and TLS and not tls:
+                    for filename in ("localhost.pem", "localhost-key.pem"):
+                        shutil.copy(CERTS / filename, self.path.parent)
+                    settings = '[tls]\ncertificate = "localhost.pem"\nkey = "localhost-key.pem"\n'
+                    with self.run_server(self.listen + settings + config[len(self.listen):]):
+                        sizes = (65499, 65500, 65501, len(data), 1)
+                        command = [CURL, "--http2", "--noproxy", "*", "--cacert", CERTS / "ca.pem",
+                                   "--resolve", f"localhost:{self.port}:127.0.0.1", "-fsS", "--fail-early",
+                                   "-w", "%{http_version}", *[f"https://localhost:{self.port}/api/{n}" for n in sizes]]
+                        self.assertEqual(subprocess.check_output(command, timeout=15),
+                                         b"".join(data[:n] + b"2" for n in sizes))
+
+    @unittest.skipUnless(os.name == "posix", "direct TCP forwarding requires gather writes")
+    def test_bounded_response_relay(self):
+        threshold = 128 * 1024
+        data = bytes(range(256)) * 512 + b"!"
+
+        class Relay(Origin):
+            def do_HEAD(self):
+                self.send_response(200)
+                self.send_header("Content-Length", str(threshold))
+                self.end_headers()
+
+            def do_GET(self):
+                name = self.path.split("/")[-1]
+                size = int(name) if name.isdigit() else threshold
+                self.send_response(200)
+                self.send_header("X-Port", str(self.client_address[1]))
+                self.send_header("X-Private", "omit")
+                self.send_header("Connection", "X-Private")
+                if name == "chunked":
+                    self.send_header("Transfer-Encoding", "chunked")
+                    self.end_headers()
+                    self.wfile.write(b"3\r\nabc\r\n0\r\nX-End: yes\r\n\r\n")
+                    return
+                self.send_header("Content-Length", str(size))
+                self.end_headers()
+                if size > len(data):
+                    return
+                self.wfile.write(data[:1024])
+                if name == "short":
+                    self.close_connection = True
+                    return
+                if name in ("paused", "stall"):
+                    self.server.release.wait(10)
+                self.wfile.write(data[1024:size])
+
+        with origin(handler=Relay) as server:
+            base = self.listen + self.site + self.proxy.replace("9001", str(server.server_port))
+            base += f"max_response_bytes = {len(data)}\n"
+            relay = f"relay_threshold = {threshold}\n"
+            with self.run_server(self.listen + self.log_config + base[len(self.listen):] + relay):
+                client = self.client()
+                def fetch(name, method="GET"):
+                    client.request(method, f"/api/{name}", headers={"Host": "localhost"})
+                    return client.getresponse()
+
+                reply = fetch("paused")
+                self.assertEqual(reply.read(1024), data[:1024])
+                server.release.set()
+                self.assertEqual(reply.read(), data[1024:threshold])
+                port = reply.getheader("X-Port")
+                for size in (threshold - 1, threshold, threshold + 1):
+                    reply = fetch(size)
+                    self.assertEqual(reply.getheader("X-Port"), port)
+                    self.assertIsNone(reply.getheader("X-Private"))
+                    self.assertIsNone(reply.getheader("Transfer-Encoding"))
+                    self.assertEqual(reply.getheader("Content-Length"), str(size))
+                    self.assertEqual(reply.read(), data[:size])
+                self.assertEqual(fetch("head", "HEAD").read(), b"")
+                self.assertEqual(fetch("chunked").read(), b"abc")
+                self.get(client, f"/api/{len(data) + 1}", expected=502)
+                reply = fetch("short")
+                self.assertEqual(reply.status, 200)
+                with self.assertRaises(http.client.IncompleteRead) as failure:
+                    reply.read()
+                self.assertEqual(failure.exception.partial, data[:1024])
+                client.close()
+            rows = [json.loads(line) for line in self.log_path.read_text().splitlines()]
+            self.assertEqual((rows[-1]["status"], rows[-1]["aborted"]), (200, True))
+            self.assertFalse(rows[0]["aborted"])
+            for extra in ("", "relay_threshold = 0\n", relay + "cache_bytes = 1048576\n",
+                          f"relay_threshold = {threshold + 1}\n"):
+                with self.run_server(base + extra):
+                    self.get(self.client(), "/api/short", expected=502)
+            server.release.clear()
+            with self.run_server(base + relay + "stream_idle_timeout_ms = 250\n"):
+                client = self.client()
+                reply = fetch("stall")
+                self.assertEqual(reply.status, 200)
+                with self.assertRaises(http.client.IncompleteRead) as failure:
+                    reply.read()
+                self.assertEqual(failure.exception.partial, data[:1024])
+                server.release.set()
+            with self.run_server(base + relay), socket.create_connection(("127.0.0.1", self.port), timeout=5) as sock:
+                sock.sendall(b"GET /api/131072 HTTP/1.1\r\nHost: localhost\r\n\r\n"
+                             b"GET /api/131073 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+                with sock.makefile("rb") as stream:
+                    wire = stream.read()
+                first = wire.split(b"\r\n\r\n", 1)[1]
+                self.assertEqual(first[:threshold], data[:threshold])
+                self.assertTrue(first[threshold:].startswith(b"HTTP/1.1 200 "))
+                self.assertEqual(first[threshold:].split(b"\r\n\r\n", 1)[1], data)
+            server.release.clear()
+            with self.run_server(base + relay) as process:
+                client = self.client()
+                reply = fetch("paused")
+                self.assertEqual(reply.read(1024), data[:1024])
+                process.terminate()
+                server.release.set()
+                self.assertEqual(reply.read(), data[1024:threshold])
+
+    @unittest.skipUnless(os.name == "posix", "direct TCP forwarding requires gather writes")
+    def test_relay_disconnect_does_not_cool_origin(self):
+        class Waiting(Origin):
+            def do_GET(self):
+                if self.path != "/api/wait":
+                    return super().do_GET()
+                self.send_response(200)
+                self.send_header("Content-Length", "1048576")
+                self.end_headers()
+                self.wfile.write(b"a")
+                self.server.release.wait(5)
+                self.wfile.write(b"b" * 1048575)
+
+        with origin(handler=Waiting) as first, origin() as second:
+            settings, admin = self.admin()
+            peers = f'["http://127.0.0.1:{first.server_port}", "http://127.0.0.1:{second.server_port}"]'
+            proxy = self.proxy.replace('["http://127.0.0.1:9001"]', peers)
+            config = self.listen + "workers = 1\n" + settings + self.site + proxy
+            with self.run_server(config + "relay_threshold = 131072\nfail_timeout_ms = 30000\n"):
+                with socket.create_connection(("127.0.0.1", self.port), timeout=3) as sock:
+                    sock.sendall(b"GET /api/wait HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                    with sock.makefile("rb") as stream:
+                        while stream.readline() not in (b"\r\n", b""):
+                            pass
+                        self.assertEqual(stream.read(1), b"a")
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                first.release.set()
+                self.after_tcp_drain(admin)
+                client = self.client()
+                for peer in (second, first):
+                    self.assertTrue(self.get(client, "/api/ok").startswith(f"{peer.server_port} "))
 
     def test_websocket(self):
         with origin() as a:

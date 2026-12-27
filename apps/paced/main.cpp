@@ -163,6 +163,7 @@ void proxy(http::site& site, const toml::node& node, const fs::path& base, paced
          "max_idle_connections",
          "max_tunnels",
          "max_response_bytes",
+         "relay_threshold",
          "idle_timeout_ms",
          "stream_idle_timeout_ms",
          "stream_timeout_ms",
@@ -250,6 +251,7 @@ void proxy(http::site& site, const toml::node& node, const fs::path& base, paced
         0
     );
     options.max_tunnels = number(fields, "max_tunnels", options.max_tunnels, 1000000, 0);
+    options.relay_threshold = number(fields, "relay_threshold", 0, 2147483647, 0);
     options.max_response_bytes = number(fields, "max_response_bytes", options.max_response_bytes, 2147483647);
     options.cache.max_bytes = number(fields, "cache_bytes", 0, 2147483647, 0);
     options.timeout = duration(fields, "timeout_ms", options.timeout);

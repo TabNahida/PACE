@@ -1413,6 +1413,7 @@ task<void> read_close_delimited_body(Transport& stream, std::string& pending, st
 struct client_flow
 {
     http::request_stream& body;
+    std::size_t preferred_input = 0;
     cancellation_source* upload = nullptr;
     bool complete = false;
 };
@@ -1525,6 +1526,17 @@ task<void> read_response(
         if (frame.length && *frame.length > bounds.max_body_bytes)
         {
             throw parse_failure{413};
+        }
+        if constexpr (std::is_same_v<Transport, tcp::stream>)
+        {
+            if (forwarding && forwarding->relay_threshold && result.status == 200 && result.version == "HTTP/1.1"
+                && !frame.chunked && frame.length && *frame.length >= forwarding->relay_threshold)
+            {
+                forwarding->compact_read = received->size <= compact_head_window && *frame.length > head_window;
+                received->consume(pending);
+                co_await forwarding->relay(stream, result, pending, *frame.length);
+                co_return;
+            }
         }
         if (frame.length && *frame.length <= received->bytes.size() - received->size)
         {
@@ -2273,7 +2285,7 @@ struct body_cursor
     limits bounds;
     phase_deadline& deadline;
     std::size_t remaining = 0, total = 0, chunks = 0;
-    std::size_t window = 16384;
+    std::size_t window = 16384, max_window = 65536;
     // Set while the request expects 100 Continue and no response has started: the first read that needs the
     // transport announces it.
     const bool* announce = nullptr;
@@ -2404,9 +2416,9 @@ struct body_cursor
             {
                 // Grow only after a full read of a long fixed-length body. Never
                 // wait for a full window or read into a pipelined request.
-                if (!frame.chunked && count == window && remaining - count >= 65536)
+                if (!frame.chunked && count == window && remaining - count >= max_window)
                 {
-                    window = 65536;
+                    window = max_window;
                 }
                 else if (count < 16384)
                 {
@@ -2452,6 +2464,10 @@ task<void> deliver_response(
     }
     phase_deadline deadline;
     body_cursor<Transport> cursor{stream, pending, frame, bounds, deadline, frame.length.value_or(0)};
+    if (flow.preferred_input >= cursor.window)
+    {
+        cursor.max_window = std::min(cursor.max_window, flow.preferred_input);
+    }
     cursor.close_delimited = !frame.length && !frame.chunked;
     if (cursor.close_delimited)
     {
@@ -2800,6 +2816,83 @@ task<bool> serve_stream(
     co_return true;
 }
 
+// Both sockets belong to the same connection coroutine. Keep exactly one read or write outstanding and
+// let cancellation and the idle timer follow that socket, including while a slow client has stopped reading.
+struct response_relay
+{
+    tcp::stream& client;
+    forwarded_head& fields;
+    socket_deadline& io;
+    send_stall& stall;
+    const drain_signal* drain;
+    bool& keep_alive;
+    bool& committed;
+
+    task<void> send(tcp::stream& origin, const response& reply, std::string& pending, std::size_t length) const
+    {
+        const auto end = fields.lifetime ? deadline::after(*fields.lifetime) : deadline{};
+        const auto expires = [&] { return fields.idle ? earlier(end, deadline::after(*fields.idle)) : end; };
+        keep_alive = keep_alive && !(drain && drain->requested());
+        response_buffer encoded;
+        encode_response(encoded.bytes, reply, keep_alive, false, false, length, false, false, !fields.dated);
+        const auto prefix = std::min(pending.size(), length);
+        std::string_view chunk = std::string_view(pending).substr(0, prefix);
+        constexpr std::size_t window = 65536;
+        auto storage = std::make_unique_for_overwrite<char[]>(std::min(length - prefix, window));
+        std::size_t served = 0;
+        // The setup deadline can still expire here. Keep the upstream fields private until it has passed.
+        io.watch(client, expires());
+        fields.accepted = true;
+        auto head = fields.finish(encoded.bytes);
+        committed = true;
+        fields.relaying = true;
+        for (;;)
+        {
+            fields.writing_downstream = true;
+            try
+            {
+                if (auto write = start_write(client, head, chunk, stall))
+                {
+                    co_await std::move(*write);
+                }
+            }
+            catch (...)
+            {
+                stall.end();
+                throw;
+            }
+            stall.end();
+            io.watch(origin, expires());
+            fields.writing_downstream = false;
+            length -= chunk.size();
+            served += chunk.size();
+            if (!head.empty())
+            {
+                pending.erase(0, prefix);
+                head = {};
+            }
+            if (!length)
+            {
+                io.watch(origin, {});
+                co_return;
+            }
+            if (served >= tcp_quantum)
+            {
+                co_await origin.context().yield();
+                served = 0;
+            }
+            const auto bytes = std::span(storage.get(), std::min(length, window));
+            const auto count = co_await origin.read_some(pace::as_writable_bytes(bytes));
+            if (!count)
+            {
+                throw parse_failure{400};
+            }
+            chunk = {storage.get(), count};
+            io.watch(client, expires());
+        }
+    }
+};
+
 template <class Transport>
 task<bool> forward_bodyless(
     Transport& stream,
@@ -2822,7 +2915,38 @@ task<bool> forward_bodyless(
     forwarded_head outgoing_head(head_storage);
     const http::proxy_request_fields
         fields{incoming.frame.connection_fields, incoming.frame.close_named, inform, socket_wait, outgoing_head};
-    co_await route.forward(message, reply, fields);
+    if constexpr (std::is_same_v<Transport, tcp::stream>)
+    {
+        response_relay relay{stream, outgoing_head, socket_wait, stall, drain, keep_alive, committed};
+        outgoing_head.relay =
+            [&relay](tcp::stream& origin, const response& metadata, std::string& pending, std::size_t size)
+        { return relay.send(origin, metadata, pending, size); };
+        try
+        {
+            co_await route.forward(message, reply, fields);
+        }
+        catch (...)
+        {
+            if (committed)
+            {
+                co_return false;
+            }
+            throw;
+        }
+        if (committed)
+        {
+            if (!keep_alive || (drain && drain->requested()))
+            {
+                co_await close_after_response(stream, false);
+                co_return false;
+            }
+            co_return true;
+        }
+    }
+    else
+    {
+        co_await route.forward(message, reply, fields);
+    }
     keep_alive = keep_alive && !reply.close && !(drain && drain->requested());
     committed = true;
     if (reply.trailers.empty())
@@ -3823,7 +3947,8 @@ task<void> client_access::send_impl(
     const response_head_handler& informational,
     forwarded_head* forwarded,
     http::request_stream* streaming,
-    std::optional<http::tunnel>* upgrade
+    std::optional<http::tunnel>* upgrade,
+    std::size_t preferred_input
 )
 {
     if (io_context::current() != &client.stream_.context())
@@ -3851,7 +3976,7 @@ task<void> client_access::send_impl(
         {
             throw std::invalid_argument("invalid HTTP/1 streaming upload");
         }
-        flow.emplace(client_flow{*streaming});
+        flow.emplace(client_flow{*streaming, preferred_input});
         uploaded = !streaming->upload && !streaming->trailers;
     }
     // A transport that cannot overlap a read and a write gets the whole request before the response is read.
@@ -4076,7 +4201,8 @@ template task<void> client_access::send_impl(
     const response_head_handler&,
     forwarded_head*,
     http::request_stream*,
-    std::optional<http::tunnel>*
+    std::optional<http::tunnel>*,
+    std::size_t
 );
 template class basic_connection<any_stream>;
 template task<void> client_access::send_impl(
@@ -4087,7 +4213,8 @@ template task<void> client_access::send_impl(
     const response_head_handler&,
     forwarded_head*,
     http::request_stream*,
-    std::optional<http::tunnel>*
+    std::optional<http::tunnel>*,
+    std::size_t
 );
 #ifdef PACE_HAS_PROXY
 template class basic_connection<proxy::stream>;
@@ -4099,7 +4226,8 @@ template task<void> client_access::send_impl(
     const response_head_handler&,
     forwarded_head*,
     http::request_stream*,
-    std::optional<http::tunnel>*
+    std::optional<http::tunnel>*,
+    std::size_t
 );
 #endif
 
@@ -4368,7 +4496,8 @@ template task<void> client_access::send_impl(
     const response_head_handler&,
     forwarded_head*,
     http::request_stream*,
-    std::optional<http::tunnel>*
+    std::optional<http::tunnel>*,
+    std::size_t
 );
 
 namespace

@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.3.6 — 2026-12-27
+
+**Upgrade note.** Rebuild gateway consumers because the layout of `reverse_proxy_options` changed.
+
+- Opt into bounded relay on the direct POSIX HTTP/1.1 proxy path with `reverse_proxy_options::relay_threshold`
+  or the matching [paced setting](apps/paced/README.md). Zero preserves buffered replies. After a relayed 200
+  starts, truncation closes the connection and marks the request aborted ([#78](https://github.com/TabNahida/PACE/issues/78)).
+- Account for DATA headers when growing the HTTP/1 origin read window for HTTP/2 over TLS. This avoids
+  a separate small write on full batches while preserving flow control, record limits and the ordinary
+  HTTP/1 and h2c read windows ([#79](https://github.com/TabNahida/PACE/issues/79)).
+
 ## 1.3.5 — 2026-12-27
 
 **Upgrade note.** Rebuild gateway consumers because the layout of `reverse_proxy_options` changed.

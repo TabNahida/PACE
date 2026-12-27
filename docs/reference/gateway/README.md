@@ -290,6 +290,17 @@ It uses the parsed Connection nominations for both hops and forwards information
 Requests with chunked input or an upgrade, and routes with a downstream streamed-body limit or write timeout, use the
 streaming handler.
 
+**Bounded response relay.** Set `options.relay_threshold = 131072` to relay large responses on this direct
+path when the origin also uses plain HTTP/1.1. A bodyless GET qualifies if the final status is 200 and
+the validated `Content-Length` reaches the threshold without exceeding `max_response_bytes`. Zero keeps
+buffering by default. HEAD, chunked responses, caches and application routes retain their usual handling.
+
+The proxy sends the filtered head and any available prefix with the original length. It reads up to 64 KiB
+at a time and waits for each downstream write before reading again. After the head, `stream_idle_timeout` and
+`stream_timeout` apply. Downstream write failures do not put the origin into cooldown. An oversized declared
+length still gets 502. Truncation or a timeout after commitment closes the connection and records status 200
+with `aborted` set. Keep buffering if the proxy must replace a truncated reply with a 502.
+
 ### Application routing and connection reuse
 
 Since 1.2.3, `reverse_proxy_options::route` can inspect each original request head asynchronously before
@@ -380,6 +391,7 @@ struct reverse_proxy_options
     std::vector<std::string> trusted_proxies{};
     std::function<task<upstream_route>(const http::request&)> route{};
     std::optional<std::string> upstream_authority{};
+    std::size_t relay_threshold = 0;
 };
 
 enum class forwarded_headers
@@ -402,6 +414,7 @@ duration disables that limit; a set one must be positive.
 | `max_connections` | Concurrent requests and upgrade handshakes, plus established tunnels to HTTP/1 upstreams. Must be at least 1 |
 | `max_idle_connections` | Idle keep-alive connections kept; at most `max_connections` |
 | `max_tunnels` | Upgrade handshakes and established tunnels to any upstream protocol. 0 refuses every upgrade |
+| `relay_threshold` | Minimum bytes for bounded relay of a fixed-length response. Zero disables it |
 | `max_response_bytes` | Largest upstream body |
 | `timeout` | Positive deadline through the buffered response, streamed response head or upgrade handshake. Expiry gives 504 |
 | `idle_timeout` | Age after which an idle connection is discarded instead of reused; not negative |
@@ -577,6 +590,7 @@ while held, independently of the cache.
 | `reverse_proxy_options::strip_prefix` | `true` |
 | `reverse_proxy_options::max_connections` | 64 per upstream per context |
 | `reverse_proxy_options::max_idle_connections` | 16 per upstream per context |
+| `reverse_proxy_options::relay_threshold` | 0 |
 | `reverse_proxy_options::max_response_bytes` | 8 MiB |
 | `reverse_proxy_options::timeout` | 30 s |
 | `reverse_proxy_options::idle_timeout` | 30 s |

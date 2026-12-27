@@ -122,6 +122,7 @@ apply separately to each worker and upstream.
 |:--|:--|:--|
 | `max_idle_connections` | min(16, max_connections) | Number of idle connections retained, 0 to `max_connections` |
 | `max_tunnels` | 32 | Concurrent upgrade handshakes and tunnels, 0–1000000. Zero rejects upgrades. |
+| `relay_threshold` | 0 | Set to `131072` to relay known-length 200 replies of at least 128 KiB for bodyless GETs on uncached direct plain HTTP/1.1 routes on POSIX. Truncation after commitment closes the connection. Zero keeps buffering |
 | `max_response_bytes` | 8388608 | Upstream body limit. A failure after headers have been sent interrupts the stream. |
 | `idle_timeout_ms` | 30000 | Discard older idle connections before reuse |
 | `fail_timeout_ms` | 1000 | Passive cooldown for a failing upstream |

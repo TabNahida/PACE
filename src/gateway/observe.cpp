@@ -1,6 +1,7 @@
 #include "gateway/observe.hpp"
 
 #include "http/proxy_route.hpp"
+#include "http1/forwarded_head.hpp"
 
 namespace pace::http::detail
 {
@@ -58,7 +59,18 @@ class observed_handler final : public http::detail::handler_base
     {
         exchange scope(sink_, site_, req);
         const auto* route = http::detail::select_stream(inner_, req)->target<http::proxy_route>();
-        co_await route->forward(req, reply, fields);
+        try
+        {
+            co_await route->forward(req, reply, fields);
+        }
+        catch (...)
+        {
+            if (fields.head.relaying)
+            {
+                scope.status = reply.status;
+            }
+            throw;
+        }
         scope.status = reply.status;
         scope.completed = true;
     }

@@ -1,4 +1,4 @@
-<!-- source-hash: a9657620e6ff -->
+<!-- source-hash: cb77de8d0c6d -->
 # 网关服务
 
 [English](README.md) · [参考](../README.zh.md)
@@ -228,6 +228,15 @@ CONNECT 路径上也添加。
 
 在 POSIX 上，未启用缓存和应用路由且上游均为 HTTP/1 时，代理可在下游明文 HTTP/1.1 无正文请求的头部通过校验后直接转发，沿用两端解析出的 Connection 指定字段，并在最终响应头之前转发临时响应。分块请求、升级请求以及配置了下游流式正文上限或写超时的路由仍走流式处理器。
 
+**大响应边读边发。** 设置 `options.relay_threshold = 131072`，让上述直连路径在上游也是明文 HTTP/1.1 时，
+对无正文 GET 的最终 200 响应按大小选择转发方式。仅在已验证的 `Content-Length` 达到阈值且未超过
+`max_response_bytes` 时生效。默认值 0 保持缓冲。HEAD、分块响应、缓存和自定义路由仍沿用原来的处理方式。
+
+代理先发送经过过滤的响应头和已收到的正文，保留原始长度。随后每次最多读取 64 KiB，写完才继续读取。
+收到响应头后使用 `stream_idle_timeout` 和 `stream_timeout`。客户端写入失败不会让上游进入冷却。
+超限仍返回 502。响应发出后若上游截断或超时，代理会关闭连接，观测记录保留 200 并标记 `aborted`。
+需要在截断时替换整条响应的服务应保留默认配置。
+
 ### 应用路由与连接复用
 
 1.2.3 新增 `reverse_proxy_options::route`。设置后，代理会在选择连接池之前对每个原始请求头调用该异步函数。
@@ -307,6 +316,7 @@ struct reverse_proxy_options
     std::vector<std::string> trusted_proxies{};
     std::function<task<upstream_route>(const http::request&)> route{};
     std::optional<std::string> upstream_authority{};
+    std::size_t relay_threshold = 0;
 };
 
 enum class forwarded_headers
@@ -327,6 +337,7 @@ enum class forwarded_headers
 | `max_connections` | 并发请求数和正在进行的升级握手，加上通往 HTTP/1 上游的已建立隧道。至少为 1 |
 | `max_idle_connections` | 保留的空闲 keep-alive 连接数；不超过 `max_connections` |
 | `max_tunnels` | 通往任意上游协议的升级握手与已建立隧道。设为 0 拒绝所有升级 |
+| `relay_threshold` | 固定长度响应边读边发的最小字节数，0 表示关闭 |
 | `max_response_bytes` | 上游正文的最大字节数 |
 | `timeout` | 必须为正，涵盖到收到缓冲响应、流式响应头或完成升级握手为止的阶段。到期得到 504 |
 | `idle_timeout` | 空闲连接超过此时长后丢弃而不复用；不能为负 |
@@ -478,6 +489,7 @@ struct cache_statistics
 | `reverse_proxy_options::strip_prefix` | `true` |
 | `reverse_proxy_options::max_connections` | 每个上游、每个 context 64 |
 | `reverse_proxy_options::max_idle_connections` | 每个上游、每个 context 16 |
+| `reverse_proxy_options::relay_threshold` | 0 |
 | `reverse_proxy_options::max_response_bytes` | 8 MiB |
 | `reverse_proxy_options::timeout` | 30 秒 |
 | `reverse_proxy_options::idle_timeout` | 30 秒 |

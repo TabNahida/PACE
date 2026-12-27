@@ -86,6 +86,7 @@ sh scripts/check_paced_standalone.sh full "$work/full"
 |:--|:--|:--|
 | `max_idle_connections` | min(16, max_connections) | 保留的空闲连接数，范围为 0 到 `max_connections` |
 | `max_tunnels` | 32 | 升级握手及已建立的隧道数，范围为 0–1000000，0 拒绝升级 |
+| `relay_threshold` | 0 | POSIX 明文 HTTP/1.1 直连代理可设为 `131072`，对达到阈值且长度已知的 GET 200 响应边读边发。仅限无请求正文且未启用缓存的路径。发出后若截断会断开连接。0 保留缓冲 |
 | `max_response_bytes` | 8388608 | 上游正文上限，响应头发出后超限会中断流 |
 | `idle_timeout_ms` | 30000 | 空闲连接超过此时长后不再复用 |
 | `fail_timeout_ms` | 1000 | 故障上游的被动摘除时长 |

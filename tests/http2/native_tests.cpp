@@ -923,6 +923,53 @@ TEST_CASE("an HTTP/2 handler that throws fails the connection with INTERNAL_ERRO
     CHECK_THROWS_WITH_AS(std::rethrow_exception(failure), "handler failed", std::runtime_error);
 }
 
+TEST_CASE("the preferred HTTP/2 payload fits one gathered TLS write including DATA headers")
+{
+    server h2;
+    const std::string body(wire::preferred_payload, 'b');
+    std::string_view remaining;
+    h2.events.respond = [](auto& engine, std::int32_t id)
+    { engine.submit_response(id, {{":status", "200"}}, {.provided = true}); };
+    h2.events.body = [&](std::int32_t, std::span<std::uint8_t> buffer)
+    {
+        if (remaining.empty())
+        {
+            return wire::body_chunk{.status = wire::body_status::deferred};
+        }
+        const auto chunk = remaining.substr(0, buffer.size());
+        remaining.remove_prefix(chunk.size());
+        return wire::body_chunk{
+            .size = chunk.size(),
+            .status = remaining.empty() ? wire::body_status::end : wire::body_status::more,
+            .borrowed = chunk.data()
+        };
+    };
+    h2.receive(frame(wire::headers, 5, 1, get_block));
+    REQUIRE(!h2.send().empty());
+    remaining = body;
+    h2.engine.resume_data(1);
+    const auto bytes = h2.send();
+    CHECK(bytes.size() == wire::write_budget);
+    CHECK(remaining.empty());
+    CHECK(h2.send().empty());
+    CHECK(h2.engine.open_streams().empty());
+    std::string decoded;
+    auto input = std::string_view(bytes);
+    while (!input.empty())
+    {
+        const auto head = wire::read_frame_header(input);
+        REQUIRE(head);
+        REQUIRE(head->type == wire::data);
+        REQUIRE(head->length <= wire::default_frame_size);
+        input.remove_prefix(wire::frame_header_size);
+        REQUIRE(input.size() >= head->length);
+        decoded.append(input.substr(0, head->length));
+        input.remove_prefix(head->length);
+        CHECK(bool(head->flags & wire::flag_end_stream) == input.empty());
+    }
+    CHECK(decoded == body);
+}
+
 TEST_CASE("an HTTP/2 body the handler defers waits for resume_data")
 {
     server h2;

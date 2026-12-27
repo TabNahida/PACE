@@ -1,13 +1,19 @@
 #pragma once
 
+#include <pace/http/body.hpp>
+#include <pace/net/tcp.hpp>
+
 #include <algorithm>
+#include <chrono>
+#include <functional>
+#include <optional>
 #include <string>
 #include <string_view>
 
 namespace pace::http1
 {
 // Store end-to-end field lines directly in the downstream connection's buffer.
-// Framing and persistence are known only after the final body has been read.
+// Only a validated final head can start a fixed-length relay.
 struct forwarded_head
 {
     explicit forwarded_head(std::string& buffer)
@@ -61,8 +67,13 @@ struct forwarded_head
         return std::string_view(bytes_).substr(start);
     }
 
-    // The gateway sets this only after the entire upstream exchange succeeds.
+    // Accept fields after a successful buffered exchange or at relay commitment.
     bool accepted = false;
+    std::size_t relay_threshold = 0;
+    std::optional<std::chrono::milliseconds> idle, lifetime;
+    std::function<task<void>(tcp::stream&, const http::response&, std::string&, std::size_t)> relay;
+    bool relaying = false;
+    bool writing_downstream = false;
     // The forwarded fields carry a Date, so the server adds none.
     bool dated = false;
     // The gateway passes the last exchange's hint in and keeps the next one only on success.

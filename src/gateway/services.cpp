@@ -1759,7 +1759,8 @@ struct reverse_proxy::implementation
             bool& started,
             const response_head_handler& informational,
             http1::forwarded_head* forwarded,
-            http::request_stream* streaming
+            http::request_stream* streaming,
+            std::size_t preferred_input
         )
         {
 #ifdef PACE_HAS_TLS
@@ -1788,7 +1789,17 @@ struct reverse_proxy::implementation
                     streaming
                 );
             }
-            return http1::client_access::send_impl(*plain, req, result, &started, informational, forwarded, streaming);
+            return http1::client_access::send_impl(
+                *plain,
+                req,
+                result,
+                &started,
+                informational,
+                forwarded,
+                streaming,
+                nullptr,
+                preferred_input
+            );
         }
     };
 
@@ -2148,7 +2159,8 @@ struct reverse_proxy::implementation
         const http::proxy_request_fields* parsed,
         deadline expires,
         http::request_stream* streaming = nullptr,
-        const upstream_route* route = nullptr
+        const upstream_route* route = nullptr,
+        std::size_t preferred_input = 0
     )
     {
         auto& state = worker.upstreams[index];
@@ -2206,12 +2218,25 @@ struct reverse_proxy::implementation
             {
                 req.observation->outcome.reused = pooled;
             }
-            auto sending =
-                transport->send(req, result, started, informational, parsed ? &parsed->head : nullptr, streaming);
+            auto sending = transport->send(
+                req,
+                result,
+                started,
+                informational,
+                parsed ? &parsed->head : nullptr,
+                streaming,
+                preferred_input
+            );
             try
             {
                 if (parsed && transport->plain)
                 {
+                    if (options.relay_threshold && req.method == "GET" && parsed->head.relay)
+                    {
+                        parsed->head.relay_threshold = options.relay_threshold;
+                        parsed->head.idle = options.stream_idle_timeout;
+                        parsed->head.lifetime = options.stream_timeout;
+                    }
                     parsed->head.compact_read = transport->compact_read;
                     co_await parsed->io.run(transport->plain->transport(), std::move(sending), expires);
                     transport->compact_read = parsed->head.compact_read;
@@ -3445,17 +3470,25 @@ struct reverse_proxy::implementation
         catch (const protocol_error& error)
         {
             self->failed(state, error);
+            if (parsed.head.relaying)
+            {
+                throw;
+            }
             result = text("Invalid upstream response\n", 502);
             co_return;
         }
         catch (const std::system_error& error)
         {
             parent.throw_if_cancelled();
-            if (error.code() == std::errc::operation_canceled)
+            if (error.code() == std::errc::operation_canceled || parsed.head.writing_downstream)
             {
                 throw;
             }
             self->failed(state, error);
+            if (parsed.head.relaying)
+            {
+                throw;
+            }
             result = transport_failure(error);
             co_return;
         }
@@ -3500,8 +3533,18 @@ struct reverse_proxy::implementation
         }
         streaming.receive = [&](const response& metadata, body_reader& body) { return duplex.receive(metadata, body); };
         streaming.informational = informational_handler(&writer);
-        auto sending =
-            exchange(result, worker, chosen, req, streaming.informational, nullptr, expires, &streaming, route);
+        auto sending = exchange(
+            result,
+            worker,
+            chosen,
+            req,
+            streaming.informational,
+            nullptr,
+            expires,
+            &streaming,
+            route,
+            stream_exchange::preferred_response_input(reader)
+        );
         auto bound = task_access::bind(std::move(sending), budget.stop.token());
         co_await std::move(bound);
         if (upload && !duplex.upload_complete)

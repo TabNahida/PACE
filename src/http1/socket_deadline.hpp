@@ -84,6 +84,17 @@ public:
     template <class T>
     operation<T> run(tcp::stream& socket, task<T> work, deadline expires = {})
     {
+        watch(socket, expires);
+        return operation<T>(*this, task_access::bind(std::move(work), {}).release());
+    }
+
+    // A relay alternates sockets inside one operation. Check the preceding phase before replacing its deadline.
+    void watch(tcp::stream& socket, deadline expires)
+    {
+        if (active_)
+        {
+            check();
+        }
         end_ = earlier(parent_.expires(), expires);
         check();
         if (end_.time() < armed_at_)
@@ -91,7 +102,6 @@ public:
             arm();
         }
         active_ = &socket;
-        return operation<T>(*this, task_access::bind(std::move(work), {}).release());
     }
 
 private:
