@@ -410,8 +410,11 @@ with the same managed fields can reuse their encoding while the encoder table st
 
 For streamed responses over cleartext HTTP/2 and TLS, the server borrows up to 64 KiB at a time from
 the pending `body_writer::write`. Keep the source alive and unchanged until that write returns.
-The engine copies the granted bytes into its own DATA frames before resuming the writer. CONNECT keeps
-its separate tunnel handling. The TLS server budgets each DATA frame against the remaining 64 KiB
+Plain TCP can send large DATA slices directly with their frame headers. If the socket accepts only part
+of a batch or would block, the server copies any borrowed frames it still needs before yielding.
+After a read would block, up to seven more bulk writes can proceed before another read. A stalled write
+triggers an input check before waiting. CONNECT keeps its separate tunnel handling.
+TLS queues owned DATA and budgets each frame against the remaining 64 KiB
 plaintext write, including queued control frames, gathered bodies and the next nine-byte frame header.
 Only the payload consumes flow-control credit.
 

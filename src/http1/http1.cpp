@@ -2380,6 +2380,7 @@ struct body_cursor
     const bool* announce = nullptr;
     bool eof = false, read_cancelled = false, close_delimited = false;
     bool probe_after_handoff = false;
+    bool reuse_window = false;
     header_map trailers{};
     std::exception_ptr failure{};
 
@@ -2495,7 +2496,16 @@ struct body_cursor
         std::string bytes;
         if (pending.empty())
         {
-            bytes.resize(wanted);
+            if (reuse_window && wanted == max_window)
+            {
+                // The previous chunk is no longer borrowed once the gateway resumes.
+                // A short read below publishes only the bytes actually received.
+                http::response_body_buffer::prepare_overwrite(bytes, wanted);
+            }
+            else
+            {
+                bytes.resize(wanted);
+            }
             if constexpr (std::is_same_v<Transport, tcp::stream>)
             {
                 if (probe_after_handoff && remaining < frame.length.value_or(0))
@@ -2575,8 +2585,8 @@ task<void> deliver_response(
     // subscription can already have been dropped while that handoff was pending.
     if constexpr (std::is_same_v<Transport, tcp::stream>)
     {
-        cursor.probe_after_handoff =
-            flow.preferred_input && frame.length && !frame.chunked && stream.context().backend() == io_backend::epoll;
+        cursor.reuse_window = flow.preferred_input && frame.length && !frame.chunked;
+        cursor.probe_after_handoff = cursor.reuse_window && stream.context().backend() == io_backend::epoll;
     }
     auto reader = http::detail::body_access::reader([&] { return cursor.read(); }, cursor.trailers);
     co_await flow.body.receive(result, reader);

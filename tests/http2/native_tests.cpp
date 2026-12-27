@@ -799,6 +799,60 @@ TEST_CASE("gathered HTTP/2 DATA survives stream retirement and short writes with
     }
 }
 
+TEST_CASE("HTTP/2 synchronous DATA owns the remaining frames before the producer resumes")
+{
+    for (const auto sent : {0U, 3U, 9U, 5000U, 16393U, 16395U, 18500U, 32786U})
+    {
+        server h2;
+        std::string body = std::string(16384, 'a') + std::string(16384, 'b');
+        std::string_view remaining;
+        h2.events.respond = [](auto& engine, std::int32_t id)
+        { engine.submit_response(id, {{":status", "200"}}, {.provided = true}); };
+        h2.events.body = [&](std::int32_t, std::span<std::uint8_t> buffer)
+        {
+            if (remaining.empty())
+            {
+                return wire::body_chunk{.status = wire::body_status::deferred};
+            }
+            const auto chunk = remaining.substr(0, buffer.size());
+            remaining.remove_prefix(chunk.size());
+            return wire::body_chunk{
+                .size = chunk.size(),
+                .status = remaining.empty() ? wire::body_status::end : wire::body_status::more,
+                .borrowed = chunk.data()
+            };
+        };
+        h2.receive(frame(wire::headers, 5, 1, get_block));
+        REQUIRE(!h2.send().empty());
+        remaining = body;
+        h2.engine.resume_data(1);
+        wire::output_batch batch;
+        batch.synchronous_write = true;
+        h2.engine.take_output(batch);
+        const auto expected = frame(wire::data, 0, 1, body.substr(0, 16384))
+                              + frame(wire::data, wire::flag_end_stream, 1, body.substr(16384));
+        REQUIRE(batch.size() == expected.size());
+        REQUIRE(batch.bodies.size() == 2);
+        CHECK(batch.bodies[0].bytes().data() == body.data());
+        CHECK(batch.bodies[1].bytes().data() == body.data() + 16384);
+        batch.finish_borrow(sent);
+        body.assign(body.size(), 'x');
+        for (const auto& part : batch.bodies)
+        {
+            CHECK(part.borrowed == nullptr);
+            CHECK(part.payload.empty() == (part.wire_end <= sent));
+        }
+        std::array<std::string_view, 4> parts;
+        const auto count = batch.buffers(sent, parts);
+        std::string retry;
+        for (const auto part : std::span(parts).first(count))
+        {
+            retry.append(part);
+        }
+        CHECK(retry == expected.substr(sent));
+    }
+}
+
 TEST_CASE("gathered DATA counts toward the HTTP/2 output limit before another frame is admitted")
 {
     limits bounds;

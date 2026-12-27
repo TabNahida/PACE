@@ -138,7 +138,8 @@ enum class body_status : std::uint8_t
     trailers
 };
 
-// What provide() wrote to the front of the engine's buffer, or a slice valid through synchronous DATA framing.
+// What provide() wrote to the front of the engine's buffer, or a slice valid through synchronous DATA framing
+// and (when enabled by the TCP driver) the initial nonblocking write in the same turn.
 struct body_chunk
 {
     std::size_t size = 0;
@@ -257,10 +258,15 @@ struct output_batch
         std::size_t wire_end = 0;
         std::string payload;
         std::shared_ptr<const std::string> owner{};
+        const char* borrowed = nullptr;
         std::size_t begin = 0, length = 0;
 
         std::string_view bytes() const
         {
+            if (borrowed)
+            {
+                return {borrowed, length};
+            }
             return owner ? std::string_view(*owner).substr(begin, length) : std::string_view(payload);
         }
     };
@@ -271,6 +277,24 @@ struct output_batch
     std::size_t retained_capacity = 0;
     // Only the gathered TLS server writer splits its output at write_budget.
     bool fit_data_to_write = false;
+    bool synchronous_write = false;
+
+    // Before yielding, own any borrowed frames still needed for a retry. Keep the
+    // original wire offsets, including when a short write stopped inside a frame.
+    void finish_borrow(std::size_t sent)
+    {
+        for (auto& part : bodies)
+        {
+            if (part.borrowed)
+            {
+                if (part.wire_end > sent)
+                {
+                    part.payload.assign(part.borrowed, part.length);
+                }
+                part.borrowed = nullptr;
+            }
+        }
+    }
 
     std::size_t size() const noexcept
     {
@@ -825,13 +849,36 @@ struct engine_state
         return waiting == streams.end() ? chosen : waiting;
     }
 
-    bool gather_data(output_batch& batch, stream& item, std::uint8_t flags, std::int32_t id, std::string_view payload)
+    bool gather_data(
+        output_batch& batch,
+        stream& item,
+        std::uint8_t flags,
+        std::int32_t id,
+        std::string_view payload,
+        bool borrow
+    )
     {
-        const auto& owner = item.split_body ? *item.split_body : item.outgoing;
-        if (owner.empty() || payload.empty())
+        const auto available = bounds.max_queued_output_bytes - queued.size() - gathered_bytes;
+        if (payload.empty() || frame_header_size + payload.size() > available)
         {
             return false;
         }
+        const auto append = [&]() -> output_batch::body&
+        {
+            write_frame_header(queued, data, flags, id, payload.size());
+            gathered_bytes += payload.size();
+            auto& part = batch.bodies.emplace_back();
+            part.header_end = queued.size();
+            part.wire_end = queued.size() + gathered_bytes;
+            part.length = payload.size();
+            return part;
+        };
+        if (borrow)
+        {
+            append().borrowed = payload.data();
+            return true;
+        }
+        const auto& owner = item.split_body ? *item.split_body : item.outgoing;
         // Only stream-owned bytes can outlive the body source. The remaining view is always a suffix.
         const auto remaining = item.body.buffered.size();
         if (remaining > owner.size() || payload.size() > owner.size() - remaining)
@@ -839,19 +886,13 @@ struct engine_state
             return false;
         }
         const auto begin = owner.size() - remaining - payload.size();
-        const auto available = bounds.max_queued_output_bytes - queued.size() - gathered_bytes;
         const auto retention_limit = std::min(batch_size, bounds.max_queued_output_bytes);
-        if (owner.data() + begin != payload.data() || frame_header_size + payload.size() > available
-            || owner.capacity() > retention_limit - batch.retained_capacity)
+        if (owner.data() + begin != payload.data() || owner.capacity() > retention_limit - batch.retained_capacity)
         {
             return false;
         }
         batch.retained_capacity += owner.capacity();
-        write_frame_header(queued, data, flags, id, payload.size());
-        gathered_bytes += payload.size();
-        auto& part = batch.bodies.emplace_back();
-        part.header_end = queued.size();
-        part.wire_end = queued.size() + gathered_bytes;
+        auto& part = append();
         if (!item.split_body && payload.size() == owner.size())
         {
             part.payload = std::move(item.outgoing);
@@ -866,7 +907,6 @@ struct engine_state
             }
             part.owner = item.split_body;
             part.begin = begin;
-            part.length = payload.size();
         }
         return true;
     }
@@ -1821,6 +1861,7 @@ private:
         }
         auto status = body_status::more;
         const bool buffered = !item.body.buffered.empty();
+        bool borrow = false;
         std::string_view payload;
         if (buffered)
         {
@@ -1849,7 +1890,8 @@ private:
                 return;
             }
             status = chunk.status;
-            // Streamed slices always enter the owned frame queue below. Only buffered bodies may outlive this call.
+            // Keep small fragments inline to limit the number of scatter/gather entries.
+            borrow = chunk.borrowed && batch && batch->synchronous_write && chunk.size >= default_frame_size / 2;
             payload = {chunk.borrowed ? chunk.borrowed : reinterpret_cast<const char*>(body_buffer.data()), chunk.size};
         }
         const auto count = static_cast<std::int64_t>(payload.size());
@@ -1858,7 +1900,7 @@ private:
         if (count != 0 || end)
         {
             const auto flags_out = end ? flag_end_stream : flag_none;
-            if (!batch || !buffered || !gather_data(*batch, item, flags_out, id, payload))
+            if (!batch || (!buffered && !borrow) || !gather_data(*batch, item, flags_out, id, payload, borrow))
             {
                 send_frame(data, flags_out, id, payload);
             }

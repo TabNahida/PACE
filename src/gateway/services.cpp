@@ -2853,7 +2853,7 @@ struct reverse_proxy::implementation
             return fields;
         }
 
-        task<void> receive(response metadata, body_reader& body)
+        task<void> receive(response metadata, body_reader& body, std::size_t preferred_input = 0)
         {
             const auto declared = content_length(metadata.header("Content-Length"));
             std::optional<std::size_t> length;
@@ -2897,6 +2897,12 @@ struct reverse_proxy::implementation
                     fill->append(chunk);
                 }
                 co_await output.write(chunk);
+                // The writer has finished borrowing the chunk. Return only storage
+                // large enough to cover the next full HTTP/2 gateway read.
+                if (preferred_input && chunk.capacity() >= preferred_input)
+                {
+                    http::response_body_buffer::release(chunk);
+                }
                 budget.progress();
             }
             auto fields = body.trailers();
@@ -3541,7 +3547,9 @@ struct reverse_proxy::implementation
                 streaming.trailers = [&] { return duplex.trailers(); };
             }
         }
-        streaming.receive = [&](const response& metadata, body_reader& body) { return duplex.receive(metadata, body); };
+        const auto preferred_input = stream_exchange::preferred_response_input(reader);
+        streaming.receive = [&](const response& metadata, body_reader& body)
+        { return duplex.receive(metadata, body, preferred_input); };
         streaming.informational = informational_handler(&writer);
         auto sending = exchange(
             result,
@@ -3553,7 +3561,7 @@ struct reverse_proxy::implementation
             expires,
             &streaming,
             route,
-            stream_exchange::preferred_response_input(reader)
+            preferred_input
         );
         auto bound = task_access::bind(std::move(sending), budget.stop.token());
         co_await std::move(bound);

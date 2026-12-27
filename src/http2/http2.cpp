@@ -49,6 +49,7 @@ public:
         : stream_(stream)
         , share_input_(pace::detail::limits_for(stream.context().profile()).share_http2_read_buffer)
     {
+        output.synchronous_write = true;
     }
 
     native_socket_type native_handle() const noexcept
@@ -965,7 +966,7 @@ struct session
             state.flow = dispatch->select(state.request, bounds.max_streamed_body_bytes, bounds.max_body_bytes);
             if (state.flow && dispatch->connection && state.request.method != "CONNECT")
             {
-                // Both TCP and TLS copy streamed DATA into the owned frame queue before the writer resumes.
+                // TCP sends synchronously or retains the unsent frames. TLS queues owned bytes.
                 // CONNECT keeps its separate tunnel lifetime and smaller handoffs.
                 state.flow->borrow_output = true;
                 state.flow->preferred_input = wire::preferred_payload;
@@ -1229,7 +1230,7 @@ struct session
             {
                 flow.release_output();
             }
-            // release_output schedules the writer on this owner. The engine copies the slice before yielding.
+            // release_output schedules the writer on this owner. Its slice stays valid until the pump yields.
             return {.size = count, .borrowed = flow.borrow_output ? source : nullptr};
         }
         const auto count = std::min(buffer.size(), state.outgoing.size() - state.offset);
@@ -1651,6 +1652,13 @@ struct pump
         if (offset < output.size() && driver.write_allowed())
         {
             const auto count = driver.write(offset);
+            if constexpr (std::same_as<Driver, tcp_driver>)
+            {
+                if (!offset)
+                {
+                    output.finish_borrow(count);
+                }
+            }
             offset += count;
             written += count;
             progress = count != 0;

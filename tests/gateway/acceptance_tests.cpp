@@ -394,7 +394,8 @@ TEST_CASE("HTTP/2 proxy resumes short HTTP/1 reads without blocking sibling stre
             tcp::listener origin(io, {"127.0.0.1", 0}), edge(io, {"127.0.0.1", 0});
             h::router upstream, gateway;
             channel<bool> resume_origin(io, 1), first_read(io, 1), release_reader(io, 1);
-            const std::string tail(196613, 't');
+            // Distinct stretches expose stale bytes after a reused window and a short final read.
+            const auto tail = std::string(65537, 'a') + std::string(65537, 'b') + std::string(65539, 'c');
             upstream.get(
                 "/slow",
                 [&](h::request, h::body_reader&, h::body_writer& out) -> task<void>
@@ -406,6 +407,8 @@ TEST_CASE("HTTP/2 proxy resumes short HTTP/1 reads without blocking sibling stre
                 }
             );
             upstream.get("/", [] { return h::text("ready"); });
+            const std::string sibling(262151, 's');
+            upstream.get("/bulk", [&] { return h::text(sibling); });
             gateway.mount("/", g::reverse_proxy("/", {origin_url("http", origin.local_endpoint().port)}));
             co_await with_task_group(
                 {.deadline = deadline::after(10s)},
@@ -441,7 +444,7 @@ TEST_CASE("HTTP/2 proxy resumes short HTTP/1 reads without blocking sibling stre
                     (void)co_await first_read.receive();
                     require((co_await client.request(get())).body == "ready", "pending origin read blocked sibling");
                     (void)resume_origin.try_send(true);
-                    require((co_await client.request(get())).body == "ready", "backpressure blocked sibling");
+                    require((co_await client.request(get("/bulk"))).body == sibling, "backpressure corrupted sibling");
                     (void)release_reader.try_send(true);
                     (void)co_await std::move(pending);
                     require(received == "abc" + tail, "body changed across handoffs");
