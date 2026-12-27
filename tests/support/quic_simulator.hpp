@@ -80,6 +80,9 @@ struct link
     bool bleach_ecn{}, congestion{};
     // Drops the datagrams for which it returns true, after the losses above.
     std::function<bool(const datagram&)> drop;
+    // Optional FIFO serialization on a directional link, before propagation delay.
+    std::uint64_t bytes_per_second{};
+    stamp available{};
 };
 
 class quic_network;
@@ -441,6 +444,13 @@ private:
         for (int i = 0; i < copies; ++i)
         {
             auto delay = path.delay;
+            if (path.bytes_per_second)
+            {
+                path.available =
+                    std::max(now_, path.available)
+                    + microseconds((d.bytes.size() * 1'000'000 + path.bytes_per_second - 1) / path.bytes_per_second);
+                delay += std::chrono::duration_cast<microseconds>(path.available - now_);
+            }
             if (path.jitter.count() > 0)
             {
                 delay += microseconds(std::uniform_int_distribution<std::int64_t>(0, path.jitter.count())(random_));

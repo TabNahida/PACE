@@ -1404,6 +1404,11 @@ Each event passes a `cc::sample`; `cc::clock` is `std::chrono::steady_clock`.
 Every event sets `now`, `sent`, `bytes` and `in_flight`; the other fields keep their defaults outside
 acknowledgments.
 
+When a path has no bytes in flight, the next send starts a fresh delivery interval for the whole flight.
+This keeps idle time out of rate samples after a direction change. A packet that bundles all queued frames
+counts as application-limited. In startup, BBRv1 only tests for a bandwidth plateau on a new round that
+is not application-limited and has at least 4,800 bytes in flight before acknowledgment or delivered since send.
+
 PACE provides `cc::cubic` (RFC 9438), `cc::new_reno` (RFC 9002 section 7) and `cc::bbr_v1` (BBR version 1).
 `cc::select<Algorithms...>` holds one of its algorithms, the first by default, and forwards every hook to it.
 `use<Algorithm>(args...)` replaces the current algorithm with a new one built from `args` and returns it.

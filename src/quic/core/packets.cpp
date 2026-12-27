@@ -565,15 +565,24 @@ bool connection_state::send_packet(
         {
             part->latest_packet = pn;
         }
+        // The entire first flight shares a new delivery epoch. Otherwise only its
+        // first packet excludes the time spent idle before a direction change.
+        if (!r.flight)
+        {
+            r.last_delivery = r.last_delivery_sent = now;
+        }
+        // flush removes the frames only after send_packet returns. A whole bundle
+        // can drain the queue in one packet, even with many streams ready.
+        const bool limited = space(level).pending.size() <= std::max<std::size_t>(1, content->parts.size());
         auto& inserted = s.sent[pn];
         inserted = sent_packet{
             std::move(content),
             now,
             size,
             r.delivered,
-            r.flight ? r.last_delivery : now,
-            r.flight ? r.last_delivery_sent : now,
-            space(level).pending.size() <= 1,
+            r.last_delivery,
+            r.last_delivery_sent,
+            limited,
             sent_phase,
             tracing ? level : kind::initial,
             on_candidate || r.minimum == micros::max() ? 0 : r.history.sent(now),

@@ -111,7 +111,14 @@ double bbr_v1::gain() const
 
 std::uint64_t bbr_v1::pacing_rate() const
 {
-    const auto rate = *std::max_element(bandwidth_.begin(), bandwidth_.end());
+    auto rate = *std::max_element(bandwidth_.begin(), bandwidth_.end());
+    if (mode_ == mode::startup)
+    {
+        // Sparse control traffic must not pace the next flight below the initial
+        // window per RTT. The actual congestion window still bounds that flight.
+        const auto initial = std::min<std::uint64_t>(window_, 12000);
+        rate = std::max(rate, initial * 1'000'000 / static_cast<std::uint64_t>(min_rtt_.count()));
+    }
     return static_cast<std::uint64_t>(gain() * static_cast<double>(rate ? rate : 36036));
 }
 
@@ -162,7 +169,10 @@ void bbr_v1::on_ack(const sample& e)
     }
     const auto bdp =
         static_cast<std::uint64_t>(static_cast<double>(rate) * std::chrono::duration<double>(min_rtt_).count());
-    if (mode_ == mode::startup && new_round && !e.application_limited)
+    // Several small packets can be queued even when the application has not
+    // offered enough data to probe a minimum window. Still learn their rates.
+    const bool probing = e.in_flight + e.bytes >= 4800 || e.delivered - e.delivered_at_send >= 4800;
+    if (mode_ == mode::startup && new_round && !e.application_limited && probing)
     {
         if (static_cast<double>(rate) >= 1.25 * static_cast<double>(full_bandwidth_))
         {

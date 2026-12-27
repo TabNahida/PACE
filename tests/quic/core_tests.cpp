@@ -153,6 +153,95 @@ std::vector<std::pair<std::string, std::int64_t>> trace(const quic_network& net)
 }
 } // namespace
 
+namespace
+{
+struct observed_bbr : quic::cc::bbr_v1
+{
+    std::vector<quic::cc::sample> samples;
+
+    void on_ack(const quic::cc::sample& event)
+    {
+        samples.push_back(event);
+        bbr_v1::on_ack(event);
+    }
+};
+
+struct bbr_policies : quic::default_policies
+{
+    using congestion_control = observed_bbr;
+};
+} // namespace
+
+TEST_CASE("BBRv1 starts a bulk upload after small bundled requests and a download on the same path")
+{
+    quic_node::options options;
+    options.make_path = quic::detail::engine_access::factory<bbr_policies>().path;
+    quic::transport_options limits;
+    limits.initial_max_stream_data = 1024 * 1024;
+    pair test(1, limits, limits, options, options);
+    for (auto* path :
+         {&test.net.between(client_address, server_address), &test.net.between(server_address, client_address)})
+    {
+        path->delay = 80ms;
+        path->bytes_per_second = 12'500'000;
+    }
+    REQUIRE(test.handshake());
+    test.net.run_for(500ms);
+    auto& client = *static_cast<observed_bbr*>(test.client->controller_for(0).controller);
+    const auto exchange = [&](const auto& sender, const auto& receiver, std::size_t size)
+    {
+        const auto data = pattern(size, 7);
+        std::vector<std::shared_ptr<core::stream_state>> outgoing, incoming;
+        std::map<std::uint64_t, buffer> received;
+        for (unsigned i = 0; i < 8; ++i)
+        {
+            auto out = open_stream(sender, quic::stream_type::unidirectional);
+            REQUIRE(out);
+            REQUIRE(write_some(*out, data, 0) == size);
+            outgoing.push_back(std::move(out));
+        }
+        REQUIRE(test.net.run_until(
+            [&]
+            {
+                while (auto in = accept_stream(receiver))
+                {
+                    incoming.push_back(std::move(in));
+                }
+                unsigned complete = 0;
+                for (const auto& in : incoming)
+                {
+                    complete += read_all(*in, received[in->data->id]);
+                }
+                return complete == 8;
+            },
+            5s
+        ));
+        for (const auto& [id, bytes] : received)
+        {
+            CHECK(bytes == data);
+        }
+        REQUIRE(test.net.run_until([&] { return sender->in_flight() == 0; }, 1s));
+    };
+    client.samples.clear();
+    for (unsigned round = 0; round < 6; ++round)
+    {
+        exchange(test.client, test.server, 8);
+    }
+    REQUIRE_FALSE(client.samples.empty());
+    CHECK(std::ranges::all_of(client.samples, &quic::cc::sample::application_limited));
+    CHECK(client.state_name(test.net.now()) == "startup");
+    exchange(test.server, test.client, 256 * 1024);
+    test.net.run_for(2s);
+    CHECK(client.state_name(test.net.now()) == "startup");
+    client.samples.clear();
+    exchange(test.client, test.server, 256 * 1024);
+    REQUIRE(client.samples.size() >= 8);
+    // Even the later packets of the first flight must exclude the idle two seconds.
+    CHECK(client.samples[7].delivery_rate > 40'000);
+    CHECK(client.pacing_rate() > 1'000'000);
+    CHECK(test.net.dropped == 0);
+}
+
 TEST_CASE("the QUIC core completes a handshake over a simulated network in virtual time")
 {
     pair test;

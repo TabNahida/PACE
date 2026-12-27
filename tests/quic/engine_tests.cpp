@@ -872,6 +872,38 @@ TEST_CASE("native congestion controllers consume RTT, delivery and congestion fe
     CHECK(bbr.congestion_window() >= 12000);
 }
 
+TEST_CASE("BBRv1 ignores thin rounds but detects a sustained low-rate plateau")
+{
+    using namespace std::chrono_literals;
+    quic::cc::bbr_v1 bbr;
+    quic::cc::sample e{};
+    e.latest_rtt = 160ms;
+    const auto round = [&](std::uint64_t size, std::uint64_t flight)
+    {
+        e.sent = e.now;
+        e.now += e.latest_rtt;
+        e.bytes = size;
+        e.in_flight = flight - size;
+        e.delivery_rate = flight * 1000 / 160;
+        e.delivered_at_send = e.delivered;
+        e.delivered += size;
+        bbr.on_ack(e);
+    };
+    // A previous high rate does not make subsequent tiny flights meaningful.
+    round(1200, 6000);
+    for (unsigned i = 0; i < 5; ++i)
+    {
+        round(100, 200);
+    }
+    CHECK(bbr.state_name(e.now) == "startup");
+    CHECK(bbr.pacing_rate() >= 12000 * 1000 / 160);
+    for (unsigned i = 0; i < 3; ++i)
+    {
+        round(1200, 6000);
+    }
+    CHECK(bbr.state_name(e.now) == "probe_bw");
+}
+
 TEST_CASE("BBRv1 keeps a persistent-congestion collapse through probe_rtt")
 {
     using namespace std::chrono_literals;
