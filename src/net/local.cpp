@@ -2,6 +2,8 @@
 #include "net/adopt_socket.hpp"
 #include "net/socket_result.hpp"
 
+#include <limits>
+
 #if !defined(_WIN32)
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -80,7 +82,8 @@ credentials stream::peer_credentials() const
     {
         net::throw_socket_error("SO_PEERCRED");
     }
-    if (size != sizeof(peer) || peer.uid == static_cast<uid_t>(-1) || peer.gid == static_cast<gid_t>(-1))
+    if (size != sizeof(peer) || peer.uid == std::numeric_limits<uid_t>::max()
+        || peer.gid == std::numeric_limits<gid_t>::max())
     {
         throw std::system_error(std::make_error_code(std::errc::no_message_available), "SO_PEERCRED");
     }
