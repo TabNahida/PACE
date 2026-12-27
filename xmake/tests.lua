@@ -104,6 +104,9 @@ if has_config("tests") then
             if name == "structured" then
                 add_files(path.join(pace_root, "tests/runtime/sync_tests.cpp"))
             end
+            if name == "network" then
+                add_files(path.join(pace_root, "tests/net/address_tests.cpp"), path.join(pace_root, "tests/net/local_tests.cpp"))
+            end
             if name == "http_services" then
                 add_files(path.join(pace_root, "tests/gateway/routed_proxy_tests.cpp"))
                 add_files(path.join(pace_root, "tests/gateway/edge_tests.cpp"), path.join(pace_root, "tests/gateway/acceptance_tests.cpp"))

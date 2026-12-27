@@ -353,6 +353,86 @@ pace::task<void> verify_routing_options(pace::io_context& io)
         co_await receiver.receive_from(byte, info);
         require(info.interface_index != 0, "loopback interface from packet information");
         options.interface_index = info.interface_index;
+        for (unsigned index : {info.interface_index, 0U})
+        {
+            const auto check_interface = [&](pace::native_socket_type fd, bool ipv6)
+            {
+#if defined(IP_BOUND_IF)
+                const int option = ipv6 ? IPV6_BOUND_IF : IP_BOUND_IF;
+#else
+                const int option = ipv6 ? IPV6_UNICAST_IF : IP_UNICAST_IF;
+#endif
+                require(
+                    unsigned(read_socket_option(fd, ipv6 ? IPPROTO_IPV6 : IPPROTO_IP, option)) == index,
+                    "UDP outgoing interface"
+                );
+            };
+            pace::udp::socket single(io, {address, 0}, {.socket = {.interface_index = index}});
+            check_interface(single.native_handle(), v6);
+            pace::udp::socket dual(io, pace::address_family::ipv6);
+            const pace::udp::bind_options binding{.ipv6_only = false, .socket = {.interface_index = index}};
+#if !defined(SO_BINDTODEVICE)
+            // Some kernels reject even a zero IPv4 index on an IPv6 descriptor. Require the exact error
+            // and a closed socket when a native probe establishes that the second option cannot be set.
+            pace::udp::socket native(io, pace::address_family::ipv6);
+            const auto set = [&](int level, int option, unsigned value)
+            {
+                return ::setsockopt(
+                    native.native_handle(),
+                    level,
+                    option,
+                    reinterpret_cast<const char*>(&value),
+                    sizeof(value)
+                );
+            };
+            require(set(IPPROTO_IPV6, IPV6_V6ONLY, 0) == 0, "native dual-stack mode");
+#if defined(IP_BOUND_IF)
+            require(set(IPPROTO_IPV6, IPV6_BOUND_IF, index) == 0, "native IPv6 bound interface");
+            if (set(IPPROTO_IP, IP_BOUND_IF, index) != 0)
+            {
+                const std::error_code expected(errno, std::generic_category());
+#else
+            require(set(IPPROTO_IPV6, IPV6_UNICAST_IF, index) == 0, "native IPv6 unicast interface");
+            if (set(IPPROTO_IP, IP_UNICAST_IF, htonl(index)) != 0)
+            {
+                const std::error_code expected(WSAGetLastError(), std::system_category());
+#endif
+                bool reported = false;
+                try
+                {
+                    dual.bind({"::", 0}, binding);
+                }
+                catch (const std::system_error& error)
+                {
+                    reported = error.code() == expected;
+                }
+                require(reported && !dual.is_open(), "partial dual-stack binding must fail closed");
+                continue;
+            }
+#endif
+            dual.bind({"::", 0}, binding);
+            check_interface(dual.native_handle(), true);
+#if defined(__APPLE__) && defined(SO_BINDTODEVICE)
+            // Darwin rejects getsockopt(IP_BOUND_IF) on AF_INET6 even with IPV6_V6ONLY off.
+            char device[IF_NAMESIZE]{};
+            socklen_t length = sizeof(device);
+            require(
+                ::getsockopt(dual.native_handle(), SOL_SOCKET, SO_BINDTODEVICE, device, &length) == 0,
+                "read dual-stack device"
+            );
+            require(index ? ::if_nametoindex(device) == index : !device[0], "dual-stack device");
+#else
+            check_interface(dual.native_handle(), false);
+#endif
+            co_await dual.send_to(pace::as_bytes("d"), receiver.local_endpoint());
+            auto packet = co_await receiver.receive_from(byte);
+            require(
+                packet.size == 1 && packet.sender.port == dual.local_endpoint().port,
+                "dual-stack UDP interface send"
+            );
+            co_await receiver.send_to(byte, packet.sender);
+            require((co_await dual.receive_from(byte)).size == 1, "dual-stack UDP interface reply");
+        }
 #endif
         const auto verify = [&](pace::native_socket_type fd)
         {

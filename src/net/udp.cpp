@@ -317,6 +317,22 @@ void socket::bind(endpoint local, bind_options options)
     }
     net::reject_tcp_only_options(options.socket);
     net::apply_ip_options(fd_, family_, options.socket);
+#if !defined(SO_BINDTODEVICE)
+    // Apple and Winsock select the outgoing interface separately for mapped IPv4 traffic.
+    if (!options.ipv6_only && options.socket.interface_index)
+    {
+        try
+        {
+            net::bind_interface(fd_, address_family::ipv4, *options.socket.interface_index);
+        }
+        catch (...)
+        {
+            // Never return a usable dual-stack socket with only one family pinned.
+            close();
+            throw;
+        }
+    }
+#endif
     const auto policy = options.socket.dont_fragment ? options.socket.dont_fragment : dont_fragment_;
     if (policy)
     {

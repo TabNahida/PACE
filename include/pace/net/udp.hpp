@@ -154,6 +154,8 @@ public:
     socket& operator=(const socket&) = delete;
 
     /// Binds an idle socket (std::logic_error while an operation is outstanding). Synchronous; may run before run().
+    /// Dual-stack interface_index applies to both families, including zero. Failure applying the second
+    /// binding closes the socket and propagates the system error.
     void bind(endpoint local, bind_options options = {});
     /// The bound address and port. Throws std::system_error.
     [[nodiscard]] endpoint local_endpoint() const;

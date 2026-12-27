@@ -38,6 +38,25 @@ using ::pace::relay_result;
 using ::pace::socket_options;
 } // namespace pace
 
+export namespace pace::net
+{
+using ::pace::net::host_port;
+using ::pace::net::ip_address;
+using ::pace::net::ip_prefix;
+using ::pace::net::port_policy;
+} // namespace pace::net
+
+export namespace pace::local
+{
+using ::pace::local::connect;
+using ::pace::local::credentials;
+using ::pace::local::listen;
+using ::pace::local::listener;
+using ::pace::local::peer_credentials_supported;
+using ::pace::local::stream;
+using ::pace::local::supported;
+} // namespace pace::local
+
 export namespace pace::tcp
 {
 using ::pace::tcp::async_exchange;

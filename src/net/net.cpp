@@ -1326,7 +1326,8 @@ task<result_access::value<with_result, stream>> listener::accept_impl()
                 .context = *context_,
                 .fd = fd_,
                 .opcode = socket_opcode::accept,
-                .flags = net::native_address_family(family_)
+                // Only Winsock needs an IP family to create the accepted socket.
+                .flags = family_ == address_family::unspecified ? AF_UNSPEC : net::native_address_family(family_)
             };
             completion = co_await operation;
             if (!completion.supported && operation.multishot_accept)

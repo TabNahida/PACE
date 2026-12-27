@@ -24,6 +24,12 @@
 #include <utility>
 #include <vector>
 
+namespace pace::local
+{
+class stream;
+class listener;
+} // namespace pace::local
+
 namespace pace::proxy
 {
 class stream;
@@ -211,6 +217,7 @@ private:
     friend class listener;
     friend struct accepted_socket;
     friend struct idle_probe;
+    friend class pace::local::stream;
     friend class pace::tls::stream;
     friend class pace::proxy::stream;
     friend struct detail::proxy_policy;
@@ -308,6 +315,7 @@ public:
 private:
     template <bool with_result>
     task<result_access::value<with_result, stream>> accept_impl();
+    friend class pace::local::listener;
     listener(io_context& context, native_socket_type fd, address_family family) noexcept;
     io_context* context_;
     native_socket_type fd_ = invalid_socket;

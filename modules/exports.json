@@ -321,6 +321,50 @@
           "requires": null
         },
         {
+          "name": "pace::net::host_port",
+          "requires": null
+        },
+        {
+          "name": "pace::net::ip_address",
+          "requires": null
+        },
+        {
+          "name": "pace::net::ip_prefix",
+          "requires": null
+        },
+        {
+          "name": "pace::net::port_policy",
+          "requires": null
+        },
+        {
+          "name": "pace::local::connect",
+          "requires": null
+        },
+        {
+          "name": "pace::local::credentials",
+          "requires": null
+        },
+        {
+          "name": "pace::local::listen",
+          "requires": null
+        },
+        {
+          "name": "pace::local::listener",
+          "requires": null
+        },
+        {
+          "name": "pace::local::peer_credentials_supported",
+          "requires": null
+        },
+        {
+          "name": "pace::local::stream",
+          "requires": null
+        },
+        {
+          "name": "pace::local::supported",
+          "requires": null
+        },
+        {
           "name": "pace::tcp::async_exchange",
           "requires": null
         },

@@ -15,6 +15,8 @@ TCP, TLS and QUIC streams share, generic helpers for any byte stream, and zero-c
 
 | Header | Contents | Page |
 |:--|:--|:--|
+| `<pace/net/address.hpp>` | `pace::net` numeric addresses, prefixes and host/port pairs | this page |
+| `<pace/net/local.hpp>` | `pace::local` local byte streams and peer identity | this page |
 | `<pace/net/ip.hpp>` | `pace::address_family` | this page |
 | `<pace/net/buffer.hpp>` | `pace::as_bytes`, `pace::as_writable_bytes`, `pace::as_string_view` | this page |
 | `<pace/net/stream_io.hpp>` | `pace::byte_stream`; `pace::write`, `pace::read_exact` for byte streams | this page |
@@ -207,6 +209,54 @@ The address family of a TCP or UDP endpoint or socket.
 
 An explicit family that does not match the address throws `std::invalid_argument`. `local_endpoint()`,
 `remote_endpoint()` and received datagram senders always report the concrete family of the native socket address.
+
+### Dual-stack UDP interface binding
+
+With `ipv6_only = false`, `interface_index` covers IPv6 and mapped IPv4. An explicit zero clears both.
+Platforms with `SO_BINDTODEVICE` bind the device once. Platforms with separate options set IPv6 first,
+then IPv4. Windows takes the IPv4 index in network byte order. Missing build-time support reports
+`operation_not_supported`. Kernel errors propagate unchanged. Failure of the second operation closes the
+socket, including on a reset to zero. Omitting the index leaves the OS defaults alone.
+
+### Addresses, hosts and prefixes
+
+These types need only net. Invalid text returns `std::nullopt`. No lookup occurs.
+`ip_address` accepts numeric addresses without brackets or zone suffixes. Its `bytes()` view borrows
+network-order bytes from the address. Mapped addresses remain IPv6 until you call `unmapped()`.
+`ip_prefix` preserves host bits. Its `contains()` compares binary addresses of the same family.
+CONNECT-IP still rejects nonzero host bits in network prefixes. `host_port` accepts an ASCII hostname,
+IPv4 or bracketed IPv6 with a decimal port from 1 to 65535 by default. Listeners can explicitly allow zero.
+The host field excludes IPv6 brackets and `to_string()` restores them.
+
+```cpp
+auto endpoint = pace::net::host_port::parse("[::1]:0", pace::net::port_policy::allow_zero);
+auto prefix = pace::net::ip_prefix::parse("192.0.2.37/24").value();
+auto peer = pace::net::ip_address::parse("::ffff:192.0.2.1").value();
+bool matches = prefix.contains(peer.unmapped());
+auto network = prefix.network().to_string(); // "192.0.2.0"
+```
+
+### Local byte streams
+
+`local::supported()` reports support for filesystem Unix domain sockets. Choose an unused absolute path
+in a directory writable only by trusted processes. `listen` never replaces existing entries. Close and
+destruction attempt to unlink only a socket with the original device and inode. Checking and unlinking
+take separate system calls. The application controls directory permissions and may need to remove a
+stale entry after a crash.
+
+```cpp
+auto server = pace::local::listen("/run/myservice/control.sock");
+auto client = co_await server.accept();
+auto identity = client.peer_credentials();
+```
+
+Clients use `co_await pace::local::connect(path)`. A listener allows one pending `accept()`. Closing it
+cancels that wait and leaves accepted streams open. `local::stream` satisfies `byte_stream` and supports
+`with_deadline` and `with_cancellation`. Keep the object alive until cancellation completes.
+`peer_credentials_supported()` reports support for connection-time UID and GID via `SO_PEERCRED` on Linux
+or `getpeereid` on macOS and FreeBSD. A failed query throws `std::system_error`. Reject unverifiable peers
+when identity is required. Windows reports both capabilities as false and operations fail with
+`operation_not_supported`. Applications handle authorization, framing and update protocols.
 
 ### `byte_stream`
 

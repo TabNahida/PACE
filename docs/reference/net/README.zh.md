@@ -1,4 +1,4 @@
-<!-- source-hash: d0bf97f408e4 -->
+<!-- source-hash: 659783529028 -->
 # 网络（`pace/net.hpp`）
 
 [English](README.md) · [参考手册](../README.zh.md)
@@ -16,6 +16,8 @@ net 模块在 PACE 反应器之上提供非阻塞的 TCP 与 UDP 套接字、TCP
 
 | 头文件 | 内容 | 页面 |
 |:--|:--|:--|
+| `<pace/net/address.hpp>` | `pace::net` 的 IP 地址、前缀、主机与端口 | 本页 |
+| `<pace/net/local.hpp>` | `pace::local` 的本地字节流和对端身份 | 本页 |
 | `<pace/net/ip.hpp>` | `pace::address_family` | 本页 |
 | `<pace/net/buffer.hpp>` | `pace::as_bytes`、`pace::as_writable_bytes`、`pace::as_string_view` | 本页 |
 | `<pace/net/stream_io.hpp>` | `pace::byte_stream`；面向字节流的 `pace::write`、`pace::read_exact` | 本页 |
@@ -199,6 +201,49 @@ TCP、UDP 端点或套接字的地址族。
 
 显式指定的地址族与地址不符时抛出 `std::invalid_argument`。`local_endpoint()`、`remote_endpoint()` 和收到的数据报
 发送方总是报告原生套接字地址的具体地址族。
+
+### 双栈 UDP 的接口绑定
+
+`ipv6_only = false` 时，`interface_index` 同时约束 IPv6 与映射的 IPv4，显式传零会清除两者的绑定。
+提供 `SO_BINDTODEVICE` 的系统只绑定一次设备。按协议族设置的平台先绑定 IPv6，再设置 IPv4。
+Windows 的 IPv4 索引按网络字节序传递。编译时缺少所需选项会报 `operation_not_supported`，
+内核拒绝时保留原生错误。第二步失败时关闭套接字，包括清零失败。未设置索引时保持系统默认行为。
+
+### 地址、主机与前缀
+
+以下类型仅依赖 net。解析无效文本返回 `std::nullopt`，不执行 DNS 查询。
+`ip_address` 接受无方括号和区域后缀的数字地址，`bytes()` 借用该对象内的网络字节序数据。
+IPv4 映射地址保留 IPv6 身份，调用 `unmapped()` 可显式转换。
+`ip_prefix` 保留主机位，`contains()` 按同族二进制地址比较。CONNECT-IP 仍拒绝带非零主机位的网络前缀。
+`host_port` 接受 ASCII 主机名、IPv4 或带方括号的 IPv6 和十进制端口，默认允许 1 到 65535。
+监听时可显式允许端口零。IPv6 主机字段不含方括号，`to_string()` 会补回方括号。
+
+```cpp
+auto endpoint = pace::net::host_port::parse("[::1]:0", pace::net::port_policy::allow_zero);
+auto prefix = pace::net::ip_prefix::parse("192.0.2.37/24").value();
+auto peer = pace::net::ip_address::parse("::ffff:192.0.2.1").value();
+bool matches = prefix.contains(peer.unmapped());
+auto network = prefix.network().to_string(); // "192.0.2.0"
+```
+
+### 本地字节流
+
+`local::supported()` 报告文件系统 Unix 域套接字支持。使用仅由受信任进程写入的目录和未占用的绝对路径。
+`listen` 不覆盖已有条目。关闭或析构时仅在路径仍指向同一设备和 inode 的套接字时尝试清理。
+检查和删除是两个系统调用，目录权限由应用管理。进程异常退出后可能需要手动清理遗留文件。
+
+```cpp
+auto server = pace::local::listen("/run/myservice/control.sock");
+auto client = co_await server.accept();
+auto identity = client.peer_credentials();
+```
+
+客户端用 `co_await pace::local::connect(path)` 连接。监听器允许一个在途 `accept()`，关闭会取消等候，
+已接入的流可继续使用。`local::stream` 满足 `byte_stream`，可配合 `with_deadline` 和 `with_cancellation`。
+等待取消完成后再销毁对象。`peer_credentials_supported()` 报告系统是否提供连接建立时的 UID 和 GID，
+Linux 使用 `SO_PEERCRED`，macOS 和 FreeBSD 使用 `getpeereid`。查询失败抛出 `std::system_error`。
+需要身份的服务应在授权前拒绝无法验证的连接。Windows 上两项能力均为假，调用会报 `operation_not_supported`。
+应用自行处理授权、消息边界和更新协议。
 
 ### `byte_stream`
 

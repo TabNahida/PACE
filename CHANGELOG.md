@@ -8,6 +8,12 @@
 - Stream cleartext HTTP/2 responses in borrowed slices of up to 64 KiB. The frame queue owns the
   bytes before the writer resumes, including across partial sends. CONNECT handling is unchanged
   ([#82](https://github.com/TabNahida/PACE/issues/82)).
+- Apply the dual-stack UDP interface index to IPv6 and mapped IPv4, including explicit resets
+  ([#83](https://github.com/TabNahida/PACE/issues/83)).
+- Parse and format IP addresses, prefixes and host/port pairs with the net module alone
+  ([#84](https://github.com/TabNahida/PACE/issues/84)).
+- Add local Unix byte streams with cancellation, deadlines and OS peer credentials where supported
+  ([#85](https://github.com/TabNahida/PACE/issues/85)).
 
 ## 1.3.7 — 2026-12-27
 
