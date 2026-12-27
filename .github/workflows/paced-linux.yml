@@ -1,0 +1,55 @@
+name: Linux paced archives
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  archive:
+    name: ${{ matrix.os }} / ${{ matrix.profile }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+        profile: [minimal, openssl]
+        include:
+          - {os: ubuntu-24.04, profile: minimal-uring}
+          - {os: ubuntu-24.04-arm, profile: aws-lc-botan}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: xmake-io/github-action-setup-xmake@v1
+        with:
+          xmake-version: '3.1.1'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Build and test the extracted distribution
+        shell: bash
+        run: |
+          python -m pip install setuptools wheel
+          flags=()
+          case "${{ matrix.profile }}" in
+            minimal) tests=(--crypto none --expect-features http1) ;;
+            minimal-uring)
+              flags+=(--uring=y)
+              tests=(--crypto none --expect-features http1,io_uring) ;;
+            openssl|aws-lc-botan)
+              flags+=(--tls=y --http2=y --http3=y --dns=y)
+              tests=(--tls --http2 --http3)
+              features=http1,tls,http2,http3,dns
+              if [[ "${{ matrix.profile }}" == aws-lc-botan ]]; then
+                flags+=(--crypto=aws-lc --mldsa_backend=botan --uring=y)
+                tests+=(--crypto aws-lc --expect-features "$features,io_uring,mldsa_botan")
+              else
+                tests+=(--crypto openssl --expect-features "$features")
+              fi ;;
+          esac
+          xmake f -c -m release -y --paced=y --http1=y --websocket=n --tests=n --examples=n --benchmarks=n "${flags[@]}"
+          xmake build -y -j4 paced
+          sh scripts/check_paced_bundle.sh "$(find build/linux -type f -name paced)" dist "${tests[@]}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: paced-${{ matrix.os }}-${{ matrix.profile }}
+          path: dist/*.tar.gz*
+          if-no-files-found: error
