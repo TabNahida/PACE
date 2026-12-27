@@ -2225,6 +2225,98 @@ TEST_CASE("HTTP/2 publishes a 204 before reading the rest of a duplex upload")
     );
 }
 
+TEST_CASE("HTTP/2 cleartext bulk output still services new requests and resets before exhausting credit")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            pace::channel<bool> cancelled(io, 1);
+            bool first = true;
+            pace::http::router router;
+            router.get(
+                "/",
+                [&](pace::http::request, pace::http::body_reader&, pace::http::body_writer& writer) -> pace::task<void>
+                {
+                    const bool bulk = std::exchange(first, false);
+                    co_await writer.start({});
+                    if (!bulk)
+                    {
+                        co_await writer.write("ok");
+                        co_return;
+                    }
+                    const std::string chunk(65500, 'a');
+                    try
+                    {
+                        for (;;)
+                        {
+                            co_await writer.write(chunk);
+                        }
+                    }
+                    catch (const std::system_error& error)
+                    {
+                        (void)cancelled.try_send(error.code() == std::errc::operation_canceled);
+                        throw;
+                    }
+                }
+            );
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(10s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(
+                        [&]() -> pace::task<void>
+                        { co_await pace::http2::serve_connection(co_await listener.accept(), router); }
+                    );
+                    auto peer = co_await pace::tcp::connect(listener.local_endpoint());
+                    peer.set_no_delay();
+                    // Give stream 1 enough credit to keep producing batches without a WINDOW_UPDATE.
+                    const std::string credit{1, 0, 0, 0};
+                    const auto setup = std::string(preface) + frame(4, 0, 0, std::string({0, 4}) + credit)
+                                       + frame(4, 1, 0) + frame(8, 0, 0, credit) + frame(1, 5, 1, basic_request);
+                    co_await peer.write_all(pace::as_bytes(setup));
+                    std::size_t bytes = 0;
+                    while (bytes < 131072)
+                    {
+                        const auto reply = co_await next_frame(peer);
+                        require(reply.type != 3 && reply.type != 7, "bulk stream failed");
+                        if (reply.type == 0)
+                        {
+                            bytes += reply.payload.size();
+                        }
+                    }
+                    co_await peer.write_all(pace::as_bytes(frame(1, 5, 3, basic_request)));
+                    std::string body;
+                    for (;;)
+                    {
+                        const auto reply = co_await next_frame(peer);
+                        require(reply.type != 3 && reply.type != 7, "sibling stream failed");
+                        if (reply.id == 1 && reply.type == 0)
+                        {
+                            bytes += reply.payload.size();
+                            require(bytes < 16 * mib, "bulk response starved new request");
+                        }
+                        if (reply.id == 3 && reply.type == 0)
+                        {
+                            body += reply.payload;
+                            if (reply.flags & 1U)
+                            {
+                                break;
+                            }
+                        }
+                    }
+                    require(body == "ok", "sibling response");
+                    const auto reset = frame(3, 0, 1, std::string({0, 0, 0, 8})) + frame(1, 5, 5, basic_request);
+                    co_await peer.write_all(pace::as_bytes(reset));
+                    co_await expect_body(peer, 5, "ok");
+                    require((co_await cancelled.receive()).value(), "bulk writer was not cancelled");
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
+
 TEST_CASE("HTTP/2 cleartext streaming releases borrowed writes on reset and preserves later DATA and trailers")
 {
     pace::run(

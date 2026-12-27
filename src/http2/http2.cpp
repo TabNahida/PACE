@@ -2099,6 +2099,10 @@ task<void> drive_server(
         }
     };
     pace::http::close_http_dispatch close{dispatch};
+    // Only a plain server reads synchronously on each turn. After would-block,
+    // allow up to seven more bulk writes before checking for new streams or resets.
+    constexpr unsigned max_output_turns = 7;
+    unsigned output_turns = 0;
     for (;;)
     {
         wake = false;
@@ -2314,7 +2318,9 @@ task<void> drive_server(
             state.goaway = true;
             progress = true;
         }
-        progress = pending.read_input() || progress;
+        const bool deferred_read = output_turns != 0;
+        const bool received = !deferred_read && pending.read_input();
+        progress = progress || received;
         // An immediately completed handler frees its slot in this turn. Keep the original per-turn budget.
         const auto concurrency = std::min(bounds.max_concurrent_handlers, bounds.max_concurrent_streams);
         const auto slots = concurrency - dispatch.active;
@@ -2337,7 +2343,29 @@ task<void> drive_server(
             );
         }
         state.finish_handlers();
-        progress = pending.write_output() || progress;
+        const auto before = pending.written;
+        const bool wrote = pending.write_output();
+        progress = progress || wrote;
+        if constexpr (std::same_as<Driver, tcp_driver>)
+        {
+            // Count actual writes, not queued DATA. Small replies, partial tails and
+            // flow-control stalls should return to the usual input-first order.
+            if (!received && !pending.eof && state.engine.want_read() && output_turns < max_output_turns
+                && pending.written - before >= wire::default_frame_size && !state.engine.credit_starved()
+                && state.engine.connection_send_window() > 0)
+            {
+                ++output_turns;
+            }
+            else
+            {
+                output_turns = 0;
+            }
+            if (deferred_read && !wrote)
+            {
+                // No output to keep the loop running. Check input before arming a wait.
+                progress = pending.read_input() || progress;
+            }
+        }
         if (state.goaway)
         {
             state.stop_datagram_tunnels();
