@@ -1760,7 +1760,7 @@ struct reverse_proxy::implementation
             const response_head_handler& informational,
             http1::forwarded_head* forwarded,
             http::request_stream* streaming,
-            std::size_t preferred_input
+            http1::gateway_body* source
         )
         {
 #ifdef PACE_HAS_TLS
@@ -1798,7 +1798,7 @@ struct reverse_proxy::implementation
                 forwarded,
                 streaming,
                 nullptr,
-                preferred_input
+                source
             );
         }
     };
@@ -2160,7 +2160,7 @@ struct reverse_proxy::implementation
         deadline expires,
         http::request_stream* streaming = nullptr,
         const upstream_route* route = nullptr,
-        std::size_t preferred_input = 0
+        http1::gateway_body* source = nullptr
     )
     {
         auto& state = worker.upstreams[index];
@@ -2218,15 +2218,9 @@ struct reverse_proxy::implementation
             {
                 req.observation->outcome.reused = pooled;
             }
-            auto sending = transport->send(
-                req,
-                result,
-                started,
-                informational,
-                parsed ? &parsed->head : nullptr,
-                streaming,
-                preferred_input
-            );
+            auto sending =
+                transport
+                    ->send(req, result, started, informational, parsed ? &parsed->head : nullptr, streaming, source);
             try
             {
                 if (parsed && transport->plain)
@@ -2853,7 +2847,7 @@ struct reverse_proxy::implementation
             return fields;
         }
 
-        task<void> receive(response metadata, body_reader& body, std::size_t preferred_input = 0)
+        task<void> receive(response metadata, body_reader& body, http1::gateway_body* source = nullptr)
         {
             const auto declared = content_length(metadata.header("Content-Length"));
             std::optional<std::size_t> length;
@@ -2885,32 +2879,56 @@ struct reverse_proxy::implementation
             budget.response_started();
             committed = true;
             co_await output.start(std::move(metadata), length);
-            for (auto chunk = co_await body.read(); !chunk.empty(); chunk = co_await body.read())
+            const bool direct = source && source->stream;
+            for (;;)
             {
-                if (chunk.size() > remaining)
+                std::string chunk;
+                std::string_view bytes;
+                if (direct)
+                {
+                    if (!source->remaining)
+                    {
+                        break;
+                    }
+                    bytes = co_await source->read();
+                }
+                else
+                {
+                    chunk = co_await body.read();
+                    if (chunk.empty())
+                    {
+                        break;
+                    }
+                    bytes = chunk;
+                }
+                if (bytes.size() > remaining)
                 {
                     throw stream_failure("upstream response body exceeds the gateway limit");
                 }
-                remaining -= chunk.size();
+                remaining -= bytes.size();
                 if (fill)
                 {
-                    fill->append(chunk);
+                    fill->append(bytes);
+                }
+                else if (direct && !source->remaining)
+                {
+                    if (auto final = stream_exchange::finish_borrowed_response(output, bytes))
+                    {
+                        co_await std::move(*final);
+                        budget.progress();
+                        co_return;
+                    }
                 }
                 else if (
-                    preferred_input && length == chunk.size() && stream_exchange::finish_small_response(output, chunk)
+                    !direct && source && source->window && length == bytes.size()
+                    && stream_exchange::finish_small_response(output, chunk)
                 )
                 {
                     // A fixed-length HTTP/1 body has no more reads or trailers.
                     budget.progress();
                     co_return;
                 }
-                co_await output.write(chunk);
-                // The writer has finished borrowing the chunk. Return only storage
-                // large enough to cover the next full HTTP/2 gateway read.
-                if (preferred_input && chunk.capacity() >= preferred_input)
-                {
-                    http::response_body_buffer::release(chunk);
-                }
+                co_await output.write(bytes);
                 budget.progress();
             }
             auto fields = body.trailers();
@@ -3555,9 +3573,9 @@ struct reverse_proxy::implementation
                 streaming.trailers = [&] { return duplex.trailers(); };
             }
         }
-        const auto preferred_input = stream_exchange::preferred_response_input(reader);
+        http1::gateway_body source{stream_exchange::preferred_response_input(reader)};
         streaming.receive = [&](const response& metadata, body_reader& body)
-        { return duplex.receive(metadata, body, preferred_input); };
+        { return duplex.receive(metadata, body, &source); };
         streaming.informational = informational_handler(&writer);
         auto sending = exchange(
             result,
@@ -3569,7 +3587,7 @@ struct reverse_proxy::implementation
             expires,
             &streaming,
             route,
-            preferred_input
+            &source
         );
         auto bound = task_access::bind(std::move(sending), budget.stop.token());
         co_await std::move(bound);

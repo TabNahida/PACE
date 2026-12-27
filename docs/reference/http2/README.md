@@ -419,10 +419,21 @@ It owns any remaining bytes. Each frame must fit the remaining 64 KiB
 plaintext write, including queued control frames, gathered bodies and the next nine-byte frame header.
 Only the payload consumes flow-control credit.
 
+With OpenSSL, TLS 1.3 can seal an unpadded application record of at least 8 KiB directly from two
+to five input slices. The slices share one record header and authentication tag. More fragmented
+records and AWS-LC use the contiguous path. Both paths honor the negotiated record size.
+
 For a fixed-length HTTP/1 upstream response, the gateway can transfer ownership of a complete body of
 up to 4 KiB to the HTTP/2 stream while the response head is pending. This avoids waking the producer
 again. The retained string capacity is limited to 8 KiB. The last DATA frame carries END_STREAM even
-when the peer grants credit in several steps. Partial bodies and cache fills keep the streaming path.
+when the peer grants credit in several steps.
+
+For fixed-length bodies of at least 65,500 bytes from a plain HTTP/1 origin, the gateway forwards
+any bytes read with the head directly. It then reuses a 64 KiB receive window, reading up to
+65,500 bytes at a time to leave room for four DATA headers. A downstream write holds the window
+until it returns. Each worker keeps at most one idle window. On epoll, a read that would block
+returns its window before waiting. The last read stops at the declared length. With no cache fill,
+the last payload can carry END_STREAM. Cache fills copy each slice before the next read.
 
 [Streaming routes](../http/router.md) apply the stream's flow control to request reads and response writes.
 A handler failure before starting the response produces a 500. After the response starts, the server sends

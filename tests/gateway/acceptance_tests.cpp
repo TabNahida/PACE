@@ -459,6 +459,53 @@ TEST_CASE("HTTP/2 proxy resumes short HTTP/1 reads without blocking sibling stre
     );
 }
 
+TEST_CASE("HTTP/2 gateway keeps cached and short tails independent of later origin reads")
+{
+    run(
+        [](io_context& io) -> task<void>
+        {
+            tcp::listener origin(io, {"127.0.0.1", 0});
+            tcp::listener edge(io, {"127.0.0.1", 0});
+            h::router upstream;
+            h::router gateway;
+            unsigned hits = 0;
+            const auto cached = std::string(65500, 'a') + std::string(65500, '\0') + "z";
+            const std::string other(196613, 'b');
+            upstream.get(
+                "/cached",
+                [&]
+                {
+                    ++hits;
+                    auto reply = h::text(cached);
+                    reply.headers.push_back({"Cache-Control", "public, max-age=30"});
+                    return reply;
+                }
+            );
+            upstream.get("/other", [&] { return h::text(other); });
+            g::reverse_proxy_options options;
+            options.cache = {.max_bytes = std::size_t{1024} * 1024, .ttl = 30s, .shards = 1};
+            gateway.mount("/", g::reverse_proxy("/", {origin_url("http", origin.local_endpoint().port)}, options));
+            co_await with_task_group(
+                {.deadline = deadline::after(10s)},
+                [&](task_group& group) -> task<void>
+                {
+                    start(group, [&] { return h1::serve(origin, upstream); });
+                    start(group, [&] { return g::serve_gateway(edge, gateway); });
+                    http2::connection client(co_await tcp::connect(edge.local_endpoint()), "gateway");
+                    require((co_await client.request(get("/cached"))).body == cached, "initial binary response");
+                    require((co_await client.request(get("/other"))).body == other, "subsequent window reuse");
+                    require(
+                        (co_await client.request(get("/cached"))).body == cached,
+                        "cache retained the original bytes"
+                    );
+                    require(hits == 1, "second read came from cache");
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
+
 TEST_CASE("HTTP/2 proxy rejects premature HTTP/1 EOF after a short streaming handoff")
 {
     run(

@@ -6,6 +6,20 @@ namespace pace::http1
 {
 struct forwarded_head;
 
+// Borrowed by the plain origin and the gateway receive callback during one
+// exchange. A read view is valid until the next read or callback completion.
+struct gateway_body
+{
+    std::size_t window;
+    tcp::stream* stream = nullptr;
+    std::string_view prefix{};
+    std::size_t remaining = 0;
+    bool probe = false;
+    std::unique_ptr<std::byte[]> storage{};
+
+    task<std::string_view> read();
+};
+
 struct client_access
 {
     template <class Transport>
@@ -18,7 +32,7 @@ struct client_access
         forwarded_head* forwarded = nullptr,
         http::request_stream* streaming = nullptr,
         std::optional<http::tunnel>* upgrade = nullptr,
-        std::size_t preferred_input = 0
+        gateway_body* gateway = nullptr
     );
 
     template <class Transport>

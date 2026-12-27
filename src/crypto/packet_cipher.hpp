@@ -14,6 +14,14 @@ struct packet_cipher
         std::span<const std::byte> plaintext,
         std::span<std::byte> output
     );
+    // Seal disjoint, borrowed record fragments into a single contiguous output.
+    static void seal_parts(
+        aead& key,
+        std::span<const std::byte, 12> nonce,
+        std::span<const std::byte> aad,
+        std::span<const std::span<const std::byte>> parts,
+        std::span<std::byte> output
+    );
     static void masks(header_protection& key, std::span<std::array<std::byte, 16>> samples);
 };
 } // namespace pace::crypto

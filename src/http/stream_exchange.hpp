@@ -192,7 +192,7 @@ struct stream_exchange
         }
     }
 
-    task<void> write(std::string_view bytes)
+    task<void> write(std::string_view bytes, bool final = false)
     {
         check_open();
         if (!started || write_finished || (remaining && bytes.size() > *remaining) || !output.empty())
@@ -241,6 +241,10 @@ struct stream_exchange
                 output = output_storage;
             }
             bytes.remove_prefix(n);
+            if (final && bytes.empty())
+            {
+                write_finished = true;
+            }
             offset = 0;
             resume = true;
             wake();
@@ -360,6 +364,23 @@ struct stream_exchange
             return state->owner.write(bytes);
         }
     };
+
+    // A fixed-length origin cannot send trailers. End on the final credited
+    // DATA frame, keeping the producer parked until its window is no longer borrowed.
+    static std::optional<task<void>> finish_borrowed_response(body_writer& writer, std::string_view tail)
+    {
+        const auto* target = writer.write_.target<write_response>();
+        if (!target || target->state->claimed || tail.empty())
+        {
+            return {};
+        }
+        auto& flow = target->state->owner;
+        if (!flow.borrow_output || flow.suppress || !flow.declared || flow.remaining != tail.size())
+        {
+            return {};
+        }
+        return flow.write(tail, true);
+    }
 
     // A complete, small HTTP/1 upstream response can travel with its still-pending
     // HTTP/2 head. The stream owns the bytes even while DATA waits for credit.

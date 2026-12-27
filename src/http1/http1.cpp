@@ -22,6 +22,7 @@
 #include "http1/socket_deadline.hpp"
 #include "http1/upgrade.hpp"
 #include "net/gather_write.hpp"
+#include "net/read_storage.hpp"
 #include "net/socket_ops.hpp"
 #include "net/socket_result.hpp"
 #include "runtime/profiling.hpp"
@@ -49,6 +50,14 @@ namespace pace::tcp
 {
 struct read_hint
 {
+    using storage = stream::read_storage;
+
+    static task<std::size_t> receive(stream& socket, storage& scratch)
+    {
+        after_handoff(socket);
+        return socket.read_interruptible(scratch);
+    }
+
     // The consumer has yielded to a different connection since the last short read.
     // Try recv once when it requests more. The normal read path still waits on EAGAIN.
     static void after_handoff(stream& socket) noexcept
@@ -1463,16 +1472,18 @@ task<void> read_close_delimited_body(Transport& stream, std::string& pending, st
     }
 }
 
+thread_local std::unique_ptr<std::byte[]> spare_gateway_window;
+
 struct client_flow
 {
     http::request_stream& body;
-    std::size_t preferred_input = 0;
+    gateway_body* gateway = nullptr;
     cancellation_source* upload = nullptr;
     bool complete = false;
 };
 
 template <class Transport>
-task<void> deliver_response(Transport&, std::string&, framing&, limits, response&, client_flow&);
+task<void> deliver_response(Transport&, std::string&, const received_head&, framing&, limits, response&, client_flow&);
 
 template <class Transport>
 task<void> read_response(
@@ -1567,7 +1578,6 @@ task<void> read_response(
         }
         if (no_body || flow)
         {
-            received->consume(pending);
             if (no_body)
             {
                 result.representation_length = frame.representation_length;
@@ -1580,7 +1590,11 @@ task<void> read_response(
                 {
                     flow->upload->request_cancellation();
                 }
-                co_await deliver_response(stream, pending, frame, bounds, result, *flow);
+                co_await deliver_response(stream, pending, *received, frame, bounds, result, *flow);
+            }
+            else
+            {
+                received->consume(pending);
             }
             co_return;
         }
@@ -2380,7 +2394,6 @@ struct body_cursor
     const bool* announce = nullptr;
     bool eof = false, read_cancelled = false, close_delimited = false;
     bool probe_after_handoff = false;
-    bool reuse_window = false;
     header_map trailers{};
     std::exception_ptr failure{};
 
@@ -2496,16 +2509,7 @@ struct body_cursor
         std::string bytes;
         if (pending.empty())
         {
-            if (reuse_window && wanted == max_window)
-            {
-                // The previous chunk is no longer borrowed once the gateway resumes.
-                // A short read below publishes only the bytes actually received.
-                http::response_body_buffer::prepare_overwrite(bytes, wanted);
-            }
-            else
-            {
-                bytes.resize(wanted);
-            }
+            bytes.resize(wanted);
             if constexpr (std::is_same_v<Transport, tcp::stream>)
             {
                 if (probe_after_handoff && remaining < frame.length.value_or(0))
@@ -2555,6 +2559,7 @@ template <class Transport>
 task<void> deliver_response(
     Transport& stream,
     std::string& pending,
+    const received_head& head,
     framing& frame,
     limits bounds,
     response& result,
@@ -2571,24 +2576,40 @@ task<void> deliver_response(
     }
     phase_deadline deadline;
     body_cursor<Transport> cursor{stream, pending, frame, bounds, deadline, frame.length.value_or(0)};
-    if (flow.preferred_input >= cursor.window)
-    {
-        cursor.max_window = std::min(cursor.max_window, flow.preferred_input);
-    }
     cursor.close_delimited = !frame.length && !frame.chunked;
     if (cursor.close_delimited)
     {
         result.close = true;
     }
-    // Only the HTTP/2 gateway supplies a preferred input size for a plain origin. Its
-    // writer waits for downstream credit before pulling the next chunk. An epoll read
-    // subscription can already have been dropped while that handoff was pending.
+    auto reader = http::detail::body_access::reader([&] { return cursor.read(); }, cursor.trailers);
     if constexpr (std::is_same_v<Transport, tcp::stream>)
     {
-        cursor.reuse_window = flow.preferred_input && frame.length && !frame.chunked;
-        cursor.probe_after_handoff = cursor.reuse_window && stream.context().backend() == io_backend::epoll;
+        // Only a plain fixed-length origin has neither trailers nor a borrowed
+        // TLS record. Keep read-ahead in the head window until its write returns.
+        auto* source = flow.gateway;
+        if (source && source->window >= cursor.window && frame.length && !frame.chunked)
+        {
+            cursor.probe_after_handoff = stream.context().backend() == io_backend::epoll;
+            if (cursor.remaining >= source->window && source->window <= http::response_body_buffer::maximum)
+            {
+                source->stream = &stream;
+                source->remaining = cursor.remaining;
+                source->prefix = head.bytes.substr(head.size, cursor.remaining);
+                source->probe = cursor.probe_after_handoff;
+                const auto ahead = source->prefix.size();
+                co_await flow.body.receive(result, reader);
+                if (source->storage)
+                {
+                    spare_gateway_window = std::move(source->storage);
+                }
+                source->stream = nullptr;
+                head.consume(pending, ahead);
+                flow.complete = !source->remaining;
+                co_return;
+            }
+        }
     }
-    auto reader = http::detail::body_access::reader([&] { return cursor.read(); }, cursor.trailers);
+    head.consume(pending);
     co_await flow.body.receive(result, reader);
     if (cursor.failure)
     {
@@ -3607,6 +3628,34 @@ void check_http_protocol(const tls::stream& stream)
 #endif
 } // namespace
 
+task<std::string_view> gateway_body::read()
+{
+    if (!prefix.empty())
+    {
+        remaining -= prefix.size();
+        co_return std::exchange(prefix, {});
+    }
+    // The downstream writer released the previous view. Overwrite the same
+    // allocation, even for a short tail. Waiting for epoll needs no storage.
+    tcp::read_hint::storage
+        scratch{std::min(remaining, window), spare_gateway_window, storage, http::response_body_buffer::maximum};
+    std::size_t n;
+    if (probe)
+    {
+        n = co_await tcp::read_hint::receive(*stream, scratch);
+    }
+    else
+    {
+        n = co_await stream->read_some(scratch.acquire());
+    }
+    if (!n)
+    {
+        throw parse_failure{400};
+    }
+    remaining -= n;
+    co_return std::string_view(reinterpret_cast<const char*>(storage.get()), n);
+}
+
 std::string_view request_head::header(std::string_view name) const noexcept
 {
     for (const auto& field : headers)
@@ -4083,7 +4132,7 @@ task<void> client_access::send_impl(
     forwarded_head* forwarded,
     http::request_stream* streaming,
     std::optional<http::tunnel>* upgrade,
-    std::size_t preferred_input
+    gateway_body* gateway
 )
 {
     if (io_context::current() != &client.stream_.context())
@@ -4111,7 +4160,7 @@ task<void> client_access::send_impl(
         {
             throw std::invalid_argument("invalid HTTP/1 streaming upload");
         }
-        flow.emplace(client_flow{*streaming, preferred_input});
+        flow.emplace(client_flow{*streaming, gateway});
         uploaded = !streaming->upload && !streaming->trailers;
     }
     // A transport that cannot overlap a read and a write gets the whole request before the response is read.
@@ -4337,7 +4386,7 @@ template task<void> client_access::send_impl(
     forwarded_head*,
     http::request_stream*,
     std::optional<http::tunnel>*,
-    std::size_t
+    gateway_body*
 );
 template class basic_connection<any_stream>;
 template task<void> client_access::send_impl(
@@ -4349,7 +4398,7 @@ template task<void> client_access::send_impl(
     forwarded_head*,
     http::request_stream*,
     std::optional<http::tunnel>*,
-    std::size_t
+    gateway_body*
 );
 #ifdef PACE_HAS_PROXY
 template class basic_connection<proxy::stream>;
@@ -4362,7 +4411,7 @@ template task<void> client_access::send_impl(
     forwarded_head*,
     http::request_stream*,
     std::optional<http::tunnel>*,
-    std::size_t
+    gateway_body*
 );
 #endif
 
@@ -4632,7 +4681,7 @@ template task<void> client_access::send_impl(
     forwarded_head*,
     http::request_stream*,
     std::optional<http::tunnel>*,
-    std::size_t
+    gateway_body*
 );
 
 namespace

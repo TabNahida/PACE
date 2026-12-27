@@ -1,6 +1,7 @@
 #include "tls/record.hpp"
 
 #include "crypto/cleanse.hpp"
+#include "crypto/packet_cipher.hpp"
 #include "tls/wire.hpp"
 
 #include <algorithm>
@@ -10,6 +11,8 @@
 #include <string>
 #include <system_error>
 #include <utility>
+
+#include <openssl/evp.h>
 
 namespace pace::tls
 {
@@ -262,22 +265,65 @@ void record_protection::append_sealed(
     {
         output.insert(output.end(), counter.begin(), counter.end());
     }
-    auto remaining = length;
-    while (remaining)
+    // For large application records, write ciphertext directly from a few
+    // borrowed slices. Bound the number of provider calls for fragmented input.
+    std::array<std::span<const std::byte>, 6> parts;
+    std::size_t count = 0;
+    const auto suffix = static_cast<std::byte>(type);
+#ifndef OPENSSL_IS_AWSLC
+    if (tls13 && type == content_type::application && length >= max_plaintext / 2 && !padding
+        && source.head.size() < length)
     {
-        const auto part = source.head.first(std::min(remaining, source.head.size()));
-        output.insert(output.end(), part.begin(), part.end());
-        source.advance(part.size());
-        remaining -= part.size();
+        auto input = source;
+        input.advance(0);
+        auto left = length;
+        while (left && !input.head.empty() && count + 1 < parts.size())
+        {
+            const auto n = std::min(left, input.head.size());
+            parts[count++] = input.head.first(n);
+            input.advance(n);
+            left -= n;
+        }
+        if (!left)
+        {
+            parts[count++] = std::span(&suffix, 1);
+            source = input;
+        }
+        else
+        {
+            count = 0;
+        }
     }
-    if (tls13)
+#endif
+    if (!count)
     {
-        output.push_back(static_cast<std::byte>(type));
+        auto remaining = length;
+        while (remaining)
+        {
+            const auto part = source.head.first(std::min(remaining, source.head.size()));
+            output.insert(output.end(), part.begin(), part.end());
+            source.advance(part.size());
+            remaining -= part.size();
+        }
+        if (tls13)
+        {
+            output.push_back(suffix);
+        }
     }
     output.resize(start + size);
     auto result = std::span(output).subspan(start);
     failed_ = true;
-    if (tls13)
+    if (count)
+    {
+        crypto::packet_cipher::seal_parts(
+            aead_,
+            nonce(iv_, counter),
+            outer,
+            std::span(parts).first(count),
+            result.subspan(offset)
+        );
+    }
+    else if (tls13)
     {
         aead_.seal(nonce(iv_, counter), outer, result.subspan(offset));
     }

@@ -362,6 +362,44 @@ TEST_CASE("a server that rejected ECH accepts a re-encrypted ECH payload in the 
     }
 }
 
+TEST_CASE("TLS 1.3 gathered and contiguous records agree across split and fallback boundaries")
+{
+    for (const auto algorithm : {cipher::aes_128_gcm, cipher::aes_256_gcm, cipher::chacha20_poly1305})
+    {
+        const buffer secret(algorithm == cipher::aes_256_gcm ? 48U : 32U, std::byte{7});
+        auto writer = record_protection::tls13(algorithm, direction::encrypt, secret);
+        auto reference = record_protection::tls13(algorithm, direction::encrypt, secret);
+        auto reader = record_protection::tls13(algorithm, direction::decrypt, secret);
+        const std::string body = std::string(8000, 'a') + std::string(9000, '\0');
+        for (const auto length : {8191U, 8192U, 16384U})
+        {
+            for (const auto fragments : {2U, 5U, 6U})
+            {
+                std::vector<std::string_view> tail(fragments - 2, "data");
+                std::string expected("head");
+                for (const auto piece : tail)
+                {
+                    expected += piece;
+                }
+                const auto consumed = length - expected.size();
+                expected.append(body, 0, consumed);
+                tail.emplace_back();
+                tail.emplace_back(body);
+                record_source source{wire::text("head"), tail};
+                buffer output(7, std::byte{1});
+                writer.append_sealed(output, content_type::application, source, length, 0);
+                const auto record = bytes(output).subspan(7);
+                const auto contiguous = reference.seal(content_type::application, wire::text(expected));
+                CHECK(std::ranges::equal(record, contiguous));
+                const auto opened = reader.open(record);
+                CHECK(wire::chars(opened.payload) == expected);
+                CHECK(wire::chars(source.head) == std::string_view(body).substr(consumed));
+                CHECK(source.tail.empty());
+            }
+        }
+    }
+}
+
 TEST_CASE("TLS record batches append in reserved storage and authenticate each record separately")
 {
     const buffer secret(32, std::byte{7});

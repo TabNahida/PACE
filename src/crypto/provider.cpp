@@ -7,6 +7,7 @@
 #include <cstring>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <utility>
 
 #include <openssl/crypto.h>
@@ -241,7 +242,8 @@ struct aead::implementation
         ));
     }
 
-    bool crypt(std::span<const std::byte, 12> nonce, bytes aad, std::span<std::byte> packet, const std::byte* input)
+    template <class Input>
+    bool crypt(std::span<const std::byte, 12> nonce, bytes aad, std::span<std::byte> packet, Input input)
     {
         if (packet.size() < 16)
         {
@@ -261,10 +263,27 @@ struct aead::implementation
         {
             check(EVP_CipherUpdate(ctx.get(), nullptr, &written, raw(aad.data()), aad_size));
         }
-        check(EVP_CipherUpdate(ctx.get(), raw(packet.data()), &written, raw(input), size));
-        if (written != size)
+        const auto update = [&](const std::byte* data, int count)
         {
-            throw std::runtime_error("unexpected AEAD payload length");
+            check(EVP_CipherUpdate(ctx.get(), raw(payload.data()), &written, raw(data), count));
+            if (written != count)
+            {
+                throw std::runtime_error("unexpected AEAD payload length");
+            }
+        };
+        if constexpr (std::is_pointer_v<Input>)
+        {
+            update(input, size);
+        }
+        else
+        {
+            // The caller checked the total before starting the operation. All
+            // fragments share the same AAD, finalization and tag.
+            for (const auto part : input)
+            {
+                update(part.data(), length(part.size()));
+                payload = payload.subspan(part.size());
+            }
         }
         std::array<unsigned char, EVP_MAX_BLOCK_LENGTH> final{};
         if (EVP_CipherFinal_ex(ctx.get(), final.data(), &written) != 1)
@@ -315,6 +334,34 @@ void packet_cipher::seal(
         throw std::logic_error("invalid QUIC packet seal");
     }
     key.impl_->crypt(nonce, aad, output, plaintext.data());
+}
+
+void packet_cipher::seal_parts(
+    aead& key,
+    std::span<const std::byte, 12> nonce,
+    bytes aad,
+    std::span<const bytes> parts,
+    std::span<std::byte> output
+)
+{
+    if (!key.impl_ || key.impl_->mode != direction::encrypt || output.size() < aead::tag_size)
+    {
+        throw std::logic_error("invalid record seal");
+    }
+    auto left = output.size() - aead::tag_size;
+    for (const auto part : parts)
+    {
+        if (part.empty() || part.size() > left)
+        {
+            throw std::logic_error("invalid record fragment");
+        }
+        left -= part.size();
+    }
+    if (left || parts.empty())
+    {
+        throw std::logic_error("incomplete record");
+    }
+    key.impl_->crypt(nonce, aad, output, parts);
 }
 
 bool aead::open(std::span<const std::byte, 12> nonce, bytes aad, std::span<std::byte> packet)
