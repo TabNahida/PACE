@@ -3,6 +3,7 @@
 #include <pace/net/ip.hpp>
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -16,6 +17,9 @@ class ip_address
 {
 public:
     [[nodiscard]] static std::optional<ip_address> parse(std::string_view text);
+    /// Copy exactly four (IPv4) or sixteen (IPv6) network-order octets. Other lengths return nullopt.
+    [[nodiscard]] static std::optional<ip_address> from_bytes(std::span<const std::uint8_t> bytes) noexcept;
+    [[nodiscard]] static std::optional<ip_address> from_bytes(std::span<const std::byte> bytes) noexcept;
     [[nodiscard]] std::string to_string() const;
 
     [[nodiscard]] address_family family() const noexcept

@@ -223,6 +223,9 @@ socket, including on a reset to zero. Omitting the index leaves the OS defaults 
 These types need only net. Invalid text returns `std::nullopt`. No lookup occurs.
 `ip_address` accepts numeric addresses without brackets or zone suffixes. Its `bytes()` view borrows
 network-order bytes from the address. Mapped addresses remain IPv6 until you call `unmapped()`.
+`ip_address::from_bytes()` copies network-order octets from a span of `std::uint8_t` or `std::byte`.
+It returns IPv4 for 4 bytes, IPv6 for 16 and `std::nullopt` for other sizes. You can reuse the input
+buffer immediately.
 `ip_prefix` preserves host bits. Its `contains()` compares binary addresses of the same family.
 CONNECT-IP still rejects nonzero host bits in network prefixes. `host_port` accepts an ASCII hostname,
 IPv4 or bracketed IPv6 with a decimal port from 1 to 65535 by default. Listeners can explicitly allow zero.
@@ -232,7 +235,8 @@ The host field excludes IPv6 brackets and `to_string()` restores them.
 auto endpoint = pace::net::host_port::parse("[::1]:0", pace::net::port_policy::allow_zero);
 auto prefix = pace::net::ip_prefix::parse("192.0.2.37/24").value();
 auto peer = pace::net::ip_address::parse("::ffff:192.0.2.1").value();
-bool matches = prefix.contains(peer.unmapped());
+auto copy = pace::net::ip_address::from_bytes(peer.bytes()).value();
+bool matches = prefix.contains(copy.unmapped());
 auto network = prefix.network().to_string(); // "192.0.2.0"
 ```
 

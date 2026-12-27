@@ -386,6 +386,131 @@ TEST_CASE("Gateway acceptance routes two virtual hosts and crosses HTTP versions
 }
 
 #ifdef PACE_HAS_HTTP2
+TEST_CASE("HTTP/2 proxy resumes short HTTP/1 reads without blocking sibling streams")
+{
+    run(
+        [](io_context& io) -> task<void>
+        {
+            tcp::listener origin(io, {"127.0.0.1", 0}), edge(io, {"127.0.0.1", 0});
+            h::router upstream, gateway;
+            channel<bool> resume_origin(io, 1), first_read(io, 1), release_reader(io, 1);
+            const std::string tail(196613, 't');
+            upstream.get(
+                "/slow",
+                [&](h::request, h::body_reader&, h::body_writer& out) -> task<void>
+                {
+                    co_await out.start({}, 3 + tail.size());
+                    co_await out.write("abc");
+                    (void)co_await resume_origin.receive();
+                    co_await out.write(tail);
+                }
+            );
+            upstream.get("/", [] { return h::text("ready"); });
+            gateway.mount("/", g::reverse_proxy("/", {origin_url("http", origin.local_endpoint().port)}));
+            co_await with_task_group(
+                {.deadline = deadline::after(10s)},
+                [&](task_group& group) -> task<void>
+                {
+                    start(group, [&] { return h1::serve(origin, upstream); });
+                    start(group, [&] { return g::serve_gateway(edge, gateway); });
+                    http2::connection client(
+                        co_await tcp::connect(edge.local_endpoint()),
+                        "gateway",
+                        {.initial_stream_receive_window = 4096}
+                    );
+                    std::string received;
+                    h::request_stream slow;
+                    slow.receive = [&](const h::response& head, h::body_reader& body) -> task<void>
+                    {
+                        require(head.status == 200, "upstream response head");
+                        while (received.size() < 3)
+                        {
+                            auto piece = co_await body.read();
+                            require(!piece.empty(), "premature EOF");
+                            received += piece;
+                        }
+                        require(received == "abc", "short initial response");
+                        (void)first_read.try_send(true);
+                        (void)co_await release_reader.receive();
+                        for (auto piece = co_await body.read(); !piece.empty(); piece = co_await body.read())
+                        {
+                            received += piece;
+                        }
+                    };
+                    auto pending = group.spawn(client.request(get("/slow"), std::move(slow)));
+                    (void)co_await first_read.receive();
+                    require((co_await client.request(get())).body == "ready", "pending origin read blocked sibling");
+                    (void)resume_origin.try_send(true);
+                    require((co_await client.request(get())).body == "ready", "backpressure blocked sibling");
+                    (void)release_reader.try_send(true);
+                    (void)co_await std::move(pending);
+                    require(received == "abc" + tail, "body changed across handoffs");
+                    require((co_await client.request(get())).body == "ready", "connection reuse after body");
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("HTTP/2 proxy rejects premature HTTP/1 EOF after a short streaming handoff")
+{
+    run(
+        [](io_context& io) -> task<void>
+        {
+            tcp::listener origin(io, {"127.0.0.1", 0}), edge(io, {"127.0.0.1", 0});
+            h::router gateway;
+            gateway.mount("/", g::reverse_proxy("/", {origin_url("http", origin.local_endpoint().port)}));
+            channel<bool> consumed(io, 1);
+            co_await with_task_group(
+                {.deadline = deadline::after(10s)},
+                [&](task_group& group) -> task<void>
+                {
+                    start(
+                        group,
+                        [&]() -> task<void>
+                        {
+                            auto peer = co_await origin.accept();
+                            std::array<std::byte, 512> data{};
+                            std::string request;
+                            while (request.find("\r\n\r\n") == std::string::npos)
+                            {
+                                auto n = co_await peer.read_some(data);
+                                require(n != 0 && request.size() < 8192, "origin request");
+                                request.append(as_string_view(std::span(data).first(n)));
+                            }
+                            co_await peer.write_all(as_bytes("HTTP/1.1 200 OK\r\nContent-Length: 70000\r\n\r\nx"));
+                            (void)co_await consumed.receive();
+                            co_await peer.shutdown_write();
+                        }
+                    );
+                    start(group, [&] { return g::serve_gateway(edge, gateway); });
+                    http2::connection client(co_await tcp::connect(edge.local_endpoint()), "gateway");
+                    h::request_stream flow;
+                    std::string prefix;
+                    flow.receive = [&](const h::response&, h::body_reader& body) -> task<void>
+                    {
+                        prefix = co_await body.read();
+                        (void)consumed.try_send(true);
+                        (void)co_await body.read();
+                    };
+                    bool reset = false;
+                    try
+                    {
+                        (void)co_await client.request(get(), std::move(flow));
+                    }
+                    catch (const h::protocol_error&)
+                    {
+                        reset = true;
+                    }
+                    require(reset && prefix == "x", "truncated fixed body must reset the stream");
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
+
 TEST_CASE("Gateway pools HTTP/2 streams within the peer limit and replaces a GOAWAY connection")
 {
     pace::run(

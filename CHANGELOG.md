@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.3.9 — 2026-12-27
+
+- Construct an owning `net::ip_address` from 4 or 16 network-order octets with
+  `ip_address::from_bytes()`. Both `std::uint8_t` and `std::byte` spans preserve the original family
+  ([#86](https://github.com/TabNahida/PACE/issues/86)).
+- On Linux epoll, try one nonblocking read when an HTTP/2 gateway resumes a fixed-length
+  response from a plain HTTP/1.1 upstream. This avoids re-registering an already readable
+  socket after a short read. A would-block result resumes the usual readiness wait
+  ([#87](https://github.com/TabNahida/PACE/issues/87)).
+
 ## 1.3.8 — 2026-12-27
 
 - Fit multiplexed HTTP/2 DATA into the remaining TLS write budget, accounting for frame headers,

@@ -217,6 +217,7 @@ private:
     friend class listener;
     friend struct accepted_socket;
     friend struct idle_probe;
+    friend struct read_hint;
     friend class pace::local::stream;
     friend class pace::tls::stream;
     friend class pace::proxy::stream;

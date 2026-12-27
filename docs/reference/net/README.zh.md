@@ -1,4 +1,4 @@
-<!-- source-hash: c8924ae78618 -->
+<!-- source-hash: 1a40bcb86c3e -->
 # 网络（`pace/net.hpp`）
 
 [English](README.md) · [参考手册](../README.zh.md)
@@ -214,6 +214,8 @@ Windows 的 IPv4 索引按网络字节序传递。编译时缺少所需选项会
 以下类型仅依赖 net。解析无效文本返回 `std::nullopt`，不执行 DNS 查询。
 `ip_address` 接受无方括号和区域后缀的数字地址，`bytes()` 借用该对象内的网络字节序数据。
 IPv4 映射地址保留 IPv6 身份，调用 `unmapped()` 可显式转换。
+`ip_address::from_bytes()` 复制 `std::uint8_t` 或 `std::byte` 的网络字节序数据。4 字节生成 IPv4，
+16 字节生成 IPv6，其他长度返回 `std::nullopt`。调用后可立即复用输入缓冲区。
 `ip_prefix` 保留主机位，`contains()` 按同族二进制地址比较。CONNECT-IP 仍拒绝带非零主机位的网络前缀。
 `host_port` 接受 ASCII 主机名、IPv4 或带方括号的 IPv6 和十进制端口，默认允许 1 到 65535。
 监听时可显式允许端口零。IPv6 主机字段不含方括号，`to_string()` 会补回方括号。
@@ -222,7 +224,8 @@ IPv4 映射地址保留 IPv6 身份，调用 `unmapped()` 可显式转换。
 auto endpoint = pace::net::host_port::parse("[::1]:0", pace::net::port_policy::allow_zero);
 auto prefix = pace::net::ip_prefix::parse("192.0.2.37/24").value();
 auto peer = pace::net::ip_address::parse("::ffff:192.0.2.1").value();
-bool matches = prefix.contains(peer.unmapped());
+auto copy = pace::net::ip_address::from_bytes(peer.bytes()).value();
+bool matches = prefix.contains(copy.unmapped());
 auto network = prefix.network().to_string(); // "192.0.2.0"
 ```
 

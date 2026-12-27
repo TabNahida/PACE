@@ -45,6 +45,19 @@
 #include <sys/uio.h>
 #endif
 
+namespace pace::tcp
+{
+struct read_hint
+{
+    // The consumer has yielded to a different connection since the last short read.
+    // Try recv once when it requests more. The normal read path still waits on EAGAIN.
+    static void after_handoff(stream& socket) noexcept
+    {
+        socket.read_may_be_ready_ = true;
+    }
+};
+} // namespace pace::tcp
+
 namespace pace::http1
 {
 using http::buffered_response_start;
@@ -2366,6 +2379,7 @@ struct body_cursor
     // transport announces it.
     const bool* announce = nullptr;
     bool eof = false, read_cancelled = false, close_delimited = false;
+    bool probe_after_handoff = false;
     header_map trailers{};
     std::exception_ptr failure{};
 
@@ -2482,6 +2496,13 @@ struct body_cursor
         if (pending.empty())
         {
             bytes.resize(wanted);
+            if constexpr (std::is_same_v<Transport, tcp::stream>)
+            {
+                if (probe_after_handoff && remaining < frame.length.value_or(0))
+                {
+                    tcp::read_hint::after_handoff(stream);
+                }
+            }
             const auto count = co_await stream.read_some(pace::as_writable_bytes(bytes));
             if (!count)
             {
@@ -2548,6 +2569,14 @@ task<void> deliver_response(
     if (cursor.close_delimited)
     {
         result.close = true;
+    }
+    // Only the HTTP/2 gateway supplies a preferred input size for a plain origin. Its
+    // writer waits for downstream credit before pulling the next chunk. An epoll read
+    // subscription can already have been dropped while that handoff was pending.
+    if constexpr (std::is_same_v<Transport, tcp::stream>)
+    {
+        cursor.probe_after_handoff =
+            flow.preferred_input && frame.length && !frame.chunked && stream.context().backend() == io_backend::epoll;
     }
     auto reader = http::detail::body_access::reader([&] { return cursor.read(); }, cursor.trailers);
     co_await flow.body.receive(result, reader);

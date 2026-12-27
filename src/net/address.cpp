@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <cstring>
 
 namespace pace::net
 {
@@ -81,6 +82,23 @@ std::optional<ip_address> ip_address::parse(std::string_view text)
     {
         return std::nullopt;
     }
+    return result;
+}
+
+std::optional<ip_address> ip_address::from_bytes(std::span<const std::uint8_t> bytes) noexcept
+{
+    return from_bytes(std::as_bytes(bytes));
+}
+
+std::optional<ip_address> ip_address::from_bytes(std::span<const std::byte> bytes) noexcept
+{
+    if (bytes.size() != 4 && bytes.size() != 16)
+    {
+        return std::nullopt;
+    }
+    ip_address result;
+    result.family_ = bytes.size() == 4 ? address_family::ipv4 : address_family::ipv6;
+    std::memcpy(result.bytes_.data(), bytes.data(), bytes.size());
     return result;
 }
 

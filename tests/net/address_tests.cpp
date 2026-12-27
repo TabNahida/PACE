@@ -24,6 +24,37 @@ TEST_CASE("numeric address round trips and explicit unmapping")
     CHECK_FALSE(ip_address::parse(std::string_view("::1\0x", 5)));
 }
 
+TEST_CASE("network-order octets produce owned addresses and preserve mapped IPv6")
+{
+    std::array<std::uint8_t, 4> source{192, 0, 2, 37};
+    const auto v4 = ip_address::from_bytes(source).value();
+    source.fill(0);
+    CHECK(v4 == ip_address::parse("192.0.2.37").value());
+    CHECK(v4.family() == pace::address_family::ipv4);
+    std::array<std::uint8_t, 16> mapped{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 192, 0, 2, 37};
+    const auto v6 = ip_address::from_bytes(std::as_bytes(std::span(mapped))).value();
+    mapped.fill(0);
+    CHECK(v6.family() == pace::address_family::ipv6);
+    CHECK(v6 == ip_address::parse("::ffff:192.0.2.37").value());
+    CHECK(v6 != v4);
+    CHECK(v6.unmapped() == v4);
+
+    for (auto text : {"0.0.0.0", "255.255.255.255", "::", "2001:db8::abcd", "::ffff:192.0.2.37"})
+    {
+        const auto address = ip_address::parse(text).value();
+        CHECK(ip_address::from_bytes(address.bytes()).value() == address);
+        CHECK(ip_address::from_bytes(std::as_bytes(address.bytes())).value() == address);
+    }
+    const std::array<std::uint8_t, 17> storage{};
+    for (std::size_t length = 0; length <= storage.size(); ++length)
+    {
+        const auto input = std::span(storage).first(length);
+        const bool valid = length == 4 || length == 16;
+        CHECK(ip_address::from_bytes(input).has_value() == valid);
+        CHECK(ip_address::from_bytes(std::as_bytes(input)).has_value() == valid);
+    }
+}
+
 TEST_CASE("prefix preserves host bits and compares binary addresses without crossing families")
 {
     auto p = ip_prefix::parse("192.0.2.37/24").value();
