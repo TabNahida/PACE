@@ -197,9 +197,16 @@ jobs:
           sudo env PACE_REQUIRE_TUN=1 ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 \
             unshare --net -- "$test_binary" --test-case='*TUN*,*MULTI_QUEUE*'
   protocol-layers:
-    name: Linux / each module on its own
+    name: Linux / each module on its own / ${{ matrix.group }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {group: transport, modules: "core tls dns quic"}
+          - {group: http, modules: "http1 http2 http3"}
+          - {group: gateway, modules: "websocket proxy http3-without-http2"}
     steps:
       - uses: actions/checkout@v4
       - uses: xmake-io/github-action-setup-xmake@v1
@@ -207,15 +214,17 @@ jobs:
           xmake-version: '3.0.9'
           actions-cache-folder: '.xmake-cache'
           package-cache: true
-          package-cache-key: independent-protocols-ubuntu
+          package-cache-key: independent-protocols-ubuntu-${{ matrix.group }}
       # Every module alone with only its own dependencies, plus every public header compiled on its own.
       # A module that silently relies on another module, or a header that misses an include, fails here.
       # http3-without-http2 builds the HTTP/1, HTTP/3 and WebSocket APIs that HTTP/2 must not be needed for.
       - name: Each module on its own
+        env:
+          MODULES: ${{ matrix.modules }}
         run: |
           set -eu
           off="--http1=n --websocket=n --tls=n --dns=n --quic=n --http2=n --http3=n"
-          for module in core tls dns quic http1 http2 http3 websocket proxy http3-without-http2; do
+          for module in $MODULES; do
             case $module in
               core) on="" ;;
               http3-without-http2) on="--http1=y --websocket=y --http3=y" ;;
