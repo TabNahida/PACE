@@ -211,6 +211,9 @@ struct receive_window
     bool release_credit(std::uint64_t blocked_limit);
 };
 
+struct transmission;
+using item = std::shared_ptr<transmission>;
+
 struct stream_buffer
 {
     std::uint64_t id{}, total{}, acknowledged{}, send_limit{}, highest{}, delivered{};
@@ -227,6 +230,10 @@ struct stream_buffer
     // Bytes of this stream's STREAM frames that are queued or in flight and not yet acknowledged: its share of
     // connection_state::buffered_send.
     std::uint64_t unsettled{};
+    // A small ready prefix preserves packet batching. Only bulk writers need a private queue.
+    static constexpr unsigned ready_limit = 8;
+    unsigned ready_frames{};
+    std::unique_ptr<std::deque<item>> backlog;
     // draft-ietf-quic-reliable-stream-reset. Sending: after a reset, the bytes still delivered (0 for RESET_STREAM)
     // and the reset's error code. Receiving: the smallest Reliable Size of the peer's RESET_STREAM_AT and its code,
     // while the application has not read that far; the reset then reaches it as peer_reset.
@@ -249,7 +256,7 @@ struct transmission
     std::weak_ptr<stream_buffer> stream{};
     std::size_t bytes{};
     std::uint64_t offset{};
-    bool fin{}, done{}, queued = true, unreliable{};
+    bool fin{}, done{}, queued = true, unreliable{}, scheduled{};
     // How often this frame was declared lost, up to 255 (see first_loss).
     std::uint8_t losses{};
     std::optional<std::uint64_t> latest_packet{};
@@ -299,8 +306,6 @@ struct transmission
         return stream.owner_before(unbound) || unbound.owner_before(stream);
     }
 };
-
-using item = std::shared_ptr<transmission>;
 
 // Closes a connection whose peer keeps it alive but acknowledges no copy of a frame (connection_state::retransmitted),
 // or nothing at all (connection_state::ack_deadline): with NO_ERROR on the wire, and std::errc::timed_out for its
@@ -364,6 +369,7 @@ struct packet_space
     std::map<std::uint64_t, std::uint64_t> received;
     sent_history<sent_packet> sent;
     std::deque<item> pending;
+    void pop_pending();
     // Enqueue-time recovery accounts for these numbers before the writer can submit them.
     std::vector<std::uint64_t> awaiting_send;
     static constexpr std::size_t max_skipped_ranges = 256;
@@ -560,8 +566,23 @@ struct pto_round
     bool admitted{};
 };
 
+// RFC 9002 Section 6.1. Only late acknowledgements of actual 1-RTT sends can
+// open this window. Never retain payloads or settle a declared loss twice.
+struct reordering_window
+{
+    static constexpr std::uint64_t initial = 3;
+    std::map<std::uint64_t, stamp> losses;
+    std::uint64_t threshold = initial;
+    stamp until{};
+
+    void lost(std::uint64_t number, stamp now);
+    void feedback(const wire::ack_frame&, std::uint64_t previous, stamp now);
+    void observe(std::uint64_t number, std::uint64_t previous, stamp now);
+};
+
 struct path_recovery
 {
+    reordering_window reordering;
     packet_counts traffic;
     // Only ack-eliciting 1-RTT traffic is marked. Peer counters, like the
     // application PN space, span migrations; the validation trial is per tuple.
@@ -1620,7 +1641,7 @@ struct connection_state
     item enqueue(
         kind,
         buffer,
-        std::weak_ptr<stream_buffer> stream = {},
+        const std::shared_ptr<stream_buffer>& stream = {},
         std::size_t count = 0,
         bool fin = false,
         std::uint64_t offset = 0

@@ -1586,6 +1586,70 @@ TEST_CASE("QUIC releases flight and requeues reliable data rejected by the write
     );
 }
 
+TEST_CASE("QUIC only adapts loss detection after a late ACK on the active path")
+{
+    using namespace quic::detail;
+    pace::io_context io;
+    paced_test_connection test(io);
+    auto& c = *test.state;
+    auto& s = c.space(kind::application);
+    const auto now = c.now();
+    c.srtt = c.latest = 60ms;
+    c.variance = 15ms;
+    c.queued = true;
+    auto gap = [&](std::uint64_t number, stamp when)
+    {
+        s.sent[number] = {.time = when, .size = base_mtu, .packet_type = kind::application};
+        s.next = number + 4;
+        s.largest_ack = number + 3;
+        c.flight += base_mtu;
+        c.detect_loss<false>(s, when);
+    };
+    gap(0, now);
+    REQUIRE(c.traffic.packets_lost == 1);
+    const wire::ack_frame late{.ranges = {{0, 0}}};
+    c.ack<false>(kind::application, late, false);
+    CHECK(c.reordering.threshold == 3);
+    c.ack<false>(kind::application, late, true);
+    CHECK(c.flight == 0);
+    CHECK(c.delivered == 0);
+    REQUIRE(c.reordering.threshold > 3);
+    const auto until = c.reordering.until;
+    c.ack<false>(kind::application, late, true);
+    CHECK(c.reordering.until == until);
+    gap(4, now);
+    REQUIRE(s.sent.contains(4));
+    CHECK(s.loss_at > now + 68ms);
+    REQUIRE(s.loss_at <= now + 120ms);
+    c.detect_loss<false>(s, s.loss_at);
+    CHECK_FALSE(s.sent.contains(4));
+    CHECK(c.traffic.packets_lost == 2);
+    gap(8, until + 1ms);
+    CHECK(c.traffic.packets_lost == 3);
+    CHECK(c.flight == 0);
+}
+
+TEST_CASE("QUIC bounds the depth and lifetime of late ACK evidence")
+{
+    using namespace quic::detail;
+    reordering_window reorder;
+    const auto now = clock::now();
+    for (unsigned i = 0; i < 300; ++i)
+    {
+        reorder.lost(i, now);
+    }
+    CHECK(reorder.losses.size() == 256);
+    reorder.feedback(wire::ack_frame{.ranges = {{0, 43}}}, 1000, now);
+    CHECK(reorder.threshold == 3);
+    reorder.feedback(wire::ack_frame{.ranges = {{299, 299}, {44, 45}}}, 1000, now);
+    CHECK(reorder.threshold == 256);
+    CHECK(reorder.losses.size() == 253);
+    const auto until = reorder.until;
+    reorder.feedback(wire::ack_frame{.ranges = {{46, 298}}}, 1000, now + 3s);
+    CHECK(reorder.losses.empty());
+    CHECK(reorder.until == until);
+}
+
 TEST_CASE("QUIC packet threshold excludes local packet number gaps")
 {
     using namespace quic::detail;
@@ -7883,7 +7947,9 @@ TEST_CASE("resetting or dropping a QUIC stream discards its queued data")
             rest = rest.subspan(part.size());
         }
         REQUIRE(c.buffered_send == body.size());
-        REQUIRE(stream_frames() == 20);
+        REQUIRE(stream_frames() == stream_buffer::ready_limit);
+        REQUIRE(state->data->backlog);
+        REQUIRE(state->data->backlog->size() + stream_buffer::ready_limit == 20);
         // The handle goes without finish_write(): RESET_STREAM, and RFC 9000 section 3.3 allows no STREAM frame
         // after it. All twenty used to follow, and to be retransmitted when lost.
     }

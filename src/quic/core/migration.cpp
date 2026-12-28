@@ -399,6 +399,7 @@ void connection_state::activate_path(std::optional<stamp> linger_until)
         }
     }
     active_route_id = p->id;
+    reordering = {};
     if (!p->incoming_cid.empty())
     {
         active_dcid = p->incoming_cid;

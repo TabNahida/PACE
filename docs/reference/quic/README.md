@@ -500,10 +500,17 @@ for an IMMEDIATE_ACK, for reordering beyond the requested reordering threshold, 
 the first CE-marked packet of a run. Until a request arrives it keeps RFC 9000's rule: every second ack-eliciting
 packet, and any packet out of order.
 
+The 1-RTT sender tracks packet numbers and times for up to 256 recent declared losses per path.
+Only a late ACK confirming a spurious loss on the active path opens a temporary reordering window.
+The packet threshold can grow to 256. The time threshold accounts for RTT variation and peer ACK delay,
+with the adaptive component capped at 250 ms and the ordinary delay as a floor. The defaults return after
+two seconds without further significant reordering. Migration resets the window. Handshake and 0-RTT
+packets do not participate.
+
 With `request_ack_frequency`, a sender asks for fewer acknowledgements on a single-path connection: at most one
 per tenth ack-eliciting packet and four per congestion window, at least four per round trip but no later than the
-peer's own `max_ack_delay`, and an immediate one after a reordering of three packets, the loss detection's packet
-threshold. It updates the request at most once per round trip, and its probe timeouts carry IMMEDIATE_ACK. The
+peer's own `max_ack_delay`, and an immediate one after a reordering of three packets, the initial packet threshold
+for loss detection. It updates the request at most once per round trip, and its probe timeouts carry IMMEDIATE_ACK. The
 option is off by default: fewer ACKs cost the receiver and the reverse path less, but the sender's congestion
 controller and loss detection see coarser feedback.
 ### Listener groups
@@ -1112,6 +1119,10 @@ One stream of a connection. Move-only. A stream handle keeps its connection's st
   cancels the wait. To limit a single writer to 256 KiB of backlog, call
   `co_await stream.drain_to(128 * 1024)` before each write of at most 128 KiB. This does not reserve
   space or change flow control, congestion control or stream scheduling.
+- Each stream can occupy up to eight ready slots for fresh 1-RTT STREAM frames. As each frame leaves,
+  the next frame from that stream joins the tail. Short streams and DATAGRAMs can interleave with bulk
+  transfers. This preserves stream order, retransmission priority and stream and connection byte limits.
+  Rotation is by frame. It guarantees neither equal bandwidth nor reserved credit for new streams.
 - `finish_write()` queues FIN on the sending direction. The receive direction stays usable.
 - `reset(application_error)` abandons the stream with `application_error` and wakes its pending operations.
   It discards unread data and returns its connection flow-control credit immediately, even if the peer has sent FIN

@@ -584,7 +584,7 @@ bool connection_state::send_packet(
             r.last_delivery_sent,
             limited,
             sent_phase,
-            tracing ? level : kind::initial,
+            level,
             on_candidate || r.minimum == micros::max() ? 0 : r.history.sent(now),
             route_id,
             marked,

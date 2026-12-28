@@ -361,6 +361,81 @@ bool received_datagram(core::connection_state& c, std::string_view text)
     );
 }
 
+TEST_CASE("QUIC interleaves saturated streams, a short request and a DATAGRAM under reordering")
+{
+    constexpr std::size_t size = std::size_t{1024} * 1024;
+    quic::transport_options limits;
+    limits.initial_max_stream_data = size;
+    std::mt19937 random(2);
+    pair test(2, limits, limits);
+    for (auto* path :
+         {&test.net.between(client_address, server_address), &test.net.between(server_address, client_address)})
+    {
+        path->delay = 30ms;
+        path->bytes_per_second = 3'750'000;
+        // Five percent of packets bypass propagation delay. No packet is dropped.
+        path->drop = [&, path](const datagram&)
+        {
+            path->delay = random() % 100 < 5 ? 0ms : 30ms;
+            return false;
+        };
+    }
+    REQUIRE(test.handshake());
+    test.net.run_for(100ms);
+    const auto data = pattern(size, 9);
+    const auto ping = pattern(24, 5);
+    auto a = open_stream(test.server);
+    auto b = open_stream(test.server);
+    auto request = open_stream(test.server);
+    REQUIRE(a);
+    REQUIRE(b);
+    REQUIRE(request);
+    REQUIRE(write_some(*a, data, 0) == size);
+    REQUIRE(write_some(*b, data, 0) == size);
+    REQUIRE(write_some(*request, ping, 0) == ping.size());
+    queue_datagram(*test.server, "ping");
+
+    std::shared_ptr<core::stream_state> first, second, short_stream;
+    buffer left, right, message;
+    auto receive = [&]
+    {
+        while (auto in = accept_stream(test.client))
+        {
+            auto& target = in->data->id == a->data->id ? first : in->data->id == b->data->id ? second : short_stream;
+            target = std::move(in);
+        }
+        const bool one = first && read_all(*first, left);
+        const bool two = second && read_all(*second, right);
+        return one && two;
+    };
+    REQUIRE(test.net.run_until(
+        [&]
+        {
+            receive();
+            return short_stream && received_datagram(*test.client, "ping") && read_all(*short_stream, message);
+        },
+        1s
+    ));
+    CHECK(message == ping);
+    CHECK(left.size() < size / 4);
+    CHECK(right.size() < size / 4);
+    REQUIRE(test.net.run_until(
+        [&]
+        {
+            receive();
+            return left.size() >= size / 4 && right.size() >= size / 4;
+        },
+        4s
+    ));
+    CHECK(left.size() < size / 2);
+    CHECK(right.size() < size / 2);
+    REQUIRE(test.net.run_until(receive, 5s));
+    CHECK(left == data);
+    CHECK(right == data);
+    CHECK(test.net.dropped == 0);
+    CHECK(test.server->traffic.packets_lost < test.server->traffic.packets_sent / 10);
+}
+
 TEST_CASE("QUIC short stream and DATAGRAM make progress with a bounded bulk backlog")
 {
     quic::transport_options limits;

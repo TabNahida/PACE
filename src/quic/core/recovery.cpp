@@ -274,7 +274,7 @@ buffer packet_space::ack_frame(
 item connection_state::enqueue(
     kind level,
     buffer data,
-    std::weak_ptr<stream_buffer> stream,
+    const std::shared_ptr<stream_buffer>& stream,
     std::size_t count,
     bool fin,
     std::uint64_t offset
@@ -282,12 +282,54 @@ item connection_state::enqueue(
 {
     auto content = std::allocate_shared<transmission>(
         send_allocator<transmission>{},
-        transmission{std::move(data), std::move(stream), count, offset, fin}
+        transmission{std::move(data), stream, count, offset, fin}
     );
     content->order = frames_queued++;
+    if (stream && level == kind::application)
+    {
+        content->scheduled = true;
+        if (stream->ready_frames == stream_buffer::ready_limit)
+        {
+            if (!stream->backlog)
+            {
+                stream->backlog = std::make_unique<std::deque<item>>();
+            }
+            stream->backlog->push_back(content);
+            return content;
+        }
+        ++stream->ready_frames;
+    }
     space(level).pending.push_back(content);
     schedule();
     return content;
+}
+
+// Rotate a fresh STREAM frame to the tail only when one of this stream's
+// slots leaves the ready queue. Retransmissions and control keep their priority.
+void packet_space::pop_pending()
+{
+    auto& frame = *pending.front();
+    frame.queued = false;
+    if (std::exchange(frame.scheduled, false))
+    {
+        if (const auto stream = frame.stream.lock())
+        {
+            if (stream->backlog)
+            {
+                pending.push_back(std::move(stream->backlog->front()));
+                stream->backlog->pop_front();
+                if (stream->backlog->empty())
+                {
+                    stream->backlog.reset();
+                }
+            }
+            else
+            {
+                --stream->ready_frames;
+            }
+        }
+    }
+    pending.pop_front();
 }
 
 void connection_state::discard(kind level)
@@ -963,6 +1005,52 @@ micros path_recovery::rejection_backoff(stamp now, bool undersized)
     return delay(send_rejections++);
 }
 
+void reordering_window::lost(std::uint64_t number, stamp now)
+{
+    losses.emplace(number, now);
+    if (losses.size() > 256)
+    {
+        losses.erase(losses.begin());
+    }
+}
+
+void reordering_window::observe(std::uint64_t number, std::uint64_t previous, stamp now)
+{
+    // Give the next flight some headroom, but keep a bound on both loss timers
+    // and packet distance. Return to the usual thresholds after quiet periods.
+    const auto depth = std::min<std::uint64_t>(128, std::max(previous, number) - number);
+    threshold = std::max<std::uint64_t>({now < until ? threshold : initial, 16, 2 * depth});
+    until = now + std::chrono::seconds(2);
+}
+
+void reordering_window::feedback(const wire::ack_frame& ack, std::uint64_t previous, stamp now)
+{
+    // Do not keep searching old loss records on every ACK after a burst of real loss.
+    while (!losses.empty() && now - losses.begin()->second >= std::chrono::seconds(2))
+    {
+        losses.erase(losses.begin());
+    }
+    for (const auto& range : ack.ranges)
+    {
+        if (losses.empty() || range.last < losses.begin()->first)
+        {
+            break;
+        }
+        if (range.first > losses.rbegin()->first)
+        {
+            continue;
+        }
+        for (auto it = losses.lower_bound(range.first); it != losses.end() && it->first <= range.last;)
+        {
+            if (now - it->second < std::chrono::seconds(2))
+            {
+                observe(it->first, previous, now);
+            }
+            it = losses.erase(it);
+        }
+    }
+}
+
 template <bool tracing>
 void connection_state::detect_loss(packet_space& s, stamp now, std::uint32_t id)
 {
@@ -973,7 +1061,13 @@ void connection_state::detect_loss(packet_space& s, stamp now, std::uint32_t id)
     {
         return;
     }
-    const auto delay = std::max(micros(1000), std::max(transport.latest, transport.srtt) * 9 / 8);
+    const auto normal_delay = std::max(micros(1000), std::max(transport.latest, transport.srtt) * 9 / 8);
+    // A run of fast out-of-order ACKs can depress both RTT estimates. On a
+    // proven reordering path include RTT variance and the peer ACK delay,
+    // bounded by the probe timer and a 250 ms cap on the adaptive threshold.
+    const auto& reorder = transport.reordering;
+    const auto adaptive_delay =
+        now < reorder.until ? std::max(normal_delay, std::min(micros(250000), pto(true, id))) : normal_delay;
     const bool has_pending = !s.awaiting_send.empty() && s.awaiting_send.front() <= *s.largest_ack;
     bool expired = false;
     for (auto it = s.sent.begin(); it != s.sent.end() && it->first <= *s.largest_ack;)
@@ -987,26 +1081,32 @@ void connection_state::detect_loss(packet_space& s, stamp now, std::uint32_t id)
             continue;
         }
         const auto& p = it->second;
+        const bool eligible =
+            p.packet_type == kind::application && !p.filtered && (id || p.route_id == active_route_id);
+        const bool adaptive = eligible && now < reorder.until;
+        const auto threshold = adaptive ? reorder.threshold : reordering_window::initial;
+        const auto delay = adaptive ? adaptive_delay : normal_delay;
         // With older gaps pruned, count only the suffix whose send history is known.
         const auto start = std::max(it->first + 1, s.skipped_floor);
         auto distance = start <= *s.largest_ack ? *s.largest_ack - start + 1 : 0;
-        for (auto next = pending; distance >= 3 && next != s.awaiting_send.end() && *next <= *s.largest_ack; ++next)
+        for (auto next = pending; distance >= threshold && next != s.awaiting_send.end() && *next <= *s.largest_ack;
+             ++next)
         {
             distance -= *next >= start;
         }
-        if (distance >= 3 && !s.skipped.empty())
+        if (distance >= threshold && !s.skipped.empty())
         {
             auto gap = s.skipped.lower_bound(start);
             if (gap != s.skipped.begin() && std::prev(gap)->second >= start)
             {
                 --gap;
             }
-            for (; distance >= 3 && gap != s.skipped.end() && gap->first <= *s.largest_ack; ++gap)
+            for (; distance >= threshold && gap != s.skipped.end() && gap->first <= *s.largest_ack; ++gap)
             {
                 distance -= std::min(gap->second, *s.largest_ack) - std::max(gap->first, start) + 1;
             }
         }
-        const bool reordered = distance >= 3;
+        const bool reordered = distance >= threshold;
         if (!reordered && p.time + delay > now)
         {
             s.loss_at = std::min(s.loss_at, p.time + delay);
@@ -1016,6 +1116,10 @@ void connection_state::detect_loss(packet_space& s, stamp now, std::uint32_t id)
         transport.flight -= p.size;
         cc::sample event{now, p.time, p.size, transport.flight};
         ++transport.traffic.packets_lost;
+        if (eligible)
+        {
+            transport.reordering.lost(it->first, now);
+        }
         if constexpr (tracing)
         {
             if (log)
@@ -1186,6 +1290,12 @@ void connection_state::ack(kind level, const wire::ack_frame& f, bool on_active_
         }
         ack_mtu(id, f, now);
     }
+    const auto previous = s.largest_ack.value_or(0);
+    const bool learn = level == kind::application && on_active_path;
+    if (learn && !transport.reordering.losses.empty())
+    {
+        transport.reordering.feedback(f, previous, now);
+    }
     // An old ACK can still settle a retained send. Only advance loss detection
     // when the largest acknowledged number can be checked against our history.
     if (largest >= s.skipped_floor || s.sent.contains(largest))
@@ -1224,6 +1334,14 @@ void connection_state::ack(kind level, const wire::ack_frame& f, bool on_active_
         for (auto it = s.sent.lower_bound(r.first); it != s.sent.end() && it->first <= r.last;)
         {
             const auto number = it->first;
+            // Only refresh an already proven window for a newly acknowledged gap
+            // below an earlier ACK. In-order packets in the same range do not count.
+            if (learn && now < transport.reordering.until && number + reordering_window::initial <= previous
+                && it->second.packet_type == kind::application && !it->second.filtered
+                && (id || it->second.route_id == active_route_id))
+            {
+                transport.reordering.observe(number, previous, now);
+            }
             ++it;
             if (!s.submitting.empty() && std::ranges::find(s.submitting, number) != s.submitting.end())
             {
@@ -1247,6 +1365,7 @@ void connection_state::abandon_output(stream_buffer& stream)
     {
         return;
     }
+    stream.backlog.reset();
     buffered_send -= stream.unsettled;
     stream.unsettled = 0;
     abandon_floor = frames_queued;
@@ -1463,7 +1582,7 @@ void connection_state::flush()
             auto content = s.pending.front();
             if (content->done || drop_abandoned(*content))
             {
-                s.pending.pop_front();
+                s.pop_pending();
                 continue;
             }
             if (tx_level == kind::initial && !token.empty())
@@ -1542,22 +1661,20 @@ void connection_state::flush()
                 {
                     break;
                 }
-                // Release the frames that joined the bundle; the front one is released below.
+                // Retire slots in wire order, including any abandoned frames skipped by bundle().
                 for (std::size_t i = 1; i < count; ++i)
                 {
-                    s.pending[1]->queued = false;
-                    s.pending.erase(s.pending.begin() + 1);
+                    s.pop_pending();
                 }
                 sending->queued = false;
             }
-            s.pending.pop_front();
+            s.pop_pending();
             // The first eligible packet had its chance to carry the ACK. Emit any remaining due
             // feedback before further data can exhaust socket or anti-amplification credit.
             if (level == kind::application && s.ack_at <= now)
             {
                 send_due_ack();
             }
-            content->queued = false;
             if (content->unreliable)
             {
                 --queued_datagrams;

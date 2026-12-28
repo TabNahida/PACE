@@ -448,6 +448,18 @@ void connection_state::abandon_beyond(stream_buffer& s, std::uint64_t reliable)
             drop(drop, packet.content);
         }
     };
+    if (s.backlog)
+    {
+        while (!s.backlog->empty() && s.backlog->back()->offset >= reliable)
+        {
+            drop(drop, s.backlog->back());
+            s.backlog->pop_back();
+        }
+        if (s.backlog->empty())
+        {
+            s.backlog.reset();
+        }
+    }
     from(spaces[2]);
     for (const auto& [id, path] : paths)
     {
@@ -588,7 +600,7 @@ void connection_state::settle(const item& content)
 
 void connection_state::send_stream(stream_buffer& s, bytes data, bool fin, kind level, bytes tail)
 {
-    auto& pending = space(level).pending;
+    auto& pending = s.backlog ? *s.backlog : space(level).pending;
     const auto size = data.size() + tail.size();
     if (fin && !size && !pending.empty())
     {
@@ -647,6 +659,8 @@ bool connection_state::fit_application_frame(packet_space& s, const item& origin
         auto payload = stream_payload(frame.stream_id, offset, frame.data.subspan(begin, length), fin);
         auto part =
             std::make_shared<transmission>(transmission{std::move(payload), original->stream, length, offset, fin});
+        // The last fragment releases the original ready slot.
+        part->scheduled = std::exchange(original->scheduled, false);
         part->order = original->order;
         part->losses = original->losses;
         part->first_loss = original->first_loss;
@@ -780,7 +794,7 @@ std::size_t write_stream(stream_state& state, bytes first, bytes second, bool fi
     {
         const auto packet = c.largest_send_mtu() - short_header_budget;
         auto available = packet;
-        const auto& pending = c.space(kind::application).pending;
+        const auto& pending = s.backlog ? *s.backlog : c.space(kind::application).pending;
         // Fit the start of a large write alongside the trailing reliable frames already in the queue.
         if (head.size() + tail.size() > packet)
         {
