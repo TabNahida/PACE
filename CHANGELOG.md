@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.3.11 — 2026-12-28
+
+- Keep QUIC BBRv1 bandwidth history through sparse application-limited traffic in `probe_bw`.
+  A sustained reduction in delivery rate still ages out the previous peak
+  ([#90](https://github.com/TabNahida/PACE/issues/90)).
+- Add `quic::stream::drain_to(max_pending)` for cancellation-aware backpressure on a bulk
+  stream sharing a connection. Zero behaves like `drain()`. Scheduling and flow-control
+  defaults are unchanged ([#91](https://github.com/TabNahida/PACE/issues/91)).
+
 ## 1.3.10 — 2026-12-27
 
 - Bound repeated h2c reads after a would-block result during bulk writes. Check input again
