@@ -152,12 +152,20 @@ void bbr_v1::on_ack(const sample& e)
     if (new_round)
     {
         next_round_ = e.delivered;
-        bandwidth_[++round_ % bandwidth_.size()] = 0;
+        bandwidth_round_pending_ = true;
     }
     const auto previous = *std::max_element(bandwidth_.begin(), bandwidth_.end());
     if (!e.application_limited || e.delivery_rate >= previous)
     {
-        auto& peak = bandwidth_[round_ % bandwidth_.size()];
+        // A lower application-limited sample says nothing about path capacity.
+        // Age the filter once on the first usable ACK, even if it arrives mid-round.
+        if (bandwidth_round_pending_)
+        {
+            round_ = (round_ + 1) % bandwidth_.size();
+            bandwidth_[round_] = 0;
+            bandwidth_round_pending_ = false;
+        }
+        auto& peak = bandwidth_[round_];
         peak = std::max(peak, e.delivery_rate);
     }
     const auto rate = *std::max_element(bandwidth_.begin(), bandwidth_.end());

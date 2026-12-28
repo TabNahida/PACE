@@ -171,6 +171,11 @@ task<void> stream::wait_events()
 // Out of line: GCC 16 cannot read inline coroutine bodies back from the pace.quic module.
 task<void> stream::drain()
 {
+    return drain_to(0);
+}
+
+task<void> stream::drain_to(std::uint64_t max_pending)
+{
     auto state = state_;
     state->check();
     auto& c = *state->owner;
@@ -180,8 +185,8 @@ task<void> stream::drain()
     auto& owner = engine_of(c);
     if (c.queued && !state->data->send_reset && !c.log && owner.connection_count == 1
         && engine::binding(*c.primary_port()).native_udp && !c.primary_port()->writing
-        && c.space(kind::application).pending.size() == 1 && state->data->total != state->data->acknowledged
-        && owner.on_host())
+        && c.space(kind::application).pending.size() == 1
+        && state->data->total - state->data->acknowledged > max_pending && owner.on_host())
     {
         c.queued = false;
         try
@@ -202,7 +207,7 @@ task<void> stream::drain()
         {
             throw std::system_error(std::make_error_code(std::errc::operation_canceled));
         }
-        if (state->data->total == state->data->acknowledged)
+        if (state->data->total - state->data->acknowledged <= max_pending)
         {
             co_return;
         }

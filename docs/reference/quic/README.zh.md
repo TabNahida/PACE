@@ -943,6 +943,7 @@ public:
     void close() noexcept;
 
     task<void> drain();
+    task<void> drain_to(std::uint64_t max_pending);
     void finish_write();
     void reset(std::uint64_t application_error = 0) noexcept;
     void reset_at(std::uint64_t application_error, std::uint64_t reliable_size); // Added in 1.1.
@@ -971,6 +972,10 @@ public:
 - `close()` 是 `pace::byte_stream` 所要求形式的 `reset()`（应用错误码为 0）：立即放弃两个方向，丢弃对端尚未确认的
   已写入数据，并唤醒挂起的操作。它不是优雅关闭，见上面的说明。对被移动后的流不做任何事。
 - `drain()` 等待对端确认已排队的流数据。FIN 单独跟踪。
+- `drain_to(max_pending)` 等到连续确认位置之后的正文不超过指定字节数。这包括尚未发送的数据和确认缺口之后
+  已收到 ACK 的数据。传入零等同于 `drain()`。取消等待不会重置流，发送方向被重置时等待会取消。
+  例如，单个写入者每次最多写入 128 KiB，写入前调用 `co_await stream.drain_to(128 * 1024)`，
+  即可将积压限制在 256 KiB 以内。该操作不预留空间，也不改变流控、拥塞控制或流调度策略。
 - `finish_write()` 在发送方向上排入 FIN，接收方向仍可使用。
 - `reset(application_error)` 以 `application_error` 放弃该流，并唤醒其挂起的操作。即使对端已经发送 FIN 且应用仍保留
   流句柄，也会立即丢弃未读数据，并返还这些数据占用的连接流控额度。它还会丢弃对端尚未确认的已写入数据：
@@ -1247,6 +1252,8 @@ candidate`；缺少的成员类型也会被点名（`QUIC policies: missing memb
 路径的在途字节归零后，下一次发送会为整批包重新计时，避免换向后的速率样本计入空闲时间。
 一个包合并发送了队列中的全部帧时，发送端仍然受应用限制。BBRv1 在启动阶段判断带宽是否停止增长时，
 只统计不受应用限制的新轮次，并要求确认前的在途字节数或自发包以来的交付字节数至少达到 4,800。
+BBRv1 只用含有效交付速率样本的最近十轮估算带宽峰值。应用受限时的较低速率不会淘汰旧峰值。
+每轮的第一个有效 ACK 才会推进一次估计窗口，即使它之前已收到同轮的其他 ACK。
 
 PACE 提供 `cc::cubic`（RFC 9438）、`cc::new_reno`（RFC 9002 第 7 节）和 `cc::bbr_v1`（BBR 第 1 版）。
 `cc::select<Algorithms...>` 持有其中一种算法（默认为第一种），并把所有钩子转发给它。

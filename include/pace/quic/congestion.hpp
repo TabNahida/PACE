@@ -160,7 +160,7 @@ private:
     unsigned stagnant_{};
     std::chrono::microseconds min_rtt_{333000};
     clock::time_point min_stamp_{}, phase_start_{}, probe_end_{}, recovery_end_{}, last_sent_{};
-    bool probe_round_{}, conservation_{}, cycle_loss_{};
+    bool probe_round_{}, conservation_{}, cycle_loss_{}, bandwidth_round_pending_{};
     [[nodiscard]] double gain() const;
 };
 

@@ -904,6 +904,59 @@ TEST_CASE("BBRv1 ignores thin rounds but detects a sustained low-rate plateau")
     CHECK(bbr.state_name(e.now) == "probe_bw");
 }
 
+TEST_CASE("BBRv1 ages the bandwidth filter only on rounds with useful delivery samples")
+{
+    using namespace std::chrono_literals;
+    quic::cc::bbr_v1 bbr;
+    quic::cc::sample e{};
+    e.rtt = e.latest_rtt = 160ms;
+    const auto flight = [&](unsigned packets, std::uint64_t bytes, bool limited, bool sparse_first = false)
+    {
+        e.sent = e.now;
+        e.now += e.rtt;
+        e.delivered_at_send = e.delivered;
+        const auto rate = packets * bytes * 1000 / 160;
+        for (unsigned i = 0; i < packets; ++i)
+        {
+            e.bytes = bytes;
+            e.application_limited = limited || (sparse_first && i == 0);
+            e.delivery_rate = sparse_first && i == 0 ? 625 : rate;
+            e.delivered += bytes;
+            e.in_flight = (packets - i - 1) * bytes;
+            bbr.on_ack(e);
+        }
+    };
+    for (unsigned packets : {10U, 20U, 40U, 80U, 80U, 80U, 80U})
+    {
+        flight(packets, 1200, false);
+    }
+    REQUIRE(bbr.state_name(e.now) == "probe_bw");
+    const auto window = bbr.congestion_window();
+    REQUIRE(window > 100000);
+    for (unsigned i = 0; i < 12; ++i)
+    {
+        flight(1, 100, true);
+    }
+    CHECK(bbr.congestion_window() == window);
+    CHECK(bbr.pacing_rate() >= 450000);
+    flight(4, 1200, false);
+    CHECK(bbr.congestion_window() == window);
+
+    // A limited sample can still prove higher bandwidth.
+    flight(100, 1200, true);
+    CHECK(bbr.congestion_window() > window);
+
+    // The first usable ACK can arrive mid-round. Count the round once,
+    // even when many more ACKs follow, and age out a real capacity drop.
+    for (unsigned i = 0; i < 9; ++i)
+    {
+        flight(20, 1200, false, true);
+    }
+    CHECK(bbr.congestion_window() > window);
+    flight(20, 1200, false, true);
+    CHECK(bbr.congestion_window() == 51600);
+}
+
 TEST_CASE("BBRv1 keeps a persistent-congestion collapse through probe_rtt")
 {
     using namespace std::chrono_literals;
@@ -1925,6 +1978,66 @@ TEST_CASE("a queued QUIC packet reports a congestion policy failure at submissio
             }
             CHECK(test.writer->sent == std::vector<std::size_t>{17});
             CHECK(output.finished == output.queued);
+        }
+    );
+}
+
+TEST_CASE("QUIC stream drain_to waits for a payload watermark and respects cancellation and reset")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            using quic::detail::driver;
+            settings config;
+            quic::listener server(io, {"127.0.0.1", 0}, config.server, config.server_transport);
+            quic::connection client(io, config.client, config.client_transport);
+            co_await client.connect(server.local_endpoint(), "localhost");
+            auto peer = co_await server.accept();
+            auto bulk = co_await client.open_stream();
+            const buffer data(std::size_t{128} * 1024, std::byte{42});
+            co_await bulk.write_all(data);
+            co_await bulk.drain_to(data.size());
+            REQUIRE(driver::pending_write_bytes(bulk) == data.size());
+
+            pace::cancellation_source stop;
+            stop.request_cancellation();
+            try
+            {
+                co_await pace::with_cancellation(stop.token(), bulk.drain_to(1));
+                FAIL("cancelled watermark wait succeeded");
+            }
+            catch (const std::system_error& error)
+            {
+                CHECK(error.code() == std::errc::operation_canceled);
+            }
+
+            // Cancelling the wait must not cancel delivery or reset the stream.
+            co_await bulk.drain_to(data.size() / 2);
+            CHECK(driver::pending_write_bytes(bulk) <= data.size() / 2);
+            bulk.finish_write();
+            co_await bulk.drain_to(0);
+            CHECK(driver::pending_write_bytes(bulk) == 0);
+            auto incoming = co_await peer.accept_stream();
+            buffer received(data.size());
+            std::size_t offset = 0;
+            while (offset < received.size())
+            {
+                const auto n = co_await incoming.read_some(std::span(received).subspan(offset));
+                REQUIRE(n != 0);
+                offset += n;
+            }
+            CHECK(received == data);
+            auto abandoned = co_await client.open_stream();
+            abandoned.reset();
+            try
+            {
+                co_await abandoned.drain_to(data.size());
+                FAIL("reset stream satisfied the watermark");
+            }
+            catch (const std::system_error& error)
+            {
+                CHECK(error.code() == std::errc::operation_canceled);
+            }
         }
     );
 }

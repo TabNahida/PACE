@@ -361,6 +361,71 @@ bool received_datagram(core::connection_state& c, std::string_view text)
     );
 }
 
+TEST_CASE("QUIC short stream and DATAGRAM make progress with a bounded bulk backlog")
+{
+    quic::transport_options limits;
+    constexpr std::size_t total = std::size_t{1024} * 1024;
+    limits.initial_max_stream_data = total;
+    pair test(1, limits, limits);
+    for (auto* path :
+         {&test.net.between(client_address, server_address), &test.net.between(server_address, client_address)})
+    {
+        path->delay = 30ms;
+        path->bytes_per_second = 3'750'000;
+    }
+    REQUIRE(test.handshake());
+    auto bulk = open_stream(test.client);
+    auto request = open_stream(test.client);
+    REQUIRE(bulk);
+    REQUIRE(request);
+    const auto data = pattern(total, 9);
+    const auto ping = pattern(24, 5);
+    constexpr std::size_t batch = total / 8;
+    auto offset = write_some(*bulk, std::span(data).first(2 * batch), 0, false);
+    REQUIRE(offset == 2 * batch);
+    REQUIRE(write_some(*request, ping, 0) == ping.size());
+    queue_datagram(*test.client, "ping");
+
+    std::shared_ptr<core::stream_state> incoming;
+    std::shared_ptr<core::stream_state> echo;
+    buffer received;
+    buffer message;
+    buffer reply;
+    bool sent = false;
+    bool responded = false;
+    REQUIRE(test.net.run_until(
+        [&]
+        {
+            while (auto in = accept_stream(test.server))
+            {
+                auto& target = in->data->id == bulk->data->id ? incoming : echo;
+                target = std::move(in);
+            }
+            // Mirror drain_to(batch) followed by another batch, without waiting for an empty queue.
+            if (offset < data.size() && offset - bulk->data->acknowledged <= batch)
+            {
+                const auto end = std::min(data.size(), offset + batch);
+                offset = write_some(*bulk, std::span(data).first(end), offset, end == data.size());
+            }
+            if (echo && !sent && read_all(*echo, message))
+            {
+                REQUIRE(write_some(*echo, message, 0) == message.size());
+                sent = true;
+            }
+            if (!responded && read_all(*request, reply))
+            {
+                CHECK(received.size() < data.size());
+                responded = true;
+            }
+            return incoming && read_all(*incoming, received) && responded;
+        },
+        5s
+    ));
+    CHECK(received_datagram(*test.server, "ping"));
+    CHECK(reply == ping);
+    CHECK(received == data);
+}
+
 // A pair whose server listens on a range of ports and never gets a PATH_RESPONSE to the client, as a quic-go server
 // with DisablePathManager never answers PATH_CHALLENGE: it follows a client's new address without probing it. The
 // PACE server here still validates the client's new address itself, which the client answers, and so follows it too.

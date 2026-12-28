@@ -1073,6 +1073,7 @@ public:
     void close() noexcept;
 
     task<void> drain();
+    task<void> drain_to(std::uint64_t max_pending);
     void finish_write();
     void reset(std::uint64_t application_error = 0) noexcept;
     void reset_at(std::uint64_t application_error, std::uint64_t reliable_size); // Added in 1.1.
@@ -1105,6 +1106,12 @@ One stream of a connection. Move-only. A stream handle keeps its connection's st
   directions at once, discards written data the peer has not acknowledged and wakes pending operations. It is not a
   graceful close; see the note above. It does nothing on a moved-from stream.
 - `drain()` waits until the peer acknowledges queued payload bytes. FIN is tracked separately.
+- `drain_to(max_pending)` waits until at most that many payload bytes remain after the contiguous
+  acknowledged prefix. This includes unsent data and bytes acknowledged beyond a gap. Zero is
+  equivalent to `drain()`. Cancellation stops the wait and leaves the stream usable. A send reset
+  cancels the wait. To limit a single writer to 256 KiB of backlog, call
+  `co_await stream.drain_to(128 * 1024)` before each write of at most 128 KiB. This does not reserve
+  space or change flow control, congestion control or stream scheduling.
 - `finish_write()` queues FIN on the sending direction. The receive direction stays usable.
 - `reset(application_error)` abandons the stream with `application_error` and wakes its pending operations.
   It discards unread data and returns its connection flow-control credit immediately, even if the peer has sent FIN
@@ -1408,6 +1415,9 @@ When a path has no bytes in flight, the next send starts a fresh delivery interv
 This keeps idle time out of rate samples after a direction change. A packet that bundles all queued frames
 counts as application-limited. In startup, BBRv1 only tests for a bandwidth plateau on a new round that
 is not application-limited and has at least 4,800 bytes in flight before acknowledgment or delivered since send.
+The BBRv1 bandwidth maximum covers ten rounds with usable delivery samples. A lower application-limited
+sample cannot evict an earlier peak. The first usable ACK advances the filter once per round, even
+when other ACKs in that round arrived first.
 
 PACE provides `cc::cubic` (RFC 9438), `cc::new_reno` (RFC 9002 section 7) and `cc::bbr_v1` (BBR version 1).
 `cc::select<Algorithms...>` holds one of its algorithms, the first by default, and forwards every hook to it.

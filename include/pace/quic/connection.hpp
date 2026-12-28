@@ -248,6 +248,9 @@ public:
 
     /// Wait until all queued payload bytes are acknowledged. FIN is tracked separately.
     task<void> drain();
+    /// Wait until at most max_pending bytes remain beyond the contiguous ACK frontier.
+    /// Includes unsent data, excludes FIN. Zero is equivalent to drain().
+    task<void> drain_to(std::uint64_t max_pending);
     /// Queues FIN on the sending direction; the receive direction stays usable.
     /// Throws std::logic_error on the receive-only side of a unidirectional stream.
     void finish_write();
