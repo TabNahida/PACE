@@ -1122,6 +1122,8 @@ One stream of a connection. Move-only. A stream handle keeps its connection's st
 - Each stream can occupy up to eight ready slots for fresh 1-RTT STREAM frames. As each frame leaves,
   the next frame from that stream joins the tail. Short streams and DATAGRAMs can interleave with bulk
   transfers. This preserves stream order, retransmission priority and stream and connection byte limits.
+  When several streams have filled the ready queue, a pair of DATAGRAMs can take a turn after eight
+  frames. Further datagrams join the tail. This preserves datagram enqueue order, without making delivery reliable.
   Rotation is by frame. It guarantees neither equal bandwidth nor reserved credit for new streams.
 - `finish_write()` queues FIN on the sending direction. The receive direction stays usable.
 - `reset(application_error)` abandons the stream with `application_error` and wakes its pending operations.
@@ -1429,6 +1431,18 @@ is not application-limited and has at least 4,800 bytes in flight before acknowl
 The BBRv1 bandwidth maximum covers ten rounds with usable delivery samples. A lower application-limited
 sample cannot evict an earlier peak. The first usable ACK advances the filter once per round, even
 when other ACKs in that round arrived first.
+
+CUBIC monitors the minimum RTT of successive flights during slow start. After eight acknowledged packets,
+an increase of at least one eighth of the previous minimum (clamped to 4–16 ms) reduces growth to a quarter
+for the rest of the round. If the minimum falls again, normal growth resumes. Otherwise congestion avoidance
+begins on the next round. A window used below half capacity stops growing in congestion avoidance.
+If the smoothed RTT exceeds the pre-queue minimum by more than the greater of that minimum and 50 ms,
+the cubic clock pauses above the previous peak while Reno growth continues. When the path drains and
+the sender has gone at least ten seconds and three smoothed RTTs without using half of the window, a
+new flight starts with at most the initial window. Small replies alone cannot keep a large window open.
+
+BBRv1 limits packet conservation to the flight that entered recovery. Additional
+losses still debit the window but do not postpone the end of that flight.
 
 PACE provides `cc::cubic` (RFC 9438), `cc::new_reno` (RFC 9002 section 7) and `cc::bbr_v1` (BBR version 1).
 `cc::select<Algorithms...>` holds one of its algorithms, the first by default, and forwards every hook to it.

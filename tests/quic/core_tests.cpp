@@ -348,9 +348,7 @@ void queue_datagram(core::connection_state& c, std::string_view text)
     auto frame = std::make_shared<core::transmission>();
     frame->unreliable = true;
     wire::datagram_frame{{reinterpret_cast<const std::byte*>(text.data()), text.size()}}.write(frame->data);
-    c.space(kind::application).pending.push_back(std::move(frame));
-    ++c.queued_datagrams;
-    c.schedule();
+    c.enqueue_datagram(std::move(frame));
 }
 
 bool received_datagram(core::connection_state& c, std::string_view text)
@@ -359,6 +357,60 @@ bool received_datagram(core::connection_state& c, std::string_view text)
         c.datagrams,
         [&](const auto& d) { return std::string_view(reinterpret_cast<const char*>(d.data()), d.size()) == text; }
     );
+}
+
+TEST_CASE("QUIC lets a datagram pair through a multi-stream backlog without starving reliable traffic")
+{
+    pair test;
+    REQUIRE(test.handshake());
+    test.net.run_for(100ms);
+    auto& sender = *test.client;
+    std::array<std::shared_ptr<core::stream_state>, 4> streams;
+    auto data = pattern(65000, 2);
+    for (auto& stream : streams)
+    {
+        stream = open_stream(test.client);
+        REQUIRE(stream);
+        REQUIRE(write_some(*stream, data, 0) == data.size());
+    }
+    auto& pending = sender.space(kind::application).pending;
+    const auto first = core::stream_buffer::ready_limit;
+    REQUIRE(pending.size() >= 4 * first);
+    const auto head = pending.front();
+    const auto next = pending[first];
+    queue_datagram(sender, "a");
+    queue_datagram(sender, "b");
+    queue_datagram(sender, "c");
+    CHECK(pending.front() == head);
+    CHECK(pending[first]->unreliable);
+    CHECK(pending[first + 1]->unreliable);
+    CHECK(pending[first + 2] == next);
+    CHECK(pending.back()->unreliable);
+    REQUIRE(test.net.run_until([&] { return test.server->datagrams.size() == 3; }, 2s));
+    CHECK(sender.queued_datagrams == 0);
+    for (std::size_t i = 0; i < 3; ++i)
+    {
+        CHECK(test.server->datagrams[i] == buffer{static_cast<std::byte>('a' + i)});
+    }
+}
+
+TEST_CASE("QUIC CUBIC leaves slow start before overflowing a rate-limited queue")
+{
+    pair test;
+    auto& link = test.net.between(client_address, server_address);
+    for (auto* path : {&link, &test.net.between(server_address, client_address)})
+    {
+        path->delay = 45ms;
+        path->bytes_per_second = 1'000'000;
+    }
+    REQUIRE(test.handshake());
+    test.net.run_for(100ms);
+    link.drop = [&](const datagram&) { return link.available > test.net.now() + 250ms; };
+    constexpr std::size_t size = std::size_t{16} * 1024 * 1024;
+    const auto received = transfer(test.net, test.client, test.server, size, 20s);
+    REQUIRE(received);
+    CHECK(*received == pattern(size, static_cast<unsigned>(size)));
+    CHECK(test.net.dropped == 0);
 }
 
 TEST_CASE("QUIC interleaves saturated streams, a short request and a DATAGRAM under reordering")

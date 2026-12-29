@@ -67,10 +67,6 @@ class window_controller
 public:
     static constexpr std::uint64_t mss = 1200;
 
-    void on_packet_sent(const sample&)
-    {
-    }
-
     [[nodiscard]] std::uint64_t congestion_window() const
     {
         return static_cast<std::uint64_t>(window_);
@@ -101,6 +97,10 @@ protected:
 class new_reno : public detail::window_controller
 {
 public:
+    void on_packet_sent(const sample&)
+    {
+    }
+
     void on_persistent_congestion(const sample&)
     {
         collapse_window();
@@ -114,13 +114,25 @@ public:
 class cubic : public detail::window_controller
 {
 public:
+    void on_packet_sent(const sample&);
     void on_ack(const sample&);
     void on_loss(const sample&);
     void on_persistent_congestion(const sample&);
 
 private:
-    double maximum_{}, origin_{}, reno_window_{}, k_{};
-    clock::time_point epoch_{}, last_ack_{};
+    // Track minimum RTT over packet-timed rounds during slow start.
+    struct startup
+    {
+        std::uint64_t delivered{};
+        std::chrono::microseconds minimum = std::chrono::microseconds::max();
+        std::chrono::microseconds previous = std::chrono::microseconds::max();
+        std::chrono::microseconds baseline{};
+        unsigned samples{};
+    } start_;
+
+    void grow_startup(const sample&);
+    double maximum_{}, origin_{}, reno_window_{}, k_{}, segment_ = mss;
+    clock::time_point epoch_{}, last_ack_{}, last_busy_{};
 };
 
 /// BBR version 1.

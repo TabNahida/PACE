@@ -37,6 +37,13 @@ void recycle_record_buffer(std::vector<std::byte>& storage)
     std::vector<std::byte>().swap(storage);
 }
 
+// A gathered relay write is consumed before the first suspension up to
+// this limit. Only full-size TLS 1.3 records on TCP can use eight records.
+constexpr std::size_t gathered_limit(std::size_t ordinary)
+{
+    return ordinary == 65536 ? 2 * ordinary : ordinary;
+}
+
 struct write_buffer
 {
     std::vector<std::byte> bytes = std::exchange(spare_record_buffer(), {});
@@ -1269,7 +1276,8 @@ task<void> stream::write_impl(std::span<const std::byte> data, bool relayed, std
     std::exception_ptr key_error;
     try
     {
-        const auto limit = current.protocol().stream_write_limit(current.socket.has_value());
+        const auto ordinary = current.protocol().stream_write_limit(current.socket.has_value());
+        const auto limit = relayed && !parts.empty() ? gathered_limit(ordinary) : ordinary;
         write_buffer sealed;
         while (remaining != 0)
         {
@@ -1471,7 +1479,7 @@ task<void> stream::relay_view::write_all(std::span<const std::byte> bytes)
 std::size_t stream::relay_view::inline_write_limit() const
 {
     auto& current = owner_.state();
-    return current.protocol().stream_write_limit(current.socket.has_value());
+    return gathered_limit(current.protocol().stream_write_limit(current.socket.has_value()));
 }
 
 task<void> stream::relay_view::write_parts(std::span<const std::string_view> parts)

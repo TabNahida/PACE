@@ -352,7 +352,7 @@ public:
             const auto count = output.buffers(offset, parts_);
             std::size_t size = 0;
             std::size_t used = 0;
-            constexpr auto limit = wire::write_budget;
+            const auto limit = output.write_limit;
             while (used < count && size < limit)
             {
                 auto& part = parts_[used++];
@@ -477,7 +477,8 @@ private:
                     {
                         // Only a parked worker resumes inline. A smaller negotiated
                         // record limit may suspend write_impl with plaintext pending.
-                        output.synchronous_write = stream_.inline_write_limit() >= wire::write_budget;
+                        output.inline_limit = stream_.inline_write_limit();
+                        output.synchronous_write = output.inline_limit >= wire::write_budget;
                     }
                 }
                 co_await slot;

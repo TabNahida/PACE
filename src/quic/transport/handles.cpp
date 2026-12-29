@@ -411,9 +411,7 @@ void connection_base::send_datagram(std::span<const std::byte> data)
     auto frame = std::make_shared<transmission>();
     frame->unreliable = true;
     wire::datagram_frame{{reinterpret_cast<const std::byte*>(data.data()), data.size()}}.write(frame->data);
-    state_->space(kind::application).pending.push_back(std::move(frame));
-    ++state_->queued_datagrams;
-    state_->schedule();
+    state_->enqueue_datagram(std::move(frame));
 }
 
 bool connection_base::datagrams_negotiated() const noexcept

@@ -79,8 +79,8 @@ throws `std::logic_error`. `close_gracefully()` declines new work, waits
 for outstanding streams and for their buffered response DATA to be consumed, and sends GOAWAY. Its
 `linger` (100 ms by default) bounds the wait for the transport peer after sending the local close, as in
 `tcp::stream::close_gracefully`; zero sends only the local close, and a negative value throws `std::invalid_argument`.
-HTTP/2 gathers frame headers and body slices for both TCP and TLS. The TLS writer seals up to 64 KiB of gathered
-plaintext per batch and applies the negotiated size limit to each record. The server yields before sealing
+HTTP/2 gathers frame headers and body slices for both TCP and TLS. The TLS client seals up to 64 KiB of gathered
+plaintext per batch. The server can extend a bulk batch as described below. Both apply the negotiated size limit to each record. The server yields before sealing
 owned batches so other ready connections can read. It seals borrowed DATA before yielding.
 On reads, the frame parser borrows authenticated plaintext from TLS and consumes it before requesting more input.
 An idle HTTP/2 pool waits for its current TLS write before closing the transport.
@@ -408,16 +408,19 @@ bytes through the contiguous frame buffer. The server can reuse validated fields
 identical initial request block while the HPACK decoder state and END_STREAM flag match. Repeated responses
 with the same managed fields can reuse their encoding while the encoder table stays valid.
 
-For streamed responses over cleartext HTTP/2 and TLS, the server borrows up to 64 KiB at a time from
+For streamed responses over cleartext HTTP/2 and TLS, the server can borrow data from
 the pending `body_writer::write`. Keep the source alive and unchanged until that write returns.
 Plain TCP can send large DATA slices directly with their frame headers. If the socket accepts only part
 of a batch or would block, the server copies any borrowed frames it still needs before yielding.
 After a read would block, up to seven more bulk writes can proceed before another read. A stalled write
 triggers an input check before waiting. CONNECT keeps its separate tunnel handling.
 TLS can borrow large DATA slices when the waiting writer can seal a full batch before suspending.
-It owns any remaining bytes. Each frame must fit the remaining 64 KiB
-plaintext write, including queued control frames, gathered bodies and the next nine-byte frame header.
-Only the payload consumes flow-control credit.
+It owns any remaining bytes. The server starts each TLS write with a 64 KiB plaintext budget.
+If two distinct streams each supply a DATA frame with at least 8 KiB of payload in this batch, the writer
+can extend it to 128 KiB. This requires a parked TLS 1.3 writer on TCP, full-size records and at least
+128 KiB of configured output capacity. It never waits to fill the batch. Frame selection still follows
+the same priority and fairness rules. Queued control frames, gathered bodies and the next nine-byte
+frame header all count toward the budget. Only the payload consumes flow-control credit.
 
 With OpenSSL, TLS 1.3 can seal an unpadded application record of at least 8 KiB directly from two
 to five input slices. The slices share one record header and authentication tag. More fragmented

@@ -277,7 +277,9 @@ struct output_batch
     std::vector<body> bodies;
     std::size_t payload_bytes = 0;
     std::size_t retained_capacity = 0;
-    // Only the gathered TLS server writer splits its output at write_budget.
+    // Only the gathered TLS server writer can seal a larger batch inline.
+    std::size_t inline_limit = 0;
+    std::size_t write_limit = write_budget;
     bool fit_data_to_write = false;
     bool synchronous_write = false;
 
@@ -1953,7 +1955,15 @@ private:
             item.pending_head.clear();
             item.local_closed = !item.body.provided;
         }
-        while (!failed && queued.size() + gathered_bytes < batch_size)
+        // Grow only on observed bulk DATA from two streams in this turn.
+        // Never wait for another producer, change scheduling or enlarge a frame.
+        auto budget = batch_size;
+        if (batch)
+        {
+            batch->write_limit = budget;
+        }
+        std::int32_t bulk_stream = 0;
+        while (!failed && queued.size() + gathered_bytes < budget)
         {
             const auto it = choose_data();
             if (it == streams.end())
@@ -1965,14 +1975,26 @@ private:
             {
                 // The wire budget includes control frames and gathered bodies. Flow control counts payload
                 // only. Leave a short tail unused rather than splitting off less data than another header.
-                const auto room = batch_size - queued.size() - gathered_bytes;
+                const auto room = budget - queued.size() - gathered_bytes;
                 if (room < frame_header_size || (room < 2 * frame_header_size && !it->second.data_finished))
                 {
                     break;
                 }
                 limit = std::min(limit, room - frame_header_size);
             }
-            produce_data(it->first, it->second, batch, limit);
+            const auto id = it->first;
+            const auto before = data_bytes;
+            produce_data(id, it->second, batch, limit);
+            if (batch && batch->fit_data_to_write && batch->synchronous_write && batch->inline_limit >= 2 * batch_size
+                && data_bytes - before >= default_frame_size / 2 && bounds.max_queued_output_bytes >= 2 * batch_size)
+            {
+                if (bulk_stream && id != bulk_stream)
+                {
+                    budget = 2 * batch_size;
+                    batch->write_limit = budget;
+                }
+                bulk_stream = id;
+            }
         }
     }
 

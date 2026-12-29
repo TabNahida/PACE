@@ -1544,8 +1544,11 @@ TEST_CASE("HTTP/2 TLS preserves gathered bodies across partial batches and flow-
                     co_await peer.connect(listener.local_endpoint(), "localhost");
                     std::vector<pace::http::request> batch;
                     std::vector<std::string> expected;
-                    batch.push_back({.method = "GET", .target = "/stream"});
-                    expected.push_back(std::string(131073, 'a') + std::string(131073, 'b'));
+                    for (unsigned i = 0; i < 4; ++i)
+                    {
+                        batch.push_back({.method = "GET", .target = "/stream"});
+                        expected.push_back(std::string(131073, 'a') + std::string(131073, 'b'));
+                    }
                     for (unsigned i = 0; i < 80; ++i)
                     {
                         // Many short bodies fill the segment array. A split body also spans TLS batches.

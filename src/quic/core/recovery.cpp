@@ -304,6 +304,26 @@ item connection_state::enqueue(
     return content;
 }
 
+void connection_state::enqueue_datagram(item frame)
+{
+    auto& pending = space(kind::application).pending;
+    // Allow a pair of datagrams (e.g. two fragments of one message) a
+    // turn after one stream quantum. Keep FIFO order between datagrams.
+    // A sustained burst joins the tail, without scanning the whole queue.
+    const auto prefix = stream_buffer::ready_limit + queued_datagrams;
+    if (queued_datagrams < 2 && pending.size() > prefix && pending[prefix]->scheduled
+        && (!queued_datagrams || std::ranges::any_of(std::views::take(pending, prefix), &transmission::unreliable)))
+    {
+        pending.insert(pending.begin() + static_cast<std::ptrdiff_t>(prefix), std::move(frame));
+    }
+    else
+    {
+        pending.push_back(std::move(frame));
+    }
+    ++queued_datagrams;
+    schedule();
+}
+
 // Rotate a fresh STREAM frame to the tail only when one of this stream's
 // slots leaves the ready queue. Retransmissions and control keep their priority.
 void packet_space::pop_pending()

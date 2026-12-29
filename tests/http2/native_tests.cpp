@@ -1041,6 +1041,83 @@ TEST_CASE("the preferred HTTP/2 payload fits one gathered TLS write including DA
     CHECK(decoded == body);
 }
 
+TEST_CASE("HTTP/2 grows only an inline TLS handoff with ready bulk DATA from distinct streams")
+{
+    wire::output_batch batch;
+    batch.fit_data_to_write = batch.synchronous_write = true;
+    batch.inline_limit = 2 * wire::write_budget;
+    limits bounds;
+    std::size_t first = wire::preferred_payload / 2;
+    std::size_t rest = first;
+    bool grow = false;
+    SUBCASE("several ready bulk streams")
+    {
+        grow = true;
+    }
+    SUBCASE("smaller negotiated records")
+    {
+        batch.inline_limit = 4096;
+        batch.synchronous_write = false;
+    }
+    SUBCASE("ordinary inline budget")
+    {
+        batch.inline_limit = wire::write_budget;
+    }
+    SUBCASE("a bounded output queue")
+    {
+        bounds.max_queued_output_bytes = wire::write_budget;
+    }
+    SUBCASE("small responses do not qualify a single bulk producer")
+    {
+        first = 1024;
+        rest = wire::write_budget;
+    }
+    server h2(bounds);
+    h2.receive(frame(wire::window_update, 0, 0, hex("00080000")));
+    for (int id = 1; id < 12; id += 2)
+    {
+        h2.receive(frame(wire::headers, 5, id, get_block));
+        auto& item = h2.engine.open_streams().at(id);
+        item.outgoing.assign(id == 1 ? first : rest, 'a');
+        h2.engine.submit_response(id, {{":status", "200"}}, {.buffered = item.outgoing});
+    }
+    h2.engine.take_output(batch);
+    CHECK(batch.write_limit == (grow ? 2 : 1) * wire::write_budget);
+    CHECK(batch.size() == batch.write_limit);
+    // Only the actual DATA bytes consume flow credit, including inline
+    // payloads that did not fit the retention budget for gathered owners.
+    std::array<std::string_view, 64> parts;
+    const auto count = batch.buffers(0, parts);
+    std::string bytes;
+    for (const auto part : std::span(parts).first(count))
+    {
+        bytes += part;
+    }
+    REQUIRE(bytes.size() == batch.size());
+    std::int64_t credit = wire::initial_window + 524288;
+    auto input = std::string_view(bytes);
+    while (!input.empty())
+    {
+        const auto head = wire::read_frame_header(input);
+        REQUIRE(head);
+        input.remove_prefix(wire::frame_header_size);
+        REQUIRE(head->length <= input.size());
+        if (head->type == wire::data)
+        {
+            CHECK(head->length <= wire::default_frame_size);
+            credit -= head->length;
+        }
+        input.remove_prefix(head->length);
+    }
+    CHECK(h2.engine.connection_send_window() == credit);
+    CHECK(h2.engine.connection_error() == wire::no_error);
+    // A parked writer can be reused for a later batch with a smaller limit.
+    batch.inline_limit = wire::write_budget;
+    h2.engine.take_output(batch);
+    CHECK(batch.write_limit == wire::write_budget);
+    CHECK(batch.size() <= batch.write_limit);
+}
+
 TEST_CASE("HTTP/2 TLS DATA shares a single wire budget across control, gathered and streamed bytes")
 {
     server h2;

@@ -1376,6 +1376,7 @@ struct connection_state
     std::array<std::map<std::uint64_t, std::uint64_t>, 4> closed_streams;
     std::uint64_t buffered_send{};
     static constexpr std::size_t datagram_queue_limit = 128;
+    void enqueue_datagram(item frame);
     std::deque<std::vector<std::byte>> datagrams;
     std::size_t queued_datagrams{};
     bool reading_datagram{};

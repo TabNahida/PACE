@@ -833,6 +833,74 @@ TEST_CASE("a native client recognizes a stateless reset after its peer loses con
     );
 }
 
+TEST_CASE("CUBIC revalidates a stale bulk window only after the path drains")
+{
+    quic::cc::cubic cubic;
+    quic::cc::sample event;
+    event.now = quic::cc::clock::now();
+    event.bytes = 1200;
+    event.rtt = event.latest_rtt = 4s;
+    for (unsigned i = 0; i < 24; ++i)
+    {
+        event.sent = event.now;
+        event.in_flight = cubic.congestion_window();
+        cubic.on_packet_sent(event);
+        event.now += 1ms;
+        event.delivered += event.bytes;
+        event.in_flight -= event.bytes;
+        cubic.on_ack(event);
+    }
+    const auto peak = cubic.congestion_window();
+    REQUIRE(peak > 24000);
+    // A small message after ten seconds is still inside three RTTs.
+    event.now += 10s;
+    event.bytes = event.in_flight = 100;
+    cubic.on_packet_sent(event);
+    CHECK(cubic.congestion_window() == peak);
+    event.now += 2100ms;
+    event.in_flight = 200;
+    cubic.on_packet_sent(event);
+    CHECK(cubic.congestion_window() == peak);
+    event.now += 1ms;
+    event.in_flight = event.bytes;
+    cubic.on_packet_sent(event);
+    CHECK(cubic.congestion_window() == 12000);
+    CHECK(cubic.state_name(event.now) == "slow_start");
+}
+
+TEST_CASE("CUBIC distinguishes transient delay from a sustained queue and still cuts on loss")
+{
+    quic::cc::cubic cubic;
+    quic::cc::sample event;
+    event.now = quic::cc::clock::now();
+    event.bytes = 1200;
+    auto round = [&](auto delay, bool transient)
+    {
+        event.delivered_at_send = event.delivered;
+        for (unsigned i = 0; i < 12; ++i)
+        {
+            event.sent = event.now;
+            event.now += 1ms;
+            event.delivered += event.bytes;
+            event.latest_rtt = transient && i >= 8 ? 50ms : delay;
+            cubic.on_ack(event);
+        }
+    };
+    round(50ms, false);
+    round(68ms, true);
+    round(50ms, false);
+    CHECK(cubic.state_name(event.sent) == "slow_start");
+    round(70ms, false);
+    round(75ms, false);
+    CHECK(cubic.state_name(event.sent) == "congestion_avoidance");
+    const auto before = cubic.congestion_window();
+    cubic.on_loss(event);
+    CHECK(cubic.congestion_window() < before);
+    const auto reduced = cubic.congestion_window();
+    cubic.on_loss(event);
+    CHECK(cubic.congestion_window() == reduced);
+}
+
 TEST_CASE("native congestion controllers consume RTT, delivery and congestion feedback")
 {
     quic::cc::sample e;
@@ -869,6 +937,30 @@ TEST_CASE("native congestion controllers consume RTT, delivery and congestion fe
     }
     CHECK(bbr.pacing_rate() >= 180000);
     CHECK(bbr.pacing_rate() <= 300000);
+    CHECK(bbr.congestion_window() >= 12000);
+}
+
+TEST_CASE("BBRv1 repeated losses cannot extend packet conservation past the recovery flight")
+{
+    quic::cc::bbr_v1 bbr;
+    quic::cc::sample e;
+    e.now = quic::cc::clock::now();
+    e.sent = e.now;
+    e.bytes = 1200;
+    e.in_flight = 9600;
+    bbr.on_packet_sent(e);
+    bbr.on_loss(e);
+    CHECK(bbr.congestion_window() == e.in_flight);
+    e.now += 1ms;
+    bbr.on_packet_sent(e);
+    e.in_flight -= e.bytes;
+    bbr.on_loss(e);
+    CHECK(bbr.congestion_window() == e.in_flight);
+    e.sent = e.now;
+    e.now += 60ms;
+    e.delivered = e.bytes;
+    e.in_flight = 4800;
+    bbr.on_ack(e);
     CHECK(bbr.congestion_window() >= 12000);
 }
 
