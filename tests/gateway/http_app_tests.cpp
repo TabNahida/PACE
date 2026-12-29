@@ -1,6 +1,7 @@
 #include <pace/pace.hpp>
 #include <pace/runtime/operation.hpp>
 #include <pace/runtime/task_group.hpp>
+#include "http/drain.hpp"
 #include "http/host_pattern.hpp"
 #include "http/url.hpp"
 #include "support/pace_test.hpp"
@@ -13,6 +14,7 @@
 #include <csignal>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <future>
 #include <iterator>
 #include <map>
@@ -253,6 +255,60 @@ task<void> echo_session(h::tunnel client)
     }
 }
 } // namespace
+
+TEST_CASE("HTTP drain notifies live subscriptions once in registration order despite reentrant changes")
+{
+    h::drain_signal signal;
+    using subscription = decltype(signal.subscribe(std::function<void()>{}));
+
+    struct registration
+    {
+        subscription handle;
+
+        registration(h::drain_signal& owner, std::function<void()> callback)
+            : handle(owner.subscribe(std::move(callback)))
+        {
+        }
+    };
+
+    std::string order;
+    std::optional<registration> self;
+    std::optional<registration> next;
+    std::optional<registration> late;
+    auto first = signal.subscribe([&] { order += "first "; });
+    {
+        auto removed = signal.subscribe([&] { order += "removed "; });
+    }
+    self.emplace(
+        signal,
+        [&]
+        {
+            order += "self ";
+            next.reset();
+            self.reset();
+        }
+    );
+    next.emplace(signal, [&] { order += "next "; });
+    auto nested = signal.subscribe(
+        [&]
+        {
+            REQUIRE(signal.requested());
+            REQUIRE_FALSE(late.has_value());
+            order += "before ";
+            late.emplace(signal, [&] { order += "late "; });
+            signal.request();
+            order += "after ";
+        }
+    );
+    auto last = signal.subscribe([&] { order += "last"; });
+
+    CHECK_FALSE(signal.requested());
+    signal.request();
+    CHECK(signal.requested());
+    CHECK(order == "first self before after last");
+    signal.request();
+    CHECK(order == "first self before after last");
+}
 
 TEST_CASE("app wildcard sockets share an ephemeral port and preserve native families")
 {

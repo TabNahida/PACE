@@ -2123,20 +2123,17 @@ task<void> drive_server(
     bool waiting = false;
     // A graceful stop sends GOAWAY once and lets the open streams finish.
     bool drain_due = drain && drain->requested();
-    http::drain_signal::subscription drain_subscription;
-    if (drain)
-    {
-        drain_subscription = drain->subscribe(
-            [&]
+    http::drain_signal::subscription drain_subscription{
+        drain,
+        [&]
+        {
+            drain_due = true;
+            if (dispatch.wake)
             {
-                drain_due = true;
-                if (dispatch.wake)
-                {
-                    dispatch.wake();
-                }
+                dispatch.wake();
             }
-        );
-    }
+        }
+    };
     // One timer, armed for the earliest request or idle deadline, wakes the loop to enforce them.
     std::optional<std::chrono::steady_clock::time_point> idle_since;
     auto armed = std::chrono::steady_clock::time_point::max();

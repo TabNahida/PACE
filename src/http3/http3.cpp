@@ -2425,17 +2425,14 @@ task<bool> run_server(
     bool drain_due = drain && drain->requested();
     bool retire_due = false;
     std::optional<io_context::timer_handle> retire_timer;
-    http::drain_signal::subscription drain_subscription;
-    if (drain)
-    {
-        drain_subscription = drain->subscribe(
-            [&]
-            {
-                drain_due = true;
-                pace::quic::detail::driver::wake(transport);
-            }
-        );
-    }
+    http::drain_signal::subscription drain_subscription{
+        drain,
+        [&]
+        {
+            drain_due = true;
+            pace::quic::detail::driver::wake(transport);
+        }
+    };
     try
     {
         co_await state.initialize(transport);

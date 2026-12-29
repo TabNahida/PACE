@@ -2,12 +2,7 @@
 
 #include <pace/gateway/observer.hpp>
 
-#include <atomic>
-#include <cstdint>
-#include <functional>
-#include <map>
 #include <utility>
-#include <vector>
 
 namespace pace::http
 {
@@ -21,34 +16,45 @@ using connection_counts = gateway::connection_counts;
 // HTTP/3 send GOAWAY and finish their open streams. Use on the owning context only.
 class drain_signal
 {
+    // Each subscriber lives in its owning coroutine. Keeping the links there
+    // makes both connection setup and removal constant time, with no ID map.
+    struct link
+    {
+        link* previous = this;
+        link* next = this;
+        void (*notify)(link*) = nullptr;
+
+        void unlink() noexcept
+        {
+            previous->next = next;
+            next->previous = previous;
+            previous = next = this;
+        }
+    };
+
 public:
-    // Unsubscribes when destroyed. A subscription must not outlive its signal.
-    class subscription
+    // The signal must outlive its subscriptions. An absent or already
+    // requested signal leaves the subscription unlinked.
+    template <class Callback>
+    class subscription final : private link
     {
     public:
-        subscription() = default;
-
-        subscription(drain_signal& signal, std::uint64_t id) noexcept
-            : signal_(&signal)
-            , id_(id)
+        subscription(drain_signal* signal, Callback callback)
+            : callback_(std::move(callback))
         {
-        }
-
-        subscription(subscription&& other) noexcept
-            : signal_(std::exchange(other.signal_, nullptr))
-            , id_(other.id_)
-        {
-        }
-
-        subscription& operator=(subscription&& other) noexcept
-        {
-            if (this != &other)
+            if (signal && !signal->requested_)
             {
-                reset();
-                signal_ = std::exchange(other.signal_, nullptr);
-                id_ = other.id_;
+                this->notify = [](link* item)
+                {
+                    // The callback may destroy its own subscription.
+                    auto call = std::move(static_cast<subscription*>(item)->callback_);
+                    call();
+                };
+                this->next = &signal->callbacks_;
+                this->previous = this->next->previous;
+                this->previous->next = this;
+                this->next->previous = this;
             }
-            return *this;
         }
 
         subscription(const subscription&) = delete;
@@ -56,20 +62,11 @@ public:
 
         ~subscription()
         {
-            reset();
-        }
-
-        void reset() noexcept
-        {
-            if (auto* signal = std::exchange(signal_, nullptr))
-            {
-                signal->callbacks_.erase(id_);
-            }
+            this->unlink();
         }
 
     private:
-        drain_signal* signal_ = nullptr;
-        std::uint64_t id_ = 0;
+        Callback callback_;
     };
 
     detail::connection_counts* counts = nullptr;
@@ -91,33 +88,24 @@ public:
         {
             return;
         }
-        std::vector<std::uint64_t> ids;
-        ids.reserve(callbacks_.size());
-        for (const auto& entry : callbacks_)
+        // Unlink before invoking. The next subscriber may disappear, and a
+        // callback added during shutdown must not join this traversal.
+        while (callbacks_.next != &callbacks_)
         {
-            ids.push_back(entry.first);
-        }
-        for (const auto id : ids)
-        {
-            if (auto found = callbacks_.find(id); found != callbacks_.end())
-            {
-                auto callback = found->second;
-                callback();
-            }
+            auto* item = callbacks_.next;
+            item->unlink();
+            item->notify(item);
         }
     }
 
-    // `callback` runs when request() is called later; it is not run for a request already made.
-    [[nodiscard]] subscription subscribe(std::function<void()> callback)
+    template <class Callback>
+    [[nodiscard]] auto subscribe(Callback callback)
     {
-        const auto id = next_++;
-        callbacks_.emplace(id, std::move(callback));
-        return {*this, id};
+        return subscription<Callback>(this, std::move(callback));
     }
 
 private:
-    std::map<std::uint64_t, std::function<void()>> callbacks_;
-    std::uint64_t next_ = 1;
+    link callbacks_;
     bool requested_ = false;
 };
 } // namespace pace::http

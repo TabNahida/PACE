@@ -3251,20 +3251,17 @@ task<void> process_connection(
     // received. The first request of a new connection may already be on its way; the first-head deadline bounds it.
     bool idle = false;
     bool drained = false;
-    drain_signal::subscription drain_subscription;
-    if (drain)
-    {
-        drain_subscription = drain->subscribe(
-            [&]
+    drain_signal::subscription drain_subscription{
+        drain,
+        [&]
+        {
+            if (idle && pending.empty())
             {
-                if (idle && pending.empty())
-                {
-                    drained = true;
-                    stream.close();
-                }
+                drained = true;
+                stream.close();
             }
-        );
-    }
+        }
+    };
     for (std::size_t count = 0; count < bounds.max_requests_per_connection; ++count)
     {
         if (count != 0 && drain && drain->requested() && pending.empty())
