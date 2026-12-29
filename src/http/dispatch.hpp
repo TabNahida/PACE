@@ -1,5 +1,7 @@
 #pragma once
 #include <pace/runtime/operation.hpp>
+#include "http/delivery.hpp"
+#include "http/handler_failure.hpp"
 #include "http/request_transport.hpp"
 #include "http/stream_exchange.hpp"
 #include "runtime/reactor_allocator.hpp"
@@ -60,6 +62,8 @@ struct http_dispatch : std::enable_shared_from_this<http_dispatch>
 
     io_context& io;
     http::handler handle;
+    handler_error_callback on_error;
+    const detail::handler_base* reports = detail::report_source(handle);
     std::size_t active = 0;
     // The protocol owner drains each batch before suspending. Retain the slots for the next batch.
     std::vector<result> completed;
@@ -296,14 +300,137 @@ struct http_dispatch : std::enable_shared_from_this<http_dispatch>
         return slot;
     }
 
+    // Both direct calls and suspended tasks translate application failures the same way.
+    void capture_failure(
+        result& finished,
+        const std::shared_ptr<stream_exchange>& stream,
+        const detail::handler_error_context& context,
+        const cancellation_token& token
+    ) const
+    {
+        bool report = open && !token.error() && (!stream || (!stream->closed && !stream->failure));
+        try
+        {
+            throw;
+        }
+        catch (const capsule_error&)
+        {
+            finished.error = std::current_exception();
+            finished.malformed_capsule = true;
+            return;
+        }
+        catch (const std::system_error& error)
+        {
+            if (error.code() == std::errc::operation_canceled)
+            {
+                finished.error = std::current_exception();
+                finished.cancelled = true;
+                return;
+            }
+            if (stream && stream->tunneled)
+            {
+                finished.error = std::current_exception();
+                finished.tunnel_transport_failure = true;
+                return;
+            }
+            report = report && !detail::disconnected(error.code());
+        }
+        catch (...) // NOLINT(bugprone-empty-catch): handle all other exceptions below.
+        {
+        }
+
+        // A head still owned by the exchange has not been submitted to the protocol queue.
+        const bool started = stream && stream->started && !stream->head;
+        if (stream)
+        {
+            finished.error = std::current_exception();
+        }
+        if (!report || !context.report(on_error, finished.response, started))
+        {
+            finished.response =
+                stream ? response{.status = 500} : response{.status = 500, .body = "Internal Server Error\n"};
+        }
+    }
+
+    void publish(result&& finished)
+    {
+        if (!open)
+        {
+            return;
+        }
+        try
+        {
+            completed.push_back(std::move(finished));
+        }
+        catch (...)
+        {
+            failure = std::current_exception();
+        }
+        notify();
+    }
+
+    // The protocol owner can consume a normal synchronous response in this
+    // turn. Never pass queued completions or let the callback escape start().
+    template <class InlineReply = std::nullptr_t>
     void start(
         std::int64_t id,
         http::request&& request,
         std::shared_ptr<stream_exchange> stream,
         std::size_t buffered_body,
-        bool start_inline = false
+        bool start_inline = false,
+        InlineReply inline_reply = nullptr,
+        const http::handler* routed = nullptr
     )
     {
+        const detail::handler_base* selected = nullptr;
+        if (start_inline && !stream && open && request.method != "CONNECT" && !request.route_snapshot)
+        {
+            // A synchronous handler cannot suspend or race a stream reset on this
+            // owner. Keep the parent's cancellation checks, but no child task or
+            // registration is needed. Selection also serves the asynchronous path.
+            result finished{id, {.content_type = {}}, {}, buffered_body};
+            bool ready = false;
+            detail::handler_error_context context;
+            try
+            {
+                parent.throw_if_cancelled();
+                selected = detail::handler_access::resolve(routed ? *routed : handle, request, finished.response);
+                if (!selected)
+                {
+                    ready = true;
+                }
+                else if (selected->call_sync)
+                {
+                    context.remember(on_error, request);
+                    finished.response = selected->call_sync(*selected, request);
+                    parent.throw_if_cancelled();
+                    ready = true;
+                }
+            }
+            catch (...)
+            {
+                capture_failure(finished, stream, context, parent);
+                ready = true;
+            }
+            if (ready)
+            {
+                // Release the request before credit can be returned. In particular
+                // a flow-controlled response must not keep an upload alive.
+                if (buffered_body)
+                {
+                    std::string().swap(request.body);
+                }
+                if constexpr (!std::is_same_v<InlineReply, std::nullptr_t>)
+                {
+                    if (open && !finished.error && completed.empty() && inline_reply(finished.response, buffered_body))
+                    {
+                        return;
+                    }
+                }
+                publish(std::move(finished));
+                return;
+            }
+        }
         auto child = stream ? stream->cancellation : cancellation_source(parent.expires());
         if (const auto reason = parent.error())
         {
@@ -313,7 +440,8 @@ struct http_dispatch : std::enable_shared_from_this<http_dispatch>
         ++active;
         try
         {
-            auto handler = invoke(shared_from_this(), id, std::move(request), std::move(stream), buffered_body, slot);
+            auto handler =
+                invoke(shared_from_this(), id, std::move(request), std::move(stream), buffered_body, slot, selected);
             auto bound = task_access::bind(std::move(handler), child.token());
             if (start_inline)
             {
@@ -337,7 +465,8 @@ struct http_dispatch : std::enable_shared_from_this<http_dispatch>
         http::request request,
         std::shared_ptr<stream_exchange> stream,
         std::size_t buffered_body,
-        std::size_t slot
+        std::size_t slot,
+        const detail::handler_base* selected
     )
     {
         // A connection may close while this task is still queued to start.
@@ -347,10 +476,12 @@ struct http_dispatch : std::enable_shared_from_this<http_dispatch>
             co_return;
         }
         result finished{id, {.content_type = {}}, {}, buffered_body};
+        detail::handler_error_context context;
+        const auto token = co_await this_task::cancellation();
         try
         {
-            const auto token = co_await this_task::cancellation();
             token.throw_if_cancelled();
+            context.remember(self->on_error, request);
             if (request.method == "CONNECT" && !stream)
             {
                 const auto status = detail::route_authority_status(self->handle, request);
@@ -365,7 +496,10 @@ struct http_dispatch : std::enable_shared_from_this<http_dispatch>
             {
                 co_await stream->invoke(std::move(request));
             }
-            else if (const auto* impl = detail::handler_access::get(self->handle); impl && impl->start_async)
+            else if (
+                const auto* impl = selected ? selected : detail::handler_access::get(self->handle);
+                impl && impl->start_async && !request.route_snapshot
+            )
             {
                 finished.response = co_await impl->start_async(*impl, request);
                 // A task explicitly bound by its factory may have a different token.
@@ -374,59 +508,27 @@ struct http_dispatch : std::enable_shared_from_this<http_dispatch>
             else
             {
                 // `self` keeps the handler alive until the response is back.
-                finished.response = co_await detail::handler_access::run(self->handle, request, true);
-            }
-        }
-        catch (const capsule_error&)
-        {
-            finished.error = std::current_exception();
-            finished.malformed_capsule = true;
-        }
-        catch (const std::system_error& error)
-        {
-            if (error.code() == std::errc::operation_canceled)
-            {
-                finished.error = std::current_exception();
-                finished.cancelled = true;
-            }
-            else
-            {
-                if (stream && stream->tunneled)
+                if (selected)
                 {
-                    finished.error = std::current_exception();
-                    finished.tunnel_transport_failure = true;
+                    finished.response = co_await selected->call(request, true);
                 }
-                finished.response = {.status = 500, .body = "Internal Server Error\n"};
+                else
+                {
+                    finished.response = co_await detail::handler_access::run(self->handle, request, true);
+                }
             }
         }
         catch (...)
         {
-            finished.response = {.status = 500, .body = "Internal Server Error\n"};
+            self->capture_failure(finished, stream, context, token);
         }
-        if (stream && !stream->finished)
+        if (stream && !stream->finished && !finished.error)
         {
             finished.response = {.status = 500};
-            if (!finished.error)
-            {
-                finished.error = std::make_exception_ptr(protocol_error("streamed response interrupted"));
-            }
+            finished.error = std::make_exception_ptr(protocol_error("streamed response interrupted"));
         }
         self->child_finished(slot);
-        if (!self->open)
-        {
-            co_return;
-        }
-        try
-        {
-            self->completed.push_back(std::move(finished));
-        }
-        catch (...)
-        {
-            self->failure = std::current_exception();
-        }
-        // Completion only schedules the owner; it must not reenter nghttp from
-        // inside an application coroutine or one of its I/O callbacks.
-        self->notify();
+        self->publish(std::move(finished));
     }
 };
 

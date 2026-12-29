@@ -251,6 +251,64 @@ TEST_CASE("HPACK borrows indexed fields within the exact section and decoder lim
     CHECK_FALSE(decoder.decode_views(block, 76, 12, 2, fields));
 }
 
+TEST_CASE("HPACK borrowed literals preserve expanded values at the compact block limits")
+{
+    hpack decoder;
+    hpack_field_block views;
+    // Five bits per zero, two bytes for the string length and one for the indexed name.
+    const std::string value(404, '0');
+    auto block = hex("04");
+    pace::http::compression::write_string(block, value);
+    REQUIRE(block.size() == 256);
+    REQUIRE(decoder.decode_views(block, 441, 409, 1, views));
+    CHECK(views.entries[0].value == value);
+    CHECK_FALSE(decoder.decode_views(block, 441, 408, 1, views));
+    CHECK_FALSE(decoder.decode_views(block + hex("82"), 1024, 1024, 2, views));
+    block.clear();
+    for (std::size_t i = 0; i < views.entries.size(); ++i)
+    {
+        block += hex("0101");
+        block += static_cast<char>('a' + i);
+    }
+    REQUIRE(decoder.decode_views(block, 1024, 1024, 32, views));
+    REQUIRE(views.count == views.entries.size());
+    for (std::size_t i = 0; i < views.count; ++i)
+    {
+        CHECK(views.entries[i].value == std::string(1, static_cast<char>('a' + i)));
+    }
+    CHECK_FALSE(decoder.decode_views(block + hex("0100"), 1024, 1024, 32, views));
+}
+
+TEST_CASE("HPACK keeps multiple unindexed values stable across growth, reuse and fallback")
+{
+    hpack decoder;
+    hpack_field_block views;
+    // Empty, Huffman, indexed, large raw, then another Huffman literal.
+    const auto block = hex("0100048462539d5f820f2b60") + std::string(96, 'z') + hex("048462539d5f");
+    const auto decoded = decoder.decode(block, 4096, 4096, 5);
+    REQUIRE(decoded.error == hpack_error::none);
+    const auto bytes = decoded.list_size - std::size_t{5} * 32;
+    REQUIRE(decoder.decode_views(block, decoded.list_size, bytes, 5, views));
+    CHECK(views.list_size == decoded.list_size);
+    REQUIRE(views.count == 5);
+    for (std::size_t i = 0; i < views.count; ++i)
+    {
+        CHECK(views.entries[i].name == decoded.fields[i].name);
+        CHECK(views.entries[i].value == decoded.fields[i].value);
+    }
+    CHECK_FALSE(decoder.decode_views(block, decoded.list_size - 1, bytes, 5, views));
+    CHECK_FALSE(decoder.decode_views(block, decoded.list_size, bytes - 1, 5, views));
+    CHECK_FALSE(decoder.decode_views(block, decoded.list_size, bytes, 4, views));
+    CHECK_FALSE(decoder.decode_views(block + hex("0481ff"), 4096, 4096, 6, views));
+    CHECK_FALSE(decoder.decode_views(block + hex("140178"), 4096, 4096, 6, views));
+    CHECK_FALSE(decoder.decode_views(block + hex("4001780179"), 4096, 4096, 6, views));
+    CHECK_FALSE(decoder.decode_views(hex("be"), 4096, 4096, 6, views));
+    REQUIRE(decoder.decode_views(hex("04022f780f0d0139"), 4096, 4096, 2, views));
+    CHECK(views.entries[0].value == "/x");
+    CHECK(views.entries[1].name == "content-length");
+    CHECK(views.entries[1].value == "9");
+}
+
 TEST_CASE("prepared HPACK fields track insertions and required table size updates")
 {
     hpack encoder;
@@ -284,7 +342,7 @@ TEST_CASE("HTTP/2 drains a buffered response across window updates before its tr
     server h2;
     h2.receive(frame(wire::settings, 0, 0, hex("000400000003")));
     h2.receive(frame(wire::headers, 5, 1, get_block));
-    h2.engine.submit_trailer(1, {{"x", "end"}});
+    h2.engine.open_streams().at(1).outgoing_trailers = {{"x", "end"}};
     h2.engine.submit_response(1, {{":status", "200"}}, {.buffered = "abcdef"});
     CHECK(h2.send().ends_with(frame(wire::data, 0, 1, "abc")));
     CHECK(h2.send().empty());
@@ -386,7 +444,7 @@ TEST_CASE("HTTP/2 accounts for small bidirectional DATA when admitting bandwidth
     const auto send_data = [&]
     {
         ready = true;
-        h2.engine.resume_data(1);
+        h2.engine.open_streams().at(1).resume_data();
         REQUIRE(h2.send().ends_with("echo"));
     };
     const auto request = frame(wire::data, 0, 1, "ping");
@@ -617,7 +675,7 @@ TEST_CASE("HTTP/2 can finish empty DATA at a zero stream flow-control window")
     h2.events.respond = [](auto& engine, std::int32_t id)
     {
         engine.submit_response(id, {{":status", "200"}}, {.provided = true});
-        engine.mark_data_finished(id);
+        engine.open_streams().at(id).mark_data_finished();
     };
     h2.events.body = [](std::int32_t, std::span<std::uint8_t> buffer)
     {
@@ -703,6 +761,10 @@ TEST_CASE("HTTP/2 native rejects invalid pseudo-header values before dispatch")
           pace::http::header_field{":scheme", "9http"},
           pace::http::header_field{":authority", "person@localhost"},
           pace::http::header_field{":authority", "[invalid]"},
+          pace::http::header_field{":authority", "[v1.a%20]"},
+          pace::http::header_field{":authority", "host%2"},
+          pace::http::header_field{":path", "/a?x=%"},
+          pace::http::header_field{":path", "/a%2"},
           pace::http::header_field{":path", "/malformed%2g"},
           pace::http::header_field{":path", "/path#fragment"},
           pace::http::header_field{":protocol", "two tokens"}})
@@ -731,6 +793,14 @@ TEST_CASE("HTTP/2 native rejects invalid pseudo-header values before dispatch")
     const pace::http::header_map without_authority{{":method", "GET"}, {":scheme", "http"}, {":path", "/"}};
     h2.receive(frame(wire::headers, 5, id, client.encode(without_authority)));
     CHECK(h2.send() == frame(wire::rst_stream, 0, id, hex("00000001")));
+    id += 2;
+    auto accepted = valid;
+    accepted[2].value = "[vF.test:zone]:8443";
+    accepted[3].value = "/a:b/@c%2F?next=/x?y=%3a%2B";
+    std::int32_t dispatched = 0;
+    h2.events.respond = [&](auto&, std::int32_t stream_id) { dispatched = stream_id; };
+    h2.receive(frame(wire::headers, 5, id, client.encode(accepted)));
+    CHECK(dispatched == id);
     id += 2;
     h2.receive(frame(wire::headers, 5, id, get_block));
     CHECK(h2.engine.connection_error() == wire::no_error);
@@ -791,6 +861,31 @@ TEST_CASE("the shared Huffman decoder preserves partial output and rejects EOS a
     CHECK(size == 0);
 }
 
+TEST_CASE("Huffman appends count only the current field and preserve earlier literals")
+{
+    using namespace pace::http::compression;
+    std::string output = "earlier-field-value:";
+    const std::string first = output;
+    // RFC 7541 C.4.1. The decoder appends to an existing buffer while the
+    // field limit counts just the new value.
+    const auto name = hex("f1e3c2e5f23a6ba0ab90f4ff");
+    std::size_t size = 0;
+    REQUIRE(decode_huffman(name, &output, size, 15) == string_error::none);
+    CHECK(output == first + "www.example.com");
+    CHECK(size == 15);
+
+    size = 0;
+    const auto zeroes = hex("0001");
+    REQUIRE(decode_huffman(zeroes, &output, size, 2) == string_error::header_limit);
+    CHECK(output == first + "www.example.com00");
+    CHECK(size == 2);
+
+    size = 0;
+    REQUIRE(decode_huffman("", &output, size, 0) == string_error::none);
+    CHECK(output == first + "www.example.com00");
+    CHECK(size == 0);
+}
+
 TEST_CASE("HTTP/2 low-memory releases large idle buffers and preserves the next partial frame")
 {
     using profile = pace::resource_profile;
@@ -842,6 +937,44 @@ TEST_CASE("HTTP/2 low-memory releases large idle buffers and preserves the next 
     }
 }
 
+TEST_CASE("small complete HTTP/2 bodies share a write without losing frame boundaries")
+{
+    for (const bool mixed : {false, true})
+    {
+        server h2;
+        std::string headers;
+        std::string bodies;
+        for (int id = 1; id < 48; id += 2)
+        {
+            h2.receive(frame(wire::headers, 5, id, get_block));
+            auto& stream = h2.engine.open_streams().at(id);
+            const auto size = mixed && id == 17 ? 1024u : id % 4 == 1 ? 1u : 64u;
+            stream.outgoing.assign(size, static_cast<char>(id));
+            h2.engine.submit_response(id, {{":status", "200"}}, {.buffered = stream.outgoing});
+            headers += frame(wire::headers, wire::flag_end_headers, id, hex("88"));
+            bodies += frame(wire::data, wire::flag_end_stream, id, stream.outgoing);
+        }
+        wire::output_batch batch;
+        h2.engine.take_output(batch, true);
+        REQUIRE(h2.engine.open_streams().empty());
+        REQUIRE(batch.bodies.size() == (mixed ? 1 : 0));
+        const auto expected = headers + bodies;
+        REQUIRE(batch.size() == expected.size());
+        for (std::size_t offset = 0; offset < expected.size(); ++offset)
+        {
+            std::array<std::string_view, 3> parts;
+            const auto count = batch.buffers(offset, parts);
+            auto rest = std::string_view(expected).substr(offset);
+            for (const auto part : std::span(parts).first(count))
+            {
+                REQUIRE(rest.starts_with(part));
+                rest.remove_prefix(part.size());
+            }
+            REQUIRE(rest.empty());
+        }
+    }
+}
+
 TEST_CASE("gathered HTTP/2 DATA survives stream retirement and short writes within every slice")
 {
     server h2;
@@ -874,6 +1007,98 @@ TEST_CASE("gathered HTTP/2 DATA survives stream retirement and short writes with
             REQUIRE(part == std::string_view(expected).substr(position, part.size()));
             position += part.size();
         }
+    }
+}
+
+TEST_CASE("HTTP/2 keeps a whole small shared response inline but retains a split tail")
+{
+    server h2;
+    std::string expected;
+    const auto tiny = std::make_shared<const std::string>(64, 'a');
+    const auto split = std::make_shared<const std::string>(wire::default_frame_size + 64, 'b');
+    for (const auto id : {1, 3})
+    {
+        h2.receive(frame(wire::headers, 5, id, get_block));
+        auto& stream = h2.engine.open_streams().at(id);
+        stream.split_body = id == 1 ? tiny : split;
+        h2.engine.submit_response(id, {{":status", "200"}}, {.buffered = *stream.split_body});
+        expected += frame(wire::headers, wire::flag_end_headers, id, hex("88"));
+    }
+    expected += frame(wire::data, wire::flag_end_stream, 1, *tiny);
+    expected += frame(wire::data, wire::flag_none, 3, std::string_view(*split).substr(0, wire::default_frame_size));
+    expected += frame(wire::data, wire::flag_end_stream, 3, std::string_view(*split).substr(wire::default_frame_size));
+    wire::output_batch batch;
+    h2.engine.take_output(batch);
+    REQUIRE(batch.bodies.size() == 2);
+    CHECK(batch.retained_capacity == split->capacity());
+    CHECK(batch.bodies[0].owner == split);
+    CHECK(batch.bodies[1].owner == split);
+    CHECK(batch.bodies[1].bytes().size() == 64);
+    std::array<std::string_view, 4> parts;
+    const auto count = batch.buffers(0, parts);
+    std::string actual;
+    for (const auto part : std::span(parts).first(count))
+    {
+        actual.append(part);
+    }
+    CHECK(actual == expected);
+}
+
+TEST_CASE("HTTP/2 charges a shared response once across DATA frames and short writes")
+{
+    server h2;
+    constexpr std::size_t chunk = wire::default_frame_size;
+    const auto large = std::make_shared<std::string>(3 * chunk, 'a');
+    // Both payloads fit in the write. Retaining both allocations would exceed the budget.
+    const auto other = std::make_shared<std::string>(1024, 'b');
+    other->reserve(2 * chunk);
+    REQUIRE(large->capacity() <= wire::write_budget);
+    REQUIRE(other->capacity() <= wire::write_budget);
+    REQUIRE(large->capacity() + other->capacity() > wire::write_budget);
+    std::string expected;
+    for (const auto id : {1, 3})
+    {
+        h2.receive(frame(wire::headers, 5, id, get_block));
+        auto& stream = h2.engine.open_streams().at(id);
+        stream.split_body = id == 1 ? large : other;
+        h2.engine.submit_response(id, {{":status", "200"}}, {.buffered = *stream.split_body});
+        expected += frame(wire::headers, wire::flag_end_headers, id, hex("88"));
+    }
+    for (std::size_t offset = 0; offset < large->size(); offset += chunk)
+    {
+        const auto flags = offset + chunk == large->size() ? wire::flag_end_stream : wire::flag_none;
+        expected += frame(wire::data, flags, 1, std::string_view(*large).substr(offset, chunk));
+    }
+    expected += frame(wire::data, wire::flag_end_stream, 3, *other);
+
+    wire::output_batch batch;
+    h2.engine.take_output(batch);
+    REQUIRE(h2.engine.open_streams().empty());
+    REQUIRE(batch.size() == expected.size());
+    REQUIRE(batch.bodies.size() == 3);
+    CHECK(batch.retained_capacity == large->capacity());
+    CHECK(batch.payload_bytes == large->size());
+    const auto check_tail = [&](std::size_t sent)
+    {
+        std::array<std::string_view, 7> parts;
+        const auto count = batch.buffers(sent, parts);
+        auto remaining = std::string_view(expected).substr(sent);
+        for (const auto part : std::span(parts).first(count))
+        {
+            REQUIRE(remaining.starts_with(part));
+            remaining.remove_prefix(part.size());
+        }
+        CHECK(remaining.empty());
+    };
+    check_tail(0);
+    for (std::size_t i = 0; i < batch.bodies.size(); ++i)
+    {
+        const auto& part = batch.bodies[i];
+        CHECK(part.owner == large);
+        CHECK(part.bytes().data() == large->data() + i * chunk);
+        check_tail(part.wire_end - 1);
+        check_tail(part.wire_end);
+        check_tail(part.wire_end + 1);
     }
 }
 
@@ -912,7 +1137,7 @@ TEST_CASE("HTTP/2 synchronous DATA owns the remaining frames before the producer
         h2.receive(frame(wire::headers, 5, 1, get_block));
         REQUIRE(!h2.send().empty());
         remaining = body;
-        h2.engine.resume_data(1);
+        h2.engine.open_streams().at(1).resume_data();
         wire::output_batch batch;
         batch.synchronous_write = true;
         h2.engine.take_output(batch);
@@ -928,7 +1153,7 @@ TEST_CASE("HTTP/2 synchronous DATA owns the remaining frames before the producer
         if (pause)
         {
             CHECK_FALSE(h2.engine.want_write());
-            h2.engine.resume_data(1);
+            h2.engine.open_streams().at(1).resume_data();
             CHECK(h2.engine.want_write());
         }
         for (const auto& part : batch.bodies)
@@ -945,6 +1170,103 @@ TEST_CASE("HTTP/2 synchronous DATA owns the remaining frames before the producer
         }
         CHECK(retry == expected.substr(sent));
     }
+}
+
+TEST_CASE("HTTP/2 only pins oversized shared storage until the inline write completes")
+{
+    constexpr auto chunk = wire::default_frame_size;
+    const auto expected = frame(wire::headers, wire::flag_end_headers, 1, hex("88"))
+                          + frame(wire::data, wire::flag_none, 1, std::string(chunk, 'a'))
+                          + frame(wire::data, wire::flag_end_stream, 1, std::string(chunk, 'b'));
+    for (const bool synchronous : {false, true})
+    {
+        for (const std::size_t sent : std::array<std::size_t, 5>{0, 10, 25, chunk + 19, expected.size()})
+        {
+            server h2;
+            h2.receive(frame(wire::headers, 5, 1, get_block));
+            auto body = std::make_shared<std::string>();
+            body->reserve(8 * wire::write_budget);
+            body->append(chunk, 'a');
+            body->append(chunk, 'b');
+            const std::weak_ptr<const std::string> retained = body;
+            h2.engine.open_streams().at(1).split_body = body;
+            h2.engine.submit_response(1, {{":status", "200"}}, {.buffered = *body});
+            body.reset();
+            wire::output_batch batch;
+            batch.synchronous_write = synchronous;
+            h2.engine.take_output(batch);
+            REQUIRE(h2.engine.open_streams().empty());
+            REQUIRE(batch.size() == expected.size());
+            REQUIRE(batch.bodies.size() == (synchronous ? 2 : 0));
+            CHECK(batch.retained_capacity == 0);
+            CHECK(retained.expired() == !synchronous);
+            if (synchronous)
+            {
+                REQUIRE(batch.bodies.front().borrowed != nullptr);
+                CHECK(batch.bodies.back().borrowed == batch.bodies.front().borrowed + chunk);
+                batch.finish_borrow(sent);
+                CHECK(retained.expired());
+                for (const auto& part : batch.bodies)
+                {
+                    CHECK(part.borrowed == nullptr);
+                    CHECK(part.payload.empty() == (part.wire_end <= sent));
+                }
+            }
+            std::array<std::string_view, 4> parts;
+            const auto count = batch.buffers(sent, parts);
+            std::string retry;
+            for (const auto part : std::span(parts).first(count))
+            {
+                retry.append(part);
+            }
+            CHECK(retry == expected.substr(sent));
+        }
+    }
+}
+
+TEST_CASE("HTTP/2 moves a large buffered response once and preserves the suffix across window updates")
+{
+    server h2;
+    h2.receive(frame(wire::headers, 5, 1, get_block));
+    auto& state = h2.engine.open_streams().at(1);
+    const std::string first(wire::initial_window, 'a');
+    const std::string last(wire::default_frame_size, 'b');
+    state.outgoing = first + last;
+    h2.engine.submit_response(1, {{":status", "200"}}, {.buffered = state.outgoing});
+    wire::output_batch batch;
+    batch.synchronous_write = true;
+    h2.engine.take_output(batch);
+    REQUIRE(h2.engine.connection_send_window() == 0);
+    REQUIRE(state.split_body);
+    const std::weak_ptr<const std::string> owner = state.split_body;
+    CHECK(state.body.buffered == last);
+    CHECK(state.body.buffered.data() == state.split_body->data() + first.size());
+    REQUIRE_FALSE(batch.bodies.empty());
+    for (const auto& part : batch.bodies)
+    {
+        CHECK(part.owner == state.split_body);
+    }
+    batch.finish_borrow(0);
+    std::string payload;
+    for (const auto& part : batch.bodies)
+    {
+        CHECK_FALSE(part.owner);
+        payload.append(part.bytes());
+    }
+    CHECK(payload == first);
+    CHECK_FALSE(owner.expired());
+
+    h2.receive(frame(wire::window_update, 0, 0, hex("00004000")) + frame(wire::window_update, 0, 1, hex("00004000")));
+    h2.engine.take_output(batch);
+    REQUIRE(h2.engine.open_streams().empty());
+    REQUIRE(batch.bodies.size() == 1);
+    CHECK(batch.bodies[0].owner == owner.lock());
+    CHECK(batch.bodies[0].bytes() == last);
+    batch.finish_borrow(wire::frame_header_size + 3);
+    CHECK(owner.expired());
+    std::array<std::string_view, 2> parts;
+    REQUIRE(batch.buffers(wire::frame_header_size + 3, parts) == 1);
+    CHECK(parts.front() == std::string_view(last).substr(3));
 }
 
 TEST_CASE("gathered DATA counts toward the HTTP/2 output limit before another frame is admitted")
@@ -968,6 +1290,187 @@ TEST_CASE("gathered DATA counts toward the HTTP/2 output limit before another fr
     CHECK(wire::read_frame_header(batch.bytes)->type == wire::goaway);
 }
 
+TEST_CASE("HTTP/2 client submission returns the queued stream with its own initial windows")
+{
+    basic_events<false> events;
+    wire::engine engine(false, limits{}, events);
+    events.engine = &engine;
+    engine.receive(frame(wire::settings, 0, 0, hex("000400001000")));
+    auto [id, first] = engine.submit_request(
+        {{":method", "HEAD"}, {":scheme", "https"}, {":authority", "a.example"}, {":path", "/"}},
+        {}
+    );
+    first.client().result_index = 42;
+    auto [next_id, second] = engine.submit_request(
+        {{":method", "POST"}, {":scheme", "https"}, {":authority", "a.example"}, {":path", "/"}},
+        {.provided = true}
+    );
+    CHECK(id == 1);
+    CHECK(next_id == 3);
+    CHECK(first.send_window == 4096);
+    CHECK(second.send_window == 4096);
+    CHECK(first.head_request);
+    CHECK_FALSE(second.head_request);
+    CHECK(second.body.provided);
+    CHECK(&first == &engine.open_streams().at(id));
+    CHECK(engine.open_streams().at(id).client().result_index == 42);
+    CHECK(&second == &engine.open_streams().at(next_id));
+}
+
+TEST_CASE("HTTP/2 defers upload data and trailers until the peer opens a stream slot")
+{
+    basic_events<false> events;
+    wire::engine engine(false, limits{}, events);
+    events.engine = &engine;
+    // SETTINGS_MAX_CONCURRENT_STREAMS = 0. Drain the preface and SETTINGS acknowledgement.
+    engine.receive(frame(wire::settings, 0, 0, hex("000300000000")));
+    std::string output;
+    engine.take_output(output);
+    output.clear();
+    auto [id, upload] = engine.submit_request(
+        {{":method", "POST"}, {":scheme", "https"}, {":authority", "a.example"}, {":path", "/"}},
+        {.buffered = "abc", .provided = true}
+    );
+    upload.outgoing_trailers = {{"x-finish", "yes"}};
+    engine.take_output(output);
+    CHECK(output.empty());
+    CHECK_FALSE(engine.want_write());
+
+    engine.receive(frame(wire::settings, 0, 0, hex("000300000001")));
+    engine.take_output(output);
+    std::string_view bytes = output;
+    std::vector<std::uint8_t> types;
+    while (const auto head = wire::read_frame_header(bytes))
+    {
+        REQUIRE(bytes.size() >= wire::frame_header_size + head->length);
+        if (head->stream_id != 0)
+        {
+            CHECK(head->stream_id == id);
+            types.push_back(head->type);
+            CHECK(((head->flags & wire::flag_end_stream) != 0) == (types.size() == 3));
+            if (head->type == wire::data)
+            {
+                CHECK(bytes.substr(wire::frame_header_size, head->length) == "abc");
+            }
+        }
+        bytes.remove_prefix(wire::frame_header_size + head->length);
+    }
+    CHECK(bytes.empty());
+    CHECK(types == (std::vector<std::uint8_t>{wire::headers, wire::data, wire::headers}));
+}
+
+TEST_CASE("HTTP/2 finishes decoding a continued field section after local cancellation")
+{
+    const auto check = [](auto& h2)
+    {
+        std::vector<std::int32_t> delivered;
+        h2.events.respond = [&](auto&, std::int32_t id) { delivered.push_back(id); };
+        // A timeout can close a stream between HEADERS and CONTINUATION.
+        // The peer still inserts Content-Length: 1 in the connection's HPACK table.
+        h2.receive(frame(wire::headers, 0, 1, get_block));
+        h2.engine.submit_reset(1, wire::cancel);
+        REQUIRE(h2.send() == frame(wire::rst_stream, 0, 1, hex("00000008")));
+        REQUIRE(h2.engine.open_streams().empty());
+        h2.receive(frame(wire::continuation, wire::flag_end_headers, 1, hex("5c0131")));
+        CHECK(delivered.empty());
+        h2.receive(frame(wire::headers, wire::flag_end_headers, 3, std::string(get_block) + hex("be")));
+        REQUIRE(h2.engine.connection_error() == wire::no_error);
+        REQUIRE(delivered.size() == 1);
+        CHECK(delivered.front() == 3);
+        CHECK(h2.engine.open_streams().at(3).content_length == 1);
+    };
+    server owned;
+    check(owned);
+    replaying_server borrowed;
+    check(borrowed);
+}
+
+TEST_CASE("HTTP/2 opens skipped stream IDs with the negotiated windows and still finds earlier trailers")
+{
+    replaying_server h2;
+    h2.receive(frame(wire::settings, wire::flag_ack, 0));
+    h2.receive(frame(wire::headers, wire::flag_end_headers, 1, get_block));
+    h2.receive(frame(wire::data, 0, 1, "abc"));
+    // The peer sets its receive window to zero. Our receive window only
+    // changes when the corresponding local SETTINGS is acknowledged.
+    h2.receive(frame(wire::settings, 0, 0, hex("000400000000")));
+    const std::array settings{wire::setting{wire::settings_initial_window_size, 128}};
+    h2.engine.submit_settings(settings);
+    (void)h2.send();
+    h2.receive(frame(wire::settings, wire::flag_ack, 0));
+    h2.receive(frame(wire::headers, wire::flag_end_stream, 7, get_block.substr(0, 2)));
+    h2.receive(frame(wire::continuation, wire::flag_end_headers, 7, get_block.substr(2)));
+    auto& streams = h2.engine.open_streams();
+    REQUIRE(streams.size() == 2);
+    CHECK(streams.at(1).receive_window.available == 125);
+    CHECK(streams.at(7).receive_window.available == 128);
+    CHECK(streams.at(7).send_window == 0);
+    CHECK(streams.at(7).remote_closed);
+    CHECK_FALSE(streams.at(1).remote_closed);
+    h2.receive(frame(wire::headers, wire::flag_end_headers | wire::flag_end_stream, 1, hex("0001780179")));
+    CHECK(streams.at(1).remote_closed);
+    h2.receive(frame(wire::settings, 0, 0, hex("000400000400")));
+    h2.receive(frame(wire::headers, wire::flag_end_headers, 15, get_block));
+    REQUIRE(streams.size() == 3);
+    CHECK(streams.at(15).send_window == 1024);
+    CHECK(streams.at(15).receive_window.available == 128);
+    CHECK_FALSE(streams.at(15).remote_closed);
+    CHECK(h2.engine.connection_error() == wire::no_error);
+}
+
+TEST_CASE("HTTP/2 keeps a stalled stream across sparse batches retired out of order")
+{
+    limits bounds;
+    bounds.max_concurrent_streams = 6;
+    server h2(bounds);
+    const auto open = [](std::int32_t id) { return frame(wire::headers, 5, id, get_block); };
+    const auto head = [](std::int32_t id) { return frame(wire::headers, wire::flag_end_headers, id, hex("88")); };
+    const auto reset = [](std::int32_t id) { return frame(wire::rst_stream, 0, id, hex("00000008")); };
+    const auto grant = [](std::int32_t id) { return frame(wire::window_update, 0, id, hex("00000001")); };
+    auto& streams = h2.engine.open_streams();
+    h2.receive(frame(wire::settings, 0, 0, hex("000400000002")) + open(1) + open(3));
+    auto& old = streams.at(3);
+    old.outgoing = "abc";
+    h2.engine.submit_response(3, {{":status", "200"}}, {.buffered = old.outgoing});
+    REQUIRE(h2.send() == frame(wire::settings, wire::flag_ack, 0) + head(3) + frame(wire::data, 0, 3, "ab"));
+
+    // Stream 3 has exhausted its window. Fill the four available slots, then retire them out of order.
+    auto credit = wire::initial_window - 2;
+    for (const auto id : {5, 13, 21, 29, 37, 45, 0x10000001, 0x70000001, 0x7ffffff1})
+    {
+        CAPTURE(id);
+        h2.receive(open(id) + open(id + 2) + open(id + 4) + open(id + 6));
+        REQUIRE(streams.size() == 6);
+        REQUIRE(&streams.at(3) == &old);
+        h2.receive(reset(id + 2) + reset(id + 6));
+        h2.engine.submit_response(id + 4, {{":status", "200"}}, {.buffered = "XYZ"});
+        h2.engine.submit_response(id, {{":status", "200"}}, {.buffered = "123"});
+        // HEADERS follow submission order. Equally eligible DATA streams follow increasing IDs.
+        REQUIRE(
+            h2.send() == head(id + 4) + head(id) + frame(wire::data, 0, id, "12") + frame(wire::data, 0, id + 4, "XY")
+        );
+        h2.receive(grant(id + 4));
+        REQUIRE(h2.send() == frame(wire::data, wire::flag_end_stream, id + 4, "Z"));
+        h2.receive(grant(id));
+        REQUIRE(h2.send() == frame(wire::data, wire::flag_end_stream, id, "3"));
+        credit -= 6;
+        CHECK(h2.engine.connection_send_window() == credit);
+        REQUIRE(streams.size() == 2);
+        CHECK(h2.engine.credit_starved());
+    }
+    h2.receive(reset(1) + grant(3));
+    REQUIRE(h2.send() == frame(wire::data, wire::flag_end_stream, 3, "c"));
+    REQUIRE(streams.empty());
+
+    constexpr std::int32_t last = 0x7fffffff;
+    h2.receive(open(last));
+    h2.engine.submit_response(last, {{":status", "200"}}, {.buffered = "ok"});
+    CHECK(h2.send() == head(last) + frame(wire::data, wire::flag_end_stream, last, "ok"));
+    CHECK(h2.engine.connection_send_window() == credit - 3);
+    CHECK(streams.empty());
+    CHECK(h2.engine.connection_error() == wire::no_error);
+}
+
 TEST_CASE("repeated request fields respect stream flags, priority overrides and HPACK table changes")
 {
     replaying_server h2;
@@ -988,6 +1491,29 @@ TEST_CASE("repeated request fields respect stream flags, priority overrides and 
     send(9, 4, std::string(get_block) + hex("5c0132"));
     send(11, 4, replay);
     CHECK(streams.at(11).content_length == 2);
+    CHECK(h2.engine.connection_error() == wire::no_error);
+}
+
+TEST_CASE("HTTP/2 replays a request with several literals only while the block and framing agree")
+{
+    replaying_server h2;
+    const auto block = hex("838601017804022f780f0d0139");
+    const auto send = [&](int id, std::uint8_t flags, std::string_view payload)
+    { h2.receive(frame(wire::headers, flags, id, payload)); };
+    send(1, 4, block);
+    send(3, 4, block);
+    auto& streams = h2.engine.open_streams();
+    REQUIRE(streams.at(3).content_length == 9);
+    send(5, 5, block);
+    CHECK_FALSE(streams.contains(5));
+    auto changed = block;
+    changed.back() = '7';
+    send(7, 4, changed);
+    CHECK(streams.at(7).content_length == 7);
+    send(9, 4, block);
+    CHECK(streams.at(9).content_length == 9);
+    send(11, 4, block + hex("0f0d0138"));
+    CHECK_FALSE(streams.contains(11));
     CHECK(h2.engine.connection_error() == wire::no_error);
 }
 
@@ -1096,7 +1622,7 @@ TEST_CASE("the preferred HTTP/2 payload fits one gathered TLS write including DA
     h2.receive(frame(wire::headers, 5, 1, get_block));
     REQUIRE(!h2.send().empty());
     remaining = body;
-    h2.engine.resume_data(1);
+    h2.engine.open_streams().at(1).resume_data();
     const auto bytes = h2.send();
     CHECK(bytes.size() == wire::write_budget);
     CHECK(remaining.empty());
@@ -1295,7 +1821,7 @@ TEST_CASE("HTTP/2 TLS DATA handles short tails and empty END_STREAM without cred
             // An empty END_STREAM only needs room for its header.
             h2.engine.submit_response(3, {{":status", "200"}}, {.provided = true});
             h2.engine.open_streams().at(3).send_window = 0;
-            h2.engine.mark_data_finished(3);
+            h2.engine.open_streams().at(3).mark_data_finished();
             h2.events.body = [](std::int32_t, std::span<std::uint8_t> buffer)
             {
                 CHECK(buffer.empty());
@@ -1336,7 +1862,7 @@ TEST_CASE("HTTP/2 sends a paused slice once and continues a ready sibling in the
     CHECK_FALSE(h2.engine.want_write());
     CHECK(h2.send().empty());
     CHECK(calls == 1);
-    h2.engine.resume_data(1);
+    h2.engine.open_streams().at(1).resume_data();
     CHECK(h2.send() == frame(wire::data, wire::flag_end_stream, 1, "b"));
     CHECK(calls == 2);
     CHECK(h2.engine.open_streams().empty());
@@ -1390,7 +1916,7 @@ TEST_CASE("an HTTP/2 body the handler defers waits for resume_data")
     CHECK(h2.send().empty());
     ready = true;
     CHECK(h2.send().empty());
-    h2.engine.resume_data(1);
+    h2.engine.open_streams().at(1).resume_data();
     CHECK(h2.send() == frame(wire::data, wire::flag_end_stream, 1, "x"));
     CHECK(h2.engine.open_streams().empty());
 }
@@ -1403,7 +1929,7 @@ TEST_CASE("an HTTP/2 body the handler ends with trailers sends them after its DA
     h2.events.body = [&](std::int32_t id, std::span<std::uint8_t> buffer)
     {
         buffer[0] = 'x';
-        h2.engine.submit_trailer(id, {{"x-trailer", "end"}});
+        h2.engine.open_streams().at(id).outgoing_trailers = {{"x-trailer", "end"}};
         return wire::body_chunk{1, wire::body_status::trailers};
     };
     h2.receive(frame(wire::headers, 5, 1, get_block));

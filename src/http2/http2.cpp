@@ -45,6 +45,7 @@ class tcp_driver
 {
 public:
     static constexpr std::size_t read_size = std::size_t{64} * 1024;
+    static constexpr std::size_t max_buffers = 16;
     wire::output_batch output;
 
     explicit tcp_driver(tcp::stream& stream)
@@ -135,12 +136,12 @@ public:
     {
         check();
         // POSIX guarantees at least 16 iovecs per sendmsg.
-        std::array<std::string_view, 16> parts;
+        std::array<std::string_view, max_buffers> parts;
         auto count_parts = output.buffers(offset, parts);
 #ifdef _WIN32
-        std::array<WSABUF, 16> buffers; // NOLINT(cppcoreguidelines-pro-type-member-init): filled below.
+        std::array<WSABUF, max_buffers> buffers; // NOLINT(cppcoreguidelines-pro-type-member-init): filled below.
 #else
-        std::array<iovec, 16> buffers; // NOLINT(cppcoreguidelines-pro-type-member-init): filled below.
+        std::array<iovec, max_buffers> buffers; // NOLINT(cppcoreguidelines-pro-type-member-init): filled below.
 #endif
         for (std::size_t i = 0; i < count_parts; ++i)
         {
@@ -666,25 +667,65 @@ struct request_fields
     fields headers, trailers;
 };
 
-// Keep one bounded set of managed response fields per connection. Applications commonly send a run
-// of responses with the same status, representation length and media type.
+// Reuse one bounded response head per connection. Compare all application
+// fields in wire order, including duplicates. HPACK separately checks the
+// table revision before it reuses an encoding.
 struct response_head
 {
     unsigned status = 0;
+    unsigned extra = 0;
     std::optional<std::uint64_t> length;
     fields headers;
     hpack_encoding encoding;
-    // The Date value in `headers`; it changes every second.
     std::string date;
 
-    bool matches(unsigned code, std::optional<std::uint64_t> size, std::string_view type, std::string_view now) const
+    bool matches(
+        unsigned code,
+        std::optional<std::uint64_t> size,
+        std::string_view type,
+        std::string_view now,
+        const fields& supplied
+    ) const
     {
-        if (status != code || length != size || date != now)
+        if (status != code || length != size || date != now || extra != supplied.size())
         {
             return false;
         }
-        const auto& last = headers.back();
-        return last.name == "content-type" ? last.value == type : type.empty();
+        const auto start = headers.size() - extra;
+        const auto& last = headers[start - 1];
+        if (last.name == "content-type" ? last.value != type : !type.empty())
+        {
+            return false;
+        }
+        for (std::size_t i = 0; i < extra; ++i)
+        {
+            const auto& expected = headers[start + i];
+            const auto& field = supplied[i];
+            if (field.never_index || field.value != expected.value || !ascii::iequals(field.name, expected.name))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    static bool reusable(const fields& built, std::size_t managed, std::size_t supplied)
+    {
+        // Exclude discarded or overridden fields. Retain neither explicit
+        // never-indexed values nor any field that HPACK treats as sensitive.
+        if (built.size() != managed + supplied)
+        {
+            return false;
+        }
+        for (std::size_t i = managed; i < built.size(); ++i)
+        {
+            const auto& field = built[i];
+            if (field.never_index || field.name.size() > 64 || field.value.size() > 128 || hpack::sensitive(field.name))
+            {
+                return false;
+            }
+        }
+        return true;
     }
 };
 
@@ -788,16 +829,16 @@ struct session
                 return;
             }
             ++accepted;
-            state.request.version = "HTTP/2";
+            state.request().version = "HTTP/2";
         }
-        state.decoded_bytes = 0;
         state.trailer_block = kind == wire::block_kind::headers && (server || state.final_status);
         if (!server && !state.trailer_block)
         {
-            state.response.headers.clear();
-            state.response.status = 0;
-            state.response.version = "HTTP/2";
-            state.response.content_type.clear();
+            auto& response = state.response();
+            response.headers.clear();
+            response.status = 0;
+            response.version = "HTTP/2";
+            response.content_type.clear();
         }
     }
 
@@ -818,26 +859,37 @@ struct session
             ++state.trailer_fields;
             state.trailer_bytes += size;
             (state.flow ? state.flow->trailers
-             : server   ? state.request.trailers
-                        : state.response.trailers)
+             : server   ? state.request().trailers
+                        : state.response().trailers)
+                .push_back({std::string(std::move(key)), std::string(std::move(text)), field.never_index});
+        }
+        else if (!key.starts_with(':'))
+        {
+            if (!server && key == "content-type")
+            {
+                // A received response carries Content-Type only in response::content_type.
+                state.response().content_type = std::move(text);
+                return;
+            }
+            (server ? state.request().headers : state.response().headers)
                 .push_back({std::string(std::move(key)), std::string(std::move(text)), field.never_index});
         }
         else if (key == ":method" && server)
         {
-            state.request.method = std::move(text);
+            state.request().method = std::move(text);
         }
         else if (key == ":protocol" && server)
         {
-            state.request.connect_protocol = std::move(text);
+            state.request().connect_protocol = std::move(text);
         }
         else if (key == ":path" && server)
         {
-            state.request.target = std::move(text);
+            state.request().target = std::move(text);
         }
         else if (key == ":authority" && server)
         {
-            state.authority_index = state.request.headers.size();
-            state.request.headers.push_back({"host", std::string(std::move(text)), field.never_index});
+            state.authority_index = state.request().headers.size();
+            state.request().headers.push_back({"host", std::string(std::move(text)), field.never_index});
         }
         else if (key == ":scheme" && server)
         {
@@ -852,23 +904,12 @@ struct session
             {
                 throw http::protocol_error("invalid HTTP/2 response status");
             }
-            state.response.status = status;
+            state.response().status = status;
             state.final_status = status >= 200;
             if (!state.final_status && state.informational++ == bounds.max_informational_responses)
             {
                 reset(id, state, wire::protocol_error);
             }
-        }
-        else if (!key.starts_with(':'))
-        {
-            if (!server && key == "content-type")
-            {
-                // A received response carries Content-Type only in response::content_type.
-                state.response.content_type = std::move(text);
-                return;
-            }
-            (server ? state.request.headers : state.response.headers)
-                .push_back({std::string(std::move(key)), std::string(std::move(text)), field.never_index});
         }
     }
 
@@ -888,6 +929,12 @@ struct session
         }
         state.header_bytes += list_size;
         state.header_fields += decoded.size();
+        if (server && !state.trailer_block && !state.connect_request && decoded.size() > 4)
+        {
+            // The validated method, scheme and path have their own slots.
+            // An authority, if present, becomes a regular Host field.
+            state.request().headers.reserve(decoded.size() - 3);
+        }
         for (auto& field : decoded)
         {
             store_header(id, state, field);
@@ -901,11 +948,15 @@ struct session
     void on_data(int32_t id, wire::stream& state, std::string_view bytes)
     {
         const auto size = bytes.size();
-        auto& body = server ? state.request.body : state.response.body;
+        if (auto* observation = state.delivery.get())
+        {
+            observation->received = state.received_bytes;
+        }
+        auto& body = server ? state.request().body : state.response().body;
         const bool too_large = state.flow ? !state.flow->accepts(size) : size > bounds.max_body_bytes - body.size();
         const bool buffer_full = server && !state.flow && size > bounds.max_buffered_body_bytes - buffered;
         if (state.resetting || too_large || buffer_full
-            || (!server && !state.connect_request && state.response.status == 205 && size != 0))
+            || (!server && !state.connect_request && state.response().status == 205 && size != 0))
         {
             engine.consume_connection(size);
             if (!state.resetting)
@@ -930,7 +981,7 @@ struct session
             state.buffered += size;
         }
         engine.consume_connection(size);
-        engine.consume_stream(id, size);
+        engine.consume_stream(id, state, size);
     }
 
     void on_settings(bool acknowledgment)
@@ -970,7 +1021,8 @@ struct session
         }
         if (server && kind == wire::block_kind::request)
         {
-            state.request.connection = dispatch->connection;
+            auto& request = state.request();
+            request.connection = dispatch->connection;
             if (state.authority_default_port
                 && state.authority_default_port != (dispatch->connection && dispatch->connection->secure ? 443 : 80))
             {
@@ -978,46 +1030,47 @@ struct session
                     dispatch->connection ? *dispatch->connection : http::connection_info{}
                 );
                 info->authority_default_port = state.authority_default_port;
-                state.request.connection = std::move(info);
+                request.connection = std::move(info);
             }
-            if (state.request.method == "CONNECT" && state.request.connect_protocol.empty())
+            if (request.method == "CONNECT" && request.connect_protocol.empty())
             {
                 if (state.authority_index == std::string_view::npos
-                    || !http::http_url::valid_connect_authority(state.request.headers[state.authority_index].value))
+                    || !http::http_url::valid_connect_authority(request.headers[state.authority_index].value))
                 {
                     reset(id, state, wire::protocol_error);
                     return;
                 }
-                state.request.target = state.request.headers[state.authority_index].value;
-                state.request.form = http::target_form::authority;
+                request.target = request.headers[state.authority_index].value;
+                request.form = http::target_form::authority;
             }
-            else if (state.request.target == "*")
+            else if (request.target == "*")
             {
-                state.request.form = http::target_form::asterisk;
+                request.form = http::target_form::asterisk;
             }
             first_head_timer.cancel();
-            http::join_cookie_fields(state.request.headers);
-            state.flow = dispatch->select(state.request, bounds.max_streamed_body_bytes, bounds.max_body_bytes);
-            if (state.flow && dispatch->connection && state.request.method != "CONNECT")
+            http::join_cookie_fields(request.headers);
+            state.flow = dispatch->select(request, bounds.max_streamed_body_bytes, bounds.max_body_bytes);
+            if (state.flow && dispatch->connection && request.method != "CONNECT")
             {
                 // Borrow only until the driver sends, seals or retains the frames.
                 // CONNECT keeps its separate tunnel lifetime and smaller handoffs.
                 state.flow->borrow_output = true;
             }
-            if (state.flow || state.request.method == "CONNECT")
+            if (state.flow || request.method == "CONNECT")
             {
                 ready.push_back(id);
             }
         }
         if (!server)
         {
-            if (state.job && !state.trailer_block)
+            auto& client = state.client();
+            if (client.job && !state.trailer_block)
             {
                 if (state.final_status)
                 {
-                    state.job->finish_informational();
+                    client.job->finish_informational();
                 }
-                else if (!state.job->report_informational(state.response))
+                else if (!client.job->report_informational(client.response))
                 {
                     reset(id, state, wire::enhance_your_calm);
                     return;
@@ -1025,13 +1078,13 @@ struct session
             }
             if (state.flow && state.final_status && !state.trailer_block)
             {
-                if (state.request.method == "CONNECT" && state.response.status < 300)
+                if (state.connect_request && client.response.status < 300)
                 {
                     state.flow->accept_tunnel();
                 }
                 // A client's streaming flow gets its response channel when it is created.
                 // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
-                if (state.flow->response_head->try_send(state.response) != send_status::sent)
+                if (state.flow->response_head->try_send(client.response) != send_status::sent)
                 {
                     reset(id, state, wire::enhance_your_calm);
                 }
@@ -1073,6 +1126,7 @@ struct session
         const auto tunnel_failure = state.flow ? state.flow->failure : std::exception_ptr{};
         if (!server)
         {
+            auto& client = state.client();
             if (tunnel_failure || error != wire::no_error || !state.incoming_complete || !state.final_status)
             {
                 const bool refusal = error == wire::refused_stream && !state.final_status;
@@ -1080,18 +1134,18 @@ struct session
                     refusal
                         ? std::make_exception_ptr(http::request_refused("HTTP/2 request refused"))
                         : std::make_exception_ptr(http::stream_failure("HTTP/2 stream reset or incomplete response"));
-                if (state.job)
+                if (client.job)
                 {
-                    if (!state.job->done)
+                    if (!client.job->done)
                     {
                         if (refusal && !goaway && !state.flow)
                         {
-                            state.job->outgoing.body = std::move(state.outgoing);
-                            state.job->refuse(failure);
+                            client.job->outgoing.body = std::move(state.outgoing);
+                            client.job->refuse(failure);
                         }
                         else
                         {
-                            state.job->fail(tunnel_failure ? tunnel_failure : failure);
+                            client.job->fail(tunnel_failure ? tunnel_failure : failure);
                         }
                     }
                 }
@@ -1104,13 +1158,13 @@ struct session
                     std::rethrow_exception(failure);
                 }
             }
-            else if (state.job)
+            else if (client.job)
             {
-                state.job->complete(std::move(state.response));
+                client.job->complete(std::move(client.response));
             }
             else
             {
-                responses.at(state.result_index) = std::move(state.response);
+                responses.at(client.result_index) = std::move(client.response);
             }
             ++completed;
         }
@@ -1129,7 +1183,6 @@ struct session
                 && (server ? !state.flow->finished : !state.flow->input.empty()))
             {
                 // Wire completion and delivery to the coroutine are distinct events.
-                state.wire_closed = true;
                 lingering.emplace(id, std::move(static_cast<stream_state&>(state)));
                 return;
             }
@@ -1146,15 +1199,23 @@ struct session
         flow.input.clear();
     }
 
-    void return_credit(int32_t id, stream_state& stream)
+    // Lingering exchanges only return connection credit. An open stream
+    // has its own receive window as well.
+    std::size_t return_credit(stream_state& stream)
     {
-        if (const auto credit = std::exchange(stream.flow->credit, 0))
+        const auto credit = std::exchange(stream.flow->credit, 0);
+        if (credit)
         {
             engine.consume_connection(credit);
-            if (!stream.wire_closed)
-            {
-                engine.consume_stream(id, credit);
-            }
+        }
+        return credit;
+    }
+
+    void return_credit(int32_t id, wire::stream& stream)
+    {
+        if (const auto credit = return_credit(stream))
+        {
+            engine.consume_stream(id, stream, credit);
         }
     }
 
@@ -1162,7 +1223,7 @@ struct session
     {
         for (auto& [id, stream] : streams())
         {
-            if (stream.flow && stream.flow->datagram_protocol && !stream.resetting && !stream.wire_closed)
+            if (stream.flow && stream.flow->datagram_protocol && !stream.resetting)
             {
                 reset(id, stream, wire::cancel);
             }
@@ -1178,7 +1239,7 @@ struct session
             dispatch->cancel(id);
         }
         buffered -= std::exchange(stream.buffered, 0);
-        std::string{}.swap(server ? stream.request.body : stream.response.body);
+        std::string{}.swap(server ? stream.request().body : stream.response().body);
         if (stream.flow)
         {
             stream.flow->close();
@@ -1186,13 +1247,7 @@ struct session
         }
     }
 
-    void finish_data(int32_t id, stream_state& stream)
-    {
-        (void)stream;
-        engine.mark_data_finished(id);
-    }
-
-    void finish_stream_data(int32_t id, stream_state& stream)
+    void finish_stream_data(int32_t id, wire::stream& stream)
     {
         auto& fields = stream.flow->outgoing_trailers;
         if (!fields.empty())
@@ -1202,7 +1257,7 @@ struct session
                 auto remaining = bounds;
                 remaining.max_header_bytes -= stream.sent_header_bytes;
                 remaining.max_header_fields -= stream.sent_header_fields;
-                add_headers(stream.trailers, fields, remaining, field_kind::trailer);
+                add_headers(stream.outgoing_trailers, fields, remaining, field_kind::trailer);
                 fields.clear();
             }
             catch (const std::logic_error&)
@@ -1211,7 +1266,7 @@ struct session
                 return;
             }
         }
-        finish_data(id, stream);
+        stream.mark_data_finished();
     }
 
     bool blocked_output() const
@@ -1237,7 +1292,7 @@ struct session
         return engine.connection_send_window() <= 0 && engine.credit_starved();
     }
 
-    wire::body_chunk provide(int32_t id, wire::stream& state, std::span<uint8_t> buffer)
+    wire::body_chunk provide(int32_t, wire::stream& state, std::span<uint8_t> buffer)
     {
         if (state.flow && state.flow->started)
         {
@@ -1249,7 +1304,7 @@ struct session
                     flow.deferred = true;
                     return {.status = wire::body_status::deferred};
                 }
-                return {.status = end_body(id, state)};
+                return {.status = end_body(state)};
             }
             const auto count = std::min(buffer.size(), flow.output.size() - flow.offset);
             const auto* source = flow.output.data() + flow.offset;
@@ -1273,7 +1328,7 @@ struct session
                     }
                     // The gateway supplied the complete body. End on the last
                     // credited DATA fragment, including across a window stall.
-                    return {.size = count, .status = end_body(id, state), .borrowed = source};
+                    return {.size = count, .status = end_body(state), .borrowed = source};
                 }
             }
             // release_output schedules the writer on this owner. Its slice stays valid until the pump yields.
@@ -1288,20 +1343,15 @@ struct session
         state.offset += count;
         if (state.offset == state.outgoing.size())
         {
-            return {.size = count, .status = end_body(id, state)};
+            return {.size = count, .status = end_body(state)};
         }
         return {.size = count};
     }
 
     // The body has ended: the stream ends with it or with the trailers.
-    wire::body_status end_body(int32_t id, stream_state& state)
+    static wire::body_status end_body(wire::stream& state)
     {
-        if (state.trailers.empty())
-        {
-            return wire::body_status::end;
-        }
-        engine.submit_trailer(id, std::move(state.trailers));
-        return wire::body_status::trailers;
+        return state.outgoing_trailers.empty() ? wire::body_status::end : wire::body_status::trailers;
     }
 
     void submit_batch(const std::string& authority, std::vector<http::request>& pending, const std::string& scheme)
@@ -1391,39 +1441,30 @@ struct session
     )
     {
         const bool streaming = job && job->flow;
-        // Reserve the predicted client stream id so the stream's body state has
-        // a stable address before the engine first asks for its body.
-        const auto predicted = static_cast<int32_t>(engine.next_stream_id());
-        auto& state = streams()[predicted];
+        const bool has_body = streaming || !request.body.empty() || !fields.trailers.empty();
+        auto [id, state] = engine.submit_request(std::move(fields.headers), {.provided = has_body});
         ++application_streams;
-        state.job = job;
+        auto& client = state.client();
+        client.job = job;
         if (streaming)
         {
             state.flow = job->flow;
         }
-        state.result_index = index;
-        state.request.method = request.method;
-        state.request.connect_protocol = request.connect_protocol;
+        client.result_index = index;
         state.outgoing = std::move(request.body);
-        state.trailers = std::move(fields.trailers);
-        state.sent_header_fields = fields.headers.size();
-        for (const auto& field : fields.headers)
+        state.outgoing_trailers = std::move(fields.trailers);
+        state.sent_header_fields = client.pending_head.size();
+        for (const auto& field : client.pending_head)
         {
             state.sent_header_bytes += field.name.size() + field.value.size() + 32;
         }
-        const bool has_body = streaming || !state.outgoing.empty() || !state.trailers.empty();
-        const auto id = engine.submit_request(std::move(fields.headers), {.provided = has_body});
         if (streaming && state.flow->write_finished && state.flow->output.empty())
         {
             finish_stream_data(id, state);
         }
         else if (!streaming && state.outgoing.empty())
         {
-            finish_data(id, state);
-        }
-        if (id != predicted)
-        {
-            throw std::logic_error("HTTP/2 stream allocation mismatch");
+            state.mark_data_finished();
         }
     }
 
@@ -1444,7 +1485,8 @@ struct session
         const bool tunnel = state.connect_request && result.status < 300;
         const bool no_body =
             !tunnel && (state.head_request || result.status == 204 || result.status == 205 || result.status == 304);
-        std::optional<std::uint64_t> length = streaming ? state.flow->declared : std::optional(result.body.size());
+        std::optional<std::uint64_t> length =
+            streaming ? state.flow->declared : std::optional(result.body_view().size());
         if ((state.head_request || result.status == 304) && result.representation_length && result.status != 204
             && result.status != 205)
         {
@@ -1479,13 +1521,14 @@ struct session
         {
             type = {};
         }
-        const bool cacheable = result.headers.empty() && type.size() <= 128 && !tunnel;
+        // A supplied Date participates in the ordered comparison below, so
+        // forwarded heads can also repeat until the upstream date changes.
+        bool cacheable = type.size() <= 128 && !tunnel && !type_overridden && result.headers.size() <= 4;
         const auto date = dated ? std::string_view{} : http::date_field::value();
         fields temporary;
-        auto& headers = cacheable ? cached_head.headers : temporary;
-        if (!cacheable || !cached_head.matches(result.status, length, type, date))
+        if (!cacheable || !cached_head.matches(result.status, length, type, date, result.headers))
         {
-            headers.clear();
+            auto& headers = temporary;
             headers.reserve(4 + result.headers.size());
             headers.push_back({":status", std::to_string(result.status)});
             if (length)
@@ -1502,26 +1545,41 @@ struct session
                     {"content-type", type_overridden ? std::string(type) : std::move(result.content_type)}
                 );
             }
+            const auto managed = headers.size();
             add_headers(headers, result.headers, bounds, field_kind::response);
+            if (cacheable && !result.headers.empty())
+            {
+                cacheable = response_head::reusable(headers, managed, result.headers.size());
+            }
             if (cacheable)
             {
-                cached_head.status = result.status;
-                cached_head.length = length;
                 cached_head.date = date;
+                cached_head.status = result.status;
+                cached_head.extra = static_cast<unsigned>(result.headers.size());
+                cached_head.length = length;
+                cached_head.headers = std::exchange(temporary, {});
                 cached_head.encoding = {};
             }
         }
+        const auto& headers = cacheable ? cached_head.headers : temporary;
         if (!no_body)
         {
-            state.outgoing = std::move(result.body);
+            if (result.body.empty() && result.shared_body)
+            {
+                state.split_body = std::move(result.shared_body);
+            }
+            else
+            {
+                state.outgoing = std::move(result.body);
+            }
             if (!result.trailers.empty())
             {
-                add_headers(state.trailers, result.trailers, bounds, field_kind::trailer);
+                add_headers(state.outgoing_trailers, result.trailers, bounds, field_kind::trailer);
             }
         }
-        if (!state.trailers.empty())
+        if (!state.outgoing_trailers.empty())
         {
-            check_combined_headers(headers, state.trailers, bounds);
+            check_combined_headers(headers, state.outgoing_trailers, bounds);
         }
         if (streaming)
         {
@@ -1535,23 +1593,56 @@ struct session
         // END_STREAM on HEADERS (not an empty DATA frame), notably for gRPC Trailers-Only.
         const bool headers_only = streaming && !tunnel && state.flow->write_finished && state.flow->output.empty()
                                   && state.flow->outgoing_trailers.empty();
+        const auto& payload = state.split_body ? *state.split_body : state.outgoing;
         wire::body_source body{
-            .provided = !no_body && !headers_only && (streaming || !state.outgoing.empty() || !state.trailers.empty())
+            .provided = !no_body && !headers_only && (streaming || !payload.empty() || !state.outgoing_trailers.empty())
         };
-        if (!streaming && !state.outgoing.empty())
+        if (!streaming && !payload.empty())
         {
-            body.buffered = state.outgoing;
-            if (!state.trailers.empty())
+            body.buffered = payload;
+        }
+        if (auto* observation = state.delivery.get())
+        {
+            observation->outcome.status = result.status;
+            if (tunnel)
             {
-                engine.submit_trailer(id, std::move(state.trailers));
+                observation->tunnel = true;
             }
         }
-        engine.submit_response(id, headers, body, cacheable ? &cached_head.encoding : nullptr);
-        if (!streaming && state.outgoing.empty())
+        engine.submit_response(id, state, headers, body, cacheable ? &cached_head.encoding : nullptr);
+        if (!streaming && payload.empty())
         {
-            finish_data(id, state);
+            state.mark_data_finished();
         }
         state.replied = true;
+    }
+
+    bool can_gather_small_replies()
+    {
+        // A complete small upstream reply uses one prefix and one body in the TCP writer.
+        if (!dispatch->active || dispatch->completed.empty()
+            || dispatch->completed.size() >= tcp_driver::max_buffers / 2 || !dispatch->stream_activity || !ready.empty()
+            || bounds.max_queued_output_bytes < wire::write_budget || engine.connection_send_window() <= 0
+            || engine.credit_starved() || !socket_completion_access::can_defer(dispatch->io))
+        {
+            return false;
+        }
+        return std::ranges::all_of(
+            dispatch->completed,
+            [this](const auto& result)
+            {
+                const auto it = streams().find(static_cast<std::int32_t>(result.id));
+                if (result.error || it == streams().end() || it->second.resetting || it->second.replied
+                    || it->second.send_window <= 0 || !it->second.incoming_complete)
+                {
+                    return false;
+                }
+                // finish_small_response owns the whole body before the first HEADERS.
+                const auto& flow = it->second.flow;
+                return flow && flow->head && flow->finished && !flow->output_storage.empty()
+                       && flow->informational.empty();
+            }
+        );
     }
 
     void finish_handlers()
@@ -1950,7 +2041,7 @@ task<void> pooled_impl(
             for (auto it = state.lingering.begin(); it != state.lingering.end();)
             {
                 auto& [id, stream] = *it;
-                if (stream.job->abandoned || stream.flow->input.empty())
+                if (stream.client().job->abandoned || stream.flow->input.empty())
                 {
                     state.discard_input(stream);
                     it = state.lingering.erase(it);
@@ -1958,13 +2049,13 @@ task<void> pooled_impl(
                 }
                 else
                 {
-                    state.return_credit(id, stream);
+                    state.return_credit(stream);
                     ++it;
                 }
             }
             for (auto& [id, stream] : state.streams())
             {
-                if (!stream.resetting && stream.job->abandoned)
+                if (!stream.resetting && stream.client().job->abandoned)
                 {
                     state.reset(id, stream, wire::cancel);
                 }
@@ -1982,7 +2073,7 @@ task<void> pooled_impl(
                     }
                     if (!stream.resetting && std::exchange(flow.deferred, false))
                     {
-                        state.engine.resume_data(id);
+                        stream.resume_data();
                     }
                 }
             }
@@ -2168,6 +2259,16 @@ task<void> drive_server(
     {
         wake = false;
         bool progress = false;
+        if constexpr (std::same_as<Driver, tcp_driver>)
+        {
+            // A sibling may already be completing in this ready batch. Defer
+            // only until the end of the batch, before borrowing wire buffers.
+            if (!dispatch.failure && !pending.eof && !state.goaway && !drain_due && !send_due && !timeouts_due
+                && state.can_gather_small_replies() && pending.drained())
+            {
+                co_await socket_completion_access::after_ready{dispatch.io.yield()};
+            }
+        }
         if (dispatch.failure)
         {
             std::rethrow_exception(dispatch.failure);
@@ -2178,7 +2279,7 @@ task<void> drive_server(
         {
             for (auto& [id, stream] : state.lingering)
             {
-                state.return_credit(id, stream);
+                state.return_credit(stream);
             }
             for (auto& [id, stream] : state.streams())
             {
@@ -2210,7 +2311,12 @@ task<void> drive_server(
                                 auto remaining = bounds;
                                 remaining.max_header_bytes -= stream.sent_header_bytes;
                                 remaining.max_header_fields -= stream.sent_header_fields;
-                                add_headers(stream.trailers, flow.outgoing_trailers, remaining, field_kind::trailer);
+                                add_headers(
+                                    stream.outgoing_trailers,
+                                    flow.outgoing_trailers,
+                                    remaining,
+                                    field_kind::trailer
+                                );
                                 flow.outgoing_trailers.clear();
                             }
                             catch (const std::logic_error&)
@@ -2219,11 +2325,11 @@ task<void> drive_server(
                                 continue;
                             }
                         }
-                        state.finish_data(id, stream);
+                        stream.mark_data_finished();
                     }
                     if (std::exchange(flow.deferred, false))
                     {
-                        state.engine.resume_data(id);
+                        stream.resume_data();
                     }
                 }
             }
@@ -2402,12 +2508,23 @@ task<void> drive_server(
                 flow->preferred_input =
                     state.streams().size() == 1 ? wire::preferred_payload : wire::preferred_payload / 2;
             }
+            auto& item = found->second;
+            const auto* routed = dispatch.reports
+                                     ? item.delivery.begin(*dispatch.reports, item.request(), item.received_bytes)
+                                     : nullptr;
             dispatch.start(
                 id,
-                std::move(found->second.request),
+                std::move(item.request()),
                 found->second.flow,
                 std::exchange(found->second.buffered, 0),
-                !found->second.flow
+                !found->second.flow,
+                [&](http::response& reply, std::size_t bytes)
+                {
+                    state.buffered -= bytes;
+                    state.respond(id, found->second, reply);
+                    return true;
+                },
+                routed
             );
         }
         state.finish_handlers();
@@ -2504,7 +2621,7 @@ task<void> drive_server(
             for (auto& [id, stream] : state.streams())
             {
                 if (!stream.resetting && stream.flow && !stream.flow->output.empty()
-                    && (state.engine.connection_send_window() <= 0 || state.engine.stream_send_window(id) <= 0))
+                    && (state.engine.connection_send_window() <= 0 || stream.send_window <= 0))
                 {
                     state.reset(id, stream, wire::internal_error);
                     reset = true;
@@ -2555,6 +2672,7 @@ task<void> serve_impl(
         std::move(handle),
         co_await this_task::cancellation()
     );
+    dispatch->on_error = std::move(options.on_error);
     state.dispatch = dispatch.get();
     dispatch->connect_tunnels = true;
     if (first_head.time() != deadline::clock::time_point::max())
@@ -2584,6 +2702,7 @@ task<void> serve_impl(
         if (!pre_read.empty())
         {
             state.receive(pre_read);
+            std::string().swap(pre_read);
         }
         co_await drive_transport<true>(
             transport,
@@ -3166,7 +3285,7 @@ task<void> drive_pool(http::pool_connection& pool, tls::stream transport, limits
 
 task<void> serve_connection(tcp::stream transport, http::handler handle, server_options options)
 {
-    return serve_impl(std::move(transport), std::move(handle), options);
+    return serve_impl(std::move(transport), std::move(handle), std::move(options));
 }
 
 task<void> serve_prefixed_http2(
@@ -3178,7 +3297,7 @@ task<void> serve_prefixed_http2(
     http::drain_signal* drain
 )
 {
-    return serve_impl(std::move(stream), std::move(handle), options, std::move(pre_read), first_head, drain);
+    return serve_impl(std::move(stream), std::move(handle), std::move(options), std::move(pre_read), first_head, drain);
 }
 
 task<void> serve(tcp::listener& listener, http::handler handle, server_options options)
@@ -3227,7 +3346,7 @@ task<void> serve_gateway_http2(
     http::drain_signal* drain
 )
 {
-    return serve_impl(std::move(stream), std::move(handle), options, {}, first_head, drain);
+    return serve_impl(std::move(stream), std::move(handle), std::move(options), {}, first_head, drain);
 }
 
 task<void> serve_connection(tls::stream transport, http::handler handle, server_options options)
@@ -3236,7 +3355,7 @@ task<void> serve_connection(tls::stream transport, http::handler handle, server_
     {
         throw std::invalid_argument("HTTP/2 requires negotiated ALPN h2");
     }
-    return serve_impl(std::move(transport), std::move(handle), options);
+    return serve_impl(std::move(transport), std::move(handle), std::move(options));
 }
 
 namespace

@@ -2,6 +2,7 @@
 
 #include <pace/http2/protocol.hpp>
 #include <pace/runtime/ascii.hpp>
+#include "http/delivery.hpp"
 #include "http/multiplex_fields.hpp"
 #include "http/priority.hpp"
 #include "http2/frame.hpp"
@@ -16,13 +17,18 @@
 #include <concepts>
 #include <deque>
 #include <exception>
+#include <iterator>
+#include <list>
 #include <map>
 #include <memory>
 #include <optional>
 #include <set>
 #include <span>
+#include <stdexcept>
 #include <string>
+#include <tuple>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace pace::http
@@ -35,13 +41,45 @@ namespace pace::http2
 {
 struct stream_state
 {
+    struct client_state
+    {
+        http::response response{.content_type = {}};
+        http::header_map pending_head;
+        std::shared_ptr<http::pool_request> job;
+        std::size_t result_index = 0;
+    };
+
+private:
+    // Each endpoint receives only one kind of message. The wire stream
+    // already tracks the submitted method for HEAD and CONNECT responses.
+    using inbound = std::variant<http::request, client_state>;
+    inbound message_;
+
+public:
+    explicit stream_state(bool server)
+        : message_(server ? inbound{std::in_place_type<http::request>} : inbound{std::in_place_type<client_state>})
+    {
+    }
+
+    http::request& request()
+    {
+        return std::get<http::request>(message_);
+    }
+
+    client_state& client()
+    {
+        return std::get<client_state>(message_);
+    }
+
+    http::response& response()
+    {
+        return client().response;
+    }
+
     std::shared_ptr<http::stream_exchange> flow;
-    std::shared_ptr<http::pool_request> job;
-    http::request request;
-    http::response response{.content_type = {}};
     std::string outgoing;
-    http::header_map trailers;
-    std::size_t offset = 0, header_bytes = 0, header_fields = 0, decoded_bytes = 0, result_index = 0;
+    http::header_map outgoing_trailers;
+    std::size_t offset = 0, header_bytes = 0, header_fields = 0;
     std::size_t buffered = 0, trailer_bytes = 0, trailer_fields = 0, informational = 0;
     std::size_t sent_header_bytes = 0, sent_header_fields = 0;
     std::uint16_t authority_default_port = 0;
@@ -50,7 +88,6 @@ struct stream_state
     // The send timeout: when the stream was first seen waiting for flow-control credit, and the DATA sent by then.
     std::chrono::steady_clock::time_point stalled{};
     std::uint64_t stalled_service = 0;
-    bool wire_closed = false;
     bool incoming_complete = false, trailer_block = false, final_status = false, replied = false, resetting = false;
 };
 } // namespace pace::http2
@@ -136,7 +173,7 @@ enum class body_status : std::uint8_t
     pause,
     // The bytes end the stream.
     end,
-    // The bytes end the body; the trailers given to submit_trailer() end the stream.
+    // The bytes end the body; the outbound trailers end the stream.
     trailers
 };
 
@@ -182,12 +219,11 @@ struct receive_credit
 
 struct stream : stream_state
 {
-    std::int64_t send_window = initial_window;
+    http::detail::request_delivery delivery;
+    std::int64_t send_window;
     receive_credit receive_window;
     body_source body;
     std::shared_ptr<const std::string> split_body;
-    http::header_map pending_head;
-    http::header_map pending_trailers;
     std::optional<std::uint64_t> content_length;
     std::uint64_t received_bytes = 0, last_service = 0;
     http::priority_parameters priority;
@@ -200,10 +236,235 @@ struct stream : stream_state
     bool head_request = false;
     bool connect_request = false;
     bool no_response_body = false;
+
+    stream(std::int64_t send, std::uint32_t receive, bool server)
+        : stream_state(server)
+        , send_window(send)
+        , receive_window{.available = receive}
+    {
+    }
+
+    void resume_data() noexcept
+    {
+        deferred = false;
+    }
+
+    void mark_data_finished() noexcept
+    {
+        data_finished = true;
+    }
 };
 
-using stream_table =
-    std::map<std::int32_t, stream, std::less<>, reactor_allocator<std::pair<const std::int32_t, stream>>>;
+// Stream IDs arrive in strictly increasing order. The list owns the streams
+// and keeps iterators stable during callbacks. Most server batches append at
+// one end and retire at the other. Index a batch only on a middle lookup.
+class stream_table
+{
+    using entry = std::pair<const std::int32_t, stream>;
+    using storage = std::list<entry, reactor_allocator<entry>>;
+
+public:
+    using iterator = storage::iterator;
+
+    stream_table() = default;
+    ~stream_table() = default;
+    stream_table(const stream_table&) = delete;
+    stream_table& operator=(const stream_table&) = delete;
+    stream_table(stream_table&&) = delete;
+    stream_table& operator=(stream_table&&) = delete;
+
+    auto begin() noexcept
+    {
+        return rows_.begin();
+    }
+
+    auto end() noexcept
+    {
+        return rows_.end();
+    }
+
+    auto begin() const noexcept
+    {
+        return rows_.begin();
+    }
+
+    auto end() const noexcept
+    {
+        return rows_.end();
+    }
+
+    bool empty() const noexcept
+    {
+        return rows_.empty();
+    }
+
+    std::size_t size() const noexcept
+    {
+        return rows_.size();
+    }
+
+    stream& append(std::int32_t id, std::int64_t send, std::uint32_t receive, bool server)
+    {
+        if (!slots_.empty())
+        {
+            // A stalled stream can outlive many short ones. Retain a bounded
+            // number of holes, independent of the largest peer stream ID.
+            if (slots_.size() >= 2 * size() + 16)
+            {
+                slots_.clear();
+            }
+            if (slots_.size() == slots_.capacity())
+            {
+                slots_.reserve(2 * slots_.size());
+            }
+        }
+        auto pos = rows_.emplace(
+            end(),
+            std::piecewise_construct,
+            std::forward_as_tuple(id),
+            std::forward_as_tuple(send, receive, server)
+        );
+        if (!slots_.empty())
+        {
+            slots_.push_back({id, true, pos});
+        }
+        return pos->second;
+    }
+
+    iterator find(std::int32_t id)
+    {
+        if (empty() || id < rows_.front().first || id > rows_.back().first)
+        {
+            return end();
+        }
+        if (id == rows_.front().first)
+        {
+            cursor_.reset();
+            return begin();
+        }
+        if (id == rows_.back().first)
+        {
+            auto pos = std::prev(end());
+            if (slots_.empty())
+            {
+                cursor_ = pos;
+            }
+            return pos;
+        }
+        if (slots_.empty())
+        {
+            if (size() == 2)
+            {
+                return end();
+            }
+            // Sequential reads in either direction need no index. Because
+            // the ID is strictly between the endpoints, this step stays in range.
+            auto adjacent = cursor_.value_or(begin());
+            if (adjacent->first < id)
+            {
+                ++adjacent;
+            }
+            else if (adjacent->first > id)
+            {
+                --adjacent;
+            }
+            if (adjacent->first == id)
+            {
+                cursor_ = adjacent;
+                return adjacent;
+            }
+            cursor_.reset();
+            slots_.reserve(size());
+            for (auto pos = begin(); pos != end(); ++pos)
+            {
+                slots_.push_back({pos->first, true, pos});
+            }
+        }
+        auto it = locate(id);
+        if (it == slots_.end() || it->id != id || !it->live)
+        {
+            return end();
+        }
+        recent_ = static_cast<std::size_t>(it - slots_.begin());
+        return it->pos;
+    }
+
+    bool contains(std::int32_t id)
+    {
+        return find(id) != end();
+    }
+
+    stream& at(std::int32_t id)
+    {
+        auto pos = find(id);
+        if (pos == end())
+        {
+            throw std::out_of_range("unknown HTTP/2 stream");
+        }
+        return pos->second;
+    }
+
+    void erase(iterator pos)
+    {
+        if (!slots_.empty())
+        {
+            if (size() <= 3)
+            {
+                slots_.clear();
+            }
+            else
+            {
+                const auto id = pos->first;
+                auto& s = recent_ < slots_.size() && slots_[recent_].id == id ? slots_[recent_] : *locate(id);
+                s.live = false;
+                s.pos = {};
+            }
+        }
+        else if (cursor_ && *cursor_ == pos)
+        {
+            cursor_.reset();
+        }
+        rows_.erase(pos);
+    }
+
+    void trim_idle()
+    {
+        if (empty() && slots_.capacity() > default_frame_size / sizeof(slot))
+        {
+            std::vector<slot>{}.swap(slots_);
+        }
+    }
+
+private:
+    struct slot
+    {
+        std::int32_t id;
+        bool live;
+        iterator pos;
+    };
+
+    storage rows_;
+    std::optional<iterator> cursor_;
+    std::vector<slot> slots_;
+    // A hint across erases and rebuilds. Check bounds and ID before using it.
+    std::size_t recent_ = 0;
+
+    std::vector<slot>::iterator locate(std::int32_t id)
+    {
+        // New streams often occupy adjacent odd IDs even with an old
+        // stream still open. Check the key before using either hint.
+        const auto distance = static_cast<std::size_t>(slots_.back().id - id) / 2;
+        if (distance < slots_.size() && slots_[slots_.size() - distance - 1].id == id)
+        {
+            return slots_.end() - static_cast<std::ptrdiff_t>(distance + 1);
+        }
+        if (recent_ + 1 < slots_.size() && slots_[recent_ + 1].id == id)
+        {
+            return slots_.begin() + static_cast<std::ptrdiff_t>(recent_ + 1);
+        }
+        return std::ranges::lower_bound(slots_, id, {}, &slot::id);
+    }
+};
 
 // The events of one connection, which the engine calls directly. A throw fails the connection with INTERNAL_ERROR, and
 // engine::handler_failure() keeps the exception for the owner.
@@ -296,6 +557,7 @@ struct output_batch
                     part.payload.assign(part.borrowed, part.length);
                 }
                 part.borrowed = nullptr;
+                part.owner.reset();
             }
         }
     }
@@ -338,7 +600,6 @@ struct field_section
     std::string block;
     std::size_t count = 0;
     std::uint32_t stream_error = no_error;
-    bool discard = false;
 };
 
 inline bool has_flag(const frame_header& head, std::uint8_t flag)
@@ -496,6 +757,13 @@ struct engine_state
         }
     }
 
+    // Client and peer streams arrive in ascending ID order. Build each
+    // state once with the current flow-control windows, directly in its node.
+    stream& open_stream(std::int32_t id)
+    {
+        return streams.append(id, peer_initial_window, initial_receive_window, server);
+    }
+
     bool idle(std::int32_t id) const
     {
         return id % 2 == 0 || id > (server ? last_peer_stream : last_local_stream);
@@ -557,13 +825,10 @@ struct engine_state
     {
         using namespace http::multiplex_fields;
         bool regular = false;
-        std::string_view method;
-        std::string_view scheme;
-        std::string_view path;
-        std::string_view authority;
         std::string_view host;
-        std::string_view protocol;
-        std::string_view status;
+        static constexpr std::array<std::string_view, 6>
+            names{":method", ":scheme", ":path", ":authority", ":protocol", ":status"};
+        std::array<std::string_view, names.size()> values{};
         std::uint32_t pseudo = 0;
         std::optional<std::uint64_t> length;
         std::optional<http::priority_parameters> requested_priority;
@@ -581,9 +846,6 @@ struct engine_state
                 {
                     return false;
                 }
-                const std::array<std::string_view, 6>
-                    names{":method", ":scheme", ":path", ":authority", ":protocol", ":status"};
-                const std::array<std::string_view*, 6> values{&method, &scheme, &path, &authority, &protocol, &status};
                 const auto index =
                     static_cast<std::size_t>(std::find(names.begin(), names.end(), name) - names.begin());
                 if (index == names.size() || (pseudo & (1U << index)) != 0)
@@ -591,7 +853,7 @@ struct engine_state
                     return false;
                 }
                 pseudo |= 1U << index;
-                *values[index] = value;
+                values[index] = value;
                 continue;
             }
             regular = true;
@@ -627,6 +889,7 @@ struct engine_state
         {
             return end_stream && (!state.content_length || state.received_bytes == *state.content_length);
         }
+        const auto& [method, scheme, path, authority, protocol, status] = values;
         if (server)
         {
             constexpr unsigned status_bit = 1U << 5;
@@ -678,6 +941,10 @@ struct engine_state
             const bool tunnel = state.connect_request && code >= 200 && code < 300;
             state.no_response_body =
                 !tunnel && (state.head_request || code < 200 || code == 204 || code == 205 || code == 304);
+            if (state.no_response_body && code >= 200 && code != 204 && code != 205)
+            {
+                state.response().representation_length = length;
+            }
             if (state.no_response_body || tunnel)
             {
                 length.reset();
@@ -824,9 +1091,15 @@ struct engine_state
         for (auto it = streams.begin(); it != streams.end(); ++it)
         {
             const auto& item = it->second;
-            if (!item.pending_head.empty() || !writable(item))
+            // Local HEADERS are sent in ID order. The remaining client streams
+            // are still waiting for a concurrency slot or the next write.
+            if (!server && it->first > last_local_stream)
             {
-                starved = starved || (item.pending_head.empty() && !item.deferred && item.body.has_body());
+                break;
+            }
+            if (!writable(item))
+            {
+                starved = starved || (!item.deferred && item.body.has_body());
                 continue;
             }
             if (give_turn)
@@ -888,6 +1161,13 @@ struct engine_state
             return true;
         }
         const auto& owner = item.split_body ? *item.split_body : item.outgoing;
+        // A whole small body costs less to copy next to its frame header than
+        // to keep an owner and two extra scatter/gather entries. A split DATA
+        // frame must still retain its original owner across credit updates.
+        if (payload.size() <= 64 && payload.size() == owner.size())
+        {
+            return false;
+        }
         // Only stream-owned bytes can outlive the body source. The remaining view is always a suffix.
         const auto remaining = item.body.buffered.size();
         if (remaining > owner.size() || payload.size() > owner.size() - remaining)
@@ -895,14 +1175,37 @@ struct engine_state
             return false;
         }
         const auto begin = owner.size() - remaining - payload.size();
-        const auto retention_limit = std::min(batch_size, bounds.max_queued_output_bytes);
-        if (owner.data() + begin != payload.data() || owner.capacity() > retention_limit - batch.retained_capacity)
+        if (owner.data() + begin != payload.data())
         {
             return false;
         }
-        batch.retained_capacity += owner.capacity();
+        const auto retention_limit = std::min(batch_size, bounds.max_queued_output_bytes);
+        // Only pin a large body during the inline write. Even a final
+        // frame needs a live owner until then. finish_borrow copies any
+        // outstanding frames before a short write can suspend the pump.
+        const bool transient = owner.capacity() > retention_limit;
+        if (transient)
+        {
+            if (!batch.synchronous_write || payload.size() < default_frame_size / 2)
+            {
+                return false;
+            }
+        }
+        else
+        {
+            // Consecutive DATA frames can share one allocation. Charge the
+            // allocation once while counting every frame against the wire limit.
+            const bool retained =
+                item.split_body && !batch.bodies.empty() && batch.bodies.back().owner == item.split_body;
+            const auto extra = retained ? 0 : owner.capacity();
+            if (extra > retention_limit - batch.retained_capacity)
+            {
+                return false;
+            }
+            batch.retained_capacity += extra;
+        }
         auto& part = append();
-        if (!item.split_body && payload.size() == owner.size())
+        if (!transient && !item.split_body && payload.size() == owner.size())
         {
             part.payload = std::move(item.outgoing);
         }
@@ -916,6 +1219,10 @@ struct engine_state
             }
             part.owner = item.split_body;
             part.begin = begin;
+            if (transient)
+            {
+                part.borrowed = part.owner->data() + begin;
+            }
         }
         return true;
     }
@@ -927,25 +1234,14 @@ struct engine_state
         return streams;
     }
 
-    std::uint32_t next_stream_id() const noexcept
-    {
-        return next_stream;
-    }
-
     std::int32_t connection_send_window() const noexcept
     {
         return static_cast<std::int32_t>(send_window);
     }
 
-    std::int32_t stream_send_window(std::int32_t id) const
-    {
-        const auto it = streams.find(id);
-        return it == streams.end() ? 0 : static_cast<std::int32_t>(it->second.send_window);
-    }
-
     bool can_submit() const noexcept
     {
-        return !failed && !local_goaway && !peer_goaway && next_stream <= stream_id_mask;
+        return !server && !failed && !local_goaway && !peer_goaway && next_stream <= stream_id_mask;
     }
 
     std::uint32_t peer_concurrency_limit() const noexcept
@@ -1038,27 +1334,11 @@ struct engine_state
         credit(receive_window, 0, size);
     }
 
-    void consume_stream(std::int32_t id, std::size_t size)
+    void consume_stream(std::int32_t id, stream& item, std::size_t size)
     {
-        if (const auto it = streams.find(id); it != streams.end() && !it->second.remote_closed)
+        if (!item.remote_closed)
         {
-            credit(it->second.receive_window, id, size);
-        }
-    }
-
-    void resume_data(std::int32_t id)
-    {
-        if (const auto it = streams.find(id); it != streams.end())
-        {
-            it->second.deferred = false;
-        }
-    }
-
-    void mark_data_finished(std::int32_t id)
-    {
-        if (const auto it = streams.find(id); it != streams.end())
-        {
-            it->second.data_finished = true;
+            credit(item.receive_window, id, size);
         }
     }
 
@@ -1079,8 +1359,9 @@ struct engine_state
         settings_sent = clock::now();
     }
 
-    // Opens the next client stream and returns its identifier. Throws when can_submit() is false.
-    std::int32_t submit_request(http::header_map fields, body_source body)
+    // Queuing does not call the handler. The caller finishes populating the
+    // stable stream state before asking the engine to generate output.
+    std::pair<std::int32_t, stream&> submit_request(http::header_map fields, body_source body)
     {
         if (!can_submit())
         {
@@ -1088,16 +1369,15 @@ struct engine_state
         }
         const auto id = static_cast<std::int32_t>(next_stream);
         next_stream += 2;
-        auto& item = streams[id];
-        item.pending_head = std::move(fields);
-        item.head_request = item.pending_head.get(":method") == "HEAD";
-        item.connect_request = item.pending_head.get(":method") == "CONNECT";
-        item.send_window = peer_initial_window;
-        item.receive_window.available = initial_receive_window;
+        auto& item = open_stream(id);
+        const auto method = fields.get(":method");
+        item.head_request = method == "HEAD";
+        item.connect_request = method == "CONNECT";
+        item.client().pending_head = std::move(fields);
         item.last_service = data_bytes;
         item.body = body;
         local_requests.push_back(id);
-        return id;
+        return {id, item};
     }
 
     void submit_informational(std::int32_t id, const http::header_map& fields)
@@ -1112,9 +1392,20 @@ struct engine_state
         hpack_encoding* cached = nullptr
     )
     {
-        auto& item = streams.at(id);
+        submit_response(id, streams.at(id), fields, body, cached);
+    }
+
+    void submit_response(
+        std::int32_t id,
+        stream& item,
+        const http::header_map& fields,
+        body_source body,
+        hpack_encoding* cached
+    )
+    {
         const bool has_body = body.has_body();
         const auto flags = has_body ? flag_none : flag_end_stream;
+        const auto before = queued.size();
         if (cached)
         {
             send_header_block(id, encoder.encode(fields, *cached), flags);
@@ -1122,6 +1413,15 @@ struct engine_state
         else
         {
             send_headers(id, fields, flags);
+        }
+        if (auto* observation = item.delivery.get(); observation && !failed)
+        {
+            observation->sent_head();
+            observation->bytes = queued.size() - before;
+            if (!has_body)
+            {
+                item.delivery.finish(false);
+            }
         }
         if (has_body)
         {
@@ -1137,11 +1437,6 @@ struct engine_state
                 local_ends.push_back(id);
             }
         }
-    }
-
-    void submit_trailer(std::int32_t id, http::header_map fields)
-    {
-        streams.at(id).pending_trailers = std::move(fields);
     }
 
     // Queues RST_STREAM. The stream closes at the next take_output.
@@ -1178,22 +1473,17 @@ public:
     using engine_state::credit_starved;
     using engine_state::extended_connect;
     using engine_state::handler_failure;
-    using engine_state::mark_data_finished;
-    using engine_state::next_stream_id;
     using engine_state::open_streams;
     using engine_state::output_blocked;
     using engine_state::parse_errors;
     using engine_state::peer_concurrency_limit;
-    using engine_state::resume_data;
     using engine_state::sent_data_bytes;
     using engine_state::set_connection_receive_window;
-    using engine_state::stream_send_window;
     using engine_state::submit_informational;
     using engine_state::submit_request;
     using engine_state::submit_reset;
     using engine_state::submit_response;
     using engine_state::submit_settings;
-    using engine_state::submit_trailer;
     using engine_state::terminate;
     using engine_state::want_read;
     using engine_state::want_write;
@@ -1273,11 +1563,11 @@ private:
         return false;
     }
 
-    void retire(std::int32_t id, std::uint32_t code)
+    void retire(stream_table::iterator it, std::uint32_t code)
     {
-        auto it = streams.find(id);
         if (it != streams.end())
         {
+            const auto id = it->first;
             if (!server && id <= last_local_stream)
             {
                 --active_local;
@@ -1287,12 +1577,9 @@ private:
         }
     }
 
-    void maybe_retire(std::int32_t id, const stream& state)
+    void retire(std::int32_t id, std::uint32_t code)
     {
-        if (state.local_closed && state.remote_closed)
-        {
-            retire(id, no_error);
-        }
+        retire(streams.find(id), code);
     }
 
     void reset(std::int32_t id, std::uint32_t code, bool peer_error = true)
@@ -1341,14 +1628,16 @@ private:
         if (deliver([&] { events_.on_headers_end(id, state, kind, ended); }) && ended)
         {
             state.remote_closed = true;
-            maybe_retire(id, state);
+            if (state.local_closed)
+            {
+                retire(id, no_error);
+            }
         }
     }
 
     // Replays or decodes a field section into borrowed views. False leaves the section to a full decode.
-    bool finish_borrowed(detail::field_section& pending, std::string_view block)
+    bool finish_borrowed(detail::field_section& pending, std::string_view block, stream& state)
     {
-        auto& state = streams.at(pending.head.stream_id);
         const bool ended = detail::has_flag(pending.head, flag_end_stream);
         const bool request = pending.kind == block_kind::request;
         auto& views = previous.fields;
@@ -1396,11 +1685,11 @@ private:
         return true;
     }
 
-    void finish_headers(detail::field_section& pending, std::string_view block)
+    void finish_headers(detail::field_section& pending, std::string_view block, stream* current)
     {
         if constexpr (replaying_handler<Handler>)
         {
-            if (!pending.discard && pending.stream_error == no_error && finish_borrowed(pending, block))
+            if (current && pending.stream_error == no_error && finish_borrowed(pending, block, *current))
             {
                 return;
             }
@@ -1411,7 +1700,7 @@ private:
             bounds.max_header_bytes,
             bounds.max_decoded_header_bytes,
             bounds.max_header_fields,
-            !pending.discard && pending.stream_error == no_error
+            current && pending.stream_error == no_error
         );
         if (decoded.error != hpack_error::none)
         {
@@ -1428,11 +1717,11 @@ private:
             }
             return;
         }
-        if (pending.discard)
+        if (!current)
         {
             return;
         }
-        auto& state = streams.at(id);
+        auto& state = *current;
         if (!validate_fields(decoded.fields, state, detail::has_flag(pending.head, flag_end_stream)))
         {
             reset(id, protocol_error);
@@ -1441,7 +1730,12 @@ private:
         deliver_validated(pending, state, decoded.fields, decoded.list_size);
     }
 
-    void append_headers(detail::field_section& pending, const frame_header& head, std::string_view payload)
+    void append_headers(
+        detail::field_section& pending,
+        const frame_header& head,
+        std::string_view payload,
+        stream* current = nullptr
+    )
     {
         if (++pending.count > bounds.max_header_block_frames
             || payload.size() > bounds.max_header_block_bytes - pending.block.size())
@@ -1449,16 +1743,20 @@ private:
             fail(enhance_your_calm);
             return;
         }
+        // Use the lookup from read_headers only on this stack. A later
+        // CONTINUATION may arrive after the application has reset the stream.
         if (pending.count == 1 && detail::has_flag(head, flag_end_headers))
         {
-            finish_headers(pending, payload);
+            finish_headers(pending, payload, current);
             section.reset();
             return;
         }
         pending.block.append(payload);
         if (detail::has_flag(head, flag_end_headers))
         {
-            finish_headers(pending, pending.block);
+            // A canceled stream still contributes to the connection-wide HPACK table.
+            const auto it = streams.find(head.stream_id);
+            finish_headers(pending, pending.block, it == streams.end() ? nullptr : &it->second);
             section.reset();
         }
     }
@@ -1485,26 +1783,29 @@ private:
             }
             payload.remove_prefix(5);
         }
-        auto it = streams.find(id);
-        if (id % 2 == 0 || (!server && idle(id)))
+        // Stream identifiers increase strictly for a new request. Only
+        // existing streams (e.g. trailers) need a tree lookup here.
+        const bool opening = idle(id);
+        if (id % 2 == 0 || (!server && opening))
         {
             fail(protocol_error);
             return;
         }
-        if (it != streams.end() && it->second.remote_closed)
+        const auto it = opening ? streams.end() : streams.find(id);
+        auto* current = it == streams.end() ? nullptr : &it->second;
+        if (current && current->remote_closed)
         {
             pending.stream_error = stream_closed;
         }
-        else if (it == streams.end() && !idle(id))
+        else if (!current && !opening)
         {
             if (!resets_sent.contains(id))
             {
                 fail(stream_closed);
                 return;
             }
-            pending.discard = true;
         }
-        else if (it == streams.end())
+        else if (!current)
         {
             last_peer_stream = id;
             pending.kind = block_kind::request;
@@ -1518,17 +1819,15 @@ private:
             else
             {
                 ++accepted;
-                auto& state = streams[id];
-                state.send_window = peer_initial_window;
-                state.receive_window.available = initial_receive_window;
+                current = &open_stream(id);
                 if (saved)
                 {
-                    state.priority = saved.mapped();
-                    state.priority_overridden = true;
+                    current->priority = saved.mapped();
+                    current->priority_overridden = true;
                 }
             }
         }
-        append_headers(pending, head, payload);
+        append_headers(pending, head, payload, current);
     }
 
     void read_data(const frame_header& head, std::string_view payload)
@@ -1599,7 +1898,10 @@ private:
         if (ended && deliver([&] { events_.on_end_stream(id, state); }))
         {
             state.remote_closed = true;
-            maybe_retire(id, state);
+            if (state.local_closed)
+            {
+                retire(it, no_error);
+            }
         }
     }
 
@@ -1763,9 +2065,9 @@ private:
             for (auto it = streams.begin(); it != streams.end();)
             {
                 const auto current = it++;
-                if (!current->second.pending_head.empty() || std::cmp_greater(current->first, id))
+                if (current->first > last_local_stream || std::cmp_greater(current->first, id))
                 {
-                    retire(current->first, refused_stream);
+                    retire(current, refused_stream);
                 }
             }
         }
@@ -1862,8 +2164,10 @@ private:
         return consumed;
     }
 
-    void produce_data(std::int32_t id, stream& item, output_batch* batch, std::size_t payload_limit)
+    void produce_data(stream_table::iterator selected, output_batch* batch, std::size_t payload_limit)
     {
+        const auto id = selected->first;
+        auto& item = selected->second;
         const auto capacity = static_cast<std::size_t>(std::max<std::int64_t>(
             0,
             std::min({send_window, item.send_window, static_cast<std::int64_t>(payload_limit)})
@@ -1878,7 +2182,7 @@ private:
             item.body.buffered.remove_prefix(payload.size());
             if (item.body.buffered.empty())
             {
-                status = item.pending_trailers.empty() ? body_status::end : body_status::trailers;
+                status = item.outgoing_trailers.empty() ? body_status::end : body_status::trailers;
             }
         }
         else
@@ -1914,6 +2218,10 @@ private:
                 send_frame(data, flags_out, id, payload);
             }
         }
+        if (auto* observation = item.delivery.get(); observation && !failed && (count || end))
+        {
+            observation->accepted(frame_header_size + payload.size(), payload.size());
+        }
         send_window -= count;
         item.send_window -= count;
         // A provider with no bytes must not consume a waiting stream's turn.
@@ -1930,10 +2238,19 @@ private:
             item.split_body.reset();
             if (!end)
             {
-                send_headers(id, item.pending_trailers, flag_end_stream);
+                const auto before = queued.size();
+                send_headers(id, item.outgoing_trailers, flag_end_stream);
+                if (auto* observation = item.delivery.get(); observation && !failed)
+                {
+                    observation->bytes += queued.size() - before;
+                }
             }
+            item.delivery.finish(failed);
             item.local_closed = true;
-            maybe_retire(id, item);
+            if (item.remote_closed)
+            {
+                retire(selected, no_error);
+            }
         }
         else if (count == 0 || status == body_status::pause)
         {
@@ -1957,8 +2274,9 @@ private:
             last_local_stream = id;
             ++active_local;
             auto& item = it->second;
-            send_headers(id, item.pending_head, item.body.provided ? flag_none : flag_end_stream);
-            item.pending_head.clear();
+            auto& head = item.client().pending_head;
+            send_headers(id, head, item.body.provided ? flag_none : flag_end_stream);
+            head.clear();
             item.local_closed = !item.body.provided;
         }
         // Grow only on observed bulk DATA from two streams in this turn.
@@ -1990,7 +2308,7 @@ private:
             }
             const auto id = it->first;
             const auto before = data_bytes;
-            produce_data(id, it->second, batch, limit);
+            produce_data(it, batch, limit);
             if (batch && batch->fit_data_to_write && batch->synchronous_write && batch->inline_limit >= 2 * batch_size
                 && data_bytes - before >= default_frame_size / 2 && bounds.max_queued_output_bytes >= 2 * batch_size)
             {
@@ -2042,6 +2360,7 @@ private:
         // frame still belongs to the parser even when there are no open streams.
         if (trim_idle && streams.empty() && output.empty())
         {
+            streams.trim_idle();
             for (auto* bytes : {&queued, &output, &input})
             {
                 if (bytes->empty() && bytes->capacity() > default_frame_size)

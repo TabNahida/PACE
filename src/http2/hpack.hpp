@@ -39,7 +39,7 @@ struct indexed_field
 struct hpack_field_block
 {
     std::array<indexed_field, 16> entries;
-    std::string literal;
+    std::string literals;
     std::size_t count = 0;
     std::size_t list_size = 0;
 };
@@ -55,14 +55,16 @@ class hpack
 {
 public:
     explicit hpack(std::size_t table_limit = 4096);
+    // Header names have already been validated and folded to lowercase.
+    static bool sensitive(std::string_view name) noexcept;
     ~hpack() = default;
     hpack(const hpack&) = delete;
     hpack& operator=(const hpack&) = delete;
     void require_table_update();
     void decoder_limit(std::size_t limit);
     void encoder_limit(std::size_t limit);
-    // Compact, read-only blocks can borrow indexed fields and names. The single literal slot also
-    // handles an unindexed, changing field such as :path without constructing an owned header map.
+    // Compact, read-only blocks borrow indexed fields and names. Unindexed
+    // values share one buffer, including combinations such as :path and content-length.
     bool decode_views(
         std::string_view input,
         std::size_t list_limit,

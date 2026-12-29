@@ -1,4 +1,4 @@
-<!-- source-hash: 9af3f7fd5ae7 -->
+<!-- source-hash: 0bd51069c53a -->
 # HTTP/2
 
 [English](README.md) · [参考](../README.zh.md)
@@ -112,6 +112,7 @@ struct request_stream // in namespace pace::http
 struct client_options
 {
     const proxy::chain* proxy = nullptr;
+    const tls::config* tls = nullptr;
 };
 
 struct server_options
@@ -120,10 +121,15 @@ struct server_options
     std::optional<std::chrono::milliseconds> idle_timeout = std::chrono::seconds(60);
     std::optional<std::chrono::milliseconds> request_timeout = std::chrono::minutes(5);
     std::optional<std::chrono::milliseconds> send_timeout = std::chrono::seconds(60);
+    http::handler_error_callback on_error{};
 };
 ```
 
-`client_options` 是每个 URL 调用的最后一个参数。`proxy` 让连接经由代理链建立，为空时直接连接。代理链是借用的，
+`client_options` 是每个 URL 调用的最后一个参数。`tls` 借用 `https://` 源站的 TLS 配置，默认使用系统信任库。调用将配置复制一份，在副本上设置 ALPN `h2`。
+请保持原配置存活且不变直到调用完成。也可以沿用带 `configuration` 参数的重载。同时指定两者或为 `http://` 设置
+`tls` 会抛出 `std::invalid_argument`。已建立连接的接口不接收 `client_options`。
+
+`proxy` 让连接经由代理链建立，为空时直接连接。代理链是借用的，
 必须比调用活得更久。构建未包含代理模块时，设置 `proxy` 会抛出 `std::errc::not_supported` 的 `std::system_error`。
 见[代理连接](#代理连接)。
 
@@ -308,14 +314,16 @@ task<http::response> async_get(io_context& io, const tls::config& configuration,
                                  limits bounds = {}, client_options options = {});
 ```
 
-每次调用打开一条连接，发送一个请求并返回其响应。`http://` URL 使用 prior knowledge；`https://` URL 使用系统信任库
+每次调用打开一条连接，发送一个请求并返回其响应。`http://` URL 使用 prior knowledge；`https://` URL 默认使用系统信任库
 和 ALPN `h2` 的 TLS（未启用 `tls = true` 时，`https://` URL 会抛出 `std::errc::not_supported` 的
-`std::system_error`）。调用方提供的 `configuration` 必须自行设置 ALPN `{"h2"}`，并比调用活得更久。`io` 必须比返回的
+`std::system_error`）。`io` 必须比返回的
 task 活得更久。这些调用与
 HTTP/1、HTTP/3 的 URL 客户端共用 URL、请求和截止时间规则，见 [URL 客户端](../http/clients.zh.md)。阻塞形式在私有
 context 上运行，在 PACE context 内调用会抛出 `std::logic_error`。
 
 ## 错误
+
+可通过 `server_options::on_error` 注册[处理函数异常回调](../http/README.zh.md)。下文描述默认行为。
 
 | 情况 | 异常 |
 |:--|:--|

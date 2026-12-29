@@ -155,7 +155,7 @@ std::optional<std::size_t> read_integer(std::string_view& input, unsigned prefix
     return {};
 }
 
-hpack_error read_string(std::string_view& input, std::string* output, std::size_t& size, std::size_t limit)
+hpack_error append_string(std::string_view& input, std::string* output, std::size_t& size, std::size_t limit)
 {
     const bool coded = !input.empty() && (static_cast<unsigned char>(input.front()) & 128) != 0;
     const auto length = read_integer(input, 7);
@@ -176,7 +176,7 @@ hpack_error read_string(std::string_view& input, std::string* output, std::size_
     size = value.size();
     if (output)
     {
-        output->assign(value);
+        output->append(value);
     }
     return hpack_error::none;
 }
@@ -186,11 +186,12 @@ std::size_t field_size(const http::header_field& field)
     return field.name.size() + field.value.size() + 32;
 }
 
-bool sensitive(std::string_view name)
+} // namespace
+
+bool hpack::sensitive(std::string_view name) noexcept
 {
     return name == "authorization" || name == "proxy-authorization" || name == "cookie" || name == "set-cookie";
 }
-} // namespace
 
 hpack::hpack(std::size_t table_limit)
     : capacity_(std::min<std::size_t>(table_limit, 4096))
@@ -296,18 +297,32 @@ bool hpack::decode_views(
     hpack_field_block& block
 ) const
 {
-    if (require_update_ || input.size() > 256)
+    constexpr std::size_t max_input = 256;
+    if (require_update_ || input.size() > max_input)
     {
         return false;
     }
     block.count = 0;
     block.list_size = 0;
-    bool used_literal = false;
+
+    // Each encoded byte emits at most two characters. A field needs at least one byte.
+    static_assert(2 * max_input <= std::numeric_limits<std::uint16_t>::max());
+
+    // Offsets survive growth of the shared buffer. Publish views only after the
+    // last append, so a move out of the string's inline storage is safe.
+    struct literal
+    {
+        std::uint16_t field, size;
+    };
+
+    std::array<literal, std::tuple_size_v<decltype(block.entries)>> literals{};
+    std::size_t count = 0;
+    block.literals.clear();
     while (!input.empty())
     {
         const auto first = static_cast<unsigned char>(input.front());
         const bool indexed = (first & 128) != 0;
-        if ((!indexed && (used_literal || (first & 0xf0) != 0)) || list_limit < 32
+        if ((!indexed && (first & 0xf0) != 0) || list_limit < 32
             || block.count == std::min(field_limit, block.entries.size()))
         {
             return false;
@@ -319,26 +334,35 @@ bool hpack::decode_views(
         {
             return false;
         }
-        if (!indexed)
+        std::size_t size = 0;
+        if (indexed)
         {
-            block.literal.clear();
-            std::size_t size = 0;
-            if (read_string(input, &block.literal, size, limit - field->name.size()) != hpack_error::none)
+            size = field->value.size();
+            if (size > limit - field->name.size())
             {
                 return false;
             }
-            field->value = block.literal;
-            used_literal = true;
         }
-        if (field->value.size() > limit - field->name.size())
+        else
         {
-            return false;
+            if (append_string(input, &block.literals, size, limit - field->name.size()) != hpack_error::none)
+            {
+                return false;
+            }
+            literals[count++] = {static_cast<std::uint16_t>(block.count), static_cast<std::uint16_t>(size)};
         }
-        const auto bytes = field->name.size() + field->value.size();
+        const auto bytes = field->name.size() + size;
         block.entries[block.count++] = *field;
         block.list_size += bytes + 32;
         list_limit -= bytes + 32;
         decoded_limit -= bytes;
+    }
+    std::string_view values = block.literals;
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        const auto [field, size] = literals[i];
+        block.entries[field].value = values.substr(0, size);
+        values.remove_prefix(size);
     }
     return true;
 }
@@ -421,7 +445,7 @@ hpack_result hpack::decode(
             }
         }
         else if (
-            const auto error = read_string(input, materialize ? &field.name : nullptr, name_size, available);
+            const auto error = append_string(input, materialize ? &field.name : nullptr, name_size, available);
             error != hpack_error::none
         )
         {
@@ -430,7 +454,7 @@ hpack_result hpack::decode(
         if (!indexed)
         {
             if (const auto error =
-                    read_string(input, materialize ? &field.value : nullptr, value_size, available - name_size);
+                    append_string(input, materialize ? &field.value : nullptr, value_size, available - name_size);
                 error != hpack_error::none)
             {
                 return {{}, error};

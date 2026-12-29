@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstring>
 #include <limits>
 #include <utility>
 
@@ -176,24 +177,46 @@ namespace
 {
 string_error decode(std::string_view input, std::string* output, std::size_t& size, std::size_t limit)
 {
+    std::array<char, 128> decoded{};
     unsigned state = 0;
-    for (unsigned char byte : input)
+    while (!input.empty())
     {
-        const auto step = transitions[state][byte];
-        state = step.next;
-        if (step.count > step.symbols.size())
+        // One transition emits at most two bytes. Copy both into scratch and
+        // advance by the actual count, including a zero-byte transition.
+        const auto part = input.substr(0, decoded.size() / 2);
+        input.remove_prefix(part.size());
+        std::size_t written = 0;
+        const auto remaining = limit - std::min(size, limit);
+        auto error = string_error::none;
+        for (unsigned char byte : part)
         {
-            return string_error::invalid_encoding;
+            const auto step = transitions[state][byte];
+            state = step.next;
+            if (step.count > step.symbols.size())
+            {
+                error = string_error::invalid_encoding;
+                break;
+            }
+            if (output)
+            {
+                std::memcpy(decoded.data() + written, step.symbols.data(), step.symbols.size());
+            }
+            written += step.count;
+            if (written > remaining)
+            {
+                written = remaining;
+                error = string_error::header_limit;
+                break;
+            }
         }
-        const auto count = std::min<std::size_t>(step.count, limit - size);
-        size += count;
-        if (output && count)
+        size += written;
+        if (output)
         {
-            output->append(step.symbols.data(), count);
+            output->append(decoded.data(), written);
         }
-        if (count != step.count)
+        if (error != string_error::none)
         {
-            return string_error::header_limit;
+            return error;
         }
     }
     return valid_padding[state] ? string_error::none : string_error::invalid_encoding;

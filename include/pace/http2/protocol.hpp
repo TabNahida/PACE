@@ -119,6 +119,8 @@ struct server_options
     /// window that keeps opening are not stalled. Expiry is found about a quarter of the timeout late at most.
     /// Empty: no limit.
     std::optional<std::chrono::milliseconds> send_timeout = std::chrono::seconds(60);
+    /// Called on a handler failure. An empty callback keeps the built-in error handling.
+    http::handler_error_callback on_error{};
 };
 
 /// A client session over an owned, connected transport. All operations belong to its I/O context. Move only while

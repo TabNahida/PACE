@@ -122,6 +122,7 @@ it.
 struct client_options
 {
     const proxy::chain* proxy = nullptr;
+    const tls::config* tls = nullptr;
 };
 
 struct server_options
@@ -130,10 +131,16 @@ struct server_options
     std::optional<std::chrono::milliseconds> idle_timeout = std::chrono::seconds(60);
     std::optional<std::chrono::milliseconds> request_timeout = std::chrono::minutes(5);
     std::optional<std::chrono::milliseconds> send_timeout = std::chrono::seconds(60);
+    http::handler_error_callback on_error{};
 };
 ```
 
-`client_options` is the last parameter of every URL call. `proxy` routes the connection through a proxy chain;
+`client_options` is the last parameter of every URL call. `tls` borrows the `https://` origin's TLS configuration.
+The default uses system trust. The call sets ALPN `h2` on its own copy. Keep the original alive and unchanged
+until completion. You can also use the overloads taking `configuration`. Supplying both forms or setting `tls`
+on an `http://` URL throws `std::invalid_argument`. Established connections take no `client_options`.
+
+`proxy` routes the connection through a proxy chain;
 null connects directly. The chain is borrowed and must outlive the call. A build without the proxy module throws
 `std::system_error` with `std::errc::not_supported` when `proxy` is set. See [Proxy connections](#proxy-connections).
 
@@ -342,13 +349,15 @@ task<http::response> async_get(io_context& io, const tls::config& configuration,
 ```
 
 Each call opens one connection, sends one request and returns its response. `http://` URLs use prior knowledge;
-`https://` URLs use TLS with the system trust store and ALPN `h2` (an `https://` URL without `tls = true` throws
-`std::system_error` with `std::errc::not_supported`). A caller-supplied `configuration` must set ALPN `{"h2"}`
-itself and outlive the call. `io` must outlive the returned task. These calls share their URL, request and deadline rules with the HTTP/1 and HTTP/3
+`https://` URLs use TLS with ALPN `h2` and default to the system trust store (an `https://` URL without `tls = true` throws
+`std::system_error` with `std::errc::not_supported`). `io` must outlive the returned task.
+These calls share their URL, request and deadline rules with the HTTP/1 and HTTP/3
 URL clients; see [URL clients](../http/clients.md). The blocking forms run on a private context and throw
 `std::logic_error` when called inside a PACE context.
 
 ## Errors
+
+Set `server_options::on_error` to install a [handler error callback](../http/README.md). The defaults follow.
 
 | Condition | Exception |
 |:--|:--|
