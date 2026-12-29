@@ -1,4 +1,4 @@
-<!-- source-hash: 1a40bcb86c3e -->
+<!-- source-hash: 8db77a9220cc -->
 # 网络（`pace/net.hpp`）
 
 [English](README.md) · [参考手册](../README.zh.md)
@@ -484,6 +484,7 @@ struct relay_options
     std::optional<std::chrono::milliseconds> linger{};
     bool splice = false;
     relay_buffer_options a_to_b{}, b_to_a{};
+    bool splice_after_growth = false;
 };
 
 enum class relay_direction
@@ -510,7 +511,9 @@ task<relay_result> relay(A& a, B& b, relay_options options = {}, Observer observ
 
 `co_await pace::relay(a, b, options)` 在两个流共同的 context 上双向转发。TCP 流、QUIC 双向流和已完成握手的 TLS 流可以任意配对。转发期间，relay 独占 TLS 会话。自定义传输须允许一次读和一次写同时进行。收到 EOF 时，relay 向另一端发送 TCP FIN、QUIC FIN 或 TLS `close_notify`，对端仍可回传数据。两个方向均结束后返回字节数 `a_to_b` 和 `b_to_a`。运行中出错、取消或超时会关闭两端。流属于其他 context 时抛出 `std::logic_error`；同一个流传入两次时抛出 `std::invalid_argument`。
 
-每个方向的复制缓冲独立配置。默认使用固定的 16 KiB 池。初始值必须大于零且不超过上限，上限必须能用 `ptrdiff_t` 表示，参数无效时在开始读写前抛出 `std::invalid_argument`。一次满读写完后，下次读容量翻倍，最多增长至上限。短读立即写入，不等待填满。最多保留每个 context 原有的 16 个 16 KiB 池槽，超过 16 KiB 的缓冲在该方向结束时释放。Linux splice 可用时沿用原路径，回退到复制时应用这些大小。
+每个方向的复制缓冲独立配置。默认使用固定的 16 KiB 池。初始值必须大于零且不超过上限，上限必须能用 `ptrdiff_t` 表示，参数无效时在开始读写前抛出 `std::invalid_argument`。一次满读写完后，下次读容量翻倍，最多增长至上限。短读立即写入，不等待填满。最多保留每个 context 原有的 16 个 16 KiB 池槽，超过 16 KiB 的缓冲在该方向结束时释放。默认情况下，`splice = true` 会立即尝试管道转发，回退到复制时应用配置的缓冲大小。
+
+同时开启 `splice` 和 `splice_after_growth` 可以先用小缓冲复制。每个方向独立扩容，等下次读容量达到各自的上限并转发完预读数据，再尝试切换到管道。初始值和上限相等时可以立即尝试。扩容期间按需分配，进入管道转发前释放复制缓冲。短消息不需要等更多数据到达。
 
 下面为从源站到客户端的写入预留 7 字节帧头，反向使用默认值。实际帧头由应用处理。
 
@@ -520,5 +523,4 @@ options.b_to_a = {16 * 1024 - 7, 64 * 1024 - 7};
 auto totals = co_await pace::relay(client, origin, options);
 ```
 
-`relay_options::idle_timeout` 限制无进展时间，`linger` 限制第一次 EOF 后等待反向结束的时间。默认不设置，表示不限制；设置的时长必须为正（否则抛出 `std::invalid_argument`）。到期时以 `std::errc::timed_out` 结束转发。默认没有观察者。第四个参数可以是满足 `relay_observer` 的观察者，其 `before_write(direction, size)` 返回 `task<void>`，可在写入前限速。在 Linux 上，两个普通 TCP 流可用 `.splice = true` 请求经管道转发。网关的明文 HTTP/1 升级隧道在转发完已缓冲的数据后使用该路径，
-SOCKS5 默认启用。涉及 TLS、带帧的流或观察者时走复制路径。遇到 TCP 紧急数据标记时，该方向切换为复制。
+`relay_options::idle_timeout` 限制无进展时间，`linger` 限制第一次 EOF 后等待反向结束的时间。默认不设置，表示不限制；设置的时长必须为正（否则抛出 `std::invalid_argument`）。到期时以 `std::errc::timed_out` 结束转发。默认没有观察者。第四个参数可以是满足 `relay_observer` 的观察者，其 `before_write(direction, size)` 返回 `task<void>`，可在写入前限速。在 Linux 上，两个普通 TCP 流可用 `.splice = true` 请求经管道转发。网关的明文 HTTP/1 升级隧道从每方向 2,032 字节扩容到 16 KiB 后再尝试管道转发。SOCKS5 默认立即尝试。涉及 TLS、带帧的流或观察者时走复制路径。遇到 TCP 紧急数据标记时，该方向切换为复制。

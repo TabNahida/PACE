@@ -506,6 +506,7 @@ struct relay_options
     std::optional<std::chrono::milliseconds> linger{};
     bool splice = false;
     relay_buffer_options a_to_b{}, b_to_a{};
+    bool splice_after_growth = false;
 };
 
 enum class relay_direction
@@ -532,7 +533,9 @@ task<relay_result> relay(A& a, B& b, relay_options options = {}, Observer observ
 
 `co_await pace::relay(a, b, options)` forwards both directions on the streams' common context. TCP streams, bidirectional QUIC streams and handshaken TLS streams can be paired in any combination. The relay owns the TLS session for the duration of the transfer. Custom transports must permit one concurrent read and write. EOF half-closes the opposite writer using TCP FIN, QUIC FIN or TLS `close_notify`, so the peer can still send a reply. Completion returns the byte counts `a_to_b` and `b_to_a`. An error, cancellation or timeout during the transfer closes both endpoints. Streams of another context throw `std::logic_error`; passing one stream twice throws `std::invalid_argument`.
 
-Each direction has its own copy buffer. Both default to a fixed 16 KiB pool slot. Sizes must satisfy `0 < initial <= maximum <= PTRDIFF_MAX`. Invalid settings throw `std::invalid_argument` before I/O. After a full read is written, the next read capacity doubles up to the maximum. Short reads are written immediately. The pool keeps up to sixteen 16 KiB slots per context. Larger allocations are released when that direction ends. Linux splice keeps its existing path and the fallback copy loop uses the configured sizes.
+Each direction has its own copy buffer. Both default to a fixed 16 KiB pool slot. Sizes must satisfy `0 < initial <= maximum <= PTRDIFF_MAX`. Invalid settings throw `std::invalid_argument` before I/O. After a full read is written, the next read capacity doubles up to the maximum. Short reads are written immediately. The pool keeps up to sixteen 16 KiB slots per context. Larger allocations are released when that direction ends. By default, `splice = true` requests an immediate splice and the configured sizes apply to the copy fallback.
+
+Set both `splice` and `splice_after_growth` to start with small copies. Each direction becomes eligible for splice when its next read capacity reaches its own maximum and any buffered input has drained. Equal initial and maximum sizes allow an immediate attempt. While growing, the relay allocates the requested size and releases it before entering the splice loop. A short message never waits for more data.
 
 This example reserves seven bytes for an application frame header on downloads. The application supplies the framing. Uploads retain their default size.
 
@@ -542,6 +545,5 @@ options.b_to_a = {16 * 1024 - 7, 64 * 1024 - 7};
 auto totals = co_await pace::relay(client, origin, options);
 ```
 
-`relay_options::idle_timeout` bounds time without progress. `linger` bounds the reverse direction after the first EOF. Unset, the default, disables the limit; a set duration must be positive (`std::invalid_argument`). Expiry ends the relay with `std::errc::timed_out`. The default observer is none. An optional fourth argument owns an observer satisfying `relay_observer`, whose `before_write(direction, size)` returns `task<void>` and can rate-limit writes. On Linux, `.splice = true` requests pipe-based forwarding for two plain TCP streams. The gateway uses it for
-plain HTTP/1 upgrade tunnels after forwarding buffered upgrade bytes, and SOCKS5 enables it by default. Relays
+`relay_options::idle_timeout` bounds time without progress. `linger` bounds the reverse direction after the first EOF. Unset, the default, disables the limit; a set duration must be positive (`std::invalid_argument`). Expiry ends the relay with `std::errc::timed_out`. The default observer is none. An optional fourth argument owns an observer satisfying `relay_observer`, whose `before_write(direction, size)` returns `task<void>` and can rate-limit writes. On Linux, `.splice = true` requests pipe-based forwarding for two plain TCP streams. The gateway defers splice for plain HTTP/1 upgrade tunnels, growing from 2,032 bytes to 16 KiB per direction. SOCKS5 requests splice immediately by default. Relays
 with TLS, framed streams or an observer use the copy loop. A TCP urgent mark switches that direction to copying.

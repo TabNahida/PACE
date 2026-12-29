@@ -635,7 +635,15 @@ pace::task<void> relay_payloads(pace::io_context& io)
     {
         payload[i] = static_cast<char>(i % 251);
     }
-    for (bool splice : {false, true})
+    for (auto options :
+         {pace::relay_options{},
+          pace::relay_options{.splice = true},
+          pace::relay_options{
+              .splice = true,
+              .a_to_b = {2032, 16384},
+              .b_to_a = {496, 8192},
+              .splice_after_growth = true
+          }})
     {
         auto listener = pace::tcp::listen(io, {"127.0.0.1", 0});
         auto client = co_await pace::tcp::connect(listener.local_endpoint(), {.context = &io});
@@ -645,7 +653,7 @@ pace::task<void> relay_payloads(pace::io_context& io)
         co_await pace::with_task_group(
             [&](pace::task_group& group) -> pace::task<void>
             {
-                auto pump = group.spawn(pace::relay(left, right, {.splice = splice}));
+                auto pump = group.spawn(pace::relay(left, right, options));
                 auto writer = group.spawn(
                     [&]() -> pace::task<void>
                     {
@@ -653,14 +661,19 @@ pace::task<void> relay_payloads(pace::io_context& io)
                         co_await client.shutdown_write();
                     }
                 );
-                co_await server.shutdown_write();
+                // Start small in reverse, then cross each growth boundary in the other direction.
+                co_await pace::write(server, "ok");
+                require(pace::as_string_view(co_await client.read_exact(2)) == "ok", "short reverse relay");
                 require(
                     pace::as_string_view(co_await server.read_exact(payload.size())) == payload,
                     "relay payload mismatch"
                 );
                 co_await std::move(writer);
+                std::array<std::byte, 1> eof{};
+                require(co_await server.read_some(eof) == 0, "relay did not half close");
+                co_await server.shutdown_write();
                 const auto result = co_await std::move(pump);
-                require(result.a_to_b == payload.size() && !result.b_to_a, "relay payload counters");
+                require(result.a_to_b == payload.size() && result.b_to_a == 2, "relay payload counters");
             }
         );
     }

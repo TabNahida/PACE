@@ -35,8 +35,10 @@ struct relay_options
     std::optional<std::chrono::milliseconds> linger{};
     /// Request Linux splice for two TCP streams with the default observer. Copy is the portable fallback.
     bool splice = false;
-    /// Copy path only, including fallback after splice. Each pump grows independently.
+    /// Copy capacity, including fallback after splice. Each pump grows independently.
     relay_buffer_options a_to_b{}, b_to_a{};
+    /// With splice enabled, defer the attempt in each direction until its copy buffer reaches maximum.
+    bool splice_after_growth = false;
 };
 
 enum class relay_direction
@@ -231,7 +233,8 @@ task<void> relay_direction_copy(
     const auto sizing = direction == relay_direction::a_to_b ? state.options.a_to_b : state.options.b_to_a;
     auto capacity = sizing.initial;
     std::optional<relay_access::lease> pooled;
-    std::unique_ptr<std::byte[]> large;
+    const bool grow_first = state.options.splice && state.options.splice_after_growth;
+    std::unique_ptr<std::byte[]> owned;
     std::span<std::byte> buffer;
     std::size_t quantum = 0;
     for (;;)
@@ -239,12 +242,16 @@ task<void> relay_direction_copy(
 #if defined(__linux__)
         if constexpr (spliceable)
         {
-            if (try_splice)
+            if (try_splice && (!grow_first || capacity == sizing.maximum))
             {
                 auto* source = relay_access::splice_socket(from, true);
                 auto* target = relay_access::splice_socket(to, false);
                 if (source && target)
                 {
+                    // No copy is outstanding. Release its storage for the lifetime of the pipe.
+                    buffer = {};
+                    pooled.reset();
+                    owned.reset();
                     if (co_await relay_splice(*source, *target, transferred, state))
                     {
                         co_return;
@@ -258,18 +265,24 @@ task<void> relay_direction_copy(
             && (std::same_as<From, tcp::stream> || std::same_as<Observer, relay_access::no_observer>)
         )
         {
-            if (auto* source = relay_access::splice_socket(from, true))
+            // Multishot reads can cache payload beyond the current buffer.
+            // A subsequent splice would bypass those bytes.
+            if (!try_splice)
             {
-                relay_prefetch(*source);
+                if (auto* source = relay_access::splice_socket(from, true))
+                {
+                    relay_prefetch(*source);
+                }
             }
         }
 #endif
         if (buffer.size() != capacity)
         {
-            if (capacity <= sizeof(relay_access::buffer))
+            if (capacity == sizeof(relay_access::buffer) || (!grow_first && capacity < sizeof(relay_access::buffer)))
             {
                 if (!pooled)
                 {
+                    owned.reset();
                     pooled.emplace(relay_access::buffers(state.io));
                 }
                 buffer = std::span(*pooled->data).first(capacity);
@@ -279,9 +292,9 @@ task<void> relay_direction_copy(
                 // No payload survives a write. Release the smaller allocation
                 // before growing and never cache large buffers on the context.
                 pooled.reset();
-                large.reset();
-                large = std::make_unique_for_overwrite<std::byte[]>(capacity);
-                buffer = {large.get(), capacity};
+                owned.reset();
+                owned = std::make_unique_for_overwrite<std::byte[]>(capacity);
+                buffer = {owned.get(), capacity};
             }
         }
         const auto count = co_await from.read_some(buffer);
