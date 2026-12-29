@@ -1,4 +1,4 @@
-<!-- source-hash: 0d4833030b58 -->
+<!-- source-hash: 15cf5a02f950 -->
 # 多协议服务器
 
 [English](app.md) · [HTTP](README.zh.md)
@@ -127,7 +127,7 @@ public:
 
 | 成员 | 作用 |
 |:--|:--|
-| `run(options)` | 校验配置、加载证书，在 `options.workers` 个新上下文上绑定所有监听器（调用线程运行第一个），一直服务到优雅停止完成。处理信号（见[生命周期](#生命周期)） |
+| `run(options)` | 校验配置、加载证书，绑定监听器并启动 `options.workers` 个上下文（调用线程运行第一个），一直服务到优雅停止完成。处理信号（见[生命周期](#生命周期)） |
 | `serve(options)` | 返回前校验配置并加载证书，然后返回一个 task：它开始时在当前上下文上绑定所有监听器，一直服务到优雅停止完成。不安装信号处理器。该 task 不借用应用。取消它会立即关闭所有连接 |
 | `stop()` | 对这个应用正在进行的每个 `run` 和 `serve` 发起优雅停止，并立即返回。在没有任何 `run` 或 `serve` 进行时请求的停止会被记住：下一个 `run` 或 `serve` 绑定完监听器后立即优雅停止，因此另一个线程（例如服务控制处理器）发出的停止不会在开始服务之前的空档中丢失。多次这样的停止算作一次，由下一个 `run` 或 `serve` 消耗 |
 | `reload_certificates()` | 为每个正在进行的 `run` 和 `serve` 重新读取所有以文件形式给出的证书；见[证书](#证书) |
@@ -239,7 +239,7 @@ app.route("CONNECT", "/chat", chat).get("/chat", chat);
 
 | 字段 | 含义 |
 |:--|:--|
-| `tcp` | 套接字设置（[`tcp::listen_options`](../net/tcp.zh.md)）：backlog、仅 IPv6、套接字选项、受信任的 PROXY 协议。运行多个工作线程时，应用自己设置 `reuse_port` |
+| `tcp` | 套接字设置（[`tcp::listen_options`](../net/tcp.zh.md)）：backlog、仅 IPv6、套接字选项、受信任的 PROXY 协议。POSIX 上应用为多个工作线程启用 `reuse_port`。Windows 上显式设置 `reuse_port = true` 会报错 |
 | `accept_timeout` | 从接受连接，经过协议识别，到收到第一个请求头的时间；必须为正 |
 | `max_connections` | 该监听器同时打开的 TCP 连接数上限，跨所有工作线程计数。超出上限后接受的连接会被立即关闭，不作应答。为空（默认）：不限。设置的值必须非零 |
 | `http1`、`http2` | 各服务器的限制和超时（[HTTP/1](../http1/server.zh.md#server_options)、[HTTP/2](../http2/README.zh.md)） |
@@ -323,7 +323,7 @@ struct run_options
 
 | 字段 | 含义 |
 |:--|:--|
-| `workers` | 工作线程数，每个线程有自己的 `io_context`、自己的 TCP 监听器，并可分担 HTTP/3 端口；不能为零 |
+| `workers` | 工作线程数，不能为零。每个线程运行自己的 `io_context` |
 | `drain_timeout` | 请求停止之后，正在处理的请求最多还能占用多久，之后关闭剩余的连接。为空：一直等它们完成。设置的值必须为正 |
 | `on_listening` | 绑定完成后、开始服务前调用一次，参数是按 `listen` 顺序排列的已绑定端点（端口 0 已解析）。在其中发起的连接会在监听队列中等待 |
 | `on_reload` | 每次由 `SIGHUP` 触发的重新加载结束后，在第一个工作线程上调用：成功时参数为空指针，否则为错误。它不能阻塞；它抛出的异常会被忽略 |
@@ -393,10 +393,10 @@ HTTP/3 连接收到 GOAWAY 并完成已打开的流；保持连接（keep-alive�
 
 ## 工作线程与 HTTP/3
 
-`workers` 大于一时，每个工作线程为每个 TCP 监听器以 `SO_REUSEPORT`（FreeBSD 上为 `SO_REUSEPORT_LB`）绑定自己的套接字。
-两种选项均不可用的系统（Windows）上，多个工作线程的 `run` 会抛出异常。
+Windows 上，第一个工作线程为每个绑定端点独占一个 TCP 监听套接字。新连接只能在首次 I/O 前分配给其他工作线程。
+POSIX 上，多个工作线程通过 `SO_REUSEPORT`（FreeBSD 上为 `SO_REUSEPORT_LB`）共享端口，由内核选择监听套接字。
 
-内核先选择监听套接字。接收连接的工作线程在首次读取前，比较同一绑定地址和端口下各线程正在服务及排队的连接总数。
+接收连接的工作线程在首次读取前，比较同一绑定地址和端口下各线程正在服务及排队的连接总数。
 本线程连接数最少时优先留在本地，否则转交给连接数更少的线程。每个线程在每个绑定端点最多排队接收 64 条转交连接。
 队列已满或关闭时由本线程直接处理。转交保留原接收截止时间，仍受监听器全局连接上限约束。
 默认情况下，已开始服务的连接固定在同一线程。HTTP/2 连接无论承载多少个流都只计为一条连接。
@@ -409,8 +409,8 @@ HTTP/3 连接收到 GOAWAY 并完成已打开的流；保持连接（keep-alive�
 该选项适用于 POSIX 上的多工作线程 `run`。设置了 HTTP/1 准入回调的监听器、流式交换、隧道、TLS、HTTP/2 和
 HTTP/3 保持原有的工作线程分配方式。
 
-除非 `http3_listen_options::workers` 另有指定，HTTP/3 也在每个工作线程上运行：每个 HTTP/3
-端口是跨工作线程的 [`quic::listener_group`](../quic/README.zh.md#监听器组)。内核按地址对 UDP 做哈希，而客户端的 NAT
+`http3_listen_options::workers` 单独控制 HTTP/3。设为 `every` 时，每个 HTTP/3
+端口使用跨工作线程的 [`quic::listener_group`](../quic/README.zh.md#监听器组)。内核按地址对 UDP 做哈希，而客户端的 NAT
 重新绑定或迁移时地址会变，所以监听器组改为按连接 ID 路由：每个工作线程签发的连接 ID 标明它自己，每个数据报都会到达
 拥有其连接的工作线程。在 Linux 上，进程有权限加载 eBPF 程序（CAP_BPF 或 CAP_SYS_ADMIN）时由内核完成这一步；否则由
 收到数据报的工作线程转交给拥有者。新连接分散到各工作线程。
@@ -445,7 +445,7 @@ HTTP/3 处理器都在该线程上运行。
 | 证书文件无法读取 | 绑定之前抛出带操作系统错误码的 `std::system_error` |
 | 无效的 PEM、不匹配的私钥、HTTP/3 无法使用的证书 | 绑定之前抛出 `std::invalid_argument` |
 | 在已经运行 PACE 上下文的线程上调用 `run` | `std::logic_error` |
-| 绑定失败；多个工作线程但缺少 `SO_REUSEPORT` | `run` 或 `serve` 的 task 抛出 `std::system_error` |
+| 绑定失败或不支持指定的套接字选项 | `run` 或 `serve` 的 task 抛出 `std::system_error` |
 | 重新加载失败 | 由 `reload_certificates()` 抛出，或传给 `on_reload`；之前的证书保持不变 |
 | 使某个监听器终止的错误 | 其他监听器优雅停止；随后 `run` 或 `serve` 抛出该错误 |
 
@@ -453,7 +453,7 @@ HTTP/3 处理器都在该线程上运行。
 
 ## 线程与并发
 
-处理器运行在接受该连接的工作线程上；有多个工作线程时，它们会在多个线程上并发运行，因此它们共享的状态必须同步。`stop`、
+处理器运行在分配到该连接的工作线程上。跨线程共享的状态必须同步。`stop`、
 `reload_certificates` 和各回调可以在任意线程上安全使用；`on_listening` 运行在调用 `run` 的线程上（`serve` 时运行在其
 上下文上），`on_reload` 运行在第一个工作线程上。
 

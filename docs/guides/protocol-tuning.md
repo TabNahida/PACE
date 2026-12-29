@@ -151,7 +151,7 @@ For inbound TCP and HTTP on platforms with reuse-port, the
 context on the same port with `tcp::listen_options{.reuse_port = true}`, and the
 operating system distributes new connections; the
 [`http_server`](../../examples/http_server.cpp) example gets the same from
-`http::app` with `run_options::workers`. PACE does not support that strategy
-on Windows, so those examples use one worker there; several contexts with separate
-ports or outbound connections still work. Never move an active socket to another
+`http::app` with `run_options::workers`. On Windows, `echo_server` uses one worker.
+The HTTP example can use several because the first worker assigns connections before
+their first I/O. Never move an active socket to another
 context to balance load. See [workers and threads](../tutorial/08-workers-and-threads.md).

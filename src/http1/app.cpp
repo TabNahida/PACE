@@ -2,6 +2,10 @@
 #include <pace/http1/app.hpp>
 #include <pace/runtime/run.hpp>
 #include <pace/runtime/runtime.hpp>
+#include "gateway/listener.hpp"
+#include "gateway/worker_balance.hpp"
+
+#include <memory>
 
 namespace pace::http1
 {
@@ -61,16 +65,30 @@ void app::run(tcp::endpoint endpoint, server_options options) const
 void app::run_workers(std::size_t workers, tcp::endpoint endpoint, const server_options& options) const
 {
     runtime pool(workers);
-    std::vector<tcp::listener> listeners;
-    listeners.reserve(workers);
-    for (std::size_t i = 0; i < workers; ++i)
+    const auto acceptors = gateway::tcp_acceptor_count(workers);
+    std::unique_ptr<gateway::worker_balance> balance;
+    if (acceptors < workers)
     {
-        listeners.emplace_back(pool.context(i), endpoint, tcp::listen_options{.reuse_port = workers > 1});
+        balance = std::make_unique<gateway::worker_balance>(workers);
+        for (std::size_t i = 0; i < workers; ++i)
+        {
+            balance->add(pool.context(i));
+        }
+    }
+    std::vector<tcp::listener> listeners;
+    listeners.reserve(acceptors);
+    for (std::size_t i = 0; i < acceptors; ++i)
+    {
+        listeners.emplace_back(pool.context(i), endpoint, tcp::listen_options{.reuse_port = acceptors > 1});
         if (endpoint.port == 0)
         {
             endpoint.port = listeners.back().local_endpoint().port;
         }
-        pool.context(i).spawn(serve(listeners.back(), options));
+    }
+    for (std::size_t i = 0; i < workers; ++i)
+    {
+        auto* listener = i < acceptors ? &listeners[i] : nullptr;
+        pool.context(i).spawn(serve_tcp_worker(listener, routes_, options, balance.get(), i));
     }
     pool.run_on_current_thread();
 }

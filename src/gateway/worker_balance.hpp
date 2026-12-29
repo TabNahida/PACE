@@ -66,6 +66,17 @@ private:
 
 namespace pace::gateway
 {
+// Windows keeps one exclusive listener per TCP endpoint. Distribute each
+// accepted socket before its first operation can associate it with an IOCP.
+inline std::size_t tcp_acceptor_count([[maybe_unused]] std::size_t workers) noexcept
+{
+#ifdef _WIN32
+    return 1;
+#else
+    return workers;
+#endif
+}
+
 struct keep_alive_position
 {
     std::size_t served = 0;
@@ -199,14 +210,20 @@ struct worker_balance
 
     // On a local assignment (including fallback), the caller still owns
     // both the stream and its slot. Only a successful send transfers them.
-    bool handoff(std::size_t local, tcp::stream& socket, deadline expires, connection_slot& slot)
+    bool handoff(
+        std::size_t local,
+        tcp::stream& socket,
+        deadline expires,
+        connection_slot& slot,
+        std::chrono::steady_clock::time_point accepted = {}
+    )
     {
         const auto target = reserve(local, slot);
         if (target == local)
         {
             return false;
         }
-        return enqueue(local, target, socket, expires, slot, {});
+        return enqueue(local, target, socket, expires, slot, {.idle_since = accepted});
     }
 
     bool move_idle(

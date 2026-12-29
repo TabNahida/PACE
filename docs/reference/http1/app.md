@@ -114,7 +114,7 @@ static or proxy service, construct the service yourself and mount it on a `route
 | `serve(listener, options)` | A task that serves on a listener you own; it borrows the listener |
 | `run(endpoint, options)` | Creates a context on the calling thread, serves `endpoint` on it and returns only when that context stops or serving fails |
 | `run(port, options)` | `run({"127.0.0.1", port}, options)`: loopback only. Pass an endpoint such as `{"0.0.0.0", 8080}` to listen on other interfaces |
-| `run_workers(workers, endpoint, options)` | Creates a `runtime` of `workers` contexts, binds one listener per context to `endpoint` and runs them: context 0 on the calling thread, the others on `workers - 1` new threads. Returns when the runtime stops |
+| `run_workers(workers, endpoint, options)` | Serves `endpoint` on `workers` contexts in a new `runtime`. Context 0 runs on the calling thread, the others on `workers - 1` new threads. Returns when the runtime stops |
 | `routes()` | A copy of the routes as a `router`, for HTTP/2, HTTP/3, TLS servers or your own adapters |
 
 Every serving member takes [`server_options`](server.md#server_options): receive limits, admission and the
@@ -124,9 +124,12 @@ Serving members and `routes()` copy the router. The task does not borrow the app
 the original routes. To update a running server, construct the app with `{.dynamic = true}` and edit
 a copy from `routes()`. In-flight requests retain their selected handlers.
 
-With more than one worker, `run_workers` binds every listener with `SO_REUSEPORT` (`SO_REUSEPORT_LB` on FreeBSD)
-so the kernel spreads connections across them; this works on Linux, macOS and FreeBSD. On Windows only one worker
-is possible. With port 0, the first listener picks a free port and the others bind the same one.
+On Windows, context 0 accepts all TCP connections. Before the first I/O it can assign a new connection to
+a worker with fewer open and queued connections. A full or closed queue leaves it on context 0. Queue time
+counts against both header and request timeouts. Each connection stays on its assigned worker.
+
+On POSIX, multiple workers share the port through `SO_REUSEPORT` (`SO_REUSEPORT_LB` on FreeBSD).
+With port 0, the first listener picks a free port and any other listeners bind the same one.
 
 ## Errors
 
@@ -138,7 +141,6 @@ is possible. With port 0, the first listener picks a free port and the others bi
 | Bind or listen failure | `std::system_error` from `run`, `run_workers` or the `serve(io, endpoint, …)` task |
 | `run` or `run_workers` called on a thread that already runs a PACE context | `std::logic_error` |
 | `run_workers(0, …)` | `std::invalid_argument` |
-| `run_workers` with several workers where `SO_REUSEPORT` does not exist | `std::system_error` with `std::errc::operation_not_supported` |
 | `server_options` with a timeout that is not positive | `std::invalid_argument` from `run` or the `serve` task |
 
 Errors of individual requests and connections are handled by the server and never leave `run`; see the
@@ -168,7 +170,7 @@ the task. Captures of handlers live as long as the routes that hold them.
 | `run(port)` address | `127.0.0.1` |
 | `server_options` | See the [server page](server.md#limits-and-defaults) |
 | Listener backlog | 1024 |
-| Worker listeners | One per context, `SO_REUSEPORT` when `workers > 1` |
+| Worker listeners | One on Windows, one per context on POSIX |
 | `gateway::static_files_options`, `gateway::reverse_proxy_options` | See [gateway defaults](../gateway/README.md#limits-and-defaults) |
 
 ## See also

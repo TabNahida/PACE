@@ -118,9 +118,10 @@ struct worker_balance;
 // serve_gateway that stops gracefully on `drain` (http::app): the listener closes, so new connections are refused,
 // and the accepted connections finish as drain_signal describes. Returns once they have all ended. `drain` belongs
 // to the listener's context and outlives the task. A connection accepted while `cap`, when set, is at its limit is
-// closed at once; `cap` outlives the task.
+// closed at once; `cap` outlives the task. A worker without a listener receives its connections exclusively from
+// the balance inbox for this endpoint.
 task<void> serve_gateway_drained(
-    tcp::listener& listener,
+    tcp::listener* listener,
     http::handler handle,
     gateway_options options,
     http::drain_signal& drain,

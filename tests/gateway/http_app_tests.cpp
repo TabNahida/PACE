@@ -1832,11 +1832,7 @@ TEST_CASE("http::app::run stops gracefully on SIGTERM")
 
 TEST_CASE("http::app::run initializes each worker before it serves and propagates startup failures")
 {
-#ifdef _WIN32
-    constexpr std::size_t workers = 1;
-#else
     constexpr std::size_t workers = 3;
-#endif
     h::app app;
     std::mutex mutex;
     std::set<std::thread::id> initialized;
@@ -1922,12 +1918,7 @@ TEST_CASE("http::app::run serves on several workers and stop() ends it")
     );
     app.listen({"127.0.0.1", 0});
     {
-#ifdef _WIN32
-        constexpr std::size_t workers = 1; // No SO_REUSEPORT.
-#else
-        constexpr std::size_t workers = 3;
-#endif
-        running_app server(app, {.workers = workers});
+        running_app server(app, {.workers = 3});
         pace::run(
             [&](io_context&) -> task<void>
             {
@@ -1944,7 +1935,7 @@ TEST_CASE("http::app::run serves on several workers and stop() ends it")
     require(!threads.empty(), "workers served requests");
     // A stop requested while nothing runs ends the next run once it has bound its listeners.
     app.stop();
-    running_app again(app, {});
+    running_app again(app, {.workers = 2});
     again.join();
 }
 
@@ -2042,6 +2033,7 @@ TEST_CASE("http::app can spread active keep-alive connections without resetting 
     CHECK(probe->connections.accepted == 16);
     CHECK(probe->connections.rejected == 0);
 }
+#endif
 
 TEST_CASE("http::app balances persistent TCP connections and refills the idle worker")
 {
@@ -2101,6 +2093,141 @@ TEST_CASE("http::app balances persistent TCP connections and refills the idle wo
     CHECK(probe->connections.active == 0);
     CHECK(probe->connections.accepted == 40);
     CHECK(probe->connections.rejected == 1);
+}
+
+TEST_CASE("http::app drains or cancels a busy connection on the second worker")
+{
+    for (const bool timeout : {false, true})
+    {
+        CAPTURE(timeout);
+        h::app app;
+        auto probe = std::make_shared<g::observer>();
+        bool on_second = false;
+        app.get(
+            "/",
+            []
+            {
+                auto& io = this_context();
+                return h::text(&io == &io.worker_runtime()->context(1) ? "second" : "first");
+            }
+        );
+        app.get(
+            "/busy",
+            [&]() -> task<h::response>
+            {
+                auto& io = this_context();
+                on_second = &io == &io.worker_runtime()->context(1);
+                app.stop();
+                if (timeout)
+                {
+                    co_await io.sleep_for(1h);
+                }
+                // Finish only after the drain request posted to this worker.
+                channel<int> ready(io, 1);
+                io.post([ready]() mutable { (void)ready.try_send(1); });
+                (void)co_await ready.receive();
+                co_return h::text("finished");
+            }
+        );
+        app.observe(probe).listen({"127.0.0.1", 0});
+        running_app server(app, {.workers = 2, .drain_timeout = timeout ? std::optional{50ms} : std::nullopt});
+        const auto endpoint = server.endpoints().front();
+        pace::run(
+            [&]() -> task<void>
+            {
+                h1::connection a(co_await tcp::connect(endpoint));
+                h1::connection b(co_await tcp::connect(endpoint));
+                // Complete a request on each socket so the other one is idle when draining starts.
+                const auto worker = (co_await a.request(get("x"))).body;
+                require((co_await b.request(get("x"))).body != worker, "each worker owns one connection");
+                auto& second = worker == "second" ? a : b;
+                std::optional<h::response> response;
+                try
+                {
+                    response = co_await second.request(get("x", "/busy"));
+                }
+                catch (const std::exception&)
+                {
+                    if (!timeout)
+                    {
+                        throw;
+                    }
+                }
+                require(
+                    timeout ? !response : response && response->body == "finished" && response->close,
+                    "drain outcome"
+                );
+                server.join();
+                require(co_await refused(endpoint), "the TCP endpoint closed");
+            }
+        );
+        CHECK(on_second);
+        CHECK(probe->connections.active == 0);
+    }
+}
+
+#ifdef _WIN32
+TEST_CASE("http::app preserves explicit Windows socket options with multiple workers")
+{
+    h::app app;
+    app.listen({"127.0.0.1", 0}, {.tcp = {.reuse_port = true}});
+    try
+    {
+        app.run({.workers = 2, .on_listening = [&](auto) { app.stop(); }});
+        FAIL("explicit reuse_port must remain unsupported on Windows");
+    }
+    catch (const std::system_error& error)
+    {
+        CHECK(error.code() == std::errc::operation_not_supported);
+    }
+}
+
+TEST_CASE("http1::app::run_workers serves held connections on different Windows workers")
+{
+    io_context probe;
+    const auto endpoint = tcp::listener(probe, {"127.0.0.1", 0}).local_endpoint();
+    h1::app app;
+    std::atomic<io_context*> owner = nullptr;
+    app.get(
+        "/",
+        [&]
+        {
+            auto& io = this_context();
+            owner = &io;
+            return h::text(&io == &io.worker_runtime()->context(0) ? "first" : "second");
+        }
+    );
+    auto server = std::async(std::launch::async, [&] { app.run_workers(2, endpoint); });
+    const auto replies = pace::run(
+        [&](io_context& io) -> task<std::array<std::string, 3>>
+        {
+            // run_workers has no listening callback. Keep the first successful connection open.
+            auto accepted = co_await tcp::connect(as_result, endpoint);
+            while (!accepted && accepted.error() == std::errc::connection_refused)
+            {
+                if (server.wait_for(0s) == std::future_status::ready)
+                {
+                    server.get();
+                    throw std::runtime_error("run_workers returned before accepting");
+                }
+                co_await io.sleep_for(1ms);
+                accepted = co_await tcp::connect(as_result, endpoint);
+            }
+            h1::connection first(std::move(accepted).value());
+            std::array<std::string, 3> result;
+            result[0] = (co_await first.request(get("x"))).body;
+            h1::connection second(co_await tcp::connect(endpoint));
+            result[1] = (co_await second.request(get("x"))).body;
+            result[2] = (co_await second.request(get("x"))).body;
+            co_return result;
+        }
+    );
+    // The raw HTTP/1 app runs until the worker runtime is stopped.
+    owner.load()->post([] { this_context().worker_runtime()->stop(); });
+    server.get();
+    CHECK(replies[0] == "first");
+    CHECK(replies[1] == "second");
+    CHECK(replies[2] == "second");
 }
 #endif
 

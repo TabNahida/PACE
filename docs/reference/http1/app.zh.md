@@ -1,4 +1,4 @@
-<!-- source-hash: 9e931ed1fbca -->
+<!-- source-hash: bbfc27d137d6 -->
 # HTTP/1 应用
 
 [English](app.md) · [HTTP/1](README.zh.md)
@@ -107,7 +107,7 @@ public:
 | `serve(listener, options)` | 返回一个在你拥有的监听器上提供服务的 task；它借用该监听器 |
 | `run(endpoint, options)` | 在调用线程上创建一个 context，在其上服务 `endpoint`，直到该 context 停止或服务失败才返回 |
 | `run(port, options)` | 即 `run({"127.0.0.1", port}, options)`：仅回环地址。要监听其他网卡，请传入 `{"0.0.0.0", 8080}` 这样的端点 |
-| `run_workers(workers, endpoint, options)` | 创建含 `workers` 个 context 的 `runtime`，每个 context 绑定一个监听 `endpoint` 的监听器并运行：context 0 在调用线程上，其余在 `workers - 1` 个新线程上。runtime 停止时返回 |
+| `run_workers(workers, endpoint, options)` | 创建含 `workers` 个 context 的 `runtime`，共同为 `endpoint` 提供服务。context 0 在调用线程上运行，其余在 `workers - 1` 个新线程上运行。runtime 停止时返回 |
 | `routes()` | 以 `router` 形式返回路由的副本，供 HTTP/2、HTTP/3、TLS 服务器或自定义适配使用 |
 
 所有提供服务的成员都接受 [`server_options`](server.zh.md#server_options)：接收限制、准入，以及请求头、请求和写出超时，默认值与 `serve` 相同。
@@ -116,7 +116,11 @@ public:
 如需在线更新，请在构造应用时指定 `{.dynamic = true}`，再修改 `routes()` 返回的副本。
 在途请求继续使用选定的处理器。
 
-多于一个 worker 时，`run_workers` 以 `SO_REUSEPORT`（FreeBSD 上为 `SO_REUSEPORT_LB`）绑定每个监听器，由内核把连接分摊给它们；这在 Linux、macOS 和 FreeBSD 上可用。Windows 上只能用一个 worker。端口为 0 时，第一个监听器选取一个空闲端口，其余监听器绑定同一端口。
+Windows 上，context 0 接受所有 TCP 连接，在首次 I/O 前可将新连接分配给正在服务和排队的连接总数更少的 worker。
+队列已满或已关闭时，context 0 在本地处理。排队时间计入请求头和整个请求的超时预算。连接分配后固定在同一 worker 上。
+
+POSIX 上，多个 worker 通过 `SO_REUSEPORT`（FreeBSD 上为 `SO_REUSEPORT_LB`）共享端口。
+端口为 0 时，第一个监听器选取一个空闲端口，其余监听器绑定同一端口。
 
 ## 错误
 
@@ -128,7 +132,6 @@ public:
 | 绑定或监听失败 | `run`、`run_workers` 或 `serve(io, endpoint, …)` task 抛出 `std::system_error` |
 | 在已经运行 PACE context 的线程上调用 `run` 或 `run_workers` | `std::logic_error` |
 | `run_workers(0, …)` | `std::invalid_argument` |
-| 在没有 `SO_REUSEPORT` 的平台上以多个 worker 调用 `run_workers` | `std::system_error`，错误码 `std::errc::operation_not_supported` |
 | `server_options` 中有不为正的超时 | `run` 或 `serve` task 抛出 `std::invalid_argument` |
 
 单个请求和连接的错误由服务器处理，不会离开 `run`；见[服务器页面](server.zh.md#错误)。
@@ -151,7 +154,7 @@ app 拥有它的路由器。`serve`、`run` 和 `routes` 持有它的副本而�
 | `run(port)` 的地址 | `127.0.0.1` |
 | `server_options` | 见[服务器页面](server.zh.md#限制与默认值) |
 | 监听队列（backlog） | 1024 |
-| worker 监听器 | 每个 context 一个，`workers > 1` 时使用 `SO_REUSEPORT` |
+| worker 监听器 | Windows 上共用一个，POSIX 上每个 context 一个 |
 | `gateway::static_files_options`、`gateway::reverse_proxy_options` | 见[网关默认值](../gateway/README.zh.md#限制与默认值) |
 
 ## 参见

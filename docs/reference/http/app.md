@@ -131,7 +131,7 @@ When `.dynamic = true`, keep a copy from `site.routes()` or `app.default_site().
 
 | Member | Effect |
 |:--|:--|
-| `run(options)` | Validates, loads the certificates, binds every listener on `options.workers` new contexts (the calling thread runs the first) and serves until a graceful stop completes. Handles signals (see [lifecycle](#lifecycle)) |
+| `run(options)` | Validates the configuration, loads the certificates and binds the listeners. Serves on `options.workers` contexts until a graceful stop completes. The calling thread runs the first context. Handles signals (see [lifecycle](#lifecycle)) |
 | `serve(options)` | Validates and loads the certificates before it returns, then returns a task that binds every listener on the current context when it starts and serves until a graceful stop completes. Installs no signal handler. The task does not borrow the app. Cancelling it closes every connection at once |
 | `stop()` | Starts a graceful stop of every `run` and `serve` of this app in progress and returns at once. A stop requested while none is in progress is remembered: the next `run` or `serve` binds its listeners and then stops gracefully at once, so a stop from another thread (a service control handler, say) cannot be lost in the window before serving starts. Several such stops count as one, and the next `run` or `serve` consumes it |
 | `reload_certificates()` | Reads every certificate given as files again for every `run` and `serve` in progress; see [certificates](#certificates) |
@@ -248,7 +248,7 @@ matching route), with `Connection: close`. A CONNECT-only route therefore answer
 
 | Field | Meaning |
 |:--|:--|
-| `tcp` | Socket settings ([`tcp::listen_options`](../net/tcp.md)): backlog, IPv6-only, socket options, trusted PROXY protocol. The app sets `reuse_port` itself when it runs more than one worker |
+| `tcp` | Socket settings ([`tcp::listen_options`](../net/tcp.md)): backlog, IPv6-only, socket options, trusted PROXY protocol. On POSIX the app enables `reuse_port` for multiple workers. Windows rejects an explicit `reuse_port = true` |
 | `accept_timeout` | Time from accepting a connection through classification and its first request head; must be positive |
 | `max_connections` | The most TCP connections of this listener open at once, counted across the workers. A connection accepted beyond it is closed at once, without a response. Empty (the default): no limit. A set value must be nonzero |
 | `http1`, `http2` | The servers' limits and timeouts ([HTTP/1](../http1/server.md#server_options), [HTTP/2](../http2/README.md)) |
@@ -332,7 +332,7 @@ struct run_options
 
 | Field | Meaning |
 |:--|:--|
-| `workers` | Worker threads, each with its own `io_context`, its own TCP listeners and possibly a share of each HTTP/3 port; must be nonzero |
+| `workers` | Number of worker threads. Each runs its own `io_context`. Must be nonzero |
 | `drain_timeout` | After a stop request, how long requests in flight may take before the remaining connections are closed. Empty: wait for them. A set value must be positive |
 | `on_listening` | Called once with the bound endpoints, in `listen` order, after binding and before serving (a port of 0 is resolved). Connections made from it wait in the listen backlog |
 | `on_reload` | Called on the first worker after each reload that `SIGHUP` started: a null pointer on success, else the error. It must not block; an exception it throws is ignored |
@@ -417,10 +417,11 @@ a TLS 1.3 handshake (ECDSA, RSA-PSS or Ed25519 keys), when serving starts and at
 
 ## Workers and HTTP/3
 
-With `workers` greater than one, every worker binds its own socket for each TCP listener with `SO_REUSEPORT`
-(`SO_REUSEPORT_LB` on FreeBSD). Where neither option exists (Windows), `run` with several workers throws.
+On Windows, the first worker accepts connections on one exclusive TCP socket per bound endpoint.
+A new socket can change workers only before its first I/O. On POSIX, multiple workers share the port
+through `SO_REUSEPORT` (`SO_REUSEPORT_LB` on FreeBSD), and the kernel chooses a listening socket.
 
-The kernel chooses a listening socket. Before reading from a new connection, the accepting worker checks
+Before reading from a new connection, the accepting worker checks
 the number of open and queued connections on each worker for that bound TCP endpoint. It keeps the connection
 on a tie, or hands it to a less loaded worker. Each worker can queue 64 handoffs per endpoint. If the queue
 is full or closed, the accepting worker serves the connection locally. The original accept deadline and
@@ -437,7 +438,7 @@ thread-local state. Leave this option off if your handler depends on worker affi
 This option applies to multi-worker `run` on POSIX. HTTP/1 admission callbacks, streaming exchanges, tunnels,
 TLS, HTTP/2 and HTTP/3 keep their existing worker assignment.
 
-HTTP/3 runs on every worker too, unless `http3_listen_options::workers` says otherwise: each HTTP/3 port is a
+`http3_listen_options::workers` controls HTTP/3 independently. With `every`, each HTTP/3 port uses a
 [`quic::listener_group`](../quic/README.md#listener-groups) across the workers. The kernel hashes UDP by addresses, which change when a client's NAT rebinds or the client migrates, so the group routes by
 connection ID instead: each worker issues connection IDs that name it, and every datagram reaches the worker that
 owns its connection. On Linux an eBPF program does this in the kernel when the process may load it (CAP_BPF or
@@ -475,7 +476,7 @@ runs every HTTP/3 handler.
 | A certificate file that cannot be read | `std::system_error` with the operating system's code, before binding |
 | Invalid PEM, a key that does not match, a certificate HTTP/3 cannot use | `std::invalid_argument`, before binding |
 | `run` on a thread that already runs a PACE context | `std::logic_error` |
-| Bind failure; `SO_REUSEPORT` missing with several workers | `std::system_error` from `run` or the `serve` task |
+| Bind failure or unsupported socket option | `std::system_error` from `run` or the `serve` task |
 | A failed reload | Thrown by `reload_certificates()`, passed to `on_reload`; the previous certificates stay |
 | An error that ends a listener | The other listeners stop gracefully; `run` or `serve` then throws it |
 
@@ -483,8 +484,8 @@ Errors of single requests and connections are handled by the servers and never l
 
 ## Threads and concurrency
 
-Handlers run on the worker that accepted the connection; with several workers they run concurrently on several
-threads, so state they share must be synchronized. `stop`, `reload_certificates` and the callbacks are safe from
+Handlers run on the worker assigned to the connection. Synchronize any state they share across threads.
+`stop`, `reload_certificates` and the callbacks are safe from
 any thread; `on_listening` runs on the thread that called `run` (on the context for `serve`), `on_reload` on the
 first worker.
 

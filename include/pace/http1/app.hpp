@@ -126,9 +126,9 @@ public:
     /// proxy with one upstream base URL and reverse_proxy options.
     app& proxy(std::string prefix, std::string upstream, gateway::reverse_proxy_options options);
 
-    /// Serves on `workers` contexts, one listener each (SO_REUSEPORT when workers > 1), context 0 on this thread and
-    /// the others on new threads; returns when the runtime stops. Throws std::invalid_argument for zero workers and
-    /// std::system_error on bind failure or where SO_REUSEPORT is missing.
+    /// Serves on `workers` contexts, context 0 on this thread and the others on new threads. On Windows context 0
+    /// distributes new connections before the first I/O. On POSIX each context listens on the port. Returns when
+    /// the runtime stops. Throws std::invalid_argument for zero workers and std::system_error on bind failure.
     void run_workers(std::size_t workers, tcp::endpoint endpoint, const server_options& options = {}) const;
 
     /// A task that binds `endpoint` when it starts and serves a copy of the router without borrowing *this.

@@ -1,4 +1,4 @@
-<!-- source-hash: 3b3104009e09 -->
+<!-- source-hash: ec57dae05ec2 -->
 # 协议调优与显式控制
 
 [English](protocol-tuning.md) · [指南](README.zh.md) · [教程](../tutorial/README.zh.md) · [API 参考](../reference/README.zh.md)
@@ -118,6 +118,6 @@ worker 数等于逻辑 CPU 数，并不能证明吞吐量最大。
 
 在支持 reuse-port 的平台上处理入站 TCP 和 HTTP 时，[`echo_server`](../../examples/echo_server.cpp)
 示例用 `tcp::listen_options{.reuse_port = true}` 为每个上下文在同一端口上创建一个 listener，由操作系统分配新连接；
-[`http_server`](../../examples/http_server.cpp) 示例则通过 `http::app` 的 `run_options::workers` 得到同样的效果。PACE 在 Windows 上不支持这种做法，
-因此这两个示例在 Windows 上只使用一个 worker；多个上下文使用不同端口或发起出站连接仍然可行。
+[`http_server`](../../examples/http_server.cpp) 示例则通过 `http::app` 的 `run_options::workers` 得到同样的效果。Windows 上，
+`echo_server` 只使用一个 worker，HTTP 示例则可以由首个 worker 在首次 I/O 前将新连接分配给多个 worker。
 不要为了均衡负载把活动中的 socket 移到另一个上下文。参见 [worker 与线程](../tutorial/08-workers-and-threads.zh.md)。

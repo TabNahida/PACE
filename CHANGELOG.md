@@ -15,6 +15,8 @@ See [upgrading from 1.4](docs/migration/1.4-to-1.5.md) · [简体中文迁移指
 
 ### HTTP and gateways
 
+- Allow `http::app` and `http1::app::run_workers` to serve TCP connections on multiple workers
+  on Windows. Each endpoint uses one listener and hands new sockets to workers before their first I/O (#154).
 - Add HTTP method helpers, a per-path `any` fallback, optional automatic OPTIONS replies, middleware
   and custom 404 and 405 handlers. A handler error callback can replace a response before it starts.
 - Add header editing, URL parsing, percent encoding, query and form fields, and cookie helpers.

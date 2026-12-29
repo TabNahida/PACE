@@ -96,15 +96,15 @@ Set `.port` when HTTPS is not on 443.
 
 ## Workers
 
-`run_options::workers` runs that many threads, each with its own listening sockets (`SO_REUSEPORT`):
+Set `run_options::workers` to run the server on several threads.
 
 ```cpp
 app.run({.workers = 4});
 ```
 
-Handlers then run concurrently on several threads, so state they share must be synchronized. HTTP/3 stays on the
-first worker, so that a QUIC connection's datagrams always reach the same thread. On Windows, which has no
-`SO_REUSEPORT`, use one worker.
+Synchronize state shared by concurrent handlers. On Windows the first worker accepts TCP connections
+and distributes them before the first I/O. On POSIX each worker listens on the shared port.
+[`http3_listen_options::workers`](../reference/http/app.md#workers-and-http3) controls HTTP/3 separately.
 
 ## Reload certificates
 

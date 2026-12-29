@@ -1,4 +1,4 @@
-<!-- source-hash: 05ae8d7cb325 -->
+<!-- source-hash: b3b617154ee1 -->
 # 架构与执行契约
 
 [English](architecture.md) · [原理阐释](README.zh.md)
@@ -246,8 +246,8 @@ TLS 记录、数据报、PROXY 与 SOCKS 线格式、DNS RDATA）都接受 `std:
 不是请求超时。
 
 多线程的 echo 和 HTTP 示例在支持的平台上使用 `SO_REUSEPORT`，为每个 worker 在同一端口上创建一个 listener，
-由操作系统分配新连接。Windows 实现不提供这种共享 listener 的做法；这些示例在 Windows 上要求只用一个 worker。
-使用不同端口或发起出站连接时，Windows 上仍可使用多个上下文。
+由操作系统分配新连接。Windows 上，echo 示例使用一个 worker。HTTP 示例通过每个端点上的一个独占 TCP 监听器支持多个 worker，
+由首个 worker 在首次 I/O 前分配新连接。
 
 HTTP/1 模块支持客户端和服务端、Content-Length 与 chunked 分帧、trailer，以及顺序复用的持久连接。默认限额为请求头
 16 KiB、请求 body 1 MiB、每个连接 1,000 个请求；字段数量、trailer 和 chunk 元数据另有上限。分帧相关的头字段由库生成。

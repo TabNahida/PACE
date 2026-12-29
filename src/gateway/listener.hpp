@@ -6,10 +6,20 @@
 namespace pace::gateway
 {
 struct keep_alive_transfer;
+struct worker_balance;
 } // namespace pace::gateway
 
 namespace pace::http1
 {
+// With one acceptor, the other workers serve deliveries from their own inbox.
+task<void> serve_tcp_worker(
+    tcp::listener* listener,
+    http::handler handle,
+    server_options options,
+    gateway::worker_balance* balance,
+    std::size_t worker
+);
+
 // The gateway owns the connection and the listener configuration until the
 // returned task finishes. A stateful admission callback takes over the stream.
 task<void> serve_prefixed_http1(

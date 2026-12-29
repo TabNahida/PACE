@@ -4046,7 +4046,8 @@ task<void> process_connection(
     std::string pending = {},
     pace::deadline first_head = {},
     drain_signal* drain = nullptr,
-    gateway::keep_alive_transfer* transfer = nullptr
+    gateway::keep_alive_transfer* transfer = nullptr,
+    std::chrono::steady_clock::time_point started = {}
 )
 {
     const auto& bounds = options.bounds;
@@ -4093,6 +4094,10 @@ task<void> process_connection(
         }
     };
     const auto served = transfer ? transfer->position.served : 0;
+    if (served)
+    {
+        started = transfer->position.idle_since;
+    }
     for (std::size_t count = served; count < bounds.max_requests_per_connection; ++count)
     {
         if (count != 0 && drain && drain->requested() && pending.empty())
@@ -4101,8 +4106,8 @@ task<void> process_connection(
         }
         bool head_request = false;
         // One clock read starts both deadlines.
-        const bool resumed = transfer && served && count == served;
-        const auto now = resumed                                             ? transfer->position.idle_since
+        const bool resumed = count == served && started != std::chrono::steady_clock::time_point{};
+        const auto now = resumed                                             ? started
                          : options.request_timeout || options.header_timeout ? std::chrono::steady_clock::now()
                                                                              : std::chrono::steady_clock::time_point{};
         session.deadline
@@ -5150,44 +5155,69 @@ task<void> run_tcp_connection(
     co_await process_connection(stream, handle, options, std::move(pre_read), first_head, drain);
 }
 
-// Listeners and the shared-port gateway isolate each connection: its failure ends only itself.
+// Keep the worker reservation until the connection has completely unwound.
 task<void> serve_tcp_connection(
     tcp::stream stream,
     handler handle,
     server_options options,
-    std::string pre_read = {},
-    deadline first_head = {},
-    drain_signal* drain = nullptr
+    [[maybe_unused]] gateway::connection_slot slot,
+    std::chrono::steady_clock::time_point accepted
 )
 {
     try
     {
-        co_await run_tcp_connection(
-            std::move(stream),
-            std::move(handle),
-            std::move(options),
-            std::move(pre_read),
-            first_head,
-            drain
-        );
+        // The listener already validated the options. Include time queued on the worker in both receive budgets.
+        stream.set_no_delay();
+        co_await process_connection(stream, handle, options, {}, {}, nullptr, nullptr, accepted);
     }
     catch (const std::exception&) // NOLINT(bugprone-empty-catch): a failed connection ends only itself
     {
         // A transport error or a misconfigured connection belongs to this client; the listener keeps serving.
     }
 }
+} // namespace
 
-task<void> serve_tcp(tcp::listener& listener, handler handle, server_options options)
+task<void> serve_tcp_worker(
+    tcp::listener* listener,
+    handler handle,
+    server_options options,
+    gateway::worker_balance* balance,
+    std::size_t worker
+)
 {
     co_await serve_group(
         [&](task_group& group) -> task<void>
         {
             validate_options(options);
+            if (!listener)
+            {
+                while (auto item = co_await balance->inbox[worker].receive())
+                {
+                    (void)group.spawn(serve_tcp_connection(
+                        std::move(item->socket).take(this_context()),
+                        handle,
+                        options,
+                        std::move(item->slot),
+                        item->position.idle_since
+                    ));
+                }
+                co_return;
+            }
             for (;;)
             {
                 try
                 {
-                    (void)group.spawn(serve_tcp_connection(co_await listener.accept(), handle, options));
+                    auto socket = co_await listener->accept();
+                    gateway::connection_slot slot;
+                    const auto accepted = balance && (options.header_timeout || options.request_timeout)
+                                              ? std::chrono::steady_clock::now()
+                                              : std::chrono::steady_clock::time_point{};
+                    if (!balance || !balance->handoff(worker, socket, {}, slot, accepted))
+                    {
+                        (void)group.spawn(
+                            serve_tcp_connection(std::move(socket), handle, options, std::move(slot), accepted)
+                        );
+                    }
                 }
                 catch (const std::system_error& error)
                 {
@@ -5201,7 +5231,6 @@ task<void> serve_tcp(tcp::listener& listener, handler handle, server_options opt
         }
     );
 }
-} // namespace
 
 task<void> serve_connection(tcp::stream stream, handler handle, server_options options)
 {
@@ -5251,7 +5280,7 @@ task<void> serve(io_context& io, tcp::endpoint endpoint, handler handle, server_
 
 task<void> serve(tcp::listener& listener, handler handle, server_options options)
 {
-    return serve_tcp(listener, std::move(handle), std::move(options));
+    return serve_tcp_worker(&listener, std::move(handle), std::move(options), nullptr, 0);
 }
 
 task<response> async_fetch(

@@ -64,7 +64,7 @@ enum class listen_family
 /// on; there is no switch in 1.0).
 struct listen_options
 {
-    /// Socket settings. The app sets reuse_port itself when it runs more than one worker.
+    /// Socket settings. The app enables reuse_port for multiple workers on POSIX only.
     pace::tcp::listen_options tcp{};
     /// Time from accepting a connection through classification and its first request head; must be positive.
     std::chrono::milliseconds accept_timeout{5000};
@@ -121,7 +121,7 @@ struct http3_listen_options
 /// the same port number. Absent from builds without TLS.
 struct tls_listen_options
 {
-    /// Socket settings. The app sets reuse_port itself when it runs more than one worker.
+    /// Socket settings. The app enables reuse_port for multiple workers on POSIX only.
     pace::tcp::listen_options tcp{};
     /// Time from accepting a connection through the TLS handshake and its first request head; must be positive.
     std::chrono::milliseconds accept_timeout{5000};
@@ -151,7 +151,8 @@ struct tls_listen_options
 /// How app::run serves.
 struct run_options
 {
-    /// Worker threads, each with its own io_context and its own TCP listeners (SO_REUSEPORT when more than one).
+    /// Worker threads, each with its own io_context. On Windows the first worker accepts TCP connections
+    /// for all workers and assigns them before the first I/O. On POSIX each worker listens on the port.
     /// http3_listen_options::workers chooses which of them serve HTTP/3. Must be nonzero.
     std::size_t workers = 1;
     /// After a stop request, how long in-flight requests may take before the remaining connections are closed.
@@ -549,7 +550,7 @@ public:
     app& listen_tls(tcp::endpoint endpoint, tls_listen_options options = {});
 #endif
 
-    /// Serves until stopped: binds every listener on `options.workers` new contexts (the calling thread runs the
+    /// Binds the listeners and serves on `options.workers` new contexts (the calling thread runs the
     /// first), stops gracefully on SIGINT or SIGTERM (Windows: Ctrl+C, Ctrl+Break, console close, logoff and
     /// shutdown) or stop(), and reloads the certificates on SIGHUP (Windows: deliver_signal(process_signal::hangup)).
     /// A graceful stop closes the listeners, sends GOAWAY on HTTP/2 and HTTP/3 connections, closes idle HTTP/1

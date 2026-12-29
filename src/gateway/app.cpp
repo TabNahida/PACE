@@ -815,6 +815,7 @@ void bind_listeners(
     [[maybe_unused]] runtime* pool = nullptr
 )
 {
+    const auto acceptors = gateway::tcp_acceptor_count(count);
     self.workers.clear();
     self.bound_plans.clear();
     self.endpoints.clear();
@@ -826,7 +827,10 @@ void bind_listeners(
         auto entry = std::make_unique<worker>();
         entry->io = &context(index);
         entry->drain.counts = self.plans.front()->cap.counts;
-        entry->listeners.reserve(self.plans.size() * 2);
+        if (index < acceptors)
+        {
+            entry->listeners.reserve(self.plans.size() * 2);
+        }
         self.workers.push_back(std::move(entry));
     }
 
@@ -852,7 +856,7 @@ void bind_listeners(
     auto bind_one =
         [&](listener_plan& plan, tcp::endpoint endpoint, tcp::listen_options socket, [[maybe_unused]] int attempt)
     {
-        socket.reuse_port = socket.reuse_port || count > 1;
+        socket.reuse_port = socket.reuse_port || acceptors > 1;
         auto& first = *self.workers.front();
 #ifdef PACE_HAS_HTTP3
         // Consecutive ephemeral TCP ports can all be reserved for UDP (for example by WinNAT).
@@ -866,7 +870,7 @@ void bind_listeners(
         first.listeners.emplace_back(*first.io, endpoint, socket);
         const auto bound = first.listeners.back().local_endpoint();
         endpoint.port = bound.port;
-        for (std::size_t index = 1; index < count; ++index)
+        for (std::size_t index = 1; index < acceptors; ++index)
         {
             auto& next = *self.workers[index];
             next.listeners.emplace_back(*next.io, endpoint, socket);
@@ -1027,7 +1031,7 @@ task<void> serve_listeners(app_instance& self, worker& target, std::size_t worke
                 auto& plan = *self.bound_plans[index];
                 (void)group.spawn(
                     gateway::serve_gateway_drained(
-                        target.listeners[index],
+                        target.listeners.empty() ? nullptr : &target.listeners[index],
                         plan.handle,
                         plan.gateway,
                         target.drain,

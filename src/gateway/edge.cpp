@@ -419,7 +419,7 @@ task<void> serve_gateway(tcp::listener& listener, handler handle, gateway_option
 }
 
 task<void> serve_gateway_drained(
-    tcp::listener& listener,
+    tcp::listener* listener,
     handler handle,
     gateway_options options,
     http::drain_signal& drain,
@@ -429,12 +429,24 @@ task<void> serve_gateway_drained(
 )
 {
     const gateway_dispatch dispatch(std::move(handle), std::move(options), &drain, balance, worker);
+    if (!listener)
+    {
+        auto& inbox = balance->inbox[worker];
+        // Closing the inbox stops new deliveries but lets queued connections drain.
+        auto stop_receiving = drain.subscribe([&inbox] { inbox.close(); });
+        if (drain.requested())
+        {
+            inbox.close();
+        }
+        co_await dispatch.receive(inbox);
+        co_return;
+    }
     // Closing the listener refuses new connections and ends the accept loop; the connections then drain without
     // being cancelled.
-    auto stop_accepting = drain.subscribe([&listener] { listener.close(); });
+    auto stop_accepting = drain.subscribe([listener] { listener->close(); });
     if (drain.requested())
     {
-        listener.close();
+        listener->close();
     }
     co_await with_task_group(
         [&](task_group& group) -> task<void>
@@ -447,7 +459,7 @@ task<void> serve_gateway_drained(
             {
                 for (;;)
                 {
-                    auto socket = co_await listener.accept();
+                    auto socket = co_await listener->accept();
                     dispatch.spawn(group, std::move(socket), cap, balance, worker);
                 }
             }

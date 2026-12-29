@@ -1,4 +1,4 @@
-<!-- source-hash: 5cac71d42f52 -->
+<!-- source-hash: 2571eb2fd4c9 -->
 # 运行多协议服务器
 
 [English](multi-protocol-server.md) · [指南](README.zh.md) · [参考](../reference/http/app.zh.md)
@@ -94,14 +94,15 @@ HTTPS 不在 443 端口时设置 `.port`。
 
 ## 工作线程
 
-`run_options::workers` 运行这么多个线程，每个线程有自己的监听套接字（`SO_REUSEPORT`）：
+设置 `run_options::workers` 让服务器在多个线程上运行。
 
 ```cpp
 app.run({.workers = 4});
 ```
 
-处理器随后会在多个线程上并发运行，因此它们共享的状态必须同步。HTTP/3 留在第一个工作线程上，使 QUIC 连接的数据报总是到达
-同一个线程。Windows 没有 `SO_REUSEPORT`，请使用一个工作线程。
+并发处理器共享的状态必须同步。Windows 上，第一个工作线程接受 TCP 连接，并在首次 I/O 前分配连接。
+POSIX 上，各工作线程在同一端口上监听。HTTP/3 由
+[`http3_listen_options::workers`](../reference/http/app.zh.md#工作线程与-http3) 单独控制。
 
 ## 重新加载证书
 

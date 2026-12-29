@@ -1,4 +1,4 @@
-<!-- source-hash: f4ee9b089023 -->
+<!-- source-hash: 984b82b45285 -->
 # 14. 静态文件与反向代理
 
 [English](14-gateway.md) · [学习路线](README.zh.md) · [上一章：QUIC 与 HTTP/3](13-quic-and-http3.zh.md)
@@ -135,14 +135,14 @@ app.proxy("/api", {"http://127.0.0.1:9000", "http://127.0.0.1:9001"}, proxy);
 
 ## 使用多个工作线程
 
-在 Linux、macOS 和 FreeBSD 上，把 `app.run()` 换成：
+调用 `app.run()` 时指定工作线程数。
 
 <!-- snippet: tutorial-gateway-workers -->
 ```cpp
 app.run({.workers = 4});
 ```
 
-每个工作线程都有自己的事件循环、监听器和上游连接池；它们通过 `SO_REUSEPORT` 共享端口。这个调用会一直阻塞，直到按下 Ctrl-C 或收到 `SIGTERM` 并完成平滑停止，调用线程本身就是四个工作线程之一。Windows 没有 `SO_REUSEPORT`，在那里用多个工作线程调用 `run` 会抛出异常。要监听所有网络接口，给 `listen` 传入 `{"0.0.0.0", 8080}`。要由自己的代码停止服务器，调用 `app.stop()`，或者用 `app.serve()` 以任务形式运行同一个服务器（见[第 9 章](09-graceful-shutdown.zh.md)和[多协议服务器](../guides/multi-protocol-server.zh.md)）。
+每个工作线程都有自己的事件循环和上游连接池。Windows 上，第一个工作线程在首次 I/O 前分配新 TCP 连接。POSIX 上，工作线程通过 `SO_REUSEPORT` 共享端口。这个调用会一直阻塞，直到按下 Ctrl-C 或收到 `SIGTERM` 并完成平滑停止，调用线程本身就是四个工作线程之一。要监听所有网络接口，给 `listen` 传入 `{"0.0.0.0", 8080}`。要由自己的代码停止服务器，调用 `app.stop()`，或者用 `app.serve()` 以任务形式运行同一个服务器（见[第 9 章](09-graceful-shutdown.zh.md)和[多协议服务器](../guides/multi-protocol-server.zh.md)）。
 
 改一改挂载前缀，然后用 curl 发送 HEAD 请求和字节范围请求（`curl -r 0-3 http://127.0.0.1:8080/`）。比较 `files.cache.max_bytes = 0` 与开启缓存时的差别。[网关参考](../reference/gateway/README.zh.md)解释校验器、失效、并发、限制，以及它与完整 nginx 部署的区别。[I/O 后端](../reference/runtime/io-backends.zh.md)和[网关性能测量](../performance/http-gateway.zh.md)介绍进一步的调优。
 

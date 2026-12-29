@@ -151,17 +151,17 @@ that carry credentials or cookies, bypass this shared cache.
 
 ## Use workers
 
-On Linux, macOS and FreeBSD, replace `app.run()` with:
+Set the worker count when you call `app.run()`.
 
 <!-- snippet: tutorial-gateway-workers -->
 ```cpp
 app.run({.workers = 4});
 ```
 
-Each worker has its own event loop, listener and upstream connection pool; the workers share the port through
-`SO_REUSEPORT`. The call blocks until Ctrl-C or `SIGTERM` and a graceful stop, and the calling thread is one of the
-four workers. On Windows, which has no `SO_REUSEPORT`, `run` with several workers throws. To listen on every
-interface, pass `{"0.0.0.0", 8080}` to `listen`. To stop from your own code, call `app.stop()`, or run the same server
+Each worker has its own event loop and upstream connection pool. On Windows the first worker distributes
+new TCP connections before their first I/O. On POSIX the workers share the port through `SO_REUSEPORT`.
+The call blocks until Ctrl-C or `SIGTERM` and a graceful stop. The calling thread is one of the four workers.
+To listen on every interface, pass `{"0.0.0.0", 8080}` to `listen`. To stop from your own code, call `app.stop()`, or run the same server
 as a task with `app.serve()` ([chapter 9](09-graceful-shutdown.md),
 [multi-protocol server](../guides/multi-protocol-server.md)).
 
