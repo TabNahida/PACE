@@ -1907,6 +1907,52 @@ TEST_CASE("QUIC releases flight and requeues reliable data rejected by the write
     );
 }
 
+TEST_CASE("QUIC counts one loss burst as one sign of a smaller path MTU")
+{
+    using namespace quic::detail;
+    pace::io_context io;
+    paced_test_connection test(io);
+    auto& c = *test.state;
+    auto& s = c.space(kind::application);
+    const auto now = c.now();
+    c.queued = true;
+    c.pmtu.current = ethernet_payload;
+    c.pmtu.state = mtu_discovery::phase::complete;
+
+    const auto burst = [&]
+    {
+        for (const auto size : {base_mtu, ethernet_payload, base_mtu + 40, ethernet_payload})
+        {
+            s.sent[s.next++] = {.time = now, .size = size, .packet_type = kind::application};
+            c.flight += size;
+        }
+        s.next += 3;
+        s.largest_ack = s.next - 1;
+        c.detect_loss<false>(s, now);
+        CHECK(s.sent.empty());
+        CHECK(c.flight == 0);
+    };
+
+    burst();
+    CHECK(c.traffic.packets_lost == 4);
+    REQUIRE(c.pmtu.current == ethernet_payload);
+    CHECK(c.pmtu.large_losses == 1);
+    CHECK(c.pmtu.smallest_loss == base_mtu + 40);
+    // An ACK at the smallest lost size disproves the suspected size limit.
+    const auto pn = s.next++;
+    s.sent[pn] = {.time = now, .size = base_mtu + 40, .packet_type = kind::application};
+    c.flight += base_mtu + 40;
+    c.ack<false>(kind::application, wire::ack_frame{.ranges = {{pn, pn}}}, true);
+    CHECK(c.pmtu.large_losses == 0);
+    for (unsigned i = 0; i < mtu_discovery::max_probes; ++i)
+    {
+        CHECK(c.pmtu.current == ethernet_payload);
+        burst();
+    }
+    CHECK(c.pmtu.current == base_mtu);
+    CHECK(c.traffic.packets_lost == 4 * (1 + mtu_discovery::max_probes));
+}
+
 TEST_CASE("QUIC only adapts loss detection after a late ACK on the active path")
 {
     using namespace quic::detail;

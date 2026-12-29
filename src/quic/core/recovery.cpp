@@ -1144,6 +1144,7 @@ void connection_state::detect_loss(packet_space& s, stamp now, std::uint32_t id)
         now < reorder.until ? std::max(normal_delay, std::min(micros(250000), pto(true, id))) : normal_delay;
     const bool has_pending = !s.awaiting_send.empty() && s.awaiting_send.front() <= *s.largest_ack;
     retransmission_batch batch{id ? spaces[2] : s};
+    std::size_t smallest_large_loss = 0;
     bool expired = false;
     for (auto it = s.sent.begin(); it != s.sent.end() && it->first <= *s.largest_ack;)
     {
@@ -1219,7 +1220,10 @@ void connection_state::detect_loss(packet_space& s, stamp now, std::uint32_t id)
         if (id || p.route_id == active_route_id)
         {
             binding.loss(binding.controller, event);
-            lost_large_packet(id, p.size);
+            if (p.size > base_mtu && (!smallest_large_loss || p.size < smallest_large_loss))
+            {
+                smallest_large_loss = p.size;
+            }
             if (p.ect0 && transport.ecn != ecn_state::failed)
             {
                 transport.lost_ect0.emplace(it->first, p.time);
@@ -1245,6 +1249,12 @@ void connection_state::detect_loss(packet_space& s, stamp now, std::uint32_t id)
         it = s.sent.erase(it);
     }
     batch.finish();
+    // One ACK or loss timer can declare an entire burst lost. Count it once
+    // for path MTU discovery, but retain per-packet loss and recovery above.
+    if (smallest_large_loss)
+    {
+        lost_large_packet(id, smallest_large_loss);
+    }
     if (expired)
     {
         throw unacknowledged("QUIC peer acknowledged no copy of a frame");
