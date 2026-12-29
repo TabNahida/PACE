@@ -26,7 +26,16 @@ class app
     http::router routes_;
 
 public:
-    /// Registers an exact route (router::add). Throws std::invalid_argument for an invalid or duplicate route.
+    app() = default;
+
+    // Keep app({}) unambiguous: an empty list prefers the non-template move constructor.
+    template <class = void>
+    explicit app(http::router_options options)
+        : routes_(options)
+    {
+    }
+
+    /// Register a literal or patterned route. Invalid or duplicate routes throw std::invalid_argument.
     template <class Function>
     app& route(std::string method, std::string path, Function&& function)
     {
@@ -46,6 +55,44 @@ public:
     app& post(std::string path, Function&& function)
     {
         return route("POST", std::move(path), std::forward<Function>(function));
+    }
+
+    template <class Function>
+    app& put(std::string path, Function&& function)
+    {
+        return route("PUT", std::move(path), std::forward<Function>(function));
+    }
+
+    template <class Function>
+    app& patch(std::string path, Function&& function)
+    {
+        return route("PATCH", std::move(path), std::forward<Function>(function));
+    }
+
+    template <class Function>
+    app& del(std::string path, Function&& function)
+    {
+        return route("DELETE", std::move(path), std::forward<Function>(function));
+    }
+
+    template <class Function>
+    app& head(std::string path, Function&& function)
+    {
+        return route("HEAD", std::move(path), std::forward<Function>(function));
+    }
+
+    template <class Function>
+    app& options(std::string path, Function&& function)
+    {
+        return route("OPTIONS", std::move(path), std::forward<Function>(function));
+    }
+
+    /// Handle methods left unmatched by explicit routes and HEAD fallback on this path.
+    template <class Function>
+    app& any(std::string path, Function&& function)
+    {
+        routes_.any(std::move(path), std::forward<Function>(function));
+        return *this;
     }
 
     /// Mount a router before serving. The router sees the complete path.
@@ -84,13 +131,13 @@ public:
     /// std::system_error on bind failure or where SO_REUSEPORT is missing.
     void run_workers(std::size_t workers, tcp::endpoint endpoint, const server_options& options = {}) const;
 
-    /// A task that binds `endpoint` when it starts and serves a snapshot of the routes; it does not borrow *this.
+    /// A task that binds `endpoint` when it starts and serves a copy of the router without borrowing *this.
     [[nodiscard]] task<void> serve(io_context& io, tcp::endpoint endpoint, server_options options = {}) const
     {
         return http1::serve(io, std::move(endpoint), routes_, std::move(options));
     }
 
-    /// A task that serves a snapshot of the routes on `listener`, which must outlive it.
+    /// A task that serves a copy of the router on `listener`, which must outlive it.
     [[nodiscard]] task<void> serve(tcp::listener& listener, server_options options = {}) const
     {
         return http1::serve(listener, routes_, std::move(options));
@@ -106,7 +153,7 @@ public:
         run({"127.0.0.1", port}, std::move(options));
     }
 
-    /// A copy of the routes, for HTTP/2, HTTP/3 or TLS servers.
+    /// A copy of the routes, for HTTP/2, HTTP/3 or TLS servers. Dynamic copies share updates.
     [[nodiscard]] http::router routes() const
     {
         return routes_;

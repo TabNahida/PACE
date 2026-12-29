@@ -1,4 +1,4 @@
-<!-- source-hash: bd192e07d86e -->
+<!-- source-hash: 1c35237ce318 -->
 # HTTP 消息与处理器
 
 [English](README.md) · [参考](../README.zh.md)
@@ -83,6 +83,11 @@ public:
     void clear() noexcept;
     void reserve(std::size_t capacity);
     void push_back(header_field field);
+    void append(std::string name, std::string value);
+    void set(std::string name, std::string value);
+    std::size_t remove(std::string_view name) noexcept;
+    [[nodiscard]] bool contains(std::string_view name) const noexcept;
+    [[nodiscard]] auto get_all(std::string_view name) const noexcept;
     template <class Predicate>
     void erase_if(Predicate predicate);
 
@@ -92,7 +97,9 @@ public:
 };
 ```
 
-头字段和尾字段按插入顺序存放在一段连续存储中，第一个字段直接放在对象内。用 `push_back({name, value})` 追加字段，用 `erase_if(predicate)` 删除字段。`find(name)` 返回第一个名字与 `name` 在忽略 ASCII 大小写时相等的字段的指针，找不到时返回 `end()`；`header_names` 中的常量（如 `header_names::set_cookie`）已经折叠为小写，比较更快。`get(name)` 借用第一个值，字段缺失时返回空视图。遍历容器可取得重复字段的每一次出现。`operator[]`、`front()` 和 `back()` 不检查边界。
+头字段和尾字段按插入顺序连续存储，第一个字段直接放在对象内。字段名比较忽略 ASCII 大小写。`find(name)` 返回指向第一个匹配字段的指针，找不到时返回 `end()`。`header_names` 中的常量（如 `header_names::set_cookie`）已折叠为小写，比较更快。`get(name)` 借用第一个值，`contains(name)` 可区分空值和字段缺失。`get_all(name)` 按顺序逐个返回同名字段的值，不会合并。返回的范围及其值仅在容器未修改且仍存活时有效。`operator[]`、`front()` 和 `back()` 不检查边界。
+
+用 `append(name, value)` 逐项追加 `Set-Cookie` 等字段。需要指定 `never_index` 时用 `push_back(field)`。`set(name, value)` 在第一个匹配位置用传入的拼写替换所有同名字段，任何一个匹配字段带有 `never_index` 时保留该标记，没有匹配项时追加。`remove(name)` 删除全部同名字段并返回删除数量，按其他条件删除可用 `erase_if(predicate)`。
 
 ### `connection_info`
 
@@ -154,6 +161,8 @@ struct request
     std::string target_scheme{};
     std::string target_authority{};
 
+    [[nodiscard]] std::string_view path() const noexcept;
+    [[nodiscard]] std::string_view query() const noexcept;
     [[nodiscard]] std::string_view header(std::string_view name) const noexcept;
 };
 ```
@@ -177,6 +186,8 @@ struct request
 
 HTTP/1 服务器把 absolute 形式的目标转换为 origin 形式的 `target`，加上存放其 authority 的 `Host` 字段，并替换客户端发来的 `Host`，因此路由和处理器的工作方式与 origin 形式的请求相同。`form`、`target_scheme` 和 `target_authority` 保留收到的内容：正向代理可以凭 `form` 区分 `GET http://example.com/ HTTP/1.1` 与带 `Host: example.com` 的 `GET / HTTP/1.1`，并从 `target_authority` 得到目的地（CONNECT 的目的地在 `target` 中）。absolute URI 既无路径也无查询串的 `OPTIONS`（`OPTIONS http://example.com:8001 HTTP/1.1`）询问的是整个服务器：它的 `target` 为 `*`，即代理应转发的形式（RFC 9112 第 3.2.4 节），`form` 仍为 `absolute`。absolute URI 带 userinfo（`user@`）、IPv6 zone 标识（`[fe80::1%25eth0]`）、片段，或 scheme 不是 `http`、`https` 时，服务器应答 400；asterisk 形式配合 `OPTIONS` 以外的方法时也应答 400。
 
+`path()` 和 `query()` 分别借用 `target` 中第一个 `?` 前后的原始字节。缺少查询串时，`query()` 返回空视图。路由和转发保留转义，因而 `path_param()` 中的 `%2F` 仍属于同一个路径段。可用 `percent_decode()` 显式解码捕获值，或用 `parse_query(req.query())` 读取查询参数。
+
 `header(name)` 返回 `headers` 中第一个名字与 `name` 在忽略 ASCII 大小写时相等的字段值，没有时返回空视图，因此缺失的字段与空值字段无法区分。该视图指向请求内部，请求被修改或销毁前应先复制。不查找 trailer。
 
 ### `response`
@@ -194,6 +205,10 @@ struct response
     bool chunked = false;
     std::optional<std::uint64_t> representation_length{};
     bool handoff = false;
+    std::shared_ptr<const std::string> shared_body{};
+
+    [[nodiscard]] std::string_view body_view() const noexcept;
+    [[nodiscard]] std::string take_body();
 
     [[nodiscard]] std::string_view header(std::string_view name) const noexcept;
 };
@@ -211,6 +226,12 @@ struct response
 | `chunked` | 仅 HTTP/1：以 chunked 传输编码发送正文；收到的响应中表示它是否以分块方式到达 |
 | `representation_length` | 用于 `HEAD` 的应答或 304 响应：`body` 为空时要声明的所选表示的 `Content-Length`。供反向代理使用；携带正文的响应忽略它 |
 | `handoff` | 仅 HTTP/3，用于 [`http3::serve_until_handoff`](../http3/README.zh.md#一次请求后的应用裸流)：缓冲处理器返回的 2xx 响应设置它时，连接在该响应得到确认后切换到应用协议。其他状态、其他服务器和收到的响应都忽略它 |
+| `shared_body` | 可选的只读正文，适用于返回完整响应的服务端处理函数。非空的 `body` 优先，客户端收到的正文仍在 `body` 中 |
+| `body_view()` | 返回实际发送的字节视图，借用响应中的存储 |
+| `take_body()` | 取出可修改的正文并清空两个字段。独占的字符串会移动，共享的内容会复制 |
+
+共享内容在发送期间必须保持不变。HTTP/1、HTTP/2 和 HTTP/3 会让它存活到传输不再需要这些字节。
+流式处理函数调用 `writer.start()` 时只传响应头，正文仍由 `writer.write()` 发送。
 
 `header(name)` 的行为与 `request` 相同。
 
@@ -219,6 +240,27 @@ struct response
 **Date。** 所有服务器都为每个最终响应添加 `Date` 字段（[RFC 9110 第 6.6.1 节](https://www.rfc-editor.org/rfc/rfc9110#section-6.6.1)），每个线程每秒格式化一次。`headers` 中若有 `Date` 字段，则发送它（有多个时取第一个）。建立隧道的响应（101、CONNECT 的 2xx）和信息性响应不带 `Date`。
 
 标为“仅 HTTP/1”的字段会被 HTTP/2 和 HTTP/3 忽略，因为它们没有逐消息的连接级分帧。各协议写出和读取这些字段时的规则见各自的页面。
+
+### `handler_failure` 和 `handler_error_callback`
+
+```cpp
+struct handler_failure
+{
+    std::exception_ptr error;
+    std::string_view method;
+    std::string_view target;
+    bool response_started = false;
+};
+using handler_error_callback = std::function<std::optional<response>(const handler_failure&)>;
+```
+
+给 HTTP/1、HTTP/2 或 HTTP/3 的 `server_options::on_error` 赋值，或通过 `app::on_error` 统一设置。
+缓冲或流式处理函数抛出异常后，工作线程会同步调用一次回调。仅在设置了回调时才保留原始方法和目标，
+两个视图只在回调期间有效。可保存 `error` 供后续诊断。连接断开和取消不会触发回调。
+
+最终响应开始前可以返回替代响应。返回 `std::nullopt` 或回调自身抛错时，服务器沿用默认错误处理，
+客户端不会看到异常内容。响应头交给协议层后，`response_started` 为真，返回值会被忽略。
+HTTP/1 关闭连接，HTTP/2 和 HTTP/3 重置受影响的流。
 
 ### `response_head_handler` 与 `streamed_response_handler`
 
@@ -522,6 +564,28 @@ inline response json(std::string body, unsigned status = 200);
 ```
 
 返回拥有 `body` 的 `response`，带给定状态码，内容类型分别为 `text/plain; charset=utf-8`、`text/html; charset=utf-8` 或 `application/json`。它们不做任何转义、序列化或校验：`json` 接收的是已经是 JSON 的文本。其余字段保持默认值，可以在结果上修改。
+
+### URL、查询参数与 Cookie
+
+`<pace/http.hpp>` 包含 `<pace/http/url.hpp>`。
+
+```cpp
+std::string percent_encode(std::string_view text);
+std::optional<std::string> percent_decode(std::string_view text);
+std::optional<query_params> parse_query(std::string_view text, std::size_t max_fields = 1000);
+std::optional<std::string_view> cookie(const header_map& headers, std::string_view name) noexcept;
+std::string to_string(const set_cookie& value);
+std::optional<url> url::parse(std::string_view text);
+```
+
+`percent_encode` 保留 ASCII 字母、数字和 `-._~`，将其余字节编码为 `%HH`。`percent_decode` 原样保留 `+`，遇到无效转义时返回 `std::nullopt`。
+
+`parse_query` 接受不含 `?` 的查询串或 `application/x-www-form-urlencoded` 正文。它先按 `&` 和首个 `=` 分隔，再解码，此时 `+` 表示空格。空字段会跳过，只有名字时值为空。转义无效或字段超限时返回 `std::nullopt`。`query_params` 按顺序持有全部键值对，包括重复项，支持遍历、`size()`、`empty()` 及不检查边界的下标访问。`get(name)` 区分大小写，借用第一个同名值，未找到时返回 `std::nullopt`。
+
+`cookie` 在全部 `Cookie` 字段中按区分大小写的名字查找首个匹配项，借用去掉两侧双引号的原始值，不做解码。缺失或匹配项格式无效时返回 `std::nullopt`。
+每个 `set_cookie` 用 `headers.append("Set-Cookie", to_string(value))` 单独追加。`name` 必须是 token，`value` 可用除双引号、逗号、分号和反斜线以外的可见 ASCII 字符。`path` 采用相同字符集且以 `/` 开头，`domain` 为主机域名。路径和域名留空时省略。可选的 `max_age` 以秒为单位，负值按零处理。`secure` 和 `http_only` 默认为假。可选的 `same_site` 取 `cookie_same_site::strict`、`lax` 或 `none`。字段无效或选择 `none` 却未启用 `secure` 会抛出 `std::invalid_argument`。
+
+`url::parse` 接受不含用户信息的 HTTP、HTTPS、WS、WSS 绝对 URL，不查询 DNS。结果独立持有小写的 `scheme`、原始 `authority`、去除方括号的 `host`、实际 `port`（默认 80 或 443）和保留查询串且以 `/` 开头的原始 `target`。HTTP 片段会被省略，含片段的 WebSocket URL 或无效 URL 返回 `std::nullopt`。HTTP 客户端仍只接受 HTTP 和 HTTPS。
 
 ### `basic_credentials`, `parse_basic_authorization`, `basic_authorization`
 

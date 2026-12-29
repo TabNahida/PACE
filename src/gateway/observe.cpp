@@ -74,7 +74,7 @@ class observed_handler final : public http::detail::handler_base
             // Another worker may have filled the GET cache between selection and invocation.
             auto reply = co_await http::detail::handler_access::run(inner_, req, true);
             scope.status = reply.status;
-            auto body = std::exchange(reply.body, {});
+            auto body = reply.take_body();
             co_await writer.start(std::move(reply), body.size());
             co_await writer.write(body);
         }

@@ -28,7 +28,7 @@ public:
 
     task<void> send(response reply) const
     {
-        const auto length = reply.body.size();
+        const auto length = reply.body_view().size();
         return start_(state_, std::move(reply), length, true);
     }
 };

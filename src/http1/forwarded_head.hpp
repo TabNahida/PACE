@@ -39,12 +39,23 @@ struct forwarded_head
         }
     }
 
+    http::detail::delivery_state* delivery = nullptr;
+
     void finish_observation(bool aborted) noexcept
     {
         if (auto state = std::move(observation))
         {
             state->outcome.aborted = aborted;
             state->transfer.relayed = relaying;
+            if (delivery)
+            {
+                // A pre-commit exception may still be replaced by the HTTP server.
+                if (!aborted)
+                {
+                    delivery->finish(false);
+                }
+                return;
+            }
             state->settle_body();
             auto record = std::move(state->record);
             record->finish_http1(state->outcome, state->transfer);
@@ -114,9 +125,49 @@ struct forwarded_head
 
     // Accept fields after a successful buffered exchange or at relay commitment.
     bool accepted = false;
-    const std::function<void(unsigned, http::header_map&)>* edit = nullptr;
+    using field_editor = std::function<void(unsigned, http::header_map&)>;
+    const field_editor* edit = nullptr;
+
+    // Only active middleware needs a link. The parser still reads its single
+    // editor pointer. The innermost editor runs first, before relay commitment.
+    struct scoped_edit
+    {
+        forwarded_head& owner;
+        const field_editor* previous;
+        bool called = false;
+        field_editor chain;
+
+        scoped_edit(forwarded_head& head, const field_editor& fn)
+            : owner(head)
+            , previous(head.edit)
+            , chain(
+                  [this, &fn](unsigned status, http::header_map& fields)
+                  {
+                      called = true;
+                      fn(status, fields);
+                      if (previous)
+                      {
+                          (*previous)(status, fields);
+                      }
+                  }
+              )
+        {
+            owner.edit = &chain;
+        }
+
+        scoped_edit(const scoped_edit&) = delete;
+        scoped_edit& operator=(const scoped_edit&) = delete;
+
+        ~scoped_edit()
+        {
+            owner.edit = previous;
+        }
+    };
+
     std::shared_ptr<http::detail::proxy_observation> observation;
+    static constexpr std::size_t relay_quantum = std::size_t{256} * 1024;
     std::size_t relay_threshold = 0;
+    std::size_t relay_window = 64 * 1024;
     std::optional<std::chrono::milliseconds> idle, lifetime;
     std::function<task<void>(tcp::stream&, const http::response&, std::string&, std::size_t)> relay;
     bool relaying = false;

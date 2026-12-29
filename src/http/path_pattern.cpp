@@ -597,6 +597,16 @@ public:
     {
         return detail::select_stream(inner_, incoming) ? &stream_ : nullptr;
     }
+
+    const handler& inner() const noexcept
+    {
+        return inner_;
+    }
+
+    const std::shared_ptr<const detail::path_pattern>& pattern() const noexcept
+    {
+        return binding_->pattern;
+    }
 };
 } // namespace
 
@@ -605,7 +615,7 @@ struct router::pattern_table
     struct group
     {
         std::shared_ptr<const detail::path_pattern> pattern;
-        std::vector<route> methods;
+        std::vector<route_entry> methods;
         std::size_t order;
     };
 
@@ -633,7 +643,19 @@ struct router::pattern_table
         {
             return levels;
         }
-        return {locate(levels, max_length), levels.end()};
+        const auto shortest = levels.back().length;
+        if (shortest > max_length)
+        {
+            return {};
+        }
+        // Each length occurs once. A short target can only reach this many
+        // levels at the end of the descending index. Gaps still need a search.
+        const auto tail = std::span(levels).last(std::min(levels.size(), max_length - shortest + 1));
+        if (tail.front().length <= max_length)
+        {
+            return tail;
+        }
+        return {locate(tail, max_length), tail.end()};
     }
 
     static std::vector<group>& register_prefix(index& levels, const std::string& prefix)
@@ -665,6 +687,34 @@ struct router::pattern_table
         return a.size() < b.size();
     }
 };
+
+void router::decorate_patterns(bool replace)
+{
+    auto next = std::make_shared<pattern_table>(*patterns_);
+    for (auto* index : {&next->segments, &next->wildcards, &next->expressions})
+    {
+        for (auto& level : *index)
+        {
+            for (auto& [prefix, groups] : level.prefixes)
+            {
+                for (auto& group : groups)
+                {
+                    for (auto& entry : group.methods)
+                    {
+                        // add_pattern always puts the binder outside the handler. Individual
+                        // methods can have different parameter names even for the same shape.
+                        const auto* old =
+                            static_cast<const pattern_handler*>(detail::handler_access::get(entry.handle));
+                        entry.handle = detail::handler_access::make(
+                            std::make_shared<pattern_handler>(decorate(old->inner(), replace), old->pattern())
+                        );
+                    }
+                }
+            }
+        }
+    }
+    patterns_ = std::move(next);
+}
 
 router& router::add_pattern(std::string method, detail::route_spec spec, handler handle)
 {
@@ -704,12 +754,16 @@ router& router::add_pattern(std::string method, detail::route_spec spec, handler
     {
         pattern = found->pattern;
     }
-    auto adapted = detail::handler_access::make(std::make_shared<pattern_handler>(std::move(handle), pattern));
-    streaming_ = streaming_ || detail::handler_access::get(adapted)->streams();
-    route entry{std::move(method), std::move(adapted)};
+    auto adapted =
+        detail::handler_access::make(std::make_shared<pattern_handler>(decorate(std::move(handle)), pattern));
+    if (detail::handler_access::get(adapted)->streams())
+    {
+        stream_lengths_ = all_lengths;
+    }
+    route_entry entry{std::move(method), std::move(adapted)};
     if (found != groups.end())
     {
-        found->methods.push_back(std::move(entry));
+        append_method(found->methods, std::move(entry));
     }
     else
     {
@@ -752,7 +806,8 @@ bool router::remove_pattern(std::string_view method, detail::route_spec spec)
     auto& groups = bucket->second;
     const auto group =
         std::ranges::find_if(groups, [&](const auto& item) { return item.pattern->same_shape(pattern); });
-    if (group == groups.end() || !std::erase_if(group->methods, [&](const route& r) { return r.method == method; }))
+    if (group == groups.end()
+        || !std::erase_if(group->methods, [&](const route_entry& r) { return r.method == method; }))
     {
         return false;
     }
@@ -775,15 +830,15 @@ bool router::remove_pattern(std::string_view method, detail::route_spec spec)
     return true;
 }
 
-std::span<const router::route> router::match_pattern(std::string_view path, [[maybe_unused]] request* bind) const
+std::span<const router::route_entry> router::match_pattern(std::string_view path, [[maybe_unused]] request* bind) const
 {
     if (!path.starts_with('/'))
     {
         return {};
     }
-    const auto match_segments = [path](const pattern_table::index& index) -> std::span<const route>
+    for (const auto* index : {&patterns_->segments, &patterns_->wildcards})
     {
-        for (const auto& [length, buckets] : pattern_table::candidates(index, path.size() - 1))
+        for (const auto& [length, buckets] : pattern_table::candidates(*index, path.size() - 1))
         {
             if (path[length] != '/')
             {
@@ -800,15 +855,6 @@ std::span<const router::route> router::match_pattern(std::string_view path, [[ma
                 }
             }
         }
-        return {};
-    };
-    if (const auto matches = match_segments(patterns_->segments); !matches.empty())
-    {
-        return matches;
-    }
-    if (const auto matches = match_segments(patterns_->wildcards); !matches.empty())
-    {
-        return matches;
     }
 #ifdef PACE_HAS_HTTP_REGEX
     const pattern_table::group* best = nullptr;

@@ -111,6 +111,7 @@ if has_config("tests") then
                 -- MSVC ARM64 exceeds the standard COFF section limit in acceptance_tests.cpp.
                 if is_plat("windows") then add_cxxflags("/bigobj") end
                 add_files(path.join(pace_root, "tests/gateway/routed_proxy_tests.cpp"))
+                add_files(path.join(pace_root, "tests/gateway/middleware_tests.cpp"))
                 add_files(path.join(pace_root, "tests/gateway/edge_tests.cpp"), path.join(pace_root, "tests/gateway/acceptance_tests.cpp"))
                 add_includedirs(path.join(pace_root, "src"))
             end

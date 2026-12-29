@@ -47,12 +47,26 @@ int main()
 class app
 {
 public:
+    app() = default;
+    explicit app(http::router_options options);
     template <class Function>
     app& route(std::string method, std::string path, Function&& function);
     template <class Function>
     app& get(std::string path, Function&& function);
     template <class Function>
     app& post(std::string path, Function&& function);
+    template <class Function>
+    app& put(std::string path, Function&& function);
+    template <class Function>
+    app& patch(std::string path, Function&& function);
+    template <class Function>
+    app& del(std::string path, Function&& function);
+    template <class Function>
+    app& head(std::string path, Function&& function);
+    template <class Function>
+    app& options(std::string path, Function&& function);
+    template <class Function>
+    app& any(std::string path, Function&& function);
 
     app& mount_routes(std::string prefix, http::router routes);
     app& mount(std::string prefix, std::filesystem::path directory);
@@ -74,12 +88,16 @@ public:
 };
 ```
 
-**Configuration.** Every configuration member returns `*this`, so calls chain.
+**Configuration.** Each registration returns `*this` for chaining. The default app has static routes and leaves
+`OPTIONS` to the application. Pass [`router_options`](../http/router.md#router_options) at construction.
+For example, `http1::app app({.automatic_options = true});` enables empty 204 replies with `Allow`
+for otherwise unhandled `OPTIONS` on a matched path.
 
 | Member | Effect |
 |:--|:--|
-| `route(method, path, function)` | `router::add`: an exact route. `function` is anything [`make_handler`](../http/router.md#make_handler) accepts: a callable that takes a `request` or nothing and returns `response` or `task<response>`, or a streaming callable `task<void>(request, body_reader&, body_writer&)` |
-| `get(path, function)`, `post(path, function)` | `route("GET", …)`, `route("POST", …)` |
+| `route(method, path, function)` | Register a literal or patterned path with a buffered or streaming handler accepted by [`make_handler`](../http/router.md#make_handler) |
+| `get`, `post`, `put`, `patch`, `del`, `head`, `options` | Register `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD` or `OPTIONS` |
+| `any(path, function)` | Handle remaining methods after explicit methods and the `HEAD` fallback to `GET`, before automatic `OPTIONS` |
 | `mount_routes(prefix, routes)` | Mount a static or dynamic [`router`](../http/router.md#router_options) preserving the full path |
 | `mount(prefix, directory, options)` | Serves files under `directory` for paths under `prefix`, with a [`static_files`](../gateway/README.md#static_files) mounted on the router |
 | `proxy(prefix, upstreams, options)` | Forwards requests under `prefix` to one or more upstream base URLs, with a [`reverse_proxy`](../gateway/README.md#reverse_proxy) mounted on the router |
@@ -102,9 +120,9 @@ static or proxy service, construct the service yourself and mount it on a `route
 Every serving member takes [`server_options`](server.md#server_options): receive limits, admission and the
 header, request and write timeouts, with the same defaults as `serve`.
 
-`serve` and `routes` take a snapshot of the routes when they are called: routes added afterwards do not reach a
-server that has already started, and the task does not refer to the `app`. `run` and `run_workers` serve the
-routes as they are when called.
+Serving members and `routes()` copy the router. The task does not borrow the app. Static copies keep
+the original routes. To update a running server, construct the app with `{.dynamic = true}` and edit
+a copy from `routes()`. In-flight requests retain their selected handlers.
 
 With more than one worker, `run_workers` binds every listener with `SO_REUSEPORT` (`SO_REUSEPORT_LB` on FreeBSD)
 so the kernel spreads connections across them; this works on Linux, macOS and FreeBSD. On Windows only one worker

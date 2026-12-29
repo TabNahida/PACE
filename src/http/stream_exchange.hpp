@@ -256,7 +256,7 @@ struct stream_exchange
     void start_output(response metadata, std::optional<std::size_t> size, bool head_request, bool tunneled = false)
     {
         check_open();
-        if (started || !metadata.body.empty() || !metadata.trailers.empty() || (limit && size > limit))
+        if (started || !metadata.body_view().empty() || !metadata.trailers.empty() || (limit && size > limit))
         {
             throw std::invalid_argument("invalid streamed response head or length");
         }
@@ -469,7 +469,7 @@ struct stream_exchange
             {
                 check_open();
                 if (started || sent_informational == max_informational || metadata.status < 100
-                    || metadata.status >= 200 || metadata.status == 101 || !metadata.body.empty()
+                    || metadata.status >= 200 || metadata.status == 101 || !metadata.body_view().empty()
                     || !metadata.trailers.empty())
                 {
                     throw std::invalid_argument("invalid HTTP informational response");

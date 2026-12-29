@@ -1,8 +1,8 @@
 #pragma once
 
-#include <pace/gateway/observer.hpp>
 #include <pace/http/body.hpp>
 #include <pace/runtime/ascii.hpp>
+#include "http/delivery.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -15,44 +15,6 @@ struct forwarded_head;
 
 namespace pace::http
 {
-namespace detail
-{
-struct proxy_observation
-{
-    std::unique_ptr<gateway::request_observer> record;
-    std::shared_ptr<gateway::pool_counts> pool;
-    gateway::request_outcome outcome;
-    gateway::http1_transfer transfer;
-    // Only the current segment may be partially written on abort. Earlier
-    // segments have already been accounted for, including chunk separators.
-    std::size_t body_start = 0, body_size = 0;
-
-    void settle_body() noexcept
-    {
-        if (transfer.bytes_sent > body_start)
-        {
-            transfer.body_bytes_sent += std::min(transfer.bytes_sent - body_start, body_size);
-        }
-    }
-
-    std::size_t* segment(std::size_t prefix, std::size_t payload) noexcept
-    {
-        settle_body();
-        body_start = transfer.bytes_sent + prefix;
-        body_size = payload;
-        return &transfer.bytes_sent;
-    }
-
-    void selected(std::string_view prefix, std::size_t index) noexcept
-    {
-        if (record)
-        {
-            pool = record->selected(prefix, index);
-        }
-    }
-};
-} // namespace detail
-
 inline bool wants_event_stream(const request& incoming)
 {
     return std::ranges::any_of(

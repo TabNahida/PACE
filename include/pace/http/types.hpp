@@ -6,6 +6,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -253,12 +254,48 @@ struct response
     /// by the other servers and on a received response.
     bool handoff = false;
 
+    /// Optional immutable storage for a buffered server reply. Keep the bytes unchanged while shared.
+    /// A nonempty body takes precedence. Received responses always use body.
+    std::shared_ptr<const std::string> shared_body{};
+
+    /// Borrows the outgoing bytes from either form of storage.
+    [[nodiscard]] std::string_view body_view() const noexcept
+    {
+        return body.empty() && shared_body ? std::string_view(*shared_body) : std::string_view(body);
+    }
+
+    /// Returns mutable storage, copying shared content when necessary. Leaves both body fields empty.
+    [[nodiscard]] std::string take_body()
+    {
+        if (body.empty() && shared_body)
+        {
+            std::string result = *shared_body;
+            shared_body.reset();
+            return result;
+        }
+        shared_body.reset();
+        return std::exchange(body, {});
+    }
+
     /// The first header whose name matches ignoring ASCII case, or an empty view. Borrows from this response.
     [[nodiscard]] std::string_view header(std::string_view name) const noexcept
     {
         return headers.get(name);
     }
 };
+
+/// A handler exception on the request worker. The method and target borrow storage for the callback only.
+struct handler_failure
+{
+    std::exception_ptr error;
+    std::string_view method;
+    std::string_view target;
+    bool response_started = false;
+};
+
+/// Return a replacement before the final response starts. Returning nothing or throwing retains the default.
+/// Disconnects and cancellation are not reported. Once started, the return value is ignored.
+using handler_error_callback = std::function<std::optional<response>(const handler_failure&)>;
 
 /// Receives an informational response head before the final response.
 using response_head_handler = std::function<task<void>(const response&)>;

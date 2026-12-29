@@ -13,7 +13,7 @@ and HTTP/3 servers.
 | `<pace/http.hpp>` (content in `<pace/http/router.hpp>`) | always included |
 
 `<pace/http1.hpp>` includes it too. Routes accept literal paths, named segments and terminal wildcards. RE2 is optional.
-The router leaves escapes intact and does not implement middleware or automatic `OPTIONS` replies. The header also declares
+The router preserves escapes. Automatic `OPTIONS` replies are opt-in. The header also declares
 implementation support for `handler`, `make_handler`, `router` and the servers in `pace::http::detail`; those
 names are not part of the API.
 
@@ -32,7 +32,7 @@ pace::http::router make_routes()
         [](pace::http::request request) -> pace::task<pace::http::response>
         { co_return pace::http::response{.body = std::move(request.body)}; }
     );
-    routes.add("DELETE", "/items", [](pace::http::request) { return pace::http::response{.status = 204}; });
+    routes.del("/items", [](pace::http::request) { return pace::http::response{.status = 204}; });
     return routes;
 }
 
@@ -50,26 +50,45 @@ pace::task<void> serve(pace::tcp::listener& listener)
 struct router_options
 {
     bool dynamic = false;
+    bool automatic_options = false;
 };
 
 class router
 {
 public:
     router() = default;
+    router& use(middleware steps);
     explicit router(router_options options);
+    router& not_found(handler handle);
+    router& method_not_allowed(handler handle);
     router snapshot() const;
     void publish(router replacement);
     void update(const std::function<void(router&)>& edit);
     bool remove(std::string_view method, std::string_view path);
+    bool remove_any(std::string_view path);
     bool unmount(std::string_view prefix);
     bool remove_host(std::string_view pattern);
     router& host(std::string_view pattern, router routes);
     template <class Function>
     router& add(std::string method, std::string path, Function&& function);
     template <class Function>
+    router& route(std::string method, std::string path, Function&& function);
+    template <class Function>
     router& get(std::string path, Function&& function);
     template <class Function>
     router& post(std::string path, Function&& function);
+    template <class Function>
+    router& put(std::string path, Function&& function);
+    template <class Function>
+    router& patch(std::string path, Function&& function);
+    template <class Function>
+    router& del(std::string path, Function&& function);
+    template <class Function>
+    router& head(std::string path, Function&& function);
+    template <class Function>
+    router& options(std::string path, Function&& function);
+    template <class Function>
+    router& any(std::string path, Function&& function);
     template <class Function>
     router& mount(std::string prefix, Function&& function);
 
@@ -85,8 +104,12 @@ that calls the router is a buffered handler instead. A default-constructed route
 |:--|:--|
 | `host(pattern, routes)` | Registers the route table `routes` for an exact authority or a wildcard such as `*.example.com`, with an optional port; see [virtual hosts](#virtual-hosts). Returns `*this` |
 | `add(method, path, function)` | Registers `function` for a method and a literal or [patterned path](#reserved-characters). Returns `*this` |
+| `route(method, path, function)` | Alias for `add(method, path, function)` |
 | `get(path, function)` | `add("GET", path, function)` |
 | `post(path, function)` | `add("POST", path, function)` |
+| `put(path, function)`, `patch(path, function)`, `del(path, function)` | Register `PUT`, `PATCH` or `DELETE` |
+| `head(path, function)`, `options(path, function)` | Register explicit `HEAD` or `OPTIONS` |
+| `any(path, function)` | Handle all remaining methods on this path, including extension methods |
 | `mount(prefix, function)` | Registers `function` for every method and for every path under `prefix` |
 | `operator()(request)` | Dispatches one request and returns the selected handler's task |
 
@@ -120,8 +143,8 @@ For example, `R"(/files/(?P<name>.+))"` captures `a/b` in `/files/a/b`. The rout
 expression at registration and tries full path matches in registration order using RE2's byte mode.
 Invalid expressions throw `std::invalid_argument`. Ordinary routes never interpret a dot as a regex operator.
 
-**Inline constraints.** With RE2 enabled, `get`, `post` and general method registration on routers,
-apps and sites accept `{name:regex}`. For example, `/users/{id:[0-9]{2,4}}/avatar` binds two to four
+**Inline constraints.** With RE2 enabled, all method shortcuts, `any` and general method registration
+on routers, apps and sites accept `{name:regex}`. For example, `/users/{id:[0-9]{2,4}}/avatar` binds two to four
 digits to `id`. In `/v{ver:[0-9]+}/file-{name:[^/]+}.json`, the path `/v2/file-abc.json` binds
 `ver` to `2` and `name` to `abc`.
 
@@ -160,25 +183,41 @@ retains the rule. Explicit RE2 group names and offsets belong to the individual 
 the target unchanged. Methods and paths compare case-sensitively and byte for byte; percent escapes are not
 decoded, so `/%68ello` does not match `/hello`. For a request:
 
-1. Choose the path first. Literal paths win, followed by named segments, terminal wildcards
-   and finally routes with inline constraints or explicit regexes. Run the handler for the requested method on that path.
-   A catch-all `/*` shadows regex routes. Use `mount("/", fn)` to fall back after RE2.
-2. A `HEAD` request with no `HEAD` route on that path runs the path's `GET` route. The handler sees method
-   `HEAD`; the protocol writes the response headers and drops the body.
-3. If no route matches the path, the mount with the longest matching prefix runs. A prefix matches whole path
-   segments: `/api` matches `/api` and `/api/x`, not `/apix`. Prefix `/` matches every path. The mounted handler
-   receives the full, unstripped target.
-4. If no route and no mount matches, the reply is 404 with body `Not Found\n`.
-5. If routes exist for the path but none for this method, the reply is 405 with body `Method Not Allowed\n` and
-   an `Allow` field listing the path's methods in registration order, with `HEAD` added after `GET` when there
-   is no explicit `HEAD` route.
+1. Choose the path first. Literal paths win, followed by named segments, terminal wildcards and finally
+   inline constraints or explicit regexes. A catch-all `/*` shadows regex routes. Use `mount("/", fn)` to
+   fall back after RE2. Once a path matches, the router never tries a less specific path or mount.
+2. Run the explicit method handler if present. A `HEAD` request without a `HEAD` handler falls back to
+   `GET` on this path. The handler sees `HEAD` and the protocol omits the response body.
+3. Otherwise run `any` on the selected path, regardless of registration order. This also handles `OPTIONS`.
+   A second `any` for the same path shape throws. `route("*", path, fn)` registers the literal method `*`.
+4. If no handler applies and `automatic_options` is enabled, an `OPTIONS` request receives an empty 204
+   with `Allow`. Other unsupported methods receive 405 with `Allow` and default body `Method Not Allowed\n`.
+5. Only when no path matches, try the mount with the longest matching prefix. Prefixes match whole segments.
+   `/api` matches `/api` and `/api/x`. The root prefix `/` matches every path. Mounts receive the full target.
+   With no matching mount, the default response is 404 with body `Not Found\n`.
 
-A matching path with the wrong method produces 405 without trying a less specific route or mount.
+`Allow` lists explicit methods in registration order. It inserts an implicit `HEAD` immediately after `GET`
+and appends an implicit `OPTIONS` when enabled. Explicit `HEAD` and `OPTIONS` keep their original positions
+and appear only once. Automatic replies apply to a matched path only. They do not handle server-wide
+`OPTIONS *` or add CORS headers. Register `options` for a custom reply or preflight policy.
 
 **Static copies.** In the default mode, copies share one table. The first registration on a copy gives that
 copy its own table, so routes added to a copy never change the original. The callables themselves stay shared
 between the copies. Servers copy their handler for every connection; sharing the table keeps that copy free of
 allocation.
+
+### Custom 404 and 405 responses
+
+Pass a buffered handler returning a response or an asynchronous task to `not_found` or `method_not_allowed`.
+The router sets the status and sets or replaces `Allow` on a 405. No catch-all route is needed.
+Pass `{}` to restore either default. Dynamic updates publish these handlers with the table.
+In-flight requests keep their original snapshot.
+
+```cpp
+pace::http::router routes;
+routes.not_found([] { return pace::http::json(R"({"error":"missing"})"); })
+      .method_not_allowed([] { return pace::http::json(R"({"error":"method"})"); });
+```
 
 ## Functions
 
@@ -219,20 +258,75 @@ A service with a `const` member `as_handler()` that returns `http::handler`, suc
 [`gateway::reverse_proxy`](../gateway/README.md#reverse_proxy), is adapted by calling that member, so mounting it
 keeps its streaming and tunnel paths.
 
-A callable that wraps another handler, for logging or authentication say, is itself a buffered callable: the
-requests and responses through it are buffered even if the wrapped handler streams. Register the streaming handler
-on the router directly to keep it streaming.
+An ordinary callable that invokes another handler buffers the exchange. Use `wrap` to decorate one
+handler or `router::use` to decorate all matches without buffering a stream.
+
+### `middleware`, `wrap` and `router::use`
+
+```cpp
+struct middleware
+{
+    std::function<task<std::optional<response>>(request&)> before{};
+    std::function<void(unsigned, header_map&)> head{};
+};
+
+[[nodiscard]] handler wrap(handler inner, middleware steps);
+router& router::use(middleware steps);
+```
+
+```cpp
+namespace h = pace::http;
+h::middleware policy;
+policy.before = [](h::request& req) -> pace::task<std::optional<h::response>> {
+    if (req.header("X-Request-ID").empty()) {
+        co_return h::text("Missing request ID", 400);
+    }
+    co_return std::nullopt;
+};
+policy.head = [](unsigned, h::header_map& fields) {
+    fields.set("Cache-Control", "no-store");
+};
+h::router routes;
+routes.use(std::move(policy)).get("/items", [] { return h::text("ok"); });
+```
+
+`use` covers existing and future exact, parameter, wildcard, regex, virtual-host and mount matches.
+The first registration is outermost. Each `before` runs in registration order, after its router selects
+the route and binds captures. For a streaming route it runs before the handler reads the body. For a
+buffered route the server has already collected the body. Edit application fields in the request to pass
+data to the handler. Changing the method, target or CONNECT protocol throws `std::invalid_argument`.
+Returning a response skips later steps and the handler. Only entered steps, including the one that
+returned the response, run `head`, in reverse order.
+
+`head` edits the final fields, including a 101 or a successful extended CONNECT. Informational replies
+and a raw takeover without a response have no final head to edit. Framing, hop-by-hop and negotiated
+upgrade fields stay under protocol control. A failed edit cannot send the invalid head. The server can
+still produce an error response before commitment.
+
+A mounted router applies its own chain only to its matches, inside the parent's mount chain. An unmatched
+request, including a custom 404 or 405 or automatic 204, skips that router's chain. Wrapping a whole handler explicitly
+also covers its ordinary error responses. Register hooks on the router to access route captures in
+`before`. Route copies and dynamic publication keep the selected chain through suspension. Workers share
+the callbacks, so synchronize shared application state.
+
+A wrapped `gateway::reverse_proxy` keeps its native streaming and direct HTTP/1 paths. Proxy header edits
+run first, then middleware head edits, including before bounded relay. The existing direct-path conditions
+still apply. A chain with no callbacks does nothing. A router without middleware adds no dispatch step.
 
 ## Errors
 
 | Situation | Result |
 |:--|:--|
-| Invalid method, path or prefix (including invalid [parameter syntax](#reserved-characters)), duplicate route or duplicate mount | `add`/`get`/`post`/`mount` throw `std::invalid_argument`; the router is unchanged |
+| Invalid method, path or prefix (including invalid [parameter syntax](#reserved-characters)), duplicate route or duplicate mount | Registration throws `std::invalid_argument` and leaves the router unchanged |
 | Callable with the wrong return type | Compile error |
 | Exception from the selected handler | Propagates out of the returned task. A server answers 500 if no response head has been sent |
-| No match | 404 or 405 response, not an exception |
+| No matching handler | 404, 405 or an automatic 204 for `OPTIONS` |
 
 ## `router_options`
+
+Set `{.automatic_options = true}` on `http::router`, [`http::app`](app.md#app) or
+[`http1::app`](../http1/app.md#app) to enable automatic replies in either routing mode. Explicit `options`
+and `any` handlers take precedence. Generated 204 replies skip `method_not_allowed`.
 
 A default `http::router` is static. Since 1.3.4, construct it with `{.dynamic = true}` to edit routes during service.
 Pass either mode directly to a server or use `router::mount` or the app's `mount_routes`.
@@ -260,17 +354,19 @@ void refresh_items(pace::http::router& routes)
 }
 ```
 
-- Dynamic copies share updates. Each successful change through `get`, `post`, `add`, `mount`, `host` or the
-  corresponding removal operation publishes immediately. Use a single `update` to import many routes or
+- Dynamic copies share updates. Each successful route, mount or host registration or removal publishes
+  immediately, including `any` and `remove_any`. Use a single `update` to import many routes or
   replace an existing path without repeated table copies or intermediate states.
 - `update(edit)` synchronously edits a private static copy and commits the batch on success.
   An exception propagates and leaves the previous table in place. Do not retain the callback's reference.
   Dynamic writers are serialized. Recursive writes to the same dynamic router throw `std::logic_error`.
   Rollback covers only the table. Handlers and their captured state may still be shared.
 - `snapshot()` returns a static copy of this table. Mounted dynamic children continue to receive updates.
-  `publish(router)` replaces the entire table with a snapshot of its argument, keeping the destination mode.
+  `publish(router)` replaces the entire table with a snapshot of its argument, keeping the destination
+  routing mode and `automatic_options` setting.
   This can overwrite intervening changes. Use `update` for concurrent incremental edits.
 - `router::remove(method, path)` removes an explicit method by path shape. `:id` and `{name}` are equivalent.
+  `remove_any(path)` removes only the fallback for that shape. `remove("*", path)` removes the literal method.
   Removing an implicit HEAD leaves GET intact. Use `remove_regex(method, pattern)` or
   `remove_regex(method, prefix, pattern, suffix)` for explicit RE2 routes. Use `unmount(prefix)` for a mount
   and `remove_host(pattern)` for a virtual host. These operations return whether they removed an entry.
@@ -301,7 +397,7 @@ value holds its own copy. Destroying the original is safe. Later edits reach thi
 | Regex lookup | Filter by fixed prefix and test candidates. Expressions without a fixed prefix may require a full scan |
 | Mount lookup | Linear scan of the mounts, only when no route matches the path |
 | Default response for an empty router | 404 `Not Found\n` |
-| Default methods of `get` / `post` | `GET` / `POST` |
+| Automatic `OPTIONS` replies | Disabled |
 
 ## Virtual hosts
 
@@ -334,7 +430,7 @@ default table. Extended CONNECT follows ordinary authority routing, including th
 ## Reading and writing a body incrementally
 
 Register a callable with signature `task<void>(request, body_reader&, body_writer&)` through the same
-`add`, `get`, `post` and `mount` methods, or pass the callable itself (or the router) to the server. The
+`add`, `route`, method shortcuts, `any` and `mount` methods, or pass the callable itself (or the router) to the server. The
 handler starts after the request head arrives. The adapter keeps the callable and request head alive through
 completion, including when the callable takes `const request&` or `request&&`. The head has an empty body.
 

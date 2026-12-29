@@ -88,6 +88,11 @@ public:
     void clear() noexcept;
     void reserve(std::size_t capacity);
     void push_back(header_field field);
+    void append(std::string name, std::string value);
+    void set(std::string name, std::string value);
+    std::size_t remove(std::string_view name) noexcept;
+    [[nodiscard]] bool contains(std::string_view name) const noexcept;
+    [[nodiscard]] auto get_all(std::string_view name) const noexcept;
     template <class Predicate>
     void erase_if(Predicate predicate);
 
@@ -97,12 +102,17 @@ public:
 };
 ```
 
-Headers and trailers preserve insertion order in one contiguous range and store the first field inline. Append
-fields with `push_back({name, value})` and remove them with `erase_if(predicate)`. `find(name)` returns a pointer
-to the first field whose name equals `name` ignoring ASCII case, or `end()` on a miss; the `header_names`
-constants, such as `header_names::set_cookie`, are already folded to lowercase and compare faster. `get(name)`
-borrows the first value, or returns an empty view for a missing field. Iterate the map to read every occurrence of
-a repeated field. `operator[]`, `front()` and `back()` do not check their bounds.
+Headers and trailers keep insertion order in contiguous storage with the first field inline.
+Field names compare without ASCII case. `find(name)` returns a pointer to the first match or `end()`.
+The `header_names` constants such as `header_names::set_cookie` are already folded for faster comparisons.
+`get(name)` borrows the first value. Use `contains(name)` to distinguish an empty value from a missing field.
+`get_all(name)` borrows all matching values in order without joining them. The range and its values borrow the
+map until it changes or is destroyed. `operator[]`, `front()` and `back()` do not check bounds.
+
+Use `append(name, value)` for each separate field such as `Set-Cookie`, or `push_back(field)` to specify
+`never_index`. `set(name, value)` replaces all matches at the first matching position with the supplied spelling,
+keeping `never_index` if any match had it. It appends on a miss. `remove(name)` returns the number removed.
+Use `erase_if(predicate)` for other conditions.
 
 ### `connection_info`
 
@@ -174,6 +184,8 @@ struct request
     std::string target_scheme{};
     std::string target_authority{};
 
+    [[nodiscard]] std::string_view path() const noexcept;
+    [[nodiscard]] std::string_view query() const noexcept;
     [[nodiscard]] std::string_view header(std::string_view name) const noexcept;
 };
 ```
@@ -205,6 +217,10 @@ neither path nor query (`OPTIONS http://example.com:8001 HTTP/1.1`) asks about t
 server answers 400 to an absolute URI with userinfo (`user@`), an IPv6 zone identifier (`[fe80::1%25eth0]`), a
 fragment, or a scheme other than `http` and `https`, and to the asterisk form with a method other than `OPTIONS`.
 
+`path()` and `query()` borrow the bytes before and after the first `?` in `target`. A missing query
+gives an empty view. Routing and forwarding preserve escapes, so `%2F` in a `path_param()` stays in one segment.
+Use `percent_decode()` explicitly for a captured value, or `parse_query(req.query())` for the query.
+
 `header(name)` returns the value of the first field in `headers` whose name equals `name` ignoring ASCII case,
 or an empty view when there is none, so a missing field and an empty one look the same. The view points into
 the request; copy it before the request changes or is destroyed. Trailers are not searched.
@@ -224,6 +240,10 @@ struct response
     bool chunked = false;
     std::optional<std::uint64_t> representation_length{};
     bool handoff = false;
+    std::shared_ptr<const std::string> shared_body{};
+
+    [[nodiscard]] std::string_view body_view() const noexcept;
+    [[nodiscard]] std::string take_body();
 
     [[nodiscard]] std::string_view header(std::string_view name) const noexcept;
 };
@@ -241,6 +261,12 @@ struct response
 | `chunked` | HTTP/1 only: send the body with chunked transfer coding; on a received response, whether it arrived chunked |
 | `representation_length` | For a reply to `HEAD` or a 304 response: the `Content-Length` of the selected representation to announce while `body` is empty. Used by the reverse proxy; ignored for responses that carry a body |
 | `handoff` | HTTP/3 only, under [`http3::serve_until_handoff`](../http3/README.md#application-streams-after-one-request): on a 2xx response from a buffered handler, switch the connection to the application protocol once the response has been acknowledged. Ignored on other statuses, by the other servers and on a received response |
+| `shared_body` | Optional immutable content for a buffered server response. A nonempty `body` takes precedence. Clients receive content in `body` |
+| `body_view()` | View of the outgoing bytes, borrowing storage from the response |
+| `take_body()` | Returns mutable content and clears both fields. Moves an owned string and copies shared bytes |
+
+Keep shared bytes immutable. HTTP/1, HTTP/2 and HTTP/3 retain the storage until the transport has finished using it.
+Streaming handlers pass only metadata to `writer.start()` and send the body with `writer.write()`.
 
 `header(name)` behaves as on `request`.
 
@@ -256,6 +282,29 @@ responses that open a tunnel (101, CONNECT 2xx) and informational responses carr
 
 Fields marked "HTTP/1 only" are ignored by HTTP/2 and HTTP/3, which have no connection-level framing per message.
 The rules each protocol applies when it writes and reads these fields are on its own page.
+
+### `handler_failure` and `handler_error_callback`
+
+```cpp
+struct handler_failure
+{
+    std::exception_ptr error;
+    std::string_view method;
+    std::string_view target;
+    bool response_started = false;
+};
+using handler_error_callback = std::function<std::optional<response>(const handler_failure&)>;
+```
+
+Set `server_options::on_error` for HTTP/1, HTTP/2 or HTTP/3, or set `app::on_error` once.
+The worker calls it synchronously once if a buffered or streaming handler throws. The original method and
+target are saved only with a callback installed. Both views expire on return. Keep `error` for later
+diagnostics if needed. Disconnects and cancellation do not trigger this callback.
+
+Return a replacement before the final response starts. Returning `std::nullopt` or throwing preserves the
+built-in error handling, which does not expose the exception text. Once the protocol takes the final head,
+`response_started` is true and the return value is ignored. HTTP/1 closes the connection.
+HTTP/2 and HTTP/3 reset the affected stream.
 
 ### `response_head_handler` and `streamed_response_handler`
 
@@ -627,6 +676,42 @@ inline response json(std::string body, unsigned status = 200);
 Return a `response` that owns `body`, with the given status and a content type of `text/plain; charset=utf-8`,
 `text/html; charset=utf-8` or `application/json`. They do not escape, serialize or validate anything: `json`
 takes text that is already JSON. Every other field keeps its default and can be changed on the result.
+
+### URLs, queries and cookies
+
+`<pace/http/url.hpp>` is included by `<pace/http.hpp>`.
+
+```cpp
+std::string percent_encode(std::string_view text);
+std::optional<std::string> percent_decode(std::string_view text);
+std::optional<query_params> parse_query(std::string_view text, std::size_t max_fields = 1000);
+std::optional<std::string_view> cookie(const header_map& headers, std::string_view name) noexcept;
+std::string to_string(const set_cookie& value);
+std::optional<url> url::parse(std::string_view text);
+```
+
+`percent_encode` preserves ASCII letters, digits and `-._~`. It encodes other bytes as `%HH`.
+`percent_decode` leaves `+` intact and returns `std::nullopt` for a malformed escape.
+
+`parse_query` accepts a query without `?` or an `application/x-www-form-urlencoded` body. It splits at
+`&` and the first `=` before decoding, treating `+` as a space. It skips empty fields, accepts a name
+without `=` as an empty value, and returns `std::nullopt` for malformed escapes or excess fields.
+`query_params` owns the pairs in order, including duplicates. It supports iteration, `size()`, `empty()`
+and unchecked indexing. `get(name)` borrows the first case-sensitive match or returns `std::nullopt`.
+
+`cookie` looks across all `Cookie` fields for the first case-sensitive name. It borrows the value without
+surrounding quotes or decoding. Missing or malformed matches return `std::nullopt`.
+Use `headers.append("Set-Cookie", to_string(value))` for each `set_cookie`. Supply a token `name`,
+a `value` of visible ASCII excluding double quotes, comma, semicolon and backslash, an optional `path`
+in the same alphabet beginning with `/`, and an optional host `domain`. Empty path and domain are omitted.
+`max_age` is optional in seconds, with negative ages clamped to zero. Flags `secure` and `http_only`
+default to false. Optional `same_site` takes `cookie_same_site::strict`, `lax` or `none`. Invalid fields
+and `none` without `secure` throw `std::invalid_argument`.
+
+`url::parse` accepts absolute HTTP, HTTPS, WS and WSS URLs without userinfo or DNS resolution.
+It owns the lowercase `scheme`, original `authority`, unbracketed `host`, effective `port` (default 80 or
+443), and raw `target` including any query and a leading `/`. HTTP fragments are omitted. WebSocket fragments
+and invalid URLs return `std::nullopt`. The HTTP client still accepts only HTTP and HTTPS.
 
 ### `basic_credentials`, `parse_basic_authorization`, `basic_authorization`
 

@@ -1,4 +1,4 @@
-<!-- source-hash: 8c10ecd6ad41 -->
+<!-- source-hash: 50ba9ca8e226 -->
 # HTTP 路由
 
 [English](router.md) · [HTTP](README.zh.md)
@@ -11,7 +11,7 @@
 |:--|:--|
 | `<pace/http.hpp>`（内容在 `<pace/http/router.hpp>`） | 始终包含 |
 
-`<pace/http1.hpp>` 也包含它。路由支持字面路径、命名参数和末尾通配符，还可选用 RE2。路由器保留原始转义，不提供中间件或自动应答 `OPTIONS`。该头文件还在 `pace::http::detail` 中声明了 `handler`、`make_handler`、`router` 和各服务器所需的实现辅助，这些名字不属于 API。
+`<pace/http1.hpp>` 也包含它。路由支持字面路径、命名参数和末尾通配符，还可选用 RE2。路由器保留原始转义，默认关闭自动 `OPTIONS` 应答。该头文件还在 `pace::http::detail` 中声明了 `handler`、`make_handler`、`router` 和各服务器所需的实现辅助，这些名字不属于 API。
 
 ## 概要
 
@@ -28,7 +28,7 @@ pace::http::router make_routes()
         [](pace::http::request request) -> pace::task<pace::http::response>
         { co_return pace::http::response{.body = std::move(request.body)}; }
     );
-    routes.add("DELETE", "/items", [](pace::http::request) { return pace::http::response{.status = 204}; });
+    routes.del("/items", [](pace::http::request) { return pace::http::response{.status = 204}; });
     return routes;
 }
 
@@ -46,26 +46,45 @@ pace::task<void> serve(pace::tcp::listener& listener)
 struct router_options
 {
     bool dynamic = false;
+    bool automatic_options = false;
 };
 
 class router
 {
 public:
     router() = default;
+    router& use(middleware steps);
     explicit router(router_options options);
+    router& not_found(handler handle);
+    router& method_not_allowed(handler handle);
     router snapshot() const;
     void publish(router replacement);
     void update(const std::function<void(router&)>& edit);
     bool remove(std::string_view method, std::string_view path);
+    bool remove_any(std::string_view path);
     bool unmount(std::string_view prefix);
     bool remove_host(std::string_view pattern);
     router& host(std::string_view pattern, router routes);
     template <class Function>
     router& add(std::string method, std::string path, Function&& function);
     template <class Function>
+    router& route(std::string method, std::string path, Function&& function);
+    template <class Function>
     router& get(std::string path, Function&& function);
     template <class Function>
     router& post(std::string path, Function&& function);
+    template <class Function>
+    router& put(std::string path, Function&& function);
+    template <class Function>
+    router& patch(std::string path, Function&& function);
+    template <class Function>
+    router& del(std::string path, Function&& function);
+    template <class Function>
+    router& head(std::string path, Function&& function);
+    template <class Function>
+    router& options(std::string path, Function&& function);
+    template <class Function>
+    router& any(std::string path, Function&& function);
     template <class Function>
     router& mount(std::string prefix, Function&& function);
 
@@ -79,8 +98,12 @@ public:
 |:--|:--|
 | `host(pattern, routes)` | 为精确的 authority 或 `*.example.com` 这样的通配模式（可带端口）注册路由表 `routes`，见[虚拟主机](#虚拟主机)。返回 `*this` |
 | `add(method, path, function)` | 为方法和字面路径或[模式路径](#reserved-characters)注册 `function`。返回 `*this` |
+| `route(method, path, function)` | `add(method, path, function)` 的别名 |
 | `get(path, function)` | `add("GET", path, function)` |
 | `post(path, function)` | `add("POST", path, function)` |
+| `put(path, function)`、`patch(path, function)`、`del(path, function)` | 注册 `PUT`、`PATCH` 或 `DELETE` |
+| `head(path, function)`、`options(path, function)` | 显式注册 `HEAD` 或 `OPTIONS` |
+| `any(path, function)` | 处理该路径的其余所有方法，包括扩展方法 |
 | `mount(prefix, function)` | 为 `prefix` 之下的所有路径、所有方法注册 `function` |
 | `operator()(request)` | 分派一个请求，返回所选处理器的 task |
 
@@ -95,7 +118,7 @@ public:
 
 **可选 RE2。** 源码构建时执行 `xmake f --http_regex=y` 可启用 `PACE_HAS_HTTP_REGEX`，默认无需正则库。路由器提供 `router.add_regex(method, pattern, fn)` 和 `router.get_regex(pattern, fn)`，app 和 site 提供 `route_regex` 和 `get_regex`。例如 `R"(/files/(?P<name>.+))"` 可以从 `/files/a/b` 捕获 `a/b`。正则在注册时编译，按注册顺序使用 RE2 字节模式匹配整条路径，非法表达式抛出 `std::invalid_argument`。普通路由中的点始终按字面匹配。
 
-**内嵌正则。** 启用 RE2 后，router、app 和 site 的 `get`、`post` 以及指定方法的注册接口都可使用 `{name:regex}`。
+**内嵌正则。** 启用 RE2 后，router、app 和 site 的所有方法快捷接口、`any` 以及指定方法的注册接口都可使用 `{name:regex}`。
 例如 `/users/{id:[0-9]{2,4}}/avatar` 将两到四位数字绑定到 `id`。对 `/v{ver:[0-9]+}/file-{name:[^/]+}.json`，请求 `/v2/file-abc.json` 得到 `ver` 为 `2`，`name` 为 `abc`。
 
 每个约束只完整匹配单个路径段内的非空内容。每段最多一个约束，两侧可加字面前后缀。不同段可以混用约束、普通参数和末尾通配符。捕获按路由参数顺序编号，约束内部的括号不占编号。若需跨斜杠匹配或单独读取正则分组，请用 `get_regex`。
@@ -113,15 +136,34 @@ public:
 
 **匹配。** 匹配时忽略请求目标中的查询串（从第一个 `?` 开始），但处理器收到的目标保持原样。方法和路径逐字节、区分大小写地比较；百分号转义不会被解码，因此 `/%68ello` 不匹配 `/hello`。对于一个请求：
 
-1. 先选路径，优先级依次为字面路径、参数路径、末尾通配路径、正则路由（含内嵌约束）。选定路径后运行对应方法的处理器。`/*` 会遮住所有正则路由。如需在正则也未命中后兜底，请用 `mount("/", fn)`。
-2. 对 `HEAD` 请求，如果该路径没有 `HEAD` 路由，就运行该路径的 `GET` 路由。处理器看到的方法是 `HEAD`；协议层写出响应头并丢弃正文。
-3. 如果没有路由匹配请求路径，就运行前缀匹配最长的挂载。前缀按完整路径段匹配：`/api` 匹配 `/api` 和 `/api/x`，不匹配 `/apix`。前缀 `/` 匹配所有路径。挂载的处理器收到完整的、未裁剪的目标。
-4. 如果既没有路由也没有挂载匹配，应答 404，正文为 `Not Found\n`。
-5. 如果该路径有路由但没有这个方法的，应答 405，正文为 `Method Not Allowed\n`，并带 `Allow` 字段，按注册顺序列出该路径的方法；没有显式 `HEAD` 路由时，在 `GET` 之后补上 `HEAD`。
+1. 先选路径，优先级依次为字面路径、参数路径、末尾通配路径、正则路由（含内嵌约束）。`/*` 会遮住所有正则路由。
+   如需在正则也未命中后兜底，请用 `mount("/", fn)`。一旦选定路径，就不会继续尝试其他路径或挂载。
+2. 优先运行该路径上显式注册的对应方法。对 `HEAD` 请求，如果没有 `HEAD` 处理器，就运行该路径的 `GET` 处理器。
+   处理器看到的方法仍为 `HEAD`，协议层省略响应正文。
+3. 其次运行该路径的 `any`，与注册顺序无关。这也适用于 `OPTIONS`。对同一路径形状重复注册 `any` 会抛出异常。
+   `route("*", path, fn)` 注册的是字面方法 `*`。
+4. 仍无处理器且已启用 `automatic_options` 时，`OPTIONS` 请求得到带 `Allow` 的 204 空响应。
+   其余不支持的方法得到带 `Allow` 的 405 响应，默认正文为 `Method Not Allowed\n`。
+5. 仅在没有路径命中时才尝试前缀匹配最长的挂载。前缀按完整路径段匹配。`/api` 匹配 `/api` 和 `/api/x`。
+   前缀 `/` 匹配所有路径。挂载的处理器收到完整目标。没有挂载匹配时默认应答 404，正文为 `Not Found\n`。
 
-路径匹配但方法不匹配时直接返回 405，不会继续尝试其他路径或挂载。
+`Allow` 按注册顺序列出显式方法。在 `GET` 之后补上隐式的 `HEAD`，启用自动应答时在末尾补上隐式的 `OPTIONS`。
+显式注册的 `HEAD` 和 `OPTIONS` 保留注册时的位置，只列出一次。自动应答仅用于已匹配的路径，不处理服务器级
+`OPTIONS *`，也不添加 CORS 头。需要自定义响应或预检策略时请注册 `options`。
 
 **静态副本。** 默认模式下，副本共享同一张路由表。在副本上第一次注册时，该副本会得到自己的表，所以在副本上添加的路由不会改变原路由器。可调用对象本身仍在副本之间共享。服务器会为每个连接复制一次处理器，共享路由表使这次复制无需分配内存。
+
+### 自定义 404 和 405
+
+`not_found` 和 `method_not_allowed` 接收普通的缓冲处理函数，可以返回响应，也可以返回异步任务。
+路由器负责设置状态码，并为 405 生成或替换 `Allow`，因此无需额外注册通配路径。
+传入 `{}` 可恢复对应默认响应。动态路由更新会将错误处理函数与路由表一起发布，在途请求继续使用原快照。
+
+```cpp
+pace::http::router routes;
+routes.not_found([] { return pace::http::json(R"({"error":"missing"})"); })
+      .method_not_allowed([] { return pace::http::json(R"({"error":"method"})"); });
+```
 
 ## 函数
 
@@ -147,18 +189,59 @@ template <class Function>
 
 带有 `const` 成员 `as_handler()` 且该成员返回 `http::handler` 的服务（例如 [`gateway::reverse_proxy`](../gateway/README.zh.md#reverse_proxy)）通过调用该成员完成适配，因此挂载后仍保留它的流式与隧道路径。
 
-包装另一个处理器的可调用对象（例如用于日志或认证）本身是缓冲式可调用对象：即使被包装的处理器是流式的，经过它的请求和响应也会被缓冲。要保持流式，请把流式处理器直接注册到路由器上。
+普通可调用对象在内部调用另一个处理器时会缓冲整次交换。用 `wrap` 包装单个处理器或用 `router::use` 为全部匹配项注册中间件，可以保留流式处理。
+
+### `middleware`、`wrap` 和 `router::use`
+
+```cpp
+struct middleware
+{
+    std::function<task<std::optional<response>>(request&)> before{};
+    std::function<void(unsigned, header_map&)> head{};
+};
+
+[[nodiscard]] handler wrap(handler inner, middleware steps);
+router& router::use(middleware steps);
+```
+
+```cpp
+namespace h = pace::http;
+h::middleware policy;
+policy.before = [](h::request& req) -> pace::task<std::optional<h::response>> {
+    if (req.header("X-Request-ID").empty()) {
+        co_return h::text("Missing request ID", 400);
+    }
+    co_return std::nullopt;
+};
+policy.head = [](unsigned, h::header_map& fields) {
+    fields.set("Cache-Control", "no-store");
+};
+h::router routes;
+routes.use(std::move(policy)).get("/items", [] { return h::text("ok"); });
+```
+
+`use` 适用于已注册和后续新增的精确、参数、通配、正则、虚拟主机和挂载匹配。先注册的中间件位于外层。路由器选定路由并绑定参数后，按注册顺序执行 `before`。流式处理器此时尚未读取正文，缓冲式处理器的正文已经收齐。可以在请求中修改业务字段，把数据传给处理器。更改方法、目标或 CONNECT 协议会抛出 `std::invalid_argument`。返回响应会跳过后续步骤和处理器。已经进入的步骤（包括提前返回的那一步）按相反顺序执行 `head`。
+
+`head` 修改最终响应字段，包含 101 和成功的扩展 CONNECT。临时响应以及不发送响应头的原始连接接管不执行此回调。协议负责报文定界、逐跳字段和升级协商字段。编辑失败时不会发出无效响应头，服务器可在提交前返回错误响应。
+
+子路由器只对自身匹配项应用中间件，位于父路由器挂载链的内层。未匹配的请求（包括自定义 404、405 和自动应答的 204）跳过对应路由器的中间件。显式包装整个处理器会覆盖该处理器正常返回的错误响应。若要在 `before` 读取路径参数，请在路由器上注册中间件。复制和动态发布路由后，挂起中的请求仍使用选定的中间件链。多个 worker 共享回调，应用需同步共享状态。
+
+包装 `gateway::reverse_proxy` 会保留其原生流式与 HTTP/1 直连路径。先执行代理的字段回调，再执行中间件的响应头回调，有界转发也遵循此顺序。原有的直连条件仍然适用。空回调不会改变行为。未启用中间件的路由器不增加分发步骤。
 
 ## 错误
 
 | 情况 | 结果 |
 |:--|:--|
-| 方法、路径或前缀无效（包括无效的[参数语法](#reserved-characters)），路由或挂载重复 | `add`/`get`/`post`/`mount` 抛出 `std::invalid_argument`；路由器保持不变 |
+| 方法、路径或前缀无效（包括无效的[参数语法](#reserved-characters)），路由或挂载重复 | 注册时抛出 `std::invalid_argument`，路由器保持不变 |
 | 可调用对象的返回类型不对 | 编译错误 |
 | 所选处理器抛出异常 | 从返回的 task 中传播出去。尚未发送响应头时，服务器应答 500 |
-| 没有匹配 | 404 或 405 响应，而不是异常 |
+| 没有匹配的处理器 | 404、405 或 `OPTIONS` 的自动 204 应答 |
 
 ## `router_options`
+
+构造 `http::router`、[`http::app`](app.zh.md#app) 或 [`http1::app`](../http1/app.zh.md#app) 时指定
+`{.automatic_options = true}` 即可在静态或动态模式下启用自动应答。显式 `options` 和 `any` 处理器优先。
+自动生成的 204 会跳过 `method_not_allowed`。
 
 默认的 `http::router` 使用静态路由。1.3.4 起，构造时指定 `{.dynamic = true}` 可以在服务期间增删路由。
 两种模式都可以直接传给服务器，也可以通过 `router::mount` 或应用的 `mount_routes` 挂载。
@@ -186,14 +269,15 @@ void refresh_items(pace::http::router& routes)
 }
 ```
 
-- 动态路由的副本共享更新。直接调用 `get`、`post`、`add`、`mount`、`host` 和相应的删除接口时，每次成功修改都会单独发布。
+- 动态路由的副本共享更新。每次成功注册或删除路由、挂载和虚拟主机都会单独发布，包括 `any` 和 `remove_any`。
   批量导入或替换已有路径时，建议调用一次 `update`，减少重复复制并避免暴露中间状态。
 - `update(edit)` 在静态副本上同步执行回调，正常返回时一次提交。异常会向调用方传播，原表保持不变。
   不要保存回调收到的引用。动态模式会串行处理写操作，递归修改同一个动态路由会抛出 `std::logic_error`。
   处理器捕获的共享状态由应用管理，回滚只涉及路由表。
 - `snapshot()` 返回当前表的静态副本。已挂载的动态子路由继续共享更新。
-  `publish(router)` 用传入表的快照整体替换当前表，保留接收方的模式，可能覆盖其他写入者的改动。并发增量修改使用 `update`。
+  `publish(router)` 用传入表的快照整体替换当前表，保留接收方的路由模式和 `automatic_options` 设置，可能覆盖其他写入者的改动。并发增量修改使用 `update`。
 - `router::remove(method, path)` 按显式方法和路径形状删除，`:id` 和 `{name}` 等价。删除隐式的 HEAD 不会影响 GET。
+  `remove_any(path)` 仅删除该路径形状的兜底处理器。`remove("*", path)` 删除字面方法 `*`。
   显式 RE2 路由用 `remove_regex(method, pattern)` 或 `remove_regex(method, prefix, pattern, suffix)`。
   `unmount(prefix)` 和 `remove_host(pattern)` 分别删除挂载和虚拟主机。找到并删除时返回 `true`，没有匹配项返回 `false`。
 - 动态模式下，每个 worker 在请求头选路时检查版本，仅在版本变化后刷新本地只读快照。已有 HTTP/1 连接的下一次请求和 HTTP/2、HTTP/3 的新流可见新表。
@@ -217,7 +301,7 @@ void refresh_items(pace::http::router& routes)
 | 正则查找 | 按固定前缀筛选，再检查候选路径。无固定前缀的正则可能需要全部尝试 |
 | 挂载查找 | 线性扫描挂载，仅在没有路由匹配路径时进行 |
 | 空路由器的默认响应 | 404 `Not Found\n` |
-| `get` / `post` 的方法 | `GET` / `POST` |
+| `OPTIONS` 自动应答 | 关闭 |
 
 ## 虚拟主机
 
@@ -244,7 +328,7 @@ HTTP/1 使用 `Host`，多路复用服务端使用请求头中的 authority。�
 
 ## 边读请求边写响应
 
-把签名为 `task<void>(request, body_reader&, body_writer&)` 的函数注册到同样的 `add`、`get`、`post` 或
+把签名为 `task<void>(request, body_reader&, body_writer&)` 的函数注册到同样的 `add`、`route`、方法快捷接口、`any` 或
 `mount` 方法，或者直接把该函数（或路由器）交给服务器。收到请求头后即可运行处理器。适配器会让处理器及请求头一直存活到调用完成，处理器也可接收 `const request&` 或
 `request&&`。请求头中的正文为空。
 

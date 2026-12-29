@@ -1,4 +1,4 @@
-<!-- source-hash: d7bc8e23a27d -->
+<!-- source-hash: 9e931ed1fbca -->
 # HTTP/1 应用
 
 [English](app.md) · [HTTP/1](README.zh.md)
@@ -43,12 +43,26 @@ int main()
 class app
 {
 public:
+    app() = default;
+    explicit app(http::router_options options);
     template <class Function>
     app& route(std::string method, std::string path, Function&& function);
     template <class Function>
     app& get(std::string path, Function&& function);
     template <class Function>
     app& post(std::string path, Function&& function);
+    template <class Function>
+    app& put(std::string path, Function&& function);
+    template <class Function>
+    app& patch(std::string path, Function&& function);
+    template <class Function>
+    app& del(std::string path, Function&& function);
+    template <class Function>
+    app& head(std::string path, Function&& function);
+    template <class Function>
+    app& options(std::string path, Function&& function);
+    template <class Function>
+    app& any(std::string path, Function&& function);
 
     app& mount_routes(std::string prefix, http::router routes);
     app& mount(std::string prefix, std::filesystem::path directory);
@@ -70,12 +84,15 @@ public:
 };
 ```
 
-**配置。** 所有配置成员都返回 `*this`，因此可以链式调用。
+**配置。** 注册接口都返回 `*this`，因此可以链式调用。应用默认使用静态路由，由应用处理 `OPTIONS`。
+构造时可传入 [`router_options`](../http/router.zh.md#router_options)。例如，`http1::app app({.automatic_options = true});`
+让已匹配路径上没有处理器的 `OPTIONS` 请求得到带 `Allow` 的 204 空响应。
 
 | 成员 | 作用 |
 |:--|:--|
-| `route(method, path, function)` | 即 `router::add`：一条精确路由。`function` 可以是 [`make_handler`](../http/router.zh.md#make_handler) 接受的任何对象：接收 `request` 或不接收参数、返回 `response` 或 `task<response>` 的可调用对象，或流式可调用对象 `task<void>(request, body_reader&, body_writer&)` |
-| `get(path, function)`、`post(path, function)` | `route("GET", …)`、`route("POST", …)` |
+| `route(method, path, function)` | 在字面路径或模式路径上注册 [`make_handler`](../http/router.zh.md#make_handler) 接受的缓冲或流式处理器 |
+| `get`、`post`、`put`、`patch`、`del`、`head`、`options` | 注册 `GET`、`POST`、`PUT`、`PATCH`、`DELETE`、`HEAD` 或 `OPTIONS` |
+| `any(path, function)` | 处理其余方法，优先级低于显式方法和 `HEAD` 回退到 `GET`，高于自动 `OPTIONS` |
 | `mount_routes(prefix, routes)` | 挂载静态或动态 [`router`](../http/router.zh.md#router_options)，匹配时保留完整路径 |
 | `mount(prefix, directory, options)` | 用挂载到路由器上的 [`static_files`](../gateway/README.zh.md#static_files)，为 `prefix` 之下的路径提供 `directory` 中的文件 |
 | `proxy(prefix, upstreams, options)` | 用挂载到路由器上的 [`reverse_proxy`](../gateway/README.zh.md#reverse_proxy)，把 `prefix` 之下的请求转发到一个或多个上游基础 URL |
@@ -95,7 +112,9 @@ public:
 
 所有提供服务的成员都接受 [`server_options`](server.zh.md#server_options)：接收限制、准入，以及请求头、请求和写出超时，默认值与 `serve` 相同。
 
-`serve` 和 `routes` 在被调用时对路由做快照：之后添加的路由不会进入已经启动的服务器，task 也不引用 `app`。`run` 和 `run_workers` 使用调用时的路由。
+提供服务的成员和 `routes()` 都复制路由器。task 不借用应用，静态副本保留原路由表。
+如需在线更新，请在构造应用时指定 `{.dynamic = true}`，再修改 `routes()` 返回的副本。
+在途请求继续使用选定的处理器。
 
 多于一个 worker 时，`run_workers` 以 `SO_REUSEPORT`（FreeBSD 上为 `SO_REUSEPORT_LB`）绑定每个监听器，由内核把连接分摊给它们；这在 Linux、macOS 和 FreeBSD 上可用。Windows 上只能用一个 worker。端口为 0 时，第一个监听器选取一个空闲端口，其余监听器绑定同一端口。
 

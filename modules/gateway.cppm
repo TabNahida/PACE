@@ -42,6 +42,7 @@ using ::pace::gateway::observer;
 using ::pace::gateway::pool_counts;
 using ::pace::gateway::request_observer;
 using ::pace::gateway::request_outcome;
+using ::pace::gateway::request_report;
 using ::pace::gateway::response_cache;
 using ::pace::gateway::reverse_proxy;
 using ::pace::gateway::reverse_proxy_options;

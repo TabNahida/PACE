@@ -2078,6 +2078,168 @@ TEST_CASE("fixed-length buffered/fragmented bodies preserve pipeline and limits"
     run_test(fixed_body_pipeline);
 }
 
+TEST_CASE("HTTP explicit methods and HEAD fallback precede any on the selected path")
+{
+    using namespace pace::http;
+
+    struct example
+    {
+        std::string path, target, capture;
+    };
+
+    const example paths[] = {
+        {"/literal", "/literal?query=1", ""},
+        {"/items/:id", "/items/42", "42"},
+        {"/files/*", "/files/a/b?c", "a/b"},
+#ifdef PACE_HAS_HTTP_REGEX
+        {"/numeric/{id:[0-9]+}", "/numeric/123", "123"},
+#endif
+    };
+    for (const bool dynamic : {false, true})
+    {
+        for (const auto& [path, target, capture] : paths)
+        {
+            CAPTURE(dynamic);
+            CAPTURE(path);
+            router routes({.dynamic = dynamic, .automatic_options = true});
+            const auto fetch = [&](std::string method)
+            { return pace::run(routes(message(std::move(method), target))); };
+            const auto fallback = [](const request& req)
+            { return text(req.method + "/" + std::string(req.path_capture(1))); };
+            routes.any(path, fallback)
+                .route("GET", path, [](const request& req) { return text("get " + req.method); })
+                .route("*", path, [] { return text("literal star"); });
+            CHECK_THROWS_AS(routes.any(path, fallback), std::invalid_argument);
+            CHECK_THROWS_AS(routes.add("", path, fallback), std::invalid_argument);
+            CHECK_THROWS_AS(routes.remove("", path), std::invalid_argument);
+            CHECK(fetch("GET").body == "get GET");
+            CHECK(fetch("HEAD").body == "get HEAD");
+            CHECK(fetch("*").body == "literal star");
+            CHECK(fetch("DELETE").body == "DELETE/" + capture);
+            CHECK(fetch("OPTIONS").body == "OPTIONS/" + capture);
+            router host({.dynamic = dynamic});
+            host.host("localhost", routes);
+            const auto hosted = [&](std::string method) { return pace::run(host(message(std::move(method), target))); };
+            CHECK(hosted("HEAD").body == "get HEAD");
+            CHECK(hosted("OPTIONS").body == "OPTIONS/" + capture);
+            routes.head(path, [] { return text("explicit head"); });
+            routes.options(path, [] { return text("explicit options"); });
+            CHECK(fetch("HEAD").body == "explicit head");
+            CHECK(fetch("OPTIONS").body == "explicit options");
+            CHECK(hosted("HEAD").body == (dynamic ? "explicit head" : "get HEAD"));
+            CHECK(hosted("OPTIONS").body == (dynamic ? "explicit options" : "OPTIONS/" + capture));
+            const auto saved = routes.snapshot();
+            CHECK(routes.remove_any(path));
+            CHECK_FALSE(routes.remove_any(path));
+            CHECK(fetch("*").body == "literal star");
+            CHECK(fetch("DELETE").header("Allow") == "GET, *, HEAD, OPTIONS");
+            CHECK(pace::run(saved(message("DELETE", target))).body == "DELETE/" + capture);
+            CHECK(routes.remove("HEAD", path));
+            CHECK(routes.remove("OPTIONS", path));
+            CHECK(fetch("HEAD").body == "get HEAD");
+            const auto automatic = fetch("OPTIONS");
+            CHECK(automatic.status == 204);
+            CHECK(automatic.body.empty());
+            CHECK(automatic.header("Allow") == "GET, HEAD, *, OPTIONS");
+            CHECK(hosted("HEAD").body == "get HEAD");
+            CHECK(hosted("OPTIONS").status == (dynamic ? 204 : 200));
+
+            // Reinstall the fallback between explicit registrations, then detach it by shape.
+            routes.any(path, fallback).put(path, [] { return text("put"); });
+            CHECK(fetch("PUT").body == "put");
+            CHECK(routes.remove("GET", path));
+            CHECK(fetch("HEAD").body == "HEAD/" + capture);
+            CHECK(routes.remove_any(path));
+            CHECK(fetch("HEAD").header("Allow") == "*, PUT, OPTIONS");
+        }
+    }
+}
+
+TEST_CASE("HTTP automatic OPTIONS shares Allow with 405 and only applies to a matched path")
+{
+    using namespace pace::http;
+    for (const bool dynamic : {false, true})
+    {
+        router defaults({.dynamic = dynamic});
+        const auto action = [] { return text("route"); };
+        defaults.put("/", action).patch("/", action).del("/", action);
+        const auto denied = pace::run(defaults(message("OPTIONS")));
+        CHECK(denied.status == 405);
+        CHECK(denied.header("Allow") == "PUT, PATCH, DELETE");
+        router routes({.dynamic = dynamic, .automatic_options = true});
+        routes.publish(defaults);
+        routes.method_not_allowed([] { return text("denied"); }).not_found([] { return text("missing"); });
+        routes.any("/items/*", action).get("/items/fixed", action).mount("/mounted", action);
+        const auto missing = pace::run(routes(message("OPTIONS", "/missing")));
+        CHECK(missing.status == 404);
+        CHECK(missing.body == "missing");
+        CHECK(missing.header("Allow").empty());
+        CHECK(pace::run(routes(message("OPTIONS", "*"))).status == 404);
+        CHECK(pace::run(routes(message("OPTIONS", "/mounted/1"))).body == "route");
+        CHECK(pace::run(routes(message("OPTIONS", "/items/other"))).body == "route");
+        CHECK(pace::run(routes(message("HEAD", "/items/other"))).body == "route");
+        CHECK(pace::run(routes(message("OPTIONS", "/items/fixed"))).status == 204);
+        CHECK(pace::run(routes(message("DELETE", "/items/fixed"))).status == 405);
+        const auto custom = pace::run(routes(message("OTHER")));
+        CHECK(custom.status == 405);
+        CHECK(custom.body == "denied");
+        CHECK(custom.header("Allow") == "PUT, PATCH, DELETE, OPTIONS");
+        const auto automatic = pace::run(routes(message("OPTIONS")));
+        CHECK(automatic.status == 204);
+        CHECK(automatic.header("Allow") == custom.header("Allow"));
+        CHECK(automatic.headers.size() == 1);
+        defaults.publish(routes);
+        CHECK(pace::run(defaults(message("OPTIONS"))).status == 405);
+        CHECK(pace::run(defaults(message("OPTIONS"))).header("Allow") == "PUT, PATCH, DELETE");
+        routes.options("/", action).get("/", action).head("/", action);
+        CHECK(pace::run(routes(message("OPTIONS"))).body == "route");
+        CHECK(pace::run(routes(message("OTHER"))).header("Allow") == "PUT, PATCH, DELETE, OPTIONS, GET, HEAD");
+
+        auto nested = routes.snapshot();
+        auto root = router({.dynamic = dynamic});
+        root.host("localhost", std::move(nested));
+        CHECK(pace::run(root(message("OPTIONS", "/items/fixed"))).status == 204);
+        CHECK(pace::run(root(message("OPTIONS", "/items/any"))).body == "route");
+    }
+}
+
+TEST_CASE("custom HTTP router errors keep status, Allow and the selected snapshot")
+{
+    for (const bool dynamic : {false, true})
+    {
+        pace::http::router routes({.dynamic = dynamic});
+        routes.get("/items/:id", [] { return pace::http::text("ok"); });
+        routes.post("/items/{id}", [] { return pace::http::text("created", 201); });
+        auto original = routes.snapshot();
+        routes.not_found([](const request& req) { return pace::http::json(req.target); })
+            .method_not_allowed(
+                [](request req) -> pace::task<response>
+                {
+                    co_await pace::this_context().yield();
+                    auto reply = pace::http::text(req.method + " " + req.target);
+                    reply.headers = {{"allow", "DELETE"}, {"Allow", "PATCH"}, {"custom", "yes"}};
+                    co_return reply;
+                }
+            );
+        auto selected = routes(message("PATCH", "/items/3"));
+        auto missing = routes(message("GET", "/unknown?x=1"));
+        routes.method_not_allowed({}).not_found({});
+        const auto denied = pace::run(std::move(selected));
+        CHECK(denied.status == 405);
+        CHECK(denied.body == "PATCH /items/3");
+        CHECK(denied.header("Allow") == "GET, HEAD, POST");
+        CHECK(denied.header("custom") == "yes");
+        CHECK(denied.headers.size() == 2);
+        const auto absent = pace::run(std::move(missing));
+        CHECK(absent.status == 404);
+        CHECK(absent.body == "/unknown?x=1");
+        CHECK(pace::run(original(message("GET", "/absent"))).body == "Not Found\n");
+        CHECK(pace::run(routes(message("GET", "/absent"))).body == "Not Found\n");
+        CHECK(pace::run(routes(message("DELETE", "/items/3"))).body == "Method Not Allowed\n");
+        CHECK(pace::run(routes(message("GET", "/items/3"))).body == "ok");
+    }
+}
+
 TEST_CASE("request smuggling and resource-limit rejection")
 {
     run_test(rejected_requests<false>);
@@ -2414,6 +2576,82 @@ TEST_CASE("HTTP handlers prefer a const request and preserve ownership for expli
         CHECK(reply.body.data() == data);
         CHECK(reply.body.size() == body_size);
     }
+}
+
+TEST_CASE("HTTP streaming any keeps its selected method and captures across dynamic removal")
+{
+    using namespace pace::http;
+    const auto stream = [](request req, body_reader&, body_writer& writer) -> pace::task<void>
+    {
+        const auto data = req.method + "/" + std::string(req.path_param("id"));
+        co_await writer.start({}, data.size());
+        co_await writer.write(data);
+    };
+    for (const bool dynamic : {false, true})
+    {
+        router routes({.dynamic = dynamic, .automatic_options = true});
+        routes.any("/raw", stream).get("/raw", [] { return text("buffered"); });
+        const auto literal = make_handler(routes);
+        CHECK(detail::select_stream(literal, message("OPTIONS", "/raw?x")));
+        CHECK_FALSE(detail::select_stream(literal, message("GET", "/raw")));
+        CHECK_FALSE(detail::select_stream(literal, message("HEAD", "/raw")));
+        routes.any("/items/:id", stream).get("/items/{name}", [] { return text("buffered"); });
+        const auto handle = make_handler(routes);
+        auto saved = message("OPTIONS", "/items/42");
+        const auto* selected = detail::select_stream(handle, saved);
+        REQUIRE(selected);
+        routes.update([](router& next) { require(next.remove_any("/items/{key}"), "remove fallback by shape"); });
+        CHECK(detail::select_stream(handle, saved) == selected);
+        const auto work = pace::run(detail::invoke_buffered_stream(*selected, std::move(saved)));
+        CHECK(work.body == "OPTIONS/42");
+        auto fresh = message("OPTIONS", "/items/43");
+        CHECK((detail::select_stream(handle, fresh) != nullptr) == !dynamic);
+        CHECK(pace::run(handle(std::move(fresh))).status == (dynamic ? 204 : 200));
+        CHECK(routes.remove("GET", "/items/:id"));
+        CHECK(pace::run(routes(message("OPTIONS", "/items/44"))).status == 404);
+    }
+}
+
+TEST_CASE("HTTP streaming selection skips only impossible exact path lengths")
+{
+    const auto stream = [](const request&, pace::http::body_reader&, pace::http::body_writer&) -> pace::task<void>
+    { co_return; };
+    const auto long_path = "/" + std::string(66, 'x');
+    for (bool dynamic : {false, true})
+    {
+        pace::http::router routes({.dynamic = dynamic});
+        routes.get("/ws", stream);
+        routes.get(long_path, stream);
+        routes.add("CONNECT", "/", stream);
+        routes.get("/ordinary", [] { return response{}; });
+        auto handle = pace::http::make_handler(routes);
+        auto matches = [&](std::string method, std::string target)
+        {
+            auto incoming = message(std::move(method), std::move(target));
+            return pace::http::detail::select_stream(handle, incoming) != nullptr;
+        };
+        CHECK(matches("GET", "/ws?name=more"));
+        CHECK(matches("HEAD", "/ws"));
+        CHECK(matches("CONNECT", "localhost:443"));
+        CHECK(matches("GET", long_path));
+        CHECK_FALSE(matches("POST", "/ws"));
+        CHECK_FALSE(matches("GET", "/xx"));
+        CHECK_FALSE(matches("GET", "/ordinary"));
+        REQUIRE(routes.remove("GET", "/ws"));
+        CHECK(matches("GET", "/ws") == !dynamic);
+        handle = pace::http::make_handler(routes);
+        CHECK_FALSE(matches("GET", "/ws"));
+        CHECK(matches("GET", long_path + "?short"));
+        routes.post("/files/{name}", stream);
+        handle = pace::http::make_handler(routes);
+        CHECK(matches("POST", "/files/abc?token=x"));
+        CHECK(matches("POST", "/files/" + std::string(120, 'f')));
+    }
+
+    pace::http::router mounted;
+    mounted.mount("/download", stream);
+    const auto handle = pace::http::make_handler(mounted);
+    CHECK(pace::http::detail::select_stream(handle, message("GET", "/download/a/b/c?query")));
 }
 
 TEST_CASE("HTTP streaming adapters retain a request passed by reference")

@@ -5,12 +5,18 @@
 #include <algorithm>
 #include <concepts>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <span>
 #include <type_traits>
 #include <unordered_map>
 #include <utility>
+
+namespace pace::gateway
+{
+class request_observer;
+} // namespace pace::gateway
 
 namespace pace::http
 {
@@ -40,6 +46,14 @@ public:
     /// implementation and `incoming` alive until the returned task completes, so the task may refer to both.
     virtual task<response> call(request& incoming, bool borrowed) const = 0;
 
+    // A server can follow static wrappers once while it owns the root handler.
+    // Adapters with response work, snapshot pins or captures keep their call().
+    // A null result means the resolver already produced a complete reply.
+    [[nodiscard]] virtual const handler_base* resolve_buffered(request&, response&) const
+    {
+        return this;
+    }
+
     // A server keeps the matched route alive across suspension. Adapters
     // that forward or store the request take ownership before dispatch.
     virtual task<response> call_matched(request& incoming, const path_match& match) const
@@ -51,6 +65,14 @@ public:
     // Used inside a running server handler task that has already checked cancellation. It can start the
     // application task directly because dispatch owns both the implementation and the request across suspension.
     task<response> (*start_async)(const handler_base&, request&) = nullptr;
+    response (*call_sync)(const handler_base&, request&) = nullptr;
+
+    // Only an app that requests write completion reports installs this on the root handler.
+    std::unique_ptr<gateway::request_observer> (*observe_request)(
+        const handler_base&,
+        const request&,
+        const handler*&
+    ) = nullptr;
 
     /// The streaming function to run after the head of `incoming`, or null to buffer the request.
     [[nodiscard]] virtual const streaming_function* stream_for(const request&) const
@@ -130,6 +152,17 @@ struct handler_access
     }
 
     static const handler_base* get(const handler& handle) noexcept;
+
+    static const handler_base* resolve(const handler& handle, request& incoming, response& immediate)
+    {
+        const auto* impl = get(handle);
+        if (!impl)
+        {
+            throw std::logic_error("empty HTTP handler");
+        }
+        return incoming.route_snapshot ? impl : impl->resolve_buffered(incoming, immediate);
+    }
+
     /// Runs `handle` on `incoming`. With `borrowed`, the caller keeps `handle` and `incoming` alive until the task
     /// completes.
     static task<response> run(const handler& handle, request& incoming, bool borrowed);
@@ -281,7 +314,7 @@ inline task<void> start_buffered_response(
     std::optional<std::size_t> length
 )
 {
-    if (state.started || !head.body.empty() || !head.trailers.empty())
+    if (state.started || !head.body_view().empty() || !head.trailers.empty())
     {
         throw std::logic_error("invalid streamed response head");
     }
@@ -449,6 +482,10 @@ public:
         {
             start_async = &buffered_handler::invoke;
         }
+        else
+        {
+            call_sync = &buffered_handler::invoke;
+        }
     }
 
     task<response> call(request& incoming, bool borrowed) const override
@@ -607,18 +644,44 @@ struct router_options
 {
     /// Publish changes to all copies and existing servers at request boundaries.
     bool dynamic = false;
+    /// Reply to otherwise unhandled OPTIONS on a registered path with 204 and Allow.
+    bool automatic_options = false;
 };
+
+/// A route-local filter. A before step may return an early response. Head steps
+/// run in reverse order on the final response, including an accepted tunnel.
+struct middleware
+{
+    std::function<task<std::optional<response>>(request&)> before{};
+    std::function<void(unsigned, header_map&)> head{};
+};
+
+/// Decorate a handler without converting its streaming and upgrade paths to buffering.
+[[nodiscard]] handler wrap(handler inner, middleware steps);
+
+namespace detail
+{
+struct middleware_chain;
+} // namespace detail
 
 /// Case-sensitive method and path routing for HTTP/1, HTTP/2 and HTTP/3.
 /// Static copies detach on write. Dynamic copies share a publication handle.
 /// Callables stay shared across workers. Synchronize any shared application state.
 class router
 {
-    struct route
+    struct route_entry
     {
-        std::string method;
+        std::string method; // Empty only for any(). "*" remains a valid explicit method.
         handler handle;
     };
+
+    // Explicit methods keep their registration order. Keeping any() last
+    // avoids tracking another fallback while scanning for a method.
+    static void append_method(std::vector<route_entry>& methods, route_entry entry)
+    {
+        const auto position = !methods.empty() && methods.back().method.empty() ? methods.end() - 1 : methods.end();
+        methods.insert(position, std::move(entry));
+    }
 
     struct mount_entry
     {
@@ -638,7 +701,7 @@ class router
 
     // Look up a borrowed path once. Each group preserves registration order for Allow.
     // Connections share all tables until a registration detaches a copy.
-    using route_table = std::unordered_map<std::string, std::vector<route>, path_hash, std::equal_to<>>;
+    using route_table = std::unordered_map<std::string, std::vector<route_entry>, path_hash, std::equal_to<>>;
     std::shared_ptr<route_table> routes_;
     std::shared_ptr<std::vector<mount_entry>> mounts_;
 
@@ -646,9 +709,47 @@ class router
     std::shared_ptr<pattern_table> patterns_;
     router& add_pattern(std::string method, detail::route_spec spec, handler handle);
     bool remove_pattern(std::string_view method, detail::route_spec spec);
-    [[nodiscard]] std::span<const route> match_pattern(std::string_view path, request* bind) const;
+    [[nodiscard]] std::span<const route_entry> match_pattern(std::string_view path, request* bind) const;
 
-    bool streaming_ = false;
+    // Skip the pre-body lookup when no streaming path can have this length.
+    // Collisions and removed routes only cost a lookup. Patterns and mounts
+    // may match arbitrary lengths and therefore enable every bit.
+    static constexpr std::uint64_t stream_bit(std::string_view path) noexcept
+    {
+        return std::uint64_t{1} << (path.size() % 64);
+    }
+
+    static constexpr auto all_lengths = ~std::uint64_t{0};
+    std::uint64_t stream_lengths_ = 0;
+    bool automatic_options_ = false;
+
+    struct error_handlers
+    {
+        handler missing;
+        handler denied;
+    };
+
+    std::shared_ptr<const error_handlers> errors_;
+    router& set_error_handler(handler handle, bool denied);
+
+    [[nodiscard]] unsigned fallback_status(std::span<const route_entry> methods, std::string_view method) const noexcept
+    {
+        if (methods.empty())
+        {
+            return 404;
+        }
+        return automatic_options_ && method == "OPTIONS" ? 204 : 405;
+    }
+
+    [[nodiscard]] const handler* error_handler(unsigned status) const noexcept
+    {
+        if (!errors_ || status == 204)
+        {
+            return nullptr;
+        }
+        const auto& choice = status == 404 ? errors_->missing : errors_->denied;
+        return choice ? &choice : nullptr;
+    }
 
     struct virtual_host
     {
@@ -666,6 +767,11 @@ class router
     friend class handler;
     struct dynamic_state;
     std::shared_ptr<dynamic_state> dynamic_;
+    std::shared_ptr<const detail::middleware_chain> middleware_;
+    handler decorate(handler handle, bool replace = false) const;
+    void decorate_patterns(bool replace);
+    void set_middleware(std::shared_ptr<const detail::middleware_chain> chain);
+    void inherit_middleware(const detail::middleware_chain& parent, std::size_t previous);
     [[nodiscard]] std::shared_ptr<const detail::handler_base> dynamic_handler() const;
     task<response> dispatch_dynamic(request& incoming) const;
 
@@ -696,11 +802,26 @@ class router
 
 public:
     router() = default;
+    /// Add an outer-to-inner step to all current and future route and mount matches.
+    /// Generated OPTIONS replies and unmatched requests, including custom 404/405 handlers, skip these steps.
+    router& use(middleware steps);
     explicit router(router_options options);
+
+    /// Customize the buffered 404 reply. An empty handler restores the default.
+    router& not_found(handler handle)
+    {
+        return set_error_handler(std::move(handle), false);
+    }
+
+    /// Customize the buffered 405 reply. The router supplies the status and Allow.
+    router& method_not_allowed(handler handle)
+    {
+        return set_error_handler(std::move(handle), true);
+    }
 
     /// A static copy of the current table. Later edits detach on write.
     [[nodiscard]] router snapshot() const;
-    /// Replace the entire table while preserving this router's mode.
+    /// Replace the entire table while preserving this router's options.
     void publish(router replacement);
     /// Edit a private static table synchronously and commit only on success.
     /// Dynamic writers are serialized. Recursive writes throw std::logic_error.
@@ -738,6 +859,12 @@ public:
     /// Removes one explicit method and path shape. A GET fallback does not register HEAD.
     bool remove(std::string_view method, std::string_view path);
 
+    /// Remove only the any() handler for this path shape. Return false when it is absent.
+    bool remove_any(std::string_view path)
+    {
+        return remove_entry({}, path);
+    }
+
     /// Register a literal path or whole-segment parameters such as /users/:id or /users/{id}.
     /// With RE2 enabled, a named segment can have a constraint such as /users/{id:[0-9]+}.
     /// A final /* captures the rest of the path, including embedded slashes, under the name "*".
@@ -745,12 +872,36 @@ public:
     template <class Function>
     router& add(std::string method, std::string path, Function&& function)
     {
+        check_method(method);
+        return add_entry(std::move(method), std::move(path), std::forward<Function>(function));
+    }
+
+    /// Synonym for add, shared with site and both application classes.
+    template <class Function>
+    router& route(std::string method, std::string path, Function&& function)
+    {
+        return add(std::move(method), std::move(path), std::forward<Function>(function));
+    }
+
+    /// Handle all remaining methods on this path after explicit methods and the HEAD-to-GET fallback.
+    template <class Function>
+    router& any(std::string path, Function&& function)
+    {
+        return add_entry({}, std::move(path), std::forward<Function>(function));
+    }
+
+private:
+    bool remove_entry(std::string_view method, std::string_view path);
+
+    template <class Function>
+    router& add_entry(std::string method, std::string path, Function&& function)
+    {
         if (dynamic_)
         {
-            update([&](router& r) { r.add(std::move(method), std::move(path), std::forward<Function>(function)); });
+            update([&](router& r)
+                   { r.add_entry(std::move(method), std::move(path), std::forward<Function>(function)); });
             return *this;
         }
-        check_method(method);
         if (path.empty() || path.front() != '/')
         {
             throw std::invalid_argument("route needs an absolute path");
@@ -773,28 +924,29 @@ public:
             && std::any_of(
                 it->second.begin(),
                 it->second.end(),
-                [&](const route& entry) { return entry.method == method; }
+                [&](const route_entry& entry) { return entry.method == method; }
             ))
         {
             throw std::invalid_argument("duplicate route");
         }
-        auto adapted = detail::adapt_handler(std::forward<Function>(function));
-        const bool streams = adapted && detail::handler_access::get(adapted)->streams();
-        route entry{std::move(method), std::move(adapted)};
+        auto adapted = decorate(detail::adapt_handler(std::forward<Function>(function)));
+        const auto streaming = adapted && detail::handler_access::get(adapted)->streams() ? stream_bit(path) : 0;
+        route_entry entry{std::move(method), std::move(adapted)};
         if (it == routes_->end())
         {
-            std::vector<route> group;
+            std::vector<route_entry> group;
             group.push_back(std::move(entry));
             routes_->emplace(std::move(path), std::move(group));
         }
         else
         {
-            it->second.push_back(std::move(entry));
+            append_method(it->second, std::move(entry));
         }
-        streaming_ = streaming_ || streams;
+        stream_lengths_ |= streaming;
         return *this;
     }
 
+public:
     /// add("GET", path, function).
     template <class Function>
     router& get(std::string path, Function&& function)
@@ -807,6 +959,36 @@ public:
     router& post(std::string path, Function&& function)
     {
         return add("POST", std::move(path), std::forward<Function>(function));
+    }
+
+    template <class Function>
+    router& put(std::string path, Function&& function)
+    {
+        return route("PUT", std::move(path), std::forward<Function>(function));
+    }
+
+    template <class Function>
+    router& patch(std::string path, Function&& function)
+    {
+        return route("PATCH", std::move(path), std::forward<Function>(function));
+    }
+
+    template <class Function>
+    router& del(std::string path, Function&& function)
+    {
+        return route("DELETE", std::move(path), std::forward<Function>(function));
+    }
+
+    template <class Function>
+    router& head(std::string path, Function&& function)
+    {
+        return route("HEAD", std::move(path), std::forward<Function>(function));
+    }
+
+    template <class Function>
+    router& options(std::string path, Function&& function)
+    {
+        return route("OPTIONS", std::move(path), std::forward<Function>(function));
     }
 
 #ifdef PACE_HAS_HTTP_REGEX
@@ -915,8 +1097,11 @@ public:
         {
             mounts_ = std::make_shared<std::vector<mount_entry>>(*mounts_);
         }
-        auto adapted = detail::adapt_handler(std::forward<Function>(function));
-        streaming_ = streaming_ || (adapted && detail::handler_access::get(adapted)->streams());
+        auto adapted = decorate(detail::adapt_handler(std::forward<Function>(function)));
+        if (adapted && detail::handler_access::get(adapted)->streams())
+        {
+            stream_lengths_ = all_lengths;
+        }
         mounts_->push_back({std::move(prefix), std::move(adapted)});
         return *this;
     }
@@ -924,12 +1109,15 @@ public:
 private:
     [[nodiscard]] const detail::streaming_function* stream_in_host(const request& incoming) const
     {
-        if (streaming_)
+        if (!stream_lengths_)
         {
-            const auto target = incoming.method == "CONNECT" && incoming.connect_protocol.empty()
-                                    ? std::string_view{"/"}
-                                    : std::string_view(incoming.target);
-            if (const auto* selected = select(incoming, target))
+            return nullptr;
+        }
+        const auto path =
+            incoming.method == "CONNECT" && incoming.connect_protocol.empty() ? std::string_view{"/"} : incoming.path();
+        if ((stream_lengths_ & stream_bit(path)) != 0)
+        {
+            if (const auto* selected = select(incoming, path))
             {
                 return detail::select_stream(*selected, incoming);
             }
@@ -939,13 +1127,12 @@ private:
 
     const handler* select(
         const request& incoming,
-        std::string_view target,
-        std::span<const route>* other_methods = nullptr,
+        std::string_view path,
+        std::span<const route_entry>* other_methods = nullptr,
         request* bind = nullptr
     ) const
     {
-        const auto path = target.substr(0, target.find('?'));
-        std::span<const route> methods;
+        std::span<const route_entry> methods;
         if (routes_)
         {
             if (routes_->size() == 1)
@@ -980,6 +1167,10 @@ private:
         if (incoming.method == "HEAD" && get_fallback)
         {
             return get_fallback;
+        }
+        if (!methods.empty() && methods.back().method.empty())
+        {
+            return &methods.back().handle;
         }
         if (other_methods)
         {
@@ -1017,7 +1208,7 @@ private:
     }
 
 public:
-    /// Routes `incoming`: the matching handler's response, or 404, or 405 with Allow.
+    /// Return the matching handler's response, automatic OPTIONS, 404, or 405 with Allow.
     task<response> operator()(request incoming) const
     {
         if (dynamic_) [[unlikely]]
@@ -1031,15 +1222,17 @@ private:
     // `borrowed`: the caller keeps this router alive until the task completes, as routing_handler's callers do.
     task<response> route_request(request& incoming, bool borrowed) const
     {
-        std::span<const route> methods;
-        if (const auto* selected = select(incoming, incoming.target, &methods, &incoming))
+        std::span<const route_entry> methods;
+        if (const auto* selected = select(incoming, incoming.path(), &methods, &incoming))
         {
             return detail::handler_access::run(*selected, incoming, borrowed);
         }
-        return unmatched(methods);
+        return unmatched(methods, incoming, borrowed);
     }
 
-    static task<response> unmatched(std::span<const route> methods);
+    response default_response(unsigned status, std::span<const route_entry> methods) const;
+    std::string allowed_methods(std::span<const route_entry> methods) const;
+    task<response> unmatched(std::span<const route_entry> methods, request& incoming, bool borrowed) const;
 };
 
 namespace detail
@@ -1049,7 +1242,7 @@ class routing_handler final : public handler_base
 {
 public:
     explicit routing_handler(router routes)
-        : handler_base(routes.streaming_ || routes.hosts_)
+        : handler_base(routes.stream_lengths_ != 0 || routes.hosts_)
         , routes_(std::move(routes))
     {
     }
@@ -1057,6 +1250,26 @@ public:
     task<response> call(request& incoming, bool borrowed) const override
     {
         return routes_.dispatch(incoming, borrowed);
+    }
+
+    const handler_base* resolve_buffered(request& incoming, response& immediate) const override
+    {
+        if (!routes_.dynamic_ && !routes_.hosts_)
+        {
+            std::span<const router::route_entry> methods;
+            if (const auto* selected = routes_.select(incoming, incoming.path(), &methods, &incoming))
+            {
+                return handler_access::resolve(*selected, incoming, immediate);
+            }
+            // A miss (including a regex miss) should not repeat selection or start a child task.
+            const auto status = routes_.fallback_status(methods, incoming.method);
+            if (!routes_.error_handler(status))
+            {
+                immediate = routes_.default_response(status, methods);
+                return nullptr;
+            }
+        }
+        return this;
     }
 
     [[nodiscard]] const streaming_function* stream_for(const request& incoming) const override

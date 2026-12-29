@@ -534,6 +534,14 @@
           "requires": null
         },
         {
+          "name": "pace::http::handler_error_callback",
+          "requires": null
+        },
+        {
+          "name": "pace::http::handler_failure",
+          "requires": null
+        },
+        {
           "name": "pace::http::header_field",
           "requires": null
         },
@@ -555,6 +563,10 @@
         },
         {
           "name": "pace::http::make_handler",
+          "requires": null
+        },
+        {
+          "name": "pace::http::middleware",
           "requires": null
         },
         {
@@ -643,6 +655,10 @@
         },
         {
           "name": "pace::http::url",
+          "requires": null
+        },
+        {
+          "name": "pace::http::wrap",
           "requires": null
         }
       ]
@@ -838,6 +854,10 @@
         },
         {
           "name": "pace::gateway::request_outcome",
+          "requires": null
+        },
+        {
+          "name": "pace::gateway::request_report",
           "requires": null
         },
         {

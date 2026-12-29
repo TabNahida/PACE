@@ -3,9 +3,11 @@
 #include <pace/http/types.hpp>
 
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string_view>
 
 namespace pace::gateway
@@ -45,6 +47,20 @@ struct http1_transfer
     bool relayed = false;
 };
 
+/// Measurements from app::observe_writes. A missing count is unknown. Byte counts exclude TLS,
+/// transport overhead and informational responses. HEAD and bodyless statuses send zero body bytes.
+/// A zero head_sent means no complete final response head was handed off.
+struct request_report
+{
+    request_outcome outcome{};
+    std::optional<std::uint64_t> request_body_bytes{};
+    std::optional<std::uint64_t> response_body_bytes{};
+    std::optional<std::uint64_t> response_bytes{};
+    std::chrono::steady_clock::time_point started{}, head_sent{}, finished{};
+    bool relayed = false;
+    bool direct_http1 = false;
+};
+
 /// One request on its worker. Callbacks must not block. Copy any borrowed fields you retain.
 class request_observer
 {
@@ -59,16 +75,35 @@ public:
     }
 
     /// Called once at handler exit, or by the default finish_http1 after the direct proxy write.
-    virtual void finish(request_outcome outcome) noexcept = 0;
+    virtual void finish(request_outcome) noexcept
+    {
+    }
 
     /// Replaces finish on the direct HTTP/1.1 proxy path. Called once after writing or aborting.
     virtual void finish_http1(request_outcome outcome, http1_transfer) noexcept
     {
         finish(outcome);
     }
+
+    /// Called once with observe_writes, on completion or abandonment. HTTP/1 waits for the transport
+    /// write, HTTP/2 for its output queue and HTTP/3 for QUIC. None implies peer receipt.
+    virtual void complete(const request_report& report) noexcept
+    {
+        if (report.direct_http1 && report.response_bytes && report.response_body_bytes)
+        {
+            finish_http1(
+                report.outcome,
+                {static_cast<std::size_t>(*report.response_bytes),
+                 static_cast<std::size_t>(*report.response_body_bytes),
+                 report.relayed}
+            );
+            return;
+        }
+        finish(report.outcome);
+    }
 };
 
-/// Register with http::app::observe before serving. Workers may call start concurrently.
+/// Register with http::app::observe or http::app::observe_writes before serving. Workers may call start concurrently.
 /// Invalid requests rejected before dispatch only contribute to connection counters.
 class observer
 {

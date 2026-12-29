@@ -10,22 +10,7 @@ namespace pace::http
 {
 parsed_authority parse_authority(std::string_view value)
 {
-    if (value.find_first_of("/?#") != std::string_view::npos)
-    {
-        throw std::invalid_argument("invalid HTTP authority");
-    }
-    auto url = http_url::parse_url("http://" + std::string(value));
-    const bool has_port = value.find(':', value.starts_with('[') ? value.find(']') : 0) != std::string_view::npos;
-    if (url.host.ends_with('.'))
-    {
-        url.host.pop_back();
-    }
-    if (url.numeric)
-    {
-        const auto address = net::parse_socket_address(url.host, 0);
-        url.host = net::socket_endpoint<tcp::endpoint>(address.data(), address.length).address;
-    }
-    return {ascii::to_lower(std::move(url.host)), has_port ? std::optional{url.port} : std::nullopt, url.numeric};
+    return http_url::parse_host_port(value, true);
 }
 
 host_pattern host_pattern::parse(std::string_view pattern)
@@ -39,14 +24,23 @@ host_pattern host_pattern::parse(std::string_view pattern)
     return {std::move(parsed.name), parsed.port, wildcard};
 }
 
-task<response> router::unmatched(std::span<const route> methods)
+router& router::set_error_handler(handler handle, bool denied)
 {
-    if (methods.empty())
+    if (dynamic_)
     {
-        return detail::immediate_response({.status = 404, .body = "Not Found\n"});
+        update([&](router& next) { next.set_error_handler(std::move(handle), denied); });
+        return *this;
     }
+    auto handlers = errors_ ? *errors_ : error_handlers{};
+    (denied ? handlers.denied : handlers.missing) = std::move(handle);
+    errors_ = handlers.missing || handlers.denied ? std::make_shared<error_handlers>(std::move(handlers)) : nullptr;
+    return *this;
+}
+
+std::string router::allowed_methods(std::span<const route_entry> methods) const
+{
     const bool has_head =
-        std::any_of(methods.begin(), methods.end(), [](const route& entry) { return entry.method == "HEAD"; });
+        std::any_of(methods.begin(), methods.end(), [](const route_entry& entry) { return entry.method == "HEAD"; });
     std::string allow;
     for (const auto& entry : methods)
     {
@@ -54,24 +48,77 @@ task<response> router::unmatched(std::span<const route> methods)
         {
             allow += ", ";
         }
-        allow += entry.method;
-        if (entry.method == "GET" && !has_head)
+        if (!has_head && entry.method == "GET")
         {
-            allow += ", HEAD";
+            allow += "GET, HEAD";
+        }
+        else
+        {
+            allow += entry.method;
         }
     }
-    return detail::immediate_response(
-        {.status = 405, .body = "Method Not Allowed\n", .headers = {{"Allow", std::move(allow)}}}
-    );
+    if (automatic_options_ && !methods.empty()
+        && std::none_of(
+            methods.begin(),
+            methods.end(),
+            [](const route_entry& entry) { return entry.method == "OPTIONS"; }
+        ))
+    {
+        allow += ", OPTIONS";
+    }
+    return allow;
+}
+
+response router::default_response(unsigned status, std::span<const route_entry> methods) const
+{
+    if (status == 404)
+    {
+        return {.status = 404, .body = "Not Found\n"};
+    }
+    if (status == 204)
+    {
+        return {.status = 204, .body = {}, .headers = {{"Allow", allowed_methods(methods)}}};
+    }
+    return {.status = 405, .body = "Method Not Allowed\n", .headers = {{"Allow", allowed_methods(methods)}}};
+}
+
+static task<response> error_page(task<response> work, std::string allow)
+{
+    auto reply = co_await std::move(work);
+    const bool denied = !allow.empty();
+    reply.status = denied ? 405 : 404;
+    if (denied)
+    {
+        reply.headers.set("Allow", std::move(allow));
+    }
+    co_return reply;
+}
+
+task<response> router::unmatched(std::span<const route_entry> methods, request& incoming, bool borrowed) const
+{
+    const auto status = fallback_status(methods, incoming.method);
+    if (const auto* selected = error_handler(status))
+    {
+        // A standalone task may outlive this table. Capture the method list and
+        // let the same invocation machinery as a matched route own the request.
+        auto allow = allowed_methods(methods);
+        return error_page(detail::handler_access::run(*selected, incoming, borrowed), std::move(allow));
+    }
+    return detail::immediate_response(default_response(status, methods));
 }
 
 bool router::remove(std::string_view method, std::string_view path)
 {
+    check_method(method);
+    return remove_entry(method, path);
+}
+
+bool router::remove_entry(std::string_view method, std::string_view path)
+{
     if (dynamic_)
     {
-        return edit_removal([&](router& r) { return r.remove(method, path); });
+        return edit_removal([&](router& r) { return r.remove_entry(method, path); });
     }
-    check_method(method);
     if (path.empty() || path.front() != '/')
     {
         throw std::invalid_argument("route needs an absolute path");
@@ -90,7 +137,7 @@ bool router::remove(std::string_view method, std::string_view path)
         routes_ = std::make_shared<route_table>(*routes_);
     }
     const auto entry = routes_->find(path);
-    const auto removed = std::erase_if(entry->second, [&](const route& r) { return r.method == method; });
+    const auto removed = std::erase_if(entry->second, [&](const route_entry& r) { return r.method == method; });
     if (entry->second.empty())
     {
         routes_->erase(entry);
@@ -164,6 +211,10 @@ router& router::host(std::string_view pattern, router routes)
         throw std::invalid_argument("a virtual host needs a path router");
     }
     auto parsed = host_pattern::parse(pattern);
+    if (middleware_)
+    {
+        routes.inherit_middleware(*middleware_, 0);
+    }
     if (!hosts_)
     {
         hosts_ = std::make_shared<std::vector<virtual_host>>();
@@ -338,6 +389,7 @@ struct router::dynamic_state final : detail::handler_base
     void replace(router& next)
     {
         std::scoped_lock lock(publication);
+        next.automatic_options_ = current.automatic_options_;
         std::swap(current, next);
         generation.fetch_add(1, std::memory_order_release);
     }
@@ -451,10 +503,12 @@ struct router::dynamic_state final : detail::handler_base
 };
 
 router::router(router_options options)
+    : automatic_options_(options.automatic_options)
 {
     if (options.dynamic)
     {
         dynamic_ = std::make_shared<dynamic_state>();
+        dynamic_->current.automatic_options_ = options.automatic_options;
     }
 }
 
@@ -471,6 +525,7 @@ void router::publish(router replacement)
     }
     if (!dynamic_)
     {
+        replacement.automatic_options_ = automatic_options_;
         *this = std::move(replacement);
         return;
     }

@@ -375,21 +375,27 @@ struct body_access
     }
 
     // Upgrades bypass start(). Keep the original takeover operation and its ownership policy.
-    template <class Observe>
-    static void observe_tunnel(body_writer& writer, Observe observe)
+    template <class Edit>
+    static void edit_tunnel(body_writer& writer, Edit edit)
     {
         if (writer.takeover_)
         {
             writer.takeover_ =
-                [claim = std::move(writer.takeover_), observe](std::optional<response> head, tunnel_ownership ownership)
+                [claim = std::move(writer.takeover_), edit](std::optional<response> head, tunnel_ownership ownership)
             {
                 if (head)
                 {
-                    observe(head->status);
+                    edit(*head);
                 }
                 return claim(std::move(head), ownership);
             };
         }
+    }
+
+    template <class Observe>
+    static void observe_tunnel(body_writer& writer, Observe observe)
+    {
+        edit_tunnel(writer, [observe](const response& head) { observe(head.status); });
     }
 };
 } // namespace detail
