@@ -21,12 +21,14 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cerrno>
 #include <charconv>
 #include <cstdio>
 #include <ctime>
 #include <iomanip>
 #include <limits>
 #include <mutex>
+#include <span>
 #include <sstream>
 #include <type_traits>
 #include <unordered_map>
@@ -36,6 +38,9 @@
 #include <windows.h>
 #else
 #include <fcntl.h>
+#ifdef __linux__
+#include <poll.h>
+#endif
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -73,6 +78,84 @@ struct idle_probe
             }
         }
     }
+
+#ifdef __linux__
+    // Only group concurrent checkouts on the same worker. Each connection
+    // has already left the pool and stays owned by its exchange while suspended.
+    struct batch
+    {
+        std::vector<pollfd> sockets;
+        std::size_t active = 0;
+        std::size_t checked = 0;
+
+        bool available() const noexcept
+        {
+            // Bound retained space even if more checkouts arrive during a drain.
+            return sockets.size() < 256;
+        }
+    };
+
+    struct checkout
+    {
+        batch& group;
+        stream& socket;
+        std::size_t slot;
+
+        checkout(batch& probes, stream& transport)
+            : group(probes)
+            , socket(transport)
+            , slot(group.sockets.size())
+        {
+            group.sockets.push_back({socket.native_handle(), POLLIN | POLLRDHUP, 0});
+            ++group.active;
+        }
+
+        checkout(const checkout&) = delete;
+        checkout& operator=(const checkout&) = delete;
+
+        ~checkout()
+        {
+            // A cancelled exchange may unwind before its peers resume.
+            group.sockets[slot].fd = -1;
+            if (--group.active == 0)
+            {
+                group.sockets.clear();
+                group.checked = 0;
+            }
+        }
+
+        bool has_input() const
+        {
+            // New arrivals never inherit the result of an earlier poll.
+            if (slot >= group.checked)
+            {
+                auto pending = std::span(group.sockets).subspan(group.checked);
+                if (pending.size() == 1)
+                {
+                    return idle_probe::has_input(socket);
+                }
+                // The pool dials plain TCP with SO_RCVLOWAT = 1. A zero-time
+                // poll detects any input, FIN, pending error or invalid fd.
+                int count;
+                do
+                {
+                    count = ::poll(pending.data(), pending.size(), 0);
+                } while (count < 0 && errno == EINTR);
+                if (count < 0)
+                {
+                    return idle_probe::has_input(socket);
+                }
+                group.checked = group.sockets.size();
+            }
+            if (group.sockets[slot].revents)
+            {
+                return true;
+            }
+            socket.read_may_be_ready_ = false;
+            return false;
+        }
+    };
+#endif
 };
 } // namespace pace::tcp
 
@@ -1744,14 +1827,6 @@ struct reverse_proxy::implementation
             return routed ? routed->is_open() : plain && plain->is_open();
         }
 
-        // Whether an idle connection can carry another request. is_open() cannot see a FIN the origin sent while
-        // the connection was idle; a plain connection is probed for it. A TLS connection is not, and relies on
-        // the redial in exchange().
-        bool reusable() const
-        {
-            return open() && (!plain || !tcp::idle_probe::has_input(plain->transport()));
-        }
-
         // `started` reports whether any response byte arrived.
         task<void> send(
             const request& req,
@@ -1867,6 +1942,9 @@ struct reverse_proxy::implementation
     struct worker_state
     {
         std::vector<upstream_state> upstreams;
+#ifdef __linux__
+        tcp::idle_probe::batch probes;
+#endif
         std::size_t cursor = 0;
 #ifdef PACE_HAS_TLS
         std::optional<tls::config> tls_http1, tls_http2;
@@ -2165,7 +2243,7 @@ struct reverse_proxy::implementation
     {
         auto& state = worker.upstreams[index];
         std::unique_ptr<connection> transport;
-        const auto now = clock_type::now();
+        auto now = clock_type::now();
         if (route && !route->connect)
         {
             throw protocol_error("missing upstream transport factory");
@@ -2184,7 +2262,27 @@ struct reverse_proxy::implementation
             transport = std::move(*slot);
             state.idle.erase(std::prev(slot.base()));
             transport->set_idle(false);
-            if (now - transport->used < options.idle_timeout && transport->reusable())
+            bool reusable = now - transport->used < options.idle_timeout && transport->open();
+            if (reusable && transport->plain)
+            {
+                auto& socket = transport->plain->transport();
+#ifdef __linux__
+                if (state.active > 1 && worker.probes.available() && socket.context().backend() == io_backend::epoll)
+                {
+                    // Let other ready exchanges join this check. Never wait for a
+                    // minimum batch or leave these sockets available in the pool.
+                    tcp::idle_probe::checkout probe(worker.probes, socket);
+                    co_await socket.context().yield();
+                    now = clock_type::now();
+                    reusable = now - transport->used < options.idle_timeout && !probe.has_input();
+                }
+                else
+#endif
+                {
+                    reusable = !tcp::idle_probe::has_input(socket);
+                }
+            }
+            if (reusable)
             {
                 break;
             }

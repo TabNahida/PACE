@@ -1499,6 +1499,23 @@ TEST_CASE("reverse proxy pooling, caching, balancing and deadlines")
 
 namespace
 {
+pace::task<std::string> read_origin_request(pace::tcp::stream& socket, std::size_t body_bytes = 0)
+{
+    std::array<char, 4096> block{};
+    std::string wire;
+    for (;;)
+    {
+        const auto n = co_await socket.read_some(pace::as_writable_bytes(block));
+        require(n > 0 && wire.size() < block.size(), "origin received a request");
+        wire.append(block.data(), n);
+        const auto head = wire.find("\r\n\r\n");
+        if (head != std::string::npos && wire.size() >= head + 4 + body_bytes)
+        {
+            co_return wire;
+        }
+    }
+}
+
 // An HTTP/1.1 origin that answers one request per connection as if it would keep the connection alive, then
 // closes it: at once, or (`on_next_request`) only when the next request arrives on it.
 pace::task<void> closing_origin(pace::tcp::listener& listener, unsigned& connections, bool on_next_request)
@@ -1507,17 +1524,11 @@ pace::task<void> closing_origin(pace::tcp::listener& listener, unsigned& connect
     {
         auto socket = co_await listener.accept();
         ++connections;
-        std::array<char, 4096> block{};
-        std::string wire;
-        while (wire.find("\r\n\r\n") == std::string::npos)
-        {
-            const auto n = co_await socket.read_some(pace::as_writable_bytes(block));
-            require(n > 0 && wire.size() < block.size(), "origin received a request head");
-            wire.append(block.data(), n);
-        }
+        (void)co_await read_origin_request(socket);
         co_await pace::write(socket, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
         if (on_next_request)
         {
+            std::array<char, 4096> block{};
             (void)co_await socket.read_some(pace::as_writable_bytes(block));
         }
     }
@@ -1620,6 +1631,129 @@ TEST_CASE("reverse proxy redials when the origin closed a pooled connection")
                     group.cancel();
                 }
             );
+        }
+    );
+}
+
+TEST_CASE("reverse proxy checks each pooled connection before concurrent POSTs")
+{
+    pace::run(
+        []() -> pace::task<void>
+        {
+            for (unsigned count : {1U, 6U})
+            {
+                auto origin = pace::tcp::listen({"127.0.0.1", 0});
+                g::reverse_proxy proxy("/", {url(origin)});
+                co_await pace::with_task_group(
+                    {.deadline = pace::deadline::after(5s)},
+                    [&](pace::task_group& group) -> pace::task<void>
+                    {
+                        std::vector<pace::join_handle<h::response>> calls;
+                        std::vector<pace::tcp::stream> peers;
+                        calls.reserve(count);
+                        peers.reserve(count);
+                        for (unsigned i = 0; i < count; ++i)
+                        {
+                            calls.push_back(group.spawn(proxy(request("/"))));
+                        }
+                        // Hold all responses until the pool has opened distinct connections.
+                        for (unsigned i = 0; i < count; ++i)
+                        {
+                            peers.push_back(co_await origin.accept());
+                            peers.back().set_no_delay();
+                            (void)co_await read_origin_request(peers.back());
+                        }
+                        for (auto& peer : peers)
+                        {
+                            co_await pace::write(peer, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+                        }
+                        for (auto& call : calls)
+                        {
+                            require((co_await std::move(call)).body == "ok", "returned to pool");
+                        }
+
+                        // Unsolicited response without FIN, idle FIN, and healthy peers in one batch.
+                        co_await pace::write(peers[0], "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nold");
+                        if (count > 1)
+                        {
+                            peers[1].close();
+                        }
+                        co_await pace::sleep_for(10ms);
+                        calls.clear();
+                        for (unsigned i = 0; i < count; ++i)
+                        {
+                            auto post = request("/pay", "POST");
+                            post.body = "once";
+                            calls.push_back(group.spawn(proxy(std::move(post))));
+                        }
+
+                        // Only the dirty and closed connections should need replacing.
+                        peers[0] = co_await origin.accept();
+                        if (count > 1)
+                        {
+                            peers[1] = co_await origin.accept();
+                        }
+                        for (auto& peer : peers)
+                        {
+                            const auto wire = co_await read_origin_request(peer, 4);
+                            require(
+                                wire.starts_with("POST ") && wire.ends_with("\r\n\r\nonce"),
+                                "POST on a valid connection"
+                            );
+                            co_await pace::write(peer, "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nnew");
+                        }
+                        for (auto& call : calls)
+                        {
+                            require((co_await std::move(call)).body == "new", "idle input never answers the POST");
+                        }
+                    }
+                );
+            }
+        }
+    );
+}
+
+TEST_CASE("reverse proxy does not retry a pooled GET after partial input or replay a POST body")
+{
+    pace::run(
+        []() -> pace::task<void>
+        {
+            for (bool partial : {true, false})
+            {
+                auto origin = pace::tcp::listen({"127.0.0.1", 0});
+                g::reverse_proxy proxy("/", {url(origin)});
+                unsigned retries = 0;
+                co_await pace::with_task_group(
+                    [&](pace::task_group& group) -> pace::task<void>
+                    {
+                        auto first = group.spawn(proxy(request("/")));
+                        auto socket = co_await origin.accept();
+                        (void)co_await read_origin_request(socket);
+                        co_await pace::write(socket, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+                        require((co_await std::move(first)).body == "ok", "primed origin pool");
+                        (void)group.spawn(closing_origin(origin, retries, false));
+                        auto next = request("/", partial ? "GET" : "POST");
+                        if (!partial)
+                        {
+                            next.body = "once";
+                        }
+                        auto second = group.spawn(proxy(std::move(next)));
+                        const auto wire = co_await read_origin_request(socket, partial ? 0 : 4);
+                        if (partial)
+                        {
+                            co_await pace::write(socket, "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nx");
+                        }
+                        else
+                        {
+                            require(wire.ends_with("\r\n\r\nonce"), "origin received the entire POST");
+                        }
+                        socket.close();
+                        const auto reply = co_await std::move(second);
+                        require(reply.status == 502 && retries == 0, "no replay after a partial reply or a POST");
+                        group.cancel();
+                    }
+                );
+            }
         }
     );
 }
