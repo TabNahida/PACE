@@ -126,6 +126,7 @@ limits validate_limits(limits bounds)
 
 struct stream_state
 {
+    http::detail::request_delivery delivery;
     std::shared_ptr<http::stream_exchange> flow;
     std::shared_ptr<http::pool_request> job;
     http::request request;
@@ -142,7 +143,7 @@ struct stream_state
     bool head_request = false, connect_request = false;
     bool incoming_complete = false, final_status = false, supplied = false;
     bool tunnel = false, datagram_semantics = false;
-    bool replied = false, no_body = false, reset_pending = false, slot = false;
+    bool replied = false, no_body = false, reset_pending = false;
 
     explicit stream_state(bool server = false)
         : response(server ? http::response{.content_type = {}} : http::response{})
@@ -161,7 +162,12 @@ struct stream_state
     std::string_view output_body() const noexcept
     {
         // Keep the pooled request intact for a caller retry.
-        return job ? std::string_view(job->outgoing.body) : std::string_view(outgoing);
+        if (job)
+        {
+            return job->outgoing.body;
+        }
+        return outgoing.empty() && response.shared_body ? std::string_view(*response.shared_body)
+                                                        : std::string_view(outgoing);
     }
 };
 
@@ -177,8 +183,11 @@ struct transport_state
     bool read_fin = false, write_fin = false, blocked = false, stopped = false, stopped_input = false;
     // Another stream wrote after this one was refused in the same pass: its own flow-control window is closed.
     bool stream_limited = false;
+    bool waiting_for_queue = false;
 
     bool readable = true, writable = true;
+    // The request stops occupying admission capacity before all its QUIC bytes are acknowledged.
+    bool request_slot = false;
 
     explicit transport_state(quic::stream value)
         : stream(std::move(value))
@@ -908,6 +917,10 @@ struct session
         state.final_status = true;
         const bool tunnel = state.request.method == "CONNECT" && code < 300;
         state.no_body = !tunnel && (state.request.method == "HEAD" || code == 204 || code == 205 || code == 304);
+        if (state.no_body && code != 204 && code != 205)
+        {
+            state.response.representation_length = length;
+        }
         if (tunnel && length)
         {
             throw wire::stream_error{wire::message_error};
@@ -943,7 +956,7 @@ struct session
             throw wire::stream_error{wire::request_rejected};
         }
         auto& stream = streams.try_emplace(id, true).first->second;
-        stream.slot = true;
+        transport_at(id)->second.request_slot = true;
         ++request_slots;
         decode_request(stream, head);
         const bool webtransport = engine.webtransport() && stream.request.method == "CONNECT"
@@ -1058,6 +1071,10 @@ struct session
             throw wire::stream_error{wire::message_error};
         }
         state.received += bytes.size();
+        if (auto* observation = state.delivery.get())
+        {
+            observation->received = state.received;
+        }
         if (state.flow && state.flow->datagrams)
         {
             if (state.flow->datagrams->active)
@@ -1204,8 +1221,17 @@ struct session
         }
     }
 
+    void release_request(transport_state& transport)
+    {
+        if (std::exchange(transport.request_slot, false))
+        {
+            --request_slots;
+        }
+    }
+
     void erase_transport(transport_map::iterator it)
     {
+        release_request(it->second);
         const auto slot = it->second.retirement_slot;
         if (slot != transport_state::no_slot)
         {
@@ -1236,10 +1262,6 @@ struct session
         {
             auto& state = found->second;
             buffered -= state.buffered;
-            if (state.slot)
-            {
-                --request_slots;
-            }
             if (dispatch)
             {
                 dispatch->cancel(id);
@@ -1575,7 +1597,7 @@ struct session
             }
         }
         wire::response_head head{result.status, {}, {}};
-        const auto length = streaming ? state.flow->declared : std::optional(result.body.size());
+        const auto length = streaming ? state.flow->declared : std::optional(result.body_view().size());
         if (!tunnel && (state.head_request || result.status == 304) && result.status != 204 && result.status != 205
             && result.representation_length)
         {
@@ -1612,10 +1634,20 @@ struct session
         if (!no_body)
         {
             state.outgoing = std::move(result.body);
+            state.response.shared_body = std::move(result.shared_body);
+        }
+        if (auto* observation = state.delivery.get())
+        {
+            observation->outcome.status = result.status;
+            observation->pending_informational = engine.pending_framing(id);
+            if (tunnel)
+            {
+                observation->tunnel = true;
+            }
         }
         if (!streaming && result.headers.empty() && result.trailers.empty())
         {
-            engine.submit_generated(id, head, !state.outgoing.empty());
+            engine.submit_generated(id, head, !state.output_body().empty());
             state.replied = true;
             return;
         }
@@ -1630,7 +1662,7 @@ struct session
         {
             state.count_sent_headers(headers);
         }
-        engine.submit(id, headers, !no_body && (streaming || !state.outgoing.empty() || !state.trailers.empty()));
+        engine.submit(id, headers, !no_body && (streaming || !state.output_body().empty() || !state.trailers.empty()));
         state.replied = true;
     }
 
@@ -1639,6 +1671,14 @@ struct session
         try
         {
             submit_response(id, result, streaming);
+            if (dispatch && dispatch->reports)
+            {
+                if (auto* observation = streams.at(id).delivery.get())
+                {
+                    const auto pending = engine.pending_framing(id);
+                    observation->head_size = pending - std::min(pending, observation->pending_informational);
+                }
+            }
         }
         catch (const wire::stream_error& error)
         {
@@ -1725,9 +1765,9 @@ struct session
             // A peer stream that may still turn out to be a WebTransport stream is read before a STOP_SENDING on it
             // is acted upon: the WebTransport peer that stops it no longer wants this side's data, but its header
             // and data still name a session.
-            const bool unidentified = engine.webtransport() && !transport.stream.is_unidirectional()
-                                      && !transport.stream.is_local() && !streams.contains(id) && input_state.readable
-                                      && !transport.read_fin;
+            const bool unidentified = input_state.readable && !transport.read_fin && engine.webtransport()
+                                      && !transport.stream.is_unidirectional() && !transport.stream.is_local()
+                                      && !streams.contains(id);
             if (stop_code && !reset_code && !transport.stopped
                 && webtransport_sessions.contains(static_cast<std::uint64_t>(id)))
             {
@@ -1879,6 +1919,12 @@ struct session
             {
                 if (transport.blocked && !transport.write_fin && !transport.stopped)
                 {
+                    if (transport.waiting_for_queue && quic::detail::driver::defer_bulk_write(transport.stream))
+                    {
+                        output_blocked = true;
+                        continue;
+                    }
+                    transport.waiting_for_queue = false;
                     engine.block(id, false);
                     transport.blocked = false;
                 }
@@ -1898,6 +1944,19 @@ struct session
             const auto it = transport_at(output.id);
             auto& transport = it->second;
             const auto& [framing, body] = output.chunks;
+            if (!output.fin && body.size() >= wire::detail::data_chunk_size / 2
+                && quic::detail::driver::defer_bulk_write(transport.stream))
+            {
+                // Leave the application buffer in place. This is local queue
+                // pressure, so it must not start a peer flow-control timeout.
+                engine.block(output.id, true);
+                transport.blocked = true;
+                output_blocked = true;
+                transport.stream_limited = false;
+                transport.stalled = {};
+                transport.waiting_for_queue = true;
+                continue;
+            }
             const auto written = quic::detail::driver::try_write(
                 transport.stream,
                 pace::as_bytes(framing),
@@ -1919,6 +1978,34 @@ struct session
                     refused[index]->stream_limited = true;
                 }
                 refusals = 0;
+            }
+            if (dispatch && dispatch->reports)
+            {
+                // Only request streams contribute. QPACK control streams and 1xx prefixes are excluded.
+                auto owner = streams.find(output.id);
+                if (owner != streams.end() && owner->second.replied)
+                {
+                    auto& delivery = owner->second.delivery;
+                    if (auto* observation = delivery.get())
+                    {
+                        const auto skip = std::min(observation->pending_informational, written);
+                        observation->pending_informational -= skip;
+                        observation->bytes += written - skip;
+                        if (observation->head_size && observation->bytes >= observation->head_size)
+                        {
+                            observation->sent_head();
+                            observation->head_size = 0;
+                        }
+                        if (written > framing.size())
+                        {
+                            observation->payload += written - framing.size();
+                        }
+                        if (all && output.fin)
+                        {
+                            delivery.finish(false);
+                        }
+                    }
+                }
             }
             engine.advance(output.id, written);
             progress = progress || written != 0;
@@ -1964,7 +2051,8 @@ struct session
         std::vector<wire::stream_id> expired;
         for (auto& [id, transport] : transports)
         {
-            if (transport.stream.is_unidirectional() || !transport.blocked || transport.stopped)
+            if (transport.stream.is_unidirectional() || !transport.blocked || transport.stopped
+                || transport.waiting_for_queue)
             {
                 transport.stalled = {};
                 continue;
@@ -2068,16 +2156,12 @@ struct session
                 ++slot;
                 continue;
             }
-            auto found = streams.find(id);
-            if (found != streams.end() && std::exchange(found->second.slot, false))
-            {
-                --request_slots;
-            }
+            release_request(transport);
             if (!transport.writable || transport.stopped
                 || (quic::detail::driver::send_complete(transport.stream)
                     && !quic::detail::driver::pending_write_bytes(transport.stream)))
             {
-                if (found != streams.end())
+                if (const auto found = streams.find(id); found != streams.end())
                 {
                     buffered -= found->second.buffered;
                     if (found->second.flow)
@@ -2275,7 +2359,7 @@ io_context::timer_handle flag_at(
 }
 
 // Keep handler argument temporaries out of the server coroutine's exception frame on MSVC x86.
-bool start_ready_handlers(session& state, http::http_dispatch& dispatch)
+bool start_ready_handlers(session& state, http::http_dispatch& dispatch, bool allow_inline_reply)
 {
     bool dispatched = false;
     // Count slots once so immediately completed handlers cannot monopolize the reactor.
@@ -2312,12 +2396,27 @@ bool start_ready_handlers(session& state, http::http_dispatch& dispatch)
             state.respond(id, rejected);
             continue;
         }
+        const auto* routed = dispatch.reports
+                                 ? found->second.delivery.begin(*dispatch.reports, request, found->second.received)
+                                 : nullptr;
         dispatch.start(
             id,
             std::move(request),
             found->second.flow,
             std::exchange(found->second.buffered, 0),
-            !found->second.flow
+            !found->second.flow,
+            [&](http::response& reply, std::size_t bytes)
+            {
+                // A transport handoff is decided across the whole completion batch.
+                if (!allow_inline_reply)
+                {
+                    return false;
+                }
+                state.buffered -= bytes;
+                state.respond(id, reply);
+                return true;
+            },
+            routed
         );
     }
     return dispatched;
@@ -2366,6 +2465,7 @@ task<bool> run_server(
     transport_connection& transport,
     http::handler handle,
     server_mode mode,
+    http::handler_error_callback on_error,
     http::drain_signal* drain = nullptr
 )
 {
@@ -2387,6 +2487,7 @@ task<bool> run_server(
         std::move(handle),
         co_await this_task::cancellation()
     );
+    dispatch->on_error = std::move(on_error);
     auto connection_info = std::make_shared<http::connection_info>();
     connection_info->secure = true;
     connection_info->server_name = quic::detail::driver::server_name(transport);
@@ -2448,7 +2549,7 @@ task<bool> run_server(
                 progress = state.inspect_peer_ends() || progress;
                 progress = state.process_resets() || progress;
             }
-            if (start_ready_handlers(state, *dispatch))
+            if (start_ready_handlers(state, *dispatch, mode == server_mode::serve))
             {
                 dispatched = true;
                 progress = true;
@@ -3721,7 +3822,7 @@ task<std::optional<std::vector<quic::stream>>> serve_switch(
     }
     state.request_timeout = options.request_timeout;
     state.send_timeout = options.send_timeout;
-    if (co_await run_server(state, transport, std::move(handle), mode))
+    if (co_await run_server(state, transport, std::move(handle), mode, std::move(options.on_error)))
     {
         co_return state.take_streams();
     }
@@ -3784,17 +3885,17 @@ task<void> serve_drainable_borrowed(
     state.idle_timeout = options.idle_timeout;
     state.request_timeout = options.request_timeout;
     state.send_timeout = options.send_timeout;
-    co_await run_server(state, transport, std::move(handle), server_mode::serve, drain);
+    co_await run_server(state, transport, std::move(handle), server_mode::serve, std::move(options.on_error), drain);
 }
 
 task<void> serve_connection(transport_connection transport, http::handler handle, server_options options)
 {
-    return serve_drainable_connection(std::move(transport), std::move(handle), options, nullptr);
+    return serve_drainable_connection(std::move(transport), std::move(handle), std::move(options), nullptr);
 }
 
 task<void> detail::serve_connection(transport_connection& transport, http::handler handle, server_options options)
 {
-    return serve_drainable_borrowed(transport, std::move(handle), options, nullptr);
+    return serve_drainable_borrowed(transport, std::move(handle), std::move(options), nullptr);
 }
 
 task<std::optional<handed_off_connection>> serve_for_handoff(

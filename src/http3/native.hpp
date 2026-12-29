@@ -820,6 +820,17 @@ public:
     using engine_state::submit_priority;
     using engine_state::webtransport;
 
+    [[nodiscard]] std::size_t pending_framing(stream_id id) const
+    {
+        const auto it = streams.find(id);
+        if (it == streams.end())
+        {
+            return 0;
+        }
+        const auto& output = it->second.output;
+        return output.framing.bytes().size() - output.offset;
+    }
+
     void submit_informational(stream_id id, const http::header_map& fields)
     {
         try

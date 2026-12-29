@@ -130,6 +130,7 @@ struct client_options
 {
     const quic::transport_options* transport = nullptr;
     const proxy::chain* proxy = nullptr;
+    const tls::config* tls = nullptr;
 };
 
 struct server_options
@@ -139,10 +140,16 @@ struct server_options
     std::optional<std::chrono::milliseconds> request_timeout = std::chrono::minutes(5);
     std::optional<std::chrono::milliseconds> send_timeout = std::chrono::seconds(60);
     bool webtransport = false;
+    http::handler_error_callback on_error{};
 };
 ```
 
-`client_options` is the last parameter of every URL call. `transport` sets the QUIC options of the origin
+`client_options` is the last parameter of every URL call. `tls` borrows the `https://` origin's TLS configuration.
+The default uses system trust. The call sets ALPN `h3` on its own copy. Keep the original alive and unchanged
+until completion. You can also use the overloads taking `configuration`. Supplying both forms or setting `tls`
+on an `http://` URL throws `std::invalid_argument`. Established connections take no `client_options`.
+
+`transport` sets the QUIC options of the origin
 connection; null uses `quic::transport_options{}`. `proxy` routes the connection through a proxy chain; null
 connects directly. Both are borrowed and must outlive the call. A build without the proxy module throws
 `std::system_error` with `std::errc::not_supported` when `proxy` is set.
@@ -426,8 +433,9 @@ TLS. [Client certificates](../tls/README.md#client-certificates)
 Set `client_options::transport` for origin QUIC settings such as a version restriction. The options are
 borrowed until the call completes. Reuse the options to share the address-validation token cache across calls.
 `configuration` must outlive the call, and `io` the returned task.
-Hostname URLs race IPv6 and IPv4 QUIC handshakes with a 250 ms connection attempt delay. These
-calls share their URL, request and deadline rules with the other URL clients; see
+With DNS enabled, direct connections to a hostname race IPv6 and IPv4 QUIC handshakes. While an attempt is
+pending, the next starts after 250 ms if another address is available. Numeric addresses bypass DNS.
+These calls share their URL, request and deadline rules with the other URL clients; see
 [URL clients](../http/clients.md). The blocking forms run on a private context and throw `std::logic_error` when
 called inside a PACE context.
 
@@ -444,6 +452,8 @@ the time spent waiting for initial stream credit.
 
 
 ## Errors
+
+Set `server_options::on_error` to install a [handler error callback](../http/README.md). The defaults follow.
 
 | Condition | Exception |
 |:--|:--|
@@ -539,7 +549,9 @@ before sending its head returns 500 on that stream. After the head, a failure re
 DATA frames. A later HEADERS frame is a protocol error. Use
 [`http::client`](../http/clients.md#per-origin-connections) to reuse and multiplex connections across calls.
 
-The server accepts MAX_PUSH_ID. Server push and WebTransport are unsupported.
+The server accepts MAX_PUSH_ID but does not implement server push. For
+[WebTransport](../webtransport/README.md), enable `server_options::webtransport` and QUIC DATAGRAM
+support, then register `webtransport::accept_handler` on a CONNECT route.
 
 ## See also
 

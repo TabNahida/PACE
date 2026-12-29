@@ -205,9 +205,10 @@ struct client_options
     http::header_map headers{};
 };
 
-/// Opens a session at an https:// `url` over a new QUIC connection (ALPN "h3"), connecting to the first resolved
-/// address. The session owns the connection and closes it when it ends. Throws std::invalid_argument for another
-/// scheme, http::protocol_error when the server does not offer WebTransport and HTTP Datagrams,
+/// Opens a session at an https:// `url` over a new QUIC connection (ALPN "h3"). With DNS enabled, hostname URLs
+/// race QUIC handshakes across resolved addresses. The session owns the connection and closes it when it ends.
+/// Throws std::invalid_argument for another scheme, http::protocol_error when the server does not offer WebTransport
+/// and HTTP Datagrams,
 /// std::system_error(permission_denied) when it answers the CONNECT with a status other than 2xx. `io` must outlive
 /// the session.
 task<session> connect(io_context& io, std::string url, client_options options = {});

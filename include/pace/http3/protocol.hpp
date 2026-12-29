@@ -103,6 +103,8 @@ struct server_options
     /// route WebTransport streams to their sessions. Sessions are accepted by a handler from
     /// webtransport::accept_handler() on a CONNECT route. Needs QUIC DATAGRAM support on the listener.
     bool webtransport = false;
+    /// Called on a handler failure. An empty callback keeps the built-in error handling.
+    http::handler_error_callback on_error{};
 };
 
 /// A client HTTP/3 session over an owned QUIC transport that negotiated ALPN "h3". HTTP Datagrams are available

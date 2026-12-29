@@ -176,9 +176,11 @@ session ID that is not a client-initiated bidirectional stream closes the connec
 ## Client
 
 `connect(io, url, options)` (and `connect(url, options)` on the current context) opens a new QUIC connection to an
-`https://` URL with ALPN `h3`, waits for the server's SETTINGS and sends the CONNECT. `connect(transport, authority,
-target, options)` uses an established QUIC connection that negotiated `h3` and DATAGRAM frames. The session owns the
-connection and closes it when it ends.
+`https://` URL with ALPN `h3`, waits for the server's SETTINGS and sends the CONNECT. With DNS enabled, hostname URLs use
+the same IPv6 and IPv4 QUIC handshake race as [HTTP/3](../http3/README.md). Numeric addresses bypass DNS.
+
+`connect(transport, authority, target, options)` uses an established QUIC connection that negotiated `h3` and
+DATAGRAM frames. In both cases the session owns the connection and closes it when it ends.
 
 | `client_options` field | Meaning |
 |:--|:--|

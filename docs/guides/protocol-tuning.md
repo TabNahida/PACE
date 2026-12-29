@@ -129,9 +129,14 @@ FIN until the server has observed its acknowledgments. The example awaits
 connection events until both peers finish; receiving a FIN alone is not a join
 with the remote sender.
 
-HTTP/3 owns the QUIC connection handed to it, including the control and QPACK streams;
-do not also open application streams on it. The API does not expose 0-RTT,
-WebTransport, CONNECT or server push. [QUIC reference](../reference/quic/README.md).
+[HTTP/3](../reference/http3/README.md) owns the QUIC connection handed to it, including the control
+and QPACK streams. Use `connection::open_tunnel()` for CONNECT and the optional
+[WebTransport module](../reference/webtransport/README.md) for sessions. Avoid opening raw application
+streams on a connection owned by HTTP/3.
+
+The server marks requests received in part or in full as [QUIC](../reference/quic/README.md) 0-RTT
+with `request.early_data` and responds with 425 for unsafe methods sent early. The HTTP/3 client cannot
+send 0-RTT requests. Server push is unsupported.
 
 ## Worker placement
 

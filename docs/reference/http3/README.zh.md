@@ -1,4 +1,4 @@
-<!-- source-hash: 4f6965421d9d -->
+<!-- source-hash: 3d6566a19cf7 -->
 # HTTP/3
 
 [English](README.md) · [参考](../README.zh.md)
@@ -125,6 +125,7 @@ struct client_options
 {
     const quic::transport_options* transport = nullptr;
     const proxy::chain* proxy = nullptr;
+    const tls::config* tls = nullptr;
 };
 
 struct server_options
@@ -134,10 +135,15 @@ struct server_options
     std::optional<std::chrono::milliseconds> request_timeout = std::chrono::minutes(5);
     std::optional<std::chrono::milliseconds> send_timeout = std::chrono::seconds(60);
     bool webtransport = false;
+    http::handler_error_callback on_error{};
 };
 ```
 
-`client_options` 是每个 URL 调用的最后一个参数。`transport` 设置源站连接的 QUIC 选项，为空时使用
+`client_options` 是每个 URL 调用的最后一个参数。`tls` 借用 `https://` 源站的 TLS 配置，默认使用系统信任库。调用将配置复制一份，在副本上设置 ALPN `h3`。
+请保持原配置存活且不变直到调用完成。也可以沿用带 `configuration` 参数的重载。同时指定两者或为 `http://` 设置
+`tls` 会抛出 `std::invalid_argument`。已建立连接的接口不接收 `client_options`。
+
+`transport` 设置源站连接的 QUIC 选项，为空时使用
 `quic::transport_options{}`。`proxy` 让连接经由代理链建立，为空时直接连接。两者都是借用的，必须比调用活得更久。
 构建未包含代理模块时，设置 `proxy` 会抛出 `std::errc::not_supported` 的 `std::system_error`。
 
@@ -375,7 +381,7 @@ task<http::response> async_get(io_context& io, const tls::config& configuration,
 [客户端证书](../tls/README.zh.md#客户端证书)
 
 通过 `client_options::transport` 配置源站 QUIC 版本等传输参数。调用完成前，这些借用的选项必须保持有效。
-多次调用可复用选项，共享地址验证令牌缓存。`configuration` 必须比调用活得更久，`io` 必须比返回的 task 活得更久。域名 URL 会以 250 毫秒的间隔竞速 IPv6 和 IPv4。
+多次调用可复用选项，共享地址验证令牌缓存。`configuration` 必须比调用活得更久，`io` 必须比返回的 task 活得更久。启用 DNS 后，直连域名时会在 IPv6 和 IPv4 地址之间竞速 QUIC 握手。若上一次尝试仍在进行且有其他可用地址，250 毫秒后发起下一次尝试。数字地址跳过 DNS。
 [URL 客户端](../http/clients.zh.md)说明了 URL、请求和截止时间的通用规则。阻塞形式使用私有 context，在 PACE
 context 中调用时会抛出 `std::logic_error`。
 
@@ -391,6 +397,8 @@ QUIC 的 TLS 能应用相同配置时继承 TCP 的信任策略，否则连接�
 
 
 ## 错误
+
+可通过 `server_options::on_error` 注册[处理函数异常回调](../http/README.zh.md)。下文描述默认行为。
 
 | 情况 | 异常 |
 |:--|:--|
@@ -473,7 +481,8 @@ CONNECTION_CLOSE 写入套接字后才完成。如果它先被取消，例如期
 CONNECT 成功后由 DATA 帧承载隧道数据，后续 HEADERS 帧属于协议错误。
 使用 [`http::client`](../http/clients.zh.md) 可在多次调用之间复用连接并进行多路复用。
 
-服务端接受 MAX_PUSH_ID。暂不支持服务器推送和 WebTransport。
+服务端接受 MAX_PUSH_ID，但尚未实现服务器推送。使用 [WebTransport](../webtransport/README.zh.md) 时，启用
+`server_options::webtransport` 和 QUIC DATAGRAM 支持，并在 CONNECT 路由上注册 `webtransport::accept_handler`。
 
 ## 参见
 

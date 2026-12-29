@@ -2,16 +2,22 @@
 #include <pace/http3/protocol.hpp>
 #include <pace/http_client/client.hpp>
 #include <pace/runtime/channel.hpp>
+#include <pace/runtime/sync.hpp>
 #include <pace/runtime/task_group.hpp>
 #include <pace/websocket/http3.hpp>
 #include "http3/frame.hpp"
 #include "http3/native.hpp"
 #include "http3/qpack.hpp"
 #include "quic/driver.hpp"
+#include "support/handler_errors.hpp"
 #include "support/pace_test.hpp"
+#ifdef PACE_HAS_WEBSOCKET
+#include "support/websocket_push.hpp"
+#endif
 
 #include <algorithm>
 #include <array>
+#include <deque>
 #include <filesystem>
 #include <string>
 #include <thread>
@@ -1435,6 +1441,135 @@ TEST_CASE("HTTP/3 response starts before upload completes on a shared connection
     test.io.run();
 }
 
+TEST_CASE("HTTP/3 keeps immutable response storage until all DATA has been supplied")
+{
+    fixture test(certificates());
+    const std::string payload(128 * 1024 + 27, 'h');
+    pace::http::router routes;
+    routes.get("/", [&] { return pace::http::response{.shared_body = std::make_shared<const std::string>(payload)}; });
+    auto exercise = [&]() -> pace::task<void>
+    {
+        auto transport =
+            co_await pace::quic::connect(test.io, test.client, test.listener->local_endpoint(), "localhost");
+        pace::http3::connection client(std::move(transport), "localhost");
+        pace::http::request head{.method = "HEAD", .target = "/"};
+        const auto metadata = co_await client.request(std::move(head));
+        require(metadata.body.empty() && metadata.representation_length == payload.size(), "HTTP/3 HEAD length");
+        pace::http::request get{.method = "GET", .target = "/"};
+        const auto reply = co_await client.request(std::move(get));
+        require(reply.status == 200 && reply.body == payload && !reply.shared_body, "lost shared content");
+        test.io.stop();
+    };
+    test.io.spawn(pace::http3::serve(*test.listener, routes));
+    test.io.spawn(exercise());
+    test.io.run();
+}
+
+TEST_CASE("HTTP/3 preserves concurrent large responses while a paused reader waits for a small sibling")
+{
+    fixture test(certificates());
+    constexpr std::size_t streams = 8;
+    const auto content = [](std::size_t id)
+    {
+        std::string data(512 * 1024, '\0');
+        for (std::size_t i = 0; i < data.size(); ++i)
+        {
+            data[i] = static_cast<char>((i + (i >> 8) + 17 * (i >> 16) + 31 * id) & 255);
+        }
+        return data;
+    };
+    std::deque<pace::async_event> gates;
+    for (std::size_t i = 0; i < streams; ++i)
+    {
+        gates.emplace_back(test.io);
+    }
+    std::size_t arrived = 0, completed = 0;
+    const auto handle = [&](const pace::http::request& request) -> pace::task<pace::http::response>
+    {
+        if (request.target == "/small")
+        {
+            co_return pace::http::response{.body = "sibling"};
+        }
+        const auto id = std::stoul(request.target.substr(1));
+        // Release the large responses together, independently of packet timing.
+        if (++arrived < streams)
+        {
+            co_await gates.at(id).wait();
+        }
+        else
+        {
+            for (auto& gate : gates)
+            {
+                gate.set();
+            }
+        }
+        if (id % 2 == 0)
+        {
+            co_return pace::http::response{.shared_body = std::make_shared<const std::string>(content(id))};
+        }
+        co_return pace::http::response{.body = content(id)};
+    };
+    auto exercise = [&]() -> pace::task<void>
+    {
+        auto transport =
+            co_await pace::quic::connect(test.io, test.client, test.listener->local_endpoint(), "localhost");
+        pace::http3::connection client(std::move(transport), "localhost");
+        pace::async_event paused(test.io), resume(test.io);
+        const auto read_first = [&]() -> pace::task<void>
+        {
+            const auto expected = content(0);
+            std::size_t received = 0;
+            pace::http::request_stream stream;
+            stream.receive = [&](const pace::http::response& head, pace::http::body_reader& reader) -> pace::task<void>
+            {
+                require(head.status == 200, "paused response status");
+                for (auto part = co_await reader.read(); !part.empty(); part = co_await reader.read())
+                {
+                    require(std::string_view(expected).substr(received, part.size()) == part, "paused response bytes");
+                    if (!received)
+                    {
+                        paused.set();
+                        co_await resume.wait();
+                    }
+                    received += part.size();
+                }
+            };
+            (void)co_await client.request({.method = "GET", .target = "/0"}, std::move(stream));
+            require(received == expected.size(), "paused response truncated");
+            ++completed;
+        };
+        co_await pace::with_task_group(
+            {.deadline = pace::deadline::after(15s)},
+            [&](pace::task_group& group) -> pace::task<void>
+            {
+                (void)group.spawn(read_first());
+                for (std::size_t id = 1; id < streams; ++id)
+                {
+                    (void)group.spawn(
+                        [&, id]() -> pace::task<void>
+                        {
+                            const auto reply =
+                                co_await client.request({.method = "GET", .target = "/" + std::to_string(id)});
+                            require(reply.status == 200 && reply.body == content(id), "concurrent response bytes");
+                            ++completed;
+                        }
+                    );
+                }
+                co_await paused.wait();
+                const auto small = co_await client.request({.method = "GET", .target = "/small"});
+                require(small.status == 200 && small.body == "sibling", "small response while reader paused");
+                resume.set();
+            }
+        );
+        co_await client.close_gracefully();
+        test.io.stop();
+    };
+    test.io.spawn(pace::http3::serve(*test.listener, handle));
+    test.io.spawn(exercise());
+    test.io.run();
+    CHECK(completed == streams);
+}
+
 TEST_CASE("HTTP/3 routes requests by authority and returns 421 for a different SNI")
 {
     fixture test(certificates());
@@ -1534,6 +1669,7 @@ TEST_CASE("HTTP/3 WebSocket negotiates a subprotocol and exchanges a message")
         pace::websocket::accept_handler(
             [](pace::websocket::tunneled_stream& stream) -> pace::task<void>
             {
+                co_await pace::test::push_while_reading(stream);
                 const auto incoming = co_await stream.receive();
                 require(incoming && ws_text(*incoming) == "hello", "WebSocket request");
                 co_await stream.send_text(ws_text(*incoming));
@@ -1554,6 +1690,7 @@ TEST_CASE("HTTP/3 WebSocket negotiates a subprotocol and exchanges a message")
             [](pace::websocket::tunneled_stream& stream) -> pace::task<void>
             {
                 require(stream.selected_protocol() == "echo", "WebSocket subprotocol");
+                co_await pace::test::acknowledge_push(stream);
                 co_await stream.send_text("hello");
                 const auto reply = co_await stream.receive();
                 require(reply && ws_text(*reply) == "hello", "WebSocket reply");
@@ -1929,6 +2066,38 @@ TEST_CASE("HTTP/3 preserves an early 413 after the peer stops the upload")
     CHECK(received);
     CHECK(stopped);
     CHECK(cancelled == stopped);
+}
+
+TEST_CASE("HTTP/3 returns the single request slot while retiring completed streams")
+{
+    fixture test(certificates());
+    pace::http3::limits bounds;
+    bounds.max_concurrent_streams = 1;
+    bounds.max_concurrent_handlers = 1;
+    constexpr unsigned requests = 32;
+    unsigned replies = 0;
+    auto exchange = [&]() -> pace::task<void>
+    {
+        auto connection = co_await pace::quic::connect(test.client, test.listener->local_endpoint(), "localhost");
+        auto controls = co_await raw_controls(connection);
+        const auto request = bytes({1, 16, 0, 0, 0xd1, 0xd7, 0xc1, 0x50, 9}) + "localhost";
+        for (unsigned i = 0; i < requests; ++i)
+        {
+            auto stream = co_await connection.open_stream();
+            co_await stream.write_all(pace::as_bytes(request));
+            stream.finish_write();
+            // Open the next stream as soon as the response arrives, without
+            // waiting for the peer to retire this stream's acknowledged data.
+            const auto response = co_await read_all(stream);
+            require(response.ends_with("ok"), "lost HTTP/3 request slot");
+            ++replies;
+        }
+        test.io.stop();
+    };
+    test.io.spawn(pace::http3::serve(*test.listener, echo, {.bounds = bounds}));
+    test.io.spawn(exchange());
+    test.io.run();
+    CHECK(replies == requests);
 }
 
 TEST_CASE("HTTP/3 request reset frees a buffered handler slot")
@@ -3214,4 +3383,32 @@ TEST_CASE("HTTP/3 delivers a tunnel's reliable prefix before a RESET_STREAM_AT a
     test.io.spawn(client());
     test.io.run();
     CHECK(complete);
+}
+
+TEST_CASE("HTTP/3 reports handler failures on one stream without disturbing its siblings")
+{
+    fixture test(certificates());
+    pace::test::handler_failures probe;
+    auto server = [&]() -> pace::task<void>
+    {
+        co_await pace::http3::serve_connection(
+            co_await test.listener->accept(),
+            pace::test::handler_failures::routes(test.io),
+            {.on_error = std::ref(probe)}
+        );
+    };
+    bool done = false;
+    auto client = [&]() -> pace::task<void>
+    {
+        auto peer = co_await pace::quic::connect(test.client, test.listener->local_endpoint(), "localhost");
+        auto replies =
+            co_await pace::http3::async_exchange(std::move(peer), "localhost", pace::test::handler_failures::batch());
+        probe.check(replies);
+        done = true;
+        test.io.stop();
+    };
+    test.io.spawn(server());
+    test.io.spawn(client());
+    test.io.run();
+    CHECK(done);
 }

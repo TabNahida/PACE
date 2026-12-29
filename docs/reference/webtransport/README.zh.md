@@ -1,4 +1,4 @@
-<!-- source-hash: 9e091d55daa3 -->
+<!-- source-hash: b279104b7b0a -->
 # WebTransport
 
 [English](README.md) · [参考](../README.zh.md)
@@ -161,8 +161,9 @@ QUIC 流数上限的流，以 `WT_SESSION_GONE` 重置。
 ## 客户端
 
 `connect(io, url, options)`（以及在当前 context 上运行的 `connect(url, options)`）以 ALPN `h3` 打开到 `https://` URL 的新
-QUIC 连接，等待服务器的 SETTINGS 后发送 CONNECT。`connect(transport, authority, target, options)` 使用已建立、协商了 `h3`
-和 DATAGRAM 帧的 QUIC 连接。会话拥有该连接，并在结束时关闭它。
+QUIC 连接，等待服务器的 SETTINGS 后发送 CONNECT。启用 DNS 后，域名 URL 与 [HTTP/3](../http3/README.zh.md) 一样，在 IPv6 和 IPv4 地址之间竞速 QUIC 握手。数字地址跳过 DNS。
+
+`connect(transport, authority, target, options)` 使用已建立、协商了 `h3` 和 DATAGRAM 帧的 QUIC 连接。两种方式下会话都拥有该连接，并在结束时关闭它。
 
 | `client_options` 字段 | 含义 |
 |:--|:--|

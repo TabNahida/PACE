@@ -1,4 +1,4 @@
-<!-- source-hash: 923f9d67b7b9 -->
+<!-- source-hash: 3b3104009e09 -->
 # 协议调优与显式控制
 
 [English](protocol-tuning.md) · [指南](README.zh.md) · [教程](../tutorial/README.zh.md) · [API 参考](../reference/README.zh.md)
@@ -103,8 +103,12 @@ listener 也要活到其接受的连接结束。`pace::write` / `write_all` 只�
 在本地 QUIC 交换中，客户端读到回复的 FIN 之后仍保持存活，直到服务端观察到它的确认。
 示例会一直等待连接事件，直到两端都完成；仅收到 FIN 并不等于远端发送方已经结束。
 
-HTTP/3 接管交给它的 QUIC 连接，包括控制流和 QPACK 流；不要再在这个连接上自行打开应用流。
-该接口不提供 0-RTT、WebTransport、CONNECT 或 server push。[QUIC 参考](../reference/quic/README.zh.md)。
+[HTTP/3](../reference/http3/README.zh.md) 接管交给它的 QUIC 连接，包括控制流和 QPACK 流。CONNECT 隧道使用
+`connection::open_tunnel()`，会话使用可选的 [WebTransport 模块](../reference/webtransport/README.zh.md)。
+不要在 HTTP/3 接管的连接上自行打开应用流。
+
+请求的部分或全部内容通过 [QUIC](../reference/quic/README.zh.md) 0-RTT 到达时，服务端设置 `request.early_data`，
+并对提前发送的不安全方法返回 425。HTTP/3 客户端暂不能发送 0-RTT 请求。暂不支持服务器推送。
 
 ## worker 布局
 
