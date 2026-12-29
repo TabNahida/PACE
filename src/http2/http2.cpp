@@ -9,6 +9,7 @@
 #include "http2/pool.hpp"
 #include "http2/serve.hpp"
 #include "net/proxy_protocol.hpp"
+#include "net/socket_result.hpp"
 #include "runtime/owned_wait.hpp"
 #include "runtime/resource_limits.hpp"
 #ifdef PACE_HAS_TLS
@@ -1736,6 +1737,11 @@ task<void> wait_driver(
     const bool* timeout = nullptr
 )
 {
+    const auto interrupted = [&](const std::error_code& error)
+    {
+        const bool marked = (wake && *wake) || (timeout && *timeout);
+        return marked && !io.stopped() && error == std::errc::operation_canceled;
+    };
     try
     {
         if constexpr (requires { driver.wait(); })
@@ -1752,13 +1758,18 @@ task<void> wait_driver(
         }
         else
         {
-            co_await owned_wait(io.wait_readable(driver.native_handle()));
+            // Completing a response often cancels the parked h2c reader.
+            // Inspect the result before constructing an exception for a real error.
+            if (auto error = co_await net::socket_wait{io.wait_readable(driver.native_handle())};
+                error && !interrupted(error.code()))
+            {
+                throw std::system_error(error.code());
+            }
         }
     }
     catch (const std::system_error& error)
     {
-        if (io.stopped() || ((!wake || !*wake) && (!timeout || !*timeout))
-            || error.code() != std::errc::operation_canceled)
+        if (!interrupted(error.code()))
         {
             throw;
         }

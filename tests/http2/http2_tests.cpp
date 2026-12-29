@@ -3348,6 +3348,84 @@ TEST_CASE("HTTP/2 keeps the active stream and idle priority count within the adv
     );
 }
 
+TEST_CASE("HTTP/2 a parked h2c reader delivers a completed response across reset and GOAWAY")
+{
+    pace::run(
+        []() -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            pace::channel<bool> first(listener.context(), 1);
+            pace::channel<bool> second(listener.context(), 1);
+            unsigned started = 0;
+            const auto handler = [&](const pace::http::request&) -> pace::task<pace::http::response>
+            {
+                auto& release = ++started == 1 ? first : second;
+                (void)co_await release.receive();
+                co_return pace::http::text("ready");
+            };
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(3s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    auto server = group.spawn(
+                        [&]() -> pace::task<void>
+                        {
+                            co_await pace::http2::serve_connection(
+                                co_await listener.accept(),
+                                pace::http::make_handler(handler),
+                                {.bounds = {.max_requests_per_connection = 2}}
+                            );
+                        }
+                    );
+                    auto peer = co_await pace::tcp::connect(listener.local_endpoint());
+                    // The third request exceeds the quota and triggers GOAWAY.
+                    const auto requests = std::string(preface) + frame(4, 0, 0) + frame(4, 1, 0)
+                                          + frame(1, 5, 1, basic_request) + frame(1, 5, 3, basic_request)
+                                          + frame(1, 5, 5, basic_request);
+                    co_await peer.write_all(pace::as_bytes(requests));
+                    auto control = co_await next_frame(peer);
+                    while (control.type != 7)
+                    {
+                        control = co_await next_frame(peer);
+                    }
+                    // A PING round trip ensures the server has consumed RST_STREAM
+                    // and is waiting for input when the surviving handler finishes.
+                    const auto reset = frame(3, 0, 1, std::string("\0\0\0\x08", 4)) + frame(6, 0, 0, "abcdefgh");
+                    co_await peer.write_all(pace::as_bytes(reset));
+                    do
+                    {
+                        control = co_await next_frame(peer);
+                    } while (control.type != 6);
+                    require(control.flags == 1 && control.payload == "abcdefgh", "missing PING acknowledgement");
+                    require(started == 2, "both handlers must have run");
+                    first.close();
+                    second.close();
+                    std::string body;
+                    for (;;)
+                    {
+                        const auto reply = co_await next_frame(peer);
+                        if (reply.type == 0 || reply.type == 1)
+                        {
+                            require(reply.id == 3, "reset stream received a response");
+                            if (reply.type == 0)
+                            {
+                                body += reply.payload;
+                            }
+                            if (reply.flags & 1U)
+                            {
+                                break;
+                            }
+                        }
+                    }
+                    require(body == "ready", "reader missed the handler wakeup");
+                    co_await peer.close_gracefully();
+                    co_await std::move(server);
+                }
+            );
+        }
+    );
+}
+
 TEST_CASE("HTTP/2 drains accepted requests and refuses a burst beyond its quota")
 {
     pace::run(
