@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.4.0 — 2026-12-29
+
+This release improves QUIC scheduling on shared connections and HTTP/2 response delivery.
+The public 1.x API remains source compatible. **Rebuild PACE and its consumers together**
+because the layout of `quic::cc::cubic` changed. See the [migration guide](docs/migration/1.3-to-1.4.md).
+
+- Adapt QUIC loss detection per path after a late ACK confirms a spurious 1-RTT loss.
+  Expire reordering evidence after two seconds and clear it on migration. When several
+  packets are declared lost together, queue their outstanding frames in send order.
+- When `request_ack_frequency` is enabled and negotiated, request a shorter ACK delay
+  after loss in a small window. Keep the packet count threshold and peer delay limits.
+- Rotate ready STREAM frames among producers and give queued DATAGRAMs an earlier turn
+  during bulk transfers. Flow-control limits and per-stream delivery order are unchanged.
+- Have CUBIC slow its startup growth when the minimum RTT rises across flights and restart
+  a stale window after the path drains. Keep room for two segments on ordinary loss.
+  Bound BBRv1 packet conservation to the flight that entered recovery.
+- Let an eligible HTTP/2 server gather up to 128 KiB of already-ready bulk DATA and control
+  bytes from multiple streams over TLS 1.3. Keep the initial 64 KiB budget and respect queue,
+  record, frame and flow-control limits ([#92](https://github.com/TabNahida/PACE/issues/92)).
+- Handle a marked wake of an idle h2c reader without throwing an exception. Shutdown,
+  unmarked cancellation and socket errors still propagate
+  ([#93](https://github.com/TabNahida/PACE/issues/93)).
+
 ## 1.3.11 — 2026-12-28
 
 - Keep QUIC BBRv1 bandwidth history through sparse application-limited traffic in `probe_bw`.
