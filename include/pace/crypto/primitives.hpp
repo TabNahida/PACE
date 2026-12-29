@@ -155,6 +155,15 @@ void digest(hash algorithm, std::span<const std::byte> message, std::span<std::b
     std::span<const std::byte> info,
     std::size_t size
 );
+/// PBKDF2-HMAC with SHA-256, SHA-384 or SHA-512. Password and salt are byte strings.
+/// Iterations and output size must be positive. This synchronous call blocks the calling thread.
+[[nodiscard]] secret_buffer pbkdf2(
+    hash algorithm,
+    std::span<const std::byte> password,
+    std::span<const std::byte> salt,
+    std::uint32_t iterations,
+    std::size_t size
+);
 /// The TLS 1.2 PRF (RFC 5246 section 5) with a SHA-2 hash.
 [[nodiscard]] secret_buffer tls12_prf(
     hash algorithm,

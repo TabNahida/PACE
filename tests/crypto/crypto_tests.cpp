@@ -24,6 +24,7 @@
 
 #include <openssl/crypto.h>
 #include <openssl/x509.h>
+#include <openssl/x509v3.h>
 
 namespace
 {
@@ -339,6 +340,118 @@ TEST_CASE("fresh P-256 WebRTC identities have matching self-signed certificates 
     const auto proof = first->sign(scheme, message);
     CHECK(verify_signature(der, scheme, message, proof));
     CHECK_FALSE(verify_signature(other->chain().front(), scheme, message, proof));
+}
+
+TEST_CASE("X.509 inspection returns owned names, validity, serial and purposes without verifying the certificate")
+{
+    auto load = [](const char* name)
+    {
+        std::ifstream input(pace::test::certificates() / name, std::ios::binary);
+        REQUIRE(input.good());
+        return certificates_from_pem(std::string(std::istreambuf_iterator<char>(input), {}));
+    };
+    const auto chain = load("localhost-chain.pem");
+    REQUIRE(chain.size() == 2);
+    const auto leaf = inspect_certificate(chain.front());
+    const auto root = inspect_certificate(chain.back());
+    CHECK(leaf.serial_number == hex("4cd2c0acafb0e73af4389a9cfe8c554a7626ff23"));
+    CHECK(leaf.subject == "CN=localhost");
+    CHECK(leaf.issuer == root.subject);
+    CHECK_FALSE(leaf.subject_der.empty());
+    CHECK(leaf.issuer_der == root.subject_der);
+    CHECK(root.subject_der == root.issuer_der);
+    CHECK(leaf.dns_names == std::vector<std::string>{"localhost"});
+    CHECK(leaf.ip_addresses == std::vector<buffer>{hex("7f000001")});
+    CHECK(leaf.uris.empty());
+    CHECK(leaf.email_addresses.empty());
+    CHECK_FALSE(leaf.is_ca);
+    CHECK(root.is_ca);
+    CHECK(root.dns_names.empty());
+    CHECK(root.extended_key_usages.empty());
+    CHECK(leaf.extended_key_usages == std::vector<std::string>{"1.3.6.1.5.5.7.3.1"});
+    const auto client = inspect_certificate(load("client-ecdsa.pem").front());
+    CHECK(client.extended_key_usages == std::vector<std::string>{"1.3.6.1.5.5.7.3.2"});
+    const auto ipv6 = inspect_certificate(load("a.example.pem").front());
+    CHECK(ipv6.ip_addresses == std::vector<buffer>{hex("00000000000000000000000000000001")});
+    using namespace std::chrono;
+    CHECK(leaf.not_before == sys_days{year{2020} / 1 / 1});
+    CHECK(leaf.not_after == sys_days{year{2040} / 1 / 1});
+    CHECK(inspect_certificate(load("expired.pem").front()).not_after < leaf.not_after);
+    auto trailing = chain.front();
+    trailing.push_back(std::byte{0});
+    CHECK_THROWS_AS((void)inspect_certificate({}), std::invalid_argument);
+    CHECK_THROWS_AS((void)inspect_certificate(trailing), std::invalid_argument);
+}
+
+TEST_CASE("X.509 inspection keeps year one and distinguishes SAN types without C string truncation")
+{
+    const auto identity = credentials::self_signed_p256();
+    const auto& source = identity->chain().front();
+    const auto* cursor = reinterpret_cast<const unsigned char*>(source.data());
+    const std::unique_ptr<X509, decltype(&X509_free)> cert(
+        d2i_X509(nullptr, &cursor, static_cast<long>(source.size())),
+        X509_free
+    );
+    REQUIRE(cert);
+    REQUIRE(ASN1_TIME_set_string(X509_getm_notBefore(cert.get()), "00010101000000Z") == 1);
+    REQUIRE(ASN1_INTEGER_set(X509_get_serialNumber(cert.get()), 128) == 1);
+    const std::unique_ptr<X509_NAME, decltype(&X509_NAME_free)> subject(X509_NAME_new(), X509_NAME_free);
+    REQUIRE(subject);
+    constexpr unsigned char common_name[] = "one\0two";
+    REQUIRE(X509_NAME_add_entry_by_txt(subject.get(), "CN", MBSTRING_ASC, common_name, 7, -1, 0) == 1);
+    REQUIRE(X509_set_subject_name(cert.get(), subject.get()) == 1);
+    const auto inspect = [&](std::string_view email, unsigned long mode = X509V3_ADD_REPLACE)
+    {
+        const std::unique_ptr<GENERAL_NAMES, decltype(&GENERAL_NAMES_free)> names(
+            sk_GENERAL_NAME_new_null(),
+            GENERAL_NAMES_free
+        );
+        REQUIRE(names);
+        auto add = [&](int kind, std::string_view value)
+        {
+            auto* entry = GENERAL_NAME_new();
+            REQUIRE(entry);
+            REQUIRE(sk_GENERAL_NAME_push(names.get(), entry) > 0);
+            auto* text = ASN1_IA5STRING_new();
+            REQUIRE(text);
+            GENERAL_NAME_set0_value(entry, kind, text);
+            REQUIRE(ASN1_STRING_set(text, value.data(), static_cast<int>(value.size())) == 1);
+        };
+        if (!email.empty())
+        {
+            add(GEN_URI, "spiffe://example.org/service");
+            add(GEN_EMAIL, email);
+        }
+        REQUIRE(X509_add1_ext_i2d(cert.get(), NID_subject_alt_name, names.get(), 0, mode) == 1);
+        // Only the metadata matters here. Re-encode the changed fields without signing again.
+        REQUIRE(i2d_re_X509_tbs(cert.get(), nullptr) > 0);
+        const auto size = i2d_X509(cert.get(), nullptr);
+        REQUIRE(size > 0);
+        buffer encoded(static_cast<std::size_t>(size));
+        auto* output = reinterpret_cast<unsigned char*>(encoded.data());
+        REQUIRE(i2d_X509(cert.get(), &output) == size);
+        return inspect_certificate(encoded);
+    };
+    const auto result = inspect("node@example.org");
+    CHECK(result.serial_number == hex("80"));
+    CHECK(result.subject == R"(CN=one\00two)");
+    CHECK(result.not_before == std::chrono::sys_days{std::chrono::year{1} / 1 / 1});
+    CHECK(result.uris == std::vector<std::string>{"spiffe://example.org/service"});
+    CHECK(result.email_addresses == std::vector<std::string>{"node@example.org"});
+    CHECK(result.dns_names.empty());
+    CHECK_THROWS_AS((void)inspect({}), std::invalid_argument);
+    CHECK_THROWS_AS((void)inspect(std::string_view("node\0@example.org", 17)), std::invalid_argument);
+    CHECK_THROWS_AS((void)inspect("node\xff@example.org"), std::invalid_argument);
+    const std::unique_ptr<EXTENDED_KEY_USAGE, decltype(&EXTENDED_KEY_USAGE_free)> empty(
+        sk_ASN1_OBJECT_new_null(),
+        EXTENDED_KEY_USAGE_free
+    );
+    REQUIRE(empty);
+    REQUIRE(X509_add1_ext_i2d(cert.get(), NID_ext_key_usage, empty.get(), 0, X509V3_ADD_REPLACE) == 1);
+    CHECK_THROWS_AS((void)inspect("node@example.org"), std::invalid_argument);
+    REQUIRE(X509_add1_ext_i2d(cert.get(), NID_ext_key_usage, nullptr, 0, X509V3_ADD_DELETE) == 1);
+    CHECK(inspect("node@example.org").email_addresses == result.email_addresses);
+    CHECK_THROWS_AS((void)inspect("node@example.org", X509V3_ADD_APPEND), std::invalid_argument);
 }
 
 TEST_CASE("X.509 chain, host, IP, signature, key matching and OCSP validation")

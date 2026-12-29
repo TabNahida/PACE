@@ -83,6 +83,7 @@ value is `[[nodiscard]]`, so an ignored verification result or a forgotten `fini
 | HMAC | `hmac(hash, key, message)`, `hmac_context(hash, key)` |
 | Constant-time HMAC verification | `verify_hmac(hash, key, message, tag, expected_tag_size)` |
 | RFC 5869 derivation | `hkdf_extract(hash, salt, input)`, `hkdf_expand(hash, secret, info, size)` |
+| PBKDF2-HMAC with SHA-2 | `pbkdf2(hash, password, salt, iterations, size)` |
 | Native keyed BLAKE2s | `blake2s_mac_128(key, message)`, `blake2s_mac_256(key, message)` |
 | Constant-time BLAKE2s verification | `verify_blake2s_mac_128(key, message, tag)`, `verify_blake2s_mac_256(key, message, tag)` |
 | BLAKE3 key derivation | `blake3_derive_key(context, material, size)` |
@@ -98,6 +99,16 @@ protocols that specify BLAKE3's native derivation mode. Its context is a protoco
 HKDF permits an empty salt or info and up to 255 digest blocks of output. On both providers,
 `hkdf_expand` and `legacy::hkdf_expand_sha1` accept up to 32 KiB (32,768 bytes) of info. Larger
 values throw `std::length_error`. OpenSSL performs SHA-2 expansion through its HKDF provider.
+
+Since 1.5.0, `pbkdf2` returns a `secret_buffer` of `size` bytes. Both the password and the salt are
+byte spans and may contain zeroes. Use SHA-256, SHA-384 or SHA-512. Other hashes, an iteration
+count outside 1 to `INT_MAX`, or zero output bytes throw `std::invalid_argument`. A password, salt or
+output length above `INT_MAX` throws `std::length_error`. The legacy SHA-1 API retains its existing behavior.
+
+Run this synchronous function off the I/O thread. For protocol interoperability use the agreed
+iteration count, as in [SCRAM-SHA-256](https://www.rfc-editor.org/rfc/rfc7677.html#section-3).
+For password storage using PBKDF2-HMAC-SHA-256,
+[OWASP recommends at least 600,000 iterations](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html#pbkdf2).
 
 `tls12_prf` takes a SHA-2 `hash` (`std::invalid_argument` for another) and a text `label`, and returns `size`
 bytes (none when `size` is 0) as a `secret_buffer`. The OpenSSL backend passes the label and seed directly
@@ -226,11 +237,27 @@ if (const auto plaintext = receiver.open({}, sealed))
 ```cpp
 using certificate_chain = std::vector<std::vector<std::byte>>; // DER, leaf first
 certificate_chain certificates_from_pem(std::string_view pem);
+certificate_info inspect_certificate(std::span<const std::byte> certificate);
 bool matches_identity(std::span<const std::byte> certificate, std::string_view name);
 std::array<std::byte, 32> spki_sha256(std::span<const std::byte> certificate);
 bool verify_signature(std::span<const std::byte> certificate, signature_scheme scheme,
                       std::span<const std::byte> message, std::span<const std::byte> signature);
 ```
+
+Since 1.5.0, `inspect_certificate` reads one DER certificate and returns an owned `certificate_info`.
+Reading metadata does not verify the signature, chain, name or validity period. Check `peer_verified()`
+on a [TLS connection](../tls/README.md) or validate the chain with `trust_store` before using its identity.
+
+| Fields | Contents |
+|:--|:--|
+| `serial_number` | Unsigned big-endian bytes without the DER sign pad. |
+| `subject`, `issuer` | Escaped display text. Compare a verified SAN or the corresponding `subject_der` or `issuer_der` bytes when making authorization decisions. |
+| `dns_names`, `email_addresses`, `uris` | Subject alternative names in certificate order within each type. Embedded NULs, control characters and non-ASCII octets in these fields are rejected. |
+| `ip_addresses` | Each address holds four or sixteen bytes in network order. No networking module is required. |
+| `not_before`, `not_after` | UTC instants as `std::chrono::sys_seconds`, including dates in year 1. |
+| `is_ca`, `extended_key_usages` | Basic Constraints CA flag and dotted decimal Extended Key Usage OIDs. Missing extensions give false or an empty vector. |
+
+Malformed input and duplicate or malformed inspected extensions throw `std::invalid_argument`.
 
 `certificates_from_pem` parses text made only of CERTIFICATE blocks into DER certificates and throws
 `std::invalid_argument` for anything else, for a block that does not parse or for no certificate. `matches_identity`

@@ -1,4 +1,4 @@
-<!-- source-hash: 1ba4c60d4720 -->
+<!-- source-hash: 34f0ae656665 -->
 # 密码学
 
 [English](README.md) · [参考](../README.zh.md)
@@ -76,6 +76,7 @@ QUIC、HTTP/3 和源码构建的实验选项 `--webrtc=y` 也会启用它。`cry
 | HMAC | `hmac(hash, key, message)`、`hmac_context(hash, key)` |
 | 常量时间 HMAC 验证 | `verify_hmac(hash, key, message, tag, expected_tag_size)` |
 | RFC 5869 派生 | `hkdf_extract(hash, salt, input)`、`hkdf_expand(hash, secret, info, size)` |
+| 使用 SHA-2 的 PBKDF2-HMAC | `pbkdf2(hash, password, salt, iterations, size)` |
 | BLAKE2s 原生带密钥模式 | `blake2s_mac_128(key, message)`、`blake2s_mac_256(key, message)` |
 | 常量时间 BLAKE2s 验证 | `verify_blake2s_mac_128(key, message, tag)`、`verify_blake2s_mac_256(key, message, tag)` |
 | BLAKE3 密钥派生 | `blake3_derive_key(context, material, size)` |
@@ -90,6 +91,14 @@ PACE 的 HMAC-BLAKE3 使用 64 字节的压缩块和 32 字节的摘要。若协
 HKDF 的 salt 或 info 可以为空，输出最多 255 个摘要块。对两个提供方，`hkdf_expand` 和
 `legacy::hkdf_expand_sha1` 接受的 info 均不超过 32 KiB（32768 字节）。超限时抛出 `std::length_error`。
 OpenSSL 的 SHA-2 扩展操作由其 HKDF 提供方执行。
+
+从 1.5.0 起，`pbkdf2` 返回含 `size` 个字节的 `secret_buffer`。密码和盐均按字节传入，可以包含零字节。
+支持 SHA-256、SHA-384 和 SHA-512。使用其他哈希、迭代次数超出 1 至 `INT_MAX` 或输出长度为零时抛出
+`std::invalid_argument`。密码、盐或输出长度超过 `INT_MAX` 时抛出 `std::length_error`。旧版 SHA-1 接口行为保持不变。
+
+此函数同步阻塞调用线程，应放在 I/O 线程之外运行。[SCRAM-SHA-256](https://www.rfc-editor.org/rfc/rfc7677.html#section-3)
+等协议使用双方约定的迭代次数。用 PBKDF2-HMAC-SHA-256 存储密码时，
+[OWASP 建议至少迭代 600,000 次](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html#pbkdf2)。
 
 `tls12_prf` 接受 SHA-2 系列的 `hash`（其他哈希抛出 `std::invalid_argument`）和文本 `label`，以 `secret_buffer`
 返回 `size` 字节（`size` 为 0 时为空）。OpenSSL 后端在一次派生调用中将标签和种子直接传给提供方的 TLS1-PRF 实现。
@@ -209,13 +218,29 @@ if (const auto plaintext = receiver.open({}, sealed))
 ```cpp
 using certificate_chain = std::vector<std::vector<std::byte>>; // DER, leaf first
 certificate_chain certificates_from_pem(std::string_view pem);
+certificate_info inspect_certificate(std::span<const std::byte> certificate);
 bool matches_identity(std::span<const std::byte> certificate, std::string_view name);
 std::array<std::byte, 32> spki_sha256(std::span<const std::byte> certificate);
 bool verify_signature(std::span<const std::byte> certificate, signature_scheme scheme,
                       std::span<const std::byte> message, std::span<const std::byte> signature);
 ```
 
-`certificates_from_pem` 把只由 CERTIFICATE 块组成的文本解析为 DER 证书；含有其他内容、某个块无法解析或没有证书时抛出
+从 1.5.0 起，`inspect_certificate` 读取一张 DER 证书并返回独立持有数据的 `certificate_info`。
+读取元数据不会验证证书签名、证书链、名称或有效期。使用证书身份前，应检查
+[TLS 连接](../tls/README.zh.md)的 `peer_verified()` 或使用 `trust_store` 验证证书链。
+
+| 字段 | 内容 |
+|:--|:--|
+| `serial_number` | 按大端顺序排列的无符号字节，去除 DER 符号填充。 |
+| `subject`、`issuer` | 经过转义的展示文本。授权时应比较已验证的备用名称或相应的 `subject_der`、`issuer_der` 字节。 |
+| `dns_names`、`email_addresses`、`uris` | 各类使用者备用名称，按证书中出现的顺序排列。拒绝含 NUL、控制字符或非 ASCII 字节的值。 |
+| `ip_addresses` | 每个地址含 4 或 16 个网络字节序的字节，无需网络模块。 |
+| `not_before`、`not_after` | 使用 `std::chrono::sys_seconds` 表示的 UTC 时间，可表示公元 1 年的日期。 |
+| `is_ca`、`extended_key_usages` | 基本约束中的 CA 标志和点分十进制扩展密钥用途 OID。缺少相关扩展时分别返回 false 或空向量。 |
+
+输入格式错误、读取的扩展重复或格式错误时抛出 `std::invalid_argument`。
+
+`certificates_from_pem` 仅接受由 CERTIFICATE 块组成的文本，并将其解析为 DER 证书。含有其他内容、某个块无法解析或没有证书时抛出
 `std::invalid_argument`。`matches_identity` 判断 DER 证书是否对 `name` 有效：DNS 名称与使用者备用名称匹配，通配符只能
 覆盖最左侧的整个标签（`*.example.com` 可以，`w*.example.com` 不行）；IPv4 或 IPv6 字面量与 IP 地址匹配。
 两种密码学提供方都从不使用使用者的通用名称（CN）；`name` 为空、以点开头或含有 NUL 时不匹配任何证书。`spki_sha256`

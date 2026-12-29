@@ -959,6 +959,159 @@ certificate_chain certificates_from_pem(std::string_view pem)
     return result;
 }
 
+namespace
+{
+bytes asn1_bytes(const ASN1_STRING* value)
+{
+    const auto size = ASN1_STRING_length(value);
+    if (size <= 0)
+    {
+        throw std::invalid_argument("empty X.509 field");
+    }
+    return std::as_bytes(std::span(ASN1_STRING_get0_data(value), static_cast<std::size_t>(size)));
+}
+
+// Decode the entire extension value. An absent extension is distinct from a duplicate or malformed one.
+template <auto parse, auto release>
+auto certificate_extension(X509* certificate, int nid)
+{
+    const int index = X509_get_ext_by_NID(certificate, nid, -1);
+    if (index < 0)
+    {
+        return decltype(decode<parse, release>({})){nullptr, release};
+    }
+    if (X509_get_ext_by_NID(certificate, nid, index) >= 0)
+    {
+        throw std::invalid_argument("duplicate X.509 extension");
+    }
+    auto* extension = X509_get_ext(certificate, index);
+    return decode<parse, release>(asn1_bytes(X509_EXTENSION_get_data(extension)));
+}
+
+// OpenSSL 4 returns const names. AWS-LC takes a mutable name to cache the DER encoding.
+void inspect_name(auto* name, std::string& display, buffer& encoded)
+{
+    const unsigned char* data = nullptr;
+    std::size_t size = 0;
+    auto text = own<BIO_free>(BIO_new(BIO_s_mem()));
+    // RFC 2253 escaping keeps control bytes and non-ASCII octets visible, including embedded NULs.
+    if (X509_NAME_get0_der(name, &data, &size) != 1 || X509_NAME_print_ex(text.get(), name, 0, XN_FLAG_RFC2253) < 0)
+    {
+        throw std::invalid_argument("invalid X.509 distinguished name");
+    }
+    encoded = detail::copy(std::as_bytes(std::span(data, size)));
+    char* rendered = nullptr;
+    const auto length = BIO_get_mem_data(text.get(), &rendered);
+    if (length > 0)
+    {
+        display.assign(rendered, static_cast<std::size_t>(length));
+    }
+}
+
+std::string alternative_text(const ASN1_IA5STRING* value)
+{
+    const auto text = detail::chars(asn1_bytes(value));
+    if (!std::ranges::all_of(text, [](unsigned char c) { return c >= 0x20 && c <= 0x7e; }))
+    {
+        throw std::invalid_argument("invalid X.509 subject alternative name");
+    }
+    return std::string(text);
+}
+
+void inspect_names(certificate_info& result, const GENERAL_NAMES* names)
+{
+    using index_type = decltype(sk_GENERAL_NAME_num(names));
+    const auto count = sk_GENERAL_NAME_num(names);
+    if (count == 0)
+    {
+        throw std::invalid_argument("empty X.509 subject alternative names");
+    }
+    for (index_type i = 0; i < count; ++i)
+    {
+        const auto* name = sk_GENERAL_NAME_value(names, i);
+        switch (name->type)
+        {
+            case GEN_DNS:
+                result.dns_names.push_back(alternative_text(name->d.dNSName));
+                break;
+            case GEN_EMAIL:
+                result.email_addresses.push_back(alternative_text(name->d.rfc822Name));
+                break;
+            case GEN_URI:
+                result.uris.push_back(alternative_text(name->d.uniformResourceIdentifier));
+                break;
+            case GEN_IPADD:
+            {
+                const auto address = asn1_bytes(name->d.iPAddress);
+                if (address.size() != 4 && address.size() != 16)
+                {
+                    throw std::invalid_argument("invalid X.509 IP address length");
+                }
+                result.ip_addresses.push_back(detail::copy(address));
+                break;
+            }
+            default:
+                break;
+        }
+    }
+}
+
+std::string dotted_oid(const ASN1_OBJECT* identifier)
+{
+    const int size = OBJ_obj2txt(nullptr, 0, identifier, 1);
+    if (size <= 0 || size == INT_MAX)
+    {
+        throw std::invalid_argument("invalid X.509 extended key usage");
+    }
+    std::string oid(static_cast<std::size_t>(size), '\0');
+    check(OBJ_obj2txt(oid.data(), size + 1, identifier, 1) == size);
+    return oid;
+}
+} // namespace
+
+certificate_info inspect_certificate(bytes certificate)
+{
+    auto parsed = cert(certificate);
+    auto* leaf = parsed.get();
+    const auto* serial = X509_get0_serialNumber(leaf);
+    const auto from = certificate_time(X509_get0_notBefore(leaf));
+    const auto until = certificate_time(X509_get0_notAfter(leaf));
+    if (!from || !until || ASN1_STRING_type(serial) != V_ASN1_INTEGER)
+    {
+        throw std::invalid_argument("invalid X.509 validity or serial number");
+    }
+    certificate_info result;
+    result.not_before = *from;
+    result.not_after = *until;
+    result.serial_number = detail::copy(asn1_bytes(serial));
+    inspect_name(X509_get_subject_name(leaf), result.subject, result.subject_der);
+    inspect_name(X509_get_issuer_name(leaf), result.issuer, result.issuer_der);
+    if (const auto names = certificate_extension<d2i_GENERAL_NAMES, GENERAL_NAMES_free>(leaf, NID_subject_alt_name))
+    {
+        inspect_names(result, names.get());
+    }
+    if (const auto constraints =
+            certificate_extension<d2i_BASIC_CONSTRAINTS, BASIC_CONSTRAINTS_free>(leaf, NID_basic_constraints))
+    {
+        result.is_ca = constraints->ca != 0;
+    }
+    if (const auto usage =
+            certificate_extension<d2i_EXTENDED_KEY_USAGE, EXTENDED_KEY_USAGE_free>(leaf, NID_ext_key_usage))
+    {
+        using index_type = decltype(sk_ASN1_OBJECT_num(usage.get()));
+        const auto count = sk_ASN1_OBJECT_num(usage.get());
+        if (count == 0)
+        {
+            throw std::invalid_argument("empty X.509 extended key usage");
+        }
+        for (index_type i = 0; i < count; ++i)
+        {
+            result.extended_key_usages.push_back(dotted_oid(sk_ASN1_OBJECT_value(usage.get(), i)));
+        }
+    }
+    return result;
+}
+
 struct credentials::implementation
 {
     certificate_chain chain;

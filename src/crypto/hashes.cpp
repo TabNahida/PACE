@@ -695,6 +695,30 @@ secret_buffer legacy::hkdf_expand_sha1(bytes secret, bytes info, std::size_t siz
     return expand_hmac([&] { return hmac_sha1_context(secret); }, 20, info, size);
 }
 
+secret_buffer pbkdf2(hash algorithm, bytes password, bytes salt, std::uint32_t iterations, std::size_t size)
+{
+    if (!iterations || iterations > INT_MAX || !size)
+    {
+        throw std::invalid_argument("PBKDF2 iteration count or output size out of range");
+    }
+    const auto* md = openssl::sha_md(algorithm);
+    const auto output_size = length(size);
+    const auto password_size = length(password.size());
+    const auto salt_size = length(salt.size());
+    secret_buffer output(size);
+    check(PKCS5_PBKDF2_HMAC(
+        reinterpret_cast<const char*>(data(password)),
+        password_size,
+        data(salt),
+        salt_size,
+        static_cast<int>(iterations),
+        md,
+        output_size,
+        raw(output.data())
+    ));
+    return output;
+}
+
 secret_buffer legacy::pbkdf2_hmac_sha1(bytes password, bytes salt, std::uint32_t iterations, std::size_t size)
 {
     if (iterations == 0 || iterations > INT_MAX)

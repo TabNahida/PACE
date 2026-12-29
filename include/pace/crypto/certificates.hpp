@@ -3,6 +3,7 @@
 #include <pace/crypto/primitives.hpp>
 
 #ifdef PACE_HAS_CRYPTO
+#include <chrono>
 #include <filesystem>
 #include <functional>
 #include <string>
@@ -28,6 +29,27 @@ using certificate_chain = std::vector<std::vector<std::byte>>;
 /// Parses every CERTIFICATE block of `pem`. Throws std::invalid_argument for anything else, for a block that does not
 /// parse or for no certificate.
 [[nodiscard]] certificate_chain certificates_from_pem(std::string_view pem);
+
+/// Owned metadata from one certificate. Use subject and issuer for display only.
+struct certificate_info
+{
+    /// Unsigned big-endian magnitude, without DER sign padding.
+    std::vector<std::byte> serial_number{};
+    std::string subject{}, issuer{};
+    std::vector<std::byte> subject_der{}, issuer_der{};
+    std::vector<std::string> dns_names{}, email_addresses{}, uris{};
+    /// Each address is four or sixteen bytes in network order.
+    std::vector<std::vector<std::byte>> ip_addresses{};
+    std::chrono::sys_seconds not_before{}, not_after{};
+    /// The CA flag from Basic Constraints. False when the extension is absent.
+    bool is_ca = false;
+    /// Extended Key Usage object identifiers in dotted decimal form.
+    std::vector<std::string> extended_key_usages{};
+};
+
+/// Reads a single DER certificate without verifying trust, identity, signature or validity.
+/// Throws std::invalid_argument for malformed input. Use trust_store for chain verification.
+[[nodiscard]] certificate_info inspect_certificate(std::span<const std::byte> certificate);
 
 /// A certificate chain and the private key or signer that proves it. Immutable and shared by reference counting.
 class credentials

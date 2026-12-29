@@ -149,6 +149,45 @@ TEST_CASE("digests written to caller storage and reused hash contexts match the 
     CHECK(std::ranges::equal(sha1_output, hex("a9993e364706816aba3e25717850c26c9cd0d89d")));
 }
 
+TEST_CASE("PBKDF2 uses the selected SHA-2 hash and checks provider limits before allocating")
+{
+    // RFC 7914 section 11. Two SHA-256 blocks.
+    CHECK(
+        std::ranges::equal(
+            pbkdf2(hash::sha256, as_bytes("passwd"), as_bytes("salt"), 1, 64),
+            hex("55ac046e56e3089fec1691c22544b605f94185216dde0465e68b9d57c20dacbc"
+                "49ca9cccf179b645991664b39d77ef317c71b845b1e30bd509112041d3a19783")
+        )
+    );
+    // RFC 7677 section 3 example, with the decoded salt. Expected values checked with hashlib.pbkdf2_hmac.
+    CHECK(
+        std::ranges::equal(
+            pbkdf2(hash::sha256, as_bytes("pencil"), hex("5b6d99689d12358eeca04b141236fa81"), 4096, 32),
+            hex("c4a49510323ab4f952cac1fa99441939e78ea74d6be81ddf7096e87513dc615d")
+        )
+    );
+    CHECK(
+        std::ranges::equal(
+            pbkdf2(hash::sha384, hex("700073"), hex("610062"), 2, 33),
+            hex("f9d91c2ddc156de3b222ca3f3d55f000629aa5dbabb4b019f25c61088483b03b56")
+        )
+    );
+    CHECK(
+        std::ranges::equal(
+            pbkdf2(hash::sha512, {}, {}, 3, 32),
+            hex("ba78a2c18fe1f3cfffaba0f93ccf85fc342edf2c34ff439f928c464fe04ee9c4")
+        )
+    );
+    for (auto algorithm : {hash::blake2s_256, hash::blake2b_256, hash::blake3})
+    {
+        CHECK_THROWS_AS((void)pbkdf2(algorithm, {}, {}, 1, 32), std::invalid_argument);
+    }
+    CHECK_THROWS_AS((void)pbkdf2(hash::sha256, {}, {}, 0, 32), std::invalid_argument);
+    CHECK_THROWS_AS((void)pbkdf2(hash::sha256, {}, {}, UINT32_MAX, 32), std::invalid_argument);
+    CHECK_THROWS_AS((void)pbkdf2(hash::sha256, {}, {}, 1, 0), std::invalid_argument);
+    CHECK_THROWS_AS((void)pbkdf2(hash::sha256, {}, {}, 1, std::size_t{INT_MAX} + 1), std::length_error);
+}
+
 TEST_CASE("HKDF expands SHA-1, SHA-512 and BLAKE hashes and PBKDF2 preserves embedded zeroes")
 {
     const auto info = hex("f0f1f2f3f4f5f6f7f8f9");
