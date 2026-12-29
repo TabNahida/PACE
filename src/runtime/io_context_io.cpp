@@ -161,6 +161,7 @@ bool io_context::arm(io_awaiter& operation, std::coroutine_handle<> handle)
     if (read)
     {
         state.reader = &operation;
+        state.deferred_read = false;
     }
     if (write)
     {
@@ -215,6 +216,27 @@ bool io_context::arm(io_awaiter& operation, std::coroutine_handle<> handle)
         throw;
     }
     return true;
+}
+
+void socket_completion_access::interrupt_reader(io_context& io, native_socket_type fd) noexcept
+{
+    auto& p = *io.impl_;
+    if (p.persistent_interests && p.poller.backend() == io_backend::epoll)
+    {
+        if (const auto* token = p.tokens.find(fd))
+        {
+            auto& state = *p.find_descriptor(*token);
+            if (!state.unverified && !state.writer && state.interests == 1 && (!state.reader || state.reader->owned))
+            {
+                // This wake only makes the pump revisit its output. Keep the
+                // level-triggered read watch and its generation for the next wait.
+                // A readiness event may already have queued the same continuation.
+                p.finish(state, state.reader, cancelled());
+                return;
+            }
+        }
+    }
+    io.cancel(fd);
 }
 
 void io_context::cancel(native_socket_type fd) noexcept

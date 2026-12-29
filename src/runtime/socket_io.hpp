@@ -126,5 +126,9 @@ struct socket_completion_access
     }
 
     static void close(io_context& io, native_socket_type fd) noexcept;
+
+    // Interrupt the parked reader of an owned protocol driver on its context
+    // thread. The socket stays live and the driver will read it again.
+    static void interrupt_reader(io_context& io, native_socket_type fd) noexcept;
 };
 } // namespace pace

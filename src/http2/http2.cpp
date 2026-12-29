@@ -12,6 +12,7 @@
 #include "net/socket_result.hpp"
 #include "runtime/owned_wait.hpp"
 #include "runtime/resource_limits.hpp"
+#include "runtime/socket_io.hpp"
 #ifdef PACE_HAS_TLS
 #include "tls/protocol_driver.hpp"
 #endif
@@ -541,7 +542,7 @@ void wake_driver(io_context& io, Driver& driver)
     }
     else
     {
-        io.cancel(driver.native_handle());
+        socket_completion_access::interrupt_reader(io, driver.native_handle());
     }
 }
 

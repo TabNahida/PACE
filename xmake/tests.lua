@@ -170,6 +170,10 @@ if has_config("tests") then
             use_doctest()
             add_deps("pace")
             if name == "network" and not has_config("http1") then add_defines("PACE_CORE_ONLY_TESTS") end
+            if name == "backend" and is_plat("linux") then
+                add_defines("PACE_TEST_WRAP_EPOLL")
+                add_ldflags("-Wl,--wrap=epoll_ctl", {force = true})
+            end
             if name == "backend" and is_plat("linux") and has_config("uring") then
                 add_ldflags("-Wl,--wrap=io_uring_submit", "-Wl,--wrap=io_uring_queue_init_params",
                             "-Wl,--wrap=io_uring_get_events", "-Wl,--wrap=getpid", "-Wl,--wrap=madvise", {force = true})

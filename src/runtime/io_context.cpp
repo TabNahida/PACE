@@ -735,12 +735,19 @@ void io_context::run_loop()
                 }
                 auto& state = *found;
                 // A drained read subscription can stay installed while the handler waits elsewhere.
-                // Level-triggering reports unread data or a hangup again. Drop unwanted interests on
-                // that first unsolicited event so an idle descriptor cannot keep waking the loop.
+                // On epoll the next read can already be queued. Allow one unsolicited report for
+                // owned read-only sockets. A second report without a new waiter drops the interest
+                // so an idle descriptor cannot keep waking the loop.
                 if (p.persistent_interests
                     && (((event.readable || event.error) && !state.reader)
                         || ((event.writable || event.error) && !state.writer)))
                 {
+                    if (event.readable && !event.error && !event.writable && !state.writer && !state.unverified
+                        && state.interests == 1 && !state.deferred_read && p.poller.backend() == io_backend::epoll)
+                    {
+                        state.deferred_read = true;
+                        continue;
+                    }
                     p.update(state, event.token);
                 }
                 if (event.readable || event.error)

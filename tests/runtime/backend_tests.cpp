@@ -2,6 +2,7 @@
 #include <pace/net/udp.hpp>
 #include <pace/runtime/run.hpp>
 #include <pace/runtime/task_group.hpp>
+#include "net/socket_result.hpp"
 #include "runtime/poller.hpp"
 #include "runtime/socket_io.hpp"
 #include "runtime/uring_operations.hpp"
@@ -24,6 +25,9 @@
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#ifdef PACE_TEST_WRAP_EPOLL
+#include <sys/epoll.h>
+#endif
 #if defined(__linux__) && defined(PACE_HAS_IO_URING)
 #include <liburing.h>
 #include <sys/mman.h>
@@ -197,6 +201,87 @@ TEST_CASE("backend selection reports the backend actually in use")
         );
     }
 }
+
+#ifdef PACE_TEST_WRAP_EPOLL
+namespace
+{
+struct epoll_counts
+{
+    int target = -1;
+    unsigned adds = 0;
+    unsigned deletes = 0;
+};
+
+thread_local epoll_counts watched;
+} // namespace
+
+// GNU ld's --wrap=epoll_ctl requires these exact symbol names.
+extern "C" int real_epoll_ctl(int, int, int, epoll_event*) asm("__real_epoll_ctl");
+extern "C" int wrap_epoll_ctl(int, int, int, epoll_event*) asm("__wrap_epoll_ctl");
+
+extern "C" int wrap_epoll_ctl(int epoll, int op, int fd, epoll_event* event)
+{
+    if (fd == watched.target)
+    {
+        watched.adds += op == EPOLL_CTL_ADD;
+        watched.deletes += op == EPOLL_CTL_DEL;
+    }
+    return real_epoll_ctl(epoll, op, fd, event);
+}
+
+TEST_CASE("epoll protocol wakes retain a read watch but idle readiness and explicit cancellation retire it")
+{
+    pace::io_context io(pace::io_backend::epoll);
+    pace::udp::socket sender(io, {"127.0.0.1", 0});
+    pace::udp::socket target(io, {"127.0.0.1", 0});
+    pace::udp::socket gate(io, {"127.0.0.1", 0});
+    const auto fd = target.native_handle();
+    unsigned interrupted = 0;
+    const auto reader = [&]() -> pace::task<void>
+    {
+        const auto error = co_await pace::net::socket_wait{io, fd, false};
+        require(error.code() == std::errc::operation_canceled, "read interrupted");
+        ++interrupted;
+    };
+    const auto exercise = [&]() -> pace::task<void>
+    {
+        watched = {fd};
+        for (unsigned i = 0; i < 8; ++i)
+        {
+            pace::scheduler_access::start_inline(io, reader());
+            pace::socket_completion_access::interrupt_reader(io, fd);
+            // A second wake sees the first completion already queued.
+            pace::socket_completion_access::interrupt_reader(io, fd);
+            co_await io.yield();
+            require(interrupted == i + 1, "one completion per wake");
+        }
+        require(watched.adds == 1 && !watched.deletes, "read registration survived the wakes");
+
+        // Now leave the socket readable with nobody reading it. Independent
+        // datagrams force real poll turns even when no other work is pending.
+        notify(sender.native_handle(), target);
+        for (unsigned i = 0; i < 8; ++i)
+        {
+            notify(sender.native_handle(), gate);
+            co_await io.wait_readable(gate.native_handle());
+            drain(gate.native_handle());
+        }
+        require(watched.deletes == 1, "parked readable socket cannot spin");
+        const auto error = co_await pace::net::socket_wait{io, fd, false};
+        require(!error && watched.adds == 2, "next owned read sees existing input");
+        drain(fd);
+
+        pace::scheduler_access::start_inline(io, reader());
+        io.cancel(fd);
+        co_await io.yield();
+        require(watched.deletes == 2 && interrupted == 9, "explicit cancellation releases the registration");
+        io.stop();
+    };
+    io.spawn(exercise());
+    io.run();
+    watched = {};
+}
+#endif
 
 #if defined(__linux__)
 TEST_CASE("persistent epoll shares a burst between dispatch turns")

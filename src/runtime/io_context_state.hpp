@@ -482,6 +482,9 @@ struct io_context::implementation
         // The last wait came from the public wait_* functions, so the descriptor may since have been closed and its
         // number reused without release_socket: `interests` no longer proves what the backend holds.
         bool unverified = false;
+        // A level-triggered readable event can race a queued continuation
+        // between two owned reads. Give it one turn to consume or re-arm.
+        bool deferred_read = false;
     };
 
     // Dense reusable slots: event dispatch is a checked array lookup instead
