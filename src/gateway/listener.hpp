@@ -3,16 +3,23 @@
 #include <pace/http1/protocol.hpp>
 #include "http/drain.hpp"
 
+namespace pace::gateway
+{
+struct keep_alive_transfer;
+} // namespace pace::gateway
+
 namespace pace::http1
 {
-// `drain`, when set, belongs to the connection's context and outlives the task.
+// The gateway owns the connection and the listener configuration until the
+// returned task finishes. A stateful admission callback takes over the stream.
 task<void> serve_prefixed_http1(
-    tcp::stream stream,
-    http::handler handle,
-    server_options options,
+    tcp::stream& stream,
+    const http::handler& handle,
+    const server_options& options,
     std::string pre_read,
     deadline first_head,
-    http::drain_signal* drain = nullptr
+    http::drain_signal* drain = nullptr,
+    gateway::keep_alive_transfer* transfer = nullptr
 );
 #ifdef PACE_HAS_TLS
 task<void> serve_gateway_http1(

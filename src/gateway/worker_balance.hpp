@@ -4,12 +4,16 @@
 #include "gateway/drained.hpp"
 #include "net/socket_ops.hpp"
 
+#include <algorithm>
+#include <chrono>
+#include <cstdint>
+#include <ratio>
 #include <vector>
 
 namespace pace::tcp
 {
-// Only a fresh accept, before the first operation registers the socket with
-// a poller, may cross contexts. Keep the PROXY policy and its original deadline.
+// Only an unregistered socket may cross contexts. Keep the PROXY policy
+// and its original deadline when handing off a fresh accept.
 // Abandoning a queued accept must not touch either worker's poller.
 struct accepted_socket
 {
@@ -37,6 +41,24 @@ struct accepted_socket
         return std::move(value_);
     }
 
+    // Called on the owner after the HTTP session and its timers have gone
+    // away. A prefetched receive could still hold bytes on the original ring.
+    static bool detach_idle(stream& socket) noexcept
+    {
+#ifdef _WIN32
+        (void)socket;
+        return false;
+#else
+        if (!socket.is_open() || socket.context_ != io_context::current() || socket.reading_ || socket.writing_
+            || socket.prefetch_reads_ || socket.pending_proxy_policy_ || socket.adopted_)
+        {
+            return false;
+        }
+        socket.context_->release_socket(socket.fd_);
+        return true;
+#endif
+    }
+
 private:
     stream value_;
 };
@@ -44,7 +66,107 @@ private:
 
 namespace pace::gateway
 {
-// One group per bound TCP endpoint. Only accepts and closes touch the counts.
+struct keep_alive_position
+{
+    std::size_t served = 0;
+    std::chrono::steady_clock::time_point idle_since{};
+};
+
+// Count distinct responding keep-alives once per period. Two responses
+// in one period would undercount a busy worker as its round trip grows.
+// Only connections active in successive periods may change owners.
+class worker_activity
+{
+public:
+    struct sample
+    {
+        std::uint32_t period = 0;
+        bool seen = false;
+    };
+
+    explicit worker_activity(std::size_t workers)
+        : load_(workers)
+    {
+    }
+
+    bool enabled() const noexcept
+    {
+        return !load_.empty();
+    }
+
+    std::size_t choose(std::size_t local, sample& connection, std::chrono::steady_clock::time_point now)
+    {
+        using interval = std::chrono::duration<std::int64_t, std::ratio<1, 8>>;
+        const auto period =
+            static_cast<std::uint32_t>(std::chrono::duration_cast<interval>(now.time_since_epoch()).count());
+        if (connection.seen && connection.period == period)
+        {
+            return local;
+        }
+        const bool repeating = connection.seen && period - connection.period == 1;
+        connection = {period, true};
+        auto& home = load_[local];
+        if (home.period != period)
+        {
+            // Require a sustained gap. A short window during ramp-up or a
+            // scheduling pause must not invite a wave of cross-worker moves.
+            const auto last = period - home.period == 1 ? home.current : 0;
+            home.floor = std::min(home.previous, last);
+            const auto peak = std::max(home.previous, last);
+            home.previous = last;
+            home.current = 0;
+            home.period = period;
+            home.report.store((std::uint64_t{period} << 32) | peak, std::memory_order_relaxed);
+        }
+        // Ramp slowly after a change in load. Consider at most a quarter of
+        // the hot connections and leave small differences alone.
+        if (++home.current % 4 != 0 || !repeating || home.floor < 4)
+        {
+            return local;
+        }
+        auto target = local;
+        auto least = home.floor;
+        for (std::size_t i = 0; i < load_.size(); ++i)
+        {
+            const auto peer = (home.cursor + i) % load_.size();
+            if (peer == local)
+            {
+                continue;
+            }
+            const auto value = load_[peer].report.load(std::memory_order_relaxed);
+            const auto age = period - static_cast<std::uint32_t>(value >> 32);
+            if (age == UINT32_MAX)
+            {
+                // The peer has already crossed the next sampling boundary.
+                return local;
+            }
+            const auto recent = age <= 1 ? static_cast<std::uint32_t>(value) : 0;
+            if (recent < least)
+            {
+                least = recent;
+                target = peer;
+            }
+        }
+        if (home.floor - least <= std::max(2u, home.floor / 4))
+        {
+            return local;
+        }
+        home.cursor = target + 1;
+        return target;
+    }
+
+private:
+    struct alignas(128) worker
+    {
+        std::atomic<std::uint64_t> report{0};
+        std::uint32_t period = 0, current = 0, previous = 0, floor = 0;
+        std::size_t cursor = 0;
+    };
+
+    std::vector<worker> load_;
+};
+
+// One group per bound TCP endpoint. Only accepts, transfers and closes touch the counts.
 // A queued socket keeps both its global cap slot and its worker reservation.
 struct worker_balance
 {
@@ -53,6 +175,7 @@ struct worker_balance
         tcp::accepted_socket socket;
         deadline expires;
         connection_slot slot;
+        keep_alive_position position{};
 
         // try_send leaves this delivery intact on full or closed, so the acceptor can serve it locally.
         bool try_enqueue(channel<delivery>& queue)
@@ -62,8 +185,9 @@ struct worker_balance
         }
     };
 
-    explicit worker_balance(std::size_t workers)
+    explicit worker_balance(std::size_t workers, bool rebalance = false)
         : active(workers)
+        , activity(rebalance && workers > 1 ? workers : 0)
     {
         inbox.reserve(workers);
     }
@@ -82,7 +206,42 @@ struct worker_balance
         {
             return false;
         }
-        delivery item{tcp::accepted_socket(std::move(socket)), expires, std::move(slot)};
+        return enqueue(local, target, socket, expires, slot, {});
+    }
+
+    bool move_idle(
+        std::size_t local,
+        std::size_t target,
+        tcp::stream& socket,
+        connection_slot& slot,
+        keep_alive_position position
+    )
+    {
+        if (target == local || !position.served || !tcp::accepted_socket::detach_idle(socket))
+        {
+            return false;
+        }
+        active[target].fetch_add(1, std::memory_order_relaxed);
+        slot.assign(active[target]);
+        return enqueue(local, target, socket, {}, slot, position);
+    }
+
+    // Destroy queued reservations before their counters.
+    std::vector<std::atomic_size_t> active;
+    std::vector<channel<delivery>> inbox;
+    worker_activity activity;
+
+private:
+    bool enqueue(
+        std::size_t local,
+        std::size_t target,
+        tcp::stream& socket,
+        deadline expires,
+        connection_slot& slot,
+        keep_alive_position position
+    )
+    {
+        delivery item{tcp::accepted_socket(std::move(socket)), expires, std::move(slot), position};
         if (item.try_enqueue(inbox[target]))
         {
             return true;
@@ -95,11 +254,6 @@ struct worker_balance
         return false;
     }
 
-    // Destroy queued reservations before their counters.
-    std::vector<std::atomic_size_t> active;
-    std::vector<channel<delivery>> inbox;
-
-private:
     std::size_t reserve(std::size_t local, connection_slot& slot)
     {
         // Prefer local on ties. Retry when another accept took the same last
@@ -123,6 +277,27 @@ private:
                 return chosen;
             }
         }
+    }
+};
+
+struct keep_alive_transfer
+{
+    worker_activity& activity;
+    std::size_t local = 0;
+    keep_alive_position position;
+    std::size_t target = local;
+    worker_activity::sample sample{};
+
+    bool requested(std::size_t served)
+    {
+        const auto now = std::chrono::steady_clock::now();
+        target = activity.choose(local, sample, now);
+        if (target == local)
+        {
+            return false;
+        }
+        position = {served, now};
+        return true;
     }
 };
 } // namespace pace::gateway

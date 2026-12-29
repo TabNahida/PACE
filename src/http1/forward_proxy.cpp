@@ -181,7 +181,7 @@ bool requests_upgrade(const http::request& head)
 // Answers a request the proxy does not hand over. The server keeps the connection when the request had no body.
 task<void> refuse(http::body_writer& writer, http::response reply)
 {
-    const auto body = std::exchange(reply.body, {});
+    const auto body = reply.take_body();
     auto starting = writer.start(std::move(reply), body.size());
     co_await std::move(starting);
     co_await writer.write(body);
@@ -1059,7 +1059,7 @@ task<void> proxy_request::answer(http::response reply)
     }
     const bool opens = type == kind::connect && reply.status < 300;
     const bool bodyless = opens || reply.status == 204 || reply.status == 304;
-    if (bodyless && !reply.body.empty())
+    if (bodyless && !reply.body_view().empty())
     {
         throw std::invalid_argument("this forward-proxy answer has no body");
     }
@@ -1093,14 +1093,14 @@ task<void> proxy_request::answer(http::response reply)
         }
         if (reply.status != 204 && reply.status != 304)
         {
-            encoded.append("Content-Length: ").append(std::to_string(reply.body.size())).append("\r\n");
+            encoded.append("Content-Length: ").append(std::to_string(reply.body_view().size())).append("\r\n");
         }
         encoded.append("Connection: close\r\n");
     }
     encoded.append("\r\n");
     if (!head_request_)
     {
-        encoded.append(reply.body);
+        encoded.append(reply.body_view());
     }
     answered_ = true;
     try

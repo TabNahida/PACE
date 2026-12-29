@@ -1,4 +1,4 @@
-<!-- source-hash: 6c40cad22cae -->
+<!-- source-hash: 344f30bb5af6 -->
 # HTTP/1 服务器
 
 [English](server.md) · [HTTP/1](README.zh.md)
@@ -82,6 +82,7 @@ struct server_options
     std::optional<std::chrono::milliseconds> header_timeout = std::chrono::seconds(60);
     std::optional<std::chrono::milliseconds> request_timeout = std::chrono::minutes(5);
     std::optional<std::chrono::milliseconds> send_timeout = std::chrono::seconds(60);
+    http::handler_error_callback on_error{};
 };
 ```
 
@@ -253,6 +254,8 @@ task<void> serve(
 没有连接数上限，没有连接注册表，也没有内置的进行中请求排空：关闭监听器会取消它所接受的连接。需要自定义关闭策略时，自己编写 accept 循环，并用 `with_task_group` 管理这些连接（见[结构化并发](../runtime/structured-concurrency.zh.md)）。
 
 ## 错误
+
+可通过 `server_options::on_error` 注册[处理函数异常回调](../http/README.zh.md)。下文描述默认行为。
 
 | 情况 | 结果 |
 |:--|:--|

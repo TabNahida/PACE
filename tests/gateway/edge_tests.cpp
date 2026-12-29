@@ -2,6 +2,7 @@
 #include <pace/runtime/operation.hpp>
 #include <pace/runtime/task_group.hpp>
 #include "gateway/drained.hpp"
+#include "gateway/listener.hpp"
 #include "gateway/worker_balance.hpp"
 #include "http/url.hpp"
 #include "support/pace_test.hpp"
@@ -254,6 +255,101 @@ TEST_CASE("TLS exact and wildcard SNI choose certificates and pin HTTP virtual h
     );
 }
 #endif
+
+TEST_CASE("shared response bodies survive flow control and suppress content on HEAD")
+{
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            tcp::listener listener(io, {"127.0.0.1", 0});
+            const std::string data(256 * 1024 + 7, 'b');
+            h::router routes;
+            routes.get("/", [&] { return h::response{.shared_body = std::make_shared<const std::string>(data)}; });
+            co_await with_task_group(
+                [&](task_group& group) -> task<void>
+                {
+                    (void)group.spawn(g::serve_gateway(listener, routes));
+                    const auto exercise = [&](auto& client) -> task<void>
+                    {
+                        auto head = get("example.org");
+                        head.method = "HEAD";
+                        const auto metadata = co_await client.request(std::move(head));
+                        require(metadata.body.empty() && metadata.representation_length == data.size(), "HEAD length");
+                        const auto reply = co_await client.request(get("example.org"));
+                        require(reply.status == 200 && reply.body == data && !reply.shared_body, "shared GET bytes");
+                    };
+                    h1::connection plain(co_await tcp::connect(listener.local_endpoint()));
+                    co_await exercise(plain);
+#ifdef PACE_HAS_HTTP2
+                    http2::connection multiplexed(co_await tcp::connect(listener.local_endpoint()), "example.org");
+                    co_await exercise(multiplexed);
+#endif
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("gateway protocol probing preserves a split POST, its pipeline and HTTP/2 frames following the preface")
+{
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            tcp::listener listener(io, {"127.0.0.1", 0});
+            auto routes = reply_with("last");
+            routes.post("/", [](h::request req) { return h::text(std::move(req.body)); });
+            co_await with_task_group(
+                {.deadline = deadline::after(5s)},
+                [&](task_group& group) -> task<void>
+                {
+                    (void)group.spawn(g::serve_gateway(listener, routes));
+                    auto client = co_await tcp::connect(listener.local_endpoint());
+                    co_await pace::write(client, "P");
+                    co_await io.sleep_for(1ms);
+                    co_await pace::write(
+                        client,
+                        "OST / HTTP/1.1\r\nHost: local\r\nContent-Length: 4\r\n\r\ndata"
+                        "GET / HTTP/1.1\r\nHost: local\r\nConnection: close\r\n\r\n"
+                    );
+                    require((co_await read_head(client)).starts_with("HTTP/1.1 200"), "split POST");
+                    require(as_string_view(co_await client.read_exact(4)) == "data", "POST body");
+                    require((co_await read_head(client)).starts_with("HTTP/1.1 200"), "pipelined head");
+                    require(as_string_view(co_await client.read_exact(4)) == "last", "pipelined body");
+#ifdef PACE_HAS_HTTP2
+                    const std::string preface = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+                    const std::string settings("\0\0\0\4\0\0\0\0\0", 9);
+                    const std::string ping("\0\0\10\6\0\0\0\0\0probe-ok", 17);
+                    for (const auto split : {0U, 1U, 23U})
+                    {
+                        auto peer = co_await tcp::connect(listener.local_endpoint());
+                        if (split)
+                        {
+                            co_await pace::write(peer, preface.substr(0, split));
+                            co_await io.sleep_for(1ms);
+                        }
+                        auto tail = preface.substr(split);
+                        tail += settings;
+                        tail += ping;
+                        co_await pace::write(peer, tail);
+                        bool ack = false;
+                        for (unsigned i = 0; i < 6 && !ack; ++i)
+                        {
+                            const auto frame = co_await peer.read_exact(9);
+                            require(frame[0] == std::byte{} && frame[1] == std::byte{}, "unexpected frame length");
+                            const auto body = co_await peer.read_exact(std::to_integer<unsigned>(frame[2]));
+                            ack = frame[3] == std::byte{6} && frame[4] == std::byte{1}
+                                  && as_string_view(body) == "probe-ok";
+                        }
+                        require(ack, "missing PING after prefetched SETTINGS");
+                    }
+#endif
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
 
 TEST_CASE("HTTP/1 takeover receives bytes already read with the head")
 {
@@ -1756,6 +1852,116 @@ TEST_CASE("a connection slot returns its place when its task is destroyed, start
     CHECK(cap.open.load() == 0);
 }
 
+TEST_CASE("worker activity counts each repeatedly used connection once per period and forgets idle workers")
+{
+    g::worker_activity workers(2);
+    std::array<std::array<g::worker_activity::sample, 8>, 2> peers{};
+    const auto start = std::chrono::steady_clock::time_point{} + 2s;
+    const auto observe = [&](std::size_t id, unsigned period)
+    {
+        const auto now = start + 125ms * period;
+        unsigned moves = 0;
+        for (auto& sample : peers[id])
+        {
+            moves += workers.choose(id, sample, now) != id;
+            moves += workers.choose(id, sample, now) != id;
+            CHECK(workers.choose(id, sample, now) == id);
+        }
+        return moves;
+    };
+    CHECK(observe(0, 0) == 0);
+    CHECK(observe(1, 0) == 0);
+    CHECK(observe(0, 1) == 0);
+    CHECK(observe(1, 1) == 0);
+    CHECK(observe(0, 2) == 0);
+    CHECK(observe(0, 3) == 2);
+    CHECK(observe(0, 7) == 0);
+}
+
+TEST_CASE("worker activity ignores a brief slowdown and rotates among equally quiet peers")
+{
+    g::worker_activity workers(4);
+    std::array<std::array<g::worker_activity::sample, 24>, 4> peers{};
+    const auto start = std::chrono::steady_clock::time_point{} + 2s;
+    for (unsigned period = 0; period != 7; ++period)
+    {
+        const auto now = start + 125ms * period;
+        std::array<unsigned, 4> targets{};
+        for (std::size_t id = 0; id < (period < 5 ? peers.size() : 1); ++id)
+        {
+            const auto count = id == 1 && period == 2 ? 8U : 24U;
+            for (unsigned i = 0; i < count; ++i)
+            {
+                auto& sample = peers[id][i];
+                const auto target = workers.choose(id, sample, now);
+                if (target != id)
+                {
+                    CHECK(id == 0);
+                    ++targets.at(target);
+                }
+                // Slower peers complete only once per sample period.
+                if (id == 0 || period == 0)
+                {
+                    CHECK(workers.choose(id, sample, now) == id);
+                }
+            }
+        }
+        const auto expected = period == 6 ? 2U : 0U;
+        for (std::size_t peer = 1; peer < peers.size(); ++peer)
+        {
+            CHECK(targets[peer] == expected);
+        }
+    }
+}
+
+#ifndef _WIN32
+TEST_CASE("idle HTTP handoff preserves queue time and falls back to a usable socket on saturation")
+{
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            tcp::listener listener(io, {"127.0.0.1", 0});
+            g::connection_cap cap;
+            cap.limit = 2;
+            g::worker_balance balance(2, true);
+            balance.add(io);
+            balance.inbox.emplace_back(io, 1);
+            auto client = co_await tcp::connect(listener.local_endpoint());
+            auto server = co_await listener.accept();
+            g::connection_slot local(cap);
+            require(!balance.handoff(0, server, {}, local), "first connection stayed local");
+            auto queued = co_await tcp::connect(listener.local_endpoint());
+            auto second = co_await listener.accept();
+            g::connection_slot remote(cap);
+            require(balance.handoff(0, second, {}, remote), "could not fill destination inbox");
+            const g::keep_alive_position position{3, std::chrono::steady_clock::now() - 5s};
+            require(!balance.move_idle(0, 1, server, local, position), "full inbox accepted another connection");
+            require(server.is_open() && local && balance.active[0] == 1 && balance.active[1] == 1, "lost owner");
+            co_await client.write_all(as_bytes("x"));
+            require(as_string_view(co_await server.read_exact(1)) == "x", "detached socket did not rearm");
+            auto item = balance.inbox[1].try_receive();
+            item.reset();
+            require(balance.move_idle(0, 1, server, local, position), "idle handoff failed");
+            auto delivered = balance.inbox[1].try_receive();
+            require(delivered && delivered->position.served == 3 && cap.open == 1, "lost connection accounting");
+            auto socket = std::move(delivered->socket).take(io);
+            g::keep_alive_transfer transfer{balance.activity, 1, delivered->position};
+            bool called = false;
+            const h::handler handler = [&]
+            {
+                called = true;
+                return h::text("unexpected");
+            };
+            h1::server_options options;
+            options.header_timeout = 1s;
+            co_await client.write_all(as_bytes("GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"));
+            co_await h1::serve_prefixed_http1(socket, handler, options, {}, {}, nullptr, &transfer);
+            require(!called, "queue time restarted the HTTP header deadline");
+        }
+    );
+}
+#endif
+
 TEST_CASE("gateway reserves queued accepts and falls back locally when the destination stops")
 {
     pace::run(
@@ -1790,6 +1996,18 @@ TEST_CASE("gateway reserves queued accepts and falls back locally when the desti
                 require(retry.is_open() && kept && balance.active[0] == 2 && balance.active[1] == 0, "local ownership");
                 co_await retry.write_all(as_bytes("x"));
                 require(as_string_view(co_await third.read_exact(1)) == "x", "fallback remains usable");
+#ifndef _WIN32
+                co_await third.write_all(as_bytes("a"));
+                require(as_string_view(co_await retry.read_exact(1)) == "a", "first registered read");
+                const g::keep_alive_position cursor{7, std::chrono::steady_clock::now()};
+                require(!balance.move_idle(0, 1, retry, kept, cursor), "closed inbox accepted idle socket");
+                require(retry.is_open() && kept && balance.active[0] == 2 && balance.active[1] == 0, "restored slots");
+                co_await third.write_all(as_bytes("b"));
+                require(
+                    as_string_view(co_await retry.read_exact(1)) == "b",
+                    "detached socket could not register again"
+                );
+#endif
             }
             require(cap.open == 0, "all places returned");
         }

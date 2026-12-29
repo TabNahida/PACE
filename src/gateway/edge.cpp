@@ -123,11 +123,21 @@ struct gateway_dispatch
     std::optional<ech_routes> routes;
 #endif
     http::drain_signal* drain = nullptr;
+    worker_balance* rebalancer = nullptr;
+    std::size_t worker_index = 0;
 
-    gateway_dispatch(handler route, gateway_options configuration, http::drain_signal* stop = nullptr)
+    gateway_dispatch(
+        handler route,
+        gateway_options configuration,
+        http::drain_signal* stop = nullptr,
+        worker_balance* balance = nullptr,
+        std::size_t index = 0
+    )
         : handle(std::move(route))
         , options(std::move(configuration))
         , drain(stop)
+        , rebalancer(balance && balance->activity.enabled() && !options.http1.admit ? balance : nullptr)
+        , worker_index(index)
     {
         if (options.accept_timeout.count() <= 0)
         {
@@ -191,11 +201,6 @@ struct gateway_dispatch
     }
 #endif
 
-    task<void> start_http1(tcp::stream&& stream, std::string&& prefix, deadline expires) const
-    {
-        return serve_prefixed_http1(std::move(stream), handle, options.http1, std::move(prefix), expires, drain);
-    }
-
 #ifdef PACE_HAS_HTTP2
     task<void> start_http2(tcp::stream&& stream, std::string&& prefix, deadline expires) const
     {
@@ -203,7 +208,7 @@ struct gateway_dispatch
     }
 #endif
 
-    task<void> serve_tls(tcp::stream&& stream, const std::string& prefix, deadline expires) const
+    task<void> serve_tls(tcp::stream&& stream, std::string& prefix, deadline expires) const
     {
 #ifdef PACE_HAS_TLS
         if (options.ech && routes)
@@ -214,6 +219,7 @@ struct gateway_dispatch
         if (options.tls)
         {
             tls::stream secure(std::move(stream), *options.tls, pace::as_bytes(prefix));
+            std::string().swap(prefix);
             try
             {
                 co_await handshake(secure, expires);
@@ -236,36 +242,87 @@ struct gateway_dispatch
         co_return;
     }
 
-    task<void> serve_one(tcp::stream stream, std::string prefix, deadline expires) const
+    // The reservation follows the connection, including time queued for another worker.
+    task<void> serve_one(
+        tcp::stream stream,
+        std::string prefix,
+        deadline expires,
+        connection_slot slot = {},
+        keep_alive_position position = {}
+    ) const
     {
         try
         {
-            // The first read finishes the trusted PROXY header before returning application bytes.
-            if (prefix.empty())
-            {
-                prefix = std::string(as_string_view(co_await with_deadline(expires, stream.read_exact(1))));
-            }
-            auto protocol = net::classify_edge_protocol(prefix);
-#ifdef PACE_HAS_HTTP2
+            // A later request cannot start another protocol handshake.
+            auto protocol =
+                position.served && rebalancer ? net::edge_protocol::http1 : net::classify_edge_protocol(prefix);
+            // A read finishes any trusted PROXY header first. Take the bytes
+            // already available, without waiting for a full preface. Preserve
+            // all read-ahead for the selected protocol and one absolute budget.
             while (protocol == net::edge_protocol::incomplete)
             {
-                auto next = co_await with_deadline(expires, stream.read_exact(1));
-                prefix += as_string_view(next);
+                constexpr std::size_t probe_size = 240;
+                static_assert(probe_size >= http2::wire::client_preface.size());
+                const auto offset = prefix.size();
+                prefix.resize(probe_size);
+                auto space = as_writable_bytes(std::span(prefix).subspan(offset));
+                const auto count = co_await with_deadline(expires, stream.read_some(space));
+                if (!count)
+                {
+                    co_return;
+                }
+                prefix.resize(offset + count);
                 protocol = net::classify_edge_protocol(prefix);
+#ifndef PACE_HAS_HTTP2
+                break;
+#endif
             }
-            if (protocol == net::edge_protocol::http2)
+            if (protocol == net::edge_protocol::socks5)
             {
-                co_await start_http2(std::move(stream), std::move(prefix), expires);
                 co_return;
             }
+            // Keep only one protocol awaiter alive for the lifetime of the connection.
+            auto serve = [&](keep_alive_transfer* movement)
+            {
+#ifdef PACE_HAS_HTTP2
+                if (protocol == net::edge_protocol::http2)
+                {
+                    return start_http2(std::move(stream), std::move(prefix), expires);
+                }
 #endif
-            if (protocol == net::edge_protocol::tls)
+                if (protocol == net::edge_protocol::tls)
+                {
+                    return serve_tls(std::move(stream), prefix, expires);
+                }
+                return serve_prefixed_http1(stream, handle, options.http1, std::move(prefix), expires, drain, movement);
+            };
+            // The connection frame owns the transfer state. A move does not
+            // need another coroutine suspended for every keep-alive.
+            if (rebalancer)
             {
-                co_await serve_tls(std::move(stream), prefix, expires);
+                keep_alive_transfer transfer{rebalancer->activity, worker_index, position};
+                for (;;)
+                {
+                    co_await serve(&transfer);
+                    if (transfer.target == worker_index || (drain && drain->requested()))
+                    {
+                        co_return;
+                    }
+                    (co_await this_task::cancellation()).throw_if_cancelled();
+                    if (rebalancer->move_idle(worker_index, transfer.target, stream, slot, transfer.position))
+                    {
+                        co_return;
+                    }
+                    // The inbox filled or closed. Resume locally with the original
+                    // request count and idle time, without reading another preface.
+                    transfer.target = worker_index;
+                    prefix.clear();
+                    expires = {};
+                }
             }
-            else if (protocol != net::edge_protocol::socks5)
+            else
             {
-                co_await start_http1(std::move(stream), std::move(prefix), expires);
+                co_await serve(nullptr);
             }
         }
         catch (...) // NOLINT(bugprone-empty-catch): isolate failures on an accepted connection
@@ -280,12 +337,6 @@ struct gateway_dispatch
         (void)group.spawn(serve_one(std::move(socket), {}, expires));
     }
 
-    // serve_one for a connection that holds a place under a listener's connection cap until its task is destroyed.
-    task<void> serve_counted(tcp::stream stream, deadline expires, connection_slot) const
-    {
-        co_await serve_one(std::move(stream), {}, expires);
-    }
-
     task<void> receive(channel<worker_balance::delivery>& inbox) const
     {
         co_await with_task_group(
@@ -293,10 +344,12 @@ struct gateway_dispatch
             {
                 while (auto item = co_await inbox.receive())
                 {
-                    (void)group.spawn(serve_counted(
+                    (void)group.spawn(serve_one(
                         std::move(item->socket).take(this_context()),
+                        {},
                         item->expires,
-                        std::move(item->slot)
+                        std::move(item->slot),
+                        item->position
                     ));
                 }
             }
@@ -330,7 +383,7 @@ struct gateway_dispatch
         {
             return;
         }
-        (void)group.spawn(serve_counted(std::move(socket), expires, std::move(slot)));
+        (void)group.spawn(serve_one(std::move(socket), {}, expires, std::move(slot)));
     }
 };
 
@@ -375,7 +428,7 @@ task<void> serve_gateway_drained(
     std::size_t worker
 )
 {
-    const gateway_dispatch dispatch(std::move(handle), std::move(options), &drain);
+    const gateway_dispatch dispatch(std::move(handle), std::move(options), &drain, balance, worker);
     // Closing the listener refuses new connections and ends the accept loop; the connections then drain without
     // being cancelled.
     auto stop_accepting = drain.subscribe([&listener] { listener.close(); });

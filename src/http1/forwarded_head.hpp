@@ -167,7 +167,7 @@ struct forwarded_head
     std::shared_ptr<http::detail::proxy_observation> observation;
     static constexpr std::size_t relay_quantum = std::size_t{256} * 1024;
     std::size_t relay_threshold = 0;
-    std::size_t relay_window = 64 * 1024;
+    std::size_t relay_window = 0;
     std::optional<std::chrono::milliseconds> idle, lifetime;
     std::function<task<void>(tcp::stream&, const http::response&, std::string&, std::size_t)> relay;
     bool relaying = false;

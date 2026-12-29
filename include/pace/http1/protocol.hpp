@@ -155,6 +155,8 @@ struct server_options
     /// such period. It runs only while a write is in flight, so neither a slow handler nor the pauses of a streamed
     /// response count. Expiry closes the connection, about a quarter of the timeout late at most. Empty: no limit.
     std::optional<std::chrono::milliseconds> send_timeout = std::chrono::seconds(60);
+    /// Called on a handler failure. An empty callback keeps the built-in error handling.
+    http::handler_error_callback on_error{};
 };
 
 /// Serves HTTP/1.0 and HTTP/1.1 requests on one connection, one at a time, until it closes. Owns the stream and

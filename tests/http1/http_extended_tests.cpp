@@ -1,9 +1,12 @@
 #include <pace/http1.hpp>
 #include <pace/runtime/channel.hpp>
 #include <pace/runtime/operation.hpp>
+#include <pace/runtime/sync.hpp>
 #include <pace/runtime/task_group.hpp>
 #include "http/date.hpp"
+#include "http/multiplex_fields.hpp"
 #include "http1/header_scan.hpp"
+#include "support/handler_errors.hpp"
 #include "support/pace_test.hpp"
 
 #include <algorithm>
@@ -238,6 +241,177 @@ pace::task<void> fixed_body_pipeline(pace::io_context& io)
         rejected.starts_with("HTTP/1.1 413") && rejected.find("HTTP/1.1 200") == rejected.npos,
         "fully buffered body bypassed size limit"
     );
+}
+
+pace::task<void> large_buffered_uploads(pace::io_context& io)
+{
+    auto listener = std::make_shared<pace::tcp::listener>(io, pace::tcp::endpoint{"127.0.0.1", 0});
+    std::string payload(3 + 65536 + 262145, '\0');
+    for (std::size_t i = 0; i < payload.size(); ++i)
+    {
+        payload[i] = static_cast<char>(i % 251);
+    }
+    pace::http1::limits bounds;
+    bounds.max_body_bytes = payload.size();
+    io.spawn(server(listener, bounds));
+    const std::string next = "GET /last HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n";
+    const std::string chunks =
+        "POST /trailers HTTP/1.1\r\nHost: test\r\nTransfer-Encoding: chunked\r\nTrailer: X-Check\r\n\r\n"
+        "3\r\n"
+        + payload.substr(0, 3) + "\r\n10000\r\n" + payload.substr(3, 65536) + "\r\n40001\r\n" + payload.substr(65539)
+        + "\r\n";
+    const std::array cases{
+        "POST /echo HTTP/1.1\r\nHost: test\r\nContent-Length: " + std::to_string(payload.size()) + "\r\n\r\n" + payload,
+        chunks + "0\r\nX-Check: yes\r\n\r\n"
+    };
+    for (const auto& wire : cases)
+    {
+        const auto result = co_await raw_exchange(io, listener->local_endpoint(), wire + next);
+        require(result.starts_with("HTTP/1.1 200") && result.ends_with("\r\n\r\n/last"), "lost pipelined request");
+        require(result.find("\r\n\r\n" + payload + "HTTP/1.1 200") != std::string::npos, "split upload changed bytes");
+    }
+    const auto rejected = co_await raw_exchange(io, listener->local_endpoint(), chunks + "1\r\nx\r\n0\r\n\r\n" + next);
+    require(
+        rejected.starts_with("HTTP/1.1 413") && rejected.find("HTTP/1.1 200") == std::string::npos,
+        "cumulative chunk limit or close semantics lost"
+    );
+}
+
+pace::task<void> request_head_windows(pace::io_context& io)
+{
+    auto listener = std::make_shared<pace::tcp::listener>(io, pace::tcp::endpoint{"127.0.0.1", 0});
+    pace::http1::limits bounds;
+    bounds.max_header_bytes = 16384;
+    io.spawn(server(listener, bounds));
+    const auto address = listener->local_endpoint();
+    const auto head = [](std::size_t bytes)
+    {
+        std::string start = "POST /echo HTTP/1.1\r\nHost: localhost\r\nContent-Length: 5\r\nX-Pad: ";
+        start.resize(bytes - 4, 'x');
+        return start + "\r\n\r\n";
+    };
+    // Split the header terminator at the small and large read boundaries. A body and
+    // another large request can already be in the same read as the end of the head.
+    for (auto size :
+         {495u,
+          496u,
+          497u,
+          499u,
+          1007u,
+          1008u,
+          1009u,
+          1011u,
+          2031u,
+          2032u,
+          2033u,
+          5103u,
+          5104u,
+          5105u,
+          8192u,
+          9201u,
+          16384u})
+    {
+        const auto result = co_await raw_exchange(
+            io,
+            address,
+            head(size) + "first" + head(4096) + "again"
+                + "GET /last HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+        );
+        require(
+            result.starts_with("HTTP/1.1 200") && result.find("\r\n\r\nfirstHTTP/1.1 200") != std::string::npos
+                && result.find("\r\n\r\nagainHTTP/1.1 200") != std::string::npos && result.ends_with("\r\n\r\n/last"),
+            "request head window lost data or consumed pipelined bytes"
+        );
+    }
+    // One reply per request keeps the next head out of read-ahead. Alternate two
+    // connections so a worker's spare buffer may be reused between any two reads.
+    pace::http1::connection first(co_await pace::tcp::connect(address));
+    pace::http1::connection second(co_await pace::tcp::connect(address));
+    for (unsigned i = 0; i != 34; ++i)
+    {
+        for (auto* client : {&first, &second})
+        {
+            auto outgoing = message("POST", "/echo");
+            const bool large = i < 2 || i >= 32;
+            const auto pad = large ? 12288 : i < 12 ? 1400 : i < 22 ? 760 : 64;
+            outgoing.headers.push_back({"X-Pad", std::string(pad, 'a')});
+            outgoing.body.assign(large ? 65537 : 5, client == &first ? 'x' : 'y');
+            outgoing.body.back() = static_cast<char>(i);
+            const auto reply = co_await client->request(outgoing);
+            require(reply.status == 200 && reply.body == outgoing.body, "resized receive window corrupted the upload");
+        }
+    }
+    // A split, bodyless request can recycle its assembly storage while the
+    // connection remains open. Verify every byte after another client uses it.
+    for (const auto size : {12288u, 8512u, 14336u, 124u})
+    {
+        for (auto* client : {&first, &second})
+        {
+            auto outgoing = message("GET", "/");
+            outgoing.target += std::string(size, client == &first ? 'p' : 'q');
+            const auto reply = co_await client->request(outgoing);
+            require(reply.status == 200 && reply.body == outgoing.target, "split request reused another target");
+        }
+    }
+    auto oversized = head(bounds.max_header_bytes + 1);
+    oversized.pop_back();
+    const auto rejected = co_await raw_exchange(io, address, std::move(oversized));
+    require(rejected.starts_with("HTTP/1.1 431"), "incomplete head at the configured limit must fail");
+
+    // Two complete large heads on a persistent connection opt into a wider
+    // receive. Cap that receive at a non-power-of-two limit. A smaller request
+    // after a full one can carry both a body and the beginning of another head.
+    bounds.max_header_bytes = 12517;
+    auto limited = std::make_shared<pace::tcp::listener>(io, pace::tcp::endpoint{"127.0.0.1", 0});
+    io.spawn(server(limited, bounds));
+    for (const bool reject : {false, true})
+    {
+        auto client = co_await pace::tcp::connect(limited->local_endpoint());
+        std::array<char, 1024> buffer{};
+        const auto read = [&]() -> pace::task<std::string>
+        {
+            std::string result;
+            while (const auto count = co_await client.read_some(pace::as_writable_bytes(buffer)))
+            {
+                result.append(buffer.data(), count);
+                if (result.ends_with("\r\n\r\nfirst"))
+                {
+                    break;
+                }
+            }
+            co_return result;
+        };
+        for (const auto size : {8193u, 12000u})
+        {
+            const auto warm = head(size) + "first";
+            co_await client.write_all(pace::as_bytes(warm));
+            const auto reply = co_await read();
+            require(reply.starts_with("HTTP/1.1 200") && reply.ends_with("first"), "large head not consumed");
+        }
+        auto tail = head(bounds.max_header_bytes + static_cast<unsigned>(reject));
+        if (reject)
+        {
+            tail.pop_back();
+        }
+        else
+        {
+            tail += "again" + head(496) + "finalGET /last HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+        }
+        co_await client.write_all(pace::as_bytes(tail));
+        const auto reply = co_await read();
+        if (reject)
+        {
+            require(reply.starts_with("HTTP/1.1 431"), "wider receive ignored the configured header limit");
+        }
+        else
+        {
+            require(
+                reply.starts_with("HTTP/1.1 200") && reply.find("\r\n\r\nagainHTTP/1.1 200") != std::string::npos
+                    && reply.find("\r\n\r\nfinalHTTP/1.1 200") != std::string::npos && reply.ends_with("/last"),
+                "wider receive changed a body or lost a pipelined request"
+            );
+        }
+    }
 }
 
 template <bool streaming>
@@ -2078,6 +2252,11 @@ TEST_CASE("fixed-length buffered/fragmented bodies preserve pipeline and limits"
     run_test(fixed_body_pipeline);
 }
 
+TEST_CASE("large fixed and chunked uploads preserve binary data, trailers, pipelining and cumulative limits")
+{
+    run_test(large_buffered_uploads);
+}
+
 TEST_CASE("HTTP explicit methods and HEAD fallback precede any on the selected path")
 {
     using namespace pace::http;
@@ -2238,6 +2417,188 @@ TEST_CASE("custom HTTP router errors keep status, Allow and the selected snapsho
         CHECK(pace::run(routes(message("DELETE", "/items/3"))).body == "Method Not Allowed\n");
         CHECK(pace::run(routes(message("GET", "/items/3"))).body == "ok");
     }
+}
+
+TEST_CASE("HTTP/1 request field reuse isolates saved requests, names, values and indexing flags")
+{
+    pace::run(
+        []() -> pace::task<void>
+        {
+            auto& io = pace::this_context();
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            std::vector<request> saved;
+            const std::string long_target = "/items?q=" + std::string(2017, 'u');
+            const std::string token(320, 'z');
+            pace::http::handler handle = [&](request&& incoming)
+            {
+                if (incoming.target == "/move")
+                {
+                    saved.push_back(std::move(incoming));
+                }
+                else
+                {
+                    saved.push_back(incoming);
+                    for (auto& field : incoming.headers)
+                    {
+                        field.never_index = true;
+                    }
+                }
+                return pace::http::text("ok");
+            };
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(4s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    const auto endpoint = listener.local_endpoint();
+                    (void)group.spawn(pace::http1::serve(listener, handle, {.bounds = {.max_header_fields = 5}}));
+                    const auto wire =
+                        "GET " + long_target + " HTTP/1.1\r\nHost: example.org\r\nX-First: " + token
+                        + "\r\nX-Second: 1\r\nX-Second: 2\r\n\r\n"
+                          "GET /new HTTP/1.1\r\nHost: second.test\r\nX-Empty:\r\n\r\n"
+                          "GET /single HTTP/1.1\r\nHost: third.test\r\n\r\n"
+                          "GET /move HTTP/1.1\r\nHost: fourth.test\r\nA: 1\r\nB: 2\r\nC: 3\r\nD: 4\r\n\r\n"
+                          "GET /last HTTP/1.1\r\nHost: fifth.test\r\nConnection: close\r\n\r\n";
+                    const auto result = co_await raw_exchange(io, endpoint, wire);
+                    require(
+                        result.ends_with("\r\n\r\nok") && saved.size() == 5,
+                        "incomplete recycled request pipeline"
+                    );
+                    const auto rejected = co_await raw_exchange(
+                        io,
+                        endpoint,
+                        "GET / HTTP/1.1\r\nHost: x\r\nA: 1\r\nB: 2\r\nC: 3\r\nD: 4\r\nE: 5\r\n\r\n"
+                    );
+                    require(rejected.starts_with("HTTP/1.1 431"), "reused storage ignored field limit");
+                    const auto fresh = co_await raw_exchange(
+                        io,
+                        endpoint,
+                        "GET /fresh HTTP/1.1\r\nHost: fresh.test\r\nConnection: close\r\n\r\n"
+                    );
+                    require(
+                        fresh.starts_with("HTTP/1.1 200") && saved.size() == 6,
+                        "failed parse affected next connection"
+                    );
+                    listener.close();
+                }
+            );
+            require(saved[0].target == long_target && saved[0].header("X-First") == token, "long fields overwritten");
+            require(saved[0].headers.size() == 4 && saved[0].headers[3].value == "2", "duplicate field lost");
+            require(
+                saved[1].headers.size() == 2 && saved[1].headers[1].value.empty()
+                    && saved[1].headers[1].name == "X-Empty",
+                "old header visible after shrink"
+            );
+            require(saved[2].headers.size() == 1 && saved[2].header("Host") == "third.test", "inline storage changed");
+            require(saved[3].target == "/move" && saved[3].header("D") == "4", "moved fields were recycled");
+            require(
+                saved[5].headers.size() == 2 && saved[5].header("Host") == "fresh.test",
+                "new connection saw old fields"
+            );
+            for (const auto& req : saved)
+            {
+                for (const auto& field : req.headers)
+                {
+                    require(!field.never_index, "stale indexing flag");
+                }
+            }
+        }
+    );
+}
+
+TEST_CASE("HTTP/1 suspended handlers retain their request while another connection reuses buffers")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            pace::async_event paused(io);
+            pace::async_event resume(io);
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            const auto endpoint = listener.local_endpoint();
+            const auto make_request = [](char id, std::size_t length)
+            {
+                auto outgoing = message("GET", "/" + std::string(length, id));
+                if (length > 1)
+                {
+                    outgoing.headers.append("X-Item", std::string(length / 2, id));
+                    outgoing.headers.append("X-Item", std::string(1, id));
+                }
+                return outgoing;
+            };
+            const std::array sent{
+                make_request('a', 2017),
+                make_request('b', 1536),
+                make_request('c', 1),
+                make_request('d', 3072),
+                make_request('e', 1),
+                make_request('f', 1)
+            };
+            std::vector<request> saved;
+            pace::http::handler handle = [&](const request& incoming) -> pace::task<response>
+            {
+                saved.push_back(incoming);
+                if (saved.size() == 1)
+                {
+                    paused.set();
+                    co_await resume.wait();
+                }
+                // Read the live request after resuming, independently of its saved copy.
+                response reply{.body = incoming.target};
+                for (const auto value : incoming.headers.get_all("X-Item"))
+                {
+                    reply.headers.append("X-Item", std::string(value));
+                }
+                co_return reply;
+            };
+            const auto exchange = [](pace::http1::connection& client, const request& outgoing) -> pace::task<void>
+            {
+                const auto reply = co_await client.request(outgoing);
+                require(reply.status == 200 && !reply.close && reply.body == outgoing.target, "wrong response body");
+                require(
+                    std::ranges::equal(reply.headers.get_all("X-Item"), outgoing.headers.get_all("X-Item")),
+                    "response lost, reordered or retained fields"
+                );
+            };
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(10s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(pace::http1::serve(listener, handle));
+                    auto first = group.spawn(
+                        [&]() -> pace::task<void>
+                        {
+                            pace::http1::connection client(co_await pace::tcp::connect(endpoint));
+                            co_await exchange(client, sent[0]);
+                            co_await exchange(client, sent[4]);
+                        }
+                    );
+                    co_await paused.wait();
+                    pace::http1::connection second(co_await pace::tcp::connect(endpoint));
+                    for (std::size_t i = 1; i <= 3; ++i)
+                    {
+                        co_await exchange(second, sent[i]);
+                    }
+                    resume.set();
+                    co_await std::move(first);
+                    co_await exchange(second, sent[5]);
+                    listener.close();
+                }
+            );
+            require(saved.size() == sent.size(), "missing request copy");
+            for (std::size_t i = 0; i < sent.size(); ++i)
+            {
+                require(saved[i].target == sent[i].target, "saved request target changed");
+                require(
+                    std::ranges::equal(saved[i].headers.get_all("X-Item"), sent[i].headers.get_all("X-Item")),
+                    "saved request fields changed"
+                );
+            }
+        }
+    );
+}
+
+TEST_CASE("request head windows preserve pipelined bodies and enforce the header limit")
+{
+    run_test(request_head_windows);
 }
 
 TEST_CASE("request smuggling and resource-limit rejection")
@@ -2901,6 +3262,13 @@ TEST_CASE("HTTP/1 reads a large streaming echo while uploading and stops on an e
 TEST_CASE("HTTP/1 header scanning agrees with the scalar grammar at vector boundaries")
 {
     using namespace pace::http1::header_scan;
+    CHECK_FALSE(valid_target({}));
+    const auto valid_multiplexed = [](std::string_view value)
+    {
+        return valid_value_scalar(value)
+               && (value.empty()
+                   || (value.front() != ' ' && value.front() != '\t' && value.back() != ' ' && value.back() != '\t'));
+    };
     for (std::size_t offset = 0; offset < 48; ++offset)
     {
         for (unsigned byte = 0; byte < 256; ++byte)
@@ -2908,8 +3276,12 @@ TEST_CASE("HTTP/1 header scanning agrees with the scalar grammar at vector bound
             std::string value(64, 'x');
             value[offset] = static_cast<char>(byte);
             CHECK(valid_value(value) == valid_value_scalar(value));
+            CHECK(pace::http::multiplex_fields::valid_field_value(value) == valid_multiplexed(value));
+            CHECK(valid_target(value) == (byte > 0x20 && byte != 0x7f));
             value.resize(offset + 1);
             CHECK(valid_value(value) == valid_value_scalar(value));
+            CHECK(pace::http::multiplex_fields::valid_field_value(value) == valid_multiplexed(value));
+            CHECK(valid_target(value) == (byte > 0x20 && byte != 0x7f));
         }
         std::string head(offset, '\r');
         head.append("\r\n");
@@ -2921,6 +3293,19 @@ TEST_CASE("HTTP/1 header scanning agrees with the scalar grammar at vector bound
         CHECK(find_crlf(head) == head.find("\r\n"));
     }
     CHECK(find_crlf(std::string(64, '\r')) == std::string_view::npos);
+    for (unsigned byte = 0; byte < 256; ++byte)
+    {
+        const std::string name(1, static_cast<char>(byte));
+        const bool token = (byte >= 'a' && byte <= 'z') || (byte >= '0' && byte <= '9')
+                           || std::string_view("!#$%&'*+-.^_`|~").find(name.front()) != std::string_view::npos;
+        CHECK(pace::http::multiplex_fields::valid_regular_field(name, "x") == token);
+        const bool uri = (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') || (byte >= '0' && byte <= '9')
+                         || std::string_view("-._~!$&'()*+,;=").find(name.front()) != std::string_view::npos;
+        const bool path = uri || std::string_view(":@/?").find(name.front()) != std::string_view::npos;
+        CHECK(pace::http::multiplex_fields::valid_path("/" + name, "GET") == path);
+        CHECK(pace::http::multiplex_fields::valid_authority("a" + name + "b") == uri);
+        CHECK(pace::http::multiplex_fields::valid_authority("[v1." + name + "]") == (uri || byte == ':'));
+    }
 }
 
 TEST_CASE("HTTP/1 header_timeout closes idle connections and fails a slow head")
@@ -3035,6 +3420,66 @@ std::size_t occurrences(std::string_view text, std::string_view part)
     return count;
 }
 } // namespace
+
+TEST_CASE("HTTP/1 uses the first deadline while reading a head and the request deadline during the body")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            pace::tcp::listener listener(io, {"127.0.0.1", 0});
+            const auto handle = pace::http::make_handler(route);
+            for (const bool partial_head : {false, true})
+            {
+                auto peer = co_await pace::tcp::connect(listener.local_endpoint());
+                co_await peer.write_all(
+                    pace::as_bytes(
+                        partial_head ? "GET / HTTP/1.1\r\nHost: local"
+                                     : "POST / HTTP/1.1\r\nHost: local\r\nContent-Length: 1\r\n\r\n"
+                    )
+                );
+                const pace::http1::server_options options{.header_timeout = 2s, .request_timeout = 50ms};
+                const auto started = std::chrono::steady_clock::now();
+                std::error_code ended;
+                try
+                {
+                    co_await pace::http1::serve_connection(co_await listener.accept(), handle, options);
+                }
+                catch (const std::system_error& error)
+                {
+                    ended = error.code();
+                }
+                const auto elapsed = std::chrono::steady_clock::now() - started;
+                require(elapsed >= 50ms && elapsed < 2s, "request deadline must win over the longer head deadline");
+                // A partial head reports timed_out. During a body read the deadline
+                // closes the socket and the pending read can report cancellation.
+                require(!partial_head || ended == std::errc::timed_out, "partial head did not time out");
+                require((co_await read_to_end(peer)).empty(), "incomplete request received a response");
+            }
+            for (const bool limit_body : {true, false})
+            {
+                auto peer = co_await pace::tcp::connect(listener.local_endpoint());
+                pace::http1::server_options options{.header_timeout = 50ms, .request_timeout = 2s};
+                if (!limit_body)
+                {
+                    options.request_timeout.reset();
+                }
+                co_await peer.write_all(
+                    pace::as_bytes(
+                        "POST /echo HTTP/1.1\r\nHost: local\r\nContent-Length: 5\r\nExpect: "
+                        "100-continue\r\nConnection: close\r\n\r\n"
+                    )
+                );
+                io.spawn(pace::http1::serve_connection(co_await listener.accept(), handle, options));
+                std::string interim;
+                co_await read_until(peer, interim, "\r\n\r\n");
+                require(interim.starts_with("HTTP/1.1 100"), "server did not accept the head");
+                co_await io.sleep_for(100ms);
+                co_await peer.write_all(pace::as_bytes("later"));
+                require((co_await read_to_end(peer)).ends_with("\r\n\r\nlater"), "header timeout cut off the body");
+            }
+        }
+    );
+}
 
 TEST_CASE("HTTP/1 send timeout closes a connection whose client stops reading a buffered response")
 {
@@ -3948,6 +4393,15 @@ TEST_CASE("HTTP prefix index skips long prefixes and preserves equal lengths and
     CHECK(pace::run(routes(message("GET", "/z/6"))).status == 404);
     CHECK(pace::run(copy(message("GET", "/z/6"))).body == "6");
     CHECK(pace::run(copy(message("GET", "/" + std::string(79, 'x') + "/7"))).body == "7");
+
+    // Gaps can leave an overlong prefix in the narrowed search range.
+    pace::http::router sparse;
+    sparse.any("/a/:id", echo).get("/xyz/:id", echo).get("/longer/:id", echo).get("/very-long-prefix/:id", echo);
+    CHECK(pace::run(sparse(message("PATCH", "/a/x"))).body == "x");
+    CHECK(pace::run(sparse(message("GET", "/xyz/ok"))).body == "ok");
+    CHECK(pace::run(sparse(message("GET", "/a"))).status == 404);
+    CHECK(sparse.remove_any("/a/{name}"));
+    CHECK(pace::run(sparse(message("PATCH", "/a/x"))).status == 404);
 }
 
 TEST_CASE("HTTP terminal wildcards capture raw tails and preserve method and path priority")
@@ -4704,6 +5158,54 @@ TEST_CASE("HTTP/1 streaming closes on upload errors, length mismatch and caller 
                 }
                 require(rejected && !client.is_open(), "partial upload failure or cancellation");
             }
+        }
+    );
+}
+
+TEST_CASE("HTTP/1 handler failures report the original request and cannot replace a committed response")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            pace::test::handler_failures probe;
+            auto routes = pace::test::handler_failures::routes(io);
+            pace::tcp::listener listener(io, {"127.0.0.1", 0});
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    const auto batch = pace::test::handler_failures::batch();
+                    auto server = group.spawn(
+                        [&]() -> pace::task<void>
+                        {
+                            for (std::size_t i = 0; i <= batch.size(); ++i)
+                            {
+                                co_await pace::http1::serve_connection(
+                                    co_await listener.accept(),
+                                    routes,
+                                    {.on_error = std::ref(probe)}
+                                );
+                            }
+                        }
+                    );
+                    std::vector<pace::http::response> replies;
+                    for (const auto& item : batch)
+                    {
+                        pace::http1::connection client(co_await pace::tcp::connect(listener.local_endpoint()));
+                        replies.push_back(co_await client.request(message("GET", item.target)));
+                    }
+                    probe.check(replies);
+                    const auto raw = co_await raw_exchange(
+                        io,
+                        listener.local_endpoint(),
+                        "GET /late HTTP/1.1\r\nHost: localhost\r\n\r\n"
+                    );
+                    CHECK(raw.starts_with("HTTP/1.1 200"));
+                    CHECK(raw.ends_with("\r\n\r\npart"));
+                    co_await std::move(server);
+                    CHECK(probe.correct);
+                    CHECK(probe.calls == 6);
+                }
+            );
         }
     );
 }

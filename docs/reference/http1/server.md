@@ -96,6 +96,7 @@ struct server_options
     std::optional<std::chrono::milliseconds> header_timeout = std::chrono::seconds(60);
     std::optional<std::chrono::milliseconds> request_timeout = std::chrono::minutes(5);
     std::optional<std::chrono::milliseconds> send_timeout = std::chrono::seconds(60);
+    http::handler_error_callback on_error{};
 };
 ```
 
@@ -341,6 +342,8 @@ listener cancels the connections it accepted. For a custom shutdown policy, run 
 connections in a `with_task_group` ([structured concurrency](../runtime/structured-concurrency.md)).
 
 ## Errors
+
+Set `server_options::on_error` to install a [handler error callback](../http/README.md). The defaults follow.
 
 | Situation | Result |
 |:--|:--|
