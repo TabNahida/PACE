@@ -1219,10 +1219,119 @@ TEST_CASE("reverse proxy defaults bound tunnels and idle streams, and reject non
     CHECK_FALSE(defaults.tunnel_timeout);
     CHECK_FALSE(defaults.stream_timeout);
     CHECK(defaults.idle_timeout == 30s);
+    CHECK(defaults.relay_threshold == 0);
+    CHECK(defaults.relay_window == 65536);
     const std::vector<std::string> upstreams{"http://127.0.0.1:1"};
+    CHECK_THROWS_AS(g::reverse_proxy("/", upstreams, {.relay_window = 0}), std::invalid_argument);
+    CHECK_THROWS_AS(g::reverse_proxy("/", upstreams, {.relay_window = 262145}), std::invalid_argument);
+    CHECK_NOTHROW(g::reverse_proxy("/", upstreams, {.relay_window = 1}));
+    CHECK_NOTHROW(g::reverse_proxy("/", upstreams, {.relay_threshold = 131072, .relay_window = 262144}));
     CHECK_THROWS_AS(g::reverse_proxy("/", upstreams, {.tunnel_idle_timeout = 0ms}), std::invalid_argument);
     CHECK_THROWS_AS(g::reverse_proxy("/", upstreams, {.stream_timeout = -1ms}), std::invalid_argument);
     CHECK_NOTHROW(g::reverse_proxy("/", upstreams, {.stream_idle_timeout = std::nullopt, .tunnel_idle_timeout = {}}));
+}
+
+TEST_CASE("shared static file bodies stay alive across eviction and respect validators and ranges")
+{
+    directory dir;
+    const std::string payload(98304, 'x');
+    dir.write("data.bin", payload);
+    g::static_files_options options;
+    options.cache = {.max_bytes = 1 << 20, .max_entries = 8, .shards = 1};
+    options.share_cached_body = true;
+    pace::run(
+        [&]() -> pace::task<void>
+        {
+            g::static_files files("/", dir.path, options);
+            const auto first = co_await files(request("/data.bin"));
+            auto hit = co_await files(request("/data.bin"));
+            auto head = co_await files(request("/data.bin", "HEAD"));
+            require(first.body == payload && hit.body.empty() && hit.shared_body, "cache hit did not share");
+            require(head.shared_body == hit.shared_body && head.body_view() == payload, "HEAD lost representation");
+            auto conditional = request("/data.bin");
+            conditional.headers.push_back({"If-None-Match", std::string(first.header("ETag"))});
+            const auto same = co_await files(conditional);
+            require(same.status == 304 && same.body_view().empty() && !same.shared_body, "retained 304 content");
+            auto range = request("/data.bin");
+            range.headers.push_back({"Range", "bytes=3-6"});
+            const auto part = co_await files(range);
+            require(part.status == 206 && part.body == "xxxx" && !part.shared_body, "range retained a whole file");
+            range.headers.back().value = "bytes=100000-";
+            const auto invalid = co_await files(range);
+            require(invalid.status == 416 && invalid.body_view().empty(), "416 retained content");
+            files.clear_cache();
+            dir.write("data.bin", "new");
+            const auto next = co_await files(request("/data.bin"));
+            require(next.body_view() == "new" && hit.body_view() == payload, "eviction changed a live response");
+            head.body = "override";
+            require(head.body_view() == "override" && head.take_body() == "override", "owned body did not win");
+            require(!head.shared_body && head.body.empty(), "take_body left stale content");
+            require(hit.take_body() == payload && hit.body_view().empty(), "shared body extraction");
+        }
+    );
+}
+
+TEST_CASE("static file cache revalidation follows edits, replacement, directory indexes and removal")
+{
+    directory dir;
+    dir.write("plain.txt", "first");
+    dir.write("sub/index.html", "index");
+    dir.write("sub/logo.txt", "image");
+    g::static_files_options options;
+    options.cache = {.max_bytes = 1 << 20, .max_entries = 32, .shards = 1};
+    options.revalidate = true;
+    g::static_files files("/static", dir.path, options);
+    pace::run(
+        [&]() -> pace::task<void>
+        {
+#ifndef _WIN32
+            // Let the files leave the interval in which two writes can share
+            // a timestamp. The test must exercise actual cache hits.
+            co_await pace::sleep_for(2100ms);
+#endif
+            const auto saved = co_await files(request("/static/plain.txt"));
+            require(saved.body == "first", "initial file");
+            auto part = request("/static/pl%61in.txt?v=1");
+            part.headers.push_back({"Range", "bytes=1-3"});
+            const auto slice = co_await files(part);
+            require(slice.status == 206 && slice.body == "irs", "range on cached version");
+            auto validator = request("/static/plain.txt");
+            validator.headers.push_back({"If-None-Match", std::string(saved.header("ETag"))});
+            require((co_await files(validator)).status == 304, "cached file validator");
+            for (unsigned i = 0; i != 2; ++i)
+            {
+                require((co_await files(request("/static/sub/"))).body == "index", "directory index");
+                require((co_await files(request("/static/sub/logo.txt"))).body == "image", "nested file");
+            }
+#ifndef _WIN32
+            require(files.cache_statistics().hits >= 4, "stable files must produce revalidated cache hits");
+#endif
+            const auto path = dir.path / "plain.txt";
+            const auto timestamp = fs::last_write_time(path);
+            dir.write("plain.txt", "other");
+            fs::last_write_time(path, timestamp);
+            const auto edited = co_await files(validator);
+            require(edited.status == 200 && edited.body == "other", "same-size edit with restored mtime");
+            require(edited.header("ETag") != saved.header("ETag") && saved.body == "first", "immutable old response");
+            dir.write("replacement", "newer");
+            fs::last_write_time(dir.path / "replacement", timestamp);
+            fs::rename(dir.path / "replacement", path);
+            require((co_await files(validator)).body == "newer", "renamed replacement");
+            fs::remove(path);
+            require((co_await files(validator)).status == 404, "deleted file");
+            fs::remove(dir.path / "sub/index.html");
+            require((co_await files(request("/static/sub/"))).status == 404, "deleted index");
+#ifndef _WIN32
+            fs::rename(dir.path / "sub", dir.path / "other");
+            fs::create_directory_symlink(dir.path / "other", dir.path / "sub");
+            fs::create_symlink(dir.path / "other/logo.txt", path);
+            require((co_await files(request("/static/sub/logo.txt"))).status == 404, "replaced parent");
+            require((co_await files(validator)).status == 404, "replaced leaf");
+#endif
+            files.clear_cache();
+            require(files.cache_statistics().entries == 0, "clear versioned entries");
+        }
+    );
 }
 
 TEST_CASE("static files, mounts and service lifetime")
@@ -1709,6 +1818,56 @@ TEST_CASE("reverse proxy checks each pooled connection before concurrent POSTs")
                     }
                 );
             }
+        }
+    );
+}
+
+TEST_CASE("Proxy request header edits restart from clean fields on an idle connection retry")
+{
+    pace::run(
+        []() -> pace::task<void>
+        {
+            auto origin = pace::tcp::listen({"127.0.0.1", 0});
+            g::reverse_proxy_options options;
+            unsigned attempts = 0;
+            unsigned replies = 0;
+            options.request_headers = [&](const pace::http::request& original, pace::http::header_map& fields)
+            {
+                require(original.target == "/api/retry" && !fields.contains("x-attempt"), "fresh request head");
+                fields.append("X-Attempt", std::to_string(++attempts));
+            };
+            options.response_headers = [&](unsigned, pace::http::header_map&) { ++replies; };
+            g::reverse_proxy proxy("/api", {url(origin)}, std::move(options));
+            const auto check_attempt = [](std::string_view wire, unsigned number)
+            {
+                constexpr std::string_view field = "\r\nX-Attempt: ";
+                const auto pos = wire.find(field);
+                require(pos != std::string_view::npos && pos == wire.rfind(field), "one attempt field on the wire");
+                require(
+                    wire.substr(pos + field.size()).starts_with(std::to_string(number) + "\r\n"),
+                    "current attempt"
+                );
+            };
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(10s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    auto first = group.spawn(proxy(request("/api/retry")));
+                    auto socket = co_await origin.accept();
+                    check_attempt(co_await read_origin_request(socket), 1);
+                    co_await pace::write(socket, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+                    require((co_await std::move(first)).body == "ok", "primed pool");
+
+                    auto second = group.spawn(proxy(request("/api/retry")));
+                    check_attempt(co_await read_origin_request(socket), 2);
+                    socket.close();
+                    auto fresh = co_await origin.accept();
+                    check_attempt(co_await read_origin_request(fresh), 3);
+                    co_await pace::write(fresh, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+                    require((co_await std::move(second)).body == "ok", "retry completed");
+                    require(attempts == 3 && replies == 2, "one edit per send and final reply");
+                }
+            );
         }
     );
 }

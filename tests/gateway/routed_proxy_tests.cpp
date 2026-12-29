@@ -201,6 +201,193 @@ http::response public_object(std::string body)
     return reply;
 }
 
+TEST_CASE("Proxy field hooks see filtered fields and run in proxy then route order after cache lookup")
+{
+    run(
+        [](io_context& io) -> task<void>
+        {
+            tcp::listener origin(io, {"127.0.0.1", 0});
+            auto traffic = std::make_shared<counters>();
+            unsigned requests = 0;
+            unsigned responses = 0;
+            g::reverse_proxy_options options;
+            options.cache = {.max_bytes = 65536, .shards = 1};
+            options.request_headers = [&](const http::request& req, http::header_map& fields)
+            {
+                ++requests;
+                require(
+                    req.target.starts_with("/api/") && req.header("Host") == "one.test",
+                    "original target and host"
+                );
+                require(!fields.contains("connection") && !fields.contains("host"), "wire-managed fields");
+                require(!fields.contains("x-hop") && fields.remove("x-client") == 1, "filtered client fields");
+                fields.set("x-added", "proxy");
+                if (req.target == "/api/echo")
+                {
+                    require(req.body == "upload", "original buffered body");
+                }
+            };
+            options.response_headers = [&](unsigned, http::header_map& fields)
+            {
+                require(!fields.contains("x-edited") && !fields.contains("set-cookie"), "cached unedited fields");
+                require(!fields.contains("connection") && !fields.contains("content-length"), "filtered framing");
+                fields.set("x-edited", "proxy");
+                fields.append("Set-Cookie", "n=" + std::to_string(++responses));
+            };
+            options.route = [&](const http::request& req) -> task<g::upstream_route>
+            {
+                g::upstream_route policy;
+                policy.cache_scope = "site";
+                if (req.target == "/api/deny")
+                {
+                    policy.rejection = http::text("rejected", 403);
+                }
+                else if (req.target != "/api/unavailable")
+                {
+                    policy.connect = [&](const g::upstream_target&) { return dial(origin.local_endpoint(), traffic); };
+                }
+                policy.response_headers = [](unsigned, http::header_map& fields)
+                {
+                    require(fields.get("x-edited") == "proxy", "global before route");
+                    fields.set("x-edited", "route");
+                };
+                co_return policy;
+            };
+            g::reverse_proxy proxy("/api", {"http://routed.invalid"}, options);
+            auto backend = http::make_handler(
+                [](const http::request& req)
+                {
+                    require(req.header("x-added") == "proxy" && !req.headers.contains("x-client"), "outgoing edit");
+                    return public_object(req.target == "/echo" ? req.body : req.target);
+                }
+            );
+            co_await with_task_group(
+                {.deadline = deadline::after(10s)},
+                [&](task_group& group) -> task<void>
+                {
+                    (void)group.spawn(http1::serve(origin, backend));
+                    unsigned expected = 0;
+                    for (const auto& [path, status] : std::array<std::pair<std::string_view, unsigned>, 5>{
+                             {{"cached", 200}, {"cached", 200}, {"echo", 200}, {"deny", 403}, {"unavailable", 502}}
+                         })
+                    {
+                        auto req = incoming("one.test", "/api/" + std::string(path));
+                        req.headers.append("Connection", "X-Hop");
+                        req.headers.append("X-Hop", "skip");
+                        req.headers.append("X-Client", "remove");
+                        if (path == "echo")
+                        {
+                            req.method = "POST";
+                            req.body = "upload";
+                        }
+                        const auto result = co_await proxy(std::move(req));
+                        require(result.status == status && result.header("x-edited") == "route", "final reply");
+                        require(result.header("set-cookie") == "n=" + std::to_string(++expected), "one fresh edit");
+                        if (status == 200)
+                        {
+                            require(result.body == (path == "echo" ? "upload" : "/cached"), "buffered body preserved");
+                        }
+                    }
+                    require(requests == 2 && responses == 5 && proxy.cache_statistics().hits == 1, "hook counts");
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("Proxy invalid field hooks fail once before commitment")
+{
+    g::reverse_proxy_options incompatible;
+    incompatible.http1_response_headers = [](unsigned, http::header_map&) {};
+    incompatible.response_headers = incompatible.http1_response_headers;
+    CHECK_THROWS_AS(g::reverse_proxy("/", {"http://localhost"}, incompatible), std::invalid_argument);
+
+    run(
+        [](io_context& io) -> task<void>
+        {
+            tcp::listener origin(io, {"127.0.0.1", 0});
+            tcp::listener edge(io, {"127.0.0.1", 0});
+            unsigned sent = 0;
+            unsigned replies = 0;
+            unsigned received = 0;
+            http::header_field edit;
+            bool edit_request = true;
+            g::reverse_proxy_options options;
+            options.request_headers = [&](const http::request&, http::header_map& fields)
+            {
+                ++sent;
+                if (edit_request)
+                {
+                    if (edit.name.empty())
+                    {
+                        throw std::runtime_error("invalid request edit");
+                    }
+                    fields.push_back(edit);
+                }
+            };
+            options.response_headers = [&](unsigned, http::header_map& fields)
+            {
+                ++replies;
+                if (edit.name.empty())
+                {
+                    throw std::runtime_error("invalid response edit");
+                }
+                fields.push_back(edit);
+            };
+            g::reverse_proxy proxy("/", {"http://127.0.0.1:" + std::to_string(origin.local_endpoint().port)}, options);
+            auto backend = http::make_handler(
+                [&]
+                {
+                    ++received;
+                    return http::text("origin");
+                }
+            );
+            co_await with_task_group(
+                {.deadline = deadline::after(10s)},
+                [&](task_group& group) -> task<void>
+                {
+                    (void)group.spawn(http1::serve(origin, backend));
+                    (void)group.spawn(http1::serve(edge, proxy.as_handler()));
+                    http1::connection client(co_await tcp::connect(edge.local_endpoint()));
+                    for (const auto& field : std::vector<http::header_field>{
+                             {"host", "other.example"},
+                             {"Expect", "100-continue"},
+                             {"content-length", "0"},
+                             {"X-Hop", "nominated"},
+                             {"Bad Name", "bad"},
+                             {"x-control", "bad\r\n"},
+                             {}
+                         })
+                    {
+                        edit = field;
+                        auto req = incoming();
+                        req.headers.append("Connection", "X-Hop");
+                        auto result = co_await proxy(std::move(req));
+                        require(result.status == 500 && !result.headers.contains("x-control"), "invalid request edit");
+                    }
+                    require(sent == 7 && !received && !replies, "no origin request and no recursive edit");
+                    edit_request = false;
+                    for (const auto& field :
+                         std::vector<http::header_field>{{"Content-Length", "5"}, {"TE", "trailers"}, {}})
+                    {
+                        edit = field;
+                        auto req = incoming();
+                        req.method = "POST";
+                        req.body = "upload";
+                        const auto streamed = co_await client.request(req);
+                        require(streamed.status == 500 && streamed.body != "origin", "streamed edit failure");
+                        const auto buffered = co_await proxy(std::move(req));
+                        require(buffered.status == 500 && buffered.body != "origin", "buffered edit failure");
+                    }
+                    require(replies == 6 && received == 6 && sent == 13, "failures are not retried");
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
+
 TEST_CASE("Routed proxy freezes the selected node and partitions both connections and objects")
 {
     run(
@@ -595,6 +782,20 @@ TEST_CASE("Routed WebSocket Upgrade keeps metering the tunnel")
             auto traffic = std::make_shared<counters>();
             g::reverse_proxy_options options;
             options.cache.max_bytes = 65536;
+            unsigned requests = 0;
+            unsigned replies = 0;
+            options.request_headers = [&](const http::request& original, http::header_map& fields)
+            {
+                require(original.header("Upgrade") == "websocket" && !fields.contains("upgrade"), "managed Upgrade");
+                ++requests;
+                fields.set("X-Proxy", "yes");
+            };
+            options.response_headers = [&](unsigned status, http::header_map& fields)
+            {
+                require(status == 101 && !fields.contains("upgrade"), "protected Upgrade response");
+                ++replies;
+                fields.set("X-Proxy", "yes");
+            };
             options.route = [&](const http::request&) -> task<g::upstream_route>
             {
                 g::upstream_route policy;
@@ -625,6 +826,7 @@ TEST_CASE("Routed WebSocket Upgrade keeps metering the tunnel")
                     const std::vector<std::string> protocols{"chat"};
                     auto peer = co_await tcp::connect(edge.local_endpoint());
                     auto socket = co_await ws::upgrade(std::move(peer), "localhost", "/", protocols);
+                    require(requests == 1 && replies == 1, "both Upgrade hooks ran once before tunnel traffic");
                     const auto before = *traffic;
                     co_await socket.send_text("meter");
                     auto result = co_await socket.receive();
@@ -648,6 +850,16 @@ TEST_CASE("Routed WebSocket Upgrade keeps metering the tunnel")
 #endif
 
 #if defined(PACE_HAS_HTTP2) || defined(PACE_HAS_HTTP3)
+void decorate_cache(g::reverse_proxy_options& options)
+{
+    options.request_headers = [](const http::request&, http::header_map& fields) { fields.set("x-sent", "yes"); };
+    options.response_headers = [](unsigned, http::header_map& fields)
+    {
+        require(!fields.contains("x-decorated"), "cached original fields");
+        fields.set("x-decorated", "yes");
+    };
+}
+
 template <class Client>
 task<void> check_multiplexed_cache(Client& client, g::reverse_proxy& proxy)
 {
@@ -656,6 +868,7 @@ task<void> check_multiplexed_cache(Client& client, g::reverse_proxy& proxy)
     require(miss.body == "shared", "streamed miss");
     const http::response hit = co_await client.request(req);
     require(hit.body == "shared", "multiplexed hit");
+    require(miss.header("x-decorated") == "yes" && hit.header("x-decorated") == "yes", "decorate miss and hit");
     const auto stats = proxy.cache_statistics();
     require(stats.hits == 1 && stats.misses == 1 && stats.entries == 1, "one lookup per multiplexed GET");
     req.body = "data";
@@ -670,6 +883,7 @@ task<void> check_multiplexed_cache(Client& client, g::reverse_proxy& proxy)
 
 http::response multiplexed_object(const http::request& req)
 {
+    require(req.header("x-sent") == "yes", "multiplexed request edit");
     if (req.target != "/cached")
     {
         return http::text("h3");
@@ -692,6 +906,7 @@ TEST_CASE("Routed HTTP/2 cache authorizes each stream before lookup")
             auto traffic = std::make_shared<counters>();
             g::reverse_proxy_options options;
             options.cache = {.max_bytes = 65536, .shards = 1};
+            decorate_cache(options);
             options.route = [&](const http::request&) -> task<g::upstream_route>
             {
                 ++traffic->decisions;
@@ -740,6 +955,7 @@ TEST_CASE("Routed HTTP/3 pools application QUIC connections by scope")
             int dials = 0, decisions = 0;
             g::reverse_proxy_options options;
             options.cache = {.max_bytes = 65536, .shards = 1};
+            decorate_cache(options);
             options.route = [&](const http::request& req) -> task<g::upstream_route>
             {
                 ++decisions;

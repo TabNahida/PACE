@@ -3,6 +3,7 @@
 #include <pace/runtime/operation.hpp>
 #include "gateway/content_hash.hpp"
 #include "gateway/upstream.hpp"
+#include "http/header_edits.hpp"
 #include "http/hop_fields.hpp"
 #include "http/host_pattern.hpp"
 #include "http/proxy_route.hpp"
@@ -16,6 +17,7 @@
 #include "net/proxy_protocol.hpp"
 #include "net/socket_ops.hpp"
 #include "runtime/random_bytes.hpp"
+#include "runtime/utf8.hpp"
 #include "websocket/upgrade.hpp"
 
 #include <algorithm>
@@ -478,12 +480,19 @@ struct response_cache::implementation
     static auto find_copy(const std::shared_ptr<implementation>& self, std::string_view key, Make&& make)
         -> std::optional<std::invoke_result_t<Make&, const response&, std::chrono::seconds>>
     {
+        return find_snapshot(self, key, [&](const auto& value, auto age) { return make(*value, age); });
+    }
+
+    template <class Make>
+    static auto find_snapshot(const std::shared_ptr<implementation>& self, std::string_view key, Make&& make)
+        -> std::optional<std::invoke_result_t<Make&, const std::shared_ptr<const response>&, std::chrono::seconds>>
+    {
         auto* io = io_context::current();
         if (!io)
         {
             if (auto found = self->get(key))
             {
-                return make(*found->response, found->age);
+                return make(found->response, found->age);
             }
             return std::nullopt;
         }
@@ -496,7 +505,7 @@ struct response_cache::implementation
         if (self->memoized(local, key, now))
         {
             local->hits.fetch_add(1, std::memory_order_relaxed);
-            return make(*local->value, std::chrono::duration_cast<std::chrono::seconds>(now - local->inserted));
+            return make(local->value, std::chrono::duration_cast<std::chrono::seconds>(now - local->inserted));
         }
         local->value.reset();
         auto& s = self->select(key);
@@ -526,7 +535,7 @@ struct response_cache::implementation
             value.referenced = true;
         }
         return make(
-            *local->value,
+            local->value,
             std::chrono::duration_cast<std::chrono::seconds>(clock_type::now() - local->inserted)
         );
     }
@@ -594,7 +603,7 @@ std::optional<cache_copy> response_cache::get_copy(std::string_view key) const
 
 void response_cache::put(std::string key, response value, std::chrono::seconds ttl)
 {
-    if (value.body.size() > impl_->options.max_object_bytes || ttl.count() <= 0 || !impl_->options.max_bytes)
+    if (value.body_view().size() > impl_->options.max_object_bytes || ttl.count() <= 0 || !impl_->options.max_bytes)
     {
         return;
     }
@@ -602,6 +611,11 @@ void response_cache::put(std::string key, response value, std::chrono::seconds t
     if (ttl.count() <= 0)
     {
         return;
+    }
+    if (value.shared_body)
+    {
+        // Keep cache accounting independent of the size of an aliased owner.
+        value.body = value.take_body();
     }
     const auto cost = cache_cost(key, value);
     auto& s = impl_->select(key);
@@ -685,42 +699,6 @@ cache_statistics response_cache::statistics() const
 
 namespace
 {
-// Whether `text` is well-formed UTF-8: no overlong forms, surrogates or values above U+10FFFF.
-bool valid_utf8(std::string_view text) noexcept
-{
-    for (std::size_t i = 0; i < text.size();)
-    {
-        const auto lead = static_cast<unsigned char>(text[i]);
-        if (lead < 0x80)
-        {
-            ++i;
-            continue;
-        }
-        const std::size_t length = lead >= 0xf0 ? 4 : lead >= 0xe0 ? 3 : 2;
-        if (lead < 0xc2 || lead > 0xf4 || text.size() - i < length)
-        {
-            return false;
-        }
-        // The second byte's range excludes overlong forms, surrogates and values above U+10FFFF.
-        const auto second = static_cast<unsigned char>(text[i + 1]);
-        const unsigned char low = lead == 0xe0 ? 0xa0 : lead == 0xf0 ? 0x90 : 0x80;
-        const unsigned char high = lead == 0xed ? 0x9f : lead == 0xf4 ? 0x8f : 0xbf;
-        if (second < low || second > high)
-        {
-            return false;
-        }
-        for (std::size_t k = 2; k < length; ++k)
-        {
-            if ((static_cast<unsigned char>(text[i + k]) & 0xc0) != 0x80)
-            {
-                return false;
-            }
-        }
-        i += length;
-    }
-    return true;
-}
-
 // Decode into the owned target. NUL separators let openat borrow each validated
 // component directly; the string supplies the final terminator.
 void decode_file_path(std::string& target, std::string_view input, bool dotfiles)
@@ -733,7 +711,7 @@ void decode_file_path(std::string& target, std::string_view input, bool dotfiles
         // File names are UTF-8 on every platform: Windows converts them to UTF-16, and one spelling of a name
         // keeps the cache key and the file system in agreement.
         if (part == "." || part == ".." || (!dotfiles && part.front() == '.') || part.back() == '.'
-            || part.back() == ' ' || !valid_utf8(part))
+            || part.back() == ' ' || !pace::detail::valid_utf8(part))
         {
             throw std::invalid_argument("unsafe path segment");
         }
@@ -864,6 +842,40 @@ struct file_handle
         }
     }
 };
+
+// The descriptor and the directory-relative lookup must identify the same
+// version. Include ctime because a writer may preserve mtime and length.
+using file_version = std::array<std::uint64_t, 7>;
+
+file_version version_of(const struct stat& info)
+{
+#ifdef __APPLE__
+    const auto modified = info.st_mtimespec;
+    const auto changed = info.st_ctimespec;
+#else
+    const auto modified = info.st_mtim;
+    const auto changed = info.st_ctim;
+#endif
+    return {
+        static_cast<std::uint64_t>(info.st_dev),
+        static_cast<std::uint64_t>(info.st_ino),
+        static_cast<std::uint64_t>(info.st_size),
+        static_cast<std::uint64_t>(modified.tv_sec),
+        static_cast<std::uint64_t>(modified.tv_nsec),
+        static_cast<std::uint64_t>(changed.tv_sec),
+        static_cast<std::uint64_t>(changed.tv_nsec)
+    };
+}
+
+std::string version_key(std::string_view path, const file_version& version)
+{
+    // Fixed-width suffix. The decoded path may itself contain separators encoded as NUL.
+    std::string key;
+    key.reserve(path.size() + sizeof(version));
+    key.append(path);
+    key.append(pace::as_string_view(std::as_bytes(std::span(version))));
+    return key;
+}
 #endif
 void condition_file(response& result, const request& req)
 {
@@ -904,6 +916,7 @@ void condition_file(response& result, const request& req)
     {
         result.status = 304;
         result.body.clear();
+        result.shared_body.reset();
         return;
     }
     // Range applies only to GET; HEAD describes the complete representation.
@@ -933,7 +946,7 @@ void condition_file(response& result, const request& req)
         auto [p, e] = std::from_chars(s.data(), s.data() + s.size(), value);
         return !s.empty() && e == std::errc{} && p == s.data() + s.size();
     };
-    const auto size = result.body.size();
+    const auto size = result.body_view().size();
     std::size_t first = 0;
     std::size_t last = size ? size - 1 : 0;
     bool valid;
@@ -960,12 +973,14 @@ void condition_file(response& result, const request& req)
     {
         result.status = 416;
         result.body.clear();
+        result.shared_body.reset();
         result.headers.push_back({"Content-Range", "bytes */" + std::to_string(size)});
     }
     else
     {
         result.status = 206;
-        result.body = result.body.substr(first, last - first + 1);
+        result.body = result.body_view().substr(first, last - first + 1);
+        result.shared_body.reset();
         result.headers.push_back(
             {"Content-Range",
              "bytes " + std::to_string(first) + "-" + std::to_string(last) + "/" + std::to_string(size)}
@@ -1031,7 +1046,42 @@ struct static_files::implementation
 #endif
     }
 
-    response load(const std::string& path)
+    std::optional<response> find_file(std::string_view key) const
+    {
+        return response_cache::implementation::find_snapshot(
+            cache.impl_,
+            key,
+            [this](const std::shared_ptr<const response>& owner, std::chrono::seconds)
+            {
+                const auto& value = *owner;
+                response copy{.body = {}, .content_type = value.content_type, .headers = value.headers};
+                if (options.share_cached_body && !value.body.empty())
+                {
+                    copy.shared_body = std::shared_ptr<const std::string>(owner, &value.body);
+                    return copy;
+                }
+                http::response_body_buffer::acquire(copy.body, value.body.size());
+                copy.body.assign(value.body);
+                return copy;
+            }
+        );
+    }
+
+#ifndef _WIN32
+    std::optional<response> checked_file(int parent, const char* leaf, std::string_view path) const
+    {
+        // Intermediate directories are already open. Never hand a multi-component
+        // path to fstatat: AT_SYMLINK_NOFOLLOW only applies to the last component.
+        struct stat info{};
+        if (::fstatat(parent, leaf, &info, AT_SYMLINK_NOFOLLOW) == 0 && S_ISREG(info.st_mode))
+        {
+            return find_file(version_key(path, version_of(info)));
+        }
+        return {};
+    }
+#endif
+
+    response load(const std::string& path, [[maybe_unused]] bool revalidate)
     {
         std::string_view parts = path;
         std::string_view filename = options.index;
@@ -1106,11 +1156,20 @@ struct static_files::implementation
         // No dup/close pair is needed for ordinary file paths.
         while (!parts.empty())
         {
+            // Every decoded segment ends in NUL, including the last one.
+            const auto* leaf = parts.data();
             filename = next_file_segment(parts);
+            const auto parent = file.value < 0 ? root_handle.value : file.value;
+            if (revalidate && parts.empty())
+            {
+                if (auto hit = checked_file(parent, leaf, path))
+                {
+                    return std::move(*hit);
+                }
+            }
             const auto fd = ::openat(
-                file.value < 0 ? root_handle.value : file.value,
-                // Every decoded segment ends in NUL, including the last segment of path.
-                filename.data(), // NOLINT(bugprone-suspicious-stringview-data-usage)
+                parent,
+                leaf,
                 O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC | (parts.empty() ? 0 : O_DIRECTORY)
             );
             if (fd < 0)
@@ -1134,11 +1193,15 @@ struct static_files::implementation
             {
                 return text("Not Found\n", 404);
             }
-            const auto fd = ::openat(
-                file.value < 0 ? root_handle.value : file.value,
-                options.index.c_str(),
-                O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC
-            );
+            const auto parent = file.value < 0 ? root_handle.value : file.value;
+            if (revalidate)
+            {
+                if (auto hit = checked_file(parent, options.index.c_str(), path))
+                {
+                    return std::move(*hit);
+                }
+            }
+            const auto fd = ::openat(parent, options.index.c_str(), O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
             if (fd < 0)
             {
                 return text("Not Found\n", 404);
@@ -1168,8 +1231,7 @@ struct static_files::implementation
             return text("File exceeds the configured size limit\n", 500);
         }
         response result{.body = {}, .content_type = mime(filename)};
-        http::response_body_buffer::acquire(result.body, static_cast<std::size_t>(size));
-        result.body.resize(static_cast<std::size_t>(size));
+        http::response_body_buffer::prepare_overwrite(result.body, static_cast<std::size_t>(size));
         std::size_t offset = 0;
         while (offset < result.body.size())
         {
@@ -1219,6 +1281,18 @@ struct static_files::implementation
         {
             result.headers.push_back({"Cache-Control", options.cache_control});
         }
+#ifndef _WIN32
+        // Do not publish a snapshot from the current timestamp tick (even on
+        // second-resolution filesystems), or from a file changed during read.
+        if (revalidate && size <= options.cache.max_object_bytes && std::difftime(std::time(nullptr), st.st_ctime) >= 2)
+        {
+            struct stat after{};
+            if (::fstat(file.value, &after) == 0 && version_of(st) == version_of(after))
+            {
+                cache.put(version_key(path, version_of(st)), result, options.cache.ttl);
+            }
+        }
+#endif
         return result;
     }
 
@@ -1228,7 +1302,7 @@ struct static_files::implementation
         {
             co_return response{.status = 405, .body = "Method Not Allowed\n", .headers = {{"Allow", "GET, HEAD"}}};
         }
-        const auto path = std::string_view(req.target).substr(0, req.target.find('?'));
+        const auto path = req.path();
         if (!matches(path, self->prefix))
         {
             co_return text("Not Found\n", 404);
@@ -1248,7 +1322,8 @@ struct static_files::implementation
         std::string key;
         const bool use_cache =
             self->options.cache.max_bytes && req.header("Cache-Control").empty() && req.header("Pragma").empty();
-        if (use_cache)
+        const bool ttl_cache = use_cache && !self->options.revalidate;
+        if (ttl_cache)
         {
             if (!req.target.empty())
             {
@@ -1256,19 +1331,14 @@ struct static_files::implementation
                 key.append("/").append(req.target);
                 std::replace(key.begin(), key.end(), '\0', '/');
             }
-            // The same lookup as cache.get_copy() without its wrapper: a file has no Age.
-            if (auto cached = response_cache::implementation::find_copy(
-                    self->cache.impl_,
-                    key,
-                    [](const response& value, std::chrono::seconds) { return value; }
-                ))
+            if (auto cached = self->find_file(key))
             {
                 condition_file(*cached, req);
                 co_return std::move(*cached);
             }
         }
-        auto result = self->load(req.target);
-        if (use_cache && result.status == 200)
+        auto result = self->load(req.target, use_cache && self->options.revalidate);
+        if (ttl_cache && result.status == 200)
         {
             self->cache.put(std::move(key), result, self->options.cache.ttl);
         }
@@ -1352,7 +1422,8 @@ void strip_headers(
     bool outgoing_request,
     std::string* content_type = nullptr,
     const http::proxy_request_fields* parsed = nullptr,
-    unsigned keep = 0
+    unsigned keep = 0,
+    std::vector<std::string>* excluded = nullptr
 )
 {
     std::vector<std::string> named;
@@ -1370,7 +1441,7 @@ void strip_headers(
                         {
                             content_type->clear();
                         }
-                        else if (!iequals(token, "keep-alive"))
+                        if (!iequals(token, "keep-alive"))
                         {
                             named.emplace_back(token);
                         }
@@ -1405,6 +1476,10 @@ void strip_headers(
             return iequals(name, "content-type");
         }
     );
+    if (excluded)
+    {
+        *excluded = std::move(named);
+    }
 }
 
 void strip_response_headers(response& message)
@@ -1758,7 +1833,7 @@ bool ambiguous_path(std::string_view path)
             decoded.push_back(path[i]);
         }
     }
-    return !valid_utf8(decoded);
+    return !pace::detail::valid_utf8(decoded);
 }
 
 // Whether a request may be sent again after a connection failed before any response byte arrived.
@@ -1989,6 +2064,7 @@ struct reverse_proxy::implementation
         , cache(options.cache)
     {
         if (urls.empty() || !options.max_connections || options.max_idle_connections > options.max_connections
+            || !options.relay_window || options.relay_window > http1::forwarded_head::relay_quantum
             || options.timeout.count() <= 0 || options.idle_timeout.count() < 0 || options.fail_timeout.count() < 0
             || !positive_or_empty(options.tunnel_idle_timeout) || !positive_or_empty(options.tunnel_timeout)
             || !positive_or_empty(options.stream_idle_timeout) || !positive_or_empty(options.stream_timeout))
@@ -2002,6 +2078,10 @@ struct reverse_proxy::implementation
                 throw std::invalid_argument("upstream_authority and preserve_host are mutually exclusive");
             }
             (void)http::parse_authority(*options.upstream_authority);
+        }
+        if (options.http1_response_headers && options.response_headers)
+        {
+            throw std::invalid_argument("http1_response_headers and response_headers are mutually exclusive");
         }
         if (static_cast<unsigned>(options.forwarded) > static_cast<unsigned>(forwarded_headers::both))
         {
@@ -2136,12 +2216,127 @@ struct reverse_proxy::implementation
                                                   : options.max_response_bytes;
     }
 
-    static void apply_headers(const upstream_route* route, response& head)
+    // Constructed only for proxies with the new hooks. The wire request remains the working
+    // copy. Keep a separate head for the callback and lend it the body only during the call.
+    struct header_edits
     {
-        if (route && route->response_headers)
+        const reverse_proxy_options& options;
+        std::unique_ptr<request> original;
+        std::optional<header_map> filtered;
+        std::vector<std::string> nominated;
+        std::vector<std::string> excluded;
+
+        explicit header_edits(const reverse_proxy_options& config)
+            : options(config)
+        {
+        }
+
+        header_edits(const reverse_proxy_options& config, request& incoming)
+            : header_edits(config)
+        {
+            if (options.request_headers)
+            {
+                auto body = std::exchange(incoming.body, {});
+                original = std::make_unique<request>(incoming);
+                incoming.body = std::move(body);
+                for (const auto value : original->headers.get_all("Connection"))
+                {
+                    visit_tokens(value, [&](std::string_view token) { nominated.emplace_back(token); });
+                }
+            }
+        }
+
+        static bool managed_request_field(std::string_view name)
+        {
+            return http::hop_field(name) || iequals(name, "Host") || iequals(name, "Expect")
+                   || iequals(name, "Early-Data") || iequals(name, "Sec-WebSocket-Key")
+                   || iequals(name, "Sec-WebSocket-Version");
+        }
+
+        void send(request& outgoing)
+        {
+            if (!original)
+            {
+                return;
+            }
+            if (!filtered)
+            {
+                filtered.emplace(std::move(outgoing.headers));
+            }
+            auto& fields = outgoing.headers;
+            fields.clear();
+            if (filtered->size() > 1)
+            {
+                fields.reserve(filtered->size() + 1);
+            }
+            for (const auto& field : *filtered)
+            {
+                if (!managed_request_field(field.name))
+                {
+                    fields.push_back(field);
+                }
+            }
+            original->body.swap(outgoing.body);
+            try
+            {
+                options.request_headers(*original, fields);
+                http::detail::validate_edited_fields<managed_request_field>(fields, nominated);
+            }
+            catch (...)
+            {
+                original->body.swap(outgoing.body);
+                throw http1::response_header_error{};
+            }
+            original->body.swap(outgoing.body);
+            for (const auto& field : *filtered)
+            {
+                if (managed_request_field(field.name))
+                {
+                    fields.push_back(field);
+                }
+            }
+        }
+
+        void edit(const upstream_route* route, response& head) const
+        {
+            try
+            {
+                http::detail::edit_response_fields(
+                    head,
+                    [&](unsigned status, header_map& fields)
+                    {
+                        options.response_headers(status, fields);
+                        if (route && route->response_headers)
+                        {
+                            http::detail::validate_edited_fields(fields, excluded);
+                            route->response_headers(status, fields);
+                        }
+                    },
+                    excluded
+                );
+            }
+            catch (...)
+            {
+                throw http1::response_header_error{};
+            }
+        }
+    };
+
+    static void apply_headers(const upstream_route* route, response& head, const header_edits* edits)
+    {
+        if (edits && edits->options.response_headers)
+        {
+            edits->edit(route, head);
+        }
+        else if (route && route->response_headers)
         {
             route->response_headers(head.status, head.headers);
         }
+    }
+
+    static void filter_response(response& head, header_edits* edits)
+    {
+        strip_headers(head.headers, false, &head.content_type, nullptr, 0, edits ? &edits->excluded : nullptr);
     }
 
     upstream_target target_for(const request& req, std::size_t index, upstream_protocol protocol) const
@@ -2232,10 +2427,11 @@ struct reverse_proxy::implementation
         response& result,
         worker_state& worker,
         std::size_t index,
-        const request& req,
+        request& req,
         const response_head_handler& informational,
         const http::proxy_request_fields* parsed,
         deadline expires,
+        header_edits* edits,
         http::request_stream* streaming = nullptr,
         const upstream_route* route = nullptr,
         http1::gateway_body* source = nullptr
@@ -2316,6 +2512,10 @@ struct reverse_proxy::implementation
             {
                 req.observation->outcome.reused = pooled;
             }
+            if (edits)
+            {
+                edits->send(req);
+            }
             auto sending =
                 transport
                     ->send(req, result, started, informational, parsed ? &parsed->head : nullptr, streaming, source);
@@ -2326,6 +2526,7 @@ struct reverse_proxy::implementation
                     if (options.relay_threshold && req.method == "GET" && parsed->head.relay)
                     {
                         parsed->head.relay_threshold = options.relay_threshold;
+                        parsed->head.relay_window = options.relay_window;
                         parsed->head.idle = options.stream_idle_timeout;
                         parsed->head.lifetime = options.stream_timeout;
                     }
@@ -2482,7 +2683,18 @@ struct reverse_proxy::implementation
     )
     {
         http1::raw_connection raw(transport, pending);
-        (void)co_await pace::relay(downstream, raw, {.idle_timeout = idle_timeout, .splice = true});
+        // Small interactive messages need neither a pipe nor a full-size
+        // copy buffer. Each direction can switch to splice on bulk traffic.
+        constexpr relay_buffer_options sizing{2048 - 16, 16384};
+        (void)co_await pace::relay(
+            downstream,
+            raw,
+            {.idle_timeout = idle_timeout,
+             .splice = true,
+             .a_to_b = sizing,
+             .b_to_a = sizing,
+             .splice_after_growth = true}
+        );
     }
 
     // Only an upgrade needs to keep both tunnel transports and the relay alive.
@@ -2492,7 +2704,8 @@ struct reverse_proxy::implementation
         body_writer& writer,
         bool& committed,
         reservation& active,
-        const upstream_route* route
+        const upstream_route* route,
+        header_edits* edits
     )
     {
         auto upstream = co_await with_deadline(expires, std::move(opening));
@@ -2501,7 +2714,7 @@ struct reverse_proxy::implementation
         {
             co_return std::move(upstream.reply);
         }
-        apply_headers(route, upstream.reply);
+        apply_headers(route, upstream.reply, edits);
         committed = true;
         auto downstream = co_await writer.accept_tunnel(std::move(upstream.reply));
         active.establish(true);
@@ -2882,7 +3095,7 @@ struct reverse_proxy::implementation
         void begin(const response& head, std::optional<std::uint64_t> length)
         {
             const auto& bounds = owner.options.cache;
-            if (!head.body.empty() || !routed_cache_response(head))
+            if (!head.body_view().empty() || !routed_cache_response(head))
             {
                 return;
             }
@@ -2952,6 +3165,7 @@ struct reverse_proxy::implementation
         stream_budget& budget;
         const upstream_route* route = nullptr;
         cache_fill* fill = nullptr;
+        header_edits* edits = nullptr;
         std::size_t uploaded = 0;
         bool consumed = false, upload_complete = false;
 
@@ -3004,10 +3218,10 @@ struct reverse_proxy::implementation
             {
                 fill->begin(metadata, declared);
             }
-            strip_response_headers(metadata);
+            filter_response(metadata, edits);
             metadata.close = false;
             metadata.chunked = false;
-            apply_headers(route, metadata);
+            apply_headers(route, metadata, edits);
             budget.response_started();
             committed = true;
             co_await output.start(std::move(metadata), length);
@@ -3086,13 +3300,14 @@ struct reverse_proxy::implementation
     task<response> exchange_multiplex(
         worker_state& worker,
         std::size_t index,
-        const request& req,
+        request& req,
         stream_response* duplex,
         std::optional<std::size_t> length,
         std::shared_ptr<upstream_session> session,
         const response_head_handler& informational,
         deadline expires,
-        const upstream_route* route
+        const upstream_route* route,
+        header_edits* edits
     )
     {
         auto& pool = worker.upstreams[index].multiplex;
@@ -3107,6 +3322,10 @@ struct reverse_proxy::implementation
                 }
             }
             const stream_slot slot(session, pool, options);
+            if (edits)
+            {
+                edits->send(req);
+            }
             try
             {
                 if (!duplex)
@@ -3136,14 +3355,15 @@ struct reverse_proxy::implementation
     task<std::optional<response>> exchange_extended(
         worker_state& worker,
         std::size_t index,
-        const request& req,
+        request& req,
         body_writer& writer,
         bool& committed,
         reservation& active,
         deadline expires,
         const cancellation_token& parent,
         std::shared_ptr<upstream_session> session,
-        const upstream_route* route
+        const upstream_route* route,
+        header_edits* edits
     )
     {
         auto& pool = worker.upstreams[index].multiplex;
@@ -3160,13 +3380,34 @@ struct reverse_proxy::implementation
             const stream_slot slot(session, pool, options);
             if (!session->extended_connect())
             {
+                // A replacement session may require fallback to an HTTP/1 Upgrade.
+                if (edits && edits->filtered)
+                {
+                    req.headers = std::move(*edits->filtered);
+                    edits->filtered.reset();
+                }
                 co_return std::nullopt;
+            }
+            if (edits)
+            {
+                edits->send(req);
             }
             std::pair<response, std::optional<tunnel>> opened;
             try
             {
                 stream_budget budget(options, expires, parent);
-                stream_response duplex{nullptr, writer, committed, false, false, response_limit(route), budget, route};
+                stream_response duplex{
+                    nullptr,
+                    writer,
+                    committed,
+                    false,
+                    false,
+                    response_limit(route),
+                    budget,
+                    route,
+                    nullptr,
+                    edits
+                };
                 auto opening = session->open_tunnel(
                     req,
                     [&duplex](const response& head, body_reader& body) { return duplex.receive(head, body); },
@@ -3184,14 +3425,14 @@ struct reverse_proxy::implementation
                 continue;
             }
             auto& [head, upstream] = opened;
-            strip_response_headers(head);
+            filter_response(head, edits);
             head.headers.erase_if(
                 [](const auto& field)
                 { return iequals(field.name, "Sec-WebSocket-Accept") || iequals(field.name, "Sec-WebSocket-Key"); }
             );
             if (upstream)
             {
-                apply_headers(route, head);
+                apply_headers(route, head, edits);
                 committed = true;
                 auto downstream = co_await writer.accept_tunnel(std::move(head));
                 active.establish(false);
@@ -3545,10 +3786,11 @@ struct reverse_proxy::implementation
         const std::shared_ptr<implementation>& self,
         request& req,
         response& result,
-        const http::proxy_request_fields& parsed
+        const http::proxy_request_fields& parsed,
+        header_edits* edits
     )
     {
-        const auto path = std::string_view(req.target).substr(0, req.target.find('?'));
+        const auto path = req.path();
         if (!matches(path, self->prefix))
         {
             result = text("Not Found\n", 404);
@@ -3613,19 +3855,19 @@ struct reverse_proxy::implementation
         } interim{&parsed, info_budget};
 
         const response_head_handler informational = [&interim](const response& head) { return interim.send(head); };
-        if (self->options.http1_response_headers)
-        {
-            parsed.head.edit = &self->options.http1_response_headers;
-        }
         try
         {
-            co_await self->exchange(result, worker, chosen, req, informational, &parsed, expires);
+            co_await self->exchange(result, worker, chosen, req, informational, &parsed, expires, edits);
             finish_response(result);
             parsed.head.accepted = true;
             co_return;
         }
         catch (const http1::response_header_error&)
         {
+            if (edits)
+            {
+                throw;
+            }
             // A local decorator failed before commitment. Do not penalize the origin.
             result = text("Invalid response headers\n", 500);
             co_return;
@@ -3682,13 +3924,24 @@ struct reverse_proxy::implementation
         bool http1,
         std::optional<std::size_t> length,
         const upstream_route* route,
-        cache_fill* fill
+        cache_fill* fill,
+        header_edits* edits
     )
     {
         const auto parent = co_await this_task::cancellation();
         stream_budget budget(options, expires, parent);
-        stream_response
-            duplex{&reader, writer, committed, http1, req.method == "HEAD", response_limit(route), budget, route, fill};
+        stream_response duplex{
+            &reader,
+            writer,
+            committed,
+            http1,
+            req.method == "HEAD",
+            response_limit(route),
+            budget,
+            route,
+            fill,
+            edits
+        };
         response result{.body = {}, .content_type = {}};
         http::request_stream streaming;
         if (upload)
@@ -3717,6 +3970,7 @@ struct reverse_proxy::implementation
             streaming.informational,
             nullptr,
             expires,
+            edits,
             &streaming,
             route,
             &source
@@ -3746,14 +4000,26 @@ struct reverse_proxy::implementation
         std::shared_ptr<upstream_session> initial,
         const response_head_handler& informational,
         const upstream_route* route,
-        cache_fill* fill
+        cache_fill* fill,
+        header_edits* edits
     )
     {
         const auto parent = co_await this_task::cancellation();
         stream_budget budget(options, expires, parent);
-        stream_response duplex{&reader, writer, committed, http1, head, response_limit(route), budget, route, fill};
-        auto sending =
-            exchange_multiplex(worker, chosen, req, &duplex, length, std::move(initial), informational, expires, route);
+        stream_response
+            duplex{&reader, writer, committed, http1, head, response_limit(route), budget, route, fill, edits};
+        auto sending = exchange_multiplex(
+            worker,
+            chosen,
+            req,
+            &duplex,
+            length,
+            std::move(initial),
+            informational,
+            expires,
+            route,
+            edits
+        );
         auto bound = task_access::bind(std::move(sending), budget.stop.token());
         auto result = co_await std::move(bound);
         if (committed && !duplex.upload_complete)
@@ -3817,7 +4083,8 @@ struct reverse_proxy::implementation
         bool& committed,
         reservation& active,
         const upstream_route* route,
-        response& result
+        response& result,
+        header_edits* edits
     )
     {
         const auto protocols = tokens(change.protocols);
@@ -3844,7 +4111,8 @@ struct reverse_proxy::implementation
                 expires,
                 parent,
                 std::move(initial),
-                route
+                route,
+                edits
             );
             if (reply)
             {
@@ -3884,13 +4152,18 @@ struct reverse_proxy::implementation
         req.chunked = false;
         req.trailers.clear();
         req.keep_alive = true;
+        if (edits)
+        {
+            edits->send(req);
+        }
         result = co_await finish_upgrade(
             exchange_upgrade(worker, chosen, req, change, informational, expires, route),
             expires,
             writer,
             committed,
             active,
-            route
+            route,
+            edits
         );
         co_return committed;
     }
@@ -3899,14 +4172,15 @@ struct reverse_proxy::implementation
         response& result,
         const std::string& key,
         const upstream_route* route,
-        const cancellation_token& parent
+        const cancellation_token& parent,
+        header_edits* edits
     )
     {
         const bool store = !key.empty() && result.body.size() <= options.cache.max_object_bytes
                            && (!route || routed_cache_response(result));
         std::chrono::seconds age{};
         const auto ttl = store ? cache_ttl(result, options.cache.ttl, age) : std::chrono::seconds{};
-        strip_response_headers(result);
+        filter_response(result, edits);
         finish_response(result);
         if (ttl.count() > 0)
         {
@@ -3923,10 +4197,11 @@ struct reverse_proxy::implementation
         body_writer* writer,
         bool* committed,
         const upstream_route* route,
-        deadline expires
+        deadline expires,
+        header_edits* edits
     )
     {
-        const auto path = std::string_view(req.target).substr(0, req.target.find('?'));
+        const auto path = req.path();
         if (!matches(path, self->prefix))
         {
             co_return text("Not Found\n", 404);
@@ -4119,7 +4394,8 @@ struct reverse_proxy::implementation
                     *committed,
                     *active,
                     route,
-                    result
+                    result,
+                    edits
                 );
                 if (co_await std::move(negotiation))
                 {
@@ -4149,7 +4425,8 @@ struct reverse_proxy::implementation
                         std::move(initial),
                         informational,
                         route,
-                        fill.get()
+                        fill.get(),
+                        edits
                     );
                     result = co_await std::move(sending);
                     if (*committed)
@@ -4173,7 +4450,8 @@ struct reverse_proxy::implementation
                         std::move(initial),
                         informational,
                         expires,
-                        route
+                        route,
+                        edits
                     );
                     result = co_await with_deadline(expires, std::move(exchange));
                 }
@@ -4197,7 +4475,8 @@ struct reverse_proxy::implementation
                         http1,
                         length,
                         route,
-                        fill.get()
+                        fill.get(),
+                        edits
                     );
                     co_await std::move(sending);
                     if (fill)
@@ -4209,7 +4488,7 @@ struct reverse_proxy::implementation
                 }
                 co_await with_deadline(
                     expires,
-                    self->exchange(result, *worker, chosen, req, informational, nullptr, expires, nullptr, route)
+                    self->exchange(result, *worker, chosen, req, informational, nullptr, expires, edits, nullptr, route)
                 );
             }
         }
@@ -4276,8 +4555,100 @@ struct reverse_proxy::implementation
         {
             result.representation_length = content_length(result.header("Content-Length"));
         }
-        self->finish_buffered(result, key, route, parent);
+        self->finish_buffered(result, key, route, parent, edits);
         co_return result;
+    }
+
+    [[nodiscard]] bool edits_headers() const noexcept
+    {
+        return options.request_headers || options.response_headers;
+    }
+
+    static response invalid_headers()
+    {
+        return text("Invalid proxy headers\n", 500);
+    }
+
+    // Separate frames keep the ordinary proxy free of saved request fields. Direct
+    // HTTP/1 edits the origin head in the parser before a bounded relay can commit.
+    static task<void> edited_http1(
+        const std::shared_ptr<implementation>& self,
+        request& req,
+        response& result,
+        const http::proxy_request_fields& parsed
+    )
+    {
+        header_edits edits(self->options, req);
+        const auto& origin =
+            self->options.response_headers ? self->options.response_headers : self->options.http1_response_headers;
+        std::optional<http1::forwarded_head::scoped_edit> composed;
+        if (origin && parsed.head.edit)
+        {
+            composed.emplace(parsed.head, origin);
+        }
+        else if (origin)
+        {
+            parsed.head.edit = &origin;
+        }
+        try
+        {
+            co_await forward_http1(self, req, result, parsed, &edits);
+            if (!parsed.head.accepted && self->options.response_headers)
+            {
+                edits.edit(nullptr, result);
+            }
+        }
+        catch (const http1::response_header_error&)
+        {
+            result = invalid_headers();
+        }
+    }
+
+    static task<response> edited_forward(
+        const std::shared_ptr<implementation>& self,
+        request& req,
+        body_reader* reader,
+        body_writer* writer,
+        bool* committed,
+        const upstream_route* route,
+        deadline expires
+    )
+    {
+        header_edits edits(self->options, req);
+        try
+        {
+            auto reply = co_await forward(self, req, reader, writer, committed, route, expires, &edits);
+            if (!committed || !*committed)
+            {
+                apply_headers(route, reply, &edits);
+            }
+            co_return reply;
+        }
+        catch (const http1::response_header_error&)
+        {
+            if (committed && *committed)
+            {
+                throw;
+            }
+            co_return invalid_headers();
+        }
+    }
+
+    // Rejections and local limits have no upstream exchange.
+    response local_reply(response result, const upstream_route* route = nullptr) const
+    {
+        if (options.response_headers)
+        {
+            try
+            {
+                header_edits{options}.edit(route, result);
+            }
+            catch (const http1::response_header_error&)
+            {
+                return invalid_headers();
+            }
+        }
+        return result;
     }
 
     static task<response> serve_routed(
@@ -4304,28 +4675,32 @@ struct reverse_proxy::implementation
             {
                 throw;
             }
-            co_return transport_failure(error);
+            co_return self->local_reply(transport_failure(error));
         }
         catch (const std::exception&)
         {
             parent.throw_if_cancelled();
-            co_return text("Route unavailable\n", 502);
+            co_return self->local_reply(text("Route unavailable\n", 502));
         }
         parent.throw_if_cancelled();
         if (route.rejection)
         {
-            co_return std::move(*route.rejection);
+            co_return self->local_reply(std::move(*route.rejection), &route);
         }
         if (route.max_request_bytes
             && (req.body.size() > *route.max_request_bytes
                 || content_length(req.header("Content-Length")).value_or(0) > *route.max_request_bytes))
         {
-            co_return text("Request body too large\n", 413);
+            co_return self->local_reply(text("Request body too large\n", 413), &route);
         }
-        auto reply = co_await forward(self, req, reader, writer, committed, &route, expires);
+        if (self->edits_headers())
+        {
+            co_return co_await edited_forward(self, req, reader, writer, committed, &route, expires);
+        }
+        auto reply = co_await forward(self, req, reader, writer, committed, &route, expires, nullptr);
         if (!committed || !*committed)
         {
-            apply_headers(&route, reply);
+            apply_headers(&route, reply, nullptr);
         }
         co_return reply;
     }
@@ -4343,7 +4718,11 @@ struct reverse_proxy::implementation
         {
             return serve_routed(self, req, reader, writer, committed, expires);
         }
-        return forward(self, req, reader, writer, committed, nullptr, expires);
+        if (self->edits_headers())
+        {
+            return edited_forward(self, req, reader, writer, committed, nullptr, expires);
+        }
+        return forward(self, req, reader, writer, committed, nullptr, expires, nullptr);
     }
 
     static task<response> serve_owned(std::shared_ptr<implementation> self, request req)
@@ -4358,8 +4737,7 @@ struct reverse_proxy::implementation
     {
         if (options.route || !options.cache.max_bytes || req.method != "GET" || !req.version.starts_with("HTTP/1.")
             || req.chunked || !req.header("Content-Length").empty() || !req.header("Upgrade").empty()
-            || req.target.find('#') != std::string::npos
-            || !matches(std::string_view(req.target).substr(0, req.target.find('?')), prefix) || !cache_request(req))
+            || req.target.find('#') != std::string::npos || !matches(req.path(), prefix) || !cache_request(req))
         {
             return false;
         }
@@ -4384,11 +4762,33 @@ struct reverse_proxy::implementation
                     [](const auto& entry) { return entry.protocol == upstream_protocol::http1; }
                 ))
             {
-                stream_ = http::proxy_route{
-                    std::move(stream),
-                    [state = state_](request& req, response& result, const http::proxy_request_fields& fields)
-                    { return forward_http1(state, req, result, fields); }
-                };
+                http::proxy_route proxy{.stream = std::move(stream), .forward = {}};
+                if (state_->edits_headers())
+                {
+                    proxy.forward =
+                        [state = state_](request& req, response& result, const http::proxy_request_fields& fields)
+                    { return edited_http1(state, req, result, fields); };
+                }
+                else if (state_->options.http1_response_headers)
+                {
+                    proxy.forward =
+                        [state = state_](request& req, response& result, const http::proxy_request_fields& fields)
+                    {
+                        if (fields.head.edit)
+                        {
+                            return edited_http1(state, req, result, fields);
+                        }
+                        fields.head.edit = &state->options.http1_response_headers;
+                        return forward_http1(state, req, result, fields, nullptr);
+                    };
+                }
+                else
+                {
+                    proxy.forward =
+                        [state = state_](request& req, response& result, const http::proxy_request_fields& fields)
+                    { return forward_http1(state, req, result, fields, nullptr); };
+                }
+                stream_ = std::move(proxy);
             }
             else
             {
@@ -4427,7 +4827,13 @@ struct reverse_proxy::implementation
             {
                 if (chunk.size() > reader.buffered_limit().value_or(http1::limits{}.max_body_bytes) - req.body.size())
                 {
-                    co_await writer.start({.status = 413, .body = {}}, 0);
+                    auto reply = self->local_reply({.status = 413, .body = {}});
+                    auto body = reply.take_body();
+                    co_await writer.start(std::move(reply), body.size());
+                    if (!body.empty())
+                    {
+                        co_await writer.write(body);
+                    }
                     co_return;
                 }
                 req.body += chunk;
@@ -4445,7 +4851,7 @@ struct reverse_proxy::implementation
                 co_await send->send(std::move(reply));
                 co_return;
             }
-            auto body = std::exchange(reply.body, {});
+            auto body = reply.take_body();
             auto trailers = std::exchange(reply.trailers, {});
             reply.chunked = false;
             auto length = trailers.empty() || http10 ? std::optional{body.size()} : std::nullopt;

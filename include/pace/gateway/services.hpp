@@ -110,6 +110,13 @@ struct static_files_options
     std::string cache_control = "no-cache";
     /// Local cache of file responses; disabled while cache.max_bytes is 0.
     cache_options cache{};
+    /// Recheck the file's identity, size and timestamps before reusing cached content.
+    /// Intended for local POSIX filesystems with reliable change times. Other platforms
+    /// bypass the local cache in this mode. False keeps the explicit TTL policy.
+    bool revalidate = false;
+    /// Let buffered server replies borrow immutable cached file content. Use response::body_view()
+    /// to read either a cache hit or a fresh file. Disabled by default for callers that use body.
+    bool share_cached_body = false;
 };
 
 /// Serves regular files under a directory for GET and HEAD, with index files, MIME types, ETag/Last-Modified
@@ -281,6 +288,19 @@ struct reverse_proxy_options
     /// Does not wrap the handler or disable bounded relay. Called synchronously on the worker.
     /// Throwing, invalid fields and hop-by-hop or framing fields produce a local 500.
     std::function<void(unsigned, http::header_map&)> http1_response_headers{};
+
+    /// Edit the filtered request fields for every upstream send, including retries. The first parameter
+    /// is the original downstream request. Host, framing, early data and upgrade negotiation stay managed.
+    /// Cache hits send no request. The callback runs synchronously on the worker.
+    std::function<void(const http::request&, http::header_map&)> request_headers{};
+    /// Edit each final response, including cache hits and proxy-generated replies, before the route hook.
+    /// Cache entries retain the original fields. Incompatible with http1_response_headers. A failed edit
+    /// produces an unedited local 500 before commitment.
+    std::function<void(unsigned, http::header_map&)> response_headers{};
+
+    /// Maximum scratch bytes per active bounded relay, from 1 to 262144. Defaults to 64 KiB.
+    /// Set relay_threshold separately to enable relaying. Each write completes before the next read.
+    std::size_t relay_window = std::size_t{64} * 1024;
 };
 
 /// Forwards requests under a prefix to fixed HTTP upstreams: keeps method, body and query, replaces authority (unless
