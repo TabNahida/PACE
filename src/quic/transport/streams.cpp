@@ -24,6 +24,25 @@ bool driver::try_read_chunk(stream& s, std::span<std::byte> scratch, stream_inpu
     return read_stream(*s.state_, scratch, true, &chunk).has_value();
 }
 
+bool driver::defer_bulk_write(const stream& handle)
+{
+    const auto& state = *handle.state_;
+    const auto& s = *state.data;
+    if (!s.backlog || s.backlog->size() < stream_buffer::ready_limit || s.finish || s.send_reset)
+    {
+        return false;
+    }
+    state.check();
+    const auto& c = *state.owner;
+    // Let a lone stream fill its window. With several producers, keep at
+    // least one window of unsent data across the connection in addition to
+    // each stream's ready frames and one more scheduling quantum. Flight
+    // includes packet overhead, so this estimate errs towards queueing.
+    const auto flight = c.in_flight();
+    return c.paths.empty() && c.buffered_send > flight && c.buffered_send - flight >= c.owner->config->stream_window
+           && state.write_capacity() != 0;
+}
+
 std::size_t driver::try_write(stream& s, bytes first, bytes second, bool fin)
 {
     guard operation(s.state_->writing);
@@ -92,6 +111,25 @@ std::optional<std::uint64_t> stream::peer_stop() const noexcept
 bool stream::send_complete() const noexcept
 {
     return state_ && state_->data->fin_acked;
+}
+
+void stream::stop_sending(std::uint64_t application_error)
+{
+    if (!state_)
+    {
+        throw std::logic_error("QUIC stream stop_sending on a moved-from stream");
+    }
+    if (is_unidirectional() && is_local())
+    {
+        throw std::logic_error("cannot stop receiving on a send-only QUIC stream");
+    }
+    const auto& s = *state_->data;
+    // The public operation preserves buffered data after FIN and any reliable prefix of RESET_STREAM_AT.
+    // HTTP/3 can still discard that data explicitly through the internal stop_read().
+    if (!s.final_size && !s.read_stopped && !s.reset)
+    {
+        (void)stop_read(application_error);
+    }
 }
 
 bool stream::stop_read(std::uint64_t application_error)
@@ -280,7 +318,7 @@ void stream::reset(std::uint64_t application_error) noexcept
                 c.reset_sending(s, application_error, 0);
             }
             s.send_reset = true;
-            if (!is_unidirectional() || !is_local())
+            if (!s.read_stopped && (!is_unidirectional() || !is_local()))
             {
                 c.enqueue(kind::application, wire::encode(wire::stop_sending_frame{id(), application_error}));
             }

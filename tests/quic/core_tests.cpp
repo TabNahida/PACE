@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <map>
 #include <memory>
@@ -353,10 +354,170 @@ void queue_datagram(core::connection_state& c, std::string_view text)
 
 bool received_datagram(core::connection_state& c, std::string_view text)
 {
-    return std::ranges::any_of(
-        c.datagrams,
-        [&](const auto& d) { return std::string_view(reinterpret_cast<const char*>(d.data()), d.size()) == text; }
-    );
+    for (std::size_t i = 0; i < c.datagrams.size(); ++i)
+    {
+        if (std::ranges::equal(c.datagrams[i], pace::as_bytes(text)))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+TEST_CASE("QUIC DATAGRAM statistics distinguish an asynchronous send from a rejected write")
+{
+    for (bool reject : {false, true})
+    {
+        CAPTURE(reject);
+        pair test;
+        REQUIRE(test.handshake());
+        test.net.run_for(200ms);
+        auto& sender = *test.client;
+        auto& writer = test.client_node->writer_of(test.client_node->port);
+        writer.completion = 60ms;
+        writer.result = [reject](const core::outgoing_packet& packet)
+        {
+            return reject && packet.quic && packet.quic->datagram ? core::output_result::failed
+                                                                  : core::output_result::sent;
+        };
+        queue_datagram(sender, "one");
+        REQUIRE(test.net.run_until([&] { return sender.queued_datagrams == 0; }, 1s));
+        CHECK(sender.queued_datagram_bytes == 0);
+        test.net.run_for(30ms);
+        CHECK(sender.datagram_counts.sent == 0);
+        CHECK(sender.datagram_counts.rejected_outgoing == 0);
+        REQUIRE(test.net.run_until(
+            [&] { return sender.datagram_counts.sent + sender.datagram_counts.rejected_outgoing != 0; },
+            1s
+        ));
+        test.net.run_for(100ms);
+        CHECK(sender.datagram_counts.sent == (reject ? 0U : 1U));
+        CHECK(sender.datagram_counts.rejected_outgoing == (reject ? 1U : 0U));
+        CHECK(sender.datagram_counts.lost == 0);
+        CHECK(received_datagram(*test.server, "one") == !reject);
+        CHECK(sender.open);
+    }
+}
+
+TEST_CASE("QUIC batch completion counts only DATAGRAMs in the accepted prefix")
+{
+    pair test;
+    REQUIRE(test.handshake());
+    test.net.run_for(200ms);
+    auto& sender = *test.client;
+    auto& port = *test.client_node->port;
+    REQUIRE(port.packets.empty());
+    for (const auto* payload : {"one", "two", "three"})
+    {
+        queue_datagram(sender, payload);
+    }
+    // Seal the packets without running the simulated writer. One packet must
+    // still take the individual completion path after a partial sendmmsg.
+    sender.flush<false>();
+    REQUIRE(port.packets.size() == 3);
+    CHECK(port.complete_application_prefix(1) == 0);
+    CHECK(sender.datagram_counts.sent == 0);
+    REQUIRE(port.complete_application_prefix(2) == 2);
+    CHECK(sender.datagram_counts.sent == 2);
+    REQUIRE(port.packets.size() == 1);
+    REQUIRE(test.net.run_until([&] { return received_datagram(*test.server, "three"); }, 1s));
+    CHECK(sender.datagram_counts.sent == 3);
+    CHECK(sender.datagram_counts.rejected_outgoing == 0);
+}
+
+TEST_CASE("QUIC releases the DATAGRAM byte budget on a path MTU reduction")
+{
+    pair test;
+    REQUIRE(test.handshake());
+    test.net.run_for(200ms);
+    auto& sender = *test.client;
+    auto& app = sender.space(kind::application);
+    REQUIRE(app.pending.empty());
+    queue_datagram(sender, std::string(1200, 'x'));
+    CHECK(sender.queued_datagram_bytes == 1200);
+    const auto content = app.pending.front();
+    CHECK_FALSE(sender.fit_application_frame(app, content, 1200));
+    CHECK(sender.queued_datagrams == 0);
+    CHECK(sender.queued_datagram_bytes == 0);
+    CHECK(sender.datagram_counts.rejected_outgoing == 1);
+    CHECK(sender.datagram_counts.sent == 0);
+    queue_datagram(sender, "after");
+    REQUIRE(test.net.run_until([&] { return received_datagram(*test.server, "after"); }, 1s));
+    CHECK(sender.datagram_counts.sent == 1);
+    CHECK(sender.queued_datagram_bytes == 0);
+}
+
+TEST_CASE("QUIC DATAGRAM queue matches FIFO order and byte limits across growth and wraparound")
+{
+    using pace::quic::datagram_overflow;
+    for (const auto policy : {datagram_overflow::drop_newest, datagram_overflow::drop_oldest})
+    {
+        core::datagram_queue queue;
+        std::deque<buffer> model;
+        std::mt19937 random(127);
+        constexpr std::size_t limit = 13;
+        constexpr std::size_t byte_limit = 240;
+        std::size_t total = 0;
+        for (unsigned step = 0; step < 4000; ++step)
+        {
+            if (model.empty() || random() % 3)
+            {
+                const auto length = step % 41 == 0 ? byte_limit + 1 : random() % 34;
+                buffer data(length, static_cast<std::byte>(step & 255));
+                std::size_t dropped = 0;
+                if (length > byte_limit
+                    || (policy == datagram_overflow::drop_newest
+                        && (total + length > byte_limit || model.size() == limit)))
+                {
+                    ++dropped;
+                }
+                else
+                {
+                    while (total + length > byte_limit || model.size() == limit)
+                    {
+                        ++dropped;
+                        total -= model.front().size();
+                        model.pop_front();
+                    }
+                    model.push_back(data);
+                    total += length;
+                }
+                REQUIRE(queue.push(data, limit, byte_limit, policy) == dropped);
+            }
+            else
+            {
+                if (step % 2)
+                {
+                    REQUIRE(queue.take() == model.front());
+                }
+                else
+                {
+                    std::array<std::byte, 19> output{};
+                    const auto receipt = queue.take(output);
+                    const auto expected = std::min(output.size(), model.front().size());
+                    REQUIRE(receipt.size == expected);
+                    REQUIRE(receipt.truncated == (expected < model.front().size()));
+                    REQUIRE(
+                        std::equal(
+                            output.begin(),
+                            output.begin() + static_cast<std::ptrdiff_t>(expected),
+                            model.front().begin()
+                        )
+                    );
+                }
+                total -= model.front().size();
+                model.pop_front();
+            }
+            REQUIRE(queue.size() == model.size());
+            if (!model.empty())
+            {
+                REQUIRE(queue[0] == model.front());
+                REQUIRE(queue[queue.size() - 1] == model.back());
+            }
+        }
+        queue.clear();
+        CHECK(queue.empty());
+    }
 }
 
 TEST_CASE("QUIC lets a datagram pair through a multi-stream backlog without starving reliable traffic")

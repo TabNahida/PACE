@@ -1,5 +1,6 @@
 #pragma once
 #include <pace/quic/connection.hpp>
+#include "quic/core/datagram_queue.hpp"
 #include "quic/core/packet_counts.hpp"
 #include "quic/core/qlog.hpp"
 #include "quic/core/sent_history.hpp"
@@ -130,6 +131,8 @@ struct configuration
     std::vector<std::uint32_t> versions;
     std::uint32_t initial_version;
     std::size_t datagram_limit, assumed_peer_datagram_limit;
+    std::size_t max_queued_datagrams, max_queued_datagram_bytes;
+    datagram_overflow receive_overflow;
     std::uint64_t initial_bidi_streams = 64, initial_uni_streams = 64;
     // Receive windows: their initial sizes, which also bound the send buffers, and how far auto-tuning grows them.
     std::uint64_t connection_window = std::uint64_t{4} * 1024 * 1024, stream_window = std::uint64_t{256} * 1024,
@@ -256,7 +259,7 @@ struct transmission
     std::weak_ptr<stream_buffer> stream{};
     std::size_t bytes{};
     std::uint64_t offset{};
-    bool fin{}, done{}, queued = true, unreliable{}, scheduled{};
+    bool fin{}, done{}, queued = true, unreliable{}, scheduled{}, datagram{};
     // How often this frame was declared lost, up to 255 (see first_loss).
     std::uint8_t losses{};
     std::optional<std::uint64_t> latest_packet{};
@@ -681,7 +684,7 @@ struct queued_packet
     bool paced{}, candidate{}, congestion_limited{};
     std::optional<ack_stamp> restamp{};
     // A path validation packet that answers a PATH_CHALLENGE: the only packet a retired port still sends.
-    bool response{};
+    bool response{}, datagram{};
     // The path's writer stalls counted when the packet was built (path_recovery::stalls). A packet sealed with an ACK
     // before a stall reports an ACK Delay that ends before the wait: live() drops it, and its frames and ACK are sent
     // anew.
@@ -1376,10 +1379,11 @@ struct connection_state
     void advertise_stream_credit(bool uni, bool blocked = false);
     std::array<std::map<std::uint64_t, std::uint64_t>, 4> closed_streams;
     std::uint64_t buffered_send{};
-    static constexpr std::size_t datagram_queue_limit = 128;
     void enqueue_datagram(item frame);
-    std::deque<std::vector<std::byte>> datagrams;
-    std::size_t queued_datagrams{};
+    void release_datagram(const transmission& frame);
+    datagram_queue datagrams;
+    datagram_statistics datagram_counts;
+    std::size_t queued_datagrams{}, queued_datagram_bytes{};
     bool reading_datagram{};
     std::optional<std::uint64_t> blocked_at;
     std::array<std::optional<std::uint64_t>, 2> streams_blocked_at;
@@ -1715,6 +1719,7 @@ struct stream_state
     // Releases the stream's buffer from its connection: one owner, shared through the handles.
     ~stream_state();
     void check() const;
+    std::uint64_t write_capacity() const;
 };
 
 // Application commands on one stream. read_stream() copies into `out` (nullopt: no data yet, 0: FIN) or, given

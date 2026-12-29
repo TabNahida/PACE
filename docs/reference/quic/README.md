@@ -26,6 +26,8 @@ and duplicate packet numbers are counted once for ECN feedback. Each stream hold
 first readable fragment directly and allocates a receive queue when another fragment needs to wait.
 
 Use [`tls::config`](../tls/README.md#configuration) for credentials, trust, ALPN, ECH, tickets and early data.
+QUIC servers ignore the TCP-only `tls::config::on_client_hello` callback without reporting an error.
+
 Both peers must enable early data. Use `connection::connect_early(peer, name, request)` (the request is a
 `std::span<const std::byte>`, copied before the call returns) to send a replay-safe first request and
 `stream::received_early_data()` to check its delivery on the server. If early data is unavailable or rejected,
@@ -119,10 +121,25 @@ Connections negotiate RFC 9221 DATAGRAM in each direction. Before connecting or 
 `transport_options::max_datagram_frame_size` sets the receive limit including framing (default 65,527 bytes,
 zero disables reception). After connecting, `max_datagram_size()` returns the send payload budget. By default it is
 zero if the peer did not offer DATAGRAM. `send_datagram(bytes)` queues one message and `co_await receive_datagram()` returns one
-owned message. The sender applies congestion control and pacing. Loss is final. Each queue holds up to 128 messages.
-A full receive queue drops new arrivals. `send_datagram` throws `std::system_error` with `message_size` above
+owned message. The sender applies congestion control and pacing. Loss is final. Each queue holds up to 128 messages by default.
+`send_datagram` throws `std::system_error` with `message_size` above
 `max_datagram_size()`, `no_buffer_space` when the send queue is full, and `operation_not_supported` without a positive
 advertised or assumed limit. `receive_datagram()` throws `operation_not_supported` when this endpoint disabled reception.
+
+Since 1.5.0, `co_await connection.receive_datagram(buffer)` reuses a caller-owned buffer. The returned
+`datagram_receipt::size` counts bytes copied. When `truncated` is true the suffix was discarded.
+An empty message returns `{0, false}`. Keep the buffer alive until completion. The overloads share one reader.
+The no-argument overload transfers ownership of the complete queued buffer.
+
+Each direction has independent message and payload byte budgets. By default an arrival that exceeds either
+limit is discarded. With `datagram_overflow::drop_oldest` the receiver removes as many old messages as needed.
+A message larger than the byte budget is dropped without evicting anything. The sender always rejects overflow.
+
+Call `connection.datagrams()` on the owning `io_context` to get a `datagram_statistics` snapshot. The `sent` and
+`received` counters count DATAGRAM frames. The latter includes arrivals dropped by the receive queue.
+`dropped_incoming` counts local receive drops. `rejected_outgoing` counts full send queues and local failures
+after enqueue, such as a path MTU reduction. Calls that exceed the negotiated frame limit never reach the queue.
+`lost` estimates network loss from packets declared lost. A late ACK does not reduce the count.
 
 For a peer known to accept QUIC DATAGRAMs despite omitting `max_datagram_frame_size`, set
 `options.assume_peer_max_datagram_frame_size = 1200;` before creating the listener or connection (since 1.1.1).
@@ -762,8 +779,9 @@ For mutual TLS, set the client's `identity` or `select_client_identity`. On the 
 `client_auth = pace::tls::client_authentication::require` and a client verification policy.
 [Client certificates](../tls/README.md#client-certificates)
 
-An empty `tls::config::alpn` uses `{"pace-quic"}`. Each ALPN identifier must be 1–255 bytes and the encoded list at
-most 65,535 bytes. The server selects the first protocol in its own list the client also offers. The handshake
+An empty `tls::config::alpn` on the connection or listener uses `{"pace-quic"}`. For SNI virtual hosts, set
+`alpn` explicitly on each target before calling `tls::add_server_name`. Each selected target supplies its own
+ALPN list. Each identifier must be 1–255 bytes and the encoded list at most 65,535 bytes. The server selects the first protocol in its own list the client also offers. The handshake
 fails if the lists have no overlap. Read the result with `connection::selected_protocol()`.
 
 Use `quic::transport_options` for versions, the handshake and idle timeouts, Retry, address-validation tokens,
@@ -798,6 +816,10 @@ struct transport_options
     std::optional<std::chrono::milliseconds> keep_alive{};
     // Added in 1.1.1.
     std::size_t assume_peer_max_datagram_frame_size = 0;
+    // Added in 1.5.0.
+    std::size_t max_queued_datagrams = 128;
+    datagram_overflow receive_overflow = datagram_overflow::drop_newest;
+    std::size_t max_queued_datagram_bytes = std::size_t{8} * 1024 * 1024;
 };
 ```
 
@@ -826,6 +848,9 @@ An aggregate: set the fields with designated initializers, in this order, or ass
 | `request_ack_frequency` | `bool` | `false` | Ask a peer that advertised `min_ack_delay` to acknowledge less often while the congestion window holds many packets; see [Acknowledgement frequency](#acknowledgement-frequency) |
 | `keep_alive` | `std::optional<std::chrono::milliseconds>` | empty: no keep-alive | Once the handshake completes, send a PING whenever nothing has arrived from the peer for this long, so that an idle connection stays open and the NAT binding of its active path stays fresh (other multipath paths get none). An unanswered PING is followed by no other until a packet arrives (probe timeouts retransmit it), so the idle timeout still closes a connection whose peer has gone. With an idle timeout (the shorter of both ends'), PINGs go at least every half of it. Positive and at most a year |
 | `assume_peer_max_datagram_frame_size` | `std::size_t` | 0 | Outgoing frame limit including framing if the peer omits the parameter. 0 disables the assumption. At most 65527 |
+| `max_queued_datagrams` | `std::size_t` | 128 | Number of queued messages in each direction, 1 to 65535 |
+| `receive_overflow` | `datagram_overflow` | `drop_newest` | Discard new arrivals or choose `drop_oldest` to evict older messages |
+| `max_queued_datagram_bytes` | `std::size_t` | 8 MiB | Positive limit on queued payload bytes in each direction |
 
 ```cpp
 using namespace std::chrono_literals;
@@ -917,6 +942,7 @@ class connection_base
 {
 public:
     std::optional<version> negotiated_version() const noexcept;
+    std::optional<tls::negotiated_parameters> negotiated() const noexcept;
     transport_statistics statistics() const;
     std::optional<path_statistics> statistics(std::uint32_t path_id) const;
     bool can_update_keys() const noexcept;
@@ -956,10 +982,13 @@ public:
     std::size_t max_datagram_size() const;
     void send_datagram(std::span<const std::byte> data);
     task<std::vector<std::byte>> receive_datagram();
+    task<datagram_receipt> receive_datagram(std::span<std::byte> output);
+    datagram_statistics datagrams() const;
     task<stream> open_stream(stream_type type = stream_type::bidirectional);
     task<stream> accept_stream();
     io_context& context() const noexcept;
     std::string selected_protocol() const;
+    std::string server_name() const;
     const crypto::certificate_chain& peer_certificates() const noexcept;
     bool is_open() const noexcept;
     void close(std::uint64_t application_error = 0) noexcept;
@@ -971,13 +1000,14 @@ public:
 The policy-independent part of a client or accepted connection. Every `basic_connection<Policies>` derives from it,
 so code that does not depend on the policies can take a `connection_base&`. It is created only through
 `basic_connection`. Move-only. A moved-from connection may only be destroyed, assigned to, or asked `context()`,
-`is_open()` or `close()`.
+`is_open()`, `negotiated()`, `server_name()` or `close()`.
 
 `peer_certificates()` returns the peer's DER chain, leaf first, after authentication. The connection owns the chain.
 
 - `connect(peer, expected_name)` performs the handshake with `peer` and verifies the server certificate
-  against `expected_name`, which is independent of the network address. A DNS name is also sent as SNI and must
-  match a DNS subject alternative name; an IPv4 or IPv6 literal must match an IP subject alternative name. A name
+  against `expected_name`, which is independent of the network address. By default, clients send SNI for DNS names and omit it
+  for IP addresses. A DNS name must match a DNS subject alternative name. An IPv4 or IPv6 literal must match
+  an IP subject alternative name. A name
   containing NUL and port 0 are rejected, and so is an empty name unless the TLS configuration sets
   `allow_empty_peer_name` with a pin or `verify_peer`, which then authenticates the server alone, or
   `insecure_skip_verify`, as for [TLS](../tls/README.md). `transport_options::handshake_timeout` and the
@@ -986,7 +1016,16 @@ so code that does not depend on the policies can take a `connection_base&`. It i
   like `connect()` and send replay-safe requests in 0-RTT; see [Transport](#transport).
 - `resumed()`, `ech_accepted()` and `early_data_accepted()` report whether the handshake resumed a session, used ECH
   and had its early data accepted.
-- `negotiated_version()` returns the version in use, or `std::nullopt` before the handshake.
+- `server_name()` returns an owned copy of the SNI. The server sees the name the client requested, including
+  the original spelling when a wildcard virtual host matched. The client sees the SNI it offered. Both see the
+  inner name when ECH was accepted. The result is empty before handshake completion, on a moved-from connection
+  or if the client sent no SNI. Set `tls::config::server_name` to override the client's SNI or to an empty
+  string to suppress it. Certificate verification still uses `expected_name`.
+- `negotiated_version()` returns the QUIC version in use, or `std::nullopt` before the handshake.
+- `negotiated()` returns the [TLS parameters](../tls/README.md#negotiated-parameters) of the completed handshake.
+  The TLS version is always TLS 1.3. The result includes the IANA cipher suite number and key exchange group.
+  `peer_signature` is empty on resumption or if the peer sent no certificate. Before handshake completion
+  and on a moved-from connection, `negotiated()` returns `std::nullopt`.
 - `open_stream(type)` opens a stream, waiting while the peer's stream limit is reached. Opening a stream sends
   nothing: the peer sees it when its first data or FIN arrives.
   PACE recycles bidirectional and unidirectional stream slots separately. It advertises freed slots together
@@ -1089,6 +1128,7 @@ public:
     task<void> drain();
     task<void> drain_to(std::uint64_t max_pending);
     void finish_write();
+    void stop_sending(std::uint64_t application_error = 0);
     void reset(std::uint64_t application_error = 0) noexcept;
     void reset_at(std::uint64_t application_error, std::uint64_t reliable_size); // Added in 1.1.
     std::optional<std::uint64_t> peer_reset() const noexcept;
@@ -1133,6 +1173,11 @@ One stream of a connection. Move-only. A stream handle keeps its connection's st
   frames. Further datagrams join the tail. This preserves datagram enqueue order, without making delivery reliable.
   Rotation is by frame. It guarantees neither equal bandwidth nor reserved credit for new streams.
 - `finish_write()` queues FIN on the sending direction. The receive direction stays usable.
+- `stop_sending(application_error)` queues STOP_SENDING, discards unread data and returns connection flow-control
+  credit. On a bidirectional stream you can still write and call `finish_write()`. A pending `read_some()` and
+  later reads fail with `std::system_error` carrying `std::errc::operation_canceled`. The first call supplies the
+  error code. Subsequent calls do nothing. If a FIN or reset has already arrived, the call leaves buffered data
+  and any reliable reset prefix intact. Calling it on a send-only stream throws `std::logic_error`.
 - `reset(application_error)` abandons the stream with `application_error` and wakes its pending operations.
   It discards unread data and returns its connection flow-control credit immediately, even if the peer has sent FIN
   and the application keeps the handle. It also discards written data the peer has not acknowledged: no STREAM
@@ -1697,7 +1742,7 @@ once and moves its data to the others.
 | Client trust | System store by default |
 | IPv6 listener | IPv6-only |
 | Scoped IPv6 destinations | Preserved |
-| DATAGRAM frame size / queue | 65,527 bytes / 128 messages per direction |
+| DATAGRAM frame size / queue | 65,527 bytes / 128 messages and 8 MiB per direction by default |
 | Multipath initial path ID limit | At most 8 |
 | Address-validation tokens per `token_cache` | 64 |
 | NEW_TOKEN token lifetime / uses / used tokens a listener remembers | 2 hours / 1 / 65,536 |

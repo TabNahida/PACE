@@ -632,9 +632,10 @@ bool connection_state::fit_application_frame(packet_space& s, const item& origin
     {
         return true;
     }
-    if (original->unreliable)
+    if (original->datagram)
     {
-        --queued_datagrams;
+        release_datagram(*original);
+        ++datagram_counts.rejected_outgoing;
         s.pending.pop_front();
         return false;
     }
@@ -768,6 +769,18 @@ std::optional<std::size_t> read_stream(
     return n;
 }
 
+std::uint64_t stream_state::write_capacity() const
+{
+    const auto& c = *owner;
+    const auto& s = *data;
+    return std::min<std::uint64_t>(
+        {s.send_limit - s.total,
+         c.remote.max_data - c.total_sent,
+         c.owner->config->connection_window - c.buffered_send,
+         c.owner->config->stream_window - (s.total - s.acknowledged)}
+    );
+}
+
 std::size_t write_stream(stream_state& state, bytes first, bytes second, bool fin)
 {
     state.check();
@@ -781,12 +794,7 @@ std::size_t write_stream(stream_state& state, bytes first, bytes second, bool fi
     {
         throw std::logic_error("invalid QUIC stream write");
     }
-    const auto room = std::min<std::uint64_t>(
-        {s.send_limit - s.total,
-         c.remote.max_data - c.total_sent,
-         c.owner->config->connection_window - c.buffered_send,
-         c.owner->config->stream_window - (s.total - s.acknowledged)}
-    );
+    const auto room = state.write_capacity();
     const auto head = first.first(std::min<std::size_t>(first.size(), room));
     const auto tail = second.first(std::min<std::size_t>(second.size(), room - head.size()));
     const bool finished = fin && head.size() == first.size() && tail.size() == second.size();

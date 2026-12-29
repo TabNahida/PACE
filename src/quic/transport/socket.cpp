@@ -111,12 +111,13 @@ task<void> receive_packets(std::weak_ptr<engine> weak, port_ref port)
                 batch[i].storage = std::span(batch_storage).subspan(i * datagram_capacity, datagram_capacity);
             }
             udp::receive_batch receiver(batch);
-            const bool readiness = io.backend() == io_backend::epoll;
             bool drained = false;
             std::size_t received_since_yield = 0;
             for (;;)
             {
-                if (readiness && drained)
+                // A short batch consumed the available datagrams. Poll once
+                // before the next recvmmsg, including on completion rings.
+                if (drained)
                 {
                     co_await udp::batch_access::wait_readable(*socket.native_udp);
                 }

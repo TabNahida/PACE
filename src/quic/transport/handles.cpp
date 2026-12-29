@@ -6,6 +6,8 @@
 #include "quic/transport/workers.hpp"
 #include "tls/configuration.hpp"
 
+#include <type_traits>
+
 namespace pace::quic::detail
 {
 namespace
@@ -307,6 +309,11 @@ std::optional<version> connection_base::negotiated_version() const noexcept
     return static_cast<version>(state_->version);
 }
 
+std::optional<tls::negotiated_parameters> connection_base::negotiated() const noexcept
+{
+    return state_ && state_->connected && state_->tls ? state_->tls->negotiated() : std::nullopt;
+}
+
 path_statistics connection_state::statistics_for(std::uint32_t id) const
 {
     const auto& r = recovery_for(id);
@@ -404,13 +411,16 @@ void connection_base::send_datagram(std::span<const std::byte> data)
     {
         throw std::system_error(std::make_error_code(std::errc::message_size), "QUIC DATAGRAM too large");
     }
-    if (state_->queued_datagrams >= connection_state::datagram_queue_limit)
+    const auto& options = *state_->owner->config;
+    if (state_->queued_datagrams >= options.max_queued_datagrams
+        || data.size() > options.max_queued_datagram_bytes - state_->queued_datagram_bytes)
     {
+        ++state_->datagram_counts.rejected_outgoing;
         throw std::system_error(std::make_error_code(std::errc::no_buffer_space));
     }
-    auto frame = std::make_shared<transmission>();
-    frame->unreliable = true;
-    wire::datagram_frame{{reinterpret_cast<const std::byte*>(data.data()), data.size()}}.write(frame->data);
+    auto frame = std::allocate_shared<transmission>(send_allocator<transmission>{});
+    frame->data.reserve(data.size() + 1);
+    wire::datagram_frame{data}.write(frame->data);
     state_->enqueue_datagram(std::move(frame));
 }
 
@@ -425,14 +435,14 @@ std::optional<std::vector<std::byte>> connection_base::try_receive_datagram()
     {
         return std::nullopt;
     }
-    auto result = std::move(state_->datagrams.front());
-    state_->datagrams.pop_front();
-    return result;
+    return state_->datagrams.take();
 }
 
-task<std::vector<std::byte>> connection_base::receive_datagram()
+namespace
 {
-    auto state = state_;
+template <class Result>
+task<Result> read_datagram(std::shared_ptr<connection_state> state, std::span<std::byte> output)
+{
     state->check();
     if (!state->local.max_datagram_frame_size.value_or(0))
     {
@@ -444,9 +454,31 @@ task<std::vector<std::byte>> connection_base::receive_datagram()
         co_await io_of(*state).events.wait();
         state->check();
     }
-    auto result = std::move(state->datagrams.front());
-    state->datagrams.pop_front();
-    co_return result;
+    if constexpr (std::is_same_v<Result, datagram_receipt>)
+    {
+        co_return state->datagrams.take(output);
+    }
+    else
+    {
+        co_return state->datagrams.take();
+    }
+}
+} // namespace
+
+task<std::vector<std::byte>> connection_base::receive_datagram()
+{
+    return read_datagram<std::vector<std::byte>>(state_, {});
+}
+
+task<datagram_receipt> connection_base::receive_datagram(std::span<std::byte> output)
+{
+    return read_datagram<datagram_receipt>(state_, output);
+}
+
+datagram_statistics connection_base::datagrams() const
+{
+    state_->owner->check();
+    return state_->datagram_counts;
 }
 
 bool connection_base::can_update_keys() const noexcept

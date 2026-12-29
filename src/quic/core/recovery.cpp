@@ -306,6 +306,11 @@ item connection_state::enqueue(
 
 void connection_state::enqueue_datagram(item frame)
 {
+    // DATAGRAM is encoded with a one-byte type and no Length. Other
+    // unreliable transmissions (e.g. PATH_RESPONSE) are not DATAGRAMs.
+    frame->unreliable = true;
+    frame->datagram = true;
+    const auto payload = frame->data.size() - 1;
     auto& pending = space(kind::application).pending;
     // Allow a pair of datagrams (e.g. two fragments of one message) a
     // turn after one stream quantum. Keep FIFO order between datagrams.
@@ -325,7 +330,14 @@ void connection_state::enqueue_datagram(item frame)
         pending.push_back(std::move(frame));
     }
     ++queued_datagrams;
+    queued_datagram_bytes += payload;
     schedule();
+}
+
+void connection_state::release_datagram(const transmission& frame)
+{
+    --queued_datagrams;
+    queued_datagram_bytes -= frame.data.size() - 1;
 }
 
 // Rotate a fresh STREAM frame to the tail only when one of this stream's
@@ -689,6 +701,10 @@ void connection_state::evacuate(std::uint32_t id)
         }
         cc.loss(cc.controller, cc::sample{now(), packet.time, packet.size, r.flight});
         ++r.traffic.packets_lost;
+        if (packet.content && packet.content->datagram)
+        {
+            ++datagram_counts.lost;
+        }
         if (log)
         {
             log->packet("packet_lost", kind::application, number, 0, {}, {}, r.qlog_tuple, false, id);
@@ -912,6 +928,19 @@ void connection_state::output_finished(const queued_packet& packet, std::uint32_
             schedule();
         }
         result = output_result::sent;
+    }
+    // Publish a final outcome once. In particular, successful submission to
+    // a deferred writer does not mean the socket has accepted this message.
+    if (packet.datagram)
+    {
+        if (result == output_result::sent)
+        {
+            ++datagram_counts.sent;
+        }
+        else
+        {
+            ++datagram_counts.rejected_outgoing;
+        }
     }
     if (result == output_result::sent)
     {
@@ -1162,6 +1191,10 @@ void connection_state::detect_loss(packet_space& s, stamp now, std::uint32_t id)
         transport.flight -= p.size;
         cc::sample event{now, p.time, p.size, transport.flight};
         ++transport.traffic.packets_lost;
+        if (p.content && p.content->datagram)
+        {
+            ++datagram_counts.lost;
+        }
         if (eligible)
         {
             transport.reordering.lost(it->first, now);
@@ -1718,9 +1751,9 @@ void connection_state::flush()
             {
                 send_due_ack();
             }
-            if (content->unreliable)
+            if (content->datagram)
             {
-                --queued_datagrams;
+                release_datagram(*content);
                 buffer{}.swap(content->data); // ACK and loss accounting only need packet metadata.
             }
         }

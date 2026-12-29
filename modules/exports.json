@@ -1381,7 +1381,19 @@
           "requires": null
         },
         {
+          "name": "pace::quic::datagram_overflow",
+          "requires": null
+        },
+        {
           "name": "pace::quic::datagram_port",
+          "requires": null
+        },
+        {
+          "name": "pace::quic::datagram_receipt",
+          "requires": null
+        },
+        {
+          "name": "pace::quic::datagram_statistics",
           "requires": null
         },
         {

@@ -1,4 +1,4 @@
-<!-- source-hash: 43af2d5d5213 -->
+<!-- source-hash: 9d0c2cc86af9 -->
 # QUIC
 
 [English](README.md) · [参考](../README.zh.md)
@@ -24,6 +24,8 @@ PACE 在 UDP 套接字上实现 QUIC v1 和 v2，接受数字 IPv4 和 IPv6 端�
 每条流直接持有首个可读片段的缓冲区，第二个片段需要等待时才分配接收队列。
 
 用 [`tls::config`](../tls/README.zh.md) 配置证书、信任根、ALPN、ECH、票据和早期数据。
+QUIC 服务端会忽略仅适用于 TCP 的 `tls::config::on_client_hello` 回调，也不会报错。
+
 两端须启用早期数据。客户端可用 `connection::connect_early(peer, name, request)`（请求为 `std::span<const std::byte>`，
 在调用返回前复制）发送可安全重放的首个请求，服务端可用 `stream::received_early_data()` 判断是否收到了早期数据。
 早期数据不可用或被拒绝时，`connect_early` 用 1-RTT 密钥发送一次请求。`connect_early_batch(peer, name, requests, end)`
@@ -99,9 +101,24 @@ CUBIC 和 NewReno 按实测的平滑 RTT 计算发送速率，计算时 RTT 的�
 `transport_options::max_datagram_frame_size` 设置可接收的帧大小（含帧头，默认 65,527 字节，0 表示关闭接收）。
 连接建立后，`max_datagram_size()` 返回可发送的最大载荷，默认情况下，对端未声明 DATAGRAM 时为 0。`send_datagram(bytes)` 将一条消息入队，
 `co_await receive_datagram()` 返回一条拥有独立缓冲区的消息。发送遵循拥塞控制和速率限制，丢失后不重传。
-每个方向最多排队 128 条，接收队列满时丢弃新消息。`send_datagram` 抛出 `std::system_error`：超过 `max_datagram_size()`
+每个方向默认最多排队 128 条，接收队列满时默认丢弃新消息。`send_datagram` 抛出 `std::system_error`：超过 `max_datagram_size()`
 时为 `message_size`，发送队列满时为 `no_buffer_space`，没有可用的对端帧上限时为 `operation_not_supported`。
 本端关闭接收时，`receive_datagram()` 抛出 `operation_not_supported`。
+
+从 1.5.0 起，可用 `co_await connection.receive_datagram(buffer)` 复用自有缓冲区。
+`datagram_receipt::size` 是实际写入的字节数，`truncated` 表示缓冲区不足，剩余部分随该条消息丢弃。
+空消息返回 `{0, false}`。接收完成前请保持缓冲区有效，两种重载共用一个接收位置，不支持同时等待。
+需要持有整条消息时，无参数版本直接移交队列中的缓冲区。
+
+每个方向分别限制消息数与载荷字节数。超过任一限制时，默认丢弃新到的消息。
+使用 `datagram_overflow::drop_oldest` 时，接收队列从头部移除足够多的旧消息以容纳新消息。
+若新消息本身超过字节上限，只丢弃该消息。发送队列始终拒绝超限的入队请求。
+
+在连接所属的 `io_context` 上调用 `connection.datagrams()` 可取得 `datagram_statistics`。
+`sent` 与 `received` 按 DATAGRAM 帧统计，接收数包括因队列容量不足被丢弃的帧。
+`dropped_incoming` 只统计本地接收队列丢弃，`rejected_outgoing` 统计本地发送队列拒绝和入队后因路径
+MTU 等原因未能发出的消息。超过协商长度的调用不会进入队列。`lost` 按传输层判丢的数据报帧统计，
+迟到的 ACK 不会回减此值，它只能用于估算网络丢包。
 
 如果应用已通过其他方式确认对端能接收 QUIC DATAGRAM，但对端省略了 `max_datagram_frame_size`，
 可在创建监听器或连接之前设置 `options.assume_peer_max_datagram_frame_size = 1200;`（1.1.1 起可用）。
@@ -652,7 +669,8 @@ PACE 实现的 QUIC 版本。其他取值只出现在版本协商中。`transpor
 使用双向 TLS 时，在客户端设置 `identity` 或 `select_client_identity`；在服务端设置
 `client_auth = pace::tls::client_authentication::require` 并配置客户端验证策略。[客户端证书](../tls/README.zh.md#客户端证书)
 
-`tls::config::alpn` 为空时使用 `{"pace-quic"}`。每个标识符占 1–255 字节，编码后的列表最多 65535 字节。
+连接或监听器的 `tls::config::alpn` 为空时使用 `{"pace-quic"}`。SNI 虚拟主机各自提供 ALPN 列表，
+请在调用 `tls::add_server_name` 前显式设置每个目标配置的 `alpn`。每个标识符占 1–255 字节，编码后的列表最多 65535 字节。
 服务端按自己的顺序选择第一个客户端也提供的协议；没有交集时握手失败。`connection::selected_protocol()` 返回协商结果。
 
 `quic::transport_options` 设置版本、握手和空闲超时、Retry、地址验证令牌、迁移和多路径、DATAGRAM 接收上限、qlog、
@@ -686,6 +704,10 @@ struct transport_options
     std::optional<std::chrono::milliseconds> keep_alive{};
     // Added in 1.1.1.
     std::size_t assume_peer_max_datagram_frame_size = 0;
+    // Added in 1.5.0.
+    std::size_t max_queued_datagrams = 128;
+    datagram_overflow receive_overflow = datagram_overflow::drop_newest;
+    std::size_t max_queued_datagram_bytes = std::size_t{8} * 1024 * 1024;
 };
 ```
 
@@ -714,6 +736,9 @@ struct transport_options
 | `request_ack_frequency` | `bool` | `false` | 拥塞窗口能容纳较多包时，请通告了 `min_ack_delay` 的对端降低确认频率，见[确认频率](#确认频率) |
 | `keep_alive` | `std::optional<std::chrono::milliseconds>` | 空：不保活 | 握手完成后，只要这么久没有收到对端的任何数据包就发送 PING，使空闲连接保持打开、其活动路径的 NAT 映射保持新鲜（多路径的其他路径不发送）。未得到回应的 PING 之后，直到收到数据包前不再发送新的 PING（由探测超时重传），因此对端消失时空闲超时仍会关闭连接。设置了空闲超时（取两端中较短者）时，PING 至少每半个空闲超时发送一次。须为正且至多一年 |
 | `assume_peer_max_datagram_frame_size` | `std::size_t` | 0 | 对端省略参数时假定的发送帧上限，含帧头。0 表示禁用，最大 65527 |
+| `max_queued_datagrams` | `std::size_t` | 128 | 每个方向可排队的消息数，范围为 1–65535 |
+| `receive_overflow` | `datagram_overflow` | `drop_newest` | 接收队列满时丢弃新消息或选择 `drop_oldest` 丢弃旧消息 |
+| `max_queued_datagram_bytes` | `std::size_t` | 8 MiB | 每个方向的载荷总字节上限，须为正数 |
 
 ```cpp
 using namespace std::chrono_literals;
@@ -795,6 +820,7 @@ class connection_base
 {
 public:
     std::optional<version> negotiated_version() const noexcept;
+    std::optional<tls::negotiated_parameters> negotiated() const noexcept;
     transport_statistics statistics() const;
     std::optional<path_statistics> statistics(std::uint32_t path_id) const;
     bool can_update_keys() const noexcept;
@@ -834,10 +860,13 @@ public:
     std::size_t max_datagram_size() const;
     void send_datagram(std::span<const std::byte> data);
     task<std::vector<std::byte>> receive_datagram();
+    task<datagram_receipt> receive_datagram(std::span<std::byte> output);
+    datagram_statistics datagrams() const;
     task<stream> open_stream(stream_type type = stream_type::bidirectional);
     task<stream> accept_stream();
     io_context& context() const noexcept;
     std::string selected_protocol() const;
+    std::string server_name() const;
     const crypto::certificate_chain& peer_certificates() const noexcept;
     bool is_open() const noexcept;
     void close(std::uint64_t application_error = 0) noexcept;
@@ -848,12 +877,12 @@ public:
 
 客户端连接或已接受连接中与策略无关的部分。每个 `basic_connection<Policies>` 都派生自它，因此与策略无关的代码可以
 接受 `connection_base&`。它只能通过 `basic_connection` 创建。只能移动。被移动后的连接只能销毁、被赋值，或调用
-`context()`、`is_open()` 和 `close()`。
+`context()`、`is_open()`、`negotiated()`、`server_name()` 和 `close()`。
 
 `peer_certificates()` 在认证完成后返回对端的 DER 证书链，叶证书在前。证书链归连接所有。
 
 - `connect(peer, expected_name)` 与 `peer` 完成握手，并按 `expected_name` 验证服务端证书；该名称与
-  网络地址无关。DNS 名称同时作为 SNI 发送，并须匹配证书的 DNS 主题备用名称；IPv4 或 IPv6 字面量须匹配 IP
+  网络地址无关。默认将 DNS 名称作为 SNI 发送，IP 地址不发送 SNI。DNS 名称须匹配证书的 DNS 主题备用名称，IPv4 或 IPv6 字面量须匹配 IP
   主题备用名称。含 NUL 的名称和端口 0 会被拒绝；空名称同样被拒绝，除非 TLS 配置设置了
   `allow_empty_peer_name` 并配有证书固定或 `verify_peer`（此时由它们单独认证服务端），或设置了
   `insecure_skip_verify`，与 [TLS](../tls/README.zh.md) 相同。`transport_options::handshake_timeout` 和外层边界限制握手时长。
@@ -861,7 +890,13 @@ public:
 - `connect_early(peer, expected_name, request)` 和 `connect_early_batch(peer, expected_name, requests, end)` 像
   `connect()` 一样建立连接，并在 0-RTT 中发送可安全重放的请求，见[传输](#传输)。
 - `resumed()`、`ech_accepted()` 和 `early_data_accepted()` 分别报告握手是否恢复了会话、是否使用了 ECH、早期数据是否被接受。
-- `negotiated_version()` 返回使用中的版本；握手前返回 `std::nullopt`。
+- `server_name()` 返回拥有数据的 SNI 字符串。服务端取得客户端实际请求的名称，即使匹配了通配符虚拟主机也会保留原名。
+  客户端取得自己发送的 SNI。接受 ECH 后，两端都取得内层名称。握手完成前、连接被移走后或没有发送 SNI 时返回空字符串。
+  `tls::config::server_name` 可以单独覆盖客户端的 SNI，设为空字符串可禁止发送。证书仍按 `expected_name` 验证。
+- `negotiated_version()` 返回使用中的 QUIC 版本，握手前返回 `std::nullopt`。
+- `negotiated()` 返回握手完成后的 [TLS 协商参数](../tls/README.zh.md#协商参数)。TLS 版本始终为 TLS 1.3，
+  结果还包含 IANA 密码套件编号和密钥交换组。会话恢复时或对端没有发送证书时，`peer_signature` 为空。
+  握手完成前或连接已被移走时，`negotiated()` 返回 `std::nullopt`。
 - `open_stream(type)` 打开一个流，在达到对端的流数量上限时等待。打开流本身不发送任何数据：对端在收到它的
   第一批数据或 FIN 时才看到这个流。
   PACE 分别回收双向流和单向流的名额。当对端可新开的流数降至初始额度的一半或更少，或通过
@@ -956,6 +991,7 @@ public:
     task<void> drain();
     task<void> drain_to(std::uint64_t max_pending);
     void finish_write();
+    void stop_sending(std::uint64_t application_error = 0);
     void reset(std::uint64_t application_error = 0) noexcept;
     void reset_at(std::uint64_t application_error, std::uint64_t reliable_size); // Added in 1.1.
     std::optional<std::uint64_t> peer_reset() const noexcept;
@@ -993,6 +1029,10 @@ public:
   这保留了数据报的排队顺序，但不保证可靠送达。
   轮转按帧进行，不保证等带宽，也不为新流预留流控额度。
 - `finish_write()` 在发送方向上排入 FIN，接收方向仍可使用。
+- `stop_sending(application_error)` 排入 STOP_SENDING，丢弃未读数据并归还连接流控额度。双向流仍可写入并调用
+  `finish_write()`。正在等待的 `read_some()` 和后续读取均抛出错误码为 `std::errc::operation_canceled` 的
+  `std::system_error`。首次调用决定错误码，重复调用没有效果。若已收到 FIN 或重置，调用不影响缓冲数据及重置要求
+  可靠交付的前缀。在只发送的单向流上调用会抛出 `std::logic_error`。
 - `reset(application_error)` 以 `application_error` 放弃该流，并唤醒其挂起的操作。即使对端已经发送 FIN 且应用仍保留
   流句柄，也会立即丢弃未读数据，并返还这些数据占用的连接流控额度。它还会丢弃对端尚未确认的已写入数据：
   RESET_STREAM 之后不再发送或重传任何 STREAM 帧，该流占用的连接发送缓冲区立即释放。数据和 FIN 都已被确认的发送方向
@@ -1493,7 +1533,7 @@ task<connection> connect(tls::config settings, udp::endpoint peer, std::string e
 | 客户端信任 | 默认使用系统信任库 |
 | IPv6 监听器 | 仅 IPv6 |
 | 带作用域的 IPv6 目标地址 | 保留 |
-| DATAGRAM 帧大小 / 队列 | 65,527 字节 / 每个方向 128 条 |
+| DATAGRAM 帧大小 / 队列 | 65,527 字节 / 每个方向默认 128 条、8 MiB |
 | 多路径初始路径 ID 上限 | 最多 8 |
 | 每个 `token_cache` 的地址验证令牌 | 64 个 |
 | NEW_TOKEN 令牌有效期 / 使用次数 / 监听器记住的已用令牌 | 2 小时 / 1 次 / 65,536 个 |

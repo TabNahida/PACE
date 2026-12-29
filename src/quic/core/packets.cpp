@@ -454,6 +454,7 @@ bool connection_state::send_packet(
         restamp,
         purpose == packet_probe::validation && !payload.empty()
             && payload.front() == std::byte{wire::path_response_frame::first},
+        content && content->datagram,
         r.stalls
     };
     bool filtered = false;
@@ -503,6 +504,11 @@ bool connection_state::send_packet(
     {
         send_retry_at = now() + micros(1000);
         return false;
+    }
+    if (filtered && metadata.datagram)
+    {
+        // A simulated network drop has no socket completion.
+        ++datagram_counts.sent;
     }
     ++r.traffic.packets_sent;
     r.traffic.bytes_sent += size;

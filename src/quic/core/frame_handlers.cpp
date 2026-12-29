@@ -528,10 +528,11 @@ void connection_state::on_frame(frame_context&, const wire::datagram_frame& fram
     {
         throw wire::error(10, "DATAGRAM exceeds advertised limit");
     }
-    if (datagrams.size() < datagram_queue_limit)
-    {
-        datagrams.emplace_back(frame.data.begin(), frame.data.end());
-    }
+    ++datagram_counts.received;
+    const auto& config = *owner->config;
+    datagram_counts.dropped_incoming +=
+        datagrams
+            .push(frame.data, config.max_queued_datagrams, config.max_queued_datagram_bytes, config.receive_overflow);
 }
 
 template <bool tracing>

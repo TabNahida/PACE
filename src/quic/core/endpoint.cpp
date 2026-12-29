@@ -60,6 +60,9 @@ configuration::configuration(tls::config cfg, role value, const transport_option
       )
     , datagram_limit(options.max_datagram_frame_size)
     , assumed_peer_datagram_limit(options.assume_peer_max_datagram_frame_size)
+    , max_queued_datagrams(options.max_queued_datagrams)
+    , max_queued_datagram_bytes(options.max_queued_datagram_bytes)
+    , receive_overflow(options.receive_overflow)
     , initial_bidi_streams(options.initial_max_streams_bidi)
     , initial_uni_streams(options.initial_max_streams_uni)
     , connection_window(options.initial_max_data)
@@ -90,6 +93,11 @@ configuration::configuration(tls::config cfg, role value, const transport_option
     if (datagram_limit > 65527 || assumed_peer_datagram_limit > 65527)
     {
         throw std::invalid_argument("QUIC DATAGRAM limit exceeds the QUIC UDP payload limit");
+    }
+    if (!max_queued_datagrams || max_queued_datagrams > 65535 || !max_queued_datagram_bytes
+        || (receive_overflow != datagram_overflow::drop_newest && receive_overflow != datagram_overflow::drop_oldest))
+    {
+        throw std::invalid_argument("invalid QUIC DATAGRAM queue options");
     }
     if (options.idle_timeout
         && (options.idle_timeout->count() <= 0 || *options.idle_timeout > std::chrono::hours(24 * 365)))
@@ -564,6 +572,7 @@ std::size_t local_port::complete_application_prefix(std::size_t count)
     const auto available = std::min(count, space.awaiting_send.size());
     std::size_t n = 0;
     std::size_t bytes_sent = 0;
+    std::size_t datagrams_sent = 0;
     for (; n < available; ++n)
     {
         const auto& packet = packets[n];
@@ -575,6 +584,7 @@ std::size_t local_port::complete_application_prefix(std::size_t count)
             break;
         }
         bytes_sent += q->size;
+        datagrams_sent += q->datagram;
     }
     if (n < 2)
     {
@@ -592,6 +602,8 @@ std::size_t local_port::complete_application_prefix(std::size_t count)
         space.awaiting_send.begin() + static_cast<std::ptrdiff_t>(n)
     );
     recovery.queued_bytes -= bytes_sent;
+    // This prefix bypasses output_finished(). Count only DATAGRAMs the socket accepted.
+    c->datagram_counts.sent += datagrams_sent;
     for (std::size_t i = 0; i < n; ++i)
     {
         auto& packet = packets.front();

@@ -1007,6 +1007,7 @@ TEST_CASE("native QUIC carries ECH, tickets and replay-protected 0-RTT over UDP"
         {
             auto conn = co_await listener.accept();
             require(conn.ech_accepted(), "server did not accept ECH");
+            require(conn.server_name() == "localhost", "server must report the ECH inner SNI");
             auto stream = co_await conn.accept_stream();
             auto request = co_await pace::read_exact(stream, 4);
             require(pace::as_string_view(request) == "ping", "QUIC request corrupted");
@@ -1029,6 +1030,7 @@ TEST_CASE("native QUIC carries ECH, tickets and replay-protected 0-RTT over UDP"
             stream.finish_write();
             require(pace::as_string_view(co_await pace::read_exact(stream, 4)) == "pong", "QUIC response");
             require(conn.ech_accepted() && conn.resumed() == (i != 0), "QUIC ECH or resumption state");
+            require(conn.server_name() == "localhost", "client must report the ECH inner SNI");
             require(conn.early_data_accepted() == (i == 1), "QUIC early-data state");
             require(static_cast<bool>(ticket), "QUIC ticket missing");
             require(co_await acknowledged.receive() == i, "QUIC response acknowledgement");

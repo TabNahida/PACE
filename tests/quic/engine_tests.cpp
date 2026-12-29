@@ -652,6 +652,11 @@ TEST_CASE("native DATAGRAM negotiates directional limits and preserves message b
             auto end = co_await peer.receive_datagram();
             CHECK(std::ranges::equal(end, pace::as_bytes("end")));
             auto stats = client.statistics();
+            CHECK(client.datagrams().sent == 9);
+            CHECK(client.datagrams().lost == 1);
+            CHECK(client.datagrams().received == 1);
+            CHECK(peer.datagrams().received == 8);
+            CHECK(peer.datagrams().dropped_incoming == 0);
             CHECK(stats.bytes_sent >= data.size() * 2);
             CHECK(stats.packets_received > 0);
             CHECK(stats.min_rtt.count() > 0);
@@ -669,6 +674,140 @@ TEST_CASE("native DATAGRAM negotiates directional limits and preserves message b
     );
 }
 
+TEST_CASE("native DATAGRAM limits each queue and preserves message boundaries through truncation")
+{
+    settings config;
+    config.server_transport.max_queued_datagrams = 2;
+    config.client_transport.max_queued_datagrams = 3;
+    config.client_transport.max_queued_datagram_bytes = 6;
+    bool newest = true;
+    SUBCASE("retain oldest by default")
+    {
+    }
+    SUBCASE("prefer recent arrivals")
+    {
+        newest = false;
+        config.server_transport.receive_overflow = quic::datagram_overflow::drop_oldest;
+    }
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            quic::listener server(io, {"127.0.0.1", 0}, config.server, config.server_transport);
+            quic::connection client(io, config.client, config.client_transport);
+            co_await client.connect(server.local_endpoint(), "localhost");
+            auto peer = co_await server.accept();
+            const auto full = [&](std::string_view message)
+            {
+                try
+                {
+                    client.send_datagram(pace::as_bytes(message));
+                    FAIL("exceeded send queue");
+                }
+                catch (const std::system_error& error)
+                {
+                    CHECK(error.code() == std::errc::no_buffer_space);
+                }
+            };
+            client.send_datagram(pace::as_bytes("ab"));
+            client.send_datagram(pace::as_bytes("cd"));
+            full("xyz"); // Payload budget.
+            client.send_datagram(pace::as_bytes("ef"));
+            full(""); // Count budget.
+            while (peer.datagrams().received < 3)
+            {
+                co_await quic::detail::driver::wait_events(peer);
+            }
+            CHECK(peer.datagrams().dropped_incoming == 1);
+            CHECK(client.datagrams().rejected_outgoing == 2);
+            CHECK(client.datagrams().sent == 3);
+            std::array<std::byte, 1> output{};
+            auto result = co_await peer.receive_datagram(output);
+            CHECK(result.size == 1);
+            CHECK(result.truncated);
+            CHECK(output[0] == (newest ? std::byte{'a'} : std::byte{'c'}));
+            const auto second = co_await peer.receive_datagram();
+            CHECK(std::ranges::equal(second, pace::as_bytes(newest ? "cd" : "ef")));
+
+            client.send_datagram({});
+            auto empty = co_await peer.receive_datagram({});
+            CHECK(empty.size == 0);
+            CHECK_FALSE(empty.truncated);
+            client.send_datagram(pace::as_bytes("123456"));
+            auto discard = co_await peer.receive_datagram({});
+            CHECK(discard.size == 0);
+            CHECK(discard.truncated);
+            client.send_datagram(pace::as_bytes("K"));
+            auto exact = co_await peer.receive_datagram(output);
+            CHECK(exact.size == 1);
+            CHECK_FALSE(exact.truncated);
+            CHECK(output[0] == std::byte{'K'});
+            CHECK(client.datagrams().sent == 6);
+            CHECK(peer.datagrams().received == 6);
+            CHECK(peer.datagrams().dropped_incoming == 1);
+        }
+    );
+}
+
+TEST_CASE("native DATAGRAM reads share an exclusive reader and cancellation releases it")
+{
+    settings config;
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            quic::listener server(io, {"127.0.0.1", 0}, config.server, config.server_transport);
+            quic::connection client(io, config.client, config.client_transport);
+            co_await client.connect(server.local_endpoint(), "localhost");
+            auto peer = co_await server.accept();
+            std::array<std::byte, 5> data{};
+            const auto timed =
+                co_await pace::as_result(pace::with_deadline(pace::deadline::after(5ms), peer.receive_datagram(data)));
+            REQUIRE_FALSE(timed);
+            CHECK(timed.error() == std::errc::timed_out);
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    auto reading = group.spawn(peer.receive_datagram(data));
+                    co_await io.yield();
+                    try
+                    {
+                        (void)co_await peer.receive_datagram();
+                        FAIL("overlapping datagram readers");
+                    }
+                    catch (const std::logic_error&)
+                    {
+                    }
+                    client.send_datagram(pace::as_bytes("ready"));
+                    const auto receipt = co_await std::move(reading);
+                    CHECK(receipt.size == data.size());
+                    CHECK_FALSE(receipt.truncated);
+                    CHECK(std::ranges::equal(data, pace::as_bytes("ready")));
+                    co_await group.join();
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("native QUIC validates DATAGRAM queue limits")
+{
+    pace::io_context io;
+    settings config;
+    auto& options = config.client_transport;
+    SUBCASE("zero packets")
+    {
+        options.max_queued_datagrams = 0;
+    }
+    SUBCASE("too many packets")
+    {
+        options.max_queued_datagrams = 65536;
+    }
+    SUBCASE("zero bytes")
+    {
+        options.max_queued_datagram_bytes = 0;
+    }
+    CHECK_THROWS_AS(quic::connection(io, config.client, options), std::invalid_argument);
+}
+
 TEST_CASE("native DATAGRAM can be disabled independently in one direction")
 {
     settings config;
@@ -682,6 +821,10 @@ TEST_CASE("native DATAGRAM can be disabled independently in one direction")
             auto peer = co_await server.accept();
             CHECK(client.max_datagram_size() == 0);
             CHECK(quic::detail::driver::max_send_datagram_size(client) == 0);
+            std::array<std::byte, 2> output{};
+            auto disabled = co_await pace::as_result(peer.receive_datagram(output));
+            REQUIRE_FALSE(disabled);
+            CHECK(disabled.error() == std::errc::operation_not_supported);
             CHECK_THROWS_AS(client.send_datagram({}), std::system_error);
             peer.send_datagram({});
             CHECK((co_await client.receive_datagram()).empty());
@@ -736,6 +879,67 @@ TEST_CASE("native QUIC rejects an assumed DATAGRAM frame limit above the UDP pay
     settings config;
     config.client_transport.assume_peer_max_datagram_frame_size = 65528;
     CHECK_THROWS_AS(quic::connection(io, config.client, config.client_transport), std::invalid_argument);
+}
+
+TEST_CASE("QUIC reports the SNI requested on the wire independently of the certificate name")
+{
+    auto check = [](std::string name, std::optional<std::string> sni, std::string_view expected)
+    {
+        settings config;
+        config.client.alpn = config.server.alpn = {"test-sni"};
+        config.client.server_name = std::move(sni);
+        if (!expected.empty())
+        {
+            auto selected = config.server;
+            pace::tls::add_server_name(config.server, "*.example", selected);
+            config.server.unknown_sni = config.server.missing_sni = pace::tls::sni_policy::reject;
+        }
+        pace::run(
+            [&](pace::io_context& io) -> pace::task<void>
+            {
+                quic::listener server(io, {"127.0.0.1", 0}, config.server, config.server_transport);
+                quic::connection client(io, config.client, config.client_transport);
+                co_await client.connect(server.local_endpoint(), name);
+                auto peer = co_await server.accept();
+                CHECK(client.server_name() == expected);
+                CHECK(peer.server_name() == expected);
+            }
+        );
+    };
+    check("localhost", "Api.example", "Api.example");
+    check("localhost", "", "");
+    check("127.0.0.1", std::nullopt, "");
+}
+
+TEST_CASE("QUIC reports TLS parameters on both endpoints only after the handshake")
+{
+    settings config;
+    config.client.groups = config.server.groups = {pace::crypto::named_group::x25519};
+    config.client.tls13_ciphers = config.server.tls13_ciphers = {pace::crypto::cipher::aes_256_gcm};
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            quic::listener server(io, {"127.0.0.1", 0}, config.server, config.server_transport);
+            quic::connection client(io, config.client, config.client_transport);
+            CHECK_FALSE(client.negotiated());
+            CHECK(client.server_name().empty());
+            co_await client.connect(server.local_endpoint(), "localhost");
+            auto peer = co_await server.accept();
+            auto connected = std::move(client);
+            CHECK_FALSE(client.negotiated());
+            CHECK(client.server_name().empty());
+            for (const auto* endpoint : {&connected, &peer})
+            {
+                CHECK(endpoint->server_name() == "localhost");
+                const auto tls = endpoint->negotiated();
+                REQUIRE(tls);
+                CHECK(tls->version == pace::tls::protocol_version::tls13);
+                CHECK(tls->cipher_suite == 0x1302);
+                CHECK(tls->group == pace::crypto::named_group::x25519);
+                CHECK(tls->peer_signature.has_value() == (endpoint == &connected));
+            }
+        }
+    );
 }
 
 TEST_CASE("native endpoints negotiate versions, rotate CIDs and update keys under reordering")
@@ -3742,6 +3946,11 @@ TEST_CASE("a ticket issued after compatible version negotiation resumes only at 
                 CHECK(pace::as_string_view(co_await pace::read_exact(in, 4)) == "ping");
                 CHECK(in.received_early_data() == (i == 1));
                 CHECK(peer.resumed() == (i == 1));
+                const auto tls = client.negotiated();
+                REQUIRE(tls);
+                CHECK(tls->version == pace::tls::protocol_version::tls13);
+                CHECK(tls->group.has_value());
+                CHECK(tls->peer_signature.has_value() == (i != 1));
                 co_await in.write_all(pace::as_bytes("ok"));
                 CHECK(pace::as_string_view(co_await pace::read_exact(out, 2)) == "ok");
                 REQUIRE(ticket);
@@ -4127,6 +4336,47 @@ TEST_CASE("gathered QUIC writes preserve both slices and finish only after the l
             auto input = co_await peer.accept_stream();
             std::array<std::byte, 1> eof{};
             CHECK(co_await input.read_some(eof) == 0);
+        }
+    );
+}
+
+TEST_CASE("QUIC bulk deferral distinguishes a shared backlog from an exhausted stream window")
+{
+    using quic::detail::driver;
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            settings config;
+            quic::listener listener(io, {"127.0.0.1", 0}, config.server, config.server_transport);
+            auto client = co_await quic::connect(config.client, listener.local_endpoint(), "localhost");
+            auto peer = co_await listener.accept();
+            auto first = co_await client.open_stream();
+            auto second = co_await client.open_stream();
+            const std::string data(3 * stream_window / 4, 'a');
+            const std::string tail(stream_window - data.size(), 'b');
+            // Do not yield between writes. All queued frames are still local.
+            REQUIRE(driver::try_write(first, pace::as_bytes(data)) == data.size());
+            CHECK_FALSE(driver::defer_bulk_write(first));
+            REQUIRE(driver::try_write(second, pace::as_bytes(data)) == data.size());
+            CHECK(driver::defer_bulk_write(first));
+            CHECK(driver::defer_bulk_write(second));
+            // A direct stream writer retains its full credit. Once exhausted,
+            // the protocol driver must see the real flow-control refusal.
+            REQUIRE(driver::try_write(first, pace::as_bytes(tail)) == tail.size());
+            CHECK_FALSE(driver::defer_bulk_write(first));
+            CHECK(driver::try_write(first, pace::as_bytes("x")) == 0);
+            CHECK(driver::defer_bulk_write(second));
+            first.finish_write();
+            second.finish_write();
+            CHECK_FALSE(driver::defer_bulk_write(second));
+            for (int i = 0; i < 2; ++i)
+            {
+                auto input = co_await peer.accept_stream();
+                const auto expected = input.id() == first.id() ? data + tail : data;
+                CHECK(pace::as_string_view(co_await pace::read_exact(input, expected.size())) == expected);
+                std::array<std::byte, 1> eof{};
+                CHECK(co_await input.read_some(eof) == 0);
+            }
         }
     );
 }
@@ -5313,7 +5563,9 @@ struct nat_gateway
     static pace::task<void> forward(std::shared_ptr<nat_gateway> nat, bool external)
     {
         auto& socket = external ? nat->outside : nat->inside;
-        std::array<std::byte, 2048> packet;
+        // A loopback MTU probe may occupy a full UDP payload. Truncation
+        // would leave discovery retrying long after the handshake.
+        std::array<std::byte, 65536> packet{};
         try
         {
             for (;;)
@@ -5433,6 +5685,19 @@ TEST_CASE("native min RTT sends a datagram on the faster validated UDP route")
 
 TEST_CASE("native QUIC validates a small NAT rebinding packet with active migration disabled")
 {
+    // Keep MTU probes from initiating the new mapping. Real UDP still
+    // carries every packet, and the listener uses the native path.
+    struct small_packet_client : quic::default_policies
+    {
+        struct packet_io : pace::udp::socket
+        {
+            using socket::socket;
+
+        private:
+            using socket::set_dont_fragment;
+        };
+    };
+
     settings config;
     config.server_transport.active_migration = false;
     pace::run(
@@ -5442,14 +5707,23 @@ TEST_CASE("native QUIC validates a small NAT rebinding packet with active migrat
             auto nat = std::make_shared<nat_gateway>(io, server.local_endpoint());
             io.spawn(nat_gateway::forward(nat, false));
             io.spawn(nat_gateway::forward(nat, true));
-            quic::connection client(io, config.client, config.client_transport);
+            quic::basic_connection<small_packet_client> client(io, config.client, config.client_transport);
             co_await client.connect(nat->inside.local_endpoint(), "localhost");
             auto peer = co_await server.accept();
             auto out = co_await client.open_stream();
             co_await out.write_all(pace::as_bytes("old"));
             auto in = co_await peer.accept_stream();
             CHECK(pace::as_string_view(co_await pace::read_exact(in, 3)) == "old");
-            co_await io.sleep_for(80ms); // Let the handshake and CID issuance settle.
+            // Wait for confirmation and acknowledgement of the initial
+            // stream data before switching the mapping.
+            const auto deadline = quic::cc::clock::now() + 3s;
+            while ((!client.can_update_keys() || client.statistics().bytes_in_flight)
+                   && quic::cc::clock::now() < deadline)
+            {
+                co_await io.sleep_for(1ms);
+            }
+            REQUIRE(client.can_update_keys());
+            REQUIRE(client.statistics().bytes_in_flight == 0);
             const auto original_local = client.local_endpoint();
             nat->rebound = true;
             co_await out.write_all(pace::as_bytes("new"));
@@ -8126,6 +8400,136 @@ TEST_CASE("resetting or dropping a QUIC stream discards its queued data")
     CHECK(std::ranges::none_of(sent, [](const auto& e) { return e.second.content->carries_stream_data(); }));
 }
 
+TEST_CASE("QUIC stop_sending cancels a pending read and leaves the reply direction open")
+{
+    using quic::detail::driver;
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            settings config;
+            quic::listener listener(io, {"127.0.0.1", 0}, config.server, config.server_transport);
+            auto client = co_await quic::connect(config.client, listener.local_endpoint(), "localhost");
+            auto peer = co_await listener.accept();
+            auto out = co_await client.open_stream();
+            co_await out.write_all(pace::as_bytes("hi"));
+            auto in = co_await peer.accept_stream();
+            REQUIRE(pace::as_string_view(co_await pace::read_exact(in, 2)) == "hi");
+            std::array<std::byte, 1> byte{};
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(5s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    auto reading = group.spawn(pace::as_result(in.read_some(byte)));
+                    co_await io.yield();
+                    CHECK_THROWS_AS(driver::try_read(in, byte), std::logic_error);
+                    in.stop_sending(17);
+                    in.stop_sending(42);
+                    const auto pending = co_await std::move(reading);
+                    REQUIRE_FALSE(pending);
+                    CHECK(pending.error() == std::errc::operation_canceled);
+                    co_await group.join();
+                }
+            );
+            const auto later = co_await pace::as_result(in.read_some(byte));
+            REQUIRE_FALSE(later);
+            CHECK(later.error() == std::errc::operation_canceled);
+            while (!in.peer_reset())
+            {
+                co_await driver::wait_events(in);
+            }
+            CHECK(out.peer_stop() == 17U);
+            CHECK(in.peer_reset() == 17U);
+            CHECK_FALSE(in.peer_stop());
+            in.stop_sending(99);
+            const auto write = co_await pace::as_result(out.write_all(pace::as_bytes("late")));
+            REQUIRE_FALSE(write);
+            CHECK(write.error() == std::errc::operation_canceled);
+            co_await in.write_all(pace::as_bytes("ok"));
+            in.finish_write();
+            CHECK(pace::as_string_view(co_await pace::read_exact(out, 2)) == "ok");
+            CHECK(co_await out.read_some(byte) == 0);
+        }
+    );
+}
+
+TEST_CASE("QUIC stop_sending discards a unidirectional upload and returns its connection credit")
+{
+    using quic::detail::driver;
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            settings config;
+            config.server_transport.initial_max_data = stream_window;
+            config.server_transport.max_data_window = stream_window;
+            quic::listener listener(io, {"127.0.0.1", 0}, config.server, config.server_transport);
+            auto client = co_await quic::connect(config.client, listener.local_endpoint(), "localhost");
+            auto peer = co_await listener.accept();
+            auto upload = co_await client.open_stream(quic::stream_type::unidirectional);
+            CHECK_THROWS_AS(upload.stop_sending(), std::logic_error);
+            const std::string payload(stream_window, 'x');
+            co_await upload.write_all(pace::as_bytes(payload));
+            auto unread = co_await peer.accept_stream();
+            co_await upload.drain();
+            auto next = co_await client.open_stream();
+            REQUIRE(driver::try_write(next, pace::as_bytes("ok")) == 0);
+            unread.stop_sending();
+            std::array<std::byte, 1> byte{};
+            const auto read = co_await pace::as_result(unread.read_some(byte));
+            REQUIRE_FALSE(read);
+            CHECK(read.error() == std::errc::operation_canceled);
+            co_await pace::with_deadline(pace::deadline::after(3s), next.write_all(pace::as_bytes("ok")));
+            auto input = co_await peer.accept_stream();
+            CHECK(pace::as_string_view(co_await pace::read_exact(input, 2)) == "ok");
+            while (!upload.peer_stop())
+            {
+                co_await driver::wait_events(upload);
+            }
+            CHECK(upload.peer_stop() == 0U);
+        }
+    );
+}
+
+TEST_CASE("QUIC stop_sending does nothing after a peer FIN or reset")
+{
+    using quic::detail::driver;
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            settings config;
+            quic::listener listener(io, {"127.0.0.1", 0}, config.server, config.server_transport);
+            auto client = co_await quic::connect(config.client, listener.local_endpoint(), "localhost");
+            auto peer = co_await listener.accept();
+            auto out = co_await client.open_stream(quic::stream_type::unidirectional);
+            co_await out.write_all(pace::as_bytes("done"));
+            out.finish_write();
+            auto in = co_await peer.accept_stream();
+            while (!driver::send_complete(out))
+            {
+                co_await driver::wait_events(out);
+            }
+            in.stop_sending(11);
+            CHECK(pace::as_string_view(co_await pace::read_exact(in, 4)) == "done");
+            std::array<std::byte, 1> byte{};
+            CHECK(co_await in.read_some(byte) == 0);
+            CHECK_FALSE(out.peer_stop());
+
+            auto reset = co_await client.open_stream();
+            co_await reset.write_all(pace::as_bytes("prefix"));
+            reset.reset_at(19, 0);
+            auto aborted = co_await peer.accept_stream();
+            while (!aborted.peer_reset())
+            {
+                co_await driver::wait_events(aborted);
+            }
+            aborted.stop_sending(12);
+            CHECK(aborted.peer_reset() == 19U);
+            const auto read = co_await pace::as_result(aborted.read_some(byte));
+            REQUIRE_FALSE(read);
+            CHECK(read.error() == std::errc::operation_canceled);
+        }
+    );
+}
+
 TEST_CASE("QUIC stream reset stops queued data, reaches the peer once and reports its code")
 {
     using namespace quic::detail;
@@ -8724,6 +9128,7 @@ TEST_CASE("A RESET_STREAM_AT whose Reliable Size is the final size reads as a re
                 auto in = co_await peer.accept_stream();
                 // The reset arrives before anything is read.
                 co_await io.sleep_for(50ms);
+                in.stop_sending(12); // The reset already fixed the final size. Preserve its reliable prefix.
                 std::string received;
                 std::array<std::byte, 64> scratch{};
                 bool fin = false;

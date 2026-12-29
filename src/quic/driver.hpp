@@ -98,6 +98,10 @@ struct driver
         return s.try_write(bytes);
     }
 
+    // True only when another bulk write has credit but can stay in the
+    // application until the queued STREAM frames make progress.
+    static bool defer_bulk_write(const stream&);
+
     // Queue consecutive slices of one stream in a single STREAM frame. Attach FIN only on a complete write.
     static std::size_t try_write(
         stream&,

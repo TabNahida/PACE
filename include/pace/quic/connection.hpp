@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -102,6 +103,31 @@ struct transport_statistics
     std::uint64_t packets_sent{}, packets_received{}, packets_lost{}, bytes_sent{}, bytes_received{};
     /// Current maximum UDP payload in bytes on the active path.
     std::size_t path_mtu{};
+};
+
+/// Which message to discard when another DATAGRAM would overflow the receive queue.
+enum class datagram_overflow
+{
+    drop_newest,
+    drop_oldest,
+};
+
+/// Bytes copied to the caller and whether the rest of this message was discarded.
+struct datagram_receipt
+{
+    std::size_t size{};
+    bool truncated{};
+};
+
+/// Application DATAGRAM frames across all paths of this connection, excluding packet-level control frames.
+struct datagram_statistics
+{
+    /// Frames sent and valid frames received before applying the receive queue policy.
+    std::uint64_t sent{}, received{};
+    /// Local receive drops and sends rejected by queue limits, a reduced MTU or a failed write.
+    std::uint64_t dropped_incoming{}, rejected_outgoing{};
+    /// Sent frames whose packet was declared lost. A later ACK does not reduce this estimate.
+    std::uint64_t lost{};
 };
 
 /// Address-validation tokens a client received (NEW_TOKEN frames), kept per server for later connections so that
@@ -207,6 +233,13 @@ struct transport_options
     /// receiving its transport parameters. An explicit peer value, even zero, always wins. At most 65527.
     /// Zero disables the assumption (default). Does not enable HTTP Datagrams or change the receive limit.
     std::size_t assume_peer_max_datagram_frame_size = 0;
+
+    /// Limit per direction, from 1 to 65535. A full send queue always reports no_buffer_space.
+    std::size_t max_queued_datagrams = 128;
+    /// Drop new arrivals by default. Choose drop_oldest for freshness-sensitive consumers.
+    datagram_overflow receive_overflow = datagram_overflow::drop_newest;
+    /// Payload bytes per direction. Must be positive. An oversized arrival cannot evict other messages.
+    std::size_t max_queued_datagram_bytes = std::size_t{8} * 1024 * 1024;
 };
 
 /// One QUIC stream of a connection. Move-only; the handle keeps its connection's state alive.
@@ -254,6 +287,10 @@ public:
     /// Queues FIN on the sending direction; the receive direction stays usable.
     /// Throws std::logic_error on the receive-only side of a unidirectional stream.
     void finish_write();
+    /// Asks the peer to stop sending and discards unread data. The sending direction stays usable.
+    /// Pending and later reads fail with std::system_error(operation_canceled). Repeated calls and calls after
+    /// a peer FIN or reset do nothing. Throws std::logic_error on the send-only side of a unidirectional stream.
+    void stop_sending(std::uint64_t application_error = 0);
     /// Abandons the stream with `application_error` and wakes its pending operations. Data that was written but
     /// not yet acknowledged is discarded, not delivered; the peer is not told again once it has acknowledged all
     /// data and the FIN.
@@ -306,13 +343,15 @@ enum class early_fin
 /// The policy-independent part of a client or accepted QUIC connection: every basic_connection<Policies> derives from
 /// it, so code that does not depend on the policies can take a `connection_base&`. Move-only. All members run on the
 /// owning io_context. One connect(), one open and one accept may be outstanding at a time; an overlap throws
-/// std::logic_error. A moved-from connection may only be destroyed, assigned to, or asked context(), is_open() or
-/// close().
+/// std::logic_error. A moved-from connection may only be destroyed, assigned to, or asked context(), is_open(),
+/// negotiated(), server_name() or close().
 class connection_base
 {
 public:
     /// The negotiated QUIC version, or empty before the handshake.
     [[nodiscard]] std::optional<version> negotiated_version() const noexcept;
+    /// The TLS 1.3 parameters, or empty before handshake completion and on a moved-from connection.
+    [[nodiscard]] std::optional<tls::negotiated_parameters> negotiated() const noexcept;
     [[nodiscard]] transport_statistics statistics() const;
     /// Query an established connection by path ID. Returns nullopt for unknown, validating or abandoned paths.
     [[nodiscard]] std::optional<path_statistics> statistics(std::uint32_t path_id) const;
@@ -410,11 +449,16 @@ public:
     /// Zero if sending is disabled or only an empty payload fits.
     [[nodiscard]] std::size_t max_datagram_size() const;
     /// Queue one unreliable application message. Throws std::system_error: operation_not_supported without a
-    /// positive advertised or assumed limit, message_size above max_datagram_size(), no_buffer_space at 128 queued.
+    /// positive advertised or assumed limit, message_size above max_datagram_size(), no_buffer_space at a queue limit.
     void send_datagram(std::span<const std::byte> data);
     /// Waits for the next DATAGRAM payload. Throws std::system_error(operation_not_supported) when
     /// transport_options::max_datagram_frame_size is 0.
     task<std::vector<std::byte>> receive_datagram();
+    /// Consume one message, copying at most output.size() bytes. Keep the buffer alive until completion.
+    /// Only one receive of either form may be outstanding. A short buffer discards the suffix.
+    task<datagram_receipt> receive_datagram(std::span<std::byte> output);
+    /// Snapshot of DATAGRAM counters on the owning io_context.
+    [[nodiscard]] datagram_statistics datagrams() const;
     /// Opens a stream, waiting while the peer's stream limit is reached.
     task<stream> open_stream(stream_type type = stream_type::bidirectional);
     /// Waits for the next stream the peer opened. A stream becomes visible when its first data or FIN arrives.
@@ -423,6 +467,9 @@ public:
     [[nodiscard]] io_context& context() const noexcept;
     /// The ALPN protocol negotiated by the handshake, or an empty string before it.
     [[nodiscard]] std::string selected_protocol() const;
+    /// SNI received by the server or offered by the client. Accepted ECH uses the inner name.
+    /// Empty before handshake completion, on a moved-from connection or when no SNI was sent.
+    [[nodiscard]] std::string server_name() const;
     /// The peer's DER certificate chain, leaf first, after authentication.
     [[nodiscard]] const crypto::certificate_chain& peer_certificates() const noexcept;
     /// False after close, a connection failure, when the owning context has stopped, or when moved-from.
@@ -447,7 +494,6 @@ private:
     explicit connection_base(std::shared_ptr<detail::connection_state> state);
     void receive_external(std::span<const std::byte>, udp::endpoint, const udp::packet_info&);
     [[nodiscard]] void* congestion_state(std::uint32_t path_id) const;
-    [[nodiscard]] std::string server_name() const;
     [[nodiscard]] bool datagrams_negotiated() const noexcept;
     [[nodiscard]] std::size_t max_send_datagram_size() const noexcept;
     [[nodiscard]] std::size_t max_receive_datagram_size() const noexcept;
