@@ -364,6 +364,84 @@ TEST_CASE("HPACK keeps sensitive values out of its table and validates its bound
     CHECK(small.decode(update, 256, 256, 10).error == hpack_error::none);
 }
 
+TEST_CASE("HTTP/2 accounts for small bidirectional DATA when admitting bandwidth probes")
+{
+    limits bounds;
+    bounds.max_pings_per_window = 1;
+    bounds.max_active_pings_per_window = 101;
+    server h2(bounds);
+    bool ready = false;
+    h2.events.respond = [](auto& engine, std::int32_t id)
+    { engine.submit_response(id, {{":status", "200"}}, {.provided = true}); };
+    h2.events.body = [&](std::int32_t, std::span<std::uint8_t>)
+    {
+        if (!std::exchange(ready, false))
+        {
+            return wire::body_chunk{.status = wire::body_status::deferred};
+        }
+        return wire::body_chunk{.size = 4, .status = wire::body_status::more, .borrowed = "echo"};
+    };
+    h2.receive(frame(wire::headers, 4, 1, get_block));
+    REQUIRE(!h2.send().empty());
+    const auto send_data = [&]
+    {
+        ready = true;
+        h2.engine.resume_data(1);
+        REQUIRE(h2.send().ends_with("echo"));
+    };
+    const auto request = frame(wire::data, 0, 1, "ping");
+    const auto ping = frame(wire::ping, 0, 0, "12345678");
+    const auto ack = frame(wire::ping, 1, 0, "12345678");
+    // A first probe can precede the first echo and consume the ordinary budget.
+    h2.receive(ping);
+    REQUIRE(h2.send() == ack);
+    SUBCASE("a hundred alternating exchanges still respect the absolute ceiling")
+    {
+        for (unsigned i = 0; i < 100; ++i)
+        {
+            h2.receive(request);
+            send_data();
+            h2.receive(ping);
+            REQUIRE(h2.send() == ack);
+        }
+        h2.receive(request);
+        send_data();
+        h2.receive(ping);
+    }
+    SUBCASE("unidirectional short writes")
+    {
+        send_data();
+        h2.receive(ping);
+    }
+    SUBCASE("receive only")
+    {
+        h2.receive(request + ping);
+    }
+    SUBCASE("padding does not count as progress")
+    {
+        h2.receive(frame(wire::data, 8, 1, hex("020000")));
+        send_data();
+        h2.receive(ping);
+    }
+    SUBCASE("probes cannot bank credit")
+    {
+        h2.receive(request + request);
+        send_data();
+        send_data();
+        h2.receive(ping);
+        REQUIRE(h2.send() == ack);
+        send_data();
+        h2.receive(ping);
+    }
+    SUBCASE("acknowledgments still consume the ordinary budget")
+    {
+        h2.receive(request);
+        send_data();
+        h2.receive(ack);
+    }
+    h2.check_goaway(wire::enhance_your_calm);
+}
+
 TEST_CASE("HTTP/2 outbound DATA permits BDP probes but cannot bypass the absolute PING limit")
 {
     limits bounds;

@@ -385,7 +385,7 @@ struct engine_state
     bool output_overflow = false;
     std::uint32_t error = no_error;
     bool peer_goaway = false, local_goaway = false, failed = false, first_frame = true;
-    bool peer_connect = false, prioritized = false;
+    bool peer_connect = false, prioritized = false, received_data_since_probe = false;
     std::optional<bool> peer_no_priorities;
     rate reset_rate, settings_rate, ping_rate, all_pings, empty_rate;
     std::uint64_t ping_progress = 0;
@@ -513,17 +513,19 @@ struct engine_state
 
     bool allow_ping(bool ack)
     {
-        // grpc-go probes the bandwidth-delay product while receiving DATA. Give one probe per
-        // full frame of progress, never bank a burst, and keep counting ACKs against the idle limit.
+        // grpc-go probes after full frames and after short request/reply exchanges.
+        // Consume both directions together. Neither bytes nor exchanges bank a burst.
         const auto idle_limit = bounds.max_pings_per_window;
         const auto ceiling = idle_limit ? std::max(idle_limit, bounds.max_active_pings_per_window) : 0;
         if (!allow(all_pings, ceiling))
         {
             return false;
         }
-        if (!ack && data_bytes - ping_progress >= 16'384)
+        const auto sent = data_bytes - ping_progress;
+        if (!ack && (sent >= 16'384 || (sent != 0 && received_data_since_probe)))
         {
             ping_progress = data_bytes;
+            received_data_since_probe = false;
             return true;
         }
         return allow(ping_rate, idle_limit);
@@ -1586,9 +1588,13 @@ private:
         const auto padding = head.length - payload.size();
         credit(receive_window, 0, padding);
         credit(state.receive_window, id, padding);
-        if (!payload.empty() && !deliver([&] { events_.on_data(id, state, payload); }))
+        if (!payload.empty())
         {
-            return;
+            if (!deliver([&] { events_.on_data(id, state, payload); }))
+            {
+                return;
+            }
+            received_data_since_probe = true;
         }
         if (ended && deliver([&] { events_.on_end_stream(id, state); }))
         {

@@ -165,7 +165,7 @@ struct server_options
 | `connection_receive_window` | 8 MiB | 所有流共享的 DATA 接收额度，启动时通过 WINDOW_UPDATE 提高 |
 | `max_resets_per_window` | 100 | 收到的 RST_STREAM，以及因对端错误或请求被拒而发送的重置帧 |
 | `max_settings_per_window` | 32 | 接收的 SETTINGS 帧数，包括确认帧 |
-| `max_pings_per_window` | 32 | 无发送进展的 PING 和所有 PING 确认帧 |
+| `max_pings_per_window` | 32 | 未达到 DATA 进度条件的 PING 和所有 PING 确认帧 |
 | `max_active_pings_per_window` | 4,096 | 活跃传输中全部 PING 的上限，至少为普通上限 |
 | `max_empty_frames_per_window` | 100 | 空的非终止 DATA 帧和未知类型的空帧 |
 | `abuse_window` | 1 秒 | 以上频率上限的时间窗口 |
@@ -173,8 +173,9 @@ struct server_options
 | `max_queued_control_frames` | 1,024 | 对端可让连接排队的控制应答（PING 和 SETTINGS 确认）数 |
 | `max_queued_output_bytes` | 256 KiB | 对端不读取时可让连接排队的序列化输出字节数 |
 
-从 1.2.2 起，收发双方使用相同的限制。每发送至少 16 KiB DATA，允许对端发一次不计入普通额度的带宽探测，
-额度不累积。这样 grpc-go 在传输大消息时能探测带宽和时延。所有 PING 仍受总量限制，控制应答仍受队列上限限制。
+客户端和服务端使用相同的限制。同一连接发送至少 16 KiB DATA，或双向都传输了非空 DATA 后，
+允许对端发一次不计入普通额度的带宽探测。每次使用该额度后双向进度同时清零，额度不累积，空帧和填充不计入进度。
+这样 grpc-go 在大文件传输和短消息持续交互中都能估算带宽和时延。所有 PING 仍受总量限制，控制应答仍受队列上限限制。
 将两项设为相同的值可恢复固定上限。将普通上限设为 0 会禁止所有 PING。更新后请重新编译使用 `http2::limits` 的程序。
 
 所有上限都约束连接接收的内容。流和 handler 的并发上限必须在 1–10,000 之间。头部、请求、字段块上限以及时间间隔
