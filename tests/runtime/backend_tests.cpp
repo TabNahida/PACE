@@ -651,6 +651,61 @@ TEST_CASE("io_uring operation identities survive collisions and slot reuse")
 }
 
 #if defined(__linux__) && defined(PACE_HAS_IO_URING)
+TEST_CASE("io_uring submits a pending cancellation even when socket traffic fills the SQ")
+{
+    using namespace pace;
+    io_context io(io_backend::io_uring);
+    if (io.backend() != io_backend::io_uring)
+    {
+        return;
+    }
+    udp::socket receiver(io, {"127.0.0.1", 0});
+    socket_io* first = nullptr;
+    unsigned started = 0;
+    unsigned finished = 0;
+    auto receive = [&](bool track) -> task<void>
+    {
+        std::byte byte{};
+        socket_io operation{
+            .context = io,
+            .fd = receiver.native_handle(),
+            .opcode = socket_opcode::receive,
+            .data = &byte,
+            .size = 1
+        };
+        if (track)
+        {
+            first = &operation;
+        }
+        (void)co_await operation;
+        if (track)
+        {
+            first = nullptr;
+        }
+        ++finished;
+    };
+    auto fill = [&]() -> task<void>
+    {
+        if (socket_completion_access::enabled(io, false))
+        {
+            // A busy worker can fill the entire SQ on every turn. Use one descriptor
+            // so the test does not depend on process descriptor limits or peer timing.
+            for (; started < uring_operations::batch_size; ++started)
+            {
+                scheduler_access::start_inline(io, receive(started == 0));
+            }
+            require(first && first->pending, "expected a pending receive");
+            first->cancel(std::make_error_code(std::errc::operation_canceled));
+            co_await io.yield();
+            require(!first || first->cancel_submitted, "cancellation starved behind a full SQ");
+        }
+        io.stop();
+    };
+    io.spawn(fill());
+    io.run();
+    CHECK(finished == started);
+}
+
 TEST_CASE("io_uring reuses a completed socket operation registration")
 {
     using namespace pace;

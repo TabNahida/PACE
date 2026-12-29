@@ -153,6 +153,11 @@ class uring_poller final : public poller_backend
         }
     }
 
+    bool control_pending() const noexcept
+    {
+        return cancellation_head_ || (wake_needs_arm_ && !draining_);
+    }
+
     void prepare_requests() noexcept
     {
         while (cancellation_head_)
@@ -804,8 +809,16 @@ public:
         }
         check_live();
         prepare_requests();
-        const bool busy = submit_entries() == -EBUSY;
-        if (!busy && !cancellation_head_ && (draining_ || !wake_needs_arm_) && !ready_head_ && timeout != 0)
+        bool busy = submit_entries() == -EBUSY;
+        // Sustained traffic can fill every SQ batch. Give deferred control work
+        // one turn in the newly available slots before resuming socket tasks.
+        // In particular, a multishot accept holds its sockets until cancellation.
+        if (!busy && control_pending())
+        {
+            prepare_requests();
+            busy = submit_entries() == -EBUSY;
+        }
+        if (!busy && !control_pending() && !ready_head_ && timeout != 0)
         {
             __kernel_timespec duration{.tv_sec = timeout / 1000, .tv_nsec = (timeout % 1000) * 1000000LL};
             io_uring_cqe* first = nullptr;
