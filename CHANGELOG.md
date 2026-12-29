@@ -1,5 +1,79 @@
 # Changelog
 
+## Unreleased
+
+The documented 1.x library API remains source compatible. **Rebuild PACE and all consumers together.**
+Include both sides of APIs that pass or return `pace::task<T>`.
+Public layouts have changed, including `http::response`, `http::router`, `dns::record` and `tls::config`.
+See [upgrading from 1.4](docs/migration/1.4-to-1.5.md) · [简体中文迁移指南](docs/migration/1.4-to-1.5.zh.md).
+
+### Application handoff
+
+- Remove the standalone `paced` executable, its build option, TOML configuration, packaging and toml++
+  dependency. The C++ gateway remains in PACE. Keep existing deployments on matching binaries and
+  configuration while checking the [PACEND handoff](https://github.com/TabNahida/PACEND/issues/1).
+
+### HTTP and gateways
+
+- Add HTTP method helpers, a per-path `any` fallback, optional automatic OPTIONS replies, middleware
+  and custom 404 and 405 handlers. A handler error callback can replace a response before it starts.
+- Add header editing, URL parsing, percent encoding, query and form fields, and cookie helpers.
+  Add separate request and response header callbacks to the reverse proxy.
+- Add `app.observe_writes` for one completion report per observed request, with timing, byte counts
+  and abort status. Existing `app.observe` callbacks keep their timing.
+- Allow static file services to revalidate cached files and share immutable response bodies.
+  In-flight responses retain their original content across replacement and cache eviction.
+- Add `run_options::on_worker_start` for thread-local setup and application-defined CPU affinity.
+  Reuse parsed Host and SNI names on the same thread. Each request still checks its site and certificate.
+- Adapt HTTP/1 request reads and reuse bounded header storage. Once a buffered handler returns,
+  ordinary replies can release request headers before the write finishes. POSIX applications can opt in to
+  moving idle plain HTTP/1 connections between workers. Add a configurable window for relaying
+  fixed-length HTTP/1 responses and a Linux relay option to defer splice until the buffer grows.
+- Send short plaintext HTTP/1 replies from a single buffer when the body fits in spare header space.
+- Keep graceful shutdown callbacks in the connection's coroutine frame to avoid a separate
+  allocation and lookup on each disconnect.
+- Reuse eligible HTTP/2 response headers while the fields and HPACK table still match. A TCP
+  writer can group small replies ready in the same dispatch batch, subject to flow control.
+- Reduce HTTP/2 stream memory by keeping only the incoming message for each endpoint and
+  sharing one set of outgoing trailers. Decode Huffman strings in batches in HPACK and QPACK.
+- Keep HTTP/2 streams in opening order and build an index on demand for out-of-order
+  lookups. Stream references remain stable as other streams close.
+- Gather consecutive HTTP/2 DATA frames from the same response without charging its storage
+  twice. For large buffered responses, write from the original bytes when the transport can
+  consume them immediately. Keep the remaining frames available for short writes.
+- Finish decoding a continued HTTP/2 field section after local cancellation. Later streams
+  can still use the updated HPACK table.
+- Account for bidirectional DATA progress when limiting HTTP/2 PINGs, so grpc-go can probe
+  bandwidth during short request and reply exchanges ([#114](https://github.com/TabNahida/PACE/issues/114)).
+- Hold large HTTP/3 bodies in their original buffers while multiple streams have
+  unsent data queued. A local pause leaves other streams eligible for service
+  and does not trigger a send timeout.
+- Accept origin TLS settings in HTTP/1, HTTP/2 and HTTP/3 URL calls through `client_options::tls`.
+  Clarify HTTP/3 and WebTransport address selection, CONNECT, early data and callback scope.
+
+### Runtime, WebSocket and QUIC
+
+- Use finer size classes in the per-context cache for small coroutine frames and allocator nodes.
+  Reuse cancellation slots and remove one allocation per registered callback. Keep replacement
+  timers and cancellation callbacks active when releasing the old callback registers a new one.
+- Avoid an atomic reference count update at each level when a child task inherits cancellation.
+  Explicit bindings and tokens returned by `this_task::cancellation()` retain independent ownership.
+- Add `receive_batch` and `send_batch` to WebSocket streams. Reuse message slots and unmask
+  complete buffered frames as they are copied. One reader and one writer can run concurrently
+  on transports that support it.
+- Make QUIC DATAGRAM queue limits configurable. Add a receive overflow policy, queue statistics and a receive overload
+  that fills a caller-provided buffer. Use `stream::stop_sending` to stop receiving on a stream while
+  keeping its send direction available.
+
+### TLS, cryptography and DNS
+
+- Report negotiated TLS parameters on TLS and QUIC connections and expose the requested server name
+  on QUIC. TLS alert failures now carry the alert description and origin in a `std::system_error` subtype.
+- Let servers advertise acceptable CA names in certificate requests. Add certificate inspection and
+  PBKDF2-HMAC with SHA-256, SHA-384 and SHA-512.
+- Decode NS, SOA, CAA and TLSA records and retain unknown RDATA. The alternatives in
+  `dns::record::data` stay the same for existing visitors.
+
 ## 1.4.1 — 2026-12-29
 
 - Batch checks for idle, plain HTTP/1.1 upstream connections when a Linux epoll worker
@@ -92,7 +166,7 @@ because the layout of `quic::cc::cubic` changed. See the [migration guide](docs/
 - Edit filtered final origin headers with `reverse_proxy_options::http1_response_headers` while retaining
   bounded relay on the direct POSIX HTTP/1.1 proxy path ([#80](https://github.com/TabNahida/PACE/issues/80)).
 - Observe downstream write completion or abort with `request_observer::finish_http1`. On this path
-  [paced access logs](apps/paced/README.md) now include `bytes_sent`, `body_bytes_sent` and `relayed`.
+  [paced access logs](https://github.com/TabNahida/PACE/blob/v1.4.1/apps/paced/README.md) now include `bytes_sent`, `body_bytes_sent` and `relayed`.
   The byte counts include partial writes accepted by TCP and exclude informational responses.
 - Send small fixed-length 200 responses from the connection's header buffer when the complete body
   arrives with the upstream head. Responses eligible for bounded relay still use it.
@@ -102,7 +176,7 @@ because the layout of `quic::cc::cubic` changed. See the [migration guide](docs/
 **Upgrade note.** Rebuild gateway consumers because the layout of `reverse_proxy_options` changed.
 
 - Opt into bounded relay on the direct POSIX HTTP/1.1 proxy path with `reverse_proxy_options::relay_threshold`
-  or the matching [paced setting](apps/paced/README.md). Zero preserves buffered replies. After a relayed 200
+  or the matching [paced setting](https://github.com/TabNahida/PACE/blob/v1.4.1/apps/paced/README.md). Zero preserves buffered replies. After a relayed 200
   starts, truncation closes the connection and marks the request aborted ([#78](https://github.com/TabNahida/PACE/issues/78)).
 - Account for DATA headers when growing the HTTP/1 origin read window for HTTP/2 over TLS. This avoids
   a separate small write on full batches while preserving flow control, record limits and the ordinary
@@ -117,7 +191,7 @@ because the layout of `quic::cc::cubic` changed. See the [migration guide](docs/
 - Batch streamed HTTP/2 responses over TLS in borrowed slices of up to 64 KiB. Keep DATA frame limits,
   stream scheduling and flow control in the HTTP/2 engine ([#76](https://github.com/TabNahida/PACE/issues/76)).
 - Set a fixed upstream `Host` or `:authority` with `reverse_proxy_options::upstream_authority` or the
-  [paced proxy setting](apps/paced/README.md). The upstream URL still determines the connection address
+  [paced proxy setting](https://github.com/TabNahida/PACE/blob/v1.4.1/apps/paced/README.md). The upstream URL still determines the connection address
   and TLS peer name ([#77](https://github.com/TabNahida/PACE/issues/77)).
 
 ## 1.3.4 — 2026-12-26
@@ -158,7 +232,7 @@ four-element structured binding, switch to named fields such as `outcome.status`
 ## 1.3.2 — 2026-12-24
 
 - Expose `http::parse_listen_endpoint` and `http::app::observe` so applications such as
-  [paced](apps/paced/README.md) can parse numeric listener addresses and track requests,
+  [paced](https://github.com/TabNahida/PACE/blob/v1.4.1/apps/paced/README.md) can parse numeric listener addresses and track requests,
   upstream pools and connection counts through public headers.
 - Balance newly accepted TCP connections across gateway workers sharing a listener.
   Avoid redundant epoll reads after draining a connection.
@@ -171,7 +245,7 @@ four-element structured binding, switch to named fields such as `outcome.status`
   to the previous response's header and body sizes.
 - Reduce interference from access logging by reusing two bounded buffers and waking
   the writer less often under load. Keep the 10 ms coalescing window and drain on shutdown.
-- Check [minimal and full standalone paced builds](apps/paced/README.md#using-pace-from-a-separate-build)
+- Check [minimal and full standalone paced builds](https://github.com/TabNahida/PACE/blob/v1.4.1/apps/paced/README.md#using-pace-from-a-separate-build)
   against the installed PACE package in CI.
 
 ## 1.3.1 — 2026-12-20
@@ -184,11 +258,11 @@ four-element structured binding, switch to named fields such as `outcome.status`
 
 ## 1.3.0 — 2026-12-19
 
-- Build the optional [paced server](apps/paced/README.md) with `--paced=y`. Check TOML before
+- Build the optional [paced server](https://github.com/TabNahida/PACE/blob/v1.4.1/apps/paced/README.md) with `--paced=y`. Check TOML before
   listening, serve sites and small files, forward requests to pooled upstreams and inspect
   Prometheus metrics and bounded JSON access logs. TLS, HTTP/2 and HTTP/3 follow the build flags.
   Set `max_requests_per_connection` for all three HTTP versions. Check `paced --features`
-  or [package a local build](apps/paced/README.md#package-a-local-build) with its examples and notices.
+  or [package a local build](https://github.com/TabNahida/PACE/blob/v1.4.1/apps/paced/README.md#package-a-local-build) with its examples and notices.
 - Speed up HTTP Host recognition and exact-site dispatch. Preserve malformed numeric host errors
   and IPv6 authority handling. The [Host benchmark](benchmarks/results/paced-linux-2026-12-19/README.md)
   measures local parsing and routing.
