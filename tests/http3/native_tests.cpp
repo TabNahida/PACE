@@ -527,6 +527,70 @@ TEST_CASE("HTTP/3 priority updates reserve a turn for waiting lower-priority str
     CHECK(write.id == 0);
 }
 
+TEST_CASE("HTTP/3 schedules queued responses after priority updates")
+{
+    events calls;
+    const std::string body(128 * 1024, 'a');
+    calls.body = body;
+    engine<events> conn(true, {}, calls);
+    conn.bind({3, 7, 11});
+    (void)drain(conn, 3);
+    (void)conn.read(2, hex("000400"), false);
+    const auto request = frame(1, hex("0000 d1 d7 c1 50 01 61"));
+    for (const auto id : {0, 4, 8, 12})
+    {
+        (void)conn.read(id, request, true);
+        conn.submit(id, {{":status", "200"}}, true);
+    }
+    const auto update = [&](stream_id id, std::string_view value)
+    {
+        std::string bytes;
+        write_varint(bytes, id);
+        bytes.append(value);
+        (void)conn.read(2, frame(0xf0700, bytes), false);
+    };
+    const auto send_body = [&](stream_id expected, std::size_t count = 1)
+    {
+        const auto out = conn.write();
+        REQUIRE(out.id == expected);
+        REQUIRE(out.chunks[1].size() >= count);
+        conn.advance(out.id, out.chunks[0].size() + count);
+    };
+
+    SUBCASE("non-incremental wins a tie, then incremental service wraps by stream ID")
+    {
+        update(0, "u=1, i");
+        update(4, "u=1, i");
+        update(8, "u=1");
+        send_body(8);
+        update(8, "u=1, i");
+        // Stream 12 is less urgent. Rotation must wrap to 0 after 8.
+        for (const auto id : {0, 4, 8, 0})
+        {
+            send_body(id);
+        }
+        conn.block(4, true);
+        update(4, "u=0");
+        send_body(8);
+        conn.block(4, false);
+        send_body(4);
+    }
+
+    SUBCASE("the fairness turn breaks ties by ID even after a stream rejoins the queue")
+    {
+        update(8, "u=0");
+        update(0, "u=7");
+        conn.block(0, true);
+        for (unsigned i = 0; i < 4; ++i)
+        {
+            send_body(8, 16 * 1024);
+        }
+        conn.block(0, false);
+        send_body(0);
+        send_body(8);
+    }
+}
+
 TEST_CASE("HTTP/3 bounds blocked field bytes and queued control output independently")
 {
     events calls;

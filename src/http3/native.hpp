@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <compare>
 #include <concepts>
 #include <map>
 #include <memory>
@@ -189,6 +190,8 @@ struct input_stream
     bool fin_while_blocked = false;
     bool got_head = false, got_trailers = false, rejected = false;
     bool priority_update = false, tunnel = false, framed = false;
+    // Tracks queue membership even when the output record is reset.
+    bool scheduled = false;
     http::priority_parameters priority;
 };
 
@@ -287,14 +290,34 @@ struct engine_state
 
     stream_nodes wire_nodes, scheduler_nodes;
     stream_map<stream_id, wire_stream> streams{stream_map<stream_id, wire_stream>::allocator_type{wire_nodes}};
-    stream_map<stream_id, wire_stream*> sendable{stream_map<stream_id, wire_stream*>::allocator_type{scheduler_nodes}};
+
+    // Among streams of equal urgency, non-incremental responses go first.
+    // The last key component keeps the original stream-ID tie break.
+    struct schedule_key
+    {
+        unsigned urgency;
+        bool incremental;
+        stream_id id;
+
+        schedule_key(stream_id value, http::priority_parameters priority)
+            : urgency(priority.urgency)
+            , incremental(priority.incremental)
+            , id(value)
+        {
+        }
+
+        auto operator<=>(const schedule_key&) const = default;
+    };
+
+    using schedule = stream_map<schedule_key, wire_stream*>;
+    schedule sendable{schedule::allocator_type{scheduler_nodes}};
     std::map<stream_id, http::priority_parameters> priorities;
     std::array<stream_id, 3> local{-1, -1, -1}, peer{-1, -1, -1};
     std::string control_output, encoder_output, decoder_output;
     std::optional<std::uint64_t> peer_goaway, sent_goaway, push_limit;
     std::uint64_t peer_field_limit = max_varint, bidi_limit = 64;
     stream_id next_request = 0;
-    bool got_settings = false, connect = false, peer_datagrams = false, prioritized = false;
+    bool got_settings = false, connect = false, peer_datagrams = false;
     // WebTransport: offered by this endpoint, and SETTINGS_WT_ENABLED received from the peer.
     bool webtransport_local = false, webtransport_peer = false;
     std::size_t blocked_count = 0, blocked_bytes = 0;
@@ -377,6 +400,48 @@ struct engine_state
         got_settings = true;
     }
 
+    void schedule_output(stream_id id, wire_stream& stream)
+    {
+        if (!stream.input.scheduled)
+        {
+            sendable.emplace_hint(sendable.end(), schedule_key{id, stream.input.priority}, &stream);
+            stream.input.scheduled = true;
+        }
+    }
+
+    void unschedule(stream_id id, input_stream& input)
+    {
+        if (!std::exchange(input.scheduled, false))
+        {
+            return;
+        }
+        if (sendable.begin()->first.id == id)
+        {
+            sendable.erase(sendable.begin());
+        }
+        else
+        {
+            sendable.erase(schedule_key{id, input.priority});
+        }
+    }
+
+    void set_priority(stream_id id, input_stream& input, http::priority_parameters value)
+    {
+        // A live request can change priority while already queued. Reuse its
+        // node and leave blocked, deferred and not-yet-answered streams out.
+        if (input.priority.urgency == value.urgency && input.priority.incremental == value.incremental)
+        {
+            return;
+        }
+        if (input.scheduled)
+        {
+            auto node = sendable.extract(schedule_key{id, input.priority});
+            node.key() = schedule_key{id, value};
+            sendable.insert(std::move(node));
+        }
+        input.priority = value;
+    }
+
     void priority(std::uint64_t type, std::string_view payload)
     {
         if (!server)
@@ -391,7 +456,7 @@ struct engine_state
         const auto id = static_cast<stream_id>(target);
         if (auto found = streams.find(id); found != streams.end() && found->second.has_input)
         {
-            found->second.input.priority = http::parse_priority(payload);
+            set_priority(id, found->second.input, http::parse_priority(payload));
             found->second.input.priority_update = true;
         }
         else if (id >= next_request)
@@ -402,11 +467,6 @@ struct engine_state
             }
             priorities.insert_or_assign(id, http::parse_priority(payload));
         }
-        else
-        {
-            return;
-        }
-        prioritized = true;
     }
 
     void start_frame(input_stream& stream, frame_header header) const
@@ -540,40 +600,39 @@ struct engine_state
         output.head_pending = true;
         output.needs_body = has_body;
         output.fin = !has_body;
-        sendable.try_emplace(id, &stream);
+        schedule_output(id, stream);
     }
 
     auto choose()
     {
-        if (sendable.empty())
-        {
-            return sendable.end();
-        }
-        const bool fair = sent_body_bytes - fair_at >= fair_interval;
         auto best = sendable.begin();
-        if (!fair && !prioritized)
+        if (sendable.size() < 2)
         {
             return best;
         }
-        for (auto next = std::next(best); next != sendable.end(); ++next)
+        if (sent_body_bytes - fair_at >= fair_interval)
         {
-            if (fair)
+            // The periodic fairness turn ignores priorities. Preserve the
+            // stream-ID order for responses last served at the same time.
+            for (auto next = std::next(best); next != sendable.end(); ++next)
             {
-                if (next->second->output.last_service < best->second->output.last_service)
+                const auto a = next->second->output.last_service;
+                const auto b = best->second->output.last_service;
+                if (a < b || (a == b && next->first.id < best->first.id))
                 {
                     best = next;
                 }
-                continue;
             }
-            const auto current = best->second->input.priority;
-            const auto candidate = next->second->input.priority;
-            if (candidate.urgency < current.urgency
-                || (candidate.urgency == current.urgency && current.incremental
-                    && (!candidate.incremental
-                        || (best->first <= last_incremental[current.urgency]
-                            && next->first > last_incremental[current.urgency]))))
+            return best;
+        }
+        auto key = best->first;
+        if (key.incremental && key.id <= last_incremental[key.urgency])
+        {
+            key.id = last_incremental[key.urgency];
+            const auto next = sendable.upper_bound(key);
+            if (next != sendable.end() && next->first.urgency == key.urgency)
             {
-                best = next;
+                return next;
             }
         }
         return best;
@@ -690,10 +749,11 @@ struct engine_state
 
     void stop_output(stream_id id)
     {
-        auto& output = streams.at(id).send();
+        auto& stream = streams.at(id);
+        auto& output = stream.send();
         output = {};
         output.blocked = true;
-        sendable.erase(id);
+        unschedule(id, stream.input);
     }
 
     void peer_bidi_limit(std::uint64_t limit)
@@ -708,7 +768,7 @@ struct engine_state
         if (auto saved = priorities.extract(id))
         {
             auto& stream = streams[id].receive();
-            stream.priority = saved.mapped();
+            set_priority(id, stream, saved.mapped());
             stream.priority_update = true;
         }
     }
@@ -728,11 +788,15 @@ struct engine_state
 
     void close(stream_id id, std::uint64_t code)
     {
-        sendable.erase(id);
-        if (auto removed = streams.extract(id); removed && removed.mapped().input.blocked_prefix)
+        if (auto removed = streams.extract(id))
         {
-            --blocked_count;
-            blocked_bytes -= removed.mapped().input.payload.size() + removed.mapped().input.after_blocked.size();
+            auto& input = removed.mapped().input;
+            unschedule(id, input);
+            if (input.blocked_prefix)
+            {
+                --blocked_count;
+                blocked_bytes -= input.payload.size() + input.after_blocked.size();
+            }
         }
         priorities.erase(id);
         if (code != no_error && (id & 2) == 0)
@@ -750,7 +814,7 @@ struct engine_state
             stream.output.deferred = false;
             if (!stream.output.blocked)
             {
-                sendable.try_emplace(id, &stream);
+                schedule_output(id, stream);
             }
         }
     }
@@ -762,11 +826,11 @@ struct engine_state
         item.blocked = blocked;
         if (blocked)
         {
-            sendable.erase(id);
+            unschedule(id, stream.input);
         }
         else if ((id & 2) == 0 && (!item.deferred || !item.framing.bytes().empty()))
         {
-            sendable.try_emplace(id, &stream);
+            schedule_output(id, stream);
         }
     }
 
@@ -837,7 +901,7 @@ public:
         {
             auto& stream = streams[id];
             stream.send().framing.append(headers(id, fields));
-            sendable.try_emplace(id, &stream);
+            schedule_output(id, stream);
         }
         catch (const stream_error& error)
         {
@@ -931,7 +995,7 @@ public:
             {
                 return {};
             }
-            const auto id = it->first;
+            const auto id = it->first.id;
             auto& item = it->second->output;
             try
             {
@@ -948,7 +1012,7 @@ public:
                 item.head_pending = false;
                 if (item.deferred && item.framing.bytes().empty())
                 {
-                    sendable.erase(id);
+                    unschedule(id, it->second->input);
                     continue;
                 }
                 if (!item.body.empty() && !item.body_frame_remaining)
@@ -973,7 +1037,7 @@ public:
             catch (const stream_error& error)
             {
                 item.deferred = true;
-                sendable.erase(id);
+                unschedule(id, it->second->input);
                 events_.on_reset(id, error.code);
             }
         }
@@ -1093,8 +1157,7 @@ private:
                         {
                             if (field.name == "priority")
                             {
-                                stream.priority = http::parse_priority(field.value);
-                                prioritized = true;
+                                set_priority(id, stream, http::parse_priority(field.value));
                             }
                         }
                     }
@@ -1116,8 +1179,7 @@ private:
                     {
                         if (server && !stream.priority_update)
                         {
-                            stream.priority = http::parse_priority(field.value);
-                            prioritized = true;
+                            set_priority(id, stream, http::parse_priority(field.value));
                         }
                         informational = !server && field.value.starts_with('1');
                     }
@@ -1384,7 +1446,7 @@ private:
         }
         if (auto saved = priorities.extract(id))
         {
-            stream.priority = saved.mapped();
+            set_priority(id, stream, saved.mapped());
             stream.priority_update = true;
         }
         try

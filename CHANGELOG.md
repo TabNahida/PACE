@@ -47,6 +47,8 @@ See [upgrading from 1.4](docs/migration/1.4-to-1.5.md) · [简体中文迁移指
   bandwidth during short request and reply exchanges ([#114](https://github.com/TabNahida/PACE/issues/114)).
 - Keep only the incoming message in each HTTP/3 stream. Leave the content type empty when
   the peer omits Content-Type, including on HEAD responses.
+- Order ready HTTP/3 streams by priority and stream ID. Rotate incremental replies and preserve
+  fairness turns for senders waiting at lower priorities.
 - Hold large HTTP/3 bodies in their original buffers while multiple streams have
   unsent data queued. A local pause leaves other streams eligible for service
   and does not trigger a send timeout.
