@@ -88,15 +88,62 @@ void socket_io::complete(socket_io_result outcome) noexcept
         close_native_socket(fd);
     }
     result = outcome;
-    if (state.socket_ready_tail)
+    auto& batch = state.completions;
+    if (batch.tail)
     {
-        state.socket_ready_tail->next_ready = this;
+        batch.tail->next = this;
     }
     else
     {
-        state.socket_ready_head = this;
+        batch.head = this;
+        batch.pending = true;
     }
-    state.socket_ready_tail = this;
+    batch.tail = this;
+}
+
+void io_context::implementation::completion_batch::dispatch()
+{
+    for (std::size_t i = 0; i < dispatch_limit && head; ++i)
+    {
+        auto* operation = head;
+        head = std::exchange(operation->next, nullptr);
+        if (!head)
+        {
+            tail = nullptr;
+        }
+        operation->continuation.resume();
+    }
+    if (count)
+    {
+        // Seal the batch before resuming. A writer cannot postpone itself
+        // again from this loop. Ordinary yields still run in the next turn.
+        const auto size = std::exchange(count, writers.size());
+        for (std::size_t i = 0; i < size; ++i)
+        {
+            writers[i].resume();
+        }
+        count = 0;
+    }
+    pending = head != nullptr;
+}
+
+bool socket_completion_access::can_defer(const io_context& io) noexcept
+{
+    const auto& state = *io.impl_;
+    const auto& batch = state.completions;
+    return batch.count < batch.writers.size() && (!state.ready.empty() || batch.head);
+}
+
+bool socket_completion_access::defer(io_context& io, std::coroutine_handle<> continuation) noexcept
+{
+    if (!can_defer(io))
+    {
+        return false;
+    }
+    auto& batch = io.impl_->completions;
+    batch.writers[batch.count++] = continuation;
+    batch.pending = true;
+    return true;
 }
 
 void socket_completion_access::close(io_context& io, native_socket_type fd) noexcept

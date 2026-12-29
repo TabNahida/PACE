@@ -17,15 +17,18 @@ enum class socket_opcode
     send,
     receive_message,
     send_message,
+#if defined(__linux__)
+    poll_read,
+#endif
     accept,
-    connect
+    connect,
 };
 
 struct socket_io_result
 {
     native_socket_type value = 0;
-    detail::error_slot error{};
     bool supported = true;
+    detail::error_slot error{};
 };
 
 // The awaiter and all native arguments remain in the coroutine frame through the terminal completion.
@@ -54,25 +57,25 @@ struct socket_io
 #endif
     bool prefetch = false;
     bool allow_zero_copy = false;
-    socket_io_result result{.supported = false};
-    std::coroutine_handle<> continuation{};
-    io_context::cancellation_handle registration{};
-    detail::error_slot cancelled_with{};
     bool pending = false;
     bool closing = false;
     bool zero_copy = false;
     bool multishot_accept = false;
     bool multishot_receive = false;
     bool has_first_result = false;
+    bool cancel_submitted = false;
     int first_result = 0;
+    socket_io_result result{.supported = false};
+    std::coroutine_handle<> continuation{};
+    io_context::cancellation_handle registration{};
+    detail::error_slot cancelled_with{};
     std::uint64_t native_id = 0;
     socket_io** cancel_link = nullptr;
-    bool cancel_submitted = false;
     socket_io* next_cancel = nullptr;
-    socket_io* next_ready = nullptr;
-    // The reactor's list of the submitted operations on `fd`.
+    // An operation leaves its descriptor list before it enters the ready
+    // queue. retire_operation clears both links before complete reuses next.
     socket_io* previous_on_descriptor = nullptr;
-    socket_io* next_on_descriptor = nullptr;
+    socket_io* next = nullptr;
 
     ~socket_io();
 
@@ -126,6 +129,21 @@ struct socket_completion_access
     }
 
     static void close(io_context& io, native_socket_type fd) noexcept;
+
+    // Let already-dispatched continuations finish before a protocol writer
+    // builds its batch. A full or sealed tail falls back to immediate output.
+    static bool can_defer(const io_context& io) noexcept;
+    static bool defer(io_context& io, std::coroutine_handle<> continuation) noexcept;
+
+    struct after_ready : io_context::yield_awaiter
+    {
+        template <class P>
+        bool await_suspend(std::coroutine_handle<P> handle) noexcept
+        {
+            token = handle.promise().cancellation;
+            return defer(context, handle);
+        }
+    };
 
     // Interrupt the parked reader of an owned protocol driver on its context
     // thread. The socket stays live and the driver will read it again.

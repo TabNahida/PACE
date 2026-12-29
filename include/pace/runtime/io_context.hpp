@@ -518,6 +518,7 @@ private:
     friend struct scheduler_access;
     friend struct remote_access;
     friend struct sync_access;
+    friend struct task<void>::promise_type;
     void run_loop();
     void cancel_wait(io_awaiter&, std::error_code);
     void cancel_wait(timer_awaiter&, std::error_code);
@@ -530,7 +531,6 @@ private:
     bool arm(handle_awaiter&, std::coroutine_handle<>);
 #endif
     void schedule(std::coroutine_handle<>, bool yielded = false);
-    static void completed(void*, std::coroutine_handle<>) noexcept;
 };
 
 /// Implementation support for task groups: queues a suspended coroutine on `io`. Call on the thread running `io`.

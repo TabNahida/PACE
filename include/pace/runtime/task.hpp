@@ -14,10 +14,90 @@
 
 namespace pace
 {
+class io_context;
 struct task_access;
 
 namespace detail
 {
+struct promise_base;
+
+// Only a bound task owns a token. The awaiter owns the child until completion,
+// so a child can use the token of the nearest bound PACE ancestor directly.
+// An explicit bind to an empty token must still stop inheritance (shield).
+class promise_token
+{
+public:
+    promise_token() noexcept = default;
+    ~promise_token() = default;
+    promise_token(const promise_token&) = delete;
+    promise_token& operator=(const promise_token&) = delete;
+    promise_token(promise_token&&) = delete;
+    promise_token& operator=(promise_token&&) = delete;
+
+    void bind(cancellation_token token) noexcept
+    {
+        owned_ = std::move(token);
+        selected_ = &owned_;
+    }
+
+    template <class P>
+    void inherit(std::coroutine_handle<P> parent)
+    {
+        if (selected_)
+        {
+            return;
+        }
+        if constexpr (requires { parent.promise().cancellation; })
+        {
+            if constexpr (std::is_base_of_v<promise_base, P>)
+            {
+                if (const auto* source = parent.promise().cancellation.selected_)
+                {
+                    selected_ = source;
+                }
+            }
+            else
+            {
+                // A foreign promise can change its token while suspended.
+                bind(parent.promise().cancellation);
+            }
+        }
+    }
+
+    [[nodiscard]] const cancellation_token& get() const noexcept
+    {
+        return selected_ ? *selected_ : owned_;
+    }
+
+    // Waiters and this_task::cancellation() still take an owning token.
+    operator const cancellation_token&() const noexcept
+    {
+        return get();
+    }
+
+    [[nodiscard]] bool can_be_cancelled() const noexcept
+    {
+        return selected_ && selected_->can_be_cancelled();
+    }
+
+    [[nodiscard]] std::error_code error() const noexcept
+    {
+        return selected_ ? selected_->error() : std::error_code{};
+    }
+
+    void throw_if_cancelled() const
+    {
+        if (selected_)
+        {
+            selected_->throw_if_cancelled();
+        }
+    }
+
+private:
+    cancellation_token owned_;
+    const cancellation_token* selected_ = nullptr;
+};
+
 /// The promise base of every task: lazy start, stored exception, continuation and the frame's cancellation token.
 /// Used by the compiler and the runtime. Its members, and those of the promise types derived from it, are not part of
 /// the API; read the current token with this_task::cancellation().
@@ -28,13 +108,9 @@ struct promise_base
     static void operator delete(void* frame, std::size_t size) noexcept;
     static void operator delete(void* frame, std::size_t size, std::align_val_t alignment) noexcept;
 
-    cancellation_token cancellation;
-    bool cancellation_bound = false;
+    promise_token cancellation;
     std::coroutine_handle<> continuation = std::noop_coroutine();
     std::exception_ptr exception;
-    std::coroutine_handle<> completed_next{};
-    void* completion_context = nullptr;
-    void (*on_completion)(void*, std::coroutine_handle<>) noexcept = nullptr;
 
     /// Every task starts suspended.
     std::suspend_always initial_suspend() const noexcept
@@ -60,9 +136,13 @@ struct promise_base
         std::coroutine_handle<> await_suspend(std::coroutine_handle<P> h) const noexcept
         {
             auto& p = h.promise();
-            if (p.on_completion)
+            if constexpr (requires { p.root_context; })
             {
-                p.on_completion(p.completion_context, h);
+                if (p.root_context)
+                {
+                    p.complete_root();
+                    return std::noop_coroutine();
+                }
             }
             return p.continuation;
         }
@@ -200,17 +280,7 @@ public:
         std::coroutine_handle<> await_suspend(std::coroutine_handle<P> parent)
         {
             auto& promise = handle.promise();
-            if (!promise.cancellation_bound)
-            {
-                if constexpr (requires { parent.promise().cancellation; })
-                {
-                    // An unbound child's token is still empty: copy only a token that can be cancelled.
-                    if (const auto& inherited = parent.promise().cancellation; inherited.can_be_cancelled())
-                    {
-                        promise.cancellation = inherited;
-                    }
-                }
-            }
+            promise.cancellation.inherit(parent);
             if constexpr (result_access::is_result<T>)
             {
                 if (auto error = promise.cancellation.error())
@@ -282,7 +352,10 @@ public:
     /// The coroutine promise; used by the compiler.
     struct promise_type : detail::promise_base
     {
-        std::size_t root_index = 0; ///< Used only while owned by io_context::spawn.
+        // Only a task<void> owned by io_context::spawn needs a root slot.
+        std::size_t root_index = 0;
+        io_context* root_context = nullptr;
+        void complete_root() noexcept;
 
         /// The task that owns the new frame.
         task get_return_object() noexcept
@@ -377,17 +450,7 @@ public:
         std::coroutine_handle<> await_suspend(std::coroutine_handle<P> parent)
         {
             auto& promise = handle.promise();
-            if (!promise.cancellation_bound)
-            {
-                if constexpr (requires { parent.promise().cancellation; })
-                {
-                    // An unbound child's token is still empty: copy only a token that can be cancelled.
-                    if (const auto& inherited = parent.promise().cancellation; inherited.can_be_cancelled())
-                    {
-                        promise.cancellation = inherited;
-                    }
-                }
-            }
+            promise.cancellation.inherit(parent);
             promise.cancellation.throw_if_cancelled();
             handle.promise().continuation = parent;
             return handle;
@@ -435,8 +498,7 @@ struct task_access
     {
         if (work.handle_)
         {
-            work.handle_.promise().cancellation = std::move(token);
-            work.handle_.promise().cancellation_bound = true;
+            work.handle_.promise().cancellation.bind(std::move(token));
         }
         return work;
     }
@@ -509,9 +571,9 @@ struct [[nodiscard]] cancellation_awaiter
         return false;
     }
 
-    pace::cancellation_token await_resume() const noexcept
+    pace::cancellation_token await_resume() noexcept
     {
-        return value;
+        return std::move(value);
     }
 };
 

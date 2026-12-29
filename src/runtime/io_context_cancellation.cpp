@@ -66,7 +66,9 @@ io_context::cancellation_handle& io_context::cancellation_handle::operator=(canc
 {
     if (this != &other)
     {
-        cancel();
+        // Release the old callback only after publishing both new fields.
+        // Its captures may assign to this handle again.
+        cancellation_handle previous(std::move(*this));
         records_ = std::move(other.records_);
         id_ = std::exchange(other.id_, 0);
     }
@@ -76,11 +78,12 @@ io_context::cancellation_handle& io_context::cancellation_handle::operator=(canc
 void io_context::cancellation_handle::unregister() noexcept
 {
     const auto id = std::exchange(id_, 0);
-    if (auto records = records_.lock())
+    auto records = records_.lock();
+    records_.reset();
+    if (records)
     {
         records->cancel(id);
     }
-    records_.reset();
 }
 
 io_context::cancellation_handle io_context::on_cancel(
@@ -107,15 +110,10 @@ io_context::cancellation_handle io_context::on_cancel(
         impl_->cancellations = std::make_shared<cancellation_records>(impl_->poller);
     }
     auto& records = *impl_->cancellations;
-    if (records.next_id == UINT64_MAX)
-    {
-        throw std::overflow_error("cancellation identity exhausted");
-    }
+    auto& entry = records.add();
     cancellation_handle result;
-    result.id_ = ++records.next_id;
+    result.id_ = entry.id;
     result.records_ = impl_->cancellations;
-    auto& entry = records.entries.try_emplace(result.id_).first->second;
-    entry.id = result.id_;
     entry.token = std::move(token);
     entry.callback = std::move(callback);
     entry.wake.emplace(entry.token, [&records, &entry] { records.enqueue(entry); });

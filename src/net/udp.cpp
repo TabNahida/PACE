@@ -541,7 +541,7 @@ task<result_access::value<with_result, std::size_t>> socket::send_impl(
             co_return send_access::check::rejected;
         }
         message.prepare(target, payload, bytes.size(), false);
-        socket_io_result completion{.error = {}, .supported = false};
+        socket_io_result completion{.supported = false};
 #if defined(__linux__) || defined(_WIN32)
         if (socket_completion_access::enabled(*context_, adopted_))
         {
@@ -740,7 +740,7 @@ task<result_access::value<with_result, datagram>> socket::receive_impl(Buffer st
         const auto capacity = std::min<std::size_t>(buffer.size(), INT_MAX);
         message_buffer message;
         message.prepare(sender, buffer.data(), capacity, info != nullptr);
-        socket_io_result completion{.error = {}, .supported = false};
+        socket_io_result completion{.supported = false};
 #if defined(__linux__) || defined(_WIN32)
         if (socket_completion_access::enabled(*context_, adopted_))
         {

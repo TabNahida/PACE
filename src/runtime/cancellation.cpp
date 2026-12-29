@@ -2,8 +2,6 @@
 #include "runtime/reactor_allocator.hpp"
 
 #include <atomic>
-#include <condition_variable>
-#include <list>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -14,44 +12,47 @@ struct cancellation_registration::implementation
 {
     std::weak_ptr<detail::cancellation_state> owner;
     using entry = std::shared_ptr<implementation>;
-    using list = std::list<entry, reactor_allocator<entry>>;
-    list::iterator position;
-    bool registered = false; // Protected by owner->mutex.
+    // While linked, this is the shared pointer that owns us (the head
+    // or the preceding callback's next field). Protected by owner->mutex.
+    entry* incoming = nullptr;
+    entry next;
     unique_function<void()> callback;
-    std::mutex mutex;
-    std::condition_variable finished;
+    enum class phase
+    {
+        pending,
+        running,
+        done
+    };
+    std::atomic<phase> status{phase::pending};
     std::thread::id runner;
-    bool disabled = false;
-    bool running = false;
 
     void invoke() noexcept
     {
+        // Only the winning cancellation request (or the constructor) can
+        // invoke this entry. Publish its thread before a remover may read it.
+        runner = std::this_thread::get_id();
+        auto expected = phase::pending;
+        if (!status.compare_exchange_strong(
+                expected,
+                phase::running,
+                std::memory_order_release,
+                std::memory_order_relaxed
+            ))
         {
-            std::scoped_lock lock(mutex);
-            if (disabled)
-            {
-                return;
-            }
-            running = true;
-            runner = std::this_thread::get_id();
+            return;
         }
-        // Internal notifications only mark state/wake a reactor. Like a stop
-        // callback, they must not throw; user callbacks run later on the loop.
         callback();
-        {
-            std::scoped_lock lock(mutex);
-            running = false;
-        }
-        finished.notify_all();
+        status.store(phase::done, std::memory_order_release);
+        status.notify_all();
     }
 
     void disable() noexcept
     {
-        std::unique_lock lock(mutex);
-        disabled = true;
-        if (running && runner != std::this_thread::get_id())
+        auto expected = phase::pending;
+        if (!status.compare_exchange_strong(expected, phase::done, std::memory_order_acquire)
+            && expected == phase::running && runner != std::this_thread::get_id())
         {
-            finished.wait(lock, [&] { return !running; });
+            status.wait(phase::running, std::memory_order_acquire);
         }
     }
 };
@@ -61,12 +62,30 @@ struct detail::cancellation_state
     std::atomic<int> reason{0};
     pace::deadline expires;
     std::mutex mutex;
-    cancellation_registration::implementation::list callbacks;
+    using entry = cancellation_registration::implementation::entry;
+    entry first;
+    entry* tail = &first;
     std::vector<std::unique_ptr<cancellation_registration>> parents;
 
     explicit cancellation_state(pace::deadline when)
         : expires(when)
     {
+    }
+
+    // A long queue must never be destroyed recursively. Registrations may
+    // also outlive their source or be released by another callback.
+    static void clear(entry pending) noexcept
+    {
+        while (pending)
+        {
+            auto current = std::move(pending);
+            pending = std::move(current->next);
+        }
+    }
+
+    ~cancellation_state()
+    {
+        clear(std::move(first));
     }
 
     bool request(std::errc value) noexcept
@@ -76,19 +95,19 @@ struct detail::cancellation_state
         {
             return false;
         }
-        cancellation_registration::implementation::list pending;
+        entry pending;
         {
             std::scoped_lock lock(mutex);
-            for (auto& callback : callbacks)
-            {
-                callback->registered = false;
-            }
-            pending.splice(pending.end(), callbacks);
+            // Take every callback in one step. Unregistration will now use
+            // disable() and cannot modify the detached chain.
+            pending = std::move(first);
+            tail = &first;
         }
-        for (auto& callback : pending)
+        for (auto* node = pending.get(); node; node = node->next.get())
         {
-            callback->invoke();
+            node->invoke();
         }
+        clear(std::move(pending));
         return true;
     }
 };
@@ -106,8 +125,9 @@ cancellation_registration::cancellation_registration(const cancellation_token& t
         std::scoped_lock lock(token.state_->mutex);
         if (!token.state_->reason.load())
         {
-            impl_->position = token.state_->callbacks.insert(token.state_->callbacks.end(), impl_);
-            impl_->registered = true;
+            impl_->incoming = token.state_->tail;
+            *token.state_->tail = impl_;
+            token.state_->tail = &impl_->next;
             return;
         }
     }
@@ -123,10 +143,23 @@ cancellation_registration::~cancellation_registration()
     if (auto state = impl_->owner.lock())
     {
         std::scoped_lock lock(state->mutex);
-        if (impl_->registered)
+        // Cancellation takes the whole queue and never accepts another
+        // entry. A constructor racing the request may run inline without
+        // ever acquiring a link, even while older entries remain queued.
+        if (state->first && impl_->incoming)
         {
-            state->callbacks.erase(impl_->position);
-            impl_->registered = false;
+            auto* link = impl_->incoming;
+            *link = std::move(impl_->next);
+            if (*link)
+            {
+                (*link)->incoming = link;
+            }
+            else
+            {
+                state->tail = link;
+            }
+            // No notifier can have taken this entry while it was still linked.
+            return;
         }
     }
     impl_->disable();

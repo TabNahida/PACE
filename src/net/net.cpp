@@ -846,7 +846,7 @@ task<result_access::value<with_result, void>> stream::write_impl(
             }
         }
 #endif
-        socket_io_result completion{.error = {}, .supported = false};
+        socket_io_result completion{.supported = false};
         if (socket_completion_access::enabled(*context_, adopted_))
         {
             completion = co_await socket_io{
@@ -1319,7 +1319,7 @@ task<result_access::value<with_result, stream>> listener::accept_impl()
         ++accept_attempts_;
         native_socket_type accepted = invalid_socket;
         std::error_code failure;
-        socket_io_result completion{.error = {}, .supported = false};
+        socket_io_result completion{.supported = false};
         if (socket_completion_access::enabled(*context_, adopted_))
         {
             socket_io operation{

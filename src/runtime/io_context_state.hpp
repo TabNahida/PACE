@@ -66,11 +66,25 @@ struct io_context::cancellation_records
     {
         cancellation_token token;
         unique_function<void(std::error_code)> callback;
+        // The owner maintains registration order for shutdown. The pending
+        // queue below is separate and can be populated from any thread.
         std::uint64_t id = 0;
+        record* older = nullptr;
+        record* newer = nullptr;
         record* previous = nullptr;
         record* next = nullptr;
         bool queued = false;
         std::optional<cancellation_registration> wake;
+
+        static void* operator new(std::size_t size)
+        {
+            return detail::promise_base::operator new(size);
+        }
+
+        static void operator delete(void* memory, std::size_t size) noexcept
+        {
+            detail::promise_base::operator delete(memory, size);
+        }
     };
 
     pace::poller& poller;
@@ -78,8 +92,22 @@ struct io_context::cancellation_records
     record* first = nullptr;
     record* last = nullptr;
     std::atomic<bool> pending{false};
-    std::map<std::uint64_t, record, std::less<>, reactor_allocator<std::pair<const std::uint64_t, record>>> entries;
-    std::uint64_t next_id = 0;
+    record* oldest = nullptr;
+    record* newest = nullptr;
+    // Handles carry a 32-bit slot index and a 32-bit generation. Only
+    // the index array stays at its high-water mark. Cross-thread wakes
+    // point to the separately allocated record, never to a vector slot.
+    static constexpr std::uint32_t none = UINT32_MAX;
+
+    struct slot
+    {
+        std::unique_ptr<record> active;
+        std::uint32_t generation = 0;
+        std::uint32_t next = none;
+    };
+
+    std::vector<slot> slots;
+    std::uint32_t available = none;
 
     explicit cancellation_records(pace::poller& wake_poller)
         : poller(wake_poller)
@@ -88,10 +116,9 @@ struct io_context::cancellation_records
 
     ~cancellation_records()
     {
-        while (!entries.empty())
+        while (oldest)
         {
-            auto node = entries.extract(entries.begin());
-            detach(node.mapped());
+            cancel(oldest->id);
         }
     }
 
@@ -166,8 +193,39 @@ struct io_context::cancellation_records
         return id;
     }
 
+    // Only the owner changes these links. Keep shutdown in registration order.
+    void append(record& entry) noexcept
+    {
+        if (newest)
+        {
+            newest->newer = &entry;
+        }
+        else
+        {
+            oldest = &entry;
+        }
+        entry.older = newest;
+        newest = &entry;
+    }
+
     void detach(record& entry) noexcept
     {
+        if (entry.older)
+        {
+            entry.older->newer = entry.newer;
+        }
+        else
+        {
+            oldest = entry.newer;
+        }
+        if (entry.newer)
+        {
+            entry.newer->older = entry.older;
+        }
+        else
+        {
+            newest = entry.older;
+        }
         // Wait for any notifier before releasing the record. Once reset
         // returns, only the reactor can change this record's queued flag.
         entry.wake.reset();
@@ -178,13 +236,48 @@ struct io_context::cancellation_records
         }
     }
 
+    record& add()
+    {
+        auto entry = std::make_unique<record>();
+        if (available == none)
+        {
+            if (slots.size() == none)
+            {
+                throw std::overflow_error("cancellation identity exhausted");
+            }
+            slots.emplace_back();
+            available = static_cast<std::uint32_t>(slots.size() - 1);
+        }
+        auto& place = slots[available];
+        entry->id = (std::uint64_t{++place.generation} << 32) | available;
+        available = place.next;
+        place.active = std::move(entry);
+        append(*place.active);
+        return *place.active;
+    }
+
+    std::unique_ptr<record> extract(std::uint64_t id) noexcept
+    {
+        const auto index = static_cast<std::uint32_t>(id);
+        auto& place = slots[index];
+        if (place.generation != (id >> 32) || !place.active)
+        {
+            return {};
+        }
+        auto entry = std::move(place.active);
+        // A handle may survive its callback. Retire a slot before wraparound.
+        if (place.generation < UINT32_MAX)
+        {
+            place.next = available;
+            available = index;
+        }
+        detach(*entry);
+        return entry;
+    }
+
     void cancel(std::uint64_t id) noexcept
     {
-        auto node = entries.extract(id);
-        if (!node.empty())
-        {
-            detach(node.mapped());
-        }
+        (void)extract(id);
     }
 
     std::exception_ptr dispatch(bool shutdown = false)
@@ -193,18 +286,17 @@ struct io_context::cancellation_records
         for (std::size_t i = 0; shutdown || i < dispatch_limit; ++i)
         {
             auto id = take_pending();
-            if (!id && shutdown && !entries.empty())
+            if (!id && shutdown && oldest)
             {
-                id = entries.begin()->first;
+                id = oldest->id;
             }
             if (!id)
             {
                 break;
             }
             // Extract before invoking a callback that may unregister other records.
-            auto node = entries.extract(id);
-            auto& entry = node.mapped();
-            detach(entry);
+            auto node = extract(id);
+            auto& entry = *node;
             auto error = entry.token.error();
             // Shutdown supplies a reason only if the source has none of its own.
             if (shutdown && !error)
@@ -350,6 +442,7 @@ struct io_context::implementation
 
     std::deque<unique_function<void()>> posts;
     ready_queue ready;
+
     std::vector<task<void>::handle_type> roots;
 
     void adopt_root(io_context& io, task<void>& work, bool start_inline = false)
@@ -378,8 +471,7 @@ struct io_context::implementation
             handle.destroy();
             throw;
         }
-        promise.on_completion = io_context::completed;
-        promise.completion_context = &io;
+        promise.root_context = &io;
         if (start_inline)
         {
             handle.resume();
@@ -388,8 +480,20 @@ struct io_context::implementation
 
     std::coroutine_handle<> completed_head{};
     std::exception_ptr first_error;
-    socket_io* socket_ready_head = nullptr;
-    socket_io* socket_ready_tail = nullptr;
+
+    // Dispatch native socket completions and a bounded number of protocol
+    // writers together. Keep one test on the ordinary task-only path.
+    struct completion_batch
+    {
+        socket_io* head = nullptr;
+        socket_io* tail = nullptr;
+        std::size_t count = 0;
+        bool pending = false;
+        std::array<std::coroutine_handle<>, 64> writers{};
+
+        void dispatch();
+    } completions;
+
     bool retain_requests = false;
 
     void drain_sockets() noexcept;
@@ -412,7 +516,7 @@ struct io_context::implementation
     {
         auto& head = socket_operations.slot(operation.fd);
         operation.previous_on_descriptor = nullptr;
-        operation.next_on_descriptor = head;
+        operation.next = head;
         if (head)
         {
             head->previous_on_descriptor = &operation;
@@ -424,14 +528,14 @@ struct io_context::implementation
     void retire_operation(socket_io& operation) noexcept
     {
         auto* const previous = std::exchange(operation.previous_on_descriptor, nullptr);
-        auto* const next = std::exchange(operation.next_on_descriptor, nullptr);
+        auto* const next = std::exchange(operation.next, nullptr);
         if (next)
         {
             next->previous_on_descriptor = previous;
         }
         if (previous)
         {
-            previous->next_on_descriptor = next;
+            previous->next = next;
         }
         else if (next)
         {
@@ -451,7 +555,7 @@ struct io_context::implementation
         auto* const head = socket_operations.find(fd);
         for (auto* operation = head ? *head : nullptr; operation;)
         {
-            auto* const next = operation->next_on_descriptor;
+            auto* const next = operation->next;
             visit(*operation);
             operation = next;
         }
@@ -464,7 +568,7 @@ struct io_context::implementation
         socket_operations.for_each(
             [&](native_socket_type, socket_io* head)
             {
-                for (auto* operation = head; operation; operation = operation->next_on_descriptor)
+                for (auto* operation = head; operation; operation = operation->next)
                 {
                     visit(*operation);
                 }

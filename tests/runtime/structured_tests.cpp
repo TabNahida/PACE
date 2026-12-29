@@ -744,6 +744,149 @@ TEST_CASE("cancellation subscriptions handle concurrent removal, self-unregistra
     subscription_races();
 }
 
+TEST_CASE("inherited cancellation tokens outlive suspended tasks and their sources")
+{
+    const auto outer_limit = pace::deadline::after(2h);
+    const auto inner_limit = pace::deadline::after(1h);
+    pace::cancellation_token inherited;
+    pace::cancellation_token nested;
+    pace::cancellation_token shielded;
+    const auto read_token = []() -> pace::task<pace::cancellation_token>
+    {
+        co_await pace::yield();
+        co_return co_await pace::this_task::cancellation();
+    };
+    const auto save_token = [&](pace::cancellation_token& saved) -> pace::task<void>
+    {
+        co_await pace::yield();
+        saved = co_await read_token();
+    };
+    {
+        pace::cancellation_source outer(outer_limit);
+        bool resumed_after_shield = false;
+        const auto parent = [&]() -> pace::task<void>
+        {
+            co_await save_token(inherited);
+            pace::cancellation_source inner(inner_limit);
+            const auto child = [&]() -> pace::task<void>
+            {
+                co_await save_token(nested);
+                inner.request_timeout();
+            };
+            const auto timeout = co_await pace::as_result(pace::with_cancellation(inner.token(), child));
+            require(timeout.error() == std::errc::timed_out, "nested timeout was lost");
+            const auto restored = co_await read_token();
+            require(!restored.cancelled() && restored.expires().time() == outer_limit.time(), "child changed parent");
+
+            outer.request_cancellation();
+            shielded = co_await pace::shield(read_token());
+            const auto current = co_await pace::this_task::cancellation();
+            require(current.error() == std::errc::operation_canceled, "shield cleared parent cancellation");
+            resumed_after_shield = true;
+        };
+        const auto outcome = pace::run(pace::as_result(pace::with_cancellation(outer.token(), parent)));
+        CHECK(resumed_after_shield);
+        CHECK(outcome.error() == std::errc::operation_canceled);
+    }
+    // Only the tokens copied out of the tasks survive the context and both sources.
+    CHECK(inherited.expires().time() == outer_limit.time());
+    CHECK(inherited.error() == std::errc::operation_canceled);
+    CHECK(nested.expires().time() == inner_limit.time());
+    CHECK(nested.error() == std::errc::timed_out);
+    CHECK(shielded.expires().time() == pace::deadline{}.time());
+    CHECK_FALSE(shielded.cancelled());
+}
+
+TEST_CASE("subscriptions can leave either end or the middle of a live source")
+{
+    pace::cancellation_source source;
+    using registration = pace::cancellation_registration;
+    std::vector<unsigned> order;
+    const auto add = [&](unsigned number)
+    { return std::make_unique<registration>(source.token(), [&, number] { order.push_back(number); }); };
+    auto first = add(1);
+    auto second = add(2);
+    auto middle = add(3);
+    auto fourth = add(4);
+    auto tail = add(5);
+    middle.reset();
+    first.reset();
+    tail.reset();
+    auto last = add(6);
+    (void)source.request_cancellation();
+    auto immediate = add(7);
+    require(order == std::vector<unsigned>{2, 4, 6, 7}, "callbacks were lost or reordered");
+}
+
+TEST_CASE("destroying an uncancelled source releases each surviving subscription independently")
+{
+    using registration = pace::cancellation_registration;
+    std::vector<std::unique_ptr<registration>> listeners;
+    auto marker = std::make_shared<int>(0);
+    const std::weak_ptr<int> saved = marker;
+    {
+        pace::cancellation_source source;
+        listeners.push_back(std::make_unique<registration>(source.token(), [] {}));
+        listeners.push_back(std::make_unique<registration>(source.token(), [marker] { ++*marker; }));
+        for (int i = 0; i < 8192; ++i)
+        {
+            listeners.push_back(std::make_unique<registration>(source.token(), [] {}));
+        }
+    }
+    require(*marker == 0, "source destruction notified a listener");
+    marker.reset();
+    require(!saved.expired(), "registration should own its callback");
+    listeners[1].reset();
+    require(saved.expired(), "a surviving neighbor retained the removed callback");
+}
+
+TEST_CASE("a cancellation subscription can withdraw another pending callback")
+{
+    pace::cancellation_source source;
+    std::unique_ptr<pace::cancellation_registration> second;
+    bool removed = false;
+    bool invoked = false;
+    pace::cancellation_registration first(
+        source.token(),
+        [&]
+        {
+            second.reset();
+            removed = true;
+        }
+    );
+    second = std::make_unique<pace::cancellation_registration>(source.token(), [&] { invoked = true; });
+    source.request_cancellation();
+    CHECK(removed);
+    CHECK_FALSE(invoked);
+}
+
+TEST_CASE("removing a running cancellation subscription waits for the notifying thread")
+{
+    pace::cancellation_source source;
+    std::atomic<bool> entered{};
+    std::atomic<bool> removing{};
+    std::atomic<bool> finished{};
+    auto listener = std::make_unique<pace::cancellation_registration>(
+        source.token(),
+        [&]
+        {
+            entered.store(true);
+            entered.notify_one();
+            removing.wait(false);
+            std::this_thread::sleep_for(2ms);
+            finished.store(true);
+        }
+    );
+    std::thread notifying([&] { source.request_cancellation(); });
+    entered.wait(false);
+    removing.store(true);
+    removing.notify_one();
+    listener.reset();
+    const bool synchronized = finished.load();
+    notifying.join();
+    CHECK(synchronized);
+}
+
 TEST_CASE("task groups, deadlines and local cancellation join and drain their children")
 {
     pace::run(tests);

@@ -188,6 +188,65 @@ void drain(pace::native_socket_type fd)
 }
 } // namespace
 
+TEST_CASE("protocol writers flush behind ready siblings before the next poll")
+{
+    pace::io_context io;
+    std::vector<unsigned> order;
+    const auto flush = [&](unsigned id) -> pace::task<void>
+    {
+        co_await pace::socket_completion_access::after_ready{io.yield()};
+        order.push_back(id);
+        require(!pace::socket_completion_access::can_defer(io), "sealed batch accepted a second deferral");
+    };
+    const auto sibling = [&]() -> pace::task<void>
+    {
+        order.push_back(0);
+        co_await io.yield();
+        order.push_back(3);
+        io.stop();
+    };
+    io.spawn(flush(1));
+    io.spawn(flush(2));
+    io.spawn(sibling());
+    io.run();
+    CHECK(order == std::vector<unsigned>{0, 1, 2, 3});
+}
+
+TEST_CASE("a full protocol output batch resumes overflow immediately and observes stop")
+{
+    pace::io_context io;
+    std::size_t immediate = 0;
+    std::size_t cancelled = 0;
+    const auto flush = [&]() -> pace::task<void>
+    {
+        try
+        {
+            co_await pace::socket_completion_access::after_ready{io.yield()};
+            ++immediate;
+        }
+        catch (const std::system_error& error)
+        {
+            require(error.code() == std::errc::operation_canceled, "wrong stop result for queued writer");
+            ++cancelled;
+        }
+    };
+    const auto stop = [&]() -> pace::task<void>
+    {
+        io.stop();
+        co_return;
+    };
+    constexpr unsigned count = 96;
+    for (unsigned i = 0; i < count; ++i)
+    {
+        io.spawn(flush());
+    }
+    io.spawn(stop());
+    io.run();
+    CHECK(immediate > 0);
+    CHECK(cancelled > 0);
+    CHECK(immediate + cancelled == count);
+}
+
 TEST_CASE("backend selection reports the backend actually in use")
 {
     pace::io_context io;

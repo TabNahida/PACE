@@ -2377,6 +2377,157 @@ TEST_CASE("cancellation batches skip unregistered callbacks")
     cancellation_batch_with_unregistration();
 }
 
+TEST_CASE("releasing a callback can install another timer or cancellation in its handle")
+{
+    for (bool assign : {false, true})
+    {
+        CAPTURE(assign);
+        pace::io_context io;
+        pace::cancellation_source source;
+        pace::io_context::cancellation_handle wait;
+        pace::io_context::timer_handle timer;
+        io.post(
+            [&]
+            {
+                // The last owner of either capture registers new work from its destructor.
+                auto marker = std::make_shared<int>(0);
+                auto rearm_wait = std::shared_ptr<void>(
+                    nullptr,
+                    [&](void*)
+                    {
+                        ++*marker;
+                        wait = io.on_cancel(source.token(), [marker](std::error_code) { ++*marker; });
+                    }
+                );
+                auto rearm_timer = std::shared_ptr<void>(
+                    nullptr,
+                    [&](void*)
+                    {
+                        ++*marker;
+                        timer = io.call_after(1h, [marker] { ++*marker; });
+                    }
+                );
+                wait = io.on_cancel(source.token(), [saved = std::move(rearm_wait)](std::error_code) {});
+                timer = io.call_after(1h, [saved = std::move(rearm_timer)] {});
+                if (assign)
+                {
+                    wait = io.on_cancel(source.token(), [marker](std::error_code) { ++*marker; });
+                    timer = io.call_after(1h, [marker] { ++*marker; });
+                }
+                else
+                {
+                    wait.cancel();
+                    timer.cancel();
+                }
+                require(*marker == 2, "each original callback must be released once");
+                require(marker.use_count() == 3, "a replacement lost its handle during assignment");
+                wait.cancel();
+                timer.cancel();
+                require(marker.use_count() == 1, "replacement callbacks must be cancellable");
+                io.stop();
+            }
+        );
+        io.run();
+    }
+}
+
+TEST_CASE("a late cancellation handle cannot remove a new wait in the same slot")
+{
+    pace::io_context io;
+    pace::cancellation_source first;
+    pace::cancellation_source next;
+    pace::io_context::cancellation_handle previous;
+    pace::io_context::cancellation_handle current;
+    std::vector<int> calls;
+    auto guard = io.call_after(3s, [&] { io.stop(); });
+    io.post(
+        [&]
+        {
+            previous = io.on_cancel(
+                first.token(),
+                [&](std::error_code)
+                {
+                    calls.push_back(1);
+                    current = io.on_cancel(
+                        next.token(),
+                        [&](std::error_code reason)
+                        {
+                            require(reason == std::errc::timed_out, "replacement lost its own reason");
+                            calls.push_back(2);
+                            io.stop();
+                        }
+                    );
+                    (void)next.request_timeout();
+                    // Removing the first callback while the replacement is pending is a no-op.
+                    auto stale = std::move(previous);
+                    stale.cancel();
+                }
+            );
+            (void)first.request_cancellation();
+        }
+    );
+    io.run();
+    require(calls == std::vector<int>{1, 2}, "callback must survive an old registration's destruction");
+}
+
+TEST_CASE("shutdown follows registration order across cancellation slot reuse and reentrant removal")
+{
+    using handle = pace::io_context::cancellation_handle;
+    pace::cancellation_source active;
+    std::vector<handle> registrations;
+    std::vector<unsigned> order;
+    std::vector<unsigned> expected;
+    {
+        pace::io_context io;
+        io.post(
+            [&]
+            {
+                const auto add = [&](unsigned number)
+                {
+                    return io.on_cancel(
+                        active.token(),
+                        [&, number](std::error_code reason)
+                        {
+                            require(reason == std::errc::operation_canceled, "wrong shutdown reason");
+                            order.push_back(number);
+                            if (number == 1)
+                            {
+                                registrations[3].cancel();
+                            }
+                        }
+                    );
+                };
+                for (unsigned i = 0; i < 1024; ++i)
+                {
+                    registrations.push_back(add(i));
+                }
+                for (unsigned i = 0; i < 1024; i += 2)
+                {
+                    registrations[i].cancel();
+                    if (i + 1 != 3)
+                    {
+                        expected.push_back(i + 1);
+                    }
+                }
+                auto captured = add(2000);
+                auto outer = io.on_cancel(active.token(), [inner = std::move(captured)](std::error_code) {});
+                outer.cancel(); // Destroying a callback unregisters a second live node.
+                for (unsigned i = 1024; i < 2048; ++i)
+                {
+                    registrations.push_back(add(i));
+                    expected.push_back(i);
+                }
+                io.stop();
+            }
+        );
+        io.run();
+        require(order == expected, "shutdown must skip removed callbacks and preserve enrollment order");
+    }
+    (void)active.request_cancellation();
+    registrations.clear();
+    require(order == expected, "handles outliving their context must be inert");
+}
+
 TEST_CASE("shutdown preserves pending timeout reasons")
 {
     shutdown_preserves_pending_timeout_reasons();
@@ -2661,22 +2812,28 @@ TEST_CASE("unique_function preserves inline and over-aligned callables across mo
     CHECK_FALSE(moved);
 }
 
-TEST_CASE("frame cache uses the same midpoint classes on and off the reactor")
+TEST_CASE("frame cache uses the same quarter classes on and off the reactor")
 {
     using promise = pace::detail::promise_base;
     constexpr auto alignment = std::align_val_t{__STDCPP_DEFAULT_NEW_ALIGNMENT__};
     for (const auto& [size, capacity] : {
-             std::pair<std::size_t, std::size_t>{128, 128},
-             {129, 192},
+             std::pair<std::size_t, std::size_t>{1, 32},
+             {32, 32},
+             {33, 40},
+             {63, 64},
+             {65, 80},
+             {128, 128},
+             {129, 160},
              {192, 192},
-             {193, 256},
-             {257, 384},
-             {513, 768},
-             {1025, 1536},
+             {193, 224},
+             {257, 320},
+             {513, 640},
+             {1025, 1280},
              {1536, 1536},
-             {1537, 2048},
-             {2049, 3072},
-             {3073, 4096},
+             {1537, 1792},
+             {2049, 2560},
+             {3073, 3584},
+             {4096, 4096},
              {4097, 0},
          })
     {
@@ -2819,4 +2976,46 @@ TEST_CASE("inline roots start on their owning reactor and survive suspension")
     );
     io.run();
     CHECK(order == std::vector<int>{1, 2, 3});
+}
+
+TEST_CASE("reaping mixed roots preserves nested continuations and releases every frame")
+{
+    pace::io_context io;
+    const auto lifetime = std::make_shared<std::size_t>(0);
+    constexpr std::size_t count = 513;
+    std::array<unsigned, count> visits{};
+
+    struct last_error
+    {
+    };
+
+    const auto value = [&](std::size_t i) -> pace::task<std::size_t>
+    {
+        if (i % 2)
+        {
+            co_await io.yield();
+        }
+        co_return i;
+    };
+    const auto child = [&](std::size_t i) -> pace::task<void>
+    {
+        const auto id = co_await value(i);
+        ++visits.at(id);
+    };
+    const auto root = [&](std::shared_ptr<std::size_t> held, std::size_t i) -> pace::task<void>
+    {
+        co_await child(i);
+        if (++*held == count)
+        {
+            throw last_error{};
+        }
+    };
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        io.spawn(root(lifetime, i));
+    }
+    CHECK_THROWS_AS(io.run(), last_error);
+    CHECK(*lifetime == count);
+    CHECK(lifetime.use_count() == 1);
+    CHECK(std::ranges::all_of(visits, [](unsigned n) { return n == 1; }));
 }

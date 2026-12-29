@@ -10,7 +10,7 @@ namespace pace
 {
 namespace
 {
-constexpr std::size_t smallest_frame = 128;
+constexpr std::size_t smallest_frame = 32;
 constexpr std::size_t largest_frame = 4096;
 
 constexpr std::size_t frame_class(std::size_t size) noexcept
@@ -19,18 +19,35 @@ constexpr std::size_t frame_class(std::size_t size) noexcept
     {
         return 0;
     }
-    // Split each doubling at its midpoint. Allocation and sized deletion
-    // derive the same class even when the frame changes reactors.
-    const auto order = static_cast<std::size_t>(std::bit_width((size - 1) / smallest_frame));
-    const auto base = smallest_frame << (order - 1);
-    return 2 * order - (size <= base + base / 2 ? 1 : 0);
+    // Split each doubling into quarters. The next two bits after the
+    // leading one select a quarter. Subtract one to round up at boundaries.
+    const auto order = std::bit_width(size - 1) - 1;
+    const auto quarter = ((size - 1) >> (order - 2)) & 3;
+    const auto group = static_cast<std::size_t>(order - std::countr_zero(smallest_frame));
+    return 4 * group + quarter + 1;
 }
 
 constexpr std::size_t frame_capacity(std::size_t index) noexcept
 {
-    const auto base = smallest_frame << (index / 2);
-    return base + (index % 2) * (base / 2);
+    const auto base = smallest_frame << (index / 4);
+    return base + (index % 4) * (base / 4);
 }
+
+// Allocations and sized deallocations can run on different reactors.
+static_assert(
+    []
+    {
+        for (std::size_t index = 0; index <= frame_class(largest_frame); ++index)
+        {
+            const auto size = frame_capacity(index);
+            if (frame_class(size) != index || frame_class(size + 1) != index + 1)
+            {
+                return false;
+            }
+        }
+        return true;
+    }()
+);
 
 struct frame_cache
 {
@@ -359,12 +376,12 @@ void io_context::post(unique_function<void()> work)
     }
 }
 
-void io_context::completed(void* context, std::coroutine_handle<> handle) noexcept
+void task<void>::promise_type::complete_root() noexcept
 {
-    auto& p = *static_cast<io_context*>(context)->impl_;
-    auto h = task<void>::handle_type::from_address(handle.address());
-    h.promise().completed_next = p.completed_head;
-    p.completed_head = handle;
+    // A root has no awaiting parent. Reuse its continuation until the reactor reaps it.
+    auto& p = *root_context->impl_;
+    continuation = p.completed_head;
+    p.completed_head = handle_type::from_promise(*this);
 }
 
 void io_context::schedule(std::coroutine_handle<> handle, bool yielded)
@@ -594,22 +611,16 @@ void io_context::run_loop()
             p.ready.pop_front();
             handle.resume();
         }
-        for (std::size_t i = 0; i < dispatch_limit && p.socket_ready_head; ++i)
+        if (p.completions.pending)
         {
-            auto* operation = p.socket_ready_head;
-            p.socket_ready_head = operation->next_ready;
-            if (!p.socket_ready_head)
-            {
-                p.socket_ready_tail = nullptr;
-            }
-            operation->continuation.resume();
+            p.completions.dispatch();
         }
         ready_timing.close();
         profiling::scope reap_timing(profiling::stage::root_reaping);
         while (p.completed_head)
         {
             auto h = task<void>::handle_type::from_address(p.completed_head.address());
-            p.completed_head = h.promise().completed_next;
+            p.completed_head = h.promise().continuation;
             record_error(h.promise().exception);
             const auto slot = h.promise().root_index;
             p.roots[slot] = p.roots.back();
@@ -629,10 +640,10 @@ void io_context::run_loop()
                 std::scoped_lock lock(p.inbox_mutex);
                 inbox_empty = p.incoming_tasks.empty() && p.incoming_posts.empty();
             }
-            if (p.ready.empty() && !p.socket_ready_head && p.posts.empty() && !inbox_buffered && inbox_empty)
+            if (p.ready.empty() && !p.completions.pending && p.posts.empty() && !inbox_buffered && inbox_empty)
             {
                 p.drain_sockets();
-                if (p.retain_requests || !p.socket_ready_head)
+                if (p.retain_requests || !p.completions.pending)
                 {
                     break;
                 }
@@ -675,7 +686,7 @@ void io_context::run_loop()
             continue;
         }
         int timeout = -1;
-        if (!p.ready.empty() || p.socket_ready_head || !p.posts.empty() || inbox_buffered || inbox_deferred
+        if (!p.ready.empty() || p.completions.pending || !p.posts.empty() || inbox_buffered || inbox_deferred
             || (p.cancellations && p.cancellations->pending.load(std::memory_order_acquire)))
         {
             timeout = 0;
@@ -696,7 +707,7 @@ void io_context::run_loop()
         // A sparse readiness notification often leads to a short chain of local work (a protocol
         // reader, an application task, then a writer). Timers and inbox work still run each turn.
         // Poll on explicit yield, after two turns, or as soon as another batch builds up.
-        if (local_turns && timeout == 0 && !p.poll_after_yield && !p.socket_ready_head
+        if (local_turns && timeout == 0 && !p.poll_after_yield && !p.completions.pending
             && p.ready.size() + p.posts.size() <= 8 && (!p.ready.empty() || !p.posts.empty()))
         {
             --local_turns;

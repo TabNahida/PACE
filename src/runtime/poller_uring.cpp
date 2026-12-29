@@ -361,7 +361,7 @@ class uring_poller final : public poller_backend
         if (value == -EOPNOTSUPP || value == -ENOSYS
             || ((operation.zero_copy || operation.multishot_accept) && value == -EINVAL))
         {
-            operation.complete({.error = {}, .supported = false});
+            operation.complete({.supported = false});
         }
         else if (value < 0)
         {
@@ -641,6 +641,8 @@ public:
                     return static_cast<int>(IORING_OP_RECV);
                 case socket_opcode::send:
                     return static_cast<int>(send_opcode);
+                case socket_opcode::poll_read:
+                    return static_cast<int>(IORING_OP_POLL_ADD);
                 case socket_opcode::receive_message:
                     return static_cast<int>(IORING_OP_RECVMSG);
                 case socket_opcode::send_message:
@@ -699,6 +701,9 @@ public:
             case IORING_OP_SEND_ZC:
                 operation.zero_copy = true;
                 io_uring_prep_send_zc(sqe, operation.fd, operation.data, operation.size, operation.flags, 0);
+                break;
+            case IORING_OP_POLL_ADD:
+                io_uring_prep_poll_add(sqe, operation.fd, POLLIN);
                 break;
             case IORING_OP_RECVMSG:
                 io_uring_prep_recvmsg(sqe, operation.fd, static_cast<msghdr*>(operation.data), operation.flags);

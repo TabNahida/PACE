@@ -19,7 +19,8 @@ io_context::timer_handle& io_context::timer_handle::operator=(timer_handle&& oth
 {
     if (this != &other)
     {
-        cancel();
+        // A capture may rearm this handle when the old callback is released.
+        timer_handle previous(std::move(*this));
         timers_ = std::move(other.timers_);
         deadline_ = other.deadline_;
         id_ = std::exchange(other.id_, 0);
@@ -30,15 +31,17 @@ io_context::timer_handle& io_context::timer_handle::operator=(timer_handle&& oth
 void io_context::timer_handle::cancel() noexcept
 {
     const auto id = std::exchange(id_, 0);
-    if (id)
+    if (!id)
     {
-        if (auto timers = timers_.lock())
-        {
-            // Captures can cancel other timers, so destroy outside the map.
-            auto node = timers->callbacks.extract({deadline_, id});
-        }
+        return;
     }
+    auto timers = timers_.lock();
     timers_.reset();
+    if (timers)
+    {
+        // Disarm before a capture can install another timer in this handle.
+        auto node = timers->callbacks.extract({deadline_, id});
+    }
 }
 
 io_context::timer_handle io_context::call_at(

@@ -4,16 +4,22 @@
 
 ## Overview
 
-`task<T>` is the coroutine type of every PACE asynchronous call: a lazy, move-only result with exactly one
-consumer.
+`pace::task<T>` is a lazy, move-only coroutine with one consumer. It produces a value of type `T` or,
+for `task<void>`, signals completion.
 
-| Header | Package config |
+| Header | Target | Build option |
+|:--|:--|:--|
+| `<pace/runtime/task.hpp>` (also `<pace/runtime.hpp>`) | `pace_runtime` | always included |
+
+Calling a coroutine evaluates its arguments and creates the task. Its body starts only when a consumer
+awaits it or a context runs it. Choose how to start it based on who needs the result.
+
+| Call | What happens |
 |:--|:--|
-| `<pace/runtime/task.hpp>` (also `<pace/runtime.hpp>`) | always included |
-
-A task does nothing when it is created. Its body starts when it is awaited (`co_await std::move(work)`) or handed
-to a context as a root (`io_context::spawn`, `pace::run`, `task_group::spawn`). It carries no executor of its own:
-it runs on the context of whoever starts it.
+| `co_await std::move(work)` | Runs a child on the caller's context and delivers its result to the awaiting coroutine. |
+| `io.spawn(std::move(work))` | Schedules a `task<void>` as a root owned by `io`. The body never runs inline in `spawn`. |
+| `pace::run(std::move(work))` | Runs the entry on a fresh context and returns its result to the synchronous caller. |
+| `group.spawn(std::move(work))` | Schedules a child with the group's token and returns a `join_handle<T>`. |
 
 ## Synopsis
 
@@ -21,11 +27,13 @@ it runs on the context of whoever starts it.
 #include <pace/runtime.hpp>
 
 #include <chrono>
+#include <cstddef>
 #include <string>
+#include <utility>
 
 using namespace std::chrono_literals;
 
-pace::task<std::string> greet(std::string name) // name is owned by the frame
+pace::task<std::string> greet(std::string name) // The frame owns name.
 {
     co_await pace::sleep_for(5ms);
     co_return "Hello, " + name;
@@ -33,7 +41,7 @@ pace::task<std::string> greet(std::string name) // name is owned by the frame
 
 pace::task<std::size_t> entry()
 {
-    auto pending = greet("PACE"); // lazy: nothing has run yet
+    auto pending = greet("PACE"); // The timer has not started yet.
     const auto text = co_await std::move(pending);
     co_return text.size();
 }
@@ -55,12 +63,15 @@ template <>
 class [[nodiscard]] task<void>;
 ```
 
-`T` is stored in a `std::optional<T>`, so it must be an object type that `std::optional` accepts; references are
-not supported. Both specializations have the same members:
+Both forms expose the following members. For a value task, `co_return` constructs a `T` in the frame and
+`co_await` moves it out. For `task<void>`, use `co_return;` or let the coroutine body reach its end.
 
 ```cpp
+struct promise_type;
+struct [[nodiscard]] awaiter;
 using handle_type = std::coroutine_handle<promise_type>;
-task() noexcept;
+
+task() noexcept = default;
 task(task&& other) noexcept;
 task& operator=(task&& other) noexcept;
 task(const task&) = delete;
@@ -72,123 +83,71 @@ awaiter operator co_await() && noexcept;
 
 | Member | Behaviour |
 |:--|:--|
-| `task()` | An empty task: no coroutine frame. Awaiting it throws `std::logic_error`. |
-| move constructor | Takes the frame; the source becomes empty. |
-| move assignment | Destroys the frame the destination owned, then takes the source's. |
-| `~task()` | Destroys a frame it still owns, with its parameters and locals, without running an unstarted body. It does not wait for anything. |
-| `release()` | Empties the task and returns its raw handle (possibly empty). The caller must then resume, complete and destroy the frame exactly once. It neither schedules nor safely detaches the task. |
-| `operator co_await() &&` | Moves the frame into an owning `awaiter`. Only an rvalue can be awaited: write `co_await std::move(work)` for a named task. |
+| `task()` | Creates an empty task with no coroutine frame. |
+| Move constructor | Takes the frame and leaves the source empty. |
+| Move assignment | Destroys the destination's previous frame and takes the source's frame. Self-assignment has no effect. |
+| `~task()` | Destroys any frame it still owns. It never starts the body or waits for completion. |
+| `release()` | Returns the raw handle, possibly empty, and empties the task. For a nonempty handle the caller assumes responsibility for running the coroutine to completion and destroying the frame exactly once. This call does no scheduling. |
+| `operator co_await() &&` | Transfers the frame to the awaiter. Await a temporary directly or move a named task with `co_await std::move(work)`. |
 
 There is no lvalue await, `get()`, `result()`, `done()` or conversion to `bool`.
 
 ### `task<T>::awaiter`
 
-```cpp
-struct [[nodiscard]] awaiter;   // opaque; owns the frame for one co_await
-```
+The awaiter owns the child frame for one `co_await`. Its only supported use is through the await expression.
 
-The awaiter owns the frame and destroys it when the `co_await` expression ends. It is opaque: its members,
-constructors and layout are not part of the API. Awaiting a task:
+1. The child inherits the parent's cancellation token unless an operation boundary has bound its own token.
+   If the token is already cancelled, the body never starts.
+2. The awaiting coroutine becomes the child's continuation. Control transfers directly to the child.
+3. When the child reaches its final suspension, control returns to the parent. The awaiter rethrows a stored
+   exception first, then checks cancellation before delivering a value or completing a `void` await.
+4. The temporary awaiter destroys the child frame at the end of the full expression containing `co_await`.
 
-- completes at once for an empty or already finished frame;
-- gives the child the parent's cancellation token (unless the child was bound to its own token by an operation
-  boundary), throws `std::system_error` if that token is already cancelled, so the child body never starts, and
-  otherwise transfers control to the child (symmetric transfer);
-- on resumption throws `std::logic_error` for an empty task, rethrows an exception that escaped the child body,
-  throws `std::system_error` if the child's token was cancelled by the time it finished, and otherwise moves the
-  result out.
-
-The last rule means a cancellation observed when a child finishes wins over the value it returned, except for result
-tasks, below.
-
-### Result tasks
-
-A `task<result<U>>` (see [`result`](../errors.md#result-returning-io)) reports failures through its value instead of
-throwing:
-
-- an exception that escapes its body is stored as `result<U>::failure(code)` when it describes the run: a
-  `std::system_error` keeps its code, `std::bad_alloc` becomes `not_enough_memory`, `std::length_error`
-  `message_size`, `std::invalid_argument` `invalid_argument` and another `std::runtime_error` `io_error`. Any other
-  `std::logic_error` and exceptions of other types are rethrown from `co_await`;
-- a token already cancelled when it is awaited, or cancelled by the time it finishes, gives
-  `result<U>::failure(token error)` instead of throwing.
-
-`co_await pace::as_result(work)` turns any task into such a task.
+For an empty task the await fails immediately. [Result tasks](#result-tasks) report cancellation and certain
+failures through their return value.
 
 ### `promise_type`
 
-```cpp
-// task<T>::promise_type
-struct promise_type : detail::promise_base
-{
-    std::optional<T> value;
-    task get_return_object() noexcept;
-    template <class U>
-    void return_value(U&& result);
-};
+The compiler creates a `promise_type` in the coroutine frame. Initial suspension makes the task lazy.
+The promise records the outcome and stays alive through final suspension until the owner destroys the frame.
+Its members and layout are internal.
 
-// task<void>::promise_type
-struct promise_type : detail::promise_base
-{
-    std::size_t root_index = 0; // used only while io_context::spawn owns the frame
-    task get_return_object() noexcept;
-    void return_void() const noexcept;
-};
-```
+A root passed to [`io_context::spawn`](io-context.md#io_context) has no awaiting parent. At final suspension
+it notifies its context. The context processes completed roots after dispatch, checks for exceptions and
+destroys their frames. It also destroys any roots it still owns when the context itself is destroyed.
 
-The compiler uses these to build the coroutine. `return_value` constructs `value` from the operand of
-`co_return`; a result task's promise also overrides `unhandled_exception` (see [Result tasks](#result-tasks)). The
-members of promise types are not part of the API.
+[`pace::run`](run.md) and [`task_group::spawn`](structured-concurrency.md#task_group) use a `task<void>`
+root to await the supplied task and record its outcome. This lets the supplied task return a value to
+`run` or a join handle.
 
-### `detail::promise_base`
+### Result tasks
 
-```cpp
-namespace pace::detail
-{
-struct promise_base
-{
-    cancellation_token cancellation;
-    bool cancellation_bound = false;
-    std::coroutine_handle<> continuation = std::noop_coroutine();
-    std::exception_ptr exception;
-    std::coroutine_handle<> completed_next{};
-    void* completion_context = nullptr;
-    void (*on_completion)(void*, std::coroutine_handle<>) noexcept = nullptr;
-    std::suspend_always initial_suspend() const noexcept;
-    void unhandled_exception() noexcept;
-    struct final_awaiter;
-    final_awaiter final_suspend() const noexcept;
-};
-} // namespace pace::detail
-```
+A `task<result<U>>` returns a [`result<U>`](../errors.md#result-returning-io) on success or a recognised
+failure. If the token is cancelled before the body starts or at the final cancellation check, the await
+returns `result<U>::failure(token.error())`. That check takes precedence over a stored value, including
+a failure value. An exception outside the mapping below still propagates.
 
-The shared promise base. `initial_suspend` makes every task lazy; `unhandled_exception` stores the escaping
-exception for `await_resume`; `final_suspend` resumes `continuation` (the awaiting parent, or nothing for a root).
-`cancellation` is the token the frame observes; `this_task::cancellation()` reads it. The other fields are
-bookkeeping for `io_context` roots. None of these members is part of the API, and application code does not touch
-them: read the token with `this_task::cancellation()`.
-
-### `task_access`
-
-```cpp
-struct task_access
-{
-    template <class T>
-    static task<T> bind(task<T> work, cancellation_token token);
-    template <class T>
-    struct settled;                // an awaiter
-    template <class T>
-    static settled<T> settle(task<T> work);
-};
-```
-
-Implementation support for operation boundaries and task groups: `bind` gives an unstarted task its own token,
-which it then keeps instead of inheriting its parent's. `settle` awaits a task like `co_await` but keeps the result
-it produced even if its token was cancelled by then; a task group uses it so that its own `cancel()` does not
-discard the body's value. Use [`with_cancellation`](structured-concurrency.md) or
-[`shield`](structured-concurrency.md) instead.
+| Exception escaping the coroutine body | Error in the result |
+|:--|:--|
+| `std::system_error` | Its code and category |
+| `std::bad_alloc` | `std::errc::not_enough_memory` |
+| `std::length_error` | `std::errc::message_size` |
+| `std::invalid_argument` | `std::errc::invalid_argument` |
+| Other `std::runtime_error` | `std::errc::io_error` |
 
 ## Functions
+
+### `pace::as_result`
+
+```cpp
+// Member of pace::as_result_t
+template <class T>
+task<result<T>> operator()(task<T> operation) const;
+```
+
+Use `co_await pace::as_result(std::move(work))` to consume an existing `task<T>` and receive a `result<T>`.
+This also works for `task<void>`. The adapter is lazy. Argument evaluation and task creation can still throw
+before there is a task to await.
 
 ### `this_task::cancellation`
 
@@ -200,48 +159,47 @@ detail::cancellation_awaiter cancellation() noexcept;
 ```
 
 `co_await pace::this_task::cancellation()` returns a copy of the current task's `cancellation_token` without
-suspending and without throwing, even if the token is cancelled. Use it to check `cancelled()` during cleanup
-or to pass the token to a custom wait. In a coroutine whose promise has no PACE token the result is an empty token.
-The awaiter type `detail::cancellation_awaiter` is opaque and `[[nodiscard]]`.
+suspending or throwing, even during cancellation. Use `cancelled()` during cleanup or pass the token to
+a custom wait. A coroutine whose promise has no PACE token receives an empty token. The awaiter is opaque.
+
+Use [`with_cancellation` or `shield`](structured-concurrency.md) to change how an operation observes
+cancellation. The runtime handles token binding and task group completion internally.
 
 ## Errors
 
-| Situation | Thrown by |
+| Situation | Outcome |
 |:--|:--|
-| Awaiting an empty or moved-from task | `std::logic_error` from `co_await` |
-| The child body throws | The same exception, rethrown from `co_await` |
-| The inherited token is cancelled before the child starts, or by the time it finishes | `std::system_error` with the token's code (`std::errc::operation_canceled`, or `std::errc::timed_out` for a deadline) |
+| Awaiting an empty or moved-from task | `std::logic_error`, including for a result task |
+| An exception escapes a child | `co_await` rethrows it unless a [result task](#result-tasks) converts it to an error code. |
+| The child's token is cancelled | `std::system_error` or a failed result with `std::errc::operation_canceled`, or `std::errc::timed_out` for a deadline |
 
-An exception escaping a root task (one given to `io_context::spawn`) is not lost: the context records it and stops,
-see [`io_context`](io-context.md#errors).
-
-A running context can reuse heap-allocated coroutine frames up to 4 KiB. Its run thread retains at most
-128 KiB of frames and releases them when `run()` returns. Frames that the compiler requests with
-extended alignment use the standard aligned allocator. The pool is disabled in PACE's sanitizer builds and when
-the compiler reports enabled AddressSanitizer, UndefinedBehaviorSanitizer or MemorySanitizer instrumentation.
-The frame ownership rules apply when tasks are created or destroyed across threads.
+An exception escaping a root normally stops the context. [`io_context::run`](io-context.md#errors) rethrows
+the first recorded error after draining. During shutdown the context ignores `operation_canceled` from
+a root. [`pace::run`](run.md) still reports cancellation of its entry to the caller.
 
 ## Threads and concurrency
 
-A task is not tied to a thread until it starts; from then on it runs on the context that resumed it. Awaiting a
-task does not switch threads and does not promise a scheduler turn: a child that finishes without suspending
-continues straight into its parent. Everything a task awaits must belong to the context it runs on.
+A task has no executor of its own. Awaiting it does not switch threads or guarantee a scheduler turn.
+A child that completes without suspending transfers control straight back to its parent. Operations bound
+to an `io_context` must run on that context.
 
-A task has one consumer. Awaiting it consumes it; there is no way to await the same task twice or from two
-coroutines.
+Awaiting a task consumes it. Use a [task group](structured-concurrency.md#task_group) to run independent
+tasks concurrently.
 
 ## Lifetime and ownership
 
-- Arguments passed by value (`std::string`, `tcp::stream`, …) are moved into the coroutine frame and live until the
-  task finishes or is destroyed.
-- References, pointers, `std::span` and `std::string_view` parameters are borrowed: the frame does not keep the
-  object alive, so the referenced object must outlive the task.
-- A lambda coroutine's captures live in the closure object, not in the frame. Calling a temporary capturing lambda
-  (`[x] () -> task<void> { … }()`) leaves the task pointing at a destroyed closure. Pass the lambda itself to an API
-  that owns it (`pace::run`, `with_options`, `task_group::spawn`), or use a named coroutine function with value
-  parameters.
-- Destroying a task that has not started is safe. Destroying a frame that is suspended inside a registered wait is
-  not a way to cancel it: request cancellation and let it finish instead.
+- The coroutine frame owns its by-value parameters until the frame is destroyed.
+- References, pointers, `std::span` and `std::string_view` borrow their targets. Keep the referenced objects
+  alive for as long as the task uses them, including across suspensions.
+- A coroutine lambda keeps its captures in the closure. Calling a temporary capturing lambda and saving its
+  task can leave a dangling reference to the closure. Pass the lambda itself to `pace::run`, `with_options`
+  or `task_group::spawn`, or pass values to a named coroutine function.
+- An unstarted task can be discarded safely. To stop a task suspended in a registered wait, request cancellation
+  and let it finish.
+
+A running context can reuse storage for small coroutine frames. Its [resource profile](io-context.md#resource-profiles)
+sets the cache budget shared with eligible allocator nodes. The run thread releases cached storage when
+`run()` exits. Larger frames and frames requiring extended alignment bypass the cache. Sanitizer builds disable it.
 
 ## Limits and defaults
 
@@ -249,12 +207,14 @@ coroutines.
 |:--|:--|
 | Default `T` | `void` |
 | Consumers per task | 1 |
-| Supported `T` | object types accepted by `std::optional<T>` |
+| Non-`void` result | An object type accepted by `std::optional<T>` and implicitly constructible from `T&&`. References are unsupported. |
+| Largest cacheable frame | 4 KiB |
+| Frame cache budget per reactor | 32 KiB for `low_memory`, 128 KiB for the other profiles |
 
 ## See also
 
-- [`io_context`](io-context.md): running root tasks, timers and readiness waits
-- [`pace::run`](run.md): run one task to completion from `main`
-- [Structured concurrency](structured-concurrency.md): tokens, deadlines and task groups
-- [Tutorial: tasks and timers](../../tutorial/04-tasks-and-timers.md)
+- [`io_context`](io-context.md) for running root tasks, timers and readiness waits
+- [`pace::run`](run.md) for running a task to completion from `main`
+- [Structured concurrency](structured-concurrency.md) for tokens, deadlines and task groups
+- [Tasks and timers tutorial](../../tutorial/04-tasks-and-timers.md)
 - [Ownership](../../explanation/ownership.md)
