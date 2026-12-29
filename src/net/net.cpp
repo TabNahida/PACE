@@ -678,44 +678,39 @@ task<result_access::value<with_result, std::size_t>> stream::read_impl(
             co_return result_access::fail<with_result, std::size_t>(error.code(), "TCP PROXY header");
         }
     }
+    if constexpr (!deferred)
+    {
+        // Keep the posted receive out of the readiness-only coroutine frame.
+        if (length && use_completion && socket_completion_access::enabled(*context_, adopted_))
+        {
+            const auto completion = co_await posted_read(*this, buffer);
+            if (completion.supported)
+            {
+                if (completion.error)
+                {
+                    co_return result_access::fail<with_result, std::size_t>(completion.error, "TCP read_some");
+                }
+                co_return static_cast<std::size_t>(completion.value);
+            }
+        }
+    }
     net::pending_operation guard(reading_, "another TCP read is pending");
     if (length == 0)
     {
         co_return 0;
     }
     const auto capacity = static_cast<unsigned>(std::min<std::size_t>(length, INT_MAX));
-    if (!deferred && use_completion && socket_completion_access::enabled(*context_, adopted_))
-    {
-        const auto completion = co_await socket_io{
-            .context = *context_,
-            .fd = fd_,
-            .opcode = socket_opcode::receive,
-            .data = buffer.data(),
-            .size = capacity,
-            .prefetch = prefetch_reads_
-        };
-        if (completion.supported)
-        {
-            if (!completion.error)
-            {
-                read_may_be_ready_ = std::cmp_equal(completion.value, capacity);
-                co_return static_cast<std::size_t>(completion.value);
-            }
-            if (!would_block(completion.error.value()) && !interrupted(completion.error.value()))
-            {
-                co_return result_access::fail<with_result, std::size_t>(completion.error, "TCP read_some");
-            }
-        }
-    }
-    if (!read_may_be_ready_)
-    {
-        if (auto reason = co_await net::socket_wait{*context_, fd_, false})
-        {
-            co_return result_access::fail<with_result, std::size_t>(reason, "TCP read_some");
-        }
-    }
+    bool wait = !read_may_be_ready_;
     for (;;)
     {
+        if (wait)
+        {
+            if (auto reason = co_await net::socket_wait{*context_, fd_, false})
+            {
+                co_return result_access::fail<with_result, std::size_t>(reason, "TCP read_some");
+            }
+            wait = false;
+        }
         if (auto error = net::socket_state(*context_, fd_))
         {
             co_return result_access::fail<with_result, std::size_t>(error, "TCP read_some");
@@ -755,10 +750,7 @@ task<result_access::value<with_result, std::size_t>> stream::read_impl(
             buffer = {};
             storage->release();
         }
-        if (auto reason = co_await net::socket_wait{*context_, fd_, false})
-        {
-            co_return result_access::fail<with_result, std::size_t>(reason, "TCP read_some");
-        }
+        wait = true;
     }
 }
 

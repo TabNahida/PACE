@@ -844,6 +844,64 @@ TEST_CASE("Linux UDP looks up the egress MTU for a bound and a wildcard source")
     );
 }
 
+TEST_CASE("UDP batch readiness can be cancelled, reused and closed without consuming a datagram")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            using namespace pace;
+            auto receiver = udp::bind(io, {"127.0.0.1", 0});
+            auto sender = udp::open(io);
+            cancellation_source stop;
+            const auto wait = [&](bool closing) -> task<void>
+            {
+                try
+                {
+                    auto pending = udp::batch_access::wait_readable(receiver);
+                    if (closing)
+                    {
+                        co_await std::move(pending);
+                    }
+                    else
+                    {
+                        co_await with_cancellation(stop.token(), std::move(pending));
+                    }
+                    throw std::runtime_error("readable without a packet");
+                }
+                catch (const std::system_error& error)
+                {
+                    require(error.code() == std::errc::operation_canceled, "wrong read cancellation error");
+                }
+            };
+            co_await with_task_group(
+                [&](task_group& group) -> task<void>
+                {
+                    auto first = group.spawn(wait(false));
+                    co_await io.yield();
+                    stop.request_cancellation();
+                    co_await std::move(first);
+
+                    auto next = group.spawn(udp::batch_access::wait_readable(receiver));
+                    co_await io.yield();
+                    co_await sender.send_to(as_bytes("ready"), receiver.local_endpoint());
+                    co_await std::move(next);
+                    std::array<std::byte, 16> buffer{};
+                    std::array<udp::batch_input, 1> slots{};
+                    slots[0].storage = buffer;
+                    udp::receive_batch batch(slots);
+                    require(udp::batch_access::try_receive(receiver, batch) == 1, "wait consumed the packet");
+                    require(as_string_view(std::span(buffer).first(slots[0].received.size)) == "ready", "batch bytes");
+
+                    auto closing = group.spawn(wait(true));
+                    co_await io.yield();
+                    receiver.close();
+                    co_await std::move(closing);
+                }
+            );
+        }
+    );
+}
+
 TEST_CASE("UDP batches preserve ECN, destination and datagram boundaries")
 {
     pace::run(

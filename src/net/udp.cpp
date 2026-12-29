@@ -1065,6 +1065,21 @@ task<void> batch_access::wait_readable(socket& port)
 {
     check(*port.context_, port.fd_, true);
     net::pending_operation guard(port.receiving_, "another UDP operation is pending in this direction");
+    // A batch consumes data via recvmmsg. Poll through the existing socket
+    // operation so completion backends can track it without a second fd watch.
+    if (socket_completion_access::enabled(*port.context_, port.adopted_))
+    {
+        const auto ready =
+            co_await socket_io{.context = *port.context_, .fd = port.fd_, .opcode = socket_opcode::poll_read};
+        if (ready.error)
+        {
+            throw std::system_error(ready.error, "UDP wait_readable");
+        }
+        if (ready.supported)
+        {
+            co_return;
+        }
+    }
     co_await owned_wait(port.context_->wait_readable(port.fd_));
 }
 

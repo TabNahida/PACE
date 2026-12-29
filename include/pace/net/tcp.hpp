@@ -197,6 +197,7 @@ private:
     );
     friend struct exchange_access;
     struct read_storage;
+    struct posted_read;
     task<std::size_t> read_interruptible(std::span<std::byte> buffer);
     task<std::size_t> read_interruptible(read_storage& storage);
     template <bool with_result, bool deferred = false>
