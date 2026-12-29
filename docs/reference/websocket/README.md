@@ -183,7 +183,9 @@ public:
                                  std::function<bool(const upgrade_request&)> authorize = {});
 
     task<std::optional<message>> receive();
+    task<std::size_t> receive_batch(std::span<message> destination);
     task<void> send(message value, std::size_t fragment_bytes = 0);
+    task<void> send_batch(std::span<const message> messages, std::size_t fragment_bytes = 0);
     task<void> send_text(std::string text, std::size_t fragment_bytes = 0);
     task<void> send_binary(std::span<const std::byte> bytes, std::size_t fragment_bytes = 0);
     task<void> ping(std::span<const std::byte> payload = {});
@@ -248,6 +250,33 @@ same handler serves both, and its session gets a `tunneled_stream`. A raw listen
 - `close()` and the destructor close the transport at once, without a closing handshake.
 - `selected_protocol()` is the negotiated subprotocol or an empty string. `peer_close_code()` and
   `peer_close_reason()` report the peer's close frame; the code is empty if none arrived or it carried no status.
+
+### Batched messages
+
+`receive_batch(slots)` waits for the first message using the same rules as `receive()`. It fills more slots only
+while complete, unfragmented data frames are already buffered. A control frame, a fragment or a partial frame
+stays queued for the next receive. The return value is the number of messages in the filled prefix. Zero means
+the peer closed. An empty destination throws `std::invalid_argument` without closing the stream.
+A successful receive replaces only the returned prefix. Reusing the slots lets the stream reuse their storage.
+A busy stream periodically gives other work on its context a turn between frames. A batch can therefore end
+with complete data still buffered. Pass the slots again to continue.
+
+`send_batch(messages, fragment_bytes)` checks every message before writing. Each message follows the same
+limits and fragmentation rules as `send()`, including a fresh mask for each client frame. Small adjacent
+messages can share a transport write. The temporary space for combining frames is bounded by the resource
+profile's initial read size. A write failure may leave a prefix on the wire.
+
+Both calls borrow their spans until completion. Keep the destination exclusively available during a receive
+and the outgoing messages unchanged during a send. Discard the destination contents if a receive fails.
+A typical echo loop can reuse the same slots on each iteration.
+
+```cpp
+std::array<pace::websocket::message, 16> slots;
+while (const auto count = co_await socket.receive_batch(slots))
+{
+    co_await socket.send_batch(std::span(slots).first(count));
+}
+```
 
 ### `tunneled_stream`, `tunnel_transport` and `tunneled_handler`
 
@@ -358,7 +387,7 @@ list and `websocket::protocol_error` for a rejected or invalid answer.
 |:--|:--|
 | Invalid role or limits, invalid host, target or subprotocol list, Upgrade request over `max_header_bytes`, invalid outgoing message (UTF-8, size, fragment count), control payload over 125 bytes, invalid close code or reason | `std::invalid_argument` |
 | Peer protocol violation, invalid or rejected Upgrade or extended CONNECT, end of input without a close frame | `websocket::protocol_error` (code `message_size` for close code 1009, else `protocol_error`) |
-| Overlapping operation, call from another context, operation before the Upgrade, handshake in the wrong role or twice, send after close, use of a moved-from stream, TLS transport with ALPN other than `http/1.1` | `std::logic_error` |
+| Conflicting operation, call from another context, operation before the Upgrade, handshake in the wrong role or twice, send after close, use of a moved-from stream, TLS transport with ALPN other than `http/1.1` | `std::logic_error` |
 | Cancellation, or the context stopped | `std::system_error` with `std::errc::operation_canceled` |
 | Transport already closed | `std::system_error` with `std::errc::bad_file_descriptor` |
 | Socket and TLS errors | `std::system_error` from the transport |
@@ -368,15 +397,21 @@ Because `websocket::protocol_error` derives from `std::system_error`, catch it b
 The stream rejects wrong masking direction, reserved bits and opcodes, extensions, non-minimal length encodings,
 unexpected continuations, fragmented or oversized control frames, invalid UTF-8, invalid close codes and
 oversized messages. After a protocol error during an open session it sends the matching close frame (best effort)
-and closes the transport. Any failure during an active operation closes the transport, except an overlap
-rejection, which leaves the running operation alone.
+and closes the transport. Failures during active operations close the transport. Rejecting a conflicting
+operation or an empty receive batch leaves the stream and any active operation alone.
 
 ## Threads and concurrency
 
-- **One operation at a time per stream**, sends and receive included, as well as the handshake and the closing
-  calls. Separate reader and writer coroutines must not share a stream; a second operation throws
-  `std::logic_error`. The stream suits request/response and echo exchanges, not server pushes during a pending
-  `receive()`.
+- One receive and one send may run together, including batches and upgraded or extended CONNECT streams.
+  A pending receive can coexist with a push, `ping()`, `pong()` or `send_close()`. A second read or a second
+  write throws `std::logic_error`. A TLS or proxy transport reporting `supports_concurrent_io() == false`
+  permits one operation total. The opening handshake and `close_gracefully()` require both directions idle.
+- The receiver sends automatic pong and close replies between complete frames, after any bounded write
+  already in progress. A peer close interrupts unsent fragments or messages with `std::errc::broken_pipe`.
+  The pending receive processes the close reply to `send_close()` and returns an empty optional or a batch
+  count of zero when it observes the peer close. Consume any earlier data messages as usual.
+- Cancelling either active direction closes the transport, even when waiting for the first byte. Join both
+  operations before moving or destroying the stream. Serialize multiple producers in the application.
 - Every member runs on the transport's context. Call `close()` on that thread too, or while the context is not
   running.
 
@@ -386,7 +421,7 @@ rejection, which leaves the running operation alone.
   operation has completed.
 - Move a stream only while it is idle. A moved-from stream supports only destruction, assignment, `close()` and
   `is_open()`.
-- Outgoing data is owned by the operation; received messages are owned by the caller.
+- Single sends own the data. Batch operations borrow caller storage. Received messages belong to the caller.
 - The `authorize` callback is stored for the duration of `accept()`, or by the handler that `accept_handler`
   returns; what it captures by reference must outlive it.
 - A `tunneled_stream&` is valid only while its `tunneled_handler` runs. On an HTTP/1.1 connection the session owns
@@ -408,8 +443,7 @@ rejection, which leaves the running operation alone.
 | Default close code | 1000 | |
 | Receive buffer | 8 KiB per stream | grows to hold one whole data frame, up to 68 KiB; returns to 8 KiB after 16 consecutive data frames that fit it |
 
-Not provided: `permessage-deflate` compression, URL parsing, automatic
-reconnection, streaming delivery of partial messages, and simultaneous reading and writing.
+The stream does not provide `permessage-deflate`, URL parsing, automatic reconnection or partial message delivery.
 
 ## See also
 

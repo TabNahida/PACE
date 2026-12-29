@@ -1,4 +1,4 @@
-<!-- source-hash: 8bee70c85845 -->
+<!-- source-hash: d24424175543 -->
 # WebSocket
 
 [English](README.md) · [参考](../README.zh.md)
@@ -175,7 +175,9 @@ public:
                                  std::function<bool(const upgrade_request&)> authorize = {});
 
     task<std::optional<message>> receive();
+    task<std::size_t> receive_batch(std::span<message> destination);
     task<void> send(message value, std::size_t fragment_bytes = 0);
+    task<void> send_batch(std::span<const message> messages, std::size_t fragment_bytes = 0);
     task<void> send_text(std::string text, std::size_t fragment_bytes = 0);
     task<void> send_binary(std::span<const std::byte> bytes, std::size_t fragment_bytes = 0);
     task<void> ping(std::span<const std::byte> payload = {});
@@ -231,6 +233,29 @@ using secure_stream = basic_stream<tls::stream>; // with tls = true
 - `close()` 和析构函数立即关闭传输层，不进行关闭握手。
 - `selected_protocol()` 是协商出的子协议或空字符串。`peer_close_code()` 和 `peer_close_reason()` 报告对端的 close
   帧；没有收到 close 帧或其中不含状态码时，状态码为空。
+
+### 批量收发消息
+
+`receive_batch(slots)` 按 `receive()` 的规则等待第一条完整消息。随后只取已在缓冲区里的完整、未分片数据帧。
+遇到控制帧、分片或不完整的帧就返回，留到下一次接收时处理。返回值是从第一个槽位起写入的消息数，零表示对端
+已关闭。传入空的接收区会抛出 `std::invalid_argument`，流仍可使用。
+成功时只覆盖返回的槽位，其他槽位保持不变。反复传入同一组槽位可复用消息的存储。
+收发繁忙的流会在帧之间定期让同一上下文中的其他任务运行。即使缓冲区中还有完整消息，当前批次也可能提前返回。再次接收即可继续。
+
+`send_batch(messages, fragment_bytes)` 在第一次写入前检查所有消息。每条消息沿用 `send()` 的大小限制和
+分片规则，客户端为每一帧生成独立掩码。相邻的小消息可以合并写入，合并时使用的临时空间不超过当前资源配置的
+初始读取窗口。写入失败时，对端可能已经收到了部分数据。
+
+两项操作都借用调用方的存储，直到对应的等待结束。接收期间不要访问目标槽位，发送期间保持消息不变。接收失败
+时丢弃本批次的内容。下面的回显循环会复用同一组槽位。
+
+```cpp
+std::array<pace::websocket::message, 16> slots;
+while (const auto count = co_await socket.receive_batch(slots))
+{
+    co_await socket.send_batch(std::span(slots).first(count));
+}
+```
 
 ### `tunneled_stream`、`tunnel_transport` 与 `tunneled_handler`
 
@@ -333,7 +358,7 @@ HTTP/1.1 Upgrade；同一个处理器可以同时用于两个路由：
 |:--|:--|
 | 无效的 role 或 limits，无效的 host、target 或子协议列表，Upgrade 请求超过 `max_header_bytes`，无效的发出消息（UTF-8、大小、分片数），控制帧载荷超过 125 字节，无效的关闭码或 reason | `std::invalid_argument` |
 | 对端协议违规、无效或被拒绝的 Upgrade 或扩展 CONNECT、未收到 close 帧就遇到输入结束 | `websocket::protocol_error`（关闭码 1009 时错误码为 `message_size`，否则为 `protocol_error`） |
-| 操作重叠、从其他 context 调用、Upgrade 之前的操作、角色不符或重复握手、关闭后发送、使用已被移出的流、TLS 传输层的 ALPN 不是 `http/1.1` | `std::logic_error` |
+| 操作冲突、从其他 context 调用、Upgrade 之前的操作、角色不符或重复握手、关闭后发送、使用已被移出的流、TLS 传输层的 ALPN 不是 `http/1.1` | `std::logic_error` |
 | 取消，或 context 已停止 | `std::system_error`，`std::errc::operation_canceled` |
 | 传输层已关闭 | `std::system_error`，`std::errc::bad_file_descriptor` |
 | 套接字和 TLS 错误 | 传输层抛出的 `std::system_error` |
@@ -342,20 +367,26 @@ HTTP/1.1 Upgrade；同一个处理器可以同时用于两个路由：
 
 流会拒绝错误的掩码方向、保留位和保留操作码、扩展、非最短长度编码、意外的续帧、分片或超长的控制帧、无效 UTF-8、
 无效关闭码以及超限消息。会话打开期间发生协议错误时，它会（尽力）发送相应的 close 帧并关闭传输层。活动操作中的
-任何失败都会关闭传输层，只有重叠拒绝例外：它不影响正在运行的操作。
+失败通常会关闭传输层。拒绝冲突操作或空的批量接收区时，流和已在运行的操作不受影响。
 
 ## 线程与并发
 
-- **每个流同一时间只能有一个操作**，发送与接收、握手以及关闭调用都算在内。独立的读协程和写协程不能共享一个流；
-  第二个操作会抛出 `std::logic_error`。这种流适合请求/响应和回显式交换，不适合在 `receive()` 挂起期间由服务端
-  主动推送。
+- 支持同时进行一个读和一个写，包括批量操作、升级连接和扩展 CONNECT 隧道。等待接收时可以主动推送消息，
+  也可以调用 `ping()`、`pong()` 或 `send_close()`。重复读或重复写会抛出 `std::logic_error`。
+  TLS 或代理传输层报告 `supports_concurrent_io() == false` 时，只允许一个操作。握手和
+  `close_gracefully()` 要求两个方向都空闲。
+- 自动 Pong 和 Close 会等当前帧或已合并的一次有限写入完成，再优先发送。对端关闭时，尚有分片或消息未发完的
+  发送操作会报告 `std::errc::broken_pipe`。调用 `send_close()` 后，已挂起或后续发起的接收会处理关闭应答。
+  对端在 Close 前发送的数据仍按原顺序交付，读到 Close 时返回空值或批量计数 0。
+- 取消任一方向的活动操作都会关闭传输层，包括等待首字节的情况。移动或销毁流前须等待两个操作结束。
+  多个发送者应在应用层串行写入。
 - 所有成员都在传输层所属的 context 上运行。`close()` 也要在该线程上调用，或在 context 未运行时调用。
 
 ## 生命周期与所有权
 
 - 流拥有其传输层，并在销毁时关闭它。在所有操作完成前，保持流及其 context 存活。
 - 只在流空闲时移动它。被移出的流只支持析构、赋值、`close()` 和 `is_open()`。
-- 发出的数据由操作持有；收到的消息归调用方所有。
+- 单条发送持有发出的数据。批量收发借用调用方的存储。收到的消息归调用方所有。
 - `authorize` 回调在 `accept()` 期间被保存，或由 `accept_handler` 返回的处理器保存；它按引用捕获的内容必须比它活得更久。
 - `tunneled_stream&` 只在其 `tunneled_handler` 运行期间有效。在 HTTP/1.1 连接上，会话拥有该连接：处理器返回时连接
   关闭，服务器不再从中读取下一个请求。
@@ -376,8 +407,7 @@ HTTP/1.1 Upgrade；同一个处理器可以同时用于两个路由：
 | 默认关闭码 | 1000 | |
 | 接收缓冲区 | 每流 8 KiB | 增长到可容纳一个完整数据帧，最大 68 KiB；连续 16 个数据帧都能放入 8 KiB 后恢复为 8 KiB |
 
-不提供：`permessage-deflate` 压缩、URL 解析、自动重连、部分消息的流式交付
-以及同时读写。
+当前不支持 `permessage-deflate` 压缩、URL 解析、自动重连和部分消息的流式交付。
 
 ## 参见
 

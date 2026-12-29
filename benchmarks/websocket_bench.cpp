@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <iomanip>
 #include <iostream>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -74,6 +75,7 @@ struct run
     pace::io_context io;
     pace::tcp::listener listener{io, {"127.0.0.1", 0}};
     std::size_t bytes = 64, iterations = 100000, fragments = 0, warmup = 1000;
+    std::size_t pipeline = 1, batch = 0, server_reads = 0;
     unsigned completed = 0;
     double elapsed = 0;
     std::vector<double> latencies;
@@ -87,21 +89,65 @@ struct run
     }
 };
 
+// run_websocket_bench.py also compiles this source against earlier PACE headers.
+template <class Stream>
+pace::task<void> echo_batches(run& test, Stream& stream)
+{
+    if constexpr (requires(std::span<pace::websocket::message> slots) {
+                      stream.receive_batch(slots);
+                      stream.send_batch(slots, 0);
+                  })
+    {
+        std::vector<pace::websocket::message> slots(test.batch);
+        for (auto remaining = test.iterations + test.warmup; remaining != 0;)
+        {
+            const auto count = co_await stream.receive_batch(slots);
+            if (!count || count > remaining || count > slots.size())
+            {
+                throw std::runtime_error("invalid WebSocket batch count");
+            }
+            auto received = std::span(slots).first(count);
+            for (const auto& message : received)
+            {
+                if (message.type() != pace::websocket::message_type::binary || ws_text(message).size() != test.bytes)
+                {
+                    throw std::runtime_error("invalid WebSocket batch payload");
+                }
+            }
+            co_await stream.send_batch(received, test.fragments);
+            remaining -= count;
+            ++test.server_reads;
+        }
+    }
+    else
+    {
+        throw std::invalid_argument("this PACE version does not support WebSocket batches");
+    }
+}
+
 pace::task<void> server(run& test)
 {
     auto socket = co_await test.listener.accept();
     socket.set_no_delay(true);
     pace::websocket::stream stream(std::move(socket), pace::websocket::role::server);
     (void)co_await stream.accept();
-    for (std::size_t i = 0; i < test.warmup + test.iterations; ++i)
+    if (test.batch)
     {
-        auto message = co_await stream.receive();
-        if (!message || message->type() != pace::websocket::message_type::binary
-            || ws_text(*message).size() != test.bytes)
+        co_await echo_batches(test, stream);
+    }
+    else
+    {
+        for (std::size_t i = 0; i < test.warmup + test.iterations; ++i)
         {
-            throw std::runtime_error("invalid WebSocket request");
+            auto message = co_await stream.receive();
+            if (!message || message->type() != pace::websocket::message_type::binary
+                || ws_text(*message).size() != test.bytes)
+            {
+                throw std::runtime_error("invalid WebSocket request");
+            }
+            co_await stream.send(std::move(*message), test.fragments);
+            ++test.server_reads;
         }
-        co_await stream.send(std::move(*message), test.fragments);
     }
     // Wait for the client to finish validating the last response before teardown.
     if (co_await stream.receive())
@@ -125,13 +171,20 @@ pace::task<void> client(run& test)
     }
     test.latencies.reserve(test.iterations);
     clock_type::time_point start;
-    for (std::size_t i = 0; i < test.warmup + test.iterations; ++i)
+    const auto sequence = [&](std::size_t i)
     {
         // Change the sequence every message so stale/duplicated echoes cannot pass.
         for (unsigned byte = 0; byte < 8; ++byte)
         {
             expected[byte] = static_cast<char>(static_cast<std::uint64_t>(i) >> (8 * byte));
         }
+    };
+    const auto total = test.warmup + test.iterations;
+    for (std::size_t i = 0; i < total;)
+    {
+        // Never mix warmup and measured requests in the same window.
+        const auto count = std::min(test.pipeline, (i < test.warmup ? test.warmup : total) - i);
+        sequence(i);
         if (i == test.warmup)
         {
 #ifdef PACE_WEBSOCKET_DIAGNOSTICS
@@ -141,16 +194,29 @@ pace::task<void> client(run& test)
         }
         const auto begin = clock_type::now();
         co_await stream.send_binary(pace::as_bytes(expected), test.fragments);
-        auto message = co_await stream.receive();
-        const auto end = clock_type::now();
-        if (!message || message->type() != pace::websocket::message_type::binary || ws_text(*message) != expected)
+        for (std::size_t j = 1; j < count; ++j)
         {
-            throw std::runtime_error("invalid WebSocket echo");
+            sequence(i + j);
+            co_await stream.send_binary(pace::as_bytes(expected), test.fragments);
         }
-        if (i >= test.warmup)
+        for (std::size_t j = 0; j < count; ++j)
         {
-            test.latencies.push_back(std::chrono::duration<double, std::micro>(end - begin).count());
+            auto message = co_await stream.receive();
+            const auto end = clock_type::now();
+            if (count > 1)
+            {
+                sequence(i + j);
+            }
+            if (!message || message->type() != pace::websocket::message_type::binary || ws_text(*message) != expected)
+            {
+                throw std::runtime_error("invalid WebSocket echo");
+            }
+            if (i >= test.warmup)
+            {
+                test.latencies.push_back(std::chrono::duration<double, std::micro>(end - begin).count());
+            }
         }
+        i += count;
     }
     test.elapsed = std::chrono::duration<double>(clock_type::now() - start).count();
 #ifdef PACE_WEBSOCKET_DIAGNOSTICS
@@ -209,6 +275,14 @@ int main(int argc, char** argv)
             {
                 test.warmup = value;
             }
+            else if (key == "--pipeline")
+            {
+                test.pipeline = value;
+            }
+            else if (key == "--batch")
+            {
+                test.batch = value;
+            }
             else
             {
                 throw std::invalid_argument("unknown option: " + key);
@@ -218,6 +292,15 @@ int main(int argc, char** argv)
             || (test.fragments && (test.bytes - 1) / std::min<std::size_t>(test.fragments, 65536) >= 1024))
         {
             throw std::invalid_argument("configuration exceeds WebSocket limits");
+        }
+        // Both peers use a single operation at a time. Bound a pipelined burst including masks and headers
+        // so a peer never has to drain a large response while it is still writing the request window.
+        const auto chunk = test.fragments ? std::min<std::size_t>(test.fragments, 65536) : 65536;
+        const auto frames = (test.bytes - 1) / chunk + 1;
+        if (!test.pipeline || test.pipeline > 64 || test.batch > 64
+            || (test.pipeline > 1 && test.pipeline * (test.bytes + 14 * frames) > 32768))
+        {
+            throw std::invalid_argument("expected pipeline 1..64, batch 0..64 and at most 32 KiB per pipelined burst");
         }
         test.io.spawn(server(test));
         test.io.spawn(client(test));
@@ -230,6 +313,8 @@ int main(int argc, char** argv)
         const auto percentile = [&](double p)
         { return test.latencies[static_cast<std::size_t>((test.latencies.size() - 1) * p)]; };
         std::cout << std::fixed << std::setprecision(6) << "{\"bytes\":" << test.bytes
+                  << ",\"pipeline\":" << test.pipeline << ",\"batch\":" << test.batch
+                  << ",\"server_receive_calls_including_warmup\":" << test.server_reads
                   << ",\"fragment_bytes\":" << test.fragments << ",\"iterations\":" << test.iterations
                   << ",\"warmup\":" << test.warmup << ",\"seconds\":" << test.elapsed
                   << ",\"roundtrips_per_second\":" << test.iterations / test.elapsed

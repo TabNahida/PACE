@@ -1,13 +1,18 @@
 #include <pace/runtime/operation.hpp>
 #include <pace/websocket/stream.hpp>
+#include "runtime/utf8.hpp"
 #include "support/pace_test.hpp"
 #include "support/relay_exchange.hpp"
+#include "support/websocket_push.hpp"
 #include "websocket/buffer_access.hpp"
 
 #include <array>
 #include <chrono>
 #include <filesystem>
 #include <thread>
+#if !defined(_WIN32)
+#include <sys/socket.h>
+#endif
 
 using namespace std::chrono_literals;
 namespace ws = pace::websocket;
@@ -164,6 +169,33 @@ std::string binary_payload()
 }
 
 template <class Transport>
+pace::task<void> echo_batch(ws::basic_stream<Transport>& socket)
+{
+    std::array<ws::message, 2> slots;
+    for (std::size_t remaining = slots.size(); remaining != 0;)
+    {
+        const auto count = co_await socket.receive_batch(std::span(slots).first(remaining));
+        require(count && count <= remaining, "batch echo closed early");
+        co_await socket.send_batch(std::span(slots).first(count));
+        remaining -= count;
+    }
+}
+
+template <class Transport>
+pace::task<void> check_batch(ws::basic_stream<Transport>& socket)
+{
+    const std::array<ws::message, 2> sent{
+        {{std::string("batch \xE2\x82\xAC")}, {std::vector<std::byte>(256, std::byte{0xa5})}}
+    };
+    co_await socket.send_batch(sent);
+    for (const auto& expected : sent)
+    {
+        const auto reply = co_await socket.receive();
+        require(reply && reply->payload == expected.payload, "mixed batch roundtrip");
+    }
+}
+
+template <class Transport>
 pace::task<void> echo_peer(Transport transport, completion& done)
 {
     ws::basic_stream<Transport> socket(std::move(transport), ws::role::server);
@@ -176,6 +208,8 @@ pace::task<void> echo_peer(Transport transport, completion& done)
         require(value.has_value(), "echo peer closed early");
         co_await socket.send(std::move(*value));
     }
+    co_await echo_batch(socket);
+    co_await pace::test::push_while_reading(socket);
     require(!(co_await socket.receive()), "expected WebSocket closing handshake");
     require(socket.peer_close_code() == 1000 && socket.peer_close_reason() == "finished", "peer close status lost");
     done.finish();
@@ -205,6 +239,8 @@ pace::task<void> client_peer(Transport transport, completion& done)
     co_await socket.send_text("");
     const auto empty = co_await socket.receive();
     require(empty && ws_text(*empty).empty(), "empty WebSocket message lost");
+    co_await check_batch(socket);
+    co_await pace::test::acknowledge_push(socket);
     require(co_await socket.close_gracefully(1000, "finished", 1s), "peer did not complete WebSocket close");
     require(socket.peer_close_code() == 1000, "client close response code");
     done.finish();
@@ -453,15 +489,24 @@ void buffered_boundaries(pace::resource_profile selected)
 
 constexpr std::array<std::size_t, 9> sent_sizes{0, 125, 126, 1023, 1024, 1025, 65535, 65536, 200000};
 
-// Two-, three- and four-byte characters at every offset of a 16-byte window inside ASCII.
+// Two-, three- and four-byte characters in short text and across ASCII vector boundaries.
 std::vector<std::string> utf8_texts()
 {
     std::vector<std::string> result;
     for (const std::string_view symbol : {"\xC3\xA9", "\xE2\x82\xAC", "\xF0\x9F\x98\x80"})
     {
-        for (std::size_t offset = 0; offset <= 16; ++offset)
+        for (std::size_t length = 4; length < 8; ++length)
         {
-            result.push_back(std::string(offset, 'a') + std::string(symbol) + std::string(24 - offset, 'z'));
+            for (std::size_t offset = 0; offset + symbol.size() <= length; ++offset)
+            {
+                auto text = std::string(length, 'a');
+                text.replace(offset, symbol.size(), symbol);
+                result.push_back(std::move(text));
+            }
+        }
+        for (std::size_t offset = 0; offset <= 32; ++offset)
+        {
+            result.push_back(std::string(offset, 'a') + std::string(symbol) + std::string(40 - offset, 'z'));
         }
     }
     return result;
@@ -618,7 +663,7 @@ void tiny_fragments()
 }
 
 // close() while a gathered header-and-payload write waits for a peer that does not read.
-pace::task<void> stalled_send_server(pace::tcp::listener& listener, completion& done)
+pace::task<void> stalled_send_server(pace::tcp::listener& listener, completion& done, bool batch)
 {
     constexpr std::size_t size = std::size_t{32} * 1024 * 1024;
     ws::stream socket(
@@ -631,7 +676,15 @@ pace::task<void> stalled_send_server(pace::tcp::listener& listener, completion& 
     bool failed = false;
     try
     {
-        co_await socket.send({std::vector<std::byte>(size)});
+        if (batch)
+        {
+            const std::vector<ws::message> messages(size / 1024, ws::message{std::string(1024, 'x')});
+            co_await socket.send_batch(messages);
+        }
+        else
+        {
+            co_await socket.send({std::vector<std::byte>(size)});
+        }
     }
     catch (const std::system_error&)
     {
@@ -653,12 +706,12 @@ pace::task<void> stalled_send_client(pace::io_context& io, pace::tcp::endpoint e
     done.finish();
 }
 
-void stalled_send_close()
+void stalled_send_close(bool batch)
 {
     pace::io_context io;
     pace::tcp::listener listener(io, {"127.0.0.1", 0});
     completion done{io};
-    io.spawn(stalled_send_server(listener, done));
+    io.spawn(stalled_send_server(listener, done, batch));
     io.spawn(stalled_send_client(io, listener.local_endpoint(), done));
     io.run();
     require(done.count == 2, "stalled send exchange incomplete");
@@ -668,7 +721,8 @@ pace::task<void> invalid_frame_server(
     pace::tcp::listener& listener,
     completion& done,
     unsigned expected,
-    ws::limits bounds
+    ws::limits bounds,
+    bool batch
 )
 {
     ws::stream socket(co_await listener.accept(), ws::role::server, bounds);
@@ -676,7 +730,19 @@ pace::task<void> invalid_frame_server(
     bool rejected = false;
     try
     {
-        (void)co_await socket.receive();
+        if (batch)
+        {
+            std::array<ws::message, 2> slots;
+            if (const auto count = co_await socket.receive_batch(slots))
+            {
+                require(count == 1 && ws_text(slots[0]) == "ok", "invalid frame delivered as batch data");
+                (void)co_await socket.receive_batch(slots);
+            }
+        }
+        else
+        {
+            (void)co_await socket.receive();
+        }
     }
     catch (const ws::protocol_error& error)
     {
@@ -714,12 +780,12 @@ pace::task<void> invalid_raw_client(
     done.finish();
 }
 
-void bad_frame(std::string wire, unsigned expected = 1002, ws::limits bounds = {})
+void bad_frame(std::string wire, unsigned expected = 1002, ws::limits bounds = {}, bool batch = false)
 {
     pace::io_context io;
     pace::tcp::listener listener(io, {"127.0.0.1", 0});
     completion done{io};
-    io.spawn(invalid_frame_server(listener, done, expected, bounds));
+    io.spawn(invalid_frame_server(listener, done, expected, bounds, batch));
     io.spawn(invalid_raw_client(io, listener.local_endpoint(), done, std::move(wire)));
     io.run();
     require(done.count == 2, "invalid-frame test incomplete");
@@ -803,31 +869,47 @@ void bounded_close()
     require(done.count == 2, "bounded close incomplete");
 }
 
-pace::task<void> overlap_and_cancel(ws::stream& socket, bool& rejected)
+pace::task<void> overlap_and_cancel(ws::stream& socket, bool& rejected, bool batch)
 {
     try
     {
-        co_await socket.ping(pace::as_bytes("overlap"));
+        if (batch)
+        {
+            std::array<ws::message, 2> messages;
+            (void)co_await socket.receive_batch(messages);
+        }
+        else
+        {
+            (void)co_await socket.close_gracefully();
+        }
     }
     catch (const std::logic_error&)
     {
         rejected = true;
     }
-    require(rejected && socket.is_open(), "overlapping send altered the active receive");
+    require(rejected && socket.is_open(), "overlapping read altered the active receive");
     socket.close(); // Owner stays alive until the pending receive resumes.
 }
 
-pace::task<void> cancelled_client(pace::io_context& io, pace::tcp::endpoint endpoint, completion& done)
+pace::task<void> cancelled_client(pace::io_context& io, pace::tcp::endpoint endpoint, completion& done, bool batch)
 {
     pace::tcp::stream transport(io);
     co_await transport.connect(std::move(endpoint));
     ws::stream socket(std::move(transport), ws::role::client);
     co_await socket.handshake("localhost");
     bool rejected = false, cancelled = false;
-    io.spawn(overlap_and_cancel(socket, rejected));
+    io.spawn(overlap_and_cancel(socket, rejected, batch));
     try
     {
-        (void)co_await socket.receive();
+        if (batch)
+        {
+            std::array<ws::message, 2> slots;
+            (void)co_await socket.receive_batch(slots);
+        }
+        else
+        {
+            (void)co_await socket.receive();
+        }
     }
     catch (const std::system_error& error)
     {
@@ -837,13 +919,13 @@ pace::task<void> cancelled_client(pace::io_context& io, pace::tcp::endpoint endp
     done.finish();
 }
 
-void cancellation_and_overlap()
+void cancellation_and_overlap(bool batch)
 {
     pace::io_context io;
     pace::tcp::listener listener(io, {"127.0.0.1", 0});
     completion done{io};
     io.spawn(silent_close_server(listener, done));
-    io.spawn(cancelled_client(io, listener.local_endpoint(), done));
+    io.spawn(cancelled_client(io, listener.local_endpoint(), done, batch));
     io.run();
     require(done.count == 2, "cancellation/overlap incomplete");
 }
@@ -1000,9 +1082,364 @@ TEST_CASE("secure WebSocket message streams relay binary data in both directions
 }
 #endif
 
+TEST_CASE("UTF-8 checks agree across block, tail and code point boundaries")
+{
+    using pace::detail::valid_utf8;
+    for (std::size_t offset = 0; offset < 80; ++offset)
+    {
+        const std::string prefix(offset, 'a');
+        for (const std::string_view symbol :
+             {"\xc2\x80",
+              "\xdf\xbf",
+              "\xe0\xa0\x80",
+              "\xed\x9f\xbf",
+              "\xee\x80\x80",
+              "\xef\xbf\xbf",
+              "\xf0\x90\x80\x80",
+              "\xf4\x8f\xbf\xbf"})
+        {
+            std::string text = prefix + std::string(symbol);
+            require(valid_utf8(text), "valid final sequence rejected");
+            text += std::string(64, 'b') + std::string(symbol);
+            require(valid_utf8(text), "valid mixed sequence rejected");
+            for (std::size_t i = 1; i < symbol.size(); ++i)
+            {
+                require(!valid_utf8(std::string_view(text).substr(0, offset + i)), "truncated UTF-8 accepted");
+                const auto saved = text[offset + i];
+                text[offset + i] = 'a';
+                require(!valid_utf8(text), "missing continuation accepted");
+                text[offset + i] = saved;
+            }
+        }
+        for (const std::string_view invalid :
+             {"\x80",
+              "\xc0\x80",
+              "\xc1\xbf",
+              "\xe0\x9f\xbf",
+              "\xed\xa0\x80",
+              "\xf0\x8f\xbf\xbf",
+              "\xf4\x90\x80\x80",
+              "\xf5\x80\x80\x80",
+              "\xff"})
+        {
+            const auto text = prefix + std::string(invalid) + std::string(64, 'b');
+            require(!valid_utf8(text), "out-of-range UTF-8 accepted");
+        }
+    }
+}
+
 TEST_CASE("WebSocket echo roundtrip over TCP with subprotocol, fragments and close")
 {
     roundtrip();
+}
+
+TEST_CASE("WebSocket batches stop before control, fragmented and incomplete frames")
+{
+    pace::io_context io;
+    pace::tcp::listener listener(io, {"127.0.0.1", 0});
+    completion done{io};
+    auto server = [&]() -> pace::task<void>
+    {
+        ws::stream socket(co_await listener.accept(), ws::role::server);
+        co_await socket.accept();
+        bool rejected = false;
+        try
+        {
+            (void)co_await socket.receive_batch({});
+        }
+        catch (const std::invalid_argument&)
+        {
+            rejected = true;
+        }
+        require(rejected && socket.is_open(), "an empty destination must not consume a message");
+        co_await socket.send_batch({});
+        std::array<ws::message, 3> slots;
+        while (const auto count = co_await socket.receive_batch(slots))
+        {
+            require(count <= slots.size(), "batch exceeded destination");
+            co_await socket.send_batch(std::span(slots).first(count));
+        }
+        require(socket.peer_close_code() == 1000 && !(co_await socket.receive()), "batch lost the peer close");
+        require(
+            pace::as_string_view(std::get<std::vector<std::byte>>(slots.front().payload)) == "last",
+            "a peer close during a fragment changed a slot that was not returned"
+        );
+        done.finish();
+    };
+    auto client = [&]() -> pace::task<void>
+    {
+        pace::tcp::stream socket(io);
+        co_await socket.connect(listener.local_endpoint());
+        std::string pending;
+        const auto wire = std::string(request) + frame(1, "A") + frame(2, "") + frame(9, "ping") + frame(1, "B")
+                          + frame(1, "part", false);
+        co_await socket.write_all(pace::as_bytes(wire));
+        (void)co_await read_head(socket, pending);
+        auto expect = [&](unsigned opcode, std::string_view value) -> pace::task<void>
+        {
+            const auto response = co_await read_frame(socket, pending, false);
+            require(response.first == opcode && response.second == value, "batched frame order or payload changed");
+        };
+        co_await expect(0x81, "A");
+        co_await expect(0x82, "");
+        co_await expect(0x8a, "ping");
+        co_await expect(0x81, "B");
+        // No more bytes arrive until the previous complete messages have been returned.
+        co_await socket.write_all(pace::as_bytes(frame(0, "ial")));
+        co_await expect(0x81, "partial");
+        // Waiting for each echo forces reuse of slot zero, regardless of TCP read boundaries.
+        // The final UTF-8 code point ends at either side of the extended-length threshold.
+        const std::array<std::pair<unsigned, std::string>, 10> reuse{{
+            {1, std::string(122, 'a') + "\xf0\x9f\x8c\x8d"},
+            {1, std::string(122, 'b') + "\xe2\x82\xac"},
+            {1, ""},
+            {1, "y"},
+            {2, "\xff"},
+            {2, std::string(126, '\x80')},
+            {2, std::string(125, '\0')},
+            {2, ""},
+            {2, std::string(1, '\0')},
+            {1, "x"},
+        }};
+        for (const auto& [opcode, body] : reuse)
+        {
+            co_await socket.write_all(pace::as_bytes(frame(opcode, body)));
+            const auto expected = frame(opcode, body, true, false);
+            require(co_await take(socket, pending, expected.size()) == expected, "reused slot changed frame bytes");
+        }
+        const std::string payload(127, 'x');
+        const auto next = frame(2, payload);
+        for (auto cut : {1u, 2u, 3u, 5u, 8u, 9u, 134u})
+        {
+            co_await socket.write_all(pace::as_bytes(frame(1, "ready") + next.substr(0, cut)));
+            co_await expect(0x81, "ready");
+            co_await socket.write_all(pace::as_bytes(next.substr(cut)));
+            co_await expect(0x82, payload);
+        }
+        const std::string closing("\x03\xe8", 2);
+        co_await socket.write_all(pace::as_bytes(frame(2, "last") + frame(1, "unfinished", false) + frame(8, closing)));
+        co_await expect(0x82, "last");
+        co_await expect(0x88, closing);
+        done.finish();
+    };
+    io.spawn(server());
+    io.spawn(client());
+    io.run();
+    require(done.count == 2, "batch boundary test incomplete");
+}
+
+TEST_CASE("WebSocket batches preserve types and order across masking, fragmentation and bounded writes")
+{
+    pace::io_context io(pace::io_backend::automatic, pace::resource_profile::low_memory);
+    pace::tcp::listener listener(io, {"127.0.0.1", 0});
+    completion done{io};
+    std::vector<ws::message> sent;
+    sent.push_back({std::string(125, 'a')});
+    sent.push_back({std::vector<std::byte>(126, std::byte{0x80})});
+    for (std::size_t i = 0; i < 80; ++i)
+    {
+        sent.push_back({std::to_string(i)});
+        sent.push_back({std::vector<std::byte>(i * 3, static_cast<std::byte>(i))});
+    }
+    sent.push_back({std::string(65537, 'x')});
+    sent.emplace_back();
+    sent.emplace_back().payload.emplace<std::vector<std::byte>>();
+    sent.push_back({std::string("z")});
+    auto server = [&]() -> pace::task<void>
+    {
+        ws::stream socket(co_await listener.accept(), ws::role::server);
+        co_await socket.accept();
+        std::array<ws::message, 11> slots;
+        std::size_t received = 0;
+        while (const auto count = co_await socket.receive_batch(slots))
+        {
+            received += count;
+            co_await socket.send_batch(std::span(slots).first(count), 128);
+            require(ws::detail::buffer_access::output_capacity(socket) <= 2048, "server retained a large batch");
+        }
+        require(received == sent.size(), "switching between single and batch sends changed the message count");
+        done.finish();
+    };
+    auto client = [&]() -> pace::task<void>
+    {
+        pace::tcp::stream transport(io);
+        co_await transport.connect(listener.local_endpoint());
+        ws::stream socket(std::move(transport), ws::role::client);
+        co_await socket.handshake("localhost");
+        // Send a single message on each side of the batch without waiting for echoes.
+        co_await socket.send(sent.front());
+        co_await socket.send_batch(std::span(sent).subspan(1, sent.size() - 2));
+        require(ws::detail::buffer_access::output_capacity(socket) <= 2048, "client retained a large batch");
+        co_await socket.send(sent.back());
+        std::array<ws::message, 7> slots;
+        std::size_t received = 0;
+        while (received < sent.size())
+        {
+            const auto count = co_await socket.receive_batch(slots);
+            require(count && count <= sent.size() - received, "batch lost or duplicated a message");
+            for (const auto& slot : std::span(slots).first(count))
+            {
+                require(slot.payload == sent[received++].payload, "batch changed type, order or data");
+            }
+        }
+        require(co_await socket.close_gracefully(), "batch close handshake");
+        done.finish();
+    };
+    io.spawn(server());
+    io.spawn(client());
+    io.run();
+    require(done.count == 2, "batch exchange incomplete");
+}
+
+TEST_CASE("small WebSocket batches survive a short send buffer without replaying bytes")
+{
+    pace::io_context io;
+    pace::tcp::listener listener(io, {"127.0.0.1", 0});
+    completion done{io};
+    constexpr std::size_t total = 1024;
+    const auto payload = [](std::size_t id)
+    {
+        auto text = std::to_string(id);
+        text.resize(480 + id % 32, static_cast<char>('A' + id % 26));
+        return text;
+    };
+    const auto server = [&]() -> pace::task<void>
+    {
+        auto transport = co_await listener.accept();
+        const int size = 4096;
+        require(
+            ::setsockopt(
+                transport.native_handle(),
+                SOL_SOCKET,
+                SO_SNDBUF,
+                reinterpret_cast<const char*>(&size),
+                sizeof(size)
+            ) == 0,
+            "set short send buffer"
+        );
+        ws::stream socket(std::move(transport), ws::role::server);
+        co_await socket.accept();
+        std::array<ws::message, 4> batch;
+        for (std::size_t i = 0; i < total;)
+        {
+            for (auto& item : batch)
+            {
+                item.payload = payload(i++);
+            }
+            co_await socket.send_batch(batch);
+        }
+        require(!(co_await socket.receive()), "expected a close after the last batch");
+        done.finish();
+    };
+    const auto client = [&]() -> pace::task<void>
+    {
+        auto socket = co_await ws::upgrade(co_await pace::tcp::connect(listener.local_endpoint()), "localhost");
+        std::array<ws::message, 7> batch;
+        std::size_t received = 0;
+        while (received < total)
+        {
+            const auto count = co_await socket.receive_batch(batch);
+            require(count && count <= total - received, "missing or extra messages");
+            for (const auto& item : std::span(batch).first(count))
+            {
+                require(item.type() == ws::message_type::text && ws_text(item) == payload(received++), "corrupt batch");
+            }
+            co_await io.yield();
+        }
+        require(co_await socket.close_gracefully(), "batch close handshake");
+        done.finish();
+    };
+    io.spawn(server());
+    io.spawn(client());
+    io.run();
+    require(done.count == 2, "short send buffer exchange incomplete");
+}
+
+TEST_CASE("busy WebSocket reads and writes give the reactor a turn between messages")
+{
+    pace::io_context io;
+    pace::tcp::listener listener(io, {"127.0.0.1", 0});
+    completion done{io};
+    const std::string bulk(std::size_t{512} * 1024, 'x');
+    const ws::limits bounds{.max_frame_bytes = bulk.size(), .max_message_bytes = bulk.size()};
+    bool reader_ran = false;
+    bool writer_ran = false;
+    auto server = [&]() -> pace::task<void>
+    {
+        ws::stream socket(co_await listener.accept(), ws::role::server, bounds);
+        co_await socket.accept();
+        const auto first = co_await socket.receive();
+        require(first && ws_text(*first) == bulk, "large frame payload");
+        io.post([&] { reader_ran = true; });
+        std::array<ws::message, 2> slots;
+        const auto n = co_await socket.receive_batch(slots);
+        require(n == 1 && ws_text(slots[0]) == "after", "frame after bulk receive");
+        require(reader_ran, "read-ahead starved another ready callback");
+        require(!(co_await socket.receive()), "close after bulk receive");
+        done.finish();
+    };
+    auto client = [&]() -> pace::task<void>
+    {
+        ws::stream socket(co_await pace::tcp::connect(listener.local_endpoint()), ws::role::client, bounds);
+        co_await socket.handshake("localhost");
+        co_await socket.send_text(bulk);
+        io.post([&] { writer_ran = true; });
+        co_await socket.send_text("after");
+        require(writer_ran, "consecutive writes starved another ready callback");
+        require(co_await socket.close_gracefully(), "close after bulk send");
+        done.finish();
+    };
+    io.spawn(server());
+    io.spawn(client());
+    io.run();
+    require(done.count == 2, "bulk exchange incomplete");
+}
+
+TEST_CASE("WebSocket validates the entire outgoing batch before sending its first message")
+{
+    for (const auto& invalid : {std::string("\xff"), std::string(5, 'a'), std::string(9, 'b')})
+    {
+        pace::io_context io;
+        pace::tcp::listener listener(io, {"127.0.0.1", 0});
+        completion done{io};
+        bool ran = false;
+        auto server = [&]() -> pace::task<void>
+        {
+            const ws::limits bounds{.max_frame_bytes = 4, .max_message_bytes = 8, .max_fragments = 2};
+            ws::stream socket(co_await listener.accept(), ws::role::server, bounds);
+            co_await socket.accept();
+            std::vector<ws::message> values(8193, ws::message{std::string("a")});
+            values.back().payload = invalid;
+            io.post([&] { ran = true; });
+            bool rejected = false;
+            try
+            {
+                co_await socket.send_batch(values, 2);
+            }
+            catch (const std::invalid_argument&)
+            {
+                rejected = true;
+            }
+            require(ran, "batch validation starved another ready callback");
+            require(rejected && !socket.is_open(), "invalid outgoing batch was not rejected");
+            done.finish();
+        };
+        auto client = [&]() -> pace::task<void>
+        {
+            pace::tcp::stream socket(io);
+            co_await socket.connect(listener.local_endpoint());
+            co_await socket.write_all(pace::as_bytes(request));
+            std::string pending;
+            (void)co_await read_head(socket, pending);
+            std::array<std::byte, 8> bytes{};
+            require(pending.empty() && !(co_await socket.read_some(bytes)), "invalid batch wrote a valid prefix");
+            done.finish();
+        };
+        io.spawn(server());
+        io.spawn(client());
+        io.run();
+        require(done.count == 2, "batch validation incomplete");
+    }
 }
 
 TEST_CASE("control frames interleave with fragmented text")
@@ -1333,7 +1770,8 @@ TEST_CASE("messages in many tiny fragments are reassembled in linear time")
 
 TEST_CASE("close during a stalled gathered write fails the send")
 {
-    stalled_send_close();
+    stalled_send_close(false);
+    stalled_send_close(true);
 }
 
 TEST_CASE("close timeout bounds a silent peer")
@@ -1341,9 +1779,164 @@ TEST_CASE("close timeout bounds a silent peer")
     bounded_close();
 }
 
-TEST_CASE("pending receive cancels safely and overlapping send is rejected")
+TEST_CASE("WebSocket control replies wait for complete data frames and preempt the next fragment")
 {
-    cancellation_and_overlap();
+    for (bool interrupt : {false, true})
+    {
+        pace::io_context io;
+        pace::tcp::listener listener(io, {"127.0.0.1", 0});
+        completion done{io};
+        constexpr std::size_t chunk = 16384;
+        constexpr std::size_t bytes = std::size_t{4} * 1024 * 1024;
+        const std::string closing("\x03\xe8", 2);
+        const auto server = [&]() -> pace::task<void>
+        {
+            auto transport = co_await listener.accept();
+            const int small = 32768;
+            require(
+                ::setsockopt(
+                    transport.native_handle(),
+                    SOL_SOCKET,
+                    SO_SNDBUF,
+                    reinterpret_cast<const char*>(&small),
+                    sizeof(small)
+                ) == 0,
+                "set WebSocket send buffer"
+            );
+            ws::stream socket(std::move(transport), ws::role::server, {.max_message_bytes = bytes});
+            co_await socket.accept();
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(10s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    auto writer = group.spawn(
+                        [&]() -> pace::task<void>
+                        {
+                            bool stopped = false;
+                            try
+                            {
+                                co_await socket.send_text(std::string(bytes, 'x'), chunk);
+                            }
+                            catch (const std::system_error& error)
+                            {
+                                stopped = error.code() == std::errc::broken_pipe;
+                                if (!stopped)
+                                {
+                                    throw;
+                                }
+                            }
+                            require(stopped == interrupt, "peer close must interrupt unsent fragments");
+                        }
+                    );
+                    const auto value = co_await socket.receive();
+                    require(value && ws_text(*value) == "probe", "no data while writer blocked");
+                    bool rejected = false;
+                    try
+                    {
+                        co_await socket.ping();
+                    }
+                    catch (const std::logic_error&)
+                    {
+                        rejected = true;
+                    }
+                    require(rejected && socket.is_open(), "second write disturbed a pending send");
+                    require(!(co_await socket.receive()), "close missing during duplex send");
+                    co_await std::move(writer);
+                }
+            );
+            done.finish();
+        };
+        const auto client = [&]() -> pace::task<void>
+        {
+            auto socket = co_await pace::tcp::connect(listener.local_endpoint());
+            co_await socket.write_all(pace::as_bytes(request));
+            std::string pending;
+            (void)co_await read_head(socket, pending);
+            auto first = co_await read_frame(socket, pending, false);
+            const std::string expected(chunk, 'x');
+            require(first.first == 1 && first.second == expected, "bad first fragment");
+            const auto controls = frame(1, "probe") + (interrupt ? frame(8, closing) : frame(9, "token"));
+            co_await socket.write_all(pace::as_bytes(controls));
+            std::size_t received = chunk;
+            bool pong = false;
+            for (;;)
+            {
+                const auto [type, payload] = co_await read_frame(socket, pending, false);
+                if (type == 0x88)
+                {
+                    require(
+                        payload == closing && (interrupt ? received < bytes : received == bytes),
+                        "wrong close boundary"
+                    );
+                    break;
+                }
+                if (type == 0x8a)
+                {
+                    require(!interrupt && !pong && payload == "token" && received < bytes, "pong was late or corrupt");
+                    pong = true;
+                    continue;
+                }
+                received += payload.size();
+                require(
+                    payload == expected && received <= bytes && type == (received == bytes ? 0x80u : 0u),
+                    "corrupt continuation"
+                );
+                if (received == bytes)
+                {
+                    require(pong, "expected a pong before final fragment");
+                    co_await socket.write_all(pace::as_bytes(frame(8, closing)));
+                }
+            }
+            socket.close();
+            done.finish();
+        };
+        io.spawn(server());
+        io.spawn(client());
+        io.run();
+        require(done.count == 2, "unfinished duplex control exchange");
+    }
+}
+
+TEST_CASE("send_close can run alongside a pending WebSocket receive")
+{
+    pace::io_context io;
+    pace::tcp::listener listener(io, {"127.0.0.1", 0});
+    completion done{io};
+    const auto server = [&]() -> pace::task<void>
+    {
+        ws::stream socket(co_await listener.accept(), ws::role::server);
+        co_await socket.accept();
+        co_await pace::with_task_group(
+            [&](pace::task_group& group) -> pace::task<void>
+            {
+                auto sender = group.spawn(socket.send_close(1000, "done"));
+                require(!(co_await socket.receive()), "pending receive missed the reply to send_close");
+                co_await std::move(sender);
+                require(socket.peer_close_reason() == "done", "close reason missing");
+            }
+        );
+        done.finish();
+    };
+    const auto client = [&]() -> pace::task<void>
+    {
+        ws::stream socket(co_await pace::tcp::connect(listener.local_endpoint()), ws::role::client);
+        co_await socket.handshake("localhost");
+        require(
+            !(co_await socket.receive()) && socket.peer_close_reason() == "done",
+            "peer did not receive send_close"
+        );
+        done.finish();
+    };
+    io.spawn(server());
+    io.spawn(client());
+    io.run();
+    require(done.count == 2, "duplex closing handshake incomplete");
+}
+
+TEST_CASE("pending receive cancels safely and conflicting reads are rejected")
+{
+    cancellation_and_overlap(false);
+    cancellation_and_overlap(true);
 }
 
 TEST_CASE("close deadline does not outlive its transport")
@@ -1371,6 +1964,8 @@ TEST_CASE("invalid frames fail with the expected close code")
         {"new data frame inside a fragmented message", frame(1, "start", false) + frame(1, "new")},
         {"fragmented ping", frame(9, "fragmented ping", false)},
         {"oversized control frame", frame(9, std::string(126, 'x'))},
+        {"incomplete four-byte text", frame(1, std::string(61, 'a') + "\xf0\x90\x80"), 1007},
+        {"split surrogate", frame(1, std::string(63, 'a') + "\xed", false) + frame(0, "\xa0\x80"), 1007},
         {"one-byte close payload", frame(8, "x")},
         {"forbidden close code 1005", frame(8, std::string("\x03\xED", 2))},
         {"overlong UTF-8", frame(1, std::string("\xC0\xAF", 2)), 1007},
@@ -1394,8 +1989,19 @@ TEST_CASE("invalid frames fail with the expected close code")
     {
         CAPTURE(test.name);
         bad_frame(test.wire, test.expected, test.bounds);
+        bad_frame(frame(1, "ok") + test.wire, test.expected, test.bounds, true);
     }
-    // Validation reads ASCII a word at a time; an invalid byte is found at any position in or after a word.
+    for (const std::size_t length : {4U, 5U, 6U, 7U, 16U, 32U, 33U})
+    {
+        CAPTURE(length);
+        for (const auto offset : {std::size_t{0}, length / 2, length - 1})
+        {
+            auto text = std::string(length, 'b');
+            text[offset] = '\x80';
+            bad_frame(frame(1, text), 1007);
+        }
+    }
+    // Verify invalid bytes on both sides of a word boundary.
     for (const std::size_t offset : {0U, 7U, 8U, 9U, 15U, 16U, 23U})
     {
         CAPTURE(offset);
@@ -1472,6 +2078,62 @@ pace::task<std::string> raw_reply(pace::tcp::endpoint endpoint, std::string wire
     co_return reply;
 }
 } // namespace
+
+TEST_CASE("HTTP Upgrade replays complete and partial WebSocket frames before reading the socket")
+{
+    pace::run(
+        []() -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            pace::http::router routes;
+            routes.get(
+                "/chat",
+                ws::accept_handler(
+                    [](ws::tunneled_stream& stream) -> pace::task<void>
+                    {
+                        std::array<ws::message, 8> batch;
+                        while (const auto count = co_await stream.receive_batch(batch))
+                        {
+                            co_await stream.send_batch(std::span(batch).first(count));
+                        }
+                    }
+                )
+            );
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(10s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(pace::http1::serve(listener, routes));
+                    auto socket = co_await pace::tcp::connect(listener.local_endpoint());
+                    std::string pending;
+                    const std::string payload(65536, '\x9e');
+                    const auto packet = frame(2, payload);
+                    // Finish the 64-bit length only after both early messages have been echoed.
+                    const auto wire =
+                        std::string(request) + frame(1, "early") + frame(1, "second") + packet.substr(0, 5);
+                    co_await socket.write_all(pace::as_bytes(wire));
+                    const auto head = co_await read_head(socket, pending);
+                    require(head.starts_with("HTTP/1.1 101"), "upgrade status");
+                    const auto expect = [&](unsigned opcode, std::string_view body) -> pace::task<void>
+                    {
+                        const auto received = co_await read_frame(socket, pending, false);
+                        require(received.first == opcode && received.second == body, "upgraded frame order or data");
+                    };
+                    co_await expect(0x81, "early");
+                    co_await expect(0x81, "second");
+                    const auto rest = packet.substr(5) + frame(9, "after") + frame(1, "last") + frame(8, "");
+                    co_await socket.write_all(pace::as_bytes(rest));
+                    co_await expect(0x82, payload);
+                    co_await expect(0x8a, "after");
+                    co_await expect(0x81, "last");
+                    co_await expect(0x88, "");
+                    socket.close();
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
 
 TEST_CASE("accept_handler serves the HTTP/1.1 Upgrade on a GET route of an HTTP/1 server")
 {
@@ -1662,6 +2324,8 @@ TEST_CASE("WebSocket extended CONNECT shares one HTTP/2 connection with ordinary
                             require(message && ws_text(*message) == payload, "WebSocket stream payload");
                             co_await stream.send_text(payload);
                         }
+                        co_await echo_batch(stream);
+                        co_await pace::test::push_while_reading(stream);
                         const auto end = co_await stream.receive();
                         require(!end, "server WebSocket close");
                     },
@@ -1696,6 +2360,8 @@ TEST_CASE("WebSocket extended CONNECT shares one HTTP/2 connection with ordinary
                                     const auto reply = co_await stream.receive();
                                     require(reply && ws_text(*reply) == payload, "WebSocket reply");
                                 }
+                                co_await check_batch(stream);
+                                co_await pace::test::acknowledge_push(stream);
                                 require(co_await stream.close_gracefully(1000, {}, 1s), "client WebSocket close");
                             },
                             {"other", "chat"}

@@ -132,10 +132,10 @@ inline constexpr bool stream_transport =
 
 /// An RFC 6455 WebSocket over an owned, connected `tcp::stream`, handshaken `tls::stream` or proxy stream, or over an
 /// HTTP/2 or HTTP/3 extended CONNECT stream or an HTTP/1.1 connection an HTTP server upgraded (`tunneled_stream`,
-/// which has no handshake() or accept(): the HTTP layer performs the opening handshake). Only one operation may be
-/// active at a time, sends and receive included; an overlap throws std::logic_error and leaves the active operation
-/// running. Every member runs on the transport's io_context. Move only while idle; a moved-from stream may be
-/// destroyed, assigned to, or asked is_open() and close().
+/// which relies on the HTTP layer for the opening handshake). One receive and one send may overlap on a duplex
+/// transport. The opening handshake and close_gracefully() require an idle stream. A conflicting operation throws
+/// std::logic_error and leaves the active one running. Use the transport's io_context and move only while idle.
+/// A moved-from stream may be destroyed, assigned to, or asked is_open() and close().
 template <class Transport>
 class basic_stream
 {
@@ -174,10 +174,19 @@ public:
     /// after a peer close (having sent the close reply and closed the transport). EOF without a close frame and any
     /// protocol violation throw websocket::protocol_error.
     task<std::optional<message>> receive();
+    /// Waits for one message as receive() does, then takes only complete, unfragmented data frames already
+    /// buffered. Stops before the next control frame. Returns the number of filled slots, or zero on peer close.
+    /// Only the returned prefix is replaced on success. Keep the nonempty destination alive and exclusively
+    /// available until completion. On failure discard its contents. An empty destination throws std::invalid_argument.
+    task<std::size_t> receive_batch(std::span<message> destination);
     /// Sends `value` in frames of `fragment_bytes` (0, or a value above max_frame_bytes, means max_frame_bytes).
     /// The data is owned across suspension. Throws std::invalid_argument for invalid UTF-8 text or a message over
     /// the limits, std::logic_error after close.
     task<void> send(message value, std::size_t fragment_bytes = 0);
+    /// Sends every message in order, keeping its frame boundaries. Adjacent small messages may share a write.
+    /// The limits and fragmentation rules of send() apply to each message. Keep the messages alive and unchanged
+    /// until completion. Validates the entire batch before writing. A transport failure can leave a prefix sent.
+    task<void> send_batch(std::span<const message> messages, std::size_t fragment_bytes = 0);
 
     /// Sends a text message; see send().
     task<void> send_text(std::string text, std::size_t fragment_bytes = 0)
@@ -205,7 +214,7 @@ public:
         return send_control(10, std::string(as_string_view(payload)));
     }
 
-    /// Starts the closing handshake; call receive() to process the peer's reply. The reason must be valid UTF-8 of
+    /// Starts the closing handshake. A pending or subsequent receive processes the reply. Use valid UTF-8 of
     /// at most 123 bytes. No data may be sent afterwards.
     task<void> send_close(std::uint16_t code = 1000, std::string reason = {});
     /// Sends close (unless already sent), discards incoming messages until the peer's close frame, then closes the

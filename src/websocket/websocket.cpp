@@ -20,6 +20,7 @@
 #include "runtime/reactor_signal.hpp"
 #include "runtime/resource_limits.hpp"
 #include "runtime/socket_io.hpp"
+#include "runtime/utf8.hpp"
 #include "websocket/buffer_access.hpp"
 #include "websocket/upgrade.hpp"
 
@@ -33,6 +34,7 @@
 #include <limits>
 #include <type_traits>
 #include <utility>
+#include <variant>
 
 #ifndef _WIN32
 #include <sys/socket.h>
@@ -86,7 +88,14 @@ char* append_payload(Container& data, const char* bytes, std::size_t ready, std:
     {
         data.reserve(std::max(start + total, 2 * data.capacity()));
     }
-    data.insert(data.end(), first, first + ready);
+    if constexpr (std::is_same_v<Container, std::string>)
+    {
+        data.append(first, ready);
+    }
+    else
+    {
+        data.insert(data.end(), first, first + ready);
+    }
     if (ready < total)
     {
         data.resize(start + total);
@@ -94,9 +103,9 @@ char* append_payload(Container& data, const char* bytes, std::size_t ready, std:
     return reinterpret_cast<char*>(data.data()) + start;
 }
 
-// Writes `size` bytes of `from`, XORed with the four-byte masking key (RFC 6455 section 5.3), to `to`, which may
-// equal `from` or lie before it: a payload is unmasked in place or while it moves to the front of its buffer. Each
-// step loads its bytes before it stores any, and stores only below the bytes later steps load.
+// XOR with the four-byte masking key (RFC 6455 section 5.3) into a separate slot or the same buffer.
+// If the ranges overlap, the destination must start at or before the source. Each step loads its
+// bytes before it stores any, so that later steps can still read the original payload.
 void mask_move(char* to, const char* from, std::size_t size, const char* key) noexcept
 {
     std::uint32_t quad;
@@ -147,6 +156,14 @@ void mask_move(char* to, const char* from, std::size_t size, const char* key) no
         word ^= mask8;
         std::memcpy(to + offset, &word, sizeof(word));
     }
+    if (size - offset >= sizeof(quad))
+    {
+        std::uint32_t word;
+        std::memcpy(&word, from + offset, sizeof(word));
+        word ^= quad;
+        std::memcpy(to + offset, &word, sizeof(word));
+        offset += sizeof(word);
+    }
     for (; offset < size; ++offset)
     {
         to[offset] = static_cast<char>(from[offset] ^ key[offset % 4]);
@@ -164,7 +181,7 @@ void apply_mask(char* bytes, std::size_t size, const char* key) noexcept
 // no_input. With a completion backend (io_uring) it awaits read_some itself.
 struct direct_read
 {
-    tcp::stream& socket;
+    tcp::stream* socket;
     // The reader's flag: whether its last read filled the buffer, so that the socket may hold more.
     bool& ready;
     std::span<std::byte> bytes;
@@ -174,11 +191,27 @@ struct direct_read
     std::optional<net::socket_wait> wait{};
     std::optional<task<std::size_t>::awaiter> child{};
 
+    template <class Source>
+    direct_read(Source& source, bool& may_read, std::span<std::byte> storage)
+        : socket(relay_access::forwarded_socket(source, true))
+        , ready(may_read)
+        , bytes(storage)
+    {
+        if (!socket)
+        {
+            child.emplace(source.read_some(bytes).release());
+        }
+    }
+
     bool await_ready()
     {
-        if (socket_completion_access::enabled(socket.context(), false))
+        if (child)
         {
-            child.emplace(socket.read_some(bytes).release());
+            return false;
+        }
+        if (socket_completion_access::enabled(socket->context(), false))
+        {
+            child.emplace(socket->read_some(bytes).release());
             return false;
         }
         return ready && receive_once();
@@ -191,7 +224,7 @@ struct direct_read
         {
             return child->await_suspend(waiting);
         }
-        wait.emplace(socket.context(), socket.native_handle(), false);
+        wait.emplace(socket->context(), socket->native_handle(), false);
         if (wait->await_ready() || !wait->await_suspend(waiting))
         {
             return waiting;
@@ -229,7 +262,7 @@ struct direct_read
         const auto capacity = static_cast<int>(std::min<std::size_t>(bytes.size(), INT_MAX));
         for (;;)
         {
-            if (auto state = net::socket_state(socket.context(), socket.native_handle()))
+            if (auto state = net::socket_state(socket->context(), socket->native_handle()))
             {
                 error = state;
                 failed = "TCP read_some";
@@ -237,7 +270,7 @@ struct direct_read
             }
             const auto received = profiling::measure(
                 profiling::stage::recv,
-                [&] { return ::recv(socket.native_handle(), bytes.data(), static_cast<std::size_t>(capacity), 0); }
+                [&] { return ::recv(socket->native_handle(), bytes.data(), static_cast<std::size_t>(capacity), 0); }
             );
             if (received >= 0)
             {
@@ -267,18 +300,39 @@ struct direct_read
 // transport writes the rest.
 struct direct_write
 {
-    tcp::stream& socket;
+    tcp::stream* socket;
     std::span<const std::byte> head;
     std::span<const std::byte> tail;
     std::optional<task<void>::awaiter> rest{};
 
+    template <class Sink>
+    direct_write(
+        Sink& sink,
+        tcp::stream* plain,
+        std::span<const std::byte> first,
+        std::span<const std::byte> second = {}
+    )
+        : socket(plain)
+        , head(first)
+        , tail(second)
+    {
+        if (!socket)
+        {
+            rest.emplace(sink.write_all(head).release());
+        }
+    }
+
     bool await_ready()
     {
-        if (!socket_completion_access::enabled(socket.context(), false) && send_once())
+        if (rest)
+        {
+            return false;
+        }
+        if (!socket_completion_access::enabled(socket->context(), false) && send_once())
         {
             return true;
         }
-        rest.emplace((tail.empty() ? socket.write_all(head) : tcp::gather_write::send(socket, head, tail)).release());
+        rest.emplace((tail.empty() ? socket->write_all(head) : tcp::gather_write::send(*socket, head, tail)).release());
         return false;
     }
 
@@ -301,7 +355,7 @@ struct direct_write
     // them. Advances past the bytes it took.
     bool send_once()
     {
-        if (auto error = net::socket_state(socket.context(), socket.native_handle()))
+        if (auto error = net::socket_state(socket->context(), socket->native_handle()))
         {
             throw std::system_error(error.code(), "TCP write_all");
         }
@@ -318,7 +372,7 @@ struct direct_write
                 {
                     if (tail.empty())
                     {
-                        return ::send(socket.native_handle(), head.data(), head.size(), flags);
+                        return ::send(socket->native_handle(), head.data(), head.size(), flags);
                     }
                     // Socket send APIs borrow read-only storage.
                     std::array<iovec, 2> vectors{
@@ -328,7 +382,7 @@ struct direct_write
                     msghdr message{};
                     message.msg_iov = vectors.data();
                     message.msg_iovlen = vectors.size();
-                    return ::sendmsg(socket.native_handle(), &message, flags);
+                    return ::sendmsg(socket->native_handle(), &message, flags);
                 }
             );
             if (sent > 0)
@@ -374,7 +428,7 @@ struct current_token
     template <class P>
     bool await_suspend(std::coroutine_handle<P> waiting) noexcept
     {
-        token = &waiting.promise().cancellation;
+        token = &waiting.promise().cancellation.get();
         return false;
     }
 
@@ -476,69 +530,6 @@ void validate_protocols(const std::vector<std::string>& protocols)
     }
 }
 
-bool valid_utf8(std::string_view value)
-{
-    for (std::size_t i = 0; i < value.size();)
-    {
-        // Eight ASCII bytes at a time need no decoding.
-        if (value.size() - i >= sizeof(std::uint64_t))
-        {
-            std::uint64_t word;
-            std::memcpy(&word, value.data() + i, sizeof(word));
-            if ((word & 0x8080808080808080ULL) == 0)
-            {
-                i += sizeof(word);
-                continue;
-            }
-        }
-        const auto first = static_cast<unsigned char>(value[i++]);
-        if (first < 0x80)
-        {
-            continue;
-        }
-        unsigned length;
-        std::uint32_t code;
-        if (first >= 0xc2 && first <= 0xdf)
-        {
-            length = 1;
-            code = first & 0x1f;
-        }
-        else if (first >= 0xe0 && first <= 0xef)
-        {
-            length = 2;
-            code = first & 0x0f;
-        }
-        else if (first >= 0xf0 && first <= 0xf4)
-        {
-            length = 3;
-            code = first & 0x07;
-        }
-        else
-        {
-            return false;
-        }
-        if (value.size() - i < length)
-        {
-            return false;
-        }
-        for (unsigned n = 0; n < length; ++n)
-        {
-            const auto next = static_cast<unsigned char>(value[i++]);
-            if ((next & 0xc0) != 0x80)
-            {
-                return false;
-            }
-            code = (code << 6) | (next & 0x3f);
-        }
-        if ((length == 1 && code < 0x80) || (length == 2 && code < 0x800) || (length == 3 && code < 0x10000)
-            || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff))
-        {
-            return false;
-        }
-    }
-    return true;
-}
-
 bool valid_close_code(std::uint16_t code)
 {
     return (code >= 3000 && code <= 4999)
@@ -547,7 +538,7 @@ bool valid_close_code(std::uint16_t code)
 
 std::string close_payload(std::uint16_t code, std::string_view reason)
 {
-    if (!valid_close_code(code) || reason.size() > 123 || !valid_utf8(reason))
+    if (!valid_close_code(code) || reason.size() > 123 || !pace::detail::valid_utf8(reason))
     {
         throw std::invalid_argument("invalid WebSocket close code/reason");
     }
@@ -641,6 +632,19 @@ public:
 // connection that the server switched with a 101 response (an http::tunnel).
 class tunnel_transport
 {
+    // Only extended CONNECT needs a separate cancellation source. A switched
+    // HTTP/1 connection already inherits its caller's token and owns the socket.
+    struct extended
+    {
+        http::body_reader* reader;
+        std::function<task<void>(std::string_view)> write;
+        std::function<void()> finish;
+        bool* aborted;
+        cancellation_source stop;
+        std::string pending{};
+        std::size_t offset = 0;
+    };
+
 public:
     tunnel_transport(
         http::body_reader& reader,
@@ -651,23 +655,19 @@ public:
         cancellation_token parent
     )
         : io_(&this_context())
-        , reader_(&reader)
-        , write_(std::move(write))
-        , finish_(std::move(finish))
-        , aborted_(&aborted)
+        , channel_(
+              extended{&reader, std::move(write), std::move(finish), &aborted, cancellation_source(parent.expires())}
+          )
         , protocol_(std::move(subprotocol))
-        , stop_(parent.expires())
     {
-        stop_.link(std::move(parent));
+        std::get<extended>(channel_).stop.link(std::move(parent));
     }
 
-    tunnel_transport(http::tunnel upgraded, std::string subprotocol, cancellation_token parent)
+    tunnel_transport(http::tunnel upgraded, std::string subprotocol)
         : io_(&upgraded.context())
-        , raw_(std::move(upgraded))
+        , channel_(std::move(upgraded))
         , protocol_(std::move(subprotocol))
-        , stop_(parent.expires())
     {
-        stop_.link(std::move(parent));
     }
 
     io_context& context() const noexcept
@@ -680,27 +680,26 @@ public:
         return !closed_;
     }
 
-    const std::string& protocol() const noexcept
+    std::string take_protocol() noexcept
     {
-        return protocol_;
+        return std::move(protocol_);
     }
 
     void close() noexcept
     {
         if (!std::exchange(closed_, true))
         {
-            if (aborted_)
+            if (auto* raw = std::get_if<http::tunnel>(&channel_))
             {
-                *aborted_ = !orderly_;
+                raw->close();
+                return;
             }
-            stop_.request_cancellation();
-            if (raw_)
+            auto& stream = std::get<extended>(channel_);
+            *stream.aborted = !orderly_;
+            stream.stop.request_cancellation();
+            if (stream.finish)
             {
-                raw_->close();
-            }
-            if (finish_)
-            {
-                finish_();
+                stream.finish();
             }
         }
     }
@@ -708,7 +707,7 @@ public:
     task<void> close_gracefully()
     {
         orderly_ = true;
-        if (raw_ && !closed_)
+        if (auto* raw = std::get_if<http::tunnel>(&channel_); raw && !closed_)
         {
             // The server closes the TCP connection after the closing handshake (RFC 6455 section 7.1.1). As
             // tcp::stream::close_gracefully does, it sends its FIN and discards input until the client's, for at most
@@ -716,7 +715,7 @@ public:
             // reads. One deadline bounds both: a TLS close_notify can block, and a client may never send its FIN.
             try
             {
-                co_await with_deadline(deadline::after(close_linger), linger(*raw_));
+                co_await with_deadline(deadline::after(close_linger), linger(*raw));
             }
             catch (const std::exception&) // NOLINT(bugprone-empty-catch): the connection closes below in any case
             {
@@ -726,42 +725,54 @@ public:
     }
 
     // The I/O of a switched HTTP/1.1 connection inherits the caller's cancellation and deadline, and close() closes
-    // the connection under it. An extended CONNECT stream's I/O is also cancelled by close(), through stop_.
+    // the connection under it. An extended CONNECT stream's I/O is also cancelled by close(), through its own source.
     task<std::size_t> read_some(std::span<std::byte> bytes)
     {
-        if (raw_)
+        if (auto* raw = std::get_if<http::tunnel>(&channel_))
         {
-            return raw_->read_some(bytes);
+            return raw->read_some(bytes);
         }
-        return read_stream(bytes);
+        return read_stream(std::get<extended>(channel_), bytes);
     }
 
     task<void> write_all(std::span<const std::byte> bytes)
     {
-        if (raw_)
+        if (auto* raw = std::get_if<http::tunnel>(&channel_))
         {
-            return raw_->write_all(bytes);
+            return raw->write_all(bytes);
         }
+        auto& stream = std::get<extended>(channel_);
         return with_cancellation(
-            stop_.token(),
-            write_(std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()))
+            stream.stop.token(),
+            stream.write(std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()))
         );
     }
 
 private:
+    friend struct pace::relay_access;
+    using relay_socket_opt_in = relay_access::socket_opt_in;
+
+    // Only a plain HTTP/1 Upgrade exposes a socket. Check on every read:
+    // bytes already received with the handshake have to be replayed first.
+    tcp::stream* relay_socket(bool reading) noexcept
+    {
+        auto* raw = std::get_if<http::tunnel>(&channel_);
+        return raw && !closed_ ? relay_access::forwarded_socket(*raw, reading) : nullptr;
+    }
+
     static constexpr std::chrono::milliseconds close_linger{100};
     static constexpr std::size_t close_discard_limit = std::size_t{64} * 1024;
 
-    task<std::size_t> read_stream(std::span<std::byte> bytes)
+    static task<std::size_t> read_stream(extended& stream, std::span<std::byte> bytes)
     {
-        if (offset_ == pending_.size())
+        if (stream.offset == stream.pending.size())
         {
-            pending_ = co_await with_cancellation(stop_.token(), reader_->read());
-            offset_ = 0;
+            stream.pending = co_await with_cancellation(stream.stop.token(), stream.reader->read());
+            stream.offset = 0;
         }
-        const auto count = std::min(bytes.size(), pending_.size() - offset_);
-        std::copy_n(as_bytes(std::string_view(pending_)).data() + offset_, count, bytes.data());
-        offset_ += count;
+        const auto count = std::min(bytes.size(), stream.pending.size() - stream.offset);
+        std::copy_n(as_bytes(std::string_view(stream.pending)).data() + stream.offset, count, bytes.data());
+        stream.offset += count;
         co_return count;
     }
 
@@ -782,15 +793,8 @@ private:
     }
 
     io_context* io_;
-    http::body_reader* reader_ = nullptr;
-    std::function<task<void>(std::string_view)> write_;
-    std::function<void()> finish_;
-    bool* aborted_ = nullptr;
-    std::optional<http::tunnel> raw_;
+    std::variant<http::tunnel, extended> channel_;
     std::string protocol_;
-    cancellation_source stop_;
-    std::string pending_;
-    std::size_t offset_ = 0;
     bool closed_ = false, orderly_ = false;
 };
 
@@ -825,12 +829,36 @@ struct basic_stream<Transport>::implementation
     std::string spare_text;
     std::vector<std::byte> spare_binary;
     std::optional<std::uint16_t> close_code;
-    bool busy = false, upgraded = false, close_sent = false, close_received = false;
+
+    enum direction : unsigned
+    {
+        reading = 1,
+        writing = 2,
+        exclusive = 4
+    };
+
+    // A full read followed by an immediate write need not suspend on a
+    // readiness backend. Bound such runs across public calls and in both
+    // directions so a busy peer cannot starve accepts, timers or other streams.
+    static constexpr std::size_t turn_bytes = std::size_t{32} * 1024;
+    std::size_t remaining = turn_bytes;
+
+    void account_traffic(std::size_t bytes) noexcept
+    {
+        // Charge a minimum even for empty frames.
+        remaining -= std::min(remaining, std::max<std::size_t>(bytes, 16));
+    }
+
+    unsigned busy = 0;
+    bool upgraded = false, close_sent = false, close_received = false;
+    bool replying = false, writer_paused = false;
+    pace::detail::reactor_signal writable;
 
     implementation(Transport socket, role value, limits maximum)
         : transport(std::move(socket))
         , mode(value)
         , bounds(maximum)
+        , writable(transport.context())
     {
         if ((mode != role::client && mode != role::server) || bounds.max_header_bytes < 64
             || bounds.max_header_bytes > std::size_t{1024} * 1024 || bounds.max_frame_bytes == 0
@@ -847,7 +875,7 @@ struct basic_stream<Transport>::implementation
         if constexpr (std::is_same_v<Transport, tunnel_transport>)
         {
             upgraded = true;
-            protocol = transport.protocol();
+            protocol = transport.take_protocol();
         }
     }
 
@@ -897,15 +925,27 @@ struct basic_stream<Transport>::implementation
     struct operation
     {
         implementation& state;
+        direction side;
 
-        explicit operation(implementation& value)
+        explicit operation(implementation& value, direction requested = exclusive)
             : state(value)
+            , side(requested)
         {
-            if (state.busy)
+            if (state.busy != 0)
             {
-                throw std::logic_error("WebSocket allows only one active operation");
+                if (side == exclusive || (state.busy & (exclusive | side)))
+                {
+                    throw std::logic_error("another WebSocket operation is pending in this direction");
+                }
+                if constexpr (requires { state.transport.supports_concurrent_io(); })
+                {
+                    if (!state.transport.supports_concurrent_io())
+                    {
+                        throw std::logic_error("WebSocket transport requires exclusive access");
+                    }
+                }
             }
-            state.busy = true;
+            state.busy |= side;
         }
 
         operation(const operation&) = delete;
@@ -913,9 +953,70 @@ struct basic_stream<Transport>::implementation
 
         ~operation()
         {
-            state.busy = false;
+            state.busy &= ~static_cast<unsigned>(side);
+            if (side == writing && state.replying)
+            {
+                state.writable.notify();
+            }
         }
     };
+
+    // Only a reader answering a control frame can contend with the application
+    // writer. The writer lends the encoder at a frame (or bounded batch) boundary.
+    // No queue, extra task or notification is needed for uncontended data.
+    task<void> yield_to_reply()
+    {
+        net::pending_operation paused(writer_paused, "WebSocket writer already paused");
+        writable.notify();
+        while (replying)
+        {
+            check();
+            co_await writable.wait();
+        }
+        if (!close_received)
+        {
+            check();
+        }
+    }
+
+    task<void> reply(unsigned opcode, std::string_view data)
+    {
+        // Release the writer even when a cancelled or failed control write unwinds.
+        struct resume_writer
+        {
+            implementation& state;
+
+            explicit resume_writer(implementation& value) noexcept
+                : state(value)
+            {
+            }
+
+            resume_writer(const resume_writer&) = delete;
+            resume_writer& operator=(const resume_writer&) = delete;
+
+            ~resume_writer()
+            {
+                if (state.writer_paused)
+                {
+                    state.writable.notify();
+                }
+            }
+        } resume{*this};
+
+        net::pending_operation pending_reply(replying, "another WebSocket reply is pending");
+        while ((busy & writing) && !writer_paused)
+        {
+            check();
+            co_await writable.wait();
+        }
+        check();
+        if (opcode != 8 || !close_sent)
+        {
+            co_await frame(opcode, data);
+            close_sent |= opcode == 8;
+            finish_write();
+        }
+    }
 
     std::size_t buffered() const noexcept
     {
@@ -1027,15 +1128,30 @@ struct basic_stream<Transport>::implementation
     auto frame(unsigned opcode, std::string_view data, bool final = true)
     {
 #ifndef _WIN32
-        if constexpr (std::is_same_v<Transport, tcp::stream>)
+        if constexpr (std::is_same_v<Transport, tcp::stream> || std::is_same_v<Transport, tunnel_transport>)
         {
-            const auto bytes = encode_frame(opcode, data, final, true);
-            return direct_write{transport, bytes.head, bytes.tail};
+            auto* plain = relay_access::forwarded_socket(transport, false);
+            const auto bytes = encode_frame(opcode, data, final, plain != nullptr);
+            return direct_write{transport, plain, bytes.head, bytes.tail};
         }
         else
 #endif
         {
             return write_frame(transport, opcode, data, final);
+        }
+    }
+
+    auto write_batch(std::span<const std::byte> bytes)
+    {
+#ifndef _WIN32
+        if constexpr (std::is_same_v<Transport, tcp::stream> || std::is_same_v<Transport, tunnel_transport>)
+        {
+            return direct_write{transport, relay_access::forwarded_socket(transport, false), bytes};
+        }
+        else
+#endif
+        {
+            return transport.write_all(bytes);
         }
     }
 
@@ -1069,14 +1185,20 @@ struct basic_stream<Transport>::implementation
         }
     }
 
-    // Encodes one frame. The header (and, unless the payload is gathered from `data`, the payload) lives in this
-    // object until the next frame: one frame is written at a time. `gather` allows an unmasked payload of at least
-    // gather_payload bytes to stay in `data`.
-    encoded encode_frame(unsigned opcode, std::string_view data, bool final, [[maybe_unused]] bool gather)
+    void reserve_output(std::size_t size)
     {
-        if (trim_buffers && !bound_buffers && output_capacity > initial_input && opcode < 8)
+        if (output_capacity < size)
         {
-            if (data.size() > initial_input - largest_frame_header)
+            output = std::make_unique_for_overwrite<char[]>(size);
+            output_capacity = size;
+        }
+    }
+
+    void account_write(std::size_t bytes)
+    {
+        if (trim_buffers && !bound_buffers && output_capacity > initial_input)
+        {
+            if (bytes > initial_input - largest_frame_header)
             {
                 small_writes = 0;
             }
@@ -1084,6 +1206,22 @@ struct basic_stream<Transport>::implementation
             {
                 reset_output();
             }
+        }
+    }
+
+    // A single frame can gather its unmasked payload from the caller. A batch reserves room up front for
+    // each payload and a full header, and encodes directly at the next free position in output.
+    encoded encode_frame(
+        unsigned opcode,
+        std::string_view data,
+        bool final,
+        [[maybe_unused]] bool gather,
+        char* destination = nullptr
+    )
+    {
+        if (!destination && opcode < 8)
+        {
+            account_write(data.size());
         }
         auto& header = frame_header;
         std::size_t header_size = 2;
@@ -1121,23 +1259,31 @@ struct basic_stream<Transport>::implementation
             std::copy_n(key.data(), key.size(), header.data() + header_size);
             header_size += key.size();
         }
-        // The whole header array is copied, a fixed size the compiler inlines; the payload overwrites its tail.
+        // Copy the two-byte form directly. A longer header uses a fixed-size
+        // copy whose unused tail is overwritten by the payload.
         const auto size = header_size + data.size();
-        if (output_capacity < std::max(size, header.size()))
+        if (!destination)
         {
-            output = std::make_unique_for_overwrite<char[]>(std::max(size, header.size()));
-            output_capacity = std::max(size, header.size());
+            reserve_output(std::max(size, header.size()));
+            destination = output.get();
         }
-        std::memcpy(output.get(), header.data(), header.size());
-        if (!data.empty())
+        if (header_size == 2)
         {
-            std::memcpy(output.get() + header_size, data.data(), data.size());
+            std::memcpy(destination, header.data(), 2);
+        }
+        else
+        {
+            std::memcpy(destination, header.data(), header.size());
         }
         if (mask)
         {
-            apply_mask(output.get() + header_size, data.size(), reinterpret_cast<const char*>(key.data()));
+            mask_move(destination + header_size, data.data(), data.size(), reinterpret_cast<const char*>(key.data()));
         }
-        return {as_bytes(std::span<const char>(output.get(), size)), {}};
+        else if (!data.empty())
+        {
+            std::memcpy(destination + header_size, data.data(), data.size());
+        }
+        return {as_bytes(std::span<const char>(destination, size)), {}};
     }
 
     // Encodes one frame and returns the transport's write. Not a coroutine: the frame's bytes live in this
@@ -1157,6 +1303,194 @@ struct basic_stream<Transport>::implementation
         }
 #endif
         return sink.write_all(encode_frame(opcode, data, final, false).head);
+    }
+
+    // Reserve at most the profile's initial window. Account for the full header copy of each
+    // frame, even for zero-length messages. A lone or fragmented message uses frame() as usual.
+    std::span<const std::byte> encode_batch(std::span<const message>& messages, std::size_t chunk)
+    {
+        std::size_t space = initial_input;
+        std::size_t count = 0;
+        for (const auto& value : messages)
+        {
+            const auto size = payload_view(value).size();
+            if (size > chunk || space < largest_frame_header || size > space - largest_frame_header)
+            {
+                break;
+            }
+            space -= largest_frame_header + size;
+            ++count;
+        }
+        if (count < 2)
+        {
+            return {};
+        }
+        const auto bound = initial_input - space;
+        account_write(bound - largest_frame_header);
+        reserve_output(bound);
+        std::size_t used = 0;
+        for (const auto& value : messages.first(count))
+        {
+            const auto opcode = value.type() == message_type::text ? 1U : 2U;
+            used += encode_frame(opcode, payload_view(value), true, false, output.get() + used).head.size();
+        }
+        messages = messages.subspan(count);
+        return as_bytes(std::span<const char>(output.get(), used));
+    }
+
+    std::size_t validate_message(const message& value, std::size_t chunk) const
+    {
+        const auto data = payload_view(value);
+        if (data.size() > bounds.max_message_bytes
+            || (value.type() == message_type::text && !pace::detail::valid_utf8(data)))
+        {
+            throw std::invalid_argument("invalid or oversized outgoing WebSocket message");
+        }
+        if (data.size() > chunk && (data.size() - 1) / chunk + 1 > bounds.max_fragments)
+        {
+            throw std::invalid_argument("outgoing WebSocket fragment limit exceeded");
+        }
+        // Only text scans the entire payload. Charge binary messages by count.
+        return value.type() == message_type::text ? data.size() : 0;
+    }
+
+    // Single sends own and recycle the message. A batch borrows the caller's slots until the last write.
+    template <class Values>
+    task<void> send(Values values, std::size_t fragment_bytes)
+    {
+        operation active(*this, writing);
+        std::span<const message> messages;
+        if (close_received)
+        {
+            throw std::logic_error("cannot send WebSocket data after close");
+        }
+        try
+        {
+            check();
+            if (close_sent)
+            {
+                throw std::logic_error("cannot send WebSocket data after close");
+            }
+            constexpr bool single = std::is_same_v<Values, message>;
+            if constexpr (single)
+            {
+                messages = std::span(&values, 1);
+            }
+            else
+            {
+                messages = values;
+            }
+            const auto chunk =
+                fragment_bytes ? std::min(fragment_bytes, bounds.max_frame_bytes) : bounds.max_frame_bytes;
+            const auto& cancellation = co_await current_token{};
+            if constexpr (single)
+            {
+                cancellation.throw_if_cancelled();
+                validate_message(values, chunk);
+            }
+            else
+            {
+                // A caller can supply an arbitrarily long span. Bound validation work
+                // separately so an invalid suffix still prevents every data write.
+                std::size_t validation = turn_bytes;
+                for (const auto& value : messages)
+                {
+                    if (!validation)
+                    {
+                        validation = remaining = turn_bytes;
+                        co_await transport.context().yield();
+                        check();
+                        if (replying)
+                        {
+                            co_await yield_to_reply();
+                        }
+                        if (close_received)
+                        {
+                            break;
+                        }
+                    }
+                    cancellation.throw_if_cancelled();
+                    const auto scanned = validate_message(value, chunk);
+                    validation -= std::min(validation, std::max<std::size_t>(scanned, 16));
+                }
+            }
+            while (!messages.empty())
+            {
+                if (!remaining)
+                {
+                    remaining = turn_bytes;
+                    co_await transport.context().yield();
+                    check();
+                }
+                if (replying)
+                {
+                    co_await yield_to_reply();
+                }
+                if (close_received)
+                {
+                    break;
+                }
+                if constexpr (!single)
+                {
+                    if (messages.size() > 1)
+                    {
+                        cancellation.throw_if_cancelled();
+                        if (const auto bytes = encode_batch(messages, chunk); !bytes.empty())
+                        {
+                            co_await write_batch(bytes);
+                            account_traffic(bytes.size());
+                            continue;
+                        }
+                    }
+                }
+                const auto& value = messages.front();
+                const auto data = payload_view(value);
+                auto opcode = value.type() == message_type::text ? 1U : 2U;
+                std::size_t offset = 0;
+                do
+                {
+                    const auto count = std::min(chunk, data.size() - offset);
+                    cancellation.throw_if_cancelled();
+                    co_await frame(opcode, data.substr(offset, count), offset + count == data.size());
+                    opcode = 0;
+                    offset += count;
+                    account_traffic(count);
+                    if (offset < data.size() && !remaining)
+                    {
+                        remaining = turn_bytes;
+                        co_await transport.context().yield();
+                        check();
+                    }
+                    if (offset < data.size() && replying)
+                    {
+                        co_await yield_to_reply();
+                    }
+                    if (offset < data.size() && close_received)
+                    {
+                        break;
+                    }
+                } while (offset < data.size());
+                if (offset < data.size())
+                {
+                    break;
+                }
+                messages = messages.subspan(1);
+            }
+            finish_write();
+            if constexpr (single)
+            {
+                recycle(values);
+            }
+        }
+        catch (...)
+        {
+            transport.close();
+            throw;
+        }
+        if (!messages.empty())
+        {
+            throw std::system_error(std::make_error_code(std::errc::broken_pipe));
+        }
     }
 
     // The parse state of one message across its frames.
@@ -1183,7 +1517,9 @@ struct basic_stream<Transport>::implementation
     // checks have reached are not all buffered, returns false with `need` set to their count; the caller reads and
     // calls again, and the checks so far run again on the same bytes. A violation is thrown as soon as the bytes
     // that show it are buffered. On success consumes the header and returns true.
-    bool parse_frame(const assembly& state, frame_info& frame, std::size_t& need)
+    // After the first message of a batch, leave anything requiring a read, reassembly or a control response
+    // untouched for the next receive. This mode never consumes just a header.
+    bool parse_frame(const assembly& state, frame_info& frame, std::size_t& need, bool complete_data_only = false)
     {
         if (buffered() < 2)
         {
@@ -1197,6 +1533,10 @@ struct basic_stream<Transport>::implementation
         const bool final = (first & 0x80) != 0;
         const bool masked = (second & 0x80) != 0;
         const bool control = (opcode & 8) != 0;
+        if (complete_data_only && (!final || control))
+        {
+            return false;
+        }
         if (control && state.controls >= bounds.max_control_frames)
         {
             invalid("WebSocket control frame limit exceeded", 1008);
@@ -1267,6 +1607,10 @@ struct basic_stream<Transport>::implementation
             std::memcpy(frame.key.data(), bytes + header, frame.key.size());
             header += frame.key.size();
         }
+        if (complete_data_only && length > buffered() - header)
+        {
+            return false;
+        }
         frame.opcode = opcode;
         frame.final = final;
         frame.masked = masked;
@@ -1274,6 +1618,20 @@ struct basic_stream<Transport>::implementation
         frame.size = static_cast<std::size_t>(length);
         input_begin += header;
         return true;
+    }
+
+    // An unfragmented, completely buffered frame can be unmasked as it
+    // moves into a retained slot. No payload bytes need a second pass.
+    template <class Container>
+    char* unmask_slot(Container& data, frame_info& frame, std::size_t& ready)
+    {
+        data.resize(frame.size);
+        auto* target = reinterpret_cast<char*>(data.data());
+        mask_move(target, input_data() + input_begin, frame.size, frame.key.data());
+        input_begin += frame.size;
+        ready = frame.size;
+        frame.masked = false;
+        return target;
     }
 
     // Starts the payload of the parsed `frame`: counts the frame, applies the read-ahead's shrink policy, and
@@ -1284,6 +1642,7 @@ struct basic_stream<Transport>::implementation
         assembly& state,
         frame_info& frame,
         message& result,
+        bool reuse_slot,
         std::string& control_data,
         std::size_t& ready
     )
@@ -1319,24 +1678,55 @@ struct basic_stream<Transport>::implementation
             // and only when a spare can replace the buffer without allocating.
             const bool adoptable =
                 frame.opcode == 2 && frame.final && size >= adopt_payload && size >= input.size() / 2;
-            if (adoptable && buffered() >= size && spare_binary.capacity() >= input.size())
+            if (adoptable && buffered() >= size)
             {
-                ready = size;
-                return adopt_input(frame, result);
+                if (reuse_slot)
+                {
+                    recycle(result);
+                }
+                if (spare_binary.capacity() >= input.size())
+                {
+                    ready = size;
+                    return adopt_input(frame, result);
+                }
+                reuse_slot = false;
             }
+            // A caller-provided batch slot can receive the next frame in place.
+            // Keep the same retention limit as the single-message spare.
+            const auto limit = std::min(input_wanted, largest_input);
             if (frame.opcode == 1)
             {
-                result.payload.template emplace<std::string>(std::exchange(spare_text, {}));
+                auto* text = std::get_if<std::string>(&result.payload);
+                if (reuse_slot && text && text->capacity() <= limit)
+                {
+                    if (frame.masked && size <= buffered())
+                    {
+                        return unmask_slot(*text, frame, ready);
+                    }
+                    text->clear();
+                }
+                else
+                {
+                    result.payload.template emplace<std::string>(std::exchange(spare_text, {}));
+                }
             }
             else if (frame.opcode == 2)
             {
-                auto& data = result.payload.template emplace<std::vector<std::byte>>(std::exchange(spare_binary, {}));
-                data.clear();
+                auto* data = std::get_if<std::vector<std::byte>>(&result.payload);
+                if (!reuse_slot || !data || data->capacity() > limit)
+                {
+                    data = &result.payload.template emplace<std::vector<std::byte>>(std::exchange(spare_binary, {}));
+                }
+                else if (frame.masked && size <= buffered())
+                {
+                    return unmask_slot(*data, frame, ready);
+                }
+                data->clear();
                 // A message that could have been adopted gets the read-ahead's capacity, so that once sent it can
                 // replace the read-ahead.
                 if (adoptable)
                 {
-                    data.reserve(input.size());
+                    data->reserve(input.size());
                 }
             }
         }
@@ -1394,7 +1784,10 @@ struct basic_stream<Transport>::implementation
     auto read_input(Wire& wire, std::span<std::byte> bytes)
     {
 #ifndef _WIN32
-        if constexpr (std::is_same_v<Wire, implementation> && std::is_same_v<Transport, tcp::stream>)
+        if constexpr (
+            std::is_same_v<Wire, implementation>
+            && (std::is_same_v<Transport, tcp::stream> || std::is_same_v<Transport, tunnel_transport>)
+        )
         {
             return direct_read{transport, input_ready, bytes};
         }
@@ -1406,34 +1799,62 @@ struct basic_stream<Transport>::implementation
     }
 
     // The whole receive path in one coroutine frame; header checks and payload bookkeeping run in plain functions.
-    // `exclusive` makes it the stream's one active operation. With `report`, a protocol violation is answered with
+    // `claim_reader` takes the read direction. With `report`, a protocol violation is answered with
     // its close frame (best effort) and every failure closes the transport; without it, failures propagate
     // untouched.
-    template <class Wire>
-    task<std::optional<message>> receive(Wire& wire, bool exclusive = false, bool report = true)
+    template <bool batch>
+    using receive_result = std::conditional_t<batch, std::size_t, std::optional<message>>;
+
+    template <bool batch = false, class Wire>
+    task<receive_result<batch>> receive(
+        Wire& wire,
+        bool claim_reader = false,
+        bool report = true,
+        std::span<message> destination = {}
+    )
     {
         std::optional<operation> active;
-        if (exclusive)
+        if (claim_reader)
         {
-            active.emplace(*this);
+            active.emplace(*this, reading);
+        }
+        if constexpr (batch)
+        {
+            if (destination.empty())
+            {
+                throw std::invalid_argument("empty WebSocket receive batch");
+            }
         }
         if (close_received)
         {
-            co_return std::nullopt;
+            co_return receive_result<batch>{};
         }
         std::exception_ptr failure;
         std::uint16_t code = 0;
         const auto& cancellation = co_await current_token{};
         try
         {
-            message result;
+            message assembled;
             assembly state;
+            std::size_t filled = 0;
             for (;;)
             {
+                if (!remaining)
+                {
+                    remaining = turn_bytes;
+                    co_await transport.context().yield();
+                }
                 check();
                 frame_info frame;
-                for (std::size_t need = 2; !parse_frame(state, frame, need);)
+                for (std::size_t need = 2; !parse_frame(state, frame, need, batch && filled != 0);)
                 {
+                    if constexpr (batch)
+                    {
+                        if (filled != 0)
+                        {
+                            co_return filled;
+                        }
+                    }
                     while (buffered() < need)
                     {
                         cancellation.throw_if_cancelled();
@@ -1441,9 +1862,13 @@ struct basic_stream<Transport>::implementation
                     }
                 }
                 const auto size = frame.size;
+                // A peer may close in the middle of a fragmented message. Only
+                // touch a slot when its complete message will be returned.
+                const bool direct_slot = batch && frame.final && !frame.control && !state.fragmented;
+                auto& result = direct_slot ? destination[filled] : assembled;
                 std::string control_data;
                 std::size_t ready = 0;
-                auto* const payload = start_payload(state, frame, result, control_data, ready);
+                auto* const payload = start_payload(state, frame, result, direct_slot, control_data, ready);
                 if (ready < size)
                 {
                     // Size the read-ahead for a whole frame like this one, when the bound allows it.
@@ -1488,6 +1913,7 @@ struct basic_stream<Transport>::implementation
                 {
                     apply_mask(payload, size, frame.key.data());
                 }
+                account_traffic(size);
                 state.total += frame.control ? 0 : size;
                 const std::string_view data(control_data);
                 if (frame.opcode == 8)
@@ -1505,7 +1931,7 @@ struct basic_stream<Transport>::implementation
                         {
                             invalid("invalid WebSocket peer close code");
                         }
-                        if (!valid_utf8(data.substr(2)))
+                        if (!pace::detail::valid_utf8(data.substr(2)))
                         {
                             invalid("invalid UTF-8 close reason", 1007);
                         }
@@ -1515,15 +1941,15 @@ struct basic_stream<Transport>::implementation
                     close_received = true;
                     if (!close_sent)
                     {
-                        co_await wire.frame(8, data);
+                        co_await wire.reply(8, data);
                         close_sent = true;
                     }
                     co_await wire.finish_close();
-                    co_return std::nullopt;
+                    co_return receive_result<batch>{};
                 }
                 if (frame.opcode == 9)
                 {
-                    co_await wire.frame(10, data);
+                    co_await wire.reply(10, data);
                     continue;
                 }
                 if (frame.opcode == 10)
@@ -1533,7 +1959,7 @@ struct basic_stream<Transport>::implementation
                 if (frame.final)
                 {
                     const auto* text = std::get_if<std::string>(&result.payload);
-                    if (text && !valid_utf8(*text))
+                    if (text && !pace::detail::valid_utf8(*text))
                     {
                         invalid("invalid WebSocket text UTF-8", 1007);
                     }
@@ -1544,7 +1970,24 @@ struct basic_stream<Transport>::implementation
                         std::vector<std::byte>().swap(input);
                         input_begin = input_end = 0;
                     }
-                    co_return result;
+                    if constexpr (batch)
+                    {
+                        if (!direct_slot)
+                        {
+                            destination[filled] = std::exchange(assembled, {});
+                        }
+                        ++filled;
+                        if (filled == destination.size() || !buffered() || !remaining)
+                        {
+                            co_return filled;
+                        }
+                        state = {};
+                        continue;
+                    }
+                    else
+                    {
+                        co_return assembled;
+                    }
                 }
                 state.fragmented = true;
             }
@@ -1571,7 +2014,7 @@ struct basic_stream<Transport>::implementation
             try
             {
                 const auto payload = close_payload(code, {});
-                co_await wire.frame(8, payload);
+                co_await wire.reply(8, payload);
                 close_sent = true;
             }
             catch (...) // NOLINT(bugprone-empty-catch): best-effort close frame; the protocol error is rethrown
@@ -1863,53 +2306,33 @@ task<std::optional<message>> basic_stream<T>::receive()
 }
 
 template <class T>
+task<std::size_t> basic_stream<T>::receive_batch(std::span<message> destination)
+{
+    if (!impl_)
+    {
+        throw std::logic_error("moved-from WebSocket stream");
+    }
+    return impl_->template receive<true>(*impl_, true, true, destination);
+}
+
+template <class T>
 task<void> basic_stream<T>::send(message value, std::size_t fragment_bytes)
 {
     if (!impl_)
     {
         throw std::logic_error("moved-from WebSocket stream");
     }
-    auto& p = *impl_;
-    typename implementation::operation operation(p);
-    try
+    return impl_->send(std::move(value), fragment_bytes);
+}
+
+template <class T>
+task<void> basic_stream<T>::send_batch(std::span<const message> messages, std::size_t fragment_bytes)
+{
+    if (!impl_)
     {
-        p.check();
-        if (p.close_sent)
-        {
-            throw std::logic_error("cannot send WebSocket data after close");
-        }
-        const bool text = value.type() == message_type::text;
-        const auto data = text ? std::string_view(std::get<std::string>(value.payload))
-                               : as_string_view(std::get<std::vector<std::byte>>(value.payload));
-        if (data.size() > p.bounds.max_message_bytes || (text && !valid_utf8(data)))
-        {
-            throw std::invalid_argument("invalid or oversized outgoing WebSocket message");
-        }
-        const auto chunk =
-            fragment_bytes ? std::min(fragment_bytes, p.bounds.max_frame_bytes) : p.bounds.max_frame_bytes;
-        // One frame always fits max_fragments (nonzero), so only a fragmented message needs the division.
-        if (data.size() > chunk && (data.size() - 1) / chunk + 1 > p.bounds.max_fragments)
-        {
-            throw std::invalid_argument("outgoing WebSocket fragment limit exceeded");
-        }
-        const auto& cancellation = co_await current_token{};
-        std::size_t offset = 0;
-        do
-        {
-            const auto count = std::min(chunk, data.size() - offset);
-            cancellation.throw_if_cancelled();
-            co_await p
-                .frame(offset == 0 ? (text ? 1 : 2) : 0, data.substr(offset, count), offset + count == data.size());
-            offset += count;
-        } while (offset < data.size());
-        p.finish_write();
-        p.recycle(value);
+        throw std::logic_error("moved-from WebSocket stream");
     }
-    catch (...)
-    {
-        close();
-        throw;
-    }
+    return impl_->send(messages, fragment_bytes);
 }
 
 template <class T>
@@ -1920,7 +2343,11 @@ task<void> basic_stream<T>::send_control(unsigned opcode, std::string payload)
         throw std::logic_error("moved-from WebSocket stream");
     }
     auto& p = *impl_;
-    typename implementation::operation operation(p);
+    typename implementation::operation operation(p, implementation::writing);
+    if (p.close_received)
+    {
+        throw std::logic_error("cannot send a control frame after WebSocket close");
+    }
     try
     {
         p.check();
@@ -1932,7 +2359,22 @@ task<void> basic_stream<T>::send_control(unsigned opcode, std::string payload)
         {
             throw std::invalid_argument("WebSocket ping or pong payload exceeds 125 bytes");
         }
-        co_await p.frame(opcode, payload);
+        if (!p.remaining)
+        {
+            p.remaining = p.turn_bytes;
+            co_await p.transport.context().yield();
+            p.check();
+        }
+        if (p.replying)
+        {
+            co_await p.yield_to_reply();
+        }
+        if (!p.close_received)
+        {
+            p.check();
+            co_await p.frame(opcode, payload);
+            p.account_traffic(payload.size());
+        }
     }
     catch (...)
     {
@@ -1949,10 +2391,14 @@ task<void> basic_stream<T>::send_close(std::uint16_t code, std::string reason)
         throw std::logic_error("moved-from WebSocket stream");
     }
     auto& p = *impl_;
-    typename implementation::operation operation(p);
+    typename implementation::operation operation(p, implementation::writing);
     try
     {
         p.check();
+        if (p.replying)
+        {
+            co_await p.yield_to_reply();
+        }
         if (!p.close_sent)
         {
             const auto payload = close_payload(code, reason);
@@ -2086,6 +2532,11 @@ struct message_stream<T>::state
         }
         frame_busy = false;
         writable.notify();
+    }
+
+    task<void> reply(unsigned opcode, std::string_view payload)
+    {
+        return frame(opcode, payload);
     }
 
     // Both logical directions finished. Send the RFC close after all data and EOF frames.
@@ -2440,7 +2891,7 @@ task<void> accept_upgrade(
         }
     }
     auto upgraded = co_await writer.accept_tunnel(std::move(switching));
-    tunnel_transport transport(std::move(upgraded), std::move(selected), co_await this_task::cancellation());
+    tunnel_transport transport(std::move(upgraded), std::move(selected));
     basic_stream<tunnel_transport> socket(std::move(transport), role::server, bounds);
     co_await run_session(handle, socket, nullptr);
 }
