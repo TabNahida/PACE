@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.4.1 — 2026-12-29
+
+- Batch checks for idle, plain HTTP/1.1 upstream connections when a Linux epoll worker
+  handles concurrent proxy requests. Each connection is still checked for pending input,
+  closure and errors before reuse. Single checks retain the one-byte peek
+  ([#94](https://github.com/TabNahida/PACE/issues/94)).
+- Keep the epoll read subscription when an h2c driver wakes to send a response. Retire
+  unused subscriptions on repeated readiness. Explicit cancellation, socket closure
+  and descriptor reuse still invalidate the old wait
+  ([#95](https://github.com/TabNahida/PACE/issues/95)).
+- Fix installed HTTP/2 headers for applications that enable HTTP/2 without TLS.
+
 ## 1.4.0 — 2026-12-29
 
 This release improves QUIC scheduling on shared connections and HTTP/2 response delivery.
