@@ -11,7 +11,6 @@
 #include "dns/happy_eyeballs.hpp"
 #endif
 
-#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -48,10 +47,11 @@ task<http::response> send_url(
     http::request request,
     limits bounds,
     client_options settings,
-    const tls::config* trust = nullptr
+    const tls::config* configuration = nullptr
 )
 {
     const auto destination = pace::http::http_url::parse_url(url);
+    http::detail::prepare_url_tls(settings.tls, configuration, destination.secure);
 #ifndef PACE_HAS_PROXY
     if (settings.proxy)
     {
@@ -66,13 +66,8 @@ task<http::response> send_url(
         throw std::invalid_argument("HTTP/3 requires an https URL");
     }
     pace::http::http_url::prepare_url_request(destination, request);
-    std::optional<tls::config> defaults;
-    if (!trust)
-    {
-        defaults.emplace();
-        defaults->alpn = {"h3"};
-        trust = &*defaults;
-    }
+    auto trust = settings.tls ? *settings.tls : tls::config{};
+    trust.alpn = {"h3"};
     const quic::transport_options default_transport;
     const auto& options = settings.transport ? *settings.transport : default_transport;
 #ifdef PACE_HAS_PROXY
@@ -80,7 +75,7 @@ task<http::response> send_url(
     {
         co_return co_await fetch_proxied(
             io,
-            *trust,
+            trust,
             options,
             {destination.host, destination.port},
             *settings.proxy,
@@ -90,7 +85,7 @@ task<http::response> send_url(
         );
     }
 #endif
-    auto transport = co_await connect_url(io, *trust, destination, options);
+    auto transport = co_await connect_url(io, trust, destination, options);
     std::vector<http::request> requests;
     requests.push_back(std::move(request));
     auto replies = co_await async_exchange(std::move(transport), destination.authority, std::move(requests), bounds);
@@ -123,9 +118,7 @@ task<http::response> async_fetch(
     client_options options
 )
 {
-    auto h3 = configuration;
-    h3.alpn = {"h3"};
-    co_return co_await send_url(io, std::move(url), std::move(outgoing), bounds, options, &h3);
+    return send_url(io, std::move(url), std::move(outgoing), bounds, options, &configuration);
 }
 
 http::response fetch(

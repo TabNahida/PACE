@@ -3692,6 +3692,10 @@ namespace
 {
 void validate_client_options(const client_options& options)
 {
+    if (options.tls)
+    {
+        throw std::invalid_argument("HTTP/1 client_options::tls requires an https URL");
+    }
     if ((options.close_policy != client_close_policy::no_wait && options.close_policy != client_close_policy::graceful)
         || options.close_linger.count() < 0)
     {

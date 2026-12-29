@@ -1,11 +1,31 @@
 #pragma once
 
 #include <pace/http/url_calls.hpp>
+#include <pace/net/client_options.hpp>
 #include <pace/runtime/blocking.hpp>
 #include <pace/runtime/this_context.hpp>
 
+#include <stdexcept>
+
 namespace pace::http::detail
 {
+// Keep both overload families on the same path. Only the pointer is needed in cleartext-only builds.
+inline void prepare_url_tls(const tls::config*& option, const tls::config* configuration, bool secure)
+{
+    if (configuration)
+    {
+        if (option)
+        {
+            throw std::invalid_argument("TLS configuration supplied twice");
+        }
+        option = configuration;
+    }
+    if (option && !secure)
+    {
+        throw std::invalid_argument("TLS configuration requires an https URL");
+    }
+}
+
 // Bounds selects the protocol overload of async_fetch by argument-dependent lookup.
 template <class Bounds, class... Options>
 task<response> current_context_fetch(std::string url, request message, Bounds bounds, Options... options)

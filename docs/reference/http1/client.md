@@ -188,17 +188,19 @@ struct client_options
     std::chrono::milliseconds close_linger{100};
     bool allow_http2 = true;
     const proxy::chain* proxy = nullptr;
+    const tls::config* tls = nullptr;
 };
 ```
 
-Client behaviour. A persistent connection uses only the close fields; the one-shot and URL calls use all of them.
-Invalid values throw `std::invalid_argument`.
+A persistent connection uses the close fields. Both persistent connections and endpoint calls reject a non-null
+`tls` with `std::invalid_argument`. HTTPS endpoint calls still take their own `configuration` argument.
 
 | Member | Meaning |
 |:--|:--|
 | `close_policy` | How to close after a complete response ends the connection |
 | `close_linger` | Nonnegative wait of the `graceful` policy |
 | `allow_http2` | Let the `https://` URL calls offer HTTP/2 through ALPN and answer over it when the build has HTTP/2 |
+| `tls` | Origin TLS settings for `https://` URLs, borrowed until completion. Null uses system trust |
 | `proxy` | Route of the one-shot and URL calls through a [proxy chain](../proxy/README.md); null connects directly. Borrowed: it must outlive the call. Declared in every build; a non-null value without the proxy module throws `std::system_error` with `std::errc::not_supported` |
 
 The close policy decides how a client closes the connection after the final response of that connection.
@@ -267,7 +269,7 @@ forced to `false`.
 
 When the request has no `Host`, one is added: the endpoint address for HTTP, `peer_name` for HTTPS, with the port
 appended when it is not 80 (HTTP) or 443 (HTTPS), and IPv6 addresses in brackets (`[::1]:8080`). A `Host` you
-supply is kept. Over TLS, `peer_name` is the name the certificate must match and the SNI name; `endpoint` only
+supply is kept. Over TLS, `peer_name` is used for certificate verification and, by default, for SNI if it is a DNS name. `endpoint` only
 says where to connect. `configuration` chooses the trust and [verification mode](../tls/README.md); give it ALPN
 `http/1.1`, or no ALPN.
 
@@ -342,9 +344,11 @@ not contain a `Host` field. `async_post` sends `body` with a `Content-Type` of `
 
 `https://` URLs use a default `tls::config` that verifies the server against the system roots and offers ALPN
 `http/1.1`. When the build has HTTP/2, `allow_http2` is true and no proxy is set, the call also offers `h2`; if the
-server selects it, the exchange runs over HTTP/2 and the response's `version` is `HTTP/2`. The `configuration`
-overloads use your configuration instead; the URL must then be `https://`, and the URL host is still the
-certificate name and the SNI name, even when it is a numeric address. Resolved addresses are tried in
+server selects it, the exchange runs over HTTP/2 and the response's `version` is `HTTP/2`. Set `client_options::tls` or pass
+`configuration` to supply origin TLS settings. The call sets ALPN on its own copy. Supplying both forms or
+specifying TLS for a cleartext URL throws `std::invalid_argument`. The URL host is used for certificate verification.
+By default clients send SNI for DNS names and omit it for IP addresses. `tls::config::server_name` overrides
+or suppresses SNI. Resolved addresses are tried in
 order until one TCP connection succeeds; after that, nothing is retried. URL syntax and the remaining rules are on
 the [URL clients page](../http/clients.md#url-rules).
 
@@ -392,8 +396,8 @@ the [URL clients page](../http/clients.md#url-rules).
 
 Run the matching URL call on a fresh `io_context` on the calling thread and return its response. `wait` bounds
 the whole call (DNS, connect, TLS, exchange and close); its `timeout` must be positive, and its `deadline` and
-`cancellation` may shorten it ([`blocking_options`](../runtime/run.md)). There is no `post` with a TLS
-configuration: fill a `request` with method, body and `Content-Type` and call `fetch`.
+`cancellation` may shorten it ([`blocking_options`](../runtime/run.md)). Both `post` and `async_post` accept
+`.tls = &trust`.
 
 ## Errors
 
@@ -424,10 +428,9 @@ thread and must not run on a PACE context thread.
 - `basic_connection` owns its stream. The connection, its stream and the stream's context must stay alive and
   unmoved until `request` completes; destroying the connection closes it. Move it only while idle.
 - `request` owns its request. The returned `response` owns its data.
-- The one-shot and URL calls own their arguments; the `io_context&`, a `tls::config&` and a `client_options::proxy`
-  chain are borrowed and must outlive the task. A `tls::stream` keeps its configuration alive once constructed,
-  but the lazy task borrows it until then.
-- A direct call owns everything it uses and leaves nothing running when it returns or throws.
+- One-shot and URL calls borrow the `io_context&`, TLS settings and proxy chain. Keep the settings alive and
+  unchanged until completion, including before the task starts and while it is suspended.
+- A direct call borrows these objects until it returns or throws.
 
 ## Limits and defaults
 
@@ -438,6 +441,7 @@ thread and must not run on a PACE context thread.
 | `client_options::close_linger` | 100 ms (used by `graceful` only) |
 | `client_options::allow_http2` | `true` (used by `https://` URL calls in builds with HTTP/2) |
 | `client_options::proxy` | Null: connect directly |
+| `client_options::tls` | Null uses system trust |
 | `target` of `async_get` (endpoint form) | `/` |
 | `content_type` of `post` / `async_post` | `application/octet-stream` |
 | Direct call timeout (`blocking_options::timeout`) | 30 s |

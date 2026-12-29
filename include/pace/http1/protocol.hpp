@@ -67,7 +67,7 @@ enum class client_close_policy
     graceful
 };
 
-/// Client behaviour. A persistent connection uses only the close fields; the one-shot and URL calls use all of them.
+/// A persistent connection uses the close fields. URL calls also accept origin TLS settings.
 /// Invalid values throw std::invalid_argument.
 struct client_options
 {
@@ -81,6 +81,10 @@ struct client_options
     /// Route of the one-shot and URL calls through a proxy chain; null connects directly. Borrowed: it must outlive
     /// the call. Needs the proxy module.
     const proxy::chain* proxy = nullptr;
+    /// Origin TLS configuration for https URLs. Null selects verified system trust. The call sets ALPN.
+    /// Borrowed until completion. Combining it with http or another configuration throws std::invalid_argument.
+    /// Endpoint calls and connections over an existing transport reject a non-null pointer.
+    const tls::config* tls = nullptr;
 };
 
 /// The validated head of a request, passed to server_options::admit before the body is read.
@@ -308,8 +312,8 @@ task<http::response> async_get(
 /// Sends `outgoing` to an absolute http or https URL on one new connection and returns the response. The URL sets
 /// the target and Host; a Host in `outgoing` throws std::invalid_argument. Host names need DNS support and https
 /// needs TLS support (else std::system_error with not_supported). Everything happens when the task runs. No
-/// redirects, retries, cookies or decompression. An https URL may be answered over HTTP/2 (client_options::
-/// allow_http2). `io` must outlive the task.
+/// redirects, retries, cookies or decompression. For https, `client_options::tls` overrides system trust.
+/// `client_options::allow_http2` lets direct connections offer HTTP/2. `io` must outlive the task.
 task<http::response> async_fetch(
     io_context& io,
     std::string url,
@@ -392,9 +396,9 @@ task<http::response> async_post(
 using secure_connection = basic_connection<tls::stream>;
 extern template class basic_connection<tls::stream>;
 /// URL async_fetch over https with your TLS configuration (trust, verification, client certificate) instead of the
-/// default. The call sets the ALPN offer itself (h2 and http/1.1, or http/1.1 alone without client_options::
-/// allow_http2 or HTTP/2 support). The URL must be https and still sets the certificate name and Host.
-/// `configuration` must outlive the task.
+/// default. The call sets the ALPN offer itself (h2 and http/1.1, or http/1.1 alone through a proxy,
+/// without `client_options::allow_http2` or without HTTP/2 support). The URL must be https and still sets the
+/// certificate name and Host. `configuration` must outlive the task.
 task<http::response> async_fetch(
     io_context& io,
     const tls::config& configuration,

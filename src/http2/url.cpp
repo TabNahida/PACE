@@ -50,14 +50,12 @@ task<http::response> send_url(
     std::string url,
     http::request request,
     limits bounds,
-    client_options options
-#ifdef PACE_HAS_TLS
-    ,
-    const tls::config* trust = nullptr
-#endif
+    client_options options,
+    const tls::config* configuration = nullptr
 )
 {
     const auto destination = pace::http::http_url::parse_url(url);
+    http::detail::prepare_url_tls(options.tls, configuration, destination.secure);
 #ifndef PACE_HAS_PROXY
     if (options.proxy)
     {
@@ -69,19 +67,10 @@ task<http::response> send_url(
 #endif
     pace::http::http_url::prepare_url_request(destination, request);
 #ifdef PACE_HAS_TLS
-    if (trust && !destination.secure)
-    {
-        throw std::invalid_argument("TLS configuration requires https URL");
-    }
     if (destination.secure)
     {
-        std::optional<tls::config> defaults;
-        if (!trust)
-        {
-            defaults.emplace();
-            defaults->alpn = {"h2"};
-            trust = &*defaults;
-        }
+        auto trust = options.tls ? *options.tls : tls::config{};
+        trust.alpn = {"h2"};
 #ifdef PACE_HAS_PROXY
         if (options.proxy)
         {
@@ -90,7 +79,7 @@ task<http::response> send_url(
                 destination.port,
                 {.proxy = *options.proxy, .client = {.context = &io}}
             );
-            co_await stream.start_tls(destination.host, trust);
+            co_await stream.start_tls(destination.host, &trust);
             co_return co_await proxied_once(
                 std::move(stream),
                 destination,
@@ -100,7 +89,11 @@ task<http::response> send_url(
             );
         }
 #endif
-        tls::stream transport(co_await pace::http::http_url::connect_url(io, destination), *trust, tls::role::client);
+        tls::stream transport(
+            co_await pace::http::http_url::connect_url(io, destination),
+            std::move(trust),
+            tls::role::client
+        );
         co_await transport.handshake(destination.host);
         co_return co_await request_once(std::move(transport), destination, std::move(request), bounds);
     }

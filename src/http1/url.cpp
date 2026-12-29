@@ -4,7 +4,6 @@
 #include "http/url_calls.hpp"
 #if defined(PACE_HAS_HTTP2) && defined(PACE_HAS_TLS)
 #include <pace/http2/protocol.hpp>
-#include "tls/protocol_driver.hpp"
 #endif
 #include "net/socket_address.hpp"
 #ifdef PACE_HAS_PROXY
@@ -30,19 +29,18 @@ namespace
 {
 using pace::http::http_url::connect_url;
 using pace::http::http_url::parse_url;
+
 task<response> send_url(
     io_context& io,
     std::string url,
     request outgoing,
     limits bounds,
-    client_options options
-#ifdef PACE_HAS_TLS
-    ,
+    client_options options,
     const tls::config* configuration = nullptr
-#endif
 )
 {
     const auto destination = parse_url(url);
+    http::detail::prepare_url_tls(options.tls, configuration, destination.secure);
 #ifndef PACE_HAS_TLS
     if (destination.secure)
     {
@@ -66,18 +64,19 @@ task<response> send_url(
 #endif
     http::http_url::prepare_url_request(destination, outgoing);
 #ifdef PACE_HAS_TLS
-    if (configuration && !destination.secure)
-    {
-        throw std::invalid_argument("TLS configuration requires an https URL");
-    }
     if (destination.secure)
     {
-        std::optional<tls::config> defaults;
-        if (!configuration)
+        auto trust = options.tls ? *options.tls : tls::config{};
+        options.tls = nullptr; // The connection receives the established transport, never a borrowed configuration.
+#ifdef PACE_HAS_HTTP2
+        if (options.allow_http2 && !options.proxy)
         {
-            defaults.emplace();
-            defaults->alpn = {"http/1.1"};
-            configuration = &*defaults;
+            trust.alpn = {"h2", "http/1.1"};
+        }
+        else
+#endif
+        {
+            trust.alpn = {"http/1.1"};
         }
 #ifdef PACE_HAS_PROXY
         if (options.proxy)
@@ -85,24 +84,14 @@ task<response> send_url(
             auto transport = co_await tls::connect(
                 {destination.host, destination.port},
                 destination.host,
-                {.proxy = *options.proxy, .client = {.context = &io, .tls = configuration}}
+                {.proxy = *options.proxy, .client = {.context = &io, .tls = &trust}}
             );
             outgoing.headers.push_back({"Host", destination.authority});
             secure_connection client(std::move(transport), bounds, options);
             co_return co_await client.request(std::move(outgoing));
         }
 #endif
-        tls::stream transport(co_await connect_url(io, destination), *configuration, tls::role::client);
-#ifdef PACE_HAS_HTTP2
-        if (options.allow_http2)
-        {
-            tls::detail::driver::set_client_alpn(transport, {"h2", "http/1.1"});
-        }
-        else
-        {
-            tls::detail::driver::set_client_alpn(transport, {"http/1.1"});
-        }
-#endif
+        tls::stream transport(co_await connect_url(io, destination), std::move(trust), tls::role::client);
         co_await transport.handshake(destination.host);
 #ifdef PACE_HAS_HTTP2
         if (options.allow_http2 && transport.selected_protocol() == "h2")

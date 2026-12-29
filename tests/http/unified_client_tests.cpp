@@ -382,6 +382,70 @@ struct server_thread
     }
 };
 
+#ifdef PACE_HAS_HTTP1
+static_assert(
+    pace::http1::client_options{pace::http1::client_close_policy::no_wait, 0ms, false, nullptr}.tls == nullptr
+);
+#endif
+#ifdef PACE_HAS_HTTP2
+static_assert(pace::http2::client_options{nullptr}.tls == nullptr);
+#endif
+#ifdef PACE_HAS_HTTP3
+static_assert(pace::http3::client_options{nullptr, nullptr}.tls == nullptr);
+#endif
+
+#if !defined(PACE_HAS_TLS) && (defined(PACE_HAS_HTTP1) || defined(PACE_HAS_HTTP2))
+TEST_CASE("HTTPS URL calls over TCP report missing TLS support before dialing")
+{
+    auto check = [](auto get)
+    {
+        try
+        {
+            get();
+            FAIL("HTTPS without TLS must fail");
+        }
+        catch (const std::system_error& error)
+        {
+            CHECK(error.code() == std::errc::not_supported);
+        }
+    };
+#ifdef PACE_HAS_HTTP1
+    check([] { (void)pace::http1::get("https://127.0.0.1/"); });
+#endif
+#ifdef PACE_HAS_HTTP2
+    check([] { (void)pace::http2::get("https://127.0.0.1/"); });
+#endif
+}
+#endif
+
+#if defined(PACE_HAS_TLS) || defined(PACE_HAS_HTTP3)
+template <class Bounds, class Options>
+static void exercise_url_tls(const std::string& url, pace::tls::config trust, Bounds bounds, Options options)
+{
+    // The protocol owns its ALPN offer, never the caller's configuration.
+    trust.alpn = {"override-me"};
+    options.tls = &trust;
+    const std::string body("x\0y", 3);
+    CHECK(post(url, body, "text/plain", {}, bounds, options).body == body);
+    auto pending = async_post(url, body, "text/plain", bounds, options);
+    options.tls = nullptr;
+    CHECK(pace::run(std::move(pending)).body == body);
+    CHECK(get(trust, url, {}, bounds, options).body == "ok");
+    options.tls = &trust;
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            const auto reply = co_await async_post(io, url, body, "text/plain", bounds, options);
+            CHECK(reply.body == body);
+            CHECK_THROWS_AS(co_await async_get(io, trust, url, bounds, options), std::invalid_argument);
+        }
+    );
+    CHECK_THROWS_AS((void)get(trust, url, {}, bounds, options), std::invalid_argument);
+    CHECK_THROWS_AS((void)get("http://127.0.0.1/", {}, bounds, options), std::invalid_argument);
+    CHECK(trust.alpn == std::vector<std::string>{"override-me"});
+}
+#endif
+
 template <class Get, class Post, class Fetch, class AsyncGet>
 void exercise(const std::string& url, Get get, Post post, Fetch fetch, AsyncGet async_get)
 {
@@ -486,6 +550,39 @@ TEST_CASE("unified HTTP URL methods over HTTP/1")
     );
     server.finish();
 }
+#ifdef PACE_HAS_TLS
+TEST_CASE("HTTP/1 URL calls accept origin TLS settings and reject them on an existing transport or endpoint")
+{
+    const auto certs = pace::test::certificates();
+    pace::tls::config security;
+    pace::tls::config trust;
+    pace::tls::use_certificate_chain(
+        security,
+        (certs / "localhost.pem").string(),
+        (certs / "localhost-key.pem").string()
+    );
+    security.alpn = {"http/1.1"};
+    pace::tls::load_verify_file(trust, (certs / "ca.pem").string());
+    pace::io_context io;
+    pace::tcp::listener listener(io, {"127.0.0.1", 0});
+    auto url = "https://127.0.0.1:" + std::to_string(listener.local_endpoint().port) + "/";
+    io.spawn(pace::http1::serve(listener, security, routes()));
+    server_thread server(io);
+    exercise_url_tls(url, trust, pace::http1::limits{}, pace::http1::client_options{});
+    CHECK_THROWS_AS((void)pace::http1::get(url), std::exception);
+    server.finish();
+
+    const pace::http1::client_options options{.tls = &trust};
+    CHECK_THROWS_AS((void)pace::http1::connection(pace::tcp::stream(io), {}, options), std::invalid_argument);
+    pace::run(
+        [&](pace::io_context& ctx) -> pace::task<void>
+        {
+            const pace::tcp::endpoint endpoint{"127.0.0.1", 1};
+            CHECK_THROWS_AS(co_await pace::http1::async_get(ctx, endpoint, "/", {}, options), std::invalid_argument);
+        }
+    );
+}
+#endif
 #endif
 #ifdef PACE_HAS_HTTP2
 TEST_CASE("closing an HTTP/2 listener cancels its handlers before serve returns")
@@ -537,6 +634,7 @@ TEST_CASE("HTTP/2 over TLS accepts a verified URL and refuses an untrusted one")
     io.spawn(pace::http2::serve(listener, security, routes()));
     server_thread server(io);
     require(pace::http2::get(trust, url).body == "ok", "HTTP2 verified URL");
+    exercise_url_tls(url, trust, pace::http2::limits{}, pace::http2::client_options{});
     CHECK_THROWS_AS((void)pace::http2::get(url), std::exception);
     server.finish();
 }
@@ -572,6 +670,7 @@ TEST_CASE("unified HTTP URL methods over verified HTTP/3 without insecure fallba
     );
     io.spawn(pace::http3::serve(listener, handlers, {.bounds = {.max_streamed_body_bytes = 2 * 1024 * 1024}}));
     server_thread server(io);
+    exercise_url_tls(url, trust, pace::http3::limits{}, pace::http3::client_options{});
     exercise(
         url,
         [&](auto u) { return pace::http3::get(trust, u); },
@@ -1290,6 +1389,11 @@ TEST_CASE("HTTPS pools and one-shot requests offer HTTP/2 and can keep HTTP/1")
                             co_await pace::http1::async_get(pace::this_context(), trust, url, {}, http1_options);
                         require(result.version == (mode < 2 ? "HTTP/2" : "HTTP/1.1"), "one-shot ALPN");
                         co_await std::move(second);
+                        auto third = group.spawn(accept());
+                        http1_options.tls = &trust;
+                        const auto via_options = co_await pace::http1::async_get(url, {}, http1_options);
+                        require(via_options.version == result.version, "one-shot ALPN via client_options");
+                        co_await std::move(third);
                     }
                 );
             }

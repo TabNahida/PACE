@@ -1,4 +1,4 @@
-<!-- source-hash: 52e3fdf5e28b -->
+<!-- source-hash: 5455fb77fa34 -->
 # HTTP/1 客户端
 
 [English](client.md) · [HTTP/1](README.zh.md)
@@ -168,16 +168,18 @@ struct client_options
     std::chrono::milliseconds close_linger{100};
     bool allow_http2 = true;
     const proxy::chain* proxy = nullptr;
+    const tls::config* tls = nullptr;
 };
 ```
 
-客户端的行为。持久连接只使用其中的关闭字段；一次性调用和 URL 调用使用全部字段。值无效时抛出 `std::invalid_argument`。
+持久连接使用关闭相关字段。持久连接和端点调用都拒绝非空 `tls`，并抛出 `std::invalid_argument`。HTTPS 端点调用仍通过单独的 `configuration` 参数接收配置。
 
 | 成员 | 含义 |
 |:--|:--|
 | `close_policy` | 完整响应结束连接后如何关闭 |
 | `close_linger` | `graceful` 策略的等待时间，不得为负 |
 | `allow_http2` | 构建包含 HTTP/2 时，允许 `https://` URL 调用通过 ALPN 提供 HTTP/2 并以它应答 |
+| `tls` | `https://` URL 的源站 TLS 配置。默认使用系统信任库。借用至调用完成 |
 | `proxy` | 一次性调用和 URL 调用经过的[代理链](../proxy/README.zh.md)；为空时直连。只是借用：必须比调用活得更久。所有构建中都有声明；构建不含代理模块时，非空值会抛出错误码为 `std::errc::not_supported` 的 `std::system_error` |
 
 关闭策略决定客户端在一条连接的最后一个响应之后如何关闭连接。
@@ -237,7 +239,7 @@ task<http::response> async_get(
 
 连接数字形式的 `endpoint`，以 `Connection: close` 发送一个请求，读取响应后关闭。不做 DNS 查询，也不解析 URL。`async_get` 发送 `GET target`；`async_fetch` 发送 `outgoing`，并强制把 `keep_alive` 设为 `false`。
 
-请求没有 `Host` 时会自动添加：HTTP 使用端点地址，HTTPS 使用 `peer_name`；端口不是 80（HTTP）或 443（HTTPS）时附加端口，IPv6 地址加方括号（`[::1]:8080`）。你自己提供的 `Host` 会被保留。在 TLS 上，`peer_name` 是证书必须匹配的名字和 SNI 名；`endpoint` 只决定连接到哪里。`configuration` 选择信任和[验证模式](../tls/README.zh.md)；为它配置 ALPN `http/1.1`，或不配置 ALPN。
+请求没有 `Host` 时会自动添加：HTTP 使用端点地址，HTTPS 使用 `peer_name`；端口不是 80（HTTP）或 443（HTTPS）时附加端口，IPv6 地址加方括号（`[::1]:8080`）。你自己提供的 `Host` 会被保留。在 TLS 上，`peer_name` 用于验证证书，默认仅在它是 DNS 名称时发送 SNI。`endpoint` 只决定连接到哪里。`configuration` 选择信任和[验证模式](../tls/README.zh.md)；为它配置 ALPN `http/1.1`，或不配置 ALPN。
 
 HTTPS 端点调用可以使用 TLS 1.3 早期数据。`configuration.max_early_data` 非零且没有设置代理时，这次交换只提供 ALPN `http/1.1`；`configuration.resume` 持有 `http/1.1` 票据时（保存 `on_ticket` 交付的票据即可），GET、HEAD 或 OPTIONS 请求作为 0-RTT 数据发出。早期请求收到 425 时，在不带早期数据的新握手上重试一次；ECH 被拒且服务器给出重试配置时，用这些配置重试一次。其他方法，以及未设置 `max_early_data` 的交换，都等握手完成后再发送。
 
@@ -300,7 +302,7 @@ task<http::response> async_get(
 
 解析 `url`，主机是名字时进行解析，然后连接、发送一个请求并返回响应。一切都在 task 运行时发生，而不是在创建时。URL 决定目标和 `Host`；请求中不得包含 `Host` 字段。`async_post` 发送 `body`，`Content-Type` 为 `content_type`。不带 `io_context&` 的形式使用运行它们的 context。
 
-`https://` URL 使用默认的 `tls::config`：依据系统根证书验证服务器，并提供 ALPN `http/1.1`。构建包含 HTTP/2、`allow_http2` 为 true 且没有设置代理时，调用还会提供 `h2`；服务器选择它时，交换改走 HTTP/2，响应的 `version` 为 `HTTP/2`。带 `configuration` 的重载改用你的配置；此时 URL 必须是 `https://`，并且 URL 中的主机仍然是证书名和 SNI 名，即使它是数字地址。解析出的地址按顺序尝试，直到某个 TCP 连接成功；此后不再重试任何东西。URL 语法和其余规则见 [URL 客户端页面](../http/clients.zh.md#url-规则)。
+`https://` URL 使用默认的 `tls::config`：依据系统根证书验证服务器，并提供 ALPN `http/1.1`。构建包含 HTTP/2、`allow_http2` 为 true 且没有设置代理时，调用还会提供 `h2`；服务器选择它时，交换改走 HTTP/2，响应的 `version` 为 `HTTP/2`。可以通过 `client_options::tls` 或单独的 `configuration` 参数指定 TLS 配置。调用在副本上设置 ALPN。同时指定两者或为明文 URL 指定配置会抛出 `std::invalid_argument`。URL 中的主机用于验证证书。默认将 DNS 名称作为 SNI 发送，IP 地址不发送 SNI。`tls::config::server_name` 可以单独覆盖或关闭 SNI。解析出的地址按顺序尝试，直到某个 TCP 连接成功；此后不再重试任何东西。URL 语法和其余规则见 [URL 客户端页面](../http/clients.zh.md#url-规则)。
 
 ### 直接调用
 
@@ -344,7 +346,7 @@ task<http::response> async_get(
 );
 ```
 
-在调用线程上新建一个 `io_context`，运行对应的 URL 调用并返回其响应。`wait` 限制整个调用（DNS、连接、TLS、交换和关闭）；其 `timeout` 必须为正，`deadline` 和 `cancellation` 可以进一步缩短它（见 [`blocking_options`](../runtime/run.zh.md)）。没有带 TLS 配置的 `post`：请在 `request` 中填好方法、正文和 `Content-Type`，然后调用 `fetch`。
+在调用线程上新建一个 `io_context`，运行对应的 URL 调用并返回其响应。`wait` 限制整个调用（DNS、连接、TLS、交换和关闭）；其 `timeout` 必须为正，`deadline` 和 `cancellation` 可以进一步缩短它（见 [`blocking_options`](../runtime/run.zh.md)）。`post` 和 `async_post` 也接受 `.tls = &trust`。
 
 ## 错误
 
@@ -370,8 +372,8 @@ task<http::response> async_get(
 
 - `basic_connection` 拥有它的流。在 `request` 完成之前，连接、流以及流所属的 context 都必须保持存活且不被移动；销毁连接会关闭它。只能在空闲时移动连接。
 - `request` 拥有它的请求。返回的 `response` 拥有自己的数据。
-- 一次性调用和 URL 调用拥有自己的参数；`io_context&`、`tls::config&` 和 `client_options::proxy` 指向的代理链是借用的，必须比 task 活得更久。`tls::stream` 一旦构造就会保持其配置存活，但在那之前惰性 task 只是借用它。
-- 直接调用拥有它用到的一切，返回或抛出异常后不会留下任何仍在运行的东西。
+- 一次性调用和 URL 调用借用 `io_context&`、TLS 配置和代理链。请保持配置存活且不变，直到任务完成，包括任务尚未启动和挂起的时间。
+- 直接调用借用这些对象到返回或抛出异常为止。
 
 ## 限制与默认值
 
@@ -382,6 +384,7 @@ task<http::response> async_get(
 | `client_options::close_linger` | 100 ms（仅 `graceful` 使用） |
 | `client_options::allow_http2` | `true`（由包含 HTTP/2 的构建中的 `https://` URL 调用使用） |
 | `client_options::proxy` | 空：直连 |
+| `client_options::tls` | 空，使用系统信任库 |
 | `async_get`（端点形式）的 `target` | `/` |
 | `post` / `async_post` 的 `content_type` | `application/octet-stream` |
 | 直接调用的超时（`blocking_options::timeout`） | 30 秒 |

@@ -77,6 +77,9 @@ struct client_options
     /// Route through a proxy chain (a MASQUE hop); null connects directly. Borrowed: it must outlive the call.
     /// Needs the proxy module.
     const proxy::chain* proxy = nullptr;
+    /// Origin TLS configuration for https URLs. Null selects verified system trust. The call sets ALPN.
+    /// Borrowed until completion. Combining it with http or another configuration throws std::invalid_argument.
+    const tls::config* tls = nullptr;
 };
 
 /// Server behaviour. A set timeout must be positive; otherwise serving throws std::invalid_argument.
@@ -327,8 +330,9 @@ inline task<http::response> async_get(
     co_return std::move(replies.front());
 }
 
-/// Sends `outgoing` to an `https://` `url` over a new QUIC connection (system trust, ALPN "h3") and returns the
-/// response. Connects to the first resolved address only. Throws std::invalid_argument for another scheme.
+/// Sends `outgoing` to an `https://` `url` over a new QUIC connection (ALPN "h3") and returns the
+/// response. Direct connections to a hostname race QUIC handshakes across resolved addresses when DNS is enabled.
+/// Uses `client_options::tls` or system trust. Throws std::invalid_argument for another scheme.
 /// The URL supplies the target and authority; the request must not set Host or pseudo-headers. `io` must outlive
 /// the task.
 task<http::response> async_fetch(

@@ -1,4 +1,4 @@
-<!-- source-hash: 17d323896a35 -->
+<!-- source-hash: 5e39621bbd75 -->
 # HTTP URL 客户端
 
 [English](clients.md) · [HTTP](README.zh.md)
@@ -249,6 +249,7 @@ task<response> async_fetch(std::string url, request outgoing, limits bounds = {}
 
 | 版本 | 成员 | 含义 |
 |:--|:--|:--|
+| 三个版本 | `const tls::config* tls = nullptr` | `https://` 源站的 TLS 配置。默认使用系统信任库并验证证书和主机名 |
 | `http1::client_options` | `close_policy`、`close_linger` | 响应之后如何关闭连接；见 [HTTP/1 客户端](../http1/client.zh.md) |
 | | `allow_http2 = true` | 构建了 HTTP/2 时，允许 `https://` 调用经 ALPN 提供 HTTP/2 并以 HTTP/2 应答 |
 | | `const proxy::chain* proxy = nullptr` | 经代理链路由；空指针表示直连 |
@@ -256,7 +257,7 @@ task<response> async_fetch(std::string url, request outgoing, limits bounds = {}
 | `http3::client_options` | `const quic::transport_options* transport = nullptr` | 源站连接的 QUIC 设置；空指针表示使用 `quic::transport_options{}`。它允许 QUIC DATAGRAM 帧时提供 HTTP Datagram |
 | | `const proxy::chain* proxy = nullptr` | 经代理链（MASQUE 跳）路由；空指针表示直连 |
 
-`proxy` 在所有构建中都有声明；在没有代理模块的构建中传入非空 `proxy` 会以带 `std::errc::not_supported` 的 `std::system_error` 失败。`http1::connection` 只使用关闭相关的字段。
+`proxy` 在所有构建中都有声明；在没有代理模块的构建中传入非空 `proxy` 会以带 `std::errc::not_supported` 的 `std::system_error` 失败。`tls` 在未启用 TCP TLS 的构建中也有声明。它仅适用于 URL 调用。HTTP/1 的端点调用和已有传输上的连接拒绝非空 `tls`。HTTP/2 和 HTTP/3 已建立连接的接口不接受 `client_options`。
 
 ```cpp
 // Answer an https URL over HTTP/1.1 only.
@@ -264,6 +265,21 @@ auto reply = pace::http1::get("https://example.com/", {}, {}, {.allow_http2 = fa
 ```
 
 ### 使用显式信任配置的调用
+
+各协议的所有 URL 调用都可以通过 `client_options::tls` 指定源站的受信任根证书和[验证模式](../tls/README.zh.md)，包括 `post` 和使用当前上下文的 `async_post`。代理本身的 TLS 设置仍由代理链提供。每次调用都在配置副本上设置 ALPN。请保持原配置存活且不变，直到调用完成，包括任务尚未启动或挂起的时间。`http::client` 连接池单独持有 `pool_options` 中的配置副本。
+
+```cpp
+pace::task<pace::http::response> upload(
+    std::string url, std::string body, const pace::tls::config& trust
+)
+{
+    co_return co_await pace::http3::async_post(
+        std::move(url), std::move(body), "application/json", {}, {.tls = &trust}
+    );
+}
+```
+
+以下重载继续接受单独的 `trust` 参数，效果与 `.tls = &trust` 相同。同时使用两种写法或为 `http://` 指定 TLS 配置都会抛出 `std::invalid_argument`。
 
 ```cpp
 response get(const tls::config& trust, std::string url, blocking_options wait = {}, limits bounds = {},
@@ -282,12 +298,9 @@ task<response> async_fetch(
 );
 ```
 
-URL 必须是 `https://`。该配置取代默认配置：它决定受信任的根证书或另一种[验证模式](../tls/README.zh.md)，其 ALPN 列表必须提供对应协议（`http/1.1`、`h2`；HTTP/3 会自行设置 `h3`）。配置是借用而非复制的，必须存活到调用完成。没有带信任参数的 `post`，也没有不带 context 的 `async_` 形式；要发 POST，请填好 `request`（方法、正文、`Content-Type` 头部）后调用 `fetch`。
-
 ```cpp
 pace::tls::config trust;
 pace::tls::load_verify_file(trust, "ca.pem");
-trust.alpn = {"http/1.1"};
 auto reply = pace::http1::get(trust, "https://localhost:8443/health");
 ```
 
@@ -301,17 +314,17 @@ auto reply = pace::http1::get(trust, "https://localhost:8443/health");
 - 路径和查询串按原样发送；空路径变为 `/`，只有查询串没有路径时变为 `/?…`。片段（fragment）被丢弃。
 - 会被拒绝的有：userinfo（`user@`）、空格、控制字符、反斜杠、非 ASCII 字符、百分号编码的主机、IPv6 zone 标识以及不带方括号的 IPv6 地址。非 ASCII 的路径和查询字节需自行编码；已有的百分号转义保持不变。
 
-URL 中按原样书写的 authority 成为 `Host` 字段（HTTP/2 和 HTTP/3 上为 `:authority`）。其中的主机部分同时也是服务器证书必须匹配的名字和 SNI 名。请求中不得包含 `Host` 字段，在 HTTP/2 和 HTTP/3 上也不得包含任何以 `:` 开头的字段。
+URL 中按原样书写的 authority 成为 `Host` 字段（HTTP/2 和 HTTP/3 上为 `:authority`）。其中的主机部分用于验证服务器证书。默认将 DNS 名称作为 SNI 发送，IP 地址不发送 SNI。`tls::config::server_name` 可以单独覆盖或关闭 SNI。请求中不得包含 `Host` 字段，在 HTTP/2 和 HTTP/3 上也不得包含任何以 `:` 开头的字段。
 
 ### 各协议的差异
 
 | | HTTP/1 | HTTP/2 | HTTP/3 |
 |:--|:--|:--|:--|
 | `http://` | 基于 TCP 的 HTTP/1.1 | 基于 TCP、prior knowledge 方式的 HTTP/2 | 拒绝 |
-| `https://` | TLS，ALPN `h2` 和 `http/1.1`（`allow_http2 = false` 时仅 `http/1.1`） | TLS，ALPN `h2` | QUIC，ALPN `h3` |
+| `https://` | TLS，ALPN `h2` 和 `http/1.1`（通过代理、未启用 HTTP/2 或 `allow_http2 = false` 时仅 `http/1.1`） | TLS，ALPN `h2` | QUIC，ALPN `h3` |
 | 信任类型 | `tls::config` | `tls::config` | `tls::config` |
 | 主机名连接尝试 | TCP 上的 Happy Eyeballs | TCP 上的 Happy Eyeballs | QUIC 上的 Happy Eyeballs |
-| `client_options` | 关闭策略、`allow_http2`、`proxy` | `proxy` | `transport`、`proxy` |
+| `client_options` | 关闭策略、`allow_http2`、`proxy`、`tls` | `proxy`、`tls` | `transport`、`proxy`、`tls` |
 | 格式错误的响应 | `http::protocol_error` | `http::protocol_error` | `http::protocol_error` |
 | 平台 | 全部 | 全部 | POSIX |
 
@@ -346,7 +359,7 @@ HTTP/1 调用发送 `Connection: close`，保留请求的 `version`（空表示 
 
 ## 生命周期与所有权
 
-协程调用拥有自己的 URL、正文、内容类型和请求。`io_context&`、信任配置以及 `client_options` 所指的对象（代理链、QUIC 传输选项）是借用的，必须比 task 活得更久。返回的 `response` 拥有自己的数据。直接调用在执行期间拥有它用到的一切，返回或抛出异常后不会留下任何仍在运行的东西。
+协程调用拥有自己的 URL、正文、内容类型和请求。`io_context&`、信任配置以及 `client_options` 所指的对象（代理链、QUIC 传输选项、TLS 配置）是借用的，必须比 task 活得更久。返回的 `response` 拥有自己的数据。直接调用借用这些对象到返回或抛出异常为止。
 
 `http::client` 拥有其 `pool_options` 的副本，包括代理链和 TLS 配置。在调用完成前保持客户端存活，并在所属线程上销毁它；销毁与 `close()` 一样会关闭客户端。
 

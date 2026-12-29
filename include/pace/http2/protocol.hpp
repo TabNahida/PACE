@@ -96,6 +96,9 @@ struct client_options
     /// Route through a proxy chain; null connects directly. Borrowed: it must outlive the call. Needs the proxy
     /// module.
     const proxy::chain* proxy = nullptr;
+    /// Origin TLS configuration for https URLs. Null selects verified system trust. The call sets ALPN.
+    /// Borrowed until completion. Combining it with http or another configuration throws std::invalid_argument.
+    const tls::config* tls = nullptr;
 };
 
 /// Server behaviour. A set timeout must be positive; otherwise serving throws std::invalid_argument.
@@ -219,7 +222,7 @@ task<http::response> async_get(Transport transport, std::string authority, std::
 }
 
 /// Sends `outgoing` to `url` over a new connection and returns the response. `http://` uses prior knowledge;
-/// `https://` uses TLS with system trust and ALPN "h2" (and needs --tls=y, otherwise it throws
+/// `https://` uses ALPN "h2" and `client_options::tls` or system trust (needs --tls=y, otherwise it throws
 /// std::system_error(not_supported)). The URL supplies the target and authority; the request must not set Host
 /// or pseudo-headers. Same contract as the HTTP/1 URL calls. `io` must outlive the task.
 task<http::response> async_fetch(
@@ -326,7 +329,7 @@ inline task<http::response> async_post(
     );
 }
 #ifdef PACE_HAS_TLS
-/// async_fetch() with the caller's TLS configuration, which must set ALPN {"h2"} and must outlive the call.
+/// async_fetch() with a TLS configuration borrowed for the call. The client offers ALPN {"h2"}.
 /// Requires an `https://` URL; throws std::invalid_argument otherwise.
 task<http::response> async_fetch(
     io_context& io,

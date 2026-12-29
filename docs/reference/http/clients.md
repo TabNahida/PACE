@@ -338,6 +338,7 @@ Each protocol namespace has its own `client_options`, the last parameter of its 
 
 | Version | Members | Meaning |
 |:--|:--|:--|
+| All three | `const tls::config* tls = nullptr` | Origin TLS settings for `https://`. The default verifies the certificate and host name with system trust |
 | `http1::client_options` | `close_policy`, `close_linger` | How the connection closes after the response; see the [HTTP/1 client](../http1/client.md) |
 | | `allow_http2 = true` | Let `https://` calls offer HTTP/2 through ALPN and answer over it when the build has HTTP/2 |
 | | `const proxy::chain* proxy = nullptr` | Route through a proxy chain; null connects directly |
@@ -346,7 +347,9 @@ Each protocol namespace has its own `client_options`, the last parameter of its 
 | | `const proxy::chain* proxy = nullptr` | Route through a proxy chain (a MASQUE hop); null connects directly |
 
 `proxy` is declared in every build; a non-null `proxy` in a build without the proxy module fails with
-`std::system_error` and `std::errc::not_supported`. `http1::connection` uses only the close fields.
+`std::system_error` and `std::errc::not_supported`. `tls` is also declared in builds without TCP TLS.
+It applies only to URL calls. HTTP/1 endpoint calls and connections over an existing transport reject a non-null
+`tls`. Established HTTP/2 and HTTP/3 connections take no `client_options`.
 
 ```cpp
 // Answer an https URL over HTTP/1.1 only.
@@ -354,6 +357,26 @@ auto reply = pace::http1::get("https://example.com/", {}, {}, {.allow_http2 = fa
 ```
 
 ### Calls with an explicit trust configuration
+
+All protocol-specific URL calls, including `post` and `async_post` on the current context, accept
+`client_options::tls` to choose the origin's trust roots and [verification mode](../tls/README.md).
+The proxy chain still configures TLS to the proxy. Each call sets ALPN on its own copy. Keep the original
+configuration alive and unchanged until completion, including before the task starts and while it is suspended.
+An `http::client` pool owns its own configuration through `pool_options`.
+
+```cpp
+pace::task<pace::http::response> upload(
+    std::string url, std::string body, const pace::tls::config& trust
+)
+{
+    co_return co_await pace::http3::async_post(
+        std::move(url), std::move(body), "application/json", {}, {.tls = &trust}
+    );
+}
+```
+
+These overloads also accept a separate `trust` argument with the same effect as `.tls = &trust`.
+Supplying both forms or specifying TLS for an `http://` URL throws `std::invalid_argument`.
 
 ```cpp
 response get(const tls::config& trust, std::string url, blocking_options wait = {}, limits bounds = {},
@@ -372,16 +395,9 @@ task<response> async_fetch(
 );
 ```
 
-The URL must be `https://`. The configuration replaces the default one: it chooses the trusted roots or another
-[verification mode](../tls/README.md), and its ALPN list must offer the protocol (`http/1.1`, `h2`; HTTP/3 sets
-`h3` itself). It is borrowed, not copied, and must stay alive until the call completes. There is no `post` or
-context-free `async_` form with a trust argument; for a POST, fill `request` (method, body, `Content-Type` header)
-and call `fetch`.
-
 ```cpp
 pace::tls::config trust;
 pace::tls::load_verify_file(trust, "ca.pem");
-trust.alpn = {"http/1.1"};
 auto reply = pace::http1::get(trust, "https://localhost:8443/health");
 ```
 
@@ -400,7 +416,8 @@ All three protocols parse URLs the same way. This is an HTTP client subset, not 
   existing percent escapes are kept as they are.
 
 The authority, exactly as written in the URL, becomes the `Host` field (`:authority` on HTTP/2 and HTTP/3). The
-host part is also the name the server certificate must match and the SNI name. The request must not contain a
+host part is used for certificate verification. By default clients send SNI for DNS names and omit it for IP
+addresses. `tls::config::server_name` overrides or suppresses SNI. The request must not contain a
 `Host` field, nor on HTTP/2 and HTTP/3 any `:`-prefixed field.
 
 ### What differs between the protocols
@@ -408,10 +425,10 @@ host part is also the name the server certificate must match and the SNI name. T
 | | HTTP/1 | HTTP/2 | HTTP/3 |
 |:--|:--|:--|:--|
 | `http://` | HTTP/1.1 over TCP | HTTP/2 over TCP with prior knowledge | Rejected |
-| `https://` | TLS, ALPN `h2` and `http/1.1` (`http/1.1` only with `allow_http2 = false`) | TLS, ALPN `h2` | QUIC, ALPN `h3` |
+| `https://` | TLS, ALPN `h2` and `http/1.1` (`http/1.1` only through a proxy, without HTTP/2 support or with `allow_http2 = false`) | TLS, ALPN `h2` | QUIC, ALPN `h3` |
 | Trust type | `tls::config` | `tls::config` | `tls::config` |
 | Hostname connection attempts | Happy Eyeballs over TCP | Happy Eyeballs over TCP | Happy Eyeballs over QUIC |
-| `client_options` | Close policy, `allow_http2`, `proxy` | `proxy` | `transport`, `proxy` |
+| `client_options` | Close policy, `allow_http2`, `proxy`, `tls` | `proxy`, `tls` | `transport`, `proxy`, `tls` |
 | Malformed response | `http::protocol_error` | `http::protocol_error` | `http::protocol_error` |
 | Platform | All | All | POSIX |
 
@@ -459,9 +476,8 @@ and are simply blocked. Its `wait.cancellation` token may be cancelled from anot
 ## Lifetime and ownership
 
 The coroutine calls own their URL, body, content type and request. The `io_context&`, a trust configuration and
-the objects that `client_options` points to (a proxy chain, QUIC transport options) are borrowed and must outlive
-the task. The returned `response` owns its data. A direct call owns everything for its duration and leaves
-nothing running after it returns or throws.
+the objects that `client_options` points to (a proxy chain, QUIC transport options, TLS settings) are borrowed and must outlive
+the task. The returned `response` owns its data. A direct call borrows these objects until it returns or throws.
 
 An `http::client` owns a copy of its `pool_options`, including the proxy chain and TLS configurations. Keep the
 client alive until its calls finish, and destroy it on the owning thread; destruction closes it like `close()`.
