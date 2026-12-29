@@ -5,7 +5,9 @@
 #include <pace/http/url_calls.hpp>
 #include <pace/net/tcp.hpp>
 #include <pace/runtime/blocking.hpp>
+#ifdef PACE_HAS_TLS
 #include <pace/tls/stream.hpp>
+#endif
 
 #include <chrono>
 #include <cstddef>
