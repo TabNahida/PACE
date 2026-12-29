@@ -1164,6 +1164,10 @@
           "requires": null
         },
         {
+          "name": "pace::dns::caa_property",
+          "requires": null
+        },
+        {
           "name": "pace::dns::cache",
           "requires": null
         },
@@ -1232,6 +1236,10 @@
           "requires": null
         },
         {
+          "name": "pace::dns::name_server",
+          "requires": null
+        },
+        {
           "name": "pace::dns::plaintext_transport",
           "requires": null
         },
@@ -1273,6 +1281,18 @@
         },
         {
           "name": "pace::dns::set_default_servers",
+          "requires": null
+        },
+        {
+          "name": "pace::dns::start_of_authority",
+          "requires": null
+        },
+        {
+          "name": "pace::dns::tls_association",
+          "requires": null
+        },
+        {
+          "name": "pace::dns::to_string",
           "requires": null
         },
         {

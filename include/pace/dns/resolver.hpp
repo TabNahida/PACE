@@ -184,7 +184,9 @@ public:
     /// Throws std::system_error in error_category() for DNS failures, operation_canceled or timed_out, and
     /// std::logic_error for a call on another context.
     task<resolution> resolve(std::string hostname, family requested = family::any);
-    /// Queries IN records, following aliases. A terminal dot selects an absolute name.
+    /// Queries one IN data type, following aliases. A terminal dot selects an absolute name.
+    /// Unnamed data types return record::as_raw(). Reserved codes 0 and 65535, OPT, TKEY, TSIG,
+    /// IXFR, AXFR, MAILB, MAILA and ANY throw std::invalid_argument.
     task<answer> query(std::string name, record_type type);
     /// Forwards `message`, a complete DNS query (opcode QUERY, one IN question of any type but AXFR and IXFR, any
     /// flags and EDNS options), through the configured servers (in turn with the `rotate` option), upstream,

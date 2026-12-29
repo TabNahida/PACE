@@ -785,6 +785,13 @@ struct resolver::implementation : std::enable_shared_from_this<implementation>
 
     task<answer> search(std::string name, record_type type)
     {
+        // Only a single data type can populate a cache entry. OPT, TKEY, TSIG and the five
+        // query-only types (IXFR through ANY) have separate message semantics (RFC 6895).
+        const auto code = static_cast<std::uint16_t>(type);
+        if (code == 0 || code == 41 || (code >= 249 && code <= 255) || code == 65535)
+        {
+            throw std::invalid_argument("DNS query requires one resource record data type");
+        }
         std::optional<system_config> system;
         if (needs_bootstrap())
         {

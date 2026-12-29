@@ -56,6 +56,7 @@
 #include <thread>
 #include <type_traits>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace
@@ -115,6 +116,13 @@ void append_record(
     put16(packet, 60);
     put16(packet, static_cast<unsigned>(data.size()));
     packet += data;
+}
+
+pace::dns::record decode_record(pace::dns::record_type type, std::string_view rdata)
+{
+    auto packet = response_question("PaCe.Test", type, 1);
+    append_record(packet, "\xc0\x0c", static_cast<unsigned>(type), rdata);
+    return pace::dns::wire::decode(packet).records.at(0);
 }
 
 std::string dns_name(std::string_view name)
@@ -206,7 +214,8 @@ std::string make_reply(std::string_view query, std::string& hostname, unsigned& 
     {
         response.append("\xc0\x0c", 2);
     }
-    put16(response, type);
+    const auto answer_type = type == 255 ? 1u : type; // An ANY query receives an A record.
+    put16(response, answer_type);
     put16(response, 1);
     response.append("\0\0\0\x3c", 4);
     if (hostname == "malformed.pace.test")
@@ -215,7 +224,7 @@ std::string make_reply(std::string_view query, std::string& hostname, unsigned& 
         response += '\x7f';
         return response;
     }
-    if (type == 1)
+    if (answer_type == 1)
     {
         put16(response, 4);
         response.append("\xc0\0\x02\x2a", 4);
@@ -2136,12 +2145,7 @@ TEST_CASE("libresolv reports the servers of the resolver configuration file")
 TEST_CASE("DNS decodes typed RDATA and bounds each field by RDLENGTH")
 {
     using namespace pace::dns;
-    auto decode = [](record_type type, std::string_view rdata)
-    {
-        auto packet = response_question("PaCe.Test", type, 1);
-        append_record(packet, "\xc0\x0c", static_cast<unsigned>(type), rdata);
-        return wire::decode(packet).records.at(0);
-    };
+    const auto decode = decode_record;
     auto a = decode(record_type::a, std::string_view("\xc0\0\x02\x01", 4));
     REQUIRE(a.as_address());
     CHECK(*a.as_address() == "192.0.2.1");
@@ -2183,6 +2187,161 @@ TEST_CASE("DNS decodes typed RDATA and bounds each field by RDLENGTH")
     CHECK(compressed.as_srv()->target == "PaCe.Test");
     CHECK_THROWS_AS(decode(record_type::txt, "\x03hi"), std::system_error);
     CHECK_THROWS_AS(decode(record_type::txt, ""), std::system_error);
+}
+
+TEST_CASE("DNS NS and SOA expand names and keep answer and authority TTLs separate")
+{
+    using namespace pace::dns;
+    const std::string fields("\x80\0\0\1\0\0\1\2\0\0\0\3\0\1\0\4\0\0\0\5", 20);
+    for (const auto& suffix : {dns_name("PaCe.Test"), std::string("\xc0\x0c")})
+    {
+        const auto server = "\3Ns1" + suffix;
+        const auto ns = decode_record(record_type::ns, server);
+        REQUIRE(ns.as_ns());
+        CHECK(ns.as_ns()->target == "Ns1.PaCe.Test");
+        CHECK_FALSE(ns.as_raw());
+        CHECK_FALSE(ns.as_soa());
+        auto data = server;
+        data.append("\x08ops.team").append(suffix).append(fields);
+        const auto soa = decode_record(record_type::soa, data);
+        REQUIRE(soa.as_soa());
+        CHECK(soa.as_soa()->mname == "Ns1.PaCe.Test");
+        CHECK(soa.as_soa()->rname == "ops\\046team.PaCe.Test");
+        CHECK(soa.as_soa()->serial == 0x80000001u);
+        CHECK(soa.as_soa()->refresh == 258);
+        CHECK(soa.as_soa()->retry == 3);
+        CHECK(soa.as_soa()->expire == 65540);
+        CHECK(soa.as_soa()->minimum == 5);
+        CHECK(soa.ttl == 60s);
+        CHECK_FALSE(soa.as_raw());
+        CHECK_THROWS_AS(decode_record(record_type::soa, data + '!'), std::system_error);
+        CHECK_THROWS_AS(decode_record(record_type::soa, data.substr(0, data.size() - 1)), std::system_error);
+        CHECK_THROWS_AS(decode_record(record_type::ns, server + '!'), std::system_error);
+    }
+    CHECK_THROWS_AS(decode_record(record_type::ns, "\xc0"), std::system_error);
+    CHECK_THROWS_AS(decode_record(record_type::soa, "\xc0\x0c\xc0"), std::system_error);
+
+    const auto header = response_question("PaCe.Test", record_type::a, 0, 1);
+    for (const auto minimum : {0u, 5u, 70u})
+    {
+        auto packet = header;
+        auto data = "\3ns1\xc0\x0c\4mail\xc0\x0c" + fields;
+        data.back() = static_cast<char>(minimum);
+        append_record(packet, "\xc0\x0c", 6, data);
+        const auto reply = wire::decode(packet);
+        CHECK(reply.records.empty());
+        REQUIRE(reply.negative.size() == 1);
+        CHECK(reply.negative.front().zone == "PaCe.Test");
+        CHECK(reply.negative.front().ttl == std::min(60u, minimum));
+    }
+    auto malformed = header;
+    append_record(malformed, "\xc0\x0c", 6, "\xc0\x0c\xc0\x0c" + fields + '!');
+    CHECK(wire::decode(malformed).negative.empty());
+}
+
+TEST_CASE("DNS names can reuse labels from earlier NS, SOA and legacy name records")
+{
+    using namespace pace::dns;
+    const auto query = wire::encode("PaCe.Test", record_type::ns, true, false);
+    auto packet = query.packet;
+    packet[2] = static_cast<char>(0x81);
+    packet[7] = 4;
+    auto pointer = [](std::size_t offset)
+    {
+        std::string bytes;
+        put16(bytes, 0xc000u | static_cast<unsigned>(offset));
+        return bytes;
+    };
+    const auto ns = pointer(packet.size() + 12);
+    append_record(packet, "\xc0\x0c", 2, "\3ns1\xc0\x0c");
+    const auto mailbox = pointer(packet.size() + 12 + ns.size());
+    append_record(packet, "\xc0\x0c", 6, ns + "\4mail\xc0\x0c" + std::string(20, '\0'));
+    const auto legacy = mailbox + "\3old\xc0\x0c";
+    const auto second = pointer(packet.size() + 12 + mailbox.size());
+    append_record(packet, "\xc0\x0c", 14, legacy);
+    append_record(packet, "\xc0\x0c", 2, second);
+    const auto reply = wire::decode_reply(packet, query, true, false);
+    REQUIRE(reply);
+    REQUIRE(reply->records.size() == 4);
+    REQUIRE(reply->records[1].as_soa());
+    CHECK(reply->records[1].as_soa()->mname == "ns1.PaCe.Test");
+    CHECK(reply->records[1].as_soa()->rname == "mail.PaCe.Test");
+    REQUIRE(reply->records[2].as_raw());
+    CHECK(text_of(*reply->records[2].as_raw()) == legacy);
+    REQUIRE(reply->records[3].as_ns());
+    CHECK(reply->records[3].as_ns()->target == "old.PaCe.Test");
+}
+
+TEST_CASE("DNS CAA and TLSA keep binary fields and reject incomplete RDATA")
+{
+    using namespace pace::dns;
+    const std::string binary("\0\xff\xc0\x0c", 4);
+    const auto property = decode_record(record_type::caa, "\x80\5IsSuE" + binary);
+    REQUIRE(property.as_caa());
+    CHECK(property.as_caa()->flags == 128);
+    CHECK(property.as_caa()->tag == "IsSuE");
+    CHECK(text_of(property.as_caa()->value) == binary);
+    CHECK_FALSE(property.as_tlsa());
+    CHECK_FALSE(property.as_raw());
+    const auto empty = decode_record(record_type::caa, std::string_view("\0\3x42", 5));
+    REQUIRE(empty.as_caa());
+    CHECK(empty.as_caa()->value.empty());
+    for (const auto& invalid : {"", "\x80", "\x80\1", "\x80\5issu", "\x80\1-", "\x80\1\xff"})
+    {
+        CHECK_THROWS_AS(decode_record(record_type::caa, invalid), std::system_error);
+    }
+    CHECK_THROWS_AS(decode_record(record_type::caa, std::string_view("\0\0", 2)), std::system_error);
+
+    const auto digest = binary + std::string(28, '\x12');
+    const auto association = decode_record(record_type::tlsa, "\3\1\1" + digest);
+    REQUIRE(association.as_tlsa());
+    CHECK(association.as_tlsa()->usage == 3);
+    CHECK(association.as_tlsa()->selector == 1);
+    CHECK(association.as_tlsa()->matching_type == 1);
+    CHECK(text_of(association.as_tlsa()->association_data) == digest);
+    CHECK_FALSE(association.as_caa());
+    CHECK_FALSE(association.as_raw());
+    for (std::size_t length = 0; length <= 3; ++length)
+    {
+        CHECK_THROWS_AS(decode_record(record_type::tlsa, std::string_view("\3\1\1", length)), std::system_error);
+    }
+    const auto future = decode_record(record_type::tlsa, "\xff\xfe\xfd" + binary);
+    REQUIRE(future.as_tlsa());
+    CHECK(future.as_tlsa()->matching_type == 253);
+    CHECK(text_of(future.as_tlsa()->association_data) == binary);
+}
+
+TEST_CASE("DNS opaque RDATA preserves empty values and keeps exhaustive record visitors compatible")
+{
+    using namespace pace::dns;
+    using original_data = std::
+        variant<std::string, std::vector<std::vector<std::byte>>, mail_exchange, service_location, service_binding>;
+    static_assert(std::is_same_v<decltype(record::data), original_data>);
+    const record legacy{"PaCe.Test", record_type::a, 60s, std::string("192.0.2.1")};
+    const auto copy = std::visit([](const auto& value) -> original_data { return value; }, legacy.data);
+    CHECK(std::get<std::string>(copy) == "192.0.2.1");
+    CHECK_FALSE(legacy.extension);
+    CHECK_FALSE(legacy.as_raw());
+    constexpr auto type = static_cast<record_type>(65280);
+    for (const auto& data : {std::string{}, std::string("\xc0\x0c\0\xff", 4)})
+    {
+        const auto rr = decode_record(type, data);
+        CHECK(rr.type == type);
+        CHECK(rr.ttl == 60s);
+        REQUIRE(rr.as_raw());
+        CHECK(text_of(*rr.as_raw()) == data);
+        CHECK_FALSE(rr.as_ns());
+        CHECK_FALSE(rr.as_soa());
+        CHECK_FALSE(rr.as_caa());
+        CHECK_FALSE(rr.as_tlsa());
+        CHECK_FALSE(rr.as_name());
+    }
+    CHECK(to_string(record_type::ns) == "NS");
+    CHECK(to_string(record_type::soa) == "SOA");
+    CHECK(to_string(record_type::tlsa) == "TLSA");
+    CHECK(to_string(static_cast<record_type>(257)) == "CAA");
+    CHECK(to_string(type) == "TYPE65280");
+    CHECK(to_string(static_cast<record_type>(65535)) == "TYPE65535");
 }
 
 TEST_CASE("DNS HTTPS and SVCB preserve unknown parameters and expose typed service parameters")
@@ -3071,6 +3230,40 @@ pace::tls::config dot_trust()
     auto trust = std::make_shared<pace::crypto::trust_store>(pace::crypto::trust_roots::none);
     trust->add_root(pace::crypto::certificates_from_pem(dot_fixture("ca.pem")).at(0));
     return {.trust = std::move(trust)};
+}
+
+TEST_CASE("a peer bad_certificate alert never permits an anonymous DNS retry")
+{
+    pace::run(
+        []() -> pace::task<void>
+        {
+            bool retried = false;
+            auto dial = []() -> pace::task<int>
+            {
+                auto client = pace::tls::session::client(dot_trust(), "localhost");
+                (void)client.start();
+                constexpr std::array record{
+                    std::byte{21},
+                    std::byte{3},
+                    std::byte{3},
+                    std::byte{0},
+                    std::byte{2},
+                    std::byte{2},
+                    std::byte{42}
+                };
+                (void)client.receive(record);
+                co_return 0;
+            };
+            auto retry = [&]() -> pace::task<int>
+            {
+                retried = true;
+                co_return 1;
+            };
+            auto result = co_await pace::dns::establish(dial(), retry, true, pace::deadline::after(1s));
+            CHECK_FALSE(result);
+            CHECK_FALSE(retried);
+        }
+    );
 }
 
 TEST_CASE("opportunistic DoH and DoQ retries omit client credentials")
@@ -4061,11 +4254,16 @@ TEST_CASE("DoQ sends 0-RTT only for an explicitly enabled replay-safe query")
                             co_await pace::sleep_for(160ms);
                             require(tickets >= 2, "DoQ did not receive a ticket for the metaquery test");
                             constexpr auto any = static_cast<pace::dns::record_type>(255);
-                            auto reply = co_await resolver.query("meta.pace.test.", any);
+                            const auto query = pace::dns::wire::encode("meta.pace.test.", any, false);
+                            const auto reply = co_await resolver.exchange(pace::as_bytes(query.packet));
+                            require(early == 1, "DoQ used 0-RTT for a metaquery");
+                            const auto message = pace::dns::wire::decode(pace::as_string_view(reply));
                             require(
-                                reply.records.size() == 1 && reply.records.front().type == any && early == 1,
-                                "DoQ used 0-RTT for a metaquery"
+                                message.id == query.id && message.type == any && message.records.size() == 1,
+                                "DoQ returned a mismatched metaquery reply"
                             );
+                            const auto* address = message.records.front().as_address();
+                            require(address && *address == "192.0.2.42", "DoQ lost the metaquery answer");
                         }
                         group.cancel();
                     }

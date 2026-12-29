@@ -749,6 +749,85 @@ TEST_CASE("A custom path that ignores cancellation is closed at the deadline and
     );
 }
 
+TEST_CASE("DNS opaque answers survive alias chasing and cache hits, and query rejects meta types locally")
+{
+    pace::run(
+        []() -> pace::task<void>
+        {
+            using namespace pace::dns;
+            auto& io = pace::this_context();
+            auto udp = pace::udp::bind(io, {"127.0.0.1", 0});
+            unsigned queries = 0;
+            resolver_options settings{.servers = {endpoint_text(udp.local_endpoint().port)}, .timeout = 2s, .tries = 1};
+            settings.shared_cache.emplace(io);
+            constexpr auto opaque = static_cast<record_type>(65280);
+            const std::string_view payload("\xc0\x0c\0\xff", 4);
+            const responder respond = [&](std::string_view query, bool)
+            {
+                const auto q = parse_question(query);
+                if (q.type == 257)
+                {
+                    return caa_reply(query);
+                }
+                auto reply = reply_head(query, 0x8180, 3);
+                const auto terminal = wire_name("zone.pace.test");
+                add_record(reply, "\xc0\x0c", 5, 30, terminal);
+                add_record(reply, terminal, q.type, 90, payload);
+                add_record(reply, terminal, q.type, 90, "");
+                return reply;
+            };
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(5s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(serve_udp(udp, respond, queries));
+                    resolver lookup(io, settings);
+                    for (const auto code : {0, 41, 249, 250, 251, 252, 253, 254, 255, 65535})
+                    {
+                        bool rejected = false;
+                        try
+                        {
+                            (void)co_await lookup.query("alias.pace.test.", static_cast<record_type>(code));
+                        }
+                        catch (const std::invalid_argument&)
+                        {
+                            rejected = true;
+                        }
+                        require(rejected, "typed query accepted a reserved or meta type");
+                    }
+                    require(queries == 0, "an invalid question reached the server");
+                    for (const bool cached : {false, true})
+                    {
+                        resolver reader(io, settings);
+                        const auto result =
+                            co_await reader.query(cached ? "ALIAS.PACE.TEST." : "alias.pace.test.", opaque);
+                        require(queries == 1 && result.records.size() == 2, "opaque record cache miss");
+                        require(result.canonical_name == "zone.pace.test", "lost the CNAME target");
+                        const auto& rr = result.records.front();
+                        require(
+                            rr.type == opaque && rr.owner == result.canonical_name,
+                            "lost the terminal type or owner"
+                        );
+                        require(
+                            cached ? rr.ttl > 0s && rr.ttl <= 30s : rr.ttl == 90s,
+                            "incorrect opaque record lifetime"
+                        );
+                        const auto* raw = rr.as_raw();
+                        require(raw && pace::as_string_view(*raw) == payload, "opaque RDATA changed");
+                        const auto* empty = result.records.back().as_raw();
+                        require(empty && empty->empty(), "lost zero-length RDATA");
+                    }
+                    const auto typed = co_await lookup.query("alias.pace.test.", record_type::caa);
+                    require(queries == 2 && typed.records.size() == 1, "opaque cache entry hid CAA");
+                    const auto* caa = typed.records.front().as_caa();
+                    require(caa && caa->tag == "issue" && pace::as_string_view(caa->value) == "ca.test", "CAA RDATA");
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
+
 TEST_CASE("resolve() reports the smallest TTL of the answer and its CNAME chain, aged by the cache")
 {
     pace::run(

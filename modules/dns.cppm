@@ -18,6 +18,7 @@ export namespace pace::dns
 using ::pace::dns::address;
 using ::pace::dns::answer;
 using ::pace::dns::async_resolve;
+using ::pace::dns::caa_property;
 using ::pace::dns::cache;
 using ::pace::dns::custom_dns_transport;
 using ::pace::dns::custom_transport;
@@ -71,6 +72,7 @@ using ::pace::dns::error_category;
 using ::pace::dns::family;
 using ::pace::dns::mail_exchange;
 using ::pace::dns::make_error_code;
+using ::pace::dns::name_server;
 using ::pace::dns::plaintext_transport;
 using ::pace::dns::record;
 using ::pace::dns::record_type;
@@ -82,6 +84,9 @@ using ::pace::dns::service_binding;
 using ::pace::dns::service_location;
 using ::pace::dns::service_parameter;
 using ::pace::dns::set_default_servers;
+using ::pace::dns::start_of_authority;
+using ::pace::dns::tls_association;
+using ::pace::dns::to_string;
 using ::pace::dns::transport;
 } // namespace pace::dns
 #endif

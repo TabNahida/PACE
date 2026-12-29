@@ -1,4 +1,4 @@
-<!-- source-hash: 33eb88249733 -->
+<!-- source-hash: 440542600402 -->
 # DNS（`pace/dns.hpp`）
 
 [English](README.md) · [参考手册](../README.zh.md)
@@ -11,7 +11,7 @@
 |:--|:--|
 | `<pace/dns.hpp>` | 下列全部内容 |
 | `<pace/dns/resolver.hpp>` | `resolver`、`resolver_options`、`resolution`、`address`、`family`、`cache`、`transport`、`custom_transport`、`custom_dns_transport`、`plaintext_transport`、`errc`、`resolve`、`async_resolve`、`default_servers`、`set_default_servers` |
-| `<pace/dns/records.hpp>` | `record_type`、`record`、`answer`、`mail_exchange`、`service_location`、`service_binding`、`service_parameter` |
+| `<pace/dns/records.hpp>` | `record_type`、`to_string`、`record`、`answer`、`name_server`、`start_of_authority`、`mail_exchange`、`service_location`、`service_binding`、`service_parameter`、`caa_property`、`tls_association` |
 | `<pace/dns/encrypted.hpp>` | `dns_over_tls`、`dns_over_https`、`dns_over_quic` 及其选项，仅在带 PACE TLS 的构建中提供 |
 
 ## 示例
@@ -42,16 +42,40 @@ pace::task<void> lookup(pace::io_context& io)
 
 `resolver.query(name, record_type)` 返回 `answer`，包含规范名和匹配的 IN 记录。每条记录都带有所有者名称、类型、TTL（`std::chrono::seconds`）和数据。命中缓存时，返回的 TTL 受应答链的剩余寿命和读取方的缓存上限约束。
 
-| 类型 | 访问器 | `record::data` 的值 |
+`record_type` 可以保存没有对应枚举项的 16 位类型码。例如，私有类型 65280 可以写作 `static_cast<record_type>(65280)`。
+`dns::to_string(type)` 对有枚举项的类型返回大写助记符，其余返回 `TYPE65280` 这样的十进制名称。
+查询未解码的类型时，解析器照常跟随别名并缓存应答。参见 [RFC 3597](https://www.rfc-editor.org/rfc/rfc3597#section-5)。
+
+`query` 每次只能查询一种数据记录。传入保留码 0 和 65535、OPT、TKEY、TSIG、IXFR、AXFR、MAILB、MAILA 或 ANY
+时会在发包前抛出 `std::invalid_argument`。转发 ANY 查询请使用 [`exchange`](#exchange)。两个接口都不支持区传送。
+参见 [RFC 6895](https://www.rfc-editor.org/rfc/rfc6895#section-3.1)。
+
+| 类型 | 访问器 | 返回值 |
 |:--|:--|:--|
 | A、AAAA | `as_address()` | 数字地址字符串 |
+| NS | `as_ns()` | `name_server`，`target` 为名称服务器的域名 |
 | CNAME、PTR | `as_name()` | 目标名称字符串 |
+| SOA | `as_soa()` | `start_of_authority`，包含 `mname`、`rname`、`serial`、`refresh`、`retry`、`expire` 和 `minimum` |
 | TXT | `as_txt()` | 每个 character-string 一个 `std::vector<std::byte>`，保留各段边界 |
 | MX | `as_mx()` | `mail_exchange`，包含优先级和邮件交换主机 |
 | SRV | `as_srv()` | `service_location`，包含优先级、权重、端口和目标 |
+| TLSA | `as_tlsa()` | `tls_association`，包含 `usage`、`selector`、`matching_type` 和二进制 `association_data` |
 | HTTPS、SVCB | `as_service_binding()` | `service_binding`，包含优先级、目标和按键排序的 `service_parameter` 键值对；每个值都是线路格式的 `std::vector<std::byte>` |
+| CAA | `as_caa()` | `caa_property`，包含 `flags`、保留原始拼写的 `tag` 和二进制 `value` |
+| 其他数据类型 | `as_raw()` | `std::vector<std::byte>`，保存原始 RDATA 字节。旧式记录中可能含有相对于原应答报文的压缩指针 |
 
-访问器返回记录中值的借用指针，记录类型不匹配时返回 `nullptr`。解码后的名称用 `\046` 等十进制转义表示标签内部的点。输入也接受反斜杠后跟非数字字符，例如 `www\.test.example` 有两个标签。开启大小写随机化后，解析器先校验报文中回显的拼写，再为应答恢复原问题的大小写。对于 `service_binding`，`alpn()` 返回服务公布的协议标识，`ipv4hint()` 和
+访问器返回记录中值的借用指针，记录类型不匹配时返回 `nullptr`。RDLENGTH 为零的未解码记录仍会让 `as_raw()` 返回指向空向量的非空指针。
+从 1.5 起，NS、SOA、CAA、TLSA 和未解码的 RDATA 放在可选的只读扩展 `record::extension` 中。这些记录的 `record::data` 保留默认空字符串。
+原有五种备选类型不变，旧的穷尽式 `std::visit` 仍能编译。请用访问器读取新类型，并重新编译跨二进制边界传递记录的代码。
+
+NS 和 SOA 的名称可以压缩。SOA 的 `rname` 保持 DNS 名称形式，四个时间字段均以秒为单位。
+只有权威区段里的 SOA 用于确定负缓存寿命，直接查询 SOA 返回记录自身的 TTL。参见 [RFC 1035](https://www.rfc-editor.org/rfc/rfc1035#section-3.3.13)。
+
+CAA 标签必须非空，且只能含 ASCII 字母和数字。属性值可以为空。TLSA 需要三个单字节代码和非空的关联数据。
+PACE 保留未识别的代码。摘要长度检查、DNSSEC 验证和证书策略由调用方负责。
+参见 [RFC 8659](https://www.rfc-editor.org/rfc/rfc8659#section-4.1) 和 [RFC 6698](https://www.rfc-editor.org/rfc/rfc6698#section-2.1)。
+
+解码后的名称用 `\046` 等十进制转义表示标签内部的点。输入也接受反斜杠后跟非数字字符，例如 `www\.test.example` 有两个标签。开启大小写随机化后，解析器先校验报文中回显的拼写，再为应答恢复原问题的大小写。对于 `service_binding`，`alpn()` 返回服务公布的协议标识，`ipv4hint()` 和
 `ipv6hint()` 返回数字地址字符串。参数缺失时返回空列表。`port()` 返回可选端口，`ech()` 返回可选的
 `std::span<const std::byte>`，指向包含长度前缀的 ECHConfigList。此视图借用记录中的数据。ServiceMode 中的未知键可通过 `parameters` 读取。所查 ServiceMode 应答的参数格式无效时，查询报告格式错误。AliasMode 忽略参数列表。解码器接受压缩的 SRV 目标，SVCB 和 HTTPS 目标必须使用非压缩形式。[RFC 9460](https://www.rfc-editor.org/rfc/rfc9460)、
 [RFC 9848](https://www.rfc-editor.org/rfc/rfc9848)

@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -200,6 +201,40 @@ void validate_parameters(const service_binding& binding)
     }
 }
 } // namespace
+
+std::string to_string(record_type type)
+{
+    switch (type)
+    {
+        case record_type::a:
+            return "A";
+        case record_type::ns:
+            return "NS";
+        case record_type::cname:
+            return "CNAME";
+        case record_type::soa:
+            return "SOA";
+        case record_type::ptr:
+            return "PTR";
+        case record_type::mx:
+            return "MX";
+        case record_type::txt:
+            return "TXT";
+        case record_type::aaaa:
+            return "AAAA";
+        case record_type::srv:
+            return "SRV";
+        case record_type::tlsa:
+            return "TLSA";
+        case record_type::svcb:
+            return "SVCB";
+        case record_type::https:
+            return "HTTPS";
+        case record_type::caa:
+            return "CAA";
+    }
+    return "TYPE" + std::to_string(static_cast<std::uint16_t>(type));
+}
 
 std::vector<std::string> service_binding::alpn() const
 {
@@ -605,8 +640,39 @@ struct reader
     }
 };
 
-void decode_data(reader& r, record& rr)
+void decode_opaque(reader& r, record& rr, bool retain)
 {
+    const auto start = r.pos;
+    const auto type = static_cast<std::uint16_t>(rr.type);
+    if ((type >= 3 && type <= 4) || (type >= 7 && type <= 9) || type == 14)
+    {
+        // Later names may refer to the labels of MD, MF, MB, MG, MR and MINFO (RFC 1035).
+        (void)r.name();
+        if (type == 14)
+        {
+            (void)r.name();
+        }
+    }
+    else
+    {
+        r.pos = r.end;
+    }
+    if (retain)
+    {
+        const auto value = as_bytes(r.packet.substr(start, r.pos - start));
+        rr.extension = std::make_shared<const record::extended_data>(
+            std::in_place_type<std::vector<std::byte>>,
+            value.begin(),
+            value.end()
+        );
+    }
+}
+
+// Index compressed names in every section, but retain extended data only for answers.
+// The authority section needs the SOA MINIMUM even when the record itself is discarded.
+std::optional<std::uint32_t> decode_data(reader& r, record& rr, bool retain)
+{
+    std::optional<std::uint32_t> minimum;
     switch (rr.type)
     {
         case record_type::a:
@@ -620,6 +686,65 @@ void decode_data(reader& r, record& rr)
         case record_type::cname:
             rr.data = r.name();
             break;
+        case record_type::ns:
+        {
+            name_server ns{r.name()};
+            if (retain)
+            {
+                rr.extension = std::make_shared<const record::extended_data>(std::move(ns));
+            }
+            break;
+        }
+        case record_type::soa:
+        {
+            start_of_authority soa{r.name(), r.name(), r.u32(), r.u32(), r.u32(), r.u32(), r.u32()};
+            minimum = soa.minimum;
+            if (retain)
+            {
+                rr.extension = std::make_shared<const record::extended_data>(std::move(soa));
+            }
+            break;
+        }
+        case record_type::caa:
+        {
+            const auto flags = static_cast<std::uint8_t>(r.byte());
+            const auto tag = r.take(r.byte());
+            if (tag.empty()
+                || !std::all_of(
+                    tag.begin(),
+                    tag.end(),
+                    [](char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'); }
+                ))
+            {
+                malformed();
+            }
+            const auto value = as_bytes(r.take(r.end - r.pos));
+            if (retain)
+            {
+                rr.extension = std::make_shared<const record::extended_data>(
+                    caa_property{flags, std::string(tag), {value.begin(), value.end()}}
+                );
+            }
+            break;
+        }
+        case record_type::tlsa:
+        {
+            const auto usage = static_cast<std::uint8_t>(r.byte());
+            const auto selector = static_cast<std::uint8_t>(r.byte());
+            const auto matching = static_cast<std::uint8_t>(r.byte());
+            const auto value = as_bytes(r.take(r.end - r.pos));
+            if (value.empty())
+            {
+                malformed();
+            }
+            if (retain)
+            {
+                rr.extension = std::make_shared<const record::extended_data>(
+                    tls_association{usage, selector, matching, {value.begin(), value.end()}}
+                );
+            }
+            break;
+        }
         case record_type::mx:
             rr.data = mail_exchange{r.u16(), r.name()};
             break;
@@ -659,13 +784,14 @@ void decode_data(reader& r, record& rr)
             break;
         }
         default:
-            r.pos = r.end;
+            decode_opaque(r, rr, retain);
             break;
     }
     if (r.pos != r.end)
     {
         malformed();
     }
+    return minimum;
 }
 
 bool decode_into(message& m, std::string_view packet, const question* expected, bool strict, bool truncated)
@@ -780,42 +906,16 @@ bool decode_into(message& m, std::string_view packet, const question* expected, 
             const auto data_start = data.pos;
             try
             {
-                if (type == 6) // SOA may appear outside the authority section as well.
+                record rr{std::move(owner), static_cast<record_type>(type), std::chrono::seconds(ttl), {}};
+                const bool retain = section == 0;
+                const auto minimum = decode_data(data, rr, retain);
+                if (retain)
                 {
-                    (void)data.name();
-                    (void)data.name();
-                    data.take(16);
-                    const auto minimum = data.u32();
-                    if (data.pos != data.end)
-                    {
-                        malformed();
-                    }
-                    if (section == 1)
-                    {
-                        m.negative.push_back({std::move(owner), std::min(ttl, minimum)});
-                    }
+                    m.records.push_back(std::move(rr));
                 }
-                else if (type == 2 || (type >= 3 && type <= 4) || (type >= 7 && type <= 9) || type == 14)
+                else if (section == 1 && minimum)
                 {
-                    // RFC 1035 permits compression in these legacy name records. Index their labels too.
-                    (void)data.name();
-                    if (type == 14) // MINFO stores two domain names.
-                    {
-                        (void)data.name();
-                    }
-                    if (data.pos != data.end)
-                    {
-                        malformed();
-                    }
-                }
-                else
-                {
-                    record rr{std::move(owner), static_cast<record_type>(type), std::chrono::seconds(ttl), {}};
-                    decode_data(data, rr);
-                    if (section == 0)
-                    {
-                        m.records.push_back(std::move(rr));
-                    }
+                    m.negative.push_back({std::move(rr.owner), std::min(ttl, *minimum)});
                 }
             }
             catch (const std::system_error&)

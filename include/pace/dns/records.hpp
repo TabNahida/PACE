@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -12,17 +13,50 @@
 
 namespace pace::dns
 {
+/// DNS type code. Values without a named enumerator are valid and can carry opaque RDATA.
 enum class record_type : std::uint16_t
 {
     a = 1,
+    ns = 2,
     cname = 5,
+    soa = 6,
     ptr = 12,
     mx = 15,
     txt = 16,
     aaaa = 28,
     srv = 33,
+    tlsa = 52,
     svcb = 64,
-    https = 65
+    https = 65,
+    caa = 257,
+};
+
+/// Uppercase mnemonic for a named type, otherwise TYPE followed by the decimal code.
+[[nodiscard]] std::string to_string(record_type type);
+
+struct name_server
+{
+    std::string target{};
+};
+
+struct start_of_authority
+{
+    std::string mname{}, rname{}; ///< Primary name server and responsible mailbox, both in DNS name format.
+    std::uint32_t serial{};
+    std::uint32_t refresh{}, retry{}, expire{}, minimum{}; ///< Intervals in seconds.
+};
+
+struct caa_property
+{
+    std::uint8_t flags{};
+    std::string tag{}; ///< Original spelling. Compare tags case-insensitively.
+    std::vector<std::byte> value{};
+};
+
+struct tls_association
+{
+    std::uint8_t usage{}, selector{}, matching_type{};
+    std::vector<std::byte> association_data{};
 };
 
 struct mail_exchange
@@ -70,6 +104,12 @@ struct record
     std::variant<std::string, std::vector<std::vector<std::byte>>, mail_exchange, service_location, service_binding>
         data{};
 
+    /// Separate immutable storage keeps exhaustive visitors over data source-compatible. Only records
+    /// with extended or opaque RDATA allocate it. Use the accessors below to read these records.
+    using extended_data =
+        std::variant<name_server, start_of_authority, caa_property, tls_association, std::vector<std::byte>>;
+    std::shared_ptr<const extended_data> extension{};
+
     /// Accessors borrow the matching RDATA or return nullptr for another record type.
     [[nodiscard]] const std::string* as_address() const noexcept
     {
@@ -99,6 +139,32 @@ struct record
     [[nodiscard]] const service_binding* as_service_binding() const noexcept
     {
         return type == record_type::https || type == record_type::svcb ? std::get_if<service_binding>(&data) : nullptr;
+    }
+
+    [[nodiscard]] const name_server* as_ns() const noexcept
+    {
+        return type == record_type::ns ? std::get_if<name_server>(extension.get()) : nullptr;
+    }
+
+    [[nodiscard]] const start_of_authority* as_soa() const noexcept
+    {
+        return type == record_type::soa ? std::get_if<start_of_authority>(extension.get()) : nullptr;
+    }
+
+    [[nodiscard]] const caa_property* as_caa() const noexcept
+    {
+        return type == record_type::caa ? std::get_if<caa_property>(extension.get()) : nullptr;
+    }
+
+    [[nodiscard]] const tls_association* as_tlsa() const noexcept
+    {
+        return type == record_type::tlsa ? std::get_if<tls_association>(extension.get()) : nullptr;
+    }
+
+    /// Original RDATA for an undecoded type. An empty vector denotes a zero-length value.
+    [[nodiscard]] const std::vector<std::byte>* as_raw() const noexcept
+    {
+        return std::get_if<std::vector<std::byte>>(extension.get());
     }
 };
 

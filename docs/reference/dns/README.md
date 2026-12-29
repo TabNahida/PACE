@@ -12,7 +12,7 @@ deadlines run on the reactor. Reading system configuration and the hosts file is
 |:--|:--|
 | `<pace/dns.hpp>` | Everything below |
 | `<pace/dns/resolver.hpp>` | `resolver`, `resolver_options`, `resolution`, `address`, `family`, `cache`, `transport`, `custom_transport`, `custom_dns_transport`, `plaintext_transport`, `errc`, `resolve`, `async_resolve`, `default_servers`, `set_default_servers` |
-| `<pace/dns/records.hpp>` | `record_type`, `record`, `answer`, `mail_exchange`, `service_location`, `service_binding`, `service_parameter` |
+| `<pace/dns/records.hpp>` | `record_type`, `to_string`, `record`, `answer`, `name_server`, `start_of_authority`, `mail_exchange`, `service_location`, `service_binding`, `service_parameter`, `caa_property`, `tls_association` |
 | `<pace/dns/encrypted.hpp>` | `dns_over_tls`, `dns_over_https`, `dns_over_quic` and their options, in builds with PACE TLS |
 
 ## Synopsis
@@ -59,19 +59,49 @@ cancels its own lookups.
 ### `query`
 
 `resolver.query(name, record_type)` returns an `answer` with its canonical name and a vector of matching IN records.
-Each record includes its owner, type, TTL (`std::chrono::seconds`) and typed data. On a cache hit, the TTL is
+Each record includes its owner, type, TTL (`std::chrono::seconds`) and RDATA. On a cache hit, the TTL is
 bounded by the remaining lifetime of the chain and the reader's cache cap.
 
-| Record type | Accessor | Value in `record::data` |
+`record_type` can hold an unnamed 16-bit code. For example, use `static_cast<record_type>(65280)` for a
+private type. `dns::to_string(type)` returns the uppercase mnemonic for a named type and a decimal name
+such as `TYPE65280` otherwise. The resolver follows aliases and caches opaque answers like any other type.
+See [RFC 3597](https://www.rfc-editor.org/rfc/rfc3597#section-5).
+
+`query` requires one data type. Reserved codes 0 and 65535, OPT, TKEY, TSIG, IXFR, AXFR, MAILB, MAILA
+and ANY throw `std::invalid_argument` before a query is sent. Use [`exchange`](#exchange) to forward an ANY
+query. Neither API supports zone transfers. See [RFC 6895](https://www.rfc-editor.org/rfc/rfc6895#section-3.1).
+
+| Record type | Accessor | Returned value |
 |:--|:--|:--|
 | A, AAAA | `as_address()` | Numeric address string |
+| NS | `as_ns()` | `name_server` with the server name in `target` |
 | CNAME, PTR | `as_name()` | Target name string |
+| SOA | `as_soa()` | `start_of_authority` with `mname`, `rname`, `serial`, `refresh`, `retry`, `expire` and `minimum` |
 | TXT | `as_txt()` | One `std::vector<std::byte>` per character-string, preserving the segment boundaries |
 | MX | `as_mx()` | `mail_exchange` with preference and exchange |
 | SRV | `as_srv()` | `service_location` with priority, weight, port and target |
+| TLSA | `as_tlsa()` | `tls_association` with `usage`, `selector`, `matching_type` and binary `association_data` |
 | HTTPS, SVCB | `as_service_binding()` | `service_binding` with priority, target and ordered `service_parameter` key/value pairs; each value is the wire-format `std::vector<std::byte>` |
+| CAA | `as_caa()` | `caa_property` with `flags`, original `tag` spelling and binary `value` |
+| Other data types | `as_raw()` | A `std::vector<std::byte>` with the original RDATA octets, including any legacy compression pointers relative to the reply |
 
-The accessors borrow the value from the record and return `nullptr` for another record type. Decoded names
+Accessors return a borrowed pointer, or `nullptr` for another type. A non-null `as_raw()` can point to an
+empty vector when RDLENGTH is zero. Since 1.5, an optional immutable `record::extension` holds NS, SOA,
+CAA, TLSA and opaque RDATA. For these records `record::data` contains its default empty string.
+Its five alternatives are unchanged, so existing exhaustive `std::visit` calls still compile.
+Use accessors for new types and rebuild code that passes records across a binary boundary.
+
+NS and SOA names may be compressed. SOA `rname` stays in DNS name form and the four intervals are in
+seconds. Only authority-section SOAs supply the negative cache lifetime. A direct SOA answer keeps its
+own TTL. See [RFC 1035](https://www.rfc-editor.org/rfc/rfc1035#section-3.3.13).
+
+CAA tags must contain at least one ASCII letter or digit and can contain only those characters. The
+value may be empty. TLSA requires three code octets and nonempty association data. PACE preserves
+unrecognized codes and leaves digest lengths, DNSSEC validation and certificate policy to the caller.
+See [RFC 8659](https://www.rfc-editor.org/rfc/rfc8659#section-4.1) and
+[RFC 6698](https://www.rfc-editor.org/rfc/rfc6698#section-2.1).
+
+Decoded names
 use decimal escapes such as `\046` for dots inside a label. Input also accepts a backslash followed by a
 non-digit, so `www\.test.example` has two labels. With case randomization enabled, the resolver verifies the
 wire spelling and restores the original question case in the answer.
