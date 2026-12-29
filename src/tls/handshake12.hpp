@@ -19,6 +19,7 @@ public:
     void consume(std::span<const std::byte> message, std::vector<std::byte>& outbound);
     void change_cipher_spec();
     bool resumed() const noexcept;
+    std::optional<negotiated_parameters> negotiated() const noexcept;
     bool connected() const noexcept;
     std::uint16_t peer_record_limit() const noexcept;
     // The largest handshake message, with its header, to buffer from the peer when it starts with `type`.

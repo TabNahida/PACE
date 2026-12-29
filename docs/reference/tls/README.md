@@ -10,7 +10,8 @@ crypto library. The optional named modules are `pace.tls` and `pace.crypto`.
 | Header | Contents |
 |:--|:--|
 | `<pace/tls.hpp>` | Everything below |
-| `<pace/tls/handshake.hpp>` | `config` with `protocol_version`, `client_authentication`, `sni_policy` and the other option types; `use_certificate_chain`, `load_verify_file`, `load_verify_pem`, `add_server_name`; `handshake13` with the `encryption_level` and `handshake_message` it exchanges with QUIC |
+| `<pace/tls/alert.hpp>` | `alert`, `alert_error` |
+| `<pace/tls/handshake.hpp>` | `config`, `protocol_version`, `client_authentication`, `sni_policy`, `negotiated_parameters`, `cipher_suite_name`, `use_certificate_chain`, `load_verify_file`, `load_verify_pem`, `add_server_name`, `handshake13`, `encryption_level`, `handshake_message` |
 | `<pace/tls/stream.hpp>` | `stream`, `accept`, `connect`, `client_hello_handoff`, `detached_transport`, `inspect_client_hello` |
 | `<pace/tls/session.hpp>` | `session`, `detached_session` |
 | `<pace/tls/client_hello.hpp>` | `client_hello`, `client_hello_key_share`, `parse_client_hello` |
@@ -136,6 +137,28 @@ The callback receives the server's DER CA distinguished names and wire signature
 certificate signature schemes, and TLS 1.2 certificate types. The views are valid during the call.
 When no compatible identity is chosen, the client sends an empty Certificate.
 
+Servers can opt in to advertising DER-encoded CA distinguished names through `config::client_authorities`.
+CertificateRequest carries them in order during TLS 1.2, TLS 1.3 and QUIC handshakes and in a later TLS 1.3
+`request_client_certificate()`. The default list is empty. TLS 1.2 sends an empty list and TLS 1.3 omits the
+`certificate_authorities` extension. List only issuers you are willing to disclose. The list guides client
+certificate selection. It neither changes the server's verification policy nor draws names from the trust store.
+
+`ca_pem` can contain multiple certificates. Use `subject_der` from the [certificate metadata](../crypto/README.md)
+and compare each candidate certificate's `issuer_der` to `request.authorities` in `select_client_identity`.
+
+```cpp
+const auto authorities = pace::crypto::certificates_from_pem(ca_pem);
+for (const auto& ca : authorities)
+{
+    server.client_authorities.push_back(pace::crypto::inspect_certificate(ca).subject_der);
+}
+```
+
+Server setup checks both the default configuration and each SNI virtual host. Invalid DER names and oversized
+lists throw `std::invalid_argument`. Each name adds a two-byte length. The complete list must fit in 65,535 bytes.
+TLS 1.3 and automatic negotiation must also leave room for the signature algorithms and framing in the enclosing
+extension list.
+
 A server chooses with `client_auth`, a `tls::client_authentication`:
 
 | `client_auth` | Effect |
@@ -235,7 +258,9 @@ The listener sets the wire parameters required before choosing a host, including
 
 ### ClientHello callback
 
-A stream server's `on_client_hello` runs on its reactor once, on the first wire ClientHello before writing any
+`tls::config::on_client_hello` applies only to TCP. QUIC servers ignore this callback without reporting an error.
+
+A TCP server's `on_client_hello` runs on its reactor once, on the first wire ClientHello before writing any
 TLS bytes. The `client_hello` contains borrowed views of the raw handshake frame, SNI, offered ALPN,
 versions, cipher suites and key shares, in wire order. Binary fields (`raw_message`, `session_id` and each key
 share's `key_exchange`) are `std::span<const std::byte>`; SNI and ALPN names are `std::string_view`.
@@ -632,7 +657,8 @@ in. To send an SNI other than the verified name, set `config.server_name`; an em
 it, a client sends its DNS peer name as SNI and omits SNI for a numeric IP address.
 
 Use `selected_protocol()` to check ALPN, `server_name()` for SNI and `peer_certificates()` for the
-peer's DER chain. `peer_verified()` reports whether the configured verification policy authenticated the
+peer's DER chain. [QUIC connections](../quic/README.md#connection_base) also expose `server_name()` and
+return the inner name after ECH acceptance. `peer_verified()` reports whether the configured verification policy authenticated the
 peer. `resumed()`, `early_data_accepted()` and `ech_accepted()` expose negotiated TLS status.
 `set_no_delay()` and endpoint and PROXY protocol accessors require a TCP transport.
 
@@ -650,6 +676,23 @@ authentication tag. After a full receive, a large TCP read can fetch up to four 
 transport is ready. A parked read retains at most one record of transport scratch. Completed writes return their
 ciphertext storage for reuse on the worker. When a read supplies one complete TLS 1.3 record, the stream can decrypt it in the receive buffer.
 The HTTP/1.1 server can parse a complete request head there, and HTTP/2 can consume authenticated input directly.
+
+### Negotiated parameters
+
+Since 1.5.0, `stream`, `session` and `handshake13` expose
+`std::optional<tls::negotiated_parameters> negotiated() const noexcept`. It returns an empty optional
+before a successful handshake and on a moved-from object. A normal `close_notify` exchange or
+`stream::close()` keeps the result available. The returned value owns its fields.
+The [QUIC connection](../quic/README.md) exposes the same result through `quic::connection_base::negotiated()`.
+
+| Field | Meaning |
+|:--|:--|
+| `version` | The negotiated `protocol_version::tls12` or `protocol_version::tls13`, even with automatic version selection. |
+| `cipher_suite` | The IANA `std::uint16_t` number. For example, `tls::cipher_suite_name(0xc02b)` returns `"TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256"`. Unknown numbers yield an empty `std::string_view`. |
+| `group` | The selected `crypto::named_group`, including any change after a HelloRetryRequest. TLS 1.2 resumption skips key exchange and leaves this empty. TLS 1.3 resumption still reports a group. |
+| `peer_signature` | The `crypto::signature_scheme` used by the peer to sign the initial handshake. Empty on resumption and on a server when the client sends no certificate. Post-handshake client authentication leaves this value unchanged. |
+
+Use `peer_verified()` to check whether the configured policy authenticated the peer.
 
 ### Custom transports
 
@@ -780,6 +823,21 @@ With the proxy module, pass `{.proxy = chain}` to the proxy-aware `connect` over
 HTTPS proxy hops independently with `chain.trust`. [Proxy reference](../proxy/README.md)
 
 ## Errors and operation limits
+
+`tls::session` and `tls::stream` throw `tls::alert_error` for alert failures during the handshake or while
+processing subsequent records. It derives from `std::system_error` and keeps `std::errc::protocol_error`.
+Catch the derived type first for details. `description()` returns a
+[TLS alert number](https://www.iana.org/assignments/tls-parameters/tls-parameters.xhtml#tls-parameters-6)
+as `tls::alert`. Even unknown values retain the original byte, available through
+`static_cast<std::uint8_t>(error.description())`. A true `from_peer()` means the peer sent this alert.
+Treat it as a diagnostic hint because the peer may still be unauthenticated. A local certificate rejection
+reports `alert::bad_certificate` with `from_peer() == false`. A TLS 1.3 client may first see
+`alert::certificate_required` on a read after completing its own handshake.
+
+With `session`, drain `take_pending_alert()` once after a failure and send any nonempty records in order.
+A peer's fatal alert produces no reply. A normal `close_notify` still ends reads. Transport EOF without an
+alert remains a truncation error and does not throw `alert_error`. Authenticated ECH retry configurations
+still have their own `ech_retry_error`.
 
 Run operations on the transport's owning context. With TCP or a plain SOCKS5 tunnel, a read cancelled while
 waiting for ciphertext can be retried without losing data. On other transports, TLS closes the stream if a

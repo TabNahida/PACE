@@ -218,9 +218,9 @@ std::optional<alert_description> alert_of(const std::function<void()>& call)
     {
         call();
     }
-    catch (const wire::protocol_error& error)
+    catch (const alert_error& error)
     {
-        return error.description;
+        return error.description();
     }
     return std::nullopt;
 }
@@ -666,6 +666,12 @@ TEST_CASE("a ServerHello template must be one this server can run with the Clien
     (void)server.receive(finished);
     REQUIRE(client.connected());
     REQUIRE(server.connected());
+    for (const auto* side : {&client, &server})
+    {
+        const auto result = side->negotiated().value_or(negotiated_parameters{});
+        CHECK(result.group == named_group::x25519);
+        CHECK(result.cipher_suite == 0x1303);
+    }
     CHECK(client.selected_protocol().empty());
     exchange_records(client, server);
 }
@@ -860,6 +866,8 @@ TEST_CASE("a ServerHello template after HelloRetryRequest keeps the retry's suit
     REQUIRE(client.connected());
     REQUIRE(server.connected());
     CHECK(client.hello_retried());
+    CHECK(client.negotiated().value_or(negotiated_parameters{}).group == named_group::p256);
+    CHECK(server.negotiated().value_or(negotiated_parameters{}).group == named_group::p256);
     exchange_records(client, server);
 }
 

@@ -3,9 +3,40 @@
 #include "tls/handshake_fields.hpp"
 
 #include <algorithm>
+#include <memory>
+
+#include <openssl/err.h>
+#include <openssl/x509.h>
 
 namespace pace::tls
 {
+std::string_view cipher_suite_name(std::uint16_t suite) noexcept
+{
+    switch (suite)
+    {
+        case 0x1301:
+            return "TLS_AES_128_GCM_SHA256";
+        case 0x1302:
+            return "TLS_AES_256_GCM_SHA384";
+        case 0x1303:
+            return "TLS_CHACHA20_POLY1305_SHA256";
+        case 0xc02b:
+            return "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256";
+        case 0xc02c:
+            return "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384";
+        case 0xc02f:
+            return "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256";
+        case 0xc030:
+            return "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384";
+        case 0xcca8:
+            return "TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256";
+        case 0xcca9:
+            return "TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256";
+        default:
+            return {};
+    }
+}
+
 namespace
 {
 std::string dns_name(std::string_view value)
@@ -50,6 +81,66 @@ std::string dns_name(std::string_view value)
         throw std::invalid_argument("TLS SNI requires a DNS name, not an IP address");
     }
     return result;
+}
+
+// d2i_X509_NAME can accept BER and cache the original bytes. Rebuild the RDNs before comparing
+// with DER so a non-minimal length or an unsorted SET cannot pass through that cache.
+bool valid_distinguished_name(std::span<const std::byte> encoded)
+{
+    using name_ptr = std::unique_ptr<X509_NAME, decltype(&X509_NAME_free)>;
+    const auto* data = reinterpret_cast<const unsigned char*>(encoded.data());
+    const auto* cursor = data;
+    name_ptr parsed(d2i_X509_NAME(nullptr, &cursor, static_cast<long>(encoded.size())), X509_NAME_free);
+    if (!parsed || cursor != data + encoded.size())
+    {
+        return false;
+    }
+    name_ptr canonical(X509_NAME_new(), X509_NAME_free);
+    if (!canonical)
+    {
+        throw std::bad_alloc();
+    }
+    int previous = -1;
+    const auto count = X509_NAME_entry_count(parsed.get());
+    for (int i = 0; i < count; ++i)
+    {
+        const auto* entry = X509_NAME_get_entry(parsed.get(), i);
+        const auto rdn = X509_NAME_ENTRY_set(entry);
+        if (X509_NAME_add_entry(canonical.get(), entry, -1, previous == rdn ? -1 : 0) != 1)
+        {
+            return false;
+        }
+        previous = rdn;
+    }
+    const unsigned char* der = nullptr;
+    std::size_t length = 0;
+    return X509_NAME_get0_der(canonical.get(), &der, &length) == 1 && length == encoded.size()
+           && std::equal(data, data + length, der);
+}
+
+void validate_client_authorities(const config& configuration)
+{
+    if (configuration.client_authorities.empty())
+    {
+        return;
+    }
+    std::size_t remaining = configuration.version == protocol_version::tls12 ? 65535 : tls13_authorities_limit();
+    for (const auto& name : configuration.client_authorities)
+    {
+        if (remaining < 2 || name.size() > remaining - 2)
+        {
+            throw std::invalid_argument("TLS certificate authority list too long");
+        }
+        remaining -= 2 + name.size();
+    }
+    for (const auto& name : configuration.client_authorities)
+    {
+        if (name.empty() || !valid_distinguished_name(name))
+        {
+            ERR_clear_error();
+            throw std::invalid_argument("TLS certificate authority must be a DER distinguished name");
+        }
+    }
 }
 
 // The store load_verify_file and load_verify_pem extend. Without a configured store that is an empty one, never the
@@ -98,9 +189,20 @@ void validate_client_authentication(const config& configuration)
     }
 }
 
+std::vector<std::byte> encode_client_authorities(const config& configuration)
+{
+    std::vector<std::byte> names;
+    for (const auto& name : configuration.client_authorities)
+    {
+        wire::vector(names, 2, name);
+    }
+    return names;
+}
+
 void validate_server(const config& configuration)
 {
     validate_client_authentication(configuration);
+    validate_client_authorities(configuration);
     for (const auto& [key, host] : configuration.server_names)
     {
         // add_server_name stores lower-case DNS names, wildcards as "*." plus a name, without a trailing dot.
@@ -116,6 +218,7 @@ void validate_server(const config& configuration)
             throw std::invalid_argument("TLS server_names must be filled with tls::add_server_name");
         }
         validate_client_authentication(*host);
+        validate_client_authorities(*host);
     }
 }
 

@@ -98,6 +98,7 @@ struct stream::implementation
     std::span<const std::byte> readable;
     std::size_t prefix_offset = 0;
     bool in_handshake = false, reading = false, writing = false, relayed = false;
+    bool handshake_complete = false;
     bool handed_off = false, local_closed = false, output_busy = false, fatal_output = false, key_limit = false;
     // leave_read() and leave_write(): the direction carries raw transport bytes. `raw_closed`: shutdown_write() sent
     // the transport's FIN after leave_write().
@@ -558,6 +559,7 @@ struct stream::implementation
             if (!early_data.empty() && early_data.size() <= session.early_write_capacity())
             {
                 co_await start_early_exchange(hello, early_data);
+                handshake_complete = true;
                 co_return session.early_data_accepted();
             }
             co_await send(hello);
@@ -571,6 +573,8 @@ struct stream::implementation
                 co_await exchange_flights(std::move(first));
             }
         }
+        // A connected engine may still have a final flight to write to the transport.
+        handshake_complete = true;
         co_return false;
     }
 
@@ -702,6 +706,11 @@ bool stream::peer_verified() const noexcept
 bool stream::resumed() const noexcept
 {
     return impl_ && impl_->engine && impl_->engine->resumed();
+}
+
+std::optional<negotiated_parameters> stream::negotiated() const noexcept
+{
+    return impl_ && impl_->handshake_complete && impl_->engine ? impl_->engine->negotiated() : std::nullopt;
 }
 
 bool stream::ech_accepted() const noexcept
@@ -1115,7 +1124,7 @@ task<bool> stream::perform_handshake(
                 {
                     auto record = crypto::detail::buffer_of(21, 3, 3, 0, 2, 2, alert);
                     co_await current.send(record);
-                    wire::reject("TLS ClientHello rejected", alert);
+                    throw alert_error(wire::protocol_error("TLS ClientHello rejected", alert), alert, false);
                 }
             }
             current.disable_early_on_serial_transport();

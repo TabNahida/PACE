@@ -12,6 +12,9 @@ bool peer_name_required(const config& configuration) noexcept;
 // Throws std::invalid_argument when the configuration asks clients for a certificate without saying how to verify
 // one: a server never falls back to the system roots, which would admit any publicly issued certificate.
 void validate_client_authentication(const config& configuration);
+// Wire encoding of the DistinguishedName entries, excluding their enclosing vector's length.
+std::vector<std::byte> encode_client_authorities(const config& configuration);
+std::size_t tls13_authorities_limit();
 // Throws std::invalid_argument for a server_names table that add_server_name did not build, and for a listener or
 // virtual host that fails validate_client_authentication.
 void validate_server(const config& configuration);

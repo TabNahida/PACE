@@ -61,6 +61,10 @@ std::optional<alert_description> alert_of(Call call)
     {
         call();
     }
+    catch (const alert_error& error)
+    {
+        return error.description();
+    }
     catch (const wire::protocol_error& error)
     {
         return error.description;

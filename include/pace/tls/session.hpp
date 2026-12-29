@@ -44,6 +44,7 @@ public:
 
     /// The client's first flight. Send it.
     [[nodiscard]] std::vector<std::byte> start();
+    /// Alert failures in receive() and receive_record() throw alert_error. Drain take_pending_alert() once.
     [[nodiscard]] session_output receive(std::span<const std::byte> ciphertext);
     /// Processes at most one complete record and reports in `consumed` how much input it used. Input that does not
     /// complete a record is buffered and reported consumed. Unconsumed input starts at the next record boundary.
@@ -57,6 +58,8 @@ public:
     [[nodiscard]] bool ech_accepted() const noexcept;
     [[nodiscard]] bool hello_retried() const noexcept;
     [[nodiscard]] bool resumed() const noexcept;
+    /// Empty until the handshake completes and on a moved-from session.
+    [[nodiscard]] std::optional<negotiated_parameters> negotiated() const noexcept;
     [[nodiscard]] std::uint32_t early_write_capacity() const noexcept;
     [[nodiscard]] bool early_data_accepted() const noexcept;
     [[nodiscard]] std::vector<std::byte> key_update(bool request_peer_update);

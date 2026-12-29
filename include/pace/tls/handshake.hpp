@@ -3,18 +3,21 @@
 #ifdef PACE_HAS_TLS
 #include <pace/crypto/certificates.hpp>
 #include <pace/crypto/key_exchange.hpp>
+#include <pace/tls/alert.hpp>
 #include <pace/tls/client_hello.hpp>
 #include <pace/tls/ech.hpp>
 #include <pace/tls/fingerprint.hpp>
 #include <pace/tls/server_hello.hpp>
 #include <pace/tls/ticket.hpp>
 
+#include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <map>
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 
 namespace pace::quic::detail
 {
@@ -43,6 +46,21 @@ enum class protocol_version
     tls12,
     tls13
 };
+
+/// Parameters of the completed initial handshake. The version is never automatic.
+struct negotiated_parameters
+{
+    protocol_version version{};
+    /// IANA cipher suite number, including authentication and key exchange for TLS 1.2.
+    std::uint16_t cipher_suite{};
+    /// Empty on TLS 1.2 resumption, which performs no key exchange.
+    std::optional<crypto::named_group> group{};
+    /// Empty on resumption or when the peer did not sign a message in the initial handshake.
+    std::optional<crypto::signature_scheme> peer_signature{};
+};
+
+/// IANA name of a supported suite, or an empty view for an unknown number.
+[[nodiscard]] std::string_view cipher_suite_name(std::uint16_t suite) noexcept;
 
 /// Whether a server asks its clients for a certificate.
 enum class client_authentication
@@ -201,6 +219,10 @@ struct config
     /// validity: false without a pin, verify_peer or insecure_skip_verify throws std::invalid_argument when a
     /// configuration that verifies peers is used.
     bool verify_validity_period = true;
+    /// Servers only. DER distinguished names to advertise in initial and post-handshake CertificateRequest
+    /// messages. Empty sends no names. This hint never adds trust roots or changes certificate verification.
+    /// Invalid encodings or a list that exceeds the wire limits throw std::invalid_argument on server setup.
+    std::vector<std::vector<std::byte>> client_authorities{};
 };
 
 /// Add a retained virtual host. Exact DNS names win over the longest matching wildcard suffix.
@@ -262,6 +284,8 @@ public:
     [[nodiscard]] bool ech_accepted() const noexcept;
     [[nodiscard]] bool hello_retried() const noexcept;
     [[nodiscard]] bool resumed() const noexcept;
+    /// Empty until the handshake completes and on a moved-from engine.
+    [[nodiscard]] std::optional<negotiated_parameters> negotiated() const noexcept;
     [[nodiscard]] bool early_data_offered() const noexcept;
     [[nodiscard]] bool early_data_accepted() const noexcept;
     [[nodiscard]] std::uint32_t early_data_limit() const noexcept;

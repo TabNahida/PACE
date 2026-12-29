@@ -1,6 +1,7 @@
 #pragma once
 
 #include <pace/crypto/primitives.hpp>
+#include <pace/tls/alert.hpp>
 #include "crypto/bytes.hpp"
 
 #ifdef PACE_HAS_CRYPTO
@@ -19,27 +20,7 @@ using crypto::detail::bytes;
 using crypto::detail::chars;
 using crypto::detail::octets;
 
-// TLS AlertDescription values used by both record protocols.
-enum class alert_description : std::uint8_t
-{
-    unexpected_message = 10,
-    bad_record_mac = 20,
-    record_overflow = 22,
-    handshake_failure = 40,
-    bad_certificate = 42,
-    illegal_parameter = 47,
-    decode_error = 50,
-    decrypt_error = 51,
-    protocol_version = 70,
-    internal_error = 80,
-    no_renegotiation = 100,
-    missing_extension = 109,
-    unsupported_extension = 110,
-    unrecognized_name = 112,
-    certificate_required = 116,
-    no_application_protocol = 120,
-    ech_required = 121
-};
+using alert_description = tls::alert;
 
 struct protocol_error : std::system_error
 {

@@ -141,6 +141,12 @@ inline task<tls::stream> connect_custom_tls(
     }
 }
 
+// Only local verification failures qualify. A peer can send bad_certificate for a different reason.
+inline bool local_certificate_failure(const tls::alert_error& error) noexcept
+{
+    return !error.from_peer() && error.description() == tls::alert::bad_certificate;
+}
+
 template <class T, class Retry>
 task<std::optional<T>> establish(task<T> dial, Retry retry, bool verified, deadline fallback_deadline)
 {
@@ -159,7 +165,14 @@ task<std::optional<T>> establish(task<T> dial, Retry retry, bool verified, deadl
                 {
                     co_return co_await std::move(dial);
                 }
-                catch (const tls::wire::protocol_error& error)
+                catch (const tls::alert_error& error)
+                {
+                    if (!verified || !local_certificate_failure(error))
+                    {
+                        throw;
+                    }
+                }
+                catch (const tls::wire::protocol_error& error) // QUIC handshake
                 {
                     if (!verified || error.description != tls::wire::alert_description::bad_certificate)
                     {

@@ -27,7 +27,10 @@ export namespace pace::tls
 {
 using ::pace::tls::accept;
 using ::pace::tls::add_server_name;
+using ::pace::tls::alert;
+using ::pace::tls::alert_error;
 using ::pace::tls::async_exchange;
+using ::pace::tls::cipher_suite_name;
 using ::pace::tls::client_authentication;
 using ::pace::tls::client_certificate_request;
 using ::pace::tls::client_hello_action;
@@ -80,6 +83,7 @@ using ::pace::tls::inspect_client_hello;
 using ::pace::tls::inspected_hello;
 using ::pace::tls::load_verify_file;
 using ::pace::tls::load_verify_pem;
+using ::pace::tls::negotiated_parameters;
 using ::pace::tls::protocol_version;
 using ::pace::tls::role;
 using ::pace::tls::serve_ech_frontend;

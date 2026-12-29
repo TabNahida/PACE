@@ -207,6 +207,8 @@ struct detached_transport
     std::vector<std::byte> unread{};
 };
 
+/// Alert failures during the handshake or while processing later records throw alert_error. Bare transport EOF
+/// without close_notify throws std::system_error with protocol_error and carries no alert.
 /// Move-only TLS over an owned byte stream. After the handshake, a full-duplex transport supports
 /// one active read and one active write. Move only while idle and keep the borrowed buffers alive during I/O.
 /// Every constructor takes its configuration by value: pass an rvalue to move it in.
@@ -400,6 +402,8 @@ public:
     /// Whether the completed handshake authenticated a peer certificate under the configured policy.
     [[nodiscard]] bool peer_verified() const noexcept;
     [[nodiscard]] bool resumed() const noexcept;
+    /// Empty until the handshake completes and on a moved-from stream.
+    [[nodiscard]] std::optional<negotiated_parameters> negotiated() const noexcept;
     [[nodiscard]] bool ech_accepted() const noexcept;
     [[nodiscard]] bool early_data_accepted() const noexcept;
 

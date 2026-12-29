@@ -1,4 +1,4 @@
-<!-- source-hash: d582c528c0ab -->
+<!-- source-hash: e29283e6e692 -->
 # TLS（`pace/tls.hpp`）
 
 [English](README.md) · [参考](../README.zh.md)
@@ -10,7 +10,8 @@ QUIC 和 HTTP/3 也会启用这个模块。`crypto` 配置选择 OpenSSL 3.5+（
 | 头文件 | 内容 |
 |:--|:--|
 | `<pace/tls.hpp>` | 下列全部内容 |
-| `<pace/tls/handshake.hpp>` | `config` 及 `protocol_version`、`client_authentication`、`sni_policy` 等选项类型；`use_certificate_chain`、`load_verify_file`、`load_verify_pem`、`add_server_name`；`handshake13`，以及它与 QUIC 交换的 `encryption_level` 和 `handshake_message` |
+| `<pace/tls/alert.hpp>` | `alert`、`alert_error` |
+| `<pace/tls/handshake.hpp>` | `config`、`protocol_version`、`client_authentication`、`sni_policy`、`negotiated_parameters`、`cipher_suite_name`、`use_certificate_chain`、`load_verify_file`、`load_verify_pem`、`add_server_name`、`handshake13`、`encryption_level`、`handshake_message` |
 | `<pace/tls/stream.hpp>` | `stream`、`accept`、`connect`、`client_hello_handoff`、`detached_transport`、`inspect_client_hello` |
 | `<pace/tls/session.hpp>` | `session`、`detached_session` |
 | `<pace/tls/client_hello.hpp>` | `client_hello`、`client_hello_key_share`、`parse_client_hello` |
@@ -120,6 +121,26 @@ auto connection = co_await pace::tls::connect(endpoint, "api.example.com", {.tls
 可分辨名称、签名方案编号、单独的证书签名方案列表，以及 TLS 1.2 证书类型。视图仅在回调期间有效。
 没有选中兼容凭据时，客户端发送空的 Certificate。
 
+服务端可选用 `config::client_authorities`，按顺序在 CertificateRequest 中发送 CA 的 DER 编码可分辨名称。
+它适用于 TLS 1.2、TLS 1.3、QUIC 的首次握手，以及 TLS 1.3 握手后的 `request_client_certificate()`。
+默认列表为空，TLS 1.2 发送空列表，TLS 1.3 省略 `certificate_authorities` 扩展。
+请只列出愿意公开的颁发者。列表只供客户端选证书，验证策略仍由服务端独立设置。PACE 不会从信任库自动填充它。
+
+`ca_pem` 可以包含多张证书。[证书信息](../crypto/README.zh.md) 中的 `subject_der` 可直接加入列表。
+客户端在 `select_client_identity` 中可用候选证书的 `issuer_der` 与 `request.authorities` 比较。
+
+```cpp
+const auto authorities = pace::crypto::certificates_from_pem(ca_pem);
+for (const auto& ca : authorities)
+{
+    server.client_authorities.push_back(pace::crypto::inspect_certificate(ca).subject_der);
+}
+```
+
+创建服务端时，PACE 会检查默认配置和各 SNI 虚拟主机的配置。无效 DER 名称或过长的列表会抛出
+`std::invalid_argument`。每个名称另占两个长度字节，列表总长最多 65,535 字节。
+TLS 1.3 和自动协商配置还必须为同一扩展列表里的签名算法与长度字段留出空间。
+
 服务端通过 `client_auth`（类型为 `tls::client_authentication`）选择：
 
 | `client_auth` | 行为 |
@@ -208,7 +229,9 @@ TCP 服务端先选择虚拟主机，再协商该主机允许的 TLS 版本。TL
 
 ### ClientHello 回调
 
-流服务端的 `on_client_hello` 在本 reactor 上处理线上收到的首个 ClientHello，每条连接只调用一次，
+`tls::config::on_client_hello` 仅适用于 TCP。QUIC 服务端会忽略这个回调，也不会报错。
+
+TCP 服务端的 `on_client_hello` 在本 reactor 上处理线上收到的首个 ClientHello，每条连接只调用一次，
 且在发送任何 TLS 数据之前执行。`client_hello` 按线上顺序提供原始握手帧、SNI、ALPN、版本、
 密码套件和 key share 的借用视图。二进制字段（`raw_message`、`session_id` 以及每个 key share 的 `key_exchange`）为
 `std::span<const std::byte>`；SNI 和 ALPN 名称为 `std::string_view`。`parse_client_hello(message)` 解析以
@@ -563,6 +586,7 @@ client.unoffered_signature_schemes = {pace::crypto::signature_scheme::ed25519};
 空字符串表示不发送 SNI。未设置时，客户端以对端 DNS 名称作为 SNI，目标是数字 IP 时不发送 SNI。
 
 用 `selected_protocol()` 查询 ALPN，`server_name()` 查询 SNI，`peer_certificates()` 查询对端 DER 证书链。
+[QUIC 连接](../quic/README.zh.md#connection_base) 也提供 `server_name()`。接受 ECH 后返回内层名称。
 `peer_verified()` 报告是否按照配置的验证策略认证了对端。`resumed()`、`early_data_accepted()` 和
 `ech_accepted()` 报告握手结果。`set_no_delay()` 以及端点和 PROXY protocol 信息查询需要 TCP 传输。
 
@@ -578,6 +602,22 @@ client.unoffered_signature_schemes = {pace::crypto::signature_scheme::ed25519};
 读取挂起时，流最多保留一条记录大小的传输缓冲区。写操作结束后，密文缓冲区可由工作线程复用。
 一次读操作恰好收到一条完整的 TLS 1.3 记录时，流可以直接在接收缓冲区中解密。HTTP/1.1 服务端可以就地解析
 完整的请求头，HTTP/2 也可以直接处理已认证的数据。
+
+### 协商参数
+
+从 1.5.0 起，`stream`、`session` 和 `handshake13` 提供
+`std::optional<tls::negotiated_parameters> negotiated() const noexcept`。
+握手成功前及对象移出后返回空值。正常交换 `close_notify` 或调用 `stream::close()` 后仍可查询。
+返回值独立持有所有字段。[QUIC 连接](../quic/README.zh.md) 也通过 `quic::connection_base::negotiated()` 提供相同的结果。
+
+| 字段 | 含义 |
+|:--|:--|
+| `version` | 实际协商的 `protocol_version::tls12` 或 `protocol_version::tls13`，自动选择版本时也返回具体版本。 |
+| `cipher_suite` | 类型为 `std::uint16_t` 的 IANA 密码套件编号。例如 `tls::cipher_suite_name(0xc02b)` 返回 `"TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256"`。未知编号返回空的 `std::string_view`。 |
+| `group` | 最终选中的 `crypto::named_group`，包括 HelloRetryRequest 之后的选择。TLS 1.2 恢复时跳过密钥交换，字段为空。TLS 1.3 恢复时仍返回协商组。 |
+| `peer_signature` | 对端在初始握手中使用的签名方案 `crypto::signature_scheme`。恢复连接时为空。客户端未发送证书时，服务端看到的该字段也为空。握手后的客户端认证不会更改此值。 |
+
+通过 `peer_verified()` 确认配置的验证策略是否已认证对端。
 
 ### 自定义传输层
 
@@ -694,6 +734,18 @@ task<std::vector<std::byte>> async_exchange(tcp::endpoint peer, std::string expe
 HTTPS 代理跳点的信任根。[代理参考](../proxy/README.zh.md)
 
 ## 错误与操作限制
+
+`tls::session` 和 `tls::stream` 在处理握手或后续记录时遇到失败告警，会抛出 `tls::alert_error`。
+它继承 `std::system_error`，错误码仍是 `std::errc::protocol_error`。如果要读取详细信息，请先捕获这个子类。
+`description()` 返回 [TLS 告警值](https://www.iana.org/assignments/tls-parameters/tls-parameters.xhtml#tls-parameters-6)
+`tls::alert`，未知值也保留原始字节，可用 `static_cast<std::uint8_t>(error.description())` 读取。
+`from_peer()` 为真表示对端发来了该告警。握手完成前它可能尚未经过认证，只能用作诊断提示。
+本地证书校验失败对应 `alert::bad_certificate`，`from_peer()` 为假。TLS 1.3 服务端拒绝未提供证书的客户端时，
+客户端可能在握手后的第一次读取才收到 `alert::certificate_required`。
+
+直接使用 `session` 时，失败后调用一次 `take_pending_alert()`，按顺序发送返回的非空记录。
+对端的失败告警不会触发回送。正常的 `close_notify` 仍结束读取。缺少告警的传输层 EOF 属于截断错误，
+不会抛出 `alert_error`。`ech_retry_error` 仍单独报告通过认证的 ECH 重试配置。
 
 所有操作均在传输流所属的上下文执行。通过 TCP 或明文 SOCKS5 隧道等待密文时，可以取消读取并重试，数据不会丢失。
 使用其他传输时，如果被取消的读取可能已消费密文，TLS 会关闭流。取消写操作会关闭流，因为 TLS 记录的一部分可能已经发送。同一方向的操作重叠、使用已移出的流或在握手前读写，均会抛出

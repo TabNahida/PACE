@@ -5,7 +5,6 @@
 #include "dns/custom.hpp"
 #include "dns/transport.hpp"
 #include "dns_encrypted/profiles.hpp"
-#include "tls/wire.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -94,10 +93,9 @@ struct dot_driver
             {
                 co_return co_await handshake(peer, config, name);
             }
-            catch (const tls::wire::protocol_error& e)
+            catch (const tls::alert_error& e)
             {
-                if (profile == privacy_profile::strict || e.description != tls::wire::alert_description::bad_certificate
-                    || config.insecure_skip_verify)
+                if (profile == privacy_profile::strict || !local_certificate_failure(e) || config.insecure_skip_verify)
                 {
                     throw;
                 }

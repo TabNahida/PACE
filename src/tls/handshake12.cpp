@@ -84,6 +84,8 @@ struct handshake12::implementation
     step state;
     std::array<std::byte, 32> client_random{}, server_random{};
     const suite12* suite{};
+    std::optional<named_group> exchange_group;
+    std::optional<signature_scheme> peer_signature;
     signature_scheme scheme = signature_scheme::ecdsa_p256_sha256; // Chosen during negotiation.
     std::optional<key_exchange> key;
     certificate_chain chain;
@@ -665,6 +667,7 @@ struct handshake12::implementation
             emit(out, 22, body);
         }
         key.emplace(*g);
+        exchange_group = *g;
         body = {std::byte{3}};
         integer(body, 2, static_cast<std::uint16_t>(*g));
         vector(body, 1, key->offer());
@@ -683,7 +686,7 @@ struct handshake12::implementation
             body.clear();
             vector(body, 1, types);
             vector(body, 2, algorithms);
-            vector(body, 2, {});
+            vector(body, 2, encode_client_authorities(configuration));
             emit(out, 13, body);
         }
         emit(out, 14, {});
@@ -949,6 +952,8 @@ struct handshake12::implementation
         }
         crypto::detail::recycle_leaf(std::move(peer_leaf), chain.front());
         auto exchange = with_peer_share([&] { return key_exchange::accept(g, share); });
+        exchange_group = g;
+        peer_signature = sig;
         client_share = std::move(exchange.share);
         agreed = std::move(exchange.secret);
         state = step::server_done;
@@ -1017,6 +1022,7 @@ struct handshake12::implementation
             {
                 reject("invalid TLS 1.2 CertificateVerify", wire::alert_description::decrypt_error);
             }
+            peer_signature = scheme;
             crypto::detail::recycle_leaf(std::move(peer_leaf), chain.front());
             record(message);
             state = step::ccs;
@@ -1139,6 +1145,20 @@ void handshake12::consume(bytes message, buffer& out)
 bool handshake12::resumed() const noexcept
 {
     return impl_->resumed;
+}
+
+std::optional<negotiated_parameters> handshake12::negotiated() const noexcept
+{
+    if (!connected() || !impl_->suite)
+    {
+        return std::nullopt;
+    }
+    return negotiated_parameters{
+        protocol_version::tls12,
+        impl_->suite->id,
+        impl_->exchange_group,
+        impl_->peer_signature,
+    };
 }
 
 bool handshake12::connected() const noexcept

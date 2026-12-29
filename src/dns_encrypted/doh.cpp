@@ -325,7 +325,15 @@ task<doh_session> dial(
                     winner.emplace(std::move(transport));
                 }
             }
-            catch (const tls::wire::protocol_error& error)
+            catch (const tls::alert_error& error)
+            {
+                failures[index] = std::current_exception();
+                if (local_certificate_failure(error))
+                {
+                    verification_failure = failures[index];
+                }
+            }
+            catch (const tls::wire::protocol_error& error) // QUIC handshake
             {
                 failures[index] = std::current_exception();
                 if (error.description == tls::wire::alert_description::bad_certificate)

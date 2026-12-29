@@ -847,7 +847,7 @@ struct session::implementation
                 if (payload[1] != std::byte{0} || !connected())
                 {
                     peer_fatal = true;
-                    reject("TLS peer alert");
+                    reject("TLS peer alert", static_cast<alert_description>(payload[1]));
                 }
                 peer_close = true;
                 break;
@@ -1084,7 +1084,7 @@ session_output session::receive_input(bytes ciphertext, bool single_record, buff
     catch (const protocol_error& error)
     {
         impl_->fail(std::move(result.outbound), error.description);
-        throw;
+        throw alert_error(error, error.description, impl_->peer_fatal);
     }
     catch (const ech_retry_error&)
     {
@@ -1290,6 +1290,19 @@ bool session::early_data_accepted() const noexcept
 bool session::resumed() const noexcept
 {
     return impl_ && (impl_->tls12 ? impl_->tls12->resumed() : impl_->engine && impl_->tls13().resumed());
+}
+
+std::optional<negotiated_parameters> session::negotiated() const noexcept
+{
+    if (!impl_ || impl_->failed)
+    {
+        return std::nullopt;
+    }
+    if (impl_->tls12)
+    {
+        return impl_->tls12->negotiated();
+    }
+    return impl_->engine ? impl_->engine->negotiated() : std::nullopt;
 }
 
 buffer session::key_update(bool request)

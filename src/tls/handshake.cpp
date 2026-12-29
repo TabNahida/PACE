@@ -145,6 +145,33 @@ void certificate_signature_extension(buffer& extensions)
     extension(extensions, 50, list);
 }
 
+const buffer& certificate_request_algorithms()
+{
+    static const auto algorithms = []
+    {
+        buffer extensions;
+        algorithm_extension(extensions, 13, signatures);
+        certificate_signature_extension(extensions);
+        return extensions;
+    }();
+    return algorithms;
+}
+
+buffer certificate_request_body(const config& configuration, bytes context)
+{
+    auto extensions = certificate_request_algorithms();
+    if (!configuration.client_authorities.empty())
+    {
+        buffer names;
+        vector(names, 2, encode_client_authorities(configuration));
+        extension(extensions, 47, names);
+    }
+    buffer body;
+    vector(body, 1, context);
+    vector(body, 2, extensions);
+    return body;
+}
+
 std::uint16_t suite_id(cipher c)
 {
     switch (c)
@@ -301,6 +328,13 @@ struct post_handshake_exchange
 };
 } // namespace
 
+std::size_t tls13_authorities_limit()
+{
+    // The two signature extensions, the certificate_authorities type and size, and its vector length
+    // must all fit in the 16-bit CertificateRequest extensions vector.
+    return 65535 - certificate_request_algorithms().size() - 6;
+}
+
 struct handshake13::implementation
 {
     transport_parameters_callback negotiate_parameters;
@@ -315,6 +349,8 @@ struct handshake13::implementation
     std::vector<cipher> suites;
     std::map<named_group, std::unique_ptr<key_exchange>> shares;
     std::optional<cipher> suite;
+    std::optional<named_group> exchange_group;
+    std::optional<signature_scheme> peer_signature;
     signature_scheme selected_signature = signature_scheme::ecdsa_p256_sha256; // Chosen during negotiation.
     std::string selected_alpn, received_sni, offered_sni;
     std::optional<buffer> remote_parameters;
@@ -1781,6 +1817,7 @@ struct handshake13::implementation
         hello = std::move(draft.message);
         agreement = std::move(draft.agreement);
         suite = draft.suite;
+        exchange_group = draft.group;
         if (!draft.signature)
         {
             reject("no common TLS signature_scheme scheme", wire::alert_description::handshake_failure);
@@ -2235,11 +2272,7 @@ struct handshake13::implementation
         {
             if (requests_client_certificate(configuration))
             {
-                buffer request_extensions;
-                algorithm_extension(request_extensions, 13, signatures);
-                certificate_signature_extension(request_extensions);
-                request_body = buffer{std::byte{0}}; // The initial handshake uses an empty request context.
-                vector(*request_body, 2, request_extensions);
+                request_body = certificate_request_body(configuration, {});
             }
             buffer chain;
             for (const auto& cert : configuration.identity->chain())
@@ -2264,6 +2297,8 @@ struct handshake13::implementation
             }
         }
 
+        // The hook may select a different offered key share in the final ServerHello.
+        exchange_group = *g;
         if (configuration.finalize_server_hello)
         {
             auto hello = framed(2, body);
@@ -2480,6 +2515,7 @@ struct handshake13::implementation
             }
         }
         auto shared = with_peer_share([&] { return agree(selected_group, remote); });
+        exchange_group = selected_group;
         shares.clear();
         x25519_from_hybrid = false;
         record(message);
@@ -2734,12 +2770,7 @@ struct handshake13::implementation
         const auto sequence = ++post_handshake_requests;
         integer(exchange.context, 4, static_cast<std::uint32_t>(sequence >> 32));
         integer(exchange.context, 4, static_cast<std::uint32_t>(sequence));
-        buffer request_extensions;
-        algorithm_extension(request_extensions, 13, signatures);
-        certificate_signature_extension(request_extensions);
-        buffer body;
-        vector(body, 1, exchange.context);
-        vector(body, 2, request_extensions);
+        auto body = certificate_request_body(configuration, exchange.context);
         start_post_handshake_transcript();
         return emit(encryption_level::application, 13, body);
     }
@@ -2991,6 +3022,7 @@ struct handshake13::implementation
             {
                 reject("invalid TLS CertificateVerify", wire::alert_description::decrypt_error);
             }
+            peer_signature = scheme;
             crypto::detail::recycle_leaf(std::move(peer_leaf), peer_chain.front());
             state = client_side ? phase::server_finished : phase::client_finished;
         }
@@ -3157,6 +3189,20 @@ bool handshake13::connected() const noexcept
 bool handshake13::resumed() const noexcept
 {
     return impl_ && impl_->resumed;
+}
+
+std::optional<negotiated_parameters> handshake13::negotiated() const noexcept
+{
+    if (!connected() || !impl_->suite)
+    {
+        return std::nullopt;
+    }
+    return negotiated_parameters{
+        protocol_version::tls13,
+        suite_id(*impl_->suite),
+        impl_->exchange_group,
+        impl_->peer_signature,
+    };
 }
 
 bool handshake13::early_data_offered() const noexcept

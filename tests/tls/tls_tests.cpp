@@ -363,6 +363,10 @@ pace::task<void> truncated_client(
             received.append(bytes.data(), count);
         }
     }
+    catch (const pace::tls::alert_error&)
+    {
+        FAIL("bare EOF must not be reported as a TLS alert");
+    }
     catch (const std::system_error& error)
     {
         rejected = error.code() == std::errc::protocol_error;

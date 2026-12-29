@@ -1,4 +1,7 @@
 #include <pace/net/tcp.hpp>
+#ifdef PACE_HAS_QUIC
+#include <pace/quic/connection.hpp>
+#endif
 #include <pace/tls/ech_split.hpp>
 #include <pace/tls/session.hpp>
 #include <pace/tls/stream.hpp>
@@ -91,6 +94,90 @@ session_output connect_sessions(session& client, session& server)
         client_flight = client.receive(output.outbound).outbound;
     }
     return output;
+}
+
+template <class T>
+T move_connected(T& source)
+{
+    auto moved = std::move(source);
+    // Checking a moved-from object is part of the accessor's contract.
+    CHECK_FALSE(source.negotiated()); // NOLINT(bugprone-use-after-move)
+    return moved;
+}
+
+negotiated_parameters negotiated_of(const auto& connection)
+{
+    const auto parameters = connection.negotiated();
+    if (!parameters)
+    {
+        throw std::runtime_error("completed TLS handshake did not report negotiated parameters");
+    }
+    return *parameters;
+}
+
+TEST_CASE("TLS reports the actual suite, group and peer signature of a completed handshake")
+{
+    CHECK(cipher_suite_name(0x1301) == "TLS_AES_128_GCM_SHA256");
+    CHECK(cipher_suite_name(0x1302) == "TLS_AES_256_GCM_SHA384");
+    CHECK(cipher_suite_name(0x1303) == "TLS_CHACHA20_POLY1305_SHA256");
+    CHECK(cipher_suite_name(0xc02b) == "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256");
+    CHECK(cipher_suite_name(0xc02c) == "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384");
+    CHECK(cipher_suite_name(0xc02f) == "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256");
+    CHECK(cipher_suite_name(0xc030) == "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384");
+    CHECK(cipher_suite_name(0xcca8) == "TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256");
+    CHECK(cipher_suite_name(0xcca9) == "TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256");
+    CHECK(cipher_suite_name(0xffff).empty());
+
+    for (auto version : {protocol_version::tls12, protocol_version::tls13})
+    {
+        auto cc = client_config();
+        auto sc = server_config();
+        sc.version = version;
+        sc.tls13_ciphers = {cipher::aes_256_gcm};
+        sc.groups = {version == protocol_version::tls12 ? named_group::x25519 : named_group::x25519_mlkem768};
+        sc.tickets = std::make_shared<ticket_keys>();
+        cc.on_ticket = [&](auto ticket) { cc.resume = std::move(ticket); };
+        for (bool resume : {false, true})
+        {
+            auto client = session::client(cc, "localhost");
+            auto server = session::server(sc);
+            CHECK_FALSE(client.negotiated());
+            CHECK_FALSE(server.negotiated());
+            connect_sessions(client, server);
+            REQUIRE(cc.resume);
+            REQUIRE(client.resumed() == resume);
+            REQUIRE(server.resumed() == resume);
+            auto moved = move_connected(client);
+            const auto result = negotiated_of(moved);
+            const auto remote = negotiated_of(server);
+            CHECK(result.version == version);
+            CHECK(remote.version == version);
+            CHECK(result.cipher_suite == (version == protocol_version::tls12 ? 0xc02b : 0x1302));
+            CHECK(remote.cipher_suite == result.cipher_suite);
+            if (resume && version == protocol_version::tls12)
+            {
+                CHECK_FALSE(result.group);
+            }
+            else
+            {
+                CHECK(result.group == sc.groups.front());
+            }
+            CHECK(remote.group == result.group);
+            CHECK_FALSE(remote.peer_signature);
+            if (resume)
+            {
+                CHECK_FALSE(result.peer_signature);
+            }
+            else
+            {
+                CHECK(result.peer_signature == signature_scheme::ecdsa_p256_sha256);
+            }
+            (void)server.receive(moved.close_notify());
+            (void)moved.receive(server.close_notify());
+            CHECK(moved.negotiated().has_value());
+            CHECK(server.negotiated().has_value());
+        }
+    }
 }
 
 #ifdef PACE_TEST_LIBSSL
@@ -268,6 +355,11 @@ void interop(
     }
     REQUIRE(native.connected());
     REQUIRE(SSL_is_init_finished(other.ssl.get()));
+    const auto negotiated = negotiated_of(native);
+    CHECK(negotiated.version == (tls12_cipher ? protocol_version::tls12 : protocol_version::tls13));
+    CHECK(negotiated.cipher_suite == (SSL_CIPHER_get_id(SSL_get_current_cipher(other.ssl.get())) & 0xffff));
+    CHECK(negotiated.group.has_value());
+    CHECK(negotiated.peer_signature.has_value() == native_client);
     if (tls13_suite)
     {
         auto expected =
@@ -390,6 +482,7 @@ TEST_CASE("native TLS authenticates ECDSA, RSA-PSS and Ed25519 client certificat
             cc.version = sc.version = version;
             cc.select_client_identity = [&](const client_certificate_request& request)
             {
+                CHECK(request.authorities.empty());
                 CHECK_FALSE(request.signature_algorithms.empty());
                 CHECK(request.certificate_types.empty() == (version == protocol_version::tls13));
                 CHECK(request.signature_algorithms_cert.empty() == (version == protocol_version::tls12));
@@ -410,6 +503,138 @@ TEST_CASE("native TLS authenticates ECDSA, RSA-PSS and Ed25519 client certificat
             CHECK(server.receive(client.write(ping)).application == ping);
         }
     }
+}
+
+TEST_CASE("TLS advertises configured authorities for client certificate selection")
+{
+    auto cc = client_config(), sc = server_config();
+    const auto selected = client_credentials("ecdsa");
+    const std::array candidates{sc.identity, selected};
+    auto trust = std::make_shared<trust_store>(trust_roots::none);
+    trust->add_root(selected->chain().back());
+    sc.trust = std::move(trust);
+    sc.client_auth = client_authentication::require;
+    sc.client_authorities = {
+        inspect_certificate(certificates_from_pem(fixture("sni-ca.pem")).front()).subject_der,
+        inspect_certificate(selected->chain().back()).subject_der
+    };
+    unsigned requests = 0;
+    cc.select_client_identity = [&](const client_certificate_request& request) -> std::shared_ptr<const credentials>
+    {
+        ++requests;
+        CHECK(std::ranges::equal(request.authorities, sc.client_authorities));
+        for (const auto& identity : candidates)
+        {
+            const auto issuer = inspect_certificate(identity->chain().front()).issuer_der;
+            if (std::ranges::find(request.authorities, issuer) != request.authorities.end())
+            {
+                return identity;
+            }
+        }
+        return {};
+    };
+    SUBCASE("TLS 1.2")
+    {
+        cc.version = sc.version = protocol_version::tls12;
+        auto client = session::client(cc, "localhost");
+        auto server = session::server(sc);
+        connect_sessions(client, server);
+        REQUIRE(server.connected());
+        CHECK(server.peer_certificates() == selected->chain());
+        CHECK(requests == 1);
+    }
+    SUBCASE("TLS 1.3 handshake and post-handshake request")
+    {
+        cc.version = sc.version = protocol_version::tls13;
+        cc.post_handshake_auth = sc.post_handshake_auth = true;
+        auto client = session::client(cc, "localhost");
+        auto server = session::server(sc);
+        connect_sessions(client, server);
+        REQUIRE(server.connected());
+        CHECK(server.peer_certificates() == selected->chain());
+        CHECK(requests == 1);
+        auto request = server.request_client_certificate(client_authentication::require);
+        (void)server.receive(client.receive(request).outbound);
+        CHECK_FALSE(server.client_certificate_pending());
+        CHECK(server.peer_certificates() == selected->chain());
+        CHECK(requests == 2);
+    }
+#ifdef PACE_HAS_QUIC
+    SUBCASE("QUIC")
+    {
+        pace::run(
+            [&](pace::io_context& io) -> pace::task<void>
+            {
+                pace::quic::listener server(io, {"127.0.0.1", 0}, sc);
+                pace::quic::connection client(io, cc);
+                co_await client.connect(server.local_endpoint(), "localhost");
+                const auto peer = co_await server.accept();
+                CHECK(peer.peer_certificates() == selected->chain());
+                CHECK(requests == 1);
+            }
+        );
+    }
+#endif
+    SUBCASE("hints do not grant trust")
+    {
+        sc.trust = cc.trust;
+        auto client = session::client(cc, "localhost");
+        auto server = session::server(sc);
+        CHECK_THROWS_AS(connect_sessions(client, server), alert_error);
+        CHECK(requests == 1);
+    }
+}
+
+TEST_CASE("TLS checks certificate authority names and enclosing lengths at server construction")
+{
+    auto sc = server_config();
+    sc.trust = client_config().trust;
+    sc.client_auth = client_authentication::request;
+    auto name = inspect_certificate(certificates_from_pem(fixture("client-ca.pem")).front()).subject_der;
+    REQUIRE(name.size() < 128);
+    auto trailing = name;
+    trailing.push_back(std::byte{0});
+    auto nonminimal = name;
+    nonminimal.insert(nonminimal.begin() + 1, std::byte{0x81});
+    auto truncated = name;
+    truncated.pop_back();
+    for (const auto& bad : {buffer{}, pace::test::bytes_of(0x30, 1, 0), trailing, truncated, nonminimal})
+    {
+        sc.client_authorities = {bad};
+        CHECK_THROWS_AS((void)session::server(sc), std::invalid_argument);
+        auto router = server_config();
+        add_server_name(router, "invalid.example", sc);
+        CHECK_THROWS_AS((void)session::server(router), std::invalid_argument);
+    }
+    // A CN with 36 ASCII characters takes 49 DER bytes and a two-byte length. 1285 entries fill 65535 bytes.
+    auto full = pace::test::bytes_of(0x30, 47, 0x31, 45, 0x30, 43, 6, 3, 0x55, 4, 3, 0x0c, 36);
+    full.resize(49, std::byte{'a'});
+    auto round_trip = [&]
+    {
+        auto cc = client_config();
+        cc.version = sc.version;
+        bool received = false;
+        cc.select_client_identity = [&](const client_certificate_request& request)
+        {
+            received = std::ranges::equal(request.authorities, sc.client_authorities);
+            return nullptr;
+        };
+        auto server = session::server(sc);
+        auto client = session::client(cc, "localhost");
+        connect_sessions(client, server);
+        REQUIRE(server.connected());
+        CHECK(received);
+    };
+    sc.client_authorities.assign(1285, full);
+    sc.version = protocol_version::tls12;
+    round_trip();
+    sc.client_authorities.push_back(name);
+    CHECK_THROWS_AS((void)session::server(sc), std::invalid_argument);
+    sc.client_authorities.pop_back();
+    sc.version = protocol_version::tls13;
+    CHECK_THROWS_AS((void)session::server(sc), std::invalid_argument);
+    sc.client_authorities.resize(tls13_authorities_limit() / (2 + full.size()));
+    round_trip();
 }
 
 TEST_CASE("native TLS verifies required client certificates with trust, pins or a callback")
@@ -649,18 +874,145 @@ TEST_CASE("a rejecting HelloRetryRequest authenticates the outer transcript befo
 #endif
 
 template <class Function>
-void check_alert(Function operation, wire::alert_description expected)
+void check_alert(Function operation, alert expected, bool peer = false)
 {
     try
     {
         operation();
         FAIL("expected TLS alert");
     }
-    catch (const wire::protocol_error& error)
+    catch (const alert_error& error)
     {
         CHECK(error.code() == std::errc::protocol_error);
-        CHECK(error.description == expected);
+        CHECK(error.description() == expected);
+        CHECK(error.from_peer() == peer);
     }
+}
+
+TEST_CASE("TLS sessions and streams report the same alert on both sides of a handshake failure")
+{
+    auto cc = client_config(), sc = server_config();
+    cc.version = sc.version = protocol_version::tls13;
+    auto expected = alert::certificate_required;
+    bool rejected_by_client = false;
+    SUBCASE("missing client certificate after the client Finished")
+    {
+        sc.trust = cc.trust;
+        sc.client_auth = client_authentication::require;
+    }
+    SUBCASE("TLS 1.2 missing client certificate")
+    {
+        cc.version = sc.version = protocol_version::tls12;
+        sc.trust = cc.trust;
+        sc.client_auth = client_authentication::require;
+        expected = alert::handshake_failure;
+    }
+    SUBCASE("disjoint ALPN")
+    {
+        sc.alpn = {"h2"};
+        cc.alpn = {"http/1.1"};
+        expected = alert::no_application_protocol;
+    }
+    SUBCASE("disjoint versions")
+    {
+        sc.version = protocol_version::tls12;
+        expected = alert::protocol_version;
+    }
+    SUBCASE("locally untrusted certificate")
+    {
+        cc.trust = std::make_shared<trust_store>(trust_roots::none);
+        rejected_by_client = true;
+        expected = alert::bad_certificate;
+    }
+
+    auto client = session::client(cc, "localhost");
+    auto server = session::server(sc);
+    check_alert([&] { connect_sessions(client, server); }, expected);
+    auto& local = rejected_by_client ? client : server;
+    auto& remote = rejected_by_client ? server : client;
+    const auto records = local.take_pending_alert();
+    REQUIRE_FALSE(records.empty());
+    check_alert([&] { (void)remote.receive(records); }, expected, true);
+    CHECK(remote.take_pending_alert().empty());
+
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            pace::tcp::listener listener(io, {"127.0.0.1", 0});
+            auto socket = co_await pace::tcp::connect(listener.local_endpoint());
+            auto accepted = co_await listener.accept();
+            auto observe = [&](stream link, bool is_client) -> pace::task<void>
+            {
+                try
+                {
+                    co_await link.handshake(is_client ? "localhost" : "");
+                    // TLS 1.3 clients may finish before the server checks the client certificate.
+                    std::array<std::byte, 1> out{};
+                    (void)co_await link.read_some(out);
+                    FAIL("expected TLS stream alert");
+                }
+                catch (const alert_error& error)
+                {
+                    CHECK(error.code() == std::errc::protocol_error);
+                    CHECK(error.description() == expected);
+                    CHECK(error.from_peer() == (is_client != rejected_by_client));
+                }
+            };
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(observe(stream(std::move(socket), cc, role::client), true));
+                    co_await observe(stream(std::move(accepted), sc), false);
+                    co_await group.join();
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("TLS preserves unknown peer alerts and the original system_error contract")
+{
+    static_assert(std::is_base_of_v<std::system_error, alert_error>);
+    const auto unknown = static_cast<alert>(250);
+    const auto records = pace::test::bytes_of(21, 3, 3, 0, 2, 2, 250);
+    auto client = session::client(client_config(), "localhost");
+    (void)client.start();
+    check_alert([&] { (void)client.receive_record(records); }, unknown, true);
+    CHECK(client.take_pending_alert().empty());
+    auto legacy = session::client(client_config(), "localhost");
+    (void)legacy.start();
+    try
+    {
+        (void)legacy.receive(records);
+        FAIL("expected protocol error");
+    }
+    catch (const std::system_error& error)
+    {
+        CHECK(error.code() == std::errc::protocol_error);
+        CHECK(std::string_view(error.what()).find("TLS peer alert") != std::string_view::npos);
+    }
+
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            pace::tcp::listener listener(io, {"127.0.0.1", 0});
+            auto socket = co_await pace::tcp::connect(listener.local_endpoint());
+            auto peer = co_await listener.accept();
+            stream link(std::move(socket), client_config(), role::client);
+            co_await peer.write_all(records);
+            try
+            {
+                co_await link.handshake("localhost");
+                FAIL("expected unknown TLS stream alert");
+            }
+            catch (const alert_error& error)
+            {
+                CHECK(error.description() == unknown);
+                CHECK(error.from_peer());
+                CHECK(error.code() == std::errc::protocol_error);
+            }
+        }
+    );
 }
 
 TEST_CASE("certificate verification rejects weak chains for either peer")
@@ -796,6 +1148,7 @@ TEST_CASE("optional client authentication accepts an empty chain and verifies a 
             CHECK(server.connected());
             CHECK(server.peer_verified() == send_certificate);
             CHECK(server.peer_certificates().empty() != send_certificate);
+            CHECK(negotiated_of(server).peer_signature.has_value() == send_certificate);
             CHECK_FALSE(got_ticket);
         }
         CHECK(requests == 2);
@@ -805,6 +1158,7 @@ TEST_CASE("optional client authentication accepts an empty chain and verifies a 
         auto client = session::client(cc, "localhost");
         auto server = session::server(sc);
         check_alert([&] { connect_sessions(client, server); }, wire::alert_description::bad_certificate);
+        CHECK_FALSE(server.negotiated());
     }
 }
 
@@ -885,10 +1239,10 @@ TEST_CASE("failed sessions emit one fatal alert under the active write keys")
         REQUIRE(peer.connected());
         auto corrupted = client.write(pace::test::bytes_of(0x42));
         corrupted.back() ^= std::byte{1};
-        CHECK_THROWS((void)peer.receive(corrupted));
-        auto alert = peer.take_pending_alert();
-        REQUIRE(alert.size() > 7);
-        CHECK_THROWS((void)client.receive(alert));
+        check_alert([&] { (void)peer.receive(corrupted); }, alert::bad_record_mac);
+        auto records = peer.take_pending_alert();
+        REQUIRE(records.size() > 7);
+        check_alert([&] { (void)client.receive(records); }, alert::bad_record_mac, true);
         CHECK(client.take_pending_alert().empty());
     }
 }
@@ -1952,6 +2306,8 @@ TEST_CASE("QUIC exports 0-RTT keys only for an eligible ticket and keeps early b
         auto server = handshake13::server(sc, server_parameters);
         auto ch = client.start();
         auto flight = server.receive(ch.level, ch.data);
+        CHECK_FALSE(client.negotiated());
+        CHECK_FALSE(server.negotiated());
         CHECK(server.early_data_accepted() == (round == 1));
         if (round == 1)
         {
@@ -1981,6 +2337,9 @@ TEST_CASE("QUIC exports 0-RTT keys only for an eligible ticket and keeps early b
         CHECK(pace::tls::detail::ticket_access::state(*cc.resume).peer_quic_parameters == server_parameters);
         CHECK(client.resumed() == (round != 0));
         CHECK(client.early_data_accepted() == (round == 1));
+        auto moved = move_connected(client);
+        CHECK(negotiated_of(moved).group == negotiated_of(server).group);
+        CHECK(negotiated_of(moved).peer_signature.has_value() == (round == 0));
     }
 }
 
@@ -1998,6 +2357,8 @@ TEST_CASE("PACE TLS streams read and write concurrently through close_notify")
                 auto accepted = co_await listener.accept();
                 native_tcp client(std::move(socket), cc, {}, role::client);
                 native_tcp server(std::move(accepted), sc);
+                CHECK_FALSE(client.negotiated());
+                CHECK_FALSE(server.negotiated());
                 co_await pace::with_task_group(
                     [&](pace::task_group& group) -> pace::task<void>
                     {
@@ -2006,7 +2367,11 @@ TEST_CASE("PACE TLS streams read and write concurrently through close_notify")
                         co_await group.join();
                     }
                 );
+                CHECK(negotiated_of(client).cipher_suite == negotiated_of(server).cipher_suite);
                 co_await pace::test::tls_duplex_echo(client, server);
+                auto moved = move_connected(client);
+                moved.close();
+                CHECK(moved.negotiated().has_value());
             }
         );
     }
@@ -2273,9 +2638,9 @@ TEST_CASE("a fatal alert follows the pending record of a stalled multi-record TL
                             {
                                 (void)co_await server.read_some(out);
                             }
-                            catch (const wire::protocol_error& error)
+                            catch (const alert_error& error)
                             {
-                                read_failed = error.description == wire::alert_description::bad_record_mac;
+                                read_failed = !error.from_peer() && error.description() == alert::bad_record_mac;
                             }
                         }
                     );
@@ -2298,7 +2663,7 @@ TEST_CASE("a fatal alert follows the pending record of a stalled multi-record TL
                     const auto first = co_await read_record();
                     CHECK(client.receive(first).application == buffer(16384, std::byte{'x'}));
                     const auto alert = co_await read_record();
-                    check_alert([&] { (void)client.receive(alert); }, wire::alert_description::decode_error);
+                    check_alert([&] { (void)client.receive(alert); }, pace::tls::alert::bad_record_mac, true);
                     CHECK(client.take_pending_alert().empty());
                     co_await group.join();
                     CHECK(write_failed);

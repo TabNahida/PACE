@@ -82,9 +82,9 @@ std::optional<alert_description> alert_of(Call call)
     {
         call();
     }
-    catch (const wire::protocol_error& error)
+    catch (const alert_error& error)
     {
-        return error.description;
+        return error.description();
     }
     return std::nullopt;
 }
@@ -241,6 +241,9 @@ TEST_CASE("post-handshake authentication verifies a client certificate requested
     CHECK_FALSE(server.client_certificate_pending());
     CHECK(server.peer_verified());
     CHECK(server.peer_certificates() == identity->chain());
+    const auto parameters = server.negotiated();
+    CHECK(parameters.has_value());
+    CHECK_FALSE(parameters.value_or(negotiated_parameters{}).peer_signature); // Only the initial handshake is reported.
     CHECK(server.post_handshake_auth_available());
 
     // A second exchange uses a new context, and a KeyUpdate in each direction before it changes the secret that

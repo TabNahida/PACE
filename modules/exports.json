@@ -919,7 +919,19 @@
           "requires": "PACE_HAS_TLS"
         },
         {
+          "name": "pace::tls::alert",
+          "requires": "PACE_HAS_TLS"
+        },
+        {
+          "name": "pace::tls::alert_error",
+          "requires": "PACE_HAS_TLS"
+        },
+        {
           "name": "pace::tls::async_exchange",
+          "requires": "PACE_HAS_TLS"
+        },
+        {
+          "name": "pace::tls::cipher_suite_name",
           "requires": "PACE_HAS_TLS"
         },
         {
@@ -1080,6 +1092,10 @@
         },
         {
           "name": "pace::tls::load_verify_pem",
+          "requires": "PACE_HAS_TLS"
+        },
+        {
+          "name": "pace::tls::negotiated_parameters",
           "requires": "PACE_HAS_TLS"
         },
         {
