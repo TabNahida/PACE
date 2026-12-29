@@ -10,6 +10,9 @@ namespace
 {
 // Every tenth ack-eliciting packet at most, and at least four acknowledgements per congestion window.
 constexpr std::uint64_t max_ack_interval = 10, acks_per_window = 4;
+// With only a few dozen packets in flight, waiting for a coalesced ACK
+// after a loss can leave the sender without enough credit for another packet.
+constexpr std::uint64_t small_window = 32;
 // The packet threshold of loss detection (RFC 9002, Section 6.1.1): the peer acknowledges once a gap could be
 // declared lost (draft-ietf-quic-ack-frequency-14, Section 9).
 constexpr std::uint64_t packet_threshold = 3;
@@ -31,20 +34,25 @@ void connection_state::update_ack_frequency(stamp now)
     }
     const auto mtu = std::max<std::uint64_t>(base_mtu, send_mtu(0));
     const auto packets = path.window(path.controller) / mtu;
+    // Use the existing 1-RTT loss history. A late ACK removes the loss and
+    // opens the reordering window, so a reordered flight need not cost more ACKs.
+    const auto& losses = reordering.losses;
+    const bool prompt = packets <= small_window && now >= reordering.until && !losses.empty()
+                        && now - losses.rbegin()->second < reordering_window::lifetime;
     const auto threshold = std::clamp<std::uint64_t>(packets / acks_per_window, 2, max_ack_interval) - 1;
     // No longer than the RTT (Section 8.1) nor the peer's own max_ack_delay, so that the probe timeout, which counts
     // the peer's max_ack_delay, stays valid without tracking requested values in flight (Section 8.2).
     const auto floor = micros(*remote.min_ack_delay);
     const auto ceiling = std::max<micros>(floor, std::chrono::milliseconds(remote.ack_delay));
-    const auto delay = std::clamp<micros>(srtt / 4, floor, ceiling);
-    const auto reordering = threshold > 1 ? packet_threshold : 1;
-    if (!ack_rate.next_sequence && threshold == 1)
+    const auto delay = std::clamp<micros>(srtt / (prompt ? 8 : 4), floor, ceiling);
+    const auto reorder_threshold = threshold > 1 ? packet_threshold : 1;
+    if (!ack_rate.next_sequence && threshold == 1 && (!prompt || delay == ceiling))
     {
         return; // The peer already acknowledges as often as this policy would ask.
     }
     const auto drift = std::chrono::abs(delay - ack_rate.requested_delay);
     if (ack_rate.next_sequence && threshold == ack_rate.requested_threshold
-        && reordering == ack_rate.requested_reordering && 4 * drift <= ack_rate.requested_delay)
+        && reorder_threshold == ack_rate.requested_reordering && 4 * drift <= ack_rate.requested_delay)
     {
         return;
     }
@@ -55,12 +63,12 @@ void connection_state::update_ack_frequency(stamp now)
                 ack_rate.next_sequence++,
                 threshold,
                 static_cast<std::uint64_t>(delay.count()),
-                reordering
+                reorder_threshold
             }
         )
     );
     ack_rate.requested_threshold = threshold;
-    ack_rate.requested_reordering = reordering;
+    ack_rate.requested_reordering = reorder_threshold;
     ack_rate.requested_delay = delay;
     ack_rate.requested_at = now;
 }

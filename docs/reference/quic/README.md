@@ -513,6 +513,13 @@ peer's own `max_ack_delay`, and an immediate one after a reordering of three pac
 for loss detection. It updates the request at most once per round trip, and its probe timeouts carry IMMEDIATE_ACK. The
 option is off by default: fewer ACKs cost the receiver and the reverse path less, but the sender's congestion
 controller and loss detection see coarser feedback.
+
+When the window is small (up to 32 full packets) and a 1-RTT packet declared lost within the
+last two seconds is still unacknowledged, the requested ACK delay drops from a quarter to an
+eighth of the smoothed RTT, within the peer's delay limits. Packet aggregation stays unchanged.
+This can cost extra ACKs on the reverse path. The normal delay policy resumes when the window
+grows, the loss ages out or late feedback confirms reordering.
+
 ### Listener groups
 
 A `basic_listener` serves its port from one `io_context`. A `basic_listener_group` serves one UDP port from every
@@ -1440,6 +1447,11 @@ If the smoothed RTT exceeds the pre-queue minimum by more than the greater of th
 the cubic clock pauses above the previous peak while Reno growth continues. When the path drains and
 the sender has gone at least ten seconds and three smoothed RTTs without using half of the window, a
 new flight starts with at most the initial window. Small replies alone cannot keep a large window open.
+
+On ordinary loss, CUBIC reduces its window to 70% with a floor of two segments at the current
+congestion avoidance epoch's segment size. This keeps room for two full packets when the path
+supports larger datagrams. A loss never increases the window. Persistent congestion still
+resets it to 2400 bytes.
 
 BBRv1 limits packet conservation to the flight that entered recovery. Additional
 losses still debit the window but do not postpone the end of that flight.

@@ -571,6 +571,7 @@ struct pto_round
 struct reordering_window
 {
     static constexpr std::uint64_t initial = 3;
+    static constexpr auto lifetime = std::chrono::seconds(2);
     std::map<std::uint64_t, stamp> losses;
     std::uint64_t threshold = initial;
     stamp until{};

@@ -443,27 +443,48 @@ bool can_retransmit(const item& content)
     return true;
 }
 
-constexpr auto uncounted = [](const item&) {};
-
-// Requeues the frames of `content` that still need delivery, and calls `count` with each.
-template <class Count = decltype(uncounted)>
-void retransmit(packet_space& s, const item& content, const Count& count = uncounted)
+// Loss detection walks packets in send order. Pushing each one to the
+// front independently would put the last gap ahead of the first one.
+struct retransmission_batch
 {
-    if (content && !content->parts.empty())
+    packet_space& space;
+    std::size_t added{};
+
+    template <class Count>
+    void prepend(const item& content, const Count& count)
     {
-        // Requeue the parts in their original order, each on its own merits.
-        for (const auto& part : std::views::reverse(content->parts))
+        if (content && !content->parts.empty())
         {
-            retransmit(s, part, count);
+            for (const auto& part : content->parts)
+            {
+                prepend(part, count);
+            }
         }
-        return;
+        else if (can_retransmit(content))
+        {
+            count(content);
+            content->queued = true;
+            space.pending.push_front(content);
+            ++added;
+        }
     }
-    if (can_retransmit(content))
+
+    void finish() const
     {
-        count(content);
-        content->queued = true;
-        s.pending.push_front(content);
+        if (added > 1)
+        {
+            // Only touch this batch. Fresh frames keep their ready slots.
+            const auto first = space.pending.begin();
+            std::reverse(first, first + static_cast<std::ptrdiff_t>(added));
+        }
     }
+};
+
+void retransmit(packet_space& s, const item& content)
+{
+    retransmission_batch batch{s};
+    batch.prepend(content, [](const item&) {});
+    batch.finish();
 }
 
 item probe_payload(const item& content)
@@ -1040,13 +1061,13 @@ void reordering_window::observe(std::uint64_t number, std::uint64_t previous, st
     // and packet distance. Return to the usual thresholds after quiet periods.
     const auto depth = std::min<std::uint64_t>(128, std::max(previous, number) - number);
     threshold = std::max<std::uint64_t>({now < until ? threshold : initial, 16, 2 * depth});
-    until = now + std::chrono::seconds(2);
+    until = now + lifetime;
 }
 
 void reordering_window::feedback(const wire::ack_frame& ack, std::uint64_t previous, stamp now)
 {
     // Do not keep searching old loss records on every ACK after a burst of real loss.
-    while (!losses.empty() && now - losses.begin()->second >= std::chrono::seconds(2))
+    while (!losses.empty() && now - losses.begin()->second >= lifetime)
     {
         losses.erase(losses.begin());
     }
@@ -1062,7 +1083,7 @@ void reordering_window::feedback(const wire::ack_frame& ack, std::uint64_t previ
         }
         for (auto it = losses.lower_bound(range.first); it != losses.end() && it->first <= range.last;)
         {
-            if (now - it->second < std::chrono::seconds(2))
+            if (now - it->second < lifetime)
             {
                 observe(it->first, previous, now);
             }
@@ -1089,6 +1110,7 @@ void connection_state::detect_loss(packet_space& s, stamp now, std::uint32_t id)
     const auto adaptive_delay =
         now < reorder.until ? std::max(normal_delay, std::min(micros(250000), pto(true, id))) : normal_delay;
     const bool has_pending = !s.awaiting_send.empty() && s.awaiting_send.front() <= *s.largest_ack;
+    retransmission_batch batch{id ? spaces[2] : s};
     bool expired = false;
     for (auto it = s.sent.begin(); it != s.sent.end() && it->first <= *s.largest_ack;)
     {
@@ -1182,13 +1204,10 @@ void connection_state::detect_loss(packet_space& s, stamp now, std::uint32_t id)
                 log->metrics(*this, id, p.time);
             }
         }
-        retransmit(
-            id ? spaces[2] : s,
-            p.content,
-            [&](const item& frame) { expired = retransmitted(*frame, now) || expired; }
-        );
+        batch.prepend(p.content, [&](const item& frame) { expired = retransmitted(*frame, now) || expired; });
         it = s.sent.erase(it);
     }
+    batch.finish();
     if (expired)
     {
         throw unacknowledged("QUIC peer acknowledged no copy of a frame");

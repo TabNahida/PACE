@@ -1831,6 +1831,73 @@ TEST_CASE("a QUIC receiver with a reordering threshold acknowledges gaps the sen
     CHECK(receive(11));
 }
 
+TEST_CASE("QUIC requests prompt feedback for recent small-window loss and restores normal ACK timing")
+{
+    pair test;
+    REQUIRE(test.handshake());
+    auto& sender = *test.client;
+    REQUIRE(sender.remote.min_ack_delay);
+    const auto now = test.net.now();
+    // Handshake packet sizes vary. Force an eight-packet window at the base MTU.
+    sender.path.window = [](void*) -> std::uint64_t { return 8 * 1200; };
+    sender.srtt = 64ms;
+    sender.minimum = 60ms;
+    sender.update_ack_frequency(now);
+    CHECK(sender.ack_rate.next_sequence == 0);
+    sender.reordering.lost(10, now);
+    SUBCASE("loss shortens the timer without reducing packet aggregation")
+    {
+        sender.path.window = [](void*) -> std::uint64_t { return 24 * 1200; };
+        sender.update_ack_frequency(now);
+        CHECK(sender.ack_rate.reduced());
+        CHECK(sender.ack_rate.requested_delay == 8ms);
+        const auto threshold = sender.ack_rate.requested_threshold;
+        sender.update_ack_frequency(now + 2s);
+        CHECK(sender.ack_rate.requested_threshold == threshold);
+        CHECK(sender.ack_rate.requested_delay == 16ms);
+        return;
+    }
+    SUBCASE("a large window retains ACK aggregation")
+    {
+        sender.path.window = [](void*) -> std::uint64_t { return 1024 * 1024; };
+        sender.update_ack_frequency(now);
+        CHECK(sender.ack_rate.reduced());
+        CHECK(sender.ack_rate.requested_delay == 16ms);
+        return;
+    }
+    SUBCASE("the peer did not negotiate the extension")
+    {
+        sender.remote.min_ack_delay.reset();
+        sender.update_ack_frequency(now);
+        CHECK(sender.ack_rate.next_sequence == 0);
+        return;
+    }
+    SUBCASE("a proven reordering event suppresses the loss hint")
+    {
+        sender.reordering.observe(10, 15, now);
+        sender.update_ack_frequency(now);
+        CHECK(sender.ack_rate.next_sequence == 0);
+        return;
+    }
+    SUBCASE("peer delay floor")
+    {
+        sender.remote.min_ack_delay = 10000;
+    }
+    SUBCASE("normal peer")
+    {
+    }
+    sender.update_ack_frequency(now);
+    REQUIRE(sender.ack_rate.next_sequence == 1);
+    CHECK(sender.ack_rate.requested_threshold == 1);
+    CHECK(sender.ack_rate.requested_reordering == 1);
+    CHECK(sender.ack_rate.requested_delay == std::max(8000us, microseconds(*sender.remote.min_ack_delay)));
+    sender.update_ack_frequency(now + 1ms);
+    CHECK(sender.ack_rate.next_sequence == 1);
+    sender.update_ack_frequency(now + 2s);
+    CHECK(sender.ack_rate.next_sequence == 2);
+    CHECK(sender.ack_rate.requested_delay == 16ms);
+}
+
 TEST_CASE("a QUIC sender asks for fewer ACKs during a bulk transfer when request_ack_frequency is set")
 {
     const auto run = [](bool request)

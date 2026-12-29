@@ -901,6 +901,31 @@ TEST_CASE("CUBIC distinguishes transient delay from a sustained queue and still 
     CHECK(cubic.congestion_window() == reduced);
 }
 
+TEST_CASE("CUBIC keeps credit for two full packets under repeated losses")
+{
+    quic::cc::cubic cubic;
+    quic::cc::sample event;
+    event.now = quic::cc::clock::now();
+    event.bytes = 1472;
+    event.in_flight = 10000;
+    event.sent = event.now - 50ms;
+    cubic.on_loss(event);
+    event.sent = event.now + 1ms;
+    event.now = event.sent + 50ms;
+    cubic.on_ack(event);
+    for (unsigned i = 0; i < 8; ++i)
+    {
+        const auto before = cubic.congestion_window();
+        event.sent = event.now + 1ms;
+        event.now = event.sent + 50ms;
+        cubic.on_loss(event);
+        CHECK(cubic.congestion_window() <= before);
+    }
+    CHECK(cubic.congestion_window() == 2 * event.bytes);
+    cubic.on_persistent_congestion(event);
+    CHECK(cubic.congestion_window() == 2400);
+}
+
 TEST_CASE("native congestion controllers consume RTT, delivery and congestion feedback")
 {
     quic::cc::sample e;
@@ -1740,6 +1765,44 @@ TEST_CASE("QUIC bounds the depth and lifetime of late ACK evidence")
     reorder.feedback(wire::ack_frame{.ranges = {{46, 298}}}, 1000, now + 3s);
     CHECK(reorder.losses.empty());
     CHECK(reorder.until == until);
+}
+
+TEST_CASE("QUIC repairs the earliest gap first across a batch of packet losses")
+{
+    using namespace quic::detail;
+    pace::io_context io;
+    paced_test_connection test(io);
+    auto& c = *test.state;
+    auto& s = c.space(kind::application);
+    const auto now = c.now();
+    const auto sent = [] { return std::make_shared<transmission>(transmission{.queued = false}); };
+    const auto first = sent(), second = sent(), third = sent(), done = sent(), datagram = sent();
+    done->done = true;
+    datagram->unreliable = true;
+    const auto bundle = sent();
+    bundle->parts = {first, done, second};
+    const auto probe = sent();
+    probe->parts = {second, third};
+    const auto fresh = std::make_shared<transmission>();
+    s.pending.push_back(fresh);
+    for (const auto& content : {bundle, datagram, probe})
+    {
+        s.sent[s.next++] = {.content = content, .time = now, .size = base_mtu, .packet_type = kind::application};
+        c.flight += base_mtu;
+    }
+    s.largest_ack = 5;
+    s.next = 6;
+    c.detect_loss<false>(s, now);
+    CHECK(c.flight == 0);
+    CHECK(s.sent.empty());
+    REQUIRE(s.pending.size() == 4);
+    CHECK(s.pending[0] == first);
+    CHECK(s.pending[1] == second);
+    CHECK(s.pending[2] == third);
+    CHECK(s.pending[3] == fresh);
+    CHECK(second->losses == 1);
+    CHECK(datagram->losses == 0);
+    CHECK(done->losses == 0);
 }
 
 TEST_CASE("QUIC packet threshold excludes local packet number gaps")

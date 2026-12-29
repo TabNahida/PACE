@@ -64,7 +64,9 @@ void cubic::on_loss(const sample& e)
     }
     recovery_ = e.now;
     maximum_ = window_ < maximum_ ? 0.85 * window_ : window_;
-    window_ = std::max<double>(2 * mss, 0.7 * window_);
+    // The sender checks packet sizes against byte credit. Two base MTUs
+    // can fit only one full packet after path MTU discovery.
+    window_ = std::min(window_, std::max(2 * segment_, 0.7 * window_));
     threshold_ = window_;
     epoch_ = {};
 }
