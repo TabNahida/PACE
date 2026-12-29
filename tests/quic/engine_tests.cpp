@@ -9414,3 +9414,78 @@ TEST_CASE("a parked QUIC stream stays open for its peer and discards what arrive
         }
     );
 }
+
+TEST_CASE("MAX_STREAMS growth rechecks the congestion budget and isolates ACKs")
+{
+    using namespace quic::detail;
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            paced_test_connection test(io, role::server);
+            auto& c = *test.state;
+            auto& space = c.space(kind::application);
+            constexpr std::uint64_t initial = 16'382;
+            c.local.max_uni = test.owner->config->initial_uni_streams = initial;
+            c.stream_for((initial - 1) * 4 + 2);
+            const auto retire = [&](std::uint64_t id)
+            {
+                auto stream = c.stream_for(id);
+                stream->final_size = 0;
+                c.release(*stream);
+            };
+
+            test.controller().window = 0;
+            retire(2);
+            c.flush<false>();
+            REQUIRE(space.pending.size() == 1);
+            const auto smaller = c.pending_packet_size(kind::application, space.pending.front());
+            retire(6);
+            REQUIRE(space.pending.size() == 1);
+            const auto larger = c.pending_packet_size(kind::application, space.pending.front());
+            REQUIRE(larger == smaller + 2);
+            test.controller().window = smaller;
+            c.flush<false>();
+            CHECK(c.flight == 0);
+            CHECK(space.sent.empty());
+            CHECK(test.owner->port->packets.empty());
+
+            test.controller().window = larger;
+            c.flush<false>();
+            while (test.owner->port->writing)
+            {
+                co_await io.yield();
+            }
+            REQUIRE(space.sent.size() == 1);
+            REQUIRE(test.writer->sent.size() == 1);
+            CHECK(test.writer->sent.front() == larger);
+            CHECK(c.flight == larger);
+            const auto first = space.sent.begin()->second.content;
+            const auto number = space.sent.begin()->first;
+            REQUIRE(first->data == control({0x13, initial + 2}));
+            retire(10);
+            retire(14);
+            REQUIRE(space.pending.size() == 1);
+            const auto next = space.pending.front();
+            REQUIRE(next->data == control({0x13, initial + 4}));
+            c.ack<false>(kind::application, wire::ack_frame{.ranges = {{number, number}}}, true);
+            CHECK(first->done);
+            CHECK_FALSE(next->done);
+            CHECK(c.flight == 0);
+            c.next_send = {};
+            c.flush<false>();
+            while (test.owner->port->writing)
+            {
+                co_await io.yield();
+            }
+            REQUIRE(space.sent.size() == 1);
+            const auto later = space.sent.begin()->first;
+            REQUIRE(later > number);
+            c.ack<false>(kind::application, wire::ack_frame{.ranges = {{later, later}}}, true);
+            CHECK(next->done);
+            CHECK(c.flight == 0);
+            CHECK(space.pending.empty());
+            CHECK(space.sent.empty());
+            CHECK(test.writer->sent.size() == 2);
+        }
+    );
+}

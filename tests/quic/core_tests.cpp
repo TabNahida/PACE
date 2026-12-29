@@ -17,6 +17,7 @@
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 namespace
@@ -2834,5 +2835,75 @@ TEST_CASE("QUIC keep-alive does not hold a connection whose peer has gone past t
         quic::transport_options bad;
         bad.keep_alive = invalid;
         CHECK_THROWS_AS(core::configuration(keys().client, role::client, bad), std::invalid_argument);
+    }
+}
+
+TEST_CASE("QUIC grants stream slots to both peers after losing coalesced MAX_STREAMS")
+{
+    constexpr auto uni = quic::stream_type::unidirectional;
+    constexpr std::uint64_t initial = 16'382;
+    quic::transport_options limits;
+    limits.initial_max_streams_uni = initial;
+    pair test(1, limits, limits);
+    REQUIRE(test.handshake());
+
+    const auto peers = {test.client, test.server};
+    const buffer message{std::byte{1}};
+    for (const auto& peer : peers)
+    {
+        // Skip unused lower ordinals. A STREAM opens the intervening IDs at its peer.
+        peer->opened[true] = initial - 2;
+        for (int i = 0; i < 2; ++i)
+        {
+            const auto out = open_stream(peer, uni);
+            REQUIRE(out);
+            REQUIRE(write_some(*out, message, 0) == 1);
+        }
+        CHECK_FALSE(open_stream(peer, uni));
+    }
+    REQUIRE(test.net.run_until(
+        [&]
+        {
+            return test.client->incoming.size() == 2 && test.server->incoming.size() == 2 && !test.client->in_flight()
+                   && !test.server->in_flight();
+        },
+        2s
+    ));
+    for (const auto& peer : peers)
+    {
+        for (int i = 0; i < 2; ++i)
+        {
+            const auto in = accept_stream(peer);
+            REQUIRE(in);
+            buffer received;
+            REQUIRE(read_all(*in, received));
+            REQUIRE(received == message);
+        }
+        const auto& pending = peer->space(kind::application).pending;
+        REQUIRE(pending.size() == 1);
+        CHECK(pending.front()->data == wire::encode(wire::max_streams_frame{initial + 2, true}));
+        CHECK(peer->remote.max_uni == initial);
+    }
+
+    // Both new limits cross the 2-byte to 4-byte encoding boundary. Lose the first copy in each direction.
+    auto drop_once = [first = true](const auto&) mutable { return std::exchange(first, false); };
+    test.net.between(client_address, server_address).drop = drop_once;
+    test.net.between(server_address, client_address).drop = drop_once;
+    test.net.settle();
+    REQUIRE(test.net.dropped == 2);
+    REQUIRE(test.net.run_until(
+        [&]
+        {
+            return test.client->remote.max_uni == initial + 2 && test.server->remote.max_uni == initial + 2
+                   && !test.client->in_flight() && !test.server->in_flight();
+        },
+        2s
+    ));
+    for (const auto& peer : peers)
+    {
+        CHECK(peer->local.max_uni == initial + 2);
+        CHECK(open_stream(peer, uni));
+        CHECK(open_stream(peer, uni));
+        CHECK_FALSE(open_stream(peer, uni));
     }
 }
