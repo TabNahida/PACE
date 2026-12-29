@@ -7167,6 +7167,63 @@ TEST_CASE("QUIC replenishes stream slots in batches before the peer runs out")
     }
 }
 
+TEST_CASE("QUIC coalesces only consecutive unsent MAX_STREAMS of the same kind")
+{
+    using namespace quic::detail;
+    pace::io_context io;
+    paced_test_connection test(io, role::server);
+    auto& c = *test.state;
+    auto& pending = c.space(kind::application).pending;
+    c.local.max_bidi = test.owner->config->initial_bidi_streams = 62;
+    c.local.max_uni = test.owner->config->initial_uni_streams = 1;
+    const auto retire = [&](std::uint64_t id)
+    {
+        auto stream = c.stream_for(id);
+        stream->final_size = 0;
+        stream->finish = stream->fin_acked = true;
+        c.release(*stream);
+    };
+    // Opening ordinal 61 consumes the whole bidirectional allowance.
+    c.stream_for(61 * 4);
+    retire(0);
+    REQUIRE(pending.size() == 1);
+    CHECK(pending.front()->data == control({0x12, 63}));
+
+    SUBCASE("one frame grants every slot across the 63 to 64 encoding boundary")
+    {
+        retire(4);
+        retire(8);
+        CHECK(c.local.max_bidi == 65);
+        REQUIRE(pending.size() == 1);
+        CHECK(pending.front()->data == control({0x12, 65}));
+    }
+    SUBCASE("a retransmission must still describe the previous limit")
+    {
+        pending.front()->latest_packet = 0;
+        retire(4);
+        REQUIRE(pending.size() == 2);
+        CHECK(pending.front()->data == control({0x12, 63}));
+        CHECK(pending.back()->data == control({0x12, 64}));
+    }
+    SUBCASE("a retained reference fixes the contents of its frame")
+    {
+        auto first = pending.front();
+        retire(4);
+        REQUIRE(pending.size() == 2);
+        CHECK(first->data == control({0x12, 63}));
+        CHECK(pending.back()->data == control({0x12, 64}));
+    }
+    SUBCASE("opposite directions stay in order")
+    {
+        retire(2);
+        retire(4);
+        REQUIRE(pending.size() == 3);
+        CHECK(pending[0]->data == control({0x12, 63}));
+        CHECK(pending[1]->data == control({0x13, 2}));
+        CHECK(pending[2]->data == control({0x12, 64}));
+    }
+}
+
 TEST_CASE("native endpoint rejects retirement of a CID it has not sent")
 {
     using namespace quic::detail;

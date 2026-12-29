@@ -167,7 +167,22 @@ void connection_state::advertise_stream_credit(bool uni, bool blocked)
     if (released && (blocked || limit - peer_opened[uni] <= initial / 2))
     {
         const auto next = limit + released;
-        enqueue(kind::application, wire::encode(wire::max_streams_frame{next, uni}));
+        // Several streams may retire in a single pass. Only replace an unsent
+        // MAX_STREAMS at the tail, never a frame already tied to a packet.
+        const auto type = static_cast<std::byte>(uni ? wire::max_streams_frame::last : wire::max_streams_frame::first);
+        const auto& pending = space(kind::application).pending;
+        const bool replace = !pending.empty() && pending.back().use_count() == 1 && !pending.back()->latest_packet
+                             && !pending.back()->done && !pending.back()->data.empty()
+                             && pending.back()->data.front() == type;
+        buffer fresh;
+        auto& data = replace ? pending.back()->data : fresh;
+        data.reserve(1 + wire::varint_width(next));
+        data.clear();
+        wire::max_streams_frame{next, uni}.write(data);
+        if (!replace)
+        {
+            enqueue(kind::application, std::move(fresh));
+        }
         limit = next;
         released = 0;
     }
