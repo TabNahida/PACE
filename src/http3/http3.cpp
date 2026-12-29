@@ -23,6 +23,7 @@
 #include <map>
 #include <stdexcept>
 #include <utility>
+#include <variant>
 
 namespace pace::http3
 {
@@ -129,8 +130,14 @@ struct stream_state
     http::detail::request_delivery delivery;
     std::shared_ptr<http::stream_exchange> flow;
     std::shared_ptr<http::pool_request> job;
-    http::request request;
-    http::response response;
+
+    struct server_state
+    {
+        http::request request;
+        std::shared_ptr<const std::string> shared_body;
+        unsigned status = 200;
+    };
+
     std::string outgoing;
     fields trailers;
     std::size_t header_bytes = 0, header_fields = 0, result_index = 0;
@@ -145,9 +152,26 @@ struct stream_state
     bool tunnel = false, datagram_semantics = false;
     bool replied = false, no_body = false, reset_pending = false;
 
-    explicit stream_state(bool server = false)
-        : response(server ? http::response{.content_type = {}} : http::response{})
+private:
+    // Only one message is inbound. On the client the request method flags
+    // suffice for interpreting the final response and any tunnel.
+    using inbound = std::variant<server_state, http::response>;
+    inbound message_;
+
+public:
+    explicit stream_state(bool is_server = false)
+        : message_(is_server ? inbound{std::in_place_type<server_state>} : inbound{http::response{.content_type = {}}})
     {
+    }
+
+    server_state& server()
+    {
+        return std::get<server_state>(message_);
+    }
+
+    http::response& response()
+    {
+        return std::get<http::response>(message_);
     }
 
     void count_sent_headers(const fields& headers)
@@ -166,8 +190,11 @@ struct stream_state
         {
             return job->outgoing.body;
         }
-        return outgoing.empty() && response.shared_body ? std::string_view(*response.shared_body)
-                                                        : std::string_view(outgoing);
+        if (const auto* state = std::get_if<server_state>(&message_); state && outgoing.empty() && state->shared_body)
+        {
+            return *state->shared_body;
+        }
+        return outgoing;
     }
 };
 
@@ -792,26 +819,27 @@ struct session
         }
         state.head_request = method == "HEAD";
         state.connect_request = method == "CONNECT";
-        state.request.method = std::move(method);
-        state.request.target = regular_connect ? std::string(authority) : std::move(path);
+        auto& request = state.server().request;
+        request.method = std::move(method);
+        request.target = regular_connect ? std::string(authority) : std::move(path);
         if (regular_connect)
         {
-            state.request.form = http::target_form::authority;
+            request.form = http::target_form::authority;
         }
-        else if (state.request.target == "*")
+        else if (request.target == "*")
         {
-            state.request.form = http::target_form::asterisk;
+            request.form = http::target_form::asterisk;
         }
-        state.request.connect_protocol = std::move(protocol);
-        state.request.version = "HTTP/3";
-        state.request.connection = connection_info;
+        request.connect_protocol = std::move(protocol);
+        request.version = "HTTP/3";
+        request.connection = connection_info;
         if (scheme == "http")
         {
             auto info = std::make_shared<http::connection_info>(
                 connection_info ? *connection_info : http::connection_info{.secure = true}
             );
             info->authority_default_port = 80;
-            state.request.connection = std::move(info);
+            request.connection = std::move(info);
         }
         if (!authority.empty())
         {
@@ -821,10 +849,10 @@ struct session
             }
             block.push_back({"host", std::move(authority), head.never_index_host || regular.never_index_host});
         }
-        state.request.headers = std::move(block);
+        request.headers = std::move(block);
         if (regular.cookies)
         {
-            http::join_cookie_fields(state.request.headers);
+            http::join_cookie_fields(request.headers);
         }
         state.content_length = regular.length;
     }
@@ -865,8 +893,8 @@ struct session
                 throw wire::stream_error{wire::message_error};
             }
             (state.flow ? state.flow->trailers
-             : server   ? state.request.trailers
-                        : state.response.trailers) = std::move(block);
+             : server   ? state.server().request.trailers
+                        : state.response().trailers) = std::move(block);
             return;
         }
         auto length = regular.length;
@@ -912,14 +940,15 @@ struct session
         {
             state.job->finish_informational();
         }
-        state.response.status = code;
-        state.response.version = "HTTP/3";
+        auto& response = state.response();
+        response.status = code;
+        response.version = "HTTP/3";
         state.final_status = true;
-        const bool tunnel = state.request.method == "CONNECT" && code < 300;
-        state.no_body = !tunnel && (state.request.method == "HEAD" || code == 204 || code == 205 || code == 304);
+        const bool tunnel = state.connect_request && code < 300;
+        state.no_body = !tunnel && (state.head_request || code == 204 || code == 205 || code == 304);
         if (state.no_body && code != 204 && code != 205)
         {
-            state.response.representation_length = length;
+            response.representation_length = length;
         }
         if (tunnel && length)
         {
@@ -933,10 +962,10 @@ struct session
         // A received response carries Content-Type only in response::content_type.
         if (const auto* field = block.find(http::header_names::content_type); field != block.end())
         {
-            state.response.content_type = field->value;
+            response.content_type = field->value;
             block.erase_if([](const auto& item) { return ascii::iequals(item.name, "content-type"); });
         }
-        state.response.headers = std::move(block);
+        response.headers = std::move(block);
         state.content_length = length;
     }
 
@@ -959,15 +988,16 @@ struct session
         transport_at(id)->second.request_slot = true;
         ++request_slots;
         decode_request(stream, head);
-        const bool webtransport = engine.webtransport() && stream.request.method == "CONNECT"
-                                  && webtransport_wire::is_protocol(stream.request.connect_protocol);
+        auto& request = stream.server().request;
+        const bool webtransport =
+            engine.webtransport() && stream.connect_request && webtransport_wire::is_protocol(request.connect_protocol);
         if (webtransport && !webtransport_sessions.empty())
         {
             // Without WebTransport flow control a connection carries one session (draft 17 section 4.1).
             throw wire::stream_error{wire::request_rejected};
         }
         // A WebTransport client may send datagrams before the session is accepted; they are dropped, not an error.
-        stream.datagram_semantics = stream.request.connect_protocol == "connect-udp" || webtransport;
+        stream.datagram_semantics = request.connect_protocol == "connect-udp" || webtransport;
         ++accepted;
         highest_accepted = std::max(id, highest_accepted);
         if (!handoff && accepted == bounds.max_requests_per_connection)
@@ -983,10 +1013,10 @@ struct session
         }
         if (dispatch)
         {
-            stream.flow = dispatch->select(stream.request, bounds.max_streamed_body_bytes, bounds.max_body_bytes);
+            stream.flow = dispatch->select(request, bounds.max_streamed_body_bytes, bounds.max_body_bytes);
             if (stream.flow)
             {
-                if (!stream.request.connect_protocol.empty())
+                if (!request.connect_protocol.empty())
                 {
                     stream.flow->datagrams = std::make_shared<http::detail::datagram_inbox>(dispatch->io);
                     stream.flow->datagrams->on_accept = [flow = stream.flow.get()]
@@ -1034,7 +1064,7 @@ struct session
         decode_head(stream, std::move(block), trailers);
         if (!trailers && stream.final_status && stream.flow)
         {
-            if (stream.request.method == "CONNECT" && stream.response.status < 300)
+            if (stream.connect_request && stream.response().status < 300)
             {
                 stream.tunnel = true;
                 engine.establish_tunnel(id);
@@ -1043,7 +1073,7 @@ struct session
             if (response_head)
             {
                 auto& channel = *response_head;
-                if (stream.request.method == "CONNECT" && stream.response.status < 300)
+                if (stream.connect_request && stream.response().status < 300)
                 {
                     stream.flow->accept_tunnel();
                     if (stream.flow->datagrams)
@@ -1051,7 +1081,7 @@ struct session
                         stream.flow->datagrams->active = true;
                     }
                 }
-                if (channel.try_send(http::response(stream.response)) != send_status::sent)
+                if (channel.try_send(http::response(stream.response())) != send_status::sent)
                 {
                     throw wire::stream_error{wire::excessive_load};
                 }
@@ -1104,7 +1134,7 @@ struct session
             state.flow->append(reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size());
             return 0;
         }
-        auto& body = server ? state.request.body : state.response.body;
+        auto& body = server ? state.server().request.body : state.response().body;
         if (bytes.size() > bounds.max_body_bytes - body.size()
             || bytes.size() > bounds.max_buffered_body_bytes - buffered)
         {
@@ -1145,7 +1175,7 @@ struct session
         }
         else if (!state.job)
         {
-            responses.at(state.result_index) = std::move(state.response);
+            responses.at(state.result_index) = std::move(state.response());
             state.buffered = 0; // The batch result is still resident until the call completes.
             ++completed;
         }
@@ -1153,7 +1183,7 @@ struct session
         {
             // There is no upload to finish. The driver still owns the stream
             // and waits for send completion before closing the connection.
-            state.job->complete(std::move(state.response));
+            state.job->complete(std::move(state.response()));
             buffered -= std::exchange(state.buffered, 0);
         }
     }
@@ -1537,7 +1567,8 @@ struct session
         state.result_index = index;
         state.job = job;
         state.flow = job ? job->flow : nullptr;
-        state.request.method = request.method;
+        state.head_request = request.method == "HEAD";
+        state.connect_request = request.method == "CONNECT";
         state.datagram_semantics = request.connect_protocol == "connect-udp";
         if (state.flow && state.flow->datagrams)
         {
@@ -1579,7 +1610,7 @@ struct session
         {
             throw std::invalid_argument("invalid HTTP/3 response");
         }
-        state.response.status = result.status;
+        state.server().status = result.status;
         const bool tunnel = state.connect_request && result.status < 300;
         const bool no_body =
             !tunnel && (state.head_request || result.status == 204 || result.status == 205 || result.status == 304);
@@ -1634,7 +1665,7 @@ struct session
         if (!no_body)
         {
             state.outgoing = std::move(result.body);
-            state.response.shared_body = std::move(result.shared_body);
+            state.server().shared_body = std::move(result.shared_body);
         }
         if (auto* observation = state.delivery.get())
         {
@@ -2171,7 +2202,7 @@ struct session
                     }
                     if (found->second.job && !found->second.job->done)
                     {
-                        found->second.job->complete(std::move(found->second.response));
+                        found->second.job->complete(std::move(found->second.response()));
                     }
                     switch_delivered = switch_delivered || switch_stream == id;
                     streams.erase(found);
@@ -2375,7 +2406,7 @@ bool start_ready_handlers(session& state, http::http_dispatch& dispatch, bool al
             continue;
         }
         dispatched = true;
-        auto& request = found->second.request;
+        auto& request = found->second.server().request;
 #ifdef PACE_HAS_TLS
         // RFC 8470: 0-RTT can be replayed, so only safe methods may act on it. Handlers and
         // gateways see early requests through request.early_data, as on HTTP/1.
@@ -2613,7 +2644,7 @@ task<bool> run_server(
                 if (stream.flow && stream.flow->finished && !stream.tunnel && !stream.incoming_complete
                     && !state.resets.contains(result.id))
                 {
-                    const auto status = stream.flow->head ? stream.flow->head->status : stream.response.status;
+                    const auto status = stream.flow->head ? stream.flow->head->status : stream.server().status;
                     if (status >= 400)
                     {
                         state.stop_upload(result.id);

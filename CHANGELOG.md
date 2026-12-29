@@ -45,6 +45,8 @@ See [upgrading from 1.4](docs/migration/1.4-to-1.5.md) · [简体中文迁移指
   can still use the updated HPACK table.
 - Account for bidirectional DATA progress when limiting HTTP/2 PINGs, so grpc-go can probe
   bandwidth during short request and reply exchanges ([#114](https://github.com/TabNahida/PACE/issues/114)).
+- Keep only the incoming message in each HTTP/3 stream. Leave the content type empty when
+  the peer omits Content-Type, including on HEAD responses.
 - Hold large HTTP/3 bodies in their original buffers while multiple streams have
   unsent data queued. A local pause leaves other streams eligible for service
   and does not trigger a send timeout.

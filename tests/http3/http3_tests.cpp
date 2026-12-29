@@ -87,6 +87,7 @@ pace::task<pace::http::response> echo(pace::http::request request)
     else if (request.target == "/head")
     {
         result.body = "HEAD metadata";
+        result.content_type.clear();
     }
     else if (request.target == "/large")
     {
@@ -148,9 +149,11 @@ pace::task<void> batch_client(fixture& test, bool& complete)
         replies[1].status == 200 && replies[1].body.empty() && replies[1].header("content-length") == "13",
         "HEAD response"
     );
+    require(replies[1].content_type.empty(), "HEAD without Content-Type");
     require(replies[2].status == 205 && replies[2].body.empty(), "205 body suppression");
     require(replies[3].status == 500, "handler failure isolation");
     require(replies[4].body == "ok", "batch input ordering");
+    require(replies[4].content_type == "text/plain; charset=utf-8", "GET content type");
     auto next = co_await pace::quic::connect(test.client, test.listener->local_endpoint(), "localhost");
     const auto one = co_await pace::http3::async_get(std::move(next), "localhost");
     require(one.status == 200 && one.body == "ok" && one.version == "HTTP/3", "HTTP3 single GET");
