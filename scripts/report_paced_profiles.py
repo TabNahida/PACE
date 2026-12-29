@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check and render the separate Linux gateway feature trials."""
+"""Check and render the archived Linux gateway feature trials."""
 import argparse
 from collections import defaultdict
 import gzip
@@ -10,7 +10,64 @@ import re
 from statistics import median
 
 from report_paced_matrix import RESULTS, pack, require
-from run_paced_profiles import PROFILES, backend_list, check_counts, sequence
+
+# Four independent load processes. Each period schedules one operation per stream.
+DEFAULT = dict(protocol="http", connections=8, streams=1, period_ms=8, size=4096, upload=0, read_delay_ms=0)
+PROFILES = {
+    "plain": DEFAULT,
+    "tls": DEFAULT | dict(protocol="https"),
+    "h2": DEFAULT | dict(protocol="h2", connections=1, streams=8),
+    "upload": DEFAULT | dict(upload=262144, period_ms=100),
+    "slow": DEFAULT | dict(size=524288, period_ms=500, read_delay_ms=10),
+    "persistent": DEFAULT | dict(connections=128, period_ms=10000),
+    "static": DEFAULT,
+    "static_cached": DEFAULT,
+    "proxy_cached": DEFAULT,
+}
+
+
+def backend_list(profile):
+    shared = ["epoll", "io_uring", "nginx"]
+    if profile in ("plain", "tls", "h2", "upload", "slow", "persistent"):
+        shared.append("pingora")
+    return shared
+
+
+def check_counts(profile, config, completed, warmed, totals):
+    """Account for every forwarded request and new connection after setup."""
+    expected = 0 if profile.startswith("static") else 2
+    if len(warmed) != expected or len(totals) != expected:
+        raise ValueError("wrong number of origins")
+    if not expected:
+        return None
+    for start, end in zip(warmed, totals):
+        if not 0 <= start["connections"] <= start["requests"] or (start["requests"] and not start["connections"]):
+            raise ValueError("invalid warmup counters")
+        if not 0 <= end["connections"] - start["connections"] <= end["requests"] - start["requests"]:
+            raise ValueError("invalid origin reuse counters")
+        if end["requests"] and not end["connections"]:
+            raise ValueError("missing origin connections")
+    warm = sum(r["requests"] for r in warmed)
+    forwarded = sum(r["requests"] for r in totals) - warm
+    warm_count = 4 * config["connections"] * config["streams"]
+    if profile == "proxy_cached":
+        if not 0 < warm <= warm_count or not 0 <= forwarded <= completed:
+            raise ValueError("incorrect cache fill count")
+        return 1 - forwarded / completed
+    if warm != warm_count or forwarded != completed or any(end["requests"] == start["requests"]
+                                                          for start, end in zip(warmed, totals)):
+        raise ValueError(f"incorrect origin counts: {warmed}, {totals}, {completed}")
+    return None
+
+
+def sequence(names, workers, repeats):
+    for name in names:
+        choices = backend_list(name)
+        for count in workers:
+            for index in range(repeats):
+                pos = index % len(choices)
+                for backend in choices[pos:] + choices[:pos]:
+                    yield name, backend, count, index + 1
 
 
 def validate_trial(row, job, seconds):
@@ -66,7 +123,7 @@ def validate_run(data, profiles):
                 for name in ("paced", "nginx", "pingora", "traffic", "runner", "load_source", "shared")),
             "missing binary or source hashes")
     require({"http1", "tls", "http2", "io_uring"} <= set(plan["paced"]["features"]), "missing PACE features")
-    jobs = list(sequence(plan["profiles"], plan["workers"], plan["repeats"], False))
+    jobs = list(sequence(plan["profiles"], plan["workers"], plan["repeats"]))
     require(len(data["trials"]) == len(jobs), "wrong trial count")
     for job, row in zip(jobs, data["trials"]):
         validate_trial(row, job, plan["seconds"])
@@ -169,7 +226,7 @@ def render(data):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--source", type=Path, help="File from run_paced_profiles.py")
+    mode.add_argument("--source", type=Path, help="Original PACE 1.3.0 profile data")
     mode.add_argument("--check", action="store_true")
     parser.add_argument("--h2-recheck", type=Path, help="Additional run with --profiles h2 and a new paced executable")
     parser.add_argument("--output", type=Path, default=RESULTS)

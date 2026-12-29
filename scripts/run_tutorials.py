@@ -177,11 +177,14 @@ def proxy_v2_header(source_port, destination_port):
 
 
 @contextlib.contextmanager
-def http_origin(port, text):
-    """A plain HTTP origin that answers every GET with text."""
+def http_origin(port, text, *, path=None):
+    """A plain HTTP origin, optionally restricted to one request target."""
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
+            if path is not None and self.path != path:
+                self.send_error(404)
+                return
             body = text.encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/plain")
@@ -354,6 +357,20 @@ def chapter_16(runner):
                 raise Failure(f"the CONNECT tunnel did not reach the origin: {reply[:200]!r}")
 
 
+def chapter_19(runner):
+    runner.binary("chapter19_gateway")
+    with tempfile.TemporaryDirectory() as directory:
+        public = pathlib.Path(directory) / "public"
+        public.mkdir()
+        (public / "index.html").write_text("static page\n", encoding="utf-8")
+        with runner.server("chapter19_gateway", [8080], cwd=directory):
+            with http_origin(9001, "origin page\n", path="/index.html?q=1"):
+                expect(8080, "GET", "/files/index.html", 200, "static page\n", host="localhost")
+                expect(8080, "GET", "/api/index.html?q=1", 200, "origin page\n", host="localhost")
+                expect(8080, "GET", "/files/index.html", 404, host="other.invalid")
+            expect(8080, "GET", "/healthz", 200, "ok\n", host="localhost")
+
+
 CHECKS = [
     ("README example", readme),
     ("1-2. HTTP server and client", chapters_1_and_2),
@@ -372,6 +389,7 @@ CHECKS = [
     ("16. Edge gateway", chapter_16),
     ("17. WebTransport", chapter_17),
     ("18. Resource profiles", chapter_18),
+    ("19. Gateway on a named site", chapter_19),
 ]
 
 

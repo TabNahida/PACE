@@ -1,4 +1,4 @@
-<!-- source-hash: c93a3313df24 -->
+<!-- source-hash: 113414254476 -->
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/banner-dark.svg">
@@ -92,8 +92,8 @@ int main()
 监听器，启用 `http3` 后还会在同一端口号上提供 HTTP/3。`run` 在调用线程上提供服务，按 Ctrl+C 时平滑停止。
 两个程序都只用到包的默认模块。[一步步写出这两个程序 →](docs/tutorial/02-http-client.zh.md)
 
-使用 `--paced=y` 构建可选的 [paced 服务端](apps/paced/README.zh.md)，即可用 TOML 配置反向代理和静态目录。
-可查看 `paced`、nginx 和 Pingora 代理的 [Linux 吞吐与 p99 延迟对比](docs/performance/http-gateway.zh.md)。
+使用 [`http::app`](docs/tutorial/19-gateway.zh.md) 托管静态目录和代理 API。当前开发版移除了独立的 `paced` 程序，
+详见[迁移说明](docs/migration/1.4-to-1.5.zh.md#迁移-paced-部署)和[与 nginx、Pingora 的 Linux 历史性能对比](docs/performance/http-gateway.zh.md)。
 
 从源码启用 [P2P](docs/reference/p2p/README.zh.md) 可单独使用 UDP ICE、TURN/UDP 和 TCP 直连。与浏览器交换消息请用[实验性 WebRTC 数据通道](docs/tutorial/20-peers.zh.md)。
 
@@ -148,7 +148,7 @@ PACE 在 GitHub Actions 中运行 [QUIC Interop Runner](https://github.com/quic-
 
 **PACE 1.x 保持[公开 API](docs/explanation/api-design.zh.md#兼容性) 的源码向后兼容。**
 升级时，请用同一版本的 PACE 重新编译应用和所有使用 PACE 头文件的库。PACE 不保证二进制兼容性（ABI）。
-具体步骤见 [1.3 升级指南](docs/migration/1.2-to-1.3.zh.md)。
+具体步骤见[升级指南](docs/migration/README.zh.md)。
 
 需要 [xmake](https://xmake.io/) 和支持 C++20 的编译器；CI 实际测试的编译器与系统见
 [平台支持](docs/reference/platform-support.zh.md)。`pace` 包已收录在 xmake 官方仓库中，无需添加额外仓库：用所需模块作为

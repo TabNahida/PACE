@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate and render the Linux gateway matrix. Recompute all metrics from individual trials."""
+"""Validate and render the archived Linux gateway matrix. Recompute all metrics from individual trials."""
 
 import argparse
 import gzip
@@ -9,8 +9,6 @@ import math
 import re
 from pathlib import Path
 from statistics import median
-import subprocess
-import sys
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -20,6 +18,7 @@ FOCUSED = ("paced-epoll", "paced-io_uring", "nginx", "pingora")
 FIXED = ("epoll", "io_uring", "nginx", "pingora")
 BUFFERS = ("nginx", "nginx-stream")
 REPEATS = 6  # Three paired comparisons in each order, separate from the original rotation.
+# Historical manifest keys, independent of the files in the current checkout.
 SOURCES = {"apps/paced/main.cpp", "benchmarks/http_gateway.cpp", "benchmarks/http_load.cpp",
            "benchmarks/pingora/Cargo.lock", "benchmarks/pingora/src/main.rs", "include/pace/version.hpp",
            "xmake/options.lua", "xmake/targets.lua"}
@@ -140,20 +139,6 @@ def rechecks(flagged):
         scenario, _, size, connections, _, rate = dict(cases())[name]
         peers = ("paced-" + backend, "app-" + backend)
         yield f"review-{name}-w{workers}-{backend}", (scenario, peers, size, connections, (workers,), rate)
-
-
-def repeat_case(directory, binary_dir, name, expected):
-    scenario, peers, size, connections, workers, rate = expected
-    subprocess.run([
-        sys.executable, ROOT / "scripts/run_gateway_benchmarks.py", "--pace", binary_dir / "pace_http_gateway",
-        "--load", binary_dir / "pace_http_load", "--paced", binary_dir / "paced", "--nginx", "/usr/sbin/nginx",
-        "--pingora", ROOT / "benchmarks/pingora/target/release/pingora-peer", "--frontend-cpus", "0,1,2,3",
-        "--origin-cpus", "4,5", "6,7", "--load-cpus", "8,9,10,11", "--load-processes", "4",
-        "--detailed", "--seconds", "30", "--warmup", "200", "--repeats", str(REPEATS), "--resume",
-        "--scenarios", scenario, "--backends", ",".join(peers), "--workers", str(workers[0]),
-        "--connections", str(connections), "--bytes", str(size), "--rate", str(rate),
-        "--output", directory / f"{name}.json",
-    ], check=True)
 
 
 def pack(data):
@@ -361,19 +346,14 @@ def render(raw, focused=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--import-dir", type=Path, help="Directory created by benchmarks/run_paced_matrix.sh")
+    parser.add_argument("--import-dir", type=Path, help="Original PACE 1.3.0 matrix directory")
     parser.add_argument("--output", type=Path, default=RESULTS)
     parser.add_argument("--focused", action="store_true", help="Use only the four representative Host workloads")
-    parser.add_argument("--repeat-bin", type=Path, help="Rerun flagged comparisons with the original Linux binaries")
     parser.add_argument("--check", action="store_true", help="Check committed trials against the rendered table")
     parser.add_argument("--html", type=Path, help="Also render a self-contained interactive comparison")
     args = parser.parse_args()
     if args.check and args.import_dir:
         parser.error("--check reads the committed archive. Omit --import-dir")
-    if args.repeat_bin and not args.import_dir:
-        parser.error("--repeat-bin requires the original --import-dir")
-    if args.focused and args.repeat_bin:
-        parser.error("--repeat-bin is for the full comparison with http::app")
     archive = args.output / ("focused.json.gz" if args.focused else "trials.json.gz")
     table = args.output / ("focused.md" if args.focused else "matrix.md")
     if args.import_dir:
@@ -384,8 +364,6 @@ def main():
     if args.import_dir and not args.focused:
         raw["rechecks"] = {}
         for name, expected in rechecks(flagged):
-            if args.repeat_bin:
-                repeat_case(args.import_dir, args.repeat_bin, name, expected)
             raw["rechecks"][name] = read_case(args.import_dir / f"{name}.json", raw, expected, REPEATS)
         body, flagged = render(raw)
     require(not flagged or "rechecks" in raw, "missing follow-up trials")

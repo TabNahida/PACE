@@ -5,6 +5,9 @@
 PACE's [gateway](../reference/gateway/README.md) and nginx serve the same static files and reverse-proxy
 workloads. The tables below cover one and four frontend workers with and without caching.
 
+The `paced` results below describe earlier releases. For current runs use the
+[`http::app` benchmark guide](../../benchmarks/gateway_profiles/README.md).
+
 ## paced 1.3.1 and 1.3.2-dev on Linux
 
 On 2026-12-24 we compared v1.3.1 (b831e341) and the development build with the empty-stream,

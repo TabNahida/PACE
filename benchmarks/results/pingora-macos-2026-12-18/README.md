@@ -97,13 +97,14 @@ the same workload as the diagnostic pairs. The new `pace_gateway_components auth
 mode measures name parsing separately without sockets.
 
 [Six further pairs](standalone.json) compared the fixed C++ site harness (129,461 requests/s,
-421 µs p99) with the minimal [paced executable](../../../apps/paced/README.md) using TOML
-(131,650 requests/s, 408 µs p99). The ranges overlap. The [runner](standalone.py) keeps
+421 µs p99) with the minimal [paced executable](https://github.com/TabNahida/PACE/blob/v1.4.1/apps/paced/README.md) using TOML
+(131,650 requests/s, 408 µs p99). The ranges overlap. The [runner](https://github.com/TabNahida/PACE/blob/v1.4.1/benchmarks/results/pingora-macos-2026-12-18/standalone.py) keeps
 both origins for each pair, reverses order on alternate pairs and measures 5,000 requests
 per connection. The two programs use their own pool defaults, both sufficient for 32
 clients. These follow-ups did not run Pingora.
 
-To repeat the follow-ups, use the original `baseline` and `load` from the reproduction
+To repeat the follow-ups, use the [archived scripts](https://github.com/TabNahida/PACE/blob/v1.4.1/benchmarks/results/pingora-macos-2026-12-18/README.md)
+with a checkout that includes `paced`. Use the original `baseline` and `load` from the reproduction
 above. In another copy of the updated source, apply `site.patch` to
 `benchmarks/http_gateway.cpp` only, build with `--protocol_benchmarks=y --paced=y`
 and default protocol features, then copy the resulting `pace_http_gateway` and `paced`

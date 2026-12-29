@@ -1,6 +1,6 @@
 # 20. Connect peers and a browser
 
-[中文](20-peers.zh.md) · [Learning path](README.md) · [Run paced](19-paced.md)
+[中文](20-peers.zh.md) · [Learning path](README.md) · [Gateway on a named site](19-gateway.md)
 
 Choose [P2P](../reference/p2p/README.md) for two C++ programs that need a UDP path or a TCP stream.
 Choose [WebRTC](../reference/webrtc/README.md) to exchange messages with a browser. Signaling is the

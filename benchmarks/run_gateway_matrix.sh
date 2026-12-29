@@ -1,6 +1,6 @@
 #!/bin/sh
 # From the repository root on a Linux host with twelve or more available CPUs.
-# Pass the directory containing the three PACE executables and a results directory.
+# Pass the directory containing pace_http_gateway and pace_http_load and a results directory.
 set -eu
 bin=${1:?pass the release bin directory}
 out=${2:?pass a results directory}
@@ -16,12 +16,12 @@ measure() {
     scenario=$1
     case "$scenario" in
         proxy_fixed) peers=epoll,io_uring,nginx,pingora ;;
-        proxy_site) peers=paced-epoll,app-epoll,paced-io_uring,app-io_uring,nginx,pingora ;;
+        proxy_site) peers=app-epoll,app-io_uring,nginx,pingora ;;
         *) exit 2 ;;
     esac
     shift
     python3 scripts/run_gateway_benchmarks.py \
-        --pace "$bin/pace_http_gateway" --paced "$bin/paced" --load "$bin/pace_http_load" \
+        --pace "$bin/pace_http_gateway" --load "$bin/pace_http_load" \
         --nginx /usr/sbin/nginx --pingora benchmarks/pingora/target/release/pingora-peer \
         --frontend-cpus 0,1,2,3 --origin-cpus 4,5 6,7 --load-cpus 8,9,10,11 --load-processes 4 \
         --detailed --seconds 30 --warmup 200 --repeats 5 --resume \
@@ -30,7 +30,7 @@ measure() {
 
 # A short local comparison. Keep it separate from the 30-second reports.
 if [ "$scope" = --quick ]; then
-    measure proxy_site --backends paced-epoll,paced-io_uring,nginx,pingora \
+    measure proxy_site \
         --bytes 4096 --connections 32 --workers 4 --seconds 5 --repeats 3 \
         --output "$out/quick.json"
     exit 0
@@ -39,13 +39,13 @@ fi
 # Short controls to check client and origin CPU headroom before the long trials.
 for bytes in $sizes; do
     measure proxy_site --workers 4 --connections 256 --bytes "$bytes" --seconds 3 --repeats 1 \
-        --backends paced-epoll,paced-io_uring,nginx --output "$out/headroom4-$bytes.json"
+        --backends app-epoll,app-io_uring,nginx --output "$out/headroom4-$bytes.json"
 done
 
 # Change one variable at a time from the four-worker, 4 KiB, 32-connection case.
 if [ "$scope" = --focused ]; then
     site() {
-        measure proxy_site --backends paced-epoll,paced-io_uring,nginx,pingora \
+        measure proxy_site \
             --bytes "$1" --connections "$2" --workers "$3" --output "$out/site-$1-$2.json"
     }
     site 4096 32 1,4

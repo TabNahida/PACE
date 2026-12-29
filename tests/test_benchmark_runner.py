@@ -6,6 +6,7 @@ import contextlib
 import http.server
 import io
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -136,20 +137,54 @@ class GatewayTransportEnvironmentTests(unittest.TestCase):
 
 
 class GatewaySiteTests(unittest.TestCase):
-    def test_both_configs_limit_the_host_and_disable_response_caching(self):
+    @unittest.skipUnless(os.name == "posix", "the Linux launcher uses a POSIX shell")
+    def test_launcher_keeps_quick_and_extended_runs_opt_in(self):
+        script = RUNNER_PATH.parents[1] / "benchmarks/run_gateway_matrix.sh"
+        # Capture the launcher's arguments without starting servers or load generators.
+        trace = r'python3() { printf "%s\n" "$@" END; }; file=$1; shift; . "$file"'
+
+        def jobs(*scope):
+            with tempfile.TemporaryDirectory() as work:
+                result = subprocess.check_output(
+                    ["sh", "-c", trace, "sh", script, "bin", "results", *scope], cwd=work, text=True)
+            output = []
+            for chunk in result.split("END\n")[:-1]:
+                tokens = chunk.splitlines()
+                self.assertIn("bin/pace_http_gateway", tokens)
+                self.assertIn("bin/pace_http_load", tokens)
+                args = {k: v for k, v in zip(tokens, tokens[1:]) if k.startswith("--")}
+                output.append((Path(args["--output"]).stem, args["--backends"], args.get("--workers", "1,4"),
+                               args["--connections"], args["--bytes"], args["--seconds"], args["--repeats"]))
+            return output
+
+        app = "app-epoll,app-io_uring,nginx,pingora"
+        self.assertEqual(jobs("--quick"), [("quick", app, "4", "32", "4096", "5", "3")])
+        self.assertEqual(jobs(), jobs("--focused"))
+        for flag in ("--focused", "--full"):
+            sizes = (4096, 65536) if flag == "--focused" else (4096, 64, 65536)
+            expected = [(f"headroom4-{size}", "app-epoll,app-io_uring,nginx", "4", "256", str(size), "3", "1")
+                        for size in sizes]
+            if flag == "--focused":
+                expected += [("site-4096-32", app, "1,4", "32", "4096", "30", "5"),
+                             ("site-4096-256", app, "4", "256", "4096", "30", "5"),
+                             ("site-65536-32", app, "4", "32", "65536", "30", "5")]
+            else:
+                for size in sizes:
+                    for count in ("32", "256"):
+                        for scenario, peers in (("proxy_site", app), ("proxy_fixed", "epoll,io_uring,nginx,pingora")):
+                            expected.append((f"{scenario}-{size}-{count}", peers, "1,4", count, str(size), "30", "5"))
+                expected.append(("buffering", "nginx,nginx-stream", "1,4", "32", "65536", "30", "5"))
+                expected.extend((f"rate-{w}", app, w, "32", "4096", "30", "5") for w in ("1", "4"))
+            self.assertEqual(jobs(flag), expected)
+
+    def test_nginx_config_limits_the_host_and_disables_response_caching(self):
         nginx = GATEWAY.nginx_config(Path("/tmp/site"), 8000, 4, "proxy_site", [9001, 9002])
         self.assertIn("worker_processes 4;", nginx)
         self.assertIn("default_server reuseport; return 404;", nginx)
         self.assertIn("server_name localhost; location /", nginx)
         self.assertNotIn("proxy_cache", nginx)
-        paced = GATEWAY.paced_config(8000, 4, [9001, 9002])
-        self.assertIn("workers = 4", paced)
-        self.assertIn('hosts = ["localhost"]', paced)
-        self.assertIn('prefix = "/"', paced)
-        self.assertNotIn("cache_bytes", paced)
         for port in (9001, 9002):
             self.assertIn(f"127.0.0.1:{port}", nginx)
-            self.assertIn(f"http://127.0.0.1:{port}", paced)
 
     def test_rejects_incomplete_or_duplicate_forwarding(self):
         GATEWAY.check_origins([5, 6], 11)

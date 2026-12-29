@@ -22,7 +22,7 @@ def main():
     parser.add_argument("build_dir", type=Path)
     args = parser.parse_args()
     examples = {path.stem for path in (Path(__file__).resolve().parents[1] / "examples").glob("*.cpp")}
-    examples.update({"paced", "webrtc_signaling"})
+    examples.update({"chapter19_gateway", "webrtc_signaling"})
     libraries, executables = set(), set()
     for path in args.build_dir.rglob("*"):
         if not path.is_file():

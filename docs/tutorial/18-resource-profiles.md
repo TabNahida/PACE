@@ -50,4 +50,4 @@ Run `xmake f -c -m release -y` and `xmake run hello`. The program prints `balanc
 
 Compare the [matrix](../performance/resource-profiles.md) at equal request sizes. Check p99 against your latency target, then compare CPU per completion and memory after the burst. See [the full budgets](../reference/runtime/io-context.md#resource-profiles) and [practical guides](../guides/README.md).
 
-Next, [run a gateway with paced](19-paced.md).
+Next, [run a gateway on a named site](19-gateway.md).

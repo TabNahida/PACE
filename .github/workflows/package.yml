@@ -10,35 +10,6 @@ on:
 permissions:
   contents: read
 jobs:
-  paced:
-    name: Standalone paced (${{ matrix.profile }})
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        profile: [minimal, full]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/checkout@v4
-        with:
-          repository: TabNahida/repo-xmake
-          path: repo-xmake
-      - uses: xmake-io/github-action-setup-xmake@v1
-        with:
-          xmake-version: '3.1.1'
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - name: Install the HTTP/3 test peer
-        if: matrix.profile == 'full'
-        run: |
-          python3 -m pip install --only-binary=:all: aioquic==1.9.3
-      - name: Build against the installed package and run the process tests
-        env:
-          PACE_PACKAGE_REPO: ${{ github.workspace }}/repo-xmake
-        run: sh scripts/check_paced_standalone.sh "${{ matrix.profile }}" "$RUNNER_TEMP/paced"
-
   consumer:
     name: ${{ matrix.id }}
     runs-on: ${{ matrix.os }}
@@ -49,9 +20,11 @@ jobs:
         include:
           - {id: linux-default, os: ubuntu-24.04, configs: ''}
           - {id: linux-balanced, os: ubuntu-24.04, configs: 'resource_profile=balanced'}
+          - {id: linux-http1, os: ubuntu-24.04, configs: 'websocket=false,http_client=false'}
           - {id: linux-h2c, os: ubuntu-24.04, configs: 'http2=true'}
           - {id: linux-cxx23, os: ubuntu-24.04, configs: 'cxxstandard=cxx23,tls=true,http2=true'}
           - {id: linux-openssl, os: ubuntu-24.04, configs: 'proxy=true,tls=true,dns=true,http2=true,http3=true'}
+          - {id: linux-gateway, os: ubuntu-24.04, configs: 'tls=true,dns=true,http2=true,http3=true,websocket=false,webtransport=false,uring=true'}
           - {id: linux-modules, os: ubuntu-24.04, toolchain: clang, configs: 'proxy=true,tls=true,dns=true,http2=true,http3=true,modules=true'}
           - {id: macos-aws-lc, os: macos-15, configs: 'proxy=true,tls=true,dns=true,http2=true,http3=true,crypto=aws-lc'}
           - {id: windows-openssl, os: windows-2025, configs: 'proxy=true,tls=true,dns=true,http2=true,http3=true'}

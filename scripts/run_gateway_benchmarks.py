@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local Linux HTTP comparison with PACE, paced, nginx and Pingora. Emit validated trials."""
+"""Local Linux HTTP comparison with PACE, nginx and Pingora. Emit validated trials."""
 import argparse
 from contextlib import nullcontext
 import hashlib
@@ -159,7 +159,7 @@ def digest(path):
 
 def source_hashes(source):
     paths = {path.relative_to(source).as_posix(): digest(path)
-             for root in ("src", "include", "benchmarks", "xmake", "apps") for path in sorted((source / root).rglob("*"))
+             for root in ("src", "include", "benchmarks", "xmake") for path in sorted((source / root).rglob("*"))
              if path.suffix in (".cpp", ".hpp", ".lua", ".rs", ".toml", ".lock") and "target" not in path.parts}
     if (source / "xmake.lua").is_file():
         paths["xmake.lua"] = digest(source / "xmake.lua")
@@ -239,22 +239,6 @@ http {{
     return head + f"    server {{ listen 127.0.0.1:{listen} reuseport; location / {{ {location} }} }}\n}}\n"
 
 
-def paced_config(listen, workers, origins):
-    urls = [f"http://127.0.0.1:{port}" for port in origins]
-    return f"""listen = "127.0.0.1:{listen}"
-workers = {workers}
-max_requests_per_connection = 10000000
-
-[[site]]
-hosts = ["localhost"]
-[[site.proxy]]
-prefix = "/"
-upstreams = {json.dumps(urls)}
-max_connections = 1024
-max_idle_connections = 256
-"""
-
-
 def probe(port, host, path, status):
     client = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
     try:
@@ -272,7 +256,7 @@ def check_origins(counts, expected):
         raise ValueError(f"origin request counts {counts}, expected {expected} across two origins")
 
 
-def check_paced_backend(pid, requested, workers):
+def check_app_backend(pid, requested, workers):
     # Verify descriptors in the serving process. Do not mistake a requested ring for an active one.
     links = []
     for fd in Path(f"/proc/{pid}/fd").iterdir():
@@ -390,7 +374,7 @@ def run_trial(args, backend, scenario, workers, profile=None):
     clients = getattr(args, "load_processes", 1)
     rate = getattr(args, "rate", 0)
     detailed = clients > 1 or rate or getattr(args, "detailed", False)
-    if backend.startswith(("paced-", "app-")):
+    if backend.startswith("app-"):
         requested = backend.split("-", 1)[1]
     transport = {"frontend": {} if backend in ("nginx", "nginx-stream", "pingora") else {**PACE_TRANSPORT, "PACE_IO_BACKEND": requested},
                  "origin": PACE_TRANSPORT if scenario.startswith("proxy") else None, "load": {}}
@@ -433,12 +417,6 @@ def run_trial(args, backend, scenario, workers, profile=None):
                 p = start([args.pingora, str(listen), str(workers), *map(str, origins), *([] if site else ["0"])], directory,
                           transport["frontend"], affinity["frontend"] if affinity else None)
                 config = {"workers": workers, "hosts": ["localhost"] if site else [], "pool": 256, "origins": origins}
-            elif backend.startswith("paced-"):
-                config = paced_config(listen, workers, origins)
-                conf = directory / "pace.toml"
-                conf.write_text(config)
-                p = start([args.paced, "run", "-c", str(conf)], directory,
-                          transport["frontend"], affinity["frontend"] if affinity else None)
             else:
                 mode = "proxy-site" if site else ("proxy" if origins else "static")
                 resource = ",".join(f"http://127.0.0.1:{n}" for n in origins) if origins else str(directory / "public")
@@ -452,8 +430,8 @@ def run_trial(args, backend, scenario, workers, profile=None):
             descriptors = None
             if site:
                 probe(listen, "unmatched.invalid", "/data.bin", 404)
-                if backend.startswith(("paced-", "app-")):
-                    descriptors = check_paced_backend(p.pid, requested, workers)
+                if backend.startswith("app-"):
+                    descriptors = check_app_backend(p.pid, requested, workers)
             seconds = getattr(args, "seconds", 0)
             for index in range(clients):
                 command = [args.load, str(listen), str(args.connections // clients), str(args.iterations),
@@ -523,7 +501,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("pace", "nginx", "load"):
         parser.add_argument("--" + name, required=True)
-    parser.add_argument("--paced", help="paced executable for proxy_site")
     parser.add_argument("--pingora", help="benchmarks/pingora release executable for proxy_site")
     parser.add_argument("--seconds", type=int, default=0, help="Timed steady state per trial, overrides iterations")
     parser.add_argument("--load-processes", type=int, default=1, help="Concurrent load generators for timed trials")
@@ -552,7 +529,7 @@ def main():
     if not (1 <= args.connections <= 4096 and 1 <= args.iterations <= 1000000 and 0 <= args.warmup <= 100000 and
             1 <= args.bytes <= 16*1024*1024 and 1 <= args.repeats <= 100 and args.timeout > 0): parser.error("invalid workload")
     backends = args.backends.split(","); workers = list(map(int, args.workers.split(","))); scenarios = args.scenarios.split(",")
-    site_backends = {"paced-epoll", "paced-io_uring", "app-epoll", "app-io_uring", "pingora", "nginx", "nginx-stream"}
+    site_backends = {"app-epoll", "app-io_uring", "pingora", "nginx", "nginx-stream"}
     if not 0 <= args.seconds <= 600 or args.seconds >= args.timeout:
         parser.error("seconds must be 0-600 and below timeout")
     if not all(1 <= n <= 64 for n in workers):
@@ -571,8 +548,6 @@ def main():
             parser.error(f"{scenarios[0]} supports {sorted(allowed)}")
         if "pingora" in backends and not args.pingora:
             parser.error("pingora backend requires --pingora")
-        if any(b.startswith("paced-") for b in backends) and not args.paced:
-            parser.error("paced backend requires --paced")
     elif (not set(backends) <= {"epoll", "io_uring", "nginx", "baseline"} or
           not set(scenarios) <= {"static", "static_cached", "proxy", "proxy_cached"}):
         parser.error("use proxy_site separately from the classic matrix")
@@ -581,9 +556,8 @@ def main():
         cpu_affinity(args, max(workers), any(s.startswith("proxy") for s in scenarios))
     except ValueError as error:
         parser.error(str(error))
-    for name in ("paced", "pingora"):
-        if getattr(args, name):
-            setattr(args, name, str(Path(getattr(args, name)).resolve(strict=True)))
+    if args.pingora:
+        args.pingora = str(Path(args.pingora).resolve(strict=True))
     if args.baseline: args.baseline = str(Path(args.baseline).resolve(strict=True))
     if args.origin: args.origin = str(Path(args.origin).resolve(strict=True))
     for name in ("pace", "nginx", "load"):
@@ -594,7 +568,7 @@ def main():
                "compiler": subprocess.check_output(["c++", "--version"], text=True),
                "source_sha256": source_hashes(source),
                "runner_sha256": digest(__file__),
-               "binary_sha256": {name: digest(getattr(args, name)) for name in ("pace", "nginx", "load", "baseline", "origin", "paced", "pingora") if getattr(args, name)}},
+               "binary_sha256": {name: digest(getattr(args, name)) for name in ("pace", "nginx", "load", "baseline", "origin", "pingora") if getattr(args, name)}},
               "workload": {key: str(value) if isinstance(value, Path) else value for key, value in vars(args).items()}, "trials": []}
     result["workload"].pop("resume")
     args.output.parent.mkdir(parents=True, exist_ok=True)

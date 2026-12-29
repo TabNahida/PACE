@@ -393,19 +393,20 @@ jobs:
       - name: Build optional providers and protocol checks
         run: |
           python -m pip install setuptools wheel
-          xmake f -c -m release --tls=y --crypto=aws-lc --mldsa_backend=botan --webrtc=y --http2=y --http3=y --paced=y --tests=y --examples=n -y
-          for target in pace_crypto_tests pace_p2p_tests pace_p2p_peer pace_webrtc_tests pace_webrtc_peer paced; do
+          xmake f -c -m release --tls=y --crypto=aws-lc --mldsa_backend=botan --webrtc=y --http2=y --http3=y --tests=y --examples=n -y
+          for target in pace_crypto_tests pace_p2p_tests pace_p2p_peer pace_webrtc_tests pace_webrtc_peer pace_http_app_tests pace_http_services_tests; do
             xmake build -y "$target"
           done
-      - name: Verify signatures, signaling, ICE checks and QUIC metrics
+      - name: Verify signatures, signaling, ICE checks and gateway protocols
         run: |
-          python -m pip install --only-binary=:all: aiortc==1.17.2 aioice==0.15.1 pyOpenSSL==26.5.1 aioquic==1.9.3
+          python -m pip install --only-binary=:all: aiortc==1.17.2 aioice==0.15.1 pyOpenSSL==26.5.1
           bins=build/linux/x86_64/release
           "$bins/pace_crypto_tests"
           "$bins/pace_p2p_tests"
           "$bins/pace_webrtc_tests"
           python tests/interop/webrtc_peers.py "$bins/pace_webrtc_peer" --consent
-          python tests/gateway/paced.py "$bins/paced" --crypto aws-lc --tls --http2 --http3 --aioquic
+          "$bins/pace_http_app_tests"
+          "$bins/pace_http_services_tests"
       - name: Exercise dual NAT UDP and forwarded TCP in isolated namespaces
         run: |
           sudo apt-get update
@@ -433,10 +434,9 @@ jobs:
           package-cache-key: native-tls-${{ matrix.crypto }}
       - name: Build and test the native engines and stream compatibility
         run: |
-          xmake f -c -m debug --paced=y --webrtc=y --tls=y --crypto=${{ matrix.crypto }} "--certificate_compression=${{ matrix.codec }}" --tests=y --examples=n -y
+          xmake f -c -m debug --webrtc=y --tls=y --crypto=${{ matrix.crypto }} "--certificate_compression=${{ matrix.codec }}" --tests=y --examples=n -y
           xmake -y
           xmake test -v
-          python3 tests/gateway/paced.py build/linux/x86_64/debug/paced --tls --crypto=${{ matrix.crypto }}
       - uses: actions/setup-go@v5
         with:
           go-version: '1.27.4'

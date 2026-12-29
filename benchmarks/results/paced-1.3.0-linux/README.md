@@ -1,6 +1,6 @@
 # PACE 1.3.0 gateway measurements on Linux
 
-[Four Host workloads](focused.md) · [Before and after](forwarding.md) · [Extended controls](matrix.md) · [Feature profiles](profiles.md) · [Build and run](../../gateway_profiles/README.md)
+[Four Host workloads](focused.md) · [Before and after](forwarding.md) · [Extended controls](matrix.md) · [Feature profiles](profiles.md) · [Original build and run instructions](https://github.com/TabNahida/PACE/blob/v1.4.1/benchmarks/gateway_profiles/README.md)
 
 ## How to read these results
 
@@ -61,7 +61,7 @@ for the end of the interval, covered by a one-request-per-second regression test
 ## What each comparison measures
 
 The [site workload](../../http_gateway.cpp) uses `Host: localhost` and `/data.bin`. Each front end must
-return 404 for an unknown host. The [TOML-configured server](../../../apps/paced/pace.toml)
+return 404 for an unknown host. The [TOML-configured server](https://github.com/TabNahida/PACE/blob/v1.4.1/apps/paced/pace.toml)
 and the hand-written `http::app` use the same listener and proxy settings. The benchmark
 generates a `/` prefix, ephemeral ports and a 256-entry idle limit in place of the example settings.
 Both pick from two upstreams by round robin. The fixed-route test uses `http1::app`, the nginx

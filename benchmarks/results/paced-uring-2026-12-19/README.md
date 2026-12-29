@@ -103,6 +103,8 @@ fsync. These timings exclude the final drain and do not measure durable writes.
 
 ## Reproduction
 
+Use a checkout with `paced` and the [archived scripts](https://github.com/TabNahida/PACE/blob/v1.4.1/benchmarks/results/paced-uring-2026-12-19/README.md) for these commands.
+
 Ubuntu 26.04.1 ARM64, Linux 7.0.0-38-generic, Lima guest with 10 vCPUs and
 6 GiB RAM on Apple M6. GCC 15.2, xmake 3.0.7, C++20 release throughput
 profile, liburing 2.12, toml++ 3.4.0. Follow the [Linux build instructions](../paced-linux-2026-12-19/README.md#reproduce)
@@ -135,7 +137,7 @@ variant names verbatim with `--variants`. The readiness variant uses the base
 binary and changes the runtime setting. Run [summarize.py](summarize.py)
 without arguments to validate the saved runs and display their medians.
 
-The [runner](run.py) fixes frontend affinity to vCPU 0 or 0–3, two epoll
+The [runner](https://github.com/TabNahida/PACE/blob/v1.4.1/benchmarks/results/paced-uring-2026-12-19/run.py) fixes frontend affinity to vCPU 0 or 0–3, two epoll
 origins to 4–5 and 6–7 and the clients to 8 and 9. Timing starts after 200
 warmups per connection and includes the last response on both clients.
 CPU time sums deltas for all frontend threads. The runner checks the serving

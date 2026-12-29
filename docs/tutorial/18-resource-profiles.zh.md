@@ -1,4 +1,4 @@
-<!-- source-hash: 1c4f8bbcee1b -->
+<!-- source-hash: e978ce704665 -->
 # 18. 选择资源档位
 
 [English](18-resource-profiles.md) · [学习路线](README.zh.md) · [WebTransport](17-webtransport.zh.md)
@@ -51,4 +51,4 @@ int main()
 
 在[性能矩阵](../performance/resource-profiles.zh.md)中对照同样大小的请求。先用 P99 筛选符合延迟目标的档位，再比较每次操作的 CPU 时间和突发后的内存。另见[各项预算](../reference/runtime/io-context.zh.md#资源档位)和[实用指南](../guides/README.zh.md)。
 
-下一章介绍[用 paced 运行网关](19-paced.zh.md)。
+下一章介绍[在具名站点运行网关](19-gateway.zh.md)。

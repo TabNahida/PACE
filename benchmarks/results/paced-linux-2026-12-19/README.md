@@ -62,7 +62,7 @@ measurement interval, so the gain cannot be attributed to the client alone.
   1.28.3 and [Pingora 0.9.1](../../pingora/Cargo.toml) built with Rust 1.97.1
   and [locked dependencies](../../pingora/Cargo.lock). Pingora is a framework.
   The measurements describe this small proxy with a shared round-robin counter.
-- The [runner](../../../scripts/run_gateway_benchmarks.py) started fresh processes
+- The [runner](https://github.com/TabNahida/PACE/blob/v1.4.1/scripts/run_gateway_benchmarks.py) started fresh processes
   and rotated the four frontends by one position each round. It probed an
   unmatched Host for 404, checked PACE's actual ring or epoll descriptors
   and verified both origins' worker backends before accepting a trial.
@@ -111,7 +111,7 @@ These shorter runs are independent of the 30-second frontend comparison.
 
 ## Reproduce
 
-Use a separate Linux checkout containing this report. The VM was built from a
+These commands need the [archived scripts](https://github.com/TabNahida/PACE/blob/v1.4.1/benchmarks/results/paced-linux-2026-12-19/README.md) and a separate Linux checkout containing `paced`. The VM was built from a
 source export based on `ad8d9358`, so its JSON records no Git revision. Each
 main result includes source and binary SHA-256 hashes and exact generated
 configurations. The [snapshot patch](measured.patch) restores the measured
@@ -140,7 +140,7 @@ done
 git apply -R "$report/measured.patch"
 ```
 
-For the [parser comparison](hostname.py), start with the updated paced source
+For the [parser comparison](https://github.com/TabNahida/PACE/blob/v1.4.1/benchmarks/results/paced-linux-2026-12-19/hostname.py), start with the updated paced source
 and the same build configuration. Run the following in the disposable checkout.
 
 ```sh
@@ -158,7 +158,7 @@ python3 "$report/summarize.py" "$PWD/repeat-1.json" "$PWD/repeat-4.json" "$PWD/r
 
 For the two-client check, retain the updated program and the same origin and
 load binaries. The client port assignments and starting order are managed by
-the [diagnostic runner](dual.py).
+the [diagnostic runner](https://github.com/TabNahida/PACE/blob/v1.4.1/benchmarks/results/paced-linux-2026-12-19/dual.py).
 
 ```sh
 python3 "$report/dual.py" --pace "$bin/pace_http_gateway" --load "$bin/pace_http_load" \

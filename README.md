@@ -93,8 +93,9 @@ multi-protocol server: this listener speaks HTTP/1.1, and also HTTP/2 without TL
 on the calling thread and stops gracefully on Ctrl+C. Both programs need only the package's default modules.
 [Write them step by step →](docs/tutorial/02-http-client.md)
 
-To deploy a reverse proxy or serve a directory from TOML, build the optional [paced server](apps/paced/README.md) with `--paced=y`.
-Compare [Linux throughput and p99 latency](docs/performance/http-gateway.md) for `paced`, nginx and a Pingora proxy.
+Use [`http::app`](docs/tutorial/19-gateway.md) to serve files and proxy an API. The development tree removes
+the standalone `paced` program. See the [migration notes](docs/migration/1.4-to-1.5.md#migrate-a-paced-deployment)
+and [historical Linux comparisons](docs/performance/http-gateway.md) with nginx and Pingora.
 
 Use [P2P](docs/reference/p2p/README.md) for standalone UDP ICE, TURN/UDP and direct TCP. For browser messaging, try the [experimental WebRTC DataChannels](docs/tutorial/20-peers.md).
 
@@ -150,7 +151,7 @@ checks HTTP/3 in both directions with quic-go, ngtcp2 and quiche.
 
 **PACE 1.x maintains backward source compatibility** for the [documented public API](docs/explanation/api-design.md#compatibility).
 When upgrading, rebuild your application and all libraries that use PACE headers against the same release.
-Binary compatibility (ABI) is not guaranteed. See the [1.3 upgrade guide](docs/migration/1.2-to-1.3.md).
+Binary compatibility (ABI) is not guaranteed. See the [upgrade guides](docs/migration/README.md).
 
 You need [xmake](https://xmake.io/) and a C++20 compiler; [platform support](docs/reference/platform-support.md)
 lists the compilers and systems CI tests. The `pace` package is in xmake's official repository, so no extra

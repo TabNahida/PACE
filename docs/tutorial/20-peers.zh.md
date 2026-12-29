@@ -1,7 +1,7 @@
-<!-- source-hash: 578f36516819 -->
+<!-- source-hash: 710edac743a2 -->
 # 20. 点对点连接与浏览器通信
 
-[English](20-peers.md) · [学习路径](README.zh.md) · [运行 paced](19-paced.zh.md)
+[English](20-peers.md) · [学习路径](README.zh.md) · [在具名站点运行网关](19-gateway.zh.md)
 
 两个 C++ 程序只需要 UDP 路径或 TCP 流时可以选用 [P2P](../reference/p2p/README.zh.md)。
 需要与浏览器交换消息时选用 [WebRTC](../reference/webrtc/README.zh.md)。

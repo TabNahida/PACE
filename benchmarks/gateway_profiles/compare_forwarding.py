@@ -1,17 +1,14 @@
 #!/usr/bin/env python3
-"""Compare two paced builds, keeping the origins and load binaries identical."""
+"""Check and render the archived PACE 1.3.0 forwarding trials."""
 import argparse
 import gzip
 import json
 from pathlib import Path
-import platform
 import re
 import sys
-from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
-import run_gateway_benchmarks as gateway
-from report_paced_matrix import pack, require, stats, validate_trial
+from report_paced_matrix import require, stats, validate_trial
 sys.path.pop(0)
 
 
@@ -30,39 +27,6 @@ def check(row, job, seconds):
     size, workers, connections, backend, index, variant = job
     require(row["variant"] == variant, "out-of-order build")
     validate_trial(row, "proxy_site", backend, workers, index, size, connections, 0, seconds)
-
-
-def collect(args, archive):
-    binaries = {"before": args.baseline.resolve(), "after": args.bin.resolve() / "paced",
-                "pace": args.bin.resolve() / "pace_http_gateway", "load": args.bin.resolve() / "pace_http_load"}
-    hashes = {name: gateway.digest(path) for name, path in binaries.items()}
-    hashes.update(runner=gateway.digest(gateway.__file__), comparison=gateway.digest(__file__))
-    require(hashes["before"] != hashes["after"], "expected distinct builds")
-    seconds, repeats = (3, 2) if args.preview else (30, 6)
-    plan = dict(sha256=hashes, seconds=seconds, repeats=repeats, platform=platform.platform(), focused=args.focused)
-    data = {"plan": plan, "trials": []}
-    if archive.exists():
-        data = json.loads(gzip.decompress(archive.read_bytes()))
-        require(plan == data["plan"], "incompatible previous trial settings")
-    cfg = SimpleNamespace(pace=binaries["pace"], load=binaries["load"], warmup=200, iterations=5000, timeout=120,
-                          load_processes=4, seconds=seconds, frontend_cpus=[0, 1, 2, 3],
-                          origin_cpus=[[4, 5], [6, 7]], load_cpus=[8, 9, 10, 11])
-    jobs = list(sequence(repeats, args.focused))
-    for i, job in enumerate(jobs):
-        if i < len(data["trials"]):
-            check(data["trials"][i], job, seconds)
-            continue
-        cfg.bytes, workers, cfg.connections, backend, index, variant = job
-        cfg.paced = binaries[variant]
-        row = gateway.run_trial(cfg, backend, "proxy_site", workers)
-        row.update(variant=variant, trial=index)
-        check(row, job, seconds)
-        data["trials"].append(row)
-        tmp = archive.with_suffix(".tmp")
-        tmp.write_bytes(pack(data))
-        tmp.replace(archive)
-        print(f"{i+1}/{len(jobs)} {job} {row['requests_per_second']:.0f} req/s", flush=True)
-    return data
 
 
 def render(data, preview=False, focused=False):
@@ -101,23 +65,18 @@ def render(data, preview=False, focused=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--bin", type=Path, help="Directory containing the new paced, pace_http_gateway and pace_http_load")
-    parser.add_argument("--baseline", type=Path, help="Previous paced executable")
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--preview", action="store_true", help="Run a short functional check in a separate directory")
+    parser.add_argument("--preview", action="store_true", help="Read a short preview archive")
     parser.add_argument("--focused", action="store_true", help="Only 64 KiB, four workers and 32 connections")
     parser.add_argument("--check", action="store_true", help="Check existing records and table without launching processes")
     args = parser.parse_args()
     archive = args.output / "forwarding.json.gz"
     report = args.output / "forwarding.md"
+    result = render(json.loads(gzip.decompress(archive.read_bytes())), args.preview, args.focused)
     if args.check:
-        require(render(json.loads(gzip.decompress(archive.read_bytes())), args.preview, args.focused) ==
-                report.read_text(encoding="utf-8"), "outdated forwarding comparison")
+        require(result == report.read_text(encoding="utf-8"), "outdated forwarding comparison")
     else:
-        if not args.bin or not args.baseline:
-            parser.error("pass --bin and --baseline to run the measurements")
-        args.output.mkdir(parents=True, exist_ok=True)
-        report.write_text(render(collect(args, archive), args.preview, args.focused), encoding="utf-8")
+        report.write_text(result, encoding="utf-8")
 
 
 if __name__ == "__main__":

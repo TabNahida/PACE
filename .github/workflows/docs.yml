@@ -31,7 +31,7 @@ jobs:
         run: python scripts/check_reference.py
       - name: Check that the README figures match their data
         run: python scripts/render_readme_figures.py --check
-      - name: Check browser and gateway reports against recorded measurements
+      - name: Check browser and archived gateway reports against recorded measurements
         run: |
           python scripts/report_webrtc.py --check
           python scripts/report_paced_matrix.py --focused --check

@@ -23,8 +23,19 @@ xmake f -m release --protocol_benchmarks=y --tls=y --http2=y --http3=y -y
 xmake -y
 xmake run pace_http_close_probe --transport tcp --trials 10
 xmake run pace_websocket_bench --bytes 16384 --iterations 30000
+xmake run pace_websocket_bench --bytes 64 --iterations 30000 --pipeline 16 --batch 0
+xmake run pace_websocket_bench --bytes 64 --iterations 30000 --pipeline 16 --batch 16
 xmake run pace_protocol_multiplex --protocol h2 --handlers 8 --streams 8 --delay-ms 20 --batches 10
 ```
+
+For WebSocket, `--pipeline` sets the client burst size (1–64, default 1).
+`--batch 0` uses the original message-at-a-time server. Values 1–64 bound the
+number of complete messages it can receive and send together without waiting
+to fill the batch. Each echo latency starts when the client begins the burst.
+Keep the pipeline depth fixed when comparing two server modes. The probe
+limits multi-message bursts to 32 KiB including a worst-case frame header per
+fragment. `server_receive_calls_including_warmup` counts API calls, including
+warmup, while latency and throughput exclude warmup.
 
 Only probes for enabled protocol modules are built. HTTP/3 requires POSIX;
 omit `--http3=y` on Windows. Published measurements use local Linux and preserve
@@ -185,12 +196,11 @@ each asynchronous write is outstanding, preserving that buffer until completion;
 PACE and Asio likewise await each write before reading again. Library-internal
 allocation and scheduling strategies remain part of the comparison.
 
-## HTTP gateway, paced, nginx and Pingora
+## HTTP gateway, nginx and Pingora
 
-The [1.3.0 Linux measurement guide](gateway_profiles/README.md) covers the four-client HTTP/1.1
-matrix, the equivalent hand-written app, the pinned Pingora proxy, automatic paired rechecks
-and the TLS, HTTP/2, upload, slow-reader, idle and cache profiles. It also explains how to
-rebuild the tables and the offline comparison from individual trials.
+The [Linux measurement guide](gateway_profiles/README.md) compares an `http::app` site on epoll
+and io_uring with nginx and a pinned Pingora proxy. Use `benchmarks/run_gateway_matrix.sh` to
+run the HTTP/1.1 matrix. The same guide covers offline checks for the archived `paced` measurements.
 
 [Gateway results and reproduction](../docs/performance/http-gateway.md) cover directory mounts, static caching, two-upstream proxies and response caching with 1/4 workers. `run_gateway_benchmarks.py` uses an independent Linux epoll client and preserves all trials; `plot_gateway_benchmarks.py` renders the complete throughput chart. `--baseline /path/to/alternate-pace --backends baseline,epoll` supports controlled PACE A/B experiments.
 

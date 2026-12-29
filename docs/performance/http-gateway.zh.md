@@ -1,10 +1,12 @@
-<!-- source-hash: 0027515a92a7 -->
+<!-- source-hash: 05c978b898e6 -->
 # HTTP 网关性能对比
 
 [English](http-gateway.md) · [性能](README.zh.md)
 
 PACE 的[网关](../reference/gateway/README.zh.md)与 nginx 处理相同的静态文件和反向代理负载。下表分别列出一个和四个
 前端工作线程在启用及禁用缓存时的结果。
+
+以下 `paced` 数据来自历史版本。当前版本的测试方式见 [`http::app` 基准指南](../../benchmarks/gateway_profiles/README.md)。
 
 ## Linux 上的 paced 1.3.1 与 1.3.2-dev
 

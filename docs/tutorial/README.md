@@ -35,7 +35,7 @@ This edition targets **1.4.0**. The site offers a version switch on every chapte
 | [16. An edge gateway](16-edge-gateway.md) | Virtual hosts behind HAProxy, a CONNECT listener, streaming upstreams, SOCKS5 and HTTP on one port | |
 | [17. WebTransport](17-webtransport.md) | A WebTransport session over HTTP/3: a stream, a datagram, an orderly close | |
 | [18. Choose a resource profile](18-resource-profiles.md) | Set defaults, override a context and read the benchmark matrix | `chapter18_profiles` |
-| [19. Run a gateway with paced](19-paced.md) | TOML, sites, proxying, health checks and access logs | `paced` |
+| [19. Run a gateway on a named site](19-gateway.md) | Host selection, proxying, health checks and connection counts | `chapter19_gateway` |
 | [20. Connect peers and a browser](20-peers.md) | UDP paths, ICE, two-way DataChannels and delivery guarantees | `webrtc_signaling` |
 
 Apart from the HTTPS section of chapter 2, chapters 1 to 9 use only what the default build contains. Your own programs live in the practice project of
@@ -65,6 +65,8 @@ configure again. For the companions, configure the PACE checkout with the source
 | 16. Edge gateway | `proxy = true` | |
 | 17. WebTransport | `http3 = true` (`webtransport` is on by default) | OpenSSL or AWS-LC |
 
+Chapter 19 uses the default HTTP/1.1 module. For chapter 20 build PACE from source with `--webrtc=y --websocket=y --examples=y`.
+
 QUIC and HTTP/3 run on Linux, macOS, FreeBSD and Windows. The TLS and QUIC exercises use the public test certificates in
 `tests/certs`, which are for local practice only. DNS resolves the numeric `127.0.0.1` by default and needs an
 external network only for a real hostname. [Build options](../reference/build-options.md) and
@@ -76,5 +78,3 @@ Once a chapter's exercise works, its reference page gives the defaults, limits a
 [guides](../guides/README.md) hold task-oriented recipes, such as [HTTP recipes](../guides/http-recipes.md) and
 [protocol tuning](../guides/protocol-tuning.md). For the reasoning behind the short client, entry and routing forms,
 read [API design](../explanation/api-design.md).
-
-Chapters 19 and 20 use source builds with `--paced=y` and `--webrtc=y --websocket=y --examples=y` respectively.

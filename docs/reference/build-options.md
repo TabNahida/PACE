@@ -108,9 +108,8 @@ third-party library; each optional module adds only its own packages.
 | Option | Default | Effect |
 |:--|:--|:--|
 | `--http_client=y/n` | `y` | Build the unified HTTP client |
-| `--http1=y/n` | `y` | HTTP/1.0 and HTTP/1.1 module, including `http1::app` and the gateway services (`pace_http1`) |
+| `--http1=y/n` | `y` | HTTP/1.0 and HTTP/1.1 module, including [`http::app` and the gateway services](../tutorial/19-gateway.md) (`pace_http1`) |
 | `--websocket=y/n` | `y` | WebSocket module (`pace_websocket`) |
-| `--paced=y/n` | `n` | Standalone [paced server](../../apps/paced/README.md). Requires `--http1=y`. Only this target uses toml++. |
 | `--p2p=y/n` | `n` | [Standalone P2P](p2p/README.md) with UDP ICE, TURN/UDP and direct TCP. Checks use crypto. Application traffic can be plaintext. |
 | `--webrtc=y/n` | `n` | Experimental SDP, mDNS, ICE, DTLS 1.2 and [ordered, unordered and partially reliable DataChannels](webrtc/README.md). Builds P2P and DNS without requiring TLS or HTTP. See the [local browser example](../../examples/webrtc/README.md). |
 | `--webtransport=y/n` | `y` | WebTransport module (`pace_webtransport`), built when `--http3=y` |
