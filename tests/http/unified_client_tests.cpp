@@ -9,10 +9,12 @@
 #include "dns/wire.hpp"
 #endif
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <system_error>
 #include <thread>
+#include <utility>
 using namespace std::chrono_literals;
 
 using pace::test::require;
@@ -29,6 +31,254 @@ TEST_CASE("header maps retain matching field order across inline storage and ove
     CHECK(copy[1].name == "set-COOKIE");
     copy.erase_if([](const auto& field) { return field.value.empty(); });
     CHECK(copy.get("SET-cookie") == "second");
+}
+
+TEST_CASE("header edits preserve order, sensitivity and aliased lookup names")
+{
+    pace::http::header_map fields;
+    CHECK_FALSE(fields.contains("empty"));
+    CHECK(fields.remove("absent") == 0);
+    fields.set("Empty", "");
+    REQUIRE(fields.contains("EMpty"));
+    fields.front().never_index = true;
+    fields.set("EMPTY", "replacement");
+    REQUIRE(fields.size() == 1);
+    CHECK(fields.front().name == "EMPTY");
+    CHECK(fields.front().never_index);
+    CHECK(fields.remove(fields.front().name) == 1);
+    CHECK(fields.empty());
+    fields.append("A", "a");
+    fields.append("Set-Cookie", "one=1");
+    fields.append("B", "b");
+    fields.push_back({"sEt-CoOkIe", "", true});
+    fields.append("Set-Cookie", "two=2");
+    fields.append("C", "c");
+    auto cookies = fields.get_all(std::string("set-cookie"));
+    std::vector<std::string_view> values;
+    for (auto value : cookies)
+    {
+        values.push_back(value);
+    }
+    CHECK(values == std::vector<std::string_view>{"one=1", "", "two=2"});
+    auto missing = fields.get_all("unknown");
+    CHECK(missing.begin() == missing.end());
+    auto copied = fields;
+    CHECK(copied.remove(copied[1].name) == 3);
+    REQUIRE(copied.size() == 3);
+    CHECK(copied[1].value == "b");
+    const std::string long_name(55, 'X');
+    copied.append(long_name, "first");
+    copied.append("last", "end");
+    copied.append(long_name, "second");
+    CHECK(copied.remove(copied.back().name) == 2);
+    CHECK(copied.back().name == "last");
+    fields.set("set-cookie", "new=0");
+    REQUIRE(fields.size() == 4);
+    CHECK(fields[1].name == "set-cookie");
+    CHECK(fields[1].never_index);
+    CHECK(fields[2].name == "B");
+    CHECK(fields[3].name == "C");
+    CHECK(fields.get("SET-cookie") == "new=0");
+}
+
+TEST_CASE("HTTP URL helpers leave routing raw and decode arbitrary octets explicitly")
+{
+    namespace http = pace::http;
+    http::request request{.method = "GET", .target = "/users/a%2Fb?first=one+two?three"};
+    CHECK(request.path() == "/users/a%2Fb");
+    CHECK(request.path().data() == request.target.data());
+    CHECK(request.query() == "first=one+two?three");
+    http::router routes;
+    routes.get("/users/{id}", [](const http::request& req) { return http::text(std::string(req.path_param("id"))); });
+    const auto reply = pace::run(routes(std::move(request)));
+    CHECK(reply.body == "a%2Fb");
+    CHECK(http::percent_decode(reply.body) == "a/b");
+    CHECK(http::percent_decode("a+%2b%20b") == "a++ b");
+    CHECK(http::percent_decode("%252F") == "%2F");
+    CHECK(http::percent_encode("a~b-_. +/=?&") == "a~b-_.%20%2B%2F%3D%3F%26");
+    std::string binary;
+    for (unsigned i = 0; i < 256; ++i)
+    {
+        binary.push_back(static_cast<char>(i));
+    }
+    CHECK(http::percent_decode(http::percent_encode(binary)) == binary);
+    for (const auto* bad : {"%", "x%0", "%x0", "%0x", "%AB%"})
+    {
+        CHECK_FALSE(http::percent_decode(bad).has_value());
+    }
+    http::request other{.method = "OPTIONS", .target = "*"};
+    CHECK(other.path() == "*");
+    CHECK(other.query().empty());
+    other.target = "/x?";
+    CHECK(other.path() == "/x");
+    CHECK(other.query().empty());
+}
+
+TEST_CASE("HTTP query and form fields keep order, repeated names, empty values and bounds")
+{
+    namespace http = pace::http;
+    const auto parsed = http::parse_query("&x=1&%78=2&y+a=%2B+z%26%3D&&flag&=empty&v=a=b&", 6);
+    REQUIRE(parsed.has_value());
+    REQUIRE(parsed->size() == 6);
+    CHECK(parsed->get("x") == "1");
+    CHECK_FALSE(parsed->get("X").has_value());
+    CHECK(parsed->get("y a") == "+ z&=");
+    CHECK(parsed->get("flag") == "");
+    CHECK(parsed->get("") == "empty");
+    CHECK(parsed->get("v") == "a=b");
+    CHECK((*parsed)[1].first == "x");
+    CHECK((*parsed)[1].second == "2");
+    std::string joined;
+    for (const auto& [key, value] : *parsed)
+    {
+        if (key == "x")
+        {
+            joined += value;
+        }
+    }
+    CHECK(joined == "12");
+    const auto empty = http::parse_query("&&", 0);
+    REQUIRE(empty.has_value());
+    CHECK(empty->empty());
+    CHECK_FALSE(http::parse_query("x", 0).has_value());
+    CHECK_FALSE(http::parse_query("x=1&x=2", 1).has_value());
+    CHECK_FALSE(http::parse_query("valid=a&bad=%").has_value());
+    CHECK_FALSE(http::parse_query("%0g=x").has_value());
+    std::string many;
+    for (int i = 0; i < 1000; ++i)
+    {
+        many.append("&key");
+    }
+    CHECK(http::parse_query(many).has_value());
+    CHECK_FALSE(http::parse_query(many + "&last").has_value());
+}
+
+TEST_CASE("HTTP form decoding treats escaped plus signs and raw separators consistently for all field lengths")
+{
+    namespace http = pace::http;
+    for (const std::size_t length : {0U, 1U, 28U, 29U, 30U, 31U, 32U, 33U, 255U, 256U, 257U, 2048U})
+    {
+        const std::string padding(length, 'a');
+        auto input = "f=" + padding;
+        input.append("&").append(padding).append("+k=+").append(padding).append("+b");
+        input.append("&f=").append(padding).append("%2B+%26%3D%00");
+        const auto fields = http::parse_query(input, 3);
+        REQUIRE(fields.has_value());
+        REQUIRE(fields->size() == 3);
+        std::ranges::fill(input, '!'); // Decoded fields own their text.
+        CHECK((*fields)[0].first == "f");
+        CHECK((*fields)[0].second == padding);
+        CHECK((*fields)[1].first == padding + " k");
+        CHECK((*fields)[1].second == " " + padding + " b");
+        CHECK((*fields)[2].first == "f");
+        CHECK((*fields)[2].second == padding + std::string("+ &=\0", 5));
+        CHECK_FALSE(http::parse_query("k=" + padding + "%ZX").has_value());
+        CHECK(http::percent_decode(padding + "++") == padding + "++");
+    }
+    const auto sparse = http::parse_query("x=1" + std::string(4096, '&') + "x=2", 2);
+    REQUIRE(sparse.has_value());
+    REQUIRE(sparse->size() == 2);
+    CHECK((*sparse)[1].second == "2");
+}
+
+TEST_CASE("HTTP Cookie fields are searched separately and Set-Cookie attributes are validated")
+{
+    namespace http = pace::http;
+    const http::header_map headers{
+        {"Cookie", "a=1; A=upper; empty=; quoted=\"two=2\""},
+        {"Set-Cookie", "unrelated=value"},
+        {"cOOkIe", " a=2;\tcode=abc%20+d; tail = z\t"}
+    };
+    CHECK(http::cookie(headers, "a") == "1");
+    CHECK(http::cookie(headers, "A") == "upper");
+    CHECK(http::cookie(headers, "empty") == "");
+    CHECK(http::cookie(headers, "quoted") == "two=2");
+    CHECK(http::cookie(headers, "code") == "abc%20+d");
+    CHECK(http::cookie(headers, "tail") == "z");
+    CHECK_FALSE(http::cookie(headers, "unrelated").has_value());
+    CHECK_FALSE(http::cookie(headers, "a=").has_value());
+    CHECK_FALSE(http::cookie({{"Cookie", "a=one\rtwo"}}, "a").has_value());
+
+    http::set_cookie item{
+        .name = "id",
+        .value = "a=b",
+        .path = "/scope",
+        .domain = ".example.org",
+        .max_age = 60s,
+        .secure = true,
+        .http_only = true,
+        .same_site = http::cookie_same_site::none
+    };
+    CHECK(
+        http::to_string(item) == "id=a=b; Path=/scope; Domain=.example.org; Max-Age=60; Secure; HttpOnly; SameSite=None"
+    );
+    item.secure = false;
+    CHECK_THROWS_AS((void)http::to_string(item), std::invalid_argument);
+    item = {.name = "id", .max_age = -1s, .same_site = http::cookie_same_site::lax};
+    CHECK(http::to_string(item) == "id=; Max-Age=0; SameSite=Lax");
+    item.same_site = http::cookie_same_site::strict;
+    CHECK(http::to_string(item) == "id=; Max-Age=0; SameSite=Strict");
+    for (const auto& bad :
+         {http::set_cookie{},
+          http::set_cookie{.name = "bad=name"},
+          http::set_cookie{.name = "id", .value = "two words"},
+          http::set_cookie{.name = "id", .value = "abc\r\n"},
+          http::set_cookie{.name = "id", .value = "x;y"},
+          http::set_cookie{.name = "id", .value = "x,y"},
+          http::set_cookie{.name = "id", .path = "/x; Secure"},
+          http::set_cookie{.name = "id", .domain = "unrelated.example;path=/"},
+          http::set_cookie{.name = "id", .domain = "."}})
+    {
+        CHECK_THROWS_AS((void)http::to_string(bad), std::invalid_argument);
+    }
+}
+
+TEST_CASE("HTTP URL parsing owns host and request target without changing HTTP client schemes")
+{
+    using pace::http::url;
+    const auto value = url::parse(std::string("HtTpS://Example.org:444/a%2fb?q=x+y#part"));
+    REQUIRE(value.has_value());
+    CHECK(value->scheme == "https");
+    CHECK(value->host == "Example.org");
+    CHECK(value->authority == "Example.org:444");
+    CHECK(value->port == 444);
+    CHECK(value->target == "/a%2fb?q=x+y");
+    const auto ipv6 = url::parse("WS://[::1]:9090?raw=a+b");
+    REQUIRE(ipv6.has_value());
+    CHECK(ipv6->scheme == "ws");
+    CHECK(ipv6->host == "::1");
+    CHECK(ipv6->authority == "[::1]:9090");
+    CHECK(ipv6->port == 9090);
+    CHECK(ipv6->target == "/?raw=a+b");
+    for (const auto& [scheme, port] :
+         {std::pair{"http", 80}, std::pair{"https", 443}, std::pair{"ws", 80}, std::pair{"wss", 443}})
+    {
+        const auto parsed = url::parse(std::string(scheme) + "://example.org");
+        REQUIRE(parsed.has_value());
+        CHECK(parsed->scheme == scheme);
+        CHECK(parsed->port == port);
+        CHECK(parsed->target == "/");
+    }
+    for (const auto& bad :
+         {"relative",
+          "ftp://example.org",
+          "https://",
+          "http://u:p@foo",
+          "http://[::1",
+          "http://a..b/",
+          "http://x:0",
+          "http://x:65536",
+          "http://x/hi there",
+          "http://x/%2",
+          "wss://x#fragment",
+          "ws://x/#",
+          "http://x/?bad=%xy",
+          "http://x\\y"})
+    {
+        CHECK_FALSE(url::parse(bad).has_value());
+    }
+    CHECK_THROWS_AS((void)pace::http::get("ws://127.0.0.1/"), std::invalid_argument);
+    CHECK_THROWS_AS((void)pace::http::get("wss://127.0.0.1/"), std::invalid_argument);
 }
 
 pace::http::router routes()

@@ -197,6 +197,19 @@ struct request
     /// Internal live-router selection, pinned at the request head until dispatch.
     mutable std::shared_ptr<const detail::route_snapshot> route_snapshot{};
 
+    /// Raw path before '?' (the target itself for CONNECT authority form or OPTIONS *).
+    [[nodiscard]] std::string_view path() const noexcept
+    {
+        return std::string_view(target).substr(0, target.find('?'));
+    }
+
+    /// Raw query without '?'. No decoding or allocation.
+    [[nodiscard]] std::string_view query() const noexcept
+    {
+        const auto start = target.find('?');
+        return start == std::string::npos ? std::string_view{} : std::string_view(target).substr(start + 1);
+    }
+
     /// Raw, undecoded segment, wildcard tail ("*") or named regular expression capture. Borrows from target.
     /// An unknown or unmatched name returns an empty view.
     [[nodiscard]] std::string_view path_param(std::string_view name) const;

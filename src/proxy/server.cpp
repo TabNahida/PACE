@@ -228,8 +228,8 @@ struct udp_session
     const server_options& options;
     rate_limiter& limiter;
     const access_request& req;
-    std::array<std::optional<udp::socket>, 2> outgoing;
-    std::array<std::set<std::pair<std::string, std::uint16_t>>, 2> contacted;
+    std::array<std::optional<udp::socket>, 2> outgoing{};
+    std::array<std::set<std::pair<std::string, std::uint16_t>>, 2> contacted{};
     std::chrono::steady_clock::time_point last = std::chrono::steady_clock::now();
     relay_result stats{};
     unsigned interface_index = 0;

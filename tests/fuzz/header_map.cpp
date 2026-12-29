@@ -1,4 +1,5 @@
 #include <pace/http/header_map.hpp>
+#include <pace/http/url.hpp>
 
 #include <cstdint>
 #include <cstdlib>
@@ -8,6 +9,14 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     pace::http::header_map fields;
     std::vector<pace::http::header_field> expected;
     std::string_view input(reinterpret_cast<const char*>(data), size);
+    const auto roundtrip = pace::http::percent_decode(pace::http::percent_encode(input));
+    if (!roundtrip || *roundtrip != input)
+    {
+        std::abort();
+    }
+    (void)pace::http::percent_decode(input);
+    (void)pace::http::parse_query(input, 128);
+    (void)pace::http::url::parse(input);
     while (!input.empty() && expected.size() < 128)
     {
         const auto line = input.substr(0, input.find('\n'));
@@ -19,6 +28,10 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
         expected.push_back({std::string(name), std::string(value)});
     }
     auto copy = fields;
+    if (pace::http::cookie(copy, "session") != pace::http::cookie(fields, "session"))
+    {
+        std::abort();
+    }
     for (const auto& field : expected)
     {
         const auto match = std::find_if(

@@ -2938,7 +2938,7 @@ task<void> connect_stream(
     };
     body.receive = [&](const http::response& response, http::body_reader& reader) -> task<void>
     {
-        if (response.status >= 300 || response.headers.find("sec-websocket-extensions") != response.headers.end())
+        if (response.status >= 300 || response.headers.contains("sec-websocket-extensions"))
         {
             throw protocol_error(
                 1002,

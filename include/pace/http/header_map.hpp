@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <initializer_list>
+#include <ranges>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -42,9 +43,15 @@ struct header_names
     static constexpr folded_name set_cookie{"set-cookie"};
 };
 
+namespace detail
+{
+struct header_storage;
+} // namespace detail
+
 /// Contiguous, ordered fields. The first field fits inside the map.
 class header_map
 {
+    friend struct detail::header_storage;
     using overflow = std::vector<header_field>;
     std::variant<std::monostate, header_field, overflow> storage_;
 
@@ -169,6 +176,88 @@ public:
             reserve(4);
         }
         std::get<overflow>(storage_).push_back(std::move(field));
+    }
+
+    /// Add one more value, preserving the field's spelling and order.
+    void append(std::string name, std::string value)
+    {
+        push_back({std::move(name), std::move(value)});
+    }
+
+    /// Keep the first matching position and any never-index instruction.
+    void set(std::string name, std::string value)
+    {
+        auto* first = std::find_if(begin(), end(), [&](const auto& field) { return ascii::iequals(field.name, name); });
+        if (first == end())
+        {
+            append(std::move(name), std::move(value));
+            return;
+        }
+        bool sensitive = first->never_index;
+        if (auto* fields = std::get_if<overflow>(&storage_))
+        {
+            auto rest = fields->begin() + (first - fields->data()) + 1;
+            auto last = std::remove_if(
+                rest,
+                fields->end(),
+                [&](const auto& field)
+                {
+                    if (!ascii::iequals(field.name, name))
+                    {
+                        return false;
+                    }
+                    sensitive |= field.never_index;
+                    return true;
+                }
+            );
+            fields->erase(last, fields->end());
+        }
+        *first = {std::move(name), std::move(value), sensitive};
+    }
+
+    /// Remove every matching field. The lookup key may refer to a field in this map.
+    std::size_t remove(std::string_view name) noexcept
+    {
+        const auto* first = find(name);
+        if (first == end())
+        {
+            return 0;
+        }
+        auto* fields = std::get_if<overflow>(&storage_);
+        if (!fields)
+        {
+            clear();
+            return 1;
+        }
+        auto out = fields->begin() + (first - fields->data());
+        const auto key = std::move(out->name);
+        for (auto it = out + 1; it != fields->end(); ++it)
+        {
+            if (!ascii::iequals(it->name, key))
+            {
+                *out++ = std::move(*it);
+            }
+        }
+        const auto count = static_cast<std::size_t>(fields->end() - out);
+        fields->erase(out, fields->end());
+        return count;
+    }
+
+    [[nodiscard]] bool contains(std::string_view name) const noexcept
+    {
+        const auto* match = find(name);
+        return match != end();
+    }
+
+    /// Borrow every matching value separately. Only the map must outlive the view.
+    [[nodiscard]] auto get_all(std::string_view name) const noexcept
+    {
+        const auto* first = find(name);
+        // Borrow the key from the first hit so the caller may pass a temporary.
+        const auto key = first == end() ? std::string_view{} : std::string_view(first->name);
+        return std::ranges::subrange(first, end())
+               | std::views::filter([key](const auto& field) { return ascii::iequals(field.name, key); })
+               | std::views::transform([](const auto& field) { return std::string_view(field.value); });
     }
 
     template <class Predicate>

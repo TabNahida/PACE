@@ -1,6 +1,7 @@
 #pragma once
 #include <pace/http/types.hpp>
 #include <pace/net/tcp.hpp>
+#include "http/host_pattern.hpp"
 #include "net/socket_address.hpp"
 #ifdef PACE_HAS_DNS
 #include <pace/dns/resolver.hpp>
@@ -17,43 +18,49 @@ struct destination
     std::uint16_t port = 80;
 };
 
-inline destination parse_url(std::string_view url)
+// The URL host may have a final root dot. Cookie domains use the same label rules without that dot.
+inline bool valid_hostname(std::string_view host) noexcept
 {
-    destination result;
-    for (unsigned char c : url)
+    if (host.empty() || host.size() > 253)
     {
-        if (c <= 32 || c >= 127 || c == '\\')
+        return false;
+    }
+    while (!host.empty())
+    {
+        const auto dot = host.find('.');
+        const auto label = host.substr(0, dot);
+        if (label.empty() || label.size() > 63 || label.front() == '-' || label.back() == '-')
         {
-            throw std::invalid_argument("URL must be ASCII without spaces or backslashes");
+            return false;
         }
-    }
-    const auto scheme_end = url.find("://");
-    auto scheme = std::string(url.substr(0, scheme_end));
-    for (char& c : scheme)
-    {
-        if (c >= 'A' && c <= 'Z')
+        for (char c : label)
         {
-            c = static_cast<char>(c + ('a' - 'A'));
+            if ((c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '-')
+            {
+                return false;
+            }
         }
+        if (dot == std::string_view::npos)
+        {
+            break;
+        }
+        host.remove_prefix(dot + 1);
     }
-    if (scheme_end == std::string_view::npos || (scheme != "http" && scheme != "https"))
-    {
-        throw std::invalid_argument("expected an absolute http or https URL");
-    }
-    result.secure = scheme == "https";
-    result.port = result.secure ? 443 : 80;
-    url.remove_prefix(scheme_end + 3);
-    const auto authority_end = url.find_first_of("/?#");
-    const auto authority = url.substr(0, authority_end);
+    return true;
+}
+
+// Parse the authority alone for Host, SNI and CONNECT. URL clients retain the original spelling.
+inline parsed_authority parse_host_port(std::string_view authority, bool normalize)
+{
     if (authority.empty() || authority.find('@') != std::string_view::npos)
     {
         throw std::invalid_argument("URL needs a host; userinfo is unsupported");
     }
-    result.authority = authority;
+    parsed_authority result;
     std::string_view host;
     std::string_view port;
     bool explicit_port = false;
-    bool bracketed = authority.front() == '[';
+    const bool bracketed = authority.front() == '[';
     if (bracketed)
     {
         const auto end = authority.find(']');
@@ -92,18 +99,22 @@ inline destination parse_url(std::string_view url)
         }
         result.port = static_cast<std::uint16_t>(parsed);
     }
-    result.host = host;
+    result.name = host;
     // Host dispatch parses an authority on every request. Only a bracketed literal or a
     // digits-and-dots host needs numeric parsing. Never fall back to DNS for either.
     if (bracketed || host.find_first_not_of("0123456789.") == std::string_view::npos)
     {
         try
         {
-            (void)net::parse_socket_address(
-                result.host,
-                result.port,
+            const auto address = net::parse_socket_address(
+                result.name,
+                result.port.value_or(0),
                 bracketed ? address_family::ipv6 : address_family::ipv4
             );
+            if (normalize)
+            {
+                result.name = net::socket_endpoint<tcp::endpoint>(address.data(), address.length).address;
+            }
         }
         catch (const std::invalid_argument&)
         {
@@ -111,53 +122,69 @@ inline destination parse_url(std::string_view url)
         }
         result.numeric = true;
     }
-    else
+    else if (!valid_hostname(host))
     {
-        if (host.size() > 253)
+        throw std::invalid_argument("invalid URL hostname");
+    }
+    if (normalize)
+    {
+        if (result.name.ends_with('.'))
         {
-            throw std::invalid_argument("invalid URL host");
+            result.name.pop_back();
         }
-        auto remaining = host;
-        while (!remaining.empty())
+        result.name = ascii::to_lower(std::move(result.name));
+    }
+    return result;
+}
+
+inline destination parse_absolute_url(std::string_view url, std::string& scheme, bool allow_websocket)
+{
+    destination result;
+    for (unsigned char c : url)
+    {
+        if (c <= 32 || c >= 127 || c == '\\')
         {
-            const auto dot = remaining.find('.');
-            const auto label = remaining.substr(0, dot);
-            if (label.empty() || label.size() > 63 || label.front() == '-' || label.back() == '-')
-            {
-                throw std::invalid_argument("invalid URL hostname label");
-            }
-            for (char c : label)
-            {
-                if ((c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '-')
-                {
-                    throw std::invalid_argument("invalid URL hostname");
-                }
-            }
-            if (dot == std::string_view::npos)
-            {
-                break;
-            }
-            remaining.remove_prefix(dot + 1);
+            throw std::invalid_argument("URL must be ASCII without spaces or backslashes");
         }
     }
+    const auto scheme_end = url.find("://");
+    if (scheme_end < 2 || scheme_end > 5)
+    {
+        throw std::invalid_argument("expected an absolute URL");
+    }
+    scheme = ascii::to_lower(std::string(url.substr(0, scheme_end)));
+    const bool websocket = allow_websocket && (scheme == "ws" || scheme == "wss");
+    if (!websocket && scheme != "http" && scheme != "https")
+    {
+        throw std::invalid_argument("expected an absolute http or https URL");
+    }
+    result.secure = scheme == "https" || scheme == "wss";
+    result.port = result.secure ? 443 : 80;
+    url.remove_prefix(scheme_end + 3);
+    const auto authority_end = url.find_first_of("/?#");
+    const auto authority = url.substr(0, authority_end);
+    auto parsed = parse_host_port(authority, false);
+    result.authority = authority;
+    result.host = std::move(parsed.name);
+    result.numeric = parsed.numeric;
+    result.port = parsed.port.value_or(result.port);
     auto target = authority_end == std::string_view::npos ? std::string_view{} : url.substr(authority_end);
     target = target.substr(0, target.find('#'));
     result.target = target.empty() || target.front() == '?' ? "/" + std::string(target) : std::string(target);
     return result;
 }
 
+inline destination parse_url(std::string_view url)
+{
+    std::string scheme;
+    return parse_absolute_url(url, scheme, false);
+}
+
 inline bool valid_connect_authority(std::string_view authority)
 {
-    const auto host_end = authority.starts_with('[') ? authority.find(']') : 0;
-    if (authority.find_first_of("/?#") != std::string_view::npos
-        || authority.find(':', host_end) == std::string_view::npos)
-    {
-        return false;
-    }
     try
     {
-        (void)parse_url("http://" + std::string(authority));
-        return true;
+        return parse_host_port(authority, false).port.has_value();
     }
     catch (const std::invalid_argument&)
     {

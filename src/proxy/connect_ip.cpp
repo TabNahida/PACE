@@ -160,8 +160,8 @@ bool is_connect_ip(const http::request& req)
 bool valid_request(const http::request& req)
 {
     const auto& headers = req.headers;
-    if (headers.find("Content-Length") != headers.end() || headers.find("Content-Type") != headers.end()
-        || headers.find("Transfer-Encoding") != headers.end() || req.chunked || !req.body.empty())
+    if (headers.contains("Content-Length") || headers.contains("Content-Type") || headers.contains("Transfer-Encoding")
+        || req.chunked || !req.body.empty())
     {
         return false;
     }

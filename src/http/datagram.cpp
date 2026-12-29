@@ -608,9 +608,8 @@ void datagram_access::validate(const response& incoming, bool require_header)
         throw protocol_error("peer did not advertise Capsule-Protocol");
     }
     if (incoming.status == 204 || incoming.status == 205 || incoming.status == 206
-        || incoming.headers.find("Content-Type") != incoming.headers.end() || incoming.representation_length
-        || incoming.headers.find("Content-Length") != incoming.headers.end()
-        || incoming.headers.find("Transfer-Encoding") != incoming.headers.end())
+        || incoming.headers.contains("Content-Type") || incoming.representation_length
+        || incoming.headers.contains("Content-Length") || incoming.headers.contains("Transfer-Encoding"))
     {
         throw protocol_error("invalid HTTP datagram tunnel response");
     }

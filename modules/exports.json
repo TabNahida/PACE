@@ -518,6 +518,14 @@
           "requires": null
         },
         {
+          "name": "pace::http::cookie",
+          "requires": null
+        },
+        {
+          "name": "pace::http::cookie_same_site",
+          "requires": null
+        },
+        {
           "name": "pace::http::datagram_tunnel",
           "requires": null
         },
@@ -554,7 +562,23 @@
           "requires": null
         },
         {
+          "name": "pace::http::parse_query",
+          "requires": null
+        },
+        {
+          "name": "pace::http::percent_decode",
+          "requires": null
+        },
+        {
+          "name": "pace::http::percent_encode",
+          "requires": null
+        },
+        {
           "name": "pace::http::protocol_error",
+          "requires": null
+        },
+        {
+          "name": "pace::http::query_params",
           "requires": null
         },
         {
@@ -590,6 +614,10 @@
           "requires": null
         },
         {
+          "name": "pace::http::set_cookie",
+          "requires": null
+        },
+        {
           "name": "pace::http::streamed_response_handler",
           "requires": null
         },
@@ -602,11 +630,19 @@
           "requires": null
         },
         {
+          "name": "pace::http::to_string",
+          "requires": null
+        },
+        {
           "name": "pace::http::tunnel",
           "requires": null
         },
         {
           "name": "pace::http::tunnel_ownership",
+          "requires": null
+        },
+        {
+          "name": "pace::http::url",
           "requires": null
         }
       ]

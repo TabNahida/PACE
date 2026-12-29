@@ -5,3 +5,4 @@
 #include <pace/http/datagram.hpp>
 #include <pace/http/router.hpp>
 #include <pace/http/types.hpp>
+#include <pace/http/url.hpp>
