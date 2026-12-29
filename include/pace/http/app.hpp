@@ -81,6 +81,10 @@ struct listen_options
     std::optional<std::size_t> max_connections{};
     /// Applies to 0.0.0.0 and ::. Takes precedence over tcp.ipv6_only for wildcard addresses.
     listen_family family = listen_family::automatic;
+    /// Let another app worker handle the next request on an idle plain HTTP/1 connection.
+    /// Off by default. POSIX only, for buffered handlers with no admission callback.
+    /// Requires handlers to tolerate a change of worker between requests.
+    bool rebalance_http1 = false;
 };
 
 #ifdef PACE_HAS_HTTP3
@@ -161,6 +165,9 @@ struct run_options
     /// else with the error, after which the previous certificates stay in use. Absent from builds without TLS.
     std::function<void(std::exception_ptr)> on_reload{};
 #endif
+    /// Called once per worker on its own context, after on_listening and before that worker serves.
+    /// Indices start at zero. Calls may overlap. Throwing stops the app and makes run() rethrow.
+    std::function<void(std::size_t)> on_worker_start{};
 };
 
 /// How app::serve serves.
@@ -175,8 +182,8 @@ struct serve_options
 };
 
 /// A virtual host of an app: host names, routes, static mounts and reverse proxies, and for TLS a certificate.
-/// Created by app::site and owned by the app; it lives as long as the app. Configure it before the app serves; a
-/// running server keeps the configuration it started with. Passing options to mount or proxy needs the gateway
+/// Created by app::site and owned by the app. Configure it before the app serves. For live changes, edit a
+/// dynamic router returned by routes(). Passing options to mount or proxy needs the gateway
 /// options from <pace/gateway.hpp>, which this header includes.
 class site
 {
@@ -244,6 +251,44 @@ public:
         return route("POST", std::move(path), std::forward<Function>(function));
     }
 
+    template <class Function>
+    site& put(std::string path, Function&& function)
+    {
+        return route("PUT", std::move(path), std::forward<Function>(function));
+    }
+
+    template <class Function>
+    site& patch(std::string path, Function&& function)
+    {
+        return route("PATCH", std::move(path), std::forward<Function>(function));
+    }
+
+    template <class Function>
+    site& del(std::string path, Function&& function)
+    {
+        return route("DELETE", std::move(path), std::forward<Function>(function));
+    }
+
+    template <class Function>
+    site& head(std::string path, Function&& function)
+    {
+        return route("HEAD", std::move(path), std::forward<Function>(function));
+    }
+
+    template <class Function>
+    site& options(std::string path, Function&& function)
+    {
+        return route("OPTIONS", std::move(path), std::forward<Function>(function));
+    }
+
+    /// Handle methods left unmatched by explicit routes and HEAD fallback on this path.
+    template <class Function>
+    site& any(std::string path, Function&& function)
+    {
+        routes_.any(std::move(path), std::forward<Function>(function));
+        return *this;
+    }
+
     /// Mount a router before serving. The table matches the full path including the prefix.
     site& mount_routes(std::string prefix, router routes)
     {
@@ -292,7 +337,7 @@ public:
         return names_;
     }
 
-    /// A copy of the routes.
+    /// A copy of the routes. For a dynamic site the copy shares its publication handle.
     [[nodiscard]] router routes() const
     {
         return routes_;
@@ -301,7 +346,7 @@ public:
 private:
     friend class app;
     friend struct detail::app_state;
-    explicit site(std::vector<std::string> names);
+    site(std::vector<std::string> names, router_options options);
 
     std::vector<std::string> names_;
     router routes_;
@@ -316,7 +361,7 @@ private:
 /// the Host field or :authority, with TLS certificates selected by SNI. The routes registered on the app itself form
 /// the default site, which serves requests no site claims. Configuration is C++ only; configure the app, then call
 /// run (blocking, with signal handling and worker threads) or serve (a task on the current context). Configuration
-/// is not synchronized and a running server keeps the configuration it started with. stop() and
+/// is not synchronized. Dynamic route copies continue to receive updates while serving. stop() and
 /// reload_certificates() are thread-safe. A moved-from app may only be destroyed or assigned to; stop() and
 /// reload_certificates() then do nothing.
 ///
@@ -325,6 +370,15 @@ class app
 {
 public:
     app();
+
+    // Keep app({}) unambiguous: an empty list prefers the non-template move constructor.
+    /// Each site starts with its own router using these options unless overridden at registration.
+    template <class = void>
+    explicit app(router_options options)
+        : app(std::in_place, options)
+    {
+    }
+
     ~app();
     app(app&&) noexcept;
     app& operator=(app&&) noexcept;
@@ -390,6 +444,44 @@ public:
         return route("POST", std::move(path), std::forward<Function>(function));
     }
 
+    template <class Function>
+    app& put(std::string path, Function&& function)
+    {
+        return route("PUT", std::move(path), std::forward<Function>(function));
+    }
+
+    template <class Function>
+    app& patch(std::string path, Function&& function)
+    {
+        return route("PATCH", std::move(path), std::forward<Function>(function));
+    }
+
+    template <class Function>
+    app& del(std::string path, Function&& function)
+    {
+        return route("DELETE", std::move(path), std::forward<Function>(function));
+    }
+
+    template <class Function>
+    app& head(std::string path, Function&& function)
+    {
+        return route("HEAD", std::move(path), std::forward<Function>(function));
+    }
+
+    template <class Function>
+    app& options(std::string path, Function&& function)
+    {
+        return route("OPTIONS", std::move(path), std::forward<Function>(function));
+    }
+
+    /// Handle methods left unmatched by explicit routes and HEAD fallback on this path.
+    template <class Function>
+    app& any(std::string path, Function&& function)
+    {
+        default_site_->any(std::move(path), std::forward<Function>(function));
+        return *this;
+    }
+
     /// site::mount_routes on the default site.
     app& mount_routes(std::string prefix, router routes)
     {
@@ -437,10 +529,16 @@ public:
     /// which stays valid as long as the app. Throws std::invalid_argument for no names, an invalid name, a name with
     /// a port, or a name another site already has.
     http::site& site(std::vector<std::string> names);
+    /// Override the default router options for this site only.
+    http::site& site(std::vector<std::string> names, router_options options);
 
     /// Install an observer for subsequent runs, or pass null to disable observation.
     /// Configure before serving. Each run retains the observer through worker shutdown.
     app& observe(std::shared_ptr<gateway::observer> sink);
+    /// Like observe, with one request_report at the final write or abandonment, in place of handler-exit callbacks.
+    app& observe_writes(std::shared_ptr<gateway::observer> sink);
+    /// Install a handler error callback for subsequent runs. Listener-specific callbacks take precedence.
+    app& on_error(handler_error_callback callback);
 
     /// Adds a cleartext TCP listener on `endpoint` (port 0 picks a free port when serving starts).
     app& listen(tcp::endpoint endpoint, listen_options options = {});
@@ -483,6 +581,7 @@ public:
 #endif
 
 private:
+    app(std::in_place_t, router_options options);
     std::unique_ptr<http::site> default_site_;
     std::unique_ptr<detail::app_state> state_;
 };

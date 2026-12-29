@@ -97,10 +97,16 @@ hit copies the body into the response. Keep served files small; a large or cold 
 file server. With the cache disabled, each request opens the file, reads its current metadata and hashes the bytes
 it serves. Each thread reuses the formatted `Last-Modified` date when successive timestamps match.
 
-**Local cache.** When `options.cache.max_bytes` is non-zero, 200 responses are cached by decoded path (the query
-is ignored), with their validators, until the TTL ends or they are evicted. Files are not checked again on a hit,
-so a changed or deleted file can be served from the cache until then; call `clear_cache()` after deploying. A
-request with `Cache-Control` or `Pragma` bypasses the cache.
+**Local cache.** When `options.cache.max_bytes` is non-zero, 200 responses and their validators are cached by
+decoded path, ignoring the query. A request with `Cache-Control` or `Pragma` bypasses the cache. The default
+policy trusts cached files until their TTL ends or they are evicted. Call `clear_cache()` after deploying.
+
+Set `options.revalidate = true` on a local POSIX filesystem to check each file before a cache hit. The lookup
+uses the device, inode, length, modification time and status change time. A missing file, a symbolic link or a
+different version cannot reuse the old entry. A freshly changed file is read directly until a full second has
+passed beyond its change timestamp. Only a version stable across the read is stored. Previous versions count
+against the same cache budget until eviction. On Windows this mode reads the file directly. Leave caching
+disabled on filesystems with stale metadata or unreliable change timestamps.
 
 An uncached response owns the file bytes used for its ETag until the send completes. A concurrent edit can
 affect the next request. A client reading a backpressured response continues to receive the original bytes.
@@ -115,6 +121,8 @@ struct static_files_options
     bool allow_dotfiles = false;
     std::string cache_control = "no-cache";
     cache_options cache{};
+    bool revalidate = false;
+    bool share_cached_body = false;
 };
 ```
 
@@ -125,6 +133,12 @@ struct static_files_options
 | `allow_dotfiles` | Serve path segments that start with `.` |
 | `cache_control` | `Cache-Control` value sent to clients; empty sends none. Independent of the local cache |
 | `cache` | The local cache; disabled while `cache.max_bytes` is 0 |
+| `revalidate` | Check the file on every cache lookup. Defaults to false |
+| `share_cached_body` | Share immutable content on cache hits. Defaults to false |
+
+With `share_cached_body` enabled, read fresh files and cache hits through `response::body_view()`. A range copies only
+the selected bytes. Replacing a file or clearing the cache leaves in-flight responses intact. Storage retained by
+a sender after eviction can temporarily increase memory use beyond the cache budget.
 
 ### `reverse_proxy`
 
@@ -295,8 +309,14 @@ path when the origin also uses plain HTTP/1.1. A bodyless GET qualifies if the f
 the validated `Content-Length` reaches the threshold without exceeding `max_response_bytes`. Zero keeps
 buffering by default. HEAD, chunked responses, caches and application routes retain their usual handling.
 
-The proxy sends the filtered head and any available prefix with the original length. It reads up to 64 KiB
-at a time and waits for each downstream write before reading again. After the head, `stream_idle_timeout` and
+The proxy sends the filtered head and any available prefix with the original length. It waits for each downstream write
+before reading up to `relay_window` more bytes. The default is 64 KiB. Values outside 1 to 262144 bytes
+throw `std::invalid_argument` at construction. The buffer is capped by the bytes remaining after the prefix.
+Changing the window leaves the relay threshold and response limit intact. For large transfers, try 128 or
+256 KiB to reduce I/O calls. At 256 KiB, allow up to 192 KiB extra per active relay and check the impact
+on small-request tail latency and memory use.
+
+After the head, `stream_idle_timeout` and
 `stream_timeout` apply. Downstream write failures do not put the origin into cooldown. An oversized declared
 length still gets 502. Truncation or a timeout after commitment closes the connection and records status 200
 with `aborted` set. Keep buffering if the proxy must replace a truncated reply with a 502.
@@ -321,6 +341,38 @@ local error replies and the generic streaming path skip this callback. Workers m
 Avoid blocking or retaining references. Exceptions, invalid fields, hop-by-hop fields, framing fields or fields
 named by `Connection` produce a local 500. The body may still fail later. Use the completion callback for
 access logs. Rebuild consumers of the proxy options or observer interface after upgrading.
+
+**Editing fields on all protocols.** Set `request_headers` or `response_headers` to apply the same policy
+to HTTP/1, HTTP/2 and HTTP/3, including TLS, streaming uploads and bounded relay.
+
+```cpp
+pace::gateway::reverse_proxy_options options;
+options.request_headers = [](const pace::http::request& original, pace::http::header_map& fields) {
+    fields.remove("X-Client-ID");
+    fields.set("X-Original-Target", original.target);
+};
+options.response_headers = [](unsigned status, pace::http::header_map& fields) {
+    if (status == 200) {
+        fields.set("X-Edge", "ok");
+    }
+};
+```
+
+`request_headers` runs for each upstream send after hop-by-hop filtering and forwarding policy.
+Retries start with fresh fields. The read-only request retains its original target and fields. A streaming
+request exposes the head at this point. Host, framing, Early-Data and upgrade negotiation stay under
+protocol control. Cache hits and local rejections send no upstream request. The cache key uses the request
+before edits. If edits select different representations, isolate them with `cache_scope` or disable caching.
+
+`response_headers` runs before the final downstream head, including on cache hits, proxy errors such as
+502, 503 and 504, and accepted upgrades. It skips interim responses. With `route`, the proxy callback runs
+first and `upstream_route::response_headers` runs second. The cache holds the filtered origin response,
+so edits such as `Set-Cookie` apply to the current reply only. A callback that throws or adds an invalid,
+hop-by-hop, nominated or framing field gets a local 500 without a second edit. Callbacks run synchronously
+on workers and may run concurrently. Avoid retaining references or blocking the worker.
+
+The constructor throws `std::invalid_argument` if both `response_headers` and the direct-only
+`http1_response_headers` are set. A proxy with both new callbacks empty keeps its existing dispatch path.
 
 ### Application routing and connection reuse
 
@@ -414,6 +466,9 @@ struct reverse_proxy_options
     std::optional<std::string> upstream_authority{};
     std::size_t relay_threshold = 0;
     std::function<void(unsigned, http::header_map&)> http1_response_headers{};
+    std::function<void(const http::request&, http::header_map&)> request_headers{};
+    std::function<void(unsigned, http::header_map&)> response_headers{};
+    std::size_t relay_window = std::size_t{64} * 1024;
 };
 
 enum class forwarded_headers
@@ -437,7 +492,10 @@ duration disables that limit; a set one must be positive.
 | `max_idle_connections` | Idle keep-alive connections kept; at most `max_connections` |
 | `max_tunnels` | Upgrade handshakes and established tunnels to any upstream protocol. 0 refuses every upgrade |
 | `http1_response_headers` | Edit filtered final origin fields on the direct path |
+| `request_headers` | Edit filtered fields before each upstream send |
+| `response_headers` | Edit final fields on all protocols, including local replies and cache hits |
 | `relay_threshold` | Minimum bytes for bounded relay of a fixed-length response. Zero disables it |
+| `relay_window` | Maximum bytes per origin body read during relay, from 1 to 262144. Defaults to 65536 |
 | `max_response_bytes` | Largest upstream body |
 | `timeout` | Positive deadline through the buffered response, streamed response head or upgrade handshake. Expiry gives 504 |
 | `idle_timeout` | Age after which an idle connection is discarded instead of reused; not negative |
@@ -569,6 +627,30 @@ status (zero if no final head was observed), connection reuse and whether the ha
 bypass or when a policy blocks a hit. A completed handler cannot guarantee delivery. Parse failures before dispatch have no
 request record.
 
+### Response write reports
+
+With `app.observe_writes(sink)`, each non-null record receives one call to
+`request_observer::complete(const request_report&) noexcept`. This mode preserves synchronous dispatch and
+direct proxy forwarding. The last registration selects either this mode or `app.observe`, whose timing
+remains unchanged. By default `complete` forwards direct HTTP/1 proxy reports to `finish_http1` and other
+reports to `finish`.
+
+- `started` follows a successful `start`. The steady clock also supplies `head_sent` for the final response
+  head and `finished` for completion or abandonment. A head that was never fully handed off has a default
+  timestamp. One combined write may complete both the head and body.
+- `request_body_bytes` counts the buffered request, bytes consumed by an HTTP/1 streaming handler or
+  DATA received on an HTTP/2 or HTTP/3 stream. `response_body_bytes` counts payload only, zero for HEAD
+  and 304. `response_bytes` includes the final head, framing and trailers. Counts exclude interim 1xx
+  responses, TLS, TCP, QUIC and separate control streams. Unknown counts are empty, including a partial
+  write whose transport reports only failure.
+- HTTP/1 waits for the TCP or TLS write, HTTP/2 for frames to enter its output queue and HTTP/3 for
+  QUIC to accept the stream bytes. This does not confirm peer receipt. A reset or disconnect before
+  handoff sets `outcome.aborted`. The reported status includes replacements from handler error callbacks.
+  Retaining a copy of the request does not delay completion.
+- `direct_http1` identifies direct HTTP/1 forwarding and `relayed` indicates bounded relay.
+  Tunnel traffic is excluded from HTTP body counts. Return a null record to skip measurements.
+  Keep logging callbacks nonblocking.
+
 ## Errors
 
 | Situation | Result |
@@ -619,7 +701,10 @@ while held, independently of the cache.
 | `reverse_proxy_options::max_connections` | 64 per upstream per context |
 | `reverse_proxy_options::max_idle_connections` | 16 per upstream per context |
 | `reverse_proxy_options::relay_threshold` | 0 |
+| `reverse_proxy_options::relay_window` | 65536 |
 | `reverse_proxy_options::http1_response_headers` | `{}` |
+| `reverse_proxy_options::request_headers` | `{}` |
+| `reverse_proxy_options::response_headers` | `{}` |
 | `reverse_proxy_options::max_response_bytes` | 8 MiB |
 | `reverse_proxy_options::timeout` | 30 s |
 | `reverse_proxy_options::idle_timeout` | 30 s |

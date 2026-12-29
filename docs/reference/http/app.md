@@ -37,7 +37,7 @@ or `tls_listen_options::http3`. What remains means the same in every build.
 | Signals | None | Graceful stop on `SIGINT`/`SIGTERM`, certificate reload on `SIGHUP` |
 | Stopping from code | Stop your own context | `stop()` |
 
-Both have the same `route`, `get`, `post`, `mount` and `proxy` members, so routes move between them unchanged.
+Both apps support `route`, the same method shortcuts, `any`, `mount` and `proxy`.
 `http1::app` stays the small HTTP/1-only application; `http::app` does not replace it.
 
 ## Synopsis
@@ -78,6 +78,7 @@ class app
 {
 public:
     app();
+    explicit app(router_options options);
     app(app&&) noexcept;
     app& operator=(app&&) noexcept;
 
@@ -85,6 +86,12 @@ public:
     template <class Function> app& route(std::string method, std::string path, Function&& function);
     template <class Function> app& get(std::string path, Function&& function);
     template <class Function> app& post(std::string path, Function&& function);
+    template <class Function> app& put(std::string path, Function&& function);
+    template <class Function> app& patch(std::string path, Function&& function);
+    template <class Function> app& del(std::string path, Function&& function);
+    template <class Function> app& head(std::string path, Function&& function);
+    template <class Function> app& options(std::string path, Function&& function);
+    template <class Function> app& any(std::string path, Function&& function);
     app& mount_routes(std::string prefix, router routes);
     app& mount(std::string prefix, std::filesystem::path directory);
     app& mount(std::string prefix, std::filesystem::path directory, gateway::static_files_options options);
@@ -94,6 +101,11 @@ public:
     [[nodiscard]] http::site& default_site() noexcept;
 
     http::site& site(std::vector<std::string> names);
+    http::site& site(std::vector<std::string> names, router_options options);
+    app& on_error(handler_error_callback callback);
+    app& observe(std::shared_ptr<gateway::observer> sink);
+    app& observe_writes(std::shared_ptr<gateway::observer> sink);
+
     app& listen(tcp::endpoint endpoint, listen_options options = {});
     app& listen_tls(tcp::endpoint endpoint, tls_listen_options options = {});           // TLS builds
 
@@ -107,8 +119,13 @@ public:
 **Configuration.** The routes, mounts, proxies and certificate set on the app itself belong to the default site;
 the members behave as on [`site`](#site) and return `*this`. `site(names)` adds a site and returns it; the
 reference stays valid as long as the app. `listen` and `listen_tls` add listeners; an app may have any number.
-Configure on one thread before serving: configuration is not synchronized, and a running server keeps the
-configuration it started with.
+Configure the app on one thread before serving. Use a dynamic router for later route changes.
+
+`http::app app({.automatic_options = true});` enables 204 replies with `Allow` for unhandled `OPTIONS`
+on a matched path. The default site and each `site(names)` inherit the app's [router options](router.md#router_options).
+Use `site(names, options)` to choose both settings for one site. For example, `app.site({"manual.example"}, {})`
+uses static routes and disables automatic replies on that site. Each site owns an independent table.
+When `.dynamic = true`, keep a copy from `site.routes()` or `app.default_site().routes()` for live updates.
 
 **Serving.**
 
@@ -122,6 +139,12 @@ configuration it started with.
 `stop` and `reload_certificates` are thread-safe; the other members are not. A moved-from app may only be
 destroyed or assigned to; `stop` and `reload_certificates` then do nothing.
 
+Set `on_error` before serving to share a [handler error callback](README.md) across listeners.
+A protocol's own `server_options::on_error` takes precedence. Pass `{}` to clear the app default.
+Use `observe` for the existing handler completion callbacks or `observe_writes` to receive a
+[write report](../gateway/README.md) on completion or abandonment. The last registration wins.
+Pass `nullptr` to disable either mode.
+
 ### `site`
 
 ```cpp
@@ -131,6 +154,12 @@ public:
     template <class Function> site& route(std::string method, std::string path, Function&& function);
     template <class Function> site& get(std::string path, Function&& function);
     template <class Function> site& post(std::string path, Function&& function);
+    template <class Function> site& put(std::string path, Function&& function);
+    template <class Function> site& patch(std::string path, Function&& function);
+    template <class Function> site& del(std::string path, Function&& function);
+    template <class Function> site& head(std::string path, Function&& function);
+    template <class Function> site& options(std::string path, Function&& function);
+    template <class Function> site& any(std::string path, Function&& function);
     site& mount_routes(std::string prefix, router routes);
     site& mount(std::string prefix, std::filesystem::path directory);
     site& mount(std::string prefix, std::filesystem::path directory, gateway::static_files_options options);
@@ -153,7 +182,9 @@ A site is created by `app::site` and owned by the app; it cannot be copied or cr
 | Member | Effect |
 |:--|:--|
 | `route_regex`, `get_regex` | Explicit [RE2 routes](router.md#reserved-characters) when built with `--http_regex=y` |
-| `route`, `get`, `post` | `router::add` on the site's routes: a literal or parameterized route, with any handler [`make_handler`](router.md#make_handler) accepts |
+| `route(method, path, function)` | Register a method on a literal or patterned path with a handler accepted by [`make_handler`](router.md#make_handler) |
+| `get`, `post`, `put`, `patch`, `del`, `head`, `options` | Register `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD` or `OPTIONS` |
+| `any(path, function)` | Handle remaining methods on the selected path after explicit methods and the `HEAD` fallback to `GET`, before automatic `OPTIONS` |
 | `mount_routes(prefix, routes)` | Mount a static or dynamic [`router`](router.md#router_options) preserving the full path |
 | `mount(prefix, directory, options)` | A [`static_files`](../gateway/README.md#static_files) service under `prefix` |
 | `proxy(prefix, upstreams, options)` | A [`reverse_proxy`](../gateway/README.md#reverse_proxy) to one or more upstream base URLs under `prefix` |
@@ -188,6 +219,7 @@ struct listen_options
     std::optional<https_redirect_options> https_redirect{};
     std::optional<std::size_t> max_connections{};
     listen_family family = listen_family::automatic;
+    bool rebalance_http1 = false;
 };
 ```
 
@@ -221,6 +253,7 @@ matching route), with `Connection: close`. A CONNECT-only route therefore answer
 | `max_connections` | The most TCP connections of this listener open at once, counted across the workers. A connection accepted beyond it is closed at once, without a response. Empty (the default): no limit. A set value must be nonzero |
 | `http1`, `http2` | The servers' limits and timeouts ([HTTP/1](../http1/server.md#server_options), [HTTP/2](../http2/README.md)) |
 | `https_redirect` | When set, every request is answered with a redirect to https instead of being served |
+| `rebalance_http1` | Allow a busy POSIX worker to transfer an idle HTTP/1 connection between buffered requests. Defaults to false |
 
 ### `https_redirect_options`
 
@@ -293,6 +326,7 @@ struct run_options
     std::optional<std::chrono::milliseconds> drain_timeout = std::chrono::seconds(30);
     std::function<void(std::span<const tcp::endpoint>)> on_listening{};
     std::function<void(std::exception_ptr)> on_reload{};      // TLS builds
+    std::function<void(std::size_t)> on_worker_start{};
 };
 ```
 
@@ -302,6 +336,7 @@ struct run_options
 | `drain_timeout` | After a stop request, how long requests in flight may take before the remaining connections are closed. Empty: wait for them. A set value must be positive |
 | `on_listening` | Called once with the bound endpoints, in `listen` order, after binding and before serving (a port of 0 is resolved). Connections made from it wait in the listen backlog |
 | `on_reload` | Called on the first worker after each reload that `SIGHUP` started: a null pointer on success, else the error. It must not block; an exception it throws is ignored |
+| `on_worker_start` | Runs once per worker in its own `io_context` after `on_listening` returns. Use the zero-based worker index to set affinity or initialize thread-local data. Calls may overlap. Each worker can start serving once its own callback returns. An exception stops the app and `run` rethrows the first error. |
 
 ### `serve_options`
 
@@ -389,8 +424,18 @@ The kernel chooses a listening socket. Before reading from a new connection, the
 the number of open and queued connections on each worker for that bound TCP endpoint. It keeps the connection
 on a tie, or hands it to a less loaded worker. Each worker can queue 64 handoffs per endpoint. If the queue
 is full or closed, the accepting worker serves the connection locally. The original accept deadline and
-listener-wide connection limit still apply. Established connections stay on one worker. A busy HTTP/2
+listener-wide connection limit still apply. By default established connections stay on one worker. A busy HTTP/2
 connection counts as one connection regardless of its stream count.
+
+On a plain TCP listener, `app.listen(endpoint, {.rebalance_http1 = true})` also samples which connections
+complete repeated requests on each worker. If the distribution stays uneven, a worker may transfer a connection
+after a buffered reply, once the request, writes and any read-ahead are finished. The new worker keeps the
+request count and charges queue time against the next header and request deadlines. A busy or stopped
+destination leaves the socket on its original worker. Requests on one connection can now use different
+thread-local state. Leave this option off if your handler depends on worker affinity.
+
+This option applies to multi-worker `run` on POSIX. HTTP/1 admission callbacks, streaming exchanges, tunnels,
+TLS, HTTP/2 and HTTP/3 keep their existing worker assignment.
 
 HTTP/3 runs on every worker too, unless `http3_listen_options::workers` says otherwise: each HTTP/3 port is a
 [`quic::listener_group`](../quic/README.md#listener-groups) across the workers. The kernel hashes UDP by addresses, which change when a client's NAT rebinds or the client migrates, so the group routes by
@@ -445,9 +490,9 @@ first worker.
 
 ## Lifetime and ownership
 
-The app owns its sites. `run` and `serve` take a snapshot of the routes, listeners and certificate sources, so the
-`serve` task does not borrow the app, and configuration changed later does not reach a running server. `stop` and
-`reload_certificates` reach every server started from the app.
+The app owns its sites. `run` and `serve` copy the routes, listeners and certificate sources. The `serve` task
+does not borrow the app. Static route copies retain the original table. Dynamic route copies receive later
+updates. `stop` and `reload_certificates` reach every server started from the app.
 
 ## Limits and defaults
 

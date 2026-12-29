@@ -1,4 +1,4 @@
-<!-- source-hash: 3ac6ba1470fe -->
+<!-- source-hash: 0d4833030b58 -->
 # 多协议服务器
 
 [English](app.md) · [HTTP](README.zh.md)
@@ -35,7 +35,7 @@ HTTP/1、HTTP/2 与 HTTP/3 服务器及其 `server_options`、[路由器](router
 | 信号 | 无 | `SIGINT`/`SIGTERM` 时优雅停止，`SIGHUP` 时重新加载证书 |
 | 在代码中停止 | 停止你自己的上下文 | `stop()` |
 
-两者有相同的 `route`、`get`、`post`、`mount` 和 `proxy` 成员，路由可以原样在两者之间迁移。`http1::app` 仍是小型的
+两者都支持 `route`、相同的方法快捷接口、`any`、`mount` 和 `proxy`。`http1::app` 仍是小型的
 HTTP/1 专用应用；`http::app` 并不取代它。
 
 ## 概要
@@ -76,6 +76,7 @@ class app
 {
 public:
     app();
+    explicit app(router_options options);
     app(app&&) noexcept;
     app& operator=(app&&) noexcept;
 
@@ -83,6 +84,12 @@ public:
     template <class Function> app& route(std::string method, std::string path, Function&& function);
     template <class Function> app& get(std::string path, Function&& function);
     template <class Function> app& post(std::string path, Function&& function);
+    template <class Function> app& put(std::string path, Function&& function);
+    template <class Function> app& patch(std::string path, Function&& function);
+    template <class Function> app& del(std::string path, Function&& function);
+    template <class Function> app& head(std::string path, Function&& function);
+    template <class Function> app& options(std::string path, Function&& function);
+    template <class Function> app& any(std::string path, Function&& function);
     app& mount_routes(std::string prefix, router routes);
     app& mount(std::string prefix, std::filesystem::path directory);
     app& mount(std::string prefix, std::filesystem::path directory, gateway::static_files_options options);
@@ -92,6 +99,11 @@ public:
     [[nodiscard]] http::site& default_site() noexcept;
 
     http::site& site(std::vector<std::string> names);
+    http::site& site(std::vector<std::string> names, router_options options);
+    app& on_error(handler_error_callback callback);
+    app& observe(std::shared_ptr<gateway::observer> sink);
+    app& observe_writes(std::shared_ptr<gateway::observer> sink);
+
     app& listen(tcp::endpoint endpoint, listen_options options = {});
     app& listen_tls(tcp::endpoint endpoint, tls_listen_options options = {});           // TLS builds
 
@@ -104,7 +116,12 @@ public:
 
 **配置。** 直接设置在应用上的路由、挂载、代理和证书属于默认站点；这些成员的行为与 [`site`](#site) 上的相同，并返回
 `*this`。`site(names)` 添加一个站点并返回它，该引用在应用存活期间一直有效。`listen` 和 `listen_tls` 添加监听器，一个应用
-可以有任意多个。请在开始服务前于同一个线程上完成配置：配置不做同步，正在运行的服务器保留它启动时的配置。
+可以有任意多个。请在开始服务前于同一个线程上完成配置。需要在线修改路由时请使用动态路由器。
+
+`http::app app({.automatic_options = true});` 让已匹配路径上没有处理器的 `OPTIONS` 请求得到带 `Allow` 的 204 响应。
+默认站点和每个 `site(names)` 都继承应用的[路由选项](router.zh.md#router_options)。使用 `site(names, options)` 可为
+单个站点指定两项设置。例如，`app.site({"manual.example"}, {})` 使用静态路由并关闭该站点的自动应答。
+每个站点都有独立的路由表。启用 `.dynamic = true` 时，请保留 `site.routes()` 或 `app.default_site().routes()` 返回的副本以便在线更新。
 
 **服务。**
 
@@ -118,6 +135,11 @@ public:
 `stop` 和 `reload_certificates` 是线程安全的，其他成员不是。被移出的应用只能被销毁或被赋值；此时 `stop` 与
 `reload_certificates` 什么也不做。
 
+启动前设置 `on_error`，可为所有监听器指定同一个[异常回调](README.zh.md)。单个协议的
+`server_options::on_error` 优先，传入 `{}` 会清除应用层默认值。
+`observe` 保留处理函数结束时的通知。改用 `observe_writes` 可以在响应完成或中断时取得
+[写入报告](../gateway/README.zh.md)。两者共用一个观测器槽位，最后一次调用生效，传入 `nullptr` 停用。
+
 ### `site`
 
 ```cpp
@@ -127,6 +149,12 @@ public:
     template <class Function> site& route(std::string method, std::string path, Function&& function);
     template <class Function> site& get(std::string path, Function&& function);
     template <class Function> site& post(std::string path, Function&& function);
+    template <class Function> site& put(std::string path, Function&& function);
+    template <class Function> site& patch(std::string path, Function&& function);
+    template <class Function> site& del(std::string path, Function&& function);
+    template <class Function> site& head(std::string path, Function&& function);
+    template <class Function> site& options(std::string path, Function&& function);
+    template <class Function> site& any(std::string path, Function&& function);
     site& mount_routes(std::string prefix, router routes);
     site& mount(std::string prefix, std::filesystem::path directory);
     site& mount(std::string prefix, std::filesystem::path directory, gateway::static_files_options options);
@@ -149,7 +177,9 @@ public:
 | 成员 | 作用 |
 |:--|:--|
 | `route_regex`、`get_regex` | 用 `--http_regex=y` 构建后可注册 [RE2 路由](router.zh.md#reserved-characters) |
-| `route`、`get`、`post` | 在站点的路由上调用 `router::add`：支持字面路径和参数路径，处理器可以是 [`make_handler`](router.zh.md#make_handler) 接受的任何东西 |
+| `route(method, path, function)` | 在字面路径或模式路径上注册指定方法，处理器可为 [`make_handler`](router.zh.md#make_handler) 接受的任意对象 |
+| `get`、`post`、`put`、`patch`、`del`、`head`、`options` | 注册 `GET`、`POST`、`PUT`、`PATCH`、`DELETE`、`HEAD` 或 `OPTIONS` |
+| `any(path, function)` | 处理选定路径的其余方法，优先级低于显式方法和 `HEAD` 回退到 `GET`，高于自动 `OPTIONS` |
 | `mount_routes(prefix, routes)` | 挂载静态或动态 [`router`](router.zh.md#router_options)，匹配时保留完整路径 |
 | `mount(prefix, directory, options)` | 在 `prefix` 下挂载一个 [`static_files`](../gateway/README.zh.md#static_files) 服务 |
 | `proxy(prefix, upstreams, options)` | 在 `prefix` 下挂载一个指向一个或多个上游基础 URL 的 [`reverse_proxy`](../gateway/README.zh.md#reverse_proxy) |
@@ -183,6 +213,7 @@ struct listen_options
     std::optional<https_redirect_options> https_redirect{};
     std::optional<std::size_t> max_connections{};
     listen_family family = listen_family::automatic;
+    bool rebalance_http1 = false;
 };
 ```
 
@@ -213,6 +244,7 @@ app.route("CONNECT", "/chat", chat).get("/chat", chat);
 | `max_connections` | 该监听器同时打开的 TCP 连接数上限，跨所有工作线程计数。超出上限后接受的连接会被立即关闭，不作应答。为空（默认）：不限。设置的值必须非零 |
 | `http1`、`http2` | 各服务器的限制和超时（[HTTP/1](../http1/server.zh.md#server_options)、[HTTP/2](../http2/README.zh.md)） |
 | `https_redirect` | 设置后，每个请求都以重定向到 https 作答，而不是提供服务 |
+| `rebalance_http1` | 允许繁忙的 POSIX 工作线程在缓冲请求之间转交空闲的 HTTP/1 连接，默认为 false |
 
 ### `https_redirect_options`
 
@@ -285,6 +317,7 @@ struct run_options
     std::optional<std::chrono::milliseconds> drain_timeout = std::chrono::seconds(30);
     std::function<void(std::span<const tcp::endpoint>)> on_listening{};
     std::function<void(std::exception_ptr)> on_reload{};      // TLS builds
+    std::function<void(std::size_t)> on_worker_start{};
 };
 ```
 
@@ -294,6 +327,7 @@ struct run_options
 | `drain_timeout` | 请求停止之后，正在处理的请求最多还能占用多久，之后关闭剩余的连接。为空：一直等它们完成。设置的值必须为正 |
 | `on_listening` | 绑定完成后、开始服务前调用一次，参数是按 `listen` 顺序排列的已绑定端点（端口 0 已解析）。在其中发起的连接会在监听队列中等待 |
 | `on_reload` | 每次由 `SIGHUP` 触发的重新加载结束后，在第一个工作线程上调用：成功时参数为空指针，否则为错误。它不能阻塞；它抛出的异常会被忽略 |
+| `on_worker_start` | 在 `on_listening` 返回后，每个工作线程在自己的 `io_context` 上调用一次，收到从 0 开始的编号。可用于初始化线程本地缓存或设置亲和性。各线程可并发调用，各自返回后即可开始服务。抛出异常会停止整个应用，`run` 会重新抛出首个错误。 |
 
 ### `serve_options`
 
@@ -365,7 +399,15 @@ HTTP/3 连接收到 GOAWAY 并完成已打开的流；保持连接（keep-alive�
 内核先选择监听套接字。接收连接的工作线程在首次读取前，比较同一绑定地址和端口下各线程正在服务及排队的连接总数。
 本线程连接数最少时优先留在本地，否则转交给连接数更少的线程。每个线程在每个绑定端点最多排队接收 64 条转交连接。
 队列已满或关闭时由本线程直接处理。转交保留原接收截止时间，仍受监听器全局连接上限约束。
-已开始服务的连接固定在同一线程。HTTP/2 连接无论承载多少个流都只计为一条连接。
+默认情况下，已开始服务的连接固定在同一线程。HTTP/2 连接无论承载多少个流都只计为一条连接。
+
+明文 TCP 监听器可用 `app.listen(endpoint, {.rebalance_http1 = true})` 统计每个线程上连续完成请求的连接数。
+负载持续不均时，工作线程可在缓冲响应发送完毕、没有未处理的预读数据后转交连接。新线程保留已处理的请求数，
+排队时间计入下一个请求头和整个请求的超时预算。接收队列已满或已关闭时，原线程继续处理连接。
+开启后，同一连接的不同请求可能访问不同的线程本地状态。如果处理函数依赖线程亲和性，请保持默认设置。
+
+该选项适用于 POSIX 上的多工作线程 `run`。设置了 HTTP/1 准入回调的监听器、流式交换、隧道、TLS、HTTP/2 和
+HTTP/3 保持原有的工作线程分配方式。
 
 除非 `http3_listen_options::workers` 另有指定，HTTP/3 也在每个工作线程上运行：每个 HTTP/3
 端口是跨工作线程的 [`quic::listener_group`](../quic/README.zh.md#监听器组)。内核按地址对 UDP 做哈希，而客户端的 NAT
@@ -417,8 +459,8 @@ HTTP/3 处理器都在该线程上运行。
 
 ## 生命周期与所有权
 
-应用拥有它的站点。`run` 和 `serve` 对路由、监听器和证书来源做快照，因此 `serve` 的 task 不借用应用，之后修改的配置也不会
-影响正在运行的服务器。`stop` 和 `reload_certificates` 能触达由该应用启动的每个服务器。
+应用拥有它的站点。`run` 和 `serve` 复制路由、监听器和证书来源。`serve` 的 task 不借用应用。
+静态路由副本保留原表，动态路由副本会收到后续更新。`stop` 和 `reload_certificates` 能触达由该应用启动的每个服务器。
 
 ## 限制与默认值
 

@@ -37,6 +37,34 @@ namespace pace::http
 {
 namespace
 {
+// Keep only a parsed name. The same worker can serve different apps, sites
+// and certificates, so each request still selects and checks its own site.
+struct authority_name
+{
+    std::string raw;
+    std::string normalized;
+
+    std::string_view get(std::string_view value)
+    {
+        if (value.empty() || value != raw)
+        {
+            auto parsed = parse_authority(value);
+            // A DNS name with a final dot and :65535 fits in 260 bytes. An
+            // unusually long port with leading zeroes must not pin its input.
+            if (value.size() <= 260)
+            {
+                raw.assign(value);
+            }
+            else
+            {
+                raw.clear();
+            }
+            normalized = std::move(parsed.name);
+        }
+        return normalized;
+    }
+};
+
 // The sites of a running app, shared by its listeners. Index 0 is the default site.
 struct site_table
 {
@@ -47,6 +75,7 @@ struct site_table
     };
 
     std::vector<handler> handlers;
+    std::shared_ptr<gateway::observer> reports;
     std::vector<bool> has_certificate;
     std::map<std::string, std::size_t, std::less<>> exact;
     std::vector<host> wildcards;
@@ -141,13 +170,15 @@ public:
 
     static std::size_t site_for(const site_table& table, std::string_view server_name)
     {
-        if (server_name.empty())
+        if (server_name.empty() || table.handlers.size() == 1)
         {
             return 0;
         }
         try
         {
-            return table.select(parse_authority(server_name).name);
+            // SNI and Host can differ. Neither lookup invalidates the other.
+            static thread_local authority_name last_sni;
+            return table.select(last_sni.get(server_name));
         }
         catch (const std::invalid_argument&)
         {
@@ -173,7 +204,7 @@ struct alt_svc_start
 
     task<void> operator()(response&& head, std::optional<std::size_t> length, bool buffered_body) const
     {
-        if (head.headers.find("alt-svc") == head.headers.end())
+        if (!head.headers.contains("alt-svc"))
         {
             head.headers.push_back({"Alt-Svc", *value});
         }
@@ -206,6 +237,27 @@ public:
 #endif
         , alt_svc_(std::move(alt_svc))
     {
+        if (table_->reports)
+        {
+            observe_request = [](const handler_base& root,
+                                 const request& incoming,
+                                 const handler*& resolved) -> std::unique_ptr<gateway::request_observer>
+            {
+                const auto& dispatch = static_cast<const site_dispatch&>(root);
+                std::size_t site = 0;
+                if (dispatch.route(incoming, site))
+                {
+                    return {};
+                }
+                // The listener owns the immutable table for the entire call. A wrapper which
+                // still needs to decorate the response must remain in the dispatch chain.
+                if (!dispatch.alt_svc_)
+                {
+                    resolved = &dispatch.table_->handlers[site];
+                }
+                return dispatch.table_->reports->start(site, incoming);
+            };
+        }
         decorated_ = [this](request incoming, body_reader& reader, body_writer& writer)
         {
             std::size_t site = 0;
@@ -213,6 +265,16 @@ public:
             const auto* inner = detail::select_stream(table_->handlers[site], incoming);
             return stream_with_alt_svc(self(), inner, std::move(incoming), reader, writer);
         };
+    }
+
+    const handler_base* resolve_buffered(request& incoming, response& immediate) const override
+    {
+        std::size_t site = 0;
+        if (!alt_svc_ && !route(incoming, site))
+        {
+            return detail::handler_access::resolve(table_->handlers[site], incoming, immediate);
+        }
+        return this;
     }
 
     task<response> call(request& incoming, bool borrowed) const override
@@ -277,7 +339,6 @@ private:
                 return 0;
             }
             const auto host = incoming.header(header_names::host);
-            std::string normalized;
             std::string_view name = host;
             if (!host.empty())
             {
@@ -291,8 +352,8 @@ private:
                 }
                 else
                 {
-                    normalized = parse_authority(host).name;
-                    name = normalized;
+                    static thread_local authority_name last_host;
+                    name = last_host.get(host);
                     site = table_->select(name);
                 }
             }
@@ -345,7 +406,7 @@ private:
     static task<response> with_alt_svc(std::shared_ptr<const site_dispatch> self, task<response> work)
     {
         auto reply = co_await std::move(work);
-        if (self->alt_svc_ && reply.headers.find("alt-svc") == reply.headers.end())
+        if (self->alt_svc_ && !reply.headers.contains("alt-svc"))
         {
             reply.headers.push_back({"Alt-Svc", *self->alt_svc_});
         }
@@ -475,6 +536,7 @@ struct listener_plan
     // listen_options::max_connections; a limit of 0 is none.
     gateway::connection_cap cap;
     std::optional<https_redirect_options> redirect;
+    bool rebalance_http1 = false;
     bool secure = false;
     handler handle;
 #ifdef PACE_HAS_TLS
@@ -516,6 +578,7 @@ struct app_instance : std::enable_shared_from_this<app_instance>
     std::vector<listener_plan*> bound_plans;
     std::vector<std::unique_ptr<gateway::worker_balance>> balances;
     std::vector<std::unique_ptr<worker>> workers;
+    std::function<void(std::size_t)> on_worker_start;
 #ifdef PACE_HAS_HTTP3
     // Per plan, the listener group that serves HTTP/3 on every worker, if any.
     std::vector<std::unique_ptr<quic::listener_group>> quic_groups;
@@ -617,6 +680,9 @@ namespace detail
 {
 struct app_state
 {
+    router_options routing;
+    handler_error_callback on_error;
+    bool report_writes = false;
     std::shared_ptr<gateway::observer> observer;
     std::vector<std::unique_ptr<http::site>> sites;
 
@@ -929,7 +995,9 @@ void bind_listeners(
     {
         for (std::size_t i = 0; i < self.bound_plans.size(); ++i)
         {
-            auto& balance = self.balances.emplace_back(std::make_unique<gateway::worker_balance>(count));
+            auto& balance = self.balances.emplace_back(
+                std::make_unique<gateway::worker_balance>(count, self.bound_plans[i]->rebalance_http1)
+            );
             for (const auto& entry : self.workers)
             {
                 balance->add(*entry->io);
@@ -984,13 +1052,19 @@ task<void> serve_listeners(app_instance& self, worker& target, std::size_t worke
 task<void> serve_worker(std::shared_ptr<app_instance> self, std::size_t index)
 {
     auto& target = *self->workers[index];
+    bool serving = false;
     try
     {
+        if (self->on_worker_start)
+        {
+            self->on_worker_start(index);
+        }
+        serving = true;
         co_await with_cancellation(target.abort.token(), [&] { return serve_listeners(*self, target, index); });
     }
     catch (const std::system_error& error)
     {
-        if (error.code() != std::errc::operation_canceled)
+        if (!serving || error.code() != std::errc::operation_canceled)
         {
             self->fail(std::current_exception());
         }
@@ -1124,6 +1198,10 @@ std::shared_ptr<app_instance> detail::app_state::start(
     self->observer = observer;
 
     auto table = std::make_shared<site_table>();
+    if (report_writes)
+    {
+        table->reports = observer;
+    }
     std::vector<const http::site*> all{&default_site};
     for (const auto& entry : sites)
     {
@@ -1133,7 +1211,7 @@ std::shared_ptr<app_instance> detail::app_state::start(
     {
         const auto& current = *all[index];
         table->handlers.emplace_back(current.routes_);
-        if (observer)
+        if (observer && !report_writes)
         {
             auto& handle = table->handlers.back();
             handle = observe_handler(observer, index, std::move(handle));
@@ -1217,6 +1295,10 @@ std::shared_ptr<app_instance> detail::app_state::start(
             plan->family = options.family;
             plan->socket = options.tcp;
             plan->redirect = options.https_redirect;
+#ifndef _WIN32
+            // Completion port associations cannot move between workers.
+            plan->rebalance_http1 = options.rebalance_http1 && !options.http1.admit;
+#endif
             if (options.max_connections == 0)
             {
                 throw std::invalid_argument("http::app max_connections must be nonzero");
@@ -1299,6 +1381,25 @@ std::shared_ptr<app_instance> detail::app_state::start(
 #endif
         }
 #endif
+        if (on_error)
+        {
+            if (!plan->gateway.http1.on_error)
+            {
+                plan->gateway.http1.on_error = on_error;
+            }
+#ifdef PACE_HAS_HTTP2
+            if (!plan->gateway.http2.on_error)
+            {
+                plan->gateway.http2.on_error = on_error;
+            }
+#endif
+#ifdef PACE_HAS_HTTP3
+            if (plan->http3 && !plan->http3->server.on_error)
+            {
+                plan->http3->server.on_error = on_error;
+            }
+#endif
+        }
         self->plans.push_back(std::move(plan));
     }
 #ifdef PACE_HAS_TLS
@@ -1310,8 +1411,9 @@ std::shared_ptr<app_instance> detail::app_state::start(
     return self;
 }
 
-site::site(std::vector<std::string> names)
+site::site(std::vector<std::string> names, router_options options)
     : names_(std::move(names))
+    , routes_(options)
 {
 }
 
@@ -1401,16 +1503,36 @@ tcp::endpoint parse_listen_endpoint(std::string_view value)
     return {std::move(address.name), *address.port};
 }
 
+app& app::on_error(handler_error_callback callback)
+{
+    state_->on_error = std::move(callback);
+    return *this;
+}
+
 app& app::observe(std::shared_ptr<gateway::observer> sink)
 {
+    state_->report_writes = false;
+    state_->observer = std::move(sink);
+    return *this;
+}
+
+app& app::observe_writes(std::shared_ptr<gateway::observer> sink)
+{
+    state_->report_writes = true;
     state_->observer = std::move(sink);
     return *this;
 }
 
 app::app()
-    : default_site_(new http::site({}))
+    : app(router_options{})
+{
+}
+
+app::app(std::in_place_t, router_options options)
+    : default_site_(new http::site({}, options))
     , state_(std::make_unique<detail::app_state>())
 {
+    state_->routing = options;
 }
 
 app::~app() = default;
@@ -1485,6 +1607,11 @@ app& app::certificate(std::shared_ptr<const crypto::credentials> identity)
 
 http::site& app::site(std::vector<std::string> names)
 {
+    return site(std::move(names), state_->routing);
+}
+
+http::site& app::site(std::vector<std::string> names, router_options options)
+{
     normalize_names(names);
     for (const auto& existing : state_->sites)
     {
@@ -1496,7 +1623,7 @@ http::site& app::site(std::vector<std::string> names)
             }
         }
     }
-    state_->sites.push_back(std::unique_ptr<http::site>(new http::site(std::move(names))));
+    state_->sites.push_back(std::unique_ptr<http::site>(new http::site(std::move(names), options)));
     return *state_->sites.back();
 }
 
@@ -1527,6 +1654,7 @@ void app::run(run_options options) const
         throw std::invalid_argument("http::app needs at least one worker");
     }
     auto self = state_->start(*default_site_, options.drain_timeout);
+    self->on_worker_start = std::move(options.on_worker_start);
     runtime pool(options.workers);
     const listener_release release(*self);
     bind_listeners(

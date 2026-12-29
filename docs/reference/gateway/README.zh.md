@@ -1,4 +1,4 @@
-<!-- source-hash: bd1aa954ac0a -->
+<!-- source-hash: 344597012adc -->
 # 网关服务
 
 [English](README.md) · [参考](../README.zh.md)
@@ -71,7 +71,9 @@ public:
 **读取。** 文件在事件循环上同步读取，以缓冲正文返回，大小上限为 `max_file_bytes`。更大的文件得到 500，正文为 `File exceeds the configured size limit`：请求本身有效，限制来自服务器，因此没有合适的 4xx 状态码。没有 `sendfile`、异步磁盘 I/O 或流式发送。即使缓存命中，也要把正文复制到响应中。请让提供的文件保持较小；大量或冷门的大文件应交给专门的文件服务器。
 禁用缓存时，每次请求都会打开文件、读取当前元数据，并对实际提供的字节计算哈希。同一线程连续遇到相同的时间戳时，会复用已格式化的 `Last-Modified` 日期。
 
-**本地缓存。** `options.cache.max_bytes` 非零时，200 响应按解码后的路径（忽略查询串）连同验证器一起缓存，直到 TTL 结束或被淘汰。命中时不再检查文件，因此被修改或删除的文件在此之前仍可能从缓存提供；部署后请调用 `clear_cache()`。带 `Cache-Control` 或 `Pragma` 的请求绕过缓存。
+**本地缓存。** `options.cache.max_bytes` 非零时，200 响应和验证器按解码后的路径缓存，忽略查询串。带 `Cache-Control` 或 `Pragma` 的请求绕过缓存。默认策略在 TTL 到期或条目被淘汰前直接信任缓存，部署后请调用 `clear_cache()`。
+
+在本地 POSIX 文件系统上，可设置 `options.revalidate = true`，每次命中前核对设备号、inode、长度、修改时间和状态变更时间。文件消失、变成符号链接或版本变化后，旧条目不会再命中。刚改过的文件会直接读取，直到变更时间之后经过一个完整的秒级时间窗口。仅读取前后版本一致的文件会进入缓存。旧版本在淘汰前仍计入同一缓存预算。在 Windows 上，此模式直接读取文件。如果文件系统可能返回过期元数据，或不提供可靠的状态变更时间，请关闭缓存。
 
 未启用缓存时，响应一直持有计算 ETag 所用的文件字节，直到发送完成。并发修改会影响后续请求。即使当前客户端读取较慢，它收到的仍是本次计算 ETag 时的内容。
 
@@ -85,6 +87,8 @@ struct static_files_options
     bool allow_dotfiles = false;
     std::string cache_control = "no-cache";
     cache_options cache{};
+    bool revalidate = false;
+    bool share_cached_body = false;
 };
 ```
 
@@ -95,6 +99,11 @@ struct static_files_options
 | `allow_dotfiles` | 提供以 `.` 开头的路径段 |
 | `cache_control` | 发给客户端的 `Cache-Control` 值；为空则不发送。与本地缓存无关 |
 | `cache` | 本地缓存；`cache.max_bytes` 为 0 时禁用 |
+| `revalidate` | 每次查缓存时检查文件，默认为 false |
+| `share_cached_body` | 命中缓存时复用不可变正文，默认为 false |
+
+启用 `share_cached_body` 后，用 `response::body_view()` 统一读取新加载和已缓存的内容。部分范围只复制选中的字节。
+清空缓存或替换文件不影响正在传输的响应。缓存预算只统计仍在缓存里的条目，发送中的旧文件可能暂时占用额外内存。
 
 ### `reverse_proxy`
 
@@ -232,7 +241,11 @@ CONNECT 路径上也添加。
 对无正文 GET 的最终 200 响应按大小选择转发方式。仅在已验证的 `Content-Length` 达到阈值且未超过
 `max_response_bytes` 时生效。默认值 0 保持缓冲。HEAD、分块响应、缓存和自定义路由仍沿用原来的处理方式。
 
-代理先发送经过过滤的响应头和已收到的正文，保留原始长度。随后每次最多读取 64 KiB，写完才继续读取。
+代理先发送经过过滤的响应头和已收到的正文，保留原始长度。随后每次最多读取
+`relay_window` 字节，等写完再继续读取。默认 64 KiB，可设为 1 到 262144 字节，超出范围会在构造时抛出
+`std::invalid_argument`。窗口不改变启用阈值或正文上限。临时缓冲区最多与待转发的剩余正文一样大。
+大文件可试用 128 或 256 KiB 来减少读写次数。与默认值相比，后者每条正在转发的响应最多多占用 192 KiB。
+建议同时比较小请求尾延迟和内存占用。
 收到响应头后使用 `stream_idle_timeout` 和 `stream_timeout`。客户端写入失败不会让上游进入冷却。
 超限仍返回 502。响应发出后若上游截断或超时，代理会关闭连接，观测记录保留 200 并标记 `aborted`。
 需要在截断时替换整条响应的服务应保留默认配置。
@@ -255,6 +268,27 @@ app.proxy("/", "http://127.0.0.1:9001", options);
 多个 worker 可同时调用，回调应避免阻塞，也不要保留字段引用。
 回调抛异常、写入无效字段、逐跳字段、报文定界字段或 `Connection` 指定的字段会得到本地 500。
 正文随后仍可能中断，请用完成回调记录访问日志。升级后请重新编译使用代理选项或观察器的程序。
+
+**跨协议修改字段。** `request_headers` 和 `response_headers` 可分别启用，覆盖 HTTP/1、HTTP/2 和 HTTP/3，包括 TLS、流式上传和有界转发。
+
+```cpp
+pace::gateway::reverse_proxy_options options;
+options.request_headers = [](const pace::http::request& original, pace::http::header_map& fields) {
+    fields.remove("X-Client-ID");
+    fields.set("X-Original-Target", original.target);
+};
+options.response_headers = [](unsigned status, pace::http::header_map& fields) {
+    if (status == 200) {
+        fields.set("X-Edge", "ok");
+    }
+};
+```
+
+代理过滤逐跳字段并处理转发策略后，在每次向上游发送前执行 `request_headers`。重试会从干净的字段重新开始。回调中的只读请求保留原始目标和字段，流式请求此时只提供请求头。Host、报文定界、Early-Data 和升级协商由协议管理。缓存命中和本地拒绝不会向上游发送请求。缓存键取自修改前的请求。如果修改会改变响应内容，请用 `cache_scope` 隔离，或关闭缓存。
+
+`response_headers` 在发送最终响应头之前执行，覆盖缓存命中、代理生成的 502、503、504 等错误和成功的升级，跳过临时响应。配置了 `route` 时，先执行代理回调，再执行 `upstream_route::response_headers`。缓存保存过滤后的上游响应，追加的 `Set-Cookie` 等字段仅影响当前回复。回调抛异常，或添加无效字段、逐跳字段、`Connection` 指定的字段或定界字段时，代理返回本地 500，不会再次调用回调。多个 worker 可并发执行这些同步回调，请勿保留引用或阻塞 worker。
+
+同时配置 `response_headers` 和仅作用于直连的 `http1_response_headers` 时，构造函数抛出 `std::invalid_argument`。两个新回调均为空时，代理沿用现有分发路径。
 
 ### 应用路由与连接复用
 
@@ -337,6 +371,9 @@ struct reverse_proxy_options
     std::optional<std::string> upstream_authority{};
     std::size_t relay_threshold = 0;
     std::function<void(unsigned, http::header_map&)> http1_response_headers{};
+    std::function<void(const http::request&, http::header_map&)> request_headers{};
+    std::function<void(unsigned, http::header_map&)> response_headers{};
+    std::size_t relay_window = std::size_t{64} * 1024;
 };
 
 enum class forwarded_headers
@@ -358,7 +395,10 @@ enum class forwarded_headers
 | `max_idle_connections` | 保留的空闲 keep-alive 连接数；不超过 `max_connections` |
 | `max_tunnels` | 通往任意上游协议的升级握手与已建立隧道。设为 0 拒绝所有升级 |
 | `http1_response_headers` | 直连路径上修改已过滤的上游最终响应头 |
+| `request_headers` | 每次向上游发送前修改已过滤的请求字段 |
+| `response_headers` | 所有协议上修改最终响应字段，包括本地回复和缓存命中 |
 | `relay_threshold` | 固定长度响应边读边发的最小字节数，0 表示关闭 |
+| `relay_window` | 每次读上游正文的最大字节数，取值 1 到 262144，默认 65536 |
 | `max_response_bytes` | 上游正文的最大字节数 |
 | `timeout` | 必须为正，涵盖到收到缓冲响应、流式响应头或完成升级握手为止的阶段。到期得到 504 |
 | `idle_timeout` | 空闲连接超过此时长后丢弃而不复用；不能为负 |
@@ -472,6 +512,24 @@ struct cache_statistics
 `cache_hit` 表示使用了缓存响应，`cache_miss` 表示查找时没有新鲜条目。绕过缓存或策略阻止使用命中结果时两者都为假。
 处理完成无法保证客户端已收到数据。分发前解析失败不会创建请求记录。
 
+### 响应写入报告
+
+用 `app.observe_writes(sink)` 注册观测器时，每条非空记录只收到一次
+`request_observer::complete(const request_report&) noexcept`。这个模式保留同步路由和代理直通路径。
+它与 `app.observe` 共用一个设置，最后注册的模式生效。原有 `observe` 的通知时机保持不变。
+`complete` 默认将直通代理结果交给 `finish_http1`，其余结果交给 `finish`。
+
+- `started` 是 `start` 返回记录后的时间，`head_sent` 和 `finished` 分别记录最终响应头交付和写入结束或中断的时间。
+  三个值都来自单调时钟。未交付完整响应头时，`head_sent` 保持默认值。一次合并写可以同时完成响应头和正文。
+- `request_body_bytes` 统计缓冲请求的正文，HTTP/1 流式读取按实际消费量计，HTTP/2 和 HTTP/3 按收到的 DATA 计。
+  `response_body_bytes` 只含正文，HEAD 和 304 为零。`response_bytes` 还包括最终响应头、协议分帧和尾字段。
+  均不含 1xx 临时响应、TLS、TCP、QUIC 和独立控制流的开销。无法知道的值为空，例如部分写入失败且传输层未返回字节数。
+- HTTP/1 等待 TCP 或 TLS 写入，HTTP/2 统计写入协议输出队列的帧，HTTP/3 等待 QUIC 接收流数据。
+  队列交付成功不代表对端已收到。交付前流被重置或连接中断时，`outcome.aborted` 为真。
+  `outcome.status` 包含异常回调替换的状态。保存请求副本不会推迟通知。
+- `direct_http1` 表示 HTTP/1 代理直通路径，`relayed` 表示已启用有界中继。
+  升级后的隧道数据不计作 HTTP 正文。返回空记录可跳过统计，日志回调不应阻塞工作线程。
+
 ## 错误
 
 | 情况 | 结果 |
@@ -515,7 +573,10 @@ struct cache_statistics
 | `reverse_proxy_options::max_connections` | 每个上游、每个 context 64 |
 | `reverse_proxy_options::max_idle_connections` | 每个上游、每个 context 16 |
 | `reverse_proxy_options::relay_threshold` | 0 |
+| `reverse_proxy_options::relay_window` | 65536 |
 | `reverse_proxy_options::http1_response_headers` | `{}` |
+| `reverse_proxy_options::request_headers` | `{}` |
+| `reverse_proxy_options::response_headers` | `{}` |
 | `reverse_proxy_options::max_response_bytes` | 8 MiB |
 | `reverse_proxy_options::timeout` | 30 秒 |
 | `reverse_proxy_options::idle_timeout` | 30 秒 |

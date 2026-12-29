@@ -28,6 +28,10 @@
 #include <utility>
 #include <vector>
 
+#ifndef _WIN32
+#include <sys/socket.h>
+#endif
+
 namespace
 {
 using namespace std::chrono_literals;
@@ -421,6 +425,127 @@ TEST_CASE("HTTP authorities distinguish DNS labels from numeric literals without
         CHECK_THROWS_AS((void)h::parse_authority(invalid), std::invalid_argument);
     }
     CHECK_THROWS_AS((void)h::parse_authority(std::string(64, 'a') + ".test"), std::invalid_argument);
+    for (const auto* invalid :
+         {"host/path:80",
+          "host?x:80",
+          "host#x:80",
+          "u@host:80",
+          "host:8x",
+          "host:",
+          "[::1]80",
+          "host\\path:80",
+          "host:80/",
+          "host\t:80"})
+    {
+        CAPTURE(invalid);
+        CHECK_THROWS_AS((void)h::parse_authority(invalid), std::invalid_argument);
+        CHECK_FALSE(h::http_url::valid_connect_authority(invalid));
+    }
+    const std::string embedded("local\0host:80", 13);
+    CHECK_THROWS_AS((void)h::parse_authority(embedded), std::invalid_argument);
+    const auto original = h::http_url::parse_url("https://ExAMPle.org.:8443/t");
+    CHECK(original.authority == "ExAMPle.org.:8443");
+    CHECK(original.host == "ExAMPle.org.");
+    CHECK(h::parse_authority(original.authority).name == "example.org");
+    CHECK_FALSE(h::http_url::valid_connect_authority("[::1]"));
+    CHECK(h::http_url::valid_connect_authority("[::1]:443"));
+}
+
+TEST_CASE("HTTP applications constructed with empty braces keep automatic OPTIONS disabled")
+{
+    h1::app small({});
+    h::app app({});
+    const auto verify = [](auto& target)
+    {
+        target.get("/", [] { return h::text("ok"); });
+        auto req = get("localhost");
+        req.method = "OPTIONS";
+        CHECK(pace::run(target.routes()(std::move(req))).status == 405);
+    };
+    verify(small);
+    verify(app.default_site());
+}
+
+TEST_CASE("HTTP applications and sites share the method registration shortcuts")
+{
+    const auto install = [](auto& target)
+    {
+        target.put("/item", [] { return h::text("put"); })
+            .patch("/item", [] { return h::text("patch"); })
+            .del("/item", [] { return h::text("del"); })
+            .head("/item", [] { return h::text("head"); })
+            .options("/item", [] { return h::text("options"); })
+            .any("/item", [] { return h::text("any"); });
+    };
+    const auto verify = [](const h::router& routes)
+    {
+        const auto invoke = [&](std::string method)
+        {
+            auto req = get("localhost", "/item");
+            req.method = std::move(method);
+            return pace::run(routes(std::move(req))).body;
+        };
+        CHECK(invoke("PUT") == "put");
+        CHECK(invoke("PATCH") == "patch");
+        CHECK(invoke("DELETE") == "del");
+        CHECK(invoke("HEAD") == "head");
+        CHECK(invoke("OPTIONS") == "options");
+        CHECK(invoke("OTHER") == "any");
+    };
+    h1::app small({.automatic_options = true});
+    h::app app({.automatic_options = true});
+    auto& site = app.site({"app.example"});
+    install(small);
+    install(app);
+    install(site);
+    verify(small.routes());
+    verify(app.default_site().routes());
+    verify(site.routes());
+    small.patch("/auto", [] { return h::text("ok"); });
+    auto req = get("localhost", "/auto");
+    req.method = "OPTIONS";
+    const auto reply = pace::run(small.routes()(std::move(req)));
+    CHECK(reply.status == 204);
+    CHECK(reply.header("Allow") == "PATCH, OPTIONS");
+}
+
+TEST_CASE("HTTP automatic OPTIONS and dynamic method changes are local to the selected site")
+{
+    for (const bool dynamic : {false, true})
+    {
+        h::app app({.dynamic = dynamic, .automatic_options = true});
+        app.get("/v/:id", [] { return h::text("default"); });
+        auto& inherited = app.site({"one.example"}).patch("/v/:id", [] { return h::text("one"); });
+        app.site({"two.example"}, {}).put("/v/:id", [] { return h::text("two"); });
+        auto live = inherited.routes();
+        app.listen({"127.0.0.1", 0});
+        with_server(
+            app,
+            [&](io_context&, std::span<const tcp::endpoint> bound) -> task<void>
+            {
+                h1::connection client(co_await tcp::connect(bound[0]));
+                const auto fetch = [&](std::string host)
+                {
+                    auto req = get(std::move(host), "/v/42?q");
+                    req.method = "OPTIONS";
+                    return client.request(std::move(req));
+                };
+                const auto first = co_await fetch("localhost");
+                require(first.status == 204 && first.body.empty(), "automatic OPTIONS body or status");
+                require(first.header("Allow") == "GET, HEAD, OPTIONS", "default site methods");
+                const auto second = co_await fetch("one.example");
+                require(second.status == 204 && second.header("Allow") == "PATCH, OPTIONS", "inherited options");
+                const auto third = co_await fetch("two.example");
+                require(third.status == 405 && third.header("Allow") == "PUT", "site override");
+                live.any("/v/{id}", [](const h::request& req) { return h::text(std::string(req.path_param("id"))); });
+                const auto edited = co_await fetch("one.example");
+                require(dynamic ? edited.body == "42" : edited.status == 204, "wrong route copy mode");
+                require((co_await fetch("localhost")).header("Allow") == "GET, HEAD, OPTIONS", "site leaked changes");
+                require(live.remove_any("/v/:id"), "remove site fallback");
+                require((co_await fetch("one.example")).status == 204, "automatic OPTIONS after removing any");
+            }
+        );
+    }
 }
 
 TEST_CASE("Dynamic router switches mounted handlers on the same HTTP/1 keep-alive connection")
@@ -521,6 +646,51 @@ TEST_CASE("http::app binds route parameters on persistent and multiplexed reques
 #endif
         }
     );
+}
+
+TEST_CASE("http::app rechecks a repeated authority against each running site's table")
+{
+    // Sequential runs use the same thread with different indices for the same Host.
+    for (bool alias : {false, true})
+    {
+        h::app app;
+        app.get("/", [] { return h::text("default"); });
+        if (alias)
+        {
+            app.site({"other.test"}).get("/", [] { return h::text("other"); });
+        }
+        app.site({"*.example.test"}).get("/", [] { return h::text("wildcard"); });
+        app.site({"a.example.test"}).get("/", [] { return h::text("specific"); });
+        app.listen({"127.0.0.1", 0});
+        with_server(
+            app,
+            [](io_context&, std::span<const tcp::endpoint> bound) -> task<void>
+            {
+                h1::connection client(co_await tcp::connect(bound.front()));
+                constexpr auto host = "A.Example.Test.:8080";
+                for (int i = 0; i < 3; ++i)
+                {
+                    const auto reply = co_await client.request(get(host));
+                    require(reply.body == "specific", "the current table chooses the exact site");
+                }
+                const auto long_port = "b.example.test:" + std::string(320, '0') + "80";
+                const auto alternate = co_await client.request(get(long_port));
+                require(alternate.body == "wildcard", "an uncached authority still selects a site");
+                const auto back = co_await client.request(get(host));
+                require(back.body == "specific", "the previous key must not retain another host's name");
+                const auto invalid = co_await client.request(get("A.Example.Test..:8080"));
+                require(invalid.status == 400, "a similar authority must still be validated");
+                const auto bad_port = co_await raw_exchange(
+                    bound.front(),
+                    "GET / HTTP/1.1\r\nHost: A.Example.Test.:8080x\r\nConnection: close\r\n\r\n"
+                );
+                require(bad_port.starts_with("HTTP/1.1 400"), "a matching prefix does not validate a malformed port");
+                h1::connection next(co_await tcp::connect(bound.front()));
+                const auto valid = co_await next.request(get(host));
+                require(valid.body == "specific", "a failed parse preserves the last valid name");
+            }
+        );
+    }
 }
 
 TEST_CASE("http::app serves HTTP/1.1 and h2c on a cleartext listener and selects sites by Host")
@@ -659,6 +829,242 @@ TEST_CASE("http::app hands an owned HTTP/1 CONNECT tunnel to a session that outl
             co_await client->shutdown_write();
             std::array<std::byte, 1> byte{};
             require(co_await client->read_some(byte) == 0, "session ended its side");
+        }
+    );
+}
+
+namespace
+{
+struct write_probe final : g::observer
+{
+    unsigned started = 0;
+    unsigned completed = 0;
+    g::request_report last;
+    std::size_t site_index = 0;
+
+    struct record final : g::request_observer
+    {
+        write_probe& owner;
+
+        explicit record(write_probe& probe)
+            : owner(probe)
+        {
+        }
+
+        void complete(const g::request_report& report) noexcept override
+        {
+            ++owner.completed;
+            owner.last = report;
+        }
+    };
+
+    std::unique_ptr<g::request_observer> start(std::size_t site, const h::request& incoming) override
+    {
+        site_index = site;
+        ++started;
+        if (incoming.target == "/skip")
+        {
+            return {};
+        }
+        if (incoming.target == "/broken-sink")
+        {
+            throw std::runtime_error("unavailable log sink");
+        }
+        return std::make_unique<record>(*this);
+    }
+
+    task<void> wait_for_completion(unsigned expected) const
+    {
+        // A loopback peer can finish reading before io_uring reports the server's write.
+        const auto limit = deadline::after(1s);
+        while (completed < expected && !limit.expired())
+        {
+            co_await this_context().sleep_for(1ms);
+        }
+        require(completed == expected, "exactly one report per observed request");
+    }
+
+    task<void> check(unsigned expected, unsigned status, std::uint64_t request_size, std::uint64_t response_size) const
+    {
+        co_await wait_for_completion(expected);
+        require(last.outcome.status == status && !last.outcome.aborted, "complete final response");
+        require(last.request_body_bytes == request_size, "request body count");
+        require(last.response_body_bytes == response_size, "response body count");
+        require(last.response_bytes && *last.response_bytes > response_size, "final response includes framing");
+        require(
+            last.started != decltype(last.started){} && last.started <= last.head_sent
+                && last.head_sent <= last.finished,
+            "ordered write times"
+        );
+    }
+};
+
+template <class Client>
+task<void> check_proxy_hooks(Client& client, unsigned& replies, const write_probe& probe)
+{
+    for (const auto upload : {false, true})
+    {
+        auto req = get("localhost", "/api/object?raw=%2F");
+        req.headers.append("X-Client", "drop");
+        if (upload)
+        {
+            req.method = "POST";
+            req.body = "upload";
+        }
+        const auto next = replies + 1;
+        const auto result = co_await client.request(std::move(req));
+        require(result.status == 200 && result.body == (upload ? "upload" : "object"), "forwarded body");
+        require(result.header("x-edge") == std::to_string(next) && replies == next, "one response edit");
+        require(!result.headers.contains("x-origin"), "origin field removed");
+        co_await probe.check(next, 200, upload ? 6 : 0, 6);
+    }
+}
+} // namespace
+
+TEST_CASE("Proxy field hooks run on every downstream protocol and streaming upload")
+{
+    run(
+        [](io_context& io) -> task<void>
+        {
+            tcp::listener origin(io, {"127.0.0.1", 0});
+            unsigned requests = 0;
+            unsigned replies = 0;
+            g::reverse_proxy_options options;
+            options.request_headers = [&](const h::request& req, h::header_map& fields)
+            {
+                require(req.target == "/api/object?raw=%2F" && req.header("X-Client") == "drop", "original request");
+                require(fields.remove("X-Client") == 1 && !fields.contains("content-length"), "filtered request");
+                fields.set("X-Upstream", "present");
+                ++requests;
+            };
+            options.response_headers = [&](unsigned status, h::header_map& fields)
+            {
+                require(status == 200 && fields.remove("X-Origin") == 1, "filtered origin response");
+                require(!fields.contains("Content-Length") && fields.contains("Content-Type"), "uniform head");
+                fields.set("X-Edge", std::to_string(++replies));
+            };
+            g::reverse_proxy proxy(
+                "/api",
+                {"http://127.0.0.1:" + std::to_string(origin.local_endpoint().port)},
+                options
+            );
+            h::app app;
+            const auto probe = std::make_shared<write_probe>();
+            app.observe_writes(probe);
+            app.get("/api/object", proxy.as_handler()).post("/api/object", proxy.as_handler());
+            app.listen({"127.0.0.1", 0});
+#ifdef PACE_HAS_TLS
+            const auto root = test::certificates();
+            app.certificate(root / "localhost.pem", root / "localhost-key.pem");
+            h::tls_listen_options secure;
+#ifdef PACE_HAS_HTTP3
+            secure.http3 = h::http3_listen_options{};
+#endif
+            app.listen_tls({"127.0.0.1", 0}, std::move(secure));
+#endif
+            auto backend = h::make_handler(
+                [](const h::request& req)
+                {
+                    require(req.target == "/object?raw=%2F" && req.header("x-upstream") == "present", "origin request");
+                    require(!req.headers.contains("x-client"), "client field removed");
+                    auto result = h::text(req.body.empty() ? "object" : req.body);
+                    result.headers.append("X-Origin", "omit");
+                    return result;
+                }
+            );
+            std::vector<tcp::endpoint> bound;
+            co_await with_task_group(
+                {.deadline = deadline::after(15s)},
+                [&](task_group& group) -> task<void>
+                {
+                    (void)group.spawn(h1::serve(origin, backend));
+                    (void)group.spawn(app.serve(
+                        {.on_listening = [&](std::span<const tcp::endpoint> endpoints)
+                         { bound.assign(endpoints.begin(), endpoints.end()); }}
+                    ));
+                    while (bound.empty())
+                    {
+                        co_await io.sleep_for(1ms);
+                    }
+                    h1::connection plain(co_await tcp::connect(bound[0]));
+                    co_await check_proxy_hooks(plain, replies, *probe);
+#ifdef PACE_HAS_HTTP2
+                    http2::connection h2c(co_await tcp::connect(bound[0]), "localhost");
+                    co_await check_proxy_hooks(h2c, replies, *probe);
+                    co_await h2c.close_gracefully();
+#endif
+#ifdef PACE_HAS_TLS
+                    h1::secure_connection one(
+                        co_await tls::connect(io, client_config({"http/1.1"}), bound[1], "localhost")
+                    );
+                    co_await check_proxy_hooks(one, replies, *probe);
+#ifdef PACE_HAS_HTTP2
+                    http2::connection two(
+                        co_await tls::connect(io, client_config({"h2"}), bound[1], "localhost"),
+                        "localhost"
+                    );
+                    co_await check_proxy_hooks(two, replies, *probe);
+                    co_await two.close_gracefully();
+#endif
+#ifdef PACE_HAS_HTTP3
+                    const auto& counts = probe->connections;
+                    require(counts.quic_active == 0 && counts.quic_accepted == 0, "TCP leaves QUIC counters at zero");
+                    auto connection = co_await quic::connect(
+                        io,
+                        client_config({"h3"}),
+                        udp::endpoint{"127.0.0.1", bound[1].port},
+                        "localhost"
+                    );
+                    http3::connection three(std::move(connection), "localhost");
+                    co_await check_proxy_hooks(three, replies, *probe);
+                    require(counts.quic_active == 1 && counts.quic_accepted == 1, "HTTP/3 reuses one connection");
+                    co_await three.close_gracefully();
+#endif
+#endif
+                    require(requests == replies, "one edit per upstream attempt");
+                    group.cancel();
+                }
+            );
+#ifdef PACE_HAS_HTTP3
+            require(probe->connections.quic_active == 0, "no active QUIC connections after shutdown");
+            require(probe->connections.quic_accepted == 1, "shutdown preserves the QUIC connection total");
+#endif
+        }
+    );
+}
+
+TEST_CASE("http::app keeps stateful HTTP/1 admission private to each connection")
+{
+    h::app app;
+    app.get("/", [] { return h::text("first"); });
+    app.listen(
+        {"127.0.0.1", 0},
+        {.http1 = {
+             .admit = [seen = false](const h1::request_head&) mutable
+             {
+                 if (seen)
+                 {
+                     return h1::admission::reject(h::text("again", 429));
+                 }
+                 seen = true;
+                 return h1::admission::accept();
+             }
+         }}
+    );
+    with_server(
+        app,
+        [](io_context&, std::span<const tcp::endpoint> bound) -> task<void>
+        {
+            h1::connection first(co_await tcp::connect(bound[0]));
+            h1::connection second(co_await tcp::connect(bound[0]));
+            for (auto* peer : {&first, &second})
+            {
+                require((co_await peer->request(get("a.example"))).body == "first", "shared admission state");
+            }
+            for (auto* peer : {&first, &second})
+            {
+                require((co_await peer->request(get("a.example"))).status == 429, "lost admission state");
+            }
         }
     );
 }
@@ -813,8 +1219,28 @@ struct gateway_probe final : g::observer
 #ifndef _WIN32
 TEST_CASE("HTTP/1 proxy decoration preserves early relay and observes the final write once")
 {
+    bool all_versions = false;
+    std::size_t window = 65536;
+    bool truncate = false;
+    SUBCASE("HTTP/1 decorator")
+    {
+    }
+    SUBCASE("all versions")
+    {
+        all_versions = true;
+        window = 262144;
+    }
+    SUBCASE("unaligned window")
+    {
+        window = 65539;
+    }
+    SUBCASE("truncated body")
+    {
+        window = 262144;
+        truncate = true;
+    }
     run(
-        [](io_context& io) -> task<void>
+        [all_versions, window, truncate](io_context& io) -> task<void>
         {
             tcp::listener origin(io, {"127.0.0.1", 0});
             auto probe = std::make_shared<gateway_probe>();
@@ -822,7 +1248,10 @@ TEST_CASE("HTTP/1 proxy decoration preserves early relay and observes the final 
             unsigned edits = 0;
             g::reverse_proxy_options options;
             options.relay_threshold = 131072;
-            options.http1_response_headers = [&](unsigned status, h::header_map& fields)
+            options.relay_window = window;
+            const std::size_t sent = truncate ? 524291 : 1048579;
+            auto& hook = all_versions ? options.response_headers : options.http1_response_headers;
+            hook = [&](unsigned status, h::header_map& fields)
             {
                 ++edits;
                 require(status == 200 && fields.get("x-origin") == "yes", "final origin head");
@@ -836,7 +1265,7 @@ TEST_CASE("HTTP/1 proxy decoration preserves early relay and observes the final 
                 options
             );
             h::app app;
-            app.observe(probe).listen({"127.0.0.1", 0});
+            (all_versions ? app.observe_writes(probe) : app.observe(probe)).listen({"127.0.0.1", 0});
             app.site({"api.example"}).get("/api/item", proxy.as_handler());
             auto backend = [&]() -> task<void>
             {
@@ -851,14 +1280,14 @@ TEST_CASE("HTTP/1 proxy decoration preserves early relay and observes the final 
                 }
                 co_await write(
                     socket,
-                    "HTTP/1.1 103 Early Hints\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 131072\r\n"
+                    "HTTP/1.1 103 Early Hints\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 1048579\r\n"
                     "X-Origin: yes\r\nX-Private: omit\r\nConnection: X-Private\r\n\r\nabc"
                 );
                 while (!release)
                 {
                     co_await io.sleep_for(1ms);
                 }
-                co_await write(socket, std::string(131072 - 3, 'x'));
+                co_await write(socket, std::string(sent - 3, 'x'));
             };
             std::vector<tcp::endpoint> bound;
             co_await with_task_group(
@@ -890,13 +1319,13 @@ TEST_CASE("HTTP/1 proxy decoration preserves early relay and observes the final 
                     const auto pos = wire.find("HTTP/1.1 200 ");
                     require(release && wire.starts_with("HTTP/1.1 103 ") && pos != wire.npos, "early relay");
                     require(wire.find("X-Edge: yes") != wire.npos && wire.find("X-Origin") == wire.npos, "edits");
-                    require(wire.substr(wire.find("\r\n\r\n", pos) + 4) == "abc" + std::string(131069, 'x'), "body");
+                    require(wire.substr(wire.find("\r\n\r\n", pos) + 4) == "abc" + std::string(sent - 3, 'x'), "body");
                     require(probe->finished == 1 && probe->transfer && probe->transfer->relayed, "one completion");
                     require(
-                        probe->transfer->bytes_sent == wire.size() - pos && probe->transfer->body_bytes_sent == 131072,
+                        probe->transfer->bytes_sent == wire.size() - pos && probe->transfer->body_bytes_sent == sent,
                         "only the final response counts"
                     );
-                    require(probe->last.status == 200 && !probe->last.aborted, "complete transfer");
+                    require(probe->last.status == 200 && probe->last.aborted == truncate, "transfer outcome");
                     app.stop();
                     co_await std::move(server);
                 }
@@ -907,15 +1336,24 @@ TEST_CASE("HTTP/1 proxy decoration preserves early relay and observes the final 
 
 TEST_CASE("HTTP/1 rejects invalid proxy edits before commitment")
 {
+    bool all_versions = false;
+    SUBCASE("HTTP/1 decorator")
+    {
+    }
+    SUBCASE("all versions")
+    {
+        all_versions = true;
+    }
     run(
-        [](io_context&) -> task<void>
+        [all_versions](io_context&) -> task<void>
         {
             auto origin = tcp::listen({"127.0.0.1", 0});
             auto gateway = tcp::listen({"127.0.0.1", 0});
             g::reverse_proxy_options options;
             options.relay_threshold = 1;
             h::header_field edit;
-            options.http1_response_headers = [&](unsigned, h::header_map& fields)
+            auto& hook = all_versions ? options.response_headers : options.http1_response_headers;
+            hook = [&](unsigned, h::header_map& fields)
             {
                 if (edit.name.empty())
                 {
@@ -1178,6 +1616,8 @@ TEST_CASE("http::app mounts static files and proxies through a site")
             h::router upstream;
             upstream.get("/x", [](h::request incoming) { return h::text("upstream " + incoming.target); });
             h::app app;
+            auto probe = std::make_shared<write_probe>();
+            app.observe_writes(probe);
             app.site({"files.example"}).mount("/static", directory);
             app.site({"api.example"}).proxy("/api", "http://127.0.0.1:" + std::to_string(origin.local_endpoint().port));
             app.listen({"127.0.0.1", 0});
@@ -1197,6 +1637,7 @@ TEST_CASE("http::app mounts static files and proxies through a site")
                     h1::connection client(co_await tcp::connect(bound[0]));
                     auto reply = co_await client.request(get("files.example", "/static/hello.txt"));
                     require(reply.status == 200 && reply.body == "hello from disk", "static mount on a site");
+                    co_await probe->check(1, 200, 0, reply.body.size());
                     reply = co_await client.request(get("api.example", "/api/x"));
                     require(reply.status == 200 && reply.body == "upstream /x", "reverse proxy on a site");
                     reply = co_await client.request(get("files.example", "/api/x"));
@@ -1389,6 +1830,82 @@ TEST_CASE("http::app::run stops gracefully on SIGTERM")
     server.join();
 }
 
+TEST_CASE("http::app::run initializes each worker before it serves and propagates startup failures")
+{
+#ifdef _WIN32
+    constexpr std::size_t workers = 1;
+#else
+    constexpr std::size_t workers = 3;
+#endif
+    h::app app;
+    std::mutex mutex;
+    std::set<std::thread::id> initialized;
+    std::set<std::size_t> indices;
+    app.get(
+        "/",
+        [&]
+        {
+            const std::scoped_lock lock(mutex);
+            return h::text(initialized.contains(std::this_thread::get_id()) ? "ready" : "missing");
+        }
+    );
+    app.listen({"127.0.0.1", 0});
+
+    bool listening = false;
+    bool propagated = false;
+    try
+    {
+        app.run(
+            {.workers = workers,
+             .on_listening = [&](std::span<const tcp::endpoint>) { listening = true; },
+             .on_worker_start =
+                 [&](std::size_t index)
+             {
+                 if (index == workers - 1)
+                 {
+                     if (!listening || !io_context::current())
+                     {
+                         throw std::logic_error("worker started outside its context or before binding");
+                     }
+                     throw std::system_error(std::make_error_code(std::errc::operation_canceled));
+                 }
+             }}
+        );
+    }
+    catch (const std::system_error& error)
+    {
+        propagated = error.code() == std::errc::operation_canceled;
+    }
+    require(propagated, "a canceled worker initializer must fail run()");
+    running_app server(
+        app,
+        {.workers = workers,
+         .on_worker_start = [&](std::size_t index)
+         {
+             const std::scoped_lock lock(mutex);
+             if (!io_context::current() || index >= workers || !indices.insert(index).second
+                 || !initialized.insert(std::this_thread::get_id()).second)
+             {
+                 throw std::logic_error("unexpected worker initialization");
+             }
+         }}
+    );
+    pace::run(
+        [&](io_context&) -> task<void>
+        {
+            for (int i = 0; i < 12; ++i)
+            {
+                h1::connection client(co_await tcp::connect(server.endpoints().front()));
+                const auto response = co_await client.request(get("x"));
+                require(response.body == "ready", "a handler ran before its worker was initialized");
+            }
+        }
+    );
+    app.stop();
+    server.join();
+    require(indices.size() == workers && initialized.size() == workers, "every worker initialized once");
+}
+
 TEST_CASE("http::app::run serves on several workers and stop() ends it")
 {
     h::app app;
@@ -1432,6 +1949,100 @@ TEST_CASE("http::app::run serves on several workers and stop() ends it")
 }
 
 #ifndef _WIN32
+TEST_CASE("http::app distinguishes a new protocol preface from pipelined HTTP/1 when migration is enabled")
+{
+    h::app app;
+    app.get("/first", [] { return h::text("first response"); });
+    app.get("/next", [] { return h::text("next response"); });
+    app.listen({"127.0.0.1", 0}, {.rebalance_http1 = true});
+    running_app server(app, {.workers = 2});
+    const auto endpoint = server.endpoints().front();
+    pace::run(
+        [&](io_context&) -> task<void>
+        {
+            const auto response = co_await raw_exchange(
+                endpoint,
+                "GET /first HTTP/1.1\r\nHost: example.test\r\n\r\n"
+                "GET /next HTTP/1.1\r\nHost: example.test\r\nConnection: close\r\n\r\n"
+            );
+            const auto first = response.find("first response");
+            const auto next = response.find("next response");
+            require(first < next && next != std::string::npos, "pipelined requests retain their read-ahead and order");
+#ifdef PACE_HAS_HTTP2
+            http2::connection h2c(co_await tcp::connect(endpoint), "example.test");
+            const auto reply = co_await h2c.request({.method = "GET", .target = "/next"});
+            require(reply.body == "next response" && reply.version == "HTTP/2", "h2c stays on its original protocol");
+            co_await h2c.close_gracefully();
+#endif
+        }
+    );
+    app.stop();
+    server.join();
+}
+
+TEST_CASE("http::app can spread active keep-alive connections without resetting their request or listener limits")
+{
+    h::app app;
+    std::mutex mutex;
+    std::map<std::thread::id, std::size_t> ids;
+    app.get(
+        "/",
+        [&]
+        {
+            const std::scoped_lock lock(mutex);
+            return h::text(std::to_string(ids.try_emplace(std::this_thread::get_id(), ids.size()).first->second));
+        }
+    );
+    constexpr unsigned requests = 56;
+    auto probe = std::make_shared<g::observer>();
+    h::listen_options options;
+    options.max_connections = 16;
+    options.http1.bounds.max_requests_per_connection = requests;
+    options.rebalance_http1 = true;
+    app.observe(probe).listen({"127.0.0.1", 0}, options);
+    running_app server(app, {.workers = 2});
+    const auto endpoint = server.endpoints().front();
+    pace::run(
+        [&](io_context& io) -> task<void>
+        {
+            std::array<std::vector<std::unique_ptr<h1::connection>>, 2> held;
+            for (unsigned i = 0; i != 16; ++i)
+            {
+                auto client = std::make_unique<h1::connection>(co_await tcp::connect(endpoint));
+                const auto result = co_await client->request(get("x"));
+                held.at(std::stoul(result.body)).push_back(std::move(client));
+            }
+            require(held[0].size() == 8 && held[1].size() == 8, "initial distribution");
+            bool moved = false;
+            for (unsigned i = 1; i < requests; ++i)
+            {
+                for (auto& peer : held[0])
+                {
+                    const auto result = co_await peer->request(get("x"));
+                    require(result.status == 200 && (result.body == "0" || result.body == "1"), "lost response");
+                    moved = moved || result.body == "1";
+                    require(result.close == (i + 1 == requests), "migration changed the connection request budget");
+                }
+                if (i + 1 < requests)
+                {
+                    require(probe->connections.active == 16, "migration lost a listener reservation");
+                    co_await io.sleep_for(10ms);
+                }
+            }
+            require(moved, "idle worker never helped with the hot connections");
+            for (auto& peer : held[1])
+            {
+                require((co_await peer->request(get("x"))).body == "1", "unrelated idle connection changed owner");
+            }
+            app.stop();
+            server.join();
+        }
+    );
+    CHECK(probe->connections.active == 0);
+    CHECK(probe->connections.accepted == 16);
+    CHECK(probe->connections.rejected == 0);
+}
+
 TEST_CASE("http::app balances persistent TCP connections and refills the idle worker")
 {
     h::app app;
@@ -1646,6 +2257,117 @@ TEST_CASE("http::app rejects misconfiguration before binding")
 }
 
 #ifdef PACE_HAS_TLS
+TEST_CASE("shared static files preserve an in-flight response across replacement on TLS listeners")
+{
+    const auto directory = scratch_directory("shared-static");
+    const auto path = directory / "data.bin";
+    const auto next = directory / "next.bin";
+    const std::string original(512 * 1024 + 7, 'a');
+    std::string replacement(original.size(), 'b');
+    replacement.replace(32765, 7, "updated");
+
+    // A TTL cache gives a deterministic hit even on a newly created file. The second
+    // mount revalidates on every request and is never explicitly invalidated.
+    g::static_files_options options;
+    options.cache = {.max_bytes = std::size_t{2} * 1024 * 1024, .shards = 1};
+    options.share_cached_body = true;
+    g::static_files files("/cached", directory, options);
+    h::app app;
+    app.get("/cached/data.bin", files);
+    options.revalidate = true;
+    app.mount("/live", directory, options);
+    const auto root = test::certificates();
+    app.certificate(root / "localhost.pem", root / "localhost-key.pem");
+    h::tls_listen_options listener;
+#ifdef PACE_HAS_HTTP3
+    listener.http3 = h::http3_listen_options{};
+#endif
+    app.listen_tls({"127.0.0.1", 0}, std::move(listener));
+    with_server(
+        app,
+        [&](io_context& io, std::span<const tcp::endpoint> bound) -> task<void>
+        {
+            const auto exercise = [&](auto& client) -> task<void>
+            {
+                files.clear_cache();
+                std::ofstream(path, std::ios::binary) << original;
+                std::ofstream(next, std::ios::binary) << replacement;
+                std::filesystem::last_write_time(next, std::filesystem::last_write_time(path));
+                const auto cached = [] { return get("localhost", "/cached/data.bin"); };
+                const auto live = [] { return get("localhost", "/live/data.bin"); };
+                const auto initial = co_await client.request(live());
+                require(initial.body == original, "live mount before replacement");
+                auto head = cached();
+                head.method = "HEAD";
+                const auto metadata = co_await client.request(std::move(head));
+                const auto tag = header(metadata, "ETag");
+                require(metadata.status == 200 && metadata.body.empty() && !tag.empty(), "static HEAD metadata");
+                require(metadata.representation_length == original.size(), "HEAD representation length");
+
+                const auto hits = files.cache_statistics().hits;
+                h::request_stream stream;
+                std::string received;
+                stream.receive = [&](const h::response& response, h::body_reader& reader) -> task<void>
+                {
+                    require(response.status == 200 && header(response, "ETag") == tag, "GET after HEAD");
+                    require(files.cache_statistics().hits == hits + 1, "GET used cached content");
+                    // Replace the file and evict the cache before draining the old response.
+                    std::filesystem::rename(next, path);
+                    files.clear_cache();
+                    require(files.cache_statistics().entries == 0, "empty cache with an active reader");
+                    for (auto chunk = co_await reader.read(); !chunk.empty(); chunk = co_await reader.read())
+                    {
+                        received += chunk;
+                    }
+                };
+                (void)co_await client.request(cached(), std::move(stream));
+                require(received == original, "eviction changed an in-flight response");
+
+                auto conditional = live();
+                conditional.headers.push_back({"If-None-Match", tag});
+                const auto fresh = co_await client.request(std::move(conditional));
+                const auto updated = header(fresh, "ETag");
+                require(fresh.status == 200 && fresh.body == replacement, "same-size replacement");
+                require(!updated.empty() && updated != tag, "replacement ETag");
+                const auto reloaded = co_await client.request(cached());
+                require(reloaded.body == replacement, "fresh GET after eviction");
+                auto range = cached();
+                range.headers.push_back({"Range", "bytes=32765-32771"});
+                const auto slice = co_await client.request(std::move(range));
+                require(slice.status == 206 && slice.body == "updated", "range after replacement");
+                require(
+                    header(slice, "Content-Range") == "bytes 32765-32771/" + std::to_string(replacement.size()),
+                    "range length"
+                );
+                std::filesystem::remove(path);
+                const auto missing = co_await client.request(live());
+                require(missing.status == 404, "deletion on a persistent connection");
+            };
+
+            h1::secure_connection one(co_await tls::connect(io, client_config({"http/1.1"}), bound[0], "localhost"));
+            co_await exercise(one);
+            one.close();
+#ifdef PACE_HAS_HTTP2
+            http2::connection two(co_await tls::connect(io, client_config({"h2"}), bound[0], "localhost"), "localhost");
+            co_await exercise(two);
+            co_await two.close_gracefully();
+#endif
+#ifdef PACE_HAS_HTTP3
+            auto transport = co_await quic::connect(
+                io,
+                client_config({"h3"}),
+                udp::endpoint{"127.0.0.1", bound[0].port},
+                "localhost"
+            );
+            http3::connection three(std::move(transport), "localhost");
+            co_await exercise(three);
+            co_await three.close_gracefully();
+#endif
+        }
+    );
+    std::filesystem::remove_all(directory);
+}
+
 TEST_CASE("http::app selects certificates by SNI, negotiates ALPN and answers 421 to a misdirected Host")
 {
     const auto root = test::certificates();
@@ -1680,6 +2402,11 @@ TEST_CASE("http::app selects certificates by SNI, negotiates ALPN and answers 42
                 h1::secure_connection client(co_await tls::connect(io, client_config({"http/1.1"}), bound[0], sni));
                 co_return (co_await client.request(get(std::move(host)))).status;
             };
+            const auto mixed = std::string("A.Example.:443");
+            const auto served = co_await a.request(get(mixed));
+            require(served.body == "a", "a mixed-case authority selects the same site");
+            const auto rejected = co_await misdirected("b.example", mixed);
+            require(rejected == 421, "a repeated authority must still match the current certificate");
             require(co_await misdirected("a.example", "b.example") == 421, "a's certificate does not cover b");
             require(co_await misdirected("a.example", "unknown.example") == 421, "nor the default site");
             require(co_await misdirected("127.0.0.1", "a.example") == 421, "the default certificate does not cover a");
@@ -2008,6 +2735,22 @@ TEST_CASE("http::app serves one WebSocket route over the HTTP/1.1 Upgrade and ex
                 co_await socket.send_text(text);
                 const auto reply = co_await socket.receive();
                 require(reply && std::get<std::string>(reply->payload) == text, "echo over " + text);
+                // Exercise the same batch API on raw TCP, TLS and multiplexed CONNECT.
+                const std::array<ws::message, 2> batch{
+                    {{std::string("batch")}, {std::vector<std::byte>(12289, std::byte{0x91})}}
+                };
+                co_await socket.send_batch(batch);
+                std::array<ws::message, 2> responses;
+                for (std::size_t received = 0; received < responses.size();)
+                {
+                    const auto count = co_await socket.receive_batch(std::span(responses).subspan(received));
+                    require(count != 0, "batch closed early over " + text);
+                    received += count;
+                }
+                require(
+                    responses[0].payload == batch[0].payload && responses[1].payload == batch[1].payload,
+                    "batch echo over " + text
+                );
                 require(co_await socket.close_gracefully(1000, {}, 1s), "closing handshake over " + text);
             };
             auto classic = co_await ws::connect(bound[0], "localhost", "/chat", {"chat"});
@@ -2201,5 +2944,322 @@ TEST_CASE("http::app WebSocket sessions honour a handler's deadline and end when
 #endif
         }
     );
+}
+#endif
+
+TEST_CASE("HTTP app handler error callbacks respect listener overrides and can be removed")
+{
+    h::app app;
+    int calls = 0;
+    app.on_error(
+        [&](const h::handler_failure& failure)
+        {
+            ++calls;
+            return h::text(std::string(failure.target), 502);
+        }
+    );
+    app.get("/fail", []() -> h::response { throw std::runtime_error("private"); });
+    app.listen({"127.0.0.1", 0});
+    h::listen_options options;
+    options.http1.on_error = [](const h::handler_failure&) { return h::text("override", 503); };
+    app.listen({"127.0.0.1", 0}, options);
+    auto exercise = [&](unsigned expected)
+    {
+        with_server(
+            app,
+            [&](io_context&, std::span<const tcp::endpoint> bound) -> task<void>
+            {
+                h1::connection first(co_await tcp::connect(bound[0]));
+                const auto response = co_await first.request(get("localhost", "/fail"));
+                require(response.status == expected, "application error status");
+                require(
+                    response.body == (expected == 502 ? "/fail" : "Internal Server Error\n"),
+                    "application error body"
+                );
+                h1::connection second(co_await tcp::connect(bound[1]));
+                const auto other = co_await second.request(get("localhost", "/fail"));
+                require(other.status == 503 && other.body == "override", "listener-specific error response");
+            }
+        );
+    };
+    exercise(502);
+    app.on_error({});
+    exercise(500);
+    CHECK(calls == 1);
+}
+
+TEST_CASE("Write observation counts the final response, keeps saved requests independent and ignores skipped records")
+{
+    const auto probe = std::make_shared<write_probe>();
+    h::app app;
+    app.observe_writes(probe).listen({"127.0.0.1", 0});
+    app.get("/skip", [] { return h::text("skip"); });
+    app.get("/broken-sink", [] { return h::text("logged or not"); });
+    std::optional<h::request> saved;
+    auto& site = app.site({"example.org"});
+    site.post(
+        "/copy",
+        [&](h::request incoming)
+        {
+            saved.emplace(std::move(incoming));
+            return h::text(saved->body);
+        }
+    );
+    site.route("HEAD", "/head", [] { return h::text("never written"); });
+    site.get("/cache", [] { return h::text("also suppressed", 304); });
+    site.get("/throw", []() -> h::response { throw std::runtime_error("handler failed"); });
+    site.get(
+        "/chunked",
+        []
+        {
+            auto reply = h::text("payload");
+            reply.chunked = true;
+            reply.trailers.append("x-trailer", "ok");
+            return reply;
+        }
+    );
+    site.post(
+        "/stream",
+        [](h::request, h::body_reader& input, h::body_writer& output) -> task<void>
+        {
+            co_await output.inform({.status = 103});
+            co_await output.start({});
+            for (;;)
+            {
+                const auto part = co_await input.read();
+                if (part.empty())
+                {
+                    break;
+                }
+                co_await output.write(part);
+            }
+        }
+    );
+    with_server(
+        app,
+        [&](io_context&, std::span<const tcp::endpoint> bound) -> task<void>
+        {
+            h1::connection client(co_await tcp::connect(bound[0]));
+            require((co_await client.request(get("localhost", "/skip"))).body == "skip", "skip record");
+            require(
+                (co_await client.request(get("localhost", "/broken-sink"))).status == 200,
+                "observer failure isolated"
+            );
+            require(probe->completed == 0, "skipped and failed observers received no reports");
+            auto upload = get("example.org", "/copy");
+            upload.method = "POST";
+            upload.body = "save";
+            require((co_await client.request(std::move(upload))).body == "save", "saved body");
+            co_await probe->check(1, 200, 4, 4);
+            require(probe->site_index == 1, "report used the selected site");
+            require(saved && saved->body == "save", "saved request outlived the exchange");
+            auto head = get("example.org", "/head");
+            head.method = "HEAD";
+            require((co_await client.request(std::move(head))).body.empty(), "HEAD");
+            co_await probe->check(2, 200, 0, 0);
+            require((co_await client.request(get("example.org", "/cache"))).status == 304, "304");
+            co_await probe->check(3, 304, 0, 0);
+            const auto wire = co_await raw_exchange(
+                bound[0],
+                "GET /chunked HTTP/1.1\r\nHost: example.org\r\nConnection: close\r\n\r\n"
+            );
+            co_await probe->check(4, 200, 0, 7);
+            require(probe->last.response_bytes == wire.size(), "chunk framing and trailers counted");
+            const auto stream = co_await raw_exchange(
+                bound[0],
+                "POST /stream HTTP/1.1\r\nHost: example.org\r\nConnection: close\r\nTransfer-Encoding: "
+                "chunked\r\n\r\n3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n"
+            );
+            co_await probe->check(5, 200, 5, 5);
+            require(stream.starts_with("HTTP/1.1 103"), "informational response before final head");
+            const auto pos = stream.find("HTTP/1.1 200");
+            require(pos != std::string::npos, "final head");
+            require(probe->last.response_bytes == stream.size() - pos, "informational bytes excluded");
+            require((co_await client.request(get("example.org", "/throw"))).status == 500, "observed handler failure");
+            co_await probe->check(6, 500, 0, std::string_view("Internal Server Error\n").size());
+        }
+    );
+    saved.reset();
+    CHECK(probe->completed == 6);
+    CHECK(probe->started == 8);
+}
+
+TEST_CASE("Write observation counts short owned and shared HTTP/1 binary responses")
+{
+    for (const std::size_t size : {0U, 17U, 128U, 129U})
+    {
+        CAPTURE(size);
+        h::response owned{
+            .body = std::string(size, '\xff'),
+            .content_type = "application/octet-stream",
+            .headers = {{"Date", "Sun, 06 Nov 1994 08:49:37 GMT"}, {"Set-Cookie", "a=1"}, {"Set-Cookie", "b=2"}}
+        };
+        if (size)
+        {
+            owned.body[size / 2] = '\0';
+        }
+        auto shared = owned;
+        shared.shared_body = std::make_shared<const std::string>(std::exchange(shared.body, {}));
+        const auto probe = std::make_shared<write_probe>();
+        h::app app;
+        app.observe_writes(probe).listen({"127.0.0.1", 0});
+        app.get("/owned", [&] { return owned; });
+        app.get("/shared", [&] { return shared; });
+        with_server(
+            app,
+            [&](io_context&, std::span<const tcp::endpoint> bound) -> task<void>
+            {
+                unsigned completed = 0;
+                for (const auto* path : {"/owned", "/shared"})
+                {
+                    const auto wire = co_await raw_exchange(
+                        bound.front(),
+                        std::string("GET ") + path + " HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+                    );
+                    co_await probe->check(++completed, 200, 0, size);
+                    require(probe->last.response_bytes == wire.size(), "complete HTTP/1 response byte count");
+                    const auto end = wire.find("\r\n\r\n");
+                    require(end != std::string::npos && wire.substr(end + 4) == owned.body, "binary body changed");
+                    const auto head = std::string_view(wire).substr(0, end + 2);
+                    require(
+                        head.find("\r\nContent-Length: " + std::to_string(size) + "\r\n") != std::string_view::npos,
+                        "incorrect binary content length"
+                    );
+                    require(
+                        head.find("\r\nSet-Cookie: a=1\r\nSet-Cookie: b=2\r\n") != std::string_view::npos,
+                        "repeated fields lost or reordered"
+                    );
+                }
+            }
+        );
+        CHECK(*shared.shared_body == owned.body);
+        CHECK(probe->completed == 2);
+    }
+}
+
+TEST_CASE("Write observation reports a client leaving during a large buffered response exactly once")
+{
+    h::app app;
+    const auto probe = std::make_shared<write_probe>();
+    app.observe_writes(probe).listen({"127.0.0.1", 0});
+    constexpr auto size = std::size_t{16} * 1024 * 1024;
+    app.get("/", [] { return h::text(std::string(size, 'x')); });
+    with_server(
+        app,
+        [&](io_context& io, std::span<const tcp::endpoint> bound) -> task<void>
+        {
+            tcp::stream client(io, address_family::ipv4);
+            const int window = 32768;
+            require(
+                ::setsockopt(
+                    client.native_handle(),
+                    SOL_SOCKET,
+                    SO_RCVBUF,
+                    reinterpret_cast<const char*>(&window),
+                    sizeof(window)
+                ) == 0,
+                "bound the receive window before the handshake"
+            );
+            co_await client.connect(bound[0]);
+            co_await write(client, "GET / HTTP/1.1\r\nHost: example.org\r\n\r\n");
+            std::array<std::byte, 1024> bytes{};
+            co_await client.read_exact(bytes);
+            require(as_string_view(bytes).find("\r\n\r\nx") != std::string_view::npos, "body write started");
+            require(probe->started == 1 && !probe->completed, "a blocked response has no completion");
+            client.close();
+            co_await probe->wait_for_completion(1);
+        }
+    );
+    CHECK(probe->completed == 1);
+    CHECK(probe->last.outcome.aborted);
+    CHECK(probe->last.outcome.status == 200);
+    CHECK(probe->last.request_body_bytes == 0);
+#ifndef _WIN32
+    REQUIRE(probe->last.response_body_bytes.has_value());
+    CHECK(*probe->last.response_body_bytes < size);
+    CHECK(*probe->last.response_body_bytes > 0);
+#endif
+}
+
+#if defined(PACE_HAS_HTTP2) || defined(PACE_HAS_HTTP3)
+TEST_CASE("A failure after a multiplexed response head reports once and aborts only that stream")
+{
+    const auto probe = std::make_shared<write_probe>();
+    h::app app;
+    unsigned failures = 0;
+    bool correct = true;
+    app.observe_writes(probe).on_error(
+        [&](const h::handler_failure& failure)
+        {
+            ++failures;
+            correct = correct && failure.target == "/interrupt" && failure.response_started;
+            return h::text("must not reach the client", 503);
+        }
+    );
+    app.get(
+        "/interrupt",
+        [](h::request, h::body_reader&, h::body_writer& out) -> task<void>
+        {
+            co_await out.start({}, std::size_t{512} * 1024);
+            const std::string data(std::size_t{256} * 1024, 'x');
+            co_await out.write(data);
+            throw std::runtime_error("application failed after data");
+        }
+    );
+    app.get("/ok", [] { return h::text("after"); });
+    app.get("/empty", [] { return h::text("", 204); });
+    app.listen({"127.0.0.1", 0});
+#ifdef PACE_HAS_HTTP3
+    const auto root = test::certificates();
+    app.certificate(root / "localhost.pem", root / "localhost-key.pem");
+    app.listen_tls({"127.0.0.1", 0}, {.http3 = h::http3_listen_options{}});
+#endif
+    with_server(
+        app,
+        [&]([[maybe_unused]] io_context& io, std::span<const tcp::endpoint> bound) -> task<void>
+        {
+            const auto exercise = [&](auto& client) -> task<void>
+            {
+                const auto before = probe->completed;
+                const auto errors = failures;
+                bool reset = false;
+                try
+                {
+                    (void)co_await client.request(get("localhost", "/interrupt"));
+                }
+                catch (const h::protocol_error&)
+                {
+                    reset = true;
+                }
+                require(reset, "a replacement followed the first response");
+                co_await probe->wait_for_completion(before + 1);
+                require(errors + 1 == failures && correct, "callback saw an uncommitted or repeated error");
+                require(probe->last.outcome.aborted && probe->last.outcome.status == 200, "abandoned write");
+                require(probe->last.response_body_bytes.value_or(0) > 0, "queued DATA missing");
+                const auto sibling = co_await client.request(get("localhost", "/ok"));
+                require(sibling.body == "after", "sibling did not survive");
+                co_await probe->check(before + 2, 200, 0, 5);
+                const auto empty = co_await client.request(get("localhost", "/empty"));
+                require(empty.status == 204, "bodyless response");
+                co_await probe->check(before + 3, 204, 0, 0);
+                co_await client.close_gracefully();
+            };
+#ifdef PACE_HAS_HTTP2
+            http2::connection two(co_await tcp::connect(bound[0]), "localhost");
+            co_await exercise(two);
+#endif
+#ifdef PACE_HAS_HTTP3
+            auto transport = co_await quic::connect(
+                io,
+                client_config({"h3"}),
+                udp::endpoint{"127.0.0.1", bound[1].port},
+                "localhost"
+            );
+            http3::connection three(std::move(transport), "localhost");
+            co_await exercise(three);
+#endif
+        }
+    );
+    CHECK(probe->started == probe->completed);
 }
 #endif
