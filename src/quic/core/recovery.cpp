@@ -312,7 +312,11 @@ void connection_state::enqueue_datagram(item frame)
     // A sustained burst joins the tail, without scanning the whole queue.
     const auto prefix = stream_buffer::ready_limit + queued_datagrams;
     if (queued_datagrams < 2 && pending.size() > prefix && pending[prefix]->scheduled
-        && (!queued_datagrams || std::ranges::any_of(std::views::take(pending, prefix), &transmission::unreliable)))
+        && (!queued_datagrams
+            || std::ranges::any_of(
+                std::views::take(pending, static_cast<std::ptrdiff_t>(prefix)),
+                &transmission::unreliable
+            )))
     {
         pending.insert(pending.begin() + static_cast<std::ptrdiff_t>(prefix), std::move(frame));
     }
