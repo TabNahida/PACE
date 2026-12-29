@@ -69,6 +69,8 @@ See [upgrading from 1.4](docs/migration/1.4-to-1.5.md) · [简体中文迁移指
   on transports that support it.
 - Combine consecutive unsent QUIC `MAX_STREAMS` updates for the same direction, including when
   the advertised limit grows to a wider encoding. Keep retransmissions intact.
+- Allocate the QUIC packet's frame list once for the live frames that fit. Completed frames
+  and frames abandoned by reset still leave the send queue in order.
 - Make QUIC DATAGRAM queue limits configurable. Add a receive overflow policy, queue statistics and a receive overload
   that fills a caller-provided buffer. Use `stream::stop_sending` to stop receiving on a stream while
   keeping its send direction available.

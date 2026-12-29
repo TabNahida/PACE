@@ -1454,7 +1454,7 @@ std::pair<item, std::size_t> connection_state::bundle(const packet_space& s, std
     const auto& first = s.pending.front();
     std::size_t size = first->data.size();
     std::size_t count = 1;
-    std::vector<item> parts;
+    std::size_t ready = 1;
     for (; count < s.pending.size(); ++count)
     {
         const auto& next = s.pending[count];
@@ -1467,18 +1467,23 @@ std::pair<item, std::size_t> connection_state::bundle(const packet_space& s, std
             break;
         }
         size += next->data.size();
-        if (parts.empty())
-        {
-            parts.push_back(first);
-        }
-        parts.push_back(next);
+        ++ready;
     }
-    if (parts.empty())
+    if (ready == 1)
     {
         return {first, 1};
     }
+    // Skipped slots are still retired in wire order. Size the ownership
+    // list for the live frames only, including across abandoned streams.
     auto combined = std::allocate_shared<transmission>(send_allocator<transmission>{});
-    combined->parts = std::move(parts);
+    combined->parts.reserve(ready);
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        if (!s.pending[i]->done)
+        {
+            combined->parts.push_back(s.pending[i]);
+        }
+    }
     return {std::move(combined), count};
 }
 

@@ -2947,6 +2947,47 @@ TEST_CASE("failed PTO admissions do not retire a multipath QUIC route")
     CHECK_FALSE(c.usable(1));
 }
 
+TEST_CASE("QUIC packet bundles count skipped queue slots but only own live reliable frames")
+{
+    using namespace quic::detail;
+    pace::io_context io;
+    paced_test_connection test(io);
+    auto& c = *test.state;
+    auto& packets = c.space(kind::application);
+    const auto first = test.pending(kind::application, 8);
+    test.pending(kind::application, 6)->done = true;
+    auto reset = std::make_shared<stream_buffer>();
+    reset->send_reset = true;
+    const auto abandoned = test.pending(kind::application, 5);
+    abandoned->stream = reset;
+    abandoned->bytes = 1;
+    c.abandon_floor = 1;
+    const auto second = test.pending(kind::application, 10);
+    const auto third = test.pending(kind::application, 12);
+    test.pending(kind::application, 8)->done = true;
+    test.pending(kind::application, 3)->unreliable = true;
+    test.pending(kind::application, 1);
+
+    const auto [single, one] = c.bundle(packets, 17);
+    CHECK(abandoned->done);
+    CHECK(single == first);
+    CHECK(one == 1);
+    const auto [pair, four] = c.bundle(packets, 18);
+    CHECK(four == 4);
+    REQUIRE(pair->parts.size() == 2);
+    CHECK(pair->parts[0] == first);
+    CHECK(pair->parts[1] == second);
+    CHECK(pair->frame_size() == 18);
+    const auto [all, six] = c.bundle(packets, 1200);
+    CHECK(six == 6);
+    REQUIRE(all->parts.size() == 3);
+    CHECK(all->parts[0] == first);
+    CHECK(all->parts[1] == second);
+    CHECK(all->parts[2] == third);
+    CHECK(all->frame_size() == 30);
+    CHECK(packets.pending.size() == 8);
+}
+
 TEST_CASE("QUIC gathers reliable frames into the protected datagram and retains their individual payloads")
 {
     using namespace quic::detail;
