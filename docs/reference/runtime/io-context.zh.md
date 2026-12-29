@@ -1,4 +1,4 @@
-<!-- source-hash: 8578fa46f46c -->
+<!-- source-hash: e22291e5135f -->
 # `pace::io_context`
 
 [English](io-context.md) · [运行时](README.zh.md)
