@@ -107,6 +107,10 @@ if has_config("tests") then
             if name == "network" then
                 add_files(path.join(pace_root, "tests/net/address_tests.cpp"), path.join(pace_root, "tests/net/local_tests.cpp"))
             end
+            if name == "http_app" and is_plat("windows") then
+                -- MSVC ARM64 exceeds the standard COFF section limit in http_app_tests.cpp.
+                add_cxxflags("/bigobj")
+            end
             if name == "http_services" then
                 -- MSVC ARM64 exceeds the standard COFF section limit in acceptance_tests.cpp.
                 if is_plat("windows") then add_cxxflags("/bigobj") end
