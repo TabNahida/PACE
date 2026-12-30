@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 1.5.0-alpha.1 — 2026-12-30
+
+This first preview of 1.5 adds WebSocket batch I/O, multi-worker HTTP on Windows, and new
+HTTP gateway and QUIC controls. The standalone `paced` application has moved out of the build.
+Use this pre-release to test compatibility and performance before upgrading deployments.
 
 The documented 1.x library API remains source compatible. **Rebuild PACE and all consumers together.**
 Include both sides of APIs that pass or return `pace::task<T>`.
