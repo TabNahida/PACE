@@ -544,36 +544,39 @@ struct handshake12::implementation
         {
             reject("TLS server has no credentials for this name", wire::alert_description::handshake_failure);
         }
-        for (const auto& candidate : suites12)
-        {
-            if (!contains(suites, candidate.id))
+        choose_cipher(
+            configuration.cipher_order,
+            suites12,
+            suites,
+            &suite12::id,
+            [&](const suite12& candidate)
             {
-                continue;
-            }
-            // An iterator: MSVC's array iterators are not pointers.
-            // NOLINTNEXTLINE(readability-qualified-auto)
-            auto selected = std::ranges::find_if(
-                sigs12,
-                [&](signature_scheme s)
+                // An iterator: MSVC's array iterators are not pointers.
+                // NOLINTNEXTLINE(readability-qualified-auto)
+                auto selected = std::ranges::find_if(
+                    sigs12,
+                    [&](signature_scheme s)
+                    {
+                        bool certificate_group =
+                            supported.empty()
+                            || ((s != signature_scheme::ecdsa_p256_sha256
+                                 || contains(supported, static_cast<std::uint16_t>(named_group::p256)))
+                                && (s != signature_scheme::ecdsa_p384_sha384
+                                    || contains(supported, static_cast<std::uint16_t>(named_group::p384))));
+                        return certificate_group && rsa_scheme(s) == candidate.rsa
+                               && contains(algorithms, static_cast<std::uint16_t>(s))
+                               && configuration.identity->supports(s);
+                    }
+                );
+                if (selected == sigs12.end())
                 {
-                    bool certificate_group =
-                        supported.empty()
-                        || ((s != signature_scheme::ecdsa_p256_sha256
-                             || contains(supported, static_cast<std::uint16_t>(named_group::p256)))
-                            && (s != signature_scheme::ecdsa_p384_sha384
-                                || contains(supported, static_cast<std::uint16_t>(named_group::p384))));
-                    return certificate_group && rsa_scheme(s) == candidate.rsa
-                           && contains(algorithms, static_cast<std::uint16_t>(s))
-                           && configuration.identity->supports(s);
+                    return false;
                 }
-            );
-            if (selected != sigs12.end())
-            {
                 suite = &candidate;
                 scheme = *selected;
-                break;
+                return true;
             }
-        }
+        );
         if (!suite)
         {
             reject("no common ECDHE cipher and signature", wire::alert_description::handshake_failure);

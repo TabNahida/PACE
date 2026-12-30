@@ -11,7 +11,7 @@ crypto library. The optional named modules are `pace.tls` and `pace.crypto`.
 |:--|:--|
 | `<pace/tls.hpp>` | Everything below |
 | `<pace/tls/alert.hpp>` | `alert`, `alert_error` |
-| `<pace/tls/handshake.hpp>` | `config`, `protocol_version`, `client_authentication`, `sni_policy`, `negotiated_parameters`, `cipher_suite_name`, `use_certificate_chain`, `load_verify_file`, `load_verify_pem`, `add_server_name`, `handshake13`, `encryption_level`, `handshake_message` |
+| `<pace/tls/handshake.hpp>` | `config`, `protocol_version`, `cipher_preference`, `client_authentication`, `sni_policy`, `negotiated_parameters`, `cipher_suite_name`, `use_certificate_chain`, `load_verify_file`, `load_verify_pem`, `add_server_name`, `handshake13`, `encryption_level`, `handshake_message` |
 | `<pace/tls/stream.hpp>` | `stream`, `accept`, `connect`, `client_hello_handoff`, `detached_transport`, `inspect_client_hello` |
 | `<pace/tls/session.hpp>` | `session`, `detached_session` |
 | `<pace/tls/client_hello.hpp>` | `client_hello`, `client_hello_key_share`, `parse_client_hello` |
@@ -98,6 +98,11 @@ auto connection = co_await pace::tls::connect(endpoint, "api.example.com", {.tls
   them out. The `certificate_compression` package config lists the TLS 1.3 certificate compression codecs to
   build, separated by commas, for example `"brotli,zlib"` or `"zlib,brotli,zstd"`. Clients offer all of them and
   decode any of them; servers compress with the first listed codec that the client offers.
+- **Cipher order.** A server defaults to `cipher_order = pace::tls::cipher_preference::server`. Set
+  `server.cipher_order = pace::tls::cipher_preference::client` to choose the first acceptable suite in each
+  ClientHello. This applies to TLS 1.2, TLS 1.3 and QUIC, using the selected virtual host's configuration.
+  The server still enforces `tls13_ciphers` for TLS 1.3 and checks credentials, groups, signature schemes and
+  ticket compatibility. The setting has no effect on clients.
 - **Diagnostics.** `key_log` receives NSS-format lines without a trailing newline. These contain connection
   secrets. Exceptions from the callback are ignored.
 

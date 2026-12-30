@@ -3,9 +3,37 @@
 #include <pace/tls/handshake.hpp>
 
 #ifdef PACE_HAS_TLS
+#include <algorithm>
+#include <functional>
 
 namespace pace::tls
 {
+// Visit the short local list once, even if the client repeats a suite. After a successful selection,
+// only earlier client offers can improve it. This keeps the credential checks bounded by the local list.
+template <class Suites, class Id, class Select>
+void choose_cipher(
+    cipher_preference order,
+    const Suites& allowed,
+    std::span<const std::uint16_t> offered,
+    Id id,
+    Select select
+)
+{
+    for (const auto& candidate : allowed)
+    {
+        const auto match = std::ranges::find(offered, std::invoke(id, candidate));
+        if (match == offered.end() || !select(candidate))
+        {
+            continue;
+        }
+        if (order != cipher_preference::client || match == offered.begin())
+        {
+            break;
+        }
+        offered = {offered.begin(), match};
+    }
+}
+
 std::string_view client_sni(const config& configuration, const std::string& peer_name);
 bool peer_name_required(const config& configuration) noexcept;
 // Returns the selected server settings, or null when the default applies.

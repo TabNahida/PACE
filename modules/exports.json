@@ -987,6 +987,10 @@
           "requires": "PACE_HAS_TLS"
         },
         {
+          "name": "pace::tls::cipher_preference",
+          "requires": "PACE_HAS_TLS"
+        },
+        {
           "name": "pace::tls::cipher_suite_name",
           "requires": "PACE_HAS_TLS"
         },

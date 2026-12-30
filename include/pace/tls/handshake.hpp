@@ -47,6 +47,13 @@ enum class protocol_version
     tls13
 };
 
+/// Which endpoint orders the mutually acceptable cipher suites on a server.
+enum class cipher_preference
+{
+    server,
+    client
+};
+
 /// Parameters of the completed initial handshake. The version is never automatic.
 struct negotiated_parameters
 {
@@ -223,6 +230,9 @@ struct config
     /// messages. Empty sends no names. This hint never adds trust roots or changes certificate verification.
     /// Invalid encodings or a list that exceeds the wire limits throw std::invalid_argument on server setup.
     std::vector<std::vector<std::byte>> client_authorities{};
+    /// Servers only, for TLS 1.2, TLS 1.3 and QUIC. Client order still honors the server's allowlist,
+    /// credentials, and the usual session resumption checks.
+    cipher_preference cipher_order = cipher_preference::server;
 };
 
 /// Add a retained virtual host. Exact DNS names win over the longest matching wildcard suffix.

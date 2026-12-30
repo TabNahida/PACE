@@ -1,4 +1,4 @@
-<!-- source-hash: e29283e6e692 -->
+<!-- source-hash: ad5e4f4cf352 -->
 # TLS（`pace/tls.hpp`）
 
 [English](README.md) · [参考](../README.zh.md)
@@ -11,7 +11,7 @@ QUIC 和 HTTP/3 也会启用这个模块。`crypto` 配置选择 OpenSSL 3.5+（
 |:--|:--|
 | `<pace/tls.hpp>` | 下列全部内容 |
 | `<pace/tls/alert.hpp>` | `alert`、`alert_error` |
-| `<pace/tls/handshake.hpp>` | `config`、`protocol_version`、`client_authentication`、`sni_policy`、`negotiated_parameters`、`cipher_suite_name`、`use_certificate_chain`、`load_verify_file`、`load_verify_pem`、`add_server_name`、`handshake13`、`encryption_level`、`handshake_message` |
+| `<pace/tls/handshake.hpp>` | `config`、`protocol_version`、`cipher_preference`、`client_authentication`、`sni_policy`、`negotiated_parameters`、`cipher_suite_name`、`use_certificate_chain`、`load_verify_file`、`load_verify_pem`、`add_server_name`、`handshake13`、`encryption_level`、`handshake_message` |
 | `<pace/tls/stream.hpp>` | `stream`、`accept`、`connect`、`client_hello_handoff`、`detached_transport`、`inspect_client_hello` |
 | `<pace/tls/session.hpp>` | `session`、`detached_session` |
 | `<pace/tls/client_hello.hpp>` | `client_hello`、`client_hello_key_share`、`parse_client_hello` |
@@ -87,6 +87,10 @@ auto connection = co_await pace::tls::connect(endpoint, "api.example.com", {.tls
   `certificate_compression` 包配置以逗号分隔列出要构建的 TLS 1.3 证书压缩编解码器，例如 `"brotli,zlib"` 或
   `"zlib,brotli,zstd"`。客户端提供其中全部编解码器并能解压任意一种；服务端使用列表中客户端也提供的第一个编解码器
   压缩证书。
+- **密码套件顺序。** 服务端默认使用 `cipher_order = pace::tls::cipher_preference::server`。设置
+  `server.cipher_order = pace::tls::cipher_preference::client` 后，按每次 ClientHello 中的顺序选择首个可用套件。
+  该设置适用于 TLS 1.2、TLS 1.3 和 QUIC，以选中的虚拟主机配置为准。TLS 1.3 仍受服务端 `tls13_ciphers` 限制。
+  凭证、组、签名方案与票据兼容性检查保持不变。客户端忽略该设置。
 - **诊断。** `key_log` 接收不带换行符的 NSS 格式密钥日志。日志包含连接密钥，回调抛出的异常会被忽略。
 
 ### 平台信任根

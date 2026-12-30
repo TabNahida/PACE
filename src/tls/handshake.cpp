@@ -1871,14 +1871,17 @@ struct handshake13::implementation
         }
         const auto previous_suite = suite;
         suite.reset();
-        for (auto c : suites)
-        {
-            if (contains(offered, suite_id(c)))
+        choose_cipher(
+            configuration.cipher_order,
+            suites,
+            offered,
+            suite_id,
+            [&](cipher candidate)
             {
-                suite = c;
-                break;
+                suite = candidate;
+                return true;
             }
-        }
+        );
         std::map<named_group, bytes> keys;
         std::vector<std::uint16_t> supported;
         std::vector<std::uint16_t> sigs;

@@ -2343,6 +2343,124 @@ TEST_CASE("QUIC exports 0-RTT keys only for an eligible ticket and keeps early b
     }
 }
 
+TEST_CASE("TLS servers choose acceptable ciphers in the configured order on each connection")
+{
+    CHECK(config{}.cipher_order == cipher_preference::server);
+    for (const auto version : {protocol_version::tls12, protocol_version::tls13})
+    {
+        for (const auto order : {cipher_preference::server, cipher_preference::client})
+        {
+            pace::run(
+                [&](pace::io_context& io) -> pace::task<void>
+                {
+                    auto host = server_config();
+                    host.version = version;
+                    host.cipher_order = order;
+                    host.tls13_ciphers = {cipher::aes_128_gcm, cipher::aes_256_gcm};
+                    auto sc = server_config();
+                    sc.unknown_sni = sc.missing_sni = sni_policy::reject;
+                    add_server_name(sc, "localhost", host);
+                    pace::tcp::listener listener(io, {"127.0.0.1", 0});
+                    for (bool reverse : {false, true})
+                    {
+                        // This ECDSA host cannot use the first TLS 1.2 suite (RSA). It excludes ChaCha in TLS 1.3.
+                        auto hello = std::make_shared<client_hello_template>();
+                        hello->cipher_suites = {grease, 0x1303, 0x1301, 0x1302, 0xc02f, 0xc02b, 0xc02c};
+                        if (reverse)
+                        {
+                            std::swap(hello->cipher_suites[2], hello->cipher_suites[3]);
+                            std::swap(hello->cipher_suites[5], hello->cipher_suites[6]);
+                        }
+                        hello->extensions = {
+                            {extension_type::server_name},
+                            {extension_type::supported_versions, {0x0304, 0x0303}},
+                            {extension_type::supported_groups, {0x001d, 0x0017}},
+                            {extension_type::key_share, {0x001d}},
+                            {extension_type::signature_algorithms, {0x0804, 0x0403}},
+                            {extension_type::extended_master_secret},
+                            {extension_type::renegotiation_info}
+                        };
+                        auto cc = client_config();
+                        cc.fingerprint = std::move(hello);
+                        auto socket = co_await pace::tcp::connect(listener.local_endpoint());
+                        native_tcp client(std::move(socket), cc, {}, role::client);
+                        native_tcp server(co_await listener.accept(), sc);
+                        co_await pace::with_task_group(
+                            [&](pace::task_group& group) -> pace::task<void>
+                            {
+                                (void)group.spawn(client.handshake("localhost"));
+                                co_await server.handshake();
+                                co_await group.join();
+                            }
+                        );
+                        const bool prefer_256 = reverse && order == cipher_preference::client;
+                        const auto expected = version == protocol_version::tls12 ? (prefer_256 ? 0xc02c : 0xc02b)
+                                                                                 : (prefer_256 ? 0x1302 : 0x1301);
+                        CHECK(negotiated_of(client).cipher_suite == expected);
+                        CHECK(negotiated_of(server).cipher_suite == expected);
+                    }
+                }
+            );
+        }
+    }
+}
+
+TEST_CASE("client cipher order respects TLS 1.3 retry and ticket compatibility")
+{
+    auto cc = client_config();
+    auto sc = server_config();
+    cc.tls13_ciphers = {cipher::aes_256_gcm, cipher::aes_128_gcm};
+    sc.cipher_order = cipher_preference::client;
+    sc.groups = {named_group::p256};
+    sc.tickets = std::make_shared<ticket_keys>();
+    cc.on_ticket = [&](auto ticket) { cc.resume = std::move(ticket); };
+    for (int round = 0; round < 3; ++round)
+    {
+        if (round == 2)
+        {
+            std::ranges::reverse(cc.tls13_ciphers);
+        }
+        auto client = session::client(cc, "localhost");
+        auto server = session::server(sc);
+        connect_sessions(client, server);
+        REQUIRE(cc.resume);
+        CHECK(client.hello_retried());
+        CHECK(negotiated_of(server).cipher_suite == (round == 2 ? 0x1301 : 0x1302));
+        CHECK(client.resumed() == (round == 1));
+        CHECK(server.resumed() == (round == 1));
+    }
+    sc.tls13_ciphers = {cipher::chacha20_poly1305};
+    auto client = session::client(cc, "localhost");
+    auto server = session::server(sc);
+    check_alert([&] { connect_sessions(client, server); }, alert::handshake_failure);
+}
+
+#ifdef PACE_HAS_QUIC
+TEST_CASE("one QUIC listener can follow each client's cipher order")
+{
+    auto cc = client_config();
+    auto sc = server_config();
+    cc.alpn = sc.alpn = {"h3"};
+    sc.cipher_order = cipher_preference::client;
+    cc.tls13_ciphers = {cipher::aes_256_gcm, cipher::aes_128_gcm};
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            pace::quic::listener listener(io, {"127.0.0.1", 0}, sc);
+            for (auto expected : {0x1302, 0x1301})
+            {
+                pace::quic::connection client(io, cc);
+                co_await client.connect(listener.local_endpoint(), "localhost");
+                auto peer = co_await listener.accept();
+                CHECK(negotiated_of(client).cipher_suite == expected);
+                CHECK(negotiated_of(peer).cipher_suite == expected);
+                std::ranges::reverse(cc.tls13_ciphers);
+            }
+        }
+    );
+}
+#endif
+
 TEST_CASE("PACE TLS streams read and write concurrently through close_notify")
 {
     for (auto version : {protocol_version::tls12, protocol_version::automatic})

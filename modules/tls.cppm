@@ -30,6 +30,7 @@ using ::pace::tls::add_server_name;
 using ::pace::tls::alert;
 using ::pace::tls::alert_error;
 using ::pace::tls::async_exchange;
+using ::pace::tls::cipher_preference;
 using ::pace::tls::cipher_suite_name;
 using ::pace::tls::client_authentication;
 using ::pace::tls::client_certificate_request;
