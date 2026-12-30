@@ -729,13 +729,16 @@ pace::task<void> proxy_test(
     upgrade.headers.push_back({"Upgrade", "websocket"});
     require((co_await cached(upgrade)).status == 501, "no accidental websocket upgrade");
     g::reverse_proxy_options slow;
-    slow.timeout = 10ms;
+    // The same budget must allow a fresh connection for /next after /slow (200 ms) times out.
+    slow.timeout = 60ms;
     slow.fail_timeout = 1s;
     g::reverse_proxy timeout("/", {url(a)}, slow);
     require((co_await timeout(request("/slow"))).status == 504, "upstream deadline");
-    // This line used to expect 503 from a cooldown. One timeout no longer starts one, and the only upstream of a
-    // proxy is never ejected. "reverse proxy passive ejection" below covers the cooldown.
-    require((co_await timeout(request("/next"))).body == "a /next ", "one timeout keeps the upstream in rotation");
+    const auto next = co_await timeout(request("/next"));
+    require(
+        next.status == 200 && next.body == "a /next ",
+        "one timeout keeps the upstream in rotation, got " + std::to_string(next.status) + " " + next.body
+    );
     g::reverse_proxy_options least;
     least.balance = g::load_balance::least_connections;
     least.max_connections = 1;
