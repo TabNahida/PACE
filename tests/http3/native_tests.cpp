@@ -974,6 +974,113 @@ TEST_CASE("HTTP/3 delivers decoded request fields only after validating the comp
     CHECK(error_for(conn, 8, frame(1, head + hex("d1 ff"))) == 0x200);
 }
 
+TEST_CASE("HTTP/3 repeated requests keep per-stream QPACK feedback and independently owned fields")
+{
+    struct receiver : events
+    {
+        void on_request(stream_id id, decoded_request& head)
+        {
+            heads.push_back(id);
+            CHECK(head.pseudo[0] == "GET");
+            CHECK(head.pseudo[2] == "one");
+            CHECK(head.pseudo[3] == "/");
+            head.pseudo[2] = "only this request";
+        }
+    } calls;
+
+    pace::http3::limits bounds;
+    bounds.max_dynamic_table_bytes = 128;
+    engine<receiver> conn(true, bounds, calls);
+    conn.bind({3, 7, 11});
+    (void)drain(conn, 11);
+    // Set capacity to 128, insert :authority=one, then reference absolute entry zero.
+    (void)conn.read(6, hex("02 3f61 c003") + "one", false);
+    (void)drain(conn, 11);
+    const auto input = frame(1, hex("0200 d1 d7 c1 80"));
+    for (stream_id id : {0, 4, 8})
+    {
+        CHECK(conn.read(id, input, true) == input.size());
+        CHECK(drain(conn, 11) == std::string(1, static_cast<char>(0x80 | id)));
+    }
+    CHECK(calls.heads == std::vector<stream_id>{0, 4, 8});
+    // A capacity reduction evicts the entry without changing the insert count.
+    (void)conn.read(6, hex("20"), false);
+    CHECK(error_for(conn, 12, input) == 0x200);
+    CHECK(calls.heads.size() == 3);
+}
+
+TEST_CASE("HTTP/3 request reuse compares absolute QPACK references and applies current field limits")
+{
+    pace::http3::limits bounds;
+    bounds.max_dynamic_table_bytes = 128;
+    detail::engine_state state(true, bounds, false, 1);
+    insert(state.compression, hex("3f61 c003") + "one" + hex("c003") + "two");
+    const auto block = hex("d1 d7 c1 80");
+    const auto read = [&](qpack::prefix prefix)
+    {
+        decoded_request head;
+        state.read_request(block, prefix, head);
+        return head;
+    };
+    CHECK(read({1, 1}).pseudo[2] == "one");
+    CHECK(read({1, 1}).pseudo[2] == "one");
+    REQUIRE(state.previous_request != nullptr);
+    CHECK_THROWS_AS(read({1, 0}), const qpack::error&);
+    CHECK_THROWS_AS(read({2, 1}), const qpack::error&);
+    CHECK(read({2, 2}).pseudo[2] == "two");
+    auto head = read({2, 2});
+    state.bounds.max_header_bytes = head.bytes - 1;
+    CHECK_THROWS_AS(read({2, 2}), const qpack::error&);
+    state.bounds.max_header_bytes = head.bytes;
+    state.bounds.max_header_fields = head.count - 1;
+    CHECK_THROWS_AS(read({2, 2}), const qpack::error&);
+    state.bounds.max_header_fields = head.count;
+    CHECK(read({2, 2}).pseudo[2] == "two");
+}
+
+TEST_CASE("HTTP/3 request reuse checks all encoded bytes across out-of-order streams")
+{
+    struct receiver : events
+    {
+        void on_request(stream_id id, decoded_request& head)
+        {
+            heads.push_back(id);
+            CHECK(head.pseudo[2] == (id == 4 ? "two" : "one"));
+        }
+    } calls;
+    engine<receiver> conn(true, {}, calls);
+    conn.bind({3, 7, 11});
+    for (stream_id id : {8, 0, 16, 4, 12})
+    {
+        const auto input = frame(1, hex("0000 d1 d7 c1 50 03") + (id == 4 ? "two" : "one"));
+        CHECK(conn.read(id, input, true) == input.size());
+    }
+    CHECK(calls.heads == std::vector<stream_id>{8, 0, 16, 4, 12});
+}
+
+TEST_CASE("HTTP/3 request reuse excludes never-indexed, sensitive and oversized sections")
+{
+    const auto retained = [](const std::string& block)
+    {
+        detail::engine_state state(true, {}, false, 1);
+        for (int i = 0; i < 3; ++i)
+        {
+            decoded_request head;
+            state.read_request(block, {0, 0}, head);
+            REQUIRE_FALSE(head.invalid);
+        }
+        return state.previous_request != nullptr;
+    };
+    const auto normal = hex("d1 d7 c1 50 03") + "one";
+    CHECK(retained(normal));
+    CHECK_FALSE(retained(hex("d1 d7 c1 70 03") + "one")); // Never-indexed :authority.
+    CHECK_FALSE(retained(normal + hex("75 01 61")));      // Never-indexed cookie.
+    CHECK_FALSE(retained(normal + hex("55 01 61")));      // Cookie even without N.
+    CHECK_FALSE(retained(normal + hex("76 01 78")));      // Never-indexed name reference.
+    CHECK_FALSE(retained(normal + std::string(17, static_cast<char>(0xdd))));
+    CHECK_FALSE(retained(hex("d1 d7 c1 50 7f 85 03") + std::string(516, 'a')));
+}
+
 TEST_CASE("HTTP/3 queued informational and final framing survives a partial write across inline storage")
 {
     events calls;

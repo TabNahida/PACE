@@ -12,6 +12,7 @@
 #include <array>
 #include <compare>
 #include <concepts>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -275,6 +276,7 @@ struct wire_stream
 struct request_sink final : qpack::field_sink
 {
     decoded_request& head;
+    bool never_indexed = false;
 
     explicit request_sink(decoded_request& value)
         : head(value)
@@ -283,6 +285,7 @@ struct request_sink final : qpack::field_sink
 
     void field(std::string_view name, std::string_view value, bool never_index) override
     {
+        never_indexed |= never_index;
         head.add(name, value, never_index);
     }
 };
@@ -294,6 +297,48 @@ struct engine_state
     limits bounds;
     bool datagrams_enabled;
     qpack compression;
+
+    // Retain at most one small repeated request field section per connection.
+    // Dynamic entries are immutable. With the same absolute prefix and no
+    // eviction, new inserts cannot change what this section references.
+    struct remembered_request
+    {
+        std::string block;
+        qpack::prefix reference;
+        std::uint64_t evicted;
+        decoded_request fields;
+    };
+
+    std::unique_ptr<remembered_request> previous_request;
+    std::size_t previous_hash{};
+
+    void read_request(std::string_view block, qpack::prefix prefix, decoded_request& head)
+    {
+        if (previous_request && previous_request->reference.required == prefix.required
+            && previous_request->reference.base == prefix.base
+            && (!prefix.required || previous_request->evicted == compression.eviction_count())
+            && previous_request->block == block && previous_request->fields.count <= bounds.max_header_fields
+            && previous_request->fields.bytes <= bounds.max_header_bytes)
+        {
+            head = previous_request->fields;
+            return;
+        }
+        request_sink sink(head);
+        compression.decode(block, prefix, bounds.max_header_bytes, bounds.max_header_fields, sink);
+        if (head.invalid || sink.never_indexed || block.size() > 512 || head.bytes > 1024 || head.count > 16)
+        {
+            return;
+        }
+        // Admit only after repetition. A hash collision can change which section
+        // we keep, but a hit above always compares every encoded byte.
+        const auto hash = std::hash<std::string_view>{}(block);
+        if (std::exchange(previous_hash, hash) == hash
+            && std::ranges::none_of(head.fields, [](const auto& field) { return qpack::sensitive(field.name); }))
+        {
+            previous_request =
+                std::make_unique<remembered_request>(std::string(block), prefix, compression.eviction_count(), head);
+        }
+    }
 
     struct encoded_head
     {
@@ -1234,8 +1279,7 @@ private:
                 if (server && !stream.got_head)
                 {
                     decoded_request head;
-                    detail::request_sink sink(head);
-                    compression.decode(block, prefix, bounds.max_header_bytes, bounds.max_header_fields, sink);
+                    read_request(block, prefix, head);
                     compression.acknowledge(static_cast<std::uint64_t>(id), prefix.required, decoder_output);
                     check_control_output();
                     if (!stream.priority_update)

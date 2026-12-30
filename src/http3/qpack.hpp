@@ -77,6 +77,12 @@ public:
     void report_inserts(std::string& instructions);
 
     std::uint64_t insert_count() const noexcept;
+
+    std::uint64_t eviction_count() const noexcept
+    {
+        return decoder_.count - decoder_.entries.size();
+    }
+
     std::size_t blocked_count() const noexcept;
 
 private:
