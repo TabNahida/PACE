@@ -5,6 +5,9 @@
 - Limit queued QUIC stream data when the ready frames can already cover a full stream window.
   For buffered HTTP/3 responses on paths that can carry two larger DATA frames in one packet,
   reduce framing work while preserving incremental streams, partial writes and fairness turns.
+- Add opt-in `balance_initial` to QUIC listener groups and HTTP/3 listeners. With Linux kernel
+  routing, distribute new handshakes by connection count and keep established connections on
+  their original workers.
 
 ## 1.5.0-alpha.1 — 2026-12-30
 

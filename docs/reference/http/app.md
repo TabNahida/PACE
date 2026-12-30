@@ -301,6 +301,7 @@ struct http3_listen_options
     pace::quic::transport_options transport{};
     std::optional<std::chrono::seconds> alt_svc_max_age = std::chrono::hours(24);
     http3_workers workers = http3_workers::automatic;
+    bool balance_initial = false;
 };
 
 enum class http3_workers { automatic, first, every };
@@ -314,6 +315,7 @@ HTTP/3 builds only.
 | `transport` | QUIC settings of the listener ([QUIC](../quic/README.md)) |
 | `alt_svc_max_age` | The TCP listener adds `Alt-Svc: h3=":<port>"; ma=<seconds>` to its HTTP/1 and HTTP/2 responses, unless the handler set `Alt-Svc` itself, so clients find HTTP/3. Empty: no `Alt-Svc`. Must not be negative |
 | `workers` | Which workers of `run` serve HTTP/3: `every`, through a QUIC listener group; `first`, from one UDP socket, as PACE 1.0 did; `automatic` (the default), `every` where each worker can bind its own socket (`SO_REUSEPORT`: Linux, macOS, the BSDs) and `first` elsewhere (Windows). See [Workers and HTTP/3](#workers-and-http3) |
+| `balance_initial` | With multiple workers and Linux kernel routing, distribute new handshakes by connection count. Off by default. Existing connections stay on their workers. See [QUIC listener groups](../quic/README.md) |
 
 HTTP/3 responses carry no `Alt-Svc`. With port 0, the app picks a free TCP port and binds UDP on the same number.
 

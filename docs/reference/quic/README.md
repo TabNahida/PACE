@@ -1305,6 +1305,7 @@ struct listener_group_options
 {
     bool kernel_routing = true;
     bool single_socket = false;
+    bool balance_initial = false;
 };
 ```
 
@@ -1312,6 +1313,13 @@ struct listener_group_options
 |:--|:--|:--|
 | `kernel_routing` | `true` | Linux: load the eBPF program that steers datagrams to their worker's socket. False: forward in the process |
 | `single_socket` | `false` | Bind one socket, on the first worker, which receives and sends for every worker. Always the case without `SO_REUSEPORT` (Windows) |
+| `balance_initial` | `false` | Prefer a less busy worker for new client Initials when Linux kernel routing is active |
+
+With this option enabled, a client destination ID that names no worker goes to the worker with the fewest
+assigned connections. The receiving worker wins ties. Counts include queued handshakes. Retransmissions and
+subsequent 0-RTT packets for the same initial ID go to the same worker. The first flight may need in-process
+forwarding. Established connections stay on their workers. Counts do not measure traffic volume or CPU time.
+Single-socket groups and groups without kernel routing keep their usual distribution.
 
 `worker_routing::kernel`: the eBPF program steers datagrams (a datagram it cannot place is still forwarded).
 `worker_routing::forwarding`: the receiving worker hands datagrams to their owner.

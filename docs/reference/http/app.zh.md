@@ -1,4 +1,4 @@
-<!-- source-hash: 15cf5a02f950 -->
+<!-- source-hash: fec152edd719 -->
 # 多协议服务器
 
 [English](app.md) · [HTTP](README.zh.md)
@@ -292,6 +292,7 @@ struct http3_listen_options
     pace::quic::transport_options transport{};
     std::optional<std::chrono::seconds> alt_svc_max_age = std::chrono::hours(24);
     http3_workers workers = http3_workers::automatic;
+    bool balance_initial = false;
 };
 
 enum class http3_workers { automatic, first, every };
@@ -305,6 +306,7 @@ enum class http3_workers { automatic, first, every };
 | `transport` | 监听器的 QUIC 设置（[QUIC](../quic/README.zh.md)） |
 | `alt_svc_max_age` | TCP 监听器在其 HTTP/1 与 HTTP/2 响应上添加 `Alt-Svc: h3=":<port>"; ma=<seconds>`（处理器自己设置了 `Alt-Svc` 时除外），让客户端发现 HTTP/3。为空：不添加 `Alt-Svc`。不能为负 |
 | `workers` | `run` 的哪些工作线程提供 HTTP/3：`every` 经 QUIC 监听器组由每个工作线程提供；`first` 与 PACE 1.0 一样只在第一个工作线程上用一个 UDP 套接字提供；`automatic`（默认）在每个工作线程都能绑定自己套接字的系统（`SO_REUSEPORT`：Linux、macOS、各 BSD）上为 `every`，其他系统（Windows）上为 `first`。见[工作线程与 HTTP/3](#工作线程与-http3) |
+| `balance_initial` | 仅在 Linux 多工作线程和内核路由生效时，按连接数分配新握手。默认关闭。已建立的连接留在原线程。详见 [QUIC 监听器组](../quic/README.zh.md) |
 
 HTTP/3 响应不带 `Alt-Svc`。端口为 0 时，应用选一个空闲 TCP 端口，并在相同端口号上绑定 UDP。
 

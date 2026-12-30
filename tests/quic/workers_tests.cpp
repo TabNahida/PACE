@@ -376,6 +376,51 @@ TEST_CASE("a QUIC listener group spreads connections across its workers")
     CHECK(total == 16);
 }
 
+TEST_CASE("balancing client Initials keeps each established QUIC connection on its worker")
+{
+    constexpr std::size_t workers = 4;
+    group_server server(workers, make_group({}, {.balance_initial = true}));
+    const bool steered = server.group().routing() == quic::worker_routing::kernel;
+    MESSAGE("initial placement with kernel steering: " << steered);
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            std::vector<quic::connection> clients;
+            std::array<std::size_t, workers> load{};
+            std::array<std::size_t, 3 * workers> owners{};
+            for (auto& owner : owners)
+            {
+                clients.push_back(
+                    co_await pace::with_deadline(
+                        pace::deadline::after(10s),
+                        quic::connect(io, client_tls(), server.endpoint(), "localhost")
+                    )
+                );
+                const auto reply = co_await pace::with_deadline(pace::deadline::after(10s), ask(clients.back()));
+                require(reply.worker < workers, "the responding worker exists");
+                require(reply.port == clients.back().local_endpoint().port, "handoff preserves the peer address");
+                owner = reply.worker;
+                ++load[owner];
+            }
+            if (steered)
+            {
+                // The client's random ID is 12 bytes. Worker IDs have an extra byte.
+                for (const auto count : load)
+                {
+                    CHECK(count == 3);
+                }
+            }
+            for (std::size_t i = 0; i < clients.size(); ++i)
+            {
+                const auto again = co_await pace::with_deadline(pace::deadline::after(10s), ask(clients[i]));
+                CHECK(again.worker == owners[i]);
+                clients[i].close();
+            }
+        }
+    );
+    CHECK(server.group().dropped_datagrams() == 0);
+}
+
 TEST_CASE("a connection that moves to a new client port stays with its worker")
 {
     group_server server(4, make_group());
@@ -733,6 +778,116 @@ TEST_CASE("where the kernel spreads by address, a client's first packets stay wi
     for (const auto& engine : workers)
     {
         engine->close();
+    }
+}
+
+TEST_CASE("client Initial reservations follow the full ID and release on rejection and queue drop")
+{
+    namespace detail = quic::detail;
+    pace::io_context io;
+    auto group =
+        std::make_shared<detail::worker_group>(2, quic::listener_group_options{.kernel_routing = false}, false);
+    const auto workers = group_engines(io, group);
+    REQUIRE_FALSE(group->initial);
+    // Exercise kernel steering decisions on hosts without the Linux socket option.
+    group->spread = false;
+    group->initial = std::make_shared<detail::initial_table>();
+    auto& table = *group->initial;
+    table.load.resize(2);
+    const pace::udp::endpoint peer{"127.0.0.1", 9};
+    const auto v1 = long_packet(1, 0, 12, std::byte{11});
+    const auto v2 = long_packet(0x6b3343cf, 1, 12, std::byte{22});
+    const auto early = long_packet(0x6b3343cf, 2, 12, std::byte{22});
+    CHECK_FALSE(group->route(0, v1, peer, {}));
+    group->routing = quic::worker_routing::kernel;
+    CHECK_FALSE(group->route(0, early, peer, {}));
+    CHECK_FALSE(group->route(0, long_packet(1, 0, group->cid_length, std::byte{0}), peer, {}));
+    CHECK_FALSE(group->route(0, std::span(v1).first(97), peer, {}));
+    CHECK_FALSE(group->route(0, std::span(v1).first(7), peer, {}));
+    CHECK(table.routes.empty());
+
+    // The synthetic Initial fails validation. A local rejection releases its slot.
+    CHECK(group->route(0, v1, peer, {}));
+    CHECK(table.routes.empty());
+    // Model one live connection on the receiving worker.
+    auto here = group->assign(0, v1);
+    REQUIRE(here);
+    REQUIRE(table.load[0] == 1);
+    CHECK(group->route(0, v2, peer, {}));
+    CHECK(group->route(0, v2, peer, {}));
+    CHECK(group->route(0, early, peer, {}));
+    REQUIRE(group->members[1]->inbox.size() == 3);
+    CHECK(table.load[1] == 1);
+    CHECK(table.routes.size() == 2);
+    auto different = v2;
+    different[6] = std::byte{1};
+    CHECK(group->route(0, different, peer, {}));
+    CHECK(group->members[1]->inbox.size() == 3);
+    CHECK(table.routes.size() == 2);
+    here.reset();
+    CHECK(group->route(0, early, peer, {}));
+    REQUIRE(group->members[1]->inbox.size() == 4);
+    // Even a full queue must give up its references immediately.
+    group->members[1]->inbox.resize(detail::worker_group::queue_limit);
+    CHECK(group->route(0, v2, peer, {}));
+    CHECK(group->dropped == 1);
+    CHECK(table.load[1] == 1);
+    // Closing the target discards queued reservations with their datagrams.
+    workers[1]->close();
+    CHECK(table.load[1] == 0);
+    CHECK(table.routes.empty());
+    workers[0]->close();
+}
+
+TEST_CASE("workers reserve one slot per QUIC client ID under concurrent first flights")
+{
+    namespace detail = quic::detail;
+    constexpr std::size_t count = 4, clients = 32;
+    detail::worker_group group(count, {}, false);
+    group.initial = std::make_shared<detail::initial_table>();
+    auto& table = *group.initial;
+    table.load.resize(count);
+    for (auto& worker : group.members)
+    {
+        worker->state = detail::worker_group::member::phase::open;
+    }
+    std::array<std::vector<std::unique_ptr<detail::initial_assignment>>, count> held;
+    auto parallel = [&](auto work)
+    {
+        std::array<std::future<void>, count> active;
+        for (std::size_t i = 0; i < count; ++i)
+        {
+            active[i] = std::async(std::launch::async, work, i);
+        }
+        for (auto& future : active)
+        {
+            future.get();
+        }
+    };
+    parallel(
+        [&](std::size_t i)
+        {
+            for (std::size_t j = 0; j < clients; ++j)
+            {
+                const auto id = static_cast<std::byte>((j + i) % clients);
+                held[i].push_back(group.assign(i, long_packet(1, 0, 12, id)));
+            }
+        }
+    );
+    REQUIRE(table.routes.size() == clients);
+    for (const auto load : table.load)
+    {
+        CHECK(load == clients / count);
+    }
+    for (const auto& route : table.routes)
+    {
+        CHECK(route.second.references == count);
+    }
+    parallel([&](std::size_t i) { held[i].clear(); });
+    CHECK(table.routes.empty());
+    for (const auto load : table.load)
+    {
+        CHECK(load == 0);
     }
 }
 

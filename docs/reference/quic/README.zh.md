@@ -1,4 +1,4 @@
-<!-- source-hash: 9d0c2cc86af9 -->
+<!-- source-hash: 0e40ada36f0f -->
 # QUIC
 
 [English](README.md) · [参考](../README.zh.md)
@@ -1146,6 +1146,7 @@ struct listener_group_options
 {
     bool kernel_routing = true;
     bool single_socket = false;
+    bool balance_initial = false;
 };
 ```
 
@@ -1153,6 +1154,12 @@ struct listener_group_options
 |:--|:--|:--|
 | `kernel_routing` | `true` | Linux：加载把数据报引到其工作线程套接字的 eBPF 程序。为 false 时在进程内转交 |
 | `single_socket` | `false` | 只在第一个工作线程上绑定一个套接字，由它替所有工作线程收发。没有 `SO_REUSEPORT` 时（Windows）总是如此 |
+| `balance_initial` | `false` | Linux 内核路由生效时，按连接数分配客户端发起的新握手 |
+
+启用后，如果客户端的目标连接 ID 没有指定工作线程，监听器组优先选择分配到的连接较少的线程。
+负载相同时保留收到首包的线程。排队中的握手也计入负载，同一个初始 ID 的重传和后续 0-RTT 数据
+交给同一个线程。首批数据报可能经过进程内转交，已建立的连接不会迁移。该策略按连接数计量，
+不考虑流量和 CPU 占用。使用单套接字或内核路由不可用时，保留原有分配方式。
 
 `worker_routing::kernel`：由 eBPF 程序引导数据报（它无法定位的数据报仍会转交）。
 `worker_routing::forwarding`：由收到数据报的工作线程转交给拥有者。

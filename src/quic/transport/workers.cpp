@@ -424,6 +424,11 @@ worker_group::worker_group(std::size_t workers, const listener_group_options& op
 #else
     spread = true;
 #endif
+    if (options.balance_initial && workers > 1 && !spread && kernel_requested)
+    {
+        initial = std::make_shared<initial_table>();
+        initial->load.resize(workers);
+    }
     members.reserve(workers);
     for (std::size_t index = 0; index < workers; ++index)
     {
@@ -606,12 +611,118 @@ std::optional<std::size_t> worker_group::owner_of(bytes datagram) const noexcept
     return as_uint(datagram[at]);
 }
 
+initial_assignment::~initial_assignment()
+{
+    if (!table)
+    {
+        return;
+    }
+    const std::scoped_lock lock(table->mutex);
+    const auto route = table->routes.find(slot->first);
+    if (--route->second.references == 0)
+    {
+        --table->load[route->second.worker];
+        table->routes.erase(route);
+    }
+}
+
+std::unique_ptr<initial_assignment> worker_group::assign(std::size_t self, bytes datagram)
+{
+    wire::header header;
+    try
+    {
+        header = wire::inspect(datagram, cid_length);
+    }
+    catch (const wire::error&)
+    {
+        return {};
+    }
+    const auto id = header.destination;
+    if (id.size() < 8 || (header.type != kind::initial && header.type != kind::early))
+    {
+        return {};
+    }
+    auto result = std::make_unique<initial_assignment>();
+    const std::scoped_lock lock(initial->mutex);
+    auto position = initial->routes.find(id);
+    if (position == initial->routes.end())
+    {
+        if (header.type != kind::initial || datagram.size() < base_mtu || !accepts(self))
+        {
+            return {};
+        }
+        // Keep the receiving socket on ties. Count the first datagram even
+        // before the other worker wakes so a burst cannot all pick that worker.
+        auto worker = self;
+        for (std::size_t i = 0; i < members.size(); ++i)
+        {
+            if (initial->load[i] < initial->load[worker] && accepts(i))
+            {
+                worker = i;
+            }
+        }
+        position = initial->routes.emplace(buffer(id.begin(), id.end()), initial_table::entry{worker}).first;
+        ++initial->load[worker];
+    }
+    ++position->second.references;
+    result->table = initial;
+    // Map nodes are stable until the last holder releases this ID. Read
+    // only the immutable key and worker outside the lock.
+    result->slot = &*position;
+    return result;
+}
+
+namespace
+{
+void deliver_first_flight(
+    engine& owner,
+    bytes datagram,
+    const udp::endpoint& peer,
+    const udp::packet_info& info,
+    std::unique_ptr<initial_assignment> assignment
+)
+{
+    owner.receive_forwarded(datagram, peer, info);
+    const auto it = owner.routes.find(assignment->slot->first);
+    if (it != owner.routes.end())
+    {
+        if (auto connection = it->second.lock())
+        {
+            io_of(*connection).assignment = std::move(assignment);
+        }
+    }
+}
+} // namespace
+
 bool worker_group::route(std::size_t self, bytes datagram, const udp::endpoint& peer, const udp::packet_info& info)
 {
-    // Where the kernel spreads datagrams by address, a client's first packets stay where they arrive: every later one
-    // arrives there too until the connection's own connection IDs take over. A client may choose an ID that names
-    // another worker. Where one socket receives everything, they spread by the hash of that ID instead.
+    // By default, on systems with address-based distribution, a client's first packets
+    // stay where they arrive until the server's IDs take over. A client may choose
+    // an ID that names another worker. Where one socket receives everything, spread
+    // the first packets by the hash of that ID instead.
     const bool first_packet = client_chosen(datagram);
+    // On kernel-steered sockets only the first flight needs help. A server-issued
+    // CID, including one returned in a Retry, already selects the right socket.
+    if (first_packet && initial && routing.load(std::memory_order_acquire) == worker_routing::kernel
+        && !owner_of(datagram))
+    {
+        if (auto assignment = assign(self, datagram))
+        {
+            const auto worker = assignment->slot->second.worker;
+            if (worker != self && accepts(worker))
+            {
+                return forward(worker, datagram, peer, info, std::move(assignment));
+            }
+            if (worker == self)
+            {
+                if (auto owner = members[self]->owner.lock())
+                {
+                    deliver_first_flight(*owner, datagram, peer, info, std::move(assignment));
+                    return true;
+                }
+            }
+        }
+    }
     std::optional<std::size_t> target;
     if (!first_packet || spread)
     {
@@ -644,7 +755,13 @@ bool worker_group::route(std::size_t self, bytes datagram, const udp::endpoint& 
     return true;
 }
 
-bool worker_group::forward(std::size_t index, bytes datagram, const udp::endpoint& peer, const udp::packet_info& info)
+bool worker_group::forward(
+    std::size_t index,
+    bytes datagram,
+    const udp::endpoint& peer,
+    const udp::packet_info& info,
+    std::unique_ptr<initial_assignment> assignment
+)
 {
     auto& target = *members[index];
     {
@@ -654,7 +771,7 @@ bool worker_group::forward(std::size_t index, bytes datagram, const udp::endpoin
             dropped.fetch_add(1, std::memory_order_relaxed); // As on a full socket buffer.
             return true;
         }
-        target.inbox.push_back({buffer(datagram.begin(), datagram.end()), peer, info});
+        target.inbox.push_back({buffer(datagram.begin(), datagram.end()), peer, info, std::move(assignment)});
         forwarded.fetch_add(1, std::memory_order_relaxed);
         if (std::exchange(target.scheduled, true))
         {
@@ -837,13 +954,26 @@ void worker_group::drain(std::size_t index)
     {
         return;
     }
-    for (const auto& datagram : input)
+    for (auto& datagram : input)
     {
         if (!owner->open)
         {
             return;
         }
-        owner->receive_forwarded(datagram.payload, datagram.peer, datagram.info);
+        if (datagram.assignment)
+        {
+            deliver_first_flight(
+                *owner,
+                datagram.payload,
+                datagram.peer,
+                datagram.info,
+                std::move(datagram.assignment)
+            );
+        }
+        else
+        {
+            owner->receive_forwarded(datagram.payload, datagram.peer, datagram.info);
+        }
     }
     for (const auto& probe : resets)
     {

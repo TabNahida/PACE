@@ -8,6 +8,8 @@
 // the coroutine wake-ups behind basic_connection, basic_listener and basic_stream.
 namespace pace::quic::detail
 {
+struct initial_assignment;
+
 // A connection run by an engine: the protocol core and what its handles wait on.
 struct connection_io : connection_state
 {
@@ -19,6 +21,8 @@ struct connection_io : connection_state
     // Transport progress, and streams the peer opened.
     pace::detail::reactor_signal events, incoming_stream;
     io_context::timer_handle timer;
+    // Only for first flights distributed across kernel-steered server sockets.
+    std::unique_ptr<initial_assignment> assignment;
 };
 
 // Every connection of an engine is a connection_io.

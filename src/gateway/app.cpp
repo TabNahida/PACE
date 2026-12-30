@@ -897,8 +897,13 @@ void bind_listeners(
             const udp::endpoint address{bound.address, bound.port, bound.family, bound.scope_id};
             if (spread)
             {
-                self.quic_groups.back() =
-                    std::make_unique<quic::listener_group>(*pool, address, *plan.quic_tls, plan.http3->transport);
+                self.quic_groups.back() = std::make_unique<quic::listener_group>(
+                    *pool,
+                    address,
+                    *plan.quic_tls,
+                    plan.http3->transport,
+                    quic::listener_group_options{.balance_initial = plan.http3->balance_initial}
+                );
             }
             else
             {

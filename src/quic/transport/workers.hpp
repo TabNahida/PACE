@@ -6,6 +6,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -38,6 +39,32 @@ static_assert(sizeof(bpf_instruction) == 8);
 // it; it is built everywhere so that tests can run it.
 std::vector<bpf_instruction> steering_program(int map, std::size_t cid_length, std::size_t workers);
 
+// Only client-chosen IDs need a table. A datagram in transit holds its entry until
+// the receiving engine can transfer it to the connection. Retry, rejection and
+// queue drops release the entry without needing an expiry timer.
+struct initial_table
+{
+    struct entry
+    {
+        std::size_t worker{}, references{};
+    };
+
+    std::mutex mutex;
+    using route_map = std::map<buffer, entry, cid_less>;
+    route_map routes;
+    std::vector<std::size_t> load;
+};
+
+struct initial_assignment
+{
+    initial_assignment() = default;
+    initial_assignment(const initial_assignment&) = delete;
+    initial_assignment& operator=(const initial_assignment&) = delete;
+    std::shared_ptr<initial_table> table;
+    const initial_table::route_map::value_type* slot{};
+    ~initial_assignment();
+};
+
 struct worker_group : std::enable_shared_from_this<worker_group>
 {
     // A datagram one worker received for another.
@@ -46,6 +73,7 @@ struct worker_group : std::enable_shared_from_this<worker_group>
         buffer payload;
         udp::endpoint peer;
         udp::packet_info info;
+        std::unique_ptr<initial_assignment> assignment{};
     };
 
     // A possible stateless reset the receiving worker could not match: the other workers check its token.
@@ -114,6 +142,7 @@ struct worker_group : std::enable_shared_from_this<worker_group>
     std::atomic<std::uint64_t> relay_waits{0};
 
     std::vector<std::unique_ptr<member>> members;
+    std::shared_ptr<initial_table> initial;
     bool single_socket{}, quic_lb{}, kernel_requested{};
     // Without a kernel that spreads datagrams across the sockets of a port by their addresses, a new connection's
     // first packets are spread by a hash of their destination connection ID.
@@ -156,6 +185,8 @@ struct worker_group : std::enable_shared_from_this<worker_group>
 
     // The worker named by the destination connection ID of `datagram`, if it names one.
     [[nodiscard]] std::optional<std::size_t> owner_of(bytes datagram) const noexcept;
+    // Reserve one worker for the first flight, including any retransmissions or 0-RTT data.
+    std::unique_ptr<initial_assignment> assign(std::size_t self, bytes datagram);
     // Hands a datagram worker `self` received to the worker it belongs to; false if `self` handles it.
     bool route(std::size_t self, bytes datagram, const udp::endpoint& peer, const udp::packet_info& info);
     // A relay worker's packet, for the first worker's socket; false if that socket is gone.
@@ -175,7 +206,13 @@ struct worker_group : std::enable_shared_from_this<worker_group>
 
 private:
     [[nodiscard]] bool accepts(std::size_t index) const noexcept;
-    bool forward(std::size_t index, bytes datagram, const udp::endpoint& peer, const udp::packet_info& info);
+    bool forward(
+        std::size_t index,
+        bytes datagram,
+        const udp::endpoint& peer,
+        const udp::packet_info& info,
+        std::unique_ptr<initial_assignment> assignment = {}
+    );
     void schedule(std::size_t index, member& target);
     void drain(std::size_t index);
     void set_diagnostic(std::string text);

@@ -32,6 +32,9 @@ struct listener_group_options
     /// the case where SO_REUSEPORT does not exist (Windows). When the first worker's listener closes before the
     /// others, the socket stays open for them until the last one closes.
     bool single_socket = false;
+    /// On Linux with kernel routing, prefer a worker with fewer connections for new client Initials.
+    /// The first flight may be forwarded in the process. Established connections never move.
+    bool balance_initial = false;
 };
 
 /// The policy-independent part of a listener group: one UDP port served by the workers of a runtime. Every

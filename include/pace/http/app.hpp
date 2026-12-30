@@ -113,6 +113,9 @@ struct http3_listen_options
     /// Which workers of app::run serve HTTP/3. With `every`, a quic::listener_group brings each datagram to the worker
     /// that owns its connection.
     http3_workers workers = http3_workers::automatic;
+    /// With multiple workers and Linux kernel routing, balance new QUIC connections by count.
+    /// This may forward the first packets between workers. It never moves an established connection.
+    bool balance_initial = false;
 };
 #endif
 
