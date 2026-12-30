@@ -115,11 +115,12 @@ private:
         record_input* direct = nullptr
     );
     [[nodiscard]] std::size_t stream_write_limit(bool tcp) const noexcept;
+    template <class Buffer>
     void write_into(
         std::span<const std::byte>& head,
         std::span<const std::string_view>& tail,
         std::size_t length,
-        std::vector<std::byte>& result
+        Buffer& result
     );
     struct implementation;
     explicit session(std::unique_ptr<implementation> state);

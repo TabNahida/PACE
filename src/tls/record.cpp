@@ -232,8 +232,9 @@ void record_protection::append_sealed(
     append_sealed(output, type, source, plaintext.size(), padding);
 }
 
+template <class Buffer>
 void record_protection::append_sealed(
-    std::vector<std::byte>& output,
+    Buffer& output,
     content_type type,
     record_source& source,
     std::size_t length,
@@ -310,7 +311,16 @@ void record_protection::append_sealed(
             output.push_back(suffix);
         }
     }
-    output.resize(start + size);
+    if (count)
+    {
+        // seal_parts fills the complete ciphertext and tag or throws.
+        output.resize(start + size);
+    }
+    else
+    {
+        // In-place records can include plaintext padding, which must be zero.
+        output.resize(start + size, std::byte{});
+    }
     auto result = std::span(output).subspan(start);
     failed_ = true;
     if (count)
@@ -334,6 +344,15 @@ void record_protection::append_sealed(
     ++sequence_;
     failed_ = false;
 }
+
+template void record_protection::append_sealed(record_output&, content_type, record_source&, std::size_t, std::size_t);
+template void record_protection::append_sealed(
+    std::vector<std::byte>&,
+    content_type,
+    record_source&,
+    std::size_t,
+    std::size_t
+);
 
 template <class Packet>
 std::optional<std::span<const std::byte>> record_protection::unseal(std::span<const std::byte> record, Packet writable)

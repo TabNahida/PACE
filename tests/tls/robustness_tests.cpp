@@ -374,6 +374,10 @@ TEST_CASE("TLS 1.3 gathered and contiguous records agree across split and fallba
         auto writer = record_protection::tls13(algorithm, direction::encrypt, secret);
         auto reference = record_protection::tls13(algorithm, direction::encrypt, secret);
         auto reader = record_protection::tls13(algorithm, direction::decrypt, secret);
+        auto gathered = record_protection::tls13(algorithm, direction::encrypt, secret);
+        auto padded = record_protection::tls13(algorithm, direction::encrypt, secret);
+        auto ordinary = record_protection::tls13(algorithm, direction::encrypt, secret);
+        record_output reused(16500, std::byte{0xab});
         const std::string body = std::string(8000, 'a') + std::string(9000, '\0');
         for (const auto length : {8191U, 8192U, 16384U})
         {
@@ -395,6 +399,24 @@ TEST_CASE("TLS 1.3 gathered and contiguous records agree across split and fallba
                 const auto record = bytes(output).subspan(7);
                 const auto contiguous = reference.seal(content_type::application, wire::text(expected));
                 CHECK(std::ranges::equal(record, contiguous));
+
+                // Reuse the same storage across direct and in-place records.
+                record_source split{wire::text("head"), tail};
+                reused.resize(7);
+                gathered.append_sealed(reused, content_type::application, split, length, 0);
+                CHECK(std::ranges::equal(bytes(reused).subspan(7), contiguous));
+                CHECK(reused.front() == std::byte{0xab});
+                CHECK(wire::chars(split.head) == std::string_view(body).substr(consumed));
+                CHECK(split.tail.empty());
+                if (length < 16384)
+                {
+                    record_source with_padding{wire::text("head"), tail};
+                    reused.resize(7);
+                    padded.append_sealed(reused, content_type::application, with_padding, length, 17);
+                    const auto other = ordinary.seal(content_type::application, wire::text(expected), 17);
+                    CHECK(std::ranges::equal(bytes(reused).subspan(7), other));
+                }
+
                 const auto opened = reader.open(record);
                 CHECK(wire::chars(opened.payload) == expected);
                 CHECK(wire::chars(source.head) == std::string_view(body).substr(consumed));

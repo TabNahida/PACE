@@ -18,23 +18,25 @@ namespace pace::tls
 {
 namespace
 {
-// The current operation owns its storage across suspension. Completed operations share one bounded
-// spare per worker, including application reads that assembled more than one record.
-std::vector<std::byte>& spare_record_buffer()
+// Each operation owns its storage across suspension. Keep at most one
+// bounded spare per worker and buffer type, separate from gathered output.
+template <class Buffer = std::vector<std::byte>>
+Buffer& spare_record_buffer()
 {
-    thread_local std::vector<std::byte> spare;
+    thread_local Buffer spare;
     return spare;
 }
 
-void recycle_record_buffer(std::vector<std::byte>& storage)
+template <class Buffer>
+void recycle_record_buffer(Buffer& storage)
 {
-    auto& spare = spare_record_buffer();
+    auto& spare = spare_record_buffer<Buffer>();
     if (storage.capacity() <= std::size_t{256} * 1024 && storage.capacity() > spare.capacity())
     {
         storage.clear();
         spare.swap(storage);
     }
-    std::vector<std::byte>().swap(storage);
+    Buffer{}.swap(storage);
 }
 
 // A gathered relay write is consumed before the first suspension up to
@@ -44,9 +46,10 @@ constexpr std::size_t gathered_limit(std::size_t ordinary)
     return ordinary == 65536 ? 2 * ordinary : ordinary;
 }
 
+template <class Buffer>
 struct write_buffer
 {
-    std::vector<std::byte> bytes = std::exchange(spare_record_buffer(), {});
+    Buffer bytes = std::exchange(spare_record_buffer<Buffer>(), {});
 
     write_buffer() = default;
     write_buffer(const write_buffer&) = delete;
@@ -1287,7 +1290,6 @@ task<void> stream::write_impl(std::span<const std::byte> data, bool relayed, std
     {
         const auto ordinary = current.protocol().stream_write_limit(current.socket.has_value());
         const auto limit = relayed && !parts.empty() ? gathered_limit(ordinary) : ordinary;
-        write_buffer sealed;
         while (remaining != 0)
         {
             if (current.fatal_output)
@@ -1295,8 +1297,20 @@ task<void> stream::write_impl(std::span<const std::byte> data, bool relayed, std
                 wire::reject("TLS session failed during write");
             }
             const auto count = std::min(remaining, limit);
-            current.protocol().write_into(data, parts, count, sealed.bytes);
-            co_await current.send(sealed.bytes);
+            // Keep the normal spare for contiguous writes. Gathered TLS 1.3
+            // records may fill the entire destination directly from the slices.
+            if (ordinary > 16384 && count >= 8192 && data.size() < count)
+            {
+                write_buffer<record_output> sealed;
+                current.protocol().write_into(data, parts, count, sealed.bytes);
+                co_await current.send(sealed.bytes);
+            }
+            else
+            {
+                write_buffer<std::vector<std::byte>> sealed;
+                current.protocol().write_into(data, parts, count, sealed.bytes);
+                co_await current.send(sealed.bytes);
+            }
             remaining -= count;
         }
     }

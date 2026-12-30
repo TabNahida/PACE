@@ -1119,7 +1119,8 @@ buffer session::write(bytes plaintext)
     return result;
 }
 
-void session::write_into(bytes& head, std::span<const std::string_view>& tail, std::size_t length, buffer& result)
+template <class Buffer>
+void session::write_into(bytes& head, std::span<const std::string_view>& tail, std::size_t length, Buffer& result)
 {
     record_source source{head, tail};
     source.advance(0);
@@ -1138,11 +1139,23 @@ void session::write_into(bytes& head, std::span<const std::string_view>& tail, s
         throw record_key_exhausted();
     }
     result.clear();
+    const auto add_record = [&](buffer record)
+    {
+        if constexpr (std::is_same_v<Buffer, buffer>)
+        {
+            if (result.empty())
+            {
+                result = std::move(record);
+                return;
+            }
+        }
+        result.insert(result.end(), record.begin(), record.end());
+    };
     try
     {
         if (length != 0 && std::exchange(impl_->update_requested, false))
         {
-            result = impl_->update(false);
+            add_record(impl_->update(false));
         }
         // Gathered TCP writes may cover several records. Reserve the bounded
         // batch once instead of growing the output at every record boundary.
@@ -1155,7 +1168,7 @@ void session::write_into(bytes& head, std::span<const std::string_view>& tail, s
         {
             if (!impl_->tls12 && impl_->write.protection().needs_rekey())
             {
-                append(result, impl_->update(false)); // Rekey long before the AES-GCM record limit.
+                add_record(impl_->update(false)); // Rekey long before the AES-GCM record limit.
             }
             const auto count = std::min<std::size_t>(impl_->send_limit(), length);
             if (impl_->tls12)
@@ -1172,15 +1185,7 @@ void session::write_into(bytes& head, std::span<const std::string_view>& tail, s
                     source.copy_to(assembled);
                     part = assembled;
                 }
-                auto record = impl_->tls12->encode(content_type::application, part);
-                if (result.empty())
-                {
-                    result = std::move(record);
-                }
-                else
-                {
-                    append(result, record);
-                }
+                add_record(impl_->tls12->encode(content_type::application, part));
             }
             else
             {
@@ -1197,6 +1202,9 @@ void session::write_into(bytes& head, std::span<const std::string_view>& tail, s
         throw;
     }
 }
+
+template void session::write_into(bytes&, std::span<const std::string_view>&, std::size_t, buffer&);
+template void session::write_into(bytes&, std::span<const std::string_view>&, std::size_t, record_output&);
 
 buffer session::write_early_response(bytes plaintext)
 {

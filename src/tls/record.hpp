@@ -3,6 +3,8 @@
 #include <pace/crypto/primitives.hpp>
 
 #include <cstddef>
+#include <memory>
+#include <new>
 #include <optional>
 #include <string>
 #include <system_error>
@@ -38,6 +40,41 @@ enum class content_type : std::uint8_t
     handshake = 22,
     application = 23
 };
+
+// Private output for gathered TLS records. A no-argument resize starts
+// the byte lifetimes without clearing them. Only use it when the provider
+// writes the entire region before any bytes are made visible to the socket.
+template <class T>
+struct record_allocator
+{
+    using value_type = T;
+
+    record_allocator() = default;
+
+    template <class U>
+    record_allocator(const record_allocator<U>&) noexcept
+    {
+    }
+
+    T* allocate(std::size_t n)
+    {
+        return std::allocator<T>{}.allocate(n);
+    }
+
+    void deallocate(T* storage, std::size_t n) noexcept
+    {
+        std::allocator<T>{}.deallocate(storage, n);
+    }
+
+    void construct(T* address)
+    {
+        ::new (static_cast<void*>(address)) T;
+    }
+
+    bool operator==(const record_allocator&) const noexcept = default;
+};
+
+using record_output = std::vector<std::byte, record_allocator<std::byte>>;
 
 // The current contiguous prefix and the remaining gathered buffers. HTTP transports
 // lend the segments until the write completes, including across a partial socket send.
@@ -96,8 +133,9 @@ public:
         std::span<const std::byte> plaintext,
         std::size_t padding = 0
     );
+    template <class Buffer>
     void append_sealed(
-        std::vector<std::byte>& output,
+        Buffer& output,
         content_type type,
         record_source& source,
         std::size_t length,
