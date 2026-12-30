@@ -3715,10 +3715,17 @@ struct response_batch
     std::string bytes;
     std::size_t count{};
 
-    static bool next_ready(std::string_view input, std::size_t limit)
+    static std::optional<received_head> next_ready(std::string_view input, std::size_t limit)
     {
-        return (input.starts_with("GET ") || input.starts_with("HEAD "))
-               && input.substr(0, limit).find("\r\n\r\n") != std::string_view::npos;
+        if (input.starts_with("GET ") || input.starts_with("HEAD "))
+        {
+            const auto end = input.substr(0, limit).find("\r\n\r\n");
+            if (end != std::string_view::npos)
+            {
+                return received_head{input, end + 4, true};
+            }
+        }
+        return {};
     }
 
     static bool append(std::unique_ptr<response_batch>& batch, response& reply, bool head_request)
@@ -3834,396 +3841,420 @@ struct server_session
     }
 
     task<bool> respond(
-        const received_head& received,
-        std::size_t count,
+        received_head received,
+        std::size_t& count,
         bool head_request,
         bool early,
         std::chrono::steady_clock::time_point now
     )
     {
         transferable = false;
-        send_stall stall(stream, ticker.get(), options.send_timeout);
-        const auto& bounds = options.bounds;
-        parsed_request incoming;
-        bool complete = false;
-        response outgoing{.body = {}, .content_type = {}};
-        bool keep_alive = false;
-        bool http10 = false;
-        bool rejected = false;
-        bool batchable = false;
-        bool flushing = false;
-        bool replacement = false;
-        http::detail::handler_error_context failure;
-        http::detail::request_delivery delivery;
-        unsigned error_status = 0;
-        try
+        for (;;)
         {
-            parse_request_head(received, incoming, pending, bounds);
-            if constexpr (std::is_same_v<Transport, tcp::stream>)
+            send_stall stall(stream, ticker.get(), options.send_timeout);
+            const auto& bounds = options.bounds;
+            parsed_request incoming;
+            bool complete = false;
+            response outgoing{.body = {}, .content_type = {}};
+            bool keep_alive = false;
+            bool http10 = false;
+            bool rejected = false;
+            bool batchable = false;
+            bool flushing = false;
+            bool replacement = false;
+            http::detail::handler_error_context failure;
+            http::detail::request_delivery delivery;
+            unsigned error_status = 0;
+            try
             {
-                window.consumed(received, pending, count == 0);
-            }
-            complete = true;
-            deadline.check();
-            if (shorter_head)
-            {
-                // Admission and body reads inherit the original request budget.
-                deadline.start(stream, options.request_timeout, nullptr, now);
-            }
-            auto& message = incoming.message;
-            if (!connection)
-            {
-                connection = describe_connection(stream);
-            }
-            message.connection = connection;
-            if (incoming.authority_default_port && incoming.authority_default_port != (connection->secure ? 443 : 80))
-            {
-                auto absolute = std::make_shared<connection_info>(*connection);
-                absolute->authority_default_port = incoming.authority_default_port;
-                message.connection = std::move(absolute);
-            }
-            head_request = message.method == "HEAD";
-            http10 = message.version == "HTTP/1.0";
-            message.early_data = early;
-            if ((early || message.header("Early-Data") == "1") && !early_method(message.method))
-            {
-                outgoing = response{.status = 425, .body = "Too Early\n"};
-                rejected = true;
-            }
-            if constexpr (std::is_same_v<Handler, handler>)
-            {
-                if (!rejected)
+                parse_request_head(received, incoming, pending, bounds);
+                if constexpr (std::is_same_v<Transport, tcp::stream>)
                 {
-                    error_status = http::detail::route_authority_status(handle, message);
-                    if (error_status == 400 && drain && drain->counts)
-                    {
-                        drain->counts->http1_errors.fetch_add(1, std::memory_order_relaxed);
-                    }
+                    window.consumed(received, pending, count == 0);
                 }
-            }
-            std::optional<std::size_t> admitted_body_limit;
-            if (!rejected && !error_status && options.admit)
-            {
-                admission selected;
-                try
-                {
-                    selected = options.admit(
-                        request_head{
-                            message.method,
-                            message.target,
-                            message.version,
-                            message.headers,
-                            incoming.frame.length,
-                            message.chunked,
-                            message.keep_alive,
-                            message.connection.get(),
-                            message.form
-                        }
-                    );
-                }
-                catch (const std::system_error& error)
-                {
-                    if (error.code() == std::errc::operation_canceled)
-                    {
-                        throw;
-                    }
-                    error_status = 500;
-                }
-                catch (...)
-                {
-                    error_status = 500;
-                }
+                complete = true;
                 deadline.check();
-                if (selected.rejection)
+                if (shorter_head)
                 {
-                    outgoing = std::move(*selected.rejection);
+                    // Admission and body reads inherit the original request budget.
+                    deadline.start(stream, options.request_timeout, nullptr, now);
+                }
+                auto& message = incoming.message;
+                if (!connection)
+                {
+                    connection = describe_connection(stream);
+                }
+                message.connection = connection;
+                if (incoming.authority_default_port
+                    && incoming.authority_default_port != (connection->secure ? 443 : 80))
+                {
+                    auto absolute = std::make_shared<connection_info>(*connection);
+                    absolute->authority_default_port = incoming.authority_default_port;
+                    message.connection = std::move(absolute);
+                }
+                head_request = message.method == "HEAD";
+                http10 = message.version == "HTTP/1.0";
+                message.early_data = early;
+                if ((early || message.header("Early-Data") == "1") && !early_method(message.method))
+                {
+                    outgoing = response{.status = 425, .body = "Too Early\n"};
                     rejected = true;
                 }
-                else if (selected.max_body_bytes)
-                {
-                    admitted_body_limit = selected.max_body_bytes;
-                }
-            }
-            if (!rejected && !error_status)
-            {
                 if constexpr (std::is_same_v<Handler, handler>)
                 {
-                    if (const auto* route = http::detail::select_stream(handle, message))
+                    if (!rejected)
+                    {
+                        error_status = http::detail::route_authority_status(handle, message);
+                        if (error_status == 400 && drain && drain->counts)
+                        {
+                            drain->counts->http1_errors.fetch_add(1, std::memory_order_relaxed);
+                        }
+                    }
+                }
+                std::optional<std::size_t> admitted_body_limit;
+                if (!rejected && !error_status && options.admit)
+                {
+                    admission selected;
+                    try
+                    {
+                        selected = options.admit(
+                            request_head{
+                                message.method,
+                                message.target,
+                                message.version,
+                                message.headers,
+                                incoming.frame.length,
+                                message.chunked,
+                                message.keep_alive,
+                                message.connection.get(),
+                                message.form
+                            }
+                        );
+                    }
+                    catch (const std::system_error& error)
+                    {
+                        if (error.code() == std::errc::operation_canceled)
+                        {
+                            throw;
+                        }
+                        error_status = 500;
+                    }
+                    catch (...)
+                    {
+                        error_status = 500;
+                    }
+                    deadline.check();
+                    if (selected.rejection)
+                    {
+                        outgoing = std::move(*selected.rejection);
+                        rejected = true;
+                    }
+                    else if (selected.max_body_bytes)
+                    {
+                        admitted_body_limit = selected.max_body_bytes;
+                    }
+                }
+                if (!rejected && !error_status)
+                {
+                    if constexpr (std::is_same_v<Handler, handler>)
+                    {
+                        if (const auto* route = http::detail::select_stream(handle, message))
+                        {
+                            if (batch)
+                            {
+                                co_await flush_batch(stall, now);
+                            }
+                            // The selected function can borrow a live table even after the handler moves the request.
+                            const auto pinned = message.route_snapshot;
+                            if (reports)
+                            {
+                                delivery.begin(*reports, message, 0);
+                            }
+                            failure.remember(options.on_error, message);
+                            bool committed = false;
+                            try
+                            {
+                                if (gather_body<Transport> && socket_wait && !http10 && !message.chunked
+                                    && !incoming.frame.length.value_or(0) && message.method != "CONNECT"
+                                    && message.header("Upgrade").empty() && !bounds.max_streamed_body_bytes
+                                    && !http::wants_event_stream(message))
+                                {
+                                    if (const auto* proxy = route->template target<http::proxy_route>())
+                                    {
+                                        deadline.pause();
+                                        if (!co_await forward_bodyless(
+                                                stream,
+                                                *proxy,
+                                                incoming,
+                                                outgoing,
+                                                message.keep_alive && count + 1 < bounds.max_requests_per_connection,
+                                                stall,
+                                                drain,
+                                                committed,
+                                                *socket_wait,
+                                                forwarded_fields,
+                                                delivery.get()
+                                            ))
+                                        {
+                                            co_return false;
+                                        }
+                                        recycle_request_head(message);
+                                        co_return true;
+                                    }
+                                }
+                                if (!co_await serve_stream(
+                                        stream,
+                                        pending,
+                                        incoming,
+                                        *route,
+                                        bounds,
+                                        admitted_body_limit,
+                                        message.keep_alive && count + 1 < bounds.max_requests_per_connection,
+                                        committed,
+                                        deadline,
+                                        stall,
+                                        drain,
+                                        delivery.get()
+                                    ))
+                                {
+                                    co_return false;
+                                }
+                                co_return true;
+                            }
+                            catch (const parse_failure&)
+                            {
+                                if (committed)
+                                {
+                                    co_return false;
+                                }
+                                throw;
+                            }
+                            catch (const std::system_error& error)
+                            {
+                                if (!options.on_error || http::detail::disconnected(error.code())
+                                    || error.code() == std::errc::timed_out || !stream.is_open())
+                                {
+                                    throw;
+                                }
+                                replacement = failure.report(options.on_error, outgoing, committed);
+                                if (committed || !replacement)
+                                {
+                                    throw;
+                                }
+                                throw parse_failure{500};
+                            }
+                            catch (...)
+                            {
+                                replacement = failure.report(options.on_error, outgoing, committed);
+                                if (committed)
+                                {
+                                    co_return false;
+                                }
+                                throw parse_failure{500};
+                            }
+                        }
+                    }
+                    // A buffered route does not switch protocols: CONNECT is refused, and an Upgrade request is
+                    // answered over HTTP/1.1 as if it had not asked (RFC 9110 section 7.8), on a connection that then
+                    // closes.
+                    if (message.method == "CONNECT")
+                    {
+                        throw parse_failure{501};
+                    }
+                    const auto body_limit = admitted_body_limit.value_or(bounds.max_body_bytes);
+                    if (!consume_buffered_body(pending, incoming.frame, body_limit, message.body))
                     {
                         if (batch)
                         {
                             co_await flush_batch(stall, now);
                         }
-                        // The selected function can borrow a live table even after the handler moves the request.
-                        const auto pinned = message.route_snapshot;
-                        if (reports)
+                        if (incoming.frame.expect_continue && pending.empty())
                         {
-                            delivery.begin(*reports, message, 0);
+                            co_await stream.write_all(pace::as_bytes(continue_response));
                         }
-                        failure.remember(options.on_error, message);
-                        bool committed = false;
-                        try
-                        {
-                            if (gather_body<Transport> && socket_wait && !http10 && !message.chunked
-                                && !incoming.frame.length.value_or(0) && message.method != "CONNECT"
-                                && message.header("Upgrade").empty() && !bounds.max_streamed_body_bytes
-                                && !http::wants_event_stream(message))
-                            {
-                                if (const auto* proxy = route->template target<http::proxy_route>())
-                                {
-                                    deadline.pause();
-                                    if (!co_await forward_bodyless(
-                                            stream,
-                                            *proxy,
-                                            incoming,
-                                            outgoing,
-                                            message.keep_alive && count + 1 < bounds.max_requests_per_connection,
-                                            stall,
-                                            drain,
-                                            committed,
-                                            *socket_wait,
-                                            forwarded_fields,
-                                            delivery.get()
-                                        ))
-                                    {
-                                        co_return false;
-                                    }
-                                    recycle_request_head(message);
-                                    co_return true;
-                                }
-                            }
-                            if (!co_await serve_stream(
-                                    stream,
-                                    pending,
-                                    incoming,
-                                    *route,
-                                    bounds,
-                                    admitted_body_limit,
-                                    message.keep_alive && count + 1 < bounds.max_requests_per_connection,
-                                    committed,
-                                    deadline,
-                                    stall,
-                                    drain,
-                                    delivery.get()
-                                ))
-                            {
-                                co_return false;
-                            }
-                            co_return true;
-                        }
-                        catch (const parse_failure&)
-                        {
-                            if (committed)
-                            {
-                                co_return false;
-                            }
-                            throw;
-                        }
-                        catch (const std::system_error& error)
-                        {
-                            if (!options.on_error || http::detail::disconnected(error.code())
-                                || error.code() == std::errc::timed_out || !stream.is_open())
-                            {
-                                throw;
-                            }
-                            replacement = failure.report(options.on_error, outgoing, committed);
-                            if (committed || !replacement)
-                            {
-                                throw;
-                            }
-                            throw parse_failure{500};
-                        }
-                        catch (...)
-                        {
-                            replacement = failure.report(options.on_error, outgoing, committed);
-                            if (committed)
-                            {
-                                co_return false;
-                            }
-                            throw parse_failure{500};
-                        }
+                        co_await read_body(
+                            stream,
+                            pending,
+                            incoming.frame,
+                            bounds,
+                            body_limit,
+                            message.body,
+                            message.trailers
+                        );
+                        // A body already in the buffer took no time to read.
+                        deadline.check();
                     }
-                }
-                // A buffered route does not switch protocols: CONNECT is refused, and an Upgrade request is answered
-                // over HTTP/1.1 as if it had not asked (RFC 9110 section 7.8), on a connection that then closes.
-                if (message.method == "CONNECT")
-                {
-                    throw parse_failure{501};
-                }
-                const auto body_limit = admitted_body_limit.value_or(bounds.max_body_bytes);
-                if (!consume_buffered_body(pending, incoming.frame, body_limit, message.body))
-                {
-                    if (batch)
-                    {
-                        co_await flush_batch(stall, now);
-                    }
-                    if (incoming.frame.expect_continue && pending.empty())
-                    {
-                        co_await stream.write_all(pace::as_bytes(continue_response));
-                    }
-                    co_await read_body(
-                        stream,
-                        pending,
-                        incoming.frame,
-                        bounds,
-                        body_limit,
-                        message.body,
-                        message.trailers
-                    );
-                    // A body already in the buffer took no time to read.
-                    deadline.check();
                 }
             }
-        }
-        catch (const parse_failure& error)
-        {
-            error_status = error.status;
-            note_error(error_status);
-        }
-        // The request has arrived (or failed); the handler and the response are not bounded by its deadlines.
-        deadline.pause();
-        if (error_status)
-        {
-            if (!replacement)
+            catch (const parse_failure& error)
             {
-                outgoing = response{.status = error_status, .body = std::string(reason(error_status)) + "\n"};
+                error_status = error.status;
+                note_error(error_status);
             }
-        }
-        else if (!rejected)
-        {
-            keep_alive = incoming.message.keep_alive && count + 1 < bounds.max_requests_per_connection
-                         && !incoming.frame.upgrade;
-            try
-            {
-                const auto* routed =
-                    reports ? delivery.begin(*reports, incoming.message, incoming.message.body.size()) : nullptr;
-                failure.remember(options.on_error, incoming.message);
-                // This connection keeps `handle` and the request alive until the response is back.
-                if constexpr (std::is_same_v<Handler, handler>)
-                {
-                    auto& message = incoming.message;
-                    const auto* chosen =
-                        http::detail::handler_access::resolve(routed ? *routed : handle, message, outgoing);
-                    if (chosen && chosen->call_sync && !message.route_snapshot)
-                    {
-                        const auto token = co_await this_task::cancellation();
-                        token.throw_if_cancelled();
-                        batchable = (batch || !pending.empty()) && (head_request || message.method == "GET");
-                        outgoing = chosen->call_sync(*chosen, message);
-                        token.throw_if_cancelled();
-                    }
-                    else if (chosen)
-                    {
-                        if (batch)
-                        {
-                            flushing = true;
-                            co_await flush_batch(stall);
-                            flushing = false;
-                        }
-                        outgoing = co_await chosen->call(message, true);
-                    }
-                }
-                else
-                {
-                    outgoing = co_await handle(std::move(incoming.message));
-                }
-                keep_alive = keep_alive && !outgoing.close && !(drain && drain->requested());
-            }
-            catch (const std::system_error& error)
-            {
-                if (flushing || error.code() == std::errc::operation_canceled)
-                {
-                    throw;
-                }
-                if (!http::detail::disconnected(error.code()))
-                {
-                    replacement = failure.report(options.on_error, outgoing, false);
-                }
-                error_status = 500;
-            }
-            catch (...)
-            {
-                if (flushing)
-                {
-                    throw;
-                }
-                replacement = failure.report(options.on_error, outgoing, false);
-                error_status = 500;
-            }
+            // The request has arrived (or failed); the handler and the response are not bounded by its deadlines.
+            deadline.pause();
             if (error_status)
             {
                 if (!replacement)
                 {
-                    outgoing = response{.status = 500, .body = "Internal Server Error\n"};
+                    outgoing = response{.status = error_status, .body = std::string(reason(error_status)) + "\n"};
                 }
-                keep_alive = false;
             }
-        }
-        // The buffered handler has finished. Let the next connection reuse its
-        // request storage while this write waits. A shared reply can alias the
-        // request, so keep that storage intact until the transport is done.
-        const bool defer_recycle = static_cast<bool>(outgoing.shared_body);
-        if (!defer_recycle)
-        {
-            recycle_request_head(incoming.message);
-        }
-        if constexpr (std::is_same_v<Transport, tcp::stream> && std::is_same_v<Handler, handler>)
-        {
-            if (batchable && keep_alive && !http10 && !reports && !options.admit && !options.on_error)
+            else if (!rejected)
             {
-                const bool more = response_batch::next_ready(pending, bounds.max_header_bytes);
-                if ((more || batch) && response_batch::append(batch, outgoing, head_request))
+                keep_alive = incoming.message.keep_alive && count + 1 < bounds.max_requests_per_connection
+                             && !incoming.frame.upgrade;
+                try
                 {
-                    if (!more || batch->count == response_batch::max_count
-                        || batch->bytes.size() == response_batch::max_bytes)
+                    const auto* routed =
+                        reports ? delivery.begin(*reports, incoming.message, incoming.message.body.size()) : nullptr;
+                    failure.remember(options.on_error, incoming.message);
+                    // This connection keeps `handle` and the request alive until the response is back.
+                    if constexpr (std::is_same_v<Handler, handler>)
                     {
-                        co_await flush_batch(stall);
-                        transferable = true;
+                        auto& message = incoming.message;
+                        const auto* chosen =
+                            http::detail::handler_access::resolve(routed ? *routed : handle, message, outgoing);
+                        if (chosen && chosen->call_sync && !message.route_snapshot)
+                        {
+                            const auto token = co_await this_task::cancellation();
+                            token.throw_if_cancelled();
+                            batchable = (batch || !pending.empty()) && (head_request || message.method == "GET");
+                            outgoing = chosen->call_sync(*chosen, message);
+                            token.throw_if_cancelled();
+                        }
+                        else if (chosen)
+                        {
+                            if (batch)
+                            {
+                                flushing = true;
+                                co_await flush_batch(stall);
+                                flushing = false;
+                            }
+                            outgoing = co_await chosen->call(message, true);
+                        }
                     }
-                    co_return true;
+                    else
+                    {
+                        outgoing = co_await handle(std::move(incoming.message));
+                    }
+                    keep_alive = keep_alive && !outgoing.close && !(drain && drain->requested());
+                }
+                catch (const std::system_error& error)
+                {
+                    if (flushing || error.code() == std::errc::operation_canceled)
+                    {
+                        throw;
+                    }
+                    if (!http::detail::disconnected(error.code()))
+                    {
+                        replacement = failure.report(options.on_error, outgoing, false);
+                    }
+                    error_status = 500;
+                }
+                catch (...)
+                {
+                    if (flushing)
+                    {
+                        throw;
+                    }
+                    replacement = failure.report(options.on_error, outgoing, false);
+                    error_status = 500;
+                }
+                if (error_status)
+                {
+                    if (!replacement)
+                    {
+                        outgoing = response{.status = 500, .body = "Internal Server Error\n"};
+                    }
+                    keep_alive = false;
                 }
             }
-            if (batch)
+            // The buffered handler has finished. Let the next connection reuse its
+            // request storage while this write waits. A shared reply can alias the
+            // request, so keep that storage intact until the transport is done.
+            const bool defer_recycle = static_cast<bool>(outgoing.shared_body);
+            if (!defer_recycle)
             {
-                co_await flush_batch(stall);
+                recycle_request_head(incoming.message);
             }
-        }
-        auto writing =
-            write_response(stream, outgoing, keep_alive, head_request, http10, stall, nullptr, delivery.get());
-        bool sent;
-        if constexpr (std::is_same_v<Transport, tcp::stream>)
-        {
-            // No handler or delivery callback runs during this write. The
-            // connection's cancellation registration can cover all its sends.
-            if (socket_wait && !delivery.get())
+            if constexpr (std::is_same_v<Transport, tcp::stream> && std::is_same_v<Handler, handler>)
             {
-                sent = co_await socket_wait->run(stream, std::move(writing));
+                if (batchable && keep_alive && !http10 && !reports && !options.admit && !options.on_error)
+                {
+                    const auto more = response_batch::next_ready(pending, bounds.max_header_bytes);
+                    if ((more || batch) && response_batch::append(batch, outgoing, head_request))
+                    {
+                        if (!more || batch->count == response_batch::max_count
+                            || batch->bytes.size() == response_batch::max_bytes)
+                        {
+                            co_await flush_batch(stall);
+                            transferable = true;
+                            co_return true;
+                        }
+                        // This batch already owns the reply and we saw the next complete
+                        // head. Stay in the active frame only while the batch has room.
+                        // Reapply the normal per-request budgets and cancellation check.
+                        ++count;
+                        now = options.request_timeout || options.header_timeout
+                                  ? std::chrono::steady_clock::now()
+                                  : std::chrono::steady_clock::time_point{};
+                        deadline.start(
+                            stream,
+                            shorter_head ? options.header_timeout : options.request_timeout,
+                            nullptr,
+                            now
+                        );
+                        const auto token = co_await this_task::cancellation();
+                        token.throw_if_cancelled();
+                        head_request = pending.starts_with("HEAD ");
+                        early = false;
+                        received = *more;
+                        continue;
+                    }
+                }
+                if (batch)
+                {
+                    co_await flush_batch(stall);
+                }
+            }
+            auto writing =
+                write_response(stream, outgoing, keep_alive, head_request, http10, stall, nullptr, delivery.get());
+            bool sent;
+            if constexpr (std::is_same_v<Transport, tcp::stream>)
+            {
+                // No handler or delivery callback runs during this write. The
+                // connection's cancellation registration can cover all its sends.
+                if (socket_wait && !delivery.get())
+                {
+                    sent = co_await socket_wait->run(stream, std::move(writing));
+                }
+                else
+                {
+                    sent = co_await std::move(writing);
+                }
             }
             else
             {
                 sent = co_await std::move(writing);
             }
+            if (!sent)
+            {
+                co_return false;
+            }
+            if (!keep_alive)
+            {
+                const bool unread_body = (rejected || error_status) && complete
+                                         && (incoming.frame.chunked || incoming.frame.length.value_or(0));
+                co_await close_after_response(stream, unread_body);
+            }
+            if (defer_recycle)
+            {
+                recycle_request_head(incoming.message);
+            }
+            transferable = keep_alive;
+            co_return keep_alive;
         }
-        else
-        {
-            sent = co_await std::move(writing);
-        }
-        if (!sent)
-        {
-            co_return false;
-        }
-        if (!keep_alive)
-        {
-            const bool unread_body =
-                (rejected || error_status) && complete && (incoming.frame.chunked || incoming.frame.length.value_or(0));
-            co_await close_after_response(stream, unread_body);
-        }
-        if (defer_recycle)
-        {
-            recycle_request_head(incoming.message);
-        }
-        transferable = keep_alive;
-        co_return keep_alive;
     }
 };
 

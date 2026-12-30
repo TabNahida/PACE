@@ -3533,6 +3533,48 @@ TEST_CASE("HTTP/1 flushes pipelined replies before waiting for a handler, a body
     );
 }
 
+TEST_CASE("HTTP/1 counts each buffered pipeline request towards the keep-alive limit")
+{
+    run_test(
+        [](pace::io_context&) -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            auto client = co_await pace::tcp::connect(listener.local_endpoint());
+            auto server = co_await listener.accept();
+            unsigned calls = 0;
+            auto handle = pace::http::handler(
+                [&](const request& req)
+                {
+                    ++calls;
+                    return response{.body = req.target};
+                }
+            );
+            pace::http1::server_options options;
+            options.bounds.max_requests_per_connection = 3;
+            options.header_timeout = 2s;
+            options.request_timeout = 4s;
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(5s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(pace::http1::serve_connection(std::move(server), handle, options));
+                    const std::string input = "GET /first HTTP/1.1\r\nHost: test\r\n\r\n"
+                                              "HEAD /second HTTP/1.1\r\nHost: test\r\n\r\n"
+                                              "GET /last HTTP/1.1\r\nHost: test\r\n\r\n"
+                                              "GET /extra HTTP/1.1\r\nHost: test\r\n\r\n";
+                    co_await client.write_all(pace::as_bytes(input));
+                    const auto wire = co_await read_to_end(client);
+                    require(occurrences(wire, "HTTP/1.1 200") == 3, "wrong pipeline length");
+                    require(wire.find("\r\n\r\n/firstHTTP/1.1") != std::string::npos, "lost first response");
+                    require(wire.find("/second") == std::string::npos, "HEAD must not send a body");
+                    require(wire.ends_with("\r\n\r\n/last"), "wrong final response");
+                }
+            );
+            require(calls == 3, "handled a request beyond the connection limit");
+        }
+    );
+}
+
 TEST_CASE("HTTP/1 bounded pipelines keep response order across flushes and final errors")
 {
     run_test(
