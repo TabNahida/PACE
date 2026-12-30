@@ -852,6 +852,7 @@ TEST_CASE("Routed WebSocket Upgrade keeps metering the tunnel")
 #if defined(PACE_HAS_HTTP2) || defined(PACE_HAS_HTTP3)
 void decorate_cache(g::reverse_proxy_options& options)
 {
+    options.http1_connection = g::http1_connection_policy::close;
     options.request_headers = [](const http::request&, http::header_map& fields) { fields.set("x-sent", "yes"); };
     options.response_headers = [](unsigned, http::header_map& fields)
     {
@@ -879,11 +880,23 @@ task<void> check_multiplexed_cache(Client& client, g::reverse_proxy& proxy)
     const http::response trailers = co_await client.request(req);
     require(trailers.body == "trailer", "do not serve a hit to a GET carrying trailers");
     require(proxy.cache_statistics().hits == 1 && proxy.cache_statistics().misses == 1, "body or trailers looked up");
+
+    http::request connect{.method = "CONNECT", .target = "/socket", .connect_protocol = "echo"};
+    http::request_stream stream;
+    stream.receive = [](const http::response&, http::body_reader& input) -> task<void>
+    {
+        while (!(co_await input.read()).empty())
+        {
+        }
+    };
+    auto rejected = co_await client.request(std::move(connect), std::move(stream));
+    require(rejected.status == 501, "suppressed Upgrade disallows extended CONNECT before dial or fallback");
 }
 
 http::response multiplexed_object(const http::request& req)
 {
     require(req.header("x-sent") == "yes", "multiplexed request edit");
+    require(!req.headers.contains("Connection") && !req.headers.contains("Upgrade"), "no hop fields on streams");
     if (req.target != "/cached")
     {
         return http::text("h3");
@@ -924,7 +937,7 @@ TEST_CASE("Routed HTTP/2 cache authorizes each stream before lookup")
                     (void)group.spawn(http2::serve(edge, proxy.as_handler()));
                     http2::connection client(co_await tcp::connect(edge.local_endpoint()), "one.test");
                     co_await check_multiplexed_cache(client, proxy);
-                    require(traffic->decisions == 4 && traffic->dials == 3, "authorize cached HTTP/2 before dial");
+                    require(traffic->decisions == 5 && traffic->dials == 3, "authorize HTTP/2 streams before dial");
                     co_await client.close_gracefully();
                     group.cancel();
                 }
@@ -995,7 +1008,7 @@ TEST_CASE("Routed HTTP/3 pools application QUIC connections by scope")
                     auto transport = co_await quic::connect(io, client, edge.local_endpoint(), "localhost");
                     http3::connection downstream(std::move(transport), "one.test");
                     co_await check_multiplexed_cache(downstream, proxy);
-                    require(decisions == 7 && dials == 3, "authorize each HTTP/3 stream");
+                    require(decisions == 8 && dials == 3, "authorize each HTTP/3 stream");
                     group.cancel();
                 }
             );

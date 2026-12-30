@@ -165,6 +165,19 @@ enum class forwarded_headers
     both
 };
 
+/// How the proxy negotiates tunnels and frames ordinary HTTP/1.1 origin requests.
+enum class http1_connection_policy
+{
+    /// Forward supported upgrades. Send Connection: keep-alive on ordinary requests.
+    automatic,
+    /// Suppress upgrades. Omit Connection and use HTTP/1.1 persistence.
+    omit,
+    /// Suppress upgrades. Use a fresh connection, send Connection: close and never pool it.
+    close,
+    /// Forward supported upgrades. Use close for ordinary requests.
+    upgrade_or_close
+};
+
 /// The protocol needed for this dial. An Upgrade fallback requests HTTP/1 even on an h2 or h3 origin.
 enum class upstream_protocol
 {
@@ -207,6 +220,8 @@ struct upstream_route
     /// Independent of reuse_scope. Include tenant, selected origin and policy revision, changing it on failover
     /// or revocation. Only group origins that serve interchangeable representations.
     std::optional<std::string> cache_scope{};
+    /// Override the proxy's policy for this exchange, including retries.
+    std::optional<http1_connection_policy> http1_connection{};
 };
 
 /// Options of reverse_proxy. Every bound applies per upstream and per worker context. Invalid values throw
@@ -301,6 +316,9 @@ struct reverse_proxy_options
     /// Maximum scratch bytes per active bounded relay, from 1 to 262144. Defaults to 64 KiB.
     /// Set relay_threshold separately to enable relaying. Each write completes before the next read.
     std::size_t relay_window = std::size_t{64} * 1024;
+    /// Suppressing upgrades also refuses extended CONNECT with 501. Ordinary HTTP/2 and HTTP/3 streams
+    /// keep their own connection and pooling rules. The request_headers hook cannot override this setting.
+    http1_connection_policy http1_connection = http1_connection_policy::automatic;
 };
 
 /// Forwards requests under a prefix to fixed HTTP upstreams: keeps method, body and query, replaces authority (unless

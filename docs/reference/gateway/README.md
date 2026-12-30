@@ -210,6 +210,26 @@ measures inactivity in both directions and `stream_timeout` bounds the rest of t
 stops accepting an upload after returning a complete response, the gateway finishes sending the response and
 closes an HTTP/1 connection with unread request bytes.
 
+**HTTP/1.1 upstream connections.** Set `options.http1_connection = gateway::http1_connection_policy::omit`
+to suppress Upgrade and use implicit persistence. A route can override the proxy with
+`upstream_route::http1_connection`. The decision applies to the whole exchange, including retries,
+streamed uploads and direct relays. Downstream connections keep their own persistence rules.
+
+| Policy | Ordinary HTTP/1.1 upstream request | Upgrade or extended CONNECT |
+|:--|:--|:--|
+| `automatic` (default) | Send `Connection: keep-alive`, allow pooling | Negotiate |
+| `omit` | Omit `Connection`, allow pooling | Suppress |
+| `close` | Send `Connection: close` on a fresh connection, never pool | Suppress |
+| `upgrade_or_close` | Same as `close` | Negotiate |
+
+A suppressed HTTP/1.1 offer becomes an ordinary request. PACE strips `Upgrade`, `Connection`
+and the fields it names before invoking the header editor. An unsolicited 101 yields 502 and discards
+the connection. A suppressed extended CONNECT returns 501 before any upstream dial. The route callback
+sees the original head before PACE reads the body. A suppressed offer can stream an upload.
+A routed HTTP/1.1 tunnel still requires a bodyless Upgrade request. Ordinary HTTP/2 and HTTP/3 streams
+keep their usual pooling rules and never carry these hop fields. Invalid policy values throw
+`std::invalid_argument` at construction or return 502 for a route override.
+
 **Tunnels.** Use `router::mount` (or `http::make_handler`, which calls `as_handler()`), or pass
 `reverse_proxy::as_handler()` to a server. `operator()` alone serves buffered requests only. An extended CONNECT from
 HTTP/2 or HTTP/3 uses extended CONNECT on a multiplexed upstream that advertises support. The proxy returns
@@ -425,15 +445,23 @@ Only known bodyless GETs qualify. Upgrades, gRPC, requests with trailers and eve
 the cache. For a streamed miss the proxy copies at most `max_object_bytes` of body while forwarding.
 Concurrent fills share a separate reservation budget of `max_bytes`. If a reservation fails or the body
 outgrows its allowance, forwarding continues. The proxy publishes only complete, eligible responses without
-trailers. Rebuild consumers for the new layouts of `upstream_route` and `request_outcome`.
+trailers. Rebuild consumers for the new layouts of `reverse_proxy_options`, `upstream_route` and `request_outcome`.
 
-### `reverse_proxy_options`, `load_balance`, `forwarded_headers`
+### `reverse_proxy_options`, `load_balance`, `forwarded_headers`, `http1_connection_policy`
 
 ```cpp
 enum class load_balance
 {
     round_robin,
     least_connections
+};
+
+enum class http1_connection_policy
+{
+    automatic,
+    omit,
+    close,
+    upgrade_or_close
 };
 
 struct reverse_proxy_options
@@ -469,6 +497,7 @@ struct reverse_proxy_options
     std::function<void(const http::request&, http::header_map&)> request_headers{};
     std::function<void(unsigned, http::header_map&)> response_headers{};
     std::size_t relay_window = std::size_t{64} * 1024;
+    http1_connection_policy http1_connection = http1_connection_policy::automatic;
 };
 
 enum class forwarded_headers
@@ -496,6 +525,7 @@ duration disables that limit; a set one must be positive.
 | `response_headers` | Edit final fields on all protocols, including local replies and cache hits |
 | `relay_threshold` | Minimum bytes for bounded relay of a fixed-length response. Zero disables it |
 | `relay_window` | Maximum bytes per origin body read during relay, from 1 to 262144. Defaults to 65536 |
+| `http1_connection` | HTTP/1.1 origin persistence and tunnel negotiation policy |
 | `max_response_bytes` | Largest upstream body |
 | `timeout` | Positive deadline through the buffered response, streamed response head or upgrade handshake. Expiry gives 504 |
 | `idle_timeout` | Age after which an idle connection is discarded instead of reused; not negative |
@@ -702,6 +732,7 @@ while held, independently of the cache.
 | `reverse_proxy_options::max_idle_connections` | 16 per upstream per context |
 | `reverse_proxy_options::relay_threshold` | 0 |
 | `reverse_proxy_options::relay_window` | 65536 |
+| `reverse_proxy_options::http1_connection` | `http1_connection_policy::automatic` |
 | `reverse_proxy_options::http1_response_headers` | `{}` |
 | `reverse_proxy_options::request_headers` | `{}` |
 | `reverse_proxy_options::response_headers` | `{}` |

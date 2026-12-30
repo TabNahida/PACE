@@ -1609,7 +1609,8 @@ std::string_view encode_request(
     bool upgrade = false,
     bool separate_body = false,
     bool parsed_fields = false,
-    const http::request_stream* streaming = nullptr
+    const http::request_stream* streaming = nullptr,
+    bool omit_keep_alive = false
 )
 {
     const auto version = outgoing.version.empty() ? std::string_view("HTTP/1.1") : std::string_view(outgoing.version);
@@ -1660,9 +1661,18 @@ std::string_view encode_request(
     {
         throw std::invalid_argument("HTTP/1.1 client requires Host");
     }
-    result += upgrade               ? "Connection: Upgrade\r\n"
-              : outgoing.keep_alive ? "Connection: keep-alive\r\n"
-                                    : "Connection: close\r\n";
+    if (upgrade)
+    {
+        result += "Connection: Upgrade\r\n";
+    }
+    else if (!outgoing.keep_alive)
+    {
+        result += "Connection: close\r\n";
+    }
+    else if (!omit_keep_alive || version != "HTTP/1.1")
+    {
+        result += "Connection: keep-alive\r\n";
+    }
     if (outgoing.chunked)
     {
         result += "Transfer-Encoding: chunked\r\n" + trailer_declaration(outgoing.trailers);
@@ -5019,7 +5029,7 @@ task<void> client_access::send_impl(
     forwarded_head* forwarded,
     http::request_stream* streaming,
     std::optional<http::tunnel>* upgrade,
-    gateway_body* gateway
+    gateway_send gateway
 )
 {
     if (io_context::current() != &client.stream_.context())
@@ -5047,7 +5057,7 @@ task<void> client_access::send_impl(
         {
             throw std::invalid_argument("invalid HTTP/1 streaming upload");
         }
-        flow.emplace(client_flow{*streaming, gateway});
+        flow.emplace(client_flow{*streaming, gateway.body});
         uploaded = !streaming->upload && !streaming->trailers;
     }
     // A transport that cannot overlap a read and a write gets the whole request before the response is read.
@@ -5066,8 +5076,15 @@ task<void> client_access::send_impl(
     {
         throw std::invalid_argument("HTTP Upgrade requires a full-duplex stream");
     }
-    const auto body =
-        encode_request(outgoing, encoded, upgrade != nullptr, gather_body<Transport>, forwarded != nullptr, streaming);
+    const auto body = encode_request(
+        outgoing,
+        encoded,
+        upgrade != nullptr,
+        gather_body<Transport>,
+        forwarded != nullptr,
+        streaming,
+        gateway.omit_keep_alive
+    );
     client.busy_ = true;
 
     struct reset
@@ -5273,7 +5290,7 @@ template task<void> client_access::send_impl(
     forwarded_head*,
     http::request_stream*,
     std::optional<http::tunnel>*,
-    gateway_body*
+    gateway_send
 );
 template class basic_connection<any_stream>;
 template task<void> client_access::send_impl(
@@ -5285,7 +5302,7 @@ template task<void> client_access::send_impl(
     forwarded_head*,
     http::request_stream*,
     std::optional<http::tunnel>*,
-    gateway_body*
+    gateway_send
 );
 #ifdef PACE_HAS_PROXY
 template class basic_connection<proxy::stream>;
@@ -5298,7 +5315,7 @@ template task<void> client_access::send_impl(
     forwarded_head*,
     http::request_stream*,
     std::optional<http::tunnel>*,
-    gateway_body*
+    gateway_send
 );
 #endif
 
@@ -5593,7 +5610,7 @@ template task<void> client_access::send_impl(
     forwarded_head*,
     http::request_stream*,
     std::optional<http::tunnel>*,
-    gateway_body*
+    gateway_send
 );
 
 namespace

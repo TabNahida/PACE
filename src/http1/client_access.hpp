@@ -20,6 +20,13 @@ struct gateway_body
     task<std::string_view> read();
 };
 
+// Per exchange, including when a routed transport is borrowed from the idle pool.
+struct gateway_send
+{
+    gateway_body* body = nullptr;
+    bool omit_keep_alive = false;
+};
+
 struct client_access
 {
     template <class Transport>
@@ -32,7 +39,7 @@ struct client_access
         forwarded_head* forwarded = nullptr,
         http::request_stream* streaming = nullptr,
         std::optional<http::tunnel>* upgrade = nullptr,
-        gateway_body* gateway = nullptr
+        gateway_send gateway = {}
     );
 
     template <class Transport>

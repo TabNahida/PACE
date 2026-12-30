@@ -833,6 +833,10 @@
           "requires": null
         },
         {
+          "name": "pace::gateway::http1_connection_policy",
+          "requires": null
+        },
+        {
           "name": "pace::gateway::http1_transfer",
           "requires": null
         },

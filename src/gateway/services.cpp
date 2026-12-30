@@ -1520,6 +1520,16 @@ std::string upgrade_protocols(const header_map& headers)
     return result;
 }
 
+bool valid_connection_policy(http1_connection_policy policy) noexcept
+{
+    return static_cast<unsigned>(policy) <= static_cast<unsigned>(http1_connection_policy::upgrade_or_close);
+}
+
+bool allows_upgrade(http1_connection_policy policy) noexcept
+{
+    return policy == http1_connection_policy::automatic || policy == http1_connection_policy::upgrade_or_close;
+}
+
 bool wants_upgrade(const request& req)
 {
     const bool http1 = req.version == "HTTP/1.1";
@@ -1910,46 +1920,30 @@ struct reverse_proxy::implementation
             const response_head_handler& informational,
             http1::forwarded_head* forwarded,
             http::request_stream* streaming,
-            http1::gateway_body* source
+            http1::gateway_send gateway
         )
         {
+            const auto send_request = [&](auto& client)
+            {
+                return http1::client_access::send_impl(
+                    client,
+                    req,
+                    result,
+                    &started,
+                    informational,
+                    forwarded,
+                    streaming,
+                    nullptr,
+                    gateway
+                );
+            };
 #ifdef PACE_HAS_TLS
             if (secure)
             {
-                return http1::client_access::send_impl(
-                    *secure,
-                    req,
-                    result,
-                    &started,
-                    informational,
-                    forwarded,
-                    streaming
-                );
+                return send_request(*secure);
             }
 #endif
-            if (routed)
-            {
-                return http1::client_access::send_impl(
-                    *routed,
-                    req,
-                    result,
-                    &started,
-                    informational,
-                    forwarded,
-                    streaming
-                );
-            }
-            return http1::client_access::send_impl(
-                *plain,
-                req,
-                result,
-                &started,
-                informational,
-                forwarded,
-                streaming,
-                nullptr,
-                source
-            );
+            return routed ? send_request(*routed) : send_request(*plain);
         }
     };
 
@@ -2087,6 +2081,10 @@ struct reverse_proxy::implementation
         {
             throw std::invalid_argument("invalid forwarded_headers");
         }
+        if (!valid_connection_policy(options.http1_connection))
+        {
+            throw std::invalid_argument("invalid HTTP/1 connection policy");
+        }
         if (!options.trusted_proxies.empty())
         {
             try
@@ -2198,6 +2196,11 @@ struct reverse_proxy::implementation
             return {};
         }
         return [writer](const response& head) { return forward_informational(*writer, head); };
+    }
+
+    http1_connection_policy connection_policy(const upstream_route* route) const noexcept
+    {
+        return route && route->http1_connection ? *route->http1_connection : options.http1_connection;
     }
 
     static bool reusable_route(const upstream_route* route)
@@ -2444,7 +2447,12 @@ struct reverse_proxy::implementation
         {
             throw protocol_error("missing upstream transport factory");
         }
-        while (reusable_route(route) && !state.idle.empty())
+        // Apply the same decision on every attempt. A close request must neither borrow an idle
+        // transport nor leave one behind, even if the origin replies with Connection: keep-alive.
+        const auto policy = connection_policy(route);
+        req.keep_alive = policy == http1_connection_policy::automatic || policy == http1_connection_policy::omit;
+        const bool poolable = req.keep_alive && !options.upstream_proxy_protocol && reusable_route(route);
+        while (poolable && !state.idle.empty())
         {
             auto slot = std::find_if(
                 state.idle.rbegin(),
@@ -2516,9 +2524,16 @@ struct reverse_proxy::implementation
             {
                 edits->send(req);
             }
-            auto sending =
-                transport
-                    ->send(req, result, started, informational, parsed ? &parsed->head : nullptr, streaming, source);
+            auto sending = transport->send(
+                req,
+                result,
+                started,
+                informational,
+                parsed ? &parsed->head : nullptr,
+                streaming,
+                {.body = transport->plain ? source : nullptr,
+                 .omit_keep_alive = policy == http1_connection_policy::omit}
+            );
             try
             {
                 if (parsed && transport->plain)
@@ -2570,8 +2585,7 @@ struct reverse_proxy::implementation
             transport.reset();
         }
         state.timeouts = 0;
-        if (!options.upstream_proxy_protocol && reusable_route(route) && transport->open()
-            && options.max_idle_connections)
+        if (poolable && transport->open() && options.max_idle_connections)
         {
             if (state.idle.size() >= options.max_idle_connections)
             {
@@ -3769,7 +3783,6 @@ struct reverse_proxy::implementation
         }
         req.version = "HTTP/1.1";
         req.chunked = !req.trailers.empty();
-        req.keep_alive = true;
     }
 
     static void finish_response(response& result)
@@ -4206,8 +4219,9 @@ struct reverse_proxy::implementation
         {
             co_return text("Not Found\n", 404);
         }
-        if ((req.method == "CONNECT" && (!writer || req.connect_protocol.empty()))
-            || (!writer && !req.header("Upgrade").empty()))
+        const bool permit_upgrade = allows_upgrade(self->connection_policy(route));
+        if ((req.method == "CONNECT" && (!permit_upgrade || !writer || req.connect_protocol.empty()))
+            || (permit_upgrade && !writer && !req.header("Upgrade").empty()))
         {
             co_return text("Upgrade/tunnel unsupported\n", 501);
         }
@@ -4222,9 +4236,10 @@ struct reverse_proxy::implementation
         self->normalize_host(req);
         const auto parent = co_await this_task::cancellation();
         parent.throw_if_cancelled();
-        const bool upgrade = writer && wants_upgrade(req);
+        const bool offered_upgrade = (writer || !permit_upgrade) && wants_upgrade(req);
+        const bool upgrade = permit_upgrade && offered_upgrade;
         std::string key;
-        if (self->options.cache.max_bytes && !upgrade && cache_request(req))
+        if (self->options.cache.max_bytes && !offered_upgrade && cache_request(req))
         {
             if (route)
             {
@@ -4651,6 +4666,25 @@ struct reverse_proxy::implementation
         return result;
     }
 
+    static task<bool> buffer_body(request& req, body_reader& reader, std::optional<std::size_t> maximum = {})
+    {
+        auto limit = reader.buffered_limit().value_or(http1::limits{}.max_body_bytes);
+        if (maximum)
+        {
+            limit = std::min(limit, *maximum);
+        }
+        for (auto chunk = co_await reader.read(); !chunk.empty(); chunk = co_await reader.read())
+        {
+            if (req.body.size() > limit || chunk.size() > limit - req.body.size())
+            {
+                co_return false;
+            }
+            req.body += chunk;
+        }
+        req.trailers = reader.trailers();
+        co_return true;
+    }
+
     static task<response> serve_routed(
         const std::shared_ptr<implementation>& self,
         request& req,
@@ -4687,11 +4721,26 @@ struct reverse_proxy::implementation
         {
             co_return self->local_reply(std::move(*route.rejection), &route);
         }
+        if (route.http1_connection && !valid_connection_policy(*route.http1_connection))
+        {
+            co_return self->local_reply(text("Invalid upstream connection policy\n", 502), &route);
+        }
         if (route.max_request_bytes
             && (req.body.size() > *route.max_request_bytes
                 || content_length(req.header("Content-Length")).value_or(0) > *route.max_request_bytes))
         {
             co_return self->local_reply(text("Request body too large\n", 413), &route);
+        }
+        // Decide on the head. A suppressed offer is a normal streaming upload, whereas a
+        // permitted HTTP/1 Upgrade needs the entire body before handing off the connection.
+        if (reader && req.version == "HTTP/1.1" && wants_upgrade(req)
+            && allows_upgrade(self->connection_policy(&route)))
+        {
+            if (!(co_await buffer_body(req, *reader, route.max_request_bytes)))
+            {
+                co_return self->local_reply(text("Request body too large\n", 413), &route);
+            }
+            reader = nullptr;
         }
         if (self->edits_headers())
         {
@@ -4818,27 +4867,20 @@ struct reverse_proxy::implementation
         body_writer& writer
     )
     {
-        const bool upgrade = wants_upgrade(req);
         const bool buffer_request =
-            !self->options.route && self->options.cache.max_bytes && !upgrade && req.method == "GET";
-        if (buffer_request || (upgrade && req.version.starts_with("HTTP/1.")))
+            !self->options.route
+            && (wants_upgrade(req) ? req.version == "HTTP/1.1" && allows_upgrade(self->options.http1_connection)
+                                   : self->options.cache.max_bytes && req.method == "GET");
+        if (buffer_request && !(co_await buffer_body(req, reader)))
         {
-            for (auto chunk = co_await reader.read(); !chunk.empty(); chunk = co_await reader.read())
+            auto reply = self->local_reply({.status = 413, .body = {}});
+            auto body = reply.take_body();
+            co_await writer.start(std::move(reply), body.size());
+            if (!body.empty())
             {
-                if (chunk.size() > reader.buffered_limit().value_or(http1::limits{}.max_body_bytes) - req.body.size())
-                {
-                    auto reply = self->local_reply({.status = 413, .body = {}});
-                    auto body = reply.take_body();
-                    co_await writer.start(std::move(reply), body.size());
-                    if (!body.empty())
-                    {
-                        co_await writer.write(body);
-                    }
-                    co_return;
-                }
-                req.body += chunk;
+                co_await writer.write(body);
             }
-            req.trailers = reader.trailers();
+            co_return;
         }
         const bool http10 = req.version == "HTTP/1.0";
         bool committed = false;

@@ -1,4 +1,4 @@
-<!-- source-hash: 344597012adc -->
+<!-- source-hash: d58bc4cf760b -->
 # 网关服务
 
 [English](README.md) · [参考](../README.zh.md)
@@ -166,6 +166,24 @@ HTTP/1.1 上游、目标中带空格的 HTTP/2 请求）得到 400（`Invalid re
 `stream_timeout` 限制余下交换的总时长。如果上游在给出完整响应后停止接收上传，网关会发完响应，然后关闭仍有
 未读请求字节的 HTTP/1 连接。
 
+**HTTP/1.1 上游连接。** 设置 `options.http1_connection = gateway::http1_connection_policy::omit` 可以禁止升级，
+并沿用 HTTP/1.1 默认的持久连接。路由回调可通过 `upstream_route::http1_connection` 覆盖代理设置。
+同一次交换中的重试、流式上传和直接转发都采用这次决策，下游连接仍按原有规则复用。
+
+| 策略 | 普通 HTTP/1.1 上游请求 | Upgrade 或扩展 CONNECT |
+|:--|:--|:--|
+| `automatic`（默认） | 发送 `Connection: keep-alive`，允许复用 | 协商 |
+| `omit` | 省略 `Connection`，允许复用 | 禁止 |
+| `close` | 新建连接并发送 `Connection: close`，不进连接池 | 禁止 |
+| `upgrade_or_close` | 与 `close` 相同 | 协商 |
+
+禁止升级时，代理按普通请求转发带有升级意向的 HTTP/1.1 请求。调用请求头编辑回调前，PACE 会移除
+`Upgrade`、`Connection` 及其指定的字段。若上游擅自返回 101，代理会丢弃连接并返回 502。
+禁止扩展 CONNECT 时，代理在连接上游前返回 501。路由回调在读取正文前检查原始请求头。
+禁止升级的请求仍可流式上传正文。通过路由回调建立 HTTP/1.1 隧道仍要求 Upgrade 请求不带正文。
+普通 HTTP/2 和 HTTP/3 流继续按原有规则复用连接，不携带这些逐跳字段。
+构造时传入无效策略会抛出 `std::invalid_argument`，路由返回无效策略会得到 502。
+
 **隧道。** 用 `router::mount`（或调用 `as_handler()` 的 `http::make_handler`）挂载代理，或将 `reverse_proxy::as_handler()` 交给服务器；单独的 `operator()` 只处理缓冲请求。若多路复用上游通告了
 扩展 CONNECT 支持，网关会直接转发 HTTP/2 或 HTTP/3 的扩展 CONNECT，并保留应答状态和协商的 WebSocket
 子协议与扩展。扩展 CONNECT 被拒绝时，代理转发响应正文和尾字段。若上游没有通告，或下游使用 HTTP/1 Upgrade，网关会向同一上游地址和端口建立独立的 HTTP/1.1
@@ -330,15 +348,23 @@ options.response_headers = [](unsigned status, pace::http::header_map& fields) {
 只有确认无正文的 GET 才能参与缓存。升级、gRPC、携带尾字段的请求和事件流请求均绕过缓存。
 流式转发未命中的响应时，代理最多复制 `max_object_bytes` 字节正文。并发回填共用一份独立的 `max_bytes` 预留预算。
 预算不足或正文超过额度时，转发继续。代理只存入完整、符合缓存条件且不带尾字段的响应。
-`upstream_route` 和 `request_outcome` 的布局有变化，升级时请重新编译使用方。
+`reverse_proxy_options`、`upstream_route` 和 `request_outcome` 的布局有变化，升级时请重新编译使用方。
 
-### `reverse_proxy_options`, `load_balance`, `forwarded_headers`
+### `reverse_proxy_options`, `load_balance`, `forwarded_headers`, `http1_connection_policy`
 
 ```cpp
 enum class load_balance
 {
     round_robin,
     least_connections
+};
+
+enum class http1_connection_policy
+{
+    automatic,
+    omit,
+    close,
+    upgrade_or_close
 };
 
 struct reverse_proxy_options
@@ -374,6 +400,7 @@ struct reverse_proxy_options
     std::function<void(const http::request&, http::header_map&)> request_headers{};
     std::function<void(unsigned, http::header_map&)> response_headers{};
     std::size_t relay_window = std::size_t{64} * 1024;
+    http1_connection_policy http1_connection = http1_connection_policy::automatic;
 };
 
 enum class forwarded_headers
@@ -399,6 +426,7 @@ enum class forwarded_headers
 | `response_headers` | 所有协议上修改最终响应字段，包括本地回复和缓存命中 |
 | `relay_threshold` | 固定长度响应边读边发的最小字节数，0 表示关闭 |
 | `relay_window` | 每次读上游正文的最大字节数，取值 1 到 262144，默认 65536 |
+| `http1_connection` | HTTP/1.1 上游连接复用和隧道协商策略 |
 | `max_response_bytes` | 上游正文的最大字节数 |
 | `timeout` | 必须为正，涵盖到收到缓冲响应、流式响应头或完成升级握手为止的阶段。到期得到 504 |
 | `idle_timeout` | 空闲连接超过此时长后丢弃而不复用；不能为负 |
@@ -574,6 +602,7 @@ struct cache_statistics
 | `reverse_proxy_options::max_idle_connections` | 每个上游、每个 context 16 |
 | `reverse_proxy_options::relay_threshold` | 0 |
 | `reverse_proxy_options::relay_window` | 65536 |
+| `reverse_proxy_options::http1_connection` | `http1_connection_policy::automatic` |
 | `reverse_proxy_options::http1_response_headers` | `{}` |
 | `reverse_proxy_options::request_headers` | `{}` |
 | `reverse_proxy_options::response_headers` | `{}` |
