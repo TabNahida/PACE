@@ -262,6 +262,7 @@ struct transmission
     bool fin{}, done{}, queued = true, unreliable{}, scheduled{}, datagram{};
     // How often this frame was declared lost, up to 255 (see first_loss).
     std::uint8_t losses{};
+    std::uint8_t shared_header_size{}; // Used only while shared_payload owns the STREAM bytes.
     std::optional<std::uint64_t> latest_packet{};
     // connection_state::frames_queued when the frame was queued, which tells whether its stream may have been reset
     // since (connection_state::abandon_output).
@@ -273,13 +274,14 @@ struct transmission
     // (connection_state::retransmitted). Parts split from it keep this and `losses`.
     stamp first_loss{};
 
-    // A STREAM frame can own only its encoded header. In that case this
-    // alias keeps all `bytes` of immutable payload alive through recovery.
+    // For an immutable STREAM slice, leave data empty and encode the header at packetization.
+    // Recovery can still build the exact frame after its stream weak pointer expires.
+    std::uint64_t shared_stream_id{};
     std::shared_ptr<const std::byte> shared_payload{};
 
     std::size_t encoded_size() const noexcept
     {
-        return data.size() + (shared_payload ? bytes : 0);
+        return shared_payload ? shared_header_size + bytes : data.size();
     }
 
     std::span<const std::byte> payload_tail() const noexcept
@@ -289,11 +291,13 @@ struct transmission
 
     void append_to(buffer& output) const
     {
-        wire::append(output, data);
-        if (shared_payload)
+        if (!shared_payload)
         {
-            wire::append(output, payload_tail());
+            wire::append(output, data);
+            return;
         }
+        wire::stream_frame::write_header(output, shared_stream_id, offset, bytes, fin);
+        wire::append(output, payload_tail());
     }
 
     std::size_t frame_size() const

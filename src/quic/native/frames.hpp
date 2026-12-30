@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -188,6 +189,20 @@ struct stream_frame
     static stream_frame read(reader&, std::uint64_t);
     // Always with the Offset and Length fields, so that frames of one stream have predictable sizes.
     void write(buffer&) const;
+
+    static constexpr std::uint8_t header_size(std::uint64_t stream_id, std::uint64_t offset, std::uint64_t length)
+    {
+        return static_cast<std::uint8_t>(1 + varint_width(stream_id) + varint_width(offset) + varint_width(length));
+    }
+
+    // The fixed-size destination is exactly the space reserved for this header in a packet.
+    static void write_header(
+        std::span<std::byte> out,
+        std::uint64_t stream_id,
+        std::uint64_t offset,
+        std::uint64_t length,
+        bool fin
+    );
     // The frame up to its data, for a STREAM frame of `length` bytes.
     static void write_header(buffer&, std::uint64_t stream_id, std::uint64_t offset, std::uint64_t length, bool fin);
 };

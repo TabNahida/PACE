@@ -2578,6 +2578,30 @@ TEST_CASE("QUIC completes an unsent private STREAM tail across bulk writes witho
     }
 }
 
+TEST_CASE("an empty FIN completes a queued shared QUIC slice without a separate header allocation")
+{
+    pair test(15);
+    REQUIRE(test.handshake());
+    test.net.run_for(200ms);
+    auto out = open_stream(test.client);
+    REQUIRE(out);
+    auto& c = *test.client;
+    auto& pending = c.space(kind::application).pending;
+    const auto body = std::make_shared<const std::string>(1024, 'q');
+    const auto before = pending.size();
+    REQUIRE(core::write_stream(*out, {}, pace::as_bytes(*body), false, &body) == body->size());
+    REQUIRE(pending.size() == before + 1);
+    REQUIRE(pending.back()->shared_payload);
+    CHECK(pending.back()->data.capacity() == 0);
+    CHECK_FALSE(pending.back()->fin);
+    CHECK(core::write_stream(*out, {}, {}, true) == 0);
+    REQUIRE(pending.size() == before + 1);
+    CHECK(pending.back()->fin);
+    buffer actual;
+    pending.back()->append_to(actual);
+    CHECK(actual == wire::encode(wire::stream_frame{out->data->id, 0, pace::as_bytes(*body), true}));
+}
+
 TEST_CASE("QUIC retains immutable stream slices through loss and releases them on ACK")
 {
     pair test(14);
@@ -2682,7 +2706,11 @@ TEST_CASE("QUIC includes the retained slice in probes and splits it after MTU re
     REQUIRE(space.pending.size() == 1);
     auto frame = space.pending.front();
     REQUIRE(frame->shared_payload);
-    CHECK(frame->frame_size() == frame->data.size() + bytes.size());
+    const auto reference = wire::encode(wire::stream_frame{out->data->id, 0, bytes, true});
+    CHECK(frame->frame_size() == reference.size());
+    buffer materialized;
+    frame->append_to(materialized);
+    CHECK(materialized == reference);
     {
         const auto wrapped = c.immediate_probe(frame);
         wire::reader input{wrapped->data};

@@ -1,10 +1,12 @@
 #include "crypto/hex.hpp"
 #include "quic/native/frames.hpp"
 
+#include <algorithm>
 #include <array>
 #include <fstream>
 #include <iterator>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <variant>
 
@@ -156,6 +158,35 @@ TEST_CASE("QUIC consumes a run of canonical PADDING without consuming the follow
     input = {invalid};
     CHECK(std::holds_alternative<padding_frame>(read_frame(input, kind::application)));
     CHECK_THROWS_AS(read_frame(input, kind::application), error);
+}
+
+TEST_CASE("QUIC writes a STREAM header into its exact packet slot at every varint boundary")
+{
+    constexpr std::array<std::uint64_t, 9>
+        values{0, 63, 64, 16383, 16384, (1ULL << 30) - 1, 1ULL << 30, maximum - 1, maximum};
+    for (const auto id : values)
+    {
+        for (const auto offset : values)
+        {
+            for (const auto length : values)
+            {
+                const bool fin = (length & 1) != 0;
+                buffer expected;
+                stream_frame::write_header(expected, id, offset, length, fin);
+                REQUIRE(stream_frame::header_size(id, offset, length) == expected.size());
+                std::array<std::byte, 27> packet{};
+                auto slot = std::span(packet).subspan(1, expected.size());
+                stream_frame::write_header(slot, id, offset, length, fin);
+                CHECK(std::ranges::equal(slot, expected));
+                CHECK(packet.front() == std::byte{});
+                CHECK(packet[1 + expected.size()] == std::byte{});
+            }
+        }
+    }
+    std::array<std::byte, 11> slot{};
+    CHECK_THROWS_AS(stream_frame::write_header(std::span(slot).first(3), 0, 0, 0, false), std::length_error);
+    CHECK_THROWS_AS(stream_frame::write_header(slot, 0, 0, 0, false), std::length_error);
+    CHECK_THROWS_AS(stream_frame::write_header(slot, maximum + 1, 0, 0, true), std::length_error);
 }
 
 TEST_CASE("native QUIC decodes core frame types with exact field boundaries")

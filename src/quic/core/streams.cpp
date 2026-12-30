@@ -598,8 +598,7 @@ bool complete_backlog(connection_state& connection, stream_buffer& stream, std::
         return false;
     }
     // Recompute the length width: the old tail might have fit in a single-byte varint.
-    const auto header =
-        1 + wire::varint_width(stream.id) + wire::varint_width(last.offset) + wire::varint_width(packet);
+    const auto header = wire::stream_frame::header_size(stream.id, last.offset, packet);
     if (last.bytes + header >= packet)
     {
         return false;
@@ -720,7 +719,10 @@ void connection_state::send_stream(
         if (!last.latest_packet && !last.done && last.bytes && last.stream.lock().get() == &s
             && last.offset + last.bytes == s.total)
         {
-            last.data.front() |= std::byte{1};
+            if (!last.shared_payload)
+            {
+                last.data.front() |= std::byte{1};
+            }
             last.fin = s.finish = true;
             return;
         }
@@ -734,8 +736,8 @@ void connection_state::send_stream(
     frame->fin = fin;
     if (backing && data.empty() && tail.size() >= 1024)
     {
-        frame->data.reserve(stream_frame_budget);
-        wire::stream_frame::write_header(frame->data, s.id, s.total, size, fin);
+        frame->shared_stream_id = s.id;
+        frame->shared_header_size = wire::stream_frame::header_size(s.id, s.total, size);
         frame->shared_payload = std::shared_ptr<const std::byte>(backing, tail.data());
     }
     else
@@ -785,7 +787,8 @@ bool connection_state::fit_application_frame(packet_space& s, const item& origin
     // copying path, and release the old backing before retransmission.
     if (original->shared_payload)
     {
-        wire::append(original->data, original->payload_tail());
+        original->data.reserve(original->encoded_size());
+        original->append_to(original->data);
         original->shared_payload.reset();
     }
     wire::reader reader{original->data};
@@ -966,7 +969,7 @@ std::size_t write_stream(
             for (const auto& item : std::views::reverse(pending))
             {
                 const auto& frame = *item;
-                if (frame.done || frame.unreliable || frame.data.empty() || frame.encoded_size() > available)
+                if (frame.done || frame.unreliable || !frame.encoded_size() || frame.encoded_size() > available)
                 {
                     break;
                 }
@@ -987,8 +990,7 @@ std::size_t write_stream(
         do
         {
             // Reserve the encoded STREAM fields. Full frames then have equal wire lengths across offset widths.
-            const auto header =
-                1 + wire::varint_width(s.id) + wire::varint_width(s.total) + wire::varint_width(available);
+            const auto header = wire::stream_frame::header_size(s.id, s.total, available);
             const auto budget = available - header;
             const auto part_head = rest_head.first(std::min(rest_head.size(), budget));
             const auto part_tail = rest_tail.first(std::min(rest_tail.size(), budget - part_head.size()));

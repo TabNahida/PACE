@@ -518,9 +518,10 @@ item packet_space::outstanding_payload(kind level) const
         if (data && data->latest_packet == pn)
         {
             if (const auto probe = probe_payload(data);
-                probe && !probe->data.empty()
-                && (level == kind::application ? probe->carries_stream_data()
-                                               : probe->data.front() == std::byte{wire::crypto_frame::first}))
+                probe
+                && (level == kind::application
+                        ? probe->carries_stream_data()
+                        : !probe->data.empty() && probe->data.front() == std::byte{wire::crypto_frame::first}))
             {
                 return data;
             }

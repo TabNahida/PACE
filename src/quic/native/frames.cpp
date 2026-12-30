@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
+#include <stdexcept>
 #include <type_traits>
 
 namespace pace::quic::wire
@@ -196,6 +198,35 @@ void stream_frame::write_header(
     varint(out, stream_id);
     varint(out, offset);
     varint(out, length);
+}
+
+void stream_frame::write_header(
+    std::span<std::byte> out,
+    std::uint64_t stream_id,
+    std::uint64_t offset,
+    std::uint64_t length,
+    bool fin
+)
+{
+    if ((stream_id | offset | length) > maximum || out.size() != header_size(stream_id, offset, length))
+    {
+        throw std::length_error("invalid QUIC STREAM header size");
+    }
+    auto next = out.begin();
+    *next++ = fin ? std::byte{0x0f} : std::byte{0x0e};
+    const auto put = [&](std::uint64_t value)
+    {
+        const auto width = varint_width(value);
+        auto start = next;
+        for (unsigned remaining = width; remaining; --remaining)
+        {
+            *next++ = static_cast<std::byte>(value >> (8 * (remaining - 1)));
+        }
+        *start |= static_cast<std::byte>(std::countr_zero(width) << 6);
+    };
+    put(stream_id);
+    put(offset);
+    put(length);
 }
 
 void stream_frame::write(buffer& out) const
