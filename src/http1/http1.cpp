@@ -1424,6 +1424,28 @@ task<void> write_parts(
     return stream.write_all(pace::as_bytes(head));
 }
 
+// Only the fixed framing prefix is reusable. Keep one bounded entry per
+// thread, independent of body storage, custom fields and the live Date.
+struct response_prefix
+{
+    std::string wire, type;
+    std::size_t length{};
+    unsigned status{};
+    bool keep_alive{};
+
+    static response_prefix& local()
+    {
+        static thread_local response_prefix last;
+        return last;
+    }
+
+    bool matches(const response& reply, bool persistent, std::size_t size) const
+    {
+        return status && status == reply.status && length == size && keep_alive == persistent
+               && type == reply.content_type;
+    }
+};
+
 std::string_view encode_response(
     std::string& output,
     const response& result,
@@ -1457,21 +1479,10 @@ std::string_view encode_response(
     }
     const bool chunked = (result.chunked || open_length) && !no_body && !http10;
 
-    // Only the fixed framing prefix is reusable. Keep one bounded entry per
-    // thread, independent of body storage, custom fields and the live Date.
-    struct response_prefix
-    {
-        std::string wire, type;
-        std::size_t length{};
-        unsigned status{};
-        bool keep_alive{};
-    };
-
-    static thread_local response_prefix last;
+    auto& last = response_prefix::local();
     const bool simple = separate_body && date && !streamed_length && !open_length && !head_request && !no_body
                         && !result.chunked && result.headers.empty() && result.content_type.size() <= 128;
-    if (simple && last.status == result.status && last.length == payload.size() && last.keep_alive == keep_alive
-        && last.type == result.content_type)
+    if (simple && last.matches(result, keep_alive, payload.size()))
     {
         output.reserve(232 + result.content_type.size());
         output.assign(last.wire).append(http::date_field::line()).append("\r\n");
@@ -3735,6 +3746,31 @@ struct response_batch
         {
             return false;
         }
+        const auto store = [&](std::string_view body, const auto&... parts)
+        {
+            if ((body.size() + ... + parts.size()) > max_bytes - (batch ? batch->bytes.size() : 0))
+            {
+                return false;
+            }
+            if (!batch)
+            {
+                batch = std::make_unique<response_batch>();
+                batch->bytes.reserve(max_bytes);
+            }
+            (batch->bytes.append(parts), ...);
+            batch->bytes.append(body);
+            ++batch->count;
+            http::response_body_buffer::release(reply.body);
+            return true;
+        };
+
+        // The prefix was validated by the normal encoder. Only an exact match
+        // can bypass its scratch buffer. Always supply this reply's date and body.
+        const auto& last = response_prefix::local();
+        if (!head_request && last.matches(reply, true, reply.body.size()))
+        {
+            return store(reply.body, last.wire, http::date_field::line(), std::string_view("\r\n"));
+        }
         response_buffer encoded;
         std::string_view body;
         try
@@ -3746,19 +3782,7 @@ struct response_batch
             // The normal writer will replace this reply after sending the previous ones.
             return false;
         }
-        if (encoded.bytes.size() + body.size() > max_bytes - (batch ? batch->bytes.size() : 0))
-        {
-            return false;
-        }
-        if (!batch)
-        {
-            batch = std::make_unique<response_batch>();
-            batch->bytes.reserve(max_bytes);
-        }
-        batch->bytes.append(encoded.bytes).append(body);
-        ++batch->count;
-        http::response_body_buffer::release(reply.body);
-        return true;
+        return store(body, encoded.bytes);
     }
 };
 

@@ -3575,6 +3575,86 @@ TEST_CASE("HTTP/1 counts each buffered pipeline request towards the keep-alive l
     );
 }
 
+TEST_CASE("HTTP/1 pipelined response prefixes distinguish status, type, length, and HEAD")
+{
+    run_test(
+        [](pace::io_context&) -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            auto client = co_await pace::tcp::connect(listener.local_endpoint());
+            auto server = co_await listener.accept();
+            auto handle = pace::http::handler(
+                [](const request& req)
+                {
+                    response out{.body = req.target, .content_type = req.target == "/c" ? "text/b" : "text/a"};
+                    if (req.target == "/d")
+                    {
+                        out.representation_length = 42;
+                    }
+                    if (req.target == "/e")
+                    {
+                        out.headers.push_back({"X-Extra", "one"});
+                    }
+                    if (req.target == "/g")
+                    {
+                        out.status = 202;
+                    }
+                    return out;
+                }
+            );
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(5s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(pace::http1::serve_connection(std::move(server), handle));
+                    constexpr std::array<std::string_view, 8> paths{"/a", "/b", "/c", "/d", "/e", "/ff", "/g", "/h"};
+                    std::string input;
+                    for (const auto path : paths)
+                    {
+                        input.append(path == "/d" ? "HEAD " : "GET ")
+                            .append(path)
+                            .append(" HTTP/1.1\r\nHost: test\r\n");
+                        if (path == "/h")
+                        {
+                            input += "Connection: close\r\n";
+                        }
+                        input += "\r\n";
+                    }
+                    co_await client.write_all(pace::as_bytes(input));
+                    const auto wire = co_await read_to_end(client);
+                    auto rest = std::string_view(wire);
+                    for (const auto path : paths)
+                    {
+                        const auto end = rest.find("\r\n\r\n");
+                        require(end != std::string_view::npos, "missing response head");
+                        const auto head = rest.substr(0, end + 2);
+                        require(head.starts_with(path == "/g" ? "HTTP/1.1 202 " : "HTTP/1.1 200 "), "status");
+                        const auto length = path == "/d" ? 42 : path.size();
+                        require(
+                            head.find("Content-Length: " + std::to_string(length) + "\r\n") != std::string_view::npos,
+                            "length"
+                        );
+                        require(
+                            head.find(path == "/c" ? "Content-Type: text/b\r\n" : "Content-Type: text/a\r\n")
+                                != std::string_view::npos,
+                            "type"
+                        );
+                        require(occurrences(head, "X-Extra: one\r\n") == (path == "/e" ? 1U : 0U), "custom field");
+                        require(occurrences(head, "Date: ") == 1, "date");
+                        rest.remove_prefix(end + 4);
+                        if (path != "/d")
+                        {
+                            require(rest.starts_with(path), "body from another request");
+                            rest.remove_prefix(path.size());
+                        }
+                    }
+                    require(rest.empty(), "surplus pipeline bytes");
+                }
+            );
+        }
+    );
+}
+
 TEST_CASE("HTTP/1 bounded pipelines keep response order across flushes and final errors")
 {
     run_test(
