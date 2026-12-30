@@ -885,8 +885,13 @@ task<void> check_multiplexed_cache(Client& client, g::reverse_proxy& proxy)
     http::request_stream stream;
     stream.receive = [](const http::response&, http::body_reader& input) -> task<void>
     {
-        while (!(co_await input.read()).empty())
+        for (;;)
         {
+            const auto chunk = co_await input.read();
+            if (chunk.empty())
+            {
+                co_return;
+            }
         }
     };
     auto rejected = co_await client.request(std::move(connect), std::move(stream));

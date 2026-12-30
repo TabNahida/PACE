@@ -248,7 +248,8 @@ task<void> complete_upload(auto& peer, tcp::stream& downstream)
     co_await pace::write(downstream, "data");
     require(pace::as_string_view(co_await pace::read_exact(peer, 4)) == "data", "streamed origin body");
     co_await pace::write(peer, ok);
-    require((co_await read_head(downstream)).starts_with("HTTP/1.1 200 "), "forwarded upload");
+    const auto response = co_await read_head(downstream);
+    require(response.starts_with("HTTP/1.1 200 "), "forwarded upload");
 }
 
 task<void> exercise_upload(io_context& io, bool secure, bool routed)
@@ -320,7 +321,8 @@ task<void> exercise_upload(io_context& io, bool secure, bool routed)
                     "POST /tunnel HTTP/1.1\r\nHost: site.test\r\nTransfer-Encoding: chunked\r\n" + std::string(offer)
                         + "5\r\nextra\r\n0\r\n\r\n"
                 );
-                require((co_await read_head(over)).starts_with("HTTP/1.1 413 "), "route bounds upgrade buffering");
+                const auto rejected_head = co_await read_head(over);
+                require(rejected_head.starts_with("HTTP/1.1 413 "), "route bounds upgrade buffering");
                 require(decisions == 2 && dials == 1, "one decision per head, no oversize dial");
 
                 auto allowed = co_await tcp::connect(edge.local_endpoint());
@@ -328,7 +330,8 @@ task<void> exercise_upload(io_context& io, bool secure, bool routed)
                 auto candidate = co_await origin.accept();
                 check_fields(co_await read_head(candidate), "Upgrade");
                 co_await pace::write(candidate, upgrade);
-                require((co_await read_head(allowed)).starts_with("HTTP/1.1 101 "), "route permits tunnel");
+                const auto accepted_head = co_await read_head(allowed);
+                require(accepted_head.starts_with("HTTP/1.1 101 "), "route permits tunnel");
                 require(decisions == 3 && dials == 2, "one decision for accepted upgrade");
             }
             group.cancel();
