@@ -52,6 +52,8 @@ class static_files
 public:
     static_files(std::string prefix, std::filesystem::path directory, static_files_options options = {});
     task<http::response> operator()(http::request incoming) const;
+    [[nodiscard]] http::response serve(const http::request& incoming) const;
+    [[nodiscard]] http::handler as_handler() const;
     void clear_cache() const;
     [[nodiscard]] gateway::cache_statistics cache_statistics() const;
 };
@@ -59,7 +61,9 @@ public:
 
 为 `prefix` 之下的请求路径提供 `directory` 之下的普通文件。构造函数会打开 `directory`，该目录必须存在。副本共享同一个服务及其缓存。
 
-- `operator()` 应答 `GET` 和 `HEAD`；其他方法得到 405 和 `Allow: GET, HEAD`。不在 `prefix` 之下的路径得到 404。前缀之后的部分做一次百分号解码，然后映射到文件。
+把 `static_files` 直接注册到路由器时，`as_handler()` 让服务器同步调用文件服务。自定义处理函数可以用 `files.serve(req)` 同步取得响应。它只在调用期间借用请求，保留原有路径、请求头和正文。`co_await files(req)` 仍然可用，返回的任务持有请求和服务，直到任务开始执行才读取文件。两种用法共享缓存、路径检查和条件请求逻辑。缓存未命中时，磁盘读取会阻塞调用线程。
+
+- 文件服务应答 `GET` 和 `HEAD`；其他方法得到 405 和 `Allow: GET, HEAD`。不在 `prefix` 之下的路径得到 404。前缀之后的部分做一次百分号解码，然后映射到文件。
 - 目录通过其 `index` 文件提供，不重定向，也不生成目录列表。链接到目录时请带末尾的 `/`，以便页面中的相对链接正确解析。
 - 响应带有按扩展名得出的 `Content-Type`、`ETag`、`Last-Modified`、`Accept-Ranges: bytes`、`X-Content-Type-Options: nosniff`，以及设置了的 `Cache-Control`。ETag 由内容哈希（XXH64）加文件大小组成，因此任何修改都会改变它，包括大小和时间戳都不变的修改。它不是密码学校验和。
 - `If-None-Match`（弱或强标签，或 `*`）产生 304；没有它时，`If-Modified-Since` 与 `Last-Modified` 文本完全相等时也产生 304。
@@ -68,7 +72,7 @@ public:
 
 **路径安全。** 以下情况以 400 拒绝：无效的百分号转义、`.` 和 `..` 路径段、控制字节、反斜杠、Windows 备用数据流（`:`）、以点或空格结尾的路径段、不是 UTF-8 的路径段，以及隐藏路径段（以 `.` 开头），除非设置了 `allow_dotfiles`。文件名在所有平台上都按 UTF-8 处理。从不跟随符号链接，无论它是文件本身还是中间目录；Windows 上还拒绝 reparse point，并检查打开的文件的最终路径是否位于根目录之下。Windows 还会对最终路径中的各级名称再次应用隐藏路径段规则，因此 8.3 短文件名（例如指向 `.git` 的 `GIT~1`）得到 404，除非设置了 `allow_dotfiles`。配置的 `index` 不受隐藏路径段规则限制。不存在的文件以及普通文件以外的任何东西得到 404。根目录本身是可信的：只发布其全部内容都可以对外提供的目录。
 
-**读取。** 文件在事件循环上同步读取，以缓冲正文返回，大小上限为 `max_file_bytes`。更大的文件得到 500，正文为 `File exceeds the configured size limit`：请求本身有效，限制来自服务器，因此没有合适的 4xx 状态码。没有 `sendfile`、异步磁盘 I/O 或流式发送。即使缓存命中，也要把正文复制到响应中。请让提供的文件保持较小；大量或冷门的大文件应交给专门的文件服务器。
+**读取。** 文件在事件循环上同步读取，以缓冲正文返回，大小上限为 `max_file_bytes`。更大的文件得到 500，正文为 `File exceeds the configured size limit`：请求本身有效，限制来自服务器，因此没有合适的 4xx 状态码。没有 `sendfile`、异步磁盘 I/O 或流式发送。默认情况下，命中缓存也会复制正文。启用 `share_cached_body` 后可共享不可变正文。请让提供的文件保持较小；大量或冷门的大文件应交给专门的文件服务器。
 禁用缓存时，每次请求都会打开文件、读取当前元数据，并对实际提供的字节计算哈希。同一线程连续遇到相同的时间戳时，会复用已格式化的 `Last-Modified` 日期。
 
 **本地缓存。** `options.cache.max_bytes` 非零时，200 响应和验证器按解码后的路径缓存，忽略查询串。带 `Cache-Control` 或 `Pragma` 的请求绕过缓存。默认策略在 TTL 到期或条目被淘汰前直接信任缓存，部署后请调用 `clear_cache()`。

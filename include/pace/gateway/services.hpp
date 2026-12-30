@@ -131,6 +131,11 @@ public:
     /// Answers one request: 405 for other methods, 400 for unsafe paths, 404, 500 for a file above
     /// max_file_bytes, 304, 206, 416 or 200.
     task<http::response> operator()(http::request incoming) const;
+    /// Answers immediately with the same file and cache semantics as operator(). Borrows the request
+    /// for this call only. A miss still performs synchronous file I/O on the caller's thread.
+    [[nodiscard]] http::response serve(const http::request& incoming) const;
+    /// Registers a synchronous buffered handler that owns a copy of this service.
+    [[nodiscard]] http::handler as_handler() const;
     /// Empties the local cache; thread-safe.
     void clear_cache() const;
     /// The local cache's counters; thread-safe.

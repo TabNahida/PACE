@@ -57,6 +57,8 @@ class static_files
 public:
     static_files(std::string prefix, std::filesystem::path directory, static_files_options options = {});
     task<http::response> operator()(http::request incoming) const;
+    [[nodiscard]] http::response serve(const http::request& incoming) const;
+    [[nodiscard]] http::handler as_handler() const;
     void clear_cache() const;
     [[nodiscard]] gateway::cache_statistics cache_statistics() const;
 };
@@ -65,7 +67,13 @@ public:
 Serves regular files below `directory` for request paths below `prefix`. The constructor opens `directory`, which
 must exist. Copies share one service, including its cache.
 
-- `operator()` answers `GET` and `HEAD`; other methods get 405 with `Allow: GET, HEAD`. A path outside `prefix`
+When you register `static_files` directly, the router uses `as_handler()` to run it synchronously.
+A custom handler can call `files.serve(req)` to borrow the request for one call without changing its target,
+headers or body. The task returned by `files(req)` still owns the request and service and reads only when run.
+Both entry points share the cache, path checks and conditional request handling. A cache miss can block the
+calling thread on disk I/O.
+
+- The service answers `GET` and `HEAD`; other methods get 405 with `Allow: GET, HEAD`. A path outside `prefix`
   gets 404. The part after the prefix is percent-decoded once and mapped to a file.
 - A directory is served through its `index` file, without a redirect and without a listing. Link to directories with
   a trailing `/` so that relative links in the page resolve.
@@ -92,8 +100,8 @@ only a directory whose whole content may be served.
 
 **Reads.** Files are read synchronously on the event loop and returned as a buffered body, up to
 `max_file_bytes`. A larger file gets 500 with the body `File exceeds the configured size limit`: the request is
-valid and the limit is the server's, so no 4xx status fits. There is no `sendfile`, asynchronous disk I/O or streaming. Even a cache
-hit copies the body into the response. Keep served files small; a large or cold file set belongs on a dedicated
+valid and the limit is the server's, so no 4xx status fits. There is no `sendfile`, asynchronous disk I/O or streaming. By default, a cache
+hit copies the body. Enable `share_cached_body` to share immutable content. Keep served files small; a large or cold file set belongs on a dedicated
 file server. With the cache disabled, each request opens the file, reads its current metadata and hashes the bytes
 it serves. Each thread reuses the formatted `Last-Modified` date when successive timestamps match.
 

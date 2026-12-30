@@ -1296,54 +1296,62 @@ struct static_files::implementation
         return result;
     }
 
-    static task<response> serve(std::shared_ptr<implementation> self, request req)
+    response respond(const request& req, std::string& decoded)
     {
         if (req.method != "GET" && req.method != "HEAD")
         {
-            co_return response{.status = 405, .body = "Method Not Allowed\n", .headers = {{"Allow", "GET, HEAD"}}};
+            return response{.status = 405, .body = "Method Not Allowed\n", .headers = {{"Allow", "GET, HEAD"}}};
         }
         const auto path = req.path();
-        if (!matches(path, self->prefix))
+        if (!matches(path, prefix))
         {
-            co_return text("Not Found\n", 404);
+            return text("Not Found\n", 404);
         }
         try
         {
-            decode_file_path(
-                req.target,
-                path.substr(self->prefix == "/" ? 1 : self->prefix.size()),
-                self->options.allow_dotfiles
-            );
+            const auto relative = path.substr(prefix == "/" ? 1 : prefix.size());
+            // The lazy entry point can decode in place. A borrowed request needs
+            // scratch space only for its relative path, never its headers or body.
+            if (decoded.size() < relative.size())
+            {
+                decoded.resize(relative.size());
+            }
+            decode_file_path(decoded, relative, options.allow_dotfiles);
         }
         catch (const std::invalid_argument&)
         {
-            co_return text("Invalid path\n", 400);
+            return text("Invalid path\n", 400);
         }
         std::string key;
         const bool use_cache =
-            self->options.cache.max_bytes && req.header("Cache-Control").empty() && req.header("Pragma").empty();
-        const bool ttl_cache = use_cache && !self->options.revalidate;
+            options.cache.max_bytes && req.header("Cache-Control").empty() && req.header("Pragma").empty();
+        const bool ttl_cache = use_cache && !options.revalidate;
         if (ttl_cache)
         {
-            if (!req.target.empty())
+            if (!decoded.empty())
             {
-                key.reserve(req.target.size() + 1);
-                key.append("/").append(req.target);
+                key.reserve(decoded.size() + 1);
+                key.append("/").append(decoded);
                 std::replace(key.begin(), key.end(), '\0', '/');
             }
-            if (auto cached = self->find_file(key))
+            if (auto cached = find_file(key))
             {
                 condition_file(*cached, req);
-                co_return std::move(*cached);
+                return std::move(*cached);
             }
         }
-        auto result = self->load(req.target, use_cache && self->options.revalidate);
+        auto result = load(decoded, use_cache && options.revalidate);
         if (ttl_cache && result.status == 200)
         {
-            self->cache.put(std::move(key), result, self->options.cache.ttl);
+            cache.put(std::move(key), result, options.cache.ttl);
         }
         condition_file(result, req);
-        co_return result;
+        return result;
+    }
+
+    static task<response> serve(std::shared_ptr<implementation> self, request req)
+    {
+        co_return self->respond(req, req.target);
     }
 };
 
@@ -1355,6 +1363,17 @@ static_files::static_files(std::string prefix, std::filesystem::path directory, 
 task<response> static_files::operator()(request incoming) const
 {
     return implementation::serve(impl_, std::move(incoming));
+}
+
+response static_files::serve(const request& incoming) const
+{
+    std::string decoded;
+    return impl_->respond(incoming, decoded);
+}
+
+http::handler static_files::as_handler() const
+{
+    return [files = *this](const request& incoming) { return files.serve(incoming); };
 }
 
 void static_files::clear_cache() const

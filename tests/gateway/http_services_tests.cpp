@@ -1234,6 +1234,65 @@ TEST_CASE("reverse proxy defaults bound tunnels and idle streams, and reject non
     CHECK_NOTHROW(g::reverse_proxy("/", upstreams, {.stream_idle_timeout = std::nullopt, .tunnel_idle_timeout = {}}));
 }
 
+TEST_CASE("static files borrow a request synchronously and share the lazy service's cache")
+{
+    directory dir;
+    dir.write("sub/hello.txt", "hello world");
+    g::static_files_options options;
+    options.cache = {.max_bytes = 65536, .max_entries = 8, .ttl = 30s, .shards = 1};
+    options.share_cached_body = true;
+    g::static_files files("/assets", dir.path, options);
+
+    auto incoming = request("/assets/sub/hel%6Co.txt?name=unchanged");
+    incoming.body = "kept";
+    const auto fresh = files.serve(incoming);
+    CHECK(fresh.status == 200);
+    CHECK(fresh.body_view() == "hello world");
+    CHECK(incoming.target == "/assets/sub/hel%6Co.txt?name=unchanged");
+    CHECK(incoming.body == "kept");
+    CHECK(files.serve(request("/assets/sub/%2e%2e/hello.txt")).status == 400);
+    CHECK(files.serve(request("/other/sub/hello.txt")).status == 404);
+    CHECK(files.serve(request(incoming.target, "POST")).status == 405);
+
+    const auto handler = h::make_handler(files);
+    REQUIRE(h::detail::handler_access::get(handler)->call_sync != nullptr);
+    pace::run(
+        [&]() -> pace::task<void>
+        {
+            const auto lazy = co_await files(request("/assets/sub/hello.txt"));
+            const auto mounted = co_await handler(incoming);
+            require(lazy.shared_body && lazy.shared_body == mounted.shared_body, "shared snapshots");
+            require(files.cache_statistics().hits == 2, "both entry points use the same cache");
+        }
+    );
+    incoming.headers.push_back({"Range", "bytes=2-4"});
+    const auto range = files.serve(incoming);
+    CHECK(range.status == 206);
+    CHECK(range.body_view() == "llo");
+    CHECK(incoming.header("Range") == "bytes=2-4");
+    incoming.method = "HEAD";
+    CHECK(files.serve(incoming).body_view() == "hello world");
+    incoming.headers.push_back({"If-None-Match", std::string(fresh.header("ETag"))});
+    CHECK(files.serve(incoming).status == 304);
+}
+
+TEST_CASE("a registered static handler owns its service and lazy reads start on await")
+{
+    directory dir;
+    dir.write("file.txt", "before");
+    const h::handler owned = g::static_files("/", dir.path);
+    auto pending = g::static_files("/", dir.path)(request("/file.txt"));
+    dir.write("file.txt", "after");
+    pace::run(
+        [&]() -> pace::task<void>
+        {
+            const auto first = co_await std::move(pending);
+            const auto second = co_await owned(request("/file.txt"));
+            require(first.body == "after" && second.body == first.body, "service lifetime or read timing");
+        }
+    );
+}
+
 TEST_CASE("shared static file bodies stay alive across eviction and respect validators and ranges")
 {
     directory dir;
