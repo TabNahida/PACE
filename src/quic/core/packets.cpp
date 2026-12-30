@@ -329,15 +329,21 @@ bool connection_state::send_packet(
         && !probe && !closing && size <= ethernet_payload)
     {
         slice = socket->acquire_slice(size);
-    }
-    if (slice.slab)
-    {
+        // A slow socket can pin both slabs. Keep sealing and batching the
+        // next short headers in the port's ordinary packet buffers.
+        auto sealed = slice.bytes;
+        if (!slice.slab)
+        {
+            packet = socket->take_buffer(size);
+            packet.resize(size);
+            sealed = packet;
+        }
         slice.number_offset = 1 + destination_id.size();
         if (gather || includes_ack)
         {
-            // Pack the entire plaintext into its final slab slice. Control frames and their accompanying
+            // Pack the entire plaintext into its final storage. Control frames and their accompanying
             // ACK then join the same header-protection and UDP batch as neighboring STREAM packets.
-            auto body = slice.bytes.subspan(slice.number_offset + 4, plan.body);
+            auto body = sealed.subspan(slice.number_offset + 4, plan.body);
             auto out = body.begin();
             if (gather)
             {
@@ -352,11 +358,11 @@ bool connection_state::send_packet(
             }
             out = std::ranges::copy(piggybacked_ack, out).out;
             std::fill(out, body.end(), std::byte{});
-            slice.header_key = tx->seal_short_payload(slice.bytes, destination_id, flags, pn, body);
+            slice.header_key = tx->seal_short_payload(sealed, destination_id, flags, pn, body);
         }
         else
         {
-            slice.header_key = tx->seal_short_payload(slice.bytes, destination_id, flags, pn, payload);
+            slice.header_key = tx->seal_short_payload(sealed, destination_id, flags, pn, payload);
         }
     }
     else

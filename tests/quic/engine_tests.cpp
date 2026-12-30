@@ -1411,11 +1411,21 @@ TEST_CASE("native QUIC seals a batch from retained plaintext and preserves each 
                 header.front() = (header.front() | std::byte{3}) ^ flags;
                 integer(header, 4, number);
                 expected.push_back(seal.seal(header, body, number));
-                auto& slice = output.packets.emplace_back().slice;
-                slice = output.acquire_slice(expected.back().size());
-                REQUIRE(slice.slab);
+                auto& packet = output.packets.emplace_back();
+                auto& slice = packet.slice;
+                // A batch may mix slab slices with packets carrying their own storage.
+                if (i % 3 == 1)
+                {
+                    packet.data.resize(expected.back().size());
+                }
+                else
+                {
+                    slice = output.acquire_slice(expected.back().size());
+                    REQUIRE(slice.slab);
+                }
+                auto destination = slice.slab ? slice.bytes : std::span(packet.data);
                 slice.number_offset = 1 + cid.size();
-                slice.header_key = seal.seal_short_payload(slice.bytes, cid, flags, number, body);
+                slice.header_key = seal.seal_short_payload(destination, cid, flags, number, body);
             }
         }
         // The protecting epoch was destroyed before the UDP writer ran.
@@ -2391,7 +2401,7 @@ TEST_CASE("QUIC rejects an ACK for a packet whose asynchronous write then fails"
     );
 }
 
-TEST_CASE("QUIC seals a due ACK and bundled reliable frames in one native send slice")
+TEST_CASE("QUIC seals a due ACK and bundled reliable frames in one native packet")
 {
     using namespace quic::detail;
     pace::io_context io;
@@ -2403,13 +2413,26 @@ TEST_CASE("QUIC seals a due ACK and bundled reliable frames in one native send s
     const auto now = clock::now();
     REQUIRE(space.remember(7, now));
     space.ack_at = now;
+    auto& output = *test.owner->port;
+    send_slice first;
+    send_slice second;
+    SUBCASE("a slab is available")
+    {
+    }
+    SUBCASE("outstanding writes pin both slabs")
+    {
+        first = output.acquire_slice(sizeof(send_slab::data));
+        second = output.acquire_slice(sizeof(send_slab::data));
+        REQUIRE(first.slab);
+        REQUIRE(second.slab);
+    }
     test.pending(kind::application, 1);
     test.pending(kind::application, 1);
     c.flush<false>();
 
-    auto& output = *test.owner->port;
     REQUIRE(output.packets.size() == 1);
     REQUIRE(output.packets.front().slice.header_key);
+    CHECK(static_cast<bool>(output.packets.front().slice.slab) == !first.slab);
     CHECK(space.ack_at == never);
     output.protect_front();
     auto receiver = quic::wire::protection::initial(c.version, c.destination, false, pace::crypto::direction::decrypt);

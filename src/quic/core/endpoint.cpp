@@ -640,17 +640,19 @@ void local_port::protect_front()
         {
             break;
         }
-        std::ranges::copy(slice.bytes.subspan(slice.number_offset + 4).first<16>(), samples[count++].begin());
+        std::ranges::copy(packet.payload().subspan(slice.number_offset + 4).first<16>(), samples[count++].begin());
     }
     crypto::packet_cipher::masks(*key, std::span(samples).first(count));
     for (std::size_t i = 0; i < count; ++i)
     {
-        auto& slice = packets[i].slice;
+        auto& packet = packets[i];
+        auto& slice = packet.slice;
+        auto data = slice.slab ? slice.bytes : std::span(packet.data);
         const auto& mask = samples[i];
-        slice.bytes[0] ^= mask[0] & std::byte{31};
+        data[0] ^= mask[0] & std::byte{31};
         for (std::size_t j = 0; j < 4; ++j)
         {
-            slice.bytes[slice.number_offset + j] ^= mask[1 + j];
+            data[slice.number_offset + j] ^= mask[1 + j];
         }
         slice.header_key.reset();
     }
