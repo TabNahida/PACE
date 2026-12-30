@@ -667,7 +667,7 @@ struct request_fields
     fields headers, trailers;
 };
 
-// Reuse one bounded response head per connection. Compare all application
+// Reuse bounded response heads within a connection. Compare all application
 // fields in wire order, including duplicates. HPACK separately checks the
 // table revision before it reuses an encoding.
 struct response_head
@@ -748,7 +748,31 @@ struct session
     }
 
     std::deque<int32_t> ready;
-    response_head cached_head;
+    response_head last_head;
+    using shared_heads = std::array<std::unique_ptr<response_head>, 31>;
+    std::unique_ptr<shared_heads> shared_response_heads;
+
+    response_head& head_for(std::optional<std::uint64_t> shared_length)
+    {
+        if (!shared_length)
+        {
+            return last_head;
+        }
+        // Shared bodies often alternate across streams. Use a small prime
+        // number of slots so aligned lengths spread out. Length selects a
+        // candidate only: matches() still checks every field. Never pin the body.
+        if (!shared_response_heads)
+        {
+            shared_response_heads = std::make_unique<shared_heads>();
+        }
+        auto& slot = (*shared_response_heads)[*shared_length % shared_response_heads->size()];
+        if (!slot)
+        {
+            slot = std::make_unique<response_head>();
+        }
+        return *slot;
+    }
+
     std::vector<http::response> responses;
     std::exception_ptr refused;
     std::size_t accepted = 0, completed = 0, buffered = 0;
@@ -1523,7 +1547,9 @@ struct session
         }
         // A supplied Date participates in the ordered comparison below, so
         // forwarded heads can also repeat until the upstream date changes.
-        bool cacheable = type.size() <= 128 && !tunnel && !type_overridden && result.headers.size() <= 4;
+        const bool shared = !streaming && !no_body && result.body.empty() && result.shared_body;
+        bool cacheable = type.size() <= 128 && !tunnel && !type_overridden && result.headers.size() <= (shared ? 8 : 4);
+        auto& cached_head = head_for(cacheable && shared ? length : std::nullopt);
         const auto date = dated ? std::string_view{} : http::date_field::value();
         fields temporary;
         if (!cacheable || !cached_head.matches(result.status, length, type, date, result.headers))

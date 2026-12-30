@@ -4401,20 +4401,34 @@ TEST_CASE("HTTP/2 buffered exchanges restart the connection idle interval")
 
 TEST_CASE("HTTP/2 repeated response heads follow the handler's media type, length and status")
 {
+    bool shared = false;
+    SUBCASE("owned bodies")
+    {
+    }
+    SUBCASE("shared bodies")
+    {
+        shared = true;
+    }
     pace::run(
-        [](pace::io_context& io) -> pace::task<void>
+        [shared](pace::io_context& io) -> pace::task<void>
         {
             pace::tcp::listener listener(io, {"127.0.0.1", 0});
-            auto handler = [](const pace::http::request& request)
+            auto handler = [shared](const pace::http::request& request)
             {
                 if (request.target == "/empty")
                 {
                     return pace::http::response{.status = 204};
                 }
-                return pace::http::response{
-                    .body = request.target,
-                    .content_type = std::string(request.header("accept"))
-                };
+                pace::http::response result{.content_type = std::string(request.header("accept"))};
+                if (shared)
+                {
+                    result.shared_body = std::make_shared<const std::string>(request.target);
+                }
+                else
+                {
+                    result.body = request.target;
+                }
+                return result;
             };
             co_await pace::with_task_group(
                 [&](pace::task_group& group) -> pace::task<void>
@@ -4430,6 +4444,10 @@ TEST_CASE("HTTP/2 repeated response heads follow the handler's media type, lengt
                              {"/a", "text/plain"},
                              {"/a", "text/html"},
                              {"/longer", "text/html"},
+                             {"/b", "text/html"},
+                             // Two different content lengths in the same shared-head slot.
+                             {"/0123456789abcdef0123456789abcdef", "text/plain"},
+                             {"/a", "text/html"},
                              {"/longer", ""},
                              {"/empty", "text/html"},
                              {"/a", "text/plain"}
@@ -4461,13 +4479,29 @@ TEST_CASE("HTTP/2 repeated response heads follow the handler's media type, lengt
 
 TEST_CASE("HTTP/2 repeated custom response fields preserve order, sensitivity and overrides")
 {
+    bool shared = false;
+    SUBCASE("owned bodies")
+    {
+    }
+    SUBCASE("shared bodies with file metadata")
+    {
+        shared = true;
+    }
     pace::run(
-        [](pace::io_context& io) -> pace::task<void>
+        [shared](pace::io_context& io) -> pace::task<void>
         {
             pace::tcp::listener listener(io, {"127.0.0.1", 0});
-            auto handler = [](const pace::http::request& req)
+            auto handler = [shared](const pace::http::request& req)
             {
                 auto reply = pace::http::text("ok");
+                if (shared)
+                {
+                    reply.shared_body = std::make_shared<const std::string>(std::exchange(reply.body, {}));
+                    reply.headers.append("etag", req.target == "/reverse" ? "\"b\"" : "\"a\"");
+                    reply.headers.append("cache-control", "public");
+                    reply.headers.append("accept-ranges", "bytes");
+                    reply.headers.append("vary", "Accept-Encoding");
+                }
                 const bool reversed = req.target == "/reverse";
                 if (req.target != "/plain")
                 {
@@ -4527,6 +4561,11 @@ TEST_CASE("HTTP/2 repeated custom response fields preserve order, sensitivity an
                         auto reply = co_await client.request({.method = "GET", .target = std::string(path)});
                         REQUIRE(reply.status == 200);
                         CHECK(reply.body == "ok");
+                        if (shared)
+                        {
+                            CHECK(reply.header("etag") == (path == "/reverse" ? "\"b\"" : "\"a\""));
+                            CHECK(reply.header("vary") == "Accept-Encoding");
+                        }
                         std::string values;
                         for (const auto& value : reply.headers.get_all("x-test"))
                         {
