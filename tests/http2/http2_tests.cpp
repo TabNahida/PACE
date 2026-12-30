@@ -2103,6 +2103,77 @@ pace::task<void> expect_body(pace::tcp::stream& peer, unsigned id, std::string_v
 }
 } // namespace
 
+TEST_CASE("HTTP/2 replay owns validated fields and preserves pseudo-header and Host semantics")
+{
+    pace::run(
+        []() -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            std::vector<pace::http::request> requests;
+            const auto handler = [&](pace::http::request request)
+            {
+                requests.push_back(std::move(request));
+                return pace::http::text("ok");
+            };
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(3s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    auto server = group.spawn(
+                        [&]() -> pace::task<void>
+                        {
+                            co_await pace::http2::serve_connection(
+                                co_await listener.accept(),
+                                pace::http::make_handler(handler)
+                            );
+                        }
+                    );
+                    auto peer = co_await pace::tcp::connect(listener.local_endpoint());
+                    const auto setup = std::string(preface) + frame(4, 0, 0) + frame(4, 1, 0);
+                    co_await peer.write_all(pace::as_bytes(setup));
+                    // An authority before the method, two Accept values and an indexed https scheme on cleartext.
+                    const auto rich = std::string("\x01\x09", 2) + "localhost"
+                                      + std::string("\x84\x87\x82\x0f\x04\x03", 6) + "one"
+                                      + std::string("\x0f\x04\x03", 3) + "two";
+                    // A regular Host can supply the authority. No synthetic Host should be added.
+                    const auto host = std::string("\x86\x83\x84\x0f\x17\x07", 6) + "example";
+                    for (unsigned id : {1U, 3U, 5U, 7U, 9U})
+                    {
+                        const auto& block = id < 5 ? rich : id < 9 ? host : basic_request;
+                        co_await peer.write_all(pace::as_bytes(frame(1, 5, id, block)));
+                        co_await expect_body(peer, id, "ok");
+                    }
+                    co_await peer.close_gracefully();
+                    co_await std::move(server);
+                }
+            );
+            REQUIRE(requests.size() == 5);
+            for (std::size_t i = 0; i < 2; ++i)
+            {
+                const auto& request = requests[i];
+                CHECK(request.method == "GET");
+                CHECK(request.target == "/");
+                REQUIRE(request.connection);
+                CHECK(request.connection->authority_default_port == 443);
+                REQUIRE(request.headers.size() == 3);
+                CHECK(request.headers[0].name == "host");
+                CHECK(request.headers[0].value == "localhost");
+                CHECK(request.headers[1].name == "accept");
+                CHECK(request.headers[1].value == "one");
+                CHECK(request.headers[2].name == "accept");
+                CHECK(request.headers[2].value == "two");
+                const auto& next = requests[i + 2];
+                CHECK(next.method == "POST");
+                REQUIRE(next.headers.size() == 1);
+                CHECK(next.headers.front().name == "host");
+                CHECK(next.headers.front().value == "example");
+            }
+            REQUIRE(requests.back().headers.size() == 1);
+            CHECK(requests.back().headers.front().value == "localhost");
+        }
+    );
+}
+
 TEST_CASE("HTTP/2 rejects body, aggregate receive and trailer limits on individual streams")
 {
     pace::run(

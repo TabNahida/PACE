@@ -4,6 +4,7 @@
 #include <pace/runtime/task_group.hpp>
 #include "http/date.hpp"
 #include "http/dispatch.hpp"
+#include "http/header_storage.hpp"
 #include "http/response_head_cache.hpp"
 #include "http/serve_group.hpp"
 #include "http/url.hpp"
@@ -916,6 +917,43 @@ struct session
         }
     }
 
+    // validate_fields has already checked the complete pseudo-header set. Outside
+    // CONNECT, :method, :path, :scheme and :authority have distinct initials.
+    // Write straight into the request: no view of the decoder escapes this call.
+    static void copy_request_views(wire::stream& state, std::span<const indexed_field> fields)
+    {
+        static_assert(!indexed_field::never_index); // Never-indexed literals take the full decoding path.
+        auto& request = state.request();
+        for (const auto& field : fields)
+        {
+            const auto name = field.name;
+            const auto value = field.value;
+            if (!name.starts_with(':'))
+            {
+                http::detail::header_storage::append(request.headers, name, value);
+                continue;
+            }
+            switch (name[1])
+            {
+                case 'm':
+                    request.method = value;
+                    break;
+                case 'p':
+                    request.target = value;
+                    break;
+                case 's':
+                    state.authority_default_port = value == "https" ? 443 : value == "http" ? 80 : 0;
+                    break;
+                case 'a':
+                    state.authority_index = request.headers.size();
+                    http::detail::header_storage::append(request.headers, "host", value);
+                    break;
+                default:
+                    throw std::logic_error("unexpected validated HTTP/2 pseudo-header");
+            }
+        }
+    }
+
     // Decoded fields, or with HPACK's borrowed views a request's fields.
     template <class Fields>
     void on_fields(int32_t id, wire::stream& state, Fields& decoded, std::size_t list_size)
@@ -937,6 +975,14 @@ struct session
             // The validated method, scheme and path have their own slots.
             // An authority, if present, becomes a regular Host field.
             state.request().headers.reserve(decoded.size() - 3);
+        }
+        if constexpr (std::same_as<Fields, std::span<indexed_field>>)
+        {
+            if (server && !state.trailer_block && !state.connect_request)
+            {
+                copy_request_views(state, decoded);
+                return;
+            }
         }
         for (auto& field : decoded)
         {

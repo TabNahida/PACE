@@ -9,6 +9,7 @@
 #include "http/body_writer.hpp"
 #include "http/date.hpp"
 #include "http/handler_failure.hpp"
+#include "http/header_storage.hpp"
 #include "http/hop_fields.hpp"
 #include "http/multiplex_fields.hpp"
 #include "http/proxy_route.hpp"
@@ -93,40 +94,6 @@ struct read_hint
     }
 };
 } // namespace pace::tcp
-
-namespace pace::http::detail
-{
-// Transfer ownership without exposing storage mutators on the public container.
-struct header_storage
-{
-    static void take(header_map& fields, std::vector<header_field>& buffer) noexcept
-    {
-        fields.storage_.emplace<header_map::overflow>(std::move(buffer));
-    }
-
-    static void recycle(header_map& fields, std::vector<header_field>& buffer) noexcept
-    {
-        // Charge the reserved descriptor array as well as both strings. A
-        // large number of small fields can fit within the same worker budget.
-        // Fit one 16 KiB head plus descriptors, even with a large Cookie field.
-        constexpr std::size_t budget = std::size_t{24} * 1024;
-        if (auto* entries = std::get_if<header_map::overflow>(&fields.storage_);
-            entries && entries->capacity() <= budget / sizeof(header_field))
-        {
-            std::size_t remaining = budget - entries->capacity() * sizeof(header_field);
-            for (const auto& field : *entries)
-            {
-                if (field.name.capacity() > remaining || field.value.capacity() > remaining - field.name.capacity())
-                {
-                    return;
-                }
-                remaining -= field.name.capacity() + field.value.capacity();
-            }
-            buffer.swap(*entries);
-        }
-    }
-};
-} // namespace pace::http::detail
 
 namespace pace::http1
 {
