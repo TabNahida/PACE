@@ -2658,9 +2658,32 @@ task<bool> write_response(
                 body = {};
             }
         }
-        if (auto write = start_write(stream, head, body, stall, progress))
+#if defined(__linux__)
+        if constexpr (std::is_same_v<Transport, tcp::stream>)
         {
-            co_await std::move(*write);
+            // A tracked or gathered write uses the normal writer's byte
+            // accounting. A short inline completion resumes at its exact suffix.
+            if (!forwarded && !progress && body.empty() && !head.empty() && head.size() <= send_stall::step
+                && socket_completion_access::enabled(stream.context(), false))
+            {
+                stall.begin();
+                tcp::gather_write::single_send sending(stream);
+                const auto completion = co_await sending.post(pace::as_bytes(head));
+                const auto sent = sending.sent(completion);
+                head.remove_prefix(sent);
+                if (sent && !head.empty())
+                {
+                    stall.progress();
+                }
+            }
+        }
+#endif
+        if (!head.empty() || !body.empty())
+        {
+            if (auto write = start_write(stream, head, body, stall, progress))
+            {
+                co_await std::move(*write);
+            }
         }
     }
     catch (const std::system_error&)

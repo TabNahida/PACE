@@ -23,6 +23,9 @@
 #include <stdexcept>
 #include <thread>
 #include <type_traits>
+#if defined(__linux__)
+#include <sys/socket.h>
+#endif
 
 namespace
 {
@@ -3571,6 +3574,68 @@ TEST_CASE("HTTP/1 send timeout closes a connection whose client stops reading a 
         }
     );
 }
+
+#if defined(__linux__)
+TEST_CASE("HTTP/1 completes each coalesced response once under send backpressure")
+{
+    run_test(
+        [](pace::io_context&) -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            auto client = co_await pace::tcp::connect(listener.local_endpoint());
+            auto server = co_await listener.accept();
+            const int capacity = 4096;
+            require(
+                ::setsockopt(server.native_handle(), SOL_SOCKET, SO_SNDBUF, &capacity, sizeof(capacity)) == 0,
+                "set small HTTP send buffer"
+            );
+            const std::string padding(std::size_t{48} * 1024, 'p');
+            auto handle =
+                pace::http::handler([&](const request& req)
+                                    { return response{.body = req.target, .headers = {{"X-Pad", padding}}}; });
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(10s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(pace::http1::serve_connection(std::move(server), handle, {.send_timeout = 5s}));
+                    std::string requests;
+                    for (unsigned i = 0; i < 8; ++i)
+                    {
+                        requests += "GET /" + std::to_string(i) + " HTTP/1.1\r\nHost: test\r\n";
+                        if (i == 7)
+                        {
+                            requests += "Connection: close\r\n";
+                        }
+                        requests += "\r\n";
+                    }
+                    co_await client.write_all(pace::as_bytes(requests));
+                    co_await pace::sleep_for(25ms);
+                    const auto wire = co_await read_to_end(client);
+                    auto rest = std::string_view(wire);
+                    for (unsigned i = 0; i < 8; ++i)
+                    {
+                        const auto end = rest.find("\r\n\r\n");
+                        require(
+                            rest.starts_with("HTTP/1.1 200") && end != std::string_view::npos,
+                            "missing pipelined response"
+                        );
+                        const auto field = rest.find("X-Pad: ");
+                        require(
+                            field < end && rest.substr(field + 7, padding.size()) == padding,
+                            "truncated header after partial write"
+                        );
+                        rest.remove_prefix(end + 4);
+                        const auto path = "/" + std::to_string(i);
+                        require(rest.starts_with(path), "duplicated or missing pipelined payload");
+                        rest.remove_prefix(path.size());
+                    }
+                    require(rest.empty(), "unexpected bytes after last response");
+                }
+            );
+        }
+    );
+}
+#endif
 
 TEST_CASE("HTTP/1 yields during a large TCP response and preserves the next pipelined response")
 {
