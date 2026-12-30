@@ -3463,6 +3463,135 @@ std::size_t occurrences(std::string_view text, std::string_view part)
 }
 } // namespace
 
+TEST_CASE("HTTP/1 flushes pipelined replies before waiting for a handler, a body or a partial head")
+{
+    run_test(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            auto client = co_await pace::tcp::connect(listener.local_endpoint());
+            auto server = co_await listener.accept();
+            pace::async_event resume(io);
+            pace::http::router routes;
+            routes.get("/first", [] { return pace::http::text("first"); });
+            routes.get("/body", [](const request& req) { return pace::http::text(req.body); });
+            routes.get(
+                "/wait",
+                [&]() -> pace::task<response>
+                {
+                    co_await resume.wait();
+                    co_return pace::http::text("second");
+                }
+            );
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(5s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(
+                        pace::http1::serve_connection(std::move(server), pace::http::handler(std::move(routes)))
+                    );
+                    co_await client.write_all(
+                        pace::as_bytes(
+                            "GET /first HTTP/1.1\r\nHost: test\r\n\r\n"
+                            "GET /wait HTTP/1.1\r\nHost: test\r\n\r\n"
+                            "HEAD /first HTTP/1.1\r\nHost: test\r\n\r\n"
+                            "GET /first HTTP/1.1\r\nHost: test\r\n\r\n"
+                            "GET /body HTTP/1.1\r\nHost: test\r\nContent-Length: 3\r\nExpect: 100-continue\r\n\r\n"
+                        )
+                    );
+                    std::string wire;
+                    co_await read_until(client, wire, "\r\n\r\nfirst");
+                    require(occurrences(wire, "HTTP/1.1 ") == 1, "handler did not wait for the client");
+                    resume.set();
+                    co_await read_until(client, wire, "100 Continue\r\n\r\n");
+                    require(occurrences(wire, "HTTP/1.1 200") == 4, "interim response overtook the batch");
+                    require(occurrences(wire, "\r\n\r\nfirst") == 2, "unexpected body on HEAD");
+                    require(
+                        wire.find("\r\n\r\nsecondHTTP/1.1 200") != std::string::npos,
+                        "asynchronous handler reply out of order"
+                    );
+                    require(
+                        wire.find("\r\n\r\nfirstHTTP/1.1 100") != std::string::npos,
+                        "response missing before Continue"
+                    );
+                    wire.clear();
+                    co_await client.write_all(
+                        pace::as_bytes("abcGET /first HTTP/1.1\r\nHost: test\r\n\r\nGET /first HT")
+                    );
+                    co_await read_until(client, wire, "\r\n\r\nfirst");
+                    require(
+                        wire.find("\r\n\r\nabcHTTP/1.1 200") != std::string::npos
+                            && occurrences(wire, "HTTP/1.1 200") == 2,
+                        "batch stuck behind a partial head"
+                    );
+                    co_await client.write_all(pace::as_bytes("TP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n"));
+                    const auto last = co_await read_to_end(client);
+                    require(last.starts_with("HTTP/1.1 200") && last.ends_with("\r\n\r\nfirst"), "lost closing reply");
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("HTTP/1 bounded pipelines keep response order across flushes and final errors")
+{
+    run_test(
+        [](pace::io_context&) -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            auto handle = pace::http::handler(
+                [](const request& req)
+                {
+                    if (req.target == "/invalid")
+                    {
+                        return response{.body = "hidden", .content_type = "bad\nvalue"};
+                    }
+                    return response{.body = req.target + std::string(150, 'x')};
+                }
+            );
+            for (const bool invalid : {false, true})
+            {
+                auto client = co_await pace::tcp::connect(listener.local_endpoint());
+                auto server = co_await listener.accept();
+                co_await pace::with_task_group(
+                    {.deadline = pace::deadline::after(5s)},
+                    [&](pace::task_group& group) -> pace::task<void>
+                    {
+                        (void)group.spawn(pace::http1::serve_connection(std::move(server), handle));
+                        std::string input;
+                        for (unsigned i = 0; i < 49; ++i)
+                        {
+                            input += "GET /" + std::to_string(i) + " HTTP/1.1\r\nHost: test\r\n\r\n";
+                        }
+                        input += invalid ? "GET /invalid HTTP/1.1\r\nHost: test\r\n\r\n"
+                                         : "GET /bad HTTP/1.1\r\nMissing-Colon\r\n\r\n";
+                        co_await client.write_all(pace::as_bytes(input));
+                        const auto wire = co_await read_to_end(client);
+                        auto rest = std::string_view(wire);
+                        for (unsigned i = 0; i < 49; ++i)
+                        {
+                            const auto end = rest.find("\r\n\r\n");
+                            require(
+                                rest.starts_with("HTTP/1.1 200") && end != std::string_view::npos,
+                                "missing batched head"
+                            );
+                            rest.remove_prefix(end + 4);
+                            const auto expected = "/" + std::to_string(i) + std::string(150, 'x');
+                            require(rest.starts_with(expected), "wrong batched response order");
+                            rest.remove_prefix(expected.size());
+                        }
+                        require(rest.starts_with(invalid ? "HTTP/1.1 500" : "HTTP/1.1 400"), "wrong final status");
+                        require(
+                            occurrences(rest, "HTTP/1.1 ") == 1 && rest.find("hidden") == std::string_view::npos,
+                            "unexpected final response"
+                        );
+                    }
+                );
+            }
+        }
+    );
+}
+
 TEST_CASE("HTTP/1 uses the first deadline while reading a head and the request deadline during the body")
 {
     pace::run(

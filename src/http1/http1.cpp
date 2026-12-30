@@ -3706,6 +3706,55 @@ task<bool> forward_bodyless(
     co_return keep_alive;
 }
 
+// Batch only adjacent, already buffered requests. Never read or wait for a
+// handler to fill a batch. The wire bytes belong to this connection until sent.
+struct response_batch
+{
+    static constexpr std::size_t max_count = 16;
+    static constexpr std::size_t max_bytes = 4096;
+    std::string bytes;
+    std::size_t count{};
+
+    static bool next_ready(std::string_view input, std::size_t limit)
+    {
+        return (input.starts_with("GET ") || input.starts_with("HEAD "))
+               && input.substr(0, limit).find("\r\n\r\n") != std::string_view::npos;
+    }
+
+    static bool append(std::unique_ptr<response_batch>& batch, response& reply, bool head_request)
+    {
+        if (reply.shared_body || reply.body.size() > 192 || reply.content_type.size() > 128 || reply.chunked
+            || !reply.headers.empty() || !reply.trailers.empty())
+        {
+            return false;
+        }
+        response_buffer encoded;
+        std::string_view body;
+        try
+        {
+            body = encode_response(encoded.bytes, reply, true, head_request, false, {}, false, true);
+        }
+        catch (const std::invalid_argument&)
+        {
+            // The normal writer will replace this reply after sending the previous ones.
+            return false;
+        }
+        if (encoded.bytes.size() + body.size() > max_bytes - (batch ? batch->bytes.size() : 0))
+        {
+            return false;
+        }
+        if (!batch)
+        {
+            batch = std::make_unique<response_batch>();
+            batch->bytes.reserve(max_bytes);
+        }
+        batch->bytes.append(encoded.bytes).append(body);
+        ++batch->count;
+        http::response_body_buffer::release(reply.body);
+        return true;
+    }
+};
+
 // Keep only transport state while waiting for a keep-alive request. Request,
 // response and handler temporaries occupy a pooled frame while it is active.
 template <class Transport, class Handler>
@@ -3723,12 +3772,45 @@ struct server_session
     phase_deadline deadline{};
     std::shared_ptr<stall_ticker> ticker{};
     const http::detail::handler_base* reports = nullptr;
+    std::unique_ptr<response_batch> batch{};
     bool transferable = false;
     bool idle = false;
     bool drained = false;
     // Both budgets begin at the same instant. Only the earlier one can fire while reading a head.
     const bool shorter_head =
         options.header_timeout && (!options.request_timeout || *options.header_timeout < *options.request_timeout);
+
+    task<void> flush_batch(send_stall& stall, std::chrono::steady_clock::time_point request_start = {})
+    {
+        // The next request's body budget excludes waiting for earlier responses.
+        const bool reading = request_start != std::chrono::steady_clock::time_point{} && options.request_timeout;
+        const auto before = reading ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+        if (reading)
+        {
+            deadline.pause();
+        }
+        auto sending = std::move(batch);
+        if constexpr (std::is_same_v<Transport, tcp::stream>)
+        {
+            if (auto write = start_write(stream, sending->bytes, {}, stall))
+            {
+                if (socket_wait)
+                {
+                    co_await socket_wait->run(stream, std::move(*write));
+                }
+                else
+                {
+                    co_await std::move(*write);
+                }
+            }
+        }
+        stall.end();
+        if (reading)
+        {
+            const auto waited = std::chrono::steady_clock::now() - before;
+            deadline.start(stream, options.request_timeout, nullptr, request_start + waited);
+        }
+    }
 
     void note_error(unsigned error_status) const
     {
@@ -3768,6 +3850,8 @@ struct server_session
         bool keep_alive = false;
         bool http10 = false;
         bool rejected = false;
+        bool batchable = false;
+        bool flushing = false;
         bool replacement = false;
         http::detail::handler_error_context failure;
         http::detail::request_delivery delivery;
@@ -3866,6 +3950,10 @@ struct server_session
                 {
                     if (const auto* route = http::detail::select_stream(handle, message))
                     {
+                        if (batch)
+                        {
+                            co_await flush_batch(stall, now);
+                        }
                         // The selected function can borrow a live table even after the handler moves the request.
                         const auto pinned = message.route_snapshot;
                         if (reports)
@@ -3965,6 +4053,10 @@ struct server_session
                 const auto body_limit = admitted_body_limit.value_or(bounds.max_body_bytes);
                 if (!consume_buffered_body(pending, incoming.frame, body_limit, message.body))
                 {
+                    if (batch)
+                    {
+                        co_await flush_batch(stall, now);
+                    }
                     if (incoming.frame.expect_continue && pending.empty())
                     {
                         co_await stream.write_all(pace::as_bytes(continue_response));
@@ -4016,11 +4108,18 @@ struct server_session
                     {
                         const auto token = co_await this_task::cancellation();
                         token.throw_if_cancelled();
+                        batchable = (batch || !pending.empty()) && (head_request || message.method == "GET");
                         outgoing = chosen->call_sync(*chosen, message);
                         token.throw_if_cancelled();
                     }
                     else if (chosen)
                     {
+                        if (batch)
+                        {
+                            flushing = true;
+                            co_await flush_batch(stall);
+                            flushing = false;
+                        }
                         outgoing = co_await chosen->call(message, true);
                     }
                 }
@@ -4032,7 +4131,7 @@ struct server_session
             }
             catch (const std::system_error& error)
             {
-                if (error.code() == std::errc::operation_canceled)
+                if (flushing || error.code() == std::errc::operation_canceled)
                 {
                     throw;
                 }
@@ -4044,6 +4143,10 @@ struct server_session
             }
             catch (...)
             {
+                if (flushing)
+                {
+                    throw;
+                }
                 replacement = failure.report(options.on_error, outgoing, false);
                 error_status = 500;
             }
@@ -4063,6 +4166,27 @@ struct server_session
         if (!defer_recycle)
         {
             recycle_request_head(incoming.message);
+        }
+        if constexpr (std::is_same_v<Transport, tcp::stream> && std::is_same_v<Handler, handler>)
+        {
+            if (batchable && keep_alive && !http10 && !reports && !options.admit && !options.on_error)
+            {
+                const bool more = response_batch::next_ready(pending, bounds.max_header_bytes);
+                if ((more || batch) && response_batch::append(batch, outgoing, head_request))
+                {
+                    if (!more || batch->count == response_batch::max_count
+                        || batch->bytes.size() == response_batch::max_bytes)
+                    {
+                        co_await flush_batch(stall);
+                        transferable = true;
+                    }
+                    co_return true;
+                }
+            }
+            if (batch)
+            {
+                co_await flush_batch(stall);
+            }
         }
         auto writing =
             write_response(stream, outgoing, keep_alive, head_request, http10, stall, nullptr, delivery.get());
