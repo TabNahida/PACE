@@ -613,8 +613,15 @@ void connection_state::settle(const item& content)
     }
 }
 
-void connection_state::send_stream(stream_buffer& s, bytes data, bool fin, kind level, bytes tail)
+void connection_state::send_stream(
+    const std::shared_ptr<stream_buffer>& stream,
+    bytes data,
+    bool fin,
+    kind level,
+    bytes tail
+)
 {
+    auto& s = *stream;
     auto& pending = s.backlog ? *s.backlog : space(level).pending;
     const auto size = data.size() + tail.size();
     if (fin && !size && !pending.empty())
@@ -630,7 +637,7 @@ void connection_state::send_stream(stream_buffer& s, bytes data, bool fin, kind 
             return;
         }
     }
-    enqueue(level, stream_payload(s.id, s.total, data, fin, tail), streams.at(s.id), size, fin, s.total);
+    enqueue(level, stream_payload(s.id, s.total, data, fin, tail), stream, size, fin, s.total);
     s.total += size;
     total_sent += size;
     buffered_send += size;
@@ -849,7 +856,7 @@ std::size_t write_stream(stream_state& state, bytes first, bytes second, bool fi
             rest_head = rest_head.subspan(part_head.size());
             rest_tail = rest_tail.subspan(part_tail.size());
             c.send_stream(
-                s,
+                state.data,
                 part_head,
                 finished && rest_head.empty() && rest_tail.empty(),
                 kind::application,

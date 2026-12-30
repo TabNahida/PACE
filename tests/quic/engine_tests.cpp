@@ -1726,19 +1726,19 @@ TEST_CASE("QUIC reuses only settled STREAM storage with a single owner")
     REQUIRE(stream);
     const buffer body(1000, std::byte{0xae});
     auto& pending = c.space(kind::application).pending;
-    c.send_stream(*stream, body, false);
+    c.send_stream(stream, body, false);
     auto first = std::move(pending.back());
     pending.pop_back();
     auto retained = first;
     c.settle(first);
     CHECK_FALSE(retained->data.empty());
-    c.send_stream(*stream, body, false);
+    c.send_stream(stream, body, false);
     auto second = std::move(pending.back());
     pending.pop_back();
     const auto* storage = second->data.data();
     c.settle(second);
     REQUIRE(second->data.empty());
-    c.send_stream(*stream, body, true);
+    c.send_stream(stream, body, true);
     REQUIRE(pending.back()->data.data() == storage);
     quic::wire::reader reader{pending.back()->data};
     const auto frame = std::get<quic::wire::stream_frame>(quic::wire::read_frame(reader, kind::application));
@@ -3034,6 +3034,51 @@ TEST_CASE("QUIC packet bundles count skipped queue slots but only own live relia
     CHECK(packets.pending.size() == 8);
 }
 
+TEST_CASE("QUIC sends a full packet before deciding whether the next frames can share the window")
+{
+    using namespace quic::detail;
+    pace::io_context io;
+    paced_test_connection test(io);
+    auto& c = *test.state;
+    c.pmtu.current = ethernet_payload;
+    const auto full = test.pending(kind::application, ethernet_payload - short_header_budget);
+    const auto first = test.pending(kind::application, 100);
+    const auto second = test.pending(kind::application, 200);
+    auto& packets = c.space(kind::application);
+    bool pair = true;
+    SUBCASE("bundle fits")
+    {
+    }
+    SUBCASE("only one frame fits")
+    {
+        pair = false;
+        test.controller().window =
+            c.pending_packet_size(kind::application, full) + c.pending_packet_size(kind::application, first);
+    }
+    c.flush<false>();
+    REQUIRE(packets.sent.size() == 2);
+    CHECK(packets.sent.at(0).content == full);
+    CHECK_FALSE(full->queued);
+    CHECK_FALSE(first->queued);
+    const auto& sent = packets.sent.at(1).content;
+    if (pair)
+    {
+        REQUIRE(sent->parts.size() == 2);
+        CHECK(sent->parts[0] == first);
+        CHECK(sent->parts[1] == second);
+        CHECK_FALSE(second->queued);
+        CHECK(packets.pending.empty());
+    }
+    else
+    {
+        CHECK(sent == first);
+        REQUIRE(packets.pending.size() == 1);
+        CHECK(packets.pending.front() == second);
+        CHECK(second->queued);
+        CHECK_FALSE(second->latest_packet);
+    }
+}
+
 TEST_CASE("QUIC gathers reliable frames into the protected datagram and retains their individual payloads")
 {
     using namespace quic::detail;
@@ -3864,10 +3909,10 @@ TEST_CASE("finishing a stream coalesces only with bytes that have never been tra
     auto s = std::make_shared<stream_buffer>();
     c->streams.emplace(s->id, s);
     auto& pending = c->space(kind::application).pending;
-    c->send_stream(*s, pace::test::bytes_of(42), false);
+    c->send_stream(s, pace::test::bytes_of(42), false);
     SUBCASE("immediate finish")
     {
-        c->send_stream(*s, {}, true);
+        c->send_stream(s, {}, true);
         REQUIRE(pending.size() == 1);
         CHECK(pending.front()->fin);
         quic::wire::reader reader{pending.front()->data};
@@ -3878,7 +3923,7 @@ TEST_CASE("finishing a stream coalesces only with bytes that have never been tra
     SUBCASE("packet zero was already transmitted and queued for retransmission")
     {
         pending.front()->latest_packet = 0;
-        c->send_stream(*s, {}, true);
+        c->send_stream(s, {}, true);
         REQUIRE(pending.size() == 2);
         CHECK_FALSE(pending.front()->fin);
         CHECK(pending.back()->fin);
@@ -8615,7 +8660,7 @@ TEST_CASE("resetting or dropping a QUIC stream discards its queued data")
         while (!rest.empty())
         {
             const auto part = rest.first(std::min<std::size_t>(rest.size(), 1000));
-            c.send_stream(*state->data, part, false);
+            c.send_stream(state->data, part, false);
             rest = rest.subspan(part.size());
         }
         REQUIRE(c.buffered_send == body.size());

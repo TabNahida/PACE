@@ -1688,7 +1688,13 @@ struct connection_state
     void consumed(stream_buffer&, std::uint64_t);
     void release(stream_buffer&);
     bool stream_closed(std::uint64_t id) const;
-    void send_stream(stream_buffer&, bytes, bool fin, kind level = kind::application, bytes tail = {});
+    void send_stream(
+        const std::shared_ptr<stream_buffer>&,
+        bytes,
+        bool fin,
+        kind level = kind::application,
+        bytes tail = {}
+    );
 
     epoch& key(kind k)
     {

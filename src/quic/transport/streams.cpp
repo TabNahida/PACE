@@ -292,7 +292,7 @@ void stream::finish_write()
     }
     if (!state_->data->finish)
     {
-        state_->owner->send_stream(*state_->data, {}, true);
+        state_->owner->send_stream(state_->data, {}, true);
     }
 }
 

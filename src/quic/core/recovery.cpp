@@ -1732,23 +1732,32 @@ void connection_state::flush()
                 {
                     break;
                 }
-                if (tx_level == kind::application
-                    && !fit_application_frame(s, content, content->unreliable ? send_mtu(0) : packetization_mtu(0)))
+                std::size_t count = 1;
+                if (tx_level == kind::application)
                 {
-                    continue;
-                }
-                auto [sending, count] = tx_level == kind::application && !content->unreliable
-                                            ? bundle(s, packetization_mtu(0) - short_header_budget)
-                                            : std::pair<item, std::size_t>{content, 1};
-                if (count > 1 && in_flight() + pending_packet_size(tx_level, sending) > path.window(path.controller))
-                {
-                    sending = content;
-                    count = 1;
+                    const auto mtu = content->unreliable ? send_mtu(0) : packetization_mtu(0);
+                    if (!fit_application_frame(s, content, mtu))
+                    {
+                        continue;
+                    }
+                    // A full STREAM frame already occupies the whole packet. Avoid
+                    // probing the next stream and retaining another frame reference.
+                    const auto room = mtu - short_header_budget;
+                    if (!content->unreliable && content->data.size() < room && s.pending.size() > 1)
+                    {
+                        auto [group, slots] = bundle(s, room);
+                        if (slots > 1
+                            && in_flight() + pending_packet_size(tx_level, group) <= path.window(path.controller))
+                        {
+                            content = std::move(group);
+                            count = slots;
+                        }
+                    }
                 }
                 // The writer sends this burst after flush. Use the eligibility timestamp for
                 // pacing, so the time spent building earlier packets cannot shrink its credit.
                 if (!send_packet<
-                        tracing>(tx_level, sending->data, sending, nullptr, {}, packet_probe::none, pacing_time))
+                        tracing>(tx_level, content->data, content, nullptr, {}, packet_probe::none, pacing_time))
                 {
                     break;
                 }
@@ -1757,7 +1766,7 @@ void connection_state::flush()
                 {
                     s.pop_pending();
                 }
-                sending->queued = false;
+                content->queued = false;
             }
             s.pop_pending();
             // The first eligible packet had its chance to carry the ACK. Emit any remaining due

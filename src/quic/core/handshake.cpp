@@ -164,7 +164,7 @@ void connection_state::start(std::string name)
                 while (!rest.empty())
                 {
                     auto chunk = rest.first(std::min(segment, rest.size()));
-                    send_stream(*s, chunk, finish_early_requests && chunk.size() == rest.size(), kind::early);
+                    send_stream(s, chunk, finish_early_requests && chunk.size() == rest.size(), kind::early);
                     rest = rest.subspan(chunk.size());
                 }
                 early_sent = true;
