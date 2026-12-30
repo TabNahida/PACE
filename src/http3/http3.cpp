@@ -11,6 +11,7 @@
 #include "http3/pool.hpp"
 #include "http3/serve.hpp"
 #include "http3/stream_nodes.hpp"
+#include "http3/stream_table.hpp"
 #include "http3/webtransport.hpp"
 #include "quic/driver.hpp"
 #include "runtime/resource_limits.hpp"
@@ -244,9 +245,9 @@ struct session
     std::optional<int64_t> goaway;
     http::http_dispatch* dispatch = nullptr;
     stream_nodes request_nodes, transport_nodes;
-    stream_map<int64_t, stream_state> streams{stream_map<int64_t, stream_state>::allocator_type{request_nodes}};
-    using transport_map = stream_map<int64_t, transport_state>;
-    transport_map transports{transport_map::allocator_type{transport_nodes}};
+    stream_table<stream_state> streams{request_nodes};
+    using transport_map = stream_table<transport_state>;
+    transport_map transports{transport_nodes};
     std::vector<transport_map::iterator> retiring;
     std::deque<int64_t> ready;
     std::vector<http::response> responses;

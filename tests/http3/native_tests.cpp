@@ -6,6 +6,7 @@
 #include "runtime/resource_limits.hpp"
 #include "support/pace_test.hpp"
 
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <span>
@@ -407,6 +408,97 @@ TEST_CASE("HTTP/3 graceful GOAWAY goes on the control stream with a nonincreasin
         CHECK(error_for(receiver, 3, std::string_view(&byte, 1)) == no_error);
     }
     CHECK(calls.goaway_ids == std::vector<stream_id>{100, 4});
+}
+
+TEST_CASE("HTTP/3 stream lookup preserves live references, order and sparse IDs across bursts")
+{
+    using table = pace::http3::stream_table<std::string>;
+    pace::http3::stream_nodes nodes(8);
+    table streams{nodes};
+    const auto& view = streams;
+    constexpr stream_id high = (stream_id{1} << 62) - 4;
+    const auto saved = streams.try_emplace(8, "kept").first;
+    const auto* stable = &saved->second;
+    streams[high] = "sparse";
+    for (stream_id id = stream_id{300} * 4; id >= 0; id -= 4)
+    {
+        streams.try_emplace(id, std::to_string(id));
+    }
+    streams[7] = "control";
+    std::string duplicate = "ignored";
+    CHECK_FALSE(streams.try_emplace(8, std::move(duplicate)).second);
+    CHECK(duplicate == "ignored");
+    CHECK(saved == view.find(8));
+    CHECK(&view.at(8) == stable);
+    CHECK(view.at(8) == "kept");
+    CHECK(view.at(high) == "sparse");
+    CHECK(view.size() == 303);
+    CHECK(streams.lower_bound(-1)->first == 0);
+    CHECK(streams.lower_bound(5)->first == 7);
+    CHECK(streams.lower_bound(8) == saved);
+    CHECK(streams.lower_bound(9)->first == 12);
+    CHECK(streams.lower_bound(high - 1)->first == high);
+    CHECK(streams.lower_bound(high + 1) == streams.end());
+    CHECK(std::ranges::is_sorted(view, {}, [](const auto& row) { return row.first; }));
+    for (auto it = streams.begin(); it != streams.end();)
+    {
+        const auto current = it++;
+        if (current->first != 7 && current->first != high && current != saved)
+        {
+            streams.erase(current);
+        }
+    }
+    CHECK(view.size() == 3);
+    CHECK(view.contains(7));
+    CHECK(view.find(4) == view.end());
+    CHECK_THROWS_AS(view.at(4), const std::out_of_range&);
+    CHECK(streams.lower_bound(0)->first == 7);
+    CHECK(streams.lower_bound(8) == saved);
+    CHECK(streams.lower_bound(9)->first == high);
+    CHECK(&streams.at(8) == stable);
+    streams.erase(7);
+    streams.erase(7);
+    streams.erase(saved);
+    CHECK(view.begin()->first == high);
+    streams.erase(high);
+    CHECK(view.empty());
+    CHECK(view.find(high) == view.end());
+}
+
+TEST_CASE("HTTP/3 stream lookup rolls back a failed open without moving other streams")
+{
+    struct state
+    {
+        explicit state(bool fail)
+        {
+            if (fail)
+            {
+                throw std::runtime_error("stream init");
+            }
+        }
+
+        ~state() = default;
+        state(const state&) = delete;
+        state& operator=(const state&) = delete;
+    };
+
+    using table = pace::http3::stream_table<state>;
+    pace::http3::stream_nodes nodes(2);
+    table streams{nodes};
+    const auto saved = streams.try_emplace(0, false).first;
+    for (stream_id count : {1, 192, 300})
+    {
+        for (stream_id id = 0; id < count; ++id)
+        {
+            streams.try_emplace(id * 4, false);
+        }
+        CHECK_THROWS_AS(streams.try_emplace(6, true), const std::runtime_error&);
+        CHECK_FALSE(streams.contains(6));
+        CHECK(streams.size() == static_cast<std::size_t>(count));
+        CHECK(streams.find(0) == saved);
+        CHECK(streams.try_emplace(6, false).second);
+        streams.erase(6);
+    }
 }
 
 TEST_CASE("HTTP/3 bounds idle stream and scheduler nodes without limiting active streams")
@@ -1048,6 +1140,7 @@ TEST_CASE("HTTP/3 request reuse checks all encoded bytes across out-of-order str
             CHECK(head.pseudo[2] == (id == 4 ? "two" : "one"));
         }
     } calls;
+
     engine<receiver> conn(true, {}, calls);
     conn.bind({3, 7, 11});
     for (stream_id id : {8, 0, 16, 4, 12})

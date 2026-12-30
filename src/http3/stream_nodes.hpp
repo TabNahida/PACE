@@ -7,7 +7,7 @@
 
 namespace pace::http3
 {
-// Keep a bounded number of empty tree nodes. The map destroys each stream and its payloads
+// Keep a bounded number of empty nodes. The container destroys each stream and its payloads
 // before returning the storage. A rebind to any other type falls back to its own allocator.
 class stream_nodes
 {

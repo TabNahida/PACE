@@ -6,6 +6,7 @@
 #include "http3/frame.hpp"
 #include "http3/qpack.hpp"
 #include "http3/stream_nodes.hpp"
+#include "http3/stream_table.hpp"
 #include "http3/webtransport.hpp"
 
 #include <algorithm>
@@ -369,7 +370,7 @@ struct engine_state
     http::detail::shared_head_cache<encoded_head> shared_heads;
 
     stream_nodes wire_nodes, scheduler_nodes;
-    stream_map<stream_id, wire_stream> streams{stream_map<stream_id, wire_stream>::allocator_type{wire_nodes}};
+    stream_table<wire_stream> streams{wire_nodes};
 
     // Among streams of equal urgency, non-incremental responses go first.
     // The last key component keeps the original stream-ID tie break.
@@ -875,15 +876,16 @@ struct engine_state
 
     void close(stream_id id, std::uint64_t code)
     {
-        if (auto removed = streams.extract(id))
+        if (auto removed = streams.find(id); removed != streams.end())
         {
-            auto& input = removed.mapped().input;
+            auto& input = removed->second.input;
             unschedule(id, input);
             if (input.blocked_prefix)
             {
                 --blocked_count;
                 blocked_bytes -= input.payload.size() + input.after_blocked.size();
             }
+            streams.erase(removed);
         }
         priorities.erase(id);
         if (code != no_error && (id & 2) == 0)
