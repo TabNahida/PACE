@@ -1672,14 +1672,7 @@ struct connection_state
         std::optional<std::uint32_t> ack_path = {},
         std::optional<ack_delay_slot> ack_delay = {}
     );
-    item enqueue(
-        kind,
-        buffer,
-        const std::shared_ptr<stream_buffer>& stream = {},
-        std::size_t count = 0,
-        bool fin = false,
-        std::uint64_t offset = 0
-    );
+    item enqueue(kind, buffer);
     template <bool tracing>
     void ack(kind, const wire::ack_frame&, bool on_active_path, std::uint32_t id = 0);
     // One acknowledged packet of `s`: recovery, the congestion controller and its frames.

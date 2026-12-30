@@ -681,17 +681,41 @@ void connection_state::send_stream(
             return;
         }
     }
+    // STREAM frames need no owner outside the queue. Publish the complete
+    // frame, including its backing, before a deferred flush can see it.
+    auto frame = std::allocate_shared<transmission>(send_allocator<transmission>{});
+    frame->stream = stream;
+    frame->bytes = size;
+    frame->offset = s.total;
+    frame->fin = fin;
     if (backing && data.empty() && tail.size() >= 1024)
     {
-        buffer header;
-        header.reserve(stream_frame_budget);
-        wire::stream_frame::write_header(header, s.id, s.total, size, fin);
-        auto frame = enqueue(level, std::move(header), stream, size, fin, s.total);
+        frame->data.reserve(stream_frame_budget);
+        wire::stream_frame::write_header(frame->data, s.id, s.total, size, fin);
         frame->shared_payload = std::shared_ptr<const std::byte>(backing, tail.data());
     }
     else
     {
-        enqueue(level, stream_payload(s.id, s.total, data, fin, tail), stream, size, fin, s.total);
+        frame->data = stream_payload(s.id, s.total, data, fin, tail);
+    }
+    frame->order = frames_queued++;
+    frame->scheduled = level == kind::application;
+    if (frame->scheduled && s.ready_frames == stream_buffer::ready_limit)
+    {
+        if (!s.backlog)
+        {
+            s.backlog = std::make_unique<std::deque<item>>();
+        }
+        s.backlog->push_back(std::move(frame));
+    }
+    else
+    {
+        space(level).pending.push_back(std::move(frame));
+        if (level == kind::application)
+        {
+            ++s.ready_frames;
+        }
+        schedule();
     }
     s.total += size;
     total_sent += size;

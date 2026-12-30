@@ -271,34 +271,12 @@ buffer packet_space::ack_frame(
     return result;
 }
 
-item connection_state::enqueue(
-    kind level,
-    buffer data,
-    const std::shared_ptr<stream_buffer>& stream,
-    std::size_t count,
-    bool fin,
-    std::uint64_t offset
-)
+item connection_state::enqueue(kind level, buffer data)
 {
-    auto content = std::allocate_shared<transmission>(
-        send_allocator<transmission>{},
-        transmission{std::move(data), stream, count, offset, fin}
-    );
+    // Control frames such as NEW_CONNECTION_ID can have an external owner.
+    auto content = std::allocate_shared<transmission>(send_allocator<transmission>{});
+    content->data = std::move(data);
     content->order = frames_queued++;
-    if (stream && level == kind::application)
-    {
-        content->scheduled = true;
-        if (stream->ready_frames == stream_buffer::ready_limit)
-        {
-            if (!stream->backlog)
-            {
-                stream->backlog = std::make_unique<std::deque<item>>();
-            }
-            stream->backlog->push_back(content);
-            return content;
-        }
-        ++stream->ready_frames;
-    }
     space(level).pending.push_back(content);
     schedule();
     return content;

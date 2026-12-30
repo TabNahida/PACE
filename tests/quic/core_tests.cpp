@@ -2526,6 +2526,17 @@ TEST_CASE("QUIC retains immutable stream slices through loss and releases them o
         == prefix.size() + data.size()
     );
     CHECK(test.client->buffered_send == before + prefix.size() + data.size());
+    REQUIRE(out->data->backlog);
+    REQUIRE_FALSE(out->data->backlog->empty());
+    {
+        const auto& queued = out->data->backlog->front();
+        CHECK(queued.use_count() == 1);
+        REQUIRE(queued->shared_payload);
+        REQUIRE(queued->offset >= prefix.size());
+        REQUIRE(queued->offset - prefix.size() < body->size());
+        const auto position = static_cast<std::size_t>(queued->offset - prefix.size());
+        CHECK(queued->shared_payload.get() == pace::as_bytes(*body).subspan(position).data());
+    }
     body.reset();
     REQUIRE_FALSE(lifetime.expired());
 
