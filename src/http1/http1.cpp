@@ -3818,6 +3818,8 @@ struct server_session
             const auto waited = std::chrono::steady_clock::now() - before;
             deadline.start(stream, options.request_timeout, nullptr, request_start + waited);
         }
+        // MSVC needs a coroutine keyword even when the TCP-only awaits are discarded.
+        co_return;
     }
 
     void note_error(unsigned error_status) const
