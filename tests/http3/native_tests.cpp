@@ -473,6 +473,80 @@ TEST_CASE("HTTP/3 repeated generated heads respect changed fields and late peer 
     CHECK(calls.resets.front().second == request_cancelled);
 }
 
+TEST_CASE("HTTP/3 reuses only matching static QPACK sections and rechecks late field limits")
+{
+    events calls;
+    engine<events> conn(true, {}, calls);
+    conn.bind({3, 7, 11});
+    (void)drain(conn, 3);
+    stream_id id = 0;
+    unsigned builds = 0;
+    auto submit = [&](std::size_t length, const pace::http::header_map& extra, bool reuse)
+    {
+        const auto before = builds;
+        conn.submit_generated(
+            id,
+            {200, length, "text/html"},
+            false,
+            &extra,
+            [&](auto& fields)
+            {
+                ++builds;
+                for (const auto& field : extra)
+                {
+                    fields.push_back(field);
+                }
+            }
+        );
+        CHECK(builds == before + (reuse ? 0 : 1));
+        if (calls.resets.empty())
+        {
+            const auto out = conn.write();
+            REQUIRE(out.id == id);
+            REQUIRE(out.fin);
+            auto bytes = out.chunks[0];
+            frame_header header;
+            REQUIRE(read_frame_header(bytes, header));
+            REQUIRE(header.type == 1);
+            REQUIRE(header.length == bytes.size());
+            qpack decoder(0);
+            const auto decoded = decode(decoder, std::string(bytes));
+            REQUIRE(decoded.size() == extra.size() + 3);
+            CHECK(decoded[1].value == std::to_string(length));
+            for (std::size_t i = 0; i < extra.size(); ++i)
+            {
+                CHECK(decoded[i + 3].name == extra[i].name);
+                CHECK(decoded[i + 3].value == extra[i].value);
+                if (extra[i].never_index)
+                {
+                    CHECK(decoded[i + 3].never_index);
+                }
+            }
+        }
+        conn.close(id, no_error);
+        id += 4;
+    };
+    const pace::http::header_map file{{"etag", "abc"}, {"vary", "accept-encoding"}};
+    submit(10, file, false);
+    submit(11, file, false);
+    submit(10, file, true);
+    submit(10, {{"etag", "def"}, {"vary", "accept-encoding"}}, false);
+    submit(10, {{"vary", "accept-encoding"}, {"etag", "def"}}, false);
+    submit(10, {{"vary", "accept-encoding"}, {"etag", "def", true}}, false);
+    for (int i = 0; i < 2; ++i)
+    {
+        submit(11, {{"set-cookie", "secret"}}, false);
+        submit(12, {{"x-test", std::string(qpack::min_dynamic_value_size, 'x')}}, false);
+    }
+    submit(42, file, false);
+    submit(11, file, false);
+    REQUIRE(calls.resets.empty());
+    (void)conn.read(2, hex("00 04 02 06 29"), false);
+    submit(11, file, true);
+    REQUIRE(calls.resets.size() == 1);
+    CHECK(calls.resets.front().second == request_cancelled);
+}
+
 TEST_CASE("HTTP/3 generated response heads enforce local byte and field limits")
 {
     events calls;

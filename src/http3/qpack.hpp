@@ -35,6 +35,7 @@ public:
     };
 
     static constexpr std::size_t min_dynamic_value_size = 32;
+    static bool sensitive(std::string_view name) noexcept;
 
     explicit qpack(std::size_t capacity);
     void peer_settings(std::uint64_t capacity, std::uint64_t blocked) noexcept;

@@ -288,9 +288,35 @@ struct engine_state
     limits bounds;
     bool datagrams_enabled;
     qpack compression;
-    response_head last_head;
-    std::string last_head_frame;
-    std::size_t last_head_size = 0;
+
+    struct encoded_head
+    {
+        response_head head;
+        std::string frame;
+        std::size_t size = 0;
+        http::header_map extra{};
+
+        bool matches(const response_head& candidate, const http::header_map* supplied) const
+        {
+            if (frame.empty() || head != candidate)
+            {
+                return false;
+            }
+            if (!supplied)
+            {
+                return extra.empty();
+            }
+            return std::ranges::equal(
+                extra,
+                *supplied,
+                [](const auto& a, const auto& b) { return !b.never_index && a.name == b.name && a.value == b.value; }
+            );
+        }
+    };
+
+    encoded_head last_head;
+    using shared_heads = std::array<std::unique_ptr<encoded_head>, 31>;
+    std::unique_ptr<shared_heads> shared_response_heads;
 
     stream_nodes wire_nodes, scheduler_nodes;
     stream_map<stream_id, wire_stream> streams{stream_map<stream_id, wire_stream>::allocator_type{wire_nodes}};
@@ -927,22 +953,50 @@ public:
 
     void submit_generated(stream_id id, const response_head& head, bool has_body)
     {
-        if (head == last_head && !last_head_frame.empty())
+        submit_generated(id, head, has_body, nullptr, [](auto&) {});
+    }
+
+    template <class Append>
+    void submit_generated(
+        stream_id id,
+        const response_head& head,
+        bool has_body,
+        const http::header_map* extra,
+        Append append
+    )
+    {
+        auto* cached = &last_head;
+        if (extra)
+        {
+            if (!shared_response_heads)
+            {
+                shared_response_heads = std::make_unique<shared_heads>();
+            }
+            auto& slot = (*shared_response_heads)[head.length.value_or(0) % shared_response_heads->size()];
+            if (!slot)
+            {
+                slot = std::make_unique<encoded_head>();
+            }
+            cached = slot.get();
+        }
+        if (cached->matches(head, extra))
         {
             // SETTINGS can arrive after the first response.
-            if (last_head_size > peer_field_limit)
+            if (cached->size > peer_field_limit)
             {
                 events_.on_reset(id, request_cancelled);
                 return;
             }
-            queue_head(id, last_head_frame, has_body);
+            queue_head(id, cached->frame, has_body);
             return;
         }
         if (head.content_type.size() > bounds.max_header_bytes)
         {
             throw std::invalid_argument("HTTP/3 outbound header limit");
         }
-        const auto fields = head.fields();
+        auto fields = head.fields();
+        const auto managed = fields.size();
+        append(fields);
         const auto size = field_size(fields);
         if (size > bounds.max_header_bytes || fields.size() > bounds.max_header_fields)
         {
@@ -952,15 +1006,19 @@ public:
         {
             auto frame = headers(id, fields, size);
             queue_head(id, frame, has_body);
-            // QPACK only considers long values for dynamic insertion. Keep one short generated head per connection.
-            if (std::ranges::all_of(
+            // Only reuse fully validated sections that cannot reference the dynamic table.
+            // Do not retain sensitive, discarded or explicitly never-indexed fields.
+            if ((!extra || fields.size() == managed + extra->size())
+                && std::ranges::all_of(
                     fields,
-                    [](const auto& field) { return field.value.size() < qpack::min_dynamic_value_size; }
+                    [](const auto& field)
+                    {
+                        return !field.never_index && field.name.size() <= 64
+                               && field.value.size() < qpack::min_dynamic_value_size && !qpack::sensitive(field.name);
+                    }
                 ))
             {
-                last_head = head;
-                last_head_size = size;
-                last_head_frame = std::move(frame);
+                *cached = encoded_head{head, std::move(frame), size, extra ? *extra : http::header_map{}};
             }
         }
         catch (const stream_error& error)

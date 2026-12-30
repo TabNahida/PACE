@@ -278,11 +278,12 @@ std::size_t field_size(const http::header_field& field)
     return field.name.size() + field.value.size() + 32;
 }
 
-bool sensitive(std::string_view name)
+} // namespace
+
+bool qpack::sensitive(std::string_view name) noexcept
 {
     return name == "authorization" || name == "proxy-authorization" || name == "cookie" || name == "set-cookie";
 }
-} // namespace
 
 qpack::error::error(error_code value)
     : std::runtime_error("HTTP/3 QPACK error")

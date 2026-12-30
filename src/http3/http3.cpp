@@ -1689,6 +1689,19 @@ struct session
             state.replied = true;
             return;
         }
+        if (!streaming && !tunnel && !no_body && state.server().shared_body && state.outgoing.empty()
+            && !type_overridden && result.headers.size() <= 8 && result.trailers.empty())
+        {
+            engine.submit_generated(
+                id,
+                head,
+                !state.output_body().empty(),
+                &result.headers,
+                [&](fields& headers) { add_headers(headers, result.headers, bounds, false, true); }
+            );
+            state.replied = true;
+            return;
+        }
         auto headers = head.fields();
         add_headers(headers, result.headers, bounds, false, true);
         if (!no_body)
