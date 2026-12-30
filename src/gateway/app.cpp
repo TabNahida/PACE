@@ -340,6 +340,18 @@ private:
             }
             const auto host = incoming.header(header_names::host);
             std::string_view name = host;
+            if (table_->handlers.size() == 1)
+            {
+                // There is no alternate site or certificate, but malformed
+                // authorities must still be rejected on every protocol.
+                if (!host.empty())
+                {
+                    static thread_local authority_name last_single_host;
+                    (void)last_single_host.get(host);
+                }
+                site = 0;
+                return 0;
+            }
             if (!host.empty())
             {
                 // An exact match with a validated DNS or IPv4 name is already canonical.

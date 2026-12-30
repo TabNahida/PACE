@@ -648,6 +648,35 @@ TEST_CASE("http::app binds route parameters on persistent and multiplexed reques
     );
 }
 
+TEST_CASE("http::app validates repeated authorities when there is only one site")
+{
+    h::app app;
+    app.get("/", [] { return h::text("default"); });
+    app.listen({"127.0.0.1", 0});
+    with_server(
+        app,
+        [](io_context&, std::span<const tcp::endpoint> bound) -> task<void>
+        {
+            h1::connection client(co_await tcp::connect(bound.front()));
+            for (const auto* host : {"A.Example.Test.:8080", "A.Example.Test.:8080", "[::1]:443"})
+            {
+                require((co_await client.request(get(host))).body == "default", "single site lost a valid authority");
+            }
+            const auto invalid = co_await client.request(get("A..Example.Test.:8080"));
+            require(invalid.status == 400, "single site omitted DNS name validation");
+            const auto bad_port =
+                co_await raw_exchange(bound.front(), "GET / HTTP/1.1\r\nHost: [::1]:443x\r\nConnection: close\r\n\r\n");
+            require(bad_port.starts_with("HTTP/1.1 400"), "cached authority omitted port validation");
+#ifdef PACE_HAS_HTTP2
+            http2::connection h2c(co_await tcp::connect(bound.front()), "A.Example.Test.:8080");
+            const auto reply = co_await h2c.request({.method = "GET", .target = "/"});
+            require(reply.body == "default" && reply.version == "HTTP/2", "single site lost h2c authority");
+            co_await h2c.close_gracefully();
+#endif
+        }
+    );
+}
+
 TEST_CASE("http::app rechecks a repeated authority against each running site's table")
 {
     // Sequential runs use the same thread with different indices for the same Host.
