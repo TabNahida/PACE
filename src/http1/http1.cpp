@@ -4041,16 +4041,27 @@ struct server_session
         {
             recycle_request_head(incoming.message);
         }
-        if (!co_await write_response(
-                stream,
-                outgoing,
-                keep_alive,
-                head_request,
-                http10,
-                stall,
-                nullptr,
-                delivery.get()
-            ))
+        auto writing =
+            write_response(stream, outgoing, keep_alive, head_request, http10, stall, nullptr, delivery.get());
+        bool sent;
+        if constexpr (std::is_same_v<Transport, tcp::stream>)
+        {
+            // No handler or delivery callback runs during this write. The
+            // connection's cancellation registration can cover all its sends.
+            if (socket_wait && !delivery.get())
+            {
+                sent = co_await socket_wait->run(stream, std::move(writing));
+            }
+            else
+            {
+                sent = co_await std::move(writing);
+            }
+        }
+        else
+        {
+            sent = co_await std::move(writing);
+        }
+        if (!sent)
         {
             co_return false;
         }
@@ -4159,14 +4170,31 @@ task<void> process_connection(
         try
         {
             session.idle = count != 0;
-            auto reading = read_request_head(stream, pending, session.window, bounds, head_request, head_deadline);
-            if (session.socket_wait)
+            // A pipelined head already in read-ahead needs no socket task.
+            // Keep first-head deadlines and all incomplete/oversize reads on
+            // the ordinary path. The same parser consumes either result.
+            if (count && !pending.empty())
             {
-                received = co_await session.socket_wait->run(*socket, std::move(reading));
+                const auto end = pending.find("\r\n\r\n");
+                if (end != std::string::npos && end + 4 <= bounds.max_header_bytes)
+                {
+                    const auto token = co_await this_task::cancellation();
+                    token.throw_if_cancelled();
+                    head_request = pending.starts_with("HEAD ");
+                    received = received_head{pending, end + 4, true};
+                }
             }
-            else
+            if (!received)
             {
-                received = co_await std::move(reading);
+                auto reading = read_request_head(stream, pending, session.window, bounds, head_request, head_deadline);
+                if (session.socket_wait)
+                {
+                    received = co_await session.socket_wait->run(*socket, std::move(reading));
+                }
+                else
+                {
+                    received = co_await std::move(reading);
+                }
             }
             session.idle = false;
         }

@@ -2596,6 +2596,45 @@ TEST_CASE("HTTP/1 suspended handlers retain their request while another connecti
     );
 }
 
+TEST_CASE("HTTP/1 pipelined heads preserve each method, body and final parse error")
+{
+    run_test(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            auto listener = std::make_shared<pace::tcp::listener>(io, pace::tcp::endpoint{"127.0.0.1", 0});
+            io.spawn(server(listener));
+            std::string pipeline;
+            for (unsigned i = 0; i < 16; ++i)
+            {
+                pipeline += "HEAD /skip HTTP/1.1\r\nHost: test\r\n\r\n";
+                pipeline += "POST /echo HTTP/1.1\r\nHost: test\r\nContent-Length: 3\r\n\r\n";
+                pipeline += std::to_string(100 + i);
+            }
+            pipeline += "HEAD /bad HTTP/1.1\r\nMissing-Colon\r\n\r\n";
+            const auto wire = co_await raw_exchange(io, listener->local_endpoint(), std::move(pipeline));
+            auto rest = std::string_view(wire);
+            const auto consume = [&](std::string_view status)
+            {
+                const auto end = rest.find("\r\n\r\n");
+                require(
+                    rest.starts_with(status) && end != std::string_view::npos,
+                    "missing or reordered pipelined head"
+                );
+                rest.remove_prefix(end + 4);
+            };
+            for (unsigned i = 0; i < 16; ++i)
+            {
+                consume("HTTP/1.1 200");
+                consume("HTTP/1.1 200");
+                require(rest.starts_with(std::to_string(100 + i)), "wrong pipelined body");
+                rest.remove_prefix(3);
+            }
+            consume("HTTP/1.1 400");
+            require(rest.empty(), "a rejected HEAD leaked a body");
+        }
+    );
+}
+
 TEST_CASE("request head windows preserve pipelined bodies and enforce the header limit")
 {
     run_test(request_head_windows);
