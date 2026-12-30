@@ -49,6 +49,8 @@ struct hpack_encoding
 {
     std::string bytes;
     std::optional<std::uint64_t> revision;
+    // Only the server's own timestamp is eligible for dynamic indexing.
+    bool generated_date = false;
 };
 
 class hpack
@@ -83,6 +85,7 @@ public:
     std::string_view encode(const http::header_map& fields, hpack_encoding& cached);
 
 private:
+    std::string encode_fields(const http::header_map& fields, bool index_date);
     std::optional<indexed_field> lookup(std::size_t index) const;
     void resize(std::size_t capacity);
 

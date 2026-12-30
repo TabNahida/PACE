@@ -245,8 +245,9 @@ reader remains usable until the upload ends.
   `Content-Type` travels in `headers`. A received response carries its Content-Type in `response.content_type`
   and not in `headers`. A server sends `response.content_type`, or the first Content-Type field of the
   response's `headers` in its place, and none on a 204 response. A server adds a `date` field to every final
-  response unless `headers` already has one (only the first is sent), as a literal that is not added to the HPACK
-  dynamic table; the accepting response of a CONNECT is sent as given.
+  response unless `headers` already has one (only the first is sent). If the same response headers repeat within
+  a second and the HPACK table has at least 512 bytes of capacity, the server can index its own generated date.
+  Application-supplied dates stay literal. An accepting CONNECT response is sent as given.
 - Connection-specific fields (`Connection`, `Keep-Alive`, `Proxy-Connection`, `Transfer-Encoding`, `Upgrade`) and a
   `TE` other than `trailers` are rejected. `TE: trailers` is permitted only in request headers.
 - The server joins received Cookie fields with `; ` before dispatch.

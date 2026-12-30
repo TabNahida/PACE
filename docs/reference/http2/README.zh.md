@@ -1,4 +1,4 @@
-<!-- source-hash: 0bd51069c53a -->
+<!-- source-hash: dbff2a2d7eaf -->
 # HTTP/2
 
 [English](README.md) · [参考](../README.zh.md)
@@ -218,7 +218,8 @@ struct server_options
 - `headers` 中的 `Content-Length` 和 `Host` 字段会被生成的帧信息和 authority 取代。请求的 `Content-Type` 放在
   `headers` 中。收到的响应把 Content-Type 放在 `response.content_type` 而不是 `headers` 中。服务端发送
   `response.content_type`，响应的 `headers` 中若有 Content-Type 字段则以第一个取代它；204 响应不发送。除非 `headers`
-  中已有 `date`（有多个时只发送第一个），服务端会为每个最终响应添加 `date` 字段，作为不加入 HPACK 动态表的字面量发送；
+  中已有 `date`（有多个时只发送第一个），服务端会为每个最终响应添加 `date` 字段。同一秒内重复发送相同的响应头时，
+  若 HPACK 动态表容量至少为 512 字节，服务端可以索引自己生成的日期。应用提供的日期仍按字面量发送。
   接受 CONNECT 的响应按原样发送。
 - 连接级字段（`Connection`、`Keep-Alive`、`Proxy-Connection`、`Transfer-Encoding`、`Upgrade`）以及值不是
   `trailers` 的 `TE` 会被拒绝。

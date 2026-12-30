@@ -478,6 +478,11 @@ hpack_result hpack::decode(
 
 std::string hpack::encode(const http::header_map& fields)
 {
+    return encode_fields(fields, false);
+}
+
+std::string hpack::encode_fields(const http::header_map& fields, bool index_date)
+{
     std::string result;
     if (minimum_update_)
     {
@@ -505,7 +510,8 @@ std::string hpack::encode(const http::header_map& fields)
                 }
             }
         }
-        if (!secret && exact_index == 0)
+        const bool literal_date = field.name == "date" && !index_date;
+        if (!secret && exact_index == 0 && !literal_date)
         {
             const auto match = encoded_entries_.find({field.name, field.value});
             if (match != encoded_entries_.end())
@@ -518,8 +524,7 @@ std::string hpack::encode(const http::header_map& fields)
             write_integer(result, exact_index, 7, 128);
             continue;
         }
-        // A Date changes every second: indexing it would evict the entries that repeat.
-        const bool index = !secret && field_size(field) <= capacity_ && field.name != "date";
+        const bool index = !secret && !literal_date && field_size(field) <= capacity_;
         write_integer(result, name_index, index ? 6 : 4, secret ? 16 : index ? 64 : 0);
         if (name_index == 0)
         {
@@ -539,9 +544,15 @@ std::string_view hpack::encode(const http::header_map& fields, hpack_encoding& c
     if (cached.revision != revision_)
     {
         const auto before = revision_;
-        cached.bytes = encode(fields);
+        // Promote a generated Date only after this exact head repeats in the same second.
+        // A new Date costs 65 table bytes. Avoid churning small tables and retain the first
+        // literal only long enough to tell a repeat from a one-off response.
+        constexpr std::size_t minimum_date_table = 512;
+        const bool promote = cached.generated_date && capacity_ >= minimum_date_table;
+        const bool first = promote && cached.bytes.empty();
+        cached.bytes = encode_fields(fields, promote && !first);
         // Replaying an insertion or a size update would change the peer's table.
-        if (before == revision_)
+        if (!first && before == revision_)
         {
             cached.revision = revision_;
         }

@@ -1566,6 +1566,7 @@ struct session
                 cached_head.length = length;
                 cached_head.headers = std::exchange(temporary, {});
                 cached_head.encoding = {};
+                cached_head.encoding.generated_date = !date.empty();
             }
         }
         const auto& headers = cacheable ? cached_head.headers : temporary;

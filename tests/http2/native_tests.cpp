@@ -337,6 +337,70 @@ TEST_CASE("prepared HPACK fields track insertions and required table size update
     round_trip();
 }
 
+TEST_CASE("HTTP/2 HPACK promotes only a repeated generated Date and follows table changes")
+{
+    hpack encoder;
+    hpack decoder;
+    hpack_encoding cached;
+    cached.generated_date = true;
+    pace::http::header_map fields{{":status", "200"}, {"date", "Sun, 06 Nov 1994 08:49:37 GMT"}};
+    const auto send = [&](hpack_encoding& slot)
+    {
+        const auto block = encoder.encode(fields, slot);
+        auto decoded = decoder.decode(block, 1024, 1024, 2);
+        REQUIRE(decoded.error == hpack_error::none);
+        REQUIRE(decoded.fields.size() == 2);
+        CHECK(decoded.fields[1].name == "date");
+        CHECK(decoded.fields[1].value == fields[1].value);
+        CHECK(decoded.fields[1].never_index == fields[1].never_index);
+        return block.size();
+    };
+    // No other insertions in this head. The first literal still needs a second look.
+    CHECK(send(cached) > 2);
+    CHECK_FALSE(cached.revision);
+    CHECK(send(cached) > 2);
+    CHECK_FALSE(cached.revision);
+    CHECK(send(cached) == 2);
+    CHECK(cached.revision);
+    CHECK(send(cached) == 2);
+
+    hpack_encoding supplied;
+    CHECK(send(supplied) > 2);
+    CHECK(send(supplied) > 2);
+    fields[1].never_index = true;
+    supplied = {};
+    CHECK(send(supplied) > 2);
+    fields[1].never_index = false;
+
+    hpack_encoding next;
+    next.generated_date = true;
+    fields[1].value = "Sun, 06 Nov 1994 08:49:38 GMT";
+    CHECK(send(next) > 2);
+    CHECK(send(next) > 2);
+    CHECK(send(next) == 2);
+    fields[1].value = "Sun, 06 Nov 1994 08:49:37 GMT";
+    CHECK(send(cached) == 2);
+
+    // Once evicted, this block must insert the date again before using a short index.
+    for (unsigned i = 0; i < 128; ++i)
+    {
+        auto block = encoder.encode({{"x-evict", std::to_string(i)}});
+        REQUIRE(decoder.decode(block, 1024, 1024, 1).error == hpack_error::none);
+    }
+    CHECK(send(cached) > 2);
+    CHECK(send(cached) == 2);
+
+    for (auto limit : {0U, 128U, 4096U})
+    {
+        encoder.encoder_limit(limit);
+        decoder.decoder_limit(limit);
+        CHECK(send(cached) > 2);
+        CHECK_FALSE(cached.revision);
+        CHECK((send(cached) == 2) == (limit == 4096));
+        CHECK((send(cached) == 2) == (limit == 4096));
+    }
+}
+
 TEST_CASE("HTTP/2 drains a buffered response across window updates before its trailers")
 {
     server h2;
