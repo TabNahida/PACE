@@ -579,7 +579,18 @@ TEST_CASE("HTTP/3 reuses only matching static QPACK sections and rechecks late f
         submit(12, {{"x-test", std::string(qpack::min_dynamic_value_size, 'x')}}, false);
     }
     submit(42, file, false);
-    submit(11, file, false);
+    submit(11, file, true);
+    submit(42, file, true);
+    // Walk across the end of the table. The ninth collision replaces
+    // only the home entry, leaving the other seven candidates usable.
+    for (std::size_t i = 0; i < 9; ++i)
+    {
+        submit(30 + 31 * i, file, false);
+    }
+    submit(30 + 31 * 8, file, true);
+    submit(61, file, true);
+    submit(30, file, false);
+    submit(30 + 31 * 7, file, true);
     REQUIRE(calls.resets.empty());
     (void)conn.read(2, hex("00 04 02 06 29"), false);
     submit(11, file, true);

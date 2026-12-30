@@ -4445,8 +4445,12 @@ TEST_CASE("HTTP/2 repeated response heads follow the handler's media type, lengt
                              {"/a", "text/html"},
                              {"/longer", "text/html"},
                              {"/b", "text/html"},
-                             // Two different content lengths in the same shared-head slot.
+                             // Interleave colliding lengths and change metadata on reuse.
                              {"/0123456789abcdef0123456789abcdef", "text/plain"},
+                             {"/" + std::string(63, 'c'), "text/html"},
+                             {"/b", "text/plain"},
+                             {"/" + std::string(63, 'd'), "text/plain"},
+                             {"/0123456789abcdef0123456789abcdef", "text/html"},
                              {"/a", "text/html"},
                              {"/longer", ""},
                              {"/empty", "text/html"},

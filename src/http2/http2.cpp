@@ -4,6 +4,7 @@
 #include <pace/runtime/task_group.hpp>
 #include "http/date.hpp"
 #include "http/dispatch.hpp"
+#include "http/response_head_cache.hpp"
 #include "http/serve_group.hpp"
 #include "http/url.hpp"
 #include "http2/pool.hpp"
@@ -749,29 +750,7 @@ struct session
 
     std::deque<int32_t> ready;
     response_head last_head;
-    using shared_heads = std::array<std::unique_ptr<response_head>, 31>;
-    std::unique_ptr<shared_heads> shared_response_heads;
-
-    response_head& head_for(std::optional<std::uint64_t> shared_length)
-    {
-        if (!shared_length)
-        {
-            return last_head;
-        }
-        // Shared bodies often alternate across streams. Use a small prime
-        // number of slots so aligned lengths spread out. Length selects a
-        // candidate only: matches() still checks every field. Never pin the body.
-        if (!shared_response_heads)
-        {
-            shared_response_heads = std::make_unique<shared_heads>();
-        }
-        auto& slot = (*shared_response_heads)[*shared_length % shared_response_heads->size()];
-        if (!slot)
-        {
-            slot = std::make_unique<response_head>();
-        }
-        return *slot;
-    }
+    http::detail::shared_head_cache<response_head> shared_heads;
 
     std::vector<http::response> responses;
     std::exception_ptr refused;
@@ -1549,7 +1528,9 @@ struct session
         // forwarded heads can also repeat until the upstream date changes.
         const bool shared = !streaming && !no_body && result.body.empty() && result.shared_body;
         bool cacheable = type.size() <= 128 && !tunnel && !type_overridden && result.headers.size() <= (shared ? 8 : 4);
-        auto& cached_head = head_for(cacheable && shared ? length : std::nullopt);
+        const auto compatible = [length](const response_head& prior)
+        { return !prior.length || prior.length == length; };
+        auto& cached_head = cacheable && shared && length ? shared_heads.candidate(*length, compatible) : last_head;
         const auto date = dated ? std::string_view{} : http::date_field::value();
         fields temporary;
         if (!cacheable || !cached_head.matches(result.status, length, type, date, result.headers))

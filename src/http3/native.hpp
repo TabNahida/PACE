@@ -2,6 +2,7 @@
 
 #include <pace/http3/protocol.hpp>
 #include "http/priority.hpp"
+#include "http/response_head_cache.hpp"
 #include "http3/frame.hpp"
 #include "http3/qpack.hpp"
 #include "http3/stream_nodes.hpp"
@@ -320,8 +321,7 @@ struct engine_state
     };
 
     encoded_head last_head;
-    using shared_heads = std::array<std::unique_ptr<encoded_head>, 31>;
-    std::unique_ptr<shared_heads> shared_response_heads;
+    http::detail::shared_head_cache<encoded_head> shared_heads;
 
     stream_nodes wire_nodes, scheduler_nodes;
     stream_map<stream_id, wire_stream> streams{stream_map<stream_id, wire_stream>::allocator_type{wire_nodes}};
@@ -983,16 +983,10 @@ public:
         auto* cached = &last_head;
         if (extra)
         {
-            if (!shared_response_heads)
-            {
-                shared_response_heads = std::make_unique<shared_heads>();
-            }
-            auto& slot = (*shared_response_heads)[head.length.value_or(0) % shared_response_heads->size()];
-            if (!slot)
-            {
-                slot = std::make_unique<encoded_head>();
-            }
-            cached = slot.get();
+            cached = &shared_heads.candidate(
+                head.length.value_or(0),
+                [&](const encoded_head& prior) { return prior.frame.empty() || prior.head.length == head.length; }
+            );
         }
         if (cached->matches(head, extra))
         {
