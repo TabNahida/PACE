@@ -1180,28 +1180,25 @@ struct engine_state
             return false;
         }
         const auto retention_limit = std::min(batch_size, bounds.max_queued_output_bytes);
-        // Only pin a large body during the inline write. Even a final
-        // frame needs a live owner until then. finish_borrow copies any
-        // outstanding frames before a short write can suspend the pump.
-        const bool transient = owner.capacity() > retention_limit;
+        // Charge a shared allocation once across consecutive frames. A
+        // transient pin was never charged and cannot extend into a retry.
+        const bool retained = item.split_body && !batch.bodies.empty() && !batch.bodies.back().borrowed
+                              && batch.bodies.back().owner == item.split_body;
+        const auto extra = retained ? 0 : owner.capacity();
+        const bool transient = extra > retention_limit - batch.retained_capacity;
         if (transient)
         {
-            if (!batch.synchronous_write || payload.size() < default_frame_size / 2)
+            // Gathered TLS can also pin the next shared allocation when the
+            // aggregate would exceed the limit. finish_borrow materializes
+            // outstanding frames before a short write can suspend the pump.
+            const bool can_pin = owner.capacity() > retention_limit || (batch.fit_data_to_write && item.split_body);
+            if (!can_pin || !batch.synchronous_write || payload.size() < default_frame_size / 2)
             {
                 return false;
             }
         }
         else
         {
-            // Consecutive DATA frames can share one allocation. Charge the
-            // allocation once while counting every frame against the wire limit.
-            const bool retained =
-                item.split_body && !batch.bodies.empty() && batch.bodies.back().owner == item.split_body;
-            const auto extra = retained ? 0 : owner.capacity();
-            if (extra > retention_limit - batch.retained_capacity)
-            {
-                return false;
-            }
             batch.retained_capacity += extra;
         }
         auto& part = append();

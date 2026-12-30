@@ -1224,6 +1224,63 @@ TEST_CASE("HTTP/2 only pins oversized shared storage until the inline write comp
     }
 }
 
+TEST_CASE("HTTP/2 drops inline pins for shared DATA that would exceed the aggregate retention limit")
+{
+    constexpr auto chunk = wire::default_frame_size;
+    const auto expected = frame(wire::headers, wire::flag_end_headers, 1, hex("88"))
+                          + frame(wire::headers, wire::flag_end_headers, 3, hex("88"))
+                          + frame(wire::data, wire::flag_end_stream, 1, std::string(chunk, 'a'))
+                          + frame(wire::data, wire::flag_none, 3, std::string(chunk, 'b'))
+                          + frame(wire::data, wire::flag_end_stream, 3, std::string(chunk, 'b'));
+    for (const bool synchronous : {false, true})
+    {
+        for (const auto sent : std::array<std::size_t, 5>{0, chunk + 38, chunk + 50, 2 * chunk + 48, expected.size()})
+        {
+            server h2;
+            std::weak_ptr<const std::string> second;
+            for (const auto id : {1, 3})
+            {
+                h2.receive(frame(wire::headers, 5, id, get_block));
+                auto body = std::make_shared<std::string>();
+                body->reserve(2 * chunk + 4096);
+                body->append(id == 1 ? chunk : 2 * chunk, id == 1 ? 'a' : 'b');
+                REQUIRE(body->capacity() <= wire::write_budget);
+                if (id == 3)
+                {
+                    second = body;
+                }
+                h2.engine.open_streams().at(id).split_body = body;
+                h2.engine.submit_response(id, {{":status", "200"}}, {.buffered = *body});
+            }
+            wire::output_batch batch;
+            batch.fit_data_to_write = true;
+            batch.synchronous_write = synchronous;
+            h2.engine.take_output(batch);
+            REQUIRE(h2.engine.open_streams().empty());
+            REQUIRE(batch.size() == expected.size());
+            REQUIRE(batch.bodies.size() == (synchronous ? 3 : 1));
+            REQUIRE(batch.bodies.front().owner);
+            CHECK(batch.retained_capacity == batch.bodies.front().owner->capacity());
+            CHECK(second.expired() == !synchronous);
+            if (synchronous)
+            {
+                CHECK(batch.bodies[1].borrowed != nullptr);
+                CHECK(batch.bodies[2].borrowed != nullptr);
+                batch.finish_borrow(sent);
+                CHECK(second.expired());
+            }
+            std::array<std::string_view, 7> parts;
+            const auto count = batch.buffers(sent, parts);
+            std::string retry;
+            for (const auto part : std::span(parts).first(count))
+            {
+                retry.append(part);
+            }
+            CHECK(retry == expected.substr(sent));
+        }
+    }
+}
+
 TEST_CASE("HTTP/2 moves a large buffered response once and preserves the suffix across window updates")
 {
     server h2;
