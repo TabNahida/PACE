@@ -3040,6 +3040,42 @@ TEST_CASE("HTTP/3 servers close idle connections and reset requests that do not 
     require(idle_returned && reset, "HTTP/3 server timeouts");
 }
 
+TEST_CASE("HTTP/3 completing one request keeps the timeout armed for a stream still awaiting FIN")
+{
+    using namespace pace;
+    fixture test(certificates());
+    bool complete = false;
+    auto run = [&]() -> task<void>
+    {
+        auto client = co_await quic::connect(test.client, test.listener->local_endpoint(), "localhost");
+        auto controls = co_await raw_controls(client);
+        const auto head = request_head();
+        auto first = co_await client.open_stream();
+        co_await first.write_all(as_bytes(head));
+        co_await first.drain();
+        auto slow = co_await client.open_stream();
+        co_await slow.write_all(as_bytes(head));
+        co_await slow.drain();
+
+        // The peer has both HEADERS. Finish only the stream with the earlier deadline.
+        first.finish_write();
+        require((co_await read_all(first)).ends_with("ok"), "first response lost");
+        require(!quic::detail::driver::peer_reset(slow), "sibling reset before the first response");
+        require(!(co_await as_result(read_all(slow))), "unfinished request received a response");
+        require(quic::detail::driver::peer_reset(slow) == http3::wire::request_cancelled, "wrong timeout reset");
+
+        auto next = co_await client.open_stream();
+        co_await next.write_all(as_bytes(head));
+        next.finish_write();
+        complete = (co_await read_all(next)).ends_with("ok");
+        test.io.stop();
+    };
+    test.io.spawn(http3::serve(*test.listener, echo, {.idle_timeout = std::nullopt, .request_timeout = 500ms}));
+    test.io.spawn(with_deadline(deadline::after(5s), run()));
+    test.io.run();
+    REQUIRE(complete);
+}
+
 TEST_CASE("HTTP/3 handlers own decoded request fields and preserve forwarding metadata")
 {
     fixture test(certificates());
