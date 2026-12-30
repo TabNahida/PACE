@@ -519,7 +519,7 @@ item probe_payload(const item& content)
                 probe = std::make_shared<transmission>();
                 probe->queued = false;
             }
-            wire::append(probe->data, frame->data);
+            frame->append_to(probe->data);
             probe->parts.push_back(std::move(frame));
         }
     }
@@ -627,7 +627,7 @@ void connection_state::send_pending_pto(std::uint32_t id)
         if (key(level).tx)
         {
             auto probe = probe_payload(content);
-            if (probe && level == kind::application && probe->data.size() + short_header_budget > send_mtu(id))
+            if (probe && level == kind::application && probe->encoded_size() + short_header_budget > send_mtu(id))
             {
                 retransmit(spaces[2], probe);
                 probe.reset();
@@ -638,7 +638,7 @@ void connection_state::send_pending_pto(std::uint32_t id)
             }
             // A peer asked to acknowledge less often is asked to acknowledge the probe at once.
             if (level == kind::application && !id && ack_rate.reduced()
-                && probe->data.size() + 1 + short_header_budget <= send_mtu(id))
+                && probe->encoded_size() + 1 + short_header_budget <= send_mtu(id))
             {
                 probe = immediate_probe(probe);
             }
@@ -1466,7 +1466,7 @@ std::pair<item, std::size_t> connection_state::bundle(const packet_space& s, std
     // Coalesce the reliable frames at the front of the queue that fit one packet. Every frame
     // but DATAGRAM without a length is self-delimiting, and those stay out of bundles.
     const auto& first = s.pending.front();
-    std::size_t size = first->data.size();
+    std::size_t size = first->encoded_size();
     std::size_t count = 1;
     std::size_t ready = 1;
     for (; count < s.pending.size(); ++count)
@@ -1476,11 +1476,11 @@ std::pair<item, std::size_t> connection_state::bundle(const packet_space& s, std
         {
             continue;
         }
-        if (next->unreliable || size + next->data.size() > room)
+        if (next->unreliable || size + next->encoded_size() > room)
         {
             break;
         }
-        size += next->data.size();
+        size += next->encoded_size();
         ++ready;
     }
     if (ready == 1)
@@ -1533,7 +1533,7 @@ stamp connection_state::batch_deadline(const packet_space& packets) const
     // wait by both the observed RTT and the controller's remaining send window. Short writes
     // and probes use their ordinary deadlines.
     if (packets.pending.size() < 8 || !confirmed || !primary_port()->batched || has_validated_extra()
-        || responding_to_migration() || !delivered || packets.pending.front()->data.size() < base_mtu / 2)
+        || responding_to_migration() || !delivered || packets.pending.front()->encoded_size() < base_mtu / 2)
     {
         return next_send;
     }
@@ -1689,7 +1689,7 @@ void connection_state::flush()
             const bool paced = connected || sent_bytes >= 10 * base_mtu;
             if (tx_level == kind::application && has_validated_extra())
             {
-                const auto budget = std::max(base_mtu, content->data.size() + short_header_budget);
+                const auto budget = std::max(base_mtu, content->encoded_size() + short_header_budget);
                 if (content->unreliable && !fit_application_frame(s, content, largest_send_mtu()))
                 {
                     continue;
@@ -1747,7 +1747,7 @@ void connection_state::flush()
                     // A full STREAM frame already occupies the whole packet. Avoid
                     // probing the next stream and retaining another frame reference.
                     const auto room = mtu - short_header_budget;
-                    if (!content->unreliable && content->data.size() < room && s.pending.size() > 1)
+                    if (!content->unreliable && content->encoded_size() < room && s.pending.size() > 1)
                     {
                         auto [group, slots] = bundle(s, room);
                         if (slots > 1

@@ -216,7 +216,8 @@ bool connection_state::send_packet(
     };
 
     const auto gather = content && payload.empty() && !content->parts.empty();
-    const auto payload_size = gather ? content->frame_size() : payload.size();
+    const bool shared = content && content->shared_payload;
+    const auto payload_size = gather || shared ? content->frame_size() : payload.size();
     buffer piggybacked_ack;
     if (content && (level == kind::initial || level == kind::handshake) && !s.received.empty())
     {
@@ -339,7 +340,7 @@ bool connection_state::send_packet(
             sealed = packet;
         }
         slice.number_offset = 1 + destination_id.size();
-        if (gather || includes_ack)
+        if (gather || includes_ack || shared)
         {
             // Pack the entire plaintext into its final storage. Control frames and their accompanying
             // ACK then join the same header-protection and UDP batch as neighboring STREAM packets.
@@ -350,11 +351,19 @@ bool connection_state::send_packet(
                 for (const auto& part : content->parts)
                 {
                     out = std::ranges::copy(part->data, out).out;
+                    if (part->shared_payload)
+                    {
+                        out = std::ranges::copy(part->payload_tail(), out).out;
+                    }
                 }
             }
             else
             {
                 out = std::ranges::copy(payload, out).out;
+                if (shared)
+                {
+                    out = std::ranges::copy(content->payload_tail(), out).out;
+                }
             }
             out = std::ranges::copy(piggybacked_ack, out).out;
             std::fill(out, body.end(), std::byte{});
@@ -390,12 +399,16 @@ bool connection_state::send_packet(
         {
             for (const auto& part : content->parts)
             {
-                wire::append(packet, part->data);
+                part->append_to(packet);
             }
         }
         else
         {
             wire::append(packet, payload);
+            if (shared)
+            {
+                wire::append(packet, content->payload_tail());
+            }
         }
         wire::append(packet, piggybacked_ack);
         packet.resize(size); // Append Initial padding and the tag slot.

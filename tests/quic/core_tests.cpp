@@ -2509,6 +2509,126 @@ TEST_CASE("a lossy QUIC path that delivers every frame eventually keeps its conn
     CHECK(test.client->traffic.packets_lost > 100);
 }
 
+TEST_CASE("QUIC retains immutable stream slices through loss and releases them on ACK")
+{
+    pair test(14);
+    REQUIRE(test.handshake());
+    test.net.run_for(200ms);
+    auto out = open_stream(test.client);
+    REQUIRE(out);
+    const auto data = pattern(std::size_t{48} * 1024, 73);
+    auto body = std::make_shared<const std::string>(reinterpret_cast<const char*>(data.data()), data.size());
+    std::weak_ptr<const std::string> lifetime = body;
+    const std::string_view prefix = "DATA";
+    const auto before = test.client->buffered_send;
+    REQUIRE(
+        core::write_stream(*out, pace::as_bytes(prefix), pace::as_bytes(*body), true, &body)
+        == prefix.size() + data.size()
+    );
+    CHECK(test.client->buffered_send == before + prefix.size() + data.size());
+    body.reset();
+    REQUIRE_FALSE(lifetime.expired());
+
+    auto& path = test.net.between(client_address, server_address);
+    const auto until = test.net.now() + 80ms;
+    path.drop = [&](const datagram&) { return test.net.now() < until; };
+    std::shared_ptr<core::stream_state> in;
+    buffer received;
+    bool complete = false;
+    REQUIRE(test.net.run_until(
+        [&]
+        {
+            if (!in)
+            {
+                in = accept_stream(test.server);
+            }
+            if (in && !complete)
+            {
+                complete = read_all(*in, received);
+            }
+            return complete && out->data->fin_acked && lifetime.expired();
+        },
+        10s
+    ));
+    CHECK(test.client->traffic.packets_lost > 0);
+    REQUIRE(received.size() == prefix.size() + data.size());
+    CHECK(std::ranges::equal(std::span(received).first(prefix.size()), pace::as_bytes(prefix)));
+    CHECK(std::ranges::equal(std::span(received).subspan(prefix.size()), data));
+    CHECK(test.client->buffered_send == before);
+}
+
+TEST_CASE("QUIC charges retained file allocations once per connection and falls back when full")
+{
+    quic::transport_options options;
+    options.initial_max_data = options.initial_max_stream_data = std::uint64_t{32} * 1024;
+    pair test(1, {}, options);
+    REQUIRE(test.handshake());
+    auto& c = *test.client;
+    const auto first = std::make_shared<const std::string>(std::size_t{24} * 1024, 'a');
+    const auto other = std::make_shared<const std::string>(std::size_t{24} * 1024, 'b');
+    auto pin = c.pin_body(first);
+    REQUIRE(pin);
+    auto again = c.pin_body(first);
+    REQUIRE(again);
+    CHECK_FALSE(pin.owner_before(again));
+    CHECK_FALSE(again.owner_before(pin));
+    CHECK_FALSE(c.pin_body(other));
+    pin.reset();
+    CHECK_FALSE(c.pin_body(other));
+    auto out = open_stream(test.client);
+    REQUIRE(out);
+    REQUIRE(core::write_stream(*out, {}, pace::as_bytes(*other), true, &other) == other->size());
+    const auto& pending = c.space(kind::application).pending;
+    REQUIRE_FALSE(pending.empty());
+    CHECK(std::ranges::none_of(pending, [](const auto& item) { return bool(item->shared_payload); }));
+    again.reset();
+    CHECK(c.pin_body(other));
+}
+
+TEST_CASE("QUIC includes the retained slice in probes and splits it after MTU reduction")
+{
+    pair test;
+    REQUIRE(test.handshake());
+    auto out = open_stream(test.client);
+    REQUIRE(out);
+    auto& c = *test.client;
+    auto& space = c.space(kind::application);
+    const auto bytes = pattern(3000, 18);
+    auto body = std::make_shared<const std::string>(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+    std::weak_ptr<const std::string> lifetime = body;
+    space.pending.clear();
+    c.send_stream(out->data, {}, true, kind::application, pace::as_bytes(*body), c.pin_body(body));
+    body.reset();
+    REQUIRE(space.pending.size() == 1);
+    auto frame = space.pending.front();
+    REQUIRE(frame->shared_payload);
+    CHECK(frame->frame_size() == frame->data.size() + bytes.size());
+    {
+        const auto wrapped = c.immediate_probe(frame);
+        wire::reader input{wrapped->data};
+        const auto first = std::get<wire::stream_frame>(wire::read_frame(input, kind::application));
+        CHECK(first.fin);
+        CHECK(std::ranges::equal(first.data, bytes));
+        CHECK(std::holds_alternative<wire::immediate_ack_frame>(wire::read_frame(input, kind::application)));
+        CHECK(input.rest.empty());
+    }
+    frame->losses = 3;
+    REQUIRE_FALSE(c.fit_application_frame(space, frame, core::base_mtu));
+    CHECK(lifetime.expired());
+    buffer assembled;
+    for (const auto& part : space.pending)
+    {
+        CHECK(part->losses == 3);
+        CHECK(part->frame_size() + core::short_header_budget <= core::base_mtu);
+        wire::reader input{part->data};
+        const auto split = std::get<wire::stream_frame>(wire::read_frame(input, kind::application));
+        CHECK(split.offset == assembled.size());
+        wire::append(assembled, split.data);
+        CHECK(split.fin == (assembled.size() == bytes.size()));
+    }
+    CHECK(assembled == bytes);
+}
+
 TEST_CASE("a QUIC STREAM frame split for a smaller MTU keeps its loss count")
 {
     pair test;

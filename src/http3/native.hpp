@@ -65,6 +65,9 @@ struct body_chunk
     bool fin = false;
     bool notify_consumed = false;
     bool large_frames = false;
+    // Borrowed for the same interval as bytes. A retained QUIC frame
+    // takes its own reference before reporting any consumed payload.
+    const std::shared_ptr<const std::string>* backing = nullptr;
 };
 
 inline constexpr std::array<std::string_view, 6>
@@ -135,6 +138,7 @@ struct output
     std::array<std::string_view, 2> chunks{};
     stream_id id = -1;
     bool fin = false;
+    const std::shared_ptr<const std::string>* backing = nullptr;
 };
 
 // The protocol-managed fields of a final response, after applying its method and status semantics.
@@ -238,6 +242,7 @@ struct output_stream
 {
     output_framing framing;
     std::string_view body;
+    const std::shared_ptr<const std::string>* backing = nullptr;
     std::size_t offset = 0, body_frame_remaining = 0;
     const http::header_map* trailers = nullptr;
     std::size_t last_service = 0;
@@ -1107,7 +1112,8 @@ public:
                 return {
                     {item.framing.bytes().substr(item.offset), item.body.substr(0, count)},
                     id,
-                    item.fin && count == item.body.size()
+                    item.fin && count == item.body.size(),
+                    count ? item.backing : nullptr
                 };
             }
             catch (const stream_error& error)
@@ -1568,6 +1574,7 @@ private:
             return;
         }
         item.body = chunk.bytes;
+        item.backing = chunk.backing;
         item.notify = chunk.notify_consumed;
         item.large_frames = chunk.large_frames;
         item.trailers = chunk.trailers;

@@ -1443,7 +1443,9 @@ struct session
                                       transport_at(id)->second.stream,
                                       wire::detail::large_data_chunk_size + 5
                                   );
-        return {body, state.trailers.empty() ? nullptr : &state.trailers, true, false, large_frames};
+        const auto* backing =
+            server && state.outgoing.empty() && state.server().shared_body ? &state.server().shared_body : nullptr;
+        return {body, state.trailers.empty() ? nullptr : &state.trailers, true, false, large_frames, backing};
     }
 
     void bind_control(control_streams& controls)
@@ -2012,7 +2014,8 @@ struct session
                 transport.stream,
                 pace::as_bytes(framing),
                 pace::as_bytes(body),
-                output.fin
+                output.fin,
+                output.backing
             );
             const bool all = written == framing.size() + body.size();
             if (output.id == control_id && written)

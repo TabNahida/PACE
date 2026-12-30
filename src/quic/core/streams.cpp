@@ -600,7 +600,8 @@ void connection_state::settle(const item& content)
             consumed(*stream, 0);
         }
     }
-    if (content->bytes && content.use_count() == 1 && content->data.capacity() <= stream_buffers::largest)
+    if (!content->shared_payload && content->bytes && content.use_count() == 1
+        && content->data.capacity() <= stream_buffers::largest)
     {
         auto& buffers = frame_buffers();
         if (buffers.count < buffers.unused.size())
@@ -613,12 +614,55 @@ void connection_state::settle(const item& content)
     }
 }
 
+std::shared_ptr<const std::string> connection_state::pin_body(const std::shared_ptr<const std::string>& body)
+{
+    constexpr auto maximum = std::size_t{1} << 20;
+    if (!body || !body.use_count() || body->capacity() > maximum)
+    {
+        return {};
+    }
+    if (!pinned_bodies)
+    {
+        pinned_bodies = std::make_unique<send_pins>();
+    }
+    auto available = std::min<std::uint64_t>(owner->config->connection_window, 4 * maximum);
+    std::weak_ptr<const std::string>* free_slot = nullptr;
+    for (auto& slot : *pinned_bodies)
+    {
+        if (auto pinned = slot.lock())
+        {
+            if (pinned == body)
+            {
+                return pinned;
+            }
+            available -= pinned->capacity();
+        }
+        else if (!free_slot)
+        {
+            free_slot = &slot;
+        }
+    }
+    if (!free_slot || body->capacity() > available)
+    {
+        return {};
+    }
+
+    // Give each connection one local reference count per allocation. Its
+    // weak slot expires with the last transmission, even on a cache hit
+    // where the original file continues to be shared by other workers.
+    auto holder = std::make_shared<std::shared_ptr<const std::string>>(body);
+    std::shared_ptr<const std::string> pinned(std::move(holder), body.get());
+    *free_slot = pinned;
+    return pinned;
+}
+
 void connection_state::send_stream(
     const std::shared_ptr<stream_buffer>& stream,
     bytes data,
     bool fin,
     kind level,
-    bytes tail
+    bytes tail,
+    const std::shared_ptr<const std::string>& backing
 )
 {
     auto& s = *stream;
@@ -637,7 +681,18 @@ void connection_state::send_stream(
             return;
         }
     }
-    enqueue(level, stream_payload(s.id, s.total, data, fin, tail), stream, size, fin, s.total);
+    if (backing && data.empty() && tail.size() >= 1024)
+    {
+        buffer header;
+        header.reserve(stream_frame_budget);
+        wire::stream_frame::write_header(header, s.id, s.total, size, fin);
+        auto frame = enqueue(level, std::move(header), stream, size, fin, s.total);
+        frame->shared_payload = std::shared_ptr<const std::byte>(backing, tail.data());
+    }
+    else
+    {
+        enqueue(level, stream_payload(s.id, s.total, data, fin, tail), stream, size, fin, s.total);
+    }
     s.total += size;
     total_sent += size;
     buffered_send += size;
@@ -650,7 +705,7 @@ void connection_state::send_stream(
 bool connection_state::fit_application_frame(packet_space& s, const item& original, std::size_t mtu)
 {
     const auto room = mtu - short_header_budget;
-    if (original->data.size() <= room)
+    if (original->encoded_size() <= room)
     {
         return true;
     }
@@ -660,6 +715,13 @@ bool connection_state::fit_application_frame(packet_space& s, const item& origin
         ++datagram_counts.rejected_outgoing;
         s.pending.pop_front();
         return false;
+    }
+    // Path MTU changes are rare. Split a contiguous frame, as on the
+    // copying path, and release the old backing before retransmission.
+    if (original->shared_payload)
+    {
+        wire::append(original->data, original->payload_tail());
+        original->shared_payload.reset();
     }
     wire::reader reader{original->data};
     const auto parsed = wire::read_frame(reader, kind::application);
@@ -803,7 +865,13 @@ std::uint64_t stream_state::write_capacity() const
     );
 }
 
-std::size_t write_stream(stream_state& state, bytes first, bytes second, bool fin)
+std::size_t write_stream(
+    stream_state& state,
+    bytes first,
+    bytes second,
+    bool fin,
+    const std::shared_ptr<const std::string>* backing
+)
 {
     state.check();
     auto& c = *state.owner;
@@ -831,17 +899,22 @@ std::size_t write_stream(stream_state& state, bytes first, bytes second, bool fi
             for (const auto& item : std::views::reverse(pending))
             {
                 const auto& frame = *item;
-                if (frame.done || frame.unreliable || frame.data.empty() || frame.data.size() > available)
+                if (frame.done || frame.unreliable || frame.data.empty() || frame.encoded_size() > available)
                 {
                     break;
                 }
-                available -= frame.data.size();
+                available -= frame.encoded_size();
                 if (available <= stream_frame_budget)
                 {
                     available = packet;
                     break;
                 }
             }
+        }
+        std::shared_ptr<const std::string> pinned;
+        if (backing && tail.size() >= 1024 && (head.empty() || head.size() + tail.size() > available))
+        {
+            pinned = c.pin_body(*backing);
         }
         auto rest_head = head;
         auto rest_tail = tail;
@@ -860,7 +933,8 @@ std::size_t write_stream(stream_state& state, bytes first, bytes second, bool fi
                 part_head,
                 finished && rest_head.empty() && rest_tail.empty(),
                 kind::application,
-                part_tail
+                part_tail,
+                pinned
             );
             available = packet;
         } while (!rest_head.empty() || !rest_tail.empty());

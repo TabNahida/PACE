@@ -105,12 +105,15 @@ struct driver
     // application until the queued STREAM frames make progress.
     static bool defer_bulk_write(const stream&);
 
-    // Queue consecutive slices of one stream in a single STREAM frame. Attach FIN only on a complete write.
+    // Queue consecutive slices of one stream. Only the second slice can
+    // have immutable backing, which must own its full extent. Attach FIN
+    // only after a complete write.
     static std::size_t try_write(
         stream&,
         std::span<const std::byte> first,
         std::span<const std::byte> second,
-        bool fin
+        bool fin,
+        const std::shared_ptr<const std::string>* backing = nullptr
     );
 
     static auto server_name(const connection_base& c)

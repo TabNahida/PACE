@@ -273,14 +273,37 @@ struct transmission
     // (connection_state::retransmitted). Parts split from it keep this and `losses`.
     stamp first_loss{};
 
+    // A STREAM frame can own only its encoded header. In that case this
+    // alias keeps all `bytes` of immutable payload alive through recovery.
+    std::shared_ptr<const std::byte> shared_payload{};
+
+    std::size_t encoded_size() const noexcept
+    {
+        return data.size() + (shared_payload ? bytes : 0);
+    }
+
+    std::span<const std::byte> payload_tail() const noexcept
+    {
+        return {shared_payload.get(), shared_payload ? bytes : 0};
+    }
+
+    void append_to(buffer& output) const
+    {
+        wire::append(output, data);
+        if (shared_payload)
+        {
+            wire::append(output, payload_tail());
+        }
+    }
+
     std::size_t frame_size() const
     {
-        auto size = data.size();
+        auto size = encoded_size();
         if (!size)
         {
             for (const auto& part : parts)
             {
-                size += part->data.size();
+                size += part->encoded_size();
             }
         }
         return size;
@@ -1379,6 +1402,11 @@ struct connection_state
     void advertise_stream_credit(bool uni, bool blocked = false);
     std::array<std::map<std::uint64_t, std::uint64_t>, 4> closed_streams;
     std::uint64_t buffered_send{};
+    // Bound retention independently of stream credit: a single lost frame
+    // may be the last reference to an otherwise unneeded file.
+    using send_pins = std::array<std::weak_ptr<const std::string>, 32>;
+    std::unique_ptr<send_pins> pinned_bodies;
+    std::shared_ptr<const std::string> pin_body(const std::shared_ptr<const std::string>& body);
     void enqueue_datagram(item frame);
     void release_datagram(const transmission& frame);
     datagram_queue datagrams;
@@ -1694,7 +1722,8 @@ struct connection_state
         bytes,
         bool fin,
         kind level = kind::application,
-        bytes tail = {}
+        bytes tail = {},
+        const std::shared_ptr<const std::string>& backing = {}
     );
 
     epoch& key(kind k)
@@ -1739,7 +1768,13 @@ std::optional<std::size_t> read_stream(
     bool defer_credit = false,
     stream_chunk* chunk = nullptr
 );
-std::size_t write_stream(stream_state&, bytes first, bytes second = {}, bool fin = false);
+std::size_t write_stream(
+    stream_state&,
+    bytes first,
+    bytes second = {},
+    bool fin = false,
+    const std::shared_ptr<const std::string>* backing = nullptr
+);
 
 micros probe_interval(const connection_state&);
 udp::endpoint canonical(const udp::endpoint&);

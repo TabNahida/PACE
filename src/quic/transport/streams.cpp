@@ -58,10 +58,16 @@ bool driver::defer_bulk_write(const stream& handle)
            && state.write_capacity() != 0;
 }
 
-std::size_t driver::try_write(stream& s, bytes first, bytes second, bool fin)
+std::size_t driver::try_write(
+    stream& s,
+    bytes first,
+    bytes second,
+    bool fin,
+    const std::shared_ptr<const std::string>* backing
+)
 {
     guard operation(s.state_->writing);
-    return write_stream(*s.state_, first, second, fin);
+    return write_stream(*s.state_, first, second, fin, backing);
 }
 } // namespace pace::quic::detail
 

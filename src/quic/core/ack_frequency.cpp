@@ -80,7 +80,8 @@ item connection_state::immediate_probe(const item& probe) const
     auto immediate = std::make_shared<transmission>(
         transmission{.data = wire::encode(wire::immediate_ack_frame{}), .queued = false, .unreliable = true}
     );
-    auto wrapped = std::make_shared<transmission>(transmission{.data = probe->data, .queued = false});
+    auto wrapped = std::make_shared<transmission>(transmission{.queued = false});
+    probe->append_to(wrapped->data);
     wire::append(wrapped->data, immediate->data);
     if (probe->parts.empty())
     {
