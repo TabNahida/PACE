@@ -1456,6 +1456,28 @@ std::string_view encode_response(
         throw std::invalid_argument("trailers require an HTTP/1.1 chunked body");
     }
     const bool chunked = (result.chunked || open_length) && !no_body && !http10;
+
+    // Only the fixed framing prefix is reusable. Keep one bounded entry per
+    // thread, independent of body storage, custom fields and the live Date.
+    struct response_prefix
+    {
+        std::string wire, type;
+        std::size_t length{};
+        unsigned status{};
+        bool keep_alive{};
+    };
+
+    static thread_local response_prefix last;
+    const bool simple = separate_body && date && !streamed_length && !open_length && !head_request && !no_body
+                        && !result.chunked && result.headers.empty() && result.content_type.size() <= 128;
+    if (simple && last.status == result.status && last.length == payload.size() && last.keep_alive == keep_alive
+        && last.type == result.content_type)
+    {
+        output.reserve(232 + result.content_type.size());
+        output.assign(last.wire).append(http::date_field::line()).append("\r\n");
+        return payload;
+    }
+
     const auto declared = trailer_declaration(result.trailers);
     output.clear();
     std::size_t capacity = 232 + result.content_type.size();
@@ -1537,6 +1559,15 @@ std::string_view encode_response(
             throw std::invalid_argument("HTTP framing fields are managed by PACE");
         }
         output.append(name).append(": ").append(field.value).append("\r\n");
+    }
+    if (simple)
+    {
+        last.status = 0;
+        last.wire = output;
+        last.type = result.content_type;
+        last.keep_alive = keep_alive;
+        last.length = payload.size();
+        last.status = result.status;
     }
     if (date)
     {

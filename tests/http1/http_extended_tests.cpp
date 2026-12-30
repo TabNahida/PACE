@@ -3856,6 +3856,10 @@ TEST_CASE("HTTP/1 responses carry one Content-Type and a Date")
             auto listener = pace::tcp::listen({"127.0.0.1", 0});
             pace::http::router routes;
             routes.get("/default", [] { return response{.body = "{}"}; });
+            routes.get("/same", [] { return response{.body = "[]"}; });
+            routes.get("/longer", [] { return response{.body = "123"}; });
+            routes.get("/other", [] { return response{.body = "123", .content_type = "text/csv"}; });
+            routes.get("/created", [] { return response{.status = 201, .body = "123", .content_type = "text/csv"}; });
             routes.get(
                 "/override",
                 []
@@ -3905,6 +3909,24 @@ TEST_CASE("HTTP/1 responses carry one Content-Type and a Date")
                         co_return co_await read_to_end(client);
                     };
                     const auto plain = co_await fetch("/default");
+                    const auto same = co_await fetch("/same");
+                    require(same.ends_with("\r\n\r\n[]") && occurrences(same, "Date: ") == 1, "reused body or date");
+                    const auto longer = co_await fetch("/longer");
+                    require(occurrences(longer, "Content-Length: 3\r\n") == 1, "stale length");
+                    const auto other = co_await fetch("/other");
+                    require(occurrences(other, "Content-Type: text/csv\r\n") == 1, "stale media type");
+                    const auto created = co_await fetch("/created");
+                    require(created.starts_with("HTTP/1.1 201 "), "stale status");
+                    auto pipeline = co_await pace::tcp::connect(listener.local_endpoint());
+                    co_await pipeline.write_all(
+                        pace::as_bytes(
+                            "GET /created HTTP/1.1\r\nHost: test\r\n\r\n"
+                            "GET /created HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n"
+                        )
+                    );
+                    const auto replies = co_await read_to_end(pipeline);
+                    require(occurrences(replies, "Connection: keep-alive\r\n") == 1, "lost keep-alive");
+                    require(occurrences(replies, "Connection: close\r\n") == 1, "stale connection policy");
                     require(plain.starts_with("HTTP/1.1 200 OK\r\n"), "default response failed");
                     require(occurrences(plain, "Content-Type: text/plain; charset=utf-8\r\n") == 1, "default type");
                     const auto date = plain.find("\r\nDate: ");
