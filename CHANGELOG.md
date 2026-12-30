@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-- Limit queued QUIC stream data when the ready frames can already cover a full stream window.
+- Limit queued QUIC stream data on paths where one batch can cover the stream window.
+  Under local queue pressure, pause bulk writes once half a batch is ready and at least half
+  a window remains unacknowledged. Keep reporting stalls caused by a lack of peer credit.
   For buffered HTTP/3 responses on paths that can carry two larger DATA frames in one packet,
   reduce framing work while preserving incremental streams, partial writes and fairness turns.
 - Add opt-in `balance_initial` to QUIC listener groups and HTTP/3 listeners. With Linux kernel

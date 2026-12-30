@@ -4481,6 +4481,51 @@ TEST_CASE("QUIC defers a full ready prefix of large writes without waiting for a
     );
 }
 
+TEST_CASE("QUIC bulk deferral leaves room for other streams once half a window is queued")
+{
+    using quic::detail::driver;
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            settings config;
+            constexpr auto slots = quic::detail::stream_buffer::ready_limit;
+            constexpr auto window = 8192U;
+            config.client_transport.initial_max_stream_data = window;
+            quic::listener listener(io, {"127.0.0.1", 0}, config.server, config.server_transport);
+            quic::connection client(io, config.client, config.client_transport);
+            co_await client.connect(listener.local_endpoint(), "localhost");
+            auto peer = co_await listener.accept();
+            auto first = co_await client.open_stream();
+            auto sibling = co_await client.open_stream();
+            const std::string chunk(window / slots, 'a');
+
+            // No suspension until both streams have queued their frames. A lone
+            // writer may fill its window, and a short prefix must not be held back.
+            for (unsigned i = 1; i < slots / 2; ++i)
+            {
+                REQUIRE(driver::try_write(first, pace::as_bytes(chunk)) == chunk.size());
+            }
+            CHECK_FALSE(driver::defer_bulk_write(first));
+            const std::string other(3 * window / 4, 'b');
+            REQUIRE(driver::try_write(sibling, pace::as_bytes(other)) == other.size());
+            CHECK_FALSE(driver::defer_bulk_write(first));
+            REQUIRE(driver::try_write(first, pace::as_bytes(chunk)) == chunk.size());
+            CHECK(driver::defer_bulk_write(first));
+
+            first.finish_write();
+            sibling.finish_write();
+            for (int i = 0; i < 2; ++i)
+            {
+                auto input = co_await peer.accept_stream();
+                const auto expected = input.id() == first.id() ? std::string(window / 2, 'a') : other;
+                CHECK(pace::as_string_view(co_await pace::read_exact(input, expected.size())) == expected);
+                std::array<std::byte, 1> eof{};
+                CHECK(co_await input.read_some(eof) == 0);
+            }
+        }
+    );
+}
+
 TEST_CASE("QUIC bulk deferral distinguishes a shared backlog from an exhausted stream window")
 {
     using quic::detail::driver;

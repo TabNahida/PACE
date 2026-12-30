@@ -35,15 +35,16 @@ bool driver::defer_bulk_write(const stream& handle)
 {
     const auto& state = *handle.state_;
     const auto& s = *state.data;
-    if (s.ready_frames < stream_buffer::ready_limit || s.finish || s.send_reset)
+    // Always leave a ready prefix for the packet writer. Large frames can
+    // reach the byte threshold while half the slots are still free.
+    if (s.ready_frames < stream_buffer::ready_limit / 2 || s.finish || s.send_reset)
     {
         return false;
     }
     state.check();
     const auto& c = *state.owner;
-    // Keep a second batch for small packets. When the ready slots alone can
-    // cover a window, avoid another batch of copies once this stream already
-    // has half a window queued or in flight.
+    // Small packets still need a second batch. On paths that can cover the
+    // window in one batch, count bytes queued or in flight for this stream.
     const auto window = c.owner->config->stream_window;
     const bool large_batch = c.pmtu.current * stream_buffer::ready_limit >= window && s.unsettled >= window / 2;
     if (!large_batch && (!s.backlog || s.backlog->size() < stream_buffer::ready_limit))
