@@ -64,6 +64,7 @@ struct body_chunk
     const http::header_map* trailers = nullptr;
     bool fin = false;
     bool notify_consumed = false;
+    bool large_frames = false;
 };
 
 inline constexpr std::array<std::string_view, 6>
@@ -157,6 +158,8 @@ inline constexpr std::uint64_t data_frame = 0, headers_frame = 1, settings_frame
 inline constexpr std::uint64_t control_stream = 0, push_stream = 1, encoder_stream = 2, decoder_stream = 3;
 inline constexpr std::uint64_t qpack_capacity = 1, field_section_size = 6, qpack_blocked = 7, connect_protocol = 8;
 inline constexpr std::size_t data_chunk_size = 16384;
+// Leave 1 KiB per pair for packet and frame headers, ACKs and the response head.
+inline constexpr std::size_t large_data_chunk_size = 2 * data_chunk_size - 512;
 inline constexpr std::size_t fair_interval = std::size_t{64} * 1024;
 
 inline bool reserved_frame(std::uint64_t type)
@@ -239,6 +242,7 @@ struct output_stream
     const http::header_map* trailers = nullptr;
     std::size_t last_service = 0;
     bool needs_body = false, fin = false, deferred = false, blocked = false, head_pending = false, notify = false;
+    bool large_frames = false;
 };
 
 // Both halves have the same lifetime. The scheduler may hold a pointer until close removes the stream.
@@ -1017,7 +1021,21 @@ public:
                 }
                 if (!item.body.empty() && !item.body_frame_remaining)
                 {
-                    item.body_frame_remaining = std::min(item.body.size(), detail::data_chunk_size);
+                    auto limit = detail::data_chunk_size;
+                    if (item.large_frames && !it->first.incremental && item.body.size() >= detail::fair_interval)
+                    {
+                        // A larger DATA frame must not postpone another ready stream's fairness turn.
+                        const auto served = sent_body_bytes - fair_at;
+                        if (sendable.size() == 1)
+                        {
+                            limit = detail::large_data_chunk_size;
+                        }
+                        else if (served < detail::fair_interval)
+                        {
+                            limit = std::min(detail::large_data_chunk_size, detail::fair_interval - served);
+                        }
+                    }
+                    item.body_frame_remaining = std::min(item.body.size(), limit);
                     std::string prefix;
                     write_varint(prefix, detail::data_frame);
                     write_varint(prefix, item.body_frame_remaining);
@@ -1493,6 +1511,7 @@ private:
         }
         item.body = chunk.bytes;
         item.notify = chunk.notify_consumed;
+        item.large_frames = chunk.large_frames;
         item.trailers = chunk.trailers;
         item.needs_body = !chunk.fin;
         item.fin = chunk.fin && !item.trailers;

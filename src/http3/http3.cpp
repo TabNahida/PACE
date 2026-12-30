@@ -1436,7 +1436,14 @@ struct session
             return {{}, nullptr, true};
         }
         state.supplied = true;
-        return {state.output_body(), state.trailers.empty() ? nullptr : &state.trailers, true};
+        const auto body = state.output_body();
+        // A DATA frame of this size uses a one-byte type and a four-byte length.
+        const bool large_frames = server && body.size() >= wire::detail::fair_interval
+                                  && quic::detail::driver::fits_stream_pair(
+                                      transport_at(id)->second.stream,
+                                      wire::detail::large_data_chunk_size + 5
+                                  );
+        return {body, state.trailers.empty() ? nullptr : &state.trailers, true, false, large_frames};
     }
 
     void bind_control(control_streams& controls)

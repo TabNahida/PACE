@@ -4427,6 +4427,60 @@ TEST_CASE("gathered QUIC writes preserve both slices and finish only after the l
     );
 }
 
+TEST_CASE("QUIC defers a full ready prefix of large writes without waiting for a second queue")
+{
+    using quic::detail::driver;
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            settings config;
+            constexpr auto count = quic::detail::stream_buffer::ready_limit;
+            const std::string part(768, 'q');
+            config.client_transport.initial_max_stream_data = 8192;
+            quic::listener listener(io, {"127.0.0.1", 0}, config.server, config.server_transport);
+            quic::connection client(io, config.client, config.client_transport);
+            co_await client.connect(listener.local_endpoint(), "localhost");
+            auto peer = co_await listener.accept();
+            auto first = co_await client.open_stream();
+            auto second = co_await client.open_stream();
+            auto small = co_await client.open_stream();
+
+            // Every valid path fits two short writes, but no path fits two full 32 KiB writes.
+            CHECK(driver::fits_stream_pair(first, 512));
+            CHECK_FALSE(driver::fits_stream_pair(first, 32 * 1024));
+
+            // Queue exactly one ready prefix per stream before the writer runs.
+            for (unsigned i = 0; i < count; ++i)
+            {
+                REQUIRE(driver::try_write(first, pace::as_bytes(part)) == part.size());
+                REQUIRE(driver::try_write(small, pace::as_bytes("x")) == 1);
+            }
+            CHECK_FALSE(driver::defer_bulk_write(first));
+            for (unsigned i = 0; i < count; ++i)
+            {
+                REQUIRE(driver::try_write(second, pace::as_bytes(part)) == part.size());
+            }
+            CHECK(driver::defer_bulk_write(first));
+            CHECK(driver::defer_bulk_write(second));
+            CHECK_FALSE(driver::defer_bulk_write(small));
+
+            first.finish_write();
+            second.finish_write();
+            small.finish_write();
+            CHECK_FALSE(driver::defer_bulk_write(first));
+            for (int i = 0; i < 3; ++i)
+            {
+                auto input = co_await peer.accept_stream();
+                const auto expected =
+                    input.id() == small.id() ? std::string(count, 'x') : std::string(count * part.size(), 'q');
+                CHECK(pace::as_string_view(co_await pace::read_exact(input, expected.size())) == expected);
+                std::array<std::byte, 1> eof{};
+                CHECK(co_await input.read_some(eof) == 0);
+            }
+        }
+    );
+}
+
 TEST_CASE("QUIC bulk deferral distinguishes a shared backlog from an exhausted stream window")
 {
     using quic::detail::driver;

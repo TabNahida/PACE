@@ -24,22 +24,36 @@ bool driver::try_read_chunk(stream& s, std::span<std::byte> scratch, stream_inpu
     return read_stream(*s.state_, scratch, true, &chunk).has_value();
 }
 
+bool driver::fits_stream_pair(const stream& handle, std::size_t payload) noexcept
+{
+    const auto& c = *handle.state_->owner;
+    // Reserve space for the packet header and two maximum-width STREAM headers.
+    return c.paths.empty() && payload <= (c.pmtu.current - short_header_budget) / 2 - stream_frame_budget;
+}
+
 bool driver::defer_bulk_write(const stream& handle)
 {
     const auto& state = *handle.state_;
     const auto& s = *state.data;
-    if (!s.backlog || s.backlog->size() < stream_buffer::ready_limit || s.finish || s.send_reset)
+    if (s.ready_frames < stream_buffer::ready_limit || s.finish || s.send_reset)
     {
         return false;
     }
     state.check();
     const auto& c = *state.owner;
-    // Let a lone stream fill its window. With several producers, keep at
-    // least one window of unsent data across the connection in addition to
-    // each stream's ready frames and one more scheduling quantum. Flight
-    // includes packet overhead, so this estimate errs towards queueing.
+    // Keep a second batch for small packets. When the ready slots alone can
+    // cover a window, avoid another batch of copies once this stream already
+    // has half a window queued or in flight.
+    const auto window = c.owner->config->stream_window;
+    const bool large_batch = c.pmtu.current * stream_buffer::ready_limit >= window && s.unsettled >= window / 2;
+    if (!large_batch && (!s.backlog || s.backlog->size() < stream_buffer::ready_limit))
+    {
+        return false;
+    }
+    // Count only local pressure. If credit is exhausted, report the real
+    // flow-control stall so that the driver keeps its peer timeout.
     const auto flight = c.in_flight();
-    return c.paths.empty() && c.buffered_send > flight && c.buffered_send - flight >= c.owner->config->stream_window
+    return c.paths.empty() && c.buffered_send > flight && c.buffered_send - flight >= window
            && state.write_capacity() != 0;
 }
 

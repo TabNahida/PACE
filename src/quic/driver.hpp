@@ -98,6 +98,9 @@ struct driver
         return s.try_write(bytes);
     }
 
+    // A sizing hint for buffered replies. Packet construction still honours the current path on every send.
+    static bool fits_stream_pair(const stream&, std::size_t payload) noexcept;
+
     // True only when another bulk write has credit but can stay in the
     // application until the queued STREAM frames make progress.
     static bool defer_bulk_write(const stream&);

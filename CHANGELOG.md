@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Limit queued QUIC stream data when the ready frames can already cover a full stream window.
+  For buffered HTTP/3 responses on paths that can carry two larger DATA frames in one packet,
+  reduce framing work while preserving incremental streams, partial writes and fairness turns.
+
 ## 1.5.0-alpha.1 — 2026-12-30
 
 This first preview of 1.5 adds WebSocket batch I/O, multi-worker HTTP on Windows, and new

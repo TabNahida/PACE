@@ -62,6 +62,7 @@ struct events
     std::size_t data = 0, credit = 0;
     // The whole body of every response.
     std::string_view body;
+    bool large_frames = false;
 
     void on_headers(stream_id id, pace::http::header_map&& headers, bool)
     {
@@ -101,7 +102,7 @@ struct events
 
     body_chunk provide(stream_id)
     {
-        return {body, nullptr, true};
+        return {body, nullptr, true, false, large_frames};
     }
 };
 
@@ -490,9 +491,50 @@ TEST_CASE("HTTP/3 generated response heads enforce local byte and field limits")
     CHECK_THROWS_AS(one_field.submit_generated(0, {200, 0, {}}, false), std::invalid_argument);
 }
 
+TEST_CASE("HTTP/3 larger buffered DATA frames preserve partial writes and the next fairness turn")
+{
+    events calls;
+    const std::string body(192 * 1024, 'a');
+    calls.body = body;
+    calls.large_frames = true;
+    engine<events> conn(true, {}, calls);
+    conn.bind({3, 7, 11});
+    (void)drain(conn, 3);
+    const auto request = frame(1, hex("0000 d1 d7 c1 50 01 61"));
+    for (const auto id : {0, 4})
+    {
+        (void)conn.read(id, request, true);
+        conn.submit(id, {{":status", "200"}}, true);
+    }
+    const auto first = conn.write();
+    REQUIRE(first.id == 0);
+    const auto length = first.chunks[1].size();
+    REQUIRE(length > 16 * 1024);
+    REQUIRE(length < 32 * 1024);
+    conn.advance(0, first.chunks[0].size() + 17);
+    const auto rest = conn.write();
+    REQUIRE(rest.id == 0);
+    CHECK(rest.chunks[0].empty());
+    REQUIRE(rest.chunks[1] == std::string_view(body).substr(17, length - 17));
+    conn.advance(0, rest.chunks[1].size());
+
+    std::size_t sent = length;
+    while (sent < 64 * 1024)
+    {
+        const auto part = conn.write();
+        REQUIRE(part.id == 0);
+        REQUIRE_FALSE(part.chunks[1].empty());
+        sent += part.chunks[1].size();
+        conn.advance(0, part.chunks[0].size() + part.chunks[1].size());
+    }
+    CHECK(sent == 64 * 1024);
+    CHECK(conn.write().id == 4);
+}
+
 TEST_CASE("HTTP/3 priority updates reserve a turn for waiting lower-priority streams")
 {
     events calls;
+    calls.large_frames = true;
     const std::string body(128 * 1024, 'a');
     calls.body = body;
     engine<events> conn(true, {}, calls);
