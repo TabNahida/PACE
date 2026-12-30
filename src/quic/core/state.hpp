@@ -1661,7 +1661,8 @@ struct connection_state
         std::uint64_t number,
         std::uint32_t id,
         bool on_active_path,
-        stamp now
+        stamp now,
+        bool fresh_rtt
     );
     template <bool tracing>
     void detect_loss(packet_space&, stamp, std::uint32_t id = 0);

@@ -296,7 +296,7 @@ struct policies : quic::default_policies
 
 struct fixed_rate
 {
-    std::uint64_t rate = 2000000, window = 65536, losses{}, ce_events{};
+    std::uint64_t rate = 2000000, window = 65536, losses{}, ce_events{}, acked{}, samples{};
 
     void on_ecn_ce(const quic::cc::sample& event)
     {
@@ -308,8 +308,10 @@ struct fixed_rate
     {
     }
 
-    void on_ack(const quic::cc::sample&)
+    void on_ack(const quic::cc::sample& event)
     {
+        ++acked;
+        samples += event.fresh_rtt;
     }
 
     void on_loss(const quic::cc::sample&)
@@ -1103,6 +1105,36 @@ TEST_CASE("CUBIC distinguishes transient delay from a sustained queue and still 
     const auto reduced = cubic.congestion_window();
     cubic.on_loss(event);
     CHECK(cubic.congestion_window() == reduced);
+}
+
+TEST_CASE("CUBIC credits a batch of acknowledged packets without counting the same RTT repeatedly")
+{
+    quic::cc::cubic cubic;
+    quic::cc::sample event;
+    event.now = quic::cc::clock::now();
+    event.bytes = 1200;
+    const auto round = [&](auto delay, unsigned samples)
+    {
+        event.delivered_at_send = event.delivered;
+        for (unsigned i = 0; i < 12; ++i)
+        {
+            event.sent = event.now;
+            event.now += 1ms;
+            event.delivered += event.bytes;
+            event.latest_rtt = delay;
+            event.fresh_rtt = i < samples;
+            cubic.on_ack(event);
+        }
+    };
+    round(5ms, 12);
+    const auto before = cubic.congestion_window();
+    round(12ms, 1);
+    CHECK(cubic.congestion_window() == before + 12 * event.bytes);
+    round(5ms, 12);
+    CHECK(cubic.state_name(event.now) == "slow_start");
+    round(12ms, 8);
+    round(13ms, 8);
+    CHECK(cubic.state_name(event.now) == "congestion_avoidance");
 }
 
 TEST_CASE("CUBIC keeps credit for two full packets under repeated losses")
@@ -2189,6 +2221,30 @@ TEST_CASE("QUIC bounds skipped packet ranges while settling outstanding sends")
     s.largest_ack = s.skipped_floor + 1;
     c.detect_loss<false>(s, now);
     CHECK(s.sent.contains(1));
+}
+
+TEST_CASE("QUIC exposes one fresh RTT per ACK and none when the largest packet was already acknowledged")
+{
+    using namespace quic::detail;
+    pace::io_context io;
+    paced_test_connection test(io);
+    auto& c = *test.state;
+    auto& s = c.space(kind::application);
+    const auto sent = clock::now() - 1ms;
+    s.next = 10;
+    for (std::uint64_t number = 0; number < s.next; ++number)
+    {
+        s.sent[number] = {.content = std::make_shared<transmission>(), .time = sent, .size = 100};
+        c.flight += 100;
+    }
+    c.ack<false>(kind::application, wire::ack_frame{.ranges = {{9, 9}, {0, 7}}}, true);
+    CHECK(test.controller().acked == 9);
+    CHECK(test.controller().samples == 1);
+    CHECK(c.flight == 100);
+    c.ack<false>(kind::application, wire::ack_frame{.ranges = {{0, 9}}}, true);
+    CHECK(test.controller().acked == 10);
+    CHECK(test.controller().samples == 1);
+    CHECK(c.flight == 0);
 }
 
 TEST_CASE("QUIC ignores ECN feedback spanning pruned packet-number gaps")

@@ -924,7 +924,7 @@ void connection_state::output_finished(const queued_packet& packet, std::uint32_
         }
         if (space_of.sent.contains(packet.number))
         {
-            acknowledge_sent(packet.level, space_of, packet.number, id, true, now());
+            acknowledge_sent(packet.level, space_of, packet.number, id, true, now(), false);
             schedule();
         }
         result = output_result::sent;
@@ -1267,7 +1267,8 @@ void connection_state::acknowledge_sent(
     std::uint64_t number,
     std::uint32_t id,
     bool on_active_path,
-    stamp now
+    stamp now,
+    bool fresh_rtt
 )
 {
     const auto it = s.sent.find(number);
@@ -1308,7 +1309,8 @@ void connection_state::acknowledge_sent(
             transport.srtt,
             transport.latest,
             transport.validated_ecn,
-            p.limited
+            p.limited,
+            fresh_rtt
         };
         binding.ack(binding.controller, event);
         if (log)
@@ -1438,7 +1440,9 @@ void connection_state::ack(kind level, const wire::ack_frame& f, bool on_active_
                 }
                 continue;
             }
-            acknowledge_sent(level, s, number, id, on_active_path, now);
+            // Only the largest newly acknowledged packet supplied the RTT
+            // measurement above (RFC 9002, 5.1). Each packet still earns credit.
+            acknowledge_sent(level, s, number, id, on_active_path, now, on_active_path && number == largest);
         }
     }
     detect_loss<tracing>(s, now, id);

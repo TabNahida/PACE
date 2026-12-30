@@ -100,8 +100,14 @@ void cubic::grow_startup(const sample& e)
         s.delivered = e.delivered;
         s.samples = 0;
     }
-    s.minimum = std::min(s.minimum, e.latest_rtt);
-    if (++s.samples >= 8)
+    // One compressed ACK can settle an entire flight. Reusing its RTT for
+    // every packet could end slow start on a single delayed observation.
+    if (e.fresh_rtt)
+    {
+        s.minimum = std::min(s.minimum, e.latest_rtt);
+        ++s.samples;
+    }
+    if (e.fresh_rtt && s.samples >= 8)
     {
         if (s.baseline != 0us)
         {

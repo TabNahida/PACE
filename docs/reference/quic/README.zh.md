@@ -1309,8 +1309,13 @@ candidate`；缺少的成员类型也会被点名（`QUIC policies: missing memb
 | `rtt`、`latest_rtt` | 确认事件：平滑 RTT 和最近 RTT；其他事件为 333 毫秒，即 RFC 9002 的初始 RTT |
 | `ecn` | 确认事件和 `on_ecn_ce`：相对路径基线、已验证的 ECT(0)、ECT(1) 和 CE 计数 |
 | `application_limited` | 确认事件：发送本包时发送端是否受应用限制 |
+| `fresh_rtt` | 仅用于 `on_ack`。本包提供了一次新的 RTT 测量时为真。手动构造独立样本时默认为真。 |
 
 每个事件都设置 `now`、`sent`、`bytes` 和 `in_flight`；除确认事件外，其他字段保持默认值。
+
+一个 ACK 可以触发多次 `on_ack`，每次分别统计对应包的字节数。只有该 ACK 中包号最大的包首次获确认时，
+才可能提供新的 RTT 样本（[RFC 9002 第 5.1 节](https://www.rfc-editor.org/rfc/rfc9002.html#section-5.1)）。
+CUBIC 在慢启动期间判断时延是否持续上升时，只计入这次测量。
 
 路径的在途字节归零后，下一次发送会为整批包重新计时，避免换向后的速率样本计入空闲时间。
 一个包合并发送了队列中的全部帧时，发送端仍然受应用限制。BBRv1 在启动阶段判断带宽是否停止增长时，

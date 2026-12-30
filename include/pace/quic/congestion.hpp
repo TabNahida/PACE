@@ -40,6 +40,9 @@ struct sample
     std::array<std::uint64_t, 3> ecn{};
     /// Acknowledgments: whether the sender was application-limited when this packet was sent.
     bool application_limited{};
+    /// On ACK, only the packet that supplied a new RTT measurement sets this.
+    /// Defaults to true for controllers driven by individual samples.
+    bool fresh_rtt = true;
 };
 
 /// A congestion controller, as Policies::congestion_control. One controller is default-constructed per path, and all

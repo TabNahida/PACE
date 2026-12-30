@@ -1480,9 +1480,13 @@ Each event passes a `cc::sample`; `cc::clock` is `std::chrono::steady_clock`.
 | `rtt`, `latest_rtt` | Acknowledgments: the smoothed and the latest RTT; other events carry 333 ms, the RFC 9002 initial RTT |
 | `ecn` | Acknowledgments and `on_ecn_ce`: validated ECT(0), ECT(1) and CE counts relative to the path's baseline |
 | `application_limited` | Acknowledgments: whether the sender was application-limited when this packet was sent |
+| `fresh_rtt` | On `on_ack`, true only for the packet that supplied a new RTT measurement. Defaults to true for individually constructed samples. |
 
 Every event sets `now`, `sent`, `bytes` and `in_flight`; the other fields keep their defaults outside
-acknowledgments.
+acknowledgments. An ACK can trigger several `on_ack` calls, each with its own byte count. Only the largest
+acknowledged packet can provide a new RTT observation, and only on its first acknowledgment
+([RFC 9002 §5.1](https://www.rfc-editor.org/rfc/rfc9002.html#section-5.1)). CUBIC counts that observation
+once when checking for a sustained increase in delay during slow start.
 
 When a path has no bytes in flight, the next send starts a fresh delivery interval for the whole flight.
 This keeps idle time out of rate samples after a direction change. A packet that bundles all queued frames
