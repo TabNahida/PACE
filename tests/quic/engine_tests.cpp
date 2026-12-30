@@ -2586,6 +2586,43 @@ TEST_CASE("native QUIC keeps a shared socket's scheduled packets together")
     );
 }
 
+TEST_CASE("the native QUIC writer drains shared batches but yields before a long queue is empty")
+{
+    using namespace quic::detail;
+    if (pace::udp::batch_access::mode() != pace::udp::batch_mode::offload)
+    {
+        return;
+    }
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            auto sender = pace::udp::bind(io, {"127.0.0.1", 0});
+            auto receiver = pace::udp::bind(io, {"127.0.0.1", 0});
+            paced_test_connection test(io);
+            auto second = std::make_shared<connection_io>(test.owner);
+            auto& output = *test.owner->port;
+            attach_native(output, sender);
+            const auto peer = receiver.local_endpoint();
+            constexpr auto turn = 4 * pace::udp::max_gso_segments;
+            for (std::size_t i = 0; i < turn + 1; ++i)
+            {
+                REQUIRE(test.owner->send(peer, buffer(32), nullptr, false, false, {}, 0, nullptr, true));
+            }
+            REQUIRE(output.finished == 0);
+            co_await io.yield();
+            CHECK(output.finished == turn);
+            CHECK(output.writing);
+            CHECK(output.packets.size() == 1);
+            while (output.writing)
+            {
+                co_await io.yield();
+            }
+            CHECK(output.finished == turn + 1);
+            CHECK(output.packets.empty());
+        }
+    );
+}
+
 TEST_CASE("a native QUIC flush completes a ready datagram before returning to the reactor")
 {
     using namespace quic::detail;

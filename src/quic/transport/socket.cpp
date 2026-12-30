@@ -317,7 +317,12 @@ bool local_resource_error(const std::error_code& error)
 }
 
 #if defined(__linux__)
-std::size_t send_batch(engine& owner, local_port& port, udp::batch_mode mode)
+std::size_t send_batch(
+    engine& owner,
+    local_port& port,
+    udp::batch_mode mode,
+    std::size_t budget = udp::max_gso_segments
+)
 {
     const auto& socket = engine::binding(port);
     // live() may seal a packet whose ACK Delay waited for the socket.
@@ -330,7 +335,7 @@ std::size_t send_batch(engine& owner, local_port& port, udp::batch_mode mode)
     std::size_t count = 0;
     for (auto& packet : packets)
     {
-        if (count == batch.size() || packet.slice.header_key)
+        if (count == batch.size() || count == budget || packet.slice.header_key)
         {
             break;
         }
@@ -507,7 +512,7 @@ task<void> send_packets(std::shared_ptr<engine> owner, port_ref socket)
     auto& output = *socket;
 #if defined(__linux__)
     const auto mode = udp::batch_access::mode();
-    std::size_t sent_since_yield = 0;
+    std::size_t remaining = 0;
 #endif
     // A relay worker's packet at the head of the queue was deferred while the first worker's socket was full.
     bool head_deferred = false;
@@ -575,7 +580,20 @@ task<void> send_packets(std::shared_ptr<engine> owner, port_ref socket)
 #if defined(__linux__)
                 if (mode != udp::batch_mode::single)
                 {
-                    const auto count = send_batch(*owner, output, mode);
+                    // Several connections can each have a paced batch ready. Yielding
+                    // after just one makes the others wait behind the next producer
+                    // turn. Bound the work here without granting any extra send credit.
+                    if (!remaining)
+                    {
+                        const bool shared = mode == udp::batch_mode::offload && owner->connection_count > 1
+                                            && !(owner->group && owner->group->single_socket);
+                        remaining = (shared ? 4 : 1) * udp::max_gso_segments;
+                    }
+                    if (output.jumbo_slots)
+                    {
+                        remaining = std::min(remaining, udp::max_gso_segments);
+                    }
+                    const auto count = send_batch(*owner, output, mode, remaining);
                     if (!owner->open)
                     {
                         break;
@@ -583,10 +601,9 @@ task<void> send_packets(std::shared_ptr<engine> owner, port_ref socket)
                     if (count)
                     {
                         complete_sent(*owner, output, count);
-                        sent_since_yield += count;
-                        if (sent_since_yield >= 64)
+                        remaining -= count;
+                        if (!remaining && (!output.packets.empty() || relays()))
                         {
-                            sent_since_yield = 0;
                             co_await owner->io.yield();
                         }
                         continue;
