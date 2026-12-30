@@ -649,8 +649,15 @@ struct engine_state
         {
             // The periodic fairness turn ignores priorities. Preserve the
             // stream-ID order for responses last served at the same time.
+            const auto& last = sendable.rbegin()->first;
+            // Within one priority class, the first unserved stream wins both comparisons.
+            const bool ordered = best->first.urgency == last.urgency && best->first.incremental == last.incremental;
             for (auto next = std::next(best); next != sendable.end(); ++next)
             {
+                if (ordered && best->second->output.last_service == 0)
+                {
+                    break;
+                }
                 const auto a = next->second->output.last_service;
                 const auto b = best->second->output.last_service;
                 if (a < b || (a == b && next->first.id < best->first.id))
@@ -856,7 +863,10 @@ struct engine_state
 
     void block(stream_id id, bool blocked)
     {
-        auto& stream = streams[id];
+        // The writer usually advances and then blocks the first scheduled stream.
+        // Recheck its ID since a priority change can move the stream in between.
+        auto& stream =
+            blocked && !sendable.empty() && sendable.begin()->first.id == id ? *sendable.begin()->second : streams[id];
         auto& item = stream.send();
         item.blocked = blocked;
         if (blocked)
@@ -1136,7 +1146,8 @@ public:
             bytes->erase(0, count);
             return;
         }
-        auto& stream = streams.at(id);
+        auto& stream =
+            !sendable.empty() && sendable.begin()->first.id == id ? *sendable.begin()->second : streams.at(id);
         auto& item = stream.output;
         const auto framing = std::min(count, item.framing.bytes().size() - item.offset);
         item.offset += framing;

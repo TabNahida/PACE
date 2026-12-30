@@ -326,6 +326,46 @@ TEST_CASE("HTTP/3 buffers and resumes a QPACK-blocked section, then cancels the 
     CHECK(drain(conn, 11) == hex("48"));
 }
 
+TEST_CASE("HTTP/3 resumes blocked streams by ID after out-of-order arrivals and cancellation")
+{
+    events calls;
+    pace::http3::limits bounds;
+    bounds.max_dynamic_table_bytes = 220;
+    bounds.max_qpack_blocked_streams = 64;
+    bounds.max_concurrent_streams = 64;
+    engine<events> conn(true, bounds, calls);
+    conn.bind({3, 7, 11});
+    const auto request = frame(1, hex("0381 10 11")) + frame(0, "data");
+    for (stream_id i = 0; i < 64; ++i)
+    {
+        const auto id = (i * 37 % 64) * 4;
+        (void)conn.read(id, request, true);
+        REQUIRE(conn.blocked_input(id));
+    }
+    CHECK(calls.heads.empty());
+    std::vector<stream_id> expected;
+    for (stream_id i = 0; i < 64; ++i)
+    {
+        if (i % 5 == 0)
+        {
+            conn.close(i * 4, request_cancelled);
+        }
+        else
+        {
+            expected.push_back(i * 4);
+        }
+    }
+    (void)conn.read(6, hex("02 3fbd01 c00f 7777772e6578616d706c652e636f6d c10c 2f73616d706c652f70617468"), false);
+    CHECK(calls.heads == expected);
+    CHECK(calls.ends == expected);
+    CHECK(calls.data == expected.size() * 4);
+    for (const auto id : expected)
+    {
+        CHECK_FALSE(conn.blocked_input(id));
+        conn.close(id, no_error);
+    }
+}
+
 TEST_CASE("HTTP/3 owns a blocked HEADERS payload after the receive buffer is reused")
 {
     events calls;
@@ -692,6 +732,35 @@ TEST_CASE("HTTP/3 schedules queued responses after priority updates")
         send_body(8);
         conn.block(4, false);
         send_body(4);
+    }
+
+    SUBCASE("the first unserved peer wins a fairness turn within one priority class")
+    {
+        for (unsigned i = 0; i < 4; ++i)
+        {
+            send_body(0, std::size_t{16} * 1024);
+        }
+        conn.block(4, true);
+        send_body(8);
+        conn.block(4, false);
+        send_body(0);
+    }
+
+    SUBCASE("a priority change between write and advance still consumes the original stream")
+    {
+        const auto out = conn.write();
+        REQUIRE(out.id == 0);
+        const auto framing = out.chunks[0].size();
+        update(8, "u=0");
+        conn.advance(0, framing + 17);
+        conn.block(0, true);
+        send_body(8);
+        conn.block(8, true);
+        conn.block(0, false);
+        const auto rest = conn.write();
+        REQUIRE(rest.id == 0);
+        CHECK(rest.chunks[0].empty());
+        CHECK(rest.chunks[1].size() == 16 * 1024 - 17);
     }
 
     SUBCASE("the fairness turn breaks ties by ID even after a stream rejoins the queue")
