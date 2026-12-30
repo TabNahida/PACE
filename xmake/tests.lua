@@ -184,7 +184,12 @@ if has_config("tests") then
                             "-Wl,--wrap=io_uring_get_events", "-Wl,--wrap=getpid", "-Wl,--wrap=madvise", {force = true})
             end
             set_rundir(pace_root)
-            add_tests("default")
+            if name == "http_app" and is_plat("windows") then
+                -- Include each worker and handoff test name in the verbose CI log.
+                add_tests("default", {runargs = {"--duration=true"}})
+            else
+                add_tests("default")
+            end
         target_end()
     end
     -- SSL_CERT_FILE points at a missing bundle, so the platform has no roots. The

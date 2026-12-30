@@ -2095,10 +2095,11 @@ TEST_CASE("http::app balances persistent TCP connections and refills the idle wo
     CHECK(probe->connections.rejected == 1);
 }
 
-TEST_CASE("http::app drains or cancels a busy connection on the second worker")
+TEST_CASE("http::app drains or cancels busy IPv4 and IPv6 connections on the second worker")
 {
-    for (const bool timeout : {false, true})
+    const auto exercise = [](const char* host, bool timeout)
     {
+        CAPTURE(host);
         CAPTURE(timeout);
         h::app app;
         auto probe = std::make_shared<g::observer>();
@@ -2129,7 +2130,7 @@ TEST_CASE("http::app drains or cancels a busy connection on the second worker")
                 co_return h::text("finished");
             }
         );
-        app.observe(probe).listen({"127.0.0.1", 0});
+        app.observe(probe).listen({host, 0});
         running_app server(app, {.workers = 2, .drain_timeout = timeout ? std::optional{50ms} : std::nullopt});
         const auto endpoint = server.endpoints().front();
         pace::run(
@@ -2163,6 +2164,11 @@ TEST_CASE("http::app drains or cancels a busy connection on the second worker")
         );
         CHECK(on_second);
         CHECK(probe->connections.active == 0);
+    };
+    for (const bool timeout : {false, true})
+    {
+        exercise("127.0.0.1", timeout);
+        exercise("::1", timeout);
     }
 }
 
