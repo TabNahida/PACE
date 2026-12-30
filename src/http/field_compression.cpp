@@ -175,6 +175,38 @@ constexpr auto valid_padding = []
 
 namespace
 {
+// Each transition writes at most two bytes. Both callers provide at
+// least twice the encoded length, even for a final zero-byte transition.
+string_error decode_part(
+    std::string_view part,
+    char* output,
+    unsigned& state,
+    std::size_t& written,
+    std::size_t remaining
+)
+{
+    for (unsigned char byte : part)
+    {
+        const auto step = transitions[state][byte];
+        state = step.next;
+        if (step.count > step.symbols.size())
+        {
+            return string_error::invalid_encoding;
+        }
+        if (output)
+        {
+            std::memcpy(output + written, step.symbols.data(), step.symbols.size());
+        }
+        written += step.count;
+        if (written > remaining)
+        {
+            written = remaining;
+            return string_error::header_limit;
+        }
+    }
+    return string_error::none;
+}
+
 string_error decode(std::string_view input, std::string* output, std::size_t& size, std::size_t limit)
 {
     std::array<char, 128> decoded{};
@@ -187,28 +219,7 @@ string_error decode(std::string_view input, std::string* output, std::size_t& si
         input.remove_prefix(part.size());
         std::size_t written = 0;
         const auto remaining = limit - std::min(size, limit);
-        auto error = string_error::none;
-        for (unsigned char byte : part)
-        {
-            const auto step = transitions[state][byte];
-            state = step.next;
-            if (step.count > step.symbols.size())
-            {
-                error = string_error::invalid_encoding;
-                break;
-            }
-            if (output)
-            {
-                std::memcpy(decoded.data() + written, step.symbols.data(), step.symbols.size());
-            }
-            written += step.count;
-            if (written > remaining)
-            {
-                written = remaining;
-                error = string_error::header_limit;
-                break;
-            }
-        }
+        const auto error = decode_part(part, output ? decoded.data() : nullptr, state, written, remaining);
         size += written;
         if (output)
         {
@@ -240,6 +251,32 @@ string_error decode_huffman(std::string_view input, std::string* output, std::si
         output->shrink_to_fit();
     }
     return result;
+}
+
+string_error decode_huffman_view(
+    std::string_view input,
+    std::span<char> scratch,
+    std::string& spill,
+    std::string_view& output,
+    std::size_t limit
+)
+{
+    std::size_t size = 0;
+    if (scratch.empty() || input.size() > scratch.size() / 2)
+    {
+        spill.clear();
+        const auto error = decode_huffman(input, &spill, size, limit);
+        output = spill;
+        return error;
+    }
+    unsigned state = 0;
+    const auto error = decode_part(input, scratch.data(), state, size, limit);
+    output = {scratch.data(), size};
+    if (error != string_error::none)
+    {
+        return error;
+    }
+    return valid_padding[state] ? string_error::none : string_error::invalid_encoding;
 }
 
 void write_integer(std::string& output, std::uint64_t value, unsigned prefix, unsigned type)

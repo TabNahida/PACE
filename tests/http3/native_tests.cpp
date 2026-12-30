@@ -1,4 +1,5 @@
 #include <pace/runtime/io_context.hpp>
+#include "http/field_compression.hpp"
 #include "http3/frame.hpp"
 #include "http3/native.hpp"
 #include "http3/qpack.hpp"
@@ -7,6 +8,7 @@
 
 #include <array>
 #include <charconv>
+#include <span>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -630,6 +632,75 @@ TEST_CASE("QPACK checks a large indexed field against the decoded section budget
         CHECK(error.code == qpack::error_code::field_limit);
     }
     CHECK(decoder.decode(block, prefix, 8192, 100)[0].value == fields[0].value);
+}
+
+TEST_CASE("Huffman field views reuse bounded scratch and replace earlier overflow bytes")
+{
+    using namespace pace::http::compression;
+    const auto encoded = hex("0001"); // Three zeroes and one padding bit.
+    std::array<char, 4> scratch{};
+    std::string spill = "previous";
+    std::string_view value;
+    REQUIRE(decode_huffman_view(encoded, scratch, spill, value, 3) == string_error::none);
+    CHECK(value == "000");
+    CHECK(value.data() == scratch.data());
+    CHECK(spill == "previous");
+
+    const auto shorter = std::span(scratch).first(3);
+    REQUIRE(decode_huffman_view(encoded, shorter, spill, value, 3) == string_error::none);
+    CHECK(value == "000");
+    CHECK(value.data() == spill.data());
+    for (auto space : {std::span<char>(scratch), shorter})
+    {
+        CHECK(decode_huffman_view(encoded, space, spill, value, 2) == string_error::header_limit);
+        CHECK(value == "00");
+        CHECK(decode_huffman_view("\xff", space, spill, value, 2) == string_error::invalid_encoding);
+    }
+}
+
+TEST_CASE("QPACK keeps Huffman names and values distinct across short and long literals")
+{
+    // Five bits per character give 32/33 encoded name bytes and 64/65 encoded value bytes.
+    const pace::http::header_map fields{
+        {std::string(51, 'a'), std::string(102, 'e')},
+        {std::string(52, 'c'), std::string(103, 'o'), true},
+        {"aaa", "eee"},
+        {std::string(52, 's'), std::string(103, 't')}
+    };
+    qpack codec(0);
+    std::string instructions;
+    const auto encoded = codec.encode(0, fields, instructions, 0);
+    auto block = std::string_view(encoded);
+    const auto prefix = codec.read_prefix(block);
+    std::size_t budget = 0;
+    for (const auto& field : fields)
+    {
+        budget += 32 + field.name.size() + field.value.size();
+    }
+    const auto decoded = codec.decode(block, prefix, budget, fields.size());
+    REQUIRE(decoded.size() == fields.size());
+    for (std::size_t i = 0; i < fields.size(); ++i)
+    {
+        CHECK(decoded[i].name == fields[i].name);
+        CHECK(decoded[i].value == fields[i].value);
+        CHECK(decoded[i].never_index == fields[i].never_index);
+    }
+    const auto reject = [&](std::string_view data, std::size_t limit, qpack::error_code expected)
+    {
+        try
+        {
+            (void)codec.decode(data, prefix, limit, fields.size());
+            FAIL("accepted an invalid QPACK section");
+        }
+        catch (const qpack::error& error)
+        {
+            CHECK(error.code == expected);
+        }
+    };
+    reject(block, budget - 1, qpack::error_code::field_limit);
+    // The Huffman codes for "a" and "0" each need three one bits of padding.
+    reject(hex("29 18 81 07"), 34, qpack::error_code::decompression);
+    reject(hex("29 1f 81 00"), 34, qpack::error_code::decompression);
 }
 
 TEST_CASE("QPACK field visitors borrow literal bytes and reuse Huffman scratch without joining fields")

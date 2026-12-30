@@ -38,6 +38,8 @@ See [upgrading from 1.4](docs/migration/1.4-to-1.5.md) · [简体中文迁移指
   writer can group small replies ready in the same dispatch batch, subject to flow control.
 - Reduce HTTP/2 stream memory by keeping only the incoming message for each endpoint and
   sharing one set of outgoing trailers. Decode Huffman strings in batches in HPACK and QPACK.
+- Decode short Huffman literals directly into separate name and value buffers in QPACK.
+  Larger fields continue to use a reusable string and the same field limits.
 - Keep HTTP/2 streams in opening order and build an index on demand for out-of-order
   lookups. Stream references remain stable as other streams close.
 - Gather consecutive HTTP/2 DATA frames from the same response without charging its storage

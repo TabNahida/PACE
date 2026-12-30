@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <ranges>
+#include <span>
 #include <utility>
 
 namespace pace::http3
@@ -229,10 +230,11 @@ bool read_literal(
 bool read_string(
     std::string_view& input,
     unsigned prefix,
-    std::string& scratch,
+    std::string& spill,
     std::string_view& output,
     std::size_t limit,
-    error_code code
+    error_code code,
+    std::span<char> scratch = {}
 )
 {
     bool coded = false;
@@ -246,11 +248,9 @@ bool read_string(
         output = bytes;
         return true;
     }
-    std::size_t decoded = 0;
-    switch (http::compression::decode_huffman(bytes, &scratch, decoded, limit))
+    switch (http::compression::decode_huffman_view(bytes, scratch, spill, output, limit))
     {
         case http::compression::string_error::none:
-            output = scratch;
             return true;
         case http::compression::string_error::header_limit:
             throw qpack::error(code == error_code::decompression ? error_code::field_limit : code);
@@ -591,6 +591,9 @@ void qpack::decode(
     {
         throw error(code);
     }
+    // Both views remain valid until field() returns.
+    std::array<char, 64> name_scratch{};
+    std::array<char, 128> value_scratch{};
     std::string name_storage;
     std::string value_storage;
     std::uint64_t largest_reference = 0;
@@ -613,8 +616,7 @@ void qpack::decode(
         if (literal)
         {
             never_index = (flags & 0x10) != 0;
-            name_storage.clear();
-            if (!read_string(input, 3, name_storage, name, bytes, code))
+            if (!read_string(input, 3, name_storage, name, bytes, code, name_scratch))
             {
                 throw error(code);
             }
@@ -673,8 +675,7 @@ void qpack::decode(
             }
         }
         bytes -= name.size();
-        value_storage.clear();
-        if (!indexed && !post_indexed && !read_string(input, 7, value_storage, value, bytes, code))
+        if (!indexed && !post_indexed && !read_string(input, 7, value_storage, value, bytes, code, value_scratch))
         {
             throw error(code);
         }
