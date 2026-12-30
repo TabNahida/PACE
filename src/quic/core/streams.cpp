@@ -554,23 +554,67 @@ stream_buffers& frame_buffers()
     return buffers;
 }
 
-buffer stream_payload(std::uint64_t id, std::uint64_t offset, bytes data, bool fin, bytes tail = {})
+buffer stream_payload(std::uint64_t id, std::uint64_t offset, bytes data, bool fin, bytes tail = {}, bytes prefix = {})
 {
     buffer payload;
-    const auto capacity = stream_frame_budget + data.size() + tail.size();
+    const auto size = prefix.size() + data.size() + tail.size();
+    const auto capacity = stream_frame_budget + size;
     auto& buffers = frame_buffers();
     if (capacity <= stream_buffers::largest && buffers.count)
     {
         payload = std::move(buffers.unused[--buffers.count]);
     }
     payload.reserve(capacity);
-    wire::stream_frame::write_header(payload, id, offset, data.size() + tail.size(), fin);
+    wire::stream_frame::write_header(payload, id, offset, size, fin);
+    if (!prefix.empty())
+    {
+        wire::append(payload, prefix);
+    }
     wire::append(payload, data);
     if (!tail.empty())
     {
         wire::append(payload, tail);
     }
     return payload;
+}
+
+void charge_stream(connection_state& connection, stream_buffer& stream, std::size_t size)
+{
+    stream.total += size;
+    stream.unsettled += size;
+    connection.total_sent += size;
+    connection.buffered_send += size;
+}
+
+// Two consecutive frames in the private backlog can be separated by another stream
+// when their ready slots rotate. Finish the last unsent packet before adding more.
+// The caller has already checked flow control and has more than one packet to send.
+bool complete_backlog(connection_state& connection, stream_buffer& stream, std::size_t packet, bytes& head, bytes& tail)
+{
+    auto& last = *stream.backlog->back();
+    if (!last.scheduled || last.done || last.latest_packet || last.fin || !last.bytes
+        || last.offset + last.bytes != stream.total || last.encoded_size() >= packet)
+    {
+        return false;
+    }
+    // Recompute the length width: the old tail might have fit in a single-byte varint.
+    const auto header =
+        1 + wire::varint_width(stream.id) + wire::varint_width(last.offset) + wire::varint_width(packet);
+    if (last.bytes + header >= packet)
+    {
+        return false;
+    }
+    const auto extra = packet - header - last.bytes;
+    const auto first = head.first(std::min(extra, head.size()));
+    const auto second = tail.first(extra - first.size());
+    const auto previous = last.shared_payload ? last.payload_tail() : bytes(last.data).last(last.bytes);
+    last.data = stream_payload(stream.id, last.offset, first, false, second, previous);
+    last.shared_payload.reset();
+    last.bytes += extra;
+    head = head.subspan(first.size());
+    tail = tail.subspan(second.size());
+    charge_stream(connection, stream, extra);
+    return true;
 }
 } // namespace
 
@@ -717,10 +761,7 @@ void connection_state::send_stream(
         }
         schedule();
     }
-    s.total += size;
-    total_sent += size;
-    buffered_send += size;
-    s.unsettled += size;
+    charge_stream(*this, s, size);
     s.finish |= fin;
 }
 
@@ -916,9 +957,11 @@ std::size_t write_stream(
     {
         const auto packet = c.largest_send_mtu() - short_header_budget;
         auto available = packet;
+        auto rest_head = head;
+        auto rest_tail = tail;
         const auto& pending = s.backlog ? *s.backlog : c.space(kind::application).pending;
         // Fit the start of a large write alongside the trailing reliable frames already in the queue.
-        if (head.size() + tail.size() > packet)
+        if (head.size() + tail.size() > packet && (!s.backlog || !complete_backlog(c, s, packet, rest_head, rest_tail)))
         {
             for (const auto& item : std::views::reverse(pending))
             {
@@ -936,12 +979,11 @@ std::size_t write_stream(
             }
         }
         std::shared_ptr<const std::string> pinned;
-        if (backing && tail.size() >= 1024 && (head.empty() || head.size() + tail.size() > available))
+        if (backing && rest_tail.size() >= 1024
+            && (rest_head.empty() || rest_head.size() + rest_tail.size() > available))
         {
             pinned = c.pin_body(*backing);
         }
-        auto rest_head = head;
-        auto rest_tail = tail;
         do
         {
             // Reserve the encoded STREAM fields. Full frames then have equal wire lengths across offset widths.

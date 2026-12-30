@@ -2509,6 +2509,75 @@ TEST_CASE("a lossy QUIC path that delivers every frame eventually keeps its conn
     CHECK(test.client->traffic.packets_lost > 100);
 }
 
+TEST_CASE("QUIC completes an unsent private STREAM tail across bulk writes without consuming another ready slot")
+{
+    for (const auto length : {7U, 1025U})
+    {
+        pair test(14);
+        REQUIRE(test.handshake());
+        test.net.run_for(200ms);
+        auto out = open_stream(test.client);
+        REQUIRE(out);
+        auto& c = *test.client;
+        auto& stream = *out->data;
+        const auto packet = c.largest_send_mtu() - core::short_header_budget;
+        const auto before = c.buffered_send;
+        const auto sent = c.total_sent;
+        buffer expected;
+        const auto start = pattern(900, 8);
+        for (unsigned i = 0; i < core::stream_buffer::ready_limit; ++i)
+        {
+            c.send_stream(out->data, start, false);
+            wire::append(expected, start);
+        }
+        auto previous = std::make_shared<const std::string>(length, 'x');
+        c.send_stream(out->data, {}, false, kind::application, pace::as_bytes(*previous), c.pin_body(previous));
+        wire::append(expected, pace::as_bytes(*previous));
+        previous.reset();
+        REQUIRE(stream.backlog);
+        REQUIRE(stream.backlog->size() == 1);
+        const auto offset = expected.size() - length;
+        const auto head = pattern(17, 31);
+        auto body = std::make_shared<const std::string>(8192, 'y');
+        REQUIRE(core::write_stream(*out, head, pace::as_bytes(*body), true, &body) == head.size() + body->size());
+        wire::append(expected, head);
+        wire::append(expected, pace::as_bytes(*body));
+        body.reset();
+        REQUIRE(stream.backlog);
+        REQUIRE_FALSE(stream.backlog->empty());
+        const auto& joined = *stream.backlog->front();
+        CHECK(joined.offset == offset);
+        CHECK_FALSE(joined.fin);
+        CHECK(joined.encoded_size() == packet);
+        CHECK(stream.ready_frames == core::stream_buffer::ready_limit);
+        CHECK(stream.total == expected.size());
+        CHECK(stream.unsettled == expected.size());
+        CHECK(c.buffered_send == before + expected.size());
+        CHECK(c.total_sent == sent + expected.size());
+
+        std::shared_ptr<core::stream_state> incoming;
+        buffer received;
+        bool complete = false;
+        REQUIRE(test.net.run_until(
+            [&]
+            {
+                if (!incoming)
+                {
+                    incoming = accept_stream(test.server);
+                }
+                if (incoming && !complete)
+                {
+                    complete = read_all(*incoming, received);
+                }
+                return complete && stream.fin_acked && stream.unsettled == 0;
+            },
+            5s
+        ));
+        CHECK(received == expected);
+        CHECK(c.buffered_send == before);
+    }
+}
+
 TEST_CASE("QUIC retains immutable stream slices through loss and releases them on ACK")
 {
     pair test(14);
