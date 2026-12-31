@@ -1984,6 +1984,57 @@ TEST_CASE("worker activity sees a recovered peer before its first response of th
     }
 }
 
+TEST_CASE("worker activity limits offers by the sustained gap when several senders share a target")
+{
+    for (const unsigned quiet : {248U, 232U, 128U})
+    {
+        g::worker_activity workers(3);
+        std::array<std::array<g::worker_activity::sample, 256>, 3> peers{};
+        const auto start = std::chrono::steady_clock::time_point{} + 2s;
+        for (unsigned period = 0; period != 7; ++period)
+        {
+            const auto now = start + 125ms * period;
+            // Worker 1 reports a brief dip in period 1 and a sustained gap from period 3.
+            for (const auto id : {1U, 0U, 2U})
+            {
+                const auto count = id == 1 && (period == 1 || period >= 3) ? quiet : 256U;
+                unsigned moves = 0;
+                for (unsigned i = 0; i < count; ++i)
+                {
+                    auto& sample = peers[id][i];
+                    const auto target = workers.choose(id, sample, now);
+                    if (target != id)
+                    {
+                        CHECK(target == 1);
+                        ++moves;
+                    }
+                    CHECK(workers.choose(id, sample, now) == id);
+                }
+                // Each sender sees the same report until the next sampling period.
+                const auto limit = quiet == 232 ? 2U : 32U;
+                CHECK(moves == (quiet != 248 && period >= 5 && id != 1 ? limit : 0U));
+            }
+        }
+    }
+}
+
+TEST_CASE("worker activity still moves a connection to an idle peer in a large worker pool")
+{
+    g::worker_activity workers(64);
+    std::array<g::worker_activity::sample, 48> peers{};
+    const auto start = std::chrono::steady_clock::time_point{} + 2s;
+    for (unsigned period = 0; period != 3; ++period)
+    {
+        const auto now = start + 125ms * period;
+        unsigned moves = 0;
+        for (auto& sample : peers)
+        {
+            moves += workers.choose(0, sample, now) != 0;
+        }
+        CHECK(moves == (period == 2 ? 1U : 0U));
+    }
+}
+
 #ifndef _WIN32
 TEST_CASE("idle HTTP handoff preserves queue time and falls back to a usable socket on saturation")
 {

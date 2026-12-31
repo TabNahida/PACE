@@ -126,6 +126,7 @@ public:
             const auto peak = std::max(home.previous, last);
             home.previous = last;
             home.current = 0;
+            home.corrections = 0;
             home.period = period;
             home.publish(peak);
         }
@@ -170,6 +171,21 @@ public:
         {
             return local;
         }
+        // Several senders can see the same quiet worker until the next
+        // report. Bound offers per period by the sustained gap. Spread
+        // smaller corrections over more periods to avoid reversing them.
+        // Keep the original one-in-four cadence for groups of 32 or fewer.
+        if (home.floor > 32)
+        {
+            const auto gap = home.floor - least;
+            const auto divisor =
+                gap > home.floor / 4 ? std::clamp<std::size_t>(load_.size(), 4, gap) : 4 * load_.size();
+            if (home.corrections >= gap / divisor)
+            {
+                return local;
+            }
+            ++home.corrections;
+        }
         home.cursor = target + 1;
         return target;
     }
@@ -177,13 +193,16 @@ public:
 private:
     static bool behind(std::uint32_t busy, std::uint32_t quiet) noexcept
     {
-        return quiet < busy && busy - quiet > std::max(2u, busy / 4);
+        // Keep the existing noise floor for small groups. With many
+        // long-lived connections even a smaller share can persist.
+        const auto threshold = std::min(std::max(2u, busy / 4), std::max(8u, busy / 16));
+        return quiet < busy && busy - quiet > threshold;
     }
 
     struct alignas(128) worker
     {
         std::atomic<std::uint64_t> report{0};
-        std::uint32_t period = 0, current = 0, previous = 0, floor = 0, published = 0;
+        std::uint32_t period = 0, current = 0, previous = 0, floor = 0, published = 0, corrections = 0;
         std::size_t cursor = 0;
 
         void publish(std::uint32_t count) noexcept
