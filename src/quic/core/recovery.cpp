@@ -1707,6 +1707,7 @@ void connection_state::flush()
             // Send the first congestion window as one flight so a fragmented ClientHello and its
             // 0-RTT stream data can leave before the peer returns its handshake.
             const bool paced = connected || sent_bytes >= 10 * base_mtu;
+            bool single_stream = false;
             if (tx_level == kind::application && has_validated_extra())
             {
                 const auto budget = std::max(base_mtu, content->encoded_size() + short_header_budget);
@@ -1780,8 +1781,14 @@ void connection_state::flush()
                 }
                 // The writer sends this burst after flush. Use the eligibility timestamp for
                 // pacing, so the time spent building earlier packets cannot shrink its credit.
+                // The ready queue owns a single STREAM until pop_pending, including on
+                // failure. Transfer our reference directly to recovery. Bundles and
+                // datagrams still need their local owner for post-send bookkeeping.
+                single_stream = count == 1 && !content->datagram && (content->bytes || content->fin);
+                auto packet = single_stream ? std::exchange(content, {}) : content;
+                const auto payload = bytes{packet->data};
                 if (!send_packet<
-                        tracing>(tx_level, content->data, content, nullptr, {}, packet_probe::none, pacing_time))
+                        tracing>(tx_level, payload, std::move(packet), nullptr, {}, packet_probe::none, pacing_time))
                 {
                     break;
                 }
@@ -1790,14 +1797,17 @@ void connection_state::flush()
                 {
                     s.pop_pending();
                 }
-                content->queued = false;
+                if (count > 1)
+                {
+                    content->queued = false;
+                }
             }
             s.pop_pending();
             // A full last STREAM packet may leave no room for the ACK. A peer
             // waiting for both directions to finish then sits idle for the
             // entire delayed ACK interval. Use the ordinary ACK writer here.
             if (s.ack_at != never && s.ack_at > now && s.eliciting && s.pending.empty() && tx_level == kind::application
-                && !ack_rate.received_sequence && !multipath() && content->carries_stream_data())
+                && !ack_rate.received_sequence && !multipath() && (single_stream || content->carries_stream_data()))
             {
                 s.ack_at = now;
             }
@@ -1807,7 +1817,7 @@ void connection_state::flush()
             {
                 send_due_ack();
             }
-            if (content->datagram)
+            if (!single_stream && content->datagram)
             {
                 release_datagram(*content);
                 buffer{}.swap(content->data); // ACK and loss accounting only need packet metadata.

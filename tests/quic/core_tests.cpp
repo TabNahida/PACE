@@ -2604,6 +2604,42 @@ TEST_CASE("an empty FIN completes a queued shared QUIC slice without a separate 
     CHECK(actual == wire::encode(wire::stream_frame{out->data->id, 0, pace::as_bytes(*body), true}));
 }
 
+TEST_CASE("QUIC retries the same single STREAM after the port runs out of room")
+{
+    pair test;
+    REQUIRE(test.handshake());
+    test.net.run_for(200ms);
+    auto out = open_stream(test.client);
+    REQUIRE(out);
+    auto& sender = *test.client;
+    auto& port = *sender.primary_port();
+    auto& space = sender.space(kind::application);
+    REQUIRE(space.pending.empty());
+    REQUIRE(port.packets.empty());
+    auto data = pattern(1100, 27);
+    REQUIRE(core::write_stream(*out, data, {}, true) == data.size());
+    REQUIRE(space.pending.size() == 1);
+    const auto* queued = space.pending.front().get();
+    port.jumbo_slots = core::local_port::limit;
+    sender.flush<false>();
+    REQUIRE(space.pending.size() == 1);
+    REQUIRE(space.pending.front().get() == queued);
+    CHECK(space.pending.front().use_count() == 1);
+    CHECK(queued->queued);
+    CHECK_FALSE(queued->latest_packet);
+    port.jumbo_slots = 0;
+    port.available();
+    sender.flush<false>();
+    CHECK(space.pending.empty());
+    REQUIRE_FALSE(space.sent.empty());
+    const auto& sent = space.sent.rbegin()->second.content;
+    REQUIRE(sent.get() == queued);
+    CHECK_FALSE(sent->queued);
+    CHECK(sent->fin);
+    CHECK(sent->bytes == data.size());
+    CHECK(sent->latest_packet == space.sent.rbegin()->first);
+}
+
 TEST_CASE("QUIC retains immutable stream slices through loss and releases them on ACK")
 {
     pair test(14);
