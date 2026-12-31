@@ -4844,6 +4844,27 @@ TEST_CASE("HTTP/1 sends 100 Continue before it reads the body of a request that 
     );
 }
 
+TEST_CASE("HTTP/1 cached Date follows wall time in both directions without changing queued replies")
+{
+    using pace::http::date_field;
+    const std::string prefix = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n";
+    const auto before = prefix + "Date: Mon, 28 Feb 2000 23:59:59 GMT\r\n\r\n";
+    const auto after = prefix + "Date: Tue, 29 Feb 2000 00:00:00 GMT\r\n\r\n";
+    auto head = prefix;
+    auto second = date_field::append(head, 951782399);
+    head += "\r\n";
+    CHECK(head == before);
+    std::string batch;
+    batch.append(date_field::refresh_http1(head, second, 951782399)).append("ab");
+    batch.append(date_field::refresh_http1(head, second, 951782400)).append("cd");
+    CHECK(second == 951782400);
+    CHECK(head == after);
+    batch.append(date_field::refresh_http1(head, second, 951782399)).append("ef");
+    CHECK(second == 951782399);
+    CHECK(head == before);
+    CHECK(batch == before + "ab" + after + "cd" + before + "ef");
+}
+
 TEST_CASE("HTTP/1 responses carry one Content-Type and a Date")
 {
     char stamp[29];

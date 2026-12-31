@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <ctime>
+#include <string>
 #include <string_view>
 
 namespace pace::http
@@ -17,6 +18,32 @@ public:
     {
         auto& cache = current();
         return {cache.text_.data(), cache.text_.size()};
+    }
+
+    // Record the exact second of the line appended to an HTTP/1 head.
+    static std::time_t append(std::string& head, std::time_t now = std::time(nullptr))
+    {
+        const auto& cache = current(now);
+        head.append(cache.text_.data(), cache.text_.size());
+        return now;
+    }
+
+    // A cached HTTP/1 head ends in our Date line and a blank line. Replace
+    // only the fixed-width value, including when the wall clock goes back.
+    static std::string_view refresh_http1(
+        std::string& head,
+        std::time_t& second,
+        std::time_t now = std::time(nullptr)
+    ) noexcept
+    {
+        constexpr auto suffix = length + 4; // IMF-fixdate and two CRLFs
+        if (now != second && head.size() >= prefix + suffix)
+        {
+            const auto& cache = current(now);
+            std::char_traits<char>::copy(head.data() + (head.size() - suffix), cache.text_.data() + prefix, length);
+            second = now;
+        }
+        return head;
     }
 
     /// The field value alone, an IMF-fixdate. Valid until the thread's next call.
@@ -84,10 +111,9 @@ public:
 private:
     static constexpr std::size_t prefix = 6, length = 29;
 
-    static date_field& current() noexcept
+    static date_field& current(std::time_t now = std::time(nullptr)) noexcept
     {
         thread_local date_field cache;
-        const auto now = std::time(nullptr);
         if (now != cache.second_)
         {
             cache.second_ = now;
