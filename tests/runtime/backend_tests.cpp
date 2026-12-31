@@ -581,7 +581,7 @@ TEST_CASE("closing TCP before a queued send resumes reports cancellation")
             co_await with_task_group(
                 [&](task_group& group) -> task<void>
                 {
-                    group.spawn(write());
+                    (void)group.spawn(write());
                     const auto readable = [&]() -> task<void> { co_await io.wait_readable(reader.native_handle()); };
                     // Readiness continuations run ahead of socket completions from the same poll.
                     co_await with_deadline(deadline::after(2s), readable());
@@ -674,6 +674,47 @@ TEST_CASE(
     );
 }
 #endif
+
+TEST_CASE("io_uring matches full operation IDs across out-of-order completion and page reuse")
+{
+    using namespace pace;
+    io_context io;
+    uring_operations pending;
+    const auto make = [&](std::uint64_t id)
+    { return socket_io{.context = io, .fd = invalid_socket, .opcode = socket_opcode::receive, .native_id = id}; };
+    constexpr auto base = (std::uint64_t{1} << 63) + 17;
+    constexpr auto batch = uring_operations::batch_size;
+    auto first = make(base);
+    auto neighbor = make(base + 1);
+    auto second = make(base + batch);
+    auto peer = make(base + batch + 1);
+    // A much later ID shares the low bits of the second operation.
+    auto late = make(second.native_id + (std::uint64_t{1} << 32));
+    for (auto* item : {&first, &neighbor, &second, &peer, &late})
+    {
+        pending.insert(*item);
+    }
+    pending.erase(second);
+    CHECK_FALSE(pending.find(second.native_id));
+    CHECK(pending.find(peer.native_id) == &peer);
+    CHECK(pending.find(late.native_id) == &late);
+    pending.erase(peer);
+
+    auto replacement = make(base + std::uint64_t{2} * batch);
+    pending.insert(replacement);
+    pending.erase(first);
+    CHECK_FALSE(pending.find(first.native_id));
+    CHECK_FALSE(pending.find(peer.native_id));
+    CHECK(pending.find(replacement.native_id) == &replacement);
+    CHECK(pending.find(late.native_id) == &late);
+    pending.erase(late);
+    CHECK_FALSE(pending.find(late.native_id));
+    CHECK(pending.find(replacement.native_id) == &replacement);
+    pending.erase(replacement);
+    pending.erase(neighbor);
+    CHECK_FALSE(pending.find(replacement.native_id));
+    CHECK_FALSE(pending.find(neighbor.native_id));
+}
 
 TEST_CASE("io_uring operation identities survive collisions and slot reuse")
 {
