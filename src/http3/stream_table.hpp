@@ -16,10 +16,14 @@
 
 namespace pace::http3
 {
+struct no_stream_hint
+{
+};
+
 // QUIC assigns stream IDs four apart within a type. Most requests open in
 // order and retire in small batches. Keep the rows stable for the scheduler
 // and deferred close queue, and move only the compact index on an erase.
-template <class State>
+template <class State, class Hint = no_stream_hint>
 class stream_table
 {
     using stream_id = std::int64_t;
@@ -93,6 +97,31 @@ public:
         }
         const auto i = position(id);
         return i == slots_.size() ? end() : slots_[i].row;
+    }
+
+    // Skip runs of inactive rows in the compact index without visiting the
+    // list nodes. An erase can shift the current offset and a burst can move
+    // the table to a tree. Always fall back to the stable row in those cases.
+    template <class Predicate>
+    iterator skip_while(iterator first, std::size_t& offset, Predicate skip)
+    {
+        if (offset >= slots_.size() || slots_[offset].row != first)
+        {
+            return first;
+        }
+        while (offset < slots_.size() && skip(slots_[offset].hint))
+        {
+            ++offset;
+        }
+        return offset == slots_.size() ? end() : slots_[offset].row;
+    }
+
+    void set_hint(iterator row, std::size_t offset, Hint hint)
+    {
+        if (offset < slots_.size() && slots_[offset].row == row)
+        {
+            slots_[offset].hint = hint;
+        }
     }
 
     State& at(stream_id id)
@@ -195,8 +224,9 @@ private:
 
     struct slot
     {
-        stream_id id;
+        stream_id id{};
         iterator row;
+        [[no_unique_address]] Hint hint{};
     };
 
     using index = std::map<stream_id, iterator>;

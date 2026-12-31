@@ -4,6 +4,8 @@
 
 namespace pace::quic::detail
 {
+struct stream_buffer;
+
 // Internal transport operations for multiplexed application protocols.
 struct driver
 {
@@ -91,6 +93,23 @@ struct driver
     // inspect_signals leaves readable false even when data is buffered.
     static input_status inspect_signals(const stream&) noexcept;
     static input_status inspect_input(const stream&);
+
+    // A non-owning view of the end signals, valid only while the stream stays
+    // attached. A missing view must always fall back to inspecting the stream.
+    struct signal_watch
+    {
+        const stream_buffer* data = nullptr;
+
+        bool quiet() const noexcept
+        {
+            return data && quiet(*data);
+        }
+
+    private:
+        static bool quiet(const stream_buffer&) noexcept;
+    };
+
+    static signal_watch watch_signals(const stream&) noexcept;
 
     static bool try_read_chunk(stream&, std::span<std::byte> scratch, stream_input&);
 

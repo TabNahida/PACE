@@ -174,12 +174,17 @@ TEST_CASE("HTTP/3 observes STOP, RESET and FIN acknowledgements without probing 
             auto peer = co_await listener.accept();
             auto request = co_await caller.open_stream();
             co_await request.write_all(pace::as_bytes("x"));
+            CHECK_FALSE(driver::signal_watch{}.quiet());
+            const auto request_end = driver::watch_signals(request);
+            CHECK(request_end.quiet());
             request.finish_write();
             auto response = co_await peer.accept_stream();
             std::array<std::byte, 1> scratch{};
             CHECK(co_await response.read_some(scratch) == 1);
             CHECK(co_await response.read_some(scratch) == 0);
             CHECK(driver::inspect_input(response).readable);
+            const auto response_end = driver::watch_signals(response);
+            CHECK(response_end.quiet());
             const auto quiet = driver::inspect_signals(response);
             CHECK_FALSE(quiet.readable);
             CHECK_FALSE(quiet.reset_or_stop);
@@ -188,6 +193,7 @@ TEST_CASE("HTTP/3 observes STOP, RESET and FIN acknowledgements without probing 
                 co_await driver::wait_events(request);
             }
             CHECK(driver::inspect_signals(request).write_fin_acked);
+            CHECK_FALSE(request_end.quiet());
 
             // Even after the request FIN, the caller can cancel the response with code zero.
             request.stop_sending(0);
@@ -196,6 +202,7 @@ TEST_CASE("HTTP/3 observes STOP, RESET and FIN acknowledgements without probing 
                 co_await driver::wait_events(response);
             }
             CHECK(driver::inspect_signals(response).reset_or_stop);
+            CHECK_FALSE(response_end.quiet());
             CHECK(driver::peer_stop(response) == 0U);
 
             // A receive-only stream can observe RESET_STREAM without STOP_SENDING.
@@ -204,12 +211,15 @@ TEST_CASE("HTTP/3 observes STOP, RESET and FIN acknowledgements without probing 
             auto receive = co_await peer.accept_stream();
             CHECK_FALSE(driver::inspect_signals(receive).readable);
             CHECK(driver::inspect_input(receive).readable);
+            const auto receive_end = driver::watch_signals(receive);
+            CHECK(receive_end.quiet());
             send.reset(request_cancelled);
             while (!driver::peer_reset(receive))
             {
                 co_await driver::wait_events(receive);
             }
             CHECK(driver::inspect_signals(receive).reset_or_stop);
+            CHECK_FALSE(receive_end.quiet());
             CHECK(driver::peer_reset(receive) == request_cancelled);
             CHECK_FALSE(driver::peer_stop(receive));
         }
@@ -529,6 +539,46 @@ TEST_CASE("HTTP/3 stream lookup preserves live references, order and sparse IDs 
     streams.erase(high);
     CHECK(view.empty());
     CHECK(view.find(high) == view.end());
+}
+
+TEST_CASE("HTTP/3 stream scan preserves order across erases, late arrivals and tree fallback")
+{
+    using table = pace::http3::stream_table<unsigned, bool>;
+    pace::http3::stream_nodes nodes(8);
+    table streams{nodes};
+    for (stream_id id : {0, 4, 12, 16})
+    {
+        streams.try_emplace(id);
+    }
+    auto quiet = [](bool flag) { return flag; };
+    streams.set_hint(streams.find(0), 0, true);
+    streams.set_hint(streams.find(4), 1, true);
+    streams.set_hint(streams.find(16), 3, true);
+    streams.try_emplace(8);
+    std::size_t offset = 0;
+    auto it = streams.skip_while(streams.begin(), offset, quiet);
+    REQUIRE(it == streams.find(8));
+    CHECK(offset == 2);
+    auto next = std::next(it);
+    streams.erase(it);
+    // The next row shifted left. A stale cursor may neither skip nor mark its sibling.
+    streams.set_hint(next, ++offset, false);
+    CHECK(streams.skip_while(next, offset, quiet) == next);
+    offset = 0;
+    CHECK(streams.skip_while(streams.begin(), offset, quiet) == next);
+    ++offset;
+    CHECK(streams.skip_while(std::next(next), offset, quiet) == streams.end());
+    for (stream_id id = 20; id < 900; id += 4)
+    {
+        streams.try_emplace(id);
+    }
+    offset = 0;
+    CHECK(streams.skip_while(streams.begin(), offset, quiet) == streams.begin());
+    for (stream_id id = 20; id < 900; id += 4)
+    {
+        streams.erase(id);
+    }
+    CHECK(streams.skip_while(streams.begin(), offset, quiet) == streams.begin());
 }
 
 TEST_CASE("HTTP/3 stream lookup rolls back a failed open without moving other streams")

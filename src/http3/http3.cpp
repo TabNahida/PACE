@@ -246,7 +246,7 @@ struct session
     http::http_dispatch* dispatch = nullptr;
     stream_nodes request_nodes, transport_nodes;
     stream_table<stream_state> streams{request_nodes};
-    using transport_map = stream_table<transport_state>;
+    using transport_map = stream_table<transport_state, quic::detail::driver::signal_watch>;
     transport_map transports{transport_nodes};
     std::vector<transport_map::iterator> retiring;
     std::deque<int64_t> ready;
@@ -1821,8 +1821,19 @@ struct session
         // A partial QUIC read initializes the scratch prefix before the frame decoder uses it.
         // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init)
         std::array<char, 16384> bytes;
-        for (auto it = transports.begin(); it != transports.end();)
+        std::size_t offset = 0;
+        for (auto it = transports.begin(); it != transports.end(); ++offset)
         {
+            // A completed input can only have peer end signals or a FIN ACK.
+            // During drain even a silent stream may need to be rejected.
+            if (it->second.read_fin && !draining && !limit_reached)
+            {
+                it = transports.skip_while(it, offset, [](const auto& watch) { return watch.quiet(); });
+                if (it == transports.end())
+                {
+                    break;
+                }
+            }
             const auto current = it++;
             auto& [id, transport] = *current;
             const auto input_state = inspect_transport(current, transport.readable && !transport.read_fin);
@@ -1940,6 +1951,7 @@ struct session
                 if (chunk.fin)
                 {
                     transport.read_fin = true;
+                    transports.set_hint(current, offset, quic::detail::driver::watch_signals(transport.stream));
                     consider_retirement(current);
                 }
                 // A RESET_STREAM_AT reaches the stream once its Reliable Size has been read: the next pass handles the
