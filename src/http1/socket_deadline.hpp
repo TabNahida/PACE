@@ -91,6 +91,50 @@ public:
         return operation<T>(*this, task_access::bind(std::move(work), {}).release());
     }
 
+    // A native operation in the connection frame already has this socket's
+    // cancellation registration. Pass an untyped continuation so it does not
+    // subscribe a second time to the enclosing task's token.
+    template <class Native>
+    class posted
+    {
+    public:
+        posted(socket_deadline& scope, tcp::stream& socket, Native& work)
+            : scope_(scope)
+            , work_(work)
+        {
+            scope_.watch(socket, {});
+        }
+
+        posted(const posted&) = delete;
+        posted& operator=(const posted&) = delete;
+
+        ~posted()
+        {
+            scope_.active_ = nullptr;
+        }
+
+        bool await_ready() const noexcept
+        {
+            return work_.await_ready();
+        }
+
+        bool await_suspend(std::coroutine_handle<> waiting)
+        {
+            return work_.await_suspend(waiting);
+        }
+
+        auto await_resume()
+        {
+            const auto result = work_.await_resume();
+            scope_.check();
+            return result;
+        }
+
+    private:
+        socket_deadline& scope_;
+        Native& work_;
+    };
+
     // A relay alternates sockets inside one operation. Check the preceding phase before replacing its deadline.
     void watch(tcp::stream& socket, deadline expires)
     {

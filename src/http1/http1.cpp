@@ -598,6 +598,24 @@ struct request_window
         }
     }
 
+    static void save_fragment(std::string& pending, std::string_view input)
+    {
+        if (input.size() > pending.capacity() && assembly.capacity() >= input.size())
+        {
+            pending.swap(assembly);
+        }
+        pending.assign(input);
+    }
+
+    static std::size_t received_size(const socket_io_result& result)
+    {
+        if (result.error)
+        {
+            throw std::system_error(result.error.code(), "TCP read_some");
+        }
+        return static_cast<std::size_t>(result.value);
+    }
+
     std::span<std::byte> receive_buffer(std::size_t pending, std::size_t wanted)
     {
         const auto size = std::min(pending < preferred ? preferred : head_window, wanted);
@@ -703,12 +721,12 @@ task<std::optional<received_head>> read_head(
         {
             if constexpr (std::is_same_v<Window, request_window>)
             {
-                if (input.size() > pending.capacity() && request_window::assembly.capacity() >= input.size())
-                {
-                    pending.swap(request_window::assembly);
-                }
+                request_window::save_fragment(pending, input);
             }
-            pending.assign(input);
+            else
+            {
+                pending.assign(input);
+            }
         }
         search = pending.size() > 3 ? pending.size() - 3 : 0;
         const auto wanted = std::min(pending.empty() ? initial_window : head_window, max_header_bytes - pending.size());
@@ -725,11 +743,7 @@ task<std::optional<received_head>> read_head(
                 }
                 else
                 {
-                    if (result.error)
-                    {
-                        throw std::system_error(result.error.code(), "TCP read_some");
-                    }
-                    count = static_cast<std::size_t>(result.value);
+                    count = request_window::received_size(result);
                 }
             }
             else
@@ -4671,16 +4685,16 @@ struct server_session
     }
 };
 
-template <class Transport, class Handler>
-task<void> process_connection(
+template <bool direct, class Transport, class Handler>
+task<void> run_session(
     Transport& stream,
     const Handler& handle,
     const server_options& options,
-    std::string pending = {},
-    pace::deadline first_head = {},
-    drain_signal* drain = nullptr,
-    gateway::keep_alive_transfer* transfer = nullptr,
-    std::chrono::steady_clock::time_point started = {}
+    std::string pending,
+    pace::deadline first_head,
+    drain_signal* drain,
+    gateway::keep_alive_transfer* transfer,
+    std::chrono::steady_clock::time_point started
 )
 {
     const auto& bounds = options.bounds;
@@ -4775,6 +4789,48 @@ task<void> process_connection(
                     received = received_head{pending, end + 4, true};
                 }
             }
+            // A single posted receive often contains the whole head. Keep
+            // that wait in this frame. A separate first-head deadline and
+            // fragmented reads still go through read_request_head.
+            if constexpr (direct)
+            {
+                if (pending.empty() && bounds.max_header_bytes
+                    && head_deadline.time() == pace::deadline::clock::time_point::max())
+                {
+                    request_window::release_empty(pending);
+                    const auto buffer = session.window.receive_buffer(0, bounds.max_header_bytes);
+                    socket_io_result result;
+                    {
+                        auto read = tcp::read_hint::post(stream, buffer);
+                        result = co_await socket_deadline::posted(*session.socket_wait, stream, read);
+                    }
+                    // Release the read guard before falling back to readiness.
+                    std::size_t size;
+                    if (result.supported)
+                    {
+                        size = request_window::received_size(result);
+                    }
+                    else
+                    {
+                        size = co_await session.socket_wait->run(stream, tcp::read_hint::retry(stream, buffer));
+                    }
+                    if (!size)
+                    {
+                        co_return;
+                    }
+                    const auto bytes = as_string_view(buffer.first(size));
+                    const auto end = bytes.find("\r\n\r\n");
+                    if (end != std::string_view::npos)
+                    {
+                        head_request = bytes.starts_with("HEAD ");
+                        received = received_head{bytes, end + 4, false};
+                    }
+                    else
+                    {
+                        request_window::save_fragment(pending, bytes);
+                    }
+                }
+            }
             if (!received)
             {
                 auto reading = read_request_head(stream, pending, session.window, bounds, head_request, head_deadline);
@@ -4827,6 +4883,31 @@ task<void> process_connection(
             co_return;
         }
     }
+}
+
+template <class Transport, class Handler>
+task<void> process_connection(
+    Transport& stream,
+    const Handler& handle,
+    const server_options& options,
+    std::string pending = {},
+    pace::deadline first_head = {},
+    drain_signal* drain = nullptr,
+    gateway::keep_alive_transfer* transfer = nullptr,
+    std::chrono::steady_clock::time_point started = {}
+)
+{
+#if defined(__linux__)
+    // Keep the native receive state out of idle readiness connections.
+    if constexpr (std::is_same_v<Transport, tcp::stream>)
+    {
+        if (tcp::read_hint::completion(stream))
+        {
+            return run_session<true>(stream, handle, options, std::move(pending), first_head, drain, transfer, started);
+        }
+    }
+#endif
+    return run_session<false>(stream, handle, options, std::move(pending), first_head, drain, transfer, started);
 }
 
 template <class Transport>

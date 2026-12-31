@@ -3553,6 +3553,177 @@ std::size_t occurrences(std::string_view text, std::string_view part)
 }
 } // namespace
 
+TEST_CASE("HTTP/1 receives isolated keep-alive heads and resumes a fragmented upload with read-ahead")
+{
+    run_test(
+        [](pace::io_context&) -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            auto client = co_await pace::tcp::connect(listener.local_endpoint());
+            auto server = co_await listener.accept();
+            std::vector<request> calls;
+            const auto handle = pace::http::handler(
+                [&](const request& req)
+                {
+                    calls.push_back(req);
+                    return pace::http::text(req.target + "=" + req.body);
+                }
+            );
+            pace::http1::server_options options;
+            options.bounds.max_header_bytes = 1024;
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(5s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(pace::http1::serve_connection(std::move(server), handle, options));
+                    // Wait for each reply so the next head cannot already be in read-ahead.
+                    std::string wire;
+                    co_await client.write_all(pace::as_bytes("GET /first HTTP/1.1\r\nHost: test\r\n\r\n"));
+                    co_await read_until(client, wire, "\r\n\r\n/first=");
+                    wire.clear();
+                    co_await client.write_all(pace::as_bytes("HEAD /next HTTP/1.1\r\nHost: test\r\n\r\n"));
+                    co_await read_until(client, wire, "\r\n\r\n");
+                    require(
+                        wire.find("Content-Length: 6\r\n") != std::string::npos && wire.ends_with("\r\n\r\n"),
+                        "HEAD"
+                    );
+                    wire.clear();
+                    co_await client.write_all(
+                        pace::as_bytes("POST /fixed HTTP/1.1\r\nHost: a\r\nContent-Length: 3\r\n\r\nabc")
+                    );
+                    co_await read_until(client, wire, "\r\n\r\n/fixed=abc");
+                    require(wire.starts_with("HTTP/1.1 200"), "surplus bytes after HEAD");
+                    const std::string prefix =
+                        "POST /chunk HTTP/1.1\r\nHost: b\r\nTransfer-Encoding: chunked\r\nX-Pad: ";
+                    const std::string head = prefix + std::string(1024 - prefix.size() - 4, 'x') + "\r\n\r\n";
+                    const auto rest =
+                        head
+                        + "2\r\nde\r\n1\r\nf\r\n0\r\n\r\nGET /last HTTP/1.1\r\nHost: c\r\nConnection: close\r\n\r\n";
+                    co_await client.write_all(pace::as_bytes(rest));
+                    wire = co_await read_to_end(client);
+                    require(
+                        wire.find("\r\n\r\n/chunk=defHTTP/1.1 200") != std::string::npos,
+                        "wrong body or read-ahead"
+                    );
+                    require(wire.ends_with("\r\n\r\n/last="), "missing final request");
+                }
+            );
+            require(calls.size() == 5 && calls[1].method == "HEAD", "wrong request count or method");
+            require(calls[2].header("Host") == "a" && calls[2].body == "abc", "changed saved request");
+            require(calls[3].chunked && calls[3].header("Host") == "b", "fragmented head");
+        }
+    );
+}
+
+TEST_CASE("HTTP/1 suppresses the body of a fragmented HEAD at the header limit and on rejection")
+{
+    run_test(
+        [](pace::io_context&) -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            auto client = co_await pace::tcp::connect(listener.local_endpoint());
+            auto server = co_await listener.accept();
+            const auto handle = pace::http::make_handler([] { return pace::http::text("ready"); });
+            pace::http1::server_options options;
+            options.bounds.max_header_bytes = 1024;
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(5s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(pace::http1::serve_connection(std::move(server), handle, options));
+                    std::string wire;
+                    co_await client.write_all(pace::as_bytes("GET / HTTP/1.1\r\nHost: test\r\n\r\n"));
+                    co_await read_until(client, wire, "\r\n\r\nready");
+                    // The compact posted receive after this short GET cannot hold the entire next head.
+                    std::string head = "HEAD / HTTP/1.1\r\nHost: test\r\nX-Pad: ";
+                    head.resize(options.bounds.max_header_bytes - 4, 'x');
+                    head += "\r\n\r\n";
+                    wire.clear();
+                    co_await client.write_all(pace::as_bytes(head));
+                    co_await read_until(client, wire, "\r\n\r\n");
+                    require(
+                        wire.starts_with("HTTP/1.1 200") && wire.find("Content-Length: 5\r\n") != std::string::npos,
+                        "HEAD at limit"
+                    );
+                    require(wire.ends_with("\r\n\r\n"), "body sent for HEAD");
+                    head.replace(head.size() - 4, 4, "xxxx");
+                    co_await client.write_all(pace::as_bytes(head));
+                    wire = co_await read_to_end(client);
+                    require(
+                        wire.starts_with("HTTP/1.1 431") && wire.ends_with("\r\n\r\n"),
+                        "body or wrong status for rejected HEAD"
+                    );
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("HTTP/1 keeps the next receive cancellable and distinguishes idle from partial head timeout")
+{
+    run_test(
+        [](pace::io_context&) -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            enum class ending
+            {
+                idle,
+                partial,
+                partial_request,
+                cancelled
+            };
+            for (const auto finish : {ending::idle, ending::partial, ending::partial_request, ending::cancelled})
+            {
+                auto client = co_await pace::tcp::connect(listener.local_endpoint());
+                auto socket = co_await listener.accept();
+                pace::cancellation_source stop;
+                const auto handle = pace::http::make_handler([] { return pace::http::text("ready"); });
+                const pace::http1::server_options options{
+                    .header_timeout = finish == ending::idle || finish == ending::partial ? 100ms : 2s,
+                    .request_timeout = finish == ending::partial_request ? 100ms : 3s
+                };
+                co_await pace::with_task_group(
+                    {.deadline = pace::deadline::after(5s)},
+                    [&](pace::task_group& group) -> pace::task<void>
+                    {
+                        auto server = group.spawn(
+                            [&]() -> pace::task<std::error_code>
+                            {
+                                auto work = pace::http1::serve_connection(std::move(socket), handle, options);
+                                try
+                                {
+                                    co_await pace::task_access::bind(std::move(work), stop.token());
+                                }
+                                catch (const std::system_error& error)
+                                {
+                                    co_return error.code();
+                                }
+                                co_return std::error_code{};
+                            }
+                        );
+                        co_await client.write_all(pace::as_bytes("GET / HTTP/1.1\r\nHost: test\r\n\r\n"));
+                        std::string wire;
+                        co_await read_until(client, wire, "\r\n\r\nready");
+                        std::error_code expected;
+                        if (finish == ending::partial || finish == ending::partial_request)
+                        {
+                            co_await client.write_all(pace::as_bytes("GET /next HTTP/1.1\r\nHost: test\r\n\r"));
+                            expected = std::make_error_code(std::errc::timed_out);
+                        }
+                        else if (finish == ending::cancelled)
+                        {
+                            stop.request_cancellation();
+                            expected = std::make_error_code(std::errc::operation_canceled);
+                        }
+                        require(co_await std::move(server) == expected, "wrong end of keep-alive read");
+                        require((co_await read_to_end(client)).empty(), "answered an unfinished request");
+                    }
+                );
+            }
+        }
+    );
+}
+
 TEST_CASE("HTTP/1 flushes pipelined replies before waiting for a handler, a body or a partial head")
 {
     run_test(
