@@ -2519,6 +2519,24 @@ public:
         return close_ && (expired_ || std::chrono::steady_clock::now() >= end_);
     }
 
+    // A terminal write cannot overlap the next read. Reuse the connection
+    // timer only if we would not add one solely to monitor this write.
+    [[nodiscard]] bool can_watch_write(std::optional<std::chrono::milliseconds> limit) const noexcept
+    {
+        return !limit || armed_;
+    }
+
+    void finish_write()
+    {
+        pause();
+        // The socket may have completed promptly even if dispatch ran late.
+        // Report a stall only when the timer actually closed the connection.
+        if (expired_)
+        {
+            throw std::system_error(std::make_error_code(std::errc::timed_out), "HTTP send timeout expired");
+        }
+    }
+
     void check()
     {
         if (expired())
@@ -4398,7 +4416,8 @@ struct server_session
         std::size_t& count,
         bool head_request,
         bool early,
-        std::chrono::steady_clock::time_point now
+        std::chrono::steady_clock::time_point now,
+        [[maybe_unused]] std::string_view* prepared
     )
     {
         transferable = false;
@@ -4412,9 +4431,6 @@ struct server_session
         std::optional<parsed_request> current;
         unsigned retained = 0;
         send_stall stall(stream, ticker.get(), options.send_timeout);
-#if defined(__linux__)
-        std::string_view wire;
-#endif
         for (;;)
         {
             const auto& bounds = options.bounds;
@@ -4693,7 +4709,7 @@ struct server_session
                     const auto* routed =
                         reports ? delivery.begin(*reports, incoming.message, incoming.message.body.size()) : nullptr;
                     failure.remember(options.on_error, incoming.message);
-                    // This connection keeps `handle` and the request alive until the response is back.
+                    // The session owns the handler and the request throughout dispatch.
                     if constexpr (std::is_same_v<Handler, handler>)
                     {
                         auto& message = incoming.message;
@@ -4831,14 +4847,15 @@ struct server_session
 #if defined(__linux__)
             if constexpr (std::is_same_v<Transport, tcp::stream>)
             {
-                if (socket_wait && !delivery.get() && keep_alive && !head_request && !http10 && pending.empty()
+                if (prepared && !delivery.get() && keep_alive && !head_request && !http10 && pending.empty()
+                    && deadline.can_watch_write(options.send_timeout)
                     && socket_completion_access::enabled(stream.context(), false))
                 {
-                    wire = response_prefix::copy_inline(window, outgoing);
-                    if (!wire.empty())
+                    *prepared = response_prefix::copy_inline(window, outgoing);
+                    if (!prepared->empty())
                     {
                         http::response_body_buffer::release(outgoing.body);
-                        break;
+                        co_return true;
                     }
                 }
             }
@@ -4881,55 +4898,34 @@ struct server_session
             co_return keep_alive;
         }
 
-        // Only complete batches and short inline replies reach here. Both
-        // are contiguous and owned by this session until the write finishes.
+        // An early flush still needs this frame for the rest of the request.
+        // A complete batch can be sent after the response task is destroyed.
         if constexpr (std::is_same_v<Transport, tcp::stream>)
         {
+#if defined(__linux__)
+            if (prepared && deadline.can_watch_write(options.send_timeout)
+                && socket_completion_access::enabled(stream.context(), false))
+            {
+                *prepared = response_batch::prepare_send(batch, window);
+                co_return true;
+            }
+#endif
             try
             {
-#if defined(__linux__)
-                if (!wire.empty() || (socket_wait && socket_completion_access::enabled(stream.context(), false)))
+                // Avoid a flush task when the socket accepts the entire batch.
+                cancellation.throw_if_cancelled();
+                if (auto write = start_write(stream, response_batch::prepare_send(batch, window), {}, stall))
                 {
-                    if (batch)
+                    if (socket_wait)
                     {
-                        wire = response_batch::prepare_send(batch, window);
+                        co_await socket_wait->run(stream, std::move(*write));
                     }
-                    stall.begin();
+                    else
                     {
-                        tcp::gather_write::single_send sending(stream);
-                        auto work = sending.post(pace::as_bytes(wire));
-                        const auto result = co_await socket_deadline::posted(*socket_wait, stream, work);
-                        const auto sent = sending.sent(result);
-                        wire.remove_prefix(sent);
-                        if (sent && !wire.empty())
-                        {
-                            stall.progress();
-                        }
-                    }
-                    // Release the single-send guard before retrying a short or unsupported send.
-                    if (!wire.empty())
-                    {
-                        co_await socket_wait->run(stream, stream.write_all(pace::as_bytes(wire)));
+                        co_await std::move(*write);
                     }
                 }
-                else
-#endif
-                {
-                    // Avoid a flush task when the socket accepts the entire batch.
-                    cancellation.throw_if_cancelled();
-                    if (auto write = start_write(stream, response_batch::prepare_send(batch, window), {}, stall))
-                    {
-                        if (socket_wait)
-                        {
-                            co_await socket_wait->run(stream, std::move(*write));
-                        }
-                        else
-                        {
-                            co_await std::move(*write);
-                        }
-                    }
-                    cancellation.throw_if_cancelled();
-                }
+                cancellation.throw_if_cancelled();
             }
             catch (const std::system_error&)
             {
@@ -5132,10 +5128,52 @@ task<void> run_session(
             co_await session.reject_head(error_status, head_request);
             co_return;
         }
-        if (!received || !co_await session.respond(*received, count, head_request, early, now))
+        std::string_view wire;
+        if (!received
+            || !co_await session.respond(*received, count, head_request, early, now, direct ? &wire : nullptr))
         {
             co_return;
         }
+#if defined(__linux__)
+        if constexpr (direct)
+        {
+            // Only the connection's window or its owned batch can supply this
+            // view. The request and response frame is gone before we suspend.
+            if (!wire.empty())
+            {
+                try
+                {
+                    session.deadline.start(stream, options.send_timeout);
+                    {
+                        tcp::gather_write::single_send sending(stream);
+                        auto work = sending.post(pace::as_bytes(wire));
+                        const auto result = co_await socket_deadline::posted(*wait, stream, work);
+                        const auto sent = sending.sent(result);
+                        wire.remove_prefix(sent);
+                        if (sent && !wire.empty())
+                        {
+                            session.deadline.start(stream, options.send_timeout);
+                        }
+                    }
+                    // Release the exclusive writer before retrying just the suffix.
+                    if (!wire.empty())
+                    {
+                        co_await wait->run(stream, stream.write_all(pace::as_bytes(wire)));
+                    }
+                }
+                catch (const std::system_error&)
+                {
+                    session.cancellation.throw_if_cancelled();
+                    session.deadline.finish_write();
+                    throw;
+                }
+                session.deadline.finish_write();
+                response_batch::finish_send(session.batch, session.window);
+                session.cancellation.throw_if_cancelled();
+                session.transferable = true;
+            }
+        }
+#endif
         if (transfer && session.transferable && pending.empty() && !(drain && drain->requested())
             && transfer->requested(count + 1))
         {

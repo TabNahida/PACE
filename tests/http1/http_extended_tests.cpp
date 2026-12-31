@@ -3834,7 +3834,7 @@ TEST_CASE("HTTP/1 suppresses the body of a fragmented HEAD at the header limit a
 TEST_CASE("HTTP/1 keeps the next receive cancellable and distinguishes idle from partial head timeout")
 {
     run_test(
-        [](pace::io_context&) -> pace::task<void>
+        [](pace::io_context& io) -> pace::task<void>
         {
             auto listener = pace::tcp::listen({"127.0.0.1", 0});
             enum class ending
@@ -3842,14 +3842,27 @@ TEST_CASE("HTTP/1 keeps the next receive cancellable and distinguishes idle from
                 idle,
                 partial,
                 partial_request,
-                cancelled
+                cancelled,
+                after_handler
             };
-            for (const auto finish : {ending::idle, ending::partial, ending::partial_request, ending::cancelled})
+            for (const auto finish :
+                 {ending::idle, ending::partial, ending::partial_request, ending::cancelled, ending::after_handler})
             {
                 auto client = co_await pace::tcp::connect(listener.local_endpoint());
                 auto socket = co_await listener.accept();
                 pace::cancellation_source stop;
-                const auto handle = pace::http::make_handler([] { return pace::http::text("ready"); });
+                pace::async_event handled(io);
+                unsigned calls = 0;
+                const auto handle = pace::http::make_handler(
+                    [&]
+                    {
+                        if (++calls == 2)
+                        {
+                            handled.set();
+                        }
+                        return pace::http::text("ready");
+                    }
+                );
                 const pace::http1::server_options options{
                     .header_timeout = finish == ending::idle || finish == ending::partial ? 100ms : 2s,
                     .request_timeout = finish == ending::partial_request ? 100ms : 3s
@@ -3877,6 +3890,18 @@ TEST_CASE("HTTP/1 keeps the next receive cancellable and distinguishes idle from
                         std::string wire;
                         co_await read_until(client, wire, "\r\n\r\nready");
                         std::error_code expected;
+                        if (finish == ending::after_handler)
+                        {
+                            // The first response primed the wire prefix. Cancel as
+                            // soon as the second handler returns, before reading
+                            // its reply. Either the send or the next read may wait.
+                            co_await client.write_all(pace::as_bytes("GET /next HTTP/1.1\r\nHost: test\r\n\r\n"));
+                            co_await handled.wait();
+                            stop.request_cancellation();
+                            const auto result = co_await std::move(server);
+                            require(result == std::errc::operation_canceled && calls == 2, "lost send cancellation");
+                            co_return;
+                        }
                         if (finish == ending::partial || finish == ending::partial_request)
                         {
                             co_await client.write_all(pace::as_bytes("GET /next HTTP/1.1\r\nHost: test\r\n\r"));
@@ -4945,6 +4970,52 @@ TEST_CASE("HTTP/1 uses the first deadline while reading a head and the request d
     );
 }
 
+TEST_CASE("HTTP/1 accepts an absent send timeout but rejects zero before serving a batch")
+{
+    run_test(
+        [](pace::io_context&) -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            constexpr std::string_view batch = "GET /a HTTP/1.1\r\nHost: test\r\n\r\n"
+                                               "GET /b HTTP/1.1\r\nHost: test\r\n\r\n"
+                                               "GET /c HTTP/1.1\r\nHost: test\r\n\r\n";
+            for (const bool zero : {true, false})
+            {
+                auto client = co_await pace::tcp::connect(listener.local_endpoint());
+                auto server = co_await listener.accept();
+                pace::http1::server_options options;
+                options.bounds.max_requests_per_connection = 3;
+                options.send_timeout.reset();
+                if (zero)
+                {
+                    options.send_timeout = 0ms;
+                }
+                unsigned calls = 0;
+                const auto handle = pace::http::make_handler(
+                    [&]
+                    {
+                        ++calls;
+                        return pace::http::text("ok");
+                    }
+                );
+                bool rejected = false;
+                try
+                {
+                    co_await pace::http1::serve_connection(std::move(server), handle, options, pace::as_bytes(batch));
+                }
+                catch (const std::invalid_argument&)
+                {
+                    rejected = true;
+                }
+                CHECK(rejected == zero);
+                CHECK(calls == (zero ? 0U : 3U));
+                const auto wire = co_await read_to_end(client);
+                CHECK(occurrences(wire, "HTTP/1.1 200 ") == calls);
+            }
+        }
+    );
+}
+
 TEST_CASE("HTTP/1 send timeout closes a connection whose client stops reading a buffered response")
 {
     pace::run(
@@ -4979,10 +5050,14 @@ TEST_CASE("HTTP/1 send timeout closes a connection whose client stops reading a 
                         }
                     );
                     auto client = co_await pace::tcp::connect(listener.local_endpoint());
-                    // A response the transport takes at once is not affected, however long the client waits after it.
-                    co_await client.write_all(pace::as_bytes("GET /small HTTP/1.1\r\nHost: test\r\n\r\n"));
-                    std::string wire;
-                    co_await read_until(client, wire, "\r\n\r\nok");
+                    // The second request can reuse the first wire prefix. Its write
+                    // budget must stop before the connection waits for another head.
+                    for (int i = 0; i < 2; ++i)
+                    {
+                        co_await client.write_all(pace::as_bytes("GET /small HTTP/1.1\r\nHost: test\r\n\r\n"));
+                        std::string wire;
+                        co_await read_until(client, wire, "\r\n\r\nok");
+                    }
                     co_await pace::sleep_for(400ms);
                     co_await client.write_all(pace::as_bytes("GET /large HTTP/1.1\r\nHost: test\r\n\r\n"));
                     const auto started = std::chrono::steady_clock::now();
@@ -5004,7 +5079,8 @@ TEST_CASE("HTTP/1 reports send timeout for a stalled batch and an early batch fl
         [](pace::io_context&) -> pace::task<void>
         {
             auto listener = pace::tcp::listen({"127.0.0.1", 0});
-            for (const auto size : {96U, 192U})
+            for (const auto& [size, read_timeouts] :
+                 {std::pair{96U, true}, std::pair{96U, false}, std::pair{192U, true}})
             {
                 auto client = co_await pace::tcp::connect(listener.local_endpoint());
                 auto server = co_await listener.accept();
@@ -5034,6 +5110,11 @@ TEST_CASE("HTTP/1 reports send timeout for a stalled batch and an early batch fl
                 pace::http1::server_options options;
                 options.bounds.max_requests_per_connection = requests;
                 options.send_timeout = 100ms;
+                if (!read_timeouts)
+                {
+                    options.header_timeout.reset();
+                    options.request_timeout.reset();
+                }
                 std::error_code result;
                 try
                 {
@@ -5044,6 +5125,7 @@ TEST_CASE("HTTP/1 reports send timeout for a stalled batch and an early batch fl
                     result = error.code();
                 }
                 CAPTURE(size);
+                CAPTURE(read_timeouts);
                 CAPTURE(calls);
                 require(calls >= 2 && calls < requests, "the loopback writer did not stall inside the pipeline");
                 CHECK(result == std::errc::timed_out);
