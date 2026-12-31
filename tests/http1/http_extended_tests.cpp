@@ -4019,7 +4019,7 @@ TEST_CASE("HTTP/1 identical pipeline heads keep copied and moved uploads indepen
     );
 }
 
-TEST_CASE("HTTP/1 alternating validated heads never share a request across different matches")
+TEST_CASE("HTTP/1 alternating validated heads restore every field and keep saved requests independent")
 {
     run_test(
         [](pace::io_context&) -> pace::task<void>
@@ -4028,9 +4028,11 @@ TEST_CASE("HTTP/1 alternating validated heads never share a request across diffe
             auto client = co_await pace::tcp::connect(listener.local_endpoint());
             auto server = co_await listener.accept();
             std::string seen;
+            std::vector<request> saved;
             auto handle = pace::http::handler(
                 [&](const request& req)
                 {
+                    saved.push_back(req);
                     seen += req.method + req.target + "=" + req.body + ";";
                     return pace::http::text("ok");
                 }
@@ -4043,7 +4045,7 @@ TEST_CASE("HTTP/1 alternating validated heads never share a request across diffe
                     const std::string first = "GET /a HTTP/1.1\r\nHost: test\r\n\r\n";
                     const std::string second = "GET /b HTTP/1.1\r\nHost: test\r\n\r\n";
                     const std::string fixed = "POST /p HTTP/1.1\r\nHost: test\r\nContent-Length: 1\r\n\r\n";
-                    const std::string chunk = "POST /c HTTP/1.1\r\nHost: test\r\nTransfer-Encoding: chunked\r\n\r\n";
+                    const std::string chunk = "POST /c HTTP/1.1\r\nHost: next\r\nTransfer-Encoding: chunked\r\n\r\n";
                     const std::string input = first + first + second + fixed + "1" + chunk + "1\r\nx\r\n0\r\n\r\n"
                                               + second + first + fixed + "2" + fixed + "3" + chunk
                                               + "1\r\ny\r\n0\r\n\r\n" + first + second + second
@@ -4059,6 +4061,19 @@ TEST_CASE("HTTP/1 alternating validated heads never share a request across diffe
                        "POST/c=y;GET/a=;GET/b=;GET/b=;GET/end=;",
                 "restored a different head or used stale framing"
             );
+            require(saved.size() == 14, "missing saved request");
+            for (const auto& req : saved)
+            {
+                const bool chunked = req.target == "/c";
+                const bool fixed = req.target == "/p";
+                const auto host = req.target == "/end" ? "" : chunked ? "next" : "test";
+                require(req.header("Host") == host, "incorrect saved authority");
+                require(req.chunked == chunked && req.trailers.empty(), "stale chunk state");
+                require(req.header("Transfer-Encoding") == (chunked ? "chunked" : ""), "incorrect transfer coding");
+                require(req.header("Content-Length") == (fixed ? "1" : ""), "incorrect saved length");
+                require(req.headers.size() == (req.target == "/end" ? 0U : fixed || chunked ? 2U : 1U), "field count");
+            }
+            require(saved[7].body == "2" && saved[8].body == "3" && saved[9].body == "y", "saved payload changed");
         }
     );
 }

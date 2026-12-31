@@ -1283,26 +1283,40 @@ struct batch_fields
     }
 };
 
+void assign_field(header_field& slot, field_view field)
+{
+    slot.name.assign(field.name);
+    slot.value.assign(field.value);
+    slot.never_index = false;
+}
+
 void copy_field(std::vector<header_field>& fields, std::size_t index, field_view field)
 {
-    if (index < fields.size())
-    {
-        auto& slot = fields[index];
-        slot.name.assign(field.name);
-        slot.value.assign(field.value);
-        slot.never_index = false;
-    }
-    else
-    {
-        fields.push_back(field.own());
-    }
+    assign_field(index < fields.size() ? fields[index] : fields.emplace_back(), field);
 }
 
 void restore_fields(header_map& headers, const batch_fields& previous, const batch_fields::snapshot& item)
 {
+    if (headers.size() == item.count)
+    {
+        for (std::size_t i = 0; i < item.count; ++i)
+        {
+            assign_field(headers[i], previous.at(item.offset + i));
+        }
+        return;
+    }
+    if (!headers.empty())
+    {
+        if (headers.size() > 1)
+        {
+            http::detail::header_storage::recycle(headers, head_storage().fields);
+        }
+        headers.clear();
+    }
     if (item.count == 1)
     {
-        headers.push_back(previous.at(item.offset).own());
+        const auto field = previous.at(item.offset);
+        http::detail::header_storage::append(headers, field.name, field.value);
         return;
     }
     auto fields = std::move(head_storage().fields);
@@ -1377,7 +1391,8 @@ void parse_request_head(
     parsed_request& incoming,
     request_input& pending,
     const limits& bounds,
-    batch_fields* previous
+    batch_fields* previous,
+    unsigned retained
 )
 {
     const auto head = received.fields();
@@ -1386,15 +1401,27 @@ void parse_request_head(
     const auto repeated = previous ? std::exchange(previous->repeated, 0U) : 0U;
     if (repeated)
     {
-        const auto* hit = &previous->images[repeated - 1];
         auto& message = incoming.message;
-        message.method = head.substr(0, hit->method_size);
-        assign_target(message, head.substr(hit->method_size + 1, hit->target_size));
-        message.version = "HTTP/1.1";
-        restore_fields(message.headers, *previous, *hit);
-        incoming.frame = hit->frame;
-        message.keep_alive = incoming.frame.keep_alive;
-        message.chunked = incoming.frame.chunked;
+        if (retained)
+        {
+            message.body.clear();
+        }
+        if (retained != repeated)
+        {
+            const auto& hit = previous->images[repeated - 1];
+            message.method = head.substr(0, hit.method_size);
+            assign_target(message, head.substr(hit.method_size + 1, hit.target_size));
+            message.version = "HTTP/1.1";
+            // Two request lines can share a validated field section. A different
+            // section must replace every field and framing flag.
+            if (!retained || previous->images[retained - 1].offset != hit.offset)
+            {
+                restore_fields(message.headers, *previous, hit);
+                incoming.frame = hit.frame;
+                message.keep_alive = incoming.frame.keep_alive;
+                message.chunked = incoming.frame.chunked;
+            }
+        }
         pending.consume(received);
         return;
     }
@@ -4182,15 +4209,15 @@ struct server_session
     {
         transferable = false;
         request_input input{pending};
-        // Normally each iteration owns a fresh request. Only an exact repeat
-        // following a read-only call can keep the parsed head in this frame.
+        // Keep a single request in this frame. Only validated heads can
+        // share its storage after a synchronous read-only call.
         std::optional<parsed_request> current;
+        unsigned retained = 0;
         for (;;)
         {
             send_stall stall(stream, ticker.get(), options.send_timeout);
             const auto& bounds = options.bounds;
-            const bool reuse = current.has_value();
-            auto& incoming = reuse ? *current : current.emplace();
+            auto& incoming = current.has_value() ? *current : current.emplace();
             const auto repeated = batch ? batch->previous.repeated : 0U;
             bool read_only = false;
             const handler* site = nullptr;
@@ -4207,18 +4234,7 @@ struct server_session
             unsigned error_status = 0;
             try
             {
-                if (reuse)
-                {
-                    // match_next verified the entire head including the blank
-                    // line. The body and route still belong to this request.
-                    batch->previous.repeated = 0;
-                    incoming.message.body.clear();
-                    input.consume(received);
-                }
-                else
-                {
-                    parse_request_head(received, incoming, input, bounds, batch ? &batch->previous : nullptr);
-                }
+                parse_request_head(received, incoming, input, bounds, batch ? &batch->previous : nullptr, retained);
                 if constexpr (std::is_same_v<Transport, tcp::stream>)
                 {
                     window.consumed(
@@ -4552,14 +4568,16 @@ struct server_session
                         }
                         const bool flush = !more || batch->count == response_batch::max_count
                                            || batch->bytes.size() == response_batch::max_bytes;
-                        // Both comparisons must have matched the same image
-                        // of this batch. Never carry a callback's captures, a live
-                        // router pin, trailers or an unfinished upload forward.
-                        if (flush || !read_only || !repeated || repeated != batch->previous.repeated
+                        // Every body is read again, including the chunk framing.
+                        // Trailers and incomplete uploads flush the batch. Avoid
+                        // retaining large body buffers for later small requests.
+                        retained = repeated;
+                        if (flush || !read_only || !repeated || !batch->previous.repeated
                             || incoming.message.matched_path || incoming.message.route_snapshot
-                            || incoming.frame.chunked
-                            || incoming.frame.length.value_or(0) > more->bytes.size() - more->size)
+                            || !incoming.message.trailers.empty()
+                            || incoming.message.body.capacity() > response_batch::max_bytes)
                         {
+                            retained = 0;
                             recycle_request_head(incoming.message);
                             current.reset();
                         }
