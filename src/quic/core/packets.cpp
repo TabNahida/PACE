@@ -236,10 +236,11 @@ bool connection_state::send_packet(
         // A DATAGRAM without a length must remain the last frame in its packet.
         if (const auto at = s.piggyback_time([this] { return now(); }, std::max(micros(1000), r.srtt / 4)))
         {
-            auto ack = s.ack_frame(*at, multipath() ? std::optional<std::uint32_t>(0) : std::nullopt);
-            if (packet_size(payload_size + ack.size()).size() <= send_mtu(0))
+            const auto base = packet_size(payload_size).size();
+            const auto mtu = send_mtu(0);
+            if (base < mtu)
             {
-                piggybacked_ack = std::move(ack);
+                piggybacked_ack = s.piggyback_ack(*at, multipath(), mtu - base);
             }
         }
     }

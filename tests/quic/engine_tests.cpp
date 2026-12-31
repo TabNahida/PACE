@@ -2576,6 +2576,46 @@ TEST_CASE("QUIC reads the clock for a piggyback ACK only while feedback is outst
     CHECK(samples == 3);
 }
 
+TEST_CASE("QUIC piggybacks the entire ACK only when the remaining packet space permits it")
+{
+    using namespace quic::detail;
+    const auto at = stamp{} + 1s;
+    packet_space space;
+    CHECK(space.piggyback_ack(at, false, 1200).empty());
+    const auto check = [&](stamp now)
+    {
+        for (const bool multiple : {false, true})
+        {
+            const auto full = space.ack_frame(now, multiple ? std::optional<std::uint32_t>(0) : std::nullopt);
+            REQUIRE_FALSE(full.empty());
+            CHECK(space.piggyback_ack(now, multiple, full.size() - 1).empty());
+            CHECK(space.piggyback_ack(now, multiple, full.size()) == full);
+            CHECK(space.piggyback_ack(now, multiple, 1200) == full);
+        }
+    };
+    REQUIRE(space.remember(0, at));
+    check(at);
+    // The first range, largest number and delay each cross a varint boundary.
+    for (unsigned i = 1; i <= 64; ++i)
+    {
+        REQUIRE(space.remember(i, at));
+    }
+    check(at + 504us);
+    check(at + 512us);
+    space.received_ecn = {63, 64, 16384};
+    check(at + 512us);
+    // Earlier gaps can require wider varints than the two-byte lower bound.
+    constexpr auto wide = std::uint64_t{1} << 30;
+    REQUIRE(space.remember(wide, at));
+    check(at + 200ms);
+    for (std::uint64_t i = 1; i <= 62; ++i)
+    {
+        REQUIRE(space.remember(wide + 2 * i, at));
+    }
+    REQUIRE(space.received.size() == 64);
+    check(at + 200ms);
+}
+
 TEST_CASE("QUIC seals a due ACK and bundled reliable frames in one native packet")
 {
     using namespace quic::detail;
@@ -2669,6 +2709,24 @@ TEST_CASE("QUIC drains a pending ACK when the last STREAM packet has no room for
         send(16);
         REQUIRE(packets.size() == 1);
         CHECK(space.ack_at == never);
+    }
+    SUBCASE("a run of full packets leaves the complete ACK for the short tail")
+    {
+        space.ack_at = now + 1s;
+        for (unsigned i = 0; i < 3; ++i)
+        {
+            c.send_stream(stream, buffer(mtu - short_header_budget - 8, std::byte{0x2a}), false);
+        }
+        send(16);
+        REQUIRE(packets.size() == 4);
+        REQUIRE(space.sent.size() == 4);
+        for (unsigned i = 0; i < 3; ++i)
+        {
+            CHECK(space.sent.at(i).ack_through == 0);
+        }
+        CHECK(space.sent.at(3).ack_through == space.expected());
+        CHECK(space.ack_at == never);
+        CHECK(space.eliciting == 0);
     }
     SUBCASE("no data leaves the delayed ACK armed")
     {

@@ -472,6 +472,8 @@ struct packet_space
         std::size_t limit = std::numeric_limits<std::size_t>::max(),
         std::size_t* delay_field = nullptr
     ) const;
+    // Application data carries either the complete ACK or none of it.
+    buffer piggyback_ack(stamp now, bool multipath, std::size_t room) const;
     // Numbers handed to the socket whose write has not completed, and those of them an ACK named in the meantime:
     // their acknowledgement waits for the write's result (RFC 9000, Section 13.1). Asynchronous writes only; a
     // synchronous one completes before an ACK can arrive.

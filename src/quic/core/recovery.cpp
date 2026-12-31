@@ -196,6 +196,47 @@ bool packet_space::complete_submission(std::uint64_t number)
     return true;
 }
 
+buffer packet_space::piggyback_ack(stamp now, bool multipath, std::size_t room) const
+{
+    if (received.empty())
+    {
+        return {};
+    }
+    const auto path_id = multipath ? std::optional<std::uint32_t>(0) : std::nullopt;
+    // Type, optional path zero and range count take one byte each. The
+    // largest number, delay, first range and three ECN counters take up to
+    // eight each, as do the two fields of every additional range.
+    const auto extra = received.size() - 1;
+    if (room >= 3 + 8 * (6 + 2 * extra))
+    {
+        return ack_frame(now, path_id);
+    }
+    // A train of full STREAM packets can leave the same ACK pending. Count
+    // at least two bytes per gap before allocating or walking earlier ranges.
+    // This bound is exact for a contiguous ACK.
+    const auto [first, last] = *received.rbegin();
+    const auto delay = static_cast<std::uint64_t>(std::chrono::duration_cast<micros>(now - largest_time).count()) / 8;
+    auto minimum = 2 + 2 * extra + multipath + wire::varint_width(last) + wire::varint_width(delay)
+                   + wire::varint_width(last - first);
+    if (received_ecn != ecn_counts{})
+    {
+        for (const auto count : received_ecn)
+        {
+            minimum += wire::varint_width(count);
+        }
+    }
+    if (minimum > room)
+    {
+        return {};
+    }
+    auto ack = ack_frame(now, path_id);
+    if (ack.size() > room)
+    {
+        return {};
+    }
+    return ack;
+}
+
 buffer packet_space::ack_frame(
     stamp now,
     std::optional<std::uint32_t> path_id,
