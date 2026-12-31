@@ -4794,15 +4794,16 @@ task<void> run_session(
             // fragmented reads still go through read_request_head.
             if constexpr (direct)
             {
-                if (pending.empty() && bounds.max_header_bytes
+                if (pending.empty() && bounds.max_header_bytes && session.socket_wait
                     && head_deadline.time() == pace::deadline::clock::time_point::max())
                 {
+                    auto& wait = *session.socket_wait;
                     request_window::release_empty(pending);
                     const auto buffer = session.window.receive_buffer(0, bounds.max_header_bytes);
                     socket_io_result result;
                     {
                         auto read = tcp::read_hint::post(stream, buffer);
-                        result = co_await socket_deadline::posted(*session.socket_wait, stream, read);
+                        result = co_await socket_deadline::posted(wait, stream, read);
                     }
                     // Release the read guard before falling back to readiness.
                     std::size_t size;
@@ -4812,7 +4813,7 @@ task<void> run_session(
                     }
                     else
                     {
-                        size = co_await session.socket_wait->run(stream, tcp::read_hint::retry(stream, buffer));
+                        size = co_await wait.run(stream, tcp::read_hint::retry(stream, buffer));
                     }
                     if (!size)
                     {
