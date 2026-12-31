@@ -2989,43 +2989,84 @@ TEST_CASE("HTTP/3 request limit sends GOAWAY, rejects a racing request and retir
 TEST_CASE("HTTP/3 charges a late STOP_SENDING while draining a buffered response")
 {
     using namespace pace;
-    fixture test(certificates());
-    bool charged = false;
-    auto run = [&]() -> task<void>
+    for (const bool copied : {false, true})
     {
-        auto client = co_await quic::connect(test.client, test.listener->local_endpoint(), "localhost");
-        auto server = co_await test.listener->accept();
-        auto controls = co_await raw_controls(client);
-        auto stream = co_await client.open_stream();
-        const auto request = request_head();
-        co_await stream.write_all(as_bytes(request));
-        stream.finish_write();
+        std::weak_ptr<const std::string> body;
+        std::optional<bool> released;
+        fixture test(certificates());
+        if (copied)
+        {
+            quic::transport_options local;
+            local.qlog.emplace(
+                [&](std::string_view) -> quic::trace::qlog::writer
+                {
+                    return [&](std::string_view record)
+                    {
+                        // Packet receipt is logged before QUIC processes the STOP or any ACK in this packet.
+                        if (!released.has_value() && record.find("quic:packet_received") != std::string_view::npos
+                            && record.find(R"("frame_type":"stop_sending")") != std::string_view::npos
+                            && record.find(R"("stream_id":0,)") != std::string_view::npos)
+                        {
+                            released = body.expired();
+                        }
+                    };
+                }
+            );
+            test.listener =
+                std::make_unique<quic::listener>(test.io, udp::endpoint{"127.0.0.1", 0}, test.server, local);
+        }
+        bool charged = false;
+        auto run = [&]() -> task<void>
+        {
+            auto client = co_await quic::connect(test.client, test.listener->local_endpoint(), "localhost");
+            auto server = co_await test.listener->accept();
+            auto controls = co_await raw_controls(client);
+            auto stream = co_await client.open_stream();
+            const auto request = request_head();
+            co_await stream.write_all(as_bytes(request));
+            stream.finish_write();
 
-        auto handle = http::make_handler(
-            [&]
+            auto handle = http::make_handler(
+                [&]
+                {
+                    http::response reply;
+                    if (copied)
+                    {
+                        // QUIC copies a short body, so its lifetime reflects the HTTP layer alone.
+                        reply.shared_body = std::make_shared<const std::string>("copied");
+                        body = reply.shared_body;
+                    }
+                    else
+                    {
+                        reply.body.assign(std::size_t{32} * 1024, 'x');
+                    }
+                    // Both peers use this one event loop. The synchronous reply queues FIN before
+                    // the server can process the STOP, and the client cannot yet ACK that FIN.
+                    stream.stop_sending(http3::wire::request_cancelled);
+                    return reply;
+                }
+            );
+            http3::server_options options;
+            options.bounds.max_requests_per_connection = 1;
+            options.bounds.max_resets_per_window = 0;
+            try
             {
-                // Both peers use this one event loop. The synchronous reply queues FIN before
-                // the server can process the STOP, and the client cannot yet ACK that FIN.
-                stream.stop_sending(http3::wire::request_cancelled);
-                return http::text(std::string(std::size_t{32} * 1024, 'x'));
+                co_await http3::serve_connection(std::move(server), std::move(handle), options);
             }
-        );
-        http3::server_options options;
-        options.bounds.max_requests_per_connection = 1;
-        options.bounds.max_resets_per_window = 0;
-        try
+            catch (const http3::wire::connection_error& error)
+            {
+                charged = error.code == http3::wire::excessive_load;
+            }
+            test.io.stop();
+        };
+        test.io.spawn(with_deadline(deadline::after(5s), run()));
+        test.io.run();
+        CHECK(charged);
+        if (copied)
         {
-            co_await http3::serve_connection(std::move(server), std::move(handle), options);
+            CHECK(released == true);
         }
-        catch (const http3::wire::connection_error& error)
-        {
-            charged = error.code == http3::wire::excessive_load;
-        }
-        test.io.stop();
-    };
-    test.io.spawn(with_deadline(deadline::after(5s), run()));
-    test.io.run();
-    CHECK(charged);
+    }
 }
 
 TEST_CASE("HTTP/3 idle drain sends GOAWAY even without an in-flight stream")
