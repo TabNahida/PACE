@@ -12,6 +12,7 @@
 #include "http2/serve.hpp"
 #include "net/proxy_protocol.hpp"
 #include "net/socket_result.hpp"
+#include "runtime/idle_cache.hpp"
 #include "runtime/owned_wait.hpp"
 #include "runtime/resource_limits.hpp"
 #include "runtime/socket_io.hpp"
@@ -1769,12 +1770,13 @@ struct session
 
 // The pump alone touches the HTTP/2 engine. The driver backpressures its output.
 template <class Driver>
-struct pump
+struct pump : private pace::detail::idle_cache
 {
     session& state;
     Driver& driver;
     decltype(Driver::output)& output;
     const bool trim_idle;
+    bool recent = false;
     std::size_t offset = 0;
     // Output bytes the transport has taken.
     std::uint64_t written = 0;
@@ -1783,7 +1785,8 @@ struct pump
     io_context::timer_handle settings_timer;
 
     pump(session& value, Driver& transport, io_context& io)
-        : state(value)
+        : idle_cache(trim)
+        , state(value)
         , driver(transport)
         , output(transport.output)
         , trim_idle(pace::detail::limits_for(io.profile()).trim_http2_buffers)
@@ -1800,6 +1803,20 @@ struct pump
               }
           ))
     {
+    }
+
+    static bool trim(idle_cache& entry) noexcept
+    {
+        auto& active = static_cast<pump&>(entry);
+        if (std::exchange(active.recent, false))
+        {
+            return true;
+        }
+        if (active.driver.drained() && !active.output.size())
+        {
+            active.state.engine.trim_scratch(active.output);
+        }
+        return false;
     }
 
     ~pump()
@@ -1845,6 +1862,14 @@ struct pump
             // A tunnel may still borrow the final slice even when offset has reached the end.
             state.engine.take_output(output, trim_idle);
             offset = 0;
+            // An empty handoff means the previous write completed. Only
+            // reclaim its storage after a whole quiet interval, and check
+            // again in the callback in case a new send started meanwhile.
+            if (!output.size() && !recent)
+            {
+                recent = true;
+                watch();
+            }
         }
         if (offset < output.size() && driver.write_allowed())
         {

@@ -1,9 +1,12 @@
 #pragma once
 
+#include "runtime/idle_cache.hpp"
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <utility>
 
 namespace pace::http::detail
 {
@@ -14,6 +17,7 @@ template <class Head>
 class shared_head_cache
 {
 public:
+    // The encoder consumes the selected head synchronously on this reactor.
     template <class Compatible>
     Head& candidate(std::uint64_t length, Compatible compatible)
     {
@@ -22,31 +26,73 @@ public:
             slots_ = std::make_unique<slots>();
         }
         auto& table = *slots_;
-        const auto home = static_cast<std::size_t>(length % table.size());
+        const auto home = static_cast<std::size_t>(length % capacity);
         auto index = home;
+        auto free = capacity;
         for (unsigned probe = 0; probe < 8; ++probe)
         {
-            auto& entry = table[index];
-            if (!entry)
+            auto& entry = table.items[index];
+            // Expiring a cold entry can leave a hole before a hot collision.
+            if (entry)
             {
-                entry = std::make_unique<Head>();
-                return *entry;
+                if (compatible(*entry))
+                {
+                    return table.touch(index);
+                }
             }
-            if (compatible(*entry))
+            else if (free == capacity)
             {
-                return *entry;
+                free = index;
             }
-            if (++index == table.size())
+            if (++index == capacity)
             {
                 index = 0;
             }
         }
-        return *table[home];
+        if (free != capacity)
+        {
+            table.items[free] = std::make_unique<Head>();
+            return table.touch(free);
+        }
+        return table.touch(home);
     }
 
 private:
     // A prime number of slots spreads aligned body sizes.
-    using slots = std::array<std::unique_ptr<Head>, 31>;
+    static constexpr std::size_t capacity = 31;
+
+    struct slots final : pace::detail::idle_cache
+    {
+        std::array<std::unique_ptr<Head>, capacity> items;
+        std::uint32_t recent = 0;
+
+        slots()
+            : idle_cache(trim)
+        {
+        }
+
+        Head& touch(std::size_t index) noexcept
+        {
+            watch();
+            recent |= std::uint32_t{1} << index;
+            return *items[index];
+        }
+
+        static bool trim(idle_cache& entry) noexcept
+        {
+            auto& table = static_cast<slots&>(entry);
+            const auto used = std::exchange(table.recent, 0U);
+            for (std::size_t i = 0; i < capacity; ++i)
+            {
+                if (!(used & (std::uint32_t{1} << i)))
+                {
+                    table.items[i] = nullptr;
+                }
+            }
+            return used != 0;
+        }
+    };
+
     std::unique_ptr<slots> slots_;
 };
 } // namespace pace::http::detail

@@ -1,4 +1,5 @@
 #include "http/field_compression.hpp"
+#include "http/response_head_cache.hpp"
 #include "http2/frame.hpp"
 #include "http2/hpack.hpp"
 #include "http2/native.hpp"
@@ -7,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <functional>
 #include <memory>
 #include <span>
@@ -145,6 +147,45 @@ struct basic_server
 using server = basic_server<>;
 using replaying_server = basic_server<true>;
 } // namespace
+
+TEST_CASE("shared response heads age independently across collisions and idle bursts")
+{
+    struct head
+    {
+        unsigned length{};
+        std::shared_ptr<unsigned> owned;
+    };
+
+    pace::detail::cache_maintenance worker{std::chrono::milliseconds{0}};
+    pace::http::detail::shared_head_cache<head> table;
+    auto lookup = [&](unsigned n) -> head&
+    { return table.candidate(n, [n](const auto& prior) { return prior.length == n; }); };
+    auto own = [&](unsigned n)
+    {
+        auto& entry = lookup(n);
+        entry = {n, std::make_shared<unsigned>(n)};
+        return std::weak_ptr<unsigned>(entry.owned);
+    };
+    auto cold = own(30);
+    auto hot = own(61);
+    auto kept = own(92).lock();
+    CHECK(worker.poll_timeout(-1) == 0);
+    CHECK(lookup(61).owned == hot.lock());
+    CHECK(worker.poll_timeout(-1) == 0);
+    CHECK(cold.expired());
+    CHECK_FALSE(hot.expired());
+    CHECK(kept.use_count() == 1);
+    CHECK(lookup(61).owned == hot.lock());
+    auto collision = own(123);
+    CHECK(lookup(61).owned == hot.lock());
+    CHECK(worker.poll_timeout(-1) == 0);
+    CHECK(worker.poll_timeout(-1) == -1);
+    CHECK(hot.expired());
+    CHECK(collision.expired());
+    CHECK(lookup(61).length == 0);
+    CHECK_FALSE(own(61).expired());
+    CHECK(*kept == 92);
+}
 
 TEST_CASE("HTTP/2 native frame header parses the exact wire fields")
 {
@@ -1002,6 +1043,44 @@ TEST_CASE("HTTP/2 low-memory releases large idle buffers and preserves the next 
             CHECK(retained >= request.size() + 2 * body.size());
         }
     }
+}
+
+TEST_CASE("HTTP/2 idle reclamation leaves partial input and outstanding writes intact")
+{
+    server h2;
+    wire::output_batch batch;
+    const auto request = frame(wire::headers, wire::flag_end_headers | wire::flag_end_stream, 1, get_block);
+    h2.receive(request);
+    const std::string body(std::size_t{24} * 1024, 'b');
+    h2.engine.submit_response(1, {{":status", "200"}}, {.buffered = body});
+    h2.engine.take_output(batch);
+    REQUIRE(batch.size() > body.size());
+    std::array<std::string_view, 1> tail;
+    REQUIRE(batch.buffers(batch.size() - 512, tail) == 1);
+    h2.engine.trim_scratch(batch);
+    CHECK(tail[0] == std::string_view(body).substr(body.size() - 512));
+
+    h2.engine.take_output(batch);
+    REQUIRE(batch.size() == 0);
+    REQUIRE(batch.bytes.capacity() + h2.engine.scratch_capacity() >= body.size());
+    batch.bodies.reserve(8);
+    const auto ping = frame(wire::ping, 0, 0, "12345678");
+    h2.receive(std::string_view(ping).substr(0, 4));
+    h2.engine.trim_scratch(batch);
+    CHECK(batch.bodies.capacity() == 0);
+    CHECK(batch.bytes.capacity() + h2.engine.scratch_capacity() < wire::default_frame_size);
+    h2.receive(std::string_view(ping).substr(4));
+    h2.engine.take_output(batch);
+    CHECK(batch.bytes == frame(wire::ping, wire::flag_ack, 0, "12345678"));
+
+    h2.receive(frame(wire::headers, wire::flag_end_headers | wire::flag_end_stream, 3, get_block));
+    h2.engine.take_output(batch);
+    batch.bytes.reserve(32768);
+    h2.engine.trim_scratch(batch);
+    CHECK(batch.bytes.capacity() >= 32768);
+    h2.engine.submit_response(3, {{":status", "200"}}, {.buffered = body});
+    h2.engine.take_output(batch);
+    CHECK(batch.size() > body.size());
 }
 
 TEST_CASE("small complete HTTP/2 bodies share a write without losing frame boundaries")

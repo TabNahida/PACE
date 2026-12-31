@@ -1529,6 +1529,33 @@ public:
         return input.capacity() + queued.capacity();
     }
 
+    // The two strings trade places on each batch. Keep both during
+    // flow-control stalls. A partial frame belongs to the parser even
+    // when there are no open streams.
+    void trim_scratch(std::string& output, std::size_t keep = 0) noexcept
+    {
+        if (streams.empty() && output.empty())
+        {
+            streams.trim_idle();
+            for (auto* bytes : {&queued, &output, &input})
+            {
+                if (bytes->empty() && bytes->capacity() > keep)
+                {
+                    std::string{}.swap(*bytes);
+                }
+            }
+        }
+    }
+
+    void trim_scratch(output_batch& output) noexcept
+    {
+        if (output.size() == 0 && output.bodies.empty() && streams.empty())
+        {
+            trim_scratch(output.bytes);
+            std::vector<output_batch::body>{}.swap(output.bodies);
+        }
+    }
+
     void take_output(std::string& output, bool trim_idle = false)
     {
         take_output(output, nullptr, trim_idle);
@@ -2353,19 +2380,9 @@ private:
         output.clear();
         queued.swap(output);
         queued_control_frames = 0;
-        // The two strings trade places on every batch. Keep them throughout a transfer (including
-        // flow-control stalls), then shed large allocations on an idle connection. A partial next
-        // frame still belongs to the parser even when there are no open streams.
-        if (trim_idle && streams.empty() && output.empty())
+        if (trim_idle)
         {
-            streams.trim_idle();
-            for (auto* bytes : {&queued, &output, &input})
-            {
-                if (bytes->empty() && bytes->capacity() > default_frame_size)
-                {
-                    std::string{}.swap(*bytes);
-                }
-            }
+            trim_scratch(output, default_frame_size);
         }
     }
 };
