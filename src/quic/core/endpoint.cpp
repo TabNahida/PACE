@@ -702,6 +702,24 @@ void local_port::protect_front()
 
 send_slice local_port::acquire_slice(std::size_t size)
 {
+    // Continue the last queued datagram's allocation first. Besides
+    // avoiding the worker scan, this keeps a short tail next to its GSO
+    // run even when an older slab could accommodate the same tail.
+    const auto append = [size](const std::shared_ptr<send_slab>& block) -> send_slice
+    {
+        const auto region = std::span(block->data).subspan(block->used, size);
+        block->used += size;
+        return {block, region};
+    };
+    if (!packets.empty())
+    {
+        const auto& last = packets.back().slice.slab;
+        if (last && last->writer == this && size <= last->data.size() - last->used)
+        {
+            return append(last);
+        }
+    }
+
     // Each socket can fill two blocks. Keep at most four per worker, so two stalled packets
     // on different sockets leave room for another socket's full two-block flight.
     static thread_local send_blocks blocks;
@@ -722,9 +740,7 @@ send_slice local_port::acquire_slice(std::size_t size)
             ++owned;
             if (size <= block->data.size() - block->used)
             {
-                auto region = std::span(block->data).subspan(block->used, size);
-                block->used += size;
-                return {block, region};
+                return append(block);
             }
         }
     }

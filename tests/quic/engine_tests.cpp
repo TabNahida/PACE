@@ -1511,6 +1511,28 @@ TEST_CASE("native QUIC trims spare slabs without disturbing suspended sends")
     CHECK(held.expired());
 }
 
+TEST_CASE("native QUIC packs a short tail after the last datagram without reopening the previous block")
+{
+    using namespace quic::detail;
+    local_port output;
+    auto first = output.acquire_slice(65000);
+    REQUIRE(first.slab);
+    first.bytes.back() = std::byte{0x17};
+    auto next = output.acquire_slice(1400);
+    REQUIRE(next.slab);
+    REQUIRE(next.slab != first.slab);
+    output.packets.emplace_back().slice = next;
+    const auto tail = output.acquire_slice(128);
+    REQUIRE(tail.slab == next.slab);
+    CHECK(tail.bytes.data() == next.bytes.data() + next.bytes.size());
+    CHECK(first.bytes.back() == std::byte{0x17});
+    CHECK_FALSE(output.acquire_slice(65536).slab);
+    // A full tail can still fall back to the earlier block.
+    auto rest = output.acquire_slice(65536 - 1400 - 128);
+    REQUIRE(rest.slab == next.slab);
+    CHECK(output.acquire_slice(128).slab == first.slab);
+}
+
 TEST_CASE("native QUIC bounds per-worker send storage across suspended writes")
 {
     using namespace quic::detail;
