@@ -46,8 +46,11 @@ struct basic_events
     // Supplies the body of a stream submitted with body_source::provided.
     std::function<wire::body_chunk(std::int32_t, std::span<std::uint8_t>)> body;
 
-    void on_headers_begin(std::int32_t, wire::stream&, wire::block_kind)
+    bool ended_at_begin = false;
+
+    void on_headers_begin(std::int32_t, wire::stream&, wire::block_kind, bool end_stream)
     {
+        ended_at_begin = end_stream;
     }
 
     void on_fields(std::int32_t, wire::stream&, pace::http::header_map&, std::size_t)
@@ -1504,6 +1507,21 @@ TEST_CASE("HTTP/2 finishes decoding a continued field section after local cancel
     check(owned);
     replaying_server borrowed;
     check(borrowed);
+}
+
+TEST_CASE("HTTP/2 passes END_STREAM from HEADERS even when the field section continues or replays")
+{
+    replaying_server h2;
+    h2.receive(frame(wire::headers, wire::flag_end_headers, 1, get_block));
+    CHECK_FALSE(h2.events.ended_at_begin);
+    h2.receive(frame(wire::headers, wire::flag_end_stream, 3, get_block.substr(0, 1)));
+    h2.receive(frame(wire::continuation, wire::flag_end_headers, 3, get_block.substr(1)));
+    CHECK(h2.events.ended_at_begin);
+    h2.receive(frame(wire::headers, wire::flag_end_headers, 5, get_block));
+    CHECK_FALSE(h2.events.ended_at_begin);
+    h2.receive(frame(wire::headers, wire::flag_end_headers | wire::flag_end_stream, 7, get_block));
+    CHECK(h2.events.ended_at_begin);
+    CHECK(h2.engine.connection_error() == wire::no_error);
 }
 
 TEST_CASE("HTTP/2 opens skipped stream IDs with the negotiated windows and still finds earlier trailers")

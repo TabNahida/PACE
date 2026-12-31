@@ -88,6 +88,7 @@ public:
     // The send timeout: when the stream was first seen waiting for flow-control credit, and the DATA sent by then.
     std::chrono::steady_clock::time_point stalled{};
     std::uint64_t stalled_service = 0;
+    bool counted = false;
     bool incoming_complete = false, trailer_block = false, final_status = false, replied = false, resetting = false;
 };
 } // namespace pace::http2
@@ -482,7 +483,7 @@ concept engine_handler = requires(
     std::uint32_t code
 ) {
     // A field section starts. It has been decoded and validated within the configured limits.
-    handler.on_headers_begin(id, state, kind);
+    handler.on_headers_begin(id, state, kind, flag);
     // Its fields, which the handler may move from, and their RFC 9113 list size.
     handler.on_fields(id, state, fields, size);
     // The section ends; `flag` is END_STREAM.
@@ -1614,7 +1615,7 @@ private:
         {
             last_processed_stream = id;
         }
-        if (!deliver([&] { events_.on_headers_begin(id, state, kind); }))
+        if (!deliver([&] { events_.on_headers_begin(id, state, kind, ended); }))
         {
             return;
         }

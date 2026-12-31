@@ -821,11 +821,17 @@ struct session
         }
     }
 
-    void on_headers_begin(int32_t id, wire::stream& state, wire::block_kind kind)
+    void on_headers_begin(int32_t id, wire::stream& state, wire::block_kind kind, bool end_stream)
     {
         if (server && kind == wire::block_kind::request)
         {
-            state.opened = std::chrono::steady_clock::now();
+            // A request completed by HEADERS cannot time out waiting for DATA.
+            // Count even a refused stream until its reset retires it.
+            state.counted = true;
+            if (!end_stream && request_timeout && !state.connect_request)
+            {
+                state.opened = std::chrono::steady_clock::now();
+            }
             const auto open = ++application_streams;
             if (accepted >= bounds.max_requests_per_connection || open > bounds.max_concurrent_streams)
             {
@@ -1168,7 +1174,7 @@ struct session
 
     void on_close(int32_t id, wire::stream& state, uint32_t error)
     {
-        if (server && state.opened == std::chrono::steady_clock::time_point{})
+        if (server && !state.counted)
         {
             return; // The initial field section never reached the application.
         }
