@@ -130,6 +130,10 @@ struct driver
     // application until the queued STREAM frames make progress.
     static bool defer_bulk_write(const stream&);
 
+    // Bytes that can be offered together without crossing either a credit
+    // boundary or the point where a bulk producer must recheck the queue.
+    static std::uint64_t bulk_write_capacity(const stream&) noexcept;
+
     // Recheck a nonempty write that was refused, without rescheduling it in
     // the HTTP/3 priority queue until QUIC can make progress.
     enum class write_retry

@@ -1015,6 +1015,95 @@ TEST_CASE("HTTP/3 shares a DATA prefix without changing service slices or partia
     CHECK(write.fin);
 }
 
+TEST_CASE("HTTP/3 combines immutable DATA writes only within credit, service and batch bounds")
+{
+    constexpr auto slice = detail::data_chunk_size;
+    constexpr auto turn = detail::fair_interval;
+    events calls;
+    calls.file = std::make_shared<const std::string>(turn + slice + 33, 's');
+    calls.body = *calls.file;
+    engine<events> conn(true, {}, calls);
+    conn.bind({3, 7, 11});
+    (void)drain(conn, 3);
+    const auto request = frame(1, hex("0000 d1 d7 c1 50 01 61"));
+    for (const auto id : {0, 4})
+    {
+        (void)conn.read(id, request, true);
+        conn.submit(id, {{":status", "200"}}, true);
+    }
+    auto write = conn.write();
+    REQUIRE(write.id == 0);
+    const auto head = write.chunks[0].size();
+    const auto room = turn + head;
+
+    SUBCASE("a partial write can stop inside any continuation or the short tail")
+    {
+        CHECK(conn.extend_body(write, head + 2 * slice - 1, 4) == 0);
+        CHECK(write.chunks[1].size() == slice);
+        CHECK(conn.extend_body(write, room, 2) == 1);
+        CHECK(write.chunks[1].size() == 2 * slice);
+        // An unaccepted offer leaves both the data and the service cursor unchanged.
+        write = conn.write();
+        CHECK(conn.extend_body(write, room, 4) == 3);
+        REQUIRE(write.chunks[1].size() == turn);
+        CHECK_FALSE(write.fin);
+        conn.advance(0, head + slice + 17);
+        write = conn.write();
+        CHECK(write.chunks[0].empty());
+        CHECK(write.chunks[1].data() == calls.file->data() + slice + 17);
+        CHECK(write.chunks[1].size() == slice - 17);
+        CHECK(conn.extend_body(write, room, 4) == 0);
+        conn.advance(0, slice - 17);
+        write = conn.write();
+        CHECK(conn.extend_body(write, room, 4) == 1);
+        REQUIRE(write.chunks[1].size() == 2 * slice);
+        conn.advance(0, 2 * slice);
+        write = conn.write();
+        REQUIRE(write.id == 4);
+        CHECK(conn.extend_body(write, room, 4) == 0);
+        conn.block(4, true);
+        write = conn.write();
+        REQUIRE(write.id == 0);
+        CHECK(conn.extend_body(write, room, 4) == 1);
+        REQUIRE(write.chunks[1].size() == slice + 33);
+        CHECK(write.fin);
+        conn.advance(0, write.chunks[0].size() + slice + 11);
+        write = conn.write();
+        CHECK(write.chunks[0].empty());
+        CHECK(write.chunks[1].data() == calls.file->data() + turn + slice + 11);
+        CHECK(write.chunks[1].size() == 22);
+        CHECK(write.fin);
+    }
+
+    SUBCASE("a previous stream consumed part of this fairness interval")
+    {
+        conn.advance(0, head + 17);
+        conn.block(0, true);
+        write = conn.write();
+        REQUIRE(write.id == 4);
+        CHECK(conn.extend_body(write, room, 4) == 2);
+        CHECK(write.chunks[1].size() == 3 * slice);
+    }
+
+    SUBCASE("incremental streams still rotate after one slice")
+    {
+        std::string updates = hex("000400");
+        for (const auto id : {0, 4})
+        {
+            std::string update;
+            write_varint(update, id);
+            update.append("u=0, i");
+            append_frame(updates, 0xf0700, update);
+        }
+        (void)conn.read(2, updates, false);
+        write = conn.write();
+        REQUIRE(write.id == 0);
+        CHECK(conn.extend_body(write, room, 4) == 0);
+        conn.advance(0, head + slice);
+        CHECK(conn.write().id == 4);
+    }
+}
+
 TEST_CASE("HTTP/3 larger buffered DATA frames preserve partial writes and the next fairness turn")
 {
     events calls;

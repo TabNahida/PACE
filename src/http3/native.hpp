@@ -1217,6 +1217,41 @@ public:
         }
     }
 
+    // Consecutive slices of the same immutable DATA frame can share one
+    // transport write. Only join slices that the scheduler would serve next.
+    // Leave the cursor untouched until QUIC reports how much it accepted.
+    std::size_t extend_body(output& offer, std::uint64_t room, std::size_t slots) const
+    {
+        constexpr auto slice = detail::data_chunk_size;
+        if (!offer.backing || offer.fin || offer.chunks[1].size() != slice || sendable.empty())
+        {
+            return 0;
+        }
+        const auto& [key, stream] = *sendable.begin();
+        if (key.id != offer.id || key.incremental)
+        {
+            return 0;
+        }
+        const auto& item = stream->output;
+        const auto served = sent_body_bytes - fair_at;
+        const auto turn = detail::fair_interval - (served < detail::fair_interval ? served : 0);
+        slots = std::min({slots, turn / slice, std::size_t{1} + item.continuations});
+        if (slots < 2 || room <= offer.chunks[0].size() + slice)
+        {
+            return 0;
+        }
+        room -= offer.chunks[0].size();
+        auto count = std::min(slots * slice, item.body.size());
+        if (room < count)
+        {
+            // Keep the original retry boundary when credit is short.
+            count = static_cast<std::size_t>(room) / slice * slice;
+        }
+        offer.chunks[1] = item.body.substr(0, count);
+        offer.fin = count == item.body.size();
+        return (count - 1) / slice;
+    }
+
     void advance(stream_id id, std::size_t count)
     {
         if (auto* bytes = control_buffer(id))
@@ -1239,6 +1274,15 @@ public:
             item.offset = 0;
         }
         const auto body = count - framing;
+        if (body > item.body_slice_remaining)
+        {
+            // A short transport write may end inside a joined slice. Keep
+            // only its unsent suffix active, including a short final slice.
+            constexpr auto slice = detail::data_chunk_size;
+            const auto extra = 1 + (body - item.body_slice_remaining - 1) / slice;
+            item.continuations = static_cast<std::uint8_t>(item.continuations - extra);
+            item.body_slice_remaining = std::min(item.body.size(), item.body_slice_remaining + extra * slice);
+        }
         item.body.remove_prefix(body);
         item.body_slice_remaining -= body;
         if (body)

@@ -2113,9 +2113,10 @@ struct session
         {
             resume_outputs();
         }
-        for (unsigned batch = 0; batch < 256; ++batch)
+        constexpr std::size_t max_batch = 256;
+        for (std::size_t batch = 0; batch < max_batch; ++batch)
         {
-            const auto output = engine.write();
+            auto output = engine.write();
             if (output.id < 0)
             {
                 break;
@@ -2132,6 +2133,11 @@ struct session
                 transport.stalled = {};
                 transport.waiting_for_queue = true;
                 continue;
+            }
+            if (output.backing && !output.fin && body.size() == wire::detail::data_chunk_size)
+            {
+                const auto room = quic::detail::driver::bulk_write_capacity(transport.stream);
+                batch += engine.extend_body(output, room, max_batch - batch);
             }
             const auto written = quic::detail::driver::try_write(
                 transport.stream,
