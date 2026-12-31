@@ -5232,31 +5232,32 @@ TEST_CASE("QUIC retries report a new shared limit even when each stream still ha
             const std::string body(window, 'b');
             REQUIRE(driver::try_write(first, pace::as_bytes(body)) == window);
             first.finish_write();
-            const std::array outputs{&first, &second};
-            for (auto* output : outputs)
+            // Release credit in controlled half-window steps. A full read can
+            // span packets and return credit before the last bytes arrive.
+            constexpr auto step = window / 2;
+            auto input = co_await peer.accept_stream();
+            REQUIRE(input.id() == first.id());
+            for (unsigned i = 0; i != 2; ++i)
             {
                 // Each new shared limit must get its first DATA_BLOCKED notification.
                 CHECK(driver::retry_status(second) == retry::ready);
                 REQUIRE(driver::try_write(second, pace::as_bytes("x")) == 0);
                 CHECK(driver::retry_status(second) == retry::blocked);
-                auto input = co_await peer.accept_stream();
-                REQUIRE(input.id() == output->id());
-                REQUIRE(pace::as_string_view(co_await pace::read_exact(input, window)) == body);
+                REQUIRE(pace::as_string_view(co_await pace::read_exact(input, step)) == body.substr(0, step));
                 while (driver::retry_status(second) != retry::ready)
                 {
                     co_await driver::wait_events(second);
                 }
-                if (output == &first)
+                if (!i)
                 {
-                    REQUIRE(driver::try_write(second, pace::as_bytes(body)) == window);
-                }
-                else
-                {
-                    REQUIRE(driver::try_write(second, pace::as_bytes("y")) == 1);
-                    second.finish_write();
-                    CHECK(pace::as_string_view(co_await pace::read_exact(input, 1)) == "y");
+                    REQUIRE(driver::try_write(second, pace::as_bytes(body)) == step);
                 }
             }
+            REQUIRE(driver::try_write(second, pace::as_bytes("y")) == 1);
+            second.finish_write();
+            auto sibling = co_await peer.accept_stream();
+            REQUIRE(sibling.id() == second.id());
+            CHECK(pace::as_string_view(co_await pace::read_exact(sibling, step + 1)) == body.substr(0, step) + "y");
         }
     );
 }
