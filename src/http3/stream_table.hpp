@@ -9,6 +9,7 @@
 #include <list>
 #include <map>
 #include <memory>
+#include <span>
 #include <stdexcept>
 #include <tuple>
 #include <utility>
@@ -105,22 +106,24 @@ public:
     template <class Predicate>
     iterator skip_while(iterator first, std::size_t& offset, Predicate skip)
     {
-        if (offset >= slots_.size() || slots_[offset].row != first)
+        const auto live = std::span(slots_).subspan(first_);
+        if (offset >= live.size() || live[offset].row != first)
         {
             return first;
         }
-        while (offset < slots_.size() && skip(slots_[offset].hint))
+        while (offset < live.size() && skip(live[offset].hint))
         {
             ++offset;
         }
-        return offset == slots_.size() ? end() : slots_[offset].row;
+        return offset == live.size() ? end() : live[offset].row;
     }
 
     void set_hint(iterator row, std::size_t offset, Hint hint)
     {
-        if (offset < slots_.size() && slots_[offset].row == row)
+        const auto live = std::span(slots_).subspan(first_);
+        if (offset < live.size() && live[offset].row == row)
         {
-            slots_[offset].hint = hint;
+            live[offset].hint = hint;
         }
     }
 
@@ -144,10 +147,17 @@ public:
     {
         if (!tree_)
         {
-            const auto i = position(id);
+            auto i = position(id);
             if (i != slots_.size() && slots_[i].id == id)
             {
                 return {slots_[i].row, false};
+            }
+            if (first_ && slots_.size() == std::min(limit, slots_.capacity()))
+            {
+                // Reclaim the whole prefix in one move before growing or promoting the index.
+                slots_.erase(slots_.begin(), slots_.begin() + static_cast<std::ptrdiff_t>(first_));
+                i -= first_;
+                first_ = 0;
             }
             if (slots_.size() < limit)
             {
@@ -198,7 +208,20 @@ public:
     {
         if (!tree_)
         {
-            slots_.erase(slots_.begin() + static_cast<std::ptrdiff_t>(position(pos->first)));
+            const auto i = position(pos->first);
+            const auto erased = slots_.begin() + static_cast<std::ptrdiff_t>(i);
+            // Older requests often retire just past the control streams. Move
+            // those few slots instead of the remaining requests. Leave enough
+            // headroom to amortize compaction across multiple appends.
+            if (i - first_ + 1 < slots_.size() - i - 1 && slots_.capacity() - rows_.size() >= 8)
+            {
+                std::move_backward(slots_.begin() + static_cast<std::ptrdiff_t>(first_), erased, erased + 1);
+                slots_[first_++] = {};
+            }
+            else
+            {
+                slots_.erase(erased);
+            }
         }
         else
         {
@@ -232,6 +255,7 @@ private:
     using index = std::map<stream_id, iterator>;
     storage rows_;
     std::vector<slot> slots_;
+    std::size_t first_ = 0;
     std::unique_ptr<index> tree_;
 
     template <class Self>
@@ -281,14 +305,14 @@ private:
     std::size_t position(stream_id id) const noexcept
     {
         const auto n = slots_.size();
-        if (!n || id > slots_.back().id)
+        if (n == first_ || id > slots_.back().id)
         {
             return n;
         }
         // Gaps, control streams and out-of-order arrivals can invalidate the
         // stride. Only trust an exact ID match, including its two type bits.
         const auto delta = (static_cast<std::uint64_t>(slots_.back().id) - static_cast<std::uint64_t>(id)) / 4;
-        if (delta < n)
+        if (delta < n - first_)
         {
             const auto i = n - 1 - static_cast<std::size_t>(delta);
             if (slots_[i].id == id)
@@ -297,7 +321,7 @@ private:
             }
         }
         const auto it = std::lower_bound(
-            slots_.begin(),
+            slots_.begin() + static_cast<std::ptrdiff_t>(first_),
             slots_.end(),
             id,
             [](const slot& item, stream_id value) { return item.id < value; }

@@ -544,6 +544,79 @@ TEST_CASE("HTTP/3 stream lookup preserves live references, order and sparse IDs 
     CHECK(view.find(high) == view.end());
 }
 
+TEST_CASE("HTTP/3 retires ordered requests without shifting the whole signal index for each stream")
+{
+    struct watch
+    {
+        stream_id id = -1;
+        std::size_t* moves = nullptr;
+
+        watch() = default;
+
+        watch(stream_id value, std::size_t& counter)
+            : id(value)
+            , moves(&counter)
+        {
+        }
+
+        ~watch() = default;
+        watch(const watch&) = default;
+        watch(watch&&) = default;
+        watch& operator=(const watch&) = default;
+
+        watch& operator=(watch&& other) noexcept
+        {
+            id = std::exchange(other.id, -1);
+            moves = std::exchange(other.moves, nullptr);
+            if (moves)
+            {
+                ++*moves;
+            }
+            return *this;
+        }
+    };
+
+    std::size_t moves = 0;
+    pace::http3::stream_nodes nodes(8);
+    pace::http3::stream_table<unsigned, watch> streams{nodes};
+    constexpr std::array<stream_id, 6> control{2, 3, 6, 7, 10, 11};
+    for (const auto id : control)
+    {
+        const auto row = streams.try_emplace(id).first;
+        streams.set_hint(row, streams.size() - 1, {id, moves});
+    }
+    // Keep the control streams alive across several compactions.
+    for (stream_id base = 16; base < 1024; base += 256)
+    {
+        for (stream_id id = base; id < base + 256; id += 4)
+        {
+            const auto row = streams.try_emplace(id).first;
+            streams.set_hint(row, streams.size() - 1, {id, moves});
+        }
+        moves = 0;
+        for (stream_id id = base; id < base + 256; id += 4)
+        {
+            streams.erase(id);
+        }
+        CHECK(moves > 0);
+        CHECK(moves < 512); // Moving every remaining request would take 2,016 assignments.
+        REQUIRE(streams.size() == control.size());
+        CHECK_FALSE(streams.contains(0));
+        CHECK(streams.lower_bound(0) == streams.begin());
+        std::size_t offset = 0;
+        const auto done = streams.skip_while(
+            streams.begin(),
+            offset,
+            [&](const watch& signal) { return signal.id == control[offset]; }
+        );
+        CHECK(done == streams.end());
+        CHECK(offset == control.size());
+        streams.try_emplace(4);
+        CHECK(streams.lower_bound(4)->first == 4);
+        streams.erase(4);
+    }
+}
+
 TEST_CASE("HTTP/3 stream scan preserves order across erases, late arrivals and tree fallback")
 {
     using table = pace::http3::stream_table<unsigned, bool>;
