@@ -13,6 +13,7 @@ class socket_deadline
 public:
     // The enclosing session owns this token and outlives its socket watch.
     socket_deadline(io_context&, const cancellation_token&&) = delete;
+
     socket_deadline(io_context& io, const cancellation_token& parent)
         : io_(io)
         , parent_(parent)
