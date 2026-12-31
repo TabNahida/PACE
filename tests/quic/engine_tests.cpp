@@ -1677,12 +1677,12 @@ TEST_CASE("native pacing bounds idle credit and charges each packet")
     for (int i = 0; i < 10; ++i)
     {
         REQUIRE(next <= now);
-        next = pace_packet(next, now, base_mtu, rate);
+        next = pace_packet(next, now, base_mtu, rate).next_send;
     }
     CHECK(next == now + 10us);
-    CHECK(pace_packet(next, now + 10us, base_mtu, rate) == now + 20us);
-    CHECK(pace_packet(now, now, base_mtu, 20 * rate) == now + 500ns);
-    CHECK(pace_packet(now, now, base_mtu, 600'000'000'001) == now + 2ns);
+    CHECK(pace_packet(next, now + 10us, base_mtu, rate).next_send == now + 20us);
+    CHECK(pace_packet(now, now, base_mtu, 20 * rate).next_send == now + 500ns);
+    CHECK(pace_packet(now, now, base_mtu, 600'000'000'001).next_send == now + 2ns);
 }
 
 TEST_CASE("sub-nanosecond QUIC pacing preserves earned credit and charges every packet")
@@ -1695,12 +1695,35 @@ TEST_CASE("sub-nanosecond QUIC pacing preserves earned credit and charges every 
     for (unsigned i = 0; i < 64; ++i)
     {
         REQUIRE(next <= now);
-        next = pace_packet(next, now, ethernet_payload, rate, burst);
+        next = pace_packet(next, now, ethernet_payload, rate, burst).next_send;
     }
     CHECK(next == now + 1ns);
-    CHECK(pace_packet(now, now, ethernet_payload, rate, burst) == now + 1ns);
-    CHECK(pace_packet(now + 2ns, now, ethernet_payload, rate, burst) == now + 3ns);
-    CHECK(pace_packet(now - 1ms, now, burst + 1, rate, burst) == now + 1ns);
+    CHECK(pace_packet(now, now, ethernet_payload, rate, burst).next_send == now + 1ns);
+    CHECK(pace_packet(now + 2ns, now, ethernet_payload, rate, burst).next_send == now + 3ns);
+    CHECK(pace_packet(now - 1ms, now, burst + 1, rate, burst).next_send == now + 1ns);
+}
+
+TEST_CASE("QUIC batching preserves the refundable packet charge across the idle credit rate cap")
+{
+    using namespace quic::detail;
+    const stamp now{1s};
+    constexpr auto fastest = std::numeric_limits<std::uint64_t>::max();
+    for (const auto size : std::array<std::size_t, 4>{1, base_mtu, ethernet_payload, 65507})
+    {
+        const std::uint64_t cap = std::max(size, base_mtu) * nanos_per_second;
+        const auto bytes = pacing_burst - std::min(size, pacing_burst);
+        for (const auto rate : std::array<std::uint64_t, 5>{1, cap - 1, cap, cap + 1, fastest})
+        {
+            const auto charge = pacing_interval(size, rate);
+            const auto credit = std::chrono::nanoseconds(bytes * nanos_per_second / std::min(rate, cap));
+            for (const auto next : {now - 1ms, now, now + 2ns})
+            {
+                const auto timing = pace_packet(next, now, size, rate);
+                CHECK(timing.charge == charge);
+                CHECK(timing.next_send - timing.charge == std::max(next, now - credit));
+            }
+        }
+    }
 }
 
 struct paced_test_policies : quic::default_policies
@@ -2092,6 +2115,10 @@ TEST_CASE("native UDP batches one tick of earned QUIC pacing credit within the w
     c.flush<false>();
     CHECK(c.queued_bytes == expected * size);
     CHECK(c.flight == c.queued_bytes);
+    for (const auto& [number, packet] : c.space(kind::application).sent)
+    {
+        CHECK(packet.pacing_charge == pacing_interval(packet.size, controller.rate));
+    }
     controller.rate = 1000;
     c.next_send = {};
     c.flush<false>();

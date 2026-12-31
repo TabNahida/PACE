@@ -71,14 +71,29 @@ inline std::size_t pacing_batch(std::uint64_t rate, std::uint64_t delivered, std
     );
 }
 
-inline stamp pace_packet(stamp next, stamp now, std::size_t size, std::uint64_t rate, std::size_t burst = pacing_burst)
+struct packet_pacing
+{
+    stamp next_send{};
+    std::chrono::nanoseconds charge{};
+};
+
+inline packet_pacing pace_packet(
+    stamp next,
+    stamp now,
+    std::size_t size,
+    std::uint64_t rate,
+    std::size_t burst = pacing_burst
+)
 {
     // A large window at a short RTT can put several datagrams in one nanosecond. Each packet still
     // costs at least one tick. Use the same resolution for idle credit, or a faster path earns a
     // smaller burst. Count small packets conservatively as a base MTU when bounding that credit.
     rate = std::clamp<std::uint64_t>(rate, 1, std::max(size, base_mtu) * nanos_per_second);
     const auto credit = std::chrono::nanoseconds((burst - std::min(size, burst)) * nanos_per_second / rate);
-    return std::max(next, now - credit) + pacing_interval(size, rate);
+    // Above the cap the rounded-up interval was already one tick. Record
+    // exactly the charge added here so a rejected packet can refund it.
+    const auto charge = pacing_interval(size, rate);
+    return {std::max(next, now - credit) + charge, charge};
 }
 
 enum class packet_probe

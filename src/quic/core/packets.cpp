@@ -649,16 +649,17 @@ bool connection_state::send_packet(
             }
         }
         const auto rate = std::max<std::uint64_t>(1, binding.rate(binding.controller));
-        const auto interval = pacing_interval(size, rate);
-        inserted.pacing_charge = interval;
         if (pacing_time != never)
         {
-            r.next_send = pace_packet(r.next_send, pacing_time, size, rate, burst);
+            const auto timing = pace_packet(r.next_send, pacing_time, size, rate, burst);
+            r.next_send = timing.next_send;
+            inserted.pacing_charge = timing.charge;
         }
         else
         {
+            inserted.pacing_charge = pacing_interval(size, rate);
             r.next_send = std::max(r.next_send, now - std::chrono::nanoseconds(2 * base_mtu * nanos_per_second / rate))
-                          + interval;
+                          + inserted.pacing_charge;
         }
     }
     return true;
