@@ -1957,6 +1957,33 @@ TEST_CASE("worker activity ignores a brief slowdown and rotates among equally qu
     }
 }
 
+TEST_CASE("worker activity sees a recovered peer before its first response of the next period")
+{
+    for (const bool recovered : {false, true})
+    {
+        g::worker_activity workers(2);
+        std::array<std::array<g::worker_activity::sample, 32>, 2> peers{};
+        const auto start = std::chrono::steady_clock::time_point{} + 2s;
+        const auto observe = [&](unsigned worker, unsigned period, unsigned count)
+        {
+            const auto now = start + 125ms * period;
+            unsigned moves = 0;
+            for (unsigned i = 0; i < count; ++i)
+            {
+                moves += workers.choose(worker, peers[worker][i], now) != worker;
+            }
+            return moves;
+        };
+        CHECK(observe(0, 0, 32) == 0);
+        CHECK(observe(1, 0, 8) == 0);
+        CHECK(observe(0, 1, 32) == 0);
+        CHECK(observe(1, 1, recovered ? 32 : 8) == 0);
+        // The busy worker crosses the boundary first. The peer's previous
+        // period is still observable, including a recovery after startup.
+        CHECK(observe(0, 2, 32) == (recovered ? 0U : 8U));
+    }
+}
+
 #ifndef _WIN32
 TEST_CASE("idle HTTP handoff preserves queue time and falls back to a usable socket on saturation")
 {

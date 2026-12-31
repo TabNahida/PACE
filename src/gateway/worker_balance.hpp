@@ -127,11 +127,19 @@ public:
             home.previous = last;
             home.current = 0;
             home.period = period;
-            home.report.store((std::uint64_t{period} << 32) | peak, std::memory_order_relaxed);
+            home.publish(peak);
+        }
+        ++home.current;
+        // A peer may cross the sampling boundary first and read this period's
+        // report. Raise a stale low estimate during ramp-up before it could
+        // invite transfers from a worker with the same number of active peers.
+        if (behind(home.current, home.published))
+        {
+            home.publish(home.current);
         }
         // Ramp slowly after a change in load. Consider at most a quarter of
         // the hot connections and leave small differences alone.
-        if (++home.current % 4 != 0 || !repeating || home.floor < 4)
+        if (home.current % 4 != 0 || !repeating || home.floor < 4)
         {
             return local;
         }
@@ -158,7 +166,7 @@ public:
                 target = peer;
             }
         }
-        if (home.floor - least <= std::max(2u, home.floor / 4))
+        if (!behind(home.floor, least))
         {
             return local;
         }
@@ -167,11 +175,22 @@ public:
     }
 
 private:
+    static bool behind(std::uint32_t busy, std::uint32_t quiet) noexcept
+    {
+        return quiet < busy && busy - quiet > std::max(2u, busy / 4);
+    }
+
     struct alignas(128) worker
     {
         std::atomic<std::uint64_t> report{0};
-        std::uint32_t period = 0, current = 0, previous = 0, floor = 0;
+        std::uint32_t period = 0, current = 0, previous = 0, floor = 0, published = 0;
         std::size_t cursor = 0;
+
+        void publish(std::uint32_t count) noexcept
+        {
+            published = count;
+            report.store((std::uint64_t{period} << 32) | count, std::memory_order_relaxed);
+        }
     };
 
     std::vector<worker> load_;
