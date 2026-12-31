@@ -920,8 +920,21 @@ bool connection_state::fit_application_frame(packet_space& s, const item& origin
     const auto& frame = *stream;
     original->done = true;
     s.pending.pop_front();
-    // Traverse in reverse so the lowest offset is sent first.
     auto end = frame.data.size();
+    // A reliable reset retains a whole frame that spans the boundary.
+    // Once split, a suffix starting at or beyond Reliable Size would never
+    // settle. Retire that charge with the original and requeue only the
+    // retained prefix. The final stream size still belongs to RESET_STREAM_AT.
+    if (const auto sender = original->stream.lock(); sender && sender->send_reset
+                                                     && frame.offset < sender->reliable_size
+                                                     && sender->reliable_size - frame.offset < end)
+    {
+        const auto keep = static_cast<std::size_t>(sender->reliable_size - frame.offset);
+        buffered_send -= end - keep;
+        sender->unsettled -= end - keep;
+        end = keep;
+    }
+    // Traverse in reverse so the lowest offset is sent first.
     while (end)
     {
         const auto length = std::min(end, room - stream_frame_budget); // type, stream ID, offset, and length varints
