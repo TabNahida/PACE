@@ -209,8 +209,6 @@ struct transport_state
     std::chrono::steady_clock::time_point stalled{};
     std::uint64_t stalled_sent = 0;
     bool read_fin = false, write_fin = false, blocked = false, stopped = false, stopped_input = false;
-    // Another stream wrote after this one was refused in the same pass: its own flow-control window is closed.
-    bool stream_limited = false;
     bool waiting_for_queue = false;
 
     bool readable = true, writable = true;
@@ -2010,23 +2008,11 @@ struct session
             }
             auto& transport = it->second;
             using driver = quic::detail::driver;
-            if (transport.waiting_for_queue)
+            if (transport.waiting_for_queue ? driver::defer_bulk_write(transport.stream)
+                                            : driver::retry_status(transport.stream) != driver::write_retry::ready)
             {
-                if (driver::defer_bulk_write(transport.stream))
-                {
-                    blocked_outputs[waiting++] = id;
-                    continue;
-                }
-            }
-            else
-            {
-                const auto retry = driver::retry_status(transport.stream);
-                if (retry != driver::write_retry::ready)
-                {
-                    transport.stream_limited = retry == driver::write_retry::stream_limited;
-                    blocked_outputs[waiting++] = id;
-                    continue;
-                }
+                blocked_outputs[waiting++] = id;
+                continue;
             }
             transport.waiting_for_queue = false;
             engine.block(id, false);
@@ -2050,10 +2036,6 @@ struct session
         {
             resume_outputs();
         }
-        // Streams refused in this pass. Credit only shrinks during a pass, so a later write proves that the
-        // connection had credit when they were refused.
-        std::array<transport_state*, 8> refused{};
-        std::size_t refusals = 0;
         for (unsigned batch = 0; batch < 256; ++batch)
         {
             const auto output = engine.write();
@@ -2070,7 +2052,6 @@ struct session
                 // Leave the application buffer in place. This is local queue
                 // pressure, so it must not start a peer flow-control timeout.
                 block_output(output.id, transport);
-                transport.stream_limited = false;
                 transport.stalled = {};
                 transport.waiting_for_queue = true;
                 continue;
@@ -2089,15 +2070,6 @@ struct session
             }
             transport.written += written;
             written_total += written;
-            if (written)
-            {
-                transport.stream_limited = false;
-                for (std::size_t index = 0; index < std::min(refusals, refused.size()); ++index)
-                {
-                    refused[index]->stream_limited = true;
-                }
-                refusals = 0;
-            }
             if (dispatch && dispatch->reports)
             {
                 // Only request streams contribute. QPACK control streams and 1xx prefixes are excluded.
@@ -2147,11 +2119,6 @@ struct session
             else if (!written)
             {
                 block_output(output.id, transport);
-                if (refusals < refused.size())
-                {
-                    refused[refusals] = &transport;
-                }
-                ++refusals;
             }
         }
         // A whole turn can be spent on refused writes. Yield to the worker
@@ -2160,10 +2127,8 @@ struct session
         return process_resets() || progress || engine.has_scheduled_output();
     }
 
-    // Resets the request streams whose response made no progress for send_timeout because the peer opened no
-    // flow-control credit for them. A stream that waits for the connection's credit is not stalled by itself, since
-    // the streams share it in turns: it is reset only once nothing was written on the whole connection for the
-    // timeout, or once another stream was seen to write after it was refused (so its own window is the closed one).
+    // Inspect credit at expiry. A flow-control update can arrive with the timer, before flush retries the write.
+    // A stream waiting for shared credit expires only when the whole connection has stopped making progress.
     bool reset_stalled(std::chrono::steady_clock::time_point now, std::chrono::milliseconds limit)
     {
         if (blocked_outputs.empty())
@@ -2192,9 +2157,15 @@ struct session
                 transport.stalled = now;
                 transport.stalled_sent = transport.written;
             }
-            else if (now - transport.stalled >= limit && (transport.stream_limited || connection_expired))
+            else if (now - transport.stalled >= limit)
             {
-                expired.push_back(id);
+                using driver = quic::detail::driver;
+                const auto retry = driver::retry_status(transport.stream);
+                if (retry == driver::write_retry::stream_limited
+                    || (retry == driver::write_retry::blocked && connection_expired))
+                {
+                    expired.push_back(id);
+                }
             }
         }
         for (const auto id : expired)

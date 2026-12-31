@@ -5166,6 +5166,54 @@ TEST_CASE("QUIC bulk deferral leaves room for other streams once half a window i
     );
 }
 
+TEST_CASE("QUIC write retries distinguish a stream stall from shared pressure and new credit")
+{
+    using quic::detail::driver;
+    using retry = driver::write_retry;
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            settings config;
+            constexpr std::size_t window = 1200;
+            config.server_transport.initial_max_stream_data = window;
+            config.server_transport.initial_max_data = 2 * window;
+            quic::listener listener(io, {"127.0.0.1", 0}, config.server, config.server_transport);
+            auto client = co_await quic::connect(config.client, listener.local_endpoint(), "localhost");
+            auto peer = co_await listener.accept();
+            auto first = co_await client.open_stream();
+            auto second = co_await client.open_stream();
+            const std::string body(window, 'a');
+            // Do not yield until both limits are known. The first refusal must
+            // still reach the writer to report a newly exhausted limit.
+            REQUIRE(driver::try_write(first, pace::as_bytes(body)) == window);
+            CHECK(driver::retry_status(first) == retry::ready);
+            REQUIRE(driver::try_write(first, pace::as_bytes("x")) == 0);
+            CHECK(driver::retry_status(first) == retry::stream_limited);
+            CHECK(driver::retry_status(second) == retry::ready);
+            REQUIRE(driver::try_write(second, pace::as_bytes(body)) == window);
+            CHECK(driver::retry_status(first) == retry::ready);
+            REQUIRE(driver::try_write(second, pace::as_bytes("y")) == 0);
+            CHECK(driver::retry_status(first) == retry::blocked);
+            CHECK(driver::retry_status(second) == retry::blocked);
+            second.finish_write();
+            for (int i = 0; i < 2; ++i)
+            {
+                auto input = co_await peer.accept_stream();
+                REQUIRE(pace::as_string_view(co_await pace::read_exact(input, window)) == body);
+                if (input.id() == first.id())
+                {
+                    co_await first.write_all(pace::as_bytes("x"));
+                    CHECK(driver::retry_status(first) == retry::ready);
+                    first.finish_write();
+                    CHECK(pace::as_string_view(co_await pace::read_exact(input, 1)) == "x");
+                }
+                std::array<std::byte, 1> eof{};
+                CHECK(co_await input.read_some(eof) == 0);
+            }
+        }
+    );
+}
+
 TEST_CASE("QUIC bulk deferral distinguishes a shared backlog from an exhausted stream window")
 {
     using quic::detail::driver;
