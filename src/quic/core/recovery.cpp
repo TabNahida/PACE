@@ -942,9 +942,9 @@ void connection_state::output_finished(const queued_packet& packet, std::uint32_
             fail(std::make_exception_ptr(wire::error(10, "QUIC ACK for an unsent packet")));
             return;
         }
-        if (space_of.sent.contains(packet.number))
+        if (const auto it = space_of.sent.find(packet.number); it != space_of.sent.end())
         {
-            acknowledge_sent(packet.level, space_of, packet.number, id, true, now(), false);
+            acknowledge_sent(packet.level, space_of, it, id, true, now(), false);
             schedule();
         }
         result = output_result::sent;
@@ -1284,18 +1284,13 @@ void connection_state::detect_loss(packet_space& s, stamp now, std::uint32_t id)
 void connection_state::acknowledge_sent(
     kind level,
     packet_space& s,
-    std::uint64_t number,
+    sent_history<sent_packet>::const_iterator it,
     std::uint32_t id,
     bool on_active_path,
     stamp now,
     bool fresh_rtt
 )
 {
-    const auto it = s.sent.find(number);
-    if (it == s.sent.end())
-    {
-        return;
-    }
     auto& transport = recovery_for(id);
     const auto& binding = controller_for(id);
     const auto& p = it->second;
@@ -1450,7 +1445,9 @@ void connection_state::ack(kind level, const wire::ack_frame& f, bool on_active_
             {
                 transport.reordering.observe(number, previous, now);
             }
-            ++it;
+            // Advance before settlement erases this record. The ordered list
+            // keeps both iterators stable if a callback sends more packets.
+            const auto current = it++;
             if (!s.submitting.empty() && std::ranges::find(s.submitting, number) != s.submitting.end())
             {
                 // Its write has not completed: output_finished() settles it once the write reports its result.
@@ -1462,7 +1459,7 @@ void connection_state::ack(kind level, const wire::ack_frame& f, bool on_active_
             }
             // Only the largest newly acknowledged packet supplied the RTT
             // measurement above (RFC 9002, 5.1). Each packet still earns credit.
-            acknowledge_sent(level, s, number, id, on_active_path, now, on_active_path && number == largest);
+            acknowledge_sent(level, s, current, id, on_active_path, now, on_active_path && number == largest);
         }
     }
     detect_loss<tracing>(s, now, id);

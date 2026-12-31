@@ -104,6 +104,8 @@ class sent_history
     }
 
 public:
+    using const_iterator = iterator;
+
     sent_history() = default;
     ~sent_history() = default;
     sent_history(const sent_history&) = delete;

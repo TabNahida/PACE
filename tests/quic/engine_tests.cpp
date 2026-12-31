@@ -2512,6 +2512,53 @@ TEST_CASE("QUIC only accepts ACKs for packet numbers handed to the writer")
     );
 }
 
+TEST_CASE("QUIC settles an ACK range once around a write that completes later")
+{
+    using namespace quic::detail;
+    pace::io_context io;
+    paced_test_connection test(io);
+    auto& c = *test.state;
+    auto& s = c.space(kind::application);
+    c.queued = true;
+    const auto now = c.now();
+    std::array<item, 4> frames;
+    for (auto& frame : frames)
+    {
+        frame = std::make_shared<transmission>();
+        s.sent[s.next++] = {
+            .content = frame,
+            .time = now,
+            .size = base_mtu,
+            .packet_type = kind::application,
+            .route_id = c.active_route_id
+        };
+        c.flight += base_mtu;
+    }
+    s.submitting.push_back(2);
+    const wire::ack_frame feedback{.ranges = {{0, 3}}};
+    c.ack<false>(kind::application, feedback, true);
+    REQUIRE(s.sent.size() == 1);
+    CHECK(s.sent.contains(2));
+    CHECK(frames[0]->done);
+    CHECK(frames[1]->done);
+    CHECK_FALSE(frames[2]->done);
+    CHECK(frames[3]->done);
+    CHECK(c.flight == base_mtu);
+    c.ack<false>(kind::application, feedback, true);
+    REQUIRE(s.acked_submitting.size() == 1);
+    CHECK(s.acked_submitting.front() == 2);
+    c.output_finished(
+        queued_packet{.level = kind::application, .number = 2, .generation = c.send_generation, .size = base_mtu},
+        0,
+        output_result::sent
+    );
+    CHECK(frames[2]->done);
+    CHECK(c.flight == 0);
+    CHECK(s.sent.empty());
+    CHECK(s.acked_submitting.empty());
+    CHECK(c.delivered == frames.size() * base_mtu);
+}
+
 TEST_CASE("QUIC rejects an ACK for a packet whose asynchronous write then fails")
 {
     using namespace quic::detail;

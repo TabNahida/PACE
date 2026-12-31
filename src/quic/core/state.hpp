@@ -1738,7 +1738,7 @@ struct connection_state
     void acknowledge_sent(
         kind,
         packet_space& s,
-        std::uint64_t number,
+        sent_history<sent_packet>::const_iterator it,
         std::uint32_t id,
         bool on_active_path,
         stamp now,
