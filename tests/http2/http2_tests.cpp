@@ -4552,6 +4552,98 @@ TEST_CASE("HTTP/2 repeated response heads follow the handler's media type, lengt
     );
 }
 
+TEST_CASE("HTTP/2 shared file metadata respects each connection's HPACK state and field limits")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            auto handler = [](const pace::http::request& request)
+            {
+                pace::http::response reply{.content_type = "text/plain"};
+                const bool second = request.target == "/b";
+                reply.shared_body = std::make_shared<const std::string>(second ? "bb" : "aa");
+                reply.headers.push_back({"ETag", second ? "\"b\"" : "\"a\"", request.target == "/private"});
+                reply.headers.push_back({"Vary", "Accept-Encoding"});
+                reply.headers.push_back({"Cache-Control", "max-age=90"});
+                reply.headers.push_back({"Accept-Ranges", "bytes"});
+                return reply;
+            };
+            pace::tcp::listener listener(io, {"127.0.0.1", 0});
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(5s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    auto serve = [&]() -> pace::task<void>
+                    { co_await pace::http2::serve_connection(co_await listener.accept(), handler); };
+                    auto first = group.spawn(serve);
+                    pace::http2::connection a(co_await pace::tcp::connect(listener.local_endpoint()), "localhost");
+                    auto check = [](pace::http2::connection& client, std::string path) -> pace::task<void>
+                    {
+                        const auto response = co_await client.request({.method = "GET", .target = path});
+                        REQUIRE(response.status == 200);
+                        CHECK(response.body == (path == "/b" ? "bb" : "aa"));
+                        CHECK(response.header("etag") == (path == "/b" ? "\"b\"" : "\"a\""));
+                        CHECK(response.header("content-length") == "2");
+                        CHECK_FALSE(response.header("date").empty());
+                        const auto* tag = response.headers.find("etag");
+                        REQUIRE(tag != response.headers.end());
+                        CHECK(tag->never_index == (path == "/private"));
+                    };
+                    for (int i = 0; i < 3; ++i)
+                    {
+                        co_await check(a, "/a");
+                    }
+                    auto second = group.spawn(serve);
+                    pace::http2::connection b(co_await pace::tcp::connect(listener.local_endpoint()), "localhost");
+                    co_await check(b, "/a");
+                    co_await check(b, "/b");
+                    co_await check(a, "/a");
+                    co_await check(a, "/private");
+                    co_await check(b, "/a");
+                    co_await check(a, "/a");
+
+                    bool rejected = false;
+                    auto strict = group.spawn(
+                        [&]() -> pace::task<void>
+                        {
+                            pace::http2::server_options options;
+                            options.bounds.max_header_fields = 6;
+                            try
+                            {
+                                co_await pace::http2::serve_connection(co_await listener.accept(), handler, options);
+                            }
+                            catch (const std::invalid_argument&)
+                            {
+                                rejected = true;
+                            }
+                        }
+                    );
+                    pace::http2::connection c(co_await pace::tcp::connect(listener.local_endpoint()), "localhost");
+                    bool closed = false;
+                    try
+                    {
+                        const auto response = co_await c.request({.method = "GET", .target = "/a"});
+                        CHECK(response.status != 200);
+                    }
+                    catch (const pace::http::protocol_error&)
+                    {
+                        closed = true;
+                    }
+                    c.close();
+                    co_await std::move(strict);
+                    CHECK(rejected);
+                    CHECK(closed);
+                    co_await check(b, "/a");
+                    a.close();
+                    b.close();
+                    co_await std::move(first);
+                    co_await std::move(second);
+                }
+            );
+        }
+    );
+}
+
 TEST_CASE("HTTP/2 repeated custom response fields preserve order, sensitivity and overrides")
 {
     bool shared = false;

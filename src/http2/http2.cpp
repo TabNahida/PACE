@@ -670,16 +670,15 @@ struct request_fields
     fields headers, trailers;
 };
 
-// Reuse bounded response heads within a connection. Compare all application
-// fields in wire order, including duplicates. HPACK separately checks the
-// table revision before it reuses an encoding.
+// Compare all application fields in wire order, including duplicates.
+// Only immutable fields can be shared. Each connection keeps its own HPACK
+// encoding and checks the table revision before reusing it.
 struct response_head
 {
     unsigned status = 0;
     unsigned extra = 0;
     std::optional<std::uint64_t> length;
     fields headers;
-    hpack_encoding encoding;
     std::string date;
 
     bool matches(
@@ -732,6 +731,46 @@ struct response_head
     }
 };
 
+struct shared_head
+{
+    using owner = std::shared_ptr<const response_head>;
+    owner head;
+    hpack_encoding encoding;
+
+    // Consult the worker only on a connection-local miss. Changing a head
+    // never invalidates another connection's fields or HPACK indices.
+    static owner& candidate(std::uint64_t length)
+    {
+        static thread_local http::detail::shared_head_cache<owner> heads;
+        return heads.candidate(length, [length](const auto& entry) { return !entry || entry->length == length; });
+    }
+
+    static bool metadata_only(const fields& supplied)
+    {
+        static constexpr std::string_view metadata[]{
+            "etag",
+            "last-modified",
+            "accept-ranges",
+            "x-content-type-options",
+            "cache-control",
+            "content-encoding",
+            "vary"
+        };
+        return !supplied.empty()
+               && std::ranges::all_of(
+                   supplied,
+                   [](const auto& field)
+                   {
+                       return !field.never_index
+                              && std::ranges::any_of(
+                                  metadata,
+                                  [&](auto name) { return ascii::iequals(field.name, name); }
+                              );
+                   }
+               );
+    }
+};
+
 // The HTTP/2 engine's handler: the application side of one connection.
 struct session
 {
@@ -752,7 +791,8 @@ struct session
 
     std::deque<int32_t> ready;
     response_head last_head;
-    http::detail::shared_head_cache<response_head> shared_heads;
+    hpack_encoding last_encoding;
+    http::detail::shared_head_cache<shared_head> shared_heads;
 
     std::vector<http::response> responses;
     std::exception_ptr refused;
@@ -1581,12 +1621,32 @@ struct session
         // forwarded heads can also repeat until the upstream date changes.
         const bool shared = !streaming && !no_body && result.body.empty() && result.shared_body;
         bool cacheable = type.size() <= 128 && !tunnel && !type_overridden && result.headers.size() <= (shared ? 8 : 4);
-        const auto compatible = [length](const response_head& prior)
-        { return !prior.length || prior.length == length; };
-        auto& cached_head = cacheable && shared && length ? shared_heads.candidate(*length, compatible) : last_head;
+        const auto compatible = [length](const shared_head& prior)
+        { return !prior.head || prior.head->length == length; };
+        auto* slot = cacheable && shared && length ? &shared_heads.candidate(*length, compatible) : nullptr;
+        auto& encoding = slot ? slot->encoding : last_encoding;
         const auto date = dated ? std::string_view{} : http::date_field::value();
+        const auto matches = [&](const response_head* head)
+        { return head && head->matches(result.status, length, type, date, result.headers); };
+        const auto* cached = slot ? slot->head.get() : &last_head;
+        bool hit = cacheable && matches(cached);
+        shared_head::owner* metadata = nullptr;
+        if (!hit && slot && length && shared_head::metadata_only(result.headers))
+        {
+            metadata = &shared_head::candidate(*length);
+            if (matches(metadata->get()))
+            {
+                // The producing connection may allow larger field sections.
+                check_combined_headers((*metadata)->headers, {}, bounds);
+                slot->head = *metadata;
+                cached = slot->head.get();
+                encoding = {};
+                encoding.generated_date = !date.empty();
+                hit = true;
+            }
+        }
         fields temporary;
-        if (!cacheable || !cached_head.matches(result.status, length, type, date, result.headers))
+        if (!hit)
         {
             auto& headers = temporary;
             headers.reserve(4 + result.headers.size());
@@ -1613,16 +1673,27 @@ struct session
             }
             if (cacheable)
             {
-                cached_head.date = date;
-                cached_head.status = result.status;
-                cached_head.extra = static_cast<unsigned>(result.headers.size());
-                cached_head.length = length;
-                cached_head.headers = std::exchange(temporary, {});
-                cached_head.encoding = {};
-                cached_head.encoding.generated_date = !date.empty();
+                auto fresh = slot ? std::make_shared<response_head>() : nullptr;
+                auto& next = fresh ? *fresh : last_head;
+                next.date = date;
+                next.status = result.status;
+                next.extra = static_cast<unsigned>(result.headers.size());
+                next.length = length;
+                next.headers = std::exchange(temporary, {});
+                if (slot)
+                {
+                    slot->head = std::move(fresh);
+                    cached = slot->head.get();
+                    if (metadata)
+                    {
+                        *metadata = slot->head;
+                    }
+                }
+                encoding = {};
+                encoding.generated_date = !date.empty();
             }
         }
-        const auto& headers = cacheable ? cached_head.headers : temporary;
+        const auto& headers = cacheable ? cached->headers : temporary;
         if (!no_body)
         {
             if (result.body.empty() && result.shared_body)
@@ -1670,7 +1741,7 @@ struct session
                 observation->tunnel = true;
             }
         }
-        engine.submit_response(id, state, headers, body, cacheable ? &cached_head.encoding : nullptr);
+        engine.submit_response(id, state, headers, body, cacheable ? &encoding : nullptr);
         if (!streaming && payload.empty())
         {
             state.mark_data_finished();
