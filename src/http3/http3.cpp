@@ -197,6 +197,19 @@ public:
         }
         return outgoing;
     }
+
+    bool can_release_response() const noexcept
+    {
+        return replied && incoming_complete && !flow && !job && !connect_request && !reset_pending && !buffered
+               && !delivery.get() && trailers.empty();
+    }
+};
+
+enum class request_phase : std::uint8_t
+{
+    none,
+    admitted,
+    transport_only
 };
 
 struct transport_state
@@ -214,7 +227,7 @@ struct transport_state
 
     bool readable = true, writable = true;
     // The request stops occupying admission capacity before all its QUIC bytes are acknowledged.
-    bool request_slot = false;
+    request_phase request = request_phase::none;
 
     bool blocked() const noexcept
     {
@@ -258,6 +271,7 @@ struct session
     std::exception_ptr refused;
     std::size_t accepted = 0, completed = 0, buffered = 0;
     std::size_t request_slots = 0;
+    std::size_t transport_only_requests = 0;
     std::size_t peer_request_transports = 0;
 
     struct pending_reset
@@ -992,7 +1006,7 @@ struct session
             throw wire::stream_error{wire::request_rejected};
         }
         auto& stream = streams.try_emplace(id, true).first->second;
-        transport_at(id)->second.request_slot = true;
+        transport_at(id)->second.request = request_phase::admitted;
         ++request_slots;
         decode_request(stream, head);
         auto& request = stream.server().request;
@@ -1272,17 +1286,27 @@ struct session
         return status;
     }
 
-    void release_request(transport_state& transport)
+    bool release_request_slot(transport_state& transport)
     {
-        if (std::exchange(transport.request_slot, false))
+        if (transport.request != request_phase::admitted)
         {
-            --request_slots;
+            return false;
         }
+        transport.request = request_phase::none;
+        --request_slots;
+        return true;
     }
 
     void erase_transport(transport_map::iterator it)
     {
-        release_request(it->second);
+        if (it->second.request == request_phase::transport_only)
+        {
+            --transport_only_requests;
+        }
+        else
+        {
+            release_request_slot(it->second);
+        }
         if (it->second.blocked())
         {
             blocked_outputs[it->second.blocked_slot] = transports.end();
@@ -1907,6 +1931,11 @@ struct session
                     progress = true;
                 }
             }
+            // The response is queued. Only the end signals and FIN ACK above still apply, even during drain.
+            if (transport.request == request_phase::transport_only)
+            {
+                continue;
+            }
             // While WebTransport sessions run, their peers may still open streams for them (section 4.7).
             if ((draining || limit_reached) && !transport.stream.is_unidirectional() && !streams.contains(id)
                 && webtransport_sessions.empty())
@@ -2041,6 +2070,34 @@ struct session
         blocked_outputs.resize(waiting);
     }
 
+    void finish_output(transport_map::iterator it)
+    {
+        auto& [id, transport] = *it;
+        transport.write_fin = true;
+        if (!transport.read_fin || !transport.writable || transport.stopped || engine.blocked_input(id))
+        {
+            consider_retirement(it);
+        }
+        // Return admission capacity now. The transport and its signal watch stay until
+        // a reset or a contiguous ACK through FIN, retaining the peer's stream limit.
+        else if (
+            release_request_slot(transport) && !transport.stopped_input && !handoff && !until_handoff
+            && !engine.webtransport()
+        )
+        {
+            if (const auto owner = streams.find(id); owner != streams.end() && owner->second.can_release_response())
+            {
+                // QUIC copied or pinned the body. Drop the wire views before their backing storage.
+                engine.close(id, wire::no_error);
+                streams.erase(owner);
+                transport.request = request_phase::transport_only;
+                ++transport_only_requests;
+                return;
+            }
+        }
+        engine.block(id, true);
+    }
+
     bool flush()
     {
         // Idle expiry and a listener drain can both start after receive(). Queue
@@ -2122,18 +2179,7 @@ struct session
             progress = progress || written != 0;
             if (all && output.fin)
             {
-                transport.write_fin = true;
-                if (transport.read_fin && transport.writable && !transport.stopped && !engine.blocked_input(output.id))
-                {
-                    // This FIN was just queued. Return the admission slot now and wait for
-                    // inspect_transport to see its ACK before adding the stream to the close list.
-                    release_request(transport);
-                }
-                else
-                {
-                    consider_retirement(it);
-                }
-                engine.block(output.id, true);
+                finish_output(it);
                 progress = true;
             }
             else if (!written)
@@ -2213,9 +2259,14 @@ struct session
         );
     }
 
+    bool requests_empty() const
+    {
+        return streams.empty() && !transport_only_requests;
+    }
+
     bool drained() const
     {
-        return streams.empty() && !engine.control_pending()
+        return requests_empty() && !engine.control_pending()
                && std::ranges::all_of(
                    transports,
                    [](const auto& entry)
@@ -2286,10 +2337,15 @@ struct session
                 ++slot;
                 continue;
             }
-            release_request(transport);
-            if (!transport.writable || transport.stopped
-                || (quic::detail::driver::send_complete(transport.stream)
-                    && !quic::detail::driver::pending_write_bytes(transport.stream)))
+            release_request_slot(transport);
+            if (transport.writable && !transport.stopped
+                && (!quic::detail::driver::send_complete(transport.stream)
+                    || quic::detail::driver::pending_write_bytes(transport.stream)))
+            {
+                ++slot;
+                continue;
+            }
+            if (transport.request != request_phase::transport_only)
             {
                 if (const auto found = streams.find(id); found != streams.end())
                 {
@@ -2308,13 +2364,9 @@ struct session
                     close_webtransport(id);
                 }
                 engine.close(id, wire::no_error);
-                erase_transport(it);
-                retired = true;
             }
-            else
-            {
-                ++slot;
-            }
+            erase_transport(it);
+            retired = true;
         }
         return retired;
     }
@@ -2785,7 +2837,7 @@ task<bool> run_server(
                 reset_for_switch(state, *state.switch_stream);
                 progress = true;
             }
-            const bool idle = state.idle_timeout && !state.draining && state.streams.empty() && !dispatch->active;
+            const bool idle = state.idle_timeout && !state.draining && state.requests_empty() && !dispatch->active;
             // Rescan only when the timer fired, the connection became busy or idle, or a stream opened while
             // nothing was armed: a later stream's deadline never precedes an armed one.
             const bool opened = std::exchange(scanned, state.accepted) != state.accepted;

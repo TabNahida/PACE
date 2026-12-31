@@ -1,6 +1,7 @@
 #include <pace/http/router.hpp>
 #include <pace/http3/protocol.hpp>
 #include <pace/http_client/client.hpp>
+#include <pace/quic/qlog.hpp>
 #include <pace/runtime/channel.hpp>
 #include <pace/runtime/sync.hpp>
 #include <pace/runtime/task_group.hpp>
@@ -19,6 +20,8 @@
 #include <array>
 #include <deque>
 #include <filesystem>
+#include <memory>
+#include <optional>
 #include <string>
 #include <thread>
 
@@ -1466,6 +1469,55 @@ TEST_CASE("HTTP/3 keeps immutable response storage until all DATA has been suppl
     test.io.spawn(pace::http3::serve(*test.listener, routes));
     test.io.spawn(exercise());
     test.io.run();
+}
+
+TEST_CASE("HTTP/3 releases a copied response before its FIN is acknowledged during drain")
+{
+    std::weak_ptr<const std::string> body;
+    std::optional<bool> released;
+    fixture test(certificates());
+    pace::http::router routes;
+    routes.get(
+        "/",
+        [&]
+        {
+            // QUIC copies this small body. Only the HTTP layer could still be holding it.
+            auto data = std::make_shared<const std::string>("copied");
+            body = data;
+            return pace::http::response{.shared_body = std::move(data)};
+        }
+    );
+    auto exercise = [&]() -> pace::task<void>
+    {
+        pace::quic::transport_options options;
+        options.qlog.emplace(
+            [&](std::string_view) -> pace::quic::trace::qlog::writer
+            {
+                return [&](std::string_view record)
+                {
+                    // The client cannot have acknowledged its first receipt of the response FIN yet.
+                    if (!released.has_value() && record.find("quic:packet_received") != std::string_view::npos
+                        && record.find("\"stream_id\":0,") != std::string_view::npos
+                        && record.find("\"fin\":true") != std::string_view::npos)
+                    {
+                        released = body.expired();
+                    }
+                };
+            }
+        );
+        auto transport =
+            co_await pace::quic::connect(test.client, test.listener->local_endpoint(), "localhost", options);
+        const auto replies = co_await pace::http3::async_exchange(std::move(transport), "localhost", one_request());
+        require(replies.size() == 1 && replies[0].body == "copied", "drain interrupted the response");
+        test.io.stop();
+    };
+    pace::http3::limits bounds;
+    bounds.max_requests_per_connection = 1;
+    test.io.spawn(pace::http3::serve(*test.listener, routes, {.bounds = bounds}));
+    test.io.spawn(exercise());
+    test.io.run();
+    REQUIRE(released.has_value());
+    CHECK(released.value_or(false));
 }
 
 TEST_CASE("HTTP/3 preserves concurrent large responses while a paused reader waits for a small sibling")
@@ -2932,6 +2984,48 @@ TEST_CASE("HTTP/3 request limit sends GOAWAY, rejects a racing request and retir
     test.io.run();
     REQUIRE(complete);
     CHECK(calls == 1);
+}
+
+TEST_CASE("HTTP/3 charges a late STOP_SENDING while draining a buffered response")
+{
+    using namespace pace;
+    fixture test(certificates());
+    bool charged = false;
+    auto run = [&]() -> task<void>
+    {
+        auto client = co_await quic::connect(test.client, test.listener->local_endpoint(), "localhost");
+        auto server = co_await test.listener->accept();
+        auto controls = co_await raw_controls(client);
+        auto stream = co_await client.open_stream();
+        const auto request = request_head();
+        co_await stream.write_all(as_bytes(request));
+        stream.finish_write();
+
+        auto handle = http::make_handler(
+            [&]
+            {
+                // Both peers use this one event loop. The synchronous reply queues FIN before
+                // the server can process the STOP, and the client cannot yet ACK that FIN.
+                stream.stop_sending(http3::wire::request_cancelled);
+                return http::text(std::string(std::size_t{32} * 1024, 'x'));
+            }
+        );
+        http3::server_options options;
+        options.bounds.max_requests_per_connection = 1;
+        options.bounds.max_resets_per_window = 0;
+        try
+        {
+            co_await http3::serve_connection(std::move(server), std::move(handle), options);
+        }
+        catch (const http3::wire::connection_error& error)
+        {
+            charged = error.code == http3::wire::excessive_load;
+        }
+        test.io.stop();
+    };
+    test.io.spawn(with_deadline(deadline::after(5s), run()));
+    test.io.run();
+    CHECK(charged);
 }
 
 TEST_CASE("HTTP/3 idle drain sends GOAWAY even without an in-flight stream")
