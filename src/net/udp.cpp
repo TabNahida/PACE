@@ -32,6 +32,7 @@
 #include <cerrno>
 #include <climits>
 #include <cstdlib>
+#include <cstring>
 #include <stdexcept>
 #include <string_view>
 #include <system_error>
@@ -1146,6 +1147,11 @@ std::size_t batch_access::try_receive(socket& port, receive_batch& batch, bool l
 
 namespace
 {
+std::string_view batch_source(const batch_output& packet) noexcept
+{
+    return packet.source ? std::string_view(packet.source->local_address) : std::string_view{};
+}
+
 // UDP_SEGMENT permits a short final datagram. A new route, ECN mark,
 // larger payload, or kernel segment/size limit starts another message.
 bool can_segment(const batch_output& first, const batch_output& next, std::size_t count) noexcept
@@ -1157,11 +1163,9 @@ bool can_segment(const batch_output& first, const batch_output& next, std::size_
     {
         return false;
     }
-    const auto source = [](const batch_output& p) -> std::string_view
-    { return p.source ? std::string_view(p.source->local_address) : std::string_view{}; };
     return first.peer->port == next.peer->port && first.peer->family == next.peer->family
            && first.peer->scope_id == next.peer->scope_id && first.peer->address == next.peer->address
-           && source(first) == source(next);
+           && batch_source(first) == batch_source(next);
 }
 } // namespace
 
@@ -1186,7 +1190,8 @@ bool send_batch::append(const batch_output& packet, bool gso) noexcept
     }
     else
     {
-        vectors_[vectors_used_++] = {const_cast<std::byte*>(packet.bytes.data()), packet.bytes.size()};
+        auto* bytes = packet.bytes.empty() ? &empty_ : const_cast<std::byte*>(packet.bytes.data());
+        vectors_[vectors_used_++] = {bytes, packet.bytes.size()};
     }
     storage_ = packet.storage;
     tail_ = storage_ && !packet.bytes.empty() ? packet.bytes.data() + packet.bytes.size() : nullptr;
@@ -1232,7 +1237,7 @@ const net::socket_address& batch_destination(const endpoint& peer, bool dual_sta
     };
 
     static thread_local std::optional<destination> last;
-    if (!last || last->dual_stack != dual_stack || last->peer.port != peer.port || last->peer.family != peer.family
+    if (!last || last->dual_stack != dual_stack || last->peer.family != peer.family
         || last->peer.scope_id != peer.scope_id || last->peer.address != peer.address)
     {
         auto native = net::parse_socket_address(peer.address, peer.port, peer.family, peer.scope_id);
@@ -1242,34 +1247,53 @@ const net::socket_address& batch_destination(const endpoint& peer, bool dual_sta
         }
         last.emplace(destination{peer, native, dual_stack});
     }
+    else if (last->peer.port != peer.port)
+    {
+        // Several clients can share one host. Keep its parsed address and
+        // IPv6 scope even while their destination ports alternate.
+        const auto port = htons(peer.port);
+        const auto offset = last->native.family() == address_family::ipv4 ? offsetof(sockaddr_in, sin_port)
+                                                                          : offsetof(sockaddr_in6, sin6_port);
+        std::memcpy(reinterpret_cast<std::byte*>(&last->native.storage) + offset, &port, sizeof(port));
+        last->peer.port = peer.port;
+    }
     return last->native;
 }
 
-void prepare_output(
-    message_buffer& message,
-    net::socket_address& target,
-    const batch_output& packet,
-    std::size_t group,
-    bool dual_stack
-)
+// Across peers on a wildcard listener the outgoing source is often
+// unchanged. Keep one encoding each for plain and segmented messages.
+const control_buffer& batch_control(const batch_output& packet, bool segmented, address_family family)
 {
-    const auto bytes = packet.bytes;
-    target = batch_destination(*packet.peer, dual_stack);
-    packet_info info;
-    if (packet.source)
+    struct encoding
     {
-        info.local_address = packet.source->local_address;
-    }
-    if (packet.ect0)
+        address_family family = address_family::unspecified;
+        packet_info info;
+        control_buffer control;
+    };
+
+    static thread_local std::array<encoding, 2> cached;
+    auto& last = cached[segmented ? 1 : 0];
+    const auto source = batch_source(packet);
+    const auto segment = segmented ? static_cast<std::uint16_t>(packet.bytes.size()) : std::uint16_t{};
+    if (last.family != family || last.info.segment_size != segment || last.info.ecn.has_value() != packet.ect0
+        || last.info.local_address != source)
     {
-        info.ecn = 2;
+        // Validate a replacement before publishing its key. A rejected
+        // source must not make a subsequent lookup reuse stale controls.
+        packet_info info;
+        info.local_address = source;
+        if (packet.ect0)
+        {
+            info.ecn = 2;
+        }
+        info.segment_size = segment;
+        control_buffer control;
+        encode_control(control, info, family);
+        last.info = std::move(info);
+        last.control = control;
+        last.family = family;
     }
-    if (group > 1)
-    {
-        info.segment_size = static_cast<std::uint16_t>(bytes.size());
-    }
-    encode_control(message.control, info, target.family());
-    message.prepare(target, const_cast<std::byte*>(bytes.data()), bytes.size(), false);
+    return last.control;
 }
 } // namespace
 
@@ -1308,26 +1332,39 @@ std::size_t batch_access::try_send(socket& port, send_batch& batch)
 
     struct destination
     {
-        net::socket_address peer;
-        message_buffer message;
+        sockaddr_storage peer;
+        alignas(control_header) decltype(control_buffer::bytes) control;
     };
 
-    // Initialize control storage only for the native messages actually sent.
-    std::array<std::optional<destination>, native_batch_size> destinations;
-    std::array<mmsghdr, native_batch_size> headers{};
+    // Each submitted header owns the address and control prefixes it names.
+    // The next group can change either cached value before sendmmsg runs.
+    // NOLINTBEGIN(cppcoreguidelines-pro-type-member-init)
+    std::array<destination, native_batch_size> destinations;
+    std::array<mmsghdr, native_batch_size> headers;
+    // NOLINTEND(cppcoreguidelines-pro-type-member-init)
     for (std::size_t i = 0; i < count; ++i)
     {
         const auto& group = batch.messages_[i];
-        auto& dest = destinations[i].emplace();
-        const auto length = group.end - group.start;
-        prepare_output(dest.message, dest.peer, group.first, length, dual_stack);
+        auto& dest = destinations[i];
+        const auto& target = batch_destination(*group.first.peer, dual_stack);
+        std::memcpy(&dest.peer, target.data(), target.length);
+        headers[i] = {};
         auto& header = headers[i].msg_hdr;
-        header = dest.message.header;
-        if (length > 1)
+        header.msg_name = &dest.peer;
+        header.msg_namelen = target.length;
+        const auto end = i + 1 < count ? batch.messages_[i + 1].vector : batch.vectors_used_;
+        header.msg_iov = &batch.vectors_[group.vector];
+        header.msg_iovlen = static_cast<decltype(header.msg_iovlen)>(end - group.vector);
+        const bool segmented = group.end - group.start > 1;
+        if (segmented || group.first.ect0 || group.first.source)
         {
-            const auto end = i + 1 < count ? batch.messages_[i + 1].vector : batch.vectors_used_;
-            header.msg_iov = &batch.vectors_[group.vector];
-            header.msg_iovlen = end - group.vector;
+            const auto& control = batch_control(group.first, segmented, target.family());
+            if (control.used)
+            {
+                std::memcpy(dest.control.data(), control.bytes.data(), control.used);
+                header.msg_control = dest.control.data();
+                header.msg_controllen = static_cast<socklen_t>(control.used);
+            }
         }
     }
     if (count == 1)

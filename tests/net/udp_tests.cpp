@@ -997,6 +997,55 @@ TEST_CASE("single native UDP sends follow endpoint changes on the same worker")
     );
 }
 
+TEST_CASE("Linux UDP native batches retain per-message ports, sources, ECN and GSO sizes")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            using namespace pace;
+            auto sender = udp::bind(io, {"0.0.0.0", 0});
+            auto first = udp::bind(io, {"127.0.0.1", 0}, {.packet_info = true});
+            auto second = udp::bind(io, {"127.0.0.1", 0}, {.packet_info = true});
+            const auto a = first.local_endpoint();
+            const auto b = second.local_endpoint();
+            udp::packet_info source;
+            source.local_address = a.address;
+            const std::array packets{
+                udp::batch_output{as_bytes("abc"), &a, &source, true, true},
+                udp::batch_output{as_bytes("def"), &a, &source, true, true},
+                udp::batch_output{as_bytes("g"), &a, &source, true, true},
+                udp::batch_output{as_bytes("hi"), &b, &source, false, true},
+                udp::batch_output{as_bytes("jk"), &b, &source, false, true},
+                udp::batch_output{as_bytes("l"), &a, nullptr, false},
+                udp::batch_output{{}, &b, &source, true}
+            };
+            for (int pass = 0; pass < 2; ++pass)
+            {
+                REQUIRE(udp::batch_access::try_send(sender, packets, true) == packets.size());
+                for (const auto& expected : packets)
+                {
+                    auto& receiver = expected.peer == &a ? first : second;
+                    std::array<std::byte, 8> bytes{};
+                    udp::packet_info info;
+                    const auto packet = co_await receiver.receive_from(bytes, info);
+                    REQUIRE_FALSE(packet.truncated);
+                    CHECK(std::ranges::equal(std::span(bytes).first(packet.size), expected.bytes));
+                    CHECK(packet.sender.address == source.local_address);
+                    CHECK(info.ecn == (expected.ect0 ? 2 : 0));
+                }
+                // The same object can be reused with new text, including a
+                // rejected source. Never retain a partial encoding on failure.
+                source.local_address.push_back('\0');
+                for (int attempt = 0; attempt < 2; ++attempt)
+                {
+                    CHECK_THROWS_AS(udp::batch_access::try_send(sender, packets, true), std::invalid_argument);
+                }
+                source.local_address.pop_back();
+            }
+        }
+    );
+}
+
 TEST_CASE("Linux UDP submits a full GSO segment vector in one batch")
 {
     pace::run(

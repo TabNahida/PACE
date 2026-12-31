@@ -98,6 +98,7 @@ private:
     const void* storage_{};
     const std::byte* tail_{};
     bool short_tail_{};
+    std::byte empty_{};
 };
 
 struct batch_access
