@@ -5214,6 +5214,83 @@ TEST_CASE("QUIC write retries distinguish a stream stall from shared pressure an
     );
 }
 
+TEST_CASE("QUIC retries report a new shared limit even when each stream still has credit")
+{
+    using quic::detail::driver;
+    using retry = driver::write_retry;
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            settings config;
+            constexpr std::size_t window = 1200;
+            config.server_transport.initial_max_data = config.server_transport.max_data_window = window;
+            quic::listener listener(io, {"127.0.0.1", 0}, config.server, config.server_transport);
+            auto client = co_await quic::connect(config.client, listener.local_endpoint(), "localhost");
+            auto peer = co_await listener.accept();
+            auto first = co_await client.open_stream();
+            auto second = co_await client.open_stream();
+            const std::string body(window, 'b');
+            REQUIRE(driver::try_write(first, pace::as_bytes(body)) == window);
+            first.finish_write();
+            const std::array outputs{&first, &second};
+            for (auto* output : outputs)
+            {
+                // Each new shared limit must get its first DATA_BLOCKED notification.
+                CHECK(driver::retry_status(second) == retry::ready);
+                REQUIRE(driver::try_write(second, pace::as_bytes("x")) == 0);
+                CHECK(driver::retry_status(second) == retry::blocked);
+                auto input = co_await peer.accept_stream();
+                REQUIRE(input.id() == output->id());
+                REQUIRE(pace::as_string_view(co_await pace::read_exact(input, window)) == body);
+                while (driver::retry_status(second) != retry::ready)
+                {
+                    co_await driver::wait_events(second);
+                }
+                if (output == &first)
+                {
+                    REQUIRE(driver::try_write(second, pace::as_bytes(body)) == window);
+                }
+                else
+                {
+                    REQUIRE(driver::try_write(second, pace::as_bytes("y")) == 1);
+                    second.finish_write();
+                    CHECK(pace::as_string_view(co_await pace::read_exact(input, 1)) == "y");
+                }
+            }
+        }
+    );
+}
+
+TEST_CASE("QUIC pending acknowledgements can fill a local send window without a peer stall")
+{
+    using quic::detail::driver;
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            settings config;
+            config.client_transport.initial_max_stream_data = 1200;
+            quic::listener listener(io, {"127.0.0.1", 0}, config.server, config.server_transport);
+            auto client = co_await quic::connect(
+                io,
+                config.client,
+                listener.local_endpoint(),
+                "localhost",
+                config.client_transport
+            );
+            auto peer = co_await listener.accept();
+            auto output = co_await client.open_stream();
+            const std::string body(1200, 'q');
+            REQUIRE(driver::try_write(output, pace::as_bytes(body)) == body.size());
+            REQUIRE(driver::try_write(output, pace::as_bytes("x")) == 0);
+            CHECK(driver::retry_status(output) == driver::write_retry::queue_limited);
+            auto input = co_await peer.accept_stream();
+            REQUIRE(pace::as_string_view(co_await pace::read_exact(input, body.size())) == body);
+            co_await output.drain();
+            CHECK(driver::retry_status(output) == driver::write_retry::ready);
+        }
+    );
+}
+
 TEST_CASE("QUIC bulk deferral distinguishes a shared backlog from an exhausted stream window")
 {
     using quic::detail::driver;

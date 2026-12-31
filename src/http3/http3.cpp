@@ -2151,21 +2151,26 @@ struct session
                 transport.stalled = {};
                 continue;
             }
+            using driver = quic::detail::driver;
+            const auto retry = driver::retry_status(transport.stream);
+            if (retry == driver::write_retry::ready || retry == driver::write_retry::queue_limited)
+            {
+                // Pending acknowledgements can fill the local send buffer even
+                // when the peer has granted ample flow-control credit.
+                transport.stalled = {};
+                continue;
+            }
             if (transport.stalled == std::chrono::steady_clock::time_point{}
                 || transport.written != transport.stalled_sent)
             {
                 transport.stalled = now;
                 transport.stalled_sent = transport.written;
             }
-            else if (now - transport.stalled >= limit)
+            else if (
+                now - transport.stalled >= limit && (retry == driver::write_retry::stream_limited || connection_expired)
+            )
             {
-                using driver = quic::detail::driver;
-                const auto retry = driver::retry_status(transport.stream);
-                if (retry == driver::write_retry::stream_limited
-                    || (retry == driver::write_retry::blocked && connection_expired))
-                {
-                    expired.push_back(id);
-                }
+                expired.push_back(id);
             }
         }
         for (const auto id : expired)
@@ -2893,22 +2898,23 @@ task<bool> run_server(
                 }
                 break;
             }
+            // An active sibling can keep the connection busy for the entire
+            // timeout. Check stalled streams even on turns that made progress.
+            if (state.send_timeout && !send_armed && !state.blocked_outputs.empty())
+            {
+                send_armed = true;
+                send_timer = flag_at(
+                    transport,
+                    std::chrono::steady_clock::now() + std::max(*state.send_timeout / 4, std::chrono::milliseconds(1)),
+                    send_due
+                );
+            }
             if (progress)
             {
                 co_await transport.context().yield();
             }
             else
             {
-                if (state.send_timeout && !send_armed && !state.blocked_outputs.empty())
-                {
-                    send_armed = true;
-                    send_timer = flag_at(
-                        transport,
-                        std::chrono::steady_clock::now()
-                            + std::max(*state.send_timeout / 4, std::chrono::milliseconds(1)),
-                        send_due
-                    );
-                }
                 waiting_for_transport = true;
                 co_await pace::quic::detail::driver::wait_events(transport);
                 waiting_for_transport = false;

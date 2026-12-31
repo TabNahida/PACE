@@ -3247,6 +3247,53 @@ TEST_CASE("HTTP/3 serves a fresh request after a full pass of stream-level stall
     CHECK(complete);
 }
 
+TEST_CASE("HTTP/3 send timeout cancels a stalled response while its siblings keep completing")
+{
+    using namespace pace;
+    fixture test(certificates());
+    bool first = true;
+    const auto handle = http::make_handler(
+        [&](const http::request&)
+        { return http::response{.body = std::exchange(first, false) ? std::string(8192, 's') : "ok"}; }
+    );
+    bool complete = false;
+    const auto exercise = [&]() -> task<void>
+    {
+        quic::transport_options peer;
+        peer.initial_max_stream_data = peer.max_stream_data_window = 1200;
+        auto connection = co_await quic::connect(test.client, test.listener->local_endpoint(), "localhost", peer);
+        auto controls = co_await raw_controls(connection);
+        const auto request = request_head();
+        const auto open = [&]() -> task<quic::stream>
+        {
+            auto stream = co_await connection.open_stream();
+            co_await stream.write_all(as_bytes(request));
+            stream.finish_write();
+            co_return stream;
+        };
+        auto slow = co_await open();
+        std::array<std::byte, 1> type{};
+        require(co_await slow.read_some(type) == 1 && type.front() == std::byte{1}, "missing HEADERS");
+        // Leave the first response unread while siblings on the same connection complete.
+        do
+        {
+            auto sibling = co_await open();
+            require((co_await read_all(sibling)).ends_with("ok"), "sibling response lost");
+        } while (!quic::detail::driver::peer_reset(slow));
+        require(quic::detail::driver::peer_reset(slow) == http3::wire::request_cancelled, "wrong timeout reset");
+        auto next = co_await open();
+        complete = (co_await read_all(next)).ends_with("ok");
+        test.io.stop();
+    };
+    http3::server_options options;
+    options.bounds.max_requests_per_connection = 1000000;
+    options.send_timeout = 100ms;
+    test.io.spawn(http3::serve(*test.listener, handle, options));
+    test.io.spawn(with_deadline(deadline::after(5s), exercise()));
+    test.io.run();
+    CHECK(complete);
+}
+
 TEST_CASE("HTTP/3 send timeout resets a request stream whose peer stops reading the response")
 {
     fixture test(certificates());

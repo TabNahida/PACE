@@ -97,6 +97,10 @@ driver::write_retry driver::retry_status(const stream& handle)
     {
         return write_retry::ready;
     }
+    if (!stream_full && !connection_full)
+    {
+        return write_retry::queue_limited;
+    }
     if (stream_full && !connection_full && c.buffered_send < c.owner->config->connection_window)
     {
         return write_retry::stream_limited;

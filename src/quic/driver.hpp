@@ -136,7 +136,8 @@ struct driver
     {
         ready,
         blocked,
-        stream_limited
+        stream_limited,
+        queue_limited
     };
     static write_retry retry_status(const stream&);
 
