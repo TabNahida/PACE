@@ -91,7 +91,8 @@ void stream_buffer::push_ready(buffer part)
     // Keep the first fragment allocation, then pack adjacent unread bytes into bounded chunks.
     // When two chunks cannot be merged, their combined length exceeds the chunk size.
     constexpr std::size_t chunk_size = 4096;
-    auto& tail = later && !later->empty() ? later->back() : ready;
+    auto* queued = std::get_if<chunks>(&extra);
+    auto& tail = queued && !queued->empty() ? queued->back() : ready;
     if (tail.size() <= chunk_size && part.size() <= chunk_size - tail.size())
     {
         const auto size = tail.size() + part.size();
@@ -102,19 +103,23 @@ void stream_buffer::push_ready(buffer part)
         tail.insert(tail.end(), part.begin(), part.end());
         return;
     }
-    if (!later)
+    if (!queued)
     {
-        later.emplace();
+        queued = &extra.emplace<chunks>();
     }
-    later->push_back(std::move(part));
+    queued->push_back(std::move(part));
 }
 
 void stream_buffer::pop_ready()
 {
-    if (later && !later->empty())
+    if (auto* queued = std::get_if<chunks>(&extra); queued && !queued->empty())
     {
-        ready = std::move(later->front());
-        later->pop_front();
+        ready = std::move(queued->front());
+        queued->pop_front();
+    }
+    else if (std::holds_alternative<small_input>(extra))
+    {
+        extra.emplace<std::monostate>();
     }
     else
     {
@@ -125,7 +130,7 @@ void stream_buffer::pop_ready()
 void stream_buffer::clear_receive()
 {
     ready = buffer{};
-    later.reset();
+    extra.emplace<std::monostate>();
     position = 0;
     fragments.clear();
 }
@@ -336,11 +341,19 @@ void connection_state::receive_stream(
         && (fragments.shared ? *fragments.shared : 0) < fragments.limit)
     {
         // The fragment can be delivered immediately, without allocating an interval in the reassembly map.
-        // A final STREAM frame owns the packet's last bytes. Retain its allocation when header overhead
-        // is small and there is no older unread chunk. Only the stream bytes count as delivered.
+        // A complete short stream needs no second receive chunk. For a larger final
+        // frame, keep the packet allocation when it adds little header overhead.
         constexpr std::size_t max_overhead = 64;
-        if (single_frame && s->ready.empty() && data.size() >= max_overhead
-            && single_frame->capacity() - data.size() <= max_overhead)
+        if (fin && !offset && data.size() <= sizeof(stream_buffer::small_input::data))
+        {
+            auto& input = s->extra.emplace<stream_buffer::small_input>();
+            std::ranges::copy(data, input.data.begin());
+            input.size = static_cast<std::uint8_t>(data.size());
+        }
+        else if (
+            single_frame && s->ready.empty() && data.size() >= max_overhead
+            && single_frame->capacity() - data.size() <= max_overhead
+        )
         {
             s->position = single_frame->size() - data.size();
             s->ready = std::move(*single_frame);
@@ -876,7 +889,15 @@ std::optional<std::size_t> read_stream(
     {
         return chunk ? std::nullopt : std::optional<std::size_t>(0);
     }
-    if (s.ready.empty())
+    auto* small = std::get_if<stream_buffer::small_input>(&s.extra);
+    if (small && (out.size() < small->size || s.reset_at))
+    {
+        // Preserve the normal ownership of an unread tail across calls.
+        s.ready.assign(small->data.begin(), small->data.begin() + small->size);
+        s.extra.emplace<std::monostate>();
+        small = nullptr;
+    }
+    if (!small && s.ready.empty())
     {
         const bool fin = s.final_size && s.delivered == *s.final_size;
         if (chunk)
@@ -886,21 +907,22 @@ std::optional<std::size_t> read_stream(
         }
         return fin ? std::optional<std::size_t>(0) : std::nullopt;
     }
-    const auto remaining = s.ready.size() - s.position;
+    const auto input = small ? bytes(small->data).first(small->size) : bytes(s.ready);
+    const auto remaining = input.size() - s.position;
     auto n = std::min(out.size(), remaining);
     if (s.reset_at)
     {
         // A RESET_STREAM_AT reaches the application after its Reliable Size.
         n = static_cast<std::size_t>(std::min<std::uint64_t>(n, *s.reset_at - s.delivered));
     }
-    if (chunk && n == remaining)
+    if (chunk && n == remaining && !small)
     {
         chunk->storage = std::move(s.ready);
         chunk->bytes = bytes(chunk->storage).subspan(s.position, n);
     }
     else
     {
-        std::memcpy(out.data(), s.ready.data() + s.position, n);
+        std::memcpy(out.data(), input.data() + s.position, n);
         if (chunk)
         {
             chunk->bytes = out.first(n);

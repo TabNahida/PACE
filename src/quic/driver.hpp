@@ -74,8 +74,8 @@ struct driver
         return s.try_read(bytes, defer_credit);
     }
 
-    // For protocol drivers: hold the complete receive chunk while parsing it, or use the caller's
-    // scratch for a partial read. Credit is returned separately after the protocol consumes the bytes.
+    // Drivers may receive a whole owned chunk or a view into scratch for a partial read or a short
+    // final chunk. Return credit separately after consuming the bytes.
     using stream_input = stream_chunk;
 
     struct input_status

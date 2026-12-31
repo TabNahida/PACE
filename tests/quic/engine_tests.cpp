@@ -4419,19 +4419,19 @@ TEST_CASE("native QUIC receive queue holds one chunk inline and preserves fragme
 {
     using namespace quic::detail;
     stream_buffer stream;
-    CHECK_FALSE(stream.later);
+    CHECK_FALSE(stream.later());
     stream.push_ready(pace::test::bytes_of(1, 2));
-    CHECK_FALSE(stream.later);
+    CHECK_FALSE(stream.later());
     CHECK(stream.ready == pace::test::bytes_of(1, 2));
     stream.position = 1;
     stream.push_ready(pace::test::bytes_of(3));
-    CHECK_FALSE(stream.later);
+    CHECK_FALSE(stream.later());
     CHECK(stream.ready == pace::test::bytes_of(1, 2, 3));
     CHECK(stream.position == 1);
     const buffer large(4096, std::byte{6});
     stream.push_ready(large);
     stream.push_ready(pace::test::bytes_of(4, 5));
-    REQUIRE(stream.later);
+    REQUIRE(stream.later());
     stream.pop_ready();
     CHECK(stream.ready == large);
     stream.pop_ready();
@@ -4444,9 +4444,59 @@ TEST_CASE("native QUIC receive queue holds one chunk inline and preserves fragme
     stream.fragments.insert(9, pace::test::bytes_of(8));
     stream.clear_receive();
     CHECK(stream.ready.empty());
-    CHECK_FALSE(stream.later);
+    CHECK_FALSE(stream.later());
     CHECK(stream.fragments.parts.empty());
     CHECK(stream.position == 0);
+}
+
+TEST_CASE("QUIC reads a complete small stream once and honors a later reliable reset")
+{
+    using namespace quic::detail;
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            paced_test_connection test(io, role::server);
+            auto& c = *test.state;
+            c.local.max_bidi = 4;
+            constexpr auto size = sizeof(stream_buffer::small_input::data);
+            const buffer body(size, std::byte{0x5a});
+            c.receive_stream(0, 0, body, true, {}, false);
+            c.receive_stream(0, 0, body, true, {}, false);
+            stream_state input;
+            input.owner = test.state;
+            input.data = c.streams.at(0);
+            REQUIRE(input.data->ready.empty());
+            CHECK(c.total_received == size);
+            std::array<std::byte, size> scratch{};
+            stream_chunk view;
+            SUBCASE("the complete read uses caller storage")
+            {
+                REQUIRE(read_stream(input, scratch, false, &view) == size);
+                CHECK(view.fin);
+                CHECK(view.bytes.data() == scratch.data());
+                CHECK(std::ranges::equal(view.bytes, body));
+                CHECK(input.data->window.consumed == size);
+                CHECK(read_stream(input, scratch) == 0);
+            }
+            SUBCASE("only the reliable prefix reaches the application")
+            {
+                c.receive_stream(0, size, {}, false, 17, false, nullptr, 7);
+                REQUIRE(read_stream(input, scratch, false, &view) == 7);
+                CHECK_FALSE(view.fin);
+                CHECK(std::ranges::equal(view.bytes, std::span(body).first(7)));
+                CHECK(input.data->peer_reset == 17);
+                CHECK(input.data->window.consumed == size);
+                CHECK_THROWS_AS(read_stream(input, scratch), std::system_error);
+            }
+            SUBCASE("a reset drops the unread frame")
+            {
+                c.receive_stream(0, size, {}, false, 17, false);
+                CHECK(input.data->window.consumed == size);
+                CHECK_THROWS_AS(read_stream(input, scratch), std::system_error);
+            }
+            co_return;
+        }
+    );
 }
 
 TEST_CASE("QUIC keeps a compact trailing STREAM payload and copies nonterminal or oversized storage")
@@ -4528,8 +4578,8 @@ TEST_CASE("native QUIC bounds queued storage for one-byte STREAM fragments")
     CHECK(stream.final_size == payload.size());
     CHECK(stream.delivered == 0);
     CHECK(stream.fragments.parts.empty());
-    REQUIRE(stream.later);
-    const auto chunks = 1 + stream.later->size();
+    REQUIRE(stream.later());
+    const auto chunks = 1 + stream.later()->size();
     std::size_t capacity = 0;
     buffer assembled;
     assembled.reserve(payload.size());

@@ -24,6 +24,7 @@
 #include <system_error>
 #include <tuple>
 #include <utility>
+#include <variant>
 #include <vector>
 
 // The QUIC protocol core: connections and the endpoint that routes datagrams to them, as state machines without I/O.
@@ -225,7 +226,23 @@ struct stream_buffer
     void acknowledge(std::uint64_t offset, std::size_t length);
     // Most request streams only have one contiguous chunk waiting to be read.
     buffer ready;
-    std::optional<std::deque<buffer>> later;
+
+    // A short, complete stream and a queue of unread fragments are
+    // mutually exclusive. Use the same space for either case.
+    struct small_input
+    {
+        std::array<std::byte, 48> data;
+        std::uint8_t size;
+    };
+
+    using chunks = std::deque<buffer>;
+    std::variant<std::monostate, chunks, small_input> extra;
+
+    const chunks* later() const noexcept
+    {
+        return std::get_if<chunks>(&extra);
+    }
+
     void push_ready(buffer part);
     void pop_ready();
     void clear_receive();

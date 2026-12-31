@@ -5,8 +5,8 @@
 
 namespace pace::quic::detail
 {
-// What a protocol driver reads from a stream without copying: a complete receive chunk it holds while parsing it, or
-// the part of its own scratch buffer a partial read filled.
+// A driver owns a full receive buffer or borrows its scratch space while parsing
+// a partial read or a short, inline final chunk.
 struct stream_chunk
 {
     stream_chunk() = default;
