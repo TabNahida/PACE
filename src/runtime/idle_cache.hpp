@@ -79,27 +79,34 @@ public:
         }
     }
 
+    void set_idle_reclaimer(void (*reclaim)() noexcept) noexcept
+    {
+        reclaim_ = reclaim;
+        reclaim_pending_ = false;
+    }
+
     [[nodiscard]] int poll_timeout(int timeout) noexcept
     {
-        if (empty() || (!timeout && (++turns_ & 63U)))
+        return poll_timeout(timeout, []() noexcept { return true; });
+    }
+
+    template <class CanReclaim>
+    [[nodiscard]] int poll_timeout(int timeout, CanReclaim can_reclaim) noexcept
+    {
+        timeout = inspect(timeout);
+        if (timeout && reclaim_pending_)
         {
-            return timeout;
-        }
-        const auto now = clock::now();
-        if (now >= deadline_)
-        {
-            advance(now);
-            if (empty())
+            // A remote post may have arrived since this turn drained the inbox.
+            // Leave the notification pending until the worker can really wait.
+            if (can_reclaim())
             {
-                return timeout;
+                reclaim_pending_ = false;
+                reclaim_();
             }
-        }
-        if (!timeout)
-        {
+            // Recheck the inbox, timers and ready work before blocking.
             return 0;
         }
-        const auto delay = std::chrono::ceil<std::chrono::milliseconds>(deadline_ - now).count();
-        return timeout < 0 || delay < timeout ? static_cast<int>(delay) : timeout;
+        return timeout;
     }
 
 private:
@@ -111,6 +118,33 @@ private:
     clock::time_point deadline_{};
     std::chrono::milliseconds period_;
     unsigned turns_{};
+    bool reclaim_pending_{};
+    void (*reclaim_)() noexcept = nullptr;
+
+    int inspect(int timeout) noexcept
+    {
+        if (empty() || (!timeout && (++turns_ & 63U)))
+        {
+            return timeout;
+        }
+        const auto now = clock::now();
+        if (now >= deadline_)
+        {
+            advance(now);
+            if (empty())
+            {
+                // A busy turn can finish the sweep before it is safe to reclaim.
+                reclaim_pending_ = reclaim_ != nullptr;
+                return timeout;
+            }
+        }
+        if (!timeout)
+        {
+            return 0;
+        }
+        const auto delay = std::chrono::ceil<std::chrono::milliseconds>(deadline_ - now).count();
+        return timeout < 0 || delay < timeout ? static_cast<int>(delay) : timeout;
+    }
 
     bool empty() const noexcept
     {
@@ -158,6 +192,7 @@ inline void idle_cache::watch() noexcept
         {
             if (owner->empty())
             {
+                owner->reclaim_pending_ = false;
                 owner->deadline_ = cache_maintenance::clock::now() + owner->period_;
             }
             owner->enqueue(*this);

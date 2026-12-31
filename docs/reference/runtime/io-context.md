@@ -69,7 +69,7 @@ int main()
 | Largest fraction of UDP capacity eligible for compaction | off | 1/16 | 1/4 | 1/4 for the default 64 KiB |
 | Reuse the default UDP receive window per thread | no | no | yes | yes |
 | Cleartext HTTP/2 read scratch, 64 KiB | per connection | shared | shared | per connection |
-| Release empty HTTP/2 buffers over 16 KiB when idle | no | no | yes | no |
+| Immediately release empty HTTP/2 buffers over 16 KiB once drained | no | no | yes | no |
 | TLS input after a full copy | keep | return | return | keep |
 | Initial WebSocket read-ahead | 8 KiB | 4 KiB | 2 KiB | 8 KiB |
 | Consecutive small WebSocket data frames before shrinking read-ahead | 16 | 4 | fixed size | 16 |
@@ -83,6 +83,23 @@ A worker grows the pool on demand up to its budget. A free block must remain unu
 inspection interval before the worker can release it. The worker spreads reclamation over multiple
 turns and wakes even when open connections are quiet. Once the caches drain, the worker stops waking
 for maintenance. The allocator decides when released pages leave the process's resident set.
+
+Applications that manage their own allocator can call `this_context().set_idle_reclaimer(fn)` from
+a worker startup callback. The function must be a brief, nonblocking `void() noexcept` function.
+The worker calls it inline at most once when a sweep finishes draining all watched caches and
+the worker can wait with an empty inbox. Ready work takes priority. A new cache registration,
+replacement of the callback or disabling it cancels a pending call. Registration schedules no timer. The default is disabled. Measure latency on the next burst before enabling
+a costly allocator purge.
+
+The same worker clock ages reusable protocol storage. HTTP/1 retains at most one completed pipeline
+batch per worker. On transports with posted reads, an isolated bodyless header of at most 192 bytes
+can select a 240-byte receive window. Sustained pipelines grow the window again. A posted receive
+owns its buffer until completion, even while the connection is quiet.
+
+HTTP/2 can release empty parser and output storage after a quiet interval once all streams and writes
+drain. HTTP/2 and HTTP/3 retire unused response metadata independently of each connection's
+compression state. HTTP/3 stream nodes and QUIC send nodes shrink according to the minimum spare
+count observed over the interval. QUIC keeps send blocks alive while any packet still references them.
 
 QUIC single-packet and multishot receive paths keep their own buffers. Idle pool budgets do not cap active
 streams, queued packets or flow-control windows. Other allocations also contribute to process memory.
@@ -122,6 +139,7 @@ public:
     [[nodiscard]] runtime* worker_runtime() const noexcept;
     [[nodiscard]] io_backend backend() const noexcept;
     [[nodiscard]] resource_profile profile() const noexcept;
+    void set_idle_reclaimer(void (*reclaim)() noexcept);
     ~io_context();
     io_context(const io_context&) = delete;
     io_context& operator=(const io_context&) = delete;
@@ -175,6 +193,7 @@ The context is neither copyable nor movable.
 | `io_context(selected)` | Creates the poller for `selected`; `automatic` consults `PACE_IO_BACKEND` first (see [I/O backends](io-backends.md)). Throws `std::system_error` when the native poller cannot be created or the backend is unavailable (`std::errc::not_supported`), `std::invalid_argument` for an unknown `PACE_IO_BACKEND`. |
 | `io_context(selected, profile)` | Overrides the build default for this context. An unknown profile throws `std::invalid_argument`. |
 | `profile()` | Returns the immutable profile. Thread-safe. |
+| `set_idle_reclaimer(reclaim)` | Replace this worker's optional allocator callback. Pass `nullptr` to disable it. Calling outside the running context throws `std::logic_error`. |
 | `worker_runtime()` | The [`runtime`](runtime.md) that owns this context as one of its workers, or `nullptr` for a standalone context. |
 | `backend()` | The backend actually in use: never `automatic`. |
 | `~io_context()` | Requests stop, cancels registered waits, then destroys queued tasks and callbacks, the root frames it still owns and its `local_state` services, in that order. Unstarted bodies are not run. It does not join a thread: `run()` must have returned first. |

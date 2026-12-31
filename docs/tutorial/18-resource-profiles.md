@@ -48,6 +48,11 @@ Run `xmake f -c -m release -y` and `xmake run hello`. The program prints `balanc
 - **Low memory** trims idle HTTP/2 and WebSocket storage, reduces QUIC and HTTP/3 pools and keeps only 32 KiB of cached frames per reactor. Task bursts may cost more CPU.
 - **Low CPU** batches pending DNS requests and reads, avoids unnecessary wakeups and skips timer setup for short HTTP/1 responses that complete immediately on readiness backends.
 
+To check reclamation, keep the connections open between two bursts in the same process. Record
+memory before the first burst, at peak, and after several worker inspection intervals with no traffic.
+Compare the first second of the second burst with the first, including p99 and per-connection progress.
+An allocator may retain pages after the worker has freed its spare buffers.
+
 Compare the [matrix](../performance/resource-profiles.md) at equal request sizes. Check p99 against your latency target, then compare CPU per completion and memory after the burst. See [the full budgets](../reference/runtime/io-context.md#resource-profiles) and [practical guides](../guides/README.md).
 
 Next, [run a gateway on a named site](19-gateway.md).

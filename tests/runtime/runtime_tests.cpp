@@ -2332,18 +2332,108 @@ TEST_CASE("the worker trims idle frames without a new request and admits another
     CHECK(pace::detail::retained_frame_bytes() == 0);
 }
 
-TEST_CASE("worker cache registration is bounded and can end before or after run")
+TEST_CASE("a cache drain offers one quiet turn to the worker allocator")
 {
-    struct retained : pace::detail::idle_cache
+    struct cache final : pace::detail::idle_cache
     {
-        std::size_t sweeps = 0;
-
-        retained()
-            : idle_cache([](idle_cache& base) noexcept { return ++static_cast<retained&>(base).sweeps == 1; })
+        cache()
+            : idle_cache([](idle_cache&) noexcept { return false; })
         {
         }
 
         using idle_cache::watch;
+    } spare;
+
+    static thread_local unsigned releases = 0;
+    releases = 0;
+    pace::detail::cache_maintenance maintenance{0ms};
+    maintenance.set_idle_reclaimer([]() noexcept { ++releases; });
+    unsigned checks = 0;
+    bool inbox_pending = false;
+    auto can_reclaim = [&]() noexcept
+    {
+        ++checks;
+        return !inbox_pending;
+    };
+    CHECK(maintenance.poll_timeout(-1, can_reclaim) == -1);
+    CHECK(releases == 0);
+    spare.watch();
+    // The sweep finishes on a busy turn. The first quiet turn still reclaims once.
+    for (unsigned i = 0; i < 65; ++i)
+    {
+        CHECK(maintenance.poll_timeout(0, can_reclaim) == 0);
+    }
+    CHECK(checks == 0);
+    CHECK(releases == 0);
+    CHECK(maintenance.poll_timeout(200, can_reclaim) == 0);
+    CHECK(releases == 1);
+    CHECK(maintenance.poll_timeout(-1, can_reclaim) == -1);
+    CHECK(checks == 1);
+    CHECK(releases == 1);
+
+    // A post racing the sweep takes priority, even with an infinite timeout.
+    spare.watch();
+    inbox_pending = true;
+    CHECK(maintenance.poll_timeout(-1, can_reclaim) == 0);
+    CHECK(releases == 1);
+    inbox_pending = false;
+    CHECK(maintenance.poll_timeout(-1, can_reclaim) == 0);
+    CHECK(maintenance.poll_timeout(-1, can_reclaim) == -1);
+    CHECK(checks == 3);
+    CHECK(releases == 2);
+
+    // A new cache lifetime invalidates the old drain, even if it ends before the next sweep.
+    inbox_pending = true;
+    spare.watch();
+    CHECK(maintenance.poll_timeout(-1, can_reclaim) == 0);
+    {
+        cache other;
+        other.watch();
+    }
+    CHECK(maintenance.poll_timeout(-1) == -1);
+    CHECK(releases == 2);
+
+    spare.watch();
+    CHECK(maintenance.poll_timeout(-1, can_reclaim) == 0);
+    maintenance.set_idle_reclaimer(nullptr);
+    CHECK(maintenance.poll_timeout(-1) == -1);
+    maintenance.set_idle_reclaimer([]() noexcept { ++releases; });
+    CHECK(maintenance.poll_timeout(-1) == -1);
+    CHECK(releases == 2);
+}
+
+TEST_CASE("worker cache registration is bounded and can end before or after run")
+{
+    static thread_local unsigned calls = 0;
+    calls = 0;
+
+    struct retained : pace::detail::idle_cache
+    {
+        std::size_t sweeps = 0;
+        bool post_ran_first = false;
+
+        retained()
+            : idle_cache(trim)
+        {
+        }
+
+        using idle_cache::watch;
+
+        static bool trim(idle_cache& base) noexcept
+        {
+            auto& item = static_cast<retained&>(base);
+            if (++item.sweeps == 1)
+            {
+                return true;
+            }
+            // Queue a real remote post after the run loop took its inbox snapshot.
+            if (auto* io = pace::io_context::current())
+            {
+                std::thread sender([&item, io] { io->post([&item] { item.post_ran_first = calls == 0; }); });
+                sender.join();
+            }
+            return false;
+        }
     };
 
     retained survivor;
@@ -2367,9 +2457,12 @@ TEST_CASE("worker cache registration is bounded and can end before or after run"
     }
     pace::io_context io({}, pace::resource_profile::low_memory);
     pace::io_context::timer_handle sample;
+    CHECK_THROWS_AS(io.set_idle_reclaimer(nullptr), std::logic_error);
     io.post(
         [&]
         {
+            io.set_idle_reclaimer([]() noexcept { calls += 100; });
+            io.set_idle_reclaimer([]() noexcept { ++calls; });
             survivor.watch();
             survivor.watch();
             sample = io.call_after(
@@ -2377,6 +2470,9 @@ TEST_CASE("worker cache registration is bounded and can end before or after run"
                 [&]
                 {
                     CHECK(survivor.sweeps == 2);
+                    CHECK(survivor.post_ran_first);
+                    CHECK(calls == 1);
+                    io.set_idle_reclaimer(nullptr);
                     survivor.watch();
                     io.stop();
                 }

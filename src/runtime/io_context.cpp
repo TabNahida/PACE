@@ -233,6 +233,15 @@ resource_profile io_context::profile() const noexcept
     return impl_->profile;
 }
 
+void io_context::set_idle_reclaimer(void (*reclaim)() noexcept)
+{
+    if (current() != this)
+    {
+        throw std::logic_error("idle reclamation requires the running context");
+    }
+    active_frame_cache->maintenance.set_idle_reclaimer(reclaim);
+}
+
 io_context::~io_context()
 {
     // Caller must join run() before destruction. Destruct user objects while the
@@ -741,7 +750,10 @@ void io_context::run_loop()
                 deadline <= current ? 0 : std::chrono::ceil<std::chrono::milliseconds>(deadline - current).count();
             timeout = static_cast<int>(std::min<decltype(ms)>(ms, INT_MAX));
         }
-        timeout = caches.poll_timeout(timeout);
+        timeout = caches.poll_timeout(
+            timeout,
+            [&p]() noexcept { return p.inbox.load(std::memory_order_acquire) != implementation::inbox_state::pending; }
+        );
         timer_timing.close();
         // A sparse readiness notification often leads to a short chain of local work (a protocol
         // reader, an application task, then a writer). Timers and inbox work still run each turn.

@@ -70,7 +70,7 @@ int main()
 | UDP 可收缩报文长度占容量的最大比例 | 关闭 | 1/16 | 1/4 | 默认 64 KiB 容量下为 1/4 |
 | 每线程复用 UDP 默认接收窗口 | 否 | 否 | 是 | 是 |
 | 明文 HTTP/2 的 64 KiB 读缓冲 | 每连接一份 | 共享 | 共享 | 每连接一份 |
-| 空闲时释放已清空且超过 16 KiB 的 HTTP/2 缓冲 | 否 | 否 | 是 | 否 |
+| 排空后立即释放已清空且超过 16 KiB 的 HTTP/2 缓冲 | 否 | 否 | 是 | 否 |
 | TLS 完整复制输入后的记录缓冲 | 保留 | 归还 | 归还 | 保留 |
 | WebSocket 初始预读大小 | 8 KiB | 4 KiB | 2 KiB | 8 KiB |
 | WebSocket 收缩预读缓冲前的连续小数据帧数 | 16 | 4 | 固定大小 | 16 |
@@ -82,6 +82,20 @@ int main()
 worker 按需扩容，最多保留表中预算。空闲块至少一个完整检查周期未被复用才会释放。
 worker 分批回收，长连接完全静默时也会按期唤醒。待回收的缓存排空后，维护唤醒随之停止。
 分配器决定何时把释放的页面归还给操作系统，因此进程的常驻内存可能稍后才会下降。
+
+自行管理分配器的应用可在 worker 启动回调里调用 `this_context().set_idle_reclaimer(fn)`。
+`fn` 是一个快速返回、不阻塞的 `void() noexcept` 函数。一次检查排空所有受监测的缓存后，
+worker 会等到可以休眠且收件箱中没有任务时，在当前线程直接调用一次。
+重新登记缓存、更换或禁用回调会取消待处理的通知。
+此功能默认关闭，注册回调不会单独启动定时器。若分配器回收页面开销较大，请先检查下一次突发时的延迟。
+
+各协议共用 worker 的检查周期。每个 worker 最多保留一个已写完的 HTTP/1 流水响应批次。
+使用预提交读取时，若单个请求没有正文、头部不超过 192 字节且没有后续数据，接收窗口可缩小至 240 字节。
+持续收到流水请求时，窗口会重新增大。已提交的读取在完成前一直持有缓冲，即使连接已空闲。
+
+HTTP/2 的流和写入都结束后，空闲一个检查周期即可回收已清空的解析和输出缓冲。
+HTTP/2 和 HTTP/3 会淘汰未使用的响应头缓存，保留各连接的压缩状态。
+HTTP/3 流节点和 QUIC 发送节点按周期内最少的空闲节点数收缩。仍有数据包引用的 QUIC 发送块会继续保留。
 
 QUIC 单包和 multishot 接收仍使用各自的缓冲区。空闲池预算不限制活跃流、待发包或流控窗口。
 进程总内存还取决于其他分配。
@@ -115,6 +129,7 @@ public:
     [[nodiscard]] runtime* worker_runtime() const noexcept;
     [[nodiscard]] io_backend backend() const noexcept;
     [[nodiscard]] resource_profile profile() const noexcept;
+    void set_idle_reclaimer(void (*reclaim)() noexcept);
     ~io_context();
     io_context(const io_context&) = delete;
     io_context& operator=(const io_context&) = delete;
@@ -168,6 +183,7 @@ context 既不能复制，也不能移动。
 | `io_context(selected)` | 为 `selected` 创建轮询器；`automatic` 会先查看 `PACE_IO_BACKEND`（见 [I/O 后端](io-backends.zh.md)）。无法创建原生轮询器或后端不可用（`std::errc::not_supported`）时抛出 `std::system_error`，`PACE_IO_BACKEND` 取值未知时抛出 `std::invalid_argument`。 |
 | `io_context(selected, profile)` | 为这个 context 覆盖构建默认档位，未知档位抛出 `std::invalid_argument`。 |
 | `profile()` | 返回构造时确定的资源档位，可从任意线程读取。 |
+| `set_idle_reclaimer(reclaim)` | 替换当前 worker 的分配器回收回调。传入 `nullptr` 可关闭。在该 context 的运行线程之外调用会抛出 `std::logic_error`。 |
 | `worker_runtime()` | 把本 context 作为其工作线程之一持有的 [`runtime`](runtime.zh.md)；独立的 context 返回 `nullptr`。 |
 | `backend()` | 实际使用的后端，不会是 `automatic`。 |
 | `~io_context()` | 请求停止，取消已注册的等待，然后依次销毁排队的 task 和回调、仍持有的根任务协程帧以及 `local_state` 服务。不会运行尚未开始的协程体。它不会 join 线程：`run()` 必须已经返回。 |

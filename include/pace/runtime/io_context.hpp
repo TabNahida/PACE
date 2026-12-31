@@ -116,6 +116,10 @@ public:
     [[nodiscard]] io_backend backend() const noexcept;
     /// The immutable resource profile used by this context.
     [[nodiscard]] resource_profile profile() const noexcept;
+    /// Optional allocator maintenance on the running worker after its idle caches drain.
+    /// Replaces the previous function. Pass nullptr to disable. Throws std::logic_error
+    /// outside this context. The function runs inline and must be brief and nonblocking.
+    void set_idle_reclaimer(void (*reclaim)() noexcept);
     /// Stops, cancels waits and destroys queued work, owned roots and services. run() must have returned.
     ~io_context();
     io_context(const io_context&) = delete;
