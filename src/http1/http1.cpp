@@ -1170,6 +1170,7 @@ struct batch_fields
         unsigned offset{}, count{};
         std::uint16_t method_size{}, target_size{};
         framing frame;
+        http::detail::handler_base::route_hint route;
     };
 
     // Bound the total bytes and descriptors even if every request differs.
@@ -1182,6 +1183,11 @@ struct batch_fields
 
     void clear() noexcept
     {
+        // Forget borrowed routes before lending the batch to another connection.
+        for (auto& image : std::span(images).first(used))
+        {
+            image.route = {};
+        }
         used = written = count = end = 0;
         repeated = 0;
     }
@@ -4497,7 +4503,10 @@ struct server_session
                     {
                         auto& message = incoming.message;
                         const auto& target = routed ? *routed : site ? *site : handle;
-                        const auto* chosen = http::detail::handler_access::resolve(target, message, outgoing);
+                        // A body read can flush the batch. Only the still-live
+                        // image of this exact request head may supply a hint.
+                        auto* hint = repeated && batch ? &batch->previous.images[repeated - 1].route : nullptr;
+                        const auto* chosen = http::detail::handler_access::resolve(target, message, outgoing, hint);
                         if (chosen && chosen->call_sync && !message.route_snapshot)
                         {
                             cancellation.throw_if_cancelled();

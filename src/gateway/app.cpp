@@ -267,7 +267,7 @@ public:
         };
     }
 
-    const handler_base* resolve_buffered(request& incoming, response& immediate) const override
+    const handler_base* resolve_buffered(request& incoming, response& immediate, route_hint*) const override
     {
         std::size_t site = 0;
         if (!alt_svc_ && !route(incoming, site))

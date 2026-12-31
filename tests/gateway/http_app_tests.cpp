@@ -600,6 +600,49 @@ TEST_CASE("Only direct synchronous handlers borrowing the request can retain a p
     CHECK_FALSE(borrows(h::make_handler(std::move(routes))));
 }
 
+TEST_CASE("An HTTP/1 pipeline can remember only direct calls from its immutable router")
+{
+    using access = h::detail::handler_access;
+    using hint = h::detail::handler_base::route_hint;
+    h::router first;
+    first.post("/v", [](const h::request& req) { return h::text("a" + req.body); });
+    first.get("/capture/:id", [](const h::request& req) { return h::text(std::string(req.path_param("id"))); });
+    first.get("/take", [](h::request req) { return h::text(std::move(req.target)); });
+    first.get("/later", [](const h::request&) -> task<h::response> { co_return h::text("async"); });
+    h::router second;
+    second.post("/v", [](const h::request& req) { return h::text("b" + req.body); });
+    h::router live({.dynamic = true});
+    live.post("/v", [](const h::request&) { return h::text("live"); });
+    const auto a = h::make_handler(std::move(first));
+    const auto b = h::make_handler(std::move(second));
+    const auto dynamic = h::make_handler(std::move(live));
+
+    hint slot;
+    h::response scratch;
+    auto invoke = [&](const h::handler& router, std::string body)
+    {
+        h::request req{.method = "POST", .target = "/v", .body = std::move(body)};
+        const auto* leaf = access::resolve(router, req, scratch, &slot);
+        require(leaf && leaf->call_sync && slot.direct == leaf && slot.router == access::get(router), "wrong route");
+        return leaf->call_sync(*leaf, req).body;
+    };
+    CHECK(invoke(a, "1") == "a1");
+    CHECK(invoke(a, "2") == "a2");
+    CHECK(invoke(b, "3") == "b3");
+
+    for (const auto* path : {"/take", "/later", "/capture/42", "/missing"})
+    {
+        hint fresh;
+        auto req = get("", path);
+        (void)access::resolve(a, req, scratch, &fresh);
+        CHECK_FALSE(fresh.direct);
+    }
+    hint fresh;
+    h::request req{.method = "POST", .target = "/v"};
+    CHECK(access::resolve(dynamic, req, scratch, &fresh) == access::get(dynamic));
+    CHECK_FALSE(fresh.direct);
+}
+
 TEST_CASE("Synchronous buffered patterns preserve borrowed and saved request parameters")
 {
     using access = h::detail::handler_access;

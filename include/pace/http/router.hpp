@@ -46,10 +46,18 @@ public:
     /// implementation and `incoming` alive until the returned task completes, so the task may refer to both.
     virtual task<response> call(request& incoming, bool borrowed) const = 0;
 
+    // Valid only for an identical request head while the server owns the
+    // same static router. Never retain a dynamic selection or a capture.
+    struct route_hint
+    {
+        const handler_base* router{};
+        const handler_base* direct{};
+    };
+
     // A server can follow static wrappers once while it owns the root handler.
     // Adapters with response work, snapshot pins or captures keep their call().
     // A null result means the resolver already produced a complete reply.
-    [[nodiscard]] virtual const handler_base* resolve_buffered(request&, response&) const
+    [[nodiscard]] virtual const handler_base* resolve_buffered(request&, response&, route_hint*) const
     {
         return this;
     }
@@ -164,14 +172,27 @@ struct handler_access
 
     static const handler_base* get(const handler& handle) noexcept;
 
-    static const handler_base* resolve(const handler& handle, request& incoming, response& immediate)
+    static const handler_base* resolve(
+        const handler& handle,
+        request& incoming,
+        response& immediate,
+        handler_base::route_hint* hint = nullptr
+    )
     {
         const auto* impl = get(handle);
         if (!impl)
         {
             throw std::logic_error("empty HTTP handler");
         }
-        return incoming.route_snapshot ? impl : impl->resolve_buffered(incoming, immediate);
+        if (incoming.route_snapshot)
+        {
+            return impl;
+        }
+        if (hint && hint->router == impl)
+        {
+            return hint->direct;
+        }
+        return impl->resolve_buffered(incoming, immediate, hint);
     }
 
     /// Runs `handle` on `incoming`. With `borrowed`, the caller keeps `handle` and `incoming` alive until the task
@@ -1264,13 +1285,23 @@ public:
         return routes_.dispatch(incoming, borrowed);
     }
 
-    const handler_base* resolve_buffered(request& incoming, response& immediate) const override
+    const handler_base* resolve_buffered(request& incoming, response& immediate, route_hint* hint) const override
     {
         if (!routes_.dynamic_ && !routes_.hosts_)
         {
             std::span<const router::route_entry> methods;
             if (const auto* selected = routes_.select(incoming, incoming.path(), &methods, &incoming))
             {
+                // Only remember a direct, synchronous callback of this
+                // immutable table. Wrappers still run for every request.
+                if (hint && !incoming.matched_path)
+                {
+                    if (const auto* leaf = handler_access::get(*selected); leaf && leaf->reads_request_sync)
+                    {
+                        *hint = {this, leaf};
+                        return leaf;
+                    }
+                }
                 return handler_access::resolve(*selected, incoming, immediate);
             }
             // A miss (including a regex miss) should not repeat selection or start a child task.
