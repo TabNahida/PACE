@@ -329,8 +329,8 @@ bool connection_state::send_packet(
         && !probe && !closing && size <= ethernet_payload)
     {
         slice = socket->acquire_slice(size);
-        // A slow socket can pin both slabs. Keep sealing and batching the
-        // next short headers in the port's ordinary packet buffers.
+        // Outstanding sends can pin the worker's slabs. Keep sealing and
+        // batching short headers in the port's ordinary packet buffers.
         auto sealed = slice.bytes;
         if (!slice.slab)
         {

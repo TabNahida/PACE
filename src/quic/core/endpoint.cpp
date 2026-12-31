@@ -20,7 +20,10 @@ struct send_blocks final : pace::detail::idle_cache
         bool recent{};
     };
 
-    std::array<slot, 4> slots;
+    static constexpr std::size_t regular = 4;
+    static constexpr std::size_t burst = 8;
+    std::array<slot, regular + burst> slots;
+    std::size_t cursor{};
     using idle_cache::watch;
 
     send_blocks()
@@ -721,12 +724,12 @@ send_slice local_port::acquire_slice(std::size_t size)
         }
     }
 
-    // Each socket can fill two blocks. Keep at most four per worker, so two stalled packets
-    // on different sockets leave room for another socket's full two-block flight.
+    // Reserve four ordinary slots for small queues. Two stalled packets
+    // on different sockets still leave room for another two-block flight.
     static thread_local send_blocks blocks;
     send_blocks::slot* spare = nullptr;
     std::size_t owned = 0;
-    for (auto& slot : blocks.slots)
+    for (auto& slot : std::span(blocks.slots).first<send_blocks::regular>())
     {
         auto& block = slot.slab;
         if (!block || block.use_count() == 1)
@@ -745,9 +748,26 @@ send_slice local_port::acquire_slice(std::size_t size)
             }
         }
     }
-    if (!spare || owned == 2 || size > sizeof(send_slab::data))
+    if (size > sizeof(send_slab::data))
     {
         return {};
+    }
+    if (!spare || owned == 2)
+    {
+        // A queue deeper than two full blocks otherwise falls back to
+        // one allocation and one scatter entry per packet. Probe just
+        // one shared slot per attempt, even if a writer is suspended.
+        constexpr auto deep = 2 * (sizeof(send_slab::data) / ethernet_payload);
+        if (cached_limit < 32 || packets.size() < deep || size < base_mtu || size > ethernet_payload)
+        {
+            return {};
+        }
+        spare = &blocks.slots[send_blocks::regular + blocks.cursor];
+        blocks.cursor = (blocks.cursor + 1) % send_blocks::burst;
+        if (spare->slab && spare->slab.use_count() != 1)
+        {
+            return {};
+        }
     }
     if (!spare->slab)
     {

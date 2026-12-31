@@ -64,6 +64,7 @@ int main()
 | Frame cache per reactor | 128 KiB | 128 KiB | 32 KiB | 128 KiB |
 | Cache inspection interval per worker | 2 s | 1 s | 500 ms | 4 s |
 | Linux QUIC native batch receive slots, 64 KiB each | 8 | 4 | 2 | 8 |
+| Additional QUIC send blocks per worker during bursts, 64 KiB each | 8 | 8 | 0 | 8 |
 | Completed QUIC packet buffers per port, up to 2 KiB each | 64 | 32 | 8 | 64 |
 | Idle HTTP/3 nodes per pool, four pools per connection | 16 | 8 | 2 | 16 |
 | Largest fraction of UDP capacity eligible for compaction | off | 1/16 | 1/4 | 1/4 for the default 64 KiB |
@@ -99,7 +100,10 @@ owns its buffer until completion, even while the connection is quiet.
 HTTP/2 can release empty parser and output storage after a quiet interval once all streams and writes
 drain. HTTP/2 and HTTP/3 retire unused response metadata independently of each connection's
 compression state. HTTP/3 stream nodes and QUIC send nodes shrink according to the minimum spare
-count observed over the interval. QUIC keeps send blocks alive while any packet still references them.
+count observed over the interval. Native QUIC sends draw from four 64 KiB blocks per worker, up to
+two per port. Deep queues of full-sized packets can draw on the shared burst reserve above. Blocks
+are allocated on demand and remain live while any packet references them. When all slots are busy,
+the writer can still send individual buffers with the same queue limits and pacing.
 
 QUIC single-packet and multishot receive paths keep their own buffers. Idle pool budgets do not cap active
 streams, queued packets or flow-control windows. Other allocations also contribute to process memory.

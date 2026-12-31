@@ -1522,6 +1522,80 @@ TEST_CASE("native QUIC trims spare slabs without disturbing suspended sends")
     CHECK(held.expired());
 }
 
+TEST_CASE("a deep native QUIC queue can borrow contiguous worker storage and release it when idle")
+{
+    using namespace quic::detail;
+    pace::detail::cache_maintenance worker{std::chrono::milliseconds{0}};
+    local_port output(32);
+    constexpr auto per_block = sizeof(send_slab::data) / ethernet_payload;
+    const auto enqueue_block = [&]
+    {
+        const auto start = output.packets.size();
+        for (std::size_t i = 0; i < per_block; ++i)
+        {
+            auto slice = output.acquire_slice(ethernet_payload);
+            REQUIRE(slice.slab);
+            REQUIRE(slice.bytes.size() == ethernet_payload);
+            if (i)
+            {
+                const auto& previous = output.packets.back().slice;
+                REQUIRE(slice.slab == previous.slab);
+                REQUIRE(slice.bytes.data() == previous.bytes.data() + ethernet_payload);
+            }
+            output.packets.emplace_back().slice = std::move(slice);
+        }
+        return output.packets[start].slice.slab;
+    };
+
+    const auto first = enqueue_block();
+    const auto second = enqueue_block();
+    CHECK_FALSE(output.acquire_slice(base_mtu - 1).slab);
+    CHECK_FALSE(output.acquire_slice(ethernet_payload + 1).slab);
+    auto held = enqueue_block();
+    REQUIRE(held != first);
+    REQUIRE(held != second);
+    held->data.front() = std::byte{0x5a};
+    std::weak_ptr<send_slab> spare;
+    for (int i = 1; i < 8; ++i)
+    {
+        spare = enqueue_block();
+    }
+    CHECK_FALSE(output.acquire_slice(ethernet_payload).slab);
+    // A deep queue must leave both ordinary slots of a second port available.
+    local_port sibling;
+    const auto sibling_first = sibling.acquire_slice(65536);
+    CHECK(sibling_first.slab);
+    CHECK(sibling.acquire_slice(65536).slab);
+    output.packets.clear();
+    CHECK(worker.poll_timeout(-1) == 0);
+    CHECK_FALSE(spare.expired());
+    CHECK(worker.poll_timeout(-1) == 0);
+    CHECK(spare.expired());
+    CHECK(held->data.front() == std::byte{0x5a});
+    std::weak_ptr<send_slab> pinned(held);
+    held.reset();
+    CHECK(worker.poll_timeout(-1) == 0);
+    CHECK_FALSE(pinned.expired());
+    CHECK(worker.poll_timeout(-1) == 0);
+    CHECK(pinned.expired());
+}
+
+TEST_CASE("native QUIC leaves the burst reserve idle for small queues and low memory ports")
+{
+    using namespace quic::detail;
+    for (const auto limit : {8U, 32U})
+    {
+        local_port output(limit);
+        auto first = output.acquire_slice(65536);
+        auto second = output.acquire_slice(65536);
+        REQUIRE(first.slab);
+        REQUIRE(second.slab);
+        CHECK_FALSE(output.acquire_slice(ethernet_payload).slab);
+        output.packets.resize(128);
+        CHECK(static_cast<bool>(output.acquire_slice(ethernet_payload).slab) == (limit == 32));
+    }
+}
+
 TEST_CASE("native QUIC packs a short tail after the last datagram without reopening the previous block")
 {
     using namespace quic::detail;
