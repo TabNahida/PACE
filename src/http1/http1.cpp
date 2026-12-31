@@ -1177,12 +1177,13 @@ struct batch_fields
     std::array<location, 16> fields{};
     std::array<snapshot, 4> images{};
     unsigned used{}, written{}, count{}, end{};
-    const snapshot* repeated{};
+    // A one-based index distinguishes two different validated heads in the same batch.
+    unsigned repeated{};
 
     void clear() noexcept
     {
         used = written = count = end = 0;
-        repeated = nullptr;
+        repeated = 0;
     }
 
     // On the next loop iteration the cursor still points at this exact
@@ -1190,25 +1191,25 @@ struct batch_fields
     // extra field or a partial terminator always goes through the scanner.
     std::size_t match_next(std::string_view input) noexcept
     {
-        if (used)
+        for (unsigned i = 0; i < used; ++i)
         {
-            const auto head = images.front().head;
+            const auto head = images[i].head;
             if (!head.empty() && input.size() >= head.size() + 2 && input.starts_with(head)
                 && input.substr(head.size(), 2) == "\r\n")
             {
-                repeated = &images.front();
+                repeated = i + 1;
                 return head.size() + 2;
             }
         }
+        repeated = 0;
         return 0;
     }
 
-    template <auto member>
-    snapshot* find(std::string_view input) noexcept
+    const snapshot* find_fields(std::string_view input) const noexcept
     {
         for (unsigned i = 0; i < used; ++i)
         {
-            if (images[i].*member == input)
+            if (images[i].wire == input)
             {
                 return &images[i];
             }
@@ -1235,6 +1236,20 @@ struct batch_fields
         image.target_size = whole ? static_cast<std::uint16_t>(message.target.size()) : 0;
         section = image.wire;
         return true;
+    }
+
+    // Different origin-form lines may share one validated field section.
+    // Keep the earlier full head and share its existing field offsets.
+    void remember_line(const snapshot& source, std::string_view head, std::string_view section, const request& message)
+    {
+        if (head.size() <= storage.size() - written && message.target.starts_with('/') && begin(head, section, message))
+        {
+            auto& image = images[used++];
+            image.frame = source.frame;
+            image.offset = source.offset;
+            image.count = source.count;
+            written += static_cast<unsigned>(head.size());
+        }
     }
 
     void commit(const framing& frame)
@@ -1368,11 +1383,10 @@ void parse_request_head(
     const auto head = received.fields();
     // Only a validated origin-form HTTP/1.1 head can repeat in full. The
     // original wire bytes live in this batch, independent of the handler.
-    const auto* repeated = previous ? std::exchange(previous->repeated, nullptr) : nullptr;
-    if (const auto* hit = repeated                    ? repeated
-                          : previous && !head.empty() ? previous->find<&batch_fields::snapshot::head>(head)
-                                                      : nullptr)
+    const auto repeated = previous ? std::exchange(previous->repeated, 0U) : 0U;
+    if (repeated)
     {
+        const auto* hit = &previous->images[repeated - 1];
         auto& message = incoming.message;
         message.method = head.substr(0, hit->method_size);
         assign_target(message, head.substr(hit->method_size + 1, hit->target_size));
@@ -1430,10 +1444,9 @@ void parse_request_head(
     }
     // The version, field limits and complete wire image have to match.
     // A field-only match never grants a match of the request line.
-    if (auto* hit = previous ? previous->find<&batch_fields::snapshot::wire>(fields) : nullptr)
+    if (const auto* hit = previous ? previous->find_fields(fields) : nullptr)
     {
-        // A varying request line can keep using the same field section.
-        hit->head = {};
+        previous->remember_line(*hit, head, fields, result);
         restore_fields(result.headers, *previous, *hit);
         frame = hit->frame;
     }
@@ -4178,7 +4191,7 @@ struct server_session
             const auto& bounds = options.bounds;
             const bool reuse = current.has_value();
             auto& incoming = reuse ? *current : current.emplace();
-            const bool repeated = batch && batch->previous.repeated;
+            const auto repeated = batch ? batch->previous.repeated : 0U;
             bool read_only = false;
             const handler* site = nullptr;
             bool complete = false;
@@ -4198,7 +4211,7 @@ struct server_session
                 {
                     // match_next verified the entire head including the blank
                     // line. The body and route still belong to this request.
-                    batch->previous.repeated = nullptr;
+                    batch->previous.repeated = 0;
                     incoming.message.body.clear();
                     input.consume(received);
                 }
@@ -4539,10 +4552,10 @@ struct server_session
                         }
                         const bool flush = !more || batch->count == response_batch::max_count
                                            || batch->bytes.size() == response_batch::max_bytes;
-                        // Both comparisons must have matched the same first image
+                        // Both comparisons must have matched the same image
                         // of this batch. Never carry a callback's captures, a live
                         // router pin, trailers or an unfinished upload forward.
-                        if (flush || !read_only || !repeated || !batch->previous.repeated
+                        if (flush || !read_only || !repeated || repeated != batch->previous.repeated
                             || incoming.message.matched_path || incoming.message.route_snapshot
                             || incoming.frame.chunked
                             || incoming.frame.length.value_or(0) > more->bytes.size() - more->size)

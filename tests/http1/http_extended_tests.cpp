@@ -4019,6 +4019,50 @@ TEST_CASE("HTTP/1 identical pipeline heads keep copied and moved uploads indepen
     );
 }
 
+TEST_CASE("HTTP/1 alternating validated heads never share a request across different matches")
+{
+    run_test(
+        [](pace::io_context&) -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            auto client = co_await pace::tcp::connect(listener.local_endpoint());
+            auto server = co_await listener.accept();
+            std::string seen;
+            auto handle = pace::http::handler(
+                [&](const request& req)
+                {
+                    seen += req.method + req.target + "=" + req.body + ";";
+                    return pace::http::text("ok");
+                }
+            );
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(5s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(pace::http1::serve_connection(std::move(server), handle));
+                    const std::string first = "GET /a HTTP/1.1\r\nHost: test\r\n\r\n";
+                    const std::string second = "GET /b HTTP/1.1\r\nHost: test\r\n\r\n";
+                    const std::string fixed = "POST /p HTTP/1.1\r\nHost: test\r\nContent-Length: 1\r\n\r\n";
+                    const std::string chunk = "POST /c HTTP/1.1\r\nHost: test\r\nTransfer-Encoding: chunked\r\n\r\n";
+                    const std::string input = first + first + second + fixed + "1" + chunk + "1\r\nx\r\n0\r\n\r\n"
+                                              + second + first + fixed + "2" + fixed + "3" + chunk
+                                              + "1\r\ny\r\n0\r\n\r\n" + first + second + second
+                                              + "GET /end HTTP/1.0\r\n\r\n";
+                    co_await client.write_all(pace::as_bytes(input));
+                    const auto wire = co_await read_to_end(client);
+                    require(occurrences(wire, " 200 ") == 14, "lost an alternating request");
+                }
+            );
+            require(
+                seen
+                    == "GET/a=;GET/a=;GET/b=;POST/p=1;POST/c=x;GET/b=;GET/a=;POST/p=2;POST/p=3;"
+                       "POST/c=y;GET/a=;GET/b=;GET/b=;GET/end=;",
+                "restored a different head or used stale framing"
+            );
+        }
+    );
+}
+
 TEST_CASE("HTTP/1 identical request heads retain distinct bodies and never mask a changed target")
 {
     run_test(
