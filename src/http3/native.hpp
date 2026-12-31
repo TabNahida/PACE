@@ -246,11 +246,13 @@ struct output_stream
     output_framing framing;
     std::string_view body;
     const std::shared_ptr<const std::string>* backing = nullptr;
-    std::size_t offset = 0, body_frame_remaining = 0;
+    std::size_t offset = 0, body_slice_remaining = 0;
     const http::header_map* trailers = nullptr;
     std::size_t last_service = 0;
     bool needs_body = false, fin = false, deferred = false, blocked = false, head_pending = false, notify = false;
     bool large_frames = false;
+    // Further 16 KiB service slices covered by the current DATA header.
+    std::uint8_t continuations = 0;
 };
 
 // Both halves have the same lifetime. The scheduler may hold a pointer until close removes the stream.
@@ -1138,7 +1140,7 @@ public:
                     unschedule(id, it->second->input);
                     continue;
                 }
-                if (!item.body.empty() && !item.body_frame_remaining)
+                if (!item.body.empty() && !item.body_slice_remaining)
                 {
                     auto limit = detail::data_chunk_size;
                     if (item.large_frames && !it->first.incremental && item.body.size() >= detail::fair_interval)
@@ -1154,17 +1156,33 @@ public:
                             limit = std::min(detail::large_data_chunk_size, detail::fair_interval - served);
                         }
                     }
-                    item.body_frame_remaining = std::min(item.body.size(), limit);
-                    std::string prefix;
-                    write_varint(prefix, detail::data_frame);
-                    write_varint(prefix, item.body_frame_remaining);
-                    item.framing.append(prefix);
+                    item.body_slice_remaining = std::min(item.body.size(), limit);
+                    if (item.continuations)
+                    {
+                        --item.continuations;
+                    }
+                    else
+                    {
+                        auto length = item.body_slice_remaining;
+                        // For immutable replies a single bounded DATA frame can
+                        // span successive writes. Keep the scheduling quantum,
+                        // queue checks and partial-write cursor unchanged.
+                        if (item.backing && item.fin && !item.large_frames && !item.notify && item.body.size() > limit)
+                        {
+                            length = std::min(item.body.size(), detail::fair_interval);
+                            item.continuations = static_cast<std::uint8_t>((length - 1) / detail::data_chunk_size);
+                        }
+                        std::string prefix;
+                        write_varint(prefix, detail::data_frame);
+                        write_varint(prefix, length);
+                        item.framing.append(prefix);
+                    }
                 }
                 if (item.framing.bytes().empty() && item.body.empty() && item.trailers)
                 {
                     continue;
                 }
-                const auto count = item.body_frame_remaining;
+                const auto count = item.body_slice_remaining;
                 return {
                     {item.framing.bytes().substr(item.offset), item.body.substr(0, count)},
                     id,
@@ -1204,7 +1222,7 @@ public:
         }
         const auto body = count - framing;
         item.body.remove_prefix(body);
-        item.body_frame_remaining -= body;
+        item.body_slice_remaining -= body;
         if (body)
         {
             item.last_service = ++clock;

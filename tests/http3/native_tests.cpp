@@ -12,6 +12,7 @@
 #include <array>
 #include <charconv>
 #include <chrono>
+#include <memory>
 #include <span>
 #include <stdexcept>
 #include <utility>
@@ -67,6 +68,7 @@ struct events
     // The whole body of every response.
     std::string_view body;
     bool large_frames = false;
+    std::shared_ptr<const std::string> file;
 
     void on_headers(stream_id id, pace::http::header_map&& headers, bool)
     {
@@ -106,7 +108,7 @@ struct events
 
     body_chunk provide(stream_id)
     {
-        return {body, nullptr, true, false, large_frames};
+        return {body, nullptr, true, false, large_frames, file ? &file : nullptr};
     }
 };
 
@@ -856,6 +858,65 @@ TEST_CASE("HTTP/3 generated response heads enforce local byte and field limits")
     bounds.max_header_bytes = 1024;
     engine<events> one_field(true, bounds, calls);
     CHECK_THROWS_AS(one_field.submit_generated(0, {200, 0, {}}, false), std::invalid_argument);
+}
+
+TEST_CASE("HTTP/3 shares a DATA prefix without changing service slices or partial writes")
+{
+    events calls;
+    constexpr auto slice = detail::data_chunk_size;
+    constexpr auto turn = detail::fair_interval;
+    calls.file = std::make_shared<const std::string>(turn + slice + 33, 's');
+    calls.body = *calls.file;
+    engine<events> conn(true, {}, calls);
+    conn.bind({3, 7, 11});
+    (void)drain(conn, 3);
+    const auto request = frame(1, hex("0000 d1 d7 c1 50 01 61"));
+    for (const auto id : {0, 4})
+    {
+        (void)conn.read(id, request, true);
+        conn.submit(id, {{":status", "200"}}, true);
+    }
+    auto write = conn.write();
+    REQUIRE(write.id == 0);
+    REQUIRE(write.backing == &calls.file);
+    REQUIRE(write.chunks[1].size() == slice);
+    std::string prefix;
+    write_varint(prefix, detail::data_frame);
+    write_varint(prefix, turn);
+    REQUIRE(write.chunks[0].ends_with(prefix));
+    // Stop in the length, then in the first scheduling slice.
+    conn.advance(0, write.chunks[0].size() - 1);
+    write = conn.write();
+    REQUIRE(write.chunks[0] == std::string_view(prefix).substr(prefix.size() - 1));
+    conn.advance(0, 1 + 17);
+    std::size_t sent = 17;
+    while (sent < turn)
+    {
+        write = conn.write();
+        REQUIRE(write.id == 0);
+        REQUIRE(write.chunks[0].empty());
+        REQUIRE(write.backing == &calls.file);
+        REQUIRE(write.chunks[1].data() == calls.file->data() + sent);
+        REQUIRE(write.chunks[1].size() == slice - sent % slice);
+        REQUIRE_FALSE(write.fin);
+        sent += write.chunks[1].size();
+        conn.advance(0, write.chunks[1].size());
+    }
+    // The other stream still gets its turn on the original byte budget.
+    REQUIRE(conn.write().id == 4);
+    conn.block(4, true);
+    write = conn.write();
+    REQUIRE(write.id == 0);
+    prefix.clear();
+    write_varint(prefix, detail::data_frame);
+    write_varint(prefix, slice + 33);
+    REQUIRE(write.chunks[0] == prefix);
+    REQUIRE(write.chunks[1].size() == slice);
+    conn.advance(0, prefix.size() + slice);
+    write = conn.write();
+    CHECK(write.chunks[0].empty());
+    CHECK(write.chunks[1].size() == 33);
+    CHECK(write.fin);
 }
 
 TEST_CASE("HTTP/3 larger buffered DATA frames preserve partial writes and the next fairness turn")
