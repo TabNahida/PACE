@@ -23,7 +23,7 @@
 #include <stdexcept>
 #include <thread>
 #include <type_traits>
-#if defined(__linux__)
+#if !defined(_WIN32)
 #include <sys/socket.h>
 #endif
 
@@ -4789,6 +4789,62 @@ TEST_CASE("HTTP/1 send timeout closes a connection whose client stops reading a 
         }
     );
 }
+
+#if !defined(_WIN32)
+TEST_CASE("HTTP/1 reports send timeout for a stalled batch and an early batch flush")
+{
+    run_test(
+        [](pace::io_context&) -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            for (const auto size : {96U, 192U})
+            {
+                auto client = co_await pace::tcp::connect(listener.local_endpoint());
+                auto server = co_await listener.accept();
+                const int capacity = 4096;
+                require(
+                    ::setsockopt(client.native_handle(), SOL_SOCKET, SO_RCVBUF, &capacity, sizeof(capacity)) == 0
+                        && ::setsockopt(server.native_handle(), SOL_SOCKET, SO_SNDBUF, &capacity, sizeof(capacity))
+                               == 0,
+                    "small loopback buffers for HTTP/1 batches"
+                );
+                // Supply complete heads up front. Small replies fill the
+                // request count, larger ones hit the byte cap first.
+                std::string pending;
+                constexpr unsigned requests = 8192;
+                for (unsigned i = 0; i < requests; ++i)
+                {
+                    pending.append("GET / HTTP/1.1\r\nHost: test\r\n\r\n");
+                }
+                std::size_t calls = 0;
+                const auto handle = pace::http::make_handler(
+                    [&]
+                    {
+                        ++calls;
+                        return pace::http::text(std::string(size, 'x'));
+                    }
+                );
+                pace::http1::server_options options;
+                options.bounds.max_requests_per_connection = requests;
+                options.send_timeout = 100ms;
+                std::error_code result;
+                try
+                {
+                    co_await pace::http1::serve_connection(std::move(server), handle, options, pace::as_bytes(pending));
+                }
+                catch (const std::system_error& error)
+                {
+                    result = error.code();
+                }
+                CAPTURE(size);
+                CAPTURE(calls);
+                require(calls >= 2 && calls < requests, "the loopback writer did not stall inside the pipeline");
+                CHECK(result == std::errc::timed_out);
+            }
+        }
+    );
+}
+#endif
 
 #if defined(__linux__)
 TEST_CASE("HTTP/1 completes each coalesced response once under send backpressure")

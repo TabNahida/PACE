@@ -4277,16 +4277,25 @@ struct server_session
         auto sending = std::move(batch);
         if constexpr (std::is_same_v<Transport, tcp::stream>)
         {
-            if (auto write = start_write(stream, sending->bytes, {}, stall))
+            try
             {
-                if (socket_wait)
+                if (auto write = start_write(stream, sending->bytes, {}, stall))
                 {
-                    co_await socket_wait->run(stream, std::move(*write));
+                    if (socket_wait)
+                    {
+                        co_await socket_wait->run(stream, std::move(*write));
+                    }
+                    else
+                    {
+                        co_await std::move(*write);
+                    }
                 }
-                else
-                {
-                    co_await std::move(*write);
-                }
+            }
+            catch (const std::system_error&)
+            {
+                cancellation.throw_if_cancelled();
+                stall.end();
+                throw;
             }
         }
         stall.end();
@@ -4813,15 +4822,15 @@ struct server_session
         // are contiguous and owned by this session until the write finishes.
         if constexpr (std::is_same_v<Transport, tcp::stream>)
         {
-#if defined(__linux__)
-            if (!wire.empty() || (socket_wait && socket_completion_access::enabled(stream.context(), false)))
+            try
             {
-                if (batch)
+#if defined(__linux__)
+                if (!wire.empty() || (socket_wait && socket_completion_access::enabled(stream.context(), false)))
                 {
-                    wire = batch->bytes;
-                }
-                try
-                {
+                    if (batch)
+                    {
+                        wire = batch->bytes;
+                    }
                     stall.begin();
                     {
                         tcp::gather_write::single_send sending(stream);
@@ -4840,32 +4849,32 @@ struct server_session
                         co_await socket_wait->run(stream, stream.write_all(pace::as_bytes(wire)));
                     }
                 }
-                catch (const std::system_error&)
+                else
+#endif
                 {
-                    // Match socket_deadline::run when a parent cancellation
-                    // and a send timeout both precede the completion.
+                    // Avoid a flush task when the socket accepts the entire batch.
                     cancellation.throw_if_cancelled();
-                    stall.end();
-                    throw;
+                    if (auto write = start_write(stream, batch->bytes, {}, stall))
+                    {
+                        if (socket_wait)
+                        {
+                            co_await socket_wait->run(stream, std::move(*write));
+                        }
+                        else
+                        {
+                            co_await std::move(*write);
+                        }
+                    }
+                    cancellation.throw_if_cancelled();
                 }
             }
-            else
-#endif
+            catch (const std::system_error&)
             {
-                // Avoid a flush task when the socket accepts the entire batch.
+                // Closing a stalled socket wakes both readiness and posted
+                // writes with a transport error. A parent cancellation wins.
                 cancellation.throw_if_cancelled();
-                if (auto write = start_write(stream, batch->bytes, {}, stall))
-                {
-                    if (socket_wait)
-                    {
-                        co_await socket_wait->run(stream, std::move(*write));
-                    }
-                    else
-                    {
-                        co_await std::move(*write);
-                    }
-                }
-                cancellation.throw_if_cancelled();
+                stall.end();
+                throw;
             }
             stall.end();
             if (batch)
