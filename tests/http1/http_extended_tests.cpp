@@ -3615,6 +3615,54 @@ TEST_CASE("HTTP/1 receives isolated keep-alive heads and resumes a fragmented up
     );
 }
 
+TEST_CASE("HTTP/1 rebases a validated field section when a new pipeline starts")
+{
+    run_test(
+        [](pace::io_context&) -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            std::vector<std::string> calls;
+            const auto handle = pace::http::make_handler(
+                [&](const request& req)
+                {
+                    calls.push_back(req.method + req.target + "@" + std::string(req.header("Host")) + "=" + req.body);
+                    return pace::http::text("ok");
+                }
+            );
+            const auto exchange =
+                [&](std::string pending, std::size_t limit, std::size_t count) -> pace::task<std::string>
+            {
+                auto client = co_await pace::tcp::connect(listener.local_endpoint());
+                auto server = co_await listener.accept();
+                pace::http1::server_options options;
+                options.bounds.max_header_fields = limit;
+                options.bounds.max_requests_per_connection = count;
+                co_await pace::http1::serve_connection(std::move(server), handle, options, pace::as_bytes(pending));
+                co_return co_await read_to_end(client);
+            };
+            const std::string first = "GET /first HTTP/1.1\r\nHost: edge\r\n\r\n";
+            const std::string fields = " HTTP/1.1\r\nHost: other.test\r\nContent-Length: 2\r\n\r\n";
+            // Populate distinct locations on this worker before the batch
+            // looks up the second section and shares it with a new target.
+            (void)co_await exchange(first, 2, 1);
+            (void)co_await exchange("POST /a" + fields + "ab", 2, 1);
+            calls.clear();
+            const auto batch = first + "POST /a" + fields + "cd" + "PUT /b" + fields + "ef" + "POST /a" + fields + "gh";
+            const auto wire = co_await exchange(batch, 2, 4);
+            CHECK(occurrences(wire, "HTTP/1.1 200") == 4);
+            const std::vector<std::string>
+                expected{"GET/first@edge=", "POST/a@other.test=cd", "PUT/b@other.test=ef", "POST/a@other.test=gh"};
+            CHECK(calls == expected);
+            calls.clear();
+            const auto strict = co_await exchange(batch, 1, 4);
+            CHECK(occurrences(strict, "HTTP/1.1 200") == 1);
+            CHECK(occurrences(strict, "HTTP/1.1 431") == 1);
+            REQUIRE(calls.size() == 1);
+            CHECK(calls.front() == expected.front());
+        }
+    );
+}
+
 TEST_CASE("HTTP/1 short framing fields keep each request independent and respect a stricter listener")
 {
     run_test(

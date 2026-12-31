@@ -1546,7 +1546,7 @@ void parse_request_head(
     // The version, field limits and complete wire image have to match.
     // A field-only match never grants a match of the request line.
     auto* sections = previous;
-    if (!sections && result.version == "HTTP/1.1" && !fields.empty() && fields.size() <= 128)
+    if ((!sections || !sections->used) && result.version == "HTTP/1.1" && !fields.empty() && fields.size() <= 128)
     {
         static thread_local batch_fields validated;
         sections = &validated;
@@ -1558,9 +1558,17 @@ void parse_request_head(
         {
             throw parse_failure{431};
         }
-        if (previous)
+        if (previous == sections)
         {
             previous->remember_line(*hit, head, fields, result);
+        }
+        else if (previous && previous->begin(head, fields, result))
+        {
+            // Seed an empty pipeline from this worker's validated section.
+            // Rebase the descriptors into the batch before any call can
+            // re-enter the server or evict the worker's copy.
+            std::copy_n(sections->fields.data() + hit->offset, hit->count, previous->fields.data());
+            previous->commit(hit->frame, hit->count);
         }
         restore_fields(result.headers, *sections, *hit);
         frame = hit->frame;
