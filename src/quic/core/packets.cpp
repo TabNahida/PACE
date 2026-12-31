@@ -230,19 +230,17 @@ bool connection_state::send_packet(
             piggybacked_ack = std::move(ack);
         }
     }
-    else if (
-        content && !content->unreliable && level == kind::application && !probe
-        && (s.ack_at != never || s.repeat_ack(now(), std::max(micros(1000), r.srtt / 4))) && !s.received.empty()
-        && stalled_since == never
-    )
+    else if (content && !content->unreliable && level == kind::application && !probe && stalled_since == never)
     {
-        // Not behind a blocked writer: an ACK-only packet would wait there too, but takes its ACK Delay as it leaves.
-        // Carry a pending 1-RTT ACK on outgoing data rather than in a datagram of its own. A DATAGRAM
-        // frame without a length runs to the end of the packet, so it never carries one.
-        auto ack = s.ack_frame(now(), multipath() ? std::optional<std::uint32_t>(0) : std::nullopt);
-        if (packet_size(payload_size + ack.size()).size() <= send_mtu(0))
+        // Behind a blocked writer the standalone ACK needs a later ACK Delay.
+        // A DATAGRAM without a length must remain the last frame in its packet.
+        if (const auto at = s.piggyback_time([this] { return now(); }, std::max(micros(1000), r.srtt / 4)))
         {
-            piggybacked_ack = std::move(ack);
+            auto ack = s.ack_frame(*at, multipath() ? std::optional<std::uint32_t>(0) : std::nullopt);
+            if (packet_size(payload_size + ack.size()).size() <= send_mtu(0))
+            {
+                piggybacked_ack = std::move(ack);
+            }
         }
     }
     const bool paced = level == kind::application && (content || purpose == packet_probe::mtu);

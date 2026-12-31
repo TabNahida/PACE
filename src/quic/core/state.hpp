@@ -440,12 +440,22 @@ struct packet_space
     std::uint64_t eliciting_through{}, ack_confirmed_through{};
     stamp ack_sent{};
 
-    // Whether an ack-eliciting packet that leaves now should carry an ACK frame although none is due: the peer may not
-    // have the last one, which went in a packet that nothing acknowledges, and the receiver sends an ACK only once
-    // when one is due. Repeated at most every `interval`.
-    bool repeat_ack(stamp now, micros interval) const
+    // A pending ACK can ride on outgoing data. Repeat an unconfirmed ACK at
+    // most once per interval. Only sample the clock when there is feedback
+    // to send, using that same instant to encode the ACK Delay.
+    template <class Now>
+    std::optional<stamp> piggyback_time(Now now, micros interval) const
     {
-        return eliciting_through > ack_confirmed_through && now - ack_sent >= interval;
+        if ((ack_at == never && eliciting_through <= ack_confirmed_through) || received.empty())
+        {
+            return std::nullopt;
+        }
+        const auto at = now();
+        if (ack_at == never && at - ack_sent < interval)
+        {
+            return std::nullopt;
+        }
+        return at;
     }
 
     // Whether ack-eliciting packet `number`, already remembered, reveals reordering of at least `threshold` packets

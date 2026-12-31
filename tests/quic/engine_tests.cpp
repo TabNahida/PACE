@@ -2541,6 +2541,41 @@ TEST_CASE("QUIC rejects an ACK for a packet whose asynchronous write then fails"
     );
 }
 
+TEST_CASE("QUIC reads the clock for a piggyback ACK only while feedback is outstanding")
+{
+    using namespace quic::detail;
+    packet_space space;
+    unsigned samples = 0;
+    auto at = stamp{} + 1s;
+    const auto now = [&]
+    {
+        ++samples;
+        return at;
+    };
+    CHECK_FALSE(space.piggyback_time(now, 1ms));
+    REQUIRE(space.remember(5, at));
+    space.eliciting_through = space.ack_confirmed_through = 6;
+    CHECK_FALSE(space.piggyback_time(now, 1ms));
+    CHECK(samples == 0);
+    // A scheduled ACK need not wait for the repeat interval to expire.
+    space.ack_at = at + 25ms;
+    space.ack_sent = at;
+    CHECK(space.piggyback_time(now, 1ms) == at);
+    CHECK(samples == 1);
+    space.sent_ack(at);
+    REQUIRE(space.remember(6, at));
+    space.eliciting_through = 7;
+    at += 999us;
+    CHECK_FALSE(space.piggyback_time(now, 1ms));
+    at += 1us;
+    CHECK(space.piggyback_time(now, 1ms) == at);
+    CHECK(samples == 3);
+    space.ack_confirmed_through = 7;
+    at += 2ms;
+    CHECK_FALSE(space.piggyback_time(now, 1ms));
+    CHECK(samples == 3);
+}
+
 TEST_CASE("QUIC seals a due ACK and bundled reliable frames in one native packet")
 {
     using namespace quic::detail;
