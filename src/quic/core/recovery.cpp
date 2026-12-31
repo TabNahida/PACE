@@ -14,33 +14,48 @@ std::uint64_t loss_history::sent(stamp when)
 
 bool loss_history::resolve(std::uint64_t order, outcome result, micros duration)
 {
-    if (order < base || order - base >= packets.size())
+    if (order != base)
+    {
+        if (order > base && order - base < packets.size())
+        {
+            packets[static_cast<std::size_t>(order - base)].result = result;
+        }
+        // An unresolved earlier transmission still separates the runs.
+        return false;
+    }
+    if (packets.empty())
     {
         return false;
     }
-    packets[static_cast<std::size_t>(order - base)].result = result;
+    // In-order ACKs need neither an indexed store nor the packet timestamp.
+    // Once a gap closes, consume the following resolved suffix in send order.
     bool persistent = false;
-    while (!packets.empty() && packets.front().result != outcome::pending)
+    while (result != outcome::pending)
     {
-        auto packet = packets.front();
-        packets.pop_front();
-        ++base;
-        if (packet.result == outcome::acknowledged)
+        if (result == outcome::acknowledged)
         {
             start.reset();
         }
-        else if (packet.result == outcome::lost)
+        else if (result == outcome::lost)
         {
+            const auto sent_at = packets.front().sent;
             if (!start)
             {
-                start = packet.sent;
+                start = sent_at;
             }
-            else if (packet.sent - *start > duration)
+            else if (sent_at - *start > duration)
             {
                 persistent = true;
                 start.reset();
             }
         }
+        packets.pop_front();
+        ++base;
+        if (packets.empty())
+        {
+            break;
+        }
+        result = packets.front().result;
     }
     return persistent;
 }
@@ -767,11 +782,15 @@ void connection_state::restart_recovery()
 
 void connection_state::resolve(const sent_packet& p, loss_history::outcome result, stamp now, std::uint32_t id)
 {
+    if (!p.send_order)
+    {
+        return; // Sent before the first RTT sample or on a candidate route.
+    }
     auto& transport = recovery_for(id);
-    const auto& binding = controller_for(id);
     const auto duration = 3 * (pto(false, id) + micros(remote.ack_delay * 1000));
     if (transport.history.resolve(p.send_order, result, duration))
     {
+        const auto& binding = controller_for(id);
         binding.persistent(binding.controller, cc::sample{now, p.time, 0, transport.flight});
     }
 }
@@ -1400,14 +1419,14 @@ void connection_state::ack(kind level, const wire::ack_frame& f, bool on_active_
     }
     // An old ACK can still settle a retained send. Only advance loss detection
     // when the largest acknowledged number can be checked against our history.
-    if (largest >= s.skipped_floor || s.sent.contains(largest))
+    const auto largest_sent = s.sent.find(largest);
+    if (largest >= s.skipped_floor || largest_sent != s.sent.end())
     {
         s.largest_ack = std::max(s.largest_ack.value_or(0), largest);
     }
-    if (auto it = s.sent.find(largest);
-        on_active_path && it != s.sent.end() && (id || it->second.route_id == active_route_id))
+    if (on_active_path && largest_sent != s.sent.end() && (id || largest_sent->second.route_id == active_route_id))
     {
-        transport.latest = std::max(micros(1), std::chrono::duration_cast<micros>(now - it->second.time));
+        transport.latest = std::max(micros(1), std::chrono::duration_cast<micros>(now - largest_sent->second.time));
         if (transport.minimum == micros::max())
         {
             transport.srtt = transport.latest;

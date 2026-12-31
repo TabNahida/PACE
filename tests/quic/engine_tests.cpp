@@ -4921,6 +4921,38 @@ TEST_CASE("persistent congestion spans loss detection passes and stops at acknow
     }
 }
 
+TEST_CASE("QUIC loss history retires ordered ACKs and folds a resolved suffix only after the final gap")
+{
+    using history = quic::detail::loss_history;
+    using outcome = history::outcome;
+    history h;
+    const auto start = quic::cc::clock::now();
+    for (int i = 0; i < 1024; ++i)
+    {
+        const auto order = h.sent(start);
+        CHECK_FALSE(h.resolve(order, outcome::acknowledged, 3s));
+        REQUIRE(h.packets.empty());
+    }
+    const auto first = h.sent(start);
+    const auto gap = h.sent(start + 1s);
+    const auto lost = h.sent(start + 5s);
+    const auto ack = h.sent(start + 6s);
+    const auto next = h.sent(start + 7s);
+    CHECK_FALSE(h.resolve(first - 1, outcome::lost, 3s));
+    CHECK_FALSE(h.resolve(next + 1, outcome::lost, 3s));
+    CHECK_FALSE(h.resolve(lost, outcome::lost, 3s));
+    CHECK_FALSE(h.resolve(ack, outcome::acknowledged, 3s));
+    CHECK_FALSE(h.resolve(first, outcome::lost, 3s));
+    CHECK(h.base == gap);
+    CHECK(h.resolve(gap, outcome::rejected, 3s));
+    REQUIRE(h.packets.size() == 1);
+    CHECK(h.base == next);
+    CHECK_FALSE(h.start.has_value());
+    CHECK_FALSE(h.resolve(next, outcome::acknowledged, 3s));
+    CHECK_FALSE(h.resolve(next + 1, outcome::lost, 3s));
+    CHECK(h.packets.empty());
+}
+
 TEST_CASE("a ticket issued after compatible version negotiation resumes only at the negotiated version")
 {
     pace::tls::config sc, cc;
