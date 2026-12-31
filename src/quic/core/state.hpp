@@ -237,8 +237,22 @@ using item = std::shared_ptr<transmission>;
 // full frames from the same immutable write, with a common payload size.
 // Its first frame carries the FIN of the last one. Only the final rotation
 // can move it to the ready queue with FIN set.
-struct stream_backlog
+struct stream_backlog final
 {
+    // A bulk stream can repeatedly fill and drain its ready slots. Reuse
+    // only the raw queue storage on this worker, never a frame or its pin.
+    using storage = send_allocator<stream_backlog, 64>;
+
+    static void* operator new(std::size_t)
+    {
+        return storage{}.allocate(1);
+    }
+
+    static void operator delete(void* p) noexcept
+    {
+        storage{}.deallocate(static_cast<stream_backlog*>(p), 1);
+    }
+
     struct run
     {
         item first;

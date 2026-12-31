@@ -3203,6 +3203,35 @@ TEST_CASE("QUIC retains immutable stream slices through loss and releases them o
     CHECK(test.client->buffered_send == before);
 }
 
+TEST_CASE("QUIC recycles private queue storage without retaining unsent STREAM frames")
+{
+    using backlog = core::stream_backlog;
+    pace::detail::cache_maintenance worker{0ms};
+    auto queue = std::make_unique<backlog>();
+    const auto cached = backlog::storage::retained();
+    for (std::size_t i = 0; i <= queue->runs.local.size(); ++i)
+    {
+        queue->runs.push_back({std::make_shared<core::transmission>(), 1});
+        ++queue->frames;
+    }
+    REQUIRE(queue->runs.overflow);
+    std::weak_ptr<core::transmission> first = queue->front();
+    std::weak_ptr<core::transmission> last = queue->runs.back().first;
+    queue.reset();
+    CHECK(first.expired());
+    CHECK(last.expired());
+    CHECK(backlog::storage::retained() == cached + 1);
+    queue = std::make_unique<backlog>();
+    CHECK(backlog::storage::retained() == cached);
+    CHECK(queue->empty());
+    CHECK(queue->runs.size() == 0);
+    CHECK_FALSE(queue->runs.overflow);
+    queue.reset();
+    CHECK(worker.poll_timeout(-1) == 0);
+    CHECK(worker.poll_timeout(-1) == -1);
+    CHECK(backlog::storage::retained() == 0);
+}
+
 TEST_CASE("QUIC stream credit leaves a retained STREAM prefix resembling MAX_STREAMS intact")
 {
     pair test;
