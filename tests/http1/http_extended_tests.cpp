@@ -3878,6 +3878,61 @@ TEST_CASE("HTTP/1 counts each buffered pipeline request towards the keep-alive l
     );
 }
 
+TEST_CASE("HTTP/1 isolated keep-alive replies refresh the body and preserve response fields")
+{
+    run_test(
+        [](pace::io_context&) -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            auto client = co_await pace::tcp::connect(listener.local_endpoint());
+            auto server = co_await listener.accept();
+            const auto handle = pace::http::handler(
+                [](const request& req)
+                {
+                    response out{.body = req.target, .content_type = "text/plain"};
+                    if (req.target == "/c")
+                    {
+                        out.headers.push_back({"Date", "Sun, 06 Nov 1994 08:49:37 GMT"});
+                    }
+                    if (req.target == "/d")
+                    {
+                        out.representation_length = 73;
+                    }
+                    return out;
+                }
+            );
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(5s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(pace::http1::serve_connection(std::move(server), handle));
+                    // Force one request per receive, including a pair whose head and body together
+                    // exceed the compact window and a final request after it has been reused.
+                    for (const auto suffix : std::string_view("abcdefghi"))
+                    {
+                        const auto path = "/" + std::string(suffix == 'f' || suffix == 'g' ? 127 : 1, suffix);
+                        const auto head = suffix == 'd';
+                        const auto input = (head ? "HEAD " : "GET ") + path + " HTTP/1.1\r\nHost: test\r\n\r\n";
+                        co_await client.write_all(pace::as_bytes(input));
+                        std::string wire;
+                        const auto end = "\r\n\r\n" + (head ? std::string{} : path);
+                        co_await read_until(client, wire, end);
+                        require(wire.starts_with("HTTP/1.1 200 ") && wire.ends_with(end), "reply boundary");
+                        require(occurrences(wire, "Date: ") == 1, "missing or duplicate Date");
+                        require(
+                            (wire.find("Sun, 06 Nov 1994 08:49:37 GMT") != std::string::npos) == (suffix == 'c'),
+                            "stale Date"
+                        );
+                        const auto length = "Content-Length: " + std::to_string(head ? 73 : path.size()) + "\r\n";
+                        require(wire.find(length) != std::string::npos, "response length");
+                    }
+                    client.close();
+                }
+            );
+        }
+    );
+}
+
 TEST_CASE("HTTP/1 pipelined response prefixes distinguish status, type, length, and HEAD")
 {
     run_test(

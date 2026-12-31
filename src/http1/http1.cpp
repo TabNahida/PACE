@@ -1709,6 +1709,7 @@ task<void> write_parts(
 // final Date value can change while the framing and content type match.
 struct response_prefix
 {
+    static constexpr std::size_t inline_limit = 128;
     std::string wire, type;
     std::time_t second{};
     std::size_t length{};
@@ -1726,6 +1727,29 @@ struct response_prefix
         return status && status == reply.status && length == size && keep_alive == persistent
                && type == reply.content_type;
     }
+
+#if defined(__linux__)
+    // The next receive cannot start until the write completes. Keep an
+    // exact, previously validated prefix and this response's body together
+    // in the consumed receive window, never in shared storage across a wait.
+    static std::string_view copy_inline(request_window& window, const response& reply)
+    {
+        if (!window.capacity || reply.shared_body || reply.chunked || !reply.headers.empty() || !reply.trailers.empty()
+            || reply.body.size() > inline_limit)
+        {
+            return {};
+        }
+        auto& last = local();
+        if (!last.matches(reply, true, reply.body.size()) || last.wire.size() + reply.body.size() > window.capacity)
+        {
+            return {};
+        }
+        const auto head = http::date_field::refresh_http1(last.wire, last.second);
+        auto* const body = std::ranges::copy(pace::as_bytes(head), window.bytes.get()).out;
+        std::ranges::copy(pace::as_bytes(reply.body), body);
+        return as_string_view({window.bytes.get(), head.size() + reply.body.size()});
+    }
+#endif
 };
 
 std::string_view encode_response(
@@ -2950,8 +2974,7 @@ task<bool> write_response(
         {
             // Coalesce after accounting so a partial write still counts only
             // actual payload bytes. Never grow the buffer for this copy.
-            constexpr std::size_t inline_limit = 128;
-            if (!forwarded && !body.empty() && body.size() <= inline_limit
+            if (!forwarded && !body.empty() && body.size() <= response_prefix::inline_limit
                 && body.size() <= encoded.bytes.capacity() - encoded.bytes.size())
             {
                 encoded.bytes.append(body);
@@ -4645,6 +4668,50 @@ struct server_session
                 }
             }
             input.compact();
+#if defined(__linux__)
+            if constexpr (std::is_same_v<Transport, tcp::stream>)
+            {
+                if (socket_wait && !delivery.get() && keep_alive && !head_request && !http10 && pending.empty()
+                    && socket_completion_access::enabled(stream.context(), false))
+                {
+                    if (auto wire = response_prefix::copy_inline(window, outgoing); !wire.empty())
+                    {
+                        try
+                        {
+                            stall.begin();
+                            {
+                                tcp::gather_write::single_send sending(stream);
+                                auto work = sending.post(pace::as_bytes(wire));
+                                const auto result = co_await socket_deadline::posted(*socket_wait, stream, work);
+                                const auto sent = sending.sent(result);
+                                wire.remove_prefix(sent);
+                                if (sent && !wire.empty())
+                                {
+                                    stall.progress();
+                                }
+                            }
+                            // Release the single-send guard before retrying a short or unsupported send.
+                            if (!wire.empty())
+                            {
+                                co_await socket_wait->run(stream, stream.write_all(pace::as_bytes(wire)));
+                            }
+                        }
+                        catch (const std::system_error&)
+                        {
+                            // Match socket_deadline::run when a parent cancellation
+                            // and a send timeout both precede the completion.
+                            cancellation.throw_if_cancelled();
+                            stall.end();
+                            throw;
+                        }
+                        stall.end();
+                        http::response_body_buffer::release(outgoing.body);
+                        transferable = true;
+                        co_return true;
+                    }
+                }
+            }
+#endif
             auto writing =
                 write_response(stream, outgoing, keep_alive, head_request, http10, stall, nullptr, delivery.get());
             bool sent;
