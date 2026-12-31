@@ -5,6 +5,7 @@
 
 #include <pace/net/buffer.hpp>
 #include <pace/net/tcp.hpp>
+#include <pace/runtime/result.hpp>
 #include <pace/runtime/this_context.hpp>
 #ifdef PACE_HAS_TLS
 #include <pace/tls/stream.hpp>
@@ -179,6 +180,9 @@ public:
     /// Only the returned prefix is replaced on success. Keep the nonempty destination alive and exclusively
     /// available until completion. On failure discard its contents. An empty destination throws std::invalid_argument.
     task<std::size_t> receive_batch(std::span<message> destination);
+    /// Same batch and ownership rules. Returns zero only for a clean peer close.
+    /// Transport and protocol failures return their error code, as with pace::as_result.
+    task<result<std::size_t>> receive_batch(as_result_t, std::span<message> destination);
     /// Sends `value` in frames of `fragment_bytes` (0, or a value above max_frame_bytes, means max_frame_bytes).
     /// The data is owned across suspension. Throws std::invalid_argument for invalid UTF-8 text or a message over
     /// the limits, std::logic_error after close.

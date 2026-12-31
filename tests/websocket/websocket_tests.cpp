@@ -869,11 +869,23 @@ void bounded_close()
     require(done.count == 2, "bounded close incomplete");
 }
 
-pace::task<void> overlap_and_cancel(ws::stream& socket, bool& rejected, bool batch)
+enum class receive_mode
+{
+    single,
+    batch,
+    batch_result
+};
+
+pace::task<void> overlap_and_cancel(ws::stream& socket, bool& rejected, receive_mode mode)
 {
     try
     {
-        if (batch)
+        if (mode == receive_mode::batch_result)
+        {
+            std::array<ws::message, 2> messages;
+            (void)co_await socket.receive_batch(pace::as_result, messages);
+        }
+        else if (mode == receive_mode::batch)
         {
             std::array<ws::message, 2> messages;
             (void)co_await socket.receive_batch(messages);
@@ -891,41 +903,55 @@ pace::task<void> overlap_and_cancel(ws::stream& socket, bool& rejected, bool bat
     socket.close(); // Owner stays alive until the pending receive resumes.
 }
 
-pace::task<void> cancelled_client(pace::io_context& io, pace::tcp::endpoint endpoint, completion& done, bool batch)
+pace::task<void> cancelled_client(
+    pace::io_context& io,
+    pace::tcp::endpoint endpoint,
+    completion& done,
+    receive_mode mode
+)
 {
     pace::tcp::stream transport(io);
     co_await transport.connect(std::move(endpoint));
     ws::stream socket(std::move(transport), ws::role::client);
     co_await socket.handshake("localhost");
     bool rejected = false, cancelled = false;
-    io.spawn(overlap_and_cancel(socket, rejected, batch));
-    try
+    io.spawn(overlap_and_cancel(socket, rejected, mode));
+    if (mode == receive_mode::batch_result)
     {
-        if (batch)
-        {
-            std::array<ws::message, 2> slots;
-            (void)co_await socket.receive_batch(slots);
-        }
-        else
-        {
-            (void)co_await socket.receive();
-        }
+        std::array<ws::message, 2> slots;
+        const auto received = co_await socket.receive_batch(pace::as_result, slots);
+        cancelled = received.error() == std::errc::operation_canceled;
     }
-    catch (const std::system_error& error)
+    else
     {
-        cancelled = error.code() == std::errc::operation_canceled;
+        try
+        {
+            if (mode == receive_mode::batch)
+            {
+                std::array<ws::message, 2> slots;
+                (void)co_await socket.receive_batch(slots);
+            }
+            else
+            {
+                (void)co_await socket.receive();
+            }
+        }
+        catch (const std::system_error& error)
+        {
+            cancelled = error.code() == std::errc::operation_canceled;
+        }
     }
     require(rejected && cancelled && !socket.is_open(), "pending WebSocket read did not cancel safely");
     done.finish();
 }
 
-void cancellation_and_overlap(bool batch)
+void cancellation_and_overlap(receive_mode mode)
 {
     pace::io_context io;
     pace::tcp::listener listener(io, {"127.0.0.1", 0});
     completion done{io};
     io.spawn(silent_close_server(listener, done));
-    io.spawn(cancelled_client(io, listener.local_endpoint(), done, batch));
+    io.spawn(cancelled_client(io, listener.local_endpoint(), done, mode));
     io.run();
     require(done.count == 2, "cancellation/overlap incomplete");
 }
@@ -1131,6 +1157,60 @@ TEST_CASE("UTF-8 checks agree across block, tail and code point boundaries")
 TEST_CASE("WebSocket echo roundtrip over TCP with subprotocol, fragments and close")
 {
     roundtrip();
+}
+
+TEST_CASE("WebSocket result batches distinguish a peer close from EOF and invalid input")
+{
+    for (const bool clean : {false, true})
+    {
+        pace::io_context io;
+        pace::tcp::listener listener(io, {"127.0.0.1", 0});
+        completion done{io};
+        auto server = [&]() -> pace::task<void>
+        {
+            ws::stream socket(co_await listener.accept(), ws::role::server);
+            co_await socket.accept();
+            const auto empty = co_await socket.receive_batch(pace::as_result, {});
+            require(empty.error() == std::errc::invalid_argument && socket.is_open(), "empty batch consumed data");
+            std::array<ws::message, 2> slots;
+            const auto first = co_await socket.receive_batch(pace::as_result, slots);
+            require(first && first.value() == 1 && std::get<std::string>(slots[0].payload) == "ok", "lost data");
+            co_await socket.send_batch(std::span(slots).first(1));
+            const auto last = co_await socket.receive_batch(pace::as_result, slots);
+            if (clean)
+            {
+                require(last && last.value() == 0 && socket.peer_close_code() == 1000, "lost peer close");
+            }
+            else
+            {
+                require(last.error() == std::errc::protocol_error, "unexpected EOF accepted as a close");
+            }
+            require(!socket.is_open(), "stopped stream remains open");
+            done.finish();
+        };
+        auto client = [&]() -> pace::task<void>
+        {
+            auto socket = co_await pace::tcp::connect(listener.local_endpoint());
+            std::string pending;
+            co_await socket.write_all(pace::as_bytes(std::string(request) + frame(1, "ok")));
+            (void)co_await read_head(socket, pending);
+            require((co_await read_frame(socket, pending, false)).second == "ok", "wrong echo");
+            if (clean)
+            {
+                co_await socket.write_all(pace::as_bytes(frame(8, std::string("\x03\xe8", 2))));
+            }
+            else
+            {
+                co_await socket.shutdown_write();
+            }
+            require((co_await read_frame(socket, pending, false)).first == 0x88, "missing close frame");
+            done.finish();
+        };
+        io.spawn(server());
+        io.spawn(client());
+        io.run();
+        require(done.count == 2, "result batch test incomplete");
+    }
 }
 
 TEST_CASE("WebSocket batches stop before control, fragmented and incomplete frames")
@@ -1946,8 +2026,9 @@ TEST_CASE("send_close can run alongside a pending WebSocket receive")
 
 TEST_CASE("pending receive cancels safely and conflicting reads are rejected")
 {
-    cancellation_and_overlap(false);
-    cancellation_and_overlap(true);
+    cancellation_and_overlap(receive_mode::single);
+    cancellation_and_overlap(receive_mode::batch);
+    cancellation_and_overlap(receive_mode::batch_result);
 }
 
 TEST_CASE("close deadline does not outlive its transport")

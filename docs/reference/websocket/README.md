@@ -184,6 +184,7 @@ public:
 
     task<std::optional<message>> receive();
     task<std::size_t> receive_batch(std::span<message> destination);
+    task<result<std::size_t>> receive_batch(as_result_t, std::span<message> destination);
     task<void> send(message value, std::size_t fragment_bytes = 0);
     task<void> send_batch(std::span<const message> messages, std::size_t fragment_bytes = 0);
     task<void> send_text(std::string text, std::size_t fragment_bytes = 0);
@@ -260,6 +261,11 @@ the peer closed. An empty destination throws `std::invalid_argument` without clo
 A successful receive replaces only the returned prefix. Reusing the slots lets the stream reuse their storage.
 A busy stream periodically gives other work on its context a turn between frames. A batch can therefore end
 with complete data still buffered. Pass the slots again to continue.
+
+`receive_batch(pace::as_result, slots)` returns a `pace::result<std::size_t>` under the same buffering and
+lifetime rules. A successful zero indicates a peer close frame. EOF before that frame is a protocol error.
+Transport, protocol and cancellation failures carry error codes. Discard the slot contents on failure.
+An empty destination returns `std::errc::invalid_argument`. Overlapping reads still throw `std::logic_error`.
 
 `send_batch(messages, fragment_bytes)` checks every message before writing. Each message follows the same
 limits and fragmentation rules as `send()`, including a fresh mask for each client frame. Small adjacent

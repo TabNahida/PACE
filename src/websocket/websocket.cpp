@@ -1847,8 +1847,8 @@ struct basic_stream<Transport>::implementation
     template <bool batch>
     using receive_result = std::conditional_t<batch, std::size_t, std::optional<message>>;
 
-    template <bool batch = false, class Wire>
-    task<receive_result<batch>> receive(
+    template <bool batch = false, bool with_result = false, class Wire>
+    task<result_access::value<with_result, receive_result<batch>>> receive(
         Wire& wire,
         bool claim_reader = false,
         bool report = true,
@@ -1917,7 +1917,15 @@ struct basic_stream<Transport>::implementation
                                 {
                                     if (result.error)
                                     {
-                                        throw std::system_error(result.error.code(), "TCP read_some");
+                                        if constexpr (with_result)
+                                        {
+                                            // The throwing path closes in the exception handler below.
+                                            transport.close();
+                                        }
+                                        co_return result_access::fail<with_result, receive_result<batch>>(
+                                            result.error.code(),
+                                            "TCP read_some"
+                                        );
                                     }
                                     received(static_cast<std::size_t>(result.value));
                                 }
@@ -2380,6 +2388,16 @@ task<std::size_t> basic_stream<T>::receive_batch(std::span<message> destination)
         throw std::logic_error("moved-from WebSocket stream");
     }
     return impl_->template receive<true>(*impl_, true, true, destination);
+}
+
+template <class T>
+task<result<std::size_t>> basic_stream<T>::receive_batch(as_result_t, std::span<message> destination)
+{
+    if (!impl_)
+    {
+        throw std::logic_error("moved-from WebSocket stream");
+    }
+    return impl_->template receive<true, true>(*impl_, true, true, destination);
 }
 
 template <class T>

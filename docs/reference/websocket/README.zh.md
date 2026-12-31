@@ -176,6 +176,7 @@ public:
 
     task<std::optional<message>> receive();
     task<std::size_t> receive_batch(std::span<message> destination);
+    task<result<std::size_t>> receive_batch(as_result_t, std::span<message> destination);
     task<void> send(message value, std::size_t fragment_bytes = 0);
     task<void> send_batch(std::span<const message> messages, std::size_t fragment_bytes = 0);
     task<void> send_text(std::string text, std::size_t fragment_bytes = 0);
@@ -241,6 +242,11 @@ using secure_stream = basic_stream<tls::stream>; // with tls = true
 已关闭。传入空的接收区会抛出 `std::invalid_argument`，流仍可使用。
 成功时只覆盖返回的槽位，其他槽位保持不变。反复传入同一组槽位可复用消息的存储。
 收发繁忙的流会在帧之间定期让同一上下文中的其他任务运行。即使缓冲区中还有完整消息，当前批次也可能提前返回。再次接收即可继续。
+
+`receive_batch(pace::as_result, slots)` 返回 `pace::result<std::size_t>`，缓冲和生命周期规则相同。
+成功且值为零表示已收到对端的关闭帧。在此之前读到 EOF 属于协议错误。传输失败、协议错误和操作取消
+都返回错误码，失败后应丢弃槽位内容。空接收区返回 `std::errc::invalid_argument`，重叠读取仍会抛出
+`std::logic_error`。
 
 `send_batch(messages, fragment_bytes)` 在第一次写入前检查所有消息。每条消息沿用 `send()` 的大小限制和
 分片规则，客户端为每一帧生成独立掩码。相邻的小消息可以合并写入，合并时使用的临时空间不超过当前资源配置的
