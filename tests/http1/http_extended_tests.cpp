@@ -3756,6 +3756,44 @@ TEST_CASE("HTTP/1 serializes pipelined mutations and flushes before a split body
     );
 }
 
+TEST_CASE("HTTP/1 burst reads keep body boundaries and enforce the limit on each following head")
+{
+    run_test(
+        [](pace::io_context&) -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            auto client = co_await pace::tcp::connect(listener.local_endpoint());
+            auto server = co_await listener.accept();
+            const auto handle =
+                pace::http::handler([](const request& req) { return pace::http::text(req.target + req.body); });
+            pace::http1::server_options options;
+            options.bounds.max_header_bytes = 2032;
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(5s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(pace::http1::serve_connection(std::move(server), handle, options));
+                    std::string input;
+                    for (unsigned i = 0; i != 64; ++i)
+                    {
+                        input += "GET /" + std::to_string(i) + " HTTP/1.1\r\nHost: test\r\n\r\n";
+                    }
+                    std::string head = "POST /at-limit HTTP/1.1\r\nHost: test\r\nContent-Length: 5\r\nX-Pad: ";
+                    head.resize(options.bounds.max_header_bytes - 4, 'x');
+                    input += head + "\r\n\r\nhelloGET /next HTTP/1.1\r\nHost: test\r\n\r\n";
+                    input += head + "x\r\n\r\n";
+                    co_await client.write_all(pace::as_bytes(input));
+                    const auto wire = co_await read_to_end(client);
+                    require(occurrences(wire, "HTTP/1.1 200") == 66, "missing or extra pipelined reply");
+                    require(wire.find("\r\n\r\n/63HTTP/1.1 200") != std::string::npos, "burst lost its final reply");
+                    require(wire.find("\r\n\r\n/at-limithelloHTTP/1.1 200") != std::string::npos, "lost split body");
+                    require(wire.find("\r\n\r\n/nextHTTP/1.1 431") != std::string::npos, "wrong per-head limit");
+                }
+            );
+        }
+    );
+}
+
 TEST_CASE("HTTP/1 bounded pipelines keep response order across flushes and final errors")
 {
     run_test(

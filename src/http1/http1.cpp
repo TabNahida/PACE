@@ -616,6 +616,20 @@ struct request_window
         return {bytes.get(), size};
     }
 
+    // Repeatedly filling the smallest posted receive with a pipeline would
+    // split short bodies and force a flush every few requests. Grow only
+    // after several replies shared a batch. Isolated requests still shrink
+    // the window using the normal short-head rule.
+    void pipelined()
+    {
+        constexpr unsigned burst = 2048 - 16;
+        if (capacity && preferred <= burst)
+        {
+            preferred = burst;
+            short_heads = 0;
+        }
+    }
+
     void consumed(const received_head& head, std::string_view pending, bool first)
     {
         const bool large = head.size > head_window;
@@ -4236,6 +4250,10 @@ struct server_session
                     const auto more = response_batch::next_ready(pending, bounds.max_header_bytes);
                     if ((more || batch) && response_batch::append(batch, outgoing, head_request))
                     {
+                        if (batch->count >= 3 && more && stream.context().profile() != resource_profile::low_memory)
+                        {
+                            window.pipelined();
+                        }
                         if (!more || batch->count == response_batch::max_count
                             || batch->bytes.size() == response_batch::max_bytes)
                         {
