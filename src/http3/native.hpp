@@ -976,6 +976,11 @@ public:
     using engine_state::submit_priority;
     using engine_state::webtransport;
 
+    [[nodiscard]] bool has_scheduled_output() const noexcept
+    {
+        return !sendable.empty();
+    }
+
     [[nodiscard]] std::size_t pending_framing(stream_id id) const
     {
         const auto it = streams.find(id);

@@ -130,6 +130,16 @@ struct driver
     // application until the queued STREAM frames make progress.
     static bool defer_bulk_write(const stream&);
 
+    // Recheck a nonempty write that was refused, without rescheduling it in
+    // the HTTP/3 priority queue until QUIC can make progress.
+    enum class write_retry
+    {
+        ready,
+        blocked,
+        stream_limited
+    };
+    static write_retry retry_status(const stream&);
+
     // Queue consecutive slices of one stream. Only the second slice can
     // have immutable backing, which must own its full extent. Attach FIN
     // only after a complete write.

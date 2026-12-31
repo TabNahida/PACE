@@ -3189,6 +3189,64 @@ TEST_CASE("HTTP/3 retries a blocked sibling after the peer cancels another stall
     CHECK(completed == 2);
 }
 
+TEST_CASE("HTTP/3 serves a fresh request after a full pass of stream-level stalls")
+{
+    fixture test(pace::test::certificates());
+    constexpr std::size_t stalls = 256;
+    pace::quic::transport_options local;
+    local.initial_max_streams_bidi = stalls + 1;
+    test.listener =
+        std::make_unique<pace::quic::listener>(test.io, pace::udp::endpoint{"127.0.0.1", 0}, test.server, local);
+    std::size_t accepted = 0;
+    const auto handle = pace::http::make_handler(
+        [&](const pace::http::request&)
+        {
+            if (++accepted == stalls + 1)
+            {
+                return pace::http::response{.body = "fresh"};
+            }
+            // Stall in HEADERS so a periodic DATA fairness turn cannot pick the fresh request.
+            return pace::http::response{.headers = {{"x-pad", std::string(4096, 'z')}}};
+        }
+    );
+    bool complete = false;
+    auto exercise = [&]() -> pace::task<void>
+    {
+        pace::quic::transport_options peer;
+        peer.initial_max_stream_data = peer.max_stream_data_window = 1200;
+        auto connection = co_await pace::quic::connect(test.client, test.listener->local_endpoint(), "localhost", peer);
+        auto controls = co_await raw_controls(connection);
+        const auto request = bytes({1, 16, 0, 0, 0xd1, 0xd7, 0xc1, 0x50, 9}) + "localhost";
+        const auto open = [&]() -> pace::task<pace::quic::stream>
+        {
+            auto stream = co_await connection.open_stream();
+            co_await stream.write_all(pace::as_bytes(request));
+            stream.finish_write();
+            co_return stream;
+        };
+        // The connection still has ample credit. Only the older streams exhaust their own windows.
+        std::vector<pace::quic::stream> paused;
+        for (std::size_t i = 0; i < stalls; ++i)
+        {
+            paused.push_back(co_await open());
+            std::array<std::byte, 1> type{};
+            require(co_await paused.back().read_some(type) == 1 && type.front() == std::byte{1}, "missing HEADERS");
+        }
+        auto fresh = co_await open();
+        const auto response = co_await read_all(fresh);
+        complete = response.ends_with("fresh");
+        test.io.stop();
+    };
+    pace::http3::server_options options;
+    options.bounds.max_concurrent_streams = stalls + 1;
+    options.send_timeout.reset();
+    test.io.spawn(pace::http3::serve(*test.listener, handle, options));
+    test.io.spawn(pace::with_deadline(pace::deadline::after(5s), exercise()));
+    test.io.run();
+    CHECK(accepted == stalls + 1);
+    CHECK(complete);
+}
+
 TEST_CASE("HTTP/3 send timeout resets a request stream whose peer stops reading the response")
 {
     fixture test(certificates());

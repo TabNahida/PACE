@@ -82,6 +82,28 @@ bool driver::defer_bulk_write(const stream& handle)
            && state.write_capacity() != 0;
 }
 
+driver::write_retry driver::retry_status(const stream& handle)
+{
+    const auto& state = *handle.state_;
+    state.check();
+    const auto& s = *state.data;
+    const auto& c = *state.owner;
+    const bool stream_full = s.total == s.send_limit;
+    const bool connection_full = c.total_sent == c.remote.max_data;
+    // Keep error handling and the first BLOCKED frame at each new limit in
+    // write_stream. A local send-buffer limit alone is not a peer stall.
+    if (s.send_reset || s.finish || state.write_capacity() || (stream_full && s.blocked_at != s.send_limit)
+        || (connection_full && c.blocked_at != c.remote.max_data))
+    {
+        return write_retry::ready;
+    }
+    if (stream_full && !connection_full && c.buffered_send < c.owner->config->connection_window)
+    {
+        return write_retry::stream_limited;
+    }
+    return write_retry::blocked;
+}
+
 std::size_t driver::try_write(
     stream& s,
     bytes first,

@@ -2009,10 +2009,24 @@ struct session
                 continue;
             }
             auto& transport = it->second;
-            if (transport.waiting_for_queue && quic::detail::driver::defer_bulk_write(transport.stream))
+            using driver = quic::detail::driver;
+            if (transport.waiting_for_queue)
             {
-                blocked_outputs[waiting++] = id;
-                continue;
+                if (driver::defer_bulk_write(transport.stream))
+                {
+                    blocked_outputs[waiting++] = id;
+                    continue;
+                }
+            }
+            else
+            {
+                const auto retry = driver::retry_status(transport.stream);
+                if (retry != driver::write_retry::ready)
+                {
+                    transport.stream_limited = retry == driver::write_retry::stream_limited;
+                    blocked_outputs[waiting++] = id;
+                    continue;
+                }
             }
             transport.waiting_for_queue = false;
             engine.block(id, false);
@@ -2140,7 +2154,10 @@ struct session
                 ++refusals;
             }
         }
-        return process_resets() || progress;
+        // A whole turn can be spent on refused writes. Yield to the worker
+        // and visit the remaining streams even if no bytes were accepted.
+        // Once all streams are blocked, wait for a transport event as usual.
+        return process_resets() || progress || engine.has_scheduled_output();
     }
 
     // Resets the request streams whose response made no progress for send_timeout because the peer opened no
