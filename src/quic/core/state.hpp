@@ -1453,9 +1453,17 @@ struct connection_state
     void advertise_stream_credit(bool uni, bool blocked = false);
     std::array<std::map<std::uint64_t, std::uint64_t>, 4> closed_streams;
     std::uint64_t buffered_send{};
+
     // Bound retention independently of stream credit: a single lost frame
     // may be the last reference to an otherwise unneeded file.
-    using send_pins = std::array<std::weak_ptr<const std::string>, 32>;
+    struct send_pin
+    {
+        std::weak_ptr<const std::string> lease;
+        const std::string* identity{};
+        std::size_t capacity{};
+    };
+
+    using send_pins = std::array<send_pin, 32>;
     std::unique_ptr<send_pins> pinned_bodies;
     std::shared_ptr<const std::string> pin_body(const std::shared_ptr<const std::string>& body);
     void enqueue_datagram(item frame);

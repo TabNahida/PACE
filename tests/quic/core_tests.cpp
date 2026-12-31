@@ -2731,6 +2731,42 @@ TEST_CASE("QUIC charges retained file allocations once per connection and falls 
     CHECK(c.pin_body(other));
 }
 
+TEST_CASE("QUIC reuses live file pins past expired slots without retaining unrelated bodies")
+{
+    pair test;
+    REQUIRE(test.handshake());
+    auto& c = *test.client;
+    std::array<std::shared_ptr<const std::string>, 32> leases;
+    std::weak_ptr<const std::string> first;
+    const auto repeated = std::make_shared<const std::string>(1024, 'x');
+    for (std::size_t i = 0; i < leases.size(); ++i)
+    {
+        const auto body = i + 1 == leases.size() ? repeated : std::make_shared<const std::string>(1024, 'x');
+        if (i == 0)
+        {
+            first = body;
+        }
+        leases[i] = c.pin_body(body);
+        REQUIRE(leases[i]);
+        CHECK(leases[i].get() == body.get());
+    }
+    const auto next = std::make_shared<const std::string>(1024, 'x');
+    CHECK_FALSE(c.pin_body(next));
+    leases.front().reset();
+    CHECK(first.expired());
+    auto hit = c.pin_body(repeated);
+    REQUIRE(hit);
+    CHECK_FALSE(hit.owner_before(leases.back()));
+    CHECK_FALSE(leases.back().owner_before(hit));
+    auto reused = c.pin_body(next);
+    REQUIRE(reused);
+    CHECK(reused.get() == next.get());
+    leases.back().reset();
+    CHECK_FALSE(c.pin_body(std::make_shared<const std::string>(1024, 'z')));
+    hit.reset();
+    CHECK(c.pin_body(std::make_shared<const std::string>(1024, 'z')));
+}
+
 TEST_CASE("QUIC includes the retained slice in probes and splits it after MTU reduction")
 {
     pair test;

@@ -702,18 +702,24 @@ std::shared_ptr<const std::string> connection_state::pin_body(const std::shared_
         pinned_bodies = std::make_unique<send_pins>();
     }
     auto available = std::min<std::uint64_t>(owner->config->connection_window, 4 * maximum);
-    std::weak_ptr<const std::string>* free_slot = nullptr;
+    send_pin* free_slot = nullptr;
     for (auto& slot : *pinned_bodies)
     {
-        if (auto pinned = slot.lock())
+        // Unrelated files only contribute their original retention charge.
+        // Acquire a strong reference solely for a matching live allocation.
+        if (!slot.lease.expired())
         {
-            if (pinned == body)
+            if (slot.identity != body.get())
+            {
+                available -= slot.capacity;
+                continue;
+            }
+            if (auto pinned = slot.lease.lock())
             {
                 return pinned;
             }
-            available -= pinned->capacity();
         }
-        else if (!free_slot)
+        if (!free_slot)
         {
             free_slot = &slot;
         }
@@ -728,7 +734,7 @@ std::shared_ptr<const std::string> connection_state::pin_body(const std::shared_
     // where the original file continues to be shared by other workers.
     auto holder = std::make_shared<std::shared_ptr<const std::string>>(body);
     std::shared_ptr<const std::string> pinned(std::move(holder), body.get());
-    *free_slot = pinned;
+    *free_slot = {pinned, body.get(), body->capacity()};
     return pinned;
 }
 
