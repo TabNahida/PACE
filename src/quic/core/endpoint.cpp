@@ -797,18 +797,18 @@ bool endpoint::send(
         return false;
     }
     const auto extra = local_port::extra_slots(size);
-    output.packets.push_back(
-        {std::move(to),
-         source && !source->local_address.empty() ? std::optional(*source) : std::nullopt,
-         std::move(data),
-         candidate_path,
-         ect0,
-         path_mtu_limited,
-         std::move(connection),
-         path_id,
-         quic,
-         extra,
-         std::move(slice)}
+    output.packets.emplace_back(
+        std::move(to),
+        source && !source->local_address.empty() ? std::optional(*source) : std::nullopt,
+        std::move(data),
+        candidate_path,
+        ect0,
+        path_mtu_limited,
+        std::move(connection),
+        path_id,
+        quic,
+        extra,
+        std::move(slice)
     );
     output.jumbo_slots += extra;
     ++output.queued;

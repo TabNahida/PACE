@@ -1795,6 +1795,51 @@ TEST_CASE("paced QUIC caps the bytes built during a flush and behind a stalled w
     );
 }
 
+TEST_CASE("native QUIC retains a queued slice and its route after an ordinary datagram leaves")
+{
+    using namespace quic::detail;
+    pace::io_context io;
+    paced_test_connection test(io);
+    auto& output = *test.owner->port;
+    output.writing = true;
+    REQUIRE(test.enqueue_raw(300));
+    auto slice = output.acquire_slice(1200);
+    REQUIRE(slice.slab);
+    const auto* start = slice.bytes.data();
+    slice.bytes.front() = std::byte{0x73};
+    pace::udp::packet_info source{.local_address = "2001:db8:abcd:1234::1", .interface_index = 17};
+    const pace::udp::endpoint peer{"2001:db8:abcd:1234::2", 443, pace::address_family::ipv6};
+    std::optional<queued_packet> metadata{queued_packet{.level = kind::application, .number = 73}};
+    REQUIRE(
+        test.owner
+            ->send(peer, {}, nullptr, true, false, test.state, 5, &source, true, metadata, nullptr, std::move(slice))
+    );
+    source.local_address.clear();
+    metadata.reset();
+    REQUIRE(output.packets.size() == 2);
+    CHECK_FALSE(output.packets.front().source);
+    CHECK(output.packets.front().payload().size() == 300);
+    output.packets.pop_front();
+    const auto& next = output.packets.front();
+    if (!next.source || !next.quic)
+    {
+        FAIL("missing route or packet metadata after dequeuing the preceding datagram");
+        return;
+    }
+    CHECK(next.source->local_address == "2001:db8:abcd:1234::1");
+    CHECK(next.source->interface_index == 17);
+    CHECK(next.peer.address == peer.address);
+    CHECK(next.connection.lock() == test.state);
+    CHECK(next.path_id == 5);
+    CHECK(next.quic->number == 73);
+    CHECK(next.candidate_path);
+    CHECK_FALSE(next.ect0);
+    CHECK(next.path_mtu_limited);
+    CHECK(next.payload().data() == start);
+    REQUIRE(next.payload().size() == 1200);
+    CHECK(next.payload().front() == std::byte{0x73});
+}
+
 TEST_CASE("native QUIC completes only the accepted submitted prefix for one connection")
 {
     using namespace quic::detail;
