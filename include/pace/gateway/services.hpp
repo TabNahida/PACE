@@ -117,6 +117,10 @@ struct static_files_options
     /// Let buffered server replies borrow immutable cached file content. Use response::body_view()
     /// to read either a cache hit or a fresh file. Disabled by default for callers that use body.
     bool share_cached_body = false;
+    /// With revalidate, reuse a file for this long after checking its metadata. Zero checks every request.
+    /// A positive interval can delay visibility of changes, including deletion. Hits never restart the
+    /// interval or extend the entry's TTL. A negative interval throws std::invalid_argument.
+    std::chrono::milliseconds revalidate_interval{0};
 };
 
 /// Serves regular files under a directory for GET and HEAD, with index files, MIME types, ETag/Last-Modified
@@ -136,7 +140,12 @@ public:
     [[nodiscard]] http::response serve(const http::request& incoming) const;
     /// Registers a synchronous buffered handler that owns a copy of this service.
     [[nodiscard]] http::handler as_handler() const;
-    /// Empties the local cache; thread-safe.
+    /// Discards a file by its mounted URL path, including an index file's directory alias. The query
+    /// is ignored. Paths outside the mount and invalid paths throw std::invalid_argument. Returns true
+    /// if an entry was removed. Also prevents earlier loads from publishing after invalidation.
+    /// Copies and worker contexts share the change. In-flight responses remain valid. Thread-safe.
+    bool invalidate(std::string_view path) const;
+    /// Empties the local cache and prevents earlier loads from repopulating it. Thread-safe.
     void clear_cache() const;
     /// The local cache's counters; thread-safe.
     [[nodiscard]] gateway::cache_statistics cache_statistics() const;

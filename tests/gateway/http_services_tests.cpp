@@ -1419,6 +1419,254 @@ TEST_CASE("shared static file bodies stay alive across eviction and respect vali
     );
 }
 
+TEST_CASE("static files invalidate decoded paths and directory indexes across service copies")
+{
+    directory dir;
+    dir.write("index.html", "root");
+    dir.write("sub/index.html", "first");
+    dir.write("other.txt", "other");
+    g::static_files_options options;
+    options.cache = {.max_bytes = 1 << 20, .max_entries = 32, .shards = 4};
+    options.share_cached_body = true;
+    options.revalidate_interval = 1ms; // TTL-only mode ignores the interval.
+    g::static_files files("/assets", dir.path, options);
+    const auto copy = files;
+    CHECK_FALSE(copy.invalidate("/assets/not-cached"));
+    CHECK_THROWS_AS(copy.invalidate("sub/"), std::invalid_argument);
+    CHECK_THROWS_AS(copy.invalidate("/assets2/index.html"), std::invalid_argument);
+    CHECK_THROWS_AS(copy.invalidate("/assets/sub/%2E%2e"), std::invalid_argument);
+    CHECK_THROWS_AS(copy.invalidate("/assets/file%"), std::invalid_argument);
+    CHECK_THROWS_AS(copy.invalidate("/assets/sub#x"), std::invalid_argument);
+    CHECK_THROWS_AS(copy.invalidate("/assets/.cache"), std::invalid_argument);
+    options.revalidate_interval = -1ms;
+    CHECK_THROWS_AS(g::static_files("/assets", dir.path, options), std::invalid_argument);
+
+    const auto get = [&](std::string path) { return files.serve(request(std::move(path))); };
+    CHECK(get("/assets/").body_view() == "root");
+    CHECK(get("/assets/index.html").body_view() == "root");
+    CHECK(get("/assets/sub").body_view() == "first");
+    CHECK(get("/assets/sub/index.html").body_view() == "first");
+    CHECK(get("/assets/other.txt").body_view() == "other");
+    const auto pinned = get("/assets/sub/");
+    REQUIRE(pinned.shared_body);
+    dir.write("sub/index.html", "second");
+    dir.write("other.txt", "edited");
+    CHECK(copy.invalidate("/assets//s%75b%2findex.html?rev=1"));
+    CHECK_FALSE(files.invalidate("/assets/sub/"));
+    CHECK(get("/assets/sub/").body_view() == "second");
+    CHECK(get("/assets/sub/index.html").body_view() == "second");
+    CHECK(get("/assets/other.txt").body_view() == "other");
+    CHECK(pinned.body_view() == "first");
+    fs::remove(dir.path / "sub/index.html");
+    CHECK(copy.invalidate("/assets/sub/"));
+    CHECK(get("/assets/sub").status == 404);
+    CHECK(get("/assets/sub/index.html").status == 404);
+    fs::remove(dir.path / "index.html");
+    CHECK(copy.invalidate("/assets"));
+    CHECK(get("/assets/index.html").status == 404);
+    CHECK(get("/assets/").status == 404);
+    CHECK(files.cache_statistics().entries == 1);
+}
+
+TEST_CASE("file invalidation reaches worker snapshots and rotating file hints")
+{
+    directory dir;
+    dir.write("one", "first");
+    dir.write("two", "other");
+    g::static_files_options options;
+    options.cache = {.max_bytes = 1 << 20, .max_entries = 32, .shards = 1};
+    options.share_cached_body = true;
+    const g::static_files files("/", dir.path, options);
+    const auto one = request("/one");
+    const auto two = request("/two");
+    REQUIRE(files.serve(one).body == "first");
+    REQUIRE(files.serve(two).body == "other");
+
+    std::barrier ready(3);
+    std::atomic<unsigned> correct{};
+    const auto work = [&, service = files]
+    {
+        pace::run(
+            [&]() -> pace::task<void>
+            {
+                for (unsigned i = 0; i < 8; ++i)
+                {
+                    (void)service.serve(one);
+                    (void)service.serve(two);
+                }
+                const auto pinned = service.serve(one);
+                ready.arrive_and_wait();
+                ready.arrive_and_wait();
+                if (pinned.shared_body && pinned.body_view() == "first" && service.serve(one).body_view() == "fresh"
+                    && service.serve(two).status == 404)
+                {
+                    ++correct;
+                }
+                co_return;
+            }
+        );
+    };
+    std::thread first(work);
+    std::thread second(work);
+    ready.arrive_and_wait();
+    dir.write("one", "fresh");
+    fs::remove(dir.path / "two");
+    const bool erased_one = files.invalidate("/one");
+    const bool erased_two = files.invalidate("/two");
+    ready.arrive_and_wait();
+    first.join();
+    second.join();
+    CHECK(erased_one);
+    CHECK(erased_two);
+    CHECK(correct.load() == 2);
+}
+
+TEST_CASE("invalidation fences file reads that already missed the cache")
+{
+    directory dir;
+    const std::string original(std::size_t{2} * 1024 * 1024, 'a');
+    g::static_files_options options;
+    options.cache = {.max_bytes = 4 << 20, .max_entries = 8, .max_object_bytes = 3 << 20, .shards = 1};
+    const g::static_files files("/", dir.path, options);
+    const auto resource = request("/large");
+    for (unsigned round = 0; round < 4; ++round)
+    {
+        files.clear_cache();
+        dir.write("large", original);
+        dir.write("new", "updated");
+        const auto misses = files.cache_statistics().misses;
+        std::atomic<bool> done{};
+        std::thread reader(
+            [&]
+            {
+                (void)files.serve(resource);
+                done = true;
+            }
+        );
+        while (!done && files.cache_statistics().misses == misses)
+        {
+            std::this_thread::yield();
+        }
+        std::error_code error;
+        fs::rename(dir.path / "new", dir.path / "large", error);
+        if (round % 2)
+        {
+            files.clear_cache();
+        }
+        else
+        {
+            (void)files.invalidate("/large");
+        }
+        reader.join();
+        REQUIRE_FALSE(error);
+        CHECK(files.serve(resource).body_view() == "updated");
+    }
+}
+
+TEST_CASE("static file validation windows are fixed, bounded by TTL and bypassed explicitly")
+{
+    directory dir;
+    dir.write("asset", "old file");
+    dir.write("same", "unchanged");
+    g::static_files_options options;
+    options.cache = {.max_bytes = 1 << 20, .max_entries = 16, .shards = 1};
+    options.revalidate = true;
+    options.share_cached_body = true;
+    options.revalidate_interval = 300ms;
+    const g::static_files timed("/s", dir.path, options);
+    const auto resource = request("/s/asset");
+#ifndef _WIN32
+    options.revalidate_interval = std::chrono::milliseconds::max();
+    const g::static_files manual("/s", dir.path, options);
+    options.cache.ttl = 1s;
+    const g::static_files short_ttl("/s", dir.path, options);
+    const auto stable = request("/s/same");
+    // The strict mode deliberately never publishes a snapshot from the current timestamp tick.
+    std::this_thread::sleep_for(2100ms);
+    // Warm a real worker's hot entry and a rotating hint under a positive
+    // interval. Both must observe invalidation on another thread.
+    const g::static_files shared("/s", dir.path, options);
+    pace::run(
+        [&]() -> pace::task<void>
+        {
+            for (unsigned i = 0; i < 6; ++i)
+            {
+                (void)shared.serve(stable);
+                (void)shared.serve(resource);
+            }
+            const auto pinned = shared.serve(resource);
+            require(pinned.shared_body && pinned.body_view() == "old file", "missing worker snapshot");
+            const auto before_reset = shared.cache_statistics();
+            std::thread reset([shared] { shared.invalidate("/s/%61sset"); });
+            reset.join();
+            const auto reloaded = shared.serve(resource);
+            const auto after_reset = shared.cache_statistics();
+            require(!reloaded.shared_body && reloaded.body_view() == "old file", "stale worker snapshot");
+            require(after_reset.misses == before_reset.misses + 1, "interval probe changed miss count");
+            require(shared.serve(stable).body_view() == "unchanged", "unrelated entry invalidated");
+            co_return;
+        }
+    );
+    const auto original = manual.serve(resource);
+    const auto tag = std::string(original.header("ETag"));
+    REQUIRE_FALSE(tag.empty());
+    REQUIRE(manual.serve(resource).shared_body);
+    REQUIRE(short_ttl.serve(resource).body_view() == "old file");
+    (void)timed.serve(stable);
+    const auto before = timed.serve(stable);
+    REQUIRE(before.shared_body);
+    REQUIRE(timed.serve(resource).body_view() == "old file");
+    const auto start = std::chrono::steady_clock::now();
+    const auto timestamp = fs::last_write_time(dir.path / "asset");
+    dir.write("next", "new file");
+    fs::last_write_time(dir.path / "next", timestamp);
+    fs::rename(dir.path / "next", dir.path / "asset");
+    auto conditional = resource;
+    conditional.headers.push_back({"If-None-Match", tag});
+    CHECK(manual.serve(conditional).status == 304);
+    auto range = resource;
+    range.headers.push_back({"Range", "bytes=0-2"});
+    CHECK(manual.serve(range).body_view() == "old");
+    for (const auto* name : {"Cache-Control", "Pragma"})
+    {
+        auto fresh = resource;
+        fresh.headers.push_back({name, "no-cache"});
+        CHECK(manual.serve(fresh).body_view() == "new file");
+    }
+    CHECK(manual.serve(resource).body_view() == "old file");
+    CHECK(manual.invalidate("/s/asset"));
+    CHECK(manual.serve(conditional).status == 200);
+    CHECK(manual.serve(range).body_view() == "new");
+    CHECK(manual.serve(resource).header("ETag") != tag);
+    bool changed = false;
+    while (std::chrono::steady_clock::now() - start < 800ms)
+    {
+        if (timed.serve(resource).body_view() == "new file")
+        {
+            changed = true;
+            break;
+        }
+        std::this_thread::sleep_for(20ms);
+    }
+    CHECK(changed);
+    CHECK(timed.serve(stable).shared_body == before.shared_body);
+    std::this_thread::sleep_until(start + 1100ms);
+    CHECK(short_ttl.serve(resource).body_view() == "new file");
+    (void)manual.serve(stable);
+    REQUIRE(manual.serve(stable).shared_body);
+    fs::remove(dir.path / "same");
+    CHECK(manual.serve(stable).body_view() == "unchanged");
+    CHECK(manual.invalidate("/s/same"));
+    CHECK(manual.serve(stable).status == 404);
+#else
+    CHECK(timed.serve(resource).body_view() == "old file");
+    dir.write("asset", "new file");
+    CHECK(timed.serve(resource).body_view() == "new file");
+    CHECK_FALSE(timed.invalidate("/s/asset"));
+    CHECK(timed.cache_statistics().entries == 0);
+#endif
+}
+
 TEST_CASE("static file cache revalidation follows edits, replacement, directory indexes and removal")
 {
     directory dir;

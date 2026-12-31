@@ -341,6 +341,55 @@ struct string_hash
     }
 };
 
+using file_version = std::array<std::uint64_t, 7>;
+
+// The file and its version are immutable. Only a successful stat of the same
+// version may advance the next check. Worker hints share this deadline.
+struct file_stamp
+{
+    file_version version;
+    std::atomic<clock_type::rep> until;
+
+    file_stamp(const file_version& current, clock_type::time_point next)
+        : version(current)
+        , until(next.time_since_epoch().count())
+    {
+    }
+};
+
+struct file_check
+{
+    const file_version* version = nullptr;
+    clock_type::time_point until{};
+    bool probe = false;
+
+    bool accepts(const std::shared_ptr<file_stamp>& file, clock_type::time_point now) const
+    {
+        if (probe)
+        {
+            return file && now.time_since_epoch().count() < file->until.load(std::memory_order_relaxed);
+        }
+        if (!version)
+        {
+            return true;
+        }
+        if (!file || *version != file->version)
+        {
+            return false;
+        }
+        if (until != clock_type::time_point{})
+        {
+            // An earlier metadata check may finish after a more recent one.
+            const auto next = until.time_since_epoch().count();
+            auto previous = file->until.load(std::memory_order_relaxed);
+            while (previous < next && !file->until.compare_exchange_weak(previous, next, std::memory_order_relaxed))
+            {
+            }
+        }
+        return true;
+    }
+};
+
 std::size_t cache_cost(std::string_view key, const response& value)
 {
     std::size_t bytes = sizeof(response) + 192 + key.size() * 2 + value.body.capacity() + value.content_type.capacity()
@@ -366,6 +415,7 @@ struct response_cache::implementation
         clock_type::time_point expiry{}, inserted{};
         std::size_t cost = 0;
         bool referenced = false;
+        std::shared_ptr<file_stamp> file;
     };
 
     struct alignas(128) shard
@@ -402,12 +452,38 @@ struct response_cache::implementation
             s = {};
             invalidate();
         }
+
+        // Both callers sample the clock under the shard lock. A failed interval
+        // probe leads to a real metadata check, so only count the final lookup.
+        slot* find(std::string_view key, const file_check& check, clock_type::time_point now)
+        {
+            if (const auto it = index.find(key); it != index.end())
+            {
+                auto& entry = slots[it->second];
+                if (now >= entry.expiry)
+                {
+                    erase(it->second);
+                }
+                else if (check.accepts(entry.file, now))
+                {
+                    ++stats.hits;
+                    entry.referenced = true;
+                    return &entry;
+                }
+            }
+            if (!check.probe)
+            {
+                ++stats.misses;
+            }
+            return nullptr;
+        }
     };
 
     struct file_hint
     {
         std::string key;
         std::weak_ptr<const response> value;
+        std::shared_ptr<file_stamp> file;
         shard* source = nullptr;
         std::uint64_t generation = UINT64_MAX;
         clock_type::time_point expiry{}, inserted{};
@@ -421,6 +497,7 @@ struct response_cache::implementation
         std::shared_ptr<implementation> owner;
         std::string key;
         std::shared_ptr<const response> value;
+        std::shared_ptr<file_stamp> file;
         shard* source = nullptr;
         std::uint64_t generation = UINT64_MAX;
         clock_type::time_point expiry{}, inserted{};
@@ -477,8 +554,39 @@ struct response_cache::implementation
         return *shards[string_hash{}(key) % shards.size()];
     }
 
-    // response_cache::get.
-    std::optional<cache_hit> get(std::string_view key);
+    // Ordinary response_cache users have no file metadata or publication ticket.
+    std::atomic<std::uint64_t> file_epoch{0};
+
+    void fence_loads() noexcept
+    {
+        auto epoch = file_epoch.load(std::memory_order_relaxed);
+        while (epoch != UINT64_MAX
+               && !file_epoch
+                       .compare_exchange_weak(epoch, epoch + 1, std::memory_order_release, std::memory_order_relaxed))
+        {
+        }
+    }
+
+    bool erase_file(std::string_view key)
+    {
+        auto& s = select(key);
+        std::scoped_lock lock(s.mutex);
+        if (auto it = s.index.find(key); it != s.index.end())
+        {
+            s.erase(it->second);
+            return true;
+        }
+        return false;
+    }
+
+    std::optional<cache_hit> get(std::string_view key, file_check check = {});
+    void put(
+        std::string key,
+        response value,
+        std::chrono::seconds ttl,
+        std::optional<std::uint64_t> ticket = {},
+        std::shared_ptr<file_stamp> file = {}
+    );
 
     // The memoized snapshot of this context's last hit, when it is still the unexpired, unmodified entry for `key`.
     [[nodiscard]] const reader* memoized(const reader* local, std::string_view key, clock_type::time_point now) const
@@ -503,13 +611,14 @@ struct response_cache::implementation
         const std::shared_ptr<implementation>& self,
         std::string_view key,
         Make&& make,
-        bool shared_file = false
+        bool shared_file = false,
+        file_check check = {}
     ) -> std::optional<std::invoke_result_t<Make&, const std::shared_ptr<const response>&, std::chrono::seconds>>
     {
         auto* io = io_context::current();
         if (!io)
         {
-            if (auto found = self->get(key))
+            if (auto found = self->get(key, check))
             {
                 return make(found->response, found->age);
             }
@@ -521,7 +630,7 @@ struct response_cache::implementation
             local = static_cast<reader*>(io->local_state(self, [&] { return std::make_shared<reader>(self); }).get());
         }
         const auto now = clock_type::now();
-        if (self->memoized(local, key, now))
+        if (self->memoized(local, key, now) && check.accepts(local->file, now))
         {
             local->hits.fetch_add(1, std::memory_order_relaxed);
             // Repeatedly sharing the same file would make all workers update
@@ -552,7 +661,7 @@ struct response_cache::implementation
             if (hint->generation != UINT64_MAX && now < hint->expiry && hint->key == key
                 && hint->source->generation.load(std::memory_order_acquire) == hint->generation)
             {
-                if (auto pinned = hint->value.lock())
+                if (auto pinned = hint->value.lock(); pinned && check.accepts(hint->file, now))
                 {
                     local->hits.fetch_add(1, std::memory_order_relaxed);
                     // If rotation stops, restore the single-file fast path.
@@ -561,6 +670,7 @@ struct response_cache::implementation
                     {
                         local->key = key;
                         local->value = pinned;
+                        local->file = hint->file;
                         local->source = hint->source;
                         local->generation = hint->generation;
                         local->expiry = hint->expiry;
@@ -578,28 +688,18 @@ struct response_cache::implementation
         auto& s = self->select(key);
         {
             std::scoped_lock lock(s.mutex);
-            const auto it = s.index.find(key);
-            if (it == s.index.end())
+            const auto* value = s.find(key, check, clock_type::now());
+            if (!value)
             {
-                ++s.stats.misses;
-                return std::nullopt;
-            }
-            auto& value = s.slots[it->second];
-            // Read time after acquiring the lock: contention must not extend TTL.
-            if (clock_type::now() >= value.expiry)
-            {
-                s.erase(it->second);
-                ++s.stats.misses;
                 return std::nullopt;
             }
             local->key = key;
-            local->value = value.value;
+            local->value = value->value;
+            local->file = value->file;
             local->source = &s;
             local->generation = s.generation.load(std::memory_order_relaxed);
-            local->expiry = value.expiry;
-            local->inserted = value.inserted;
-            ++s.stats.hits;
-            value.referenced = true;
+            local->expiry = value->expiry;
+            local->inserted = value->inserted;
         }
         if (rotating)
         {
@@ -611,6 +711,7 @@ struct response_cache::implementation
             hint->generation = UINT64_MAX;
             hint->key = key;
             hint->source = &s;
+            hint->file = local->file;
             hint->value = local->value;
             hint->expiry = local->expiry;
             hint->inserted = local->inserted;
@@ -653,24 +754,15 @@ std::optional<cache_hit> response_cache::get(std::string_view key) const
     return impl_->get(key);
 }
 
-std::optional<cache_hit> response_cache::implementation::get(std::string_view key)
+std::optional<cache_hit> response_cache::implementation::get(std::string_view key, file_check check)
 {
     auto& s = select(key);
     std::scoped_lock lock(s.mutex);
-    const auto it = s.index.find(key);
-    if (it != s.index.end())
+    const auto now = clock_type::now();
+    if (const auto* value = s.find(key, check, now))
     {
-        auto& value = s.slots[it->second];
-        const auto now = clock_type::now();
-        if (now < value.expiry)
-        {
-            ++s.stats.hits;
-            value.referenced = true;
-            return cache_hit{value.value, std::chrono::duration_cast<std::chrono::seconds>(now - value.inserted)};
-        }
-        s.erase(it->second);
+        return cache_hit{value->value, std::chrono::duration_cast<std::chrono::seconds>(now - value->inserted)};
     }
-    ++s.stats.misses;
     return {};
 }
 
@@ -685,11 +777,22 @@ std::optional<cache_copy> response_cache::get_copy(std::string_view key) const
 
 void response_cache::put(std::string key, response value, std::chrono::seconds ttl)
 {
-    if (value.body_view().size() > impl_->options.max_object_bytes || ttl.count() <= 0 || !impl_->options.max_bytes)
+    impl_->put(std::move(key), std::move(value), ttl);
+}
+
+void response_cache::implementation::put(
+    std::string key,
+    response value,
+    std::chrono::seconds ttl,
+    std::optional<std::uint64_t> ticket,
+    std::shared_ptr<file_stamp> file
+)
+{
+    if (value.body_view().size() > options.max_object_bytes || ttl.count() <= 0 || !options.max_bytes)
     {
         return;
     }
-    ttl = std::min(ttl, impl_->options.ttl);
+    ttl = std::min(ttl, options.ttl);
     if (ttl.count() <= 0)
     {
         return;
@@ -699,14 +802,20 @@ void response_cache::put(std::string key, response value, std::chrono::seconds t
         // Keep cache accounting independent of the size of an aliased owner.
         value.body = value.take_body();
     }
-    const auto cost = cache_cost(key, value);
-    auto& s = impl_->select(key);
+    const auto cost = cache_cost(key, value) + (file ? sizeof(file_stamp) : 0);
+    auto& s = select(key);
     if (cost > s.budget)
     {
         return;
     }
     auto snapshot = std::make_shared<const response>(std::move(value));
     std::scoped_lock lock(s.mutex);
+    // Check publication under the same shard lock as removal. An invalidation
+    // must also fence an in-flight fill when there was no cached entry yet.
+    if (ticket && (*ticket == UINT64_MAX || *ticket != file_epoch.load(std::memory_order_acquire)))
+    {
+        return;
+    }
     if (const auto it = s.index.find(key); it != s.index.end())
     {
         s.erase(it->second);
@@ -736,7 +845,7 @@ void response_cache::put(std::string key, response value, std::chrono::seconds t
     const auto maximum = std::chrono::duration_cast<std::chrono::seconds>(clock_type::time_point::max() - now);
     const auto expiry = ttl >= maximum ? clock_type::time_point::max() : now + ttl;
     s.index.emplace(key, s.hand);
-    s.slots[s.hand] = {std::move(key), std::move(snapshot), expiry, now, cost, true};
+    s.slots[s.hand] = {std::move(key), std::move(snapshot), expiry, now, cost, true, std::move(file)};
     s.stats.bytes += cost;
     ++s.stats.entries;
     s.invalidate();
@@ -927,8 +1036,6 @@ struct file_handle
 
 // The descriptor and the directory-relative lookup must identify the same
 // version. Include ctime because a writer may preserve mtime and length.
-using file_version = std::array<std::uint64_t, 7>;
-
 file_version version_of(const struct stat& info)
 {
 #ifdef __APPLE__
@@ -949,15 +1056,6 @@ file_version version_of(const struct stat& info)
     };
 }
 
-std::string version_key(std::string_view path, const file_version& version)
-{
-    // Fixed-width suffix. The decoded path may itself contain separators encoded as NUL.
-    std::string key;
-    key.reserve(path.size() + sizeof(version));
-    key.append(path);
-    key.append(pace::as_string_view(std::as_bytes(std::span(version))));
-    return key;
-}
 #endif
 void condition_file(response& result, const request& req)
 {
@@ -1087,6 +1185,10 @@ struct static_files::implementation
         , options(std::move(o))
         , cache(options.cache)
     {
+        if (options.revalidate_interval.count() < 0)
+        {
+            throw std::invalid_argument("negative file revalidation interval");
+        }
         if (!options.index.empty()
             && (options.index.find_first_of("/\\:%") != std::string::npos || options.index == "."
                 || options.index == ".."))
@@ -1128,7 +1230,59 @@ struct static_files::implementation
 #endif
     }
 
-    std::optional<response> find_file(std::string_view key) const
+    void decode(std::string_view path, std::string& decoded) const
+    {
+        const auto relative = path.substr(prefix == "/" ? 1 : prefix.size());
+        if (decoded.size() < relative.size())
+        {
+            decoded.resize(relative.size());
+        }
+        decode_file_path(decoded, relative, options.allow_dotfiles);
+    }
+
+    bool invalidate(std::string_view path)
+    {
+        if (path.find('#') != std::string_view::npos)
+        {
+            throw std::invalid_argument("unexpected fragment in file path");
+        }
+        path = path.substr(0, path.find('?'));
+        if (!matches(path, prefix))
+        {
+            throw std::invalid_argument("path outside static file mount");
+        }
+        std::string key;
+        decode(path, key);
+        // A directory and its explicit index URL use distinct request keys.
+        // No filesystem lookup is needed even if the file has been deleted.
+        std::string child;
+        if (!options.index.empty())
+        {
+            child = key;
+            if (!child.empty())
+            {
+                child.push_back('\0');
+            }
+            child += options.index;
+        }
+        auto& storage = *cache.impl_;
+        storage.fence_loads();
+        bool removed = storage.erase_file(key);
+        if (!child.empty())
+        {
+            removed |= storage.erase_file(child);
+            const auto parent = key.rfind('\0');
+            const auto name = std::string_view(key).substr(parent == std::string::npos ? 0 : parent + 1);
+            if (name == options.index)
+            {
+                removed |=
+                    storage.erase_file(std::string_view(key).substr(0, parent == std::string::npos ? 0 : parent));
+            }
+        }
+        return removed;
+    }
+
+    std::optional<response> find_file(std::string_view key, file_check check = {}) const
     {
         return response_cache::implementation::find_snapshot(
             cache.impl_,
@@ -1147,25 +1301,41 @@ struct static_files::implementation
                 copy.body.assign(value.body);
                 return copy;
             },
-            options.share_cached_body
+            options.share_cached_body,
+            check
         );
     }
 
 #ifndef _WIN32
+    clock_type::time_point next_validation() const
+    {
+        const auto duration = options.revalidate_interval;
+        if (!duration.count())
+        {
+            return {};
+        }
+        const auto now = clock_type::now();
+        const auto room = clock_type::time_point::max() - now;
+        return duration >= std::chrono::duration_cast<std::chrono::milliseconds>(room) ? clock_type::time_point::max()
+                                                                                       : now + duration;
+    }
+
     std::optional<response> checked_file(int parent, const char* leaf, std::string_view path) const
     {
         // Intermediate directories are already open. Never hand a multi-component
         // path to fstatat: AT_SYMLINK_NOFOLLOW only applies to the last component.
+        const auto until = next_validation();
         struct stat info{};
         if (::fstatat(parent, leaf, &info, AT_SYMLINK_NOFOLLOW) == 0 && S_ISREG(info.st_mode))
         {
-            return find_file(version_key(path, version_of(info)));
+            const auto version = version_of(info);
+            return find_file(path, {&version, until});
         }
         return {};
     }
 #endif
 
-    response load(const std::string& path, [[maybe_unused]] bool revalidate)
+    response load(const std::string& path, [[maybe_unused]] bool revalidate, [[maybe_unused]] std::uint64_t ticket)
     {
         std::string_view parts = path;
         std::string_view filename = options.index;
@@ -1370,10 +1540,12 @@ struct static_files::implementation
         // second-resolution filesystems), or from a file changed during read.
         if (revalidate && size <= options.cache.max_object_bytes && std::difftime(std::time(nullptr), st.st_ctime) >= 2)
         {
+            const auto until = next_validation();
             struct stat after{};
             if (::fstat(file.value, &after) == 0 && version_of(st) == version_of(after))
             {
-                cache.put(version_key(path, version_of(st)), result, options.cache.ttl);
+                cache.impl_
+                    ->put(path, result, options.cache.ttl, ticket, std::make_shared<file_stamp>(version_of(st), until));
             }
         }
 #endif
@@ -1393,41 +1565,33 @@ struct static_files::implementation
         }
         try
         {
-            const auto relative = path.substr(prefix == "/" ? 1 : prefix.size());
-            // The lazy entry point can decode in place. A borrowed request needs
-            // scratch space only for its relative path, never its headers or body.
-            if (decoded.size() < relative.size())
-            {
-                decoded.resize(relative.size());
-            }
-            decode_file_path(decoded, relative, options.allow_dotfiles);
+            decode(path, decoded);
         }
         catch (const std::invalid_argument&)
         {
             return text("Invalid path\n", 400);
         }
-        std::string key;
         const bool use_cache =
             options.cache.max_bytes && req.header("Cache-Control").empty() && req.header("Pragma").empty();
         const bool ttl_cache = use_cache && !options.revalidate;
-        if (ttl_cache)
+#ifdef _WIN32
+        constexpr bool probe = false;
+#else
+        const bool probe = use_cache && options.revalidate && options.revalidate_interval.count() > 0;
+#endif
+        if (ttl_cache || probe)
         {
-            if (!decoded.empty())
-            {
-                key.reserve(decoded.size() + 1);
-                key.append("/").append(decoded);
-                std::replace(key.begin(), key.end(), '\0', '/');
-            }
-            if (auto cached = find_file(key))
+            if (auto cached = find_file(decoded, {.probe = probe}))
             {
                 condition_file(*cached, req);
                 return std::move(*cached);
             }
         }
-        auto result = load(decoded, use_cache && options.revalidate);
+        const auto ticket = use_cache ? cache.impl_->file_epoch.load(std::memory_order_acquire) : 0;
+        auto result = load(decoded, use_cache && options.revalidate, ticket);
         if (ttl_cache && result.status == 200)
         {
-            cache.put(std::move(key), result, options.cache.ttl);
+            cache.impl_->put(decoded, result, options.cache.ttl, ticket);
         }
         condition_file(result, req);
         return result;
@@ -1460,8 +1624,14 @@ http::handler static_files::as_handler() const
     return [files = *this](const request& incoming) { return files.serve(incoming); };
 }
 
+bool static_files::invalidate(std::string_view path) const
+{
+    return impl_->invalidate(path);
+}
+
 void static_files::clear_cache() const
 {
+    impl_->cache.impl_->fence_loads();
     impl_->cache.clear();
 }
 

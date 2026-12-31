@@ -54,6 +54,7 @@ public:
     task<http::response> operator()(http::request incoming) const;
     [[nodiscard]] http::response serve(const http::request& incoming) const;
     [[nodiscard]] http::handler as_handler() const;
+    bool invalidate(std::string_view path) const;
     void clear_cache() const;
     [[nodiscard]] gateway::cache_statistics cache_statistics() const;
 };
@@ -75,9 +76,35 @@ public:
 **读取。** 文件在事件循环上同步读取，以缓冲正文返回，大小上限为 `max_file_bytes`。更大的文件得到 500，正文为 `File exceeds the configured size limit`：请求本身有效，限制来自服务器，因此没有合适的 4xx 状态码。没有 `sendfile`、异步磁盘 I/O 或流式发送。默认情况下，命中缓存也会复制正文。启用 `share_cached_body` 后可共享不可变正文。请让提供的文件保持较小；大量或冷门的大文件应交给专门的文件服务器。
 禁用缓存时，每次请求都会打开文件、读取当前元数据，并对实际提供的字节计算哈希。同一线程连续遇到相同的时间戳时，会复用已格式化的 `Last-Modified` 日期。
 
-**本地缓存。** `options.cache.max_bytes` 非零时，200 响应和验证器按解码后的路径缓存，忽略查询串。带 `Cache-Control` 或 `Pragma` 的请求绕过缓存。默认策略在 TTL 到期或条目被淘汰前直接信任缓存，部署后请调用 `clear_cache()`。
+**本地缓存。** 当 `options.cache.max_bytes` 非零时，缓存以解码后的 URL 路径为键，保存 200 响应，忽略查询串。
+请求带非空 `Cache-Control` 或 `Pragma` 时，跳过本地缓存的读取和写入。`options.cache_control` 单独控制发给客户端的响应头。
 
-在本地 POSIX 文件系统上，可设置 `options.revalidate = true`，每次命中前核对设备号、inode、长度、修改时间和状态变更时间。文件消失、变成符号链接或版本变化后，旧条目不会再命中。刚改过的文件会直接读取，直到变更时间之后经过一个完整的秒级时间窗口。仅读取前后版本一致的文件会进入缓存。旧版本在淘汰前仍计入同一缓存预算。在 Windows 上，此模式直接读取文件。如果文件系统可能返回过期元数据，或不提供可靠的状态变更时间，请关闭缓存。
+默认的 `revalidate = false` 使用 TTL，条目在过期、淘汰或主动失效前可以复用。
+在元数据可靠的本地 POSIX 文件系统上，启用 `revalidate = true` 后会核对设备号、inode、长度、修改时间和状态变更时间。
+`revalidate_interval` 默认为零，每次请求都会检查。仅读取前后版本一致的文件会进入缓存。
+刚修改的文件会直接读取，直到变更时间之后经过一个完整的秒级时间窗口。Windows 上启用重新验证会绕过缓存。
+
+把间隔设为正数后，修改、替换或删除文件可能要到下一次检查才可见。
+每个文件的间隔从最近一次成功检查元数据时开始，使用单调时钟计算。命中不会推迟下次检查。
+如果检查后发现文件未变，仍可复用原来的不可变正文。原始 TTL 独立生效，重新验证也不会延长它。
+负间隔会抛出 `std::invalid_argument`。如果文件系统可能返回过期元数据，且需要改动立即可见，请关闭缓存。
+
+```cpp
+pace::gateway::static_files_options options;
+options.cache.max_bytes = 32 * 1024 * 1024;
+options.revalidate = true;
+options.revalidate_interval = std::chrono::milliseconds{100};
+pace::gateway::static_files files("/assets", "./public", options);
+
+// 替换 ./public/app.js 后，让共享此服务的所有工作线程立即丢弃旧条目。
+files.invalidate("/assets/app.js");
+```
+
+`invalidate(path)` 接受带挂载前缀的 URL 路径，与请求使用相同的百分号解码、路径段检查和斜杠归一化规则。
+查询串被忽略。包含片段、超出挂载前缀或无效的路径会抛出 `std::invalid_argument`。
+目录和配置的索引文件一起失效。其他 URL 键需要分别处理，包括单独提供的预压缩文件。
+返回值表示是否移除了条目。即使当前没有条目，失效前开始的文件读取也不能在失效后重新写回旧版本。
+整棵目录更新后可调用 `clear_cache()`。两个接口对服务副本及各工作线程的缓存都生效，正在发送的响应仍可读完原正文。
 
 未启用缓存时，响应一直持有计算 ETag 所用的文件字节，直到发送完成。并发修改会影响后续请求。即使当前客户端读取较慢，它收到的仍是本次计算 ETag 时的内容。
 
@@ -93,6 +120,7 @@ struct static_files_options
     cache_options cache{};
     bool revalidate = false;
     bool share_cached_body = false;
+    std::chrono::milliseconds revalidate_interval{0};
 };
 ```
 
@@ -103,8 +131,9 @@ struct static_files_options
 | `allow_dotfiles` | 提供以 `.` 开头的路径段 |
 | `cache_control` | 发给客户端的 `Cache-Control` 值；为空则不发送。与本地缓存无关 |
 | `cache` | 本地缓存；`cache.max_bytes` 为 0 时禁用 |
-| `revalidate` | 每次查缓存时检查文件，默认为 false |
+| `revalidate` | 使用文件元数据重新验证缓存，默认为 false |
 | `share_cached_body` | 命中缓存时复用不可变正文，默认为 false |
+| `revalidate_interval` | 启用重新验证后，两次元数据检查的间隔。默认 0 ms，逐请求检查 |
 
 启用 `share_cached_body` 后，用 `response::body_view()` 统一读取新加载和已缓存的内容。部分范围只复制选中的字节。
 清空缓存或替换文件不影响正在传输的响应。缓存预算只统计仍在缓存里的条目，发送中的旧文件可能暂时占用额外内存。

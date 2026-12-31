@@ -59,6 +59,7 @@ public:
     task<http::response> operator()(http::request incoming) const;
     [[nodiscard]] http::response serve(const http::request& incoming) const;
     [[nodiscard]] http::handler as_handler() const;
+    bool invalidate(std::string_view path) const;
     void clear_cache() const;
     [[nodiscard]] gateway::cache_statistics cache_statistics() const;
 };
@@ -105,16 +106,40 @@ hit copies the body. Enable `share_cached_body` to share immutable content. Keep
 file server. With the cache disabled, each request opens the file, reads its current metadata and hashes the bytes
 it serves. Each thread reuses the formatted `Last-Modified` date when successive timestamps match.
 
-**Local cache.** When `options.cache.max_bytes` is non-zero, 200 responses and their validators are cached by
-decoded path, ignoring the query. A request with `Cache-Control` or `Pragma` bypasses the cache. The default
-policy trusts cached files until their TTL ends or they are evicted. Call `clear_cache()` after deploying.
+**Local cache.** When `options.cache.max_bytes` is nonzero, the cache stores successful 200 responses by decoded URL path.
+The query string does not affect the key. A nonempty `Cache-Control` or `Pragma` request field bypasses lookup and
+insertion. `options.cache_control` controls the response field sent to clients independently of this local cache.
 
-Set `options.revalidate = true` on a local POSIX filesystem to check each file before a cache hit. The lookup
-uses the device, inode, length, modification time and status change time. A missing file, a symbolic link or a
-different version cannot reuse the old entry. A freshly changed file is read directly until a full second has
-passed beyond its change timestamp. Only a version stable across the read is stored. Previous versions count
-against the same cache budget until eviction. On Windows this mode reads the file directly. Leave caching
-disabled on filesystems with stale metadata or unreliable change timestamps.
+With the default `revalidate = false`, the cache trusts each entry until eviction, explicit invalidation or TTL
+expiry. On a local POSIX filesystem with reliable metadata, set `revalidate = true` to compare device, inode,
+length, modification time and status change time. The default `revalidate_interval` of zero checks on every
+lookup. Only versions stable across the read are stored. A freshly changed file is read directly until a full
+second has passed beyond its change timestamp. On Windows revalidation bypasses the cache.
+
+A positive interval allows a cached response to survive a replacement, edit or deletion until the next check.
+The interval starts at the last successful metadata check on that file, using a monotonic clock. Hits do not
+restart the interval. An unchanged file can keep the same immutable body after verification. The original TTL
+still limits its lifetime. A negative interval throws `std::invalid_argument`. Leave caching disabled on
+filesystems that return stale metadata if changes must be visible immediately.
+
+```cpp
+pace::gateway::static_files_options options;
+options.cache.max_bytes = 32 * 1024 * 1024;
+options.revalidate = true;
+options.revalidate_interval = std::chrono::milliseconds{100};
+pace::gateway::static_files files("/assets", "./public", options);
+
+// After replacing ./public/app.js, expire it on all workers sharing files.
+files.invalidate("/assets/app.js");
+```
+
+`invalidate(path)` takes the mounted URL path including the prefix. It applies the same percent decoding,
+segment validation and slash normalization as a request. It ignores the query and throws `std::invalid_argument`
+for a fragment, a path outside the mount or an invalid path. A directory and its configured index file are
+invalidated together. Other URL keys, including separately served compressed siblings, need separate calls.
+The return value says whether an entry was removed. Even a miss prevents an older read from publishing
+that file later. Use `clear_cache()` after replacing a whole tree. Both calls apply to service copies and their
+worker caches. Responses already in flight can finish with their original bytes.
 
 An uncached response owns the file bytes used for its ETag until the send completes. A concurrent edit can
 affect the next request. A client reading a backpressured response continues to receive the original bytes.
@@ -131,6 +156,7 @@ struct static_files_options
     cache_options cache{};
     bool revalidate = false;
     bool share_cached_body = false;
+    std::chrono::milliseconds revalidate_interval{0};
 };
 ```
 
@@ -141,8 +167,9 @@ struct static_files_options
 | `allow_dotfiles` | Serve path segments that start with `.` |
 | `cache_control` | `Cache-Control` value sent to clients; empty sends none. Independent of the local cache |
 | `cache` | The local cache; disabled while `cache.max_bytes` is 0 |
-| `revalidate` | Check the file on every cache lookup. Defaults to false |
+| `revalidate` | Verify cached files using metadata. Defaults to false |
 | `share_cached_body` | Share immutable content on cache hits. Defaults to false |
+| `revalidate_interval` | Time between metadata checks with revalidation enabled. Defaults to 0 ms for every request |
 
 With `share_cached_body` enabled, read fresh files and cache hits through `response::body_view()`. A range copies only
 the selected bytes. Replacing a file or clearing the cache leaves in-flight responses intact. Storage retained by
