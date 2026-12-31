@@ -1323,6 +1323,45 @@ TEST_CASE("rotating shared file hits respect TTL, clear and outstanding replies"
     );
 }
 
+TEST_CASE("hot shared static files retain the right owner through rotation and eviction")
+{
+    directory dir;
+    g::static_files_options options;
+    options.cache = {.max_bytes = 65536, .max_entries = 8, .ttl = 30s, .shards = 1};
+    options.share_cached_body = true;
+    dir.write("a", "first");
+    dir.write("b", "second");
+    g::static_files files("/", dir.path, options);
+    std::shared_ptr<const std::string> held;
+    pace::run(
+        [&]() -> pace::task<void>
+        {
+            const auto a = request("/a");
+            const auto b = request("/b");
+            (void)files.serve(a);
+            (void)files.serve(b);
+            for (const auto* req : {&a, &b, &a})
+            {
+                const auto snapshot = files.serve(*req).shared_body;
+                require(snapshot && *snapshot == (req == &a ? "first" : "second"), "wrong hot file");
+                for (unsigned i = 0; i != 12; ++i)
+                {
+                    held = files.serve(*req).shared_body;
+                    require(held == snapshot, "a shared hit copied the file");
+                }
+            }
+            require(files.cache_statistics().hits == 39, "hot hits not counted exactly once");
+            dir.write("a", "changed");
+            std::thread clear([files] { files.clear_cache(); });
+            clear.join();
+            require(files.serve(a).body_view() == "changed", "stale hot file after eviction");
+            co_return;
+        }
+    );
+    REQUIRE(held);
+    CHECK(*held == "first");
+}
+
 TEST_CASE("a registered static handler owns its service and lazy reads start on await")
 {
     directory dir;

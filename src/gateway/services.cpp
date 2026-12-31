@@ -418,7 +418,6 @@ struct response_cache::implementation
         // Rotating static assets get a small weak index. Only the usual last
         // snapshot can keep an evicted body alive in this context.
         static constexpr std::size_t hint_slots = 61, max_hint_key = 256;
-        std::vector<file_hint> hints;
         std::shared_ptr<implementation> owner;
         std::string key;
         std::shared_ptr<const response> value;
@@ -427,6 +426,9 @@ struct response_cache::implementation
         clock_type::time_point expiry{}, inserted{};
         // Only this reactor writes this counter. statistics() may sample it.
         alignas(128) std::atomic<std::uint64_t> hits{0};
+        std::vector<file_hint> hints;
+        const file_hint* previous = nullptr;
+        std::uint8_t consecutive = 0;
 
         explicit reader(std::shared_ptr<implementation> p)
             : owner(std::move(p))
@@ -522,8 +524,22 @@ struct response_cache::implementation
         if (self->memoized(local, key, now))
         {
             local->hits.fetch_add(1, std::memory_order_relaxed);
+            // Repeatedly sharing the same file would make all workers update
+            // one reference count. Alias that snapshot once per hot reader.
+            // The owner retains exactly the same bytes, even after eviction.
+            constexpr auto promote = 4;
+            if (shared_file && local->consecutive < promote)
+            {
+                ++local->consecutive;
+                if (local->consecutive == promote)
+                {
+                    auto held = std::make_shared<std::shared_ptr<const response>>(local->value);
+                    local->value = std::shared_ptr<const response>(std::move(held), local->value.get());
+                }
+            }
             return make(local->value, std::chrono::duration_cast<std::chrono::seconds>(now - local->inserted));
         }
+        local->consecutive = 0;
         local->value.reset();
         // A cache hit can rotate among a few files on every request. A weak
         // reference does not keep the body alive. The generation check also
@@ -539,6 +555,17 @@ struct response_cache::implementation
                 if (auto pinned = hint->value.lock())
                 {
                     local->hits.fetch_add(1, std::memory_order_relaxed);
+                    // If rotation stops, restore the single-file fast path.
+                    // The index is sized once, only comparing the slot address.
+                    if (std::exchange(local->previous, hint) == hint)
+                    {
+                        local->key = key;
+                        local->value = pinned;
+                        local->source = hint->source;
+                        local->generation = hint->generation;
+                        local->expiry = hint->expiry;
+                        local->inserted = hint->inserted;
+                    }
                     return make(
                         std::move(pinned),
                         std::chrono::duration_cast<std::chrono::seconds>(now - hint->inserted)
@@ -546,6 +573,7 @@ struct response_cache::implementation
                 }
             }
         }
+        local->previous = nullptr;
         const bool rotating = remember && !hint && !local->key.empty() && local->key != key;
         auto& s = self->select(key);
         {
