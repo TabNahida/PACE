@@ -28,7 +28,6 @@
 #include <charconv>
 #include <climits>
 #include <cstring>
-#include <deque>
 #include <map>
 #include <memory>
 #include <set>
@@ -771,6 +770,53 @@ struct shared_head
     }
 };
 
+// The stream table owns stable list nodes, including across index rebuilds.
+// Queue them in request completion order, which can differ from stream ID
+// order. Unlink before starting a handler or processing a peer reset.
+class ready_streams
+{
+public:
+    bool empty() const noexcept
+    {
+        return !first_;
+    }
+
+    void push_back(int32_t id, wire::stream& item) noexcept
+    {
+        item.ready_id = id;
+        item.ready_prev = last_;
+        (last_ ? last_->ready_next : first_) = &item;
+        last_ = &item;
+    }
+
+    bool erase(wire::stream& item) noexcept
+    {
+        if (!item.ready_id)
+        {
+            return false;
+        }
+        auto* prev = item.ready_prev;
+        auto* next = item.ready_next;
+        (prev ? prev->ready_next : first_) = next;
+        (next ? next->ready_prev : last_) = prev;
+        item.ready_id = 0;
+        item.ready_prev = item.ready_next = nullptr;
+        return true;
+    }
+
+    std::pair<int32_t, wire::stream&> pop_front() noexcept
+    {
+        auto& item = *first_;
+        const auto id = item.ready_id;
+        erase(item);
+        return {id, item};
+    }
+
+private:
+    wire::stream* first_ = nullptr;
+    wire::stream* last_ = nullptr;
+};
+
 // The HTTP/2 engine's handler: the application side of one connection.
 struct session
 {
@@ -789,7 +835,7 @@ struct session
         return engine.open_streams();
     }
 
-    std::deque<int32_t> ready;
+    ready_streams ready;
     response_head last_head;
     hpack_encoding last_encoding;
     http::detail::shared_head_cache<shared_head> shared_heads;
@@ -957,7 +1003,7 @@ struct session
             }
             state.response().status = status;
             state.final_status = status >= 200;
-            if (!state.final_status && state.informational++ == bounds.max_informational_responses)
+            if (!state.final_status && state.client().informational++ == bounds.max_informational_responses)
             {
                 reset(id, state, wire::protocol_error);
             }
@@ -1154,7 +1200,7 @@ struct session
             }
             if (state.flow || request.method == "CONNECT")
             {
-                ready.push_back(id);
+                ready.push_back(id, state);
             }
         }
         if (!server)
@@ -1209,7 +1255,7 @@ struct session
         }
         else if (server && !state.connect_request)
         {
-            ready.push_back(id);
+            ready.push_back(id, state);
         }
     }
 
@@ -1219,6 +1265,7 @@ struct session
         {
             return; // The initial field section never reached the application.
         }
+        const bool waiting = ready.erase(state);
         const auto tunnel_failure = state.flow ? state.flow->failure : std::exception_ptr{};
         if (!server)
         {
@@ -1271,11 +1318,13 @@ struct session
         buffered -= std::exchange(state.buffered, 0);
         if (state.flow)
         {
-            if (!server || tunnel_failure || error != wire::no_error)
+            if (!server || waiting || tunnel_failure || error != wire::no_error)
             {
                 state.flow->close();
             }
-            if (error == wire::no_error && !tunnel_failure && !state.resetting
+            // A peer can send RST_STREAM(NO_ERROR) before dispatch. No
+            // handler will ever finish such an exchange or return its credit.
+            if (!waiting && error == wire::no_error && !tunnel_failure && !state.resetting
                 && (server ? !state.flow->finished : !state.flow->input.empty()))
             {
                 // Wire completion and delivery to the coroutine are distinct events.
@@ -1284,7 +1333,6 @@ struct session
             }
             discard_input(state);
         }
-        std::erase(ready, id);
         --application_streams;
     }
 
@@ -2649,35 +2697,32 @@ task<void> drive_server(
         const auto slots = concurrency - dispatch.active;
         for (std::size_t i = 0; i < slots && !state.ready.empty(); ++i)
         {
-            const auto id = state.ready.front();
-            state.ready.pop_front();
+            auto [id, item] = state.ready.pop_front();
             progress = true;
-            auto found = state.streams().find(id);
-            if (found == state.streams().end() || found->second.resetting)
+            if (item.resetting)
             {
                 continue;
             }
             // Decide after parsing the input batch. A lone stream can fill a
             // whole write, while multiplexed streams can each supply half.
-            if (auto& flow = found->second.flow; flow && flow->borrow_output)
+            if (auto& flow = item.flow; flow && flow->borrow_output)
             {
                 flow->preferred_input =
                     state.streams().size() == 1 ? wire::preferred_payload : wire::preferred_payload / 2;
             }
-            auto& item = found->second;
             const auto* routed = dispatch.reports
                                      ? item.delivery.begin(*dispatch.reports, item.request(), item.received_bytes)
                                      : nullptr;
             dispatch.start(
                 id,
                 std::move(item.request()),
-                found->second.flow,
-                std::exchange(found->second.buffered, 0),
-                !found->second.flow,
+                item.flow,
+                std::exchange(item.buffered, 0),
+                !item.flow,
                 [&](http::response& reply, std::size_t bytes)
                 {
                     state.buffered -= bytes;
-                    state.respond(id, found->second, reply);
+                    state.respond(id, item, reply);
                     return true;
                 },
                 routed

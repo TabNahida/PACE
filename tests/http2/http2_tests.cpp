@@ -4298,6 +4298,84 @@ TEST_CASE("HTTP/2 CONNECT reports the authority form and refuses an owned tunnel
     );
 }
 
+TEST_CASE("HTTP/2 resets unlink queued streams and preserve request completion order")
+{
+    pace::run(
+        []() -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            pace::channel<bool> started(listener.context(), 1);
+            pace::channel<bool> release(listener.context(), 1);
+            pace::http::router routes;
+            routes.get(
+                "/",
+                [&](pace::http::request) -> pace::task<pace::http::response>
+                {
+                    (void)started.try_send(true);
+                    (void)co_await release.receive();
+                    co_return pace::http::text("ok");
+                }
+            );
+            routes.post(
+                "/",
+                [](pace::http::request, pace::http::body_reader&, pace::http::body_writer& writer) -> pace::task<void>
+                { co_await writer.start({.status = 204}); }
+            );
+            pace::http2::limits bounds;
+            bounds.max_concurrent_streams = 6;
+            bounds.max_concurrent_handlers = 1;
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(3s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    auto server = group.spawn(
+                        [&]() -> pace::task<void>
+                        {
+                            co_await pace::http2::serve_connection(
+                                co_await listener.accept(),
+                                routes,
+                                {.bounds = bounds}
+                            );
+                        }
+                    );
+                    auto peer = co_await pace::tcp::connect(listener.local_endpoint());
+                    const auto first =
+                        std::string(preface) + frame(4, 0, 0) + frame(4, 1, 0) + frame(1, 5, 1, basic_request);
+                    co_await peer.write_all(pace::as_bytes(first));
+                    (void)co_await started.receive();
+                    // Stream 1 holds the only handler slot. 3 is a streaming
+                    // upload, while 5 waits for END_STREAM before dispatch.
+                    const auto post = std::string("\x83", 1) + basic_request.substr(1);
+                    const auto cancel = std::string("\0\0\0\x08", 4);
+                    const auto bytes = frame(1, 4, 3, post) + frame(1, 4, 5, basic_request)
+                                       + frame(1, 5, 7, basic_request) + frame(1, 5, 9, basic_request)
+                                       + frame(1, 5, 11, basic_request) + frame(3, 0, 3, std::string(4, '\0'))
+                                       + frame(3, 0, 9, cancel) + frame(3, 0, 11, cancel) + frame(0, 1, 5)
+                                       + frame(1, 5, 13, basic_request) + frame(1, 5, 15, basic_request)
+                                       + frame(1, 5, 17, basic_request) + frame(6, 0, 0, "abcdefgh");
+                    co_await peer.write_all(pace::as_bytes(bytes));
+                    // Wait until all three freed slots have been reused, even
+                    // the one reset with NO_ERROR before its handler started.
+                    auto reply = co_await next_frame(peer);
+                    while (reply.type != 6)
+                    {
+                        require(reply.id == 0 && reply.type != 7, "queued request refused or dispatched early");
+                        reply = co_await next_frame(peer);
+                    }
+                    require(reply.flags == 1 && reply.payload == "abcdefgh", "missing PING acknowledgement");
+                    release.close();
+                    for (auto id : {1U, 7U, 5U, 13U, 15U, 17U})
+                    {
+                        co_await expect_body(peer, id, "ok");
+                    }
+                    co_await peer.close_gracefully();
+                    co_await std::move(server);
+                }
+            );
+        }
+    );
+}
+
 TEST_CASE("HTTP/2 request reset frees a buffered handler slot")
 {
     pace::run(

@@ -46,7 +46,7 @@ struct stream_state
         http::response response{.content_type = {}};
         http::header_map pending_head;
         std::shared_ptr<http::pool_request> job;
-        std::size_t result_index = 0;
+        std::size_t result_index = 0, informational = 0;
     };
 
 private:
@@ -80,14 +80,14 @@ public:
     std::string outgoing;
     http::header_map outgoing_trailers;
     std::size_t offset = 0, header_bytes = 0, header_fields = 0;
-    std::size_t buffered = 0, trailer_bytes = 0, trailer_fields = 0, informational = 0;
+    std::size_t buffered = 0, trailer_bytes = 0, trailer_fields = 0;
     std::size_t sent_header_bytes = 0, sent_header_fields = 0;
-    std::uint16_t authority_default_port = 0;
     std::string_view::size_type authority_index = std::string_view::npos;
     std::chrono::steady_clock::time_point opened{};
     // The send timeout: when the stream was first seen waiting for flow-control credit, and the DATA sent by then.
     std::chrono::steady_clock::time_point stalled{};
     std::uint64_t stalled_service = 0;
+    std::uint16_t authority_default_port = 0;
     bool counted = false;
     bool incoming_complete = false, trailer_block = false, final_status = false, replied = false, resetting = false;
 };
@@ -237,6 +237,11 @@ struct stream : stream_state
     bool head_request = false;
     bool connect_request = false;
     bool no_response_body = false;
+    // Linked only while waiting for a server handler. Wire retirement
+    // unlinks the stream before its node leaves the table.
+    std::int32_t ready_id = 0;
+    stream* ready_prev = nullptr;
+    stream* ready_next = nullptr;
 
     stream(std::int64_t send, std::uint32_t receive, bool server)
         : stream_state(server)
