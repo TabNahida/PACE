@@ -204,16 +204,22 @@ struct transport_state
     quic::stream stream;
     static constexpr auto no_slot = std::numeric_limits<std::size_t>::max();
     std::size_t retirement_slot = no_slot;
+    std::size_t blocked_slot = no_slot;
     std::uint64_t written = 0;
     // The send timeout: when the stream was first seen unable to send, and the bytes written by then.
     std::chrono::steady_clock::time_point stalled{};
     std::uint64_t stalled_sent = 0;
-    bool read_fin = false, write_fin = false, blocked = false, stopped = false, stopped_input = false;
+    bool read_fin = false, write_fin = false, stopped = false, stopped_input = false;
     bool waiting_for_queue = false;
 
     bool readable = true, writable = true;
     // The request stops occupying admission capacity before all its QUIC bytes are acknowledged.
     bool request_slot = false;
+
+    bool blocked() const noexcept
+    {
+        return blocked_slot != no_slot;
+    }
 
     explicit transport_state(quic::stream value)
         : stream(std::move(value))
@@ -283,9 +289,9 @@ struct session
     std::array<char, 24> settings_prefix{};
     std::size_t settings_prefix_size = 0, settings_end = 0;
     bool settings_sent = false;
-    // Stream IDs are never reused. A reset or handoff can remove a stream
-    // between flushes without leaving a dangling transport iterator.
-    std::vector<wire::stream_id> blocked_outputs;
+    // Transport rows are stable. A reset or handoff replaces its entry
+    // with end() before erasing the row, preserving the retry order.
+    std::vector<transport_map::iterator> blocked_outputs;
     // The send timeout: bytes written on all streams, and the connection's last progress while a stream waited.
     std::uint64_t written_total = 0, stalled_total = 0;
     std::chrono::steady_clock::time_point connection_stalled{};
@@ -1277,6 +1283,10 @@ struct session
     void erase_transport(transport_map::iterator it)
     {
         release_request(it->second);
+        if (it->second.blocked())
+        {
+            blocked_outputs[it->second.blocked_slot] = transports.end();
+        }
         const auto slot = it->second.retirement_slot;
         if (slot != transport_state::no_slot)
         {
@@ -1985,12 +1995,13 @@ struct session
         return process_resets() || progress;
     }
 
-    void block_output(wire::stream_id id, transport_state& transport)
+    void block_output(transport_map::iterator it)
     {
-        engine.block(id, true);
-        if (!std::exchange(transport.blocked, true))
+        engine.block(it->first, true);
+        if (!it->second.blocked())
         {
-            blocked_outputs.push_back(id);
+            blocked_outputs.push_back(it);
+            it->second.blocked_slot = blocked_outputs.size() - 1;
         }
     }
 
@@ -1999,24 +2010,33 @@ struct session
         // Only revisit streams that failed a write. Restore all eligible streams
         // before selecting output so the existing priority and fairness rules apply.
         std::size_t waiting = 0;
-        for (const auto id : blocked_outputs)
+        for (const auto& it : blocked_outputs)
         {
-            const auto it = transports.find(id);
-            if (it == transports.end() || it->second.write_fin || it->second.stopped)
+            if (it == transports.end())
             {
                 continue;
             }
-            auto& transport = it->second;
+            auto& [id, transport] = *it;
+            if (transport.write_fin || transport.stopped)
+            {
+                transport.blocked_slot = transport_state::no_slot;
+                continue;
+            }
             using driver = quic::detail::driver;
             if (transport.waiting_for_queue ? driver::defer_bulk_write(transport.stream)
                                             : driver::retry_status(transport.stream) != driver::write_retry::ready)
             {
-                blocked_outputs[waiting++] = id;
+                if (transport.blocked_slot != waiting)
+                {
+                    blocked_outputs[waiting] = it;
+                    transport.blocked_slot = waiting;
+                }
+                ++waiting;
                 continue;
             }
             transport.waiting_for_queue = false;
             engine.block(id, false);
-            transport.blocked = false;
+            transport.blocked_slot = transport_state::no_slot;
         }
         blocked_outputs.resize(waiting);
     }
@@ -2051,7 +2071,7 @@ struct session
             {
                 // Leave the application buffer in place. This is local queue
                 // pressure, so it must not start a peer flow-control timeout.
-                block_output(output.id, transport);
+                block_output(it);
                 transport.stalled = {};
                 transport.waiting_for_queue = true;
                 continue;
@@ -2118,7 +2138,7 @@ struct session
             }
             else if (!written)
             {
-                block_output(output.id, transport);
+                block_output(it);
             }
         }
         // A whole turn can be spent on refused writes. Yield to the worker
@@ -2145,7 +2165,7 @@ struct session
         std::vector<wire::stream_id> expired;
         for (auto& [id, transport] : transports)
         {
-            if (transport.stream.is_unidirectional() || !transport.blocked || transport.stopped
+            if (transport.stream.is_unidirectional() || !transport.blocked() || transport.stopped
                 || transport.waiting_for_queue)
             {
                 transport.stalled = {};
@@ -2203,7 +2223,8 @@ struct session
                        const auto& value = entry.second;
                        return value.stream.is_unidirectional()
                               && (!value.stream.is_local()
-                                  || (!value.blocked && quic::detail::driver::pending_write_bytes(value.stream) == 0));
+                                  || (!value.blocked()
+                                      && quic::detail::driver::pending_write_bytes(value.stream) == 0));
                    }
                );
     }

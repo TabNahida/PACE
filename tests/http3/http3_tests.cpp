@@ -3234,7 +3234,21 @@ TEST_CASE("HTTP/3 serves a fresh request after a full pass of stream-level stall
         }
         auto fresh = co_await open();
         const auto response = co_await read_all(fresh);
-        complete = response.ends_with("fresh");
+        require(response.ends_with("fresh"), "fresh request did not complete");
+        // Leave the table above its compact index limit. Retiring stalled
+        // entries must not detach siblings as the retry list is compacted.
+        paused.front().stop_sending(pace::http3::wire::request_cancelled);
+        paused[stalls / 2].stop_sending(pace::http3::wire::request_cancelled);
+        for (auto* survivor : {&paused.back(), &paused[1]})
+        {
+            auto headers = bytes({1});
+            headers += co_await read_all(*survivor);
+            std::size_t cursor = 0;
+            require(varint(headers, cursor) == 1, "missing resumed HEADERS");
+            const auto length = varint(headers, cursor);
+            require(length == headers.size() - cursor, "truncated or duplicated resumed HEADERS");
+        }
+        complete = true;
         test.io.stop();
     };
     pace::http3::server_options options;
