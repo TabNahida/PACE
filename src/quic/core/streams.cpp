@@ -646,7 +646,14 @@ void charge_stream(connection_state& connection, stream_buffer& stream, std::siz
 // Two consecutive frames in the private backlog can be separated by another stream
 // when their ready slots rotate. Finish the last unsent packet before adding more.
 // The caller has already checked flow control and has more than one packet to send.
-bool complete_backlog(connection_state& connection, stream_buffer& stream, std::size_t packet, bytes& head, bytes& tail)
+bool complete_backlog(
+    connection_state& connection,
+    stream_buffer& stream,
+    std::size_t packet,
+    bytes& head,
+    bytes& tail,
+    const std::shared_ptr<const std::string>& pinned
+)
 {
     auto& run = stream.backlog->runs.back();
     auto& last = *run.first;
@@ -664,8 +671,19 @@ bool complete_backlog(connection_state& connection, stream_buffer& stream, std::
     const auto extra = packet - header - last.bytes;
     const auto first = head.first(std::min(extra, head.size()));
     const auto second = tail.first(extra - first.size());
-    last.data = stream_payload(stream.id, last.offset, first, false, second, &last);
-    last.shared_payload.reset();
+    const auto previous = last.payload_tail();
+    // When the scheduler resumes partway through the same immutable
+    // extent, the old lease already owns the rest of this packet.
+    if (first.empty() && pinned && last.shared_payload && previous.data() + previous.size() == second.data()
+        && !pinned.owner_before(last.shared_payload) && !last.shared_payload.owner_before(pinned))
+    {
+        last.shared_header_size = wire::stream_frame::header_size(stream.id, last.offset, last.bytes + extra);
+    }
+    else
+    {
+        last.data = stream_payload(stream.id, last.offset, first, false, second, &last);
+        last.shared_payload.reset();
+    }
     last.bytes += extra;
     head = head.subspan(first.size());
     tail = tail.subspan(second.size());
@@ -885,7 +903,9 @@ void connection_state::send_stream(
     frame->bytes = stride ? stride : size;
     frame->offset = s.total;
     frame->fin = fin;
-    if (backing && tail.size() >= 1024)
+    // Keep the final fragment of a pinned bulk write available for
+    // extension when the next slice arrives. It has no extra pin charge.
+    if (backing && (tail.size() >= 1024 || (!fin && s.backlog && data.empty() && !tail.empty())))
     {
         // Framing may be temporary even when the following bytes are pinned.
         if (!data.empty())
@@ -1145,8 +1165,14 @@ std::size_t write_stream(
         auto available = packet;
         auto rest_head = head;
         auto rest_tail = tail;
+        std::shared_ptr<const std::string> pinned;
+        if (backing && tail.size() >= 1024 && (head.empty() || head.size() + tail.size() > packet))
+        {
+            pinned = c.pin_body(*backing);
+        }
         // Fit the start of a large write alongside the trailing reliable frames already in the queue.
-        if (head.size() + tail.size() > packet && (!s.backlog || !complete_backlog(c, s, packet, rest_head, rest_tail)))
+        if (head.size() + tail.size() > packet
+            && (!s.backlog || !complete_backlog(c, s, packet, rest_head, rest_tail, pinned)))
         {
             const auto fit = [&](const transmission& frame)
             {
@@ -1184,12 +1210,6 @@ std::size_t write_stream(
                     }
                 }
             }
-        }
-        std::shared_ptr<const std::string> pinned;
-        if (backing && rest_tail.size() >= 1024
-            && (rest_head.empty() || rest_head.size() + rest_tail.size() > available))
-        {
-            pinned = c.pin_body(*backing);
         }
         do
         {

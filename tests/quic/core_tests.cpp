@@ -2640,6 +2640,73 @@ TEST_CASE("QUIC completes an unsent private STREAM tail across bulk writes witho
     }
 }
 
+TEST_CASE("QUIC extends a queued immutable tail only across contiguous writes from the same body")
+{
+    for (const std::size_t gap : {0U, 1U})
+    {
+        pair test(45);
+        REQUIRE(test.handshake());
+        test.net.run_for(200ms);
+        auto out = open_stream(test.client);
+        REQUIRE(out);
+        auto& c = *test.client;
+        auto& stream = *out->data;
+        const auto before = c.buffered_send;
+        const auto room = c.largest_send_mtu() - core::short_header_budget;
+        std::size_t offset = 0;
+        for (unsigned i = 0; i < core::stream_buffer::ready_limit + 2; ++i)
+        {
+            offset += room - wire::stream_frame::header_size(stream.id, offset, room);
+        }
+        // Start with a one-byte length encoding. Filling the packet has
+        // to update the header even though the backing stays the same.
+        const auto first = offset + 17;
+        const auto data = pattern(first + 8192, 71);
+        auto body = std::make_shared<const std::string>(reinterpret_cast<const char*>(data.data()), data.size());
+        std::weak_ptr<const std::string> lease = body;
+        const auto input = pace::as_bytes(*body);
+        REQUIRE(core::write_stream(*out, {}, input.first(first), false, &body) == first);
+        REQUIRE(stream.backlog);
+        const auto* pending = stream.backlog->runs.back().first.get();
+        REQUIRE(pending->shared_payload);
+        REQUIRE(pending->offset == offset);
+        REQUIRE(pending->bytes == 17);
+        const auto rest = input.subspan(first + gap);
+        REQUIRE(core::write_stream(*out, {}, rest, true, &body) == rest.size());
+        CHECK(bool(pending->shared_payload) == (gap == 0));
+        CHECK(pending->encoded_size() == room);
+        CHECK(c.buffered_send == before + data.size() - gap);
+        body.reset();
+
+        auto expected = data;
+        if (gap)
+        {
+            expected.erase(expected.begin() + static_cast<buffer::difference_type>(first));
+        }
+        std::shared_ptr<core::stream_state> incoming;
+        buffer received;
+        bool complete = false;
+        REQUIRE(test.net.run_until(
+            [&]
+            {
+                if (!incoming)
+                {
+                    incoming = accept_stream(test.server);
+                }
+                if (incoming && !complete)
+                {
+                    complete = read_all(*incoming, received);
+                }
+                return complete && stream.fin_acked && !stream.unsettled;
+            },
+            5s
+        ));
+        CHECK(received == expected);
+        CHECK(lease.expired());
+        CHECK(c.buffered_send == before);
+    }
+}
+
 TEST_CASE("an empty FIN completes a queued shared QUIC slice without a separate header allocation")
 {
     pair test(15);
