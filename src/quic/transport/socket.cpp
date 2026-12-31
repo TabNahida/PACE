@@ -606,7 +606,11 @@ task<void> send_packets(std::shared_ptr<engine> owner, port_ref socket)
                     {
                         const bool shared = mode == udp::batch_mode::offload && owner->connection_count > 1
                                             && !(owner->group && owner->group->single_socket);
-                        remaining = (shared ? 4 : 1) * udp::max_gso_segments;
+                        // Keep short bursts on the regular budget. At two turns of
+                        // backlog, drain up to a quarter of the port queue before
+                        // yielding so the next producer turn can make progress.
+                        const auto batches = output.packets.size() >= 8 * udp::max_gso_segments ? 16U : 4U;
+                        remaining = (shared ? batches : 1) * udp::max_gso_segments;
                     }
                     if (output.jumbo_slots)
                     {

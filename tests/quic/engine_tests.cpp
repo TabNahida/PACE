@@ -2829,34 +2829,53 @@ TEST_CASE("the native QUIC writer drains shared batches but yields before a long
     {
         return;
     }
-    pace::run(
-        [](pace::io_context& io) -> pace::task<void>
-        {
-            auto sender = pace::udp::bind(io, {"127.0.0.1", 0});
-            auto receiver = pace::udp::bind(io, {"127.0.0.1", 0});
-            paced_test_connection test(io);
-            auto second = std::make_shared<connection_io>(test.owner);
-            auto& output = *test.owner->port;
-            attach_native(output, sender);
-            const auto peer = receiver.local_endpoint();
-            constexpr auto turn = 4 * pace::udp::max_gso_segments;
-            for (std::size_t i = 0; i < turn + 1; ++i)
+    // Keep ordinary turns short and drain a deeper queue without monopolising
+    // the reactor. A single connection still gets only one native batch.
+    constexpr auto batch = pace::udp::max_gso_segments;
+
+    struct scenario
+    {
+        bool shared;
+        std::size_t queued, turn;
+    };
+
+    constexpr std::array cases{
+        scenario{false, 16 * batch + 1, batch},
+        scenario{true, 8 * batch - 1, 4 * batch},
+        scenario{true, 8 * batch, 8 * batch},
+        scenario{true, 16 * batch + 1, 16 * batch}
+    };
+    for (const auto& sample : cases)
+    {
+        pace::run(
+            [sample](pace::io_context& io) -> pace::task<void>
             {
-                REQUIRE(test.owner->send(peer, buffer(32), nullptr, false, false, {}, 0, nullptr, true));
-            }
-            REQUIRE(output.finished == 0);
-            co_await io.yield();
-            CHECK(output.finished == turn);
-            CHECK(output.writing);
-            CHECK(output.packets.size() == 1);
-            while (output.writing)
-            {
+                const auto [shared, queued, turn] = sample;
+                auto sender = pace::udp::bind(io, {"127.0.0.1", 0});
+                auto receiver = pace::udp::bind(io, {"127.0.0.1", 0});
+                paced_test_connection test(io);
+                const auto second = shared ? std::make_shared<connection_io>(test.owner) : nullptr;
+                auto& output = *test.owner->port;
+                attach_native(output, sender);
+                const auto peer = receiver.local_endpoint();
+                for (std::size_t i = 0; i < queued; ++i)
+                {
+                    REQUIRE(test.owner->send(peer, buffer(32), nullptr, false, false, {}, 0, nullptr, true));
+                }
+                REQUIRE(output.finished == 0);
                 co_await io.yield();
+                CHECK(output.finished == turn);
+                CHECK(output.writing == (queued != turn));
+                CHECK(output.packets.size() == queued - turn);
+                while (output.writing)
+                {
+                    co_await io.yield();
+                }
+                CHECK(output.finished == queued);
+                CHECK(output.packets.empty());
             }
-            CHECK(output.finished == turn + 1);
-            CHECK(output.packets.empty());
-        }
-    );
+        );
+    }
 }
 
 TEST_CASE("a native QUIC flush completes a ready datagram before returning to the reactor")
