@@ -4619,6 +4619,7 @@ TEST_CASE("HTTP/2 shared file metadata respects each connection's HPACK state an
                         }
                     );
                     pace::http2::connection c(co_await pace::tcp::connect(listener.local_endpoint()), "localhost");
+                    // Closing with unread control frames can yield a TCP reset instead of EOF.
                     bool closed = false;
                     try
                     {
@@ -4628,6 +4629,18 @@ TEST_CASE("HTTP/2 shared file metadata respects each connection's HPACK state an
                     catch (const pace::http::protocol_error&)
                     {
                         closed = true;
+                    }
+                    catch (const std::system_error& error)
+                    {
+#ifdef _WIN32
+                        closed = error.code() == std::error_code(WSAECONNRESET, std::system_category());
+#else
+                        closed = error.code() == std::errc::connection_reset;
+#endif
+                        if (!closed)
+                        {
+                            throw;
+                        }
                     }
                     c.close();
                     co_await std::move(strict);
