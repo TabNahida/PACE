@@ -1948,11 +1948,20 @@ TEST_CASE("HTTP/3 transport readiness follows buffered input and a separate FIN"
             REQUIRE(co_await input.read_some(scratch) == 1);
             CHECK_FALSE(driver::inspect_input(input).readable);
             output.finish_write();
+            CHECK_FALSE(driver::inspect_input(output).write_fin_acked);
             while (!driver::inspect_input(input).readable)
             {
                 co_await driver::wait_events(input);
             }
             CHECK(co_await input.read_some(scratch) == 0);
+            CHECK_FALSE(driver::inspect_input(input).write_fin_acked);
+            while (!driver::send_complete(output))
+            {
+                co_await driver::wait_events(output);
+            }
+            const auto status = driver::inspect_input(output);
+            CHECK(status.write_fin_acked);
+            CHECK_FALSE(status.readable);
         }
     );
 }

@@ -82,6 +82,8 @@ struct driver
     {
         std::optional<std::uint64_t> reset, stop;
         bool readable{};
+        // Acknowledgement of our FIN can precede that of earlier STREAM bytes.
+        bool write_fin_acked{};
     };
 
     static input_status inspect_input(const stream&);

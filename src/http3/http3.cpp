@@ -1252,6 +1252,18 @@ struct session
         }
     }
 
+    quic::detail::driver::input_status inspect_transport(transport_map::iterator it)
+    {
+        const auto status = quic::detail::driver::inspect_input(it->second.stream);
+        if (status.write_fin_acked)
+        {
+            // Reuse the required RESET_STREAM / STOP_SENDING check, including during handoff.
+            // retire_streams still waits for the contiguous ACK prefix and any blocked QPACK input.
+            consider_retirement(it);
+        }
+        return status;
+    }
+
     void release_request(transport_state& transport)
     {
         if (std::exchange(transport.request_slot, false))
@@ -1809,7 +1821,7 @@ struct session
         {
             const auto current = it++;
             auto& [id, transport] = *current;
-            const auto input_state = quic::detail::driver::inspect_input(transport.stream);
+            const auto input_state = inspect_transport(current);
             auto reset_code = input_state.reset;
             if (transport.stopped_input && reset_code == wire::no_error)
             {
@@ -2067,7 +2079,16 @@ struct session
             if (all && output.fin)
             {
                 transport.write_fin = true;
-                consider_retirement(it);
+                if (transport.read_fin && transport.writable && !transport.stopped && !engine.blocked_input(output.id))
+                {
+                    // This FIN was just queued. Return the admission slot now and wait for
+                    // inspect_transport to see its ACK before adding the stream to the close list.
+                    release_request(transport);
+                }
+                else
+                {
+                    consider_retirement(it);
+                }
                 engine.block(output.id, true);
                 progress = true;
             }
@@ -2163,13 +2184,14 @@ struct session
     bool inspect_peer_ends()
     {
         std::vector<wire::stream_id> ended;
-        for (const auto& [id, transport] : transports)
+        for (auto it = transports.begin(); it != transports.end(); ++it)
         {
+            const auto& [id, transport] = *it;
             if (transport.stream.is_unidirectional())
             {
                 continue;
             }
-            const auto input = quic::detail::driver::inspect_input(transport.stream);
+            const auto input = inspect_transport(it);
             auto reset_code = input.reset;
             if (transport.stopped_input && reset_code == wire::no_error)
             {

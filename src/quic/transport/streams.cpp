@@ -14,7 +14,8 @@ driver::input_status driver::inspect_input(const stream& handle)
         s.peer_reset,
         s.peer_stop,
         !s.ready.empty() || s.final_size.has_value() || s.reset || s.read_stopped || s.receive_reset
-            || !state.owner->open || !state.owner->owner->live()
+            || !state.owner->open || !state.owner->owner->live(),
+        s.fin_acked
     };
 }
 
