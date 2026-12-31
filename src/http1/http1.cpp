@@ -3744,13 +3744,12 @@ struct response_batch
 
     static std::optional<received_head> next_ready(std::string_view input, std::size_t limit)
     {
-        if (input.starts_with("GET ") || input.starts_with("HEAD "))
+        // Only the writes are coalesced. Parse, validate and run each handler
+        // in wire order, flushing before a body read or an asynchronous call.
+        const auto end = input.substr(0, limit).find("\r\n\r\n");
+        if (end != std::string_view::npos)
         {
-            const auto end = input.substr(0, limit).find("\r\n\r\n");
-            if (end != std::string_view::npos)
-            {
-                return received_head{input, end + 4, true};
-            }
+            return received_head{input, end + 4, true};
         }
         return {};
     }
@@ -4104,16 +4103,14 @@ struct server_session
                         throw parse_failure{501};
                     }
                     const auto body_limit = admitted_body_limit.value_or(bounds.max_body_bytes);
-                    // Do not process a chunked body ahead of an earlier batch waiting to flush.
-                    const bool buffered =
-                        incoming.frame.chunked
-                            ? !batch && consume_buffered_chunks(pending, bounds, body_limit, message.body)
-                            : consume_buffered_body(
-                                  pending,
-                                  incoming.frame.length.value_or(0),
-                                  body_limit,
-                                  message.body
-                              );
+                    const bool buffered = incoming.frame.chunked
+                                              ? consume_buffered_chunks(pending, bounds, body_limit, message.body)
+                                              : consume_buffered_body(
+                                                    pending,
+                                                    incoming.frame.length.value_or(0),
+                                                    body_limit,
+                                                    message.body
+                                                );
                     if (!buffered)
                     {
                         if (batch)
@@ -4173,7 +4170,7 @@ struct server_session
                         {
                             const auto token = co_await this_task::cancellation();
                             token.throw_if_cancelled();
-                            batchable = (batch || !pending.empty()) && (head_request || message.method == "GET");
+                            batchable = batch || !pending.empty();
                             outgoing = chosen->call_sync(*chosen, message);
                             token.throw_if_cancelled();
                         }

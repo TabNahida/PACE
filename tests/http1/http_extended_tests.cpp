@@ -3699,6 +3699,63 @@ TEST_CASE("HTTP/1 pipelined response prefixes distinguish status, type, length, 
     );
 }
 
+TEST_CASE("HTTP/1 serializes pipelined mutations and flushes before a split body or an error")
+{
+    run_test(
+        [](pace::io_context&) -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            auto client = co_await pace::tcp::connect(listener.local_endpoint());
+            auto server = co_await listener.accept();
+            unsigned calls = 0;
+            auto handle = pace::http::handler(
+                [&](const request& req)
+                {
+                    ++calls;
+                    return pace::http::text(std::to_string(calls) + req.method + req.body);
+                }
+            );
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(5s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(pace::http1::serve_connection(std::move(server), handle));
+                    co_await client.write_all(
+                        pace::as_bytes(
+                            "POST / HTTP/1.1\r\nHost: test\r\nContent-Length: 1\r\n\r\na"
+                            "PUT / HTTP/1.1\r\nHost: test\r\nTransfer-Encoding: chunked\r\n\r\n"
+                            "1\r\nb\r\n1\r\nc\r\n0\r\n\r\n"
+                            "PATCH / HTTP/1.1\r\nHost: test\r\nExpect: 100-continue\r\nContent-Length: 2\r\n\r\n"
+                        )
+                    );
+                    std::string wire;
+                    co_await read_until(client, wire, "100 Continue\r\n\r\n");
+                    require(calls == 2 && occurrences(wire, "HTTP/1.1 200") == 2, "early mutation or missing reply");
+                    require(wire.find("\r\n\r\n1POSTaHTTP/1.1 200") != std::string::npos, "reordered POST");
+                    require(wire.find("\r\n\r\n2PUTbcHTTP/1.1 100") != std::string::npos, "reordered PUT");
+                    wire.clear();
+                    co_await client.write_all(
+                        pace::as_bytes("dePOST / HTTP/1.1\r\nHost: test\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nf")
+                    );
+                    co_await read_until(client, wire, "\r\n\r\n3PATCHde");
+                    require(calls == 3, "handled incomplete chunk before all bytes arrived");
+                    co_await client.write_all(
+                        pace::as_bytes(
+                            "gh\r\n0\r\n\r\n"
+                            "GET / HTTP/1.1\r\nHost: test\r\n\r\n"
+                            "POST / HTTP/1.1\r\nHost: test\r\nTransfer-Encoding: chunked\r\n\r\nZ\r\n"
+                        )
+                    );
+                    const auto tail = co_await read_to_end(client);
+                    require(calls == 5 && occurrences(tail, "HTTP/1.1 ") == 3, "incorrect handler count");
+                    require(tail.find("\r\n\r\n4POSTfghHTTP/1.1 200") != std::string::npos, "lost POST");
+                    require(tail.find("\r\n\r\n5GETHTTP/1.1 400") != std::string::npos, "error overtook a response");
+                }
+            );
+        }
+    );
+}
+
 TEST_CASE("HTTP/1 bounded pipelines keep response order across flushes and final errors")
 {
     run_test(
