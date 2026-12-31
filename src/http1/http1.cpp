@@ -4087,6 +4087,9 @@ struct server_session
     drain_signal* drain = nullptr;
     std::conditional_t<std::is_same_v<Transport, tcp::stream>, request_window, std::string> window{};
     std::string forwarded_fields{};
+    // The reader and its directly awaited response tasks share one cancellation
+    // scope. Keep the token alive through socket_wait teardown and every batch.
+    cancellation_token cancellation{};
     std::optional<socket_deadline> socket_wait{};
     std::shared_ptr<const connection_info> connection{};
     phase_deadline deadline{};
@@ -4447,11 +4450,10 @@ struct server_session
                             http::detail::handler_access::resolve(routed ? *routed : handle, message, outgoing);
                         if (chosen && chosen->call_sync && !message.route_snapshot)
                         {
-                            const auto token = co_await this_task::cancellation();
-                            token.throw_if_cancelled();
+                            cancellation.throw_if_cancelled();
                             batchable = batch || !input.remaining().empty();
                             outgoing = chosen->call_sync(*chosen, message);
-                            token.throw_if_cancelled();
+                            cancellation.throw_if_cancelled();
                         }
                         else if (chosen)
                         {
@@ -4542,8 +4544,7 @@ struct server_session
                             nullptr,
                             now
                         );
-                        const auto token = co_await this_task::cancellation();
-                        token.throw_if_cancelled();
+                        cancellation.throw_if_cancelled();
                         head_request = input.remaining().starts_with("HEAD ");
                         early = false;
                         received = *more;
@@ -4625,9 +4626,10 @@ task<void> process_connection(
         socket = tls::detail::driver::tcp_transport(stream);
     }
 #endif
+    session.cancellation = co_await this_task::cancellation();
     if (socket)
     {
-        session.socket_wait.emplace(stream.context(), co_await this_task::cancellation());
+        session.socket_wait.emplace(stream.context(), session.cancellation);
     }
     if constexpr (requires { stream.take_early_data(); })
     {
@@ -4694,8 +4696,7 @@ task<void> process_connection(
                 const auto end = pending.find("\r\n\r\n");
                 if (end != std::string::npos && end + 4 <= bounds.max_header_bytes)
                 {
-                    const auto token = co_await this_task::cancellation();
-                    token.throw_if_cancelled();
+                    session.cancellation.throw_if_cancelled();
                     head_request = pending.starts_with("HEAD ");
                     received = received_head{pending, end + 4, true};
                 }

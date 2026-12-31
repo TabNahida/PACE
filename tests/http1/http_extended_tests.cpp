@@ -3623,6 +3623,46 @@ TEST_CASE("HTTP/1 flushes pipelined replies before waiting for a handler, a body
     );
 }
 
+TEST_CASE("HTTP/1 observes cancellation from a synchronous handler inside a buffered pipeline")
+{
+    run_test(
+        [](pace::io_context&) -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            auto client = co_await pace::tcp::connect(listener.local_endpoint());
+            auto server = co_await listener.accept();
+            pace::cancellation_source stop;
+            unsigned calls = 0;
+            auto work = pace::http1::serve_connection(
+                std::move(server),
+                [&](const request&)
+                {
+                    if (++calls == 3)
+                    {
+                        stop.request_cancellation();
+                    }
+                    return response{.body = "ok"};
+                }
+            );
+            const std::string input = "GET / HTTP/1.1\r\nHost: test\r\n\r\n"
+                                      "GET / HTTP/1.1\r\nHost: test\r\n\r\n"
+                                      "GET / HTTP/1.1\r\nHost: test\r\n\r\n"
+                                      "GET / HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n";
+            co_await client.write_all(pace::as_bytes(input));
+            bool cancelled = false;
+            try
+            {
+                co_await pace::task_access::bind(std::move(work), stop.token());
+            }
+            catch (const std::system_error& error)
+            {
+                cancelled = error.code() == std::errc::operation_canceled;
+            }
+            require(cancelled && calls == 3, "processed another buffered request after cancellation");
+        }
+    );
+}
+
 TEST_CASE("HTTP/1 counts each buffered pipeline request towards the keep-alive limit")
 {
     run_test(

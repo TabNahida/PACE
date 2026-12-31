@@ -11,9 +11,11 @@ namespace pace::http1
 class socket_deadline
 {
 public:
-    socket_deadline(io_context& io, cancellation_token parent)
+    // The enclosing session owns this token and outlives its socket watch.
+    socket_deadline(io_context&, const cancellation_token&&) = delete;
+    socket_deadline(io_context& io, const cancellation_token& parent)
         : io_(io)
-        , parent_(std::move(parent))
+        , parent_(parent)
     {
         if (parent_.can_be_cancelled())
         {
@@ -138,7 +140,7 @@ private:
     }
 
     io_context& io_;
-    cancellation_token parent_;
+    const cancellation_token& parent_;
     tcp::stream* active_ = nullptr;
     deadline end_;
     deadline::clock::time_point armed_at_ = deadline::clock::time_point::max();
