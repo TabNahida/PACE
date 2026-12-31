@@ -613,22 +613,24 @@ bool connection_state::send_packet(
         // flush removes the frames only after send_packet returns. A whole bundle
         // can drain the queue in one packet, even with many streams ready.
         const bool limited = space(level).pending.size() <= std::max<std::size_t>(1, content->parts.size());
-        auto& inserted = s.sent[pn];
-        inserted = sent_packet{
-            std::move(content),
-            now,
-            size,
-            r.delivered,
-            r.last_delivery,
-            r.last_delivery_sent,
-            limited,
-            sent_phase,
-            level,
-            on_candidate || r.minimum == micros::max() ? 0 : r.history.sent(now),
-            route_id,
-            marked,
-            filtered
-        };
+        auto& inserted = s.sent.insert_or_assign(
+            pn,
+            sent_packet{
+                std::move(content),
+                now,
+                size,
+                r.delivered,
+                r.last_delivery,
+                r.last_delivery_sent,
+                limited,
+                sent_phase,
+                level,
+                on_candidate || r.minimum == micros::max() ? 0 : r.history.sent(now),
+                route_id,
+                marked,
+                filtered
+            }
+        );
         if (includes_ack)
         {
             inserted.ack_through = s.expected();

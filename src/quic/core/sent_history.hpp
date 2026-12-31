@@ -9,6 +9,7 @@
 #include <memory>
 #include <optional>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 namespace pace::quic::detail
@@ -85,6 +86,21 @@ class sent_history
         {
             ring_[pos->first & (ring_.size() - 1)] = pos;
         }
+    }
+
+    Packet& insert(iterator next, std::uint64_t number, Packet&& packet)
+    {
+        auto added = ordered_.emplace(next, number, std::move(packet));
+        try
+        {
+            index(added);
+        }
+        catch (...)
+        {
+            ordered_.erase(added);
+            throw;
+        }
+        return added->second;
     }
 
 public:
@@ -175,17 +191,20 @@ public:
             }
             next = lower_bound(number);
         }
-        auto added = ordered_.emplace(next, number, Packet{});
-        try
+        return insert(next, number, Packet{});
+    }
+
+    // A new transmission normally appends a complete record. Construct it
+    // directly rather than clearing a record and immediately overwriting it.
+    Packet& insert_or_assign(std::uint64_t number, Packet&& packet)
+    {
+        if (empty() || number > ordered_.back().first)
         {
-            index(added);
+            return insert(end(), number, std::move(packet));
         }
-        catch (...)
-        {
-            ordered_.erase(added);
-            throw;
-        }
-        return added->second;
+        auto& existing = (*this)[number];
+        existing = std::move(packet);
+        return existing;
     }
 
     Packet& at(std::uint64_t number)

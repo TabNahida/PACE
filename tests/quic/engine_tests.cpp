@@ -1361,7 +1361,7 @@ TEST_CASE("QUIC recovery ring preserves holes across wrap, growth and a sparse f
     {
         REQUIRE(sent.begin()->second.size == i);
         sent.erase(sent.begin());
-        sent[base + 32 + i].size = 32 + i;
+        sent.insert_or_assign(base + 32 + i, sent_packet{.size = 32 + i});
     }
     CHECK_FALSE(sent.contains(base + 25));
     CHECK(sent.lower_bound(base + 25)->second.size == 26);
@@ -1371,7 +1371,10 @@ TEST_CASE("QUIC recovery ring preserves holes across wrap, growth and a sparse f
     auto retained = sent.find(base + 54);
     const auto* address = &retained->second;
     sent[base + 90].size = 90;
-    sent[quic::wire::maximum].size = 5000;
+    sent.insert_or_assign(quic::wire::maximum, sent_packet{.size = 5000});
+    auto& replaced = sent.insert_or_assign(base + 54, sent_packet{.size = 54, .delivered = 71});
+    CHECK(&replaced == address);
+    CHECK(retained->second.delivered == 71);
     CHECK(&sent.at(base + 54) == address);
     REQUIRE((++retained)->second.size == 90);
     REQUIRE(sent.upper_bound(base + 54)->second.size == 90);
@@ -1382,7 +1385,10 @@ TEST_CASE("QUIC recovery ring preserves holes across wrap, growth and a sparse f
         it = sent.erase(it);
     }
     CHECK(sent.empty());
-    sent[7].size = 23;
+    sent.insert_or_assign(7, sent_packet{.size = 23});
+    sent.insert_or_assign(2, sent_packet{.size = 9});
+    CHECK(sent.begin()->first == 2);
+    CHECK(sent.at(2).size == 9);
     CHECK(sent.at(7).size == 23);
 }
 
