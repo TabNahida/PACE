@@ -3699,6 +3699,58 @@ TEST_CASE("HTTP/1 pipelined response prefixes distinguish status, type, length, 
     );
 }
 
+TEST_CASE("HTTP/1 repeated fields in a batch preserve each request, method and body length")
+{
+    run_test(
+        [](pace::io_context&) -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            auto client = co_await pace::tcp::connect(listener.local_endpoint());
+            auto server = co_await listener.accept();
+            std::vector<request> saved;
+            auto handle = pace::http::handler(
+                [&](request req)
+                {
+                    saved.push_back(std::move(req));
+                    return pace::http::text("ok");
+                }
+            );
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(5s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(pace::http1::serve_connection(std::move(server), handle));
+                    co_await client.write_all(
+                        pace::as_bytes(
+                            "GET /one HTTP/1.1\r\nHost: test\r\n\r\n"
+                            "POST /two HTTP/1.1\r\nHost: test\r\nContent-Length: 1\r\n\r\na"
+                            "PUT /three HTTP/1.1\r\nHost: test\r\nContent-Length: 1\r\n\r\nb"
+                            "PUT /four HTTP/1.1\r\nHost: next\r\nContent-Length: 1\r\n\r\nc"
+                            "PUT /five HTTP/1.1\r\nHost: next\r\nContent-Length: 2\r\n\r\nde"
+                            "POST /six HTTP/1.1\r\nHost: next\r\nContent-Length: 2\r\n\r\nfg"
+                            "GET /seven HTTP/1.1\r\nHost: test\r\n\r\n"
+                            "GET /eight HTTP/1.1\r\nHost: test\r\n\r\n"
+                            "GET /many HTTP/1.1\r\nHost: test\r\nA: a\r\nB: b\r\nC: c\r\nD: d\r\nE: e\r\nF: f\r\n\r\n"
+                            "GET /many2 HTTP/1.1\r\nHost: test\r\nA: a\r\nB: b\r\nC: c\r\nD: d\r\nE: e\r\nF: f\r\n\r\n"
+                            "GET /one-field HTTP/1.1\r\nHost: test\r\n\r\n"
+                            "GET /last HTTP/1.0\r\nHost: test\r\n\r\n"
+                        )
+                    );
+                    const auto wire = co_await read_to_end(client);
+                    require(occurrences(wire, " 200 ") == 12 && saved.size() == 12, "dropped pipelined requests");
+                }
+            );
+            require(saved[1].method == "POST" && saved[1].body == "a", "first upload");
+            require(saved[2].method == "PUT" && saved[2].target == "/three" && saved[2].body == "b", "second upload");
+            require(saved[2].header("Host") == "test" && saved[3].header("Host") == "next", "authority changed");
+            require(saved[3].body == "c" && saved[4].body == "de" && saved[5].body == "fg", "body boundary changed");
+            require(saved[8].header("F") == "f" && saved[9].header("F") == "f", "truncated longer field section");
+            require(saved[10].headers.size() == 1 && saved[10].header("Host") == "test", "leftover fields");
+            require(saved[10].keep_alive && !saved[11].keep_alive, "version changed");
+        }
+    );
+}
+
 TEST_CASE("HTTP/1 serializes pipelined mutations and flushes before a split body or an error")
 {
     run_test(
