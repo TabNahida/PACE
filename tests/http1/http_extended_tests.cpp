@@ -3732,6 +3732,7 @@ TEST_CASE("HTTP/1 flushes pipelined replies before waiting for a handler, a body
             auto listener = pace::tcp::listen({"127.0.0.1", 0});
             auto client = co_await pace::tcp::connect(listener.local_endpoint());
             auto server = co_await listener.accept();
+            pace::async_event paused(io);
             pace::async_event resume(io);
             pace::http::router routes;
             routes.get("/first", [] { return pace::http::text("first"); });
@@ -3740,6 +3741,7 @@ TEST_CASE("HTTP/1 flushes pipelined replies before waiting for a handler, a body
                 "/wait",
                 [&]() -> pace::task<response>
                 {
+                    paused.set();
                     co_await resume.wait();
                     co_return pace::http::text("second");
                 }
@@ -3763,6 +3765,21 @@ TEST_CASE("HTTP/1 flushes pipelined replies before waiting for a handler, a body
                     std::string wire;
                     co_await read_until(client, wire, "\r\n\r\nfirst");
                     require(occurrences(wire, "HTTP/1.1 ") == 1, "handler did not wait for the client");
+                    // A readiness worker can lend its receive window to another connection
+                    // while /wait is suspended. Its pipelined suffix must already be owned.
+                    co_await paused.wait();
+                    auto other = co_await pace::tcp::connect(listener.local_endpoint());
+                    auto peer = co_await listener.accept();
+                    (void)group.spawn(
+                        pace::http1::serve_connection(
+                            std::move(peer),
+                            [](const request&) { return pace::http::text("other"); }
+                        )
+                    );
+                    const auto overwrite = "GET / HTTP/1.1\r\nHost: test\r\nX-Pad: " + std::string(512, 'x')
+                                           + "\r\nConnection: close\r\n\r\n";
+                    co_await other.write_all(pace::as_bytes(overwrite));
+                    require((co_await read_to_end(other)).ends_with("\r\n\r\nother"), "interleaved request");
                     resume.set();
                     co_await read_until(client, wire, "100 Continue\r\n\r\n");
                     require(occurrences(wire, "HTTP/1.1 200") == 4, "interim response overtook the batch");

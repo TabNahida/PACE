@@ -504,41 +504,6 @@ struct received_head
     }
 };
 
-// The parser owns every field before an application sees it. Keep the
-// read-ahead stationary while a bounded pipeline drains, then compact
-// once before yielding the buffer to a reader or leaving the batch.
-struct request_input
-{
-    std::string& storage;
-    std::size_t offset = 0;
-
-    std::string_view remaining() const
-    {
-        return std::string_view(storage).substr(offset);
-    }
-
-    void consume(const received_head& head)
-    {
-        if (head.in_pending)
-        {
-            offset += head.size;
-        }
-        else
-        {
-            // A borrowed socket or TLS buffer can expire after this step.
-            head.consume(storage);
-        }
-    }
-
-    void compact()
-    {
-        if (offset)
-        {
-            storage.erase(0, std::exchange(offset, 0));
-        }
-    }
-};
-
 constexpr std::size_t head_window = 8192;
 constexpr std::size_t compact_head_window = 1024;
 // Short, isolated bodyless requests can use a 256-byte allocation including
@@ -646,10 +611,6 @@ struct request_window
         const bool large = head.size > head_window;
         const bool repeated = large && previous_large;
         previous_large = large;
-        if (!capacity && bytes)
-        {
-            spare = std::move(bytes);
-        }
         if (capacity || (first && head.in_pending) || large || preferred == wide)
         {
             // Only consecutive large heads qualify for the widest receive. Do
@@ -662,11 +623,75 @@ struct request_window
                 preferred = needed;
                 short_heads = 0;
             }
-            if (capacity > preferred)
+        }
+    }
+
+    // The rest of the last receive can still be feeding a pipeline while
+    // consumed() updates the size to use for the next receive.
+    void release_consumed()
+    {
+        if (!capacity && bytes)
+        {
+            spare = std::move(bytes);
+        }
+        else if (capacity > preferred)
+        {
+            bytes.reset();
+            capacity = 0;
+        }
+    }
+};
+
+// A TCP receive belongs to the session until compact(). Parse complete
+// requests in place and retain only the unconsumed suffix across a wait.
+// Applications always receive their own fields and body.
+struct request_input
+{
+    std::string& storage;
+    request_window* window = nullptr;
+    std::string_view borrowed{};
+    std::size_t offset = 0;
+
+    std::string_view remaining() const
+    {
+        return (borrowed.empty() ? std::string_view(storage) : borrowed).substr(offset);
+    }
+
+    void consume(const received_head& head)
+    {
+        if (head.in_pending)
+        {
+            offset += head.size;
+        }
+        else if (window)
+        {
+            borrowed = head.bytes.substr(head.size);
+        }
+        else
+        {
+            // A transport-owned view (e.g. TLS) may expire after this step.
+            head.consume(storage);
+        }
+    }
+
+    void compact()
+    {
+        if (!borrowed.empty())
+        {
+            if (const auto rest = remaining(); !rest.empty())
             {
-                bytes.reset();
-                capacity = 0;
+                request_window::save_fragment(storage, rest);
             }
+            borrowed = {};
+            offset = 0;
+        }
+        else if (offset)
+        {
+            storage.erase(0, std::exchange(offset, 0));
+        }
+        if (window)
+        {
+            window->release_consumed();
         }
     }
 };
@@ -4250,6 +4275,10 @@ struct server_session
     {
         transferable = false;
         request_input input{pending};
+        if constexpr (std::is_same_v<Transport, tcp::stream>)
+        {
+            input.window = &window;
+        }
         // Keep a single request in this frame. Only validated heads can
         // share its storage after a synchronous read-only call.
         std::optional<parsed_request> current;
@@ -4552,6 +4581,7 @@ struct server_session
                         }
                         else if (chosen)
                         {
+                            input.compact();
                             if (batch)
                             {
                                 flushing = true;
@@ -4563,6 +4593,7 @@ struct server_session
                     }
                     else
                     {
+                        input.compact();
                         outgoing = co_await handle(std::move(incoming.message));
                     }
                     keep_alive = keep_alive && !outgoing.close && !(drain && drain->requested());
@@ -4660,6 +4691,7 @@ struct server_session
             {
                 recycle_request_head(incoming.message);
             }
+            input.compact();
             if constexpr (std::is_same_v<Transport, tcp::stream> && std::is_same_v<Handler, handler>)
             {
                 if (batch)
@@ -4667,7 +4699,6 @@ struct server_session
                     co_await flush_batch(stall);
                 }
             }
-            input.compact();
 #if defined(__linux__)
             if constexpr (std::is_same_v<Transport, tcp::stream>)
             {
