@@ -285,7 +285,9 @@ struct session
     std::array<char, 24> settings_prefix{};
     std::size_t settings_prefix_size = 0, settings_end = 0;
     bool settings_sent = false;
-    bool output_blocked = false;
+    // Stream IDs are never reused. A reset or handoff can remove a stream
+    // between flushes without leaving a dangling transport iterator.
+    std::vector<wire::stream_id> blocked_outputs;
     // The send timeout: bytes written on all streams, and the connection's last progress while a stream waited.
     std::uint64_t written_total = 0, stalled_total = 0;
     std::chrono::steady_clock::time_point connection_stalled{};
@@ -1973,6 +1975,40 @@ struct session
         return process_resets() || progress;
     }
 
+    void block_output(wire::stream_id id, transport_state& transport)
+    {
+        engine.block(id, true);
+        if (!std::exchange(transport.blocked, true))
+        {
+            blocked_outputs.push_back(id);
+        }
+    }
+
+    void resume_outputs()
+    {
+        // Only revisit streams that failed a write. Restore all eligible streams
+        // before selecting output so the existing priority and fairness rules apply.
+        std::size_t waiting = 0;
+        for (const auto id : blocked_outputs)
+        {
+            const auto it = transports.find(id);
+            if (it == transports.end() || it->second.write_fin || it->second.stopped)
+            {
+                continue;
+            }
+            auto& transport = it->second;
+            if (transport.waiting_for_queue && quic::detail::driver::defer_bulk_write(transport.stream))
+            {
+                blocked_outputs[waiting++] = id;
+                continue;
+            }
+            transport.waiting_for_queue = false;
+            engine.block(id, false);
+            transport.blocked = false;
+        }
+        blocked_outputs.resize(waiting);
+    }
+
     bool flush()
     {
         // Idle expiry and a listener drain can both start after receive(). Queue
@@ -1984,22 +2020,9 @@ struct session
             drain_webtransport();
         }
         bool progress = false;
-        if (std::exchange(output_blocked, false))
+        if (!blocked_outputs.empty())
         {
-            for (auto& [id, transport] : transports)
-            {
-                if (transport.blocked && !transport.write_fin && !transport.stopped)
-                {
-                    if (transport.waiting_for_queue && quic::detail::driver::defer_bulk_write(transport.stream))
-                    {
-                        output_blocked = true;
-                        continue;
-                    }
-                    transport.waiting_for_queue = false;
-                    engine.block(id, false);
-                    transport.blocked = false;
-                }
-            }
+            resume_outputs();
         }
         // Streams refused in this pass. Credit only shrinks during a pass, so a later write proves that the
         // connection had credit when they were refused.
@@ -2020,9 +2043,7 @@ struct session
             {
                 // Leave the application buffer in place. This is local queue
                 // pressure, so it must not start a peer flow-control timeout.
-                engine.block(output.id, true);
-                transport.blocked = true;
-                output_blocked = true;
+                block_output(output.id, transport);
                 transport.stream_limited = false;
                 transport.stalled = {};
                 transport.waiting_for_queue = true;
@@ -2099,9 +2120,7 @@ struct session
             }
             else if (!written)
             {
-                engine.block(output.id, true);
-                transport.blocked = true;
-                output_blocked = true;
+                block_output(output.id, transport);
                 if (refusals < refused.size())
                 {
                     refused[refusals] = &transport;
@@ -2118,7 +2137,7 @@ struct session
     // timeout, or once another stream was seen to write after it was refused (so its own window is the closed one).
     bool reset_stalled(std::chrono::steady_clock::time_point now, std::chrono::milliseconds limit)
     {
-        if (!output_blocked)
+        if (blocked_outputs.empty())
         {
             connection_stalled = {};
         }
@@ -2880,7 +2899,7 @@ task<bool> run_server(
             }
             else
             {
-                if (state.send_timeout && !send_armed && state.output_blocked)
+                if (state.send_timeout && !send_armed && !state.blocked_outputs.empty())
                 {
                     send_armed = true;
                     send_timer = flag_at(

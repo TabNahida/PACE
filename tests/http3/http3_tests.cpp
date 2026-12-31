@@ -3131,6 +3131,64 @@ TEST_CASE("HTTP/3 handlers own decoded request fields and preserve forwarding me
     CHECK(complete);
 }
 
+TEST_CASE("HTTP/3 retries a blocked sibling after the peer cancels another stalled response")
+{
+    fixture test(certificates());
+    const auto body = std::make_shared<const std::string>(32 * 1024, 'z');
+    const auto handler = pace::http::make_handler([body](const pace::http::request&)
+                                                  { return pace::http::response{.shared_body = body}; });
+    std::size_t completed = 0;
+    auto exercise = [&]() -> pace::task<void>
+    {
+        pace::quic::transport_options options;
+        options.initial_max_stream_data = 2048;
+        options.max_stream_data_window = 2048;
+        auto connection =
+            co_await pace::quic::connect(test.client, test.listener->local_endpoint(), "localhost", options);
+        auto controls = co_await raw_controls(connection);
+        const auto request = bytes({1, 16, 0, 0, 0xd1, 0xd7, 0xc1, 0x50, 9}) + "localhost";
+        const auto begin = [&]() -> pace::task<pace::quic::stream>
+        {
+            auto stream = co_await connection.open_stream();
+            co_await stream.write_all(pace::as_bytes(request));
+            stream.finish_write();
+            // Both replies are larger than the fixed window. Leave them stalled after HEADERS starts.
+            std::array<std::byte, 1> type{};
+            require(co_await stream.read_some(type) == 1 && type.front() == std::byte{1}, "missing response HEADERS");
+            co_return stream;
+        };
+        auto cancelled = co_await begin();
+        auto paused = co_await begin();
+        cancelled.stop_sending(pace::http3::wire::request_cancelled);
+        auto fresh = co_await begin();
+        for (auto* stream : {&fresh, &paused})
+        {
+            auto response = bytes({1});
+            response += co_await read_all(*stream);
+            std::string received;
+            std::size_t cursor = 0;
+            while (cursor < response.size())
+            {
+                const auto type = varint(response, cursor);
+                const auto length = varint(response, cursor);
+                require(length <= response.size() - cursor, "truncated resumed response");
+                if (type == 0)
+                {
+                    received.append(response, cursor, static_cast<std::size_t>(length));
+                }
+                cursor += static_cast<std::size_t>(length);
+            }
+            require(received == *body, "blocked response lost or repeated bytes");
+            ++completed;
+        }
+        test.io.stop();
+    };
+    test.io.spawn(pace::http3::serve(*test.listener, handler));
+    test.io.spawn(exercise());
+    test.io.run();
+    CHECK(completed == 2);
+}
+
 TEST_CASE("HTTP/3 send timeout resets a request stream whose peer stops reading the response")
 {
     fixture test(certificates());
